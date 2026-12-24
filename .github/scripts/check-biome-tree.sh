@@ -22,12 +22,48 @@
 # file. A run that read nothing is never reported clean.
 #
 # Run from anywhere, after `bun install`: .github/scripts/check-biome-tree.sh
-# CI runs it as the test target //.github/scripts:check_biome_tree, and its tests
-# (check-biome-tree.test.sh) as //.github/scripts:check_biome_tree_test, each in a leg of a test
-# job of ci.yaml.
+# CI runs it as a step of ci.yaml's pr-title job on a pull request that is not a draft, and as the
+# test target //.github/scripts:check_biome_tree, which is external, so a merge group, the train and
+# the daily run run it and a pull request's legs leave it out; its tests (check-biome-tree.test.sh)
+# run as //.github/scripts:check_biome_tree_test in a leg of a test job of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
+
+design=false
+design_base=
+design_changed_only=false
+case ${1:-} in
+  --design)
+    design=true
+    shift
+    if [[ ${CI_COMPARISON_KIND+x} ]]; then
+      if [[ $CI_COMPARISON_KIND != none || -n ${LEGION_BASE_SHA:-} ]]; then
+        echo "check-biome-tree: design lint requires a comparison base or CI_COMPARISON_KIND=none, not both" >&2
+        exit 2
+      fi
+    else
+      if [[ -z ${LEGION_BASE_SHA:-} ]]; then
+        echo "check-biome-tree: design lint requires LEGION_BASE_SHA (CI writes it to base.txt)" >&2
+        exit 2
+      fi
+      if ! design_base=$(GIT_NO_LAZY_FETCH=1 git rev-parse --verify --end-of-options "$LEGION_BASE_SHA^{commit}" 2>/dev/null) ||
+        ! GIT_NO_LAZY_FETCH=1 git cat-file -e "$design_base^{commit}" 2>/dev/null; then
+        echo "check-biome-tree: design lint base $LEGION_BASE_SHA names no commit this checkout holds" >&2
+        exit 2
+      fi
+      if ! GIT_NO_LAZY_FETCH=1 git merge-base --is-ancestor "$design_base" HEAD; then
+        echo "check-biome-tree: design lint base $design_base must be an ancestor of HEAD" >&2
+        exit 2
+      fi
+    fi
+    design_changed_only=true
+    ;;
+esac
+if [[ $# != 0 ]]; then
+  echo "usage: check-biome-tree.sh [--design]" >&2
+  exit 2
+fi
 
 # The Biome that bun.lock pins, which is what `bunx biome` runs after `bun install`. Without the
 # install, `bunx biome` would fetch whatever npm serves under that name.
@@ -115,3 +151,52 @@ if [[ "$checked" =~ ^Checked\ 0\  ]]; then
   exit 2
 fi
 echo "check-biome-tree: Biome skipped no file for its size"
+
+if ! "$design"; then
+  exit 0
+fi
+if "$design_changed_only" && [[ -z $design_base ]]; then
+  echo "check-biome-tree: design lint not applicable (base=none, files=0)"
+  exit 0
+fi
+
+design_biome=scripts/node_modules/@biomejs/biome/bin/biome
+if [[ ! -x $design_biome ]]; then
+  echo "check-biome-tree: $design_biome is missing; run bun install first" >&2
+  exit 2
+fi
+
+design_paths=(.)
+if "$design_changed_only"; then
+  GIT_NO_LAZY_FETCH=1 git diff --name-only -z --no-renames --diff-filter=ACMT "$design_base" HEAD \
+    -- packages/dispatch/web/src packages/proof-editor/src > "$log" || {
+    diff_status=$?
+    echo "check-biome-tree: could not list changed design files from base $design_base (git diff exited $diff_status)" >&2
+    exit 2
+  }
+  mapfile -d '' -t design_paths < "$log"
+  if [[ ${#design_paths[@]} -eq 0 ]]; then
+    echo "check-biome-tree: design lint not applicable (base=$design_base, files=0)"
+    exit 0
+  fi
+fi
+
+design_status=0
+"$design_biome" lint --config-path=biome.design.jsonc --only=plugin --colors=off \
+  --max-diagnostics=none --no-errors-on-unmatched --error-on-warnings \
+  -- "${design_paths[@]}" 2>&1 | tee "$log" || design_status=$?
+checked=$(grep -E '^Checked [0-9]+ files? in ' "$log") || checked=
+if [[ $checked =~ ^Checked\ ([0-9]+)\ files?\ in\  ]]; then
+  files=${BASH_REMATCH[1]}
+  if [[ $files == 0 && $design_status == 0 ]]; then
+    echo "check-biome-tree: design lint not applicable (base=${design_base:-none}, files=0)"
+  else
+    echo "check-biome-tree: design lint base=${design_base:-none}, files=$files"
+  fi
+else
+  echo "check-biome-tree: design lint base=${design_base:-none}, files=unknown" >&2
+  if [[ $design_status == 0 ]]; then
+    exit 2
+  fi
+fi
+exit "$design_status"

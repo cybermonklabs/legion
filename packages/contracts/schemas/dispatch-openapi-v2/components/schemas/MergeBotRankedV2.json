@@ -1,0 +1,16 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "effective": {
+      "$ref": "#/components/schemas/MergeBotRankBaseV2"
+    },
+    "own": {
+      "$ref": "#/components/schemas/MergeBotRankBaseV2"
+    }
+  },
+  "required": [
+    "own",
+    "effective"
+  ],
+  "type": "object"
+}

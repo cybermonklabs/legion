@@ -1,0 +1,780 @@
+{
+  "description": "Transfer states and keys (decodeEnvoyTransfer, encodeEnvoyTransfer, envoyTransferDigest, envoyTransferKey, envoyTransferTkey, envoyTransferTopicKey, transferTopicKeySubject, decodeEnvoyTransferTopic, envoyTransitionReason and parseEnvoyTransitionReason in src/envoy-native-records.ts; native.DecodeTransfer, EncodeTransfer, TransferDigest, TransferKey, TransferTkey, TransferTopicKey, TransferTopicKeySubject, DecodeTransferTopic, TransitionReason and ParseTransitionReason in packages/envoy/listenerwire/native). valid: one value of each state, a prepared state toward the legacy profile, committed, open and activated also with floor_unknown and each of its reason words, and a committed state with no followed subject, each with its key (the session id alone, under $KV.envoy_transfers.<sid>, which subjectProject reads as no project's), the source stream identity and profile version whose SHA-256 digests the state names, the exact bytes both encoders write (value) in the order v, state, transfer, session, source_stream, profile (name, version), start, floor_unknown, reason, topics, transition (place, link, at), role_cut, and the record decoded from them; a committed, open or activated state's followed subjects, each the value of its topic key t.<tkey>.<topic>, where <topic> is the subject's topic digest, hold an agent subject and two topic forms of one topic, and in the committed and open vectors a subject of 4,032 bytes. refused: every state's forbidden and missing fields, and each malformed field, a source stream or profile version named in full and subjects in place of their digests among them. reasons: transition reasons and the transfer id each names, or null. topic_keys: t.<tkey>.<topic> for session ids of one byte, 254 bytes and the native bound, two subjects of one transfer and two transfers of one session, each with its tkey (the length-prefixed SHA-256 of envoy-transfer-key-v1, the session id and the transfer id) and its subject, 151 bytes; topic_key_refused: arguments the key builder refuses; topic_value_refused: topic key values decodeEnvoyTransferTopic refuses; transfer_keys and transfer_key_refused: the transfer key $KV.envoy_transfers.<sid> at those session ids, and refused one byte past the bound. A refused value's splice puts raw bytes, which a JSON string cannot hold, in place of the first of its at, and its reason, where it has one, ends each decoder's refusal.",
+  "valid": [
+    {
+      "name": "prepared",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "source_stream_id": "n7Kd2pQwZr9xLmTa",
+      "profile_version": "2026-12-01",
+      "value": "{\"v\":1,\"state\":\"prepared\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"}}",
+      "record": {
+        "v": 1,
+        "state": "prepared",
+        "transfer": "0123456789abcdef0123456789abcdef",
+        "session": "ses_a",
+        "source_stream": "2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6",
+        "profile": {
+          "name": "native",
+          "version": "50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7"
+        }
+      }
+    },
+    {
+      "name": "prepared toward the legacy profile",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "source_stream_id": "n7Kd2pQwZr9xLmTa",
+      "profile_version": "2026-12-01",
+      "value": "{\"v\":1,\"state\":\"prepared\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"legacy\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"}}",
+      "record": {
+        "v": 1,
+        "state": "prepared",
+        "transfer": "0123456789abcdef0123456789abcdef",
+        "session": "ses_a",
+        "source_stream": "2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6",
+        "profile": {
+          "name": "legacy",
+          "version": "50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7"
+        }
+      }
+    },
+    {
+      "name": "committed",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "source_stream_id": "n7Kd2pQwZr9xLmTa",
+      "profile_version": "2026-12-01",
+      "value": "{\"v\":1,\"state\":\"committed\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"start\":1186,\"floor_unknown\":false,\"topics\":[\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904\",\"db6773fdf799a13c80fa7a204157a3b71249c0ad4662ae79315f58db9749d44c\",\"2bc7e3b71c7d90cfc14c8d3d37dfbf2d9cc966f9784c923de631c20842ec5d64\"],\"transition\":{\"place\":418,\"link\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"at\":\"2026-12-11T22:10:00.25Z\"}}",
+      "record": {
+        "v": 1,
+        "state": "committed",
+        "transfer": "0123456789abcdef0123456789abcdef",
+        "session": "ses_a",
+        "source_stream": "2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6",
+        "profile": {
+          "name": "native",
+          "version": "50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7"
+        },
+        "start": 1186,
+        "floor_unknown": false,
+        "topics": [
+          "48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4",
+          "bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904",
+          "db6773fdf799a13c80fa7a204157a3b71249c0ad4662ae79315f58db9749d44c",
+          "2bc7e3b71c7d90cfc14c8d3d37dfbf2d9cc966f9784c923de631c20842ec5d64"
+        ],
+        "transition": {
+          "place": 418,
+          "link": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+          "at": "2026-12-11T22:10:00.25Z"
+        }
+      },
+      "followed": [
+        {
+          "subject": "notifications.agent.INFRA.ses_a",
+          "key": "t.d446fc616d0286f475cc81cb9e3c2178d06aedc7f922b4d70959f870759a8f82.48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4"
+        },
+        {
+          "subject": "notifications.dispatch.issue.INFRA.INFRA-12.>",
+          "key": "t.d446fc616d0286f475cc81cb9e3c2178d06aedc7f922b4d70959f870759a8f82.bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904"
+        },
+        {
+          "subject": "notifications.dispatch.issue.INFRA-12.>",
+          "key": "t.d446fc616d0286f475cc81cb9e3c2178d06aedc7f922b4d70959f870759a8f82.db6773fdf799a13c80fa7a204157a3b71249c0ad4662ae79315f58db9749d44c"
+        },
+        {
+          "subject": "notifications.team.ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "key": "t.d446fc616d0286f475cc81cb9e3c2178d06aedc7f922b4d70959f870759a8f82.2bc7e3b71c7d90cfc14c8d3d37dfbf2d9cc966f9784c923de631c20842ec5d64"
+        }
+      ]
+    },
+    {
+      "name": "committed with floor_unknown and its reason",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "source_stream_id": "n7Kd2pQwZr9xLmTa",
+      "profile_version": "2026-12-01",
+      "value": "{\"v\":1,\"state\":\"committed\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"start\":902,\"floor_unknown\":true,\"reason\":\"consumer_missing\",\"topics\":[\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904\",\"db6773fdf799a13c80fa7a204157a3b71249c0ad4662ae79315f58db9749d44c\"],\"transition\":{\"place\":418,\"link\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"at\":\"2026-12-11T22:10:00.25Z\"}}",
+      "record": {
+        "v": 1,
+        "state": "committed",
+        "transfer": "0123456789abcdef0123456789abcdef",
+        "session": "ses_a",
+        "source_stream": "2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6",
+        "profile": {
+          "name": "native",
+          "version": "50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7"
+        },
+        "start": 902,
+        "floor_unknown": true,
+        "reason": "consumer_missing",
+        "topics": [
+          "48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4",
+          "bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904",
+          "db6773fdf799a13c80fa7a204157a3b71249c0ad4662ae79315f58db9749d44c"
+        ],
+        "transition": {
+          "place": 418,
+          "link": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+          "at": "2026-12-11T22:10:00.25Z"
+        }
+      },
+      "followed": [
+        {
+          "subject": "notifications.agent.INFRA.ses_a",
+          "key": "t.d446fc616d0286f475cc81cb9e3c2178d06aedc7f922b4d70959f870759a8f82.48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4"
+        },
+        {
+          "subject": "notifications.dispatch.issue.INFRA.INFRA-12.>",
+          "key": "t.d446fc616d0286f475cc81cb9e3c2178d06aedc7f922b4d70959f870759a8f82.bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904"
+        },
+        {
+          "subject": "notifications.dispatch.issue.INFRA-12.>",
+          "key": "t.d446fc616d0286f475cc81cb9e3c2178d06aedc7f922b4d70959f870759a8f82.db6773fdf799a13c80fa7a204157a3b71249c0ad4662ae79315f58db9749d44c"
+        }
+      ]
+    },
+    {
+      "name": "committed with no followed subject",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "source_stream_id": "n7Kd2pQwZr9xLmTa",
+      "profile_version": "2026-12-01",
+      "value": "{\"v\":1,\"state\":\"committed\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"start\":1186,\"floor_unknown\":false,\"topics\":[],\"transition\":{\"place\":418,\"link\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"at\":\"2026-12-11T22:10:00.25Z\"}}",
+      "record": {
+        "v": 1,
+        "state": "committed",
+        "transfer": "0123456789abcdef0123456789abcdef",
+        "session": "ses_a",
+        "source_stream": "2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6",
+        "profile": {
+          "name": "native",
+          "version": "50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7"
+        },
+        "start": 1186,
+        "floor_unknown": false,
+        "topics": [],
+        "transition": {
+          "place": 418,
+          "link": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+          "at": "2026-12-11T22:10:00.25Z"
+        }
+      },
+      "followed": []
+    },
+    {
+      "name": "open",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "source_stream_id": "n7Kd2pQwZr9xLmTa",
+      "profile_version": "2026-12-01",
+      "value": "{\"v\":1,\"state\":\"open\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"start\":1186,\"floor_unknown\":false,\"topics\":[\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904\",\"db6773fdf799a13c80fa7a204157a3b71249c0ad4662ae79315f58db9749d44c\",\"2bc7e3b71c7d90cfc14c8d3d37dfbf2d9cc966f9784c923de631c20842ec5d64\"],\"transition\":{\"place\":418,\"link\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"at\":\"2026-12-11T22:10:00.25Z\"},\"role_cut\":\"role-cut.INFRA.7\"}",
+      "record": {
+        "v": 1,
+        "state": "open",
+        "transfer": "0123456789abcdef0123456789abcdef",
+        "session": "ses_a",
+        "source_stream": "2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6",
+        "profile": {
+          "name": "native",
+          "version": "50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7"
+        },
+        "start": 1186,
+        "floor_unknown": false,
+        "topics": [
+          "48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4",
+          "bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904",
+          "db6773fdf799a13c80fa7a204157a3b71249c0ad4662ae79315f58db9749d44c",
+          "2bc7e3b71c7d90cfc14c8d3d37dfbf2d9cc966f9784c923de631c20842ec5d64"
+        ],
+        "transition": {
+          "place": 418,
+          "link": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+          "at": "2026-12-11T22:10:00.25Z"
+        },
+        "role_cut": "role-cut.INFRA.7"
+      },
+      "followed": [
+        {
+          "subject": "notifications.agent.INFRA.ses_a",
+          "key": "t.d446fc616d0286f475cc81cb9e3c2178d06aedc7f922b4d70959f870759a8f82.48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4"
+        },
+        {
+          "subject": "notifications.dispatch.issue.INFRA.INFRA-12.>",
+          "key": "t.d446fc616d0286f475cc81cb9e3c2178d06aedc7f922b4d70959f870759a8f82.bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904"
+        },
+        {
+          "subject": "notifications.dispatch.issue.INFRA-12.>",
+          "key": "t.d446fc616d0286f475cc81cb9e3c2178d06aedc7f922b4d70959f870759a8f82.db6773fdf799a13c80fa7a204157a3b71249c0ad4662ae79315f58db9749d44c"
+        },
+        {
+          "subject": "notifications.team.ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "key": "t.d446fc616d0286f475cc81cb9e3c2178d06aedc7f922b4d70959f870759a8f82.2bc7e3b71c7d90cfc14c8d3d37dfbf2d9cc966f9784c923de631c20842ec5d64"
+        }
+      ]
+    },
+    {
+      "name": "open with floor_unknown and its reason",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "source_stream_id": "n7Kd2pQwZr9xLmTa",
+      "profile_version": "2026-12-01",
+      "value": "{\"v\":1,\"state\":\"open\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"start\":902,\"floor_unknown\":true,\"reason\":\"expired\",\"topics\":[\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904\",\"db6773fdf799a13c80fa7a204157a3b71249c0ad4662ae79315f58db9749d44c\"],\"transition\":{\"place\":418,\"link\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"at\":\"2026-12-11T22:10:00.25Z\"},\"role_cut\":\"role-cut.INFRA.7\"}",
+      "record": {
+        "v": 1,
+        "state": "open",
+        "transfer": "0123456789abcdef0123456789abcdef",
+        "session": "ses_a",
+        "source_stream": "2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6",
+        "profile": {
+          "name": "native",
+          "version": "50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7"
+        },
+        "start": 902,
+        "floor_unknown": true,
+        "reason": "expired",
+        "topics": [
+          "48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4",
+          "bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904",
+          "db6773fdf799a13c80fa7a204157a3b71249c0ad4662ae79315f58db9749d44c"
+        ],
+        "transition": {
+          "place": 418,
+          "link": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+          "at": "2026-12-11T22:10:00.25Z"
+        },
+        "role_cut": "role-cut.INFRA.7"
+      },
+      "followed": [
+        {
+          "subject": "notifications.agent.INFRA.ses_a",
+          "key": "t.d446fc616d0286f475cc81cb9e3c2178d06aedc7f922b4d70959f870759a8f82.48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4"
+        },
+        {
+          "subject": "notifications.dispatch.issue.INFRA.INFRA-12.>",
+          "key": "t.d446fc616d0286f475cc81cb9e3c2178d06aedc7f922b4d70959f870759a8f82.bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904"
+        },
+        {
+          "subject": "notifications.dispatch.issue.INFRA-12.>",
+          "key": "t.d446fc616d0286f475cc81cb9e3c2178d06aedc7f922b4d70959f870759a8f82.db6773fdf799a13c80fa7a204157a3b71249c0ad4662ae79315f58db9749d44c"
+        }
+      ]
+    },
+    {
+      "name": "activated",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "source_stream_id": "n7Kd2pQwZr9xLmTa",
+      "profile_version": "2026-12-01",
+      "value": "{\"v\":1,\"state\":\"activated\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"start\":1186,\"floor_unknown\":false,\"topics\":[\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904\",\"db6773fdf799a13c80fa7a204157a3b71249c0ad4662ae79315f58db9749d44c\"],\"transition\":{\"place\":418,\"link\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"at\":\"2026-12-11T22:10:00.25Z\"},\"role_cut\":\"role-cut.INFRA.7\"}",
+      "record": {
+        "v": 1,
+        "state": "activated",
+        "transfer": "0123456789abcdef0123456789abcdef",
+        "session": "ses_a",
+        "source_stream": "2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6",
+        "profile": {
+          "name": "native",
+          "version": "50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7"
+        },
+        "start": 1186,
+        "floor_unknown": false,
+        "topics": [
+          "48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4",
+          "bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904",
+          "db6773fdf799a13c80fa7a204157a3b71249c0ad4662ae79315f58db9749d44c"
+        ],
+        "transition": {
+          "place": 418,
+          "link": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+          "at": "2026-12-11T22:10:00.25Z"
+        },
+        "role_cut": "role-cut.INFRA.7"
+      },
+      "followed": [
+        {
+          "subject": "notifications.agent.INFRA.ses_a",
+          "key": "t.d446fc616d0286f475cc81cb9e3c2178d06aedc7f922b4d70959f870759a8f82.48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4"
+        },
+        {
+          "subject": "notifications.dispatch.issue.INFRA.INFRA-12.>",
+          "key": "t.d446fc616d0286f475cc81cb9e3c2178d06aedc7f922b4d70959f870759a8f82.bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904"
+        },
+        {
+          "subject": "notifications.dispatch.issue.INFRA-12.>",
+          "key": "t.d446fc616d0286f475cc81cb9e3c2178d06aedc7f922b4d70959f870759a8f82.db6773fdf799a13c80fa7a204157a3b71249c0ad4662ae79315f58db9749d44c"
+        }
+      ]
+    },
+    {
+      "name": "activated with floor_unknown and its reason",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "source_stream_id": "n7Kd2pQwZr9xLmTa",
+      "profile_version": "2026-12-01",
+      "value": "{\"v\":1,\"state\":\"activated\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"start\":902,\"floor_unknown\":true,\"reason\":\"stream_replaced\",\"topics\":[\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904\",\"db6773fdf799a13c80fa7a204157a3b71249c0ad4662ae79315f58db9749d44c\"],\"transition\":{\"place\":418,\"link\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"at\":\"2026-12-11T22:10:00.25Z\"},\"role_cut\":\"role-cut.INFRA.7\"}",
+      "record": {
+        "v": 1,
+        "state": "activated",
+        "transfer": "0123456789abcdef0123456789abcdef",
+        "session": "ses_a",
+        "source_stream": "2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6",
+        "profile": {
+          "name": "native",
+          "version": "50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7"
+        },
+        "start": 902,
+        "floor_unknown": true,
+        "reason": "stream_replaced",
+        "topics": [
+          "48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4",
+          "bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904",
+          "db6773fdf799a13c80fa7a204157a3b71249c0ad4662ae79315f58db9749d44c"
+        ],
+        "transition": {
+          "place": 418,
+          "link": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+          "at": "2026-12-11T22:10:00.25Z"
+        },
+        "role_cut": "role-cut.INFRA.7"
+      },
+      "followed": [
+        {
+          "subject": "notifications.agent.INFRA.ses_a",
+          "key": "t.d446fc616d0286f475cc81cb9e3c2178d06aedc7f922b4d70959f870759a8f82.48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4"
+        },
+        {
+          "subject": "notifications.dispatch.issue.INFRA.INFRA-12.>",
+          "key": "t.d446fc616d0286f475cc81cb9e3c2178d06aedc7f922b4d70959f870759a8f82.bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904"
+        },
+        {
+          "subject": "notifications.dispatch.issue.INFRA-12.>",
+          "key": "t.d446fc616d0286f475cc81cb9e3c2178d06aedc7f922b4d70959f870759a8f82.db6773fdf799a13c80fa7a204157a3b71249c0ad4662ae79315f58db9749d44c"
+        }
+      ]
+    },
+    {
+      "name": "aborted",
+      "sid": "ses_a",
+      "key": "ses_a",
+      "source_stream_id": "n7Kd2pQwZr9xLmTa",
+      "profile_version": "2026-12-01",
+      "value": "{\"v\":1,\"state\":\"aborted\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"}}",
+      "record": {
+        "v": 1,
+        "state": "aborted",
+        "transfer": "0123456789abcdef0123456789abcdef",
+        "session": "ses_a",
+        "source_stream": "2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6",
+        "profile": {
+          "name": "native",
+          "version": "50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7"
+        }
+      }
+    }
+  ],
+  "refused": [
+    {
+      "name": "a prepared state that carries a start",
+      "value": "{\"v\":1,\"state\":\"prepared\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"start\":1186}"
+    },
+    {
+      "name": "a prepared state that carries a transition",
+      "value": "{\"v\":1,\"state\":\"prepared\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"transition\":{\"place\":418,\"link\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"at\":\"2026-12-11T22:10:00.25Z\"}}"
+    },
+    {
+      "name": "a prepared state that carries a role-side cut",
+      "value": "{\"v\":1,\"state\":\"prepared\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"role_cut\":\"role-cut.INFRA.7\"}"
+    },
+    {
+      "name": "an aborted state that carries a start",
+      "value": "{\"v\":1,\"state\":\"aborted\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"start\":1186}"
+    },
+    {
+      "name": "an aborted state that carries a transition",
+      "value": "{\"v\":1,\"state\":\"aborted\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"transition\":{\"place\":418,\"link\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"at\":\"2026-12-11T22:10:00.25Z\"}}"
+    },
+    {
+      "name": "an aborted state that carries a role-side cut",
+      "value": "{\"v\":1,\"state\":\"aborted\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"role_cut\":\"role-cut.INFRA.7\"}"
+    },
+    {
+      "name": "a prepared state that carries topics",
+      "value": "{\"v\":1,\"state\":\"prepared\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"topics\":[\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904\",\"db6773fdf799a13c80fa7a204157a3b71249c0ad4662ae79315f58db9749d44c\"]}"
+    },
+    {
+      "name": "a prepared state that carries a reason",
+      "value": "{\"v\":1,\"state\":\"prepared\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"reason\":\"consumer_missing\"}"
+    },
+    {
+      "name": "a committed state with no start",
+      "value": "{\"v\":1,\"state\":\"committed\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"floor_unknown\":false,\"topics\":[\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904\",\"db6773fdf799a13c80fa7a204157a3b71249c0ad4662ae79315f58db9749d44c\"],\"transition\":{\"place\":418,\"link\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"at\":\"2026-12-11T22:10:00.25Z\"}}"
+    },
+    {
+      "name": "a committed state with no transition",
+      "value": "{\"v\":1,\"state\":\"committed\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"start\":1186,\"floor_unknown\":false,\"topics\":[\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904\",\"db6773fdf799a13c80fa7a204157a3b71249c0ad4662ae79315f58db9749d44c\"]}"
+    },
+    {
+      "name": "a committed state that carries a role-side cut",
+      "value": "{\"v\":1,\"state\":\"committed\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"start\":1186,\"floor_unknown\":false,\"topics\":[\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904\",\"db6773fdf799a13c80fa7a204157a3b71249c0ad4662ae79315f58db9749d44c\"],\"transition\":{\"place\":418,\"link\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"at\":\"2026-12-11T22:10:00.25Z\"},\"role_cut\":\"role-cut.INFRA.7\"}"
+    },
+    {
+      "name": "an open state with no start",
+      "value": "{\"v\":1,\"state\":\"open\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"floor_unknown\":false,\"topics\":[\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904\",\"db6773fdf799a13c80fa7a204157a3b71249c0ad4662ae79315f58db9749d44c\"],\"transition\":{\"place\":418,\"link\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"at\":\"2026-12-11T22:10:00.25Z\"},\"role_cut\":\"role-cut.INFRA.7\"}"
+    },
+    {
+      "name": "an open state with no transition",
+      "value": "{\"v\":1,\"state\":\"open\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"start\":1186,\"floor_unknown\":false,\"topics\":[\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904\",\"db6773fdf799a13c80fa7a204157a3b71249c0ad4662ae79315f58db9749d44c\"],\"role_cut\":\"role-cut.INFRA.7\"}"
+    },
+    {
+      "name": "an open state with no role-side cut",
+      "value": "{\"v\":1,\"state\":\"open\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"start\":1186,\"floor_unknown\":false,\"topics\":[\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904\",\"db6773fdf799a13c80fa7a204157a3b71249c0ad4662ae79315f58db9749d44c\"],\"transition\":{\"place\":418,\"link\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"at\":\"2026-12-11T22:10:00.25Z\"}}"
+    },
+    {
+      "name": "an activated state with no start",
+      "value": "{\"v\":1,\"state\":\"activated\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"floor_unknown\":false,\"topics\":[\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904\",\"db6773fdf799a13c80fa7a204157a3b71249c0ad4662ae79315f58db9749d44c\"],\"transition\":{\"place\":418,\"link\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"at\":\"2026-12-11T22:10:00.25Z\"},\"role_cut\":\"role-cut.INFRA.7\"}"
+    },
+    {
+      "name": "an activated state with no transition",
+      "value": "{\"v\":1,\"state\":\"activated\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"start\":1186,\"floor_unknown\":false,\"topics\":[\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904\",\"db6773fdf799a13c80fa7a204157a3b71249c0ad4662ae79315f58db9749d44c\"],\"role_cut\":\"role-cut.INFRA.7\"}"
+    },
+    {
+      "name": "an activated state with no role-side cut",
+      "value": "{\"v\":1,\"state\":\"activated\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"start\":1186,\"floor_unknown\":false,\"topics\":[\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904\",\"db6773fdf799a13c80fa7a204157a3b71249c0ad4662ae79315f58db9749d44c\"],\"transition\":{\"place\":418,\"link\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"at\":\"2026-12-11T22:10:00.25Z\"}}"
+    },
+    {
+      "name": "floor_unknown with no reason",
+      "value": "{\"v\":1,\"state\":\"committed\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"start\":1186,\"floor_unknown\":true,\"topics\":[\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904\",\"db6773fdf799a13c80fa7a204157a3b71249c0ad4662ae79315f58db9749d44c\"],\"transition\":{\"place\":418,\"link\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"at\":\"2026-12-11T22:10:00.25Z\"}}"
+    },
+    {
+      "name": "a reason with a known floor",
+      "value": "{\"v\":1,\"state\":\"committed\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"start\":1186,\"floor_unknown\":false,\"topics\":[\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904\",\"db6773fdf799a13c80fa7a204157a3b71249c0ad4662ae79315f58db9749d44c\"],\"transition\":{\"place\":418,\"link\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"at\":\"2026-12-11T22:10:00.25Z\"},\"reason\":\"consumer_missing\"}"
+    },
+    {
+      "name": "a reason that is no word of the contract",
+      "value": "{\"v\":1,\"state\":\"committed\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"start\":1186,\"floor_unknown\":true,\"transition\":{\"place\":418,\"link\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"at\":\"2026-12-11T22:10:00.25Z\"},\"reason\":\"no server record supports the legacy consumer's acknowledgement floor\",\"topics\":[\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904\",\"db6773fdf799a13c80fa7a204157a3b71249c0ad4662ae79315f58db9749d44c\"]}"
+    },
+    {
+      "name": "floor_unknown that is not true or false",
+      "value": "{\"v\":1,\"state\":\"committed\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"start\":1186,\"floor_unknown\":\"true\",\"topics\":[\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904\",\"db6773fdf799a13c80fa7a204157a3b71249c0ad4662ae79315f58db9749d44c\"],\"transition\":{\"place\":418,\"link\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"at\":\"2026-12-11T22:10:00.25Z\"}}"
+    },
+    {
+      "name": "a committed state with no topics",
+      "value": "{\"v\":1,\"state\":\"committed\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"start\":1186,\"floor_unknown\":false,\"transition\":{\"place\":418,\"link\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"at\":\"2026-12-11T22:10:00.25Z\"}}"
+    },
+    {
+      "name": "a committed state whose topics are null",
+      "value": "{\"v\":1,\"state\":\"committed\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"start\":1186,\"floor_unknown\":false,\"topics\":null,\"transition\":{\"place\":418,\"link\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"at\":\"2026-12-11T22:10:00.25Z\"}}"
+    },
+    {
+      "name": "a topic named twice",
+      "value": "{\"v\":1,\"state\":\"committed\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"start\":1186,\"floor_unknown\":false,\"topics\":[\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904\",\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\"],\"transition\":{\"place\":418,\"link\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"at\":\"2026-12-11T22:10:00.25Z\"}}"
+    },
+    {
+      "name": "a topic digest in upper case",
+      "value": "{\"v\":1,\"state\":\"committed\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"start\":1186,\"floor_unknown\":false,\"topics\":[\"48B7B60F2C57B483E76F0ED2C24FA1D5E0A3DF03F6D8AFB329BC46611E31D6B4\"],\"transition\":{\"place\":418,\"link\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"at\":\"2026-12-11T22:10:00.25Z\"}}"
+    },
+    {
+      "name": "a followed subject in place of its topic digest",
+      "value": "{\"v\":1,\"state\":\"committed\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"start\":1186,\"floor_unknown\":false,\"topics\":[\"notifications.agent.INFRA.ses_a\",\"notifications.dispatch.issue.INFRA.INFRA-12.>\",\"notifications.dispatch.issue.INFRA-12.>\"],\"transition\":{\"place\":418,\"link\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"at\":\"2026-12-11T22:10:00.25Z\"}}"
+    },
+    {
+      "name": "one topic past the topic limit",
+      "value": "{\"v\":1,\"state\":\"committed\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"start\":1186,\"floor_unknown\":false,\"topics\":[\"5f1aad43af7cd3d4d1ee2b6700540aa11b2a72aabac1fc3f4e37005502584af8\",\"756ec5bf980b7776497ae4ae8c18b32f2dcc1a2d0cb117c7cf9bae5572cec67d\",\"4c46ca997969d1da77ff967ec77407e62bb9f7e063d702e4b2ad2ecf3c6ef582\",\"3abc7395dbbc9165835ef9f47c015000d91ea90eb3924ff0ed328dccb88ad520\",\"bc9aa3b4a0b1466c820ec527f3ec2c903d97646a8b0420792ad4576cf6a084d4\",\"5a8d06c9d3f140411b9ae88a524c34f257505c1fd42e97ed45457450fe1407d1\",\"c7339e4d393cfefa2ce10cb9dd22285521f86a4da67440a96114fe5c645babe9\",\"8a33934eb27b17e1ad8ef678a01abe22ceacfa9e6b5836f35378cd85bb0a5a6d\",\"0533ef2d854cf4c1ad618f198630c05ca51be4ff02c11d406529ea55848ed50a\",\"a52ec4649416e6cd321962769a310baf0ff5c87ffa6612a7be3ef46c46630408\",\"06d969ad3a54ec4b450d4b230a23f705b4a7eb01e18c7d6215cfbaf41e05c2f9\",\"85de077815f1d0f1785625c34c80d29c8e083b9cf333627ba2d6a290e5c64c7d\",\"576869f389c750206dc1f808545857877c89ccf62e35c03d7e6d6a0c9d2005ce\",\"3d0018feb2ffceaf261c9f6fd48e54f97085fe234fb288d8dfc24ec8e63c8c03\",\"207f5c314de13f2b890718d615a56a170e143718962acb607cdcf805e1b858c5\",\"526f75d0d9b7df88679e7121e20b47d7d994b2af24c2ff2ad3e2555158bb50f9\",\"b907d16f0cbb3882599d7db8fd8b1f2c7a81987dd0dca23762a92e1d342634d0\",\"4dc7619a28b2ffa40a7798b005770c24def89d2f2991a897a796c3126d23e532\",\"2144aa013b3ca38b7b8c49459cf77ef06d5edae1773b0f2daca72eccd04b6b0c\",\"bbcf35f6da212285f62bd1a6e85b0426a2a42f3927b6e9e539a90b1b40f1d769\",\"705aee221484c1ab78bf15336a71f0b69290c6c1b17dc21df7110788d3256cf1\",\"73fb7e32f4b5ee4d05a76ee428af568e4dbdc20d13d20c6ba448b97efa617a8b\",\"9b18bbba8ea9b13165491bba9c3c791cbc9c1c589ce48904d642a34e23907729\",\"ae4c0270c2abf0ae89927296a5fcb75bfa3008041efecddfa4aa513ea3cea8d9\",\"383b03c138e0518da6ee85f4192f4859604031127c463e4f0fc85696fb5fb3e8\",\"3c9d579f4507ee4070deff03bbb1f94e23eea97fffddab95e8e926636d77ae1c\",\"033f6286abca07966a970a53e2c221212b812cb4501ba7bd39547d67a7385915\",\"bfb609e6083c5d9e247e5d3b7dab1cd67413aa5336b17838af7e5d62213cc1b1\",\"ae934a9426147c8974e53152f7efa5c8bcb7e186bf3339b9f2632ce2491a7c8a\",\"f7338478f3e6c99c8f700328544fd9c68ec4493f33c2331f1cc6373e0e2c7923\",\"1396a8a9a7aa5a3ba0bd3de7fe042098243735eee82ee81488b3f82cc1896b65\",\"6a12d72583d6caeeea96a5f2b3bf72a790930c3878f10bbe3904184b4fe853ef\",\"d33f4d9e7dab8da0b3dbe7fdb3749c8df9462ccb1a8a88ef0452a26d52197ffd\",\"7d212a5eb5ab848028d9396fdcf30bfd4652dd5b4594b6b139316944373846c2\",\"509cf25d919c3f35b877f62e4cd05ccc8274c8022cd112b51bb16d1afc6e6569\",\"7dc3437aadb894428148a27653f59e77431cece873ef352f1ce5eeae2ac83d37\",\"a1cdab246ed2b3565f4d9a36d85a950d74acbda503a6a9ff62d056cf990cff28\",\"691c14f3e50ac6178d19ead8e2a3f3f268c8c67e223c8315e697f73ab492174c\",\"e0ef508ed21a23261d52b3be182e38031d4fd7d9979360fa3728d7fd6ca146e4\",\"0b554a404b75ec8a18238df4c0ad2ec3de9d62abe2596d0d83a88c393f5fc86c\",\"7477c2363ee2ed5fcd1946614b0c08ed8fa4baf00c6c2a873d70df2f7f9e8ea1\",\"5318e2e8311f8af0ca68340e949b07da74da9faff7f1e77fa0ee89afb5b3e954\",\"550c33cb4edb5c3fed341b28b1187a216c02f439fd53be8dddc37251ccb80894\",\"68d074e424caabb2e0e80db2743a4a10f16d6f67abbe306d0465f692195e4cbc\",\"50b7003d0b01247f87a6d70356efa619ebb29ce095bbc0e0966af799f3dad21d\",\"2d20bfd343bd5b25f7eb6f7a6549fd66b77c81f9f0431e55ed73078e2401d33e\",\"c92946d061df814f74afc1e64efc7e4a4f44353ff1d740d63b800ab840b55d80\",\"34a1c97472c6f11e996a7f619b120f7077b9bae97519a4dae233123ea34567bc\",\"a60b10ca834042f210041551fc94c6f495b6160f9513da2653126f5a7d6dd99f\",\"ad0e27ca098c551fab5cadf910b77fcc78058157b054a9a1f4ff8679644b383c\",\"b2b29c496a884d2934e3ce97aa6a538e442c05c1b29fbcf5fb9df98289e8dfc3\",\"779bfee72fe27706e78aa1624119a663f26d05dd0b02c7b10e29e4dc6b5cbf3f\",\"74323559afe2dada60aa0a4f650a2343a865c6dc695f0e2fa200b172daa63487\",\"37d52d42e99e795ff97532e392cf6628a49d8a909ab46b217ab3e7513a71a74c\",\"d46f7b998709f3ef555801c8a4533758ee03fdfe5b8ce4becb410fefc697e413\",\"cdb786ac59587296bef0dedb57c4db8ccfa478289d2c382197a8ba32bde24a05\",\"3c01c4705bc078943d9722c44124d57df7abe72f16181cf27fc43caa8821de36\",\"30e2431dff2dfda267b05a8289cd3eb583bfa085359c2c4009f96c6a4b4b04f7\",\"176d42a8dab886151bbaa8164d6ad0d90e68cd9bf87186d7f218cfc3c1157f9a\",\"fabab0e8470492501cf586f460e29f3ecf3faed588370292c6ee87ebaf6a011f\",\"4d0b3d79375591931cdf18a59761dba4b66af81b1290135b08c4135a8599a050\",\"f2f986c5ecb1f6222b3f85b00e815e3f1a019e017e2f506908882feee9c0cf4b\",\"fe9287481e49d2e522fcb2652893699f857203221851a4bc92d8438d680132ca\",\"8a498dff025f0a480b38c1a3de228af40d361eaf3b47eefedc6ca6c367715a1f\",\"c75165f577da1f2f95ac1a649ed4b695b404c81821e5d5e4dda277ecb7a4a98d\",\"f18f024c8e3091fe32578c09b29050cc2493000790e8745603469a85f7475621\",\"afa1bb1f303286fe9f19da094942fbe32336ee57d9bfe1990613e8e03d95f2db\",\"8e15949a9f44ac6591808d6446634cf41661babb3950e8bc3ae494dfb300e622\",\"8c4c22f270064f6c51bfe896d74f286c70246bc03b81b96127780f4076e57745\",\"890cd71aec489a9022d8de5e42d4df0548b148f85236761db8c71579c866f979\",\"f855be2d2c628fe1be8fd3bf3c5ce71690b7e190f5572fc5587b0243ba413be0\",\"e188c0c99a7fce8342f67270ba58dc0fbb8941413e3ed51d7913ae5b40b0b4d7\",\"2c011ad8700190338f968e3ef10c9efbd903d50798e74178c6293feb15d5fba5\",\"82fb1a7a8d2a58f7d27dde168619d9c5b147136858468a40e486ac5d6b954f73\",\"b3736e93fb2f14aff89f559afbdaca873a8ffe20fc3e74b04f8523f45c0924c9\",\"0745ed59ce1c4d5ac5ca335f9f1ae6ee2e0b21729d4ff391ddd9a8057f8c2501\",\"277fc914cbac227e5eb4b8b89f353ce20707eac611d3eb83c075f2185f0c39c4\",\"c32fcbb851036ba9dfa97813c16b4c921c4a912b501fc87afc718dc5a6d9402d\",\"75df6406bf80a5aaeaabb6a7ba6cd41d742e216490eb19e9ecb11351237edbf7\",\"b3532cf91ce88c48f5323d3364a0702f1d3f23a325869937ef7aad5ad5c4e4d9\",\"91f9cee3679cd4da4b7541e433a4661659d1efba28f31466fbbfba73cf073b2a\",\"7fac523e35e378ab225d910b938c995a198ddb68eb5798facc1283b7be58b530\",\"b620c96236906c024afd8d9842282486a98076116724a9b3f1ac0cb0e4cae881\",\"7dd09d69d4efb861eb2a91f0dceaaef30fdeccfde657c8d2d99d6768cf055cd1\",\"f648a99d7ca3275dabf9a7e54548217dae7ff4c6ee36ee98077d3362c930396c\",\"20a65517f23d7914e6877a947e2e6db244792b2182330e0509ac22975458b039\",\"0aa749161bee42deabb9bb7ef0fe38b2cd29872281c86b3ac9fcbf9724c543d8\",\"67640bc468564f6deb9f7e1d877ee5ac5fedbe19511c016189c0530065f60984\",\"5e778c01cffde796dd2e1c4df5aa3ea9f65e2d13486cf1d247cf301d71b6241f\",\"2178d9405494590ec48ac145436a5f8c4027b8dde2d77c3d5f345d4af7424b6f\",\"6e09dabff4c6c5f747bfa8879bd0ecdcb05343106b1dbded36bbc9e25eeaa2dc\",\"eae53dc453cda72f113bacafcd644dcd3f6d665e4f02d160302ee123241313d6\",\"215915b2a08e1b737063e4199bd37b7e530c9a8f711ce20e1b7a2fc9707bd9b4\",\"6cd5bc50b41e0182b082e40a0e3e554a1bc1a271ea1cb4b4c81d084430fb7a5c\",\"9aa631aa4049bbcf0db37fa0e2bfdc0f08da0d1425df6f89a6f238ebeab1ec53\",\"3ee73f4741fdf2d39106e73db04f678d80896cf9e3b519eacc537a8073cc03ab\",\"39b4af44503a0cd28de5e00cb58c8277932fa9f86608f8af68d627e64f6fc02f\",\"0dd7bbaf464ee36d77e43f28067156e008c007110888cfaa4175af8bf83c2adc\",\"dfea3d7646f68471761e7b7c950d82776049f53161d5a9ad79adf9aa47862ce8\",\"a5fa51d91d4d537b12476402c4d97bbccb64287a0e44840e474cd346161bbfa5\",\"5de3927e90f95baccb2aa93bdf28dba0f9f90b2c0f16bc415e38200486230db3\",\"6b83a63d81203a9a23d05fc9c022b3a5266c88d6fdd6ace42c712768e758f65c\",\"03245f1c31dbb08905adf4282d0b634079af4654c6fd530bf002ca88421f6870\",\"baeb6e432754302f2c412d2c96fd2c78f81c359b0ed543465b3a5563a249675e\",\"2157cb57034bf9d729add149938e8e51ea7245c20462c358c0366bbd1dc2ff26\",\"1436677b0ba11a85a9ae285f76e284fae2a8483056dae8a55a53a01903bc3dc8\",\"13b92e37fc149947773893d930d36bf6526b906309d23bde533cb5a433ffc573\",\"e7013f32de6d8b4e4cfbb47b3fcb35f2efce8f5ed38e8345979d42c6d39034bb\",\"b735d414c1e24021319c2ff8237f2b9c76f6ecf47832b5dcf896f94854336eb7\",\"921907f5bffe8aa50ea1da60b9915b0f5cab6581964788dc66aef65c9ec659a4\",\"bbe370d5c7b555e2067d44546ee3f0271bb254b62eb92a393c2f612674e85449\",\"51ac65c520ddebed7361538b00e7c838404b86980231b0d19e809f4e011fbc4e\",\"61ae0907166c3a3159d7e2a78f638a0e3780cff2d82d2d0510c910d3760cd879\",\"b44ee4d0177d1e422a4d07e17e30b14702655c28a96bc64418f78d1254d8ab7f\",\"37db67c8788871dc955917275e2db2a1279de0e02facd7b575d87de59ba9777a\",\"f4746e5161a6a6b20c4a0b4a6db3107a19ffaadc8e445dcb363045df3835c282\",\"e9554ad76221571d198d1d81ff155ed1eced1d7fc050b017ec6e436695b90b30\",\"76e528dcfa10311e7283273938891b404385e129590939fd24126cea9f111eee\",\"45e2f260b8c9c84f58e6cd211f36d30e85761e74d558c091e787ba582b68c9c6\",\"928d391ec511d91d612c171767e66a567e56e264554dbb6b8ebec2e38b2cbbc5\",\"1b353b1db1d9820a948f8da5cf1fa2d7199cec43bd78dc76f115389a9ca74b96\",\"152d874dffafe92d8028ed8520bacce41afd525af1151a3f40c949ff6a85b5e4\",\"55cec54cb4d2ff0388cb4847fbd6ffe5de73b8c4a997ce4075ac86cba4b01d19\",\"b7dffa08f5a135f522d9a33ede274a905c6ba13481567f1de0b47f3aab2a0694\",\"8e62ee182375cd36afcb378d6de51c9958754e4c7eb1b5f2915ed17e61c6310f\",\"f4cd1b54d4ad4b1ae1241be2725c20899d7ad98c9dc9e20a008e12a6c55358f7\",\"7caec9494bcd27768bc4a870f4eb4a2c5878cd3e0d6563da7ea3a14bb4b32b49\",\"6deb0bb40a6ae53f420b21291395736a7402fa99d06f9607ab274f9ec7597768\",\"5f68b37d169a564067913d4095b73e6e877d677a6ec3b7fe15b9fa2c934c6bd7\",\"2a7173545438e5a5b9f3d03c94c991fb8118c3edb8098df2a6dee4d72e086e97\",\"6c6c058548725188b555d2dd649c944b1e77f1dc8411758a9e2b36378dbcb35e\",\"e38f5558526b6ff588ecea34cd9779e2556cf6016bd13c7c0c1d78cf60d2ec1c\",\"2833c3a711ecb816fb38a140a794885cac7bb14ee2f3415f291a76cdb97376c4\",\"ebc7eb87f43f8a8317e01f6574c30b0b05485fb9334bf2f775723efacf910427\",\"9952fb0262d80ddbe13e2b6cf0ac51243b912121ea7d7f7769508b6c2713f8bb\",\"7bf58826fb7afc780f7acb222ffc3d5c5ae38a58f30676b90ab54368da7b06ec\",\"2317f79d2dcc65a62cdabcf2489abacd02275d6435672b18284b03cabade58ff\",\"1d9968e74a78217b26140f31c6ca107e35d9aeb46c5c04de216077afaf9a23b5\",\"10f1829129b3155ae9b397b02b4155b75b1389f4fd845632448795bda0365912\",\"33d5463594caa38c77d61905d4c1d85b32661b7a69096e15f40e1527099f1652\",\"5c7b84a983d64b949fd09993b5a4b47cb3d935e10a46c1ce2832de18e7fd477f\",\"d44ca63b06926965d184ecbc6e2f9f8ad76859f56cf47b24acf3dcc0e92b5d41\",\"db8fd27caac43d78b35e9752767b1375f63a1506a09dbcc04f13018725810292\",\"747ed7920176386decd56f4ed9a938b306c7989140364aa1579f5e5ba2308b43\",\"0ef90f1fca4e7341916f90ba4621e5aff0092d2a7b2a2e82151601058d38864d\",\"79314284a002aa32df7f5cac93ac069e4b33a8acb2f8fa790de8f39876a297d6\",\"6ea8cacff405bed4e3259fd3bcaf98fa82fbb6df5302622ca6f89209ba023727\",\"2564a88debc520c33a1e84ae1bba8df118c7060d9c5037410da2cca820aab6bd\",\"927e49d38f78c78a909081f6977112bdac565510b4cb62ad798ca6a6f3703f91\",\"ced58aeb79bfbff80b2677f0f9014be4c83055ab708d0931aafd03957fbadfe8\",\"ea251bc8dedc5e6401e632e9a06b226d46b29197d7e9dfc881500c8597816361\",\"a1f25ed944418365ffb385db4961e94d865294e435d8b3f00607ca6f8180552d\",\"eca732608c0169ec94d077526334c4dc4d7aa329304d8ba5d9c83ed71b939302\",\"c6749ac62ebe09e0c75ccdb2259c9d292b8915729807a409df4a20a06672236b\",\"1f6e504a3ed1ebfcdd9626d18aea3671fd1dcd4d6a38649f2eb87491a7f80bf3\",\"aa5fda7b4a5a460df6cb93e0b46d731c2b4e0bd87466d0d1fb79ad2645cd97bc\",\"e08d2a5a858d07a6997ef8a8fad9c5fd31dcb1be299be3db56f68d8ceaa0e421\",\"2daf9b9332c7450c9ddaf1d8397b3c7ba300768ef74445e8ebd9d02e2bc73d78\",\"94b0655ce8d726a597995949a92190e91f5eb6cf457ff6c00ae548b477893365\",\"e6c31c55394426732dc6aa7e0a4a8e99a9aab5e780fd6c988a10222b329aadb3\",\"1ff6e2a216ce104a3425a7e9e7e3800d226155c6e9551dfd78bee35b397d22dd\",\"7dc77d333e3fddd2955db52f5e6c111856f758e466f840cf7519c9dfcbc6a30c\",\"e232d916712e63d0d52e8045be3b602a1f737831ed063856a4eaca70786dd9c6\",\"dc1d8bb2e57e187fe6fce79bff62239e99873469c4abddcdc7b0c02bc087aed2\",\"9b23fe729d8cc794caf9c9a04a53dd1d48843d66e250e807ce956181874d859c\",\"ff3eaf79095dc21d8e0fde15f6da711f4a2e4dd336fb27b356625b8e96e30fbf\",\"171f86474253c37a9ae1610d7bb1958a1cd5c1eab7ec3cc4ef5432207033d435\",\"0aaa99c30a40048fa16c2fcf0490bed9b9c3fd6a59d0550f95c17df36031b371\",\"be7132cb13a5b1cca793ebc436db547a4b544eb600e723a87190329752d8ea72\",\"8738982fe29b72682a2e9226fbac3ecaf8b154cbeb99930886a1049d912d0543\",\"d721a17c91a9f9a57a77d5081d0992ea289a75f9c400305b64e4b2ccdbd740a6\",\"9ddd8ecff76a02a8de5f5202974988079dba1f36d726a0354b167ac9d8a12e46\",\"d0bfb69d0083d51bad56f38061de6f6557ef5e234a73f2248d807bcddbeb4ef2\",\"d911c11a72ed0273d428f556f4cf8217dfbdff6c7010b1baf3fe9ce2926e3b68\",\"7037d26228dfb41fe3185442f96639a84fb8bf6868c44a8cfbdffbf0d5d102b6\",\"43eaf82e3f1744440ef703258b878d956b6c7d8739c5cada7108b617f105d0a1\",\"41510b0a836ad5d3329fc7452f61cb3181455023fa4a81a2b4cf2593d96c8727\",\"7c2fe3ca1665ffc5bcd48a675f1a958fa1116f8679b01a3312a27eb62006b262\",\"109f9c45883be5043940c88c1e82eafda076f936a4f8e5728e12ed5b51c4bd42\",\"168b39b43d731877130be9b8506ab0d868ea4f9e329077930a20829e480060db\",\"4dffcb242888c6ceb38b1c67e3a3d2d5b23881ba304ec9c3e4ed43d2b8cae617\",\"3171e6209490a8714868b4729ba4089b95ef5d9590827ccbbf344e2725eb78f4\",\"a932dec74b875b050fddc36a9d733eaef80bd6e81af0f73b489e684f84a70934\",\"4b2b48b3cb5b1f9534c2915e7d621e3358ed3a1c795059edc1e7ee6332602326\",\"eb06ae9730355a107671db594f960c42d6025332762c9d5cc18a389760030730\",\"f18aca8c93a9b653f88e83f0cb4d6d4ae0881e67bb06dfb725980570e5ca709d\",\"6828476e465c28f244a320bb57aa866f42fa05b1d5e527506f37652f3c2d3ece\",\"55f8724a48b6979693eec0e2c0a42fb7015ad6c5f60b8a55f065ba01d09759bb\",\"541d45f0b8343917d3911153ab7db4e47c9415ce1f341d96d941e99767a56df3\",\"a5eabb9fb7de9d322c7f78448649e54f66d4407fe398f6a3b3a6ca6da2c88777\",\"1a12aa9e1943010d750a53a883d07187c5623f44c242c63292e5671ee133de18\",\"5da97221af9a7fc56a90ca709a1bfcdb0cb9878e875a6f112ffcf97f2e8b513e\",\"9f5502d4ddb9c9973aece8d9a7f1d09a2f6322d1bc61995a9ee1ca9e94fe4311\",\"6f7dbf468019c6e95698adcf580428acddab35b2f9867786ca9873303738ed66\",\"1fe89a805618bfa1d68dcea1b68b5dcae4bac08b619b749e4f8586e20456211a\",\"76d198087a07beacd1d4526bad64420b5e3f2923d9fabe9121b48a27ea98d873\",\"d08acd643c8db20559bdce86bd762e63b187d3c9fe78cb614e9573de5da60917\",\"6c62f56724e4fce710976f6f635bd6731c2221724af60f46c7daf0fddfcf920b\",\"639d2520cc9f19c90ad8715cd4509fe3c778ac675f0dc207eebd7f741d06fe61\",\"4f821c41694aaa29c6bf7e2108b8cf35c5497d7b43d444680f7378ca2bc78982\",\"67446571251adc81ef3cb252da01a60013ae0c887629b0a195dd43592cee9ddd\",\"e43a3ba80eb5bdf57f5bf559fa6908898c4c47a9f2edbaf2b0f51d0ca684e4fa\",\"1daa8d0079212d43b07a132032afa443734ed83b82780c98c96013362b75d149\",\"cc65f5f69b81a80cf965e27bb671d9612507355a2b87309109988eb634234590\",\"c19bb8074435917aad5b86d49cfdf7d69a543f625da9b592f1bfb1d4ab773125\",\"b03d0cf834864af3f7c9a26edef1fbcca46e8fdc3ff88f9ea372f0b9787daa5d\",\"ecd6b8350a57e33c18e0e9138ff452171b4831709c65ee5a966df2cb364577ae\",\"f1f43ecdb485e11752dbb6e0480a6c062bda460a1c307d044b649fff62a1c356\",\"83a3bc7e55bd3c0306b0922ee9f4f2415c151c22cad7c98dfcc882d86d8e1fe6\",\"ebe0fc0c2405c5a118ca982a6dcf45b2637ce965d52efa46e2d0d114638dd33e\",\"62586c202e1acef9ab8406a6a7dc446003821415c140337da3f7fe4d14bf2d16\",\"cde8f8ea7927ba60b0ff188d05c81a84265115cd9b8d898368c4158d4e00f2a0\",\"f1ba28c98bca1be72b310d962fc939671a013ab0094a6a89cbb3386c78f96213\",\"f3e640a411af998b17e2917d3f9f6d613883f005bb5e308ce50ab607290f03e2\",\"ae686c1bcc60430e6524149c39846f30d99e6a60ba3d5c315684abacb4df1079\",\"8d4e9f75ccc83ec152f2797c7bf35b5209014712b4f8a1d7ff568c1a5b78789f\",\"60b2a711d25738483cdfa8cd90648f4d3a415b29e862d711bd7e4924ef10aa60\",\"eee7b4e23f99cd97194092c4591a4e3ce6b8463aebe58df8145eb87594916d44\",\"8b5b70ff1d890abc4507a834c89c8b275468c03abcd2d1e9cc7698c7b5452a53\",\"606d2c29efa71f25d42648b764d9f5ad0694482ff104ff913c5b6a7d506fa0ce\",\"50f4761a637726ff228cd28c1e08c35d53b08b2f33bfcb04aa18146e9df71b17\",\"ca5b4d58020ad9aa5ddcdab3da5825c8cbad1e6cf98a44a1018eee1f4efb8959\",\"80c3769e5b5107bb009c671d766ef4b8e2ab15b7bceb0472fc90560a1ca5f7c6\",\"10ddef1e38102473bc574cfcfd25c2230e7418b0f79c2090aa5829bf4a3c7947\",\"e2f7369c41eb636e60830021c2c4671921f186f6837e116a95f76024b43c204b\",\"3479327f320409a2a5890bbdb5d308a53d27a295dfb96053470297a42d827a48\",\"ddc8c47612d1cac0f9e006ac58780ec1963bb97e672fc1ec69f54ab9d3b315c6\",\"70ad477af0d05f4783e1065a84637abc1b48e6efa83bc08ad472dfb6ac8c60a7\",\"f634efda161549d4427ede90e9d361a159a620641b2f9524b6b108728ddb56c6\",\"b6a1d6cc88716228f1f9beceb49650e25b8db4e961b5a4b540de2776ed4a718e\",\"9ba0fdfde3bbe93f60647e9d112568dcce5f7e284b8f893e09aa87333184575c\",\"93c8517064cf15b57c274717a6e1f02c21b8427c835c316de80ab17578f80f4a\",\"327088fb43f9d6ea987224301f7826748fe6aed98f004066b91b79ac83f1b8f7\",\"3f718ef8f99ff8d3102ee10edfeb36f8232ce69ad94a81c27c57cf099ebec324\",\"8724d85c3a67cf9d0a8aaf14dce7983ee0f099e83e299d8129e2e8a267792abd\",\"bcc5bfff210e20f911e306f82ca52ea1720f343330a800e1ba7ecd275a84809e\",\"d5419b703582a468c2f5340dbc3bdd11b8cf231116338ca918bb333d710757e0\",\"49e1ec4a5051718f95de43f15127d3b0ba89179f7d51a6c5be3eab40aae3c024\",\"1c4d13c18a6a16490cc5fcd8427f3e475358c97a7786ddb38c11c499c17f0946\",\"88d7aa8302a8ba9ba72911c1d5dcd02fbfd44c2e5cce7ff1463fd98efe31f72c\",\"f5209df863f204c95912c4a95bffcc1fabb2403e3be21fcadc4acac2df568100\",\"d2e4b1f833e3f2d459030ef0bdb9f0875c83c8d8025111ec38b8d9d7f984ac6f\",\"578499e4917cc44481f959f043b5e195c171a7df0ccab390c94037703850bceb\",\"ff55b54539b3c261eb30ca2c31c3e536661a38b3323f8d5bad348dd736975e28\",\"ff155289034f8ab75b08ca2b20a2ac3b9a870f7a68f6336844576746d97ddf5e\",\"0b2da225962346c532f9ca009e1ac511a8fbc8fb7cf29e242b4d8253867454d4\",\"473044128da44ade74aacebb41f4180bd40f5756b112e9192fba7424f8d7c695\",\"8bc8d479ca2dc534da7e9db1d81d03456bbf4d11ed2b928a3b0fab2eeda69b32\",\"f493b9593f314f1c7c628eb6e0398a827f6e13528057cc71d15ddf22ebe363a2\",\"ca97345e375a9c2556c0236ddb4badc043e62bc4feec201a57bf4be5ac272e3f\",\"bd9090f72841c174c00d7cf4618bc552501d2a2f2a05cb05d642f54a78cf2407\",\"4acf8a9dbfb9bf6fe13cbc0dcd881e4992d495e40ea399c8a0145512b5d17197\",\"924dd19f8bd86eda6166caa8bb5de8b920100307948d4f4508add5ed835d8fb3\",\"1e65ed187ce29cd0b01b8616ee4ce3a1a4a731b1b9cc10f10a442e894c1e4bee\",\"d935bd1cac77b4aa7f08ecfc7ccbaad8ec73352ccb87b69d2e545f508129c8c3\",\"e56fd0aaa384fcc15a8d612a52f0841396e440188ce6c8b747bd1de5c1ab35f2\",\"f1016c75e454b87525d365e64d31e7d0f0347c99274a1e39cfc621b09b38bda8\"],\"transition\":{\"place\":418,\"link\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"at\":\"2026-12-11T22:10:00.25Z\"}}"
+    },
+    {
+      "name": "a transition with no commit time",
+      "value": "{\"v\":1,\"state\":\"committed\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"start\":1186,\"floor_unknown\":false,\"topics\":[\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904\",\"db6773fdf799a13c80fa7a204157a3b71249c0ad4662ae79315f58db9749d44c\"],\"transition\":{\"place\":418,\"link\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"}}"
+    },
+    {
+      "name": "a transition link in upper case",
+      "value": "{\"v\":1,\"state\":\"committed\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"start\":1186,\"floor_unknown\":false,\"topics\":[\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904\",\"db6773fdf799a13c80fa7a204157a3b71249c0ad4662ae79315f58db9749d44c\"],\"transition\":{\"place\":418,\"link\":\"9F86D081884C7D659A2FEAA0C55AD015A3BF4F1B2B0B822CD15D6C15B0F00A08\",\"at\":\"2026-12-11T22:10:00.25Z\"}}"
+    },
+    {
+      "name": "a transition that names its link and time by other names",
+      "value": "{\"v\":1,\"state\":\"committed\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"start\":1186,\"floor_unknown\":false,\"topics\":[\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904\",\"db6773fdf799a13c80fa7a204157a3b71249c0ad4662ae79315f58db9749d44c\"],\"transition\":{\"place\":418,\"digest\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"committed_at\":\"2026-12-11T22:10:00.25Z\"}}"
+    },
+    {
+      "name": "an unknown state",
+      "value": "{\"v\":1,\"state\":\"moving\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"}}"
+    },
+    {
+      "name": "an unknown version",
+      "value": "{\"v\":2,\"state\":\"prepared\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"}}"
+    },
+    {
+      "name": "a version named protocol",
+      "value": "{\"protocol\":1,\"state\":\"prepared\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"}}"
+    },
+    {
+      "name": "a transfer id of 64 bits",
+      "value": "{\"v\":1,\"state\":\"prepared\",\"transfer\":\"0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"}}"
+    },
+    {
+      "name": "a transfer id in upper case",
+      "value": "{\"v\":1,\"state\":\"prepared\",\"transfer\":\"0123456789ABCDEF0123456789ABCDEF\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"}}"
+    },
+    {
+      "name": "no source stream",
+      "value": "{\"v\":1,\"state\":\"prepared\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"}}"
+    },
+    {
+      "name": "a source stream named in full rather than by its digest",
+      "value": "{\"v\":1,\"state\":\"prepared\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"n7Kd2pQwZr9xLmTa\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"}}"
+    },
+    {
+      "name": "a profile version named in full rather than by its digest",
+      "value": "{\"v\":1,\"state\":\"prepared\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"2026-12-01\"}}"
+    },
+    {
+      "name": "a profile of neither legacy nor native",
+      "value": "{\"v\":1,\"state\":\"prepared\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"cipher\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"}}"
+    },
+    {
+      "name": "a profile with no version",
+      "value": "{\"v\":1,\"state\":\"prepared\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\"}}"
+    },
+    {
+      "name": "a profile named by a string alone",
+      "value": "{\"v\":1,\"state\":\"prepared\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":\"native\"}"
+    },
+    {
+      "name": "a session id holding a project token",
+      "value": "{\"v\":1,\"state\":\"prepared\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"INFRA.ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"}}"
+    },
+    {
+      "name": "a session id one byte past the native session-id bound",
+      "value": "{\"v\":1,\"state\":\"prepared\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"}}"
+    },
+    {
+      "name": "an unknown field",
+      "value": "{\"v\":1,\"state\":\"prepared\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"followed\":[]}"
+    },
+    {
+      "name": "a start written 1.186e3",
+      "value": "{\"v\":1,\"state\":\"committed\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"start\":1.186e3,\"floor_unknown\":false,\"topics\":[\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904\",\"db6773fdf799a13c80fa7a204157a3b71249c0ad4662ae79315f58db9749d44c\"],\"transition\":{\"place\":418,\"link\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"at\":\"2026-12-11T22:10:00.25Z\"}}"
+    },
+    {
+      "name": "a transition place written 418.0",
+      "value": "{\"v\":1,\"state\":\"committed\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"start\":1186,\"floor_unknown\":false,\"topics\":[\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904\",\"db6773fdf799a13c80fa7a204157a3b71249c0ad4662ae79315f58db9749d44c\"],\"transition\":{\"place\":418.0,\"link\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"at\":\"2026-12-11T22:10:00.25Z\"}}"
+    },
+    {
+      "name": "a role-side cut holding a space",
+      "value": "{\"v\":1,\"state\":\"open\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"start\":1186,\"floor_unknown\":false,\"topics\":[\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904\",\"db6773fdf799a13c80fa7a204157a3b71249c0ad4662ae79315f58db9749d44c\"],\"transition\":{\"place\":418,\"link\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"at\":\"2026-12-11T22:10:00.25Z\"},\"role_cut\":\"role cut\"}"
+    },
+    {
+      "name": "a role-side cut one byte past its bound",
+      "value": "{\"v\":1,\"state\":\"open\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"start\":1186,\"floor_unknown\":false,\"topics\":[\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904\",\"db6773fdf799a13c80fa7a204157a3b71249c0ad4662ae79315f58db9749d44c\"],\"transition\":{\"place\":418,\"link\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"at\":\"2026-12-11T22:10:00.25Z\"},\"role_cut\":\"ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"}"
+    },
+    {
+      "name": "a role-side cut holding an escaped lone surrogate",
+      "value": "{\"v\":1,\"state\":\"open\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_a\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"},\"start\":1186,\"floor_unknown\":false,\"topics\":[\"48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4\",\"bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904\",\"db6773fdf799a13c80fa7a204157a3b71249c0ad4662ae79315f58db9749d44c\"],\"transition\":{\"place\":418,\"link\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\",\"at\":\"2026-12-11T22:10:00.25Z\"},\"role_cut\":\"\\ud800\"}"
+    },
+    {
+      "name": "a session id holding an encoded surrogate",
+      "value": "{\"v\":1,\"state\":\"prepared\",\"transfer\":\"0123456789abcdef0123456789abcdef\",\"session\":\"ses_SPLICE\",\"source_stream\":\"2c3596b84cfb3598b099f13dc35ff7b798617747dbf10c6cf10d571bd0eac8c6\",\"profile\":{\"name\":\"native\",\"version\":\"50282632e318d12a748762e16b408ef6de64b4e3c2f987ac1e247a27c9314de7\"}}",
+      "splice": { "at": "SPLICE", "bytes": [237, 160, 128] },
+      "reason": "not UTF-8"
+    }
+  ],
+  "reasons": [
+    {
+      "reason": "envoy-transfer:0123456789abcdef0123456789abcdef",
+      "transfer_id": "0123456789abcdef0123456789abcdef"
+    },
+    {
+      "reason": "envoy-transfer:0123456789ABCDEF0123456789abcdef",
+      "transfer_id": null
+    },
+    {
+      "reason": "envoy-transfer:0123456789abcdef",
+      "transfer_id": null
+    },
+    {
+      "reason": "envoy-transfer:0123456789abcdef0123456789abcdef0",
+      "transfer_id": null
+    },
+    {
+      "reason": "envoy-transfer:",
+      "transfer_id": null
+    },
+    {
+      "reason": "0123456789abcdef0123456789abcdef",
+      "transfer_id": null
+    },
+    {
+      "reason": "move back after a missed retirement deadline",
+      "transfer_id": null
+    }
+  ],
+  "topic_keys": [
+    {
+      "name": "a session id of one byte",
+      "sid": "s",
+      "transfer": "0123456789abcdef0123456789abcdef",
+      "subject": "notifications.agent.INFRA.ses_a",
+      "topic": "48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4",
+      "tkey": "028121eb5ec9c97fe63ba3dbc10bc43cfc141efc01f699176f9a4b3ac8f2ed50",
+      "key": "t.028121eb5ec9c97fe63ba3dbc10bc43cfc141efc01f699176f9a4b3ac8f2ed50.48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4",
+      "key_subject": "$KV.envoy_transfers.t.028121eb5ec9c97fe63ba3dbc10bc43cfc141efc01f699176f9a4b3ac8f2ed50.48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4"
+    },
+    {
+      "name": "a session id of 254 bytes, past the legacy path's bound",
+      "sid": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+      "transfer": "0123456789abcdef0123456789abcdef",
+      "subject": "notifications.agent.INFRA.ses_a",
+      "topic": "48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4",
+      "tkey": "5c2993990ca43b91165cd0b9a04e26044ae6107c6a9fa1c505ecd5845b201c79",
+      "key": "t.5c2993990ca43b91165cd0b9a04e26044ae6107c6a9fa1c505ecd5845b201c79.48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4",
+      "key_subject": "$KV.envoy_transfers.t.5c2993990ca43b91165cd0b9a04e26044ae6107c6a9fa1c505ecd5845b201c79.48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4"
+    },
+    {
+      "name": "a session id at the native session-id bound",
+      "sid": "sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+      "transfer": "0123456789abcdef0123456789abcdef",
+      "subject": "notifications.agent.INFRA.ses_a",
+      "topic": "48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4",
+      "tkey": "06904c10f60e9acaa8e87aac37ad1ca7826417b6879b05e9f05439682a8241fa",
+      "key": "t.06904c10f60e9acaa8e87aac37ad1ca7826417b6879b05e9f05439682a8241fa.48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4",
+      "key_subject": "$KV.envoy_transfers.t.06904c10f60e9acaa8e87aac37ad1ca7826417b6879b05e9f05439682a8241fa.48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4"
+    },
+    {
+      "name": "a second subject of the same transfer",
+      "sid": "s",
+      "transfer": "0123456789abcdef0123456789abcdef",
+      "subject": "notifications.dispatch.issue.INFRA.INFRA-12.>",
+      "topic": "bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904",
+      "tkey": "028121eb5ec9c97fe63ba3dbc10bc43cfc141efc01f699176f9a4b3ac8f2ed50",
+      "key": "t.028121eb5ec9c97fe63ba3dbc10bc43cfc141efc01f699176f9a4b3ac8f2ed50.bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904",
+      "key_subject": "$KV.envoy_transfers.t.028121eb5ec9c97fe63ba3dbc10bc43cfc141efc01f699176f9a4b3ac8f2ed50.bac50ab05f8ec0371f4944cde70eb8b1a97236501e8f0013d95103a49e3fe904"
+    },
+    {
+      "name": "a second transfer of the same session",
+      "sid": "s",
+      "transfer": "fedcba9876543210fedcba9876543210",
+      "subject": "notifications.agent.INFRA.ses_a",
+      "topic": "48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4",
+      "tkey": "f75c1f7090b72c2fd7d274b4c0e06d842b597b8dced847aaf421482b0b604f46",
+      "key": "t.f75c1f7090b72c2fd7d274b4c0e06d842b597b8dced847aaf421482b0b604f46.48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4",
+      "key_subject": "$KV.envoy_transfers.t.f75c1f7090b72c2fd7d274b4c0e06d842b597b8dced847aaf421482b0b604f46.48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4"
+    },
+    {
+      "name": "a subject of SUBJECT_MAX_BYTES bytes",
+      "sid": "ses_a",
+      "transfer": "0123456789abcdef0123456789abcdef",
+      "subject": "notifications.team.ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "topic": "2bc7e3b71c7d90cfc14c8d3d37dfbf2d9cc966f9784c923de631c20842ec5d64",
+      "tkey": "d446fc616d0286f475cc81cb9e3c2178d06aedc7f922b4d70959f870759a8f82",
+      "key": "t.d446fc616d0286f475cc81cb9e3c2178d06aedc7f922b4d70959f870759a8f82.2bc7e3b71c7d90cfc14c8d3d37dfbf2d9cc966f9784c923de631c20842ec5d64",
+      "key_subject": "$KV.envoy_transfers.t.d446fc616d0286f475cc81cb9e3c2178d06aedc7f922b4d70959f870759a8f82.2bc7e3b71c7d90cfc14c8d3d37dfbf2d9cc966f9784c923de631c20842ec5d64"
+    }
+  ],
+  "topic_key_refused": [
+    {
+      "name": "a session id one byte past the native session-id bound",
+      "sid": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+      "transfer": "0123456789abcdef0123456789abcdef",
+      "topic": "48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4"
+    },
+    {
+      "name": "an empty session id",
+      "sid": "",
+      "transfer": "0123456789abcdef0123456789abcdef",
+      "topic": "48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4"
+    },
+    {
+      "name": "a session id holding a project token",
+      "sid": "INFRA.ses_a",
+      "transfer": "0123456789abcdef0123456789abcdef",
+      "topic": "48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4"
+    },
+    {
+      "name": "a transfer id in upper case",
+      "sid": "ses_a",
+      "transfer": "0123456789ABCDEF0123456789ABCDEF",
+      "topic": "48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4"
+    },
+    {
+      "name": "a transfer id of 64 bits",
+      "sid": "ses_a",
+      "transfer": "0123456789abcdef",
+      "topic": "48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4"
+    },
+    {
+      "name": "a followed subject in place of its topic digest",
+      "sid": "ses_a",
+      "transfer": "0123456789abcdef0123456789abcdef",
+      "topic": "notifications.agent.INFRA.ses_a"
+    },
+    {
+      "name": "a topic digest in upper case",
+      "sid": "ses_a",
+      "transfer": "0123456789abcdef0123456789abcdef",
+      "topic": "48B7B60F2C57B483E76F0ED2C24FA1D5E0A3DF03F6D8AFB329BC46611E31D6B4"
+    }
+  ],
+  "topic_value_refused": [
+    {
+      "name": "a subject whose topic digest is another topic's",
+      "topic": "48b7b60f2c57b483e76f0ed2c24fa1d5e0a3df03f6d8afb329bc46611e31d6b4",
+      "value": "notifications.dispatch.issue.INFRA.INFRA-12.>"
+    },
+    {
+      "name": "a subject one byte past SUBJECT_MAX_BYTES",
+      "topic": "13bf1d21f12f776389600c98fa8affbaf6e3d11b9307f71904c9b4846a3602c9",
+      "value": "notifications.team.dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    },
+    {
+      "name": "a subject outside notifications.",
+      "topic": "b6129d26d6b793858ae21cc27cdd1d54c0bea44ce5e51d9de76b1704c0d748c9",
+      "value": "envoy.live.session.ses_a"
+    },
+    {
+      "name": "a subject holding a space",
+      "topic": "a0a8b77c3d4cccaa8178be30fbbff64db756407eddd2451c928541d9f3cb9a30",
+      "value": "notifications.team deploys"
+    },
+    {
+      "name": "a subject with an empty token",
+      "topic": "865364c45e775b000abf2ea5979ffa4c7e1eaa9f61f7b0b2732f9edd241380a7",
+      "value": "notifications..deploys"
+    },
+    {
+      "name": "a subject holding a byte that is not UTF-8, whose topic digest is that of the subject with U+FFFD in its place",
+      "topic": "b4a5f0183d3692939892e420b7b9592ef6fd0a52ae0847e57d5ba5c909e8f569",
+      "value": "notifications.agent.INFRA.SPLICE",
+      "splice": { "at": "SPLICE", "bytes": [255] }
+    }
+  ],
+  "transfer_keys": [
+    {
+      "name": "a session id of one byte",
+      "sid": "s",
+      "key": "s",
+      "subject": "$KV.envoy_transfers.s"
+    },
+    {
+      "name": "a session id of 254 bytes, past the legacy path's bound",
+      "sid": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+      "key": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+      "subject": "$KV.envoy_transfers.ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
+    },
+    {
+      "name": "a session id at the native session-id bound",
+      "sid": "sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+      "key": "sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+      "subject": "$KV.envoy_transfers.sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
+    }
+  ],
+  "transfer_key_refused": [
+    {
+      "name": "a session id one byte past the native session-id bound",
+      "sid": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
+    },
+    {
+      "name": "a session id holding a project token",
+      "sid": "INFRA.ses_a"
+    }
+  ]
+}

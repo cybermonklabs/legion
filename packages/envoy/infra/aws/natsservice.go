@@ -20,94 +20,66 @@ import (
 	"github.com/sjawhar/envoy/infra/nats"
 )
 
-// natsServiceType is the component's token. pulumi-go-provider derives the same one from the
-// NatsService type's package and name; NewNatsService registers with the constant so it also runs
-// outside the plugin, where no call carries a token.
 const natsServiceType = "envoy-infra:aws:NatsService"
 
-// nfsPort is the port an EFS mount target serves NFS on.
 const nfsPort = 2049
 
 // NatsServiceArgs are the inputs of an envoy-infra:aws:NatsService. Only the images and the tailnet
 // credentials are required. Every other input names an existing piece or sets a value; left out,
 // the component makes the piece or derives the value from its name (resolve).
 type NatsServiceArgs struct {
-	// The authorization, as core.Authorization takes it; nil runs NATS with no authorization block.
-	// configHeader and configPath belong to it: required with it, and refused without it, since only
-	// its start script writes a configuration.
 	Authorization *AuthorizationArgs `pulumi:"authorization,optional"`
-	ConfigHeader  []string           `pulumi:"configHeader,optional"` // the rendered config's header lines
-	ServerArgs    []string           `pulumi:"serverArgs,optional"`   // unset: defaultNatsServerArgs
-	ConfigPath    *string            `pulumi:"configPath,optional"`   // where the task's shell writes the config
+	ConfigHeader  []string           `pulumi:"configHeader,optional"`
+	ServerArgs    []string           `pulumi:"serverArgs,optional"`
+	ConfigPath    *string            `pulumi:"configPath,optional"`
 
 	NatsImage              string             `pulumi:"natsImage"`
 	TailscaleImage         string             `pulumi:"tailscaleImage"`
 	TailnetHostname        string             `pulumi:"tailnetHostname"`
-	TailnetTags            []string           `pulumi:"tailnetTags"`               // joined with "," into --advertise-tags
-	TailnetClientSecretArn pulumi.StringInput `pulumi:"tailnetClientSecretArn"`    // the sidecar's OAuth client secret
-	TailnetEphemeral       bool               `pulumi:"tailnetEphemeral,optional"` // the auth key's ?ephemeral= value; false unless set
+	TailnetTags            []string           `pulumi:"tailnetTags"`
+	TailnetClientSecretArn pulumi.StringInput `pulumi:"tailnetClientSecretArn"`
+	TailnetEphemeral       bool               `pulumi:"tailnetEphemeral,optional"`
 
-	// Values a consumer feeds from other resources are Inputs: a remote component's construct
-	// refuses a plain field whose input carries a dependency (Pulumi SDK v3.265.0
-	// go/pulumi/provider.go:765-766), and infer marks a plain field `plain` in the schema.
-	// subnetIds is a slice, so the component knows how many mount targets to register: subnet i's
-	// are <N>-efs-mt-<i> and <N>-tsnet-efs-mt-<i>, so a consumer adopting an existing deployment
-	// passes its subnets in their original order. vpcId and subnetIds come together or not at all;
-	// without them the component makes its own network (newNetwork).
-	Region          string               `pulumi:"region,optional"` // the containers' awslogs-region; unset: the aws provider's
-	VpcId           pulumi.StringInput   `pulumi:"vpcId,optional"`
-	SubnetIds       []pulumi.StringInput `pulumi:"subnetIds,optional"`
-	SecurityGroupId pulumi.StringInput   `pulumi:"securityGroupId,optional"` // the NATS task's group; unset: <N>-sg
-	// Sources for a made task group; its VPC CIDR is admitted for a made network or when requested.
-	Clients            []TaskClientArgs   `pulumi:"clients,optional"`
-	IngressCidrBlocks  []string           `pulumi:"ingressCidrBlocks,optional"`
-	IngressFromVpcCidr bool               `pulumi:"ingressFromVpcCidr,optional"`
-	ClusterArn         pulumi.StringInput `pulumi:"clusterArn,optional"`
-	ExecutionRoleArn   pulumi.StringInput `pulumi:"executionRoleArn,optional"`
-	TaskRoleArn        pulumi.StringInput `pulumi:"taskRoleArn,optional"`
-	// What every role the component makes takes: a permissions boundary, an IAM path ("/" unset)
-	// and a prefix of its physical name (unset, Pulumi names it from its logical name). Each is
-	// refused while the component makes no role.
-	PermissionsBoundaryArn pulumi.StringInput `pulumi:"permissionsBoundaryArn,optional"`
-	IamPath                string             `pulumi:"iamPath,optional"`
-	NamePrefix             string             `pulumi:"namePrefix,optional"`
+	Region                 string               `pulumi:"region,optional"`
+	VpcId                  pulumi.StringInput   `pulumi:"vpcId,optional"`
+	SubnetIds              []pulumi.StringInput `pulumi:"subnetIds,optional"`
+	SecurityGroupId        pulumi.StringInput   `pulumi:"securityGroupId,optional"`
+	Clients                []TaskClientArgs     `pulumi:"clients,optional"`
+	IngressCidrBlocks      []string             `pulumi:"ingressCidrBlocks,optional"`
+	IngressFromVpcCidr     bool                 `pulumi:"ingressFromVpcCidr,optional"`
+	ClusterArn             pulumi.StringInput   `pulumi:"clusterArn,optional"`
+	ExecutionRoleArn       pulumi.StringInput   `pulumi:"executionRoleArn,optional"`
+	TaskRoleArn            pulumi.StringInput   `pulumi:"taskRoleArn,optional"`
+	PermissionsBoundaryArn pulumi.StringInput   `pulumi:"permissionsBoundaryArn,optional"`
+	IamPath                string               `pulumi:"iamPath,optional"`
+	NamePrefix             string               `pulumi:"namePrefix,optional"`
 
-	// The private DNS namespace, both or neither; unset, the component makes <N>.internal.
 	CloudMapNamespaceId        pulumi.StringInput `pulumi:"cloudMapNamespaceId,optional"`
 	CloudMapNamespaceName      pulumi.StringInput `pulumi:"cloudMapNamespaceName,optional"`
-	CloudMapServiceName        string             `pulumi:"cloudMapServiceName,optional"`        // the DNS name; unset: <N>
-	CloudMapServiceLogicalName string             `pulumi:"cloudMapServiceLogicalName,optional"` // the child's Pulumi name; unset: <N>-cloudmap
+	CloudMapServiceName        string             `pulumi:"cloudMapServiceName,optional"`
+	CloudMapServiceLogicalName string             `pulumi:"cloudMapServiceLogicalName,optional"`
 
-	Family           string `pulumi:"family,optional"`       // unset: <N>
-	LogGroupName     string `pulumi:"logGroupName,optional"` // unset: /ecs/<N>
+	Family           string `pulumi:"family,optional"`
+	LogGroupName     string `pulumi:"logGroupName,optional"`
 	LogRetentionDays *int   `pulumi:"logRetentionDays,optional"`
 	Cpu              string `pulumi:"cpu,optional"`
 	Memory           string `pulumi:"memory,optional"`
 	PlatformVersion  string `pulumi:"platformVersion,optional"`
-	// EcsExec enables ECS Exec and its task-role policy.
-	EcsExec bool `pulumi:"ecsExec,optional"`
+	EcsExec          bool   `pulumi:"ecsExec,optional"`
 
-	BaseTags        map[string]string `pulumi:"baseTags,optional"`        // the component adds `service` per child
-	MetricNamespace string            `pulumi:"metricNamespace,optional"` // unset: Envoy/<N>
-	// The four log metric filters are named <prefix>-route-disconnect-filter,
-	// <prefix>-slow-consumer-filter, <prefix>-jetstream-error-filter and <prefix>-auth-error-filter.
-	MetricFilterLogicalNamePrefix string `pulumi:"metricFilterLogicalNamePrefix,optional"` // unset: <N>
-	WaitForSteadyState            *bool  `pulumi:"waitForSteadyState,optional"`            // unset leaves the service's input unset
-	// Each child takes over the root-level resource of its own name and type:
-	// pulumi.Alias{NoParent: true}.
-	Adopt bool `pulumi:"adopt,optional"`
+	BaseTags                      map[string]string `pulumi:"baseTags,optional"`
+	MetricNamespace               string            `pulumi:"metricNamespace,optional"`
+	MetricFilterLogicalNamePrefix string            `pulumi:"metricFilterLogicalNamePrefix,optional"`
+	WaitForSteadyState            *bool             `pulumi:"waitForSteadyState,optional"`
+	Adopt                         bool              `pulumi:"adopt,optional"`
 }
 
 // AuthorizationArgs mirror core.Authorization field for field.
 type AuthorizationArgs struct {
-	Users      []UserArgs `pulumi:"users"`
-	NoAuthUser string     `pulumi:"noAuthUser,optional"` // the name of a keyed user without a seed
-	// The auth service's callout, which admits every client that is not one of users; unset, the
-	// server renders exactly what it rendered before callouts existed.
-	Callout *nats.AuthCalloutArgs `pulumi:"callout,optional"`
-	// The deployment may make a Dispatch project private (R12 of dispatch://INFRA-3862): it needs
-	// callout, and no user but callout.serviceUser.
-	PrivateProjects bool `pulumi:"privateProjects,optional"`
+	Users           []UserArgs            `pulumi:"users"`
+	NoAuthUser      string                `pulumi:"noAuthUser,optional"`
+	Callout         *nats.AuthCalloutArgs `pulumi:"callout,optional"`
+	PrivateProjects bool                  `pulumi:"privateProjects,optional"`
 }
 
 // Annotate names the type aws:Authorization in the schema: generated SDKs append Args to an object
@@ -117,21 +89,23 @@ func (a *AuthorizationArgs) Annotate(an infer.Annotator) { an.SetToken("aws", "A
 // UserArgs mirror core.User field for field. Its rules are nats:Rules, the type every NATS
 // component shares.
 type UserArgs struct {
-	Name      string          `pulumi:"name"`
-	NKey      string          `pulumi:"nkey,optional"` // the user public key; unset for a pending user, which is never rendered
-	Publish   *nats.RulesArgs `pulumi:"publish,optional"`
-	Subscribe *nats.RulesArgs `pulumi:"subscribe,optional"`
-	HasSeed   bool            `pulumi:"hasSeed,optional"` // the consumer stores a seed for this user
+	Name       string          `pulumi:"name"`
+	NKey       string          `pulumi:"nkey,optional"`
+	Publish    *nats.RulesArgs `pulumi:"publish,optional"`
+	Subscribe  *nats.RulesArgs `pulumi:"subscribe,optional"`
+	HasSeed    bool            `pulumi:"hasSeed,optional"`
+	ClickHouse bool            `pulumi:"clickHouse,optional"`
 }
 
 // Annotate names the type aws:User in the schema, for the reason AuthorizationArgs's Annotate gives.
 func (u *UserArgs) Annotate(an infer.Annotator) { an.SetToken("aws", "User") }
 
-// core returns the authorization as core.Authorization takes it.
 func (a *AuthorizationArgs) core() *core.Authorization {
 	users := make([]core.User, len(a.Users))
 	for i, u := range a.Users {
-		users[i] = core.User{Name: u.Name, NKey: u.NKey, Publish: u.Publish.Core(), Subscribe: u.Subscribe.Core(), HasSeed: u.HasSeed}
+		users[i] = core.User{
+			Name: u.Name, NKey: u.NKey, Publish: u.Publish.Core(), Subscribe: u.Subscribe.Core(), HasSeed: u.HasSeed, ClickHouse: u.ClickHouse,
+		}
 	}
 	return &core.Authorization{Users: users, NoAuthUser: a.NoAuthUser, Callout: a.Callout.Core(), PrivateProjects: a.PrivateProjects}
 }
@@ -140,14 +114,13 @@ func (a *AuthorizationArgs) core() *core.Authorization {
 // sidecar serving the client port on the tailnet with its state on another, registered in Cloud Map.
 type NatsService struct {
 	pulumi.ResourceState
-	ServiceArn        pulumi.StringOutput `pulumi:"serviceArn"`
-	ServiceName       pulumi.StringOutput `pulumi:"serviceName"`
-	EfsId             pulumi.StringOutput `pulumi:"efsId"` // JetStream's file system
-	LogGroupName      pulumi.StringOutput `pulumi:"logGroupName"`
-	TaskDefinitionArn pulumi.StringOutput `pulumi:"taskDefinitionArn"`
-	InternalUrl       pulumi.StringOutput `pulumi:"internalUrl"` // nats://<cloud map name>.<namespace>:4222
-	MetricNamespace   pulumi.StringOutput `pulumi:"metricNamespace"`
-	// What the service runs on, named or made, so a second component takes the same network.
+	ServiceArn            pulumi.StringOutput      `pulumi:"serviceArn"`
+	ServiceName           pulumi.StringOutput      `pulumi:"serviceName"`
+	EfsId                 pulumi.StringOutput      `pulumi:"efsId"`
+	LogGroupName          pulumi.StringOutput      `pulumi:"logGroupName"`
+	TaskDefinitionArn     pulumi.StringOutput      `pulumi:"taskDefinitionArn"`
+	InternalUrl           pulumi.StringOutput      `pulumi:"internalUrl"`
+	MetricNamespace       pulumi.StringOutput      `pulumi:"metricNamespace"`
 	VpcId                 pulumi.StringOutput      `pulumi:"vpcId"`
 	SubnetIds             pulumi.StringArrayOutput `pulumi:"subnetIds"`
 	SecurityGroupId       pulumi.StringOutput      `pulumi:"securityGroupId"`
@@ -178,6 +151,9 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 	if err := providers.Require(ctx.Context(), natsServiceType, "aws", opts...); err != nil {
 		return nil, err
 	}
+	if err := requirePatchedAWS(ctx.Context(), opts...); err != nil {
+		return nil, fmt.Errorf("%s %s: %w", natsServiceType, name, err)
+	}
 	checked := *args
 	refuseSeedInputs(&checked, natsServiceType+" "+name)
 	args = &checked
@@ -188,7 +164,6 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 	}
 	child := childOptions(comp, args.Adopt)
 	invoke := pulumi.Parent(comp)
-	// Built after refuseSeedInputs, so the boundary a role takes is the checked Input.
 	roles := roleSettings{boundary: args.PermissionsBoundaryArn, path: args.IamPath, namePrefix: args.NamePrefix}
 	tags := func(service string) pulumi.StringMap { return serviceTags(args.BaseTags, service) }
 
@@ -211,7 +186,6 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 	}
 	place := filesystemPlace{vpcId: network.vpcId, subnets: network.subnets, taskGroup: taskGroup}
 
-	// JetStream's store, mounted at /data, owned by the nats image's user (uid and gid 1000).
 	data, err := newFileSystem(ctx, name, "efs", tags(name), place, child, fileSystemShape{
 		groupDescription: "EFS mount targets for NATS JetStream storage",
 		groupTags:        tags(name + "-efs"),
@@ -230,8 +204,6 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 		return nil, err
 	}
 
-	// The sidecar's tailnet state, so its node keeps its identity across tasks. containerboot runs
-	// as root.
 	tsnet, err := newFileSystem(ctx, name, "tsnet-efs", tags(name+"-tsnet"), place, child, fileSystemShape{
 		groupDescription: "EFS mount targets for " + name + " tsnet state",
 		groupTags:        tags(name + "-tsnet-efs"),
@@ -334,13 +306,8 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 				servicediscovery.ServiceDnsConfigDnsRecordArgs{Type: pulumi.String("A"), Ttl: pulumi.Int(10)},
 			},
 		},
-		HealthCheckCustomConfig: servicediscovery.ServiceHealthCheckCustomConfigArgs{
-			//nolint:staticcheck // AWS always uses 1, but the provider sends the custom health check only
-			// when this field is set: without it ECS health stops reaching Cloud Map, and the change
-			// replaces the Cloud Map service of every existing deployment.
-			FailureThreshold: pulumi.Int(1),
-		},
-		Tags: tags(name),
+		HealthCheckCustomConfig: servicediscovery.ServiceHealthCheckCustomConfigArgs{},
+		Tags:                    tags(name),
 	}, child...)
 	if err != nil {
 		return nil, err
@@ -351,8 +318,6 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 		return nil, err
 	}
 
-	// The old task stops before the new one starts: both mount the same JetStream store and
-	// tailnet state, and two at once would corrupt the store and duplicate the tailnet node.
 	serviceArgs := &ecs.ServiceArgs{
 		Cluster:                         cluster,
 		TaskDefinition:                  task.Arn,
@@ -388,8 +353,6 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 		}
 	}
 
-	// Registering replaces every output field with one the engine's answer resolves, so the
-	// outputs are set after it. An ECS service's id is its ARN.
 	comp.ServiceArn = service.ID().ToStringOutput()
 	comp.ServiceName = service.Name
 	comp.EfsId = data.fileSystem.ID().ToStringOutput()
@@ -405,12 +368,8 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 	return comp, nil
 }
 
-// defaultNatsServerArgs are nats-server's arguments when serverArgs is unset: JetStream with its
-// store at /data, where the component mounts the JetStream file system, and the client and
-// monitoring ports the task maps.
 var defaultNatsServerArgs = []string{"--jetstream", "--store_dir", "/data", "--port", "4222", "--http_port", "8222"}
 
-// natsSettings are a NatsService's inputs with each value left out replaced by its default.
 type natsSettings struct {
 	launch                                                         rendering.Launch
 	cloudMapServiceName, cloudMapLogicalName, family, logGroupName string
@@ -418,8 +377,6 @@ type natsSettings struct {
 	logRetentionDays                                               int
 }
 
-// resolve refuses what validate refuses and returns the settings NewNatsService builds from, each
-// name left out derived from name.
 func (args *NatsServiceArgs) resolve(name string) (natsSettings, error) {
 	launch, err := args.validate()
 	if err != nil {
@@ -446,12 +403,6 @@ func (args *NatsServiceArgs) resolve(name string) (natsSettings, error) {
 	}, nil
 }
 
-// validate refuses the inputs NewNatsService cannot build a working service from, each a
-// core.InputError naming its input but those rendering.NatsLaunch returns: a plain input holding a
-// seed (seededPlainInput), configHeader and configPath against authorization, then the
-// authorization, configHeader and serverArgs (through rendering.NatsLaunch), then the network, the
-// namespace, the tailnet tags, the role settings and the tags. It returns the NATS container's
-// launch.
 func (args *NatsServiceArgs) validate() (rendering.Launch, error) {
 	if err := seededPlainInput(*args); err != nil {
 		return rendering.Launch{}, err
@@ -476,7 +427,6 @@ func (args *NatsServiceArgs) validate() (rendering.Launch, error) {
 	if err != nil {
 		return rendering.Launch{}, err
 	}
-	// The file systems' groups are in the task's VPC, so subnets the consumer names come with it.
 	if len(args.SubnetIds) == 0 && (args.VpcId != nil || args.SecurityGroupId != nil) {
 		return rendering.Launch{}, core.InputErrorf("subnetIds", "subnetIds names no subnet: each file system needs a mount target where the task runs")
 	}
@@ -501,42 +451,33 @@ func (args *NatsServiceArgs) validate() (rendering.Launch, error) {
 	return launch, nil
 }
 
-// filesystemPlace is where a file system's mount targets go: the VPC its group is in, one mount
-// target per subnet, and the task's group the NFS rules admit.
 type filesystemPlace struct {
 	vpcId     pulumi.StringOutput
 	subnets   []pulumi.StringInput
 	taskGroup pulumi.StringOutput
 }
 
-// fileSystemShape is what differs between the service's two file systems.
 type fileSystemShape struct {
 	groupDescription string
 	groupTags        pulumi.StringMap
-	ruleNames        [2]string // the NFS ingress to the mount targets' group, the NFS egress from the task's
-	owner            int       // the access point's POSIX user and group, and its root's owner
+	ruleNames        [2]string
+	owner            int
 	root             string
 	permissions      string
 	accessPointTags  pulumi.StringMap
 }
 
-// fileSystem is one of the service's encrypted EFS file systems with its access point.
 type fileSystem struct {
 	fileSystem   *efs.FileSystem
 	accessPoint  *efs.AccessPoint
 	mountTargets []pulumi.Resource
-	rules        []pulumi.Resource // the NFS rules between the mount targets' group and the task's
+	rules        []pulumi.Resource
 }
 
-// ready is what a task that mounts the file system waits for: each mount target, and the NFS rules
-// without which the task's mount of it times out.
 func (f *fileSystem) ready() []pulumi.Resource {
 	return append(slices.Clip(f.mountTargets), f.rules...)
 }
 
-// newFileSystem registers <name>-<infix>, its mount targets' security group <name>-<infix>-sg, the
-// NFS rules between that group and the task's, one mount target <name>-<infix>-mt-<i> per subnet,
-// and the access point <name>-<infix>-ap.
 func newFileSystem(ctx *pulumi.Context, name, infix string, tags pulumi.StringMap, place filesystemPlace,
 	child []pulumi.ResourceOption, shape fileSystemShape,
 ) (*fileSystem, error) {
@@ -609,8 +550,6 @@ func newFileSystem(ctx *pulumi.Context, name, infix string, tags pulumi.StringMa
 	return result, nil
 }
 
-// volume is the task definition's volume on this file system through its access point, with
-// transit encryption and no IAM authorization.
 func (f *fileSystem) volume(name string) ecs.TaskDefinitionVolumeArgs {
 	return ecs.TaskDefinitionVolumeArgs{
 		Name: pulumi.String(name),

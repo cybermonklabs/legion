@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Role and daemon GitHub App tokens again reach every repository their installation holds, at
+  their existing permissions. Bundles include the App's installed owners even when the claim
+  names no repository of that owner. Token commands are no longer given repository targets.
+  An issue pod made under the narrowed tokens whose slot lacks a gh directory for an owner its
+  current role's App reaches opens an update round, which asks its roles to push and replaces
+  it. A controller launched with no GitHub owner mints its bundle at each refresh, so the
+  owners a successful mint reaches replace its pod at its next launch.
+time: 2026-12-20T18:02:02Z
+custom:
+  Issue: INFRA-4192
