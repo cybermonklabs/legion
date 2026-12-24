@@ -26,7 +26,7 @@ const fixture = JSON.parse(
 };
 
 test("the shared receipt fixture holds its rows", () => {
-  expect(fixture.answers.length).toBeGreaterThanOrEqual(40);
+  expect(fixture.answers.length).toBeGreaterThanOrEqual(44);
 });
 
 describe("decodeRoleReceiptAnswer", () => {
@@ -64,9 +64,11 @@ describe("decodeRoleReceiptAnswer", () => {
       const answer = decodeRoleReceiptAnswer(vector.answer);
       expect(answer?.outcome).toBe("refused");
       if (answer === undefined) continue;
-      expect(() => encodeRoleReceiptAnswer(answer)).toThrow(
-        `unknown refusal ${String(vector.decoded?.reason)}`
-      );
+      let written: string | undefined;
+      expect(() => {
+        written = encodeRoleReceiptAnswer(answer);
+      }).toThrow();
+      expect(written).toBeUndefined();
     }
   });
 

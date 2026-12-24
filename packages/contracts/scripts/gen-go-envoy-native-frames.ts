@@ -280,8 +280,6 @@ ${wordList("catchupGapKinds", "GapKind", CATCHUP_GAP_KINDS)}
 	// coveredCopyStates are the states of a covered message's copy, in COVERED_COPY_STATES's order.
 ${wordList("coveredCopyStates", "CoveredCopy", COVERED_COPY_STATES)}
 ${wordList("receiptRefusals", "ReceiptRefusal", ROLE_RECEIPT_REFUSALS)}
-	// receiptHoldEndingRefusals are the refusals that say the role's hold is no longer the
-	// client's (ReceiptRefusalEndsHold).
 ${wordList("receiptHoldEndingRefusals", "ReceiptRefusal", ROLE_RECEIPT_HOLD_ENDING_REFUSALS)}
 )
 
@@ -387,8 +385,6 @@ var streamIDPattern = ${goRegexp(STREAM_ID_PATTERN)}
 // of an Envoy-Mailbox-Predecessor value (ParseMailboxPredecessor).
 var mailboxPredecessorPattern = ${goRegexp(MAILBOX_PREDECESSOR_PATTERN)}
 
-// receiptReasonPattern is ROLE_RECEIPT_REASON_PATTERN of src/envoy-native-receipts.ts, the form of
-// a refusal's reason, which DecodeRoleReceiptAnswer reads even where it is no word it knows.
 var receiptReasonPattern = ${goRegexp(ROLE_RECEIPT_REASON_PATTERN)}
 `;
 }

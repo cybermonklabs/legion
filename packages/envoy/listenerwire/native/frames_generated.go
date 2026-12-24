@@ -146,10 +146,8 @@ var (
 	// catchupGapKinds are the kinds a catch-up answer's gap names.
 	catchupGapKinds = []string{GapKindRetention, GapKindStreamReplaced, GapKindExpired, GapKindLost}
 	// coveredCopyStates are the states of a covered message's copy, in COVERED_COPY_STATES's order.
-	coveredCopyStates = []string{CoveredCopyPresent, CoveredCopyDeleted, CoveredCopyLost}
-	receiptRefusals   = []string{ReceiptRefusalOtherHolder, ReceiptRefusalOtherPair, ReceiptRefusalInputClaimed, ReceiptRefusalNotOwed}
-	// receiptHoldEndingRefusals are the refusals that say the role's hold is no longer the
-	// client's (ReceiptRefusalEndsHold).
+	coveredCopyStates         = []string{CoveredCopyPresent, CoveredCopyDeleted, CoveredCopyLost}
+	receiptRefusals           = []string{ReceiptRefusalOtherHolder, ReceiptRefusalOtherPair, ReceiptRefusalInputClaimed, ReceiptRefusalNotOwed}
 	receiptHoldEndingRefusals = []string{ReceiptRefusalOtherHolder, ReceiptRefusalOtherPair}
 )
 
@@ -291,6 +289,4 @@ var streamIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 // of an Envoy-Mailbox-Predecessor value (ParseMailboxPredecessor).
 var mailboxPredecessorPattern = regexp.MustCompile(`^([1-9][0-9]{0,19}) (0|[1-9][0-9]{0,12})$`)
 
-// receiptReasonPattern is ROLE_RECEIPT_REASON_PATTERN of src/envoy-native-receipts.ts, the form of
-// a refusal's reason, which DecodeRoleReceiptAnswer reads even where it is no word it knows.
 var receiptReasonPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
