@@ -110,8 +110,16 @@ func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	broker := events.NewBroker()
-	event := seedRoutedCommentReply(t, database, broker)
+	route := "role:reviewer"
+	seedIssue(t, database, "T-1", &route)
 	claimIssue(t, database, "T-1", model.Actor{Kind: "session", ID: "TT.victim"})
+	root := seedComment(t, database, "T-1", model.Actor{Kind: "session", ID: "writer"}, "Draft", nil)
+	event := appendEvent(t, database, broker, model.Event{
+		IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: model.CommentEventPayload{Comment: model.Comment{
+			ID: "reply", IssueKey: new("T-1"), Body: "Reviewed", ReplyTo: &root,
+		}},
+	})
 	if _, err := database.Pool.Exec(context.Background(), `
 		create function refuse_destination() returns trigger language plpgsql as $$
 		begin raise exception 'recording destinations is failing'; end $$;
