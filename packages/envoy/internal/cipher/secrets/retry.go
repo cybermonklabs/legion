@@ -141,6 +141,7 @@ type mintRetry struct {
 	secretType string
 	waitLeft   time.Duration
 	once       bool
+	uncounted  bool
 }
 
 func (r *Retry) start(secretType string) *mintRetry {
@@ -151,8 +152,11 @@ func (r *Retry) startOnce(secretType string) *mintRetry {
 	return &mintRetry{retry: r, secretType: secretType, once: true}
 }
 
+func (r *Retry) startUncounted() *mintRetry {
+	return &mintRetry{retry: r, waitLeft: mintWaitBudget, uncounted: true}
+}
 func (m *mintRetry) count(outcome string, attempt int) {
-	if m.retry == nil {
+	if m.retry == nil || m.uncounted {
 		return
 	}
 	m.retry.attempts.Inc([2]string{"type", m.secretType}, [2]string{"outcome", outcome}, [2]string{"attempt", strconv.Itoa(attempt)})
