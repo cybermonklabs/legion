@@ -1,0 +1,4 @@
+{
+  "internal/session/registry_test.go": "I3-C1.4-stored--response-gate-dial.patch",
+  "internal/testnats/response_gate.go": "I3-C1.4-stored--response-gate-add.patch"
+}

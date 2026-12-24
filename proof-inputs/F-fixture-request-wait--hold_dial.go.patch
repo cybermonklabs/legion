@@ -1,0 +1,38 @@
+client-request-wait: holds the answer to request 2 on $JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS for 11s in TestAReapedSessionsStoredCountStartsAtItsLastRegistration/after-last-old.
+the reaper pass reads the stream state (SessionReaper.streamState) through the client's legacy JetStream context under the pass's context, which names no deadline, so nats.go bounds it by that context's MaxWait: the client's request wait (bus.WithRequestWait), RequestTimeout's 10 s without it, and a read cut at 10 s counts no stored message.
+--- /dev/null
++++ b/internal/testnats/hold_dial.go
+@@ -0,0 +1,33 @@
++package testnats
++
++import (
++	"sync"
++	"testing"
++	"time"
++)
++
++// holdTest is the one test whose connections go through the gate.
++const holdTest = "TestAReapedSessionsStoredCountStartsAtItsLastRegistration/after-last-old"
++
++var (
++	holdMu    sync.Mutex
++	holdGated = map[string]string{}
++)
++
++// holdDial is URL's address for t. For holdTest it is one response gate in front of uri, the same
++// gate for every connection the test opens through URL, which holds the answer to request 2
++// on $JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS for 11s, past the default of the bound the kind's option moves, so the call ends
++// at that default unless the option is set. Every other test gets uri.
++func holdDial(t testing.TB, uri string) string {
++	if t.Name() != holdTest {
++		return uri
++	}
++	holdMu.Lock()
++	defer holdMu.Unlock()
++	if gated, ok := holdGated[t.Name()]; ok {
++		return gated
++	}
++	gated := ResponseGateURL(t, uri, ResponseGateSelector{Subject: "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", Ordinal: 2}, 11*time.Second)
++	holdGated[t.Name()] = gated
++	return gated
++}

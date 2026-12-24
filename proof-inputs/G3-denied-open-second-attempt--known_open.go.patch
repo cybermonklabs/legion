@@ -1,0 +1,29 @@
+--- a/internal/session/known_open.go
++++ b/internal/session/known_open.go
+@@ -1,6 +1,8 @@
+ package session
+ 
+ import (
++	"os"
++	"sync"
+ 	"context"
+ 	"errors"
+ 	"fmt"
+@@ -40,6 +42,11 @@
+ 	}
+ 	s := newKnownSessions(conn, opts)
+ 	kv, err := s.openBucket(ctx, conn)
++	if err != nil {
++		// G3-denied-open-second-attempt: the open starts a second attempt before it returns.
++		forcingG3Once.Do(func() { fmt.Fprintln(os.Stderr, "FORCING FIRED: G3-denied-open-second-attempt") })
++		kv, err = s.openBucket(ctx, conn)
++	}
+ 	if err != nil {
+ 		s.logger().Warn("the known-session bucket is not open; this listener answers no session's 30-day record and writes none until an attempt of its own opens the bucket",
+ 			slog.String("bucket", bus.KnownSessionBucket), slog.String("error", err.Error()))
+@@ -156,3 +163,5 @@
+ 	}
+ 	return kv, nil
+ }
++
++var forcingG3Once sync.Once

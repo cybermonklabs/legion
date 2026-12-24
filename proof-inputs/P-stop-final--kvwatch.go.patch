@@ -1,0 +1,59 @@
+--- a/internal/kvwatch/kvwatch.go
++++ b/internal/kvwatch/kvwatch.go
+@@ -366,19 +366,14 @@
+ 
+ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) error {
+ 	w.mu.Lock()
+-	stopped := w.stopped
+-	if stopped {
+-		w.kv = kv
+-	} else {
+-		w.watching++
++	if w.stopped {
++		fmt.Println("FORCING FIRED: P-stop-final")
+ 	}
++	w.watching++
+ 	disconnects := w.disconnects
+ 	w.streamReads++
+ 	streamRead := w.streamReads
+ 	w.mu.Unlock()
+-	if stopped {
+-		return nil
+-	}
+ 	defer w.watchDone()
+ 	started := time.Now()
+ 	sent := w.now()
+@@ -405,20 +400,6 @@
+ 	sub := &subscription{watcher: watcher, cancel: cancel}
+ 	w.applyMu.Lock()
+ 	w.mu.Lock()
+-	if w.stopped {
+-		w.kv = kv
+-		ended, endCause := w.ended, w.endCause
+-		if !ended {
+-			w.retired = append(w.retired, sub)
+-		}
+-		w.mu.Unlock()
+-		w.applyMu.Unlock()
+-		go sub.discard()
+-		if ended {
+-			w.logEnd(lateStop(sub.stop(), endCause))
+-		}
+-		return nil
+-	}
+ 	older := expect == 0 && w.err == nil && w.watcher != nil && stream.Before(w.stream)
+ 	if older || (expect != 0 && w.generation != expect) {
+ 		w.mu.Unlock()
+@@ -561,6 +542,12 @@
+ 
+ func (w *Watcher) closed(sub *subscription, generation uint64) {
+ 	sub.cancel()
++	w.mu.RLock()
++	installedAfterStop := w.stopped && w.watcher == sub
++	w.mu.RUnlock()
++	if installedAfterStop {
++		time.Sleep(time.Second)
++	}
+ 	w.mu.Lock()
+ 	if w.watcher != sub {
+ 		w.mu.Unlock()

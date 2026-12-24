@@ -1,0 +1,29 @@
+--- a/internal/session/registry.go
++++ b/internal/session/registry.go
+@@ -361,21 +361,12 @@
+ 	}
+ }
+ 
++var forcingPruneOnce sync.Once
++
+ func (r *SessionRegistry) PruneLapsed() {
+-	r.mu.Lock()
+-	defer r.unlockAndNotify()
+-	if !r.following() {
+-		return
+-	}
+-	now := r.now()
+-	for sessionID, cs := range r.cache.All() {
+-		if !cs.expired(now) {
+-			continue
+-		}
+-		r.scheduleLocked(sessionID, expireLastSeen, r.retireLocked(sessionID, cs, now))
+-		r.cache.Remove(sessionID)
+-		r.lapsedLocked(Change{SessionID: sessionID, Previous: &cs.entry})
+-	}
++	forcingPruneOnce.Do(func() { fmt.Println("FORCING FIRED: P-prune-not-timer") })
++	// No lock is held: the old competing 30-second expiry callback must be free to run.
++	time.Sleep(31 * time.Second)
+ }
+ 
+ func callHooks[T any](r *SessionRegistry, hooks *map[uint64]func(T), events []T) {

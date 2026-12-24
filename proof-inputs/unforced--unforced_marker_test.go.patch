@@ -1,0 +1,9 @@
+unforced: adds an init() that prints the forcing marker once and changes nothing else, so that forced-run.sh reads an unforced run of the named test.
+--- /dev/null
++++ b/internal/session/unforced_marker_test.go
+@@ -0,0 +1,5 @@
++package session
++
++func init() {
++	println("FORCING FIRED: unforced")
++}

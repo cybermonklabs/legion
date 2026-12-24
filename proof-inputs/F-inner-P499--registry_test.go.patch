@@ -1,0 +1,11 @@
+--- a/internal/session/registry_test.go
++++ b/internal/session/registry_test.go
+@@ -27,7 +27,7 @@
+ 
+ func setupNATS(t *testing.T, options ...bus.ConnectOption) *bus.Client {
+ 	t.Helper()
+-	return setupSessionBus(t, testnats.URL(t), options...)
++	return setupSessionBus(t, func() string { if t.Name() == "TestPutClearingGapKeepsTheStandingWritersRecordWhenTheCacheHasCaughtUp" { return testnats.ResponseGateURL(t, testnats.URL(t), testnats.ResponseGateSelector{Subject: "$KV.envoy_sessions.ses_clear_gap_cached", Key: "ses_clear_gap_cached", Ordinal: 4}, 11*time.Second) }; return testnats.URL(t) }(), options...)
+ }
+ 
+ func setupSessionBus(t *testing.T, uri string, options ...bus.ConnectOption) *bus.Client {

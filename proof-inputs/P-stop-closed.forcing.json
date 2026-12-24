@@ -1,0 +1,3 @@
+{
+  "internal/kvwatch/kvwatch.go": "P-stop-closed--kvwatch.go.patch"
+}

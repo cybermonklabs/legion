@@ -1,0 +1,30 @@
+--- a/internal/kvwatch/complete.go
++++ b/internal/kvwatch/complete.go
+@@ -2,7 +2,9 @@
+ 
+ import (
+ 	"context"
++	"fmt"
+ 	"log/slog"
++	"os"
+ 	"time"
+ 
+ 	"github.com/sjawhar/envoy/internal/bus"
+@@ -83,6 +85,17 @@
+ }
+ 
+ func (w *Watcher) finishRead(generation uint64, read Read) {
++	// C-4947-registry-784: the first read of the second watcher New builds (useKV's rebuilt one)
++	// waits 6 s before it completes; the first watcher's read is not held.
++	forcingMu.Lock()
++	second := forcingOrdinal[w] == 2
++	forcingMu.Unlock()
++	if second {
++		forcingOnce.Do(func() {
++			fmt.Fprintln(os.Stderr, "FORCING FIRED: C-4947-registry-784")
++			time.Sleep(6 * time.Second)
++		})
++	}
+ 	w.applyMu.Lock()
+ 	defer w.applyMu.Unlock()
+ 	w.mu.Lock()
