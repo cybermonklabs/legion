@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
@@ -42,7 +43,10 @@ func (h *mergeBotRuntime) recordCI(ci *cistore.Store) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		stream, err := js.StreamInfo(bus.Stream)
+		if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
+			t.Fatalf("provision the CI evidence streams: %v", err)
+		}
+		stream, err := js.StreamInfo(cievidence.CopiesStream)
 		if err != nil {
 			t.Fatal(err)
 		}
