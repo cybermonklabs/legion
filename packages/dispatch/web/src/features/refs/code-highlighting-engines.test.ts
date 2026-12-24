@@ -142,7 +142,11 @@ test.each(["markdown", "javascript", "typescript", "restarted Markdown"] as cons
       const light = reference.getTheme(themes[0]).fg;
       const dark = reference.getTheme(themes[1]).fg;
       const tokens = reference
-        .codeToTokensWithThemes(text, { lang: target, themes: referenceThemes })
+        .codeToTokensWithThemes(text, {
+          lang: target,
+          themes: referenceThemes,
+          tokenizeTimeLimit: 0,
+        })
         .flatMap((line) =>
           line
             .filter((token) => token.content.length > 0)

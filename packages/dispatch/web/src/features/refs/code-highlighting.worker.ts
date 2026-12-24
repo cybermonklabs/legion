@@ -8,7 +8,7 @@ import type { WorkerReply } from "./worker-queue";
 export interface HighlightRequest {
   id: number;
   language: CodeLanguage;
-  priorLanguages?: readonly CodeLanguage[];
+  priorLanguages?: readonly CodeLanguage[] | undefined;
   text: string;
 }
 
