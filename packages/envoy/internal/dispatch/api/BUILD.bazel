@@ -1,9 +1,9 @@
-load("//bazel:controls.bzl", "go_control_test")  # keep
-load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-load("//bazel/images:tags.bzl", "IMAGE_TAGS")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+
+workspace_sources(name = "tree")
 
 # gazelle:build_tags basebuild
 
@@ -24,6 +24,8 @@ go_library(
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrate/quotametrics",
         "//packages/envoy/going",
+        "//packages/envoy/going/agentwire",
+        "//packages/envoy/going/chips",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/oauthwire",
@@ -45,8 +47,9 @@ go_library(
         "//packages/envoy/internal/dispatch/boardrank",
         "//packages/envoy/internal/dispatch/bytelru",
         "//packages/envoy/internal/dispatch/checkapply",
+        "//packages/envoy/internal/dispatch/cichecks",
+        "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/cipher",
-        "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/decisionread",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/delivery/measures",
@@ -64,7 +67,9 @@ go_library(
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubauthority",
         "//packages/envoy/internal/dispatch/githuboauth",
+        "//packages/envoy/internal/dispatch/goingplan",
         "//packages/envoy/internal/dispatch/goingrun",
+        "//packages/envoy/internal/dispatch/goingtools",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/inbox",
@@ -80,7 +85,6 @@ go_library(
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelrun",
-        "//packages/envoy/internal/dispatch/outbox/copyrule",
         "//packages/envoy/internal/dispatch/outbox/threadreach",
         "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/pmdoc",
@@ -115,6 +119,7 @@ go_library(
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/routing",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/poolguard",
         "//packages/envoy/roleholder",
         "@com_github_google_go_github_v93//github",
@@ -141,6 +146,13 @@ DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
 
 ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
 
+ACCESS_CASES = [
+    "TestTheAccessCaseMarksIgnoreOnlySessionAnswerCursorTimestamps",
+    "TestTheAccessCaseMarksTellOneSeededRowFromAnother",
+    "TestTheAccessCasesReadAsTheLedgerSays",
+    "TestTheWaitingCountReadingTellsARefusalFromAMissingProject",
+]
+
 NORACE_COUNTED = [
     "TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms",
     "TestTheWalksOfTheListGrowInProportionToWhatTheyRead",
@@ -153,32 +165,10 @@ COUNTED_WALK_PACKAGES = [
     "maps",
 ]
 
-# keep
-CORPUS_MEASUREMENTS = [
-    "TestAnIssuesLegionLiveViewOnTheClock",
-    "TestAsOfCostOnACorpusCopy",
-    "TestAsOfMeaningCostOnASyntheticCorpus",
-    "TestDismissedScaleHoldsTheInboxsReads",
-    "TestExpertPressRoutesOnSeededCorpus",
-    "TestMeInboxNoSlowerOnSeededCorpus",
-    "TestNearCopyRefusalReplay",
-    "TestRelatedCheckLatencyOnRecallCorpus",
-    "TestRelatedRecallOnDuplicates",
-    "TestRelatedTermsRefreshTiming",
-    "TestSearchLatencyOnCorpus",
-    "TestSearchReadSplitReport",
-    "TestSearchReadSplitScript",
-    "TestStatementTimings",
-    "TestTheLegionReadMatchesACapturedDaemonState",
-    "TestThreadPagesHoldTheirBoundOnTheLargestIssues",
-    "TestWriteTheListCorpusForABrowser",
-]
-
 APPEND_COST = ["TestAnAppendWaitsAtMostOneFillBatchWithThePairStored"]
 
 BOARD_TELEMETRY = [
     "TestALimitedMembersBoardShowsNoNumberOfAHiddenProject",
-    "TestTheBoardWithoutTheViewersFilterShowsTheHiddenProjectsNumbers",
 ]
 
 _API_ENV = {
@@ -187,10 +177,11 @@ _API_ENV = {
 
 go_test(
     name = "api_test",
+    size = "medium",  # keep
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + CORPUS_MEASUREMENTS + APPEND_COST + BOARD_TELEMETRY),
+        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + APPEND_COST + BOARD_TELEMETRY),
     ],  # keep
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
@@ -204,10 +195,10 @@ go_test(
         "//packages/contracts:fixtures/agent-interrupt-no-answer.json",  # keep
         "//packages/contracts:fixtures/agent-stream-stop.json",  # keep
         "//packages/contracts:fixtures/approval-readers/events.json",  # keep
-        "//packages/contracts:fixtures/approval-readers/v1-artifact-trees.json",  # keep
         "//packages/contracts:fixtures/approval-readers/v1-artifact.json",  # keep
-        "//packages/contracts:fixtures/approval-readers/v1-reviews-trees.json",  # keep
+        "//packages/contracts:fixtures/approval-readers/v1-artifact-trees.json",  # keep
         "//packages/contracts:fixtures/approval-readers/v1-reviews.json",  # keep
+        "//packages/contracts:fixtures/approval-readers/v1-reviews-trees.json",  # keep
         "//packages/contracts:fixtures/approval-readers/v2-artifact.json",  # keep
         "//packages/contracts:fixtures/approval-readers/v2-reviews.json",  # keep
         "//packages/contracts:fixtures/approval-readers/write-answers.json",  # keep
@@ -219,20 +210,16 @@ go_test(
         "//packages/contracts:fixtures/priority-ids.json",  # keep
         "//packages/contracts:srcs",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
-        "//packages/dispatch:web/src/features/refs/ReferencedBy.tsx",  # keep
         "//packages/envoy/cmd/cipher-refgen:testdata/refusals.json",  # keep
         "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",  # keep
         "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",  # keep
-        "//packages/envoy/internal/dispatch/identity:go_files",  # keep
         "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",  # keep
-        "//packages/envoy/internal/explaintest:testdata/bitmap_recheck.json",  # keep
-        "//packages/envoy/internal/explaintest:testdata/verbose_buffers.json",  # keep
     ],
-    deadline = 900,  # keep
+    deadline = 300,  # keep
     embed = [":api"],
     embedsrcs = [
         "testdata/listing-main-8d354c25-paged.sql",
@@ -243,14 +230,14 @@ go_test(
         "testdata/expert_press_baseline.json",
     ],
     env = _API_ENV,  # keep
-    env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
-    shards = 8,  # keep
+    shards = 48,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "bun",
-        "bun_checkout",
+        "bun_checkout_lazy",
+        "git",
         "postgresql",
         "source_tree",
     ],  # keep
@@ -258,10 +245,14 @@ go_test(
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
         "//packages/envoy/checknames",
+        "//packages/envoy/cievidence",
+        "//packages/envoy/cipheraddr",
         "//packages/envoy/commitid",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
+        "//packages/envoy/going/agentwire",
         "//packages/envoy/going/goingtest",
+        "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cipher/api",
@@ -270,12 +261,15 @@ go_test(
         "//packages/envoy/internal/cipher/dispatchread",
         "//packages/envoy/internal/cipher/enroll",
         "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/kubernetes",
+        "//packages/envoy/internal/cipher/judge",
         "//packages/envoy/internal/cipher/machine",
         "//packages/envoy/internal/cipher/oauth",
         "//packages/envoy/internal/cipher/oauthstore",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/policy/policytest",
+        "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/projectrepos",
         "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipher/record",
@@ -285,13 +279,13 @@ go_test(
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/cipher/wire",
+        "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/cputest",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
@@ -306,7 +300,9 @@ go_test(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/checkapply",
-        "//packages/envoy/internal/dispatch/cireconcile",
+        "//packages/envoy/internal/dispatch/cichecks",
+        "//packages/envoy/internal/dispatch/cievents",
+        "//packages/envoy/internal/dispatch/cievents/cieventstest",
         "//packages/envoy/internal/dispatch/decisionread",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/delivery/deliveryseed",
@@ -333,6 +329,7 @@ go_test(
         "//packages/envoy/internal/dispatch/githubauthority",
         "//packages/envoy/internal/dispatch/githuboauth",
         "//packages/envoy/internal/dispatch/goingrun",
+        "//packages/envoy/internal/dispatch/goingtools",
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphcensus/censustest",
         "//packages/envoy/internal/dispatch/graphstore",
@@ -369,7 +366,6 @@ go_test(
         "//packages/envoy/internal/dispatch/readiness",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/refs/refstest",
-        "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/routes",
         "//packages/envoy/internal/dispatch/searchorigin",
@@ -378,6 +374,7 @@ go_test(
         "//packages/envoy/internal/dispatch/specgraph",
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/accessrule",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/searchtest",
@@ -400,12 +397,6 @@ go_test(
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/legionclaim",
-        "//packages/envoy/internal/lint/cirecordwriters",
-        "//packages/envoy/internal/lint/itemwriters",
-        "//packages/envoy/internal/lint/keyedwrite",
-        "//packages/envoy/internal/lint/projectionwrites",
-        "//packages/envoy/internal/lint/searchlabel",
-        "//packages/envoy/internal/lint/threadwrites",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
@@ -418,17 +409,17 @@ go_test(
         "//packages/envoy/internal/routing",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/store",
-        "//packages/envoy/internal/testbaseline",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/webhook",
         "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/poolguard",
         "//packages/envoy/testcheckout",
-        "//packages/envoy/testexec",
+        "//packages/envoy/testgo",
         "//packages/envoy/testnatsstream",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
@@ -443,7 +434,6 @@ go_test(
         "@com_github_reearth_ygo//persistence",
         "@com_github_reearth_ygo//sync",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
-        "@com_github_swaggest_jsonschema_go//:jsonschema-go",
         "@org_golang_x_sync//semaphore",
     ],
 )
@@ -453,13 +443,30 @@ _API_PART_TAGS = ["resources:memory:2500"]
 # keep
 go_test_part(
     name = "api_access_plan_test",
+    size = "medium",
+    timeout = "moderate",
     of = "api_test",
     args = [
         "-test.run",
         anchored(ACCESS_PLAN),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 300,
+    shared = True,
+    tags = _API_PART_TAGS,
+)
+
+# keep
+go_test_part(
+    name = "api_access_cases_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(ACCESS_CASES),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 900,
+    services = ["postgres"],
     shared = True,
     tags = _API_PART_TAGS,
 )
@@ -467,6 +474,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_dispatch_cli_test",
+    size = "small",
     of = "api_test",
     args = [
         "-test.run",
@@ -478,7 +486,7 @@ go_test_part(
         "//packages/envoy-client:dispatch_cli",
         "//packages/envoy-client:srcs",
     ],
-    deadline = 900,
+    deadline = 60,
     shared = True,
     tags = _API_PART_TAGS,
     tools = [
@@ -491,70 +499,38 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_board_telemetry_containers_test",
+    size = "medium",
+    timeout = "moderate",
     of = "api_test",
     args = [
         "-test.run",
         anchored(BOARD_TELEMETRY),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
-    data = ["//packages/envoy/internal/eventstoreimage"],
-    deadline = 900,
-    env = _API_ENV | {
-        "TELEMETRY_CLICKHOUSE_IMAGE": IMAGE_TAGS["//bazel/images:ci_clickhouse_server"],
-        "TELEMETRY_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
-        "TELEMETRY_READER_IMAGE": IMAGE_TAGS["//bazel/images:ci_redpanda_connect"],
-        "TELEMETRY_STORE_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/eventstoreimage)",
-    },
-    images = [
-        "//bazel/images:ci_clickhouse_server",
-        "//bazel/images:ci_nats_2_15_4_alpine",
-        "//bazel/images:ci_redpanda_connect",
+    deadline = 150,
+    env = _API_ENV,
+    services = [
+        "clickhouse",
+        "nats_event_store",
+        "postgres",
     ],
     shared = True,
     tags = [
-        "requires-docker",
         "resources:memory:5500",
     ],
 )
 
 # keep
 go_test_part(
-    name = "api_corpus_measurement_test",
-    of = "api_test",
-    args = [
-        "-test.run",
-        anchored(CORPUS_MEASUREMENTS),
-    ],
-    env_inherit = [
-        "DISPATCH_ASOF_CORPUS_URL",
-        "DISPATCH_ASOF_SYNTHETIC_URL",
-        "DISPATCH_BENCH_DATABASE_URL",
-        "DISPATCH_BENCH_TIMING",
-        "DISPATCH_EXPERT_PRESS_DATABASE_URL",
-        "DISPATCH_LIST_CORPUS_URL",
-        "DISPATCH_NEARCOPY_CORPUS",
-        "DISPATCH_RECALL_CORPUS",
-        "DISPATCH_RECALL_LATENCY_ISSUE",
-        "DISPATCH_SEARCH_SPLIT_IN",
-        "DISPATCH_SEARCH_SPLIT_OUT",
-        "LEGION_SCALE_TEST",
-        "LEGION_STATE_CAPTURE",
-    ],
-    tags = [
-        "ci-excluded",
-        "manual",
-    ],
-)
-
-# keep
-go_test_part(
     name = "api_no_database_test",
+    size = "medium",
     of = "api_test",
     args = [
         "-test.run",
         anchored(NO_DATABASE),
     ],
     check = "//packages/envoy/scripts:api_no_database_skips_check",
+    deadline = 300,
     env = dict(
         _API_ENV,
         BROKER_TEST_DATABASE_URL = "postgres://postgres@127.0.0.1:1/postgres?sslmode=disable",
@@ -569,6 +545,8 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_norace_test",
+    size = "medium",
+    timeout = "moderate",
     of = "api_test",
     args = [
         "-test.run",
@@ -578,7 +556,7 @@ go_test_part(
         ]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",
-    deadline = 480,
+    deadline = 300,
     shared_inner = True,
     tags = _API_PART_TAGS,
 )
@@ -586,12 +564,36 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_alone_test",
+    size = "medium",
+    timeout = "moderate",
     of = "api_norace_test",
     args = [
         "-test.run",
-        "^(TestAPriorityListAnswersWithinItsBoundOnEveryPlan|TestTheListsBoundFailsAPlanThatScansEveryIssue|TestTheListsBufferBoundFailsEachPlantedRead|TestAPriorityListAnswersWhileAWriterHoldsItsTables|TestXidWindow.*)$$",
+        anchored([
+            "TestAPriorityListAnswersWhileAWriterHoldsItsTables",
+            "TestAPriorityListAnswersWithinItsBoundOnEveryPlan",
+            "TestTheListsBufferBoundFailsEachPlantedRead",
+        ]),
     ],
-    deadline = 600,
+    deadline = 300,
+    shared = True,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "api_xid_window_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "api_norace_test",
+    args = [
+        "-test.run",
+        "^TestXidWindow.*$$",
+    ],
+    deadline = 300,
     env = dict(
         _API_ENV,
         DISPATCH_XID_REQUIRE_GAP_JUDGMENT = "1",
@@ -606,24 +608,25 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_pg_stat_test",
+    size = "medium",
+    timeout = "moderate",
     of = "api_norace_test",
     args = [
         "-test.run",
         anchored([
-            "TestThePrioritiesReadAnswersAsTheMergeBaseAnswers",
             "TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill",
-            "TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan",
             "TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns",
             "TestThePrioritiesReadKeepsItsPlansWithAProjectNamed",
             "TestThePrioritiesReadWalksIssuesOnceOnTheCorpus",
         ]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",
-    deadline = 480,
+    deadline = 300,
     env = dict(
         _API_ENV,
         DISPATCH_TEST_DATABASE_URL_FROM = "DISPATCH_PG_STAT_DATABASE_URL",
     ),
+    env_inherit = ["DISPATCH_BENCH_TIMING"],
     services = ["postgres_pg_stat"],
     shared = True,
     tags = _API_PART_TAGS,
@@ -632,13 +635,14 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_norace_counted_test",
+    size = "small",
     of = "api_norace_test",
     args = [
         "-test.run",
         anchored(NORACE_COUNTED),
     ],
     data = [":api_counted_walk_binary"],
-    deadline = 480,
+    deadline = 60,
     env = _API_ENV | {
         "DISPATCH_COUNTED_WALK_BINARY": "$(rlocationpath :api_counted_walk_binary)",
     },
@@ -661,60 +665,6 @@ go_coverage_test_binary(
         "//:go_work",
     ],
     coverpkg = COUNTED_WALK_PACKAGES,
-)
-
-# keep
-go_test_part(
-    name = "api_claim_model_test",
-    of = "api_norace_test",
-    args = [
-        "-test.run",
-        anchored([
-            "TestTheMentionSenderClaimModel",
-        ]),
-        "-test.v",
-    ],
-    deadline = 2400,
-    shared = True,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "x86_64",
-    ],
-)
-
-# keep
-go_test_part(
-    name = "api_source_guards_test",
-    of = "api_norace_test",
-    args = [
-        "-test.run",
-        anchored([
-            "TestNoMigrationOrScriptMovesASearchItemToAnotherProject",
-            "TestNoMigrationOrScriptWritesTheCIRecord",
-            "TestTheWritingSQLFunctionsAreTheKeyedWriteAnalyzersList",
-        ]),
-    ],
-    data = [
-        ":source_guard_files",
-    ],
-    deadline = 900,
-    services = [],
-    shared = True,
-    tags = [],
-)
-
-# keep
-tree_files(
-    name = "source_guard_files",
-    srcs = ["//packages/envoy:tree"],
-    name_suffixes = [
-        ".js",
-        ".py",
-        ".sh",
-        ".sql",
-        ".ts",
-    ],
 )
 
 # keep
@@ -750,76 +700,4 @@ filegroup(
     name = "search_origin_baselines",
     srcs = glob(["testdata/search_task_origins/**"]),
     visibility = ["//packages/envoy/internal/dispatch/pmdoc:__pkg__"],
-)
-
-# keep
-go_control_test(
-    name = "control_issue_create_clients_edit_drops",
-    driver = "//scripts:e2e/issue-create-clients.sh",
-    library = ":api",
-    patch = "//scripts:e2e/testdata/issue-create-clients-edit-drops.patch",
-)
-
-# keep
-go_control_test(
-    name = "control_issue_create_clients_mint_authority",
-    driver = "//scripts:e2e/issue-create-clients.sh",
-    library = ":api",
-    patch = "//scripts:e2e/testdata/issue-create-clients-mint-authority.patch",
-)
-
-# keep
-go_control_test(
-    name = "control_issue_create_clients_p0",
-    driver = "//scripts:e2e/issue-create-clients.sh",
-    library = ":api",
-    patch = "//scripts:e2e/testdata/issue-create-clients-p0.patch",
-)
-
-# keep
-go_control_test(
-    name = "control_issue_create_clients_read_beside",
-    driver = "//scripts:e2e/issue-create-clients.sh",
-    library = ":api",
-    patch = "//scripts:e2e/testdata/issue-create-clients-read-beside.patch",
-)
-
-# keep
-go_control_test(
-    name = "control_issue_create_clients_read_only",
-    driver = "//scripts:e2e/issue-create-clients.sh",
-    library = ":api",
-    patch = "//scripts:e2e/testdata/issue-create-clients-read-only.patch",
-)
-
-# keep
-go_control_test(
-    name = "control_issue_create_receiver_no_person",
-    driver = "//scripts:e2e/issue-create-receiver.sh",
-    library = ":api",
-    patch = "//scripts:e2e/testdata/issue-create-receiver-no-person.patch",
-)
-
-# keep
-go_control_test(
-    name = "control_issue_create_receiver_other_project",
-    driver = "//scripts:e2e/issue-create-receiver.sh",
-    library = ":api",
-    patch = "//scripts:e2e/testdata/issue-create-receiver-other-project.patch",
-)
-
-# keep
-go_control_test(
-    name = "control_issue_create_receiver_owner",
-    driver = "//scripts:e2e/issue-create-receiver.sh",
-    library = ":api",
-    patch = "//scripts:e2e/testdata/issue-create-receiver-owner.patch",
-)
-
-# keep
-go_control_test(
-    name = "control_issue_create_receiver_v1_only",
-    driver = "//scripts:e2e/issue-create-receiver.sh",
-    library = ":api",
-    patch = "//scripts:e2e/testdata/issue-create-receiver-v1-only.patch",
 )

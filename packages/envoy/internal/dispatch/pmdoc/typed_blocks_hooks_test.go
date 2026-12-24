@@ -262,23 +262,6 @@ func TestMinutesAttributeRefusesInvalidForms(t *testing.T) {
 	}
 }
 
-// A document a build stored with a `minutes` value written as ASCII digits followed by one `m`
-// (duration="90m") reads as that many minutes in every read of a stored document
-// (parseStoredTypedAttributeValue), a count outside 1..contracts.MinutesAttributeMax among them
-// (`0m`, `12000m`), and so does a plain count outside it (duration="12000"), which a document holds
-// once a write left such a count unchanged: the parse (Parse, ParseRendering,
-// ParseRenderingWithBlockIDs, ParseWithSourceStarts, RenderingOutline), a version's source
-// (VersionSource), whose listed value travels as the JSON number, the display read, Yjs, seeded
-// with the document that holds it (UpdateHolding), and the read-back that renders it again and
-// compares (RenderingOf, readsAsRendering, FragmentReadsAs), which renders the plain count. An edit
-// of another part of the document keeps the count, renders it as the plain count and reads back,
-// and so does a write of the plain count over the document that holds it, or of the same count
-// under its attribute. Every write's parse refuses the `m` form, in the words it refuses any other
-// value with: a whole document's (ParseForWrite, ParseWritten, ParseWrittenAsReplacement), one
-// written over a document that holds the count, and a fragment's (ParseFragment,
-// ParseFragmentHolding, ParseFragmentInto). A write that sets a count outside the bound, or changes
-// one to another such count, is refused in the same words. Every value the corpus refuses is
-// refused by the stored read and by a write too.
 func TestMinutesAttributeReadsStoredCountsAndKeepsThoseAWriteLeavesUnchanged(t *testing.T) {
 	useTestBlockSchema(t, minutesTestSchema(nil))
 	attr := BlockAttributeSchema{Kind: BlockAttributeMinutes}

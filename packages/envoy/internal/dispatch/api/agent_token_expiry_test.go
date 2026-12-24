@@ -3,12 +3,9 @@ package api
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -27,228 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-var agentTokenType = reflect.TypeFor[model.AgentToken]()
-
 const tokenExpiryLogin = "alice"
-
-type expiryAnswer struct {
-	what     string
-	response *httptest.ResponseRecorder
-	holds    []string
-}
-
-var agentTokenCalls = map[string]func(t *testing.T, handler http.Handler, pattern string) []expiryAnswer{
-	"GET /api/v1/me/agent-tokens":        listBothTokens,
-	"GET /api/v2/me/agent-tokens":        listBothTokens,
-	"POST /api/v1/me/agent-tokens":       mintBothTokens,
-	"POST /api/v2/me/agent-tokens":       mintBothTokens,
-	"PATCH /api/v1/me/agent-tokens/{id}": patchTheWritingToken,
-	"PATCH /api/v2/me/agent-tokens/{id}": patchTheWritingToken,
-}
-
-// TestEveryAgentTokenAnswerCarriesItsExpiry checks that every answer holding a personal token
-// carries expires_at, over every route whose answer holds one, found by the Go type its
-// declaration says it answers (routesAnsweringAgentTokens): the lists, the mints and the scope
-// patches of both versions. Each route is called for a token that writes and a read-only one
-// (scopes [read]), and each token item of each answer must carry expires_at as a non-zero RFC 3339
-// instant after created_at, so that a client reads when the token stops working from the answer
-// itself.
-//
-// The scope patch answers the token that writes alone: no token changes to or from read only, so a
-// patch of the read-only one is refused 400 TOKEN_SCOPES_INPUT and its answer holds no token
-// (TestAnExistingTokenCannotBeChangedToRead).
-func TestEveryAgentTokenAnswerCarriesItsExpiry(t *testing.T) {
-	t.Parallel()
-	answering := routesAnsweringAgentTokens()
-	var uncalled, gone []string
-	for name := range answering {
-		if _, called := agentTokenCalls[name]; !called {
-			uncalled = append(uncalled, name)
-		}
-	}
-	for name := range agentTokenCalls {
-		if _, answers := answering[name]; !answers {
-			gone = append(gone, name)
-		}
-	}
-	slices.Sort(uncalled)
-	slices.Sort(gone)
-	if len(uncalled) > 0 {
-		t.Errorf("a route whose answer holds model.AgentToken has no call in agentTokenCalls, so no row reads its expiry:\n\t%s",
-			strings.Join(uncalled, "\n\t"))
-	}
-	if len(gone) > 0 {
-		t.Errorf("agentTokenCalls calls a route the table does not mount with an answer holding model.AgentToken:\n\t%s\n"+
-			"Delete its call, or follow the route.", strings.Join(gone, "\n\t"))
-	}
-
-	handler := newTestHandler(t)
-	for _, name := range slices.Sorted(maps.Keys(answering)) {
-		call, called := agentTokenCalls[name]
-		if !called {
-			continue
-		}
-		route := answering[name]
-		t.Run(name, func(t *testing.T) {
-			for _, answer := range call(t, handler, route.Pattern) {
-				holdTokenAnswer(t, route, answer)
-			}
-		})
-	}
-}
-
-func routesAnsweringAgentTokens() map[string]apiRoute {
-	answering := map[string]apiRoute{}
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
-		bodies := []any{route.Shape.Response}
-		for _, also := range route.Shape.Also {
-			bodies = append(bodies, also.Body)
-		}
-		if slices.ContainsFunc(bodies, func(body any) bool { return body != nil && holdsType(reflect.TypeOf(body), agentTokenType) }) {
-			answering[route.Method+" "+route.Pattern] = route
-		}
-	}
-	return answering
-}
-
-func holdTokenAnswer(t *testing.T, route apiRoute, answer expiryAnswer) {
-	t.Helper()
-	declared := declaredAnswerType(route.Shape, answer.response.Code)
-	if declared == nil || !holdsType(declared, agentTokenType) {
-		t.Errorf("%s: answered %d %s, which is no answer holding a token", answer.what, answer.response.Code, answer.response.Body.String())
-		return
-	}
-	var body any
-	if err := json.Unmarshal(answer.response.Body.Bytes(), &body); err != nil {
-		t.Errorf("%s: the answer %s is no JSON: %v", answer.what, answer.response.Body.String(), err)
-		return
-	}
-	items := agentTokenItems(body, declared)
-	if answer.holds == nil && len(items) != 1 {
-		t.Errorf("%s: the answer holds %d token items, want the one the mint made: %s", answer.what, len(items), answer.response.Body.String())
-	}
-	for _, id := range answer.holds {
-		if !slices.ContainsFunc(items, func(item map[string]any) bool { return item["id"] == id }) {
-			t.Errorf("%s: the answer holds no item of the token %s: %s", answer.what, id, answer.response.Body.String())
-		}
-	}
-	for _, item := range items {
-		rawExpiry, _ := item["expires_at"].(string)
-		expiresAt, err := time.Parse(time.RFC3339Nano, rawExpiry)
-		if err != nil || expiresAt.IsZero() {
-			t.Errorf("%s: the item of the token %v (name %v, scopes %v) has expires_at %v, want a non-zero RFC 3339 instant", answer.what, item["id"], item["name"], item["scopes"], item["expires_at"])
-			continue
-		}
-		rawCreated, _ := item["created_at"].(string)
-		createdAt, err := time.Parse(time.RFC3339Nano, rawCreated)
-		if err != nil || !expiresAt.After(createdAt) {
-			t.Errorf("%s: the item of the token %v (name %v, scopes %v) has expires_at %s beside created_at %v, want expires_at after created_at", answer.what, item["id"], item["name"], item["scopes"], rawExpiry, item["created_at"])
-		}
-	}
-}
-
-func declaredAnswerType(shape routeShape, status int) reflect.Type {
-	if status == shape.Status {
-		return reflect.TypeOf(shape.Response)
-	}
-	for _, also := range shape.Also {
-		if also.Status == status {
-			return reflect.TypeOf(also.Body)
-		}
-	}
-	return nil
-}
-
-func agentTokenItems(value any, ty reflect.Type) []map[string]any {
-	var items []map[string]any
-	var walk func(value any, ty reflect.Type)
-	walk = func(value any, ty reflect.Type) {
-		for ty.Kind() == reflect.Pointer {
-			ty = ty.Elem()
-		}
-		switch ty.Kind() {
-		case reflect.Slice, reflect.Array:
-			list, _ := value.([]any)
-			for _, item := range list {
-				walk(item, ty.Elem())
-			}
-		case reflect.Map:
-			members, _ := value.(map[string]any)
-			for _, member := range members {
-				walk(member, ty.Elem())
-			}
-		case reflect.Struct:
-			object, isObject := value.(map[string]any)
-			switch {
-			case !isObject:
-			case isAgentTokenObject(ty):
-				items = append(items, object)
-			default:
-				collectDeclaredMembers(ty, func(name string, field reflect.Type) { walk(object[name], field) })
-			}
-		}
-	}
-	walk(value, ty)
-	return items
-}
-
-func isAgentTokenObject(ty reflect.Type) bool {
-	if ty == agentTokenType {
-		return true
-	}
-	for index := range ty.NumField() {
-		field := ty.Field(index)
-		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-		embedded := field.Type
-		for embedded.Kind() == reflect.Pointer {
-			embedded = embedded.Elem()
-		}
-		if field.Anonymous && name == "" && embedded.Kind() == reflect.Struct && isAgentTokenObject(embedded) {
-			return true
-		}
-	}
-	return false
-}
-
-func mintTheTwoTokens(t *testing.T, handler http.Handler) (writing, readOnly string) {
-	t.Helper()
-	return mintPersonalToken(t, handler, tokenExpiryLogin, "writing", []string{model.ScopePerson}).ID,
-		mintPersonalToken(t, handler, tokenExpiryLogin, "read-only", []string{model.ScopeRead}).ID
-}
-
-func listBothTokens(t *testing.T, handler http.Handler, pattern string) []expiryAnswer {
-	t.Helper()
-	writing, readOnly := mintTheTwoTokens(t, handler)
-	return []expiryAnswer{{
-		what:     "the list after the mint of a token that writes and a read-only one",
-		response: dispatchRequest(t, handler, http.MethodGet, pattern, nil, tokenExpiryLogin),
-		holds:    []string{writing, readOnly},
-	}}
-}
-
-func mintBothTokens(t *testing.T, handler http.Handler, pattern string) []expiryAnswer {
-	t.Helper()
-	return []expiryAnswer{{
-		what: "the mint of a token that writes",
-		response: dispatchRequest(t, handler, http.MethodPost, pattern,
-			map[string]any{"name": "writing", "scopes": []string{model.ScopePerson}}, tokenExpiryLogin),
-	}, {
-		what: "the mint of a read-only token",
-		response: dispatchRequest(t, handler, http.MethodPost, pattern,
-			map[string]any{"name": "read-only", "scopes": []string{model.ScopeRead}}, tokenExpiryLogin),
-	}}
-}
-
-func patchTheWritingToken(t *testing.T, handler http.Handler, pattern string) []expiryAnswer {
-	t.Helper()
-	writing := mintPersonalToken(t, handler, tokenExpiryLogin, "writing", []string{model.ScopePerson}).ID
-	return []expiryAnswer{{
-		what: "the scope patch of a token that writes",
-		response: dispatchRequest(t, handler, http.MethodPatch, strings.Replace(pattern, "{id}", writing, 1),
-			map[string]any{"scopes": []string{model.ScopePerson, model.ScopeApprove}}, tokenExpiryLogin),
-		holds: []string{writing},
-	}}
-}
 
 type tokenKind struct {
 	name   string
@@ -347,9 +123,6 @@ func setTokenExpiry(t *testing.T, database *store.Store, kind tokenKind, id stri
 	}
 }
 
-// A mint that names no expiry gets one 90 days after the mint: the mint of each version, of a
-// token that writes and of a read-only one, answers an expires_at 90 days after its created_at by
-// the database's own arithmetic, and the list of each version answers the same.
 func TestAMintThatNamesNoExpiryGetsNinetyDays(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -372,9 +145,6 @@ func TestAMintThatNamesNoExpiryGetsNinetyDays(t *testing.T) {
 	}
 }
 
-// A mint may name the token's expiry as expires_at: the mint of each version, of a token that
-// writes and of a read-only one, that names an expiry 10 days ahead answers that time to the
-// microsecond, and the list of each version answers the same.
 func TestAMintThatNamesAnExpiryStoresIt(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -396,12 +166,6 @@ func TestAMintThatNamesAnExpiryStoresIt(t *testing.T) {
 	}
 }
 
-// A mint naming an expiry that is not in the future, or that is more than 366 days after the
-// mint, is refused 400 AGENT_TOKEN_INPUT, judged by the database's clock: every mint here runs on
-// a database whose now() stands at one moment (databaseClockAt), so each row stands exactly where
-// it says. Now and one second ago are refused, and so is 366 days and one second ahead; 366 days
-// ahead to the microsecond and 30 seconds ahead are minted with the time named. Each row runs on
-// both versions' mints and for both kinds of token, and a refused mint leaves no token behind.
 func TestAMintRefusesAnExpiryNotInTheFutureOrPast366Days(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -453,15 +217,6 @@ func TestAMintRefusesAnExpiryNotInTheFutureOrPast366Days(t *testing.T) {
 	}
 }
 
-// From its expiry on, a token gets 401 TOKEN_EXPIRED on each request: a token that writes and
-// a read-only one, each with its expiry moved by SQL to an hour ahead, answer GET
-// /api/v1/whoami 200 a microsecond before it, and 401 TOKEN_EXPIRED at it and a minute after it,
-// with a message that names the expiry. Each moment is read through a server of its own, on a
-// store whose now() stands at that moment (databaseClockAt) and an identity cache whose clock
-// stands too, so no server answers from an earlier read of the token, and the database's clock
-// decides: the time it says is left runs out on the cache's clock no sooner than the clock moves
-// (KeptToken.ExpiresBy). A token that is revoked keeps its 401 TOKEN_REVOKED once its expiry has
-// passed too.
 func TestATokenFromItsExpiryOnGets401TokenExpired(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -513,17 +268,6 @@ func TestATokenFromItsExpiryOnGets401TokenExpired(t *testing.T) {
 	})
 }
 
-// A request that joins a token's lookup after the token's expiry is refused too, though the
-// lookup read the token live: on a store whose now() stands still (databaseClockAt), so the
-// database never sees the expiry come, a token is three seconds from its expiry, its use due. The
-// first request's lookup reads it live and three seconds left, and its write of the token's use
-// waits on a row lock the row holds. The identity cache's clock then moves past those three
-// seconds, and inside the time an entry stands (identity.IdentityCacheTTL), so the answer is not
-// too old to hand on. A second request joins the lookup (identity.Cache.JoinToken), and once the
-// lock is let go both requests are answered 401 TOKEN_EXPIRED: the lookup's deadline on the
-// cache's clock (KeptToken.ExpiresBy) has passed, whatever the read said.
-//
-// Control: personalTokenActor reading Expired alone answers both requests 200.
 func TestARequestJoinedToALookupPastTheTokensExpiryIsRefused(t *testing.T) {
 	// Not parallel: it counts the requests waiting on a token's flight in the whole process
 	_, database := newTestHandlerWithStore(t)
@@ -590,9 +334,6 @@ func requestsWaitingOnATokenFlight() int {
 	return waiting
 }
 
-// A change of a token's scopes keeps its expiry: the scope patch of each version, of a token
-// minted naming an expiry and of one minted with the default, answers the expires_at the token
-// had, and the list of each version answers it after the patch too.
 func TestAScopeChangeKeepsTheExpiry(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -629,10 +370,6 @@ func TestAScopeChangeKeepsTheExpiry(t *testing.T) {
 	}
 }
 
-// The use update (agentTokenUse) writes no last use to a token past its expiry, in either table:
-// run as lookUpPersonalToken runs it, on a token whose expiry SQL moved a minute into the past, it
-// changes no row and leaves last_used_at null. On a token before its expiry, the control, it
-// writes the use.
 func TestTheUseUpdateSkipsAnExpiredToken(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

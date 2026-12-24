@@ -14,24 +14,6 @@ import (
 	"github.com/reearth/ygo/crdt"
 )
 
-// A document's stored history costs a cold read only the document it leaves, however much the
-// writes before it deleted, and compaction stores only that document. Each history is one
-// ordinary writes leave within LEGION-481's caps, which bound what one write adds but not how
-// much history accumulates: five hundred 400-byte replies to one anchored comment, each of which
-// projects the thread's whole margin record again; sixty-four 1 MB versions of one document;
-// thirty-two suggestions of 28 KB, each its own margin record, together within the document's 1
-// MiB margin. Measured on a fresh server: the replies left 55.6 MB stored, and a cold GET /text
-// of the still-uncompacted document held 11 MiB above idle; compacting it left 243 KB stored,
-// the document's own state. The suggestions are not history: an open suggestion keeps its
-// replace_with in its margin record, so their 889 KB is the document itself, which compaction
-// must keep whole, and what a cold read of it costs is the size of the live document, which no
-// fold of the log bounds; their reads are logged rather than held to the bound. The writer is
-// killed rather than stopped, so its shutdown compacts nothing. The parent builds each history's
-// log first, one after another, and snapshots the log the writes left, as a reader might meet
-// before LEGION-496, and each row reads it on its own clones. The cold text read and websocket
-// load run on separate copies of that history. A cold edit starts from the websocket load's
-// snapshot; then a server holds the edited room and stops as in a deploy. This compacts the room
-// after the test backdates its rows past the two-minute tail that compaction leaves as written.
 func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 	t.Parallel()
 	requireMemoryLinux(t)
@@ -116,25 +98,20 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 			live: true,
 		},
 	}
-	templates := make([]memoryTemplate[createdIssue], len(histories))
-	for index, history := range histories {
-		templates[index] = memorySnapshotFromSeed(t, "writes "+history.name+" "+memorySnapshotRunKey(t), func(t *testing.T, memory *memoryHarness) createdIssue {
-			t.Logf("building the log of the history %q", history.name)
-			writer := memory.startWriter(t)
-			issue := history.write(t, writer)
-			artifactID := issue.PrimaryArtifactID
-			memory.waitForSettled(t, artifactID)
-			writer.kill(t)
-			t.Logf("stored before reading: %d bytes", memory.storedUpdateBytes(t, artifactID))
-			return issue
-		})
-		templates[index].open(t)
-	}
-	for index, history := range histories {
-		writes := templates[index]
+	for _, history := range histories {
 		t.Run(history.name, func(t *testing.T) {
 			t.Parallel()
 			run := memorySnapshotRunKey(t)
+			writes := memorySnapshotFromSeed(t, "writes "+history.name+" "+run, func(t *testing.T, memory *memoryHarness) createdIssue {
+				t.Logf("building the log of the history %q", history.name)
+				writer := memory.startWriter(t, "GOGC=200")
+				issue := history.write(t, writer)
+				artifactID := issue.PrimaryArtifactID
+				memory.waitForSettled(t, artifactID)
+				writer.kill(t)
+				t.Logf("stored before reading: %d bytes", memory.storedUpdateBytes(t, artifactID))
+				return issue
+			})
 			textDB, issue := writes.open(t)
 			artifactID := issue.PrimaryArtifactID
 			dispatchSlots.reserve(t, 2)

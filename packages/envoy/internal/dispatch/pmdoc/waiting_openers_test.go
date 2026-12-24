@@ -8,8 +8,6 @@ import (
 	"testing"
 )
 
-// useWaitingCopy makes the manifest the shipped one with poll, a copy of ask, waiting on a person
-// in ask's place (WaitingCopySchemaForTest), for the rest of t.
 func useWaitingCopy(t *testing.T) {
 	t.Helper()
 	schema, err := WaitingCopySchemaForTest("poll")
@@ -22,8 +20,6 @@ func useWaitingCopy(t *testing.T) {
 	}
 }
 
-// useAskAndPollWaiting makes the manifest the shipped one with poll, a copy of ask, waiting on a
-// person beside ask, ask first (BothWaitingSchemaForTest), for the rest of t.
 func useAskAndPollWaiting(t *testing.T) {
 	t.Helper()
 	schema, err := BothWaitingSchemaForTest("poll")
@@ -36,14 +32,6 @@ func useAskAndPollWaiting(t *testing.T) {
 	}
 }
 
-// The test the text routes make of a stored text for a block that waits on a person
-// (HoldsWaitingOpener) finds one in the rendering of every tree that holds one, wherever the
-// renderer writes it: at the top, in a list item, in a blockquote, and in a typed block, whose own
-// fence the renderer writes one colon longer. It finds none in a plan document's, whose
-// `:::plan_task{` opener holds `ask{`. Under a manifest where poll waits on a person and ask does
-// not, it finds a poll block in each of those places and beside a plan task, and neither an ask
-// block nor a plan document. Under one where ask and poll both wait, ask first, it finds a block of
-// each type in each of those places.
 func TestHoldsWaitingOpenerFindsAnOpenerWhereverTheRendererWritesOne(t *testing.T) {
 	type row struct {
 		name, markdown string
@@ -98,16 +86,6 @@ func TestHoldsWaitingOpenerFindsAnOpenerWhereverTheRendererWritesOne(t *testing.
 	})
 }
 
-// Some opener WaitingOpeners gives for an id, after the fence's first two colons, stands in the
-// markdown of a block that waits on a person and holds that id, as it is written and as Render
-// writes it, whatever the id holds: a space, a quote, LIKE's wildcards or a colon. A written
-// opener may hold no other attribute, and the rendering writes each attribute's default after the
-// id, so the written form with the id alone is the one that ends at the closing brace. No opener
-// stands in the markdown of the same block under a longer id that begins with the id, or of a plan
-// task under the id, even with no fence before it, as the copies read looks for one. Under a
-// manifest where poll waits on a person and ask does not, the same holds of poll blocks, and no
-// opener stands in an ask block's markdown. Under one where ask and poll both wait, ask first, the
-// same holds of the blocks of each type.
 func TestWaitingOpenersFindTheBlockAsItsMarkdownIsWrittenAndRendered(t *testing.T) {
 	ids := []string{"q1", "a b", `a"b`, "100%_done", "q:1"}
 	written := func(typeName, id, rest string) string {
@@ -116,7 +94,6 @@ func TestWaitingOpenersFindTheBlockAsItsMarkdownIsWrittenAndRendered(t *testing.
 	forms := func(typeName, id string) []string {
 		return []string{written(typeName, id, ""), written(typeName, id, ` urgency="med"`)}
 	}
-	// holds reports whether markdown and its rendering each hold an opener of id after fence.
 	holds := func(t *testing.T, markdown, id, fence string) (inWritten, inRendered bool) {
 		t.Helper()
 		tree, err := Parse(markdown)

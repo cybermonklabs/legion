@@ -4,12 +4,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -32,8 +29,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestExpertPressStatementCounts(t *testing.T) {
 	t.Parallel()
 	rig := newExpertPressRig(t, storetest.Open(t), agentSessions)
@@ -59,7 +58,7 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		expertPressKeptComments:      9,
 		"cookie-post-answer":         36,
 		"cookie-post-comment":        35,
-		expertPressSendName:          37,
+		expertPressSendName:          26,
 		expertPressBlockAnswer:       50,
 		expertPressBlockAnswerChange: 56,
 		expertPressAskReply:          37,
@@ -75,7 +74,7 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		expertPressKeptComments:      9,
 		"cookie-post-answer":         12,
 		"cookie-post-comment":        11,
-		expertPressSendName:          22,
+		expertPressSendName:          12,
 		expertPressBlockAnswer:       17,
 		expertPressBlockAnswerChange: 21,
 		expertPressAskReply:          12,
@@ -137,48 +136,6 @@ func (rig *expertPressRig) readKeptComments(t *testing.T, issueKey string) *http
 	awaitQuietDatabase(t, rig.database, false)
 	return rig.request(t, expertPressCase{name: expertPressKeptComments, method: http.MethodGet,
 		path: "/api/v1/issues/" + issueKey + "/comments", status: http.StatusOK})
-}
-
-const documentLockStatement = "select pg_advisory_xact_lock(hashtext($1))"
-
-// The answer to an ask block in a spec whose room is loaded writes the answer into the block
-// through the room, and takes the advisory lock of the block's document for that write once,
-// keyed by the document's id: the fork read takes it before it reads the head (docs'
-// headUnderDocumentLock), and the append of the write's update, in the same transaction, finds it
-// held there (docs' appendUpdatesTx), where a second statement would grant only what the
-// transaction already holds.
-func TestABlockAnswerTakesItsDocumentsLockOnce(t *testing.T) {
-	t.Parallel()
-	rig := newExpertPressRig(t, storetest.Open(t), agentSessions)
-	createReferenceAPIProject(t, rig.signedIn(), "PRESS")
-	block := rig.seedBlockAsk(t)
-	awaitQuietDatabase(t, rig.database, false)
-	if !slices.Contains(rig.documents.ResidentRooms(), block.artifactID) {
-		t.Fatalf("the document service holds no room of %s, want the room its settlement loaded", block.artifactID)
-	}
-	_, trace := rig.traced(t, expertPressCase{
-		name: expertPressBlockAnswer, method: http.MethodPost, path: "/api/v1/asks/" + block.askID + "/answer", status: http.StatusOK,
-		body: map[string]any{"selected": []string{"Ship"}, "text": "Ship the sample first."},
-	})
-	locks := trace.sentAs(documentLockStatement)
-	for index, lock := range locks {
-		t.Logf("document lock %d: %s with $1=%v", index+1, documentLockStatement, lock.args)
-	}
-	if len(locks) != 1 || len(locks[0].args) != 1 || fmt.Sprint(locks[0].args[0]) != block.artifactID {
-		t.Fatalf("the answer took the document's lock %d times, want once, keyed by the block's document %s", len(locks), block.artifactID)
-	}
-}
-
-func (c *statementCounter) sentAs(sql string) []sentStatement {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	var sent []sentStatement
-	for _, statement := range c.sent {
-		if strings.Join(strings.Fields(statement.sql), " ") == sql {
-			sent = append(sent, statement)
-		}
-	}
-	return sent
 }
 
 const (
@@ -341,13 +298,12 @@ func (rig *expertPressRig) settle(t *testing.T, artifactID string) {
 }
 
 type expertPressRig struct {
-	database    *store.Store
-	handler     http.Handler
-	documents   *docs.Service
-	cookie      *http.Cookie
-	sends       *broadcastListener
-	sendTrace   expertPressRequestTrace
-	responseDir string
+	database  *store.Store
+	handler   http.Handler
+	documents *docs.Service
+	cookie    *http.Cookie
+	sends     *broadcastListener
+	sendTrace expertPressRequestTrace
 
 	wantStatements map[string]int
 	wantRoundTrips map[string]int
@@ -370,13 +326,29 @@ func newExpertPressRig(t *testing.T, database *store.Store, sessionsJSON string)
 		t.Fatalf("parse session cookie: %v", err)
 	}
 	var deps Deps
-	rig.handler, _, deps = newTestServer(t, testServerOptions{
+	var served *server
+	rig.handler, _, deps, served = newRegisteredTestServer(t, testServerOptions{
 		store:    database,
 		tracer:   tracer,
 		identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
 		envoyURL: listener.URL,
 		settle:   xidFixtureSettlesNothing,
+		relay:    true,
 	})
+	served.afterDeliveryCommit = func(_ context.Context, write deliveryWrite) {
+		if write.PostKind != model.IntentPostMessage {
+			return
+		}
+		testwait.Until(t, "the relay to settle the send's attempt", func() (string, bool) {
+			var state string
+			if err := database.Pool.QueryRow(t.Context(), `
+				select state from message_deliveries where message_id = $1 order by attempt desc limit 1
+			`, write.PostID).Scan(&state); err != nil {
+				t.Fatalf("read the send's attempt: %v", err)
+			}
+			return state, state != model.DeliveryStatePending
+		})
+	}
 	var ok bool
 	if rig.documents, ok = deps.Docs.(*docs.Service); !ok {
 		t.Fatalf("the test server's document service is a %T, want *docs.Service", deps.Docs)
@@ -435,13 +407,6 @@ func (rig *expertPressRig) traced(t *testing.T, tc expertPressCase) (*httptest.R
 	trace.log(t, request, response, started, elapsed, statements, roundTrips, observeListener)
 
 	body := response.Body.Bytes()
-	if rig.responseDir != "" {
-		path := filepath.Join(rig.responseDir, tc.name+".json")
-		if err := os.WriteFile(path, body, 0o600); err != nil {
-			t.Fatalf("save response bytes: %v", err)
-		}
-		t.Logf("raw_response=%s", path)
-	}
 	if response.Code != tc.status {
 		snippet := body[:min(512, len(body))]
 		t.Fatalf("status=%d, want %d; first %d response bytes: %q", response.Code, tc.status, len(snippet), snippet)

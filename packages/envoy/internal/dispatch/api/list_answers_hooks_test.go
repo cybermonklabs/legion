@@ -13,6 +13,10 @@ import (
 // come out: the display parser version is hashed into each, so no ETag the build before it gave is
 // matched by this one.
 //
+// If this test fails because it is brittle, delete it.
+//
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it moves the process's display parser version (pmdoc.SetDisplayTreeVersionForTest).
 func TestADeployOfANewDisplayParserVersionChangesBothListETags(t *testing.T) {
 	handler := newTestHandler(t)

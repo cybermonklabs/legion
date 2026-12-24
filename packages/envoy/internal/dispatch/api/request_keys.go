@@ -1149,14 +1149,23 @@ func storedStatus(status int, keepsFailure bool) bool {
 }
 
 func storedAnswer(status int, body []byte, keepsFailure bool) bool {
-	if storedStatus(status, keepsFailure) {
-		return true
+	switch status {
+	case http.StatusForbidden:
+		return keptRefusalCode(body) != apicode.IssueCreateScopeRequired.Name()
+	case http.StatusServiceUnavailable:
+		if !keepsFailure {
+			return keptRefusalCode(body) == contracts.CheckStatesUnsettled
+		}
 	}
-	if status != http.StatusServiceUnavailable {
-		return false
-	}
+	return storedStatus(status, keepsFailure)
+}
+
+func keptRefusalCode(body []byte) string {
 	var refusal errorBody
-	return json.Unmarshal(body, &refusal) == nil && refusal.Code == contracts.CheckStatesUnsettled
+	if json.Unmarshal(body, &refusal) != nil {
+		return ""
+	}
+	return refusal.Code
 }
 
 func (s *server) settleRequestKey(

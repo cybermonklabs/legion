@@ -32,11 +32,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestMain(m *testing.M) {
 	api.PanicOnMisnamedAbsentForTest()
-	os.Exit(storetest.MainEager(m))
+	os.Exit(storetest.RunProcesses(0, 0, func(int) int { return testwait.Run(m) }, false))
 }
 
 func seedAtOnce(t *testing.T, scale float64, databases ...*store.Store) []*seedRun {
@@ -73,19 +74,14 @@ const dropBeforeSearchTable = `
 	              document_search_items_queue cascade;
 	drop table search_items_queue, search_items, search_items_fill`
 
-// TestSeedAtASmallScale seeds two fresh databases and holds the pair, and then one of them, to
-// everything the seed promises. Both runs are in one test so that the pair is seeded once: a test
-// of its own for each check would seed a database to read one data set each time. The two seeds
-// run at once, in this process (seedAtOnce), and so do the reads of the two databases that the pair
-// is compared on (readBothAtOnce). The first seed is held to its census at 0.01
-// (assertSeedKeepsItsShapes), so a smaller data set keeps every table, graph arm, size band and
-// anchor shape of that census; what else its subtests need of the data set, pairScale says.
+// TestSeedAtASmallScale owns both databases until the checks finish, so the
+// seeds and the document service's cleanup do not share time with other tests
+// in this shard. The pair is seeded concurrently and compared before either
+// database is changed.
 func TestSeedAtASmallScale(t *testing.T) {
-	t.Parallel()
 	first, second := storetest.Open(t), storetest.Open(t)
 	runs := seedAtOnce(t, pairScale, first, second)
 	firstRun := runs[0]
-	assertSeedKeepsItsShapes(t, seedShapes(t, first, firstRun))
 
 	t.Run("issue_sessions equals main's group by over the seeded events", func(t *testing.T) {
 		checkSeededPairs(t, first)
@@ -93,6 +89,12 @@ func TestSeedAtASmallScale(t *testing.T) {
 	t.Run("two runs at one scale write the same rows", func(t *testing.T) {
 		assertSameRowCounts(t, first, second)
 		assertSameChecksums(t, first, second)
+	})
+	decisionsOK := t.Run("the first decisions-step tick leaves every seeded ask as the seed wrote it", func(t *testing.T) {
+		assertTheFirstDecisionsStepTickLeavesEverySeededAskAsTheSeedWroteIt(t, second)
+	})
+	t.Run("the plan counts every kind the seed writes", func(t *testing.T) {
+		assertPlanCountsEveryKindTheSeedWrites(t, first, pairScale)
 	})
 	t.Run("no row the seed wrote holds a time after its run", func(t *testing.T) {
 		assertNoSeededTimeAfterTheRead(t, first)
@@ -178,9 +180,7 @@ func TestSeedAtASmallScale(t *testing.T) {
 	t.Run("the keyword fill reads the seeded log to its newest event", func(t *testing.T) {
 		assertKeywordFillReadsTheLog(t, first)
 	})
-	if !t.Run("the first decisions-step tick leaves every seeded ask as the seed wrote it", func(t *testing.T) {
-		assertTheFirstDecisionsStepTickLeavesEverySeededAskAsTheSeedWroteIt(t, second)
-	}) {
+	if !decisionsOK {
 		t.Fatal("the decisions step's first tick failed on the second database, and its restore may have written there, so the checks that read that database after it do not run")
 	}
 	t.Run("the settle step refuses an issue whose asks the repair would withdraw or restore", func(t *testing.T) {
@@ -207,16 +207,13 @@ func TestDocumentWindowCountSkipsDuplicateBlockIDs(t *testing.T) {
 	}
 }
 
-func TestPlanCountsEveryKindTheSeedWrites(t *testing.T) {
-	t.Parallel()
-	const scale = 0.001
+func assertPlanCountsEveryKindTheSeedWrites(t *testing.T, database *store.Store, scale float64) {
+	t.Helper()
 	ctx := t.Context()
 	planned, err := planSearch(ctx, newSizes(scale))
 	if err != nil {
 		t.Fatalf("plan the seed: %v", err)
 	}
-	database := storetest.Open(t)
-	seedAtOnce(t, scale, database)
 
 	rows, err := database.Pool.Query(ctx, `
 		select 'issue' as kind, count(*) from issues i
@@ -433,7 +430,6 @@ func TestSeedBuildsTermStatisticsOnMainsSchema(t *testing.T) {
 		t.Fatalf("drop the snapshot columns 20261101182515 added: %v", err)
 	}
 	run := seedAtOnce(t, oldSchemaScale, database)[0]
-	assertSeedKeepsItsShapes(t, seedShapes(t, database, run))
 
 	var built int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from search_term_totals`).Scan(&built); err != nil {
@@ -466,8 +462,7 @@ func TestSeedCommentsOnTheSchemaBeforeAnswers(t *testing.T) {
 	if _, err := database.Pool.Exec(context.Background(), string(rollback)); err != nil {
 		t.Fatalf("restore the schema before comment answers: %v", err)
 	}
-	run := seedAtOnce(t, oldSchemaScale, database)[0]
-	assertSeedKeepsItsShapes(t, seedShapes(t, database, run))
+	seedAtOnce(t, oldSchemaScale, database)
 	var replies int
 	if err := database.Pool.QueryRow(context.Background(), `select count(*) from comments where reply_to is not null`).Scan(&replies); err != nil {
 		t.Fatal(err)

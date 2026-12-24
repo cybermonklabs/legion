@@ -21,9 +21,6 @@ import (
 
 const wantServiceDescLink = `</api/v2/openapi>; rel="service-desc"`
 
-// TestEveryAPIV2AnswerLinksTheDocumentOnce follows discovery through the handler main serves,
-// including answers written before a route runs and answers the drain or keyed layer writes.
-// The path as received decides which answers link the document, even on redirects.
 func TestEveryAPIV2AnswerLinksTheDocumentOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

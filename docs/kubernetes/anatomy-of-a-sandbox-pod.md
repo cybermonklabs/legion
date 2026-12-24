@@ -3,6 +3,7 @@
 Each Sandbox carries `legion.dev/project`, `legion.dev/tree` and `legion.dev/issue` (`names.go`):
 one Sandbox per issue, shared by every role that works it, owning its pod and the role Secrets and no volume, except the kept volume of a microVM pod ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
 A microVM issue pod's template carries one label more, `legion.dev/sandbox: microvm`, which the Sandbox and its Secrets do not carry ([Pods in microVMs](pods-in-microvms.md#pods-in-microvms)).
+A microVM issue pod whose workspace is a virtual one carries `legion.dev/workspace: virtual` too, runs vwsd's `vws` sidecar before `workspace-init`, and its roles work in the workspace vwsd mounts under `/vws/workspaces` ([A virtual workspace](a-virtual-workspace.md#a-virtual-workspace)); the rest of this page describes the pod of a checkout.
 Each project controller pod always, and each issue pod whose record resolves to P0, also carries `legion.dev/gateway-class: high` beside the fencing counter annotation `legion.dev/gateway-class-seq` on the pod template alone — never on the Sandbox, its Secrets or any volume claim template ([The gateway-class mark](#the-gateway-class-mark)).
 The pod template (`manifest.go`) has one init container, `workspace-init`, and one container,
 `roles`, which runs every role of the issue: each of `claim.Roles` (architect, planner,
@@ -227,7 +228,10 @@ Each role's Secret, `<sandbox>-<role>-boot`, holds that role's launcher token an
 for every directory of the bundle, `github-hosts-<dir>`, gh's `hosts.yml` carrying a GitHub App installation token under user `x-access-token`, and `github-config-<dir>`, a `config.yml` of `version: "1"`, then `github-renames`, the configured renames the bundle's root holds as `renames.txt`, `prepush-repositories`, the deployment's trusted list the root holds as `prepush-repositories.txt`, and `github-default`, the directory the issue's repository routes to.
 A directory names a GitHub owner, and the bundle holds no repository directory.
 The bundle holds one directory per owner the role's App is installed on, plus configured rename aliases and the issue's recorded owner.
-An owner whose mint GitHub definitively refuses is left out, unless it is the issue's default owner, whose refusal fails the launch.
+An owner whose mint GitHub definitively refuses is left out, unless it is the issue's default owner, whose refusal holds the launch: the claim stays launching, charged no launch failure, with GitHub's refusal as its `lastStartFailure`, and the launch is tried again each minute until that owner mints.
+A mint of the launch that meets GitHub's own trouble (no answer, an outage or a rate limit), or a `token_command` that fails without saying why, waits the same way, after the launch backoff or the wait GitHub's rate limit asked for, whichever is longer.
+Each mint of the launch is read so: the provisioning token, each role's bundle, the read of the shared public leak check, and the read of the repository's role file when the launch is built, the mints of a workspace provisioning or a review's fetch made as the pane user among them.
+A launch that carries no start's work, such as the controller's or a role's relaunch after its process died, fails at its first try at or after an hour from its first hold or wait that is still held or waiting; the wait GitHub's rate limit asked for can put that try past the hour.
 A directory is named for its owner's login, lowercased, and takes every login GitHub serves an account under: up to 39 letters, digits, hyphens and underscores, beginning with a letter or digit, so a managed user's login, which ends in `_<shortcode>` (`mona-cat_octo`), names one too.
 So the login of every owner a repository can be configured or recorded under is a directory's name, the issue's own owner among them.
 A login GitHub lists that is no such name is left out the same way: no lease is asked for it, it is said once on the daemon's stderr naming it, and only where it is the owner a controller's bundle is asked for does it fail the bundle instead.
@@ -834,6 +838,8 @@ A new clone runs these steps, in this order:
 
 - where a cache is named, `cache-wait`, the wait for a ready cache; `bucket-attempt`, the bucket's `/packs`, downloads and refs, which ends at once where the cache serves no `/packs`; where the bucket did not fill the clone, `cache-transfer`, the removal of what the bucket's attempt wrote and the stream from `/tar`; then `pack-check`, the packs' checksums (or `git index-pack` for a pack the tar sent without its index), and `history-check`, `git fsck --connectivity-only`, or no command at all where the clone holds exactly the history the `/tar` answer named as checked by the cache ([The repository cache](the-repository-cache.md#the-repository-cache), "The checked history").
   A bucket attempt whose own check fails logs its `pack-check`, and its `history-check` where its packs passed, before `cache-transfer`;
+
+- where the cache is a git cache, which only a virtual workspace's checkout instead reads ([A virtual workspace](a-virtual-workspace.md#the-cache)), `git-cache-fetch` in place of the steps above: one `git fetch` of the default branch from the git cache, under the provisioning token as HTTP Basic auth;
 
 - `github-delta`, GitHub's `HEAD`, the origin's configuration and the fetch, with its retries;
 

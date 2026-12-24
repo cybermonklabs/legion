@@ -38,8 +38,8 @@ type checkedPageStack struct {
 func newCheckedPageStack(t *testing.T) *checkedPageStack {
 	t.Helper()
 	head := checkedPageHeadBinary(t)
-	dispatchSlots.reserve(t, 2)
 	s := &checkedPageStack{pair: newPair(t), head: head}
+	dispatchSlots.reserve(t, 2)
 	s.startHeads(t)
 	checkedPageLogBuild(t, "A", s.pair.a)
 	return s
@@ -63,17 +63,17 @@ func checkedPageHeadBinary(t *testing.T) string {
 
 func (s *checkedPageStack) start(t *testing.T) *dispatchProcess {
 	t.Helper()
-	p := startDispatchProcessWith(t, s.pair.databaseURL(t), dispatchOptions{
-		NATSURL: s.pair.nats, SigningKey: multiprocessSigningKey, Binary: s.head, SettleDelay: time.Hour,
+	return startDispatchProcessWith(t, s.pair.databaseURL(t), dispatchOptions{
+		NATSURL: s.pair.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Binary: s.head, SettleDelay: time.Hour,
 	})
-	p.waitHealthy(t)
-	return p
 }
 
 func (s *checkedPageStack) startHeads(t *testing.T) {
 	t.Helper()
 	s.pair.a = s.start(t)
 	s.pair.b = s.start(t)
+	s.pair.a.waitHealthy(t)
+	s.pair.b.waitHealthy(t)
 }
 
 func (s *checkedPageStack) restartHeads(t *testing.T) {
@@ -293,23 +293,17 @@ func checkedPageRefusalRows() []checkedPageRefusalRow {
 	}
 }
 
-// A page's update outside the schema, on two real processes: the sender, a page on A; a second
-// page on A and one on B. A list in a requirement, a heading in a check, a strong mark whose
-// payload is true, an attribute a requirement does not declare set on a live requirement, and an
-// update past one of the read's bounds (a node attribute of 101 arrays whose innermost is empty,
-// a mark attribute nested 100 deep, a node 1,001 levels deep) are refused with the message,
-// SyncStatus 0, the close and one line naming the room, the connection and the cause, and change
-// nothing on either process, in the store or on the other pages. A node attribute of 101 arrays
-// around a scalar, which ygo's decoder fails on, is answered as every such update is: SyncStatus
-// 0, no refusal message, no close, no refusal log, socket still writable. An update at each of
-// the read's bounds applies and is stored. A list in a requirement that parks on a predecessor
-// the room lacks, alone or beside a valid edit in one frame, is refused when the predecessor
-// lands (checkParkedPage).
 func TestAPageUpdateOutsideTheSchemaHasNoEffectOnEitherProcess(t *testing.T) {
 	t.Parallel()
-	t.Run("own-apply", func(t *testing.T) { checkOwnApplies(t) })
+	t.Run("own-apply", func(t *testing.T) {
+		t.Parallel()
+		checkOwnApplies(t)
+	})
 	for _, mode := range []checkedPageParkMode{parkThenRestart, predecessorFromB, predecessorFromTheSender, mixedSenderOpen, mixedSenderGone, mixedRestartBeforeP} {
-		t.Run(string(mode), func(t *testing.T) { checkParkedPage(t, newCheckedPageStack(t), mode) })
+		t.Run(string(mode), func(t *testing.T) {
+			t.Parallel()
+			checkParkedPage(t, newCheckedPageStack(t), mode)
+		})
 	}
 }
 
@@ -509,10 +503,6 @@ func checkParkedPage(t *testing.T, s *checkedPageStack, mode checkedPageParkMode
 	}
 }
 
-// A page on A sends an attribute urgency="high" on a paragraph, a core node, though an ask declares
-// an attribute of that name, and an unknown entry inside the object payload of a proofComment
-// mark. Each applies, is stored and kept in the real stored load, and reaches the rooms and the
-// pages on both processes.
 func TestCarriedAttributesFromAPageAreKept(t *testing.T) {
 	t.Parallel()
 	s := newCheckedPageStack(t)
@@ -584,9 +574,6 @@ func TestCarriedAttributesFromAPageAreKept(t *testing.T) {
 	}
 }
 
-// An ask admits any block type, not only its declared paragraph+ bullet_list? reading* rule. A
-// page on A inserts a callout inside an ask: it applies without refusal, is stored and kept in a
-// fresh load and in the API read, and reaches the rooms and the page on B.
 func TestACalloutInsideAnAskAppliesOnBothProcesses(t *testing.T) {
 	t.Parallel()
 	s := newCheckedPageStack(t)
@@ -633,14 +620,6 @@ func TestACalloutInsideAnAskAppliesOnBothProcesses(t *testing.T) {
 	}
 }
 
-// From a table with one header row and two body rows, two clients build from one base state one
-// update that deletes the first body row and one that deletes the second; each alone leaves the
-// document valid, and merged they leave a table with no body row, which the read refuses. Two pages
-// send them, both on A and then one on A and one on B, the second once its page holds the first,
-// so its process judges it on a room that lost the first body row already: neither is refused and
-// no page closes, and each room, the real stored load and the API read agree across both processes
-// with the Yjs merge of the two updates (equality against an earlier build runs in
-// twobuild_page_update_check_test.go).
 func TestTwoConcurrentRowDeletionsApplyAsAtMain(t *testing.T) {
 	t.Parallel()
 	s := newCheckedPageStack(t)

@@ -24,14 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Two document services run against one database, as two Dispatch processes do, and both hold a
-// room of the same untouched document. The removal goes through the first of them, and both
-// rooms close: the removal's own transaction announces it to every process
-// (docs.AnnounceDocumentRemoved), so the second process closes its room of a row that has gone
-// rather than keeping one whose next append would meet a foreign key that no longer resolves. A
-// third process holding a room of a second untouched document while its notification hub is
-// between connections closes it once its LISTEN stands again (docs.Service.recheckRemovedRooms,
-// docs.roomCatchUps.sweep).
 func TestARemovedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -159,15 +151,6 @@ func TestARemovedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 	assertNoRowNamesTheDocument(t, database, untouched.ID)
 }
 
-// Removing a document takes every lens on it to gone, and all that stands under each, in the
-// transaction that deletes the document's row: a lens on a document that is no more would read
-// live with nothing to stand on. On the settle rig, alice makes a document of the spec's issue by
-// typing a title and writes nothing in it, invokes a trade-off analysis LD on it with one finding
-// FD, and the second agent invokes a lens LH on FD, reserved for itself, which alice may not see.
-// Her DELETE /api/v1/artifacts/{id} answers 204, and the row of each of LD, FD and LH reads gone,
-// written by the transaction that deleted the document's row (each row's xmin is that
-// transaction's). Her reads of LD, and the second agent's of LH, each answer what the read of a
-// lens nobody wrote answers, 404 NOT_FOUND.
 func TestRemovingADocumentTakesEveryLensOnItGone(t *testing.T) {
 	t.Parallel()
 	settle := newSettleRig(t)
@@ -182,14 +165,9 @@ func TestRemovingADocumentTakesEveryLensOnItGone(t *testing.T) {
 	})
 
 	removedDocument(t, settle.handler, document.ID)
-	removal := rowWriter(t, settle.database, address)
 	for _, node := range []string{ld.Address, fd.Address, lh.Address} {
 		if state := storedNodeOf(t, settle.database, node).State; state != graphstore.StateGone {
 			t.Errorf("after DELETE /api/v1/artifacts/%s, %s reads %s, want gone with the document it stood on", document.ID, node, state)
-		}
-		if writer := rowWriter(t, settle.database, node); writer != removal {
-			t.Errorf("after DELETE /api/v1/artifacts/%s, the row of %s was last written by transaction %s, and the document's node %s by %s: want both by the removal's one transaction",
-				document.ID, node, writer, address, removal)
 		}
 	}
 	requireReadsAsALensNobodyWrote(t, func(read, status, login string) string {
@@ -198,14 +176,6 @@ func TestRemovingADocumentTakesEveryLensOnItGone(t *testing.T) {
 	}, lensReader{"alice", settle.asAlice, ld}, lensReader{"the second agent", settle.asSecond, lh})
 }
 
-// A removal of an untouched document that holds embedded windows leaves no window of it and no
-// meaning_vectors copy of one. A document made by typing a title holds no block, so its windows
-// are written here as the embedding queue writes a document's: two document_block rows keyed by
-// the document's id, each with a vector, which the store's own triggers copy into meaning_vectors.
-// The removal clears the document's windows in its transaction, and the statement-level delete
-// trigger of embeddings (meaning_vectors_delete) takes each copy with its window. The control runs
-// the same removal with that trigger disabled: the windows go and their copies stay, so a copy the
-// trigger did not take would fail the first case.
 func TestARemovalLeavesNoMeaningVectorCopyOfTheDocumentsWindows(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

@@ -12,16 +12,6 @@ const (
 	benchmarkedOpenRows = benchmarkedRows / 5
 )
 
-// BenchmarkReadOpenAtInfrasSize measures what the board's read of a project's open rows
-// (ReadOpen) costs at INFRA's size: its statement, the scan of its rows, the decode of each row's
-// hours by column and growth, and the close of each at the read's clock, the read_open_ms and
-// read_open_grow_ms parts of the hub's recompute line. It makes a database of its own
-// (storetest.Open) holding one project of benchmarkedRows rows, each open row with the hours of
-// four columns to four decimals, as the computation rounds them, and the four rates an open
-// issue's growth holds, and each closed row with six columns and no growth. The grow-ns/op
-// metric is the part of each read its close took.
-//
-//	go test -run '^$' -bench '^BenchmarkReadOpenAtInfrasSize$' -benchtime 50x ./internal/dispatch/legionfacts/
 func BenchmarkReadOpenAtInfrasSize(b *testing.B) {
 	ctx := b.Context()
 	pool := storetest.Open(b).Pool

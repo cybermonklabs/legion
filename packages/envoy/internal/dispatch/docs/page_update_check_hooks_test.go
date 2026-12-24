@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestEveryOutsideSchemaTreeIsJudgedAsAPageUpdate(t *testing.T) {
 	t.Parallel()
 	verdicts := map[string]struct {

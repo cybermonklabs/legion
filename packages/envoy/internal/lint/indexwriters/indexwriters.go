@@ -29,8 +29,7 @@
 // declaration's of several names with one value its names joined by ", "). The rule is judged in
 // each package's own pass: an unlisted pass at its statement or selector, a stale key at its pass's
 // declaration, or the file's package clause where the pass is gone, or the package clause of the
-// package's first file where the file is gone. This package's TestEveryEntryNamesAFileOfTheModule
-// reports a key whose file is gone too, so a key of a package that is gone is reported.
+// package's first file where the file is gone.
 package indexwriters
 
 import (
@@ -96,8 +95,7 @@ var IndexPasses = map[string]string{
 	"api/comment_delete.go#deleteCommentAs":                    "the delete request, the comment's row it locked and the comment's own event",
 	"api/comment_actions.go#recordOrphanedCommentAnchor":       "the comment its caller locked and the document write that found its anchor's mark gone",
 	"api/post_history.go#clearDeletedPostBody":                 "the delete request and the post it deletes, which its caller locked",
-	"api/comment_delivery.go#completeCommentDelivery":          "the delivery attempt the sender settles",
-	"api/message_delivery.go#completeMessageDelivery":          "the delivery attempt the sender settles",
+	"api/relay_intent.go#settleRelayIntent":                    "the delivery intent and attempt the relay settles",
 	"api/comment_delivery.go#queueAnsweredDelivery":            "the attempt the answer flipped and the answer's own event",
 	"asks/followers.go#Follow":                                 "the ask and the session its caller names",
 	"asks/followers.go#queueFollow":                            "the ask and the session its caller names",

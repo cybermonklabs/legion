@@ -305,6 +305,7 @@ func TestAMentionOfASessionWhoseReadSaysHandoffIsSentThereAndTakesItsReply(t *te
 // or of another project, fails with the listener's no-holder answer and publishes nothing. A
 // session whose read names no handoff while its project answers - one no daemon answers for - is
 // answered the same way.
+// If this test fails because it is brittle, delete it.
 func TestALookupThatNamesNoDaemonGetsMainsAnswerAndNothingIsSentOrPublished(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -422,6 +423,7 @@ func TestALookupThatNamesNoDaemonGetsMainsAnswerAndNothingIsSentOrPublished(t *t
 // with that answer and no session. Every try - a delivery tries again inside the take-over window,
 // since no live session is what a take-over answers too - goes to that session, and nothing is
 // published.
+// If this test fails because it is brittle, delete it.
 func TestASessionTheListenerHandsToNoDaemonAtTheSendGetsTheListenersAnswer(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -38,48 +39,6 @@ const (
 	staleLensMainCommit = "62110c253b58ea2c852b60b85a7cd371f4951eac"
 )
 
-// A lens is stale once another row stands at its document's address, whatever build removed the
-// document and whatever build made the row that stands there now (spec requirement r-proposed,
-// c-settle).
-//
-// Two earlier builds and this one serve one database, as a roll and a rollback serve them: main's,
-// the commit MAIN_BASELINE_SHA names, whose removal and create of a document write no node, and
-// cybermonklabs/legion#4173's, the commit BASELINE_SHA names, whose removal states the document's
-// node gone and nothing more and whose create writes the document's node. The
-// test refuses a BASELINE_SHA whose migrations lack 20261109013400 (graph_store) and a
-// MAIN_BASELINE_SHA whose migrations hold it. Each earlier build is built by baseBuildOf and run
-// through startDispatchProcessWith with dispatchOptions.Binary, as
-// TestTheStoreCensusReadsZeroDifferences runs its older build. The earlier builds boot on the
-// empty database first, in the order of their releases, and this build after them, so every build
-// serves on the schema this build migrates.
-//
-// In each case the person makes a document A of the spec's issue by typing a title through this
-// build's route, invokes a trade-off analysis LO on A with one finding FO, and the second person
-// invokes a lens LP on FO, reserved for himself (staleLensRoll.lensedDocument); LO records A's row.
-// The test then holds the block-index lease, as costHoldBlockIndex holds it, so no tick of any
-// build runs from before the earlier build's removal until the reads that must come before this
-// build's tick, and an earlier build removes A and makes a document B of the same title, which
-// takes A's address. With the lease held, this build answers LO, FO and LP as gone nodes
-// (requireAnsweredAsGone). Before it waits for this build's tick, the test stops every earlier
-// build's process, a SIGTERM and a wait for it to exit (stopProcess), because a period an earlier
-// build's process serves is a period this build's tick waits out; then it frees the lease, and
-// once this build's tick has run on B's artifact.created event (awaitThisBuildsTick), LO, FO and LP
-// each read gone in the store. It starts the earlier builds again, on the same database, for the
-// next case.
-//
-//   - First, main's server removes A and makes B, so A's live node stands behind B's row. With the
-//     lease still held the person invokes LB on B's address through this build, which answers 201,
-//     and LB records B's row, the row the artifacts table holds at the address, and not A's. After
-//     this build's tick LB reads live with its on naming B's address, and still so after this
-//     build's backfill, envoy-dispatch backfill-graph-store, and after B is retired through
-//     docs.RetireDocument, at B's last version, @v1.
-//   - Second, main's server removes A, and cybermonklabs/legion#4173's server makes B, which
-//     writes the document's node for B.
-//   - Third, cybermonklabs/legion#4173's server removes A, which states A's node gone, and main's
-//     server makes B, which writes no node, so B's row stands behind A's gone node. With the lease
-//     held the person's lens write on B's address answers 409 NODE_GONE; once this build's tick
-//     has run its object pass on B's artifact.created event, B's node reads live and the same
-//     write answers 201.
 func TestALensIsStaleOnceAnotherRowStandsAtItsDocumentsAddress(t *testing.T) {
 	ctx := context.Background()
 	roll := newStaleLensRoll(t)
@@ -212,14 +171,15 @@ func newStaleLensRoll(t *testing.T) *staleLensRoll {
 
 func requireTheStoreMigration(t *testing.T, variable, commit string, holds bool) {
 	t.Helper()
-	held := holdsTheStore(commit)
+	const graphMigration = "packages/envoy/internal/dispatch/store/migrations/20261109013400_graph_store.up.sql"
+	held := exec.Command("git", "cat-file", "-e", commit+":"+graphMigration).Run() == nil
 	switch {
 	case holds && !held:
 		t.Fatalf("%s names %s, whose migrations lack 20261109013400 (graph_store, %s), so it is no build of cybermonklabs/legion#4173, whose create writes the document's node and whose removal states it gone: set %s to %s, the merge commit of cybermonklabs/legion#4173 on main, as this file's run command sets it",
-			variable, commit, predicateCostStoreMigration, variable, staleLensBaseCommit)
+			variable, commit, graphMigration, variable, staleLensBaseCommit)
 	case !holds && held:
 		t.Fatalf("%s names %s, whose migrations hold 20261109013400 (graph_store, %s), so it is no build of main that writes no node: set %s to %s, the commit of main before cybermonklabs/legion#3178 added the graph store, as this file's run command sets it",
-			variable, commit, predicateCostStoreMigration, variable, staleLensMainCommit)
+			variable, commit, graphMigration, variable, staleLensMainCommit)
 	}
 	t.Logf("%s names %s, which holds the migration that made the store: %t", variable, commit, held)
 }

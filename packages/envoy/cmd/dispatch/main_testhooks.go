@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func testHookAgentStream() agentstream.Source {
@@ -34,5 +35,11 @@ func applyCoverageSettings(boot bootConfig) {
 	}
 	if boot.CoverageFillFailures > 0 {
 		embedqueue.FailCoverageFillsForTest(boot.CoverageFillFailures)
+	}
+}
+
+func applyMigrateRetryBudget(database *store.Store, boot bootConfig) {
+	if boot.MigrateTestRetryBudget != 0 {
+		database.SetLockingRetryBudgetForTest(boot.MigrateTestRetryBudget)
 	}
 }

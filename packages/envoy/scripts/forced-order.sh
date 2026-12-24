@@ -1,4 +1,70 @@
 #!/usr/bin/env bash
+# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server <version>] [-drop <point>]... [-timeout <duration>] [-compile <dir>] <package>...
+# packages/envoy/scripts/forced-order.sh [-C <module dir>] [-server <version>] [-drop <point>]... -prepare <dir>
+#
+# Runs the forced-order tests of each package on the hooked nats-server: every test named
+# TestForcedOrder…, built with -tags odatrace and -race, against a nats-server whose own code
+# carries the hold points internal/testnats/hooks.go drives. The hooks are no fork: the script
+# copies nats-server's module at that version out of the module cache, applies
+# packages/envoy/internal/testnats/testdata/hooked/v<server>/server.patch to the copy, adds the
+# shared testdata/hooked/zz_measure.go and that version's zz_measure_write.go to its server
+# package, and builds the tests against the copy through
+# a replace directive (go refuses an -overlay of a file in the module cache). A module of the
+# workspace (go.work) builds with a private copy of the workspace file that resolves the same
+# `use` paths and adds the replacement, so every other module version is the one CI links, except
+# where the hooked version requires a later one: 2.10.29 adds go.uber.org/automaxprocs and
+# changes no other version. A workspace that does not use the module, or that replaces a
+# module with a directory, is refused. Replacements whose targets are module versions remain in
+# the copied workspace. A module whose build replaces nats-server with a directory is refused,
+# since the hooks patch a released module. One whose build replaces it with a module version (the
+# nats-server fork's release) is hooked at that version: without -server, the script copies the
+# replacement module, and the hooked copy's replace takes the replacement's place.
+# A module with no workspace builds on a copy of its go.mod with the replace added (go test
+# -modfile, which go refuses in a workspace).
+# The script reads go's JSON (go work edit -json, go list -m -json, go mod download -json) with jq. Nothing else of
+# nats-server changes, and no
+# build without this script sees a hook.
+#
+#   -C <module dir>  the Go module to test, as `go -C` takes it (relative to the caller's
+#                    directory); packages/envoy by default. The packages are relative to it.
+#   -server <v>      the nats-server the tests link; by default the one the build links: the
+#                    module version that replaces nats-server where the build replaces it (the
+#                    nats-server fork's release, whose VERSION is 2.15.4, today), and otherwise the
+#                    version it requires. 2.10.29, the other hooked version, is always the upstream
+#                    release. A version testdata/hooked
+#                    has no directory for is refused, so a module that moves to a new
+#                    nats-server fails here until its hooks are ported, and so is an empty one,
+#                    so a step written `-server "$V"` with V unset does not test the default.
+#   -drop <point>    removes the hook calls naming that point, exactly, from the patched copy
+#                    before the build, so the point is never reached: the control that a test
+#                    holding there fails without it. A name no hook call of that version's hooks
+#                    passes is refused before the build, so a mistyped point cannot "fail" a test
+#                    on a compile error instead. Repeatable.
+#   -timeout <d>     go test's -timeout, in place of its 10 minutes (go's duration syntax: 25m).
+#                    An empty value is refused, so a step written `-timeout "$T"` with T unset does
+#                    not take the default.
+#   -prepare <dir>   runs no test and takes no package: builds the hooked copy and the copied
+#                    workspace file in <dir>, an existing directory, as before a test run, and
+#                    prints `GOWORK=<that file>`, so another command (the sleep check, //.github/scripts:check_test_sleeps)
+#                    can load the odatrace files against the hooked nats-server. A missing <dir>
+#                    is refused, and so is a module with no workspace, which no workspace file
+#                    builds.
+#
+#   -compile <dir>  build the test binaries into this directory and run none. Bazel uses this
+#                    mode in a build action, then runs the binaries without the Go compiler.
+#
+# It fails, naming the package, when a package it is given declares no TestForcedOrder test, or
+# runs none (every one it declares skipped), so a step that names a package whose tests were
+# renamed, moved or skipped goes red rather than green with nothing held; such a package's `ok`
+# line is printed as a FAIL line. The -timeout flag takes precedence over GO_TEST_TIMEOUT.
+# Without the flag, GO_TEST_TIMEOUT sets the timeout, defaulting to 10m if unset or empty.
+# The CI jobs count that timeout in their time budgets. The copies of go.mod and go.sum, or of
+# go.work and go.work.sum, may gain the checksums the build needs; the repository's own files are
+# never written. scripts/forced-order.test.sh holds it to the refusal of a package whose tests all
+# skipped, and -prepare to its refusal of a missing directory and to the workspace file it prints.
+# The log shows Go's verbose output. The script keeps stdout from go test -json in
+# $RUNNER_TEMP/go-test-events/forced-order-*.jsonl where RUNNER_TEMP is set, or in its temporary
+# directory, removed on exit.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -138,6 +204,11 @@ else
   build="a copy of $module/go.mod, with no workspace"
 fi
 flags=(${modflags[@]+"${modflags[@]}"} -tags odatrace -race)
+# The version the build requires, and the module that replaces it, if any: for a replaced module
+# go list's .Version is the requirement, and the replacement is what the build links. A replacement
+# that is a directory is refused, since the hooks patch a released module. A replacement that is a
+# module version is what the default (no -server) hooks; its server/const.go must declare the
+# required version, which the check after the copy holds it to.
 listed="$("${go_cmd[@]}" list ${modflags[@]+"${modflags[@]}"} -m \
   -f '{{.Version}}{{with .Replace}} {{.Path}}{{with .Version}}@{{.}}{{end}}{{end}}' "$nats_server")" ||
   die "go list could not read the nats-server version $build links"
@@ -170,6 +241,14 @@ for point in ${drops[@]+"${drops[@]}"}; do
     die "-drop $point: no hook of nats-server $server reports \"$point\"; its points are $(paste -sd ' ' <<<"$points")"
 done
 
+# The source's tree ($source_module: the replacement module, or nats-server at the version),
+# read where the module cache extracted it: `go list -m -json` names that
+# directory and fetches nothing. `go mod download` fetches the module's zip whenever the cache holds
+# none (cmd/go/internal/modcmd/download.go calls DownloadZip), and the CI caches are saved without
+# their zips (.github/ci-notes/ci-caches.md#why-the-fills-delete-the-module-zips), so it would fetch
+# the zip on every run. It is the fallback, for a version no cache holds (-server 2.10.29, which
+# no build links). Both run from the work directory with no workspace,
+# so the module's own go.sum is not touched.
 source_dir="$(cd "$work" && GOWORK=off go list -m -json "$source_module" 2>/dev/null | jq -r '.Dir // empty')" ||
   source_dir=""
 if [ -z "$source_dir" ] || [ ! -d "$source_dir" ]; then
@@ -185,6 +264,7 @@ grep -qF "VERSION = \"$server\"" "$copy/server/const.go" ||
   die "$source_dir ($source_module) is not nats-server $server: its server/const.go declares another VERSION"
 patch --batch --forward --fuzz=0 --no-backup-if-mismatch --quiet -p1 -d "$copy" <"$patch_dir/server.patch" ||
   die "$patch_dir/server.patch does not apply to $source_module's own files"
+# The hooks' declarations, shared by every version, and the version's own state writer.
 cp "$hooked/zz_measure.go" "$copy/server/zz_measure.go"
 cp "$patch_dir/zz_measure_write.go" "$copy/server/zz_measure_write.go"
 

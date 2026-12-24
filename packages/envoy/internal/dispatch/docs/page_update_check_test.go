@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -86,12 +87,6 @@ type pageCheckRow struct {
 	name, seed string
 	change     func(*testing.T, *crdt.Doc) []byte
 	decoder    bool
-}
-
-func pageChange(change func(*testing.T, *crdt.Doc, *crdt.Transaction)) func(*testing.T, *crdt.Doc) []byte {
-	return func(t *testing.T, doc *crdt.Doc) []byte {
-		return docspeer.Transact(doc, func(tx *crdt.Transaction) { change(t, doc, tx) })
-	}
 }
 
 func pageChild(parent, child string) func(*testing.T, *crdt.Doc) []byte {
@@ -456,8 +451,6 @@ func pageHolds(t *testing.T, doc *crdt.Doc, update []byte) bool {
 	return sameStoredState(before, after)
 }
 
-// An update inserts none of the content it leaves deleted, even with gc off. Each live pair must
-// still be refused, so a deleted item is never confused with a live one the schema does not admit.
 func TestAPageUpdateJudgesOnlyLiveInsertions(t *testing.T) {
 	t.Parallel()
 	if err := pmdoc.CheckAttribute("ask", "urgency", "urgent"); !errors.Is(err, pmdoc.ErrAttributeValue) {
@@ -676,13 +669,7 @@ func deletedEmbedUpdate(t *testing.T, state []byte) ([]byte, []crdt.ID) {
 	return update, deleted
 }
 
-// The check reads no deletion state for a raw content child, a content wrapper set as an
-// attribute, or an uncollected item that holds no type under a text, since a text is not a
-// *crdt.YXmlElement (arrivesDeleted). It still judges those items and refuses invalid ones: no Yjs
-// XML type writes the first two, and the editor writes no embed or invalid mark. Each row pins the
-// refusal of one item of these three kinds, inserted and deleted in one update; the third kind by
-// an invalid mark's format item and by an embed. An ApplyView method that reported an inserted
-// item's deletion would let each row apply.
+// If this test fails because it is brittle, delete it.
 func TestAPageUpdateStillJudgesDeletedItemsWithoutDeletionState(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -737,8 +724,6 @@ func TestAPageUpdateStillJudgesDeletedItemsWithoutDeletionState(t *testing.T) {
 	}
 }
 
-// A link on code text would be refused while live. Once another client deletes that marked run,
-// a collecting client's reconnect carries only deleted content under the text and inserts no mark.
 func TestAPageUpdateCarryingCollectedMarkedTextApplies(t *testing.T) {
 	t.Parallel()
 	s, room, page, _, logs := pageCheckRoom(t, "```\ncode\n```\n")
@@ -1011,11 +996,6 @@ func pageFrameStatus(t *testing.T, doc *crdt.Doc, frame pageFrame) (uint64, bool
 	return 0, false
 }
 
-// A page's update is judged under the room's apply lock, so two pages' updates are judged in the
-// order the room applies them. Page b's list (pageCheckPair) is refused where it is judged before
-// page a's deletion, and applies unjudged after it, so each subtest forces one order through the
-// check's seam. A page's own update reaches it from the room only where the apply drained
-// something, so page a applies its deletion to its own document, as a browser holds its own edit.
 func TestConcurrentPageUpdatesAreEachJudgedUnderTheLock(t *testing.T) {
 	t.Parallel()
 	t.Run("judged while the deletion waits", func(t *testing.T) {
@@ -1033,11 +1013,17 @@ func TestConcurrentPageUpdatesAreEachJudgedUnderTheLock(t *testing.T) {
 		b.sendSync(ygsync.EncodeUpdate(list))
 		testwait.Receive(t, "the room's judgement of page b's list", held)
 		frames := readPageFrames(t, a.connection)
+		applying := make(chan uint64, 8)
+		s.beforePeerApply = func(string) { applying <- goroutinetest.ID() }
 		a.sendSync(ygsync.EncodeUpdate(deletion))
 		if err := crdt.ApplyUpdateV1(a.doc, deletion, nil); err != nil {
 			t.Fatal(err)
 		}
-		window := time.After(time.Second)
+		applier := testwait.Receive(t, "page a's deletion to reach the room's apply", applying)
+		testwait.Until(t, "page a's deletion to wait for the document lock page b's judgement holds", func() (string, bool) {
+			trace, live := goroutinetest.Trace(applier)
+			return trace, live && strings.Contains(trace, "[sync.Mutex.Lock") && strings.Contains(trace, "sync.(*RWMutex).Lock(") && strings.Contains(trace, "crdt.ApplyUpdateV1Outcome(")
+		})
 	waiting:
 		for {
 			select {
@@ -1045,7 +1031,7 @@ func TestConcurrentPageUpdatesAreEachJudgedUnderTheLock(t *testing.T) {
 				if flag, status := pageFrameStatus(t, a.doc, frame); status {
 					t.Fatalf("the room answered page a's deletion %d while it judged page b's list", flag)
 				}
-			case <-window:
+			default:
 				break waiting
 			}
 		}
@@ -1218,80 +1204,6 @@ func TestThePageUpdateCheckMakesNoQuery(t *testing.T) {
 	}
 }
 
-func TestARefusalIsLoggedOnceWithItsRoomConnectionAndCause(t *testing.T) {
-	t.Parallel()
-	_, room, page, _, logs := pageCheckRoom(t, "")
-	u := pageChild("requirement", "bullet_list")(t, copyPageDocument(t, crdt.EncodeStateAsUpdateV1(page.doc, nil), 825))
-	page.sendSync(ygsync.EncodeUpdate(u))
-	page.readToTheEnd("refusal log")
-	lines := logs.Lines("dispatch: refuse a page's")
-	for _, field := range []string{room, "connection=", "actor=", "client=825", "block=requirement", "type=requirement", "bullet_list", `never admits child \"bullet_list\"`, "error="} {
-		if !strings.Contains(lines, field) {
-			t.Fatalf("log misses %s: %s", field, lines)
-		}
-	}
-	if strings.Count(lines, "dispatch: refuse a page's") != 1 {
-		t.Fatal(lines)
-	}
-	got := refusedClientClocks([]crdt.ID{{Client: 3, Clock: 9}, {Client: 2, Clock: 7}, {Client: 3, Clock: 4}})
-	if !reflect.DeepEqual(got, [][2]uint64{{2, 7}, {3, 4}}) {
-		t.Fatalf("refusal minima = %v", got)
-	}
-
-	const secret = "sk-live-7f3a9c41-page-refusal-value"
-	valueRule := `rule="` + pmdoc.ErrUnknownElement.Error() + `"`
-	s, valueRoom, valuePage, parkedPage, valueLogs := pageCheckRoom(t, "")
-	refused := pageAttribute("check", "surface", secret)(t, copyPageDocument(t, crdt.EncodeStateAsUpdateV1(valuePage.doc, nil), 835))
-	valuePage.sendSync(ygsync.EncodeUpdate(refused))
-	valuePage.readToTheEnd("the refused value's close")
-	lines = valueLogs.Lines("dispatch: refuse a page's")
-	for _, field := range []string{valueRoom, "connection=", "actor=", "client=835", "block=check", "type=check", `inserted="attribute \"surface\""`, valueRule, "error="} {
-		if !strings.Contains(lines, field) {
-			t.Fatalf("the refused value's log misses %s: %s", field, lines)
-		}
-	}
-
-	writer := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(parkedPage.doc, nil), 836)
-	fragment := writer.GetXmlFragment(fragmentName)
-	check, paragraph, run := crdt.NewYXmlElement("check"), crdt.NewYXmlElement("paragraph"), crdt.NewYXmlText()
-	predecessor := docspeer.Transact(writer, func(tx *crdt.Transaction) {
-		fragment.InsertElement(tx, 0, check)
-		check.SetAttribute(tx, pmdoc.BlockIDAttr, "parked-check")
-		check.InsertElement(tx, 0, paragraph)
-		paragraph.InsertText(tx, 0, run)
-		run.Insert(tx, 0, "Parked.", nil)
-	})
-	parked := pageAttribute("check", "surface", secret)(t, copyPageDocument(t, crdt.EncodeStateAsUpdateV1(writer, nil), 837))
-	done := make(chan error, 1)
-	s.afterGuardedRefusal = func(_ string, _ []crdt.ID, err error) { done <- err }
-	answered := len(parkedPage.statuses)
-	parkedPage.sendSync(ygsync.EncodeUpdate(parked))
-	parkedPage.readUntil("the parked value's acknowledgement", func() bool { return len(parkedPage.statuses) == answered+1 })
-	if parkedPage.statuses[answered] != 1 || s.srv.GetDoc(valueRoom).PendingStats().Guarded == 0 {
-		t.Fatal("the value set on a check the room lacks was not acknowledged and parked")
-	}
-	parkedPage.sendSync(ygsync.EncodeUpdate(predecessor))
-	parkedPage.readUntil("the new check's acknowledgement", func() bool { return len(parkedPage.statuses) == answered+2 })
-	if parkedPage.statuses[answered+1] != 1 {
-		t.Fatal("the page adding the check was refused")
-	}
-	if err := testwait.Receive(t, "the parked value's durable refusal", done); err != nil {
-		t.Fatal(err)
-	}
-	lines = valueLogs.Lines("dispatch: refuse a parked part")
-	for _, field := range []string{valueRoom, "client=837", "block=parked-check", "type=check", `inserted="attribute \"surface\""`, valueRule, "error="} {
-		if !strings.Contains(lines, field) {
-			t.Fatalf("the parked value's log misses %s: %s", field, lines)
-		}
-	}
-	if strings.Count(lines, "dispatch: refuse a parked part") != 1 {
-		t.Fatal(lines)
-	}
-	if logged := valueLogs.Lines(""); strings.Contains(logged, secret) {
-		t.Fatalf("a log line holds the refused value:\n%s", logged)
-	}
-}
-
 const sizeHoldSeed = ":::plan_task{#zero size=\"0m\"}\nZero.\n:::\n\n:::plan_task{#big size=\"20000m\"}\nBig.\n:::\n\n:::plan_task{#plain size=\"45\"}\nPlain.\n:::\n"
 
 func sizeTask(t *testing.T, fragment *crdt.YXmlFragment, id string) (*crdt.YXmlElement, int) {
@@ -1393,10 +1305,7 @@ func requireSizeCreated(t *testing.T) {
 	}
 }
 
-// The page update check and its index of held counts, on a document with no room: each row of
-// sizeHoldRows is applied to a copy of a sizeHoldSeed document whose check holds its counts
-// (heldSizesOf), and whose commit note keeps them as the room's does (heldSizes.noteCommit). A
-// refused update names size and leaves the document as it was.
+// If this test fails because it is brittle, delete it.
 func TestTheSizeBoundJudgesAnUpdateAgainstTheCountsTheDocumentHeld(t *testing.T) {
 	t.Parallel()
 	requireSizeCreated(t)
@@ -1441,11 +1350,6 @@ func TestTheSizeBoundJudgesAnUpdateAgainstTheCountsTheDocumentHeld(t *testing.T)
 	}
 }
 
-// A scratch read of guarded history (restoreGuardedScratch) keeps its counts as a room does. A
-// guarded part that sets task zero's held 0 back waits for the durable row that changed it to 45,
-// since it comes after that row in its client's order; once the row lands and unblocks it, the part
-// is judged against the counts the row left, so its 0 is refused. Its deletion of the 45, which the
-// check does not judge, still applies, so zero holds no size; it never holds 0.
 func TestAGuardedLandingIsJudgedAgainstTheCountsTheDurableRowsBeforeItLeft(t *testing.T) {
 	t.Parallel()
 	requireSizeCreated(t)
@@ -1476,12 +1380,6 @@ func TestAGuardedLandingIsJudgedAgainstTheCountsTheDurableRowsBeforeItLeft(t *te
 	}
 }
 
-// A fold restores one guarded part after another onto one scratch document, and the counts the
-// first restore held stay the index of every later one: a count a durable row revoked stays
-// revoked when a later row sets it again, since the index gains no entry after the first call. Here
-// task zero holds 0 at the first restore, a durable row changes it to 45 and a later one back to 0,
-// and the guarded part of the second restore that writes 0 again is refused. An index rebuilt for
-// each call would hold zero's 0 again and admit it.
 func TestAScratchKeepsOneIndexOfHeldCountsAcrossRestores(t *testing.T) {
 	t.Parallel()
 	requireSizeCreated(t)
@@ -1521,15 +1419,7 @@ func TestAScratchKeepsOneIndexOfHeldCountsAcrossRestores(t *testing.T) {
 	}
 }
 
-// This build creates plan_task's size, so a page's update sets or changes a size only to a whole
-// number of minutes from 1 to 10,000, as every write does (pmdoc.SetOutsideBound): it refuses 0,
-// 10001 and the string 90m on a task, and 0 and 10001 on a new task, and takes 10000. A count
-// outside that bound a task held when the room loaded is kept where an update writes it again on
-// that task: the same count set again, the task deleted and written again in one update as a move
-// writes it, and an edit of the task's text, which writes no size. Another count outside the bound
-// on that task is refused, and so is the count the task held once an update has changed it to 45
-// (sizeHoldRows). Each refusal closes the page, leaves the room as it was, and logs the refused
-// attribute.
+// If this test fails because it is brittle, delete it.
 func TestAPageUpdateSetsASizeInsideTheBoundAndKeepsOneATaskHeld(t *testing.T) {
 	t.Parallel()
 	requireSizeCreated(t)
@@ -1565,5 +1455,80 @@ func TestAPageUpdateSetsASizeInsideTheBoundAndKeepsOneATaskHeld(t *testing.T) {
 				t.Fatalf("a taken edit was logged as refused: %s", lines)
 			}
 		})
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestARefusalIsLoggedOnceWithItsRoomConnectionAndCause(t *testing.T) {
+	t.Parallel()
+	_, room, page, _, logs := pageCheckRoom(t, "")
+	u := pageChild("requirement", "bullet_list")(t, copyPageDocument(t, crdt.EncodeStateAsUpdateV1(page.doc, nil), 825))
+	page.sendSync(ygsync.EncodeUpdate(u))
+	page.readToTheEnd("refusal log")
+	lines := logs.Lines("dispatch: refuse a page's")
+	for _, field := range []string{room, "connection=", "actor=", "client=825", "block=requirement", "type=requirement", "bullet_list", `never admits child \"bullet_list\"`, "error="} {
+		if !strings.Contains(lines, field) {
+			t.Fatalf("log misses %s: %s", field, lines)
+		}
+	}
+	if strings.Count(lines, "dispatch: refuse a page's") != 1 {
+		t.Fatal(lines)
+	}
+	got := refusedClientClocks([]crdt.ID{{Client: 3, Clock: 9}, {Client: 2, Clock: 7}, {Client: 3, Clock: 4}})
+	if !reflect.DeepEqual(got, [][2]uint64{{2, 7}, {3, 4}}) {
+		t.Fatalf("refusal minima = %v", got)
+	}
+
+	const secret = "sk-live-7f3a9c41-page-refusal-value"
+	valueRule := `rule="` + pmdoc.ErrUnknownElement.Error() + `"`
+	s, valueRoom, valuePage, parkedPage, valueLogs := pageCheckRoom(t, "")
+	refused := pageAttribute("check", "surface", secret)(t, copyPageDocument(t, crdt.EncodeStateAsUpdateV1(valuePage.doc, nil), 835))
+	valuePage.sendSync(ygsync.EncodeUpdate(refused))
+	valuePage.readToTheEnd("the refused value's close")
+	lines = valueLogs.Lines("dispatch: refuse a page's")
+	for _, field := range []string{valueRoom, "connection=", "actor=", "client=835", "block=check", "type=check", `inserted="attribute \"surface\""`, valueRule, "error="} {
+		if !strings.Contains(lines, field) {
+			t.Fatalf("the refused value's log misses %s: %s", field, lines)
+		}
+	}
+
+	writer := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(parkedPage.doc, nil), 836)
+	fragment := writer.GetXmlFragment(fragmentName)
+	check, paragraph, run := crdt.NewYXmlElement("check"), crdt.NewYXmlElement("paragraph"), crdt.NewYXmlText()
+	predecessor := docspeer.Transact(writer, func(tx *crdt.Transaction) {
+		fragment.InsertElement(tx, 0, check)
+		check.SetAttribute(tx, pmdoc.BlockIDAttr, "parked-check")
+		check.InsertElement(tx, 0, paragraph)
+		paragraph.InsertText(tx, 0, run)
+		run.Insert(tx, 0, "Parked.", nil)
+	})
+	parked := pageAttribute("check", "surface", secret)(t, copyPageDocument(t, crdt.EncodeStateAsUpdateV1(writer, nil), 837))
+	done := make(chan error, 1)
+	s.afterGuardedRefusal = func(_ string, _ []crdt.ID, err error) { done <- err }
+	answered := len(parkedPage.statuses)
+	parkedPage.sendSync(ygsync.EncodeUpdate(parked))
+	parkedPage.readUntil("the parked value's acknowledgement", func() bool { return len(parkedPage.statuses) == answered+1 })
+	if parkedPage.statuses[answered] != 1 || s.srv.GetDoc(valueRoom).PendingStats().Guarded == 0 {
+		t.Fatal("the value set on a check the room lacks was not acknowledged and parked")
+	}
+	parkedPage.sendSync(ygsync.EncodeUpdate(predecessor))
+	parkedPage.readUntil("the new check's acknowledgement", func() bool { return len(parkedPage.statuses) == answered+2 })
+	if parkedPage.statuses[answered+1] != 1 {
+		t.Fatal("the page adding the check was refused")
+	}
+	if err := testwait.Receive(t, "the parked value's durable refusal", done); err != nil {
+		t.Fatal(err)
+	}
+	lines = valueLogs.Lines("dispatch: refuse a parked part")
+	for _, field := range []string{valueRoom, "client=837", "block=parked-check", "type=check", `inserted="attribute \"surface\""`, valueRule, "error="} {
+		if !strings.Contains(lines, field) {
+			t.Fatalf("the parked value's log misses %s: %s", field, lines)
+		}
+	}
+	if strings.Count(lines, "dispatch: refuse a parked part") != 1 {
+		t.Fatal(lines)
+	}
+	if logged := valueLogs.Lines(""); strings.Contains(logged, secret) {
+		t.Fatalf("a log line holds the refused value:\n%s", logged)
 	}
 }

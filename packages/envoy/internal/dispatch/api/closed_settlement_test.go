@@ -136,15 +136,6 @@ func awaitSettledVersionHolding(t *testing.T, handler http.Handler, database *st
 	}, clocks...)
 }
 
-// A settlement that runs after an issue's close leaves every ask of the issue as the close left
-// it (R2). The spec holds a decision the close withdraws and one alice answered before the close,
-// and alice's browser, connected before the close, writes a third decision into the room once the
-// close has swept the documents. Each settlement before then runs at once (settleNow), and the
-// closed issue's documents then settle on the test's goroutine (SettleIssueDocuments). Each ask
-// row is the row the close left, the issue has no ask.* event and no ask row more than after the
-// close, the third block has no ask, the newest version holds the third block and none of the
-// server-owned ask attributes, and the text an agent reads shows the withdrawn decision and the
-// third block resolved, and the answered decision answered.
 func TestASettlementAfterACloseChangesNoAsk(t *testing.T) {
 	t.Parallel()
 	handler, database, documentService, settles := newClosedSettlementHandler(t)

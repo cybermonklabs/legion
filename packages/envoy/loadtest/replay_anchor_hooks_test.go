@@ -11,12 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 )
 
-// TestTheReplayReadsTheBlocksOfAnotherWaitingType: under a manifest where poll, a copy of ask with
-// one more server attribute (tally), waits on a person and ask does not, the block ids the replay
-// reads off a text are those of the poll blocks the server's parser opens, not of one indented as
-// code; no run of sections the restore edit removes holds a poll block; and the text as the text
-// route serves it holds none of the poll block's server attributes, tally among them, and keeps
-// the code example as written.
 func TestTheReplayReadsTheBlocksOfAnotherWaitingType(t *testing.T) {
 	schema := pmdoctest.WaitingCopySchema("poll")
 	at := slices.IndexFunc(schema.Types, func(typ pmdoc.BlockTypeSchema) bool { return typ.Name == "poll" })

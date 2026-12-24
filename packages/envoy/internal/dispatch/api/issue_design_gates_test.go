@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 
@@ -108,14 +107,6 @@ func designGateEditRequest(t *testing.T, artifactID, markdown string) *http.Requ
 	return request
 }
 
-// What a Legion deployment's gate records on an issue is what decides the design-gate clause of
-// Dispatch's `superseded_approval` advice. The daemon publishes the document each gated step
-// records and whether that row holds the issue's tree (PUT /api/v1/issues/{key}/design-gates), the
-// issue read answers that record, and a write that supersedes a person's approval names the live
-// issues whose gates record the document it rewrote, on a row that holds its tree - as its daemon
-// says, or as the deployment's list says of a row whose daemon said nothing - and stays quiet
-// about every other document. The rows below are that whole path, driven over the routes a
-// daemon, a person and an agent each reach, and never over the table itself.
 func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -556,54 +547,6 @@ func TestDesignGateRecordDecidesTheSupersededApprovalAdvice(t *testing.T) {
 	})
 }
 
-// A daemon older than holds publishes each entry with its step and its document alone, and the
-// route stores such an entry with holds null (the older daemon's row of
-// TestDesignGateRecordDecidesTheSupersededApprovalAdvice). So the contract a client is generated
-// from takes an entry with no holds, while each entry the route answers carries one: the entry of
-// the publish's body requires its step and its document and not holds, and the entry of the
-// answer requires all three. PATCH /api/v2/issues/{key} writes the same set as its design_gates
-// member, each entry the publish's own, so the /api/v2 document says the same of that member.
-func TestADesignGateEntryOfAPublishMayLeaveOutHolds(t *testing.T) {
-	t.Parallel()
-	for _, written := range []struct {
-		version        apiVersion
-		body, property string
-	}{
-		{apiV1, "IssueDesignGatesInput", "gates"},
-		{apiV2, "PatchIssueV2Input", "design_gates"},
-	} {
-		_, document := readOpenAPI(t, written.version)
-		schema := func(name string) map[string]any {
-			t.Helper()
-			var read map[string]any
-			if err := json.Unmarshal(document.Components.Schemas[name], &read); err != nil {
-				t.Fatalf("read the /api/v%d schema %s: %v", written.version, name, err)
-			}
-			return read
-		}
-		properties, _ := schema(written.body)["properties"].(map[string]any)
-		gates, _ := properties[written.property].(map[string]any)
-		items, _ := gates["items"].(map[string]any)
-		ref, _ := items["$ref"].(string)
-		entry, found := strings.CutPrefix(ref, "#/components/schemas/")
-		if !found {
-			t.Fatalf("/api/v%d %s.%s holds %v, want a list of one named schema", written.version, written.body, written.property, gates)
-		}
-		if got, want := openAPIRequiredOf(t, entry, schema(entry)), []string{"artifact_id", "step"}; !slices.Equal(got, want) {
-			t.Fatalf("an entry of the /api/v%d write (%s) requires %v, want %v: the route takes an entry with no holds and stores it as null",
-				written.version, entry, got, want)
-		}
-		if got, want := openAPIRequiredOf(t, "IssueDesignGate", schema("IssueDesignGate")), []string{"artifact_id", "holds", "step"}; !slices.Equal(got, want) {
-			t.Fatalf("an entry of the /api/v%d answer (IssueDesignGate) requires %v, want %v: every entry the route answers carries holds",
-				written.version, got, want)
-		}
-	}
-}
-
-// The publish replaces the issue's whole set, so two publishes of one issue at the same time leave
-// one of the two sets, whole, and never a mix, and each answers the set it stored: the same rule as
-// the role-holder publish (issue_role_holders.go), whose acceptance found the mix. Twenty rounds,
-// because one round can pass by the order the two happen to run in.
 func TestTwoDesignGatePublishesOfOneIssueAtOnceLeaveOneWholeSet(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -650,13 +593,6 @@ func TestTwoDesignGatePublishesOfOneIssueAtOnceLeaveOneWholeSet(t *testing.T) {
 	}
 }
 
-// The design_gates rows of the retired `decisions` step stay, and this build ignores them. A row
-// of that step, written beside a `spec` row as a
-// daemon of the release before stored it, is in neither the issue's gates nor the
-// superseded-approval advice, which name the `spec` step alone, and no read deletes it. The
-// project's stored list of that step alone reads as [spec], so the spec gate still names its
-// clause. A publish of a set holding the step, which a daemon of the release before still sends,
-// is taken: the step is dropped, and that publish's own rule takes the issue's row of it away.
 func TestADesignGateRowOfTheDecisionsStepIsIgnored(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})

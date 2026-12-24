@@ -1,29 +1,3 @@
-// Package seedissueshape fills a migrated Dispatch database with one issue of a given shape: its
-// documents and files with their versions, its children, an issue it blocks, its open asks, and
-// the links that point at it from other issues' documents, comments, messages and asks, each kind
-// in the count a shape file gives. A shape file holds the counts of one real issue, read on a
-// production database, so a measurement of the issue read on a development database reads an issue
-// of that shape: the backlink count's arms each read the rows they read there.
-//
-// It writes the rows as SQL in one transaction, as the count's own tests do, and prints what it
-// wrote as JSON. The issue is SHAPE-1 of project SHAPE; the sources that cite it hang under
-// SHAPE-2. The seed is a test, TestSeedIssueShape, so the censuses of the writers of the store
-// and of its projections, which read the module's non-test files alone, hold none of its
-// statements to the server's writers.
-//
-// To seed a database, name it and the shape file:
-//
-//	cd packages/envoy && ISSUE_SHAPE_DATABASE_URL=<url> ISSUE_SHAPE_FILE=<shape.json> go test ./internal/dispatch/cmd/seed-issue-shape -run TestSeedIssueShape -count=1 -v
-//
-// The test migrates that database, seeds it and prints the report. go test runs a test in its
-// package's directory, so a relative ISSUE_SHAPE_FILE is read from the module's root,
-// packages/envoy, the nearest directory above the package that holds go.mod, where the command
-// above starts; an absolute one is read as it is. With neither variable set, the test checks the
-// seed instead: it seeds a small shape of its own (checkedShape) into a database of its own on the
-// server DISPATCH_TEST_DATABASE_URL names (storetest.Open) and holds each count it reads back to
-// what that shape implies, and each rule of refusal to a shape that breaks it. Where
-// DISPATCH_TEST_DATABASE_URL is unset too, the database's half is skipped with its reason, as
-// storetest.Open skips every Postgres test of Dispatch.
 package seedissueshape
 
 import (
@@ -55,11 +29,6 @@ const (
 
 func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
-// TestSeedIssueShape seeds the database ISSUE_SHAPE_DATABASE_URL names with the shape
-// ISSUE_SHAPE_FILE holds where both are set (seedNamedDatabase), and checks the seed where
-// neither is (checkTheRefusals, checkTheCounts). One of them set alone is refused: a person who
-// meant to seed a database and named half of what it takes would otherwise read the check's pass
-// on a database of the test's own as their seed's.
 func TestSeedIssueShape(t *testing.T) {
 	databaseURL, shapeFile := os.Getenv(databaseURLEnv), os.Getenv(shapeFileEnv)
 	named, shaped := strings.TrimSpace(databaseURL) != "", strings.TrimSpace(shapeFile) != ""
@@ -155,8 +124,6 @@ func shapePath(name string) (string, error) {
 	}
 }
 
-// Shape is a shape file: the counts of one issue and of what points at it. Every count is a
-// number of rows the seed writes; Versions and VersionBytes shape the documents' histories.
 type Shape struct {
 	Source           string    `json:"source"`
 	Docs             int       `json:"docs"`
@@ -178,7 +145,6 @@ type Shape struct {
 	Asks             ItemLinks `json:"asks"`
 }
 
-// ItemLinks is how many items of one kind cite the issue and from how many current blocks.
 type ItemLinks struct {
 	Items int `json:"items"`
 	Links int `json:"links"`
@@ -367,8 +333,6 @@ var uncheckedCounts = map[string]string{
 		"of the seed's rows each arm lists is the view's rule, not a count of the shape",
 }
 
-// Report is what the seed wrote: the shape it was given, and each count read back from the
-// tables, which a measurement records beside its timings.
 type Report struct {
 	Issue  string           `json:"issue"`
 	Shape  Shape            `json:"shape"`

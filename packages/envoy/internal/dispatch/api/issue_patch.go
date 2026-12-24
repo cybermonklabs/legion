@@ -29,10 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// IssuePatchApplicationName is the application_name each transaction of writeIssue, the PATCH's
-// write core, shows under the test hooks. This includes a PATCH, a status change's step
-// (status_change.go) and the start-up repair's reopen (parent_status_repair.go). The connection's
-// own name returns when the transaction ends.
 const IssuePatchApplicationName = "dispatch-issue-patch"
 
 const issueUpdatedNow = "greatest(updated_at, clock_timestamp())"
@@ -249,7 +245,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if err != nil {
 		return issueWriteResult{}, err
 	}
-	assignee, assigneeProvided, err := s.parseIssueAssignee(ctx, input.Assignee)
+	assignee, assigneeProvided, err := s.parseIssueAssignee(ctx, input.Assignee, call.key)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
@@ -914,7 +910,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if parentChanged {
 		if before.Parent != nil {
 			removedEvent, err := s.queueEvent(ledger, issueOwner(*before.Parent).event(
-				"child.removed", actor, map[string]any{"child_key": after.Key},
+				contracts.DispatchChildRemoved, actor, map[string]any{contracts.DispatchChildKeyField: after.Key},
 			))
 			if err != nil {
 				return issueWriteResult{}, err
@@ -923,7 +919,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 		if after.Parent != nil {
 			addedEvent, err := s.queueEvent(ledger, issueOwner(*after.Parent).event(
-				"child.added", actor, map[string]any{"child_key": after.Key},
+				contracts.DispatchChildAdded, actor, map[string]any{contracts.DispatchChildKeyField: after.Key},
 			))
 			if err != nil {
 				return issueWriteResult{}, err

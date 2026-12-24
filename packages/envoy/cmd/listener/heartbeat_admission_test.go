@@ -277,27 +277,6 @@ func requireBothPaths(t *testing.T, what string, run admissionRun) {
 	}
 }
 
-// TestAnUnchangedHeartbeatAfterAnotherAdmissionChangedThePrincipalRunsTheFullPath holds the fence an
-// unchanged heartbeat reads last. In the first row another principal's admission of the session,
-// on a second listener, clears the principal of its known-session record once the heartbeat's own
-// admission has read it and before its entry write is sent; in the second, after the entry write
-// and the renewal, as the heartbeat's last leader read of the record is made. Each heartbeat runs
-// the whole full path in the same request - its consumer call, its read of the interest row and its
-// repair - renews the session's claim on each path, counts one registration on each path, and is
-// refused as main refuses a registration whose admission another overtook, 503 with Retry-After:
-// 1, inside the registration's whole budget. In the third row the admission does not hold, as
-// another principal's admission between heartbeats leaves it, and the heartbeat runs the full path
-// from the decision and is answered 200. In the fourth, on the production budget and a known-session
-// record younger than session.KnownSessionRefreshAge, each last leader read of the record the
-// heartbeat makes while its bound runs is held until that bound ends on the route's fake, and the
-// fake must stand at that bound once the read has ended: the unchanged path's fence and the
-// fallback's answer step, each on its own bound (knownRecordWriteBound), so one and two of those
-// past the heartbeat's start, and the one retry of that step's write the record's window still
-// holds (answerRegistration), whose read before its write ends with the write's bound,
-// knownRecordLeaderRead before the window's end, and whose read after the failed write ends with
-// the window. The heartbeat falls back to the whole full path, is answered 503 with Retry-After: 1,
-// counts on each path, and arms no bound past listenerSendRequestBudget and knownRecordWriteBound
-// together, so the route's budget is not taken again for the fallback.
 func TestAnUnchangedHeartbeatAfterAnotherAdmissionChangedThePrincipalRunsTheFullPath(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -507,14 +486,6 @@ func slowRenewal(t *testing.T, wire *causeWire, rig *causeRig, bounds *routeBoun
 	return answer, budgetEnds
 }
 
-// TestASlowRoleRenewalKeepsTheFinalFenceBudget holds the renewal of an unchanged heartbeat's role
-// claim until the route's budget (listenerSendRequestBudget) has ended on the route's fake. The
-// heartbeat's last leader read of its known-session record is then made on a bound of its own,
-// armed once the route's budget has ended and ending knownRecordWriteBound after it, and answers:
-// the heartbeat takes the unchanged path by registerOnWire's two oracles, its renewal's failure is
-// recorded, and its answer is, byte for byte, the answer a full registration of the same body
-// gives on a second listener whose renewal is held the same way, as main answers a registration
-// whose renewal failed.
 func TestASlowRoleRenewalKeepsTheFinalFenceBudget(t *testing.T) {
 	t.Parallel()
 	a := newAdmissionCase(t, "slow_renewal")

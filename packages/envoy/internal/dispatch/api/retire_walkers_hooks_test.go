@@ -8,14 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
-// A reopen follows the versions a settlement wrote while the issue was closed
-// (docs.Service.FollowClosedIssueVersions): it moves the open approval request that names a
-// document to the document's latest version, as that version's own write moves it on an open
-// issue. A retired document takes no new text, and the reopen moves no request onto it. The
-// approval request of notes.md waits on alice at version 1. The issue closes, and a browser edit
-// the store admits inside the close margin is settled on the closed issue into version 2. notes.md
-// is then retired, and the reopen through PATCH is taken: it restores the request still naming
-// version 1 of the retired document, and appends no ask.edited.
 func TestAReopenMovesNoApprovalRequestOntoTheClosedVersionOfARetiredDocument(t *testing.T) {
 	t.Parallel()
 	handler, database, documentService, settles := newClosedSettlementHandler(t)

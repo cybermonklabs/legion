@@ -70,17 +70,6 @@ func newerRendering(t *testing.T, markdown, blockID, value string) string {
 	return rendered
 }
 
-// Two builds serve one database during a release, and the version a human approved can hold an
-// element only the newer one knows: here an attribute on the ask block, which the newer
-// build's editor keeps on the block. While two builds serve, his answer is written into the block
-// for the release before's pages (docs' rollWindowAskAttributes), so settlement writes a version
-// of it, whose approval the attribute case would carry; but this build
-// cannot read the approved version, so it cannot decide whether the approval carries. Its
-// settlement writes no version, leaves his approval as it was and logs that a build that reads the
-// element must write the version. The newer build then writes the version, with the attribute its
-// editor keeps on the block, and carries his approval to it: the two differ in the block's
-// server-owned attributes alone.
-//
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault) and pmdoc's schema manifest (useNewerAskManifest, pmdoc.UseManifestForTest).
 func TestAVersionWhoseApprovedVersionHoldsNewerContentIsWrittenByABuildThatReadsIt(t *testing.T) {
 	logged := captureLog(t)

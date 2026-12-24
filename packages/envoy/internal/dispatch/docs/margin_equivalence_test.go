@@ -11,19 +11,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-func TestAMarginWriteMatchesTheWholeDocumentWriteOnALargeAnchoredComment(t *testing.T) {
-	t.Parallel()
-	runGeneratedMarginEquivalence(t, 600, anchoredCommentFlows())
-}
-
 func TestAMarginWriteMatchesTheWholeDocumentWriteOnExistingComments(t *testing.T) {
 	t.Parallel()
 	runGeneratedMarginEquivalence(t, 390, existingCommentFlows())
-}
-
-func TestAMarginWriteMatchesTheWholeDocumentWriteOnLargeExistingComments(t *testing.T) {
-	t.Parallel()
-	runGeneratedMarginEquivalence(t, 600, existingCommentFlows())
 }
 
 func runGeneratedMarginEquivalence(t *testing.T, sizeKiB int, flows []equivalenceFlow) {

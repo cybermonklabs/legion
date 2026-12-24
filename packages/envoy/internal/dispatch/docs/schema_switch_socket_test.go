@@ -18,11 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// moveStoreAboveTheBuild applies, in one transaction, a type migration of the release after this
-// build: it raises every block type's version to one past this build's, adds the typed block
-// future, which that version introduces, and adds the typed block claim, which declares no since
-// and so is read from version 1. The commit is the one moment the store changes, and the triggers
-// of 20261109051232 announce it once.
 func moveStoreAboveTheBuild(t *testing.T, database *store.Store, built int) {
 	t.Helper()
 	ctx := context.Background()
@@ -58,9 +53,6 @@ func moveStoreAboveTheBuild(t *testing.T, database *store.Store, built int) {
 	}
 }
 
-// requireClosedForTheSchema reads a socket until it ends and fails unless it ends with the close
-// a browser reads as "the schema moved" (documentSchemaCloseCode) within the wait. Frames the
-// room sent before the close - its sync, an awareness update - are read past.
 func requireClosedForTheSchema(t *testing.T, connection *gws.Conn, what string) {
 	t.Helper()
 	_ = connection.SetReadDeadline(time.Now().Add(roomWait(t)))
@@ -77,12 +69,6 @@ func requireClosedForTheSchema(t *testing.T, connection *gws.Conn, what string) 
 	}
 }
 
-// A schema switch that comes after a socket's admission read its document and before the socket
-// is held where the switch closes it (holdDocumentSocket) finds nothing to close, so the socket is
-// closed as it is held: its admission counted the switches before it read the document, and a
-// count that moved closes it with the code a browser reads as "the schema moved". The switch is
-// run in that gap through the service's hook (afterSocketAdmitted), once; the socket opened after
-// it is admitted.
 func TestASchemaSwitchBetweenASocketsAdmissionAndItsHoldClosesTheSocket(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -114,7 +100,6 @@ func TestASchemaSwitchBetweenASocketsAdmissionAndItsHoldClosesTheSocket(t *testi
 	admitSocket(t, server.URL, artifactID, "a socket opened after the switch")
 }
 
-// installedSchema is the schema this process serves now, decoded.
 func installedSchema(t *testing.T) pmdoc.BlockSchema {
 	t.Helper()
 	var value pmdoc.BlockSchema

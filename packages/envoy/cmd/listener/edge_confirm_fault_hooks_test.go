@@ -16,17 +16,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// Every edge decision that shows or sends to a session confirms it by a leader read of its stored
-// record (edgeScope.showsConfirmed, session.SessionRegistry.StoredByWriter), so a record the server wrote
-// reads as absent. When that read does not answer - a leader election on the clustered hub, while
-// the cached entry and direct gets still answer - the edge must answer the bus-unavailable 503 it
-// answers for every other read that did not answer, with Retry-After: 1 and the bus's own unanswered
-// wording, never the 404 of a session the server wrote a record for, nor a silent drop from the
-// list that reads a partial answer as complete. The fault is a cancelled context on the leader read,
-// as the reviewer's probe injects it; the full view, the list and the send route read the cache
-// before it, so only the confirmation does not answer. The registration view reads the bucket itself
-// (bucketSessionEntry) before its confirmation, so it drives the fault through the registry's
-// leader-read seam instead, with a working bucket read, to reach the confirmation's own 503 branch.
 func TestAnEdgeBusFaultConfirmingASessionAnswersBusUnavailable(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, []string{"PRIV"})

@@ -25,16 +25,6 @@ const factsSeedTrees = 3
 
 const factsRecordWait = time.Minute
 
-// TestASecondReleaseReadsTheProjectWholeAndRecordsItsOwnCommit is R9 through the value a released
-// binary carries. Two binaries are built and stamped with a commit each, and run one after the
-// other against one seeded database, as a deploy replaces a release with the next.
-//
-// The first records its own commit against the project. Only a whole read writes that record
-// (legionfacts.markComputedWhole), so the record naming C1's commit is the pass that read the
-// project whole under C1. The second finds a record that names a commit that is not its own,
-// reads the project whole again, and moves the record to its own commit at a later moment. A
-// second process that swept instead would leave the record where the first left it, and this row
-// would fail on the build it still named.
 func TestASecondReleaseReadsTheProjectWholeAndRecordsItsOwnCommit(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

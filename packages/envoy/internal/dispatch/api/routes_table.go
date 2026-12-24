@@ -101,7 +101,22 @@ type routeScopeSet []string
 var (
 	v2PersonScope  = routeScopeSet{model.ScopePerson}
 	v2SettlesScope = routeScopeSet{model.ScopePerson, model.ScopeApprove}
+	settingsScope  = routeScopeSet{model.ScopeSettings}
 )
+
+type scopeRule uint8
+
+const (
+	noScopeRule scopeRule = iota
+	controllerRule
+)
+
+func (rule scopeRule) String() string {
+	if rule == controllerRule {
+		return "controller"
+	}
+	return ""
+}
 
 type routeDecl struct {
 	Method      string
@@ -126,7 +141,8 @@ type routeDecl struct {
 	// (CreatesCredential, refuseLimitedToken); and a Dispatch sign-in's token, which holds the ones
 	// caller must hold, and no person holds that one. The limited-token gate (refuseLimitedToken)
 	// call the route at all, or a results token may call it (refuseLimitedToken) - and it only
-	OAuthScopes routeScopeSet
+	OAuthScopes      routeScopeSet
+	OAuthAlternative scopeRule
 
 	// (refuseLimitedToken) admits a read-only credential on a readWritesNothing route or a
 	// (refuseLimitedToken): 403 AS_OF_TOKEN_NOT_SERVED for one that carries a cut, 403
@@ -379,8 +395,14 @@ func (s *server) routes() []apiRoute {
 	for index, route := range routes {
 		routes[index].storesNothing = route.Kind == kindComputation ||
 			(!route.columns && computations[route.Successor.Method+" "+route.Successor.Pattern])
+		if route.Sight == sightProjectSettings {
+			routes[index].Description += " A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER and changes nothing."
+		}
 		if !route.decoded() {
 			routes[index].Description += asOfDescription(route.Method+" "+route.Pattern, route.Read)
+		}
+		if route.OAuthAlternative == controllerRule {
+			routes[index].Description += controllerRuleText
 		}
 	}
 	if faults := applyApprovePolicy(routes, approveList(declared)); len(faults) > 0 {

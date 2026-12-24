@@ -121,7 +121,7 @@ export function Page() {
       <article
         aria-label="Example ask"
         className={reading ? "max-md:-mx-6" : undefined}
-        style={width === null ? undefined : { width: `${width}px` }}
+        style={{ width: width === null ? undefined : `${width}px` }}
       >
         {reading ? (
           <nav

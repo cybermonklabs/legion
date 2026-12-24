@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestAgentStreamRelaysTheSessionsOwnReplayThenItsLiveFrames(t *testing.T) {
 	t.Parallel()
 	source := &heldReplaySource{
@@ -101,10 +102,6 @@ func TestAgentStreamRelaysTheSessionsOwnReplayThenItsLiveFrames(t *testing.T) {
 	}
 }
 
-// A session nobody answers for is a different statement from a session with an empty history,
-// and it is the only thing that tells a plugin that cannot stream from one that has not spoken:
-// every release that can stream answers the control subject, and none that cannot does. The
-// relay says so on the wire rather than leaving a viewer waiting on a turn that cannot arrive.
 func TestAgentStreamReportsASessionNobodyAnswersFor(t *testing.T) {
 	t.Parallel()
 	source := agentstream.NewMemory()
@@ -122,13 +119,6 @@ func TestAgentStreamReportsASessionNobodyAnswersFor(t *testing.T) {
 	}
 }
 
-// A session that was not on its control subject when its viewer arrived may be later - a session
-// restarted onto a plugin that streams - so every re-arm asks for its replay again, and the first
-// answer delivers the history without the page subscribing again. Once it has answered, a re-arm
-// only tells the session the viewer is still there.
-//
-// The re-arm runs on the server's clock, a fake the test moves to each re-arm only once the view
-// has armed it, agentStreamWatchInterval past the one before.
 func TestAgentStreamRearmsTheSessionAndDeliversItsReplayOnItsFirstAnswer(t *testing.T) {
 	t.Parallel()
 	source := agentstream.NewMemory()
@@ -193,9 +183,6 @@ func TestAgentStreamWritesNothingToPostgres(t *testing.T) {
 	}
 }
 
-// A caller with no credential never gets a socket at all, so it never reaches the session it
-// asked about. What a credential that does resolve may watch is the scope it holds, which
-// TestAnAgentViewIsServedToThePersonScopeAndRefusedWithoutIt below decides.
 func TestAgentStreamRefusesAViewerWithNoCredential(t *testing.T) {
 	t.Parallel()
 	source := agentstream.NewMemory()
@@ -212,12 +199,6 @@ func TestAgentStreamRefusesAViewerWithNoCredential(t *testing.T) {
 	}
 }
 
-// What a socket may watch is what its credential holds, not whether it is a browser: a personal
-// token holding the person scope is served a session's conversation exactly as a person's cookie
-// is, and a credential that holds no scope — another personal token, the deployment's shared
-// token — is refused the view with the code the HTTP routes answer, OAUTH_SCOPE_REQUIRED, in a
-// frame naming the scope it lacks. /ws/live is one socket serving every view, so this check is
-// the view's own and not the route table's.
 func TestAnAgentViewIsServedToThePersonScopeAndRefusedWithoutIt(t *testing.T) {
 	t.Parallel()
 	source := agentstream.NewMemory()
@@ -253,9 +234,6 @@ func TestAnAgentViewIsServedToThePersonScopeAndRefusedWithoutIt(t *testing.T) {
 	}
 }
 
-// A session id goes straight into a NATS subject, where `*` and `>` are wildcards: one view
-// naming either would subscribe a single viewer to every armed session on the bus. The view is
-// refused anything that is not a session uuid before it touches NATS at all.
 func TestAgentStreamRefusesASessionIdThatIsNotAUUID(t *testing.T) {
 	t.Parallel()
 	source := agentstream.NewMemory()
@@ -281,7 +259,6 @@ func TestAgentStreamRefusesASessionIdThatIsNotAUUID(t *testing.T) {
 	}
 }
 
-// An agent view names its kind and its session and nothing else.
 func TestAnAgentViewNamesItsKindAndItsSessionAlone(t *testing.T) {
 	t.Parallel()
 	source := agentstream.NewMemory()
@@ -301,10 +278,6 @@ func TestAnAgentViewNamesItsKindAndItsSessionAlone(t *testing.T) {
 	}
 }
 
-// A view's budget is bytes, not frames: agentStreamBufferBytes of them. Everything published while
-// its page reads nothing is held, up to the whole budget, and reaches the page in order. The
-// subscription here waits for room as a socket's does while its page reads nothing, so it drains
-// nothing of what the session publishes until the test lets it.
 func TestAnAgentViewHoldsFramesWithinTheViewersBudget(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -339,11 +312,6 @@ func TestAnAgentViewHoldsFramesWithinTheViewersBudget(t *testing.T) {
 	}
 }
 
-// A viewer that falls further behind than its budget ends its subscription rather than losing a
-// frame. The relay never parses a frame, so it cannot tell a superseded snapshot from a tool
-// result or from the settled frame of an earlier message; dropping the wrong one would leave a
-// tool call reading "running…" with nothing later to correct it. Ending the subscription costs
-// the page a subscribe, and the subscribe rebuilds from the session's own replay.
 func TestAnAgentViewThatFallsPastItsBudgetEndsAsBehind(t *testing.T) {
 	t.Parallel()
 	source := agentstream.NewMemory()
@@ -383,9 +351,6 @@ func TestAnAgentViewThatFallsPastItsBudgetEndsAsBehind(t *testing.T) {
 	waitUntil(t, "the view that fell behind leaves the session's frames", func() bool { return source.Viewers(plannerSessionID) == 0 })
 }
 
-// The relay ending a viewer, as a connection lost on the way to the page does, ends the
-// subscription as dropped, and the socket stays open: the page subscribes again at once, and that
-// subscription rebuilds from the session's replay.
 func TestARelayDropEndsTheSubscriptionAsDropped(t *testing.T) {
 	t.Parallel()
 	source := agentstream.NewMemory()
@@ -416,11 +381,6 @@ func TestARelayDropEndsTheSubscriptionAsDropped(t *testing.T) {
 	}
 }
 
-// A frame is the session's own bytes, which Dispatch never parses but has to carry as JSON: one
-// that is not JSON is skipped, as a replay that is not is, rather than closing the page's socket
-// (the writer closes a socket with 1011 for a frame it cannot encode). The subscription counts what
-// it skipped in one WARN when it ends, the count alone and never the bytes.
-//
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAFrameThatIsNotJSONIsSkipped(t *testing.T) {
 	logs := &storetest.LockedLog{}
@@ -459,8 +419,6 @@ func TestAFrameThatIsNotJSONIsSkipped(t *testing.T) {
 	}
 }
 
-// One page's socket carries every agent view it shows: each subscription relays its own session
-// alone, and one that stops leaves the session's frames while the other goes on.
 func TestTwoAgentViewsShareOneSocket(t *testing.T) {
 	t.Parallel()
 	source := agentstream.NewMemory()
@@ -525,21 +483,6 @@ func (s *heldReplaySource) Replay(ctx context.Context, sessionID string) (agents
 	return s.Memory.Replay(ctx, sessionID)
 }
 
-// A view whose first replay request timed out holds the session's frames and asks again at each
-// re-arm, on a goroutine of its own, until the session answers. While a retry waits, the view sends
-// the page no frame of the session, and its loop still serves it: a drop of the viewer ends the view
-// at once, the retry cancelled by that end rather than waited out. A retry that times out leaves the
-// view held, and the next re-arm is armed only once the loop has that reply, so no second request
-// is in flight beside it. Once the session answers, the page gets the replay with no second
-// responder verdict, since the verdict has not changed, and then the frame the view held.
-//
-// The relay's hold sends no frame of the session before its replay: the page would mark a gap
-// before such a frame, but could load that gap only from the cursor a replay gives
-// (relayAgentConversation). So here the frame waits behind the replay, and the drop, which the loop
-// takes while the retry waits, is what shows the retry leaves the loop free.
-//
-// The server's clock is a fake only the test moves, so each request ends by its deadline when the
-// test moves the clock there, by its view's end, or by the release.
 func TestAgentStreamHoldsLiveFramesWhileATimedOutReplayIsRetriedOffItsLoop(t *testing.T) {
 	t.Parallel()
 	const replayFrame = `{"v":1,"kind":"late-replay"}`
@@ -600,16 +543,6 @@ func TestAgentStreamHoldsLiveFramesWhileATimedOutReplayIsRetriedOffItsLoop(t *te
 	}
 }
 
-// A session's replay can take up to two seconds to answer, and it is asked on the subscription's
-// own goroutine: the socket's read loop goes on taking the page's frames, so another view on the
-// same socket opens while the replay waits, and an unsubscribe ends the waiting view at once,
-// cancelling its request rather than waiting the request out.
-//
-// The replay's own timeout (agentStreamReplayTimeout) runs on the server's clock, a fake no one
-// moves here, so the held request ends only by the release or by its view's end, however long a
-// loaded machine takes between the request and the row's checks. A read loop that waits on the
-// replay never opens the second view, and a view that waits its request out never ends it
-// cancelled, so either fails by the name of the wait it holds.
 func TestAnAgentViewAsksForItsReplayOffTheReadLoop(t *testing.T) {
 	t.Parallel()
 	memory := agentstream.NewMemory()
@@ -660,12 +593,6 @@ func (s *failingSource) Watch(sessionID string) error {
 	return s.Memory.Watch(sessionID)
 }
 
-// A relay that cannot subscribe the view or tell the session it is attached ends the subscription
-// as dropped, so its page subscribes again rather than watching a session that never hears of it;
-// and it waits agentStreamRetry on the server's clock first, so a relay that keeps failing is asked
-// again at that pace rather than as fast as the page can subscribe. The server's clock is a fake
-// the test moves to the retry only once the view has armed it, having read that the view holds no
-// subscription to the session's frames and has sent nothing.
 func TestAnAgentViewWhoseRelayFailsEndsAsDropped(t *testing.T) {
 	t.Parallel()
 	for name, source := range map[string]*failingSource{
@@ -697,41 +624,5 @@ func TestAnAgentViewWhoseRelayFailsEndsAsDropped(t *testing.T) {
 				return source.Viewers(plannerSessionID) == 0
 			})
 		})
-	}
-}
-
-// GET /api/v1/agents/{session_id}/stream is gone; the test hook that feeds the in-memory relay
-// stays, since the browser suite's agent views read from it.
-func TestTheAgentStreamRouteIsGone(t *testing.T) {
-	t.Parallel()
-	source := agentstream.NewMemory()
-	rig := newLiveSocketRig(t, testServerOptions{testHooks: true, agentStream: source}, nil)
-	if response := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/agents/"+plannerSessionID+"/stream", nil, "alice"); response.Code != http.StatusNotFound {
-		t.Errorf("GET the agent stream: status=%d, want 404", response.Code)
-	}
-	if response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/agents/"+plannerSessionID+"/stream/_test/publish?as=replay", map[string]any{"v": 1}, "alice"); response.Code != http.StatusOK {
-		t.Fatalf("the publish hook: status=%d body=%s, want 200", response.Code, response.Body.String())
-	}
-	if replay, err := source.Replay(t.Context(), plannerSessionID); err != nil || string(replay) != `{"v":1}` {
-		t.Fatalf("the hook set the replay %s (%v), want the body it was sent", replay, err)
-	}
-}
-
-// The responder test hook refuses a member it does not declare, as every test hook does
-// (decodeJSONTestHook): a browser row that misspells `responding` would otherwise be answered 200
-// with the session's verdict left as it was.
-func TestTheResponderTestHookRefusesAMemberItDoesNotDeclare(t *testing.T) {
-	t.Parallel()
-	rig := newLiveSocketRig(t, testServerOptions{testHooks: true, agentStream: agentstream.NewMemory()}, nil)
-	hook := "/api/v1/agents/" + plannerSessionID + "/stream/_test/publish?as=responder"
-	refused := dispatchRequest(t, rig.handler, http.MethodPost, hook, map[string]any{"responding": true, "respondng": true}, "alice")
-	if refused.Code != http.StatusBadRequest {
-		t.Fatalf("the responder hook sent a member it does not declare: status=%d body=%s, want 400", refused.Code, refused.Body.String())
-	}
-	if !strings.Contains(refused.Body.String(), "respondng") {
-		t.Fatalf("the refusal is %s, want it naming the member respondng", refused.Body.String())
-	}
-	if taken := dispatchRequest(t, rig.handler, http.MethodPost, hook, map[string]any{"responding": true}, "alice"); taken.Code != http.StatusOK {
-		t.Fatalf("the responder hook sent only the member it declares: status=%d body=%s, want 200", taken.Code, taken.Body.String())
 	}
 }

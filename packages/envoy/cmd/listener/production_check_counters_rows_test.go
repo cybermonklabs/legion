@@ -215,6 +215,7 @@ func runRecordCounterRows(t *testing.T) {
 		{name: "rollback empties claimant row", term: "role_claim"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			r := newCounterTermRig(t, false)
 			const id, role = "ses_counter", "legion-counter-controller"
 			topics := growCounterRecords(t, r, id)
@@ -696,14 +697,6 @@ func counterAdminDelete(t *testing.T, r *termWeightRig, id string) {
 	}
 }
 
-// TestAnUnchangedRegistrationWhoseEntryWriteIsSentAgainCountsOnce holds registrations_total to
-// registrations, not sends: it counts each registration by the path that it took, once for each
-// occurrence. An unchanged registration whose entry write draws "no response from stream" and is
-// sent again by the bus, which sends a write again while no stream took it, is one registration.
-// So registrations_total{path="unchanged"} moves by 1 while the session bucket's seam sees the
-// entry sent twice, once failed without storing and once stored, and no other counter of the
-// production check moves. Without the dropped first send the same registration is the
-// "unchanged" row of runRegistrationCounterRows.
 func TestAnUnchangedRegistrationWhoseEntryWriteIsSentAgainCountsOnce(t *testing.T) {
 	t.Parallel()
 	r := newCounterTermRig(t, true)
@@ -729,9 +722,6 @@ func TestAnUnchangedRegistrationWhoseEntryWriteIsSentAgainCountsOnce(t *testing.
 	w.require(t, map[string]int64{`Registrations{path="unchanged"}`: 1})
 }
 
-// A principal clear is counted full when it begins (KnownSessions.AdmitRegistration). When the
-// known-session bucket is deleted under that clear, the registration goes on without the bucket,
-// and the full path must not count the same registration a second time.
 func TestARegistrationWhosePrincipalClearLosesItsBucketCountsOnce(t *testing.T) {
 	t.Parallel()
 	r := newCounterTermRig(t, true)

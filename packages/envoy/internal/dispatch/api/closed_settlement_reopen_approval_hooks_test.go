@@ -38,18 +38,6 @@ func reopenAndSettle(t *testing.T, f closedEditFixture, issue string) {
 	awaitOwingNothingOn(t, f.database, f.spec, f.clocks...)
 }
 
-// A settlement of a closed issue's document moves no approval request (versionWrite.closedIssue),
-// so the reopen moves each request it restores to the version such a settlement wrote, as that
-// version's own write moves it on an open issue (docs.Service.FollowClosedIssueVersions). The
-// spec's approval request waits on alice at version 1. The issue closes, and a browser edit the
-// store admits inside the close margin is settled while the issue is closed, into version 2. The
-// reopen through PATCH leaves the restored request naming version 2, and waiting on its agent
-// since version 2 is not the text alice was asked about, as a settlement of the same edit on an
-// open issue leaves it. The reopen moves it with one ask.edited in the name of alice, the editor
-// the closed issue's settlement of her edit credited (doc_closed_edit_sources), which is not quiet
-// and so wakes the request's agent (events.Broker.Notify), as that settlement's version on an open
-// issue would have moved it. alice's approval from the request then reviews the latest version,
-// and the spec reads approved.
 func TestAReopenedApprovalRequestNamesTheVersionAClosedSettlementWrote(t *testing.T) {
 	t.Parallel()
 	handler, database, documentService, settles := newClosedSettlementHandler(t)
@@ -101,15 +89,6 @@ func TestAReopenedApprovalRequestNamesTheVersionAClosedSettlementWrote(t *testin
 	}
 }
 
-// A settlement of a closed issue's document carries no approval (versionWrite.closedIssue), so the
-// reopen carries the approval to a version such a settlement wrote that holds the approved text
-// again, as that version's own write carries it on an open issue (docs.Service.
-// FollowClosedIssueVersions, docs.carryApproval's restore). alice approves the spec at version N,
-// and her browser's edit on the open issue makes version N+1, which her approval does not cover.
-// The issue closes, her browser's edit inside the close margin writes back version N's text, and
-// the settlement on the closed issue writes version N+2 with that text and carries nothing. After
-// the reopen through PATCH the spec reads approved at version N+2, carried from her approval of
-// version N.
 func TestAReopenCarriesAnApprovalToTheApprovedTextAClosedSettlementWroteBack(t *testing.T) {
 	t.Parallel()
 	handler, database, documentService, settles := newClosedSettlementHandler(t)
@@ -152,16 +131,6 @@ func TestAReopenCarriesAnApprovalToTheApprovedTextAClosedSettlementWroteBack(t *
 	}
 }
 
-// A reopen that moves a restored request to a version a settlement wrote while the issue was
-// closed keeps the request with the person when that version stores byte for byte the text the
-// person was asked about (docs.MoveApprovalAsk), and the move is quiet, as a version of that text
-// written on an open issue keeps it. The spec's request waits on alice at version N. While the
-// issue is closed her browser edits the spec and then undoes the edit, each settled on the closed
-// issue: version N+1 holds the edit, and version N+2 holds version N's text again. After the
-// reopen through PATCH the request names version N+2 and still waits on alice, and the reopen
-// moved it with one quiet ask.edited, which notifies nobody, in the name of alice, the editor the
-// closed issue's settlement of her undo credited (doc_closed_edit_sources), as that settlement's
-// version on an open issue would have moved it.
 func TestAReopenKeepsTheRequestWithThePersonWhenAClosedSettlementWroteBackItsText(t *testing.T) {
 	t.Parallel()
 	handler, database, documentService, settles := newClosedSettlementHandler(t)

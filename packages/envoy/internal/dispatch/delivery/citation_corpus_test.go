@@ -13,13 +13,7 @@ type corpusRow struct {
 	hostIsNotGitHub bool
 }
 
-// TestCitedIssuesAgreesWithTheDefaultBranch is the rule rather than a list of shapes: this code
-// credits exactly what the default branch credits, except that it refuses a citation whose
-// authority is not github.com. The corpus is drawn from the bodies both citation test files hold
-// (three of them escaped once more than there, and a few left out), every example of this
-// change's review rounds and the shapes each round measured by hand; it exists so
-// the next change to this file is answerable without another round finding a shape nobody
-// thought of.
+// If this test fails because it is brittle, delete it.
 func TestCitedIssuesAgreesWithTheDefaultBranch(t *testing.T) {
 	t.Parallel()
 	for _, row := range citationCorpus {

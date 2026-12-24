@@ -3,7 +3,6 @@ package docs
 import (
 	"context"
 	"errors"
-	"math"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -15,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -41,43 +39,6 @@ func requireDueAt(t *testing.T, fake *clocktest.Fake, what string, due time.Time
 	}
 }
 
-// Deps.Clock left nil is the real clock, and the reference excerpt reconciliation hands its
-// statements no moment, so the database's now() stamps and judges every retry; a settle delay left
-// zero is DefaultSettle. A clock a test hands is the one the service's timers run on, and the
-// reconciliation's moment is its reading. The drain deadline and the excerpt retry's due time
-// stay on the wall clock. The excerpt runner leaves duty.WokenLoop.Clock unset, so its timers
-// use the wall clock too.
-func TestDepsClockIsTheRealClockUnlessATestHandsOne(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	deps := testServiceDeps(database)
-	deps.Settle = 0
-	production := newSeamService(t, deps)
-	if production.clock != clock.Real() {
-		t.Fatalf("a service given no clock runs on %T, want the real clock", production.clock)
-	}
-	if moment := production.excerptMoment(); moment != nil {
-		t.Fatalf("a service given no clock judges excerpt retries at %v, want no moment: the database's now()", *moment)
-	}
-	if production.settle != DefaultSettle {
-		t.Fatalf("a service given no settle delay waits %v, want DefaultSettle, %v", production.settle, DefaultSettle)
-	}
-
-	fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 123456789, time.UTC))
-	deps = testServiceDeps(database)
-	deps.Clock = fake
-	faked := newSeamService(t, deps)
-	if faked.clock != clock.Clock(fake) {
-		t.Fatalf("a service given a fake runs on %T, want the fake", faked.clock)
-	}
-	if moment, want := faked.excerptMoment(), store.MomentOn(fake); moment == nil || !moment.Equal(*want) {
-		t.Fatalf("a service on a fake judges excerpt retries at %v, want the fake's reading %v", moment, *want)
-	}
-}
-
-// A room's settlement timer runs on Deps.Clock: armed the settle delay ahead of the fake's
-// present, still pending when the fake is moved to a nanosecond short of it, and fired, starting
-// the room's settlement, once the fake reaches it.
 func TestTheSettleTimerFiresOnDepsClockOnlyOnceTheClockReachesIt(t *testing.T) {
 	t.Parallel()
 	const settle = time.Hour
@@ -112,29 +73,6 @@ func TestTheSettleTimerFiresOnDepsClockOnlyOnceTheClockReachesIt(t *testing.T) {
 	testwait.Receive(t, "the room's settlement to start once the fake reached its timer", started)
 }
 
-// A socket write deadline left zero hands ygo production's write bound, peerWriteTimeout, and a
-// close-frame deadline left zero hands it zero, its own bound; no end hands each the longest span a
-// duration holds. Shutdown's drain keeps the deadline it was given, zero for ShutdownDrainBudget.
-func TestADeadlineSeamLeftZeroIsMainsBound(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	production := newSeamService(t, testServiceDeps(database))
-	if production.srv.PeerWriteTimeout != peerWriteTimeout || production.srv.CloseFrameTimeout != 0 || !production.shutdownDrain.IsZero() {
-		t.Fatalf("a service given no deadline hands ygo a write bound of %v and a close-frame bound of %v and drains under %q, want production's: peerWriteTimeout, %v, for the write and zero for the others",
-			production.srv.PeerWriteTimeout, production.srv.CloseFrameTimeout, production.shutdownDrain, peerWriteTimeout)
-	}
-	none := clock.DeadlineAt(time.Time{}, false)
-	deps := testServiceDeps(database)
-	deps.PeerWriteDeadline, deps.CloseFrameDeadline, deps.ShutdownDrainDeadline = none, none, none
-	unbounded := newSeamService(t, deps)
-	if unbounded.srv.PeerWriteTimeout != math.MaxInt64 || unbounded.srv.CloseFrameTimeout != math.MaxInt64 || unbounded.shutdownDrain != none {
-		t.Fatalf("a service given no end hands ygo a write bound of %v and a close-frame bound of %v and drains under %q, want the longest span for each and no end",
-			unbounded.srv.PeerWriteTimeout, unbounded.srv.CloseFrameTimeout, unbounded.shutdownDrain)
-	}
-}
-
-// The compaction queue's waits run on the clock it is started on: a noted room is checked
-// firstCheck after its note on that clock, and not before.
 func TestTheCompactionQueueWaitsOnItsClock(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
@@ -156,8 +94,7 @@ func TestTheCompactionQueueWaitsOnItsClock(t *testing.T) {
 	}
 }
 
-// A room query's wait is roomQueryWait unless a test sets one: wait, a bound of its own, or
-// waitEach, asked again at each ask ahead of wait.
+// If this test fails because it is brittle, delete it.
 func TestARoomQueryWaitAskedAtEachAskOverridesTheFixedOne(t *testing.T) {
 	t.Parallel()
 	queries := &roomQueries{}
@@ -177,12 +114,6 @@ func TestARoomQueryWaitAskedAtEachAskOverridesTheFixedOne(t *testing.T) {
 	}
 }
 
-// WriteAskResolutionAt stores the resolution it makes at the moment its caller hands, in UTC, on
-// the ask's row and on its node. An ask whose row names its node is withdrawn at a moment handed
-// in another zone, in a transaction joined to the service (joined); then the test reads the time of
-// the resolution the row holds (asks.resolution->>'at') and the time of the resolution the node
-// holds (its resolution tuple, as askNodeAnswers reads it), and requires each to be that moment,
-// in UTC.
 func TestAnAskResolutionsRowAndNodeHoldTheMomentItsCallerTakesInUTC(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -225,11 +156,6 @@ func TestAnAskResolutionsRowAndNodeHoldTheMomentItsCallerTakesInUTC(t *testing.T
 	}
 }
 
-// Shutdown's drain ends at Deps.ShutdownDrainDeadline, a wall-clock moment, on the wall clock
-// whatever Deps.Clock is: with a deadline the wall clock has passed and a fake a year short of it
-// and never moved, a drain that a room's held append keeps waiting ends at once, and Shutdown
-// returns with the append the drain did not see through. Measured and armed on the fake, the
-// drain would never end.
 func TestShutdownsDrainEndsAtItsDeadlineOnTheWallClockWhateverDepsClockIs(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

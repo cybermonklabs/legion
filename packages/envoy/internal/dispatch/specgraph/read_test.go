@@ -23,12 +23,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Each document of each YAML file of testdata/nodes reads, with yaml.v3 and as JSON, as the data
-// that a person wrote for it in the .decoded.json file beside it, and the schema takes that data
-// (v-second-library). The printer writes each such file (TestPrintWritesTheFileForm). The test
-// lists the files, so none can be left out of it, and a file with no .decoded.json fails it. The
-// TypeScript test of the schema holds yaml's reading of the same files to the same data and the
-// same schema.
 func TestNodesDecodeToTheirData(t *testing.T) {
 	t.Parallel()
 	paths, err := filepath.Glob("testdata/nodes/*.yaml")
@@ -76,9 +70,6 @@ type decodedDocument struct {
 	Schema bool            `json:"schema"`
 }
 
-// Each YAML fixture of testdata, each file that print wrote for the tests and the hand-written
-// nodes, reads with yaml.v3 as decodedFixtures holds it, document by document, and the schema
-// gives the verdict that it holds. The file names each fixture, and no other.
 func TestEachYAMLFixtureDecodesAsItsData(t *testing.T) {
 	t.Parallel()
 	got := map[string][]decodedDocument{}
@@ -145,8 +136,6 @@ func TestEachYAMLFixtureDecodesAsItsData(t *testing.T) {
 	}
 }
 
-// The reader reads each kind of node from the hand-written file, with each node at the line of its
-// document's "---", and finds no problem in it.
 func TestReadReadsEachNodeKind(t *testing.T) {
 	t.Parallel()
 	all := fileText(t, "testdata/nodes/all-kinds.yaml")
@@ -183,10 +172,6 @@ func TestReadReadsEachNodeKind(t *testing.T) {
 	}
 }
 
-// The reader refuses each fault of a file with exactly one problem: its line, its node and its
-// rule. A fault of the YAML or of its JSON form gives no node of that document; a fault that only
-// the schema finds gives the node when its keys have the schema's types; and each other spelling
-// of a node is not-printed.
 func TestReadRefuses(t *testing.T) {
 	t.Parallel()
 	const term = "---\ntype: term\nid: work-unit\nname: work unit\ndefinition:\n  - A work unit is work.\n"
@@ -345,14 +330,6 @@ type readerRow struct {
 	detail, file string
 }
 
-// Each kind of problem of the reader is in one of two columns: it can lose a node of the files or
-// change one, so a comparison of the tree misses that text (LosesNode), or it leaves each node as the
-// files write it (KeepsEachNode). The table has one or more rows for each kind that the reader
-// declares (problemKinds), and Parse gives the row's problem for the row's file with the row's
-// Effect, so a new kind fails the test until it has a row. Every problem that Parse gives for
-// those files has one of the two Effects: a problem with no Effect fails, so no kind reads as one
-// that keeps each node by default. The rows of the schema hold each case of what the node keeps: a
-// value that the node holds, and a key, a type, a component kind or a whole node that it drops.
 func TestEachProblemOfTheReaderSaysWhetherItLosesANode(t *testing.T) {
 	t.Parallel()
 	const term = "---\ntype: term\nid: work-unit\nname: work unit\ndefinition:\n  - A work unit is work.\n"
@@ -424,20 +401,6 @@ func TestEachProblemOfTheReaderSaysWhetherItLosesANode(t *testing.T) {
 	}
 }
 
-// The printer writes a text double-quoted where quotedScalar says that another YAML reader can read
-// it plain as another value than the text, or yaml.v3 says it of its own reading, and the reader
-// gives a problem that loses a node for each file that is not in that printed form, so for the
-// plain spelling of each such text. Each text of a fixed list
-// and 20,000 random texts made of the characters of YAML's implicit types is the name of a term,
-// written plain, in a file that yaml.v3 reads with that text as a plain scalar: the reader gives a
-// problem that loses a node exactly when the printer writes the text double-quoted, and a text that
-// the printer writes plain makes the printed document, which the reader takes with no problem. A
-// text that the printer writes in single quotes, for a reason of form such as a leading "---", is
-// no case of the rule, and neither is a text that yaml.v3 reads as more than one plain scalar. The
-// test makes the texts first, then judges them in parallel subtests of at most 1,000 texts each,
-// named by the index of their first and their last text, which add their cases of each side to the
-// counts. The group of subtests returns once each has ended, so the counts are whole when the test
-// logs them. The test requires 1,000 cases on each side, so it cannot pass on no case.
 func TestTheReaderLosesANodeAtEachPlainTextThatThePrinterQuotes(t *testing.T) {
 	t.Parallel()
 	texts := []string{
@@ -548,10 +511,6 @@ func readsAsPlainName(file, text string) bool {
 	return name.Kind == yaml.ScalarNode && name.Style == 0 && name.Value == text
 }
 
-// firstUnprinted names a line and a node for each file it is given, and never panics: a file
-// whose documents give no node, which no document that the schema takes reaches today, is refused
-// at its first line with no node, and a node that printNode refuses is at the line of its own
-// document, not the file's first.
 func TestFirstUnprintedNamesTheLineAndTheNode(t *testing.T) {
 	t.Parallel()
 	term := Term{ID: "work-unit", Name: "work unit", Definition: "A work unit is work."}
@@ -585,8 +544,6 @@ func splitDocuments(text string) []string {
 	return documents
 }
 
-// An entry of the spec directory is a spec file when it is a regular file directly in the
-// directory whose name ends in .yaml; every other entry is passed over.
 func TestIsFile(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -608,9 +565,6 @@ func TestIsFile(t *testing.T) {
 	}
 }
 
-// A layout keeps each file byte for byte, also a file that the reader refuses: a file with a key
-// that the schema refuses, a file with a fault of the YAML after a node, and a file of no YAML.
-// Uncounted names the file whose reading stops, and only that file.
 func TestReadLayoutKeepsEachFile(t *testing.T) {
 	t.Parallel()
 	all := fileText(t, "testdata/nodes/all-kinds.yaml")
@@ -636,14 +590,6 @@ func TestReadLayoutKeepsEachFile(t *testing.T) {
 	}
 }
 
-// The reader cuts a file into the documents that yaml.v3 reads, with each line break that yaml.v3
-// counts: CR LF, CR, U+0085, U+2028 and U+2029 in a quoted key, after a key, in a quoted text, in
-// a block text and between two documents, a CR at the end of the file, a file of CR line ends, and
-// a file with U+2028 in a quoted name. Each document's text, read
-// alone, is the document that the whole file gives, so Place, which replaces one text, leaves the
-// bytes of each other document as they were. A file whose reading stops, and a file that yaml.v3
-// reads as UTF-16, are the files that Uncounted names. LF is the control: the same file with LF
-// alone is three printed documents.
 func TestReadLayoutCutsEachDocumentWhereYAMLReadsIt(t *testing.T) {
 	t.Parallel()
 	term := func(id string) string {
@@ -762,10 +708,6 @@ func specFile(t *testing.T, nodes ...Node) []byte {
 	return []byte(b.String())
 }
 
-// A refusal of the schema says whether it is at the kind of the node, and one method gives its
-// problem kind for the reader and for a tree built with no reader: a refusal of a key or of a type,
-// or one of a document that gives no node, drops the node, and so does one of the kind of a
-// component that the node does not hold; each other refusal keeps the node.
 func TestASchemaRefusalGivesItsKindByItsPlace(t *testing.T) {
 	t.Parallel()
 	refusals := func(document string) []schemaRefusal {

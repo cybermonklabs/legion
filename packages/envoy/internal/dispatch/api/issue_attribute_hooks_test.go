@@ -18,11 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// The fixtures are actual handler responses, recorded only by -update, as the owner and parent
-// fixtures are. Each service stops before a different build's manifest is installed: the build
-// that creates issue, the build that first reads it, and the release before that one. Each version
-// is read off the manifest, so the test holds whatever version this build is.
-//
 //nolint:paralleltest // each process installs its build's process-wide manifest.
 func TestAVersionsBlocksCarryTheIssueOfATaskBlock(t *testing.T) {
 	versions := taskAttributeVersions(t, "issue")
@@ -199,12 +194,6 @@ func TestAVersionsBlocksCarryATasksAttestationTargets(t *testing.T) {
 		"attests", pmdoc.BlockAttributeBlockList, map[string]string{"build": "", "verify": ""})
 }
 
-// A later unrelated schema raise must defer the writers this build stages, in stored nodes as
-// well as the file. The store here is raised one version above this build's, with plan_task's
-// issue and plan_role staged one version further, as that release's migration would leave them.
-// Install reads those real nodes, and that release's document writes must keep refusing both,
-// while the elements this build creates stay creatable there.
-//
 //nolint:paralleltest // it installs the schema read from a real store.
 func TestAnUnrelatedSchemaRaiseKeepsIssueStaged(t *testing.T) {
 	database := storetest.Open(t)

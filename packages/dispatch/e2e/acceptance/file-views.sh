@@ -1,21 +1,4 @@
 #!/usr/bin/env bash
-# Uploads each file of e2e/fixtures/file-kinds/ to a new issue of a running Dispatch, as an agent,
-# under the type types.tsv declares for it, reads each one back through its version address byte
-# for byte, and prints the address of each file's page, so a person opens on that server each view
-# of an uploaded file (INFRA-3895).
-#
-# Inputs: DISPATCH_URL (the server), DISPATCH_TOKEN or DISPATCH_TOKEN_FILE (an agent bearer, read
-# here and never printed), PROJECT (an existing project key), and optionally KEEP and RECORDER.
-# The script writes one issue in PROJECT, `File views acceptance <UTC minute>`, and closes it on
-# exit, also when a check fails, unless KEEP=1, which leaves it open for a person to read its pages.
-# RECORDER is the address written in place of `__RECORDER__` in a fixture that holds it; such a
-# fixture with RECORDER unset is a FAIL.
-# Each passing check prints `PASS: <check> <what>` and each uploaded file `PAGE <name> <address>`;
-# the first failing check prints `FAIL: <check> <what>: <observed>` and the script exits 1. The
-# check is the id of INFRA-3895's verification.md that types.tsv names for the file.
-#
-# Every check is `cmd || fail …`, never part of an `&&` list: under `set -e` a failing command
-# anywhere but last in such a list does not stop the script.
 
 # shellcheck disable=SC2016 # the single-quoted jq filters name jq variables, not shell ones
 set -euo pipefail
@@ -70,7 +53,6 @@ send POST /api/v1/issues \
 key="$(jq -er .key "$work/body")" || fail setup "create the issue" "no key in: $(body)"
 pass setup "created $key in $project"
 
-# Each line of types.tsv is `<name>\t<declared type>\t<check id>`.
 while IFS=$'\t' read -r name type check <&3; do
   [[ -n "$name" ]] || continue
   upload="$fixtures/$name"

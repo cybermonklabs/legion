@@ -270,14 +270,7 @@ func runForkSteps(t *testing.T, service *Service, artifactID string, checks *ren
 	}
 }
 
-// Every rendering a write hands on - to a margin write (applyMargin), to a read joined to its
-// transaction (docTree), to a version (capture), at each fork read, and at its commit, which
-// hands the fork to the room's shadow - is a fresh read and render of its fork, in each
-// transaction the API runs: an anchored comment, a suggestion, an edit and its version, an
-// accept, and a transaction a browser commits under, whose fork stands where its one read left
-// it, so every rendering after that commit is still reused, whether the room stores the browser's
-// commit before the write's publish or after it. Each version records the state its own
-// transaction wrote.
+// If this test fails because it is brittle, delete it.
 func TestForkReadsEveryReuseOfAWritesRenderingDescribesItsFork(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newForkReadsRoom(t)

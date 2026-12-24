@@ -652,6 +652,9 @@ func (e *openAPIEmitter) operation(route apiRoute, hook bool) (*openapi31.Operat
 	if len(route.OAuthScopes) > 0 {
 		extensions["x-oauth-scopes"] = []string(route.OAuthScopes)
 	}
+	if route.OAuthAlternative != noScopeRule {
+		extensions["x-oauth-alternative"] = route.OAuthAlternative.String()
+	}
 	if hook {
 		extensions["x-test-hook"] = true
 	}
@@ -717,7 +720,7 @@ func openAPIV2Members(route apiRoute) map[string]any {
 		for _, rule := range route.Authorities {
 			authorities = append(authorities, openAPIAuthority{
 				In: string(rule.Where.In), Name: rule.Where.Name, Value: rule.Value, Absent: rule.Absent,
-				Scopes: slices.Clone([]string(rule.Scopes)),
+				Scopes: slices.Clone([]string(rule.Scopes)), Alternative: rule.Alternative.String(),
 			})
 		}
 		members["x-authorities"] = authorities
@@ -726,11 +729,12 @@ func openAPIV2Members(route apiRoute) map[string]any {
 }
 
 type openAPIAuthority struct {
-	In     string   `json:"in"`
-	Name   string   `json:"name"`
-	Value  string   `json:"value,omitempty"`
-	Absent bool     `json:"absent,omitempty"`
-	Scopes []string `json:"scopes"`
+	In          string   `json:"in"`
+	Name        string   `json:"name"`
+	Value       string   `json:"value,omitempty"`
+	Absent      bool     `json:"absent,omitempty"`
+	Scopes      []string `json:"scopes"`
+	Alternative string   `json:"alternative,omitempty"`
 }
 
 var callerCodes = []apicode.Code{
@@ -794,6 +798,9 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 		}
 	}
 	switch route.Sight {
+	case sightProjectSettings:
+		codes = append(codes, apicode.RestrictedMember)
+		fallthrough
 	case sightPath:
 		notFound, _ := sightNotFound(route)
 		codes = append(codes, notFound)
@@ -951,6 +958,9 @@ func (e *openAPIEmitter) parameters(
 		return nil, err
 	}
 	parameters = append(parameters, query...)
+	if route.NoSession {
+		return parameters, nil
+	}
 	session := openapi31.Parameter{
 		Name:   "session",
 		In:     openapi31.ParameterInQuery,

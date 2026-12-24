@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package main
 
 import (
@@ -30,8 +31,7 @@ import (
 )
 
 var (
-	// projectKeyPattern is a whole project key, the one rule Dispatch creates keys by, which both
-	// the exclusion roster's readers and the parent status rule's projects are read by.
+	// All Dispatch boot settings that name projects use the same whole-key pattern.
 	projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
 	rosterServiceName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 )
@@ -52,9 +52,26 @@ func exclusionRosterReaders(value string) (map[string]string, error) {
 	return readers, nil
 }
 
+// outageIssueProjects reads DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS: project keys separated by
+// white space, as the broker's BROKER_EXCHANGE_ISSUE_CREATE_PODS separates its pairs. It refuses a
+// word that is no project key and a key named twice.
+func outageIssueProjects(value string) ([]string, error) {
+	const setting = "DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS"
+	projects := strings.Fields(value)
+	for i, project := range projects {
+		if !projectKeyPattern.MatchString(project) {
+			return nil, fmt.Errorf("%s entry %d (%q) is no project key: %s", setting, i+1, project, contracts.ProjectKeyRule)
+		}
+		if slices.Contains(projects[:i], project) {
+			return nil, fmt.Errorf("%s names project %s twice", setting, project)
+		}
+	}
+	return projects, nil
+}
+
 func collectBootFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	var err error
-	boot.VerdictAppID, err = verdictAppID(env, problems.logger)
+	boot.VerdictAppID, err = verdictAppID(env)
 	problems.invalid("DISPATCH_VERDICT_APP_ID", err)
 	boot.RedeliveryHook, err = redeliveryHook(env)
 	problems.invalid("DISPATCH_REDELIVERY_HOOK", err)
@@ -91,14 +108,6 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		err = mergeBotStacksWithoutRepos(env)
 	}
 	problems.invalid("DISPATCH_MERGE_BOT_STACKS", err)
-	switch value := env.get("DISPATCH_MERGE_BOT_RETRY_RECORD"); value {
-	case "", "off":
-		boot.MergeBotRetryRecord = "off"
-	case "on":
-		boot.MergeBotRetryRecord = "on"
-	default:
-		problems.invalid("DISPATCH_MERGE_BOT_RETRY_RECORD", errors.New("DISPATCH_MERGE_BOT_RETRY_RECORD must be off, on or unset"))
-	}
 	boot.MergeBotBroker = mergeBotBroker(env, boot.TestHooksEnabled, problems)
 	boot.MergeGroupCancels, err = mergeGroupCancels(env, boot.NATSDisabled)
 	problems.invalid("DISPATCH_MERGE_GROUP_CANCELS", err)
@@ -124,6 +133,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		{"DISPATCH_TEST_EMBEDDER_OFF", &boot.EmbedderOff},
 		{"DISPATCH_TEST_CREATE_STAGED", &boot.CreateStaged},
 		{"DISPATCH_TEST_RECONCILE_AT_START", &boot.ReconcileAtStart},
+		{"DISPATCH_TEST_MIGRATE_WAIT_ONCE", &boot.MigrateWaitOnce},
 		// kept for one release: decisions-step
 		{"DISPATCH_TEST_HOLD_DECISIONS_STEP", &boot.HoldDecisionsStep},
 		{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", &boot.ArchitectureImportAtStart},
@@ -190,9 +200,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	boot.OIDCIssuers, err = oidc.ParseNamedIssuers("DISPATCH_OIDC_ISSUER", issuers)
 	problems.invalid("DISPATCH_OIDC_ISSUER", err)
 	boot.OIDCAudience = audience
-	// The readers' and the access accounts' issuer names are judged against the issuers, so a
-	// refused or missing issuer setting withholds that judgment, and only an entry with no subject
-	// is named beside it.
+	// A missing or invalid issuer must not mask a list entry with no subject.
 	issuersJudged := err == nil && !issuerRequired
 	readers := strings.Fields(env.get("DISPATCH_PROJECT_REPOSITORY_READERS"))
 	if issuersJudged {
@@ -201,6 +209,13 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		err = serviceSubjectShapes("DISPATCH_PROJECT_REPOSITORY_READERS", readers)
 	}
 	problems.invalid("DISPATCH_PROJECT_REPOSITORY_READERS", err)
+	consumers := strings.Fields(env.get("DISPATCH_SESSION_MOVE_CONSUMERS"))
+	if issuersJudged {
+		boot.SessionMoveConsumers, err = serviceSubjects("DISPATCH_SESSION_MOVE_CONSUMERS", consumers, boot.OIDCIssuers)
+	} else {
+		err = serviceSubjectShapes("DISPATCH_SESSION_MOVE_CONSUMERS", consumers)
+	}
+	problems.invalid("DISPATCH_SESSION_MOVE_CONSUMERS", err)
 	var accessAccounts []string
 	for entry := range strings.SplitSeq(env.get("DISPATCH_ACCESS_ACCOUNTS"), ",") {
 		if subject := strings.TrimSpace(entry); subject != "" {
@@ -228,10 +243,13 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 			}
 		}
 	}
+	collectResultsGitHub(env, &boot, problems)
 	// The value is strict, as DISPATCH_DEV_SIGNIN's is: a misspelt `on` must refuse the boot, not
 	// leave a deployment that meant to refuse issue creation taking it.
 	boot.IssueCreateScope, err = strictOnOffSetting(env, "DISPATCH_ISSUE_CREATE_SCOPE")
 	problems.invalid("DISPATCH_ISSUE_CREATE_SCOPE", err)
+	boot.OutageIssueProjects, err = outageIssueProjects(env.get("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS"))
+	problems.invalid("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS", err)
 	boot.ProofOrigins, err = proofOriginEntries(env.get("DISPATCH_PROOF_ORIGINS"))
 	problems.invalid("DISPATCH_PROOF_ORIGINS", err)
 	// Their hosts beside the canonical origin's are checked once it is read (checkServedOrigins).
@@ -248,6 +266,10 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		return boot
 	}
 	boot.Embedder = resolveEmbedder(env, problems)
+	if problems.stop() {
+		return boot
+	}
+	boot.Decision = resolveDecisionModel(env, problems)
 	if problems.stop() {
 		return boot
 	}

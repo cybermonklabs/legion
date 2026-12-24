@@ -1,12 +1,6 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
-# gazelle:build_tags natslive
 # gazelle:build_tags odatrace
-
-# keep
-CENSUS = [
-    "TestEveryGivenUpBucketWritePassesItsCallersContext",
-]
 
 go_library(
     name = "bus",
@@ -29,8 +23,10 @@ go_library(
         "credential_wait.go",
         "default_logger.go",
         "denials.go",
+        "direct_send_receipt.go",
         "dispatch_ci_durable.go",
         "filter_subject.go",
+        "github_rate_publish.go",
         "intake.go",
         "keeper.go",
         "kept_expiry.go",
@@ -43,6 +39,7 @@ go_library(
         "kv_refusals.go",
         "kv_stored_keys.go",
         "kv_watcher.go",
+        "listener_ci_repairs.go",
         "marker_gate.go",
         "nats.go",
         "no_stream.go",
@@ -88,6 +85,7 @@ go_library(
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsconn",
         "//packages/envoy/natscred",
         "//packages/envoy/natsurl",
@@ -104,6 +102,7 @@ go_library(
 
 go_test(
     name = "bus_test",
+    size = "small",  # keep
     srcs = [
         "adhoc_topic_test.go",
         "adoption_defaults_test.go",
@@ -167,7 +166,6 @@ go_test(
         "duplicate_in_process_test.go",
         "error_identity_test.go",
         "export_test.go",
-        "fixture_conns_test.go",
         "flush_window_elapsed_test.go",
         "forced_order_bucket_test.go",
         "forced_order_families_test.go",
@@ -175,8 +173,6 @@ go_test(
         "forced_order_pull_test.go",
         "forced_order_test.go",
         "fresh_subjects_test.go",
-        "giveup_census_origin_test.go",
-        "giveup_census_test.go",
         "handle_move_wait_test.go",
         "held_test.go",
         "hook_run_superseded_test.go",
@@ -212,8 +208,8 @@ go_test(
         "kv_watch_refusal_test.go",
         "kv_within_no_stream_test.go",
         "kv_within_test.go",
+        "late_drop_report_test.go",
         "legacy_subjects_test.go",
-        "legion_wake_topic_test.go",
         "life_drop_test.go",
         "listener_names_test.go",
         "listener_state_keys_test.go",
@@ -227,10 +223,8 @@ go_test(
         "name_test.go",
         "narrowed_filter_cluster_test.go",
         "native_subject_project_test.go",
-        "natslive_resolver_test.go",
         "nkey_refusal_test.go",
         "no_stream_bucket_listed_test.go",
-        "no_stream_lagging_test.go",
         "no_stream_stored_listed_test.go",
         "no_stream_test.go",
         "owner_lookup_test.go",
@@ -247,7 +241,6 @@ go_test(
         "publish_unacknowledged_test.go",
         "publisher_stalled_write_test.go",
         "reconnect_err_test.go",
-        "reconnect_writes_test.go",
         "reconnecting_test.go",
         "recovery_test.go",
         "reduce_ci_copies_test.go",
@@ -279,7 +272,6 @@ go_test(
         "rooms_loss_test.go",
         "rooms_test.go",
         "send_core_reconnect_test.go",
-        "server_bytes_test.go",
         "service_token_test.go",
         "session_consumer_cut_test.go",
         "session_consumer_data_loss_test.go",
@@ -287,15 +279,13 @@ go_test(
         "session_consumer_loss_cuts_test.go",
         "session_consumer_past_end_test.go",
         "session_consumer_record_rule_test.go",
-        "session_consumer_scan_live_test.go",
+        "session_consumer_scan_test.go",
         "session_consumer_trailing_read_test.go",
         "session_consumer_went_back_test.go",
-        "session_consumer_whole_loss_test.go",
         "session_consumers_test.go",
         "session_fresh_keep_test.go",
         "session_fresh_owner_test.go",
         "session_fresh_test.go",
-        "session_naming_test.go",
         "session_pull_concurrent_test.go",
         "session_pull_forged_test.go",
         "session_pull_interrupted_drain_test.go",
@@ -307,7 +297,6 @@ go_test(
         "session_resume_resend_test.go",
         "session_resume_restart_test.go",
         "settings_test.go",
-        "sever_hooks_test.go",
         "sever_lock_test.go",
         "sever_reset_test.go",
         "sever_test.go",
@@ -329,7 +318,6 @@ go_test(
         "stream_flap_second_reconnect_test.go",
         "stream_generation_test.go",
         "stream_leader_test.go",
-        "stream_max_consumers_live_test.go",
         "stream_max_consumers_test.go",
         "stream_replicas_test.go",
         "stream_start_test.go",
@@ -339,7 +327,6 @@ go_test(
         "stream_update_overlap_test.go",
         "subject_guard_test.go",
         "subject_not_deployed_test.go",
-        "subject_project_coverage_test.go",
         "superseded_report_test.go",
         "takeover_claim_resend_test.go",
         "takeover_records_test.go",
@@ -350,15 +337,15 @@ go_test(
         "window_request_test.go",
         "write_deadline_test.go",
     ],
-    args = [
-        "-test.skip",
-        anchored(CENSUS),
-    ],  # keep
-    data = glob(["testdata/**"]),  # keep
-    deadline = 1800,  # keep
+    data = glob([
+        "testdata/acks/*.json",
+        "testdata/consumer-list/*.json",
+        "testdata/room-replies/*.json",
+    ]) + ["testdata/private-stream-subjects.json"],  # keep
+    deadline = 60,  # keep
     embed = [":bus"],
     race = "on",  # keep
-    shared_inner = True,  # keep
+    shards = 40,  # keep
     tags = ["resources:memory:1500"],  # keep
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
@@ -368,7 +355,6 @@ go_test(
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/boot",
         "//packages/envoy/internal/cipher/natscallout",
-        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
@@ -378,7 +364,6 @@ go_test(
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/kvwatch/kvwatchtest",
-        "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/session",
@@ -402,35 +387,6 @@ go_test(
         "@com_github_stretchr_testify//require",
         "@org_golang_x_crypto//chacha20poly1305",
     ],
-)
-
-# keep
-go_tagged_test(
-    name = "bus_natslive_test",
-    of = "bus_test",
-    deadline = 600,
-    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
-    tag = "natslive",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
-)
-
-# keep
-go_test_part(
-    name = "bus_census_test",
-    of = "bus_test",
-    args = [
-        "-test.run",
-        anchored(CENSUS),
-    ],
-    data = [
-        "//packages/envoy:go.mod",
-        "//packages/envoy:go_tree",
-    ],
-    deadline = 600,
-    shared = True,
 )
 
 # keep

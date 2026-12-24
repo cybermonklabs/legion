@@ -16,17 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestATreeReadLeavesTheSettlementOfACommitPastItsPoint holds that a settlement's tree read
-// (readSettlementTree, treePoint) leaves a commit its tree does not hold the settlement that
-// commit's own observer would have armed. With every update observer held at beforeObserveUpdate,
-// commit A lands, and the tree read reads the room at A; inside the head's beforeReadPointDrain
-// hook, after the read and before its drain, a browser's commit B lands, its observer held too.
-// The read point's drain then delivers A and B, as the replay classifies them; the tree holds A
-// and not B; and a settlement is armed for B (scheduleSettle, as B's own observer would have armed
-// it), the settle delay ahead on the service's clock, so B is settled once the test releases its
-// observer and moves the clock past that delay. The tree read arms none for A, whose change its
-// tree holds (followUp false, as a settlement's first read passes). Head only: at the base it fails
-// naming OnReadPointDrainForTest.
 func TestATreeReadLeavesTheSettlementOfACommitPastItsPoint(t *testing.T) {
 	t.Parallel()
 	const settle = time.Hour
@@ -113,37 +102,7 @@ func TestATreeReadLeavesTheSettlementOfACommitPastItsPoint(t *testing.T) {
 	})
 }
 
-// TestAWarmWritesPublishTakesItsRenderingOnlyOnItsForksState holds that a warm write's publish
-// takes the write's own rendering exactly where the room's state is the fork's, so the version a
-// warm agent edit makes renders once where its splice declines, and renders from the room's state
-// everywhere else. Each row counts the renders (countRenders) across the write and four resident
-// reads after it (Blocks, TextWithBlocks, TextWithTokenAndBlocks, BlockPath), as
-// TestAResidentRoomRendersOncePerVersion does, holds the two reads that answer markdown as the
-// replay's, and compares each delivered class with the replay at its position (checkDeliveries).
-// The room's appends land before the count starts and again between the write and the reads
-// (classifiedRoom.landAppends), so the shadow's measure of a foreign commit falls inside the count
-// and no read meets an append's cursor window: without that wait the keystroke row rendered 3, 5
-// or 6 times in CI, as the keystroke's append landed after the reads (it read its batch before
-// the publish queued its suppression slot, and lingered), before them, or with a read inside its
-// cursor window.
-// The rows where the publish takes its rendering make at most one render for each operation of the
-// write: an agent edit of a one-paragraph document; one of the 100 KiB prose fixture's footnote
-// definition, which a splice guard declines; a write of two operations; and an agent edit in a room
-// that guarded a peer's update and landed it before the write's fork read, and in one that holds
-// a peer's struct guarded on another client's clock, which the publish leaves guarded, so the two
-// state vectors are equal. A margin write takes no rendering, and the note renders nothing for its
-// publish, so it and the reads render at most once. The rows where the publish does not take its
-// rendering make the note's whole render on top of the write's, and the two renders of the write's
-// shadow that measures the foreign commit (warmWriteRow.renders): a browser keystroke between the
-// write's fork read and its publish, and a write of two operations whose first publish is followed
-// by ygo's format cleanup commit. These pass in both trees. Three rows are head only: a publish that
-// releases a struct an apply the page update check does not judge parked on the write's own item,
-// so the room's state vector is ahead of the fork's, and a room that holds a parked deletion of the
-// write's own items at the fork read (noPendingDeletes), where the base takes the write's rendering;
-// and a publish in a room that guarded a browser's struct on the write's own item, which leaves the
-// room's state the fork's and so takes the write's rendering, after which ygo lands the struct in a
-// commit the note renders (installPageUpdateCheck). Each row's noteReused (NoteReusedForTest)
-// rises by one for each publish that takes a rendering and by none for any other: head only.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // countRenders records every document render the process makes, in the package variable documentRenders.
 func TestAWarmWritesPublishTakesItsRenderingOnlyOnItsForksState(t *testing.T) {

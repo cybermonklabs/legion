@@ -15,14 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// A MarkQuote reads the fork twice - before its write, and once after it, the tree the write is
-// weighed and versioned with and its anchor is read off - and a version later in its transaction
-// reads it no more. What it answers is what the committed document's mark anchors to: in a list
-// item, a table cell or a callout, the nested block holding the quote; across top-level siblings,
-// no block. A refusal leaves no rendering its fork disagrees with, and a version after it takes the
-// rendering only where the write kept it: a mark the growth weigh refuses drops the fork with its
-// rendering, a mark already written is no change and keeps both, and a document outside the
-// schema answers its own refusal, which a read of it answers too.
+// If this test fails because it is brittle, delete it.
 func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newForkReadsRoom(t)

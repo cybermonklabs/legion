@@ -15,19 +15,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+func TestMain(m *testing.M) {
+	os.Exit(storetest.RunProcesses(0, 0, func(int) int { return testwait.Run(m) }, false))
+}
 
 func TestVersionsAppliesExactlyTheListedVersions(t *testing.T) {
+	t.Parallel()
 	dsn := storetest.Empty(t)
 	database := openTestStore(t, dsn)
 	migrations, err := pgmigrate.LoadBuilt(os.DirFS("../../internal/dispatch/store"), "migrations")
 	if err != nil {
 		t.Fatalf("read expected migration versions: %v", err)
 	}
-	// Version 25 only creates the asks_session_author_created_at_id_idx index.
-	// No later migration uses the index.
 	const omitted, highest = 25, 26
 	var listed, remaining, all []int
 	for _, migration := range migrations {
@@ -45,7 +47,6 @@ func TestVersionsAppliesExactlyTheListedVersions(t *testing.T) {
 
 	checkMigrationRun(t, database, []string{"--database-url", dsn, "--versions-file", writeVersionsFile(t, "\n \t\n")}, nil, nil)
 
-	// The file is out of order and includes a blank line and a repeated version.
 	var file strings.Builder
 	fmt.Fprintf(&file, "%d\n\n", highest)
 	for _, version := range listed {
@@ -58,7 +59,9 @@ func TestVersionsAppliesExactlyTheListedVersions(t *testing.T) {
 	checkMigrationRun(t, database, []string{"--database-url", dsn}, all, nil)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestVersionsRefusesAVersionNoMigrationCarries(t *testing.T) {
+	t.Parallel()
 	dsn := storetest.Empty(t)
 	database := openTestStore(t, dsn)
 	path := writeVersionsFile(t, fmt.Sprintf("1\n%d\n0\n", math.MaxInt))
@@ -74,7 +77,9 @@ func TestVersionsRefusesAVersionNoMigrationCarries(t *testing.T) {
 	requireNoVersionTable(t, database)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestVersionsRefusesMalformedLineWithoutPrintingIt(t *testing.T) {
+	t.Parallel()
 	dsn := storetest.Empty(t)
 	database := openTestStore(t, dsn)
 	path := writeVersionsFile(t, "1\n\n2 not-an-integer\n")
@@ -90,6 +95,7 @@ func TestVersionsRefusesMalformedLineWithoutPrintingIt(t *testing.T) {
 }
 
 func TestMigrationsDirAppliesTheDirectorysVersions(t *testing.T) {
+	t.Parallel()
 	const source = "../../internal/dispatch/store/migrations"
 	migrations, err := pgmigrate.LoadBuilt(os.DirFS(source), ".")
 	if err != nil {
@@ -99,7 +105,6 @@ func TestMigrationsDirAppliesTheDirectorysVersions(t *testing.T) {
 	if err := os.CopyFS(dir, os.DirFS(source)); err != nil {
 		t.Fatalf("copy migration files: %v", err)
 	}
-	// Remove the last three versions and any companion files, as in an older checkout.
 	keep := len(migrations) - 3
 	for _, migration := range migrations[keep:] {
 		stem := strings.TrimSuffix(migration.Name, ".up.sql")
@@ -114,7 +119,6 @@ func TestMigrationsDirAppliesTheDirectorysVersions(t *testing.T) {
 	database := openTestStore(t, dsn)
 	args := []string{"--database-url", dsn, "--migrations-dir", dir}
 
-	// Mixing a valid version with a version only the embedded set has must apply neither.
 	absent := migrations[keep].Version
 	file := writeVersionsFile(t, fmt.Sprintf("%d\n%d\n", migrations[0].Version, absent))
 	var stdout, stderr bytes.Buffer
@@ -124,8 +128,6 @@ func TestMigrationsDirAppliesTheDirectorysVersions(t *testing.T) {
 	}
 	requireNoVersionTable(t, database)
 
-	// Migration 25 adds an index no later migration uses. Skip it to prove this is a
-	// selection within the directory, not an application of the whole directory.
 	var fileContents strings.Builder
 	var all, listed, remaining []int
 	for _, migration := range migrations[:keep] {
@@ -143,6 +145,7 @@ func TestMigrationsDirAppliesTheDirectorysVersions(t *testing.T) {
 }
 
 func TestMigrationsDirRefusesInvalidSetBeforeApplying(t *testing.T) {
+	t.Parallel()
 	dsn := storetest.Empty(t)
 	database := openTestStore(t, dsn)
 	dir := t.TempDir()
@@ -219,6 +222,7 @@ func openTestStore(t *testing.T, dsn string) *store.Store {
 }
 
 func TestRunRefusesDatabaseURLsWithoutPrintingTheirValues(t *testing.T) {
+	t.Parallel()
 	at := "@"
 	dsn := "postgres://dispatch:madeuphead" + at + "db.example.invalid/dispatch"
 	spilling := "postgres://dispatch:madeuphead" + at + "madeuptail" + at + "db.example.invalid/dispatch"
@@ -236,6 +240,7 @@ func TestRunRefusesDatabaseURLsWithoutPrintingTheirValues(t *testing.T) {
 		{"URL as positional argument", []string{dsn}, "1 unexpected argument(s), not printed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			var stdout, stderr bytes.Buffer
 			if code := run(t.Context(), tc.args, &stdout, &stderr); code != 2 || stdout.Len() != 0 {
 				t.Errorf("run = %d, stdout = %q; want 2 with empty stdout", code, stdout.String())

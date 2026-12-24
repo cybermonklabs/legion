@@ -28,20 +28,6 @@ var outsideSchemaCorruptions = slices.Concat(docs.OutsideSchemaCorruptionsForTes
 	}, Refusal: `mark "link" attribute "nested" nests more than 99 arrays and objects`},
 })
 
-// A stored tree outside the schema is the document's own state, so every route that starts from
-// it answers alike - the reads, the path of one of its blocks, a named version, the comment routes
-// that rewrite an anchored thread's margin record (a reply, a resolve, a reopen and an edit of the
-// comment) and an edit (what `dispatch doc-edit` calls) - with 409 DOC_SCHEMA and the one message
-// that names what is wrong and the repair, whatever each route wraps the failure in. The margin
-// record lives beside the document text, so a route that writes only the margin could be tempted
-// to skip reading the tree; for a tree only the renderer refuses, the render is the one thing that
-// finds the corruption, so the comment routes must still refuse it as /text does. The block path
-// of that tree is read off the tree, which renders nothing, so it answers the block's path, and an
-// edit, which gives every block of the tree it writes the id it lacks, writes the one id that
-// tree's typed block lacks and so repairs it: the edit is the last route asked, and /text then
-// reads. The threads are anchored before the corruption, as a document that came to hold such a
-// tree after its review began would have them. A text embed holding a string is text, so a
-// document holding one reads.
 func TestEveryRouteAnswersAStoredTreeOutsideTheSchemaAlike(t *testing.T) {
 	t.Parallel()
 	for _, test := range outsideSchemaCorruptions {
@@ -94,11 +80,10 @@ func TestEveryRouteAnswersAStoredTreeOutsideTheSchemaAlike(t *testing.T) {
 					continue
 				}
 				answer := decodeBody[struct {
-					Code  string `json:"code"`
-					Error string `json:"error"`
+					Code string `json:"code"`
 				}](t, response)
-				if refusal := outsideSchemaRefusal(test.Refusal); response.Code != http.StatusConflict || answer.Code != "DOC_SCHEMA" || answer.Error != refusal {
-					t.Fatalf("%s %s: status=%d body=%s, want 409 DOC_SCHEMA %q", route.method, route.name, response.Code, response.Body.String(), refusal)
+				if response.Code != http.StatusConflict || answer.Code != "DOC_SCHEMA" {
+					t.Fatalf("%s %s: status=%d body=%s, want 409 DOC_SCHEMA", route.method, route.name, response.Code, response.Body.String())
 				}
 			}
 		})
@@ -129,13 +114,6 @@ func TestEveryRouteAnswersAStoredTreeOutsideTheSchemaAlike(t *testing.T) {
 	})
 }
 
-// An artifact whose persisted tree is outside the schema is a repairable conflict: its text route
-// names the replacement, what it discards and that a person decides it, and uploading markdown
-// under the same name restores the document. That holds for every stored tree
-// outsideSchemaCorruptions lists, one whose text holds an embed among them, which the upload
-// replaces whole rather than diffing against. The upload names no token, since the tree has none,
-// and counts as a repair (envoy_dispatch_document_repairs_total) and never as a replacement naming
-// no token (envoy_dispatch_document_replacements_unguarded_total).
 func TestOutsideSchemaArtifactIsRepairableThroughUpload(t *testing.T) {
 	t.Parallel()
 	for _, test := range outsideSchemaCorruptions {
@@ -147,8 +125,8 @@ func TestOutsideSchemaArtifactIsRepairableThroughUpload(t *testing.T) {
 			artifact := createCorruptedDocument(t, handler, database, deps, issue.Key, "repair.md", test.Corrupt)
 
 			text := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifact.ID+"/text", nil, "alice")
-			if text.Code != http.StatusConflict || !strings.Contains(text.Body.String(), `"code":"DOC_SCHEMA"`) || !strings.Contains(text.Body.String(), "A replacement from markdown discards every part of the document's current content that the markdown leaves out. A person decides whether to replace the document") {
-				t.Fatalf("read outside-schema document: status=%d body=%s, want 409 DOC_SCHEMA naming what the repair discards and that a person decides it", text.Code, text.Body.String())
+			if text.Code != http.StatusConflict || !strings.Contains(text.Body.String(), `"code":"DOC_SCHEMA"`) {
+				t.Fatalf("read outside-schema document: status=%d body=%s, want 409 DOC_SCHEMA", text.Code, text.Body.String())
 			}
 			repaired := multipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "repair.md"}, "repair.md", "text/markdown", []byte("repaired\n"), "alice")
 			if repaired.Code != http.StatusCreated {

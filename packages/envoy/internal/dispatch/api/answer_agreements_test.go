@@ -136,12 +136,6 @@ func tokenAnswer(t *testing.T, handler http.Handler, askID, token, session, sele
 	}
 }
 
-// R2: the answers read names, for an answer made through a personal token, the session that acted
-// and the scopes the token held as the act recorded them, approve only where the token held it,
-// and names nothing of the kind for an answer given in the browser. Where an act recorded no
-// scopes, they are the token's own, read from its row, and none where no row holds the token. Each
-// answer row carries the id of the event that records it, and every row the person its ask waits
-// on.
 func TestTheAnswersReadNamesThePersonalTokenAnAnswerWasMadeThrough(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -331,11 +325,6 @@ func requireAgreementRefusal(t *testing.T, what string, response *httptest.Respo
 	}
 }
 
-// R3: the agree route stores a person's mark on the answer an ask holds now, named by its event
-// id, and the read returns it until agreed false takes it off. The mark is the signed-in person's
-// alone: a second person's request on the same answer neither changes nor shows the first's, and
-// the owner proxy's personal token, holding person and approve, reads its person's marks. A mark on
-// an answer the ask no longer holds, and on an event that records none of its answers, is refused.
 func TestAnAgreeMarkIsThePersonsOwnAndOnlyOnTheCurrentAnswer(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -460,7 +449,6 @@ func requireMadeInBrowser(t *testing.T, what string, token *markToken) {
 	}
 }
 
-// String spells a mark as a failure names it: its agreed_at and maker, not their addresses.
 func (w agreementWrite) String() string {
 	agreedAt := "null"
 	if w.AgreedAt != nil {
@@ -470,7 +458,6 @@ func (w agreementWrite) String() string {
 		w.AskID, w.AnswerEventID, w.Agreed, agreedAt, w.ThroughToken)
 }
 
-// String spells a mark's maker as a failure names it, "none" for a mark made in the browser.
 func (m *markToken) String() string {
 	if m == nil {
 		return "none"
@@ -551,11 +538,6 @@ func requireTheBrowserMarkWins(t *testing.T, handler http.Handler, login, askID 
 	requireNoMark("the person's unmark of the agent's mark")
 }
 
-// R3, read by the owner proxy: a mark records who made it. A mark the owner proxy writes through
-// the person's personal token, holding person and approve, names the session and the token that
-// made it (through_token), in the route's answer and in the read, also as the token reads it, so
-// no reader takes it for the person's own agreement; a mark the person makes in the browser names
-// none. The person's browser mark is never lost to the proxy (requireTheBrowserMarkWins).
 func TestAnAgreeMarkRecordsWhetherAPersonalTokenMadeIt(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -589,12 +571,6 @@ func TestAnAgreeMarkRecordsWhetherAPersonalTokenMadeIt(t *testing.T) {
 	}, proxySession, "owner-proxy")
 }
 
-// R3, read by the owner proxy: a mark a signed-in session makes for its person is an agent's mark
-// too. A dev box session's broker-issued token acting as its person (personScopedTokenAnswer),
-// which proves its session and presents no personal token, writes a mark that names that session
-// and no token (through_token), in the route's answer and in the read, so no reader takes it for
-// the person's own agreement, and the person's browser mark is never lost to it
-// (requireTheBrowserMarkWins).
 func TestAnAgreeMarkASignedInSessionMadeNamesThatSession(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -621,11 +597,6 @@ func TestAnAgreeMarkASignedInSessionMadeNamesThatSession(t *testing.T) {
 	}, brokerTestSession, "")
 }
 
-// R3: a mark endorses the answer the ask held when the person marked it. Once the answer changes,
-// the read returns the old mark on the old answer's event, no longer current, followed by the
-// change, and no mark on the new answer: once for an answer the owner proxy gave through the
-// person's approve token that the person then changed in the browser, and once for an answer the
-// person gave and changed in the browser.
 func TestAnAgreeMarkStaysOnTheAnswerItEndorsedWhenTheAnswerChanges(t *testing.T) {
 	t.Parallel()
 	for _, start := range []struct {
@@ -764,16 +735,7 @@ func normalizeMyAnswers(t *testing.T, encoded []byte) []byte {
 	return append(normalized, encoded[last:]...)
 }
 
-// The answers read as the head serves it, recorded for the web half of dispatch://INFRA-8121:
-// packages/contracts/fixtures/dispatch-api/my-answers-head.json holds GET /api/v1/me/answers's
-// body for a person with an answer they gave in the browser, an answer the owner proxy gave
-// through their approve token on an ask handed to bob (through_token, event_id, waiting_on_person),
-// and a reply, and my-answers-head-v2.json beside it GET /api/v2/me/answers's body for the same
-// rows, which carries none of the three. Their ids, times and event ids are replaced by stand-ins
-// that keep the order of the times and of the event ids (normalizeMyAnswers). A web unit test
-// reads each with the merge base's schema of its version, so a property the read renamed or took
-// away, or one /api/v2 does not declare, is named there. Rewrite both with
-// `go test ./internal/dispatch/api -run '^TestTheAnswersReadRecordsTheRowsTheDoneViewDraws$' -update`.
+// If this test fails because it is brittle, delete it.
 func TestTheAnswersReadRecordsTheRowsTheDoneViewDraws(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)

@@ -490,12 +490,6 @@ func awaitSchemaFleet(t *testing.T, database *store.Store, version, creatable in
 	})
 }
 
-// TestTwoProcessesNeverAdmitAStaleSchemaWrite drives actual server processes, Postgres
-// notifications, document sockets and durable Yjs updates. The process whose schema notify is held
-// serves the stale 15 and must refuse an obsolete editor's write while the notify is held and
-// after its listener reconnects. Once the notify is released and both processes install 16, a
-// restarted process boots at 16 from the store, and an obsolete editor stays read-only on it. Only
-// an installed fleet admits the newer page.
 func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -665,9 +659,6 @@ func TestTwoProcessesNeverAdmitAStaleSchemaWrite(t *testing.T) {
 	})
 }
 
-// TestTwoProcessesKeepPlansWritableWhenOneLearnsTaskPullRequests models the roll from schema 19
-// to 20. One process stays at 19 while its Postgres schema notification is held; the other boots
-// at 20. Each process sees the other's edits to the same plan, and neither may introduce pull_request.
 func TestTwoProcessesKeepPlansWritableWhenOneLearnsTaskPullRequests(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)

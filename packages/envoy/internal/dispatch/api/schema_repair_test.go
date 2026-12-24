@@ -61,10 +61,6 @@ func storedBlockID(t *testing.T, database *store.Store, artifactID string) strin
 	return ""
 }
 
-func outsideSchemaRefusal(refusal string) string {
-	return "document is outside the Proof schema: outside Proof schema: " + refusal + ". A replacement from markdown discards every part of the document's current content that the markdown leaves out. A person decides whether to replace the document"
-}
-
 func createCorruptedDocument(t *testing.T, handler http.Handler, database *store.Store, deps Deps, issueKey, name string, corrupt func(context.Context, *store.Store, string) error) model.Artifact {
 	t.Helper()
 	artifact := createBeforeDocument(t, handler, issueKey, name)

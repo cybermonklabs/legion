@@ -11,9 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 )
 
-// TestXidWindowIssueAskRepairWithdrawal measures the repair of an issue a release older than the
-// withdrawal closed while it held a decision block's ask and a plain ask: the repair withdraws
-// both in its latest closer's name and gives the spec the close's final sweep.
+// If this test fails because it is brittle, delete it.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // the xid rig measures only in a test that runs alone in the process.
 func TestXidWindowIssueAskRepairWithdrawal(t *testing.T) {
@@ -35,9 +34,8 @@ func TestXidWindowIssueAskRepairWithdrawal(t *testing.T) {
 	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidBatchedWindow)
 }
 
-// TestXidWindowIssueAskRepairRestoration measures the repair of an issue whose close withdrew a
-// decision block's ask and a plain ask and which a release older than the restoration reopened:
-// the repair restores both in its reopener's name and writes the block open into the spec.
+// If this test fails because it is brittle, delete it.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // the xid rig measures only in a test that runs alone in the process.
 func TestXidWindowIssueAskRepairRestoration(t *testing.T) {

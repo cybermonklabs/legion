@@ -22,10 +22,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// A publishing Dispatch leaves the notification stream's settings and identity alone at boot,
-// on reconnect, and after an owner would have run its keeper. The last phase repairs the
-// planted duplicate-window drift with the listener's provisioner, proving the second observer
-// would have seen that same write had Dispatch made it.
 func TestADispatchServerChangesNoSettingOfAProvisionedStream(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -39,6 +35,7 @@ func TestADispatchServerChangesNoSettingOfAProvisionedStream(t *testing.T) {
 		t.Fatalf("private-projects stream before Dispatch starts: %v, want missing", err)
 	}
 	const shortWindow = time.Minute
+	const keeperPeriod = 2 * time.Second
 	original := bustest.SetStreamDuplicateWindow(t, js, shortWindow)
 	before := logStreamWitnessConfig(t, js, "before Dispatch starts")
 	if before.Config.Duplicates != shortWindow || original.Duplicates <= shortWindow {
@@ -48,7 +45,10 @@ func TestADispatchServerChangesNoSettingOfAProvisionedStream(t *testing.T) {
 	proxy := testnats.StartProxy(t, url)
 	first := testnats.WatchStreamWrites(t, url)
 	p := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{
-		NATSURL: proxy.URL(), SkipProvision: true, Env: map[string]string{"ENVOY_STREAM_MAX_BYTES": "1048576"},
+		NATSURL: proxy.URL(), SkipProvision: true, Env: map[string]string{
+			"ENVOY_STREAM_MAX_BYTES":           "1048576",
+			"DISPATCH_TEST_STREAM_KEEP_PERIOD": keeperPeriod.String(),
+		},
 	})
 	p.waitHealthy(t)
 	project := uniqueProjectKey(t, "STR")
@@ -73,12 +73,12 @@ func TestADispatchServerChangesNoSettingOfAProvisionedStream(t *testing.T) {
 	p.waitForHealth(t, 30*time.Second, "nats true after the proxy is restored", func(health healthBody) bool {
 		return health.OK && health.NATS != nil && *health.NATS
 	})
-	time.Sleep(70 * time.Second)
+	time.Sleep(2*keeperPeriod + time.Second)
 
 	keyB, _ := p.createIssueIn(t, project, "Issue B", "Written after NATS restarts.")
 	seqB := waitForStreamWitnessIssue(t, js, seqA, keyB)
 	t.Logf("issue B (%s) reached stream sequence %d, after A at %d", keyB, seqB, seqA)
-	after := logStreamWitnessConfig(t, js, "after reconnect and the keeper interval")
+	after := logStreamWitnessConfig(t, js, "after the first post-reconnect publish")
 	if !reflect.DeepEqual(before.Config, after.Config) || !before.Created.Equal(after.Created) {
 		t.Errorf("Dispatch did not leave the stream configuration and creation time unchanged")
 	}

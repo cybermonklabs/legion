@@ -12,8 +12,7 @@ import (
 type routeVersions int
 
 const (
-	bothVersions routeVersions = iota
-	onlyV2
+	onlyV2 routeVersions = iota + 1
 )
 
 func versionPrefix(version apiVersion) string {
@@ -124,6 +123,7 @@ type requestBody struct {
 	Optional    bool
 	Opaque      string
 	TextChecked bool
+	Sensitive   bool
 }
 
 type routeBodyLimit struct {
@@ -153,10 +153,11 @@ type authorityWhere struct {
 }
 
 type authorityRule struct {
-	Where  authorityWhere
-	Value  string
-	Absent bool
-	Scopes routeScopeSet
+	Where       authorityWhere
+	Value       string
+	Absent      bool
+	Scopes      routeScopeSet
+	Alternative scopeRule
 }
 
 // resolver the project check calls (withinProjectScope, projectResolver): the project of the
@@ -208,6 +209,7 @@ type routeRow struct {
 	List     listBounds
 
 	OAuthScopes             routeScopeSet
+	OAuthAlternative        scopeRule
 	Authorities             []authorityRule
 	CreatesCredential       bool
 	CreatesCredentialStates []string
@@ -229,9 +231,9 @@ type routeRow struct {
 
 	BodyLimit routeBodyLimit
 	// spooled (refuseUploadToAClosedIssue).
-	RefusesClosedOwner bool
-	NoRequestKey       bool
-	// one project, so the project check (withinProjectScope) answers before the handler: a key of
+	RefusesClosedOwner   bool
+	NoRequestKey         bool
+	NoSession            bool
 	ProjectScopedCallers bool
 	Replay               keyedReplay
 	Reread               keyedReread
@@ -296,8 +298,8 @@ func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) ap
 	row := routeRow{
 		Method: declaration.Method, Pattern: declaration.Pattern, Auth: declaration.Auth, Sight: declaration.Sight,
 		Description: declaration.Description, Handler: s.bound(declaration.Handler),
-		Scope: declaration.WriteClass, OAuthScopes: declaration.OAuthScopes, Shape: declaration.Shape,
-		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
+		Scope: declaration.WriteClass, OAuthScopes: declaration.OAuthScopes, OAuthAlternative: declaration.OAuthAlternative,
+		Shape: declaration.Shape, IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
 		VariesOnAsks: declaration.VariesOnAsks,
 	}
 	name := row.Method + " " + row.Pattern

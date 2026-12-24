@@ -12,6 +12,7 @@ import (
 
 type serverWriteState struct {
 	afterIssueLoad                                         func(ctx context.Context, key string)
+	afterControllerAdmitted                                func(ctx context.Context)
 	unguardedReplacements                                  *metrics.Counter
 	documentRepairs                                        *metrics.Counter
 	unguardedFileReplacements                              *metrics.Counter
@@ -21,7 +22,6 @@ type serverWriteState struct {
 	requestKeyLease, requestKeyRenewal, requestKeyRunLimit time.Duration
 	repeatFoundInFlight                                    func()
 	statusChangeAfterStep                                  func(ctx context.Context, step int)
-	afterMentionCopyRule                                   func()
 	deleteLeavesSettlement                                 bool
 	slowWrites                                             sync.Map
 	slowWritesArming                                       sync.Mutex

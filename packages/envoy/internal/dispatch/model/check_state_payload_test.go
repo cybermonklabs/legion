@@ -62,10 +62,6 @@ func checkStateChangedForms() checkStateChangedFixture {
 	}
 }
 
-// TestCheckStateChangedEventPayloadGolden holds
-// packages/contracts/fixtures/dispatch-events/check-state-changed.json to the bytes this struct
-// writes. `UPDATE_GOLDEN=1 go test ./internal/dispatch/model/ -run
-// TestCheckStateChangedEventPayloadGolden` writes the file again.
 func TestCheckStateChangedEventPayloadGolden(t *testing.T) {
 	encoded, err := json.MarshalIndent(checkStateChangedForms(), "", "  ")
 	if err != nil {
@@ -92,8 +88,6 @@ func TestCheckStateChangedEventPayloadGolden(t *testing.T) {
 	}
 }
 
-// A writer that leaves a list unset writes it as [], never null: the contracts' schema reads each
-// list as an array and refuses null, and a reader that joins the checks would fail on it.
 func TestCheckStateChangedEventPayloadWritesEachListAsAList(t *testing.T) {
 	unset := checkStateChangedForms().SetForm
 	unset.PullRequests, unset.Checks, unset.Roles, unset.Results = nil, nil, nil, nil
@@ -124,12 +118,6 @@ var (
 	tsStringLiteral  = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
 )
 
-// The CI case is a closed list: "" for a check no CI job runs, each case of
-// CHECK_CI_CASES_ENDED in packages/contracts, and each case of contracts.CheckCICasesNotEnded,
-// the lists @legion/contracts' schema closes `ci_case` to and the Legion daemon reads. The
-// payload's enum tag names exactly those lists, in their order, so the struct never names a case
-// the schema or the daemon refuses. The cicase package's test holds the ended list to
-// cievidence's table, which Go reads the ended conclusions from.
 func TestTheCICaseTagIsContractsList(t *testing.T) {
 	field, _ := reflect.TypeFor[CheckStateChangedEventPayload]().FieldByName("CICase")
 	want := "," + strings.Join(append(contractsEndedCases(t), contracts.CheckCICasesNotEnded...), ",")

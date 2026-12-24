@@ -6,11 +6,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A claim the project release stopped keeps its role for the notice routing, as a released claim
-// does: its session, its phase and its task are as the release left them, and the daemon's next
-// boot starts it again, so a notice for a sub-architect it stopped stays that sub-architect's
-// rather than walking up to the architect above it. A claim whose stop is in flight keeps no role,
-// and neither does a claim another source suspended.
 func TestAClaimTheProjectReleaseStoppedHoldsItsRoleForTheNoticeRouting(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

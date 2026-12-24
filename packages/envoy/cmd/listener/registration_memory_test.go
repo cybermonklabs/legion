@@ -56,17 +56,6 @@ func newMemoryRow(t *testing.T, name string) *memoryRow {
 	return r
 }
 
-// TestTheRegistrationMemoryDropsEachSessionThatLeaves holds what the listener keeps of each
-// session's last full registration to the sessions still registered with it, read through
-// registrationMemorySize, which counts every session the memory holds a registration or a
-// registration's generation for. In each row a session registers in full and its next heartbeat
-// finds it kept, and the memory holds that one session; then the session leaves - a clean stop,
-// the session reaper's delete, a lapse of its entry, an entry another machine wrote, the reset of
-// the session bucket - and the memory holds none. A registration the listener refuses, and one
-// whose entry write did not answer or failed, on the unchanged path or the full path, leaves none
-// either; after an entry write that failed or did not answer, the next registration takes the full
-// path and is answered 200, so the session's lock was released, and the memory holds the session
-// again.
 func TestTheRegistrationMemoryDropsEachSessionThatLeaves(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -296,19 +285,6 @@ func ageRoleClaimBy(t *testing.T, client *bus.Client, role string, age time.Dura
 	}
 }
 
-// TestAnUnchangedEntryWriteFailureKeepsTheRoleGrantGuard fails the entry write of a session holding
-// a role on each path: one session's heartbeat that finds it kept, on the unchanged path, and
-// another's registration after its claim moved its interest row, on the full path. Each is answered
-// 503 and records a failed renewal of the session's role (store.Registry.RecordRenewalFailures),
-// and while that record stands, with the claim's own renewal older than the live window, a second
-// process of each session that asks for the role softly is refused by the grant guard
-// (roleOwnSessionVerdict) with the same 409, naming the claimant's own session as the holder and
-// the failed renewal as why, and the claim stays its holder's.
-//
-// The interest and role registry reads one fixed moment, the one the row began at
-// (store.WithClock), so both failed renewals are recorded at the same instant and the two
-// refusals, which name that instant, can be compared whole. The session registry, the known-session
-// store and the routes keep their own clocks.
 func TestAnUnchangedEntryWriteFailureKeepsTheRoleGrantGuard(t *testing.T) {
 	t.Parallel()
 	entries := &bucketWriteProbe{}

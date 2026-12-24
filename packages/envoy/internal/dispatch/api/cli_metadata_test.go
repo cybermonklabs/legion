@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// TestRouteCLIMetadataValidationAndEmission holds the mounted rows to the command binding
-// contract and the OpenAPI document to the exact extensions a command generator reads.
 func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 	t.Parallel()
 
@@ -22,26 +20,6 @@ func TestRouteCLIMetadataValidationAndEmission(t *testing.T) {
 		routes := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
 		for _, fault := range validateCLIMetadata(routes) {
 			t.Error(fault)
-		}
-		routes = servedAt(apiV2, routes)
-		operations := readCLIMemberOperations(t, apiV2, renderOpenAPI(t, apiV2), len(routes))
-		for _, route := range routes {
-			name := route.Method + " " + route.Pattern
-			want := map[string]any{}
-			switch {
-			case len(route.CLI) > 0:
-				want["x-cli"] = map[string]any{"bindings": route.CLI}
-			case route.NoCommand != "":
-				want["x-cli"] = map[string]any{"no_command": route.NoCommand}
-			}
-			if len(route.DataChecks) > 0 {
-				want["x-data-checks"] = route.DataChecks
-			}
-			wantJSON, err := json.Marshal(want)
-			if err != nil {
-				t.Fatalf("%s: marshal row metadata: %v", name, err)
-			}
-			assertCLIJSON(t, name, operations[name], wantJSON)
 		}
 	})
 

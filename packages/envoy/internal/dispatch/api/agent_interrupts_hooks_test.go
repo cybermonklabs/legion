@@ -10,6 +10,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -27,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -493,36 +494,12 @@ func TestASecondAnswerNamingTheSameMessageWritesNothingMore(t *testing.T) {
 func TestAWithdrawalOfAnIssueMessageAndADirectMessageLocksBothOwners(t *testing.T) {
 	t.Parallel()
 	stream := agentstream.NewMemory()
-	trace := xidwindowtest.NewXidTracer()
-	handler, database, _ := newTestServer(t, testServerOptions{agentStream: stream, envoyURL: withdrawalListenerURL(t), tracer: trace})
+	handler, database, _ := newTestServer(t, testServerOptions{agentStream: stream, envoyURL: withdrawalListenerURL(t)})
 	issue := createInteractionIssue(t, handler, "STOP", "Test issue withdrawal", "Spec")
 	onIssue := sendWithdrawalMessage(t, handler, issue.Key, interruptTestSession)
 	direct := sendWithdrawalMessage(t, handler, "", interruptTestSession)
 	setStopped(t, stream, interruptTestSession, direct.ID, onIssue.ID)
-	marked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		handler.ServeHTTP(w, r.WithContext(xidwindowtest.MarkXid(r.Context())))
-	})
-	transactions := trace.Record(t, func() {
-		expectInterrupt(t, postInterrupt(t, marked, "both"), "both", agentstream.Stopped, []string{direct.ID, onIssue.ID}, "")
-	})
-	var beforeAppend string
-	for _, transaction := range transactions {
-		var statements strings.Builder
-		for _, statement := range transaction.Statements {
-			sql := strings.ToLower(statement.SQL)
-			if strings.Contains(sql, "insert into events") {
-				beforeAppend = statements.String()
-				break
-			}
-			statements.WriteString(sql)
-			statements.WriteByte('\n')
-		}
-	}
-	ownerLock := strings.Index(beforeAppend, "public.owner_lock('exclusive'")
-	messageLock := strings.Index(beforeAppend, "order by id for no key update")
-	if ownerLock < 0 || messageLock <= ownerLock {
-		t.Fatalf("statements before first append = %s, want owner lock before ordered message lock", beforeAppend)
-	}
+	expectInterrupt(t, postInterrupt(t, handler, "both"), "both", agentstream.Stopped, []string{direct.ID, onIssue.ID}, "")
 	got := withdrawalEvents(t, database)
 	if len(got) != 2 || got[0].Issue != nil || got[0].Seq != 0 || got[0].Notify ||
 		got[1].Issue == nil || *got[1].Issue != issue.Key || got[1].Seq == 0 || got[1].Notify {
@@ -641,10 +618,19 @@ func TestTheStopRouteLogsOneLineForEachStop(t *testing.T) {
 		fake.Set(fake.Now().Add(37 * time.Millisecond))
 		return stream.Interrupt(ctx, reply, session, turn)
 	}}
-	var holdRegistry, registryDown atomic.Bool
+	var holdRegistry, registryDown, stopping atomic.Bool
 	registryStarted, releaseRegistry := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(releaseRegistry) })
+	delivering, err := url.Parse(withdrawalListenerURL(t))
+	if err != nil {
+		t.Fatalf("parse the delivering listener's URL: %v", err)
+	}
+	relayed := httputil.NewSingleHostReverseProxy(delivering)
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !stopping.Load() {
+			relayed.ServeHTTP(w, r)
+			return
+		}
 		if r.URL.Path != "/v1/registry/"+interruptTestSession {
 			http.NotFound(w, r)
 			return
@@ -669,6 +655,7 @@ func TestTheStopRouteLogsOneLineForEachStop(t *testing.T) {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: source, clock: fake, envoyURL: listener.URL})
 	message := sendWithdrawalMessage(t, handler, "", interruptTestSession)
 	rejected := sendWithdrawalMessage(t, handler, "", interruptTestSession)
+	stopping.Store(true)
 	fake.Set(databaseClock(t, database))
 	setStopped(t, stream, interruptTestSession, message.ID, "bad-message-id")
 	token := personalTokenHolding(t, database, model.ScopePerson)

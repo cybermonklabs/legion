@@ -93,12 +93,3 @@ func (s *server) waitSlowWrite(ctx context.Context, route string, arm *slowWrite
 	record.waited.Add(int64(clock.Now().Sub(entered)))
 	return goesOn
 }
-
-func (s *server) slowWriteRunsOn(route string) (runs int64, waited time.Duration) {
-	held, kept := s.slowWriteRuns.Load(route)
-	if !kept {
-		return 0, 0
-	}
-	record := held.(*slowWriteRecord)
-	return record.runs.Load(), time.Duration(record.waited.Load())
-}

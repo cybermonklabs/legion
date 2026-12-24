@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func requestJSON(t *testing.T, body any) io.Reader {
@@ -86,10 +87,6 @@ func openAsk(t *testing.T, handler http.Handler, database *store.Store) string {
 	return ask.ID
 }
 
-// The Dispatch-Test-Model header picks a test model by its whole name, as main builds the server:
-// beside Kimi-K3.1-Pro, which sends no reasoning effort as an azure group does, a Define that names
-// Kimi-K3.1-Pro:off calls the same deployment with reasoning_effort none, agentloop's word for off
-// on Chat Completions. Rewrite and Define's own group answers a Define with no header.
 func TestTheTestModelHeaderPicksAVariantByItsWholeName(t *testing.T) {
 	stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{Text: `{"definitions":[{"words":"the store","meaning":"The table that keeps the drafts.","links":[]}]}`}})
 	boot := resolveWith(t, standInGroup(rewriteDefineModel, "anthropic", map[string]string{
@@ -126,7 +123,10 @@ func TestTheTestModelHeaderPicksAVariantByItsWholeName(t *testing.T) {
 		if response.Code != http.StatusCreated {
 			t.Fatalf("%s %q: POST /api/v1/definitions answered %d %s, want 201", api.TestModelHeader, c.header, response.Code, response.Body.String())
 		}
-		calls := stand.Requests()[before:]
+		calls := testwait.Until(t, "the stand-in receives the Define", func() ([]modeltest.Request, bool) {
+			calls := stand.Requests()[before:]
+			return calls, len(calls) != 0
+		})
 		if len(calls) != 1 {
 			t.Fatalf("%s %q: the stand-in got %d requests, want the definition's one", api.TestModelHeader, c.header, len(calls))
 		}

@@ -60,45 +60,6 @@ type inventoryRow struct {
 	Actor    string `json:"actor"`
 }
 
-// The store census reads zero differences, and the rows it reads are the rows that were there
-// before the store existed.
-//
-// Two products of one transformation can agree after both lose the same row, so this run starts
-// before the migration. The server of the commit this branch forked from is built and booted
-// against a database of the run's own, so that build's own migrations run, and its own API
-// writes the comments, the document blocks and the block references. An inventory of those rows
-// is then read out of the database by this test's own SQL, over that build's own columns, and
-// kept as a file: no code of this branch produces it. Over that same database, before anything
-// of this branch has migrated it, this build's `census --store --sizing` runs, because that is
-// the database R4 takes its readings from: it must say the store is absent and pass on its growth
-// pass alone (requireTheSizingRunsBeforeTheMigration).
-//
-// This build then boots over the same database, runs this child's migrations and its backfill,
-// and is held to that inventory twice - once for the store and once for the projections. The two
-// comparisons are reported apart, because a row the migration lost shows in the first and never
-// in the second.
-//
-// The run then asserts that every row of the three projected tables names its node, and only
-// then holds each projection row to the tuple that answers it, read through the store's own
-// current read: a tuple that is missing or that a later one retracted leaves the node row
-// standing and takes the link out of what refs.Edges and refs.BacklinkCounts answer, so a
-// comparison against graph_nodes alone reads zero differences over a graph that has lost edges.
-// The naming comes first because, until a row names its node, those reads answer that row from
-// its own table and a missing tuple proves nothing either way.
-//
-// Only then does `envoy-dispatch census --store` run, which is the store-to-projection
-// comparison: it must read a population for every kind this child moves (a kind that checked
-// zero rows fails this run, by name) and zero differences in both directions, over a database
-// holding a deleted block, whose node is gone and whose row is not there. It runs on a session
-// whose every transaction is read-only, so a census that wrote a row would fail rather than
-// pass. Every clause of the run that counts differences prints what it counted over and fails
-// where that is zero (requireADenominator), because a count over an empty set reads zero and
-// proves nothing.
-//
-// Last, the two builds answer the same reads over the same database, field for field, which is a
-// different question from store-to-projection equality: both sides can agree while the answer a
-// reader gets has changed. Each read must answer something on the older build, since two empty
-// answers agree and prove nothing either.
 func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
 	ctx := context.Background()
 	databaseURL := storetest.Empty(t)

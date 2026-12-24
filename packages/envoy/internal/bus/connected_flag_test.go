@@ -9,15 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// The connected flag follows the installed connection's last event, whatever the order of that
-// event and the install. A connection's events reach the client on nats.go's callback goroutine
-// while the install runs on another, so an event can land before the install, or after it has
-// set the flag, and the flag must end as the last event said. Rows that let events land after the
-// install use the install's test hook (afterInstall), the moment an install that set the flag and
-// then asked the connection for its state, apart from the flag, could lose the event: a reconnect
-// landing there left the flag reading down on a live connection, and nothing set it again until
-// the connection's next event. The connection itself is down throughout, so a flag that asked it
-// would read down; only the events say up.
 func TestTheConnectedFlagFollowsTheInstalledConnectionsLastEventInAnyOrder(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -58,8 +49,6 @@ func TestTheConnectedFlagFollowsTheInstalledConnectionsLastEventInAnyOrder(t *te
 	}
 }
 
-// A late event of a connection the client has replaced moves nothing: the flag follows the
-// connection installed after it.
 func TestALateEventOfAReplacedConnectionLeavesTheFlagToItsReplacement(t *testing.T) {
 	t.Parallel()
 	old, replacement := downConnection(t), downConnection(t)

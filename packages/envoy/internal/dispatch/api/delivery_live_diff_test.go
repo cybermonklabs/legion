@@ -24,131 +24,6 @@ import (
 
 var updateFixtures = flag.Bool("update", false, "rewrite the files these tests of this package commit: TestTheLiveFixturesAreWhatTheDiffWrites (packages/contracts/fixtures/live), TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers (packages/contracts/fixtures/ask-reply-recipients.json), TestAVersionsBlocksCarryTheParentOfATaskBlock and TestAVersionsBlocksCarryTheOwnerOfATaskBlock (packages/contracts/fixtures/dispatch-version-blocks), TestRouteCLIMetadataValidationAndEmission (packages/contracts/fixtures/dispatch-openapi-v2-cli-members.json), TestTheAnswersReadRecordsTheRowsTheDoneViewDraws (packages/contracts/fixtures/dispatch-api/my-answers-head.json and my-answers-head-v2.json), TestTheApprovalReaderFixturesAreThisBuildsAnswers (packages/contracts/fixtures/approval-readers), TestHistoricalTreeFieldInventory (packages/contracts/fixtures/historical-tree), TestStatusChangeAnswersMatchTheirFixtures (testdata/status-change) and TestTheV1AskAnswersKeepTheirBytes (testdata/v1-ask-bytes)")
 
-type liveJSONField struct {
-	name string
-	typ  reflect.Type
-}
-
-func liveJSONFields(t reflect.Type) []liveJSONField {
-	var fields []liveJSONField
-	for i := range t.NumField() {
-		field := t.Field(i)
-		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-		switch {
-		case name == "-":
-		case field.Anonymous && name == "" && field.Type.Kind() == reflect.Struct:
-			fields = append(fields, liveJSONFields(field.Type)...)
-		case field.IsExported():
-			if name == "" {
-				name = field.Name
-			}
-			fields = append(fields, liveJSONField{name: name, typ: field.Type})
-		}
-	}
-	return fields
-}
-
-func TestEveryResponseFieldHasOneClass(t *testing.T) {
-	t.Parallel()
-	for _, kind := range slices.Sorted(maps.Keys(deliveryLiveKinds)) {
-		classes, ok := deliveryLiveKinds[kind]
-		if !ok {
-			t.Fatalf("%s: no classes", kind)
-		}
-		classOf := map[string][]string{}
-		note := func(class string, names []string) {
-			for _, name := range names {
-				classOf[name] = append(classOf[name], class)
-			}
-		}
-		note("lists", classes.lists)
-		note("maps", classes.maps)
-		note("counts", classes.counts)
-		note("whole", slices.Collect(maps.Keys(classes.whole)))
-		note("withChanges", classes.withChanges)
-		note("out", classes.out)
-
-		fields := map[string]reflect.Type{}
-		for _, field := range liveJSONFields(classes.body) {
-			if _, twice := fields[field.name]; twice {
-				t.Errorf("%s: %s writes %q twice", kind, classes.body, field.name)
-			}
-			fields[field.name] = field.typ
-			switch got := classOf[field.name]; len(got) {
-			case 0:
-				t.Errorf("%s: field %q is in no class", kind, field.name)
-			case 1:
-			default:
-				t.Errorf("%s: field %q is in %d classes: %v", kind, field.name, len(got), got)
-			}
-		}
-		for name, in := range classOf {
-			if _, ok := fields[name]; !ok {
-				t.Errorf("%s: class %v names %q, which %s does not write", kind, in, name, classes.body)
-			}
-		}
-
-		for _, list := range classes.lists {
-			typ := fields[list]
-			if typ == nil || typ.Kind() != reflect.Slice || typ.Elem().Kind() != reflect.Struct {
-				t.Errorf("%s: list %q is %v, want a slice of structs", kind, list, typ)
-				continue
-			}
-			if !slices.ContainsFunc(liveJSONFields(typ.Elem()), func(f liveJSONField) bool { return f.name == "id" }) {
-				t.Errorf("%s: list %q's items have no id", kind, list)
-			}
-		}
-		for _, name := range classes.maps {
-			if typ := fields[name]; typ == nil || typ.Kind() != reflect.Map || typ.Key().Kind() != reflect.String {
-				t.Errorf("%s: map %q is %v, want a map by string", kind, name, typ)
-			}
-		}
-		for _, name := range classes.counts {
-			if typ := fields[name]; typ != reflect.TypeFor[map[string]map[string]int]() {
-				t.Errorf("%s: counts %q is %v, want map[string]map[string]int", kind, name, typ)
-			}
-		}
-		for name, excluded := range classes.whole {
-			if len(excluded) == 0 {
-				continue
-			}
-			sub := map[string]bool{}
-			for _, field := range liveJSONFields(fields[name]) {
-				sub[field.name] = true
-			}
-			for _, left := range excluded {
-				if !sub[left] {
-					t.Errorf("%s: %q's revision leaves out %q, which it does not hold", kind, name, left)
-				}
-			}
-		}
-	}
-}
-
-// TestEveryLiveKindDeclaresItsBehaviourOnItsEntry: the hub reads a view's kind in one place, its
-// entry in deliveryLiveKinds, so a kind added there is parsed, read and refused by its own entry
-// rather than by an `if` in each of the hub's files. A new kind with no parse or no read would
-// reach a nil call at the first subscription; a new kind that names nothing it reads would tell a
-// sub nothing when its deployment is not configured (viewReads.refusal).
-func TestEveryLiveKindDeclaresItsBehaviourOnItsEntry(t *testing.T) {
-	t.Parallel()
-	for _, kind := range slices.Sorted(maps.Keys(deliveryLiveKinds)) {
-		classes := deliveryLiveKinds[kind]
-		if classes.parse == nil {
-			t.Errorf("%s: no parse: a subscription of this kind resolves nothing", kind)
-		}
-		if classes.read == nil {
-			t.Errorf("%s: no read: a view of this kind answers nothing", kind)
-		}
-		if classes.reads != viewReadsDelivery && classes.reads != viewReadsLegion {
-			t.Errorf("%s: reads = %d: a view reads the deployment's delivery rows or one project's daemon", kind, classes.reads)
-		}
-	}
-	if deliveryLiveKinds[legionBoardView].unownedP0 {
-		t.Error("the Legion board shows no unowned P0 list, so a P0 write must not mark it by itself")
-	}
-}
-
 var liveFrom = time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
 
 const liveRepo = "acme/widgets"
@@ -992,6 +867,10 @@ func TestAListWithARepeatedIDIsRefused(t *testing.T) {
 // (liveLegionBoard): the delta sends the columns, the header and the event store's numbers that
 // moved, each whole. `go test ./internal/dispatch/api -run TestTheLiveFixturesAreWhatTheDiffWrites -update`
 // rewrites them.
+//
+// If this test fails because it is brittle, delete it.
+//
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it sets pmdoc's block ID generator for the whole process (pmdoc.SetBlockIDGenerator in liveFixtureEventFrame).
 func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {

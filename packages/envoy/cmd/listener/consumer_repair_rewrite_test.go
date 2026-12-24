@@ -23,10 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The answering listener owns the binding. The deleting listener's sweep finds an old consumer
-// whose entry has left; a registration on the answering listener then races the sweep's delete.
-// Holding the answering relay only after that registration avoids having an entry deletion cancel
-// the held relay and start a replacement whose first pull could hear the consumer delete.
 func TestAConsumerAnotherListenerDeletesAndCreatesAgainSendsTheNextHeartbeatToTheFullPath(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

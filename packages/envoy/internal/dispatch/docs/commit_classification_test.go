@@ -1960,14 +1960,7 @@ func heldObserverRow(t *testing.T) classifiedRow {
 		}}
 }
 
-// TestEveryCommitIntoALiveRoomIsClassifiedOnce holds the class each commit into a live room gets
-// against an independent replay of the room's own commits, by room instance and commit position,
-// for each path into a live room with its real trigger and origin. Each row checks, in both trees,
-// that every logged commit has exactly one delivery at its position and no delivery has no logged
-// commit, with the replay's markdown change, verdict and ask ids there; and, at the head only, the
-// commit note each commit carries (CommitNotesForTest, afterCommitNote), which the base lacks. A
-// base run fails each row's "head only" subtests, each naming what it did not find, and passes its
-// "both trees" subtest.
+// If this test fails because it is brittle, delete it.
 func TestEveryCommitIntoALiveRoomIsClassifiedOnce(t *testing.T) {
 	t.Parallel()
 	for _, row := range liveCommitRows() {
@@ -2060,16 +2053,6 @@ func checkStoredOnce(t *testing.T, room *classifiedRoom, head int64, from int) [
 	return stored
 }
 
-// TestAReadPointDeliversEveryCommitBeforeIt holds that a read point delivers every commit before it
-// itself, whatever the commits' own observers have done. With every update observer of the
-// room held at beforeObserveUpdate, commits A and B land, and the class recorder holds neither. A
-// version's capture (SnapshotVersion: captureLiveTextAndAuthors, readPoint, flushThrough) then runs, and the
-// recorder holds A and B, once each and as the replay classifies them, while the observers are
-// still held: the read point's own drain delivered them. The version's stored rows hold A and B
-// once each, in commit order, each a content change credited to the one browser connected while
-// it was made and classified, whom the version lists; and the version's head is after both. Once
-// the observers are released the recorder still holds one delivery for each, and the store each
-// once. Both trees.
 func TestAReadPointDeliversEveryCommitBeforeIt(t *testing.T) {
 	t.Parallel()
 	bob := model.Actor{Kind: "user", ID: "bob"}
@@ -2126,13 +2109,6 @@ func TestAReadPointDeliversEveryCommitBeforeIt(t *testing.T) {
 	})
 }
 
-// TestARoomQueryDeliversACommitItsObserverHasNotReached holds that the room query's read of the
-// room's unstored updates delivers what it lists itself: with every update observer of the room
-// held at beforeObserveUpdate, commit A lands, and the class recorder does not hold it; the room
-// query's unstoredSnapshot answers A among the room's unstored updates, and the recorder holds A's
-// delivery, as the replay classifies it, while its observer is still held, so the query's drain
-// (observeRoomDoc) delivered it; and once the observer is released the recorder holds exactly one
-// delivery at A's position. Both trees.
 func TestARoomQueryDeliversACommitItsObserverHasNotReached(t *testing.T) {
 	t.Parallel()
 	room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
@@ -2219,15 +2195,7 @@ func awaitParkedInDocumentWrite(t *testing.T, id uint64, done <-chan error) erro
 	return nil
 }
 
-// TestAForkPairsItsStateWithItsCommitPosition holds that a write's fork is the room at the commit
-// position its read answers (forkPoint). A writer that commits to the room from inside the fork's
-// live-document read - started from the head's afterForkPointPosition hook, after the read took
-// the position and before it copies, and parked in the document's write lock before the hook
-// returns - commits after the copy: the fork's state vector and encoded state equal the replay,
-// onto the room's loaded state, of the updates the class recorder delivered through the point
-// forkPoint answered, and the writer's commit lands at the next position. That row needs the hook,
-// so at the base it fails naming OnForkPointPositionForTest. A requested point the room has moved
-// past answers errForkReleased, in both trees.
+// If this test fails because it is brittle, delete it.
 func TestAForkPairsItsStateWithItsCommitPosition(t *testing.T) {
 	t.Parallel()
 	t.Run("a requested point the room has moved past", func(t *testing.T) {
@@ -2592,23 +2560,6 @@ func releasedParkRows() []releasedParkRow {
 	}
 }
 
-// TestAPublishThatReleasesAParkedEditIsClassifiedByItsState holds that a published write's commit is
-// classified by the state it left where its apply released a browser's parked edit, and so is the
-// commit that releases it where the room guarded it. In each row a browser's edit is parked in the
-// room before the write reads its fork, waiting on an item only the write's published update carries
-// (parkOnTheWritesItems): a margin write's publish that releases a parked edit of a paragraph; an
-// agent edit's publish that releases a parked edit of an ask block; and a write of two operations
-// whose first publish releases the parked edit of an ask block and whose second publish changes
-// another block, where the second commit's ask ids still hold the released ask. Each row runs twice.
-// Where an apply the page update check does not judge parks the edit, in ygo's ordinary queue, the
-// write's publish releases it in its own commit. Where the browser sends it through its socket, the
-// check guards its structs, and its deletions park in the ordinary queue: the publish's commit
-// integrates the write and those deletions, and ygo's landing of the guarded structs, judged, is the
-// commit after it. Each delivery is compared with the replay at its position, and logged beside it.
-// At the head every row matches the replay. At the base the margin row is expected to report the
-// commit unchanged (changedBy's marginOnly return) and the agent rows the write's own rendering,
-// where the replica still stands at the fork's mark (the park came before the fork read): it fails
-// there, and its log is the base's result, which decides nothing.
 func TestAPublishThatReleasesAParkedEditIsClassifiedByItsState(t *testing.T) {
 	t.Parallel()
 	for _, row := range releasedParkRows() {

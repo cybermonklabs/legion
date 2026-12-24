@@ -58,9 +58,21 @@ func (s *server) listArtifacts(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	latest, err := singleReadForm(r.URL.Query()["versions"], "versions", "latest")
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	var shape readShape
 	shape.flag("include_deleted", includeDeleted)
+	if latest {
+		shape.members = append(shape.members, readShapeMember{"versions", "latest"})
+	}
 	noteReadShape(r.Context(), shape)
+	if latest {
+		s.listLatestIssueArtifacts(w, r, includeDeleted)
+		return
+	}
 	artifacts, err := s.loadArtifacts(r.Context(), s.deps.Store.Pool, r.PathValue("key"), includeDeleted)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -70,6 +82,39 @@ func (s *server) listArtifacts(w http.ResponseWriter, r *http.Request) {
 	reads := artifactReads(artifacts, reader)
 	reader.resolve()
 	approvalsAtTheCut(r.Context(), artifacts)
+	WriteJSON(w, http.StatusOK, reads)
+}
+
+func (s *server) listLatestIssueArtifacts(w http.ResponseWriter, r *http.Request, includeDeleted bool) {
+	ctx, pool := r.Context(), s.deps.Store.Pool
+	statement := issueArtifactsStatement
+	if includeDeleted {
+		statement = issueArtifactsWithDeletedStatement
+	}
+	rows, err := pool.Query(ctx, statement, r.PathValue("key"))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	artifacts, err := collectArtifacts(rows)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	counts := make(map[string]int, len(artifacts))
+	batch := &pgx.Batch{}
+	apply := queueLatestArtifactDetails(ctx, batch, artifactPointers(artifacts), counts)
+	if batch.Len() > 0 {
+		if err := pool.SendBatch(ctx, batch).Close(); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	apply()
+	approvalsAtTheCut(ctx, artifacts)
+	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
+	reads := artifactReadsWithVersionCounts(artifacts, counts, reader)
+	reader.resolve()
 	WriteJSON(w, http.StatusOK, reads)
 }
 
@@ -1340,11 +1385,16 @@ func (s *server) getArtifactVersion(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidVersion, fmt.Sprintf("version number must be from 1 to %d", maxIntegerColumn))
 		return
 	}
-	download := r.URL.Query().Get("download") == "true"
-	withBlocks := r.URL.Query().Get("blocks") == "true"
+	query := r.URL.Query()
+	options := artifactVersionOptions{
+		download:       query.Get("download") == "true",
+		blocks:         query.Get("blocks") == "true",
+		taskIdentities: query.Get("task-identities") == "true",
+	}
 	var shape readShape
-	shape.flag("blocks", withBlocks)
-	shape.flag("download", download)
+	shape.flag("blocks", options.blocks)
+	shape.flag("download", options.download)
+	shape.flag("task-identities", options.taskIdentities)
 	noteReadShape(r.Context(), shape)
 	artifact, err := s.loadArtifactRowForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
@@ -1352,10 +1402,16 @@ func (s *server) getArtifactVersion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	successorValue(r, "id", artifact.ID)
-	s.serveArtifactVersion(w, r, artifact, number, download, withBlocks, nil)
+	s.serveArtifactVersion(w, r, artifact, number, options, nil)
 }
 
-func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, artifact model.Artifact, number int, download, withBlocks bool, missing error) {
+type artifactVersionOptions struct {
+	download       bool
+	blocks         bool
+	taskIdentities bool
+}
+
+func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, artifact model.Artifact, number int, options artifactVersionOptions, missing error) {
 	ctx, pool := r.Context(), s.deps.Store.Pool
 	refuse := func(err error) {
 		if missing != nil && errors.Is(err, pgx.ErrNoRows) {
@@ -1374,7 +1430,7 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 	}
 	if stored != nil {
 		markdown := stored.Text
-		if download {
+		if options.download {
 			filename, err := s.versionName(ctx, artifact, number)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
@@ -1397,8 +1453,11 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 			return
 		}
 		var blocks *[]model.ArtifactBlock
-		if withBlocks {
+		if options.blocks {
 			rendered, listed, err := docs.VersionBlocks(*stored)
+			if err == nil && options.taskIdentities {
+				err = docs.AddVersionTaskIdentities(ctx, pool, artifact.ID, artifact.RefKey, number, listed)
+			}
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -1432,7 +1491,7 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 		return
 	}
 	filename := versionFilename(artifact.Name, false, number, newer)
-	s.serveFileVersion(w, r, artifact.ID, filename, number, download, content, contentType, sha, size)
+	s.serveFileVersion(w, r, artifact.ID, filename, number, options.download, content, contentType, sha, size)
 }
 
 const newerVersionProbe = `(select newer.number from artifact_versions newer where newer.artifact_id = $1 and newer.number > $2 order by newer.number limit 1) is not null`
@@ -1841,10 +1900,15 @@ func participantsOrEmpty(participants []model.Actor) []model.Actor {
 	return participants
 }
 
-const issueArtifactsStatement = `
-		select ` + docs.ArtifactColumns + `
-		from artifacts` + docs.ArtifactDeletionJoin + ` where issue_key = $1 and artifact_deletions.deleted_at is null and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id
+const liveIssueArtifactsWhere = `
+		from artifacts` + docs.ArtifactDeletionJoin + `
+		where issue_key = $1 and artifact_deletions.deleted_at is null
+		and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id)
 	`
+
+const issueArtifactsStatement = `select ` + docs.ArtifactColumns + liveIssueArtifactsWhere + ` order by created_at, id`
+const issueDocumentsStatement = `select ` + docs.ArtifactColumns + liveIssueArtifactsWhere + ` and artifacts.kind = 'doc' order by created_at, id`
+const issueArtifactCountStatement = `select count(*) ` + liveIssueArtifactsWhere
 
 const issueArtifactsWithDeletedStatement = `
 		select ` + docs.ArtifactColumns + `
@@ -1921,6 +1985,53 @@ func queueArtifactDetails(ctx context.Context, b *pgx.Batch, artifacts []*model.
 	if ids := artifactIDs(artifacts); len(ids) > 0 {
 		b.Queue(artifactVersionsStatement, ids).Query(func(rows pgx.Rows) error {
 			return scanVersionsByArtifact(rows, versions)
+		})
+	}
+	approvals := queueApprovals(ctx, b, artifacts, newestListedVersion)
+	return func() {
+		applyVersions(artifacts, versions)
+		approvals()
+	}
+}
+
+// The version count is kept separately from the bounded set of version rows.
+// Probe the primary key for the latest and most recently reviewed versions.
+var latestArtifactVersionsStatement = `
+	select ` + versionColumns + `, artifacts.id::text, ` + model.KeptVersionCount + `
+	from artifacts
+	join lateral (
+		select number from artifact_versions where artifact_id = artifacts.id order by number desc limit 1
+	) newest on true
+	left join lateral (
+		select version from artifact_reviews where artifact_id = artifacts.id order by ` + docs.ReviewOrder + ` limit 1
+	) reviewed on artifacts.kind = 'doc'
+	join lateral (
+		select distinct number from (values (newest.number), (reviewed.version)) candidates(number)
+		where number is not null
+	) wanted on true
+	join lateral (
+		select * from artifact_versions where artifact_id = artifacts.id and number = wanted.number limit 1
+	) v on true
+	where artifacts.id = any($1::uuid[])
+	order by artifacts.id, v.number
+`
+
+func queueLatestArtifactDetails(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifact, counts map[string]int) func() {
+	versions := make(map[string][]model.Version, len(artifacts))
+	if ids := artifactIDs(artifacts); len(ids) > 0 {
+		b.Queue(latestArtifactVersionsStatement, ids).Query(func(rows pgx.Rows) error {
+			authors := versionAuthors{}
+			for rows.Next() {
+				var id string
+				var count int
+				version, err := scanVersion(rows, authors, &id, &count)
+				if err != nil {
+					return err
+				}
+				counts[id] = count
+				versions[id] = append(versions[id], version)
+			}
+			return rows.Err()
 		})
 	}
 	approvals := queueApprovals(ctx, b, artifacts, newestListedVersion)

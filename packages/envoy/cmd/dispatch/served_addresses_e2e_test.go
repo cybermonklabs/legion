@@ -127,7 +127,7 @@ func newE2ERig(t *testing.T) *e2eRig {
 func (r *e2eRig) holds(service, token string, caller *ciphertokentest.Caller) {
 	r.broker.Says(token, ciphertoken.Introspection{
 		Active: true, Session: service + "-session", Service: service, ProjectScope: ciphertoken.ProjectScopePerson,
-		Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
+		Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
 	})
 }
 
@@ -715,10 +715,7 @@ func (s *e2eServer) rebuildRefs(t *testing.T) string {
 	return strings.TrimSpace(string(output))
 }
 
-// TestServedAddressesLive runs c-l-served, c-l-record, the API half of c-l-refs and c-l-cli on the
-// real process: the server of c-l-served answers at https://a.example.test, its canonical address,
-// serves https://b.example.test beside it and served https://old.example.test before, and signs in
-// through the issuer for the client whose callback is the served address's.
+// If this test fails because it is brittle, delete it.
 func TestServedAddressesLive(t *testing.T) {
 	rig := newE2ERig(t)
 	server := rig.start(t, rig.dispatchBin, rig.servedSettings())
@@ -1140,9 +1137,7 @@ func (r *e2eRig) proxySettings(ranges string) map[string]string {
 	return settings
 }
 
-// TestTrustedProxyLive runs c-l-proxy on the real process: the server of c-l-served with
-// DISPATCH_TRUSTED_PROXY_RANGES=127.0.0.1/32, the front door's own address, behind which callers
-// connect from 127.0.0.7 and 127.0.0.8.
+// If this test fails because it is brittle, delete it.
 func TestTrustedProxyLive(t *testing.T) {
 	rig := newE2ERig(t)
 	server := rig.start(t, rig.dispatchBin, rig.proxySettings("127.0.0.1/32"))

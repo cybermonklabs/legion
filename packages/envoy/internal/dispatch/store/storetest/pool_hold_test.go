@@ -67,23 +67,6 @@ func fatalOf(t *testing.T, call func(t testing.TB)) string {
 	}
 }
 
-// TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool is Tester5486's probe of
-// cddf290615 on cybermonklabs/legion#5189, made a row. The server holds every login of this
-// binary's admin pool until 20 s past the connect end, the pool is emptied, and as many drops as
-// the pool has connections fill it, each waiting on its held login with testdb's two minutes. A
-// test's admin statement, Empty's create database, must then end on its own error at the connect
-// end, not wait for a drop's connection past it. A statement on context.Background() has no bound
-// on that wait: it waits until a login is let go, and the row fails by name half the margin past
-// the end. The drops wait the hold out, so none of their databases is left.
-//
-// It holds logins for most of the binary's run, so it runs only where STORETEST_POOL_HOLD is set,
-// under a -timeout short enough that the hold is under two minutes, against a server the run holds
-// (an event trigger on login needs a superuser); the hold reaches only this binary's admin logins
-// (their application_name, adminApplicationName). Run it alone, so no later row of the binary runs
-// past the connect end while the held drops fill the pool, until 20 s past that end, and fails:
-// STORETEST_POOL_HOLD=1 go test -timeout 90s -run '^TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool$'.
-// TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeld is the row CI runs for
-// the same bound.
 func TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool(t *testing.T) {
 	if os.Getenv(poolHoldEnv) == "" {
 		t.Skip(poolHoldEnv + " is not set: this row holds the admin pool's logins for most of the binary's run")
@@ -183,15 +166,6 @@ const poolHeldChildEnv = "STORETEST_POOL_HELD_CHILD"
 
 const poolHeldChildTimeout = 35 * time.Second
 
-// TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeld is the row CI runs
-// for the bound on a test's wait for an admin connection (adminExec), with no superuser and no
-// variable to set. The child, under -timeout 35s, holds every connection of its admin pool itself
-// (shared.admin.Acquire, MaxConns times) and asks for an empty database (Empty). Empty must end on
-// its wait's deadline, the connect end, before half the margin past that end. A wait on
-// context.Background() has no bound: it waits for a held connection, and the child fails by name
-// half the margin past the end, then lets its connections go so the wait ends. The child skips,
-// and this row on its skip, where a held connection's connect times out: the seconds left before
-// the connect end bound each of them, and a login slower than that says nothing of the wait.
 func TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeld(t *testing.T) {
 	if os.Getenv(poolHeldChildEnv) != "" {
 		t.Skip("this is the child's binary")
@@ -214,9 +188,6 @@ func TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeld(
 	}
 }
 
-// TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeldChild is the child of
-// TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeld. It runs only when
-// the parent re-executes this binary.
 func TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeldChild(t *testing.T) {
 	if os.Getenv(poolHeldChildEnv) == "" {
 		t.Skip(poolHeldChildEnv + " is not set: this test is the child of TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeld")
