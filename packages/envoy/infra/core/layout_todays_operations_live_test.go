@@ -49,13 +49,14 @@ var todayStaticKinds = map[string]string{
 // and a callout client all of its kind's. A stored publish and a key write get a PubAck naming the
 // stream that captures them, whose count rises; a core publish reaches another CLIENTS subscriber;
 // each JetStream request is answered with no API error and names what it asked for, a stream
-// create the stream it made, a leader step-down as requireStepDownAnswer says, a pull delivers a
-// message of its consumer, and an acknowledgement is confirmed and takes its message from the
-// consumer's pending count. Each static user of the listener's kind also stores, as its grant
-// admits, the keys that name its machine or a session, which no reviewed row can carry
-// (todayOwnKeys), its refusal record among them, and is refused another machine's refusal record.
-// Between two test users of CLIENTS a nested request, answered after a stream info of the
-// responder's own, carries that info, and an SDK service answers. At the first
+// create the stream it made, a stream update, sent with the stream's own configuration, the stream
+// it updated, a leader step-down as requireStepDownAnswer says, a pull delivers a message of its
+// consumer, and an acknowledgement is confirmed and takes its message from the consumer's pending
+// count. Each static user of the listener's kind also stores, as its grant admits, the keys that
+// name its machine or a session, which no reviewed row can carry (todayOwnKeys), its refusal record
+// among them, and is refused another machine's refusal record. Between two test users of CLIENTS a
+// nested request, answered after a stream info of the responder's own, carries that info, and an
+// SDK service answers. At the first
 // hold, where JETSTREAM exports each inbox root whole to CLIENTS, each push consumer a client makes
 // today delivers into CLIENTS in today's form, under the root its connection takes: the store side
 // makes it, the client subscribes its deliver subject, and the stored message reaches the client.
@@ -922,6 +923,12 @@ func (d *todayRig) request(t *testing.T, c *rigClient, subject string, call toda
 		require.NoError(t, err)
 		require.Equal(t, call.stream, streamInfoName(t, requireAPIAnswer(t, c.Conn, subject, body).Data))
 		storeOn(t, d.sides[call.stream].Conn, d.seed(t, call.stream), "seed")
+	case "STREAM.UPDATE":
+		info, err := d.streams[call.stream].Info(rigContext(t))
+		require.NoError(t, err)
+		body, err := json.Marshal(info.Config)
+		require.NoError(t, err)
+		require.Equal(t, call.stream, streamInfoName(t, requireAPIAnswer(t, c.Conn, subject, body).Data))
 	case "STREAM.LEADER.STEPDOWN", "CONSUMER.LEADER.STEPDOWN":
 		requireStepDownAnswer(t, c.Conn, subject)
 	default:
