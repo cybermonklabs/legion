@@ -102,7 +102,7 @@ func TestTheProtectedPathsAndTheReclaimableRootsNestOnlyAsExceptions(t *testing.
 func TestEachRolesTmpAndVarTmpAreItsOwnDirectoriesOnThePodsVolumeHiddenFromEveryOtherRole(t *testing.T) {
 	t.Parallel()
 	const rolesDir = "/var/run/legion/roles"
-	cover := roleCoverFor(rolesDir, false)
+	cover := roleCoverFor(rolesDir, "pod-1", false)
 	var hidden []string
 	for _, replaced := range cover.replaced() {
 		if replaced.kind == roleHidden {
@@ -136,5 +136,48 @@ func TestEachRolesTmpAndVarTmpAreItsOwnDirectoriesOnThePodsVolumeHiddenFromEvery
 	}
 	if len(sources) != 4 {
 		t.Errorf("the cover binds %d role temporary directories for two roles, want each role's /tmp and /var/tmp: %v", len(sources), sources)
+	}
+}
+
+func TestEachRolesHomeLayerIsItsPodsOwnDirectoryOnThePodsVolumeHiddenFromEveryOtherRole(t *testing.T) {
+	t.Parallel()
+	const rolesDir = "/var/run/legion/roles"
+	layers := map[string]string{}
+	for _, pod := range []string{"0f1e2d3c-pod-a", "4b5a6978-pod-b"} {
+		cover := roleCoverFor(rolesDir, pod, false)
+		if err := cover.validate("the test"); err != nil {
+			t.Fatalf("the cover of the pod %s: %v", pod, err)
+		}
+		var hidden []string
+		for _, replaced := range cover.replaced() {
+			if replaced.kind == roleHidden {
+				hidden = append(hidden, replaced.path)
+			}
+		}
+		for _, role := range []string{"implementer", "tester"} {
+			layer := cover.homeLayerOf(role)
+			what := fmt.Sprintf("the %s role's home layer in the pod %s, %s,", role, pod, layer)
+			if !strings.HasPrefix(layer, VolumeRoot+"/") || filepath.Clean(layer) != layer {
+				t.Errorf("%s is not a clean path on the pod's volume %s, which no ephemeral-storage limit counts", what, VolumeRoot)
+			}
+			if strings.HasPrefix(layer, rolesDir+"/") {
+				t.Errorf("%s is under the roles directory, whose role-homes volume the pod's ephemeral-storage limit counts", what)
+			}
+			if earlier, ok := layers[layer]; ok {
+				t.Errorf("%s is %s too: a pod after it on a volume that outlives its pod would mount that layer over a newer image's home", what, earlier)
+			}
+			layers[layer] = what
+			if !slices.ContainsFunc(hidden, func(path string) bool { return strings.HasPrefix(layer, path+"/") }) {
+				t.Errorf("%s is under no path the cover hides (%v), so another role reads it", what, hidden)
+			}
+			for _, root := range ReclaimableRoots {
+				if layer == root.Path || strings.HasPrefix(layer, root.Path+"/") {
+					t.Errorf("%s is under the reclaimable root %s, which the trimmer empties", what, root.Path)
+				}
+			}
+		}
+	}
+	if len(layers) != 4 {
+		t.Errorf("the covers of two pods give %d home layers for two roles each, want four: %v", len(layers), layers)
 	}
 }

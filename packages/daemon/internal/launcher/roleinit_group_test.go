@@ -325,7 +325,8 @@ func runRoleGroupStage(t *testing.T, plan roleGroupPlan) error {
 	cfg := RoleInitConfig{
 		RolesDir: filepath.Join(plan.Dir, "roles"), Role: role, Generation: 1,
 		Home: filepath.Join(plan.Dir, "home"), HomeMounts: filepath.Join(plan.Dir, "home-mounts"),
-		FixedRoot: filepath.Join(plan.Dir, "fixed"), TempDir: filepath.Join(plan.Dir, "role-tmp"), Argv: append([]string{stageSelf}, reentry(t, "TestRoleGroupShimHelper")...),
+		FixedRoot: filepath.Join(plan.Dir, "fixed"), TempDir: filepath.Join(plan.Dir, "role-tmp"), HomeLayers: filepath.Join(plan.Dir, "role-homes", "pod"),
+		Argv: append([]string{stageSelf}, reentry(t, "TestRoleGroupShimHelper")...),
 	}
 	dirs := []string{cfg.Home, cfg.HomeMounts}
 	for _, name := range []string{RoleGHDir, RolePrivateDir, RoleStateDir} {

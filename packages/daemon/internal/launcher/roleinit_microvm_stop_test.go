@@ -566,6 +566,7 @@ func (s *microVMStage) state() error {
 func (s *microVMStage) launcherState(sentinel *microVMSentinel) error {
 	row := s.plan.Row
 	roleHome, roleHomeMounts, roleFixedRoot, roleTempDir = s.cover.Home, s.cover.HomeMounts, s.cover.FixedRoot, s.cover.TempDir
+	roleHomeLayers = s.cover.homeLayersRoot()
 	if err := os.Chdir(s.plan.Mount); err != nil {
 		return err
 	}
