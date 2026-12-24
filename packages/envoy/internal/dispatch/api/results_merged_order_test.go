@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 const (
@@ -85,18 +86,19 @@ func writeMergeWithNoTime(t *testing.T, database *store.Store, number int, head,
 
 type mergedOrderRig struct {
 	handler http.Handler
-	runs    *checkRunsFake
+	github  *githubtest.Counter
 	issue   string
 }
 
 func newMergedOrderRig(t *testing.T, seventyGone bool) mergedOrderRig {
 	t.Helper()
-	runs := newCheckRunsFake()
 	pulls, heads := &mergedOrderPulls{pulls: map[string]map[string]any{}}, &pullHeads{}
-	handler, database, _ := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, runs.serve,
+	options, github := resultsGitHubCountedOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
+		func(string, string) (int, string) { return http.StatusOK, "diverged" },
 		gitHubRoute{pattern: "GET /repos/{owner}/{repo}/pulls/{number}", handler: heads.recording(http.HandlerFunc(pulls.serve)).ServeHTTP},
 		gitHubRoute{pattern: "GET /repos/{owner}/{repo}/pulls/{number}/commits", handler: heads.serveCommitList})
+	options.ciRecord = newCIRecordRig(t)
+	handler, database, _, _ := newRegisteredTestServer(t, options)
 	issue := issueInRepository(t, handler, "RESMO", "acme/widgets", "Two merges").Key
 	uploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", mergedOrderVerification)
 	pulls.set(71, mergedPull(issue, 71, mergedOrderF71, mergedOrderM71, mergedOrderT1))
@@ -105,13 +107,16 @@ func newMergedOrderRig(t *testing.T, seventyGone bool) mergedOrderRig {
 	}
 	writeMergeWithNoTime(t, database, 70, mergedOrderF70, issue)
 	writeMergeWithNoTime(t, database, 71, mergedOrderF71, issue)
-	runs.set(mergedOrderF70, completedRun(170, ciCheckRun, "success"))
-	runs.set(mergedOrderF71, completedRun(171, ciCheckRun, "success"))
-	return mergedOrderRig{handler: handler, runs: runs, issue: issue}
+	deliverCIRuns(t, options.ciRecord, "acme/widgets", mergedOrderF70, []map[string]any{completedRun(170, ciCheckRun, "success")})
+	deliverCIRuns(t, options.ciRecord, "acme/widgets", mergedOrderF71, []map[string]any{completedRun(171, ciCheckRun, "success")})
+	return mergedOrderRig{handler: handler, github: github, issue: issue}
 }
 
 type mergedOrderCheck struct {
-	CI           map[string]any `json:"ci"`
+	CI      map[string]any `json:"ci"`
+	Results []struct {
+		ID string `json:"id"`
+	} `json:"results"`
 	ComparedWith []struct {
 		Commit      string `json:"commit"`
 		PullRequest *int   `json:"pull_request"`
@@ -171,9 +176,10 @@ func TestTheCIReadWithNoOpenHeadReadsTheLastToMerge(t *testing.T) {
 	if commit := c1.CI["commit"]; commit != mergedOrderF70 {
 		t.Fatalf("c1's read is %v, want the read at #70's final head %s: #70 merged last", c1.CI, mergedOrderF70)
 	}
-	if at70, at71 := rig.runs.reads(mergedOrderF70), rig.runs.reads(mergedOrderF71); at70 == 0 || at71 != 0 {
-		t.Fatalf("GitHub was asked for the check runs at #70's head %d times and at #71's %d times, want at #70's alone", at70, at71)
+	if len(c1.Results) != 1 || c1.Results[0].ID != "ci-run:170" {
+		t.Fatalf("c1 holds the results %+v, want ci-run:170 of #70's head alone: #71's head is not read", c1.Results)
 	}
+	requireNoCIReadOfGitHub(t, rig.github, "the read with no open head")
 }
 
 func TestAMergedSubjectThatCannotBeOrderedReadsNotKnown(t *testing.T) {
@@ -201,9 +207,10 @@ func TestAMergedSubjectThatCannotBeOrderedReadsNotKnown(t *testing.T) {
 			t.Fatalf("c1's read is %v and it reads %q (reason %q), want unread for read_failed, and unknown for read_failed",
 				c1.CI, c1.PassStands.Answer, c1.PassStands.Reason)
 		}
-		if reads := rig.runs.allReads(); reads != 0 {
-			t.Fatalf("GitHub was asked for %d pages of check runs, want none: no head is read while the order is not known", reads)
+		if len(c1.Results) != 0 {
+			t.Fatalf("c1 holds the results %+v, want none: no head is read while the order is not known", c1.Results)
 		}
+		requireNoCIReadOfGitHub(t, rig.github, "the read whose merges cannot be ordered")
 	})
 	t.Run("a pass at the older merged head", func(t *testing.T) {
 		t.Parallel()

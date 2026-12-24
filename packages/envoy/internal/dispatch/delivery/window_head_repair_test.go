@@ -54,7 +54,7 @@ func seedWindowSubject(t *testing.T, ctx context.Context, pool *store.Pool, numb
 	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": strconv.Itoa(number),
 		"head_sha": head, "base_ref": base, "draft": "false"})
 	seedWriterApproval(t, ctx, pool, number, "alice", head)
-	recordGreenSettlement(t, ctx, pool, number, head)
+	recordGreenChecks(t, ctx, pool, number, head)
 }
 
 func seedRankedWindowPair(t *testing.T, ctx context.Context, pool *store.Pool, high, low int, base string) {

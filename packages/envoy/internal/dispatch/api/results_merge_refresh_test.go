@@ -88,7 +88,7 @@ func TestMergeRefreshReattributionChangesBothSubjectsAndCI(t *testing.T) {
 	}
 	pair.github.answersDetail(5, detail(5, headCommit, issue, mergeCommit, learned.Add(time.Minute)))
 	pair.github.answersDetail(6, detail(6, newHeadCommit, other, baseMergeCommit, learned.Add(time.Hour)))
-	pair.github.listsRuns(headCommit, completedRun(11, ciCheckRun, "success"))
+	pair.github.deliversRuns(headCommit, completedRun(11, ciCheckRun, "success"))
 	read := pair.read(t, issue, "refresh both legacy merges before choosing a CI subject")
 	read.calls(t, parityPull, 2)
 	check := checkOf(t, read.writer, "c1")
@@ -191,7 +191,7 @@ func TestAFailedMergeTimeRefillNamesThePullRequestsCause(t *testing.T) {
 		}
 		ended, end := context.WithCancel(t.Context())
 		end()
-		reader := newComparisonReader(ended, rig.served, noCommitNamed, slog.New(slog.DiscardHandler))
+		reader := newComparisonReader(ended, rig.served, noCommitNamed, map[string]repositoryAnswer{}, slog.New(slog.DiscardHandler))
 		reader.resolveUnproven(ended, []displaymodel.CheckBlock{{IssueKey: rig.issue}})
 		if learned, filled := reader.fills.refreshed[mergeRowOf(parityRepo, 62)]; filled {
 			t.Errorf("the read recorded %+v as its refresh of #62, which the request's end passed over", learned)

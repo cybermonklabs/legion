@@ -23,6 +23,8 @@ import {
   LegionCapabilityReport,
   LegionChildRequest,
   LegionClaimRequest,
+  LegionClaimTaskRequest,
+  LegionClaimTaskResponse,
   LegionCompactResponse,
   LegionControllerCredentialResponse,
   LegionControllerGrantRequest,
@@ -282,6 +284,7 @@ const schemas: Record<string, z.ZodType> = {
   "turn-outcome.json": LegionTurnOutcomeResponse,
   "release-records.json": LegionReleaseRecordsResponse,
   "owed.json": LegionOwedResponse,
+  "claim-task.json": LegionClaimTaskResponse,
   "wait.json": LegionWaitResponse,
   "wait-news.json": LegionWaitNewsResponse,
   "repository-visibility.json": LegionRepositoryVisibilityResponse,
@@ -592,6 +595,7 @@ const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
   "defect-withdraw": [LegionDefectWithdrawResponse],
   "pod-release-records": [LegionPodReleaseRecordsResponse],
   owed: [LegionOwedResponse],
+  "claim-task": [LegionClaimTaskResponse],
   wait: [LegionWaitResponse],
   "wait-news": [LegionWaitNewsResponse],
 };
@@ -1634,6 +1638,15 @@ test("every request the plugin sends parses and names its required fields", () =
       {
         claimToken: "legion-legion-legion-208-tester",
         sessionId: "ses_tester_208",
+        secret: CLAIM_SECRET,
+      },
+    ],
+    [
+      "claim task",
+      LegionClaimTaskRequest,
+      {
+        claimToken: "legion-legion-legion-208-implementer",
+        sessionId: "ses_implementer_208",
         secret: CLAIM_SECRET,
       },
     ],

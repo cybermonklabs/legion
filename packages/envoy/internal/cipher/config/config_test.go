@@ -3785,7 +3785,7 @@ func TestLoadRefusesSignInOffBesideTheJudge(t *testing.T) {
 		delete(e, name)
 	}
 	e["BROKER_SIGNIN"] = "off"
-	const want = "BROKER_SIGNIN=off refuses at once every request that would wait for a person, so the broker's model judge, which decides such a request, would never run: unset the judge's settings (BROKER_JUDGE_MODEL_URL, BROKER_JUDGE_MODEL, BROKER_JUDGE_MODEL_AUDIENCE, BROKER_JUDGE_DISPATCH_URL, BROKER_JUDGE_DISPATCH_TOKEN_FILE) or BROKER_SIGNIN"
+	const want = "BROKER_SIGNIN=off refuses at once every request that would wait for a person, so the broker's model judge, which decides such a request, would never run: unset the judge's settings (BROKER_JUDGE_MODEL_URL, BROKER_JUDGE_MODEL, BROKER_JUDGE_MODEL_AUDIENCE) or BROKER_SIGNIN"
 	if _, err := Load(env(e)); err == nil || err.Error() != want {
 		t.Fatalf("Load(BROKER_SIGNIN=off beside the judge) = %v, want %q", err, want)
 	}
@@ -3845,9 +3845,69 @@ func TestLoadRefusesAnAirlockTestSettingItCannotActOn(t *testing.T) {
 	}
 }
 
+func TestLoadReadsDispatchForAssigneesWithoutAModelJudge(t *testing.T) {
+	t.Parallel()
+	e := signInOffEnv()
+	e["BROKER_JUDGE_DISPATCH_URL"] = "https://dispatch.example"
+	e["BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE"] = "/var/run/broker-exchange/token"
+	cfg, err := Load(env(e))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.JudgeModelURL != "" || cfg.JudgeDispatchURL != "https://dispatch.example" {
+		t.Fatalf("got judge model URL %q and Dispatch URL %q; want Dispatch without a model", cfg.JudgeModelURL, cfg.JudgeDispatchURL)
+	}
+}
+
+func TestJudgeStartupCheckRequiresOneDispatchURL(t *testing.T) {
+	t.Parallel()
+	const check = "EX-42,0ca0c519-0940-43a0-8d2d-ea8e99a2a34a"
+	for _, tc := range []struct {
+		name, access, check string
+		wantError           bool
+	}{
+		{"different URL while enabled", "https://access.example", check, true},
+		{"same URL while enabled", "https://judge.example/", check, false},
+		{"different URL while disabled", "https://access.example", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := validEnv()
+			e["BROKER_JUDGE_DISPATCH_URL"] = "https://judge.example"
+			e["BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE"] = "/var/run/broker-exchange/token"
+			e["BROKER_PROJECT_ACCESS_URL"] = tc.access
+			e["BROKER_PROJECT_ACCESS_TOKEN_FILE"] = "/var/run/project-access/token"
+			e["BROKER_JUDGE_DISPATCH_CHECK"] = tc.check
+			_, err := Load(env(e))
+			if tc.wantError {
+				if err == nil || !strings.Contains(err.Error(), "BROKER_JUDGE_DISPATCH_CHECK requires BROKER_PROJECT_ACCESS_URL and BROKER_JUDGE_DISPATCH_URL to name the same Dispatch URL") {
+					t.Fatalf("Load returned %v; want the diagnostic to refuse differing URLs before startup", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestLoadRefusesMalformedJudgeDispatchCheck(t *testing.T) {
+	t.Parallel()
+	for _, input := range []string{
+		"EX-42", "EX-42,fixture", "EX-42,00000000-0000-0000-0000-000000000000",
+		"ex-42,0ca0c519-0940-43a0-8d2d-ea8e99a2a34a", "EX-42,0CA0C519-0940-43A0-8D2D-EA8E99A2A34A",
+		"EX-42,0ca0c519-0940-43a0-8d2d-ea8e99a2a34a,extra",
+	} {
+		e := judgeEnv()
+		e["BROKER_PROJECT_ACCESS_URL"] = e["BROKER_JUDGE_DISPATCH_URL"]
+		e["BROKER_PROJECT_ACCESS_TOKEN_FILE"] = "/var/run/project-access/token"
+		e["BROKER_JUDGE_DISPATCH_CHECK"] = input
+		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_JUDGE_DISPATCH_CHECK must be KEY,UUID") {
+			t.Errorf("Load with startup check %q returned %v; want a format refusal", input, err)
+		}
+	}
+}
+
 var judgeSettings = []string{
 	"BROKER_JUDGE_MODEL_URL", "BROKER_JUDGE_MODEL", "BROKER_JUDGE_MODEL_AUDIENCE",
-	"BROKER_JUDGE_DISPATCH_URL", "BROKER_JUDGE_DISPATCH_TOKEN_FILE",
 }
 
 func judgeEnv() map[string]string {
@@ -3856,7 +3916,7 @@ func judgeEnv() map[string]string {
 	e["BROKER_JUDGE_MODEL"] = "claude-opus-4-5"
 	e["BROKER_JUDGE_MODEL_AUDIENCE"] = "https://model.internal.example"
 	e["BROKER_JUDGE_DISPATCH_URL"] = "https://dispatch.internal.example"
-	e["BROKER_JUDGE_DISPATCH_TOKEN_FILE"] = "/var/run/secrets/dispatch/token"
+	e["BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE"] = "/var/run/secrets/exchange/token"
 	return e
 }
 
@@ -3866,7 +3926,7 @@ func TestLoadReadsTheJudgeSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cfg.JudgeModelURL != "" || cfg.JudgeModel != "" || cfg.JudgeModelAudience != "" ||
-		cfg.JudgeDispatchURL != "" || cfg.JudgeDispatchTokenFile != "" || cfg.JudgeModelAccount != "" {
+		cfg.JudgeDispatchURL != "" || cfg.JudgeDispatchExchangeTokenFile != "" || cfg.JudgeModelAccount != "" {
 		t.Fatalf("with none of them set the judge reads %+v; want every field empty", cfg)
 	}
 
@@ -3879,7 +3939,7 @@ func TestLoadReadsTheJudgeSettings(t *testing.T) {
 		{"BROKER_JUDGE_MODEL", cfg.JudgeModel},
 		{"BROKER_JUDGE_MODEL_AUDIENCE", cfg.JudgeModelAudience},
 		{"BROKER_JUDGE_DISPATCH_URL", cfg.JudgeDispatchURL},
-		{"BROKER_JUDGE_DISPATCH_TOKEN_FILE", cfg.JudgeDispatchTokenFile},
+		{"BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE", cfg.JudgeDispatchExchangeTokenFile},
 	} {
 		if row.got != e[row.setting] {
 			t.Errorf("%s reads %q; want %q", row.setting, row.got, e[row.setting])

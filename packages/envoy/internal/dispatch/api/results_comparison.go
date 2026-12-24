@@ -28,13 +28,11 @@ func (s *server) resultsNow() time.Time {
 	return time.Now()
 }
 
-// refuseUnknownCommit takes the commit to be that repository's; results_linked.go) is walked
 type comparisonReader struct {
-	server *server
-	words  checkWordsMemo
-	log    *slog.Logger
-	causes readCauses
-	// gate put on the request's context (refuseLimitedToken): the gate puts every caller that can
+	server            *server
+	words             checkWordsMemo
+	log               *slog.Logger
+	causes            readCauses
 	readOnly          bool
 	at                string
 	repos             map[string]repositoryAnswer
@@ -145,9 +143,9 @@ func (a defaultBranchAnswer) cause(repo string) readCause {
 	return readCause{key: causeKey{dependency: dependencyDefaultBranch, repo: repo}, err: cmp.Or(err, errRepositoryReadFailed)}
 }
 
-func newComparisonReader(ctx context.Context, s *server, at string, log *slog.Logger) *comparisonReader {
+func newComparisonReader(ctx context.Context, s *server, at string, repos map[string]repositoryAnswer, log *slog.Logger) *comparisonReader {
 	reader := &comparisonReader{
-		server: s, log: log, readOnly: readOnlyCredential(ctx) != nil, at: at, repos: map[string]repositoryAnswer{},
+		server: s, log: log, readOnly: readOnlyCredential(ctx) != nil, at: at, repos: repos,
 		defaults:       map[string]defaultBranchAnswer{},
 		bases:          map[comparisonKey]comparison{},
 		issueHeads:     map[string][]delivery.AttributedHead{},
@@ -180,6 +178,9 @@ const noDefaultBranchNamed = ""
 func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.CheckBlock) error {
 	var err error
 	causes := c.capture(func() {
+		if repo, answered := c.repositoryOf(ctx, check.IssueKey); answered && repo != nil {
+			check.Repo = *repo
+		}
 		compared := c.comparedWith(ctx, *check)
 		compared.ci = c.headCI[check.BlockID]
 		check.ComparedWith = compared.served()
@@ -1296,11 +1297,7 @@ func storedUnattributed(head delivery.StoredHead) bool {
 func (c *comparisonReader) repositoryOf(ctx context.Context, issueKey string) (*string, bool) {
 	answer, memoized := c.repos[issueKey]
 	if !memoized {
-		repo, err := checkIssueRepository(c.server.resultsReadOn(ctx, dependencyIssueRepository), c.server.deps.Store.Pool, issueKey)
-		answer = repositoryAnswer{repo: repo}
-		if err != nil {
-			answer.cause = &readCause{key: causeKey{dependency: dependencyIssueRepository, issue: issueKey}, err: err}
-		}
+		answer = checkIssueRepository(c.server.resultsReadOn(ctx, dependencyIssueRepository), c.server.deps.Store.Pool, issueKey)
 		c.repos[issueKey] = answer
 	}
 	if answer.cause != nil {

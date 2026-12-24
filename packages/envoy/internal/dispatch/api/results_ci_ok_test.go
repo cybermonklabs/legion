@@ -1,7 +1,7 @@
 package api
 
 import (
-	"net/http"
+	"fmt"
 	"strconv"
 	"testing"
 	"time"
@@ -10,9 +10,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const ciOKTestHead = "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"
+func ciOKHead(index int) string {
+	return fmt.Sprintf("c0%038x", index)
+}
 
 func ciOKRunStarted(id int64, name, conclusion string, started time.Time) map[string]any {
 	run := completedRun(id, name, conclusion)
@@ -21,14 +24,12 @@ func ciOKRunStarted(id int64, name, conclusion string, started time.Time) map[st
 	return run
 }
 
-func ciOKServed(t *testing.T) (*server, *ciEachHeadGitHub, string) {
+func ciOKServed(t *testing.T) (*server, *store.Store, *ciEachHeadGitHub, string) {
 	t.Helper()
 	github := newCIEachHeadGitHub()
-	handler, database, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
+	handler, database, served := resultsGitHubOfHeads(t, map[string]bool{"acme/widgets": true}, github)
 	issue := issueInRepository(t, handler, "CIOK", "acme/widgets", "A check CI proves after ci-ok's evidence ends")
-	writeHead(t, database, "acme/widgets", 70, ciOKTestHead, "open", issue.Key)
-	return served, github, issue.Key
+	return served, database, github, issue.Key
 }
 
 func ciOKCheckOf(issue, ciCheck string) displaymodel.CheckBlock {
@@ -40,9 +41,9 @@ func ciOKDerived(t *testing.T, served *server, issue string, check displaymodel.
 	t.Helper()
 	checks := []displaymodel.CheckBlock{check}
 	readCtx, log := served.resultsLog(t.Context())
-	reader := newComparisonReader(readCtx, served, noCommitNamed, log)
+	reader := newComparisonReader(readCtx, served, noCommitNamed, map[string]repositoryAnswer{}, log)
 	reader.learn(t.Context(), checks)
-	if _, _, err := served.deriveCIResults(t.Context(), reader, issue, checks, nil); err != nil {
+	if _, err := served.deriveCIResults(t.Context(), reader, issue, checks, nil); err != nil {
 		t.Fatalf("derive the CI results of %s: %v", issue, err)
 	}
 	if checks[0].CI == nil {
@@ -51,29 +52,28 @@ func ciOKDerived(t *testing.T, served *server, issue string, check displaymodel.
 	return checks[0]
 }
 
-func ciOKWants(t *testing.T, what string, derived displaymodel.CheckBlock, state, ciCase, verdict string, runID int64) {
+func ciOKWants(t *testing.T, what string, derived displaymodel.CheckBlock, head, state, ciCase, verdict string, runID int64) {
 	t.Helper()
 	ci := derived.CI
-	if ci.State != state || ci.Case != ciCase || ci.Commit != ciOKTestHead {
-		t.Fatalf("%s: ci is %s for %q at %s (%s), want %s for %q at %s", what, ci.State, ci.Case, ci.Commit, ci.Detail, state, ciCase, ciOKTestHead)
+	if ci.State != state || ci.Case != ciCase || ci.Commit != head {
+		t.Fatalf("%s: ci is %s for %q at %s (%s), want %s for %q at %s", what, ci.State, ci.Case, ci.Commit, ci.Detail, state, ciCase, head)
 	}
 	switch {
 	case verdict == "" && len(derived.Results) != 0:
 		t.Fatalf("%s: the read derived %+v, want no result", what, derived.Results)
-	case verdict != "" && (len(derived.Results) != 1 || derived.Results[0].Verdict != verdict || derived.Results[0].CommitSHA != ciOKTestHead ||
+	case verdict != "" && (len(derived.Results) != 1 || derived.Results[0].Verdict != verdict || derived.Results[0].CommitSHA != head ||
 		derived.Results[0].ID != ciResultIDPrefix+strconv.FormatInt(runID, 10)):
-		t.Fatalf("%s: the read derived %+v, want one result of %s at %s from run %d", what, derived.Results, verdict, ciOKTestHead, runID)
+		t.Fatalf("%s: the read derived %+v, want one result of %s at %s from run %d", what, derived.Results, verdict, head, runID)
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestACIOKRunFromTheEvidenceEndOnDerivesNoResult(t *testing.T) {
 	t.Parallel()
-	served, github, issue := ciOKServed(t)
+	served, database, github, issue := ciOKServed(t)
 	end := contracts.CIOKEvidenceEnd
 	noStart := ciOKRunStarted(108, "ci-ok", "success", end.Add(-time.Hour))
 	delete(noStart, "started_at")
-	for _, row := range []struct {
+	for index, row := range []struct {
 		name                   string
 		ciCheck                string
 		runs                   []map[string]any
@@ -135,7 +135,9 @@ func TestACIOKRunFromTheEvidenceEndOnDerivesNoResult(t *testing.T) {
 			runs:  []map[string]any{ciOKRunStarted(107, "go-checks", "success", end.Add(time.Hour))},
 			state: model.CIStatePass, ciCase: "success", verdict: model.CIStatePass, runID: 107},
 	} {
-		github.set("acme/widgets", ciOKTestHead, row.runs...)
-		ciOKWants(t, row.name, ciOKDerived(t, served, issue, ciOKCheckOf(issue, row.ciCheck)), row.state, row.ciCase, row.verdict, row.runID)
+		head := ciOKHead(index)
+		writeHead(t, database, "acme/widgets", 70, head, "open", issue)
+		github.deliver(t, "acme/widgets", head, row.runs...)
+		ciOKWants(t, row.name, ciOKDerived(t, served, issue, ciOKCheckOf(issue, row.ciCheck)), head, row.state, row.ciCase, row.verdict, row.runID)
 	}
 }

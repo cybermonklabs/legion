@@ -141,7 +141,7 @@ func TestACancelledResultsPrefetchKeepsOnlyTheCommitAnswersItHadInFlight(t *test
 			check, verification := "k1", parityBeforeMergeCheck
 			if branch {
 				check, verification = "d1", parityDefaultBranchCheck
-				handler, database, served = resultsGitHubServed(t, map[string]bool{parityRepo: true}, nil, "main", func(string, string) (int, string) { held(); return http.StatusOK, "diverged" }, nil)
+				handler, database, served = resultsGitHubServed(t, map[string]bool{parityRepo: true}, nil, "main", func(string, string) (int, string) { held(); return http.StatusOK, "diverged" })
 			} else {
 				handler, database, served, github = readThroughGitHub(t, parityRepo)
 			}

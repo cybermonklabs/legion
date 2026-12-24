@@ -21,21 +21,27 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 const (
-	countsHeadSHA       = "3c9a0d6e1f2b4a5c8d7e6f0a1b2c3d4e5f6a7b8c"
-	countsCheckRunsPath = "/repos/acme/results/commits/" + countsHeadSHA + "/check-runs"
-	countsPullPath      = "/repos/acme/widgets/pulls/1"
-	countsProxyPath     = "/api/github/rest" + countsPullPath
-	countsCICheck       = "go-checks"
-	countsInstallation  = "1"
-	countsRefusalPath   = "/repos/acme/widgets/pulls/2"
+	countsHeadSHA         = "3c9a0d6e1f2b4a5c8d7e6f0a1b2c3d4e5f6a7b8c"
+	countsCheckRunsPath   = "/repos/acme/results/commits/" + countsHeadSHA + "/check-runs"
+	countsResultCommit    = "4d0b1e7f2a3c5b6d9e8f7a1b2c3d4e5f6a7b8c9d"
+	countsResultsRepoPath = "/repos/acme/results"
+	countsResultPullsPath = "/repos/acme/results/commits/" + countsResultCommit + "/pulls"
+	countsPullPath        = "/repos/acme/widgets/pulls/1"
+	countsProxyPath       = "/api/github/rest" + countsPullPath
+	countsCICheck         = "go-checks"
+	countsInstallation    = "1"
+	countsRefusalPath     = "/repos/acme/widgets/pulls/2"
 )
 
 type countsGitHub struct {
@@ -81,12 +87,10 @@ func (g *countsGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	g.reads[r.URL.Path]++
 	switch {
-	case r.Method == http.MethodGet && r.URL.Path == countsCheckRunsPath:
-		_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "check_runs": []any{map[string]any{
-			"id": 9001, "name": countsCICheck, "head_sha": countsHeadSHA, "status": "completed", "conclusion": "success",
-			"completed_at": time.Now().Add(-time.Minute).UTC().Format(time.RFC3339), "html_url": "https://github.com/acme/results/runs/9001",
-			"app": map[string]any{"slug": "github-actions"}, "output": map[string]any{"title": "go-checks passed", "summary": "Every check passed."},
-		}}})
+	case r.Method == http.MethodGet && r.URL.Path == countsResultsRepoPath:
+		_, _ = fmt.Fprint(w, `{"full_name":"acme/results","default_branch":"main"}`)
+	case r.Method == http.MethodGet && r.URL.Path == countsResultPullsPath:
+		_, _ = fmt.Fprint(w, `[]`)
 	case r.Method == http.MethodGet && r.URL.Path == countsPullPath:
 		_, _ = fmt.Fprint(w, `{"number":1,"state":"open"}`)
 	case r.Method == http.MethodGet && r.URL.Path == countsRefusalPath:
@@ -105,6 +109,17 @@ func (g *countsGitHub) readsOf(path string) int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.reads[path]
+}
+
+func (g *countsGitHub) sent() string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	lines := make([]string, 0, len(g.reads))
+	for path, count := range g.reads {
+		lines = append(lines, fmt.Sprintf("%s=%d", path, count))
+	}
+	slices.Sort(lines)
+	return strings.Join(lines, " ")
 }
 
 func (s *e2eServer) exec(t *testing.T, what, statement string, args ...any) {
@@ -228,15 +243,21 @@ func TestGitHubCountsServerCountsResultsAndProxyCallsApart(t *testing.T) {
 		session = signIn.cookie
 	})
 
-	t.Run("an issue whose Verification check CI proves, at its open pull request's stored head", func(t *testing.T) {
+	t.Run("an issue whose Verification check CI proves, at its open pull request's stored head, which Dispatch's CI record holds passing", func(t *testing.T) {
 		if session == nil {
 			t.Fatal("no person signed in, whom the issue's project names as its default assignee")
 		}
 		server.seed(t, title)
 		key := server.issues[title]
 		verification := ":::check{#c1 negative_control=\"A head whose " + countsCICheck + " run failed.\" ci_check=\"" + countsCICheck + "\"}\n" +
-			"The server builds at the head.\n:::\n"
-		if written := server.api(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", e2eWrite(map[string]any{"name": "verification.md", "content": verification})); written.status != http.StatusCreated {
+			"The server builds at the head.\n:::\n\n:::check{#c2 surface=\"cli\" run=\"go test ./...\"}\nThe server's tests pass.\n:::\n"
+		written := server.api(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", e2eWrite(map[string]any{"name": "verification.md", "content": verification}))
+		var document struct {
+			Artifact struct {
+				ID string `json:"id"`
+			} `json:"artifact"`
+		}
+		if written.status != http.StatusCreated || json.Unmarshal(written.body, &document) != nil || document.Artifact.ID == "" {
 			t.Fatalf("write the Verification document of %s: %s", key, written)
 		}
 		server.exec(t, "the head of "+key+"'s pull request", `
@@ -244,9 +265,26 @@ func TestGitHubCountsServerCountsResultsAndProxyCallsApart(t *testing.T) {
 				attribution_whole_read_at)
 			values ('acme/results', 3, $1, 'legion/work', 'main', 'open', $2, now(), now(), clock_timestamp())
 		`, countsHeadSHA, key)
+		server.exec(t, "c2's pass at "+countsResultCommit, `
+			insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version,
+				check_sha256, role, commit_sha, commit_repo, verdict, failed, actor)
+			select $1, $1, artifact_id, block_id, changed_version, text_sha256, 'tester', $2, 'acme/results', 'pass', 0,
+				'{"kind":"user","id":"alice"}'::jsonb
+			from document_blocks where artifact_id = $3::uuid and block_id = 'c2'
+		`, key, countsResultCommit, document.Artifact.ID)
+		pool, err := pgxpool.New(t.Context(), server.process.databaseURL)
+		if err != nil {
+			t.Fatalf("connect to the process's database to seed its CI record: %v", err)
+		}
+		defer pool.Close()
+		cieventstest.ServeForTest(t, store.NewPool(pool))
+		cieventstest.New(t, store.NewPool(pool)).Head(cieventstest.Run{
+			Repo: "acme/results", SHA: countsHeadSHA, Name: countsCICheck, ID: 9001, SuiteID: 9101, Conclusion: "success",
+			URL: "https://github.com/acme/results/runs/9001", Title: "go-checks passed", Summary: "Every check passed.",
+		})
 	})
 
-	t.Run("dispatch results reads the head's check runs from GitHub", func(t *testing.T) {
+	t.Run("dispatch results reads the head's check from Dispatch's CI record and asks GitHub nothing for CI", func(t *testing.T) {
 		key := server.issues[title]
 		if key == "" {
 			t.Fatal("no issue was made")
@@ -276,12 +314,16 @@ func TestGitHubCountsServerCountsResultsAndProxyCallsApart(t *testing.T) {
 			t.Fatalf("dispatch results names no ci of check c1:\n%s", run.stdout)
 		}
 		ci := results.Checks[index].CI
-		t.Logf("check c1's ci: state %s at %s@%s, result %s; GitHub was sent %d reads of %s", ci.State, ci.Repo, ci.Commit, ci.Result, github.readsOf(countsCheckRunsPath), countsCheckRunsPath)
+		t.Logf("check c1's ci: state %s at %s@%s, result %s; GitHub was sent %d reads of %s and %d of %s", ci.State, ci.Repo, ci.Commit, ci.Result,
+			github.readsOf(countsCheckRunsPath), countsCheckRunsPath, github.readsOf(countsResultPullsPath), countsResultPullsPath)
 		if ci.State != "pass" || ci.Repo != "acme/results" || ci.Commit != countsHeadSHA || ci.Result != "ci-run:9001" {
 			t.Errorf("check c1's ci is %+v, want the pass of run 9001 at acme/results@%s", *ci, countsHeadSHA)
 		}
-		if github.readsOf(countsCheckRunsPath) == 0 {
-			t.Errorf("GitHub was sent no read of %s", countsCheckRunsPath)
+		if reads := github.readsOf(countsCheckRunsPath); reads != 0 {
+			t.Errorf("GitHub was sent %d reads of %s, want none: the results read takes CI from Dispatch's record", reads, countsCheckRunsPath)
+		}
+		if github.readsOf(countsResultPullsPath) == 0 {
+			t.Errorf("GitHub was sent no read of %s, the pull requests of c2's commit; it was sent %s", countsResultPullsPath, github.sent())
 		}
 	})
 
@@ -314,14 +356,20 @@ func TestGitHubCountsServerCountsResultsAndProxyCallsApart(t *testing.T) {
 				t.Logf("/metrics: %s", strings.TrimSpace(line))
 			}
 		}
-		for _, caller := range []struct{ kind, path string }{{"results", countsCheckRunsPath}, {"proxy", countsPullPath}} {
-			sent := github.readsOf(caller.path)
+		for _, caller := range []struct {
+			kind  string
+			paths []string
+		}{{"results", []string{countsResultsRepoPath, countsResultPullsPath}}, {"proxy", []string{countsPullPath}}} {
+			sent := 0
+			for _, path := range caller.paths {
+				sent += github.readsOf(path)
+			}
 			requests := counted(samples, "envoy_dispatch_github_requests_total", map[string]string{"caller": caller.kind, "installation": countsInstallation})
 			timed := counted(samples, "envoy_dispatch_github_request_seconds_count", map[string]string{"caller": caller.kind})
-			t.Logf("caller %s: GitHub was sent %d reads of %s under installation %s's token; envoy_dispatch_github_requests_total{caller=%q,installation=%q} sums %v, envoy_dispatch_github_request_seconds_count{caller=%q} %v",
-				caller.kind, sent, caller.path, countsInstallation, caller.kind, countsInstallation, requests, caller.kind, timed)
+			t.Logf("caller %s: GitHub was sent %d reads of %v under installation %s's token; envoy_dispatch_github_requests_total{caller=%q,installation=%q} sums %v, envoy_dispatch_github_request_seconds_count{caller=%q} %v",
+				caller.kind, sent, caller.paths, countsInstallation, caller.kind, countsInstallation, requests, caller.kind, timed)
 			if sent == 0 || requests != float64(sent) {
-				t.Errorf("envoy_dispatch_github_requests_total counts %v calls of installation %s under caller %q, want the %d reads of %s GitHub was sent", requests, countsInstallation, caller.kind, sent, caller.path)
+				t.Errorf("envoy_dispatch_github_requests_total counts %v calls of installation %s under caller %q, want the %d reads of %v GitHub was sent; it was sent %s", requests, countsInstallation, caller.kind, sent, caller.paths, github.sent())
 			}
 			if timed < max(requests, 1) {
 				t.Errorf("envoy_dispatch_github_request_seconds counts %v calls under caller %q, want at least one and no fewer than the %v of installation %s its requests count", timed, caller.kind, requests, countsInstallation)

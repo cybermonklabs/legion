@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -286,7 +285,7 @@ func TestARowCreditedFromACutListIsNeverTrusted(t *testing.T) {
 		seedCutListMerge(t, rig.stack.rig.database, 62, unheadedCommit, mergeCommit, rig.issue)
 		rig.record(t, afterMergePass, "k4", "pass", mergeCommit)
 		rig.record(t, defaultMergePass, "k5", "pass", mergeCommit)
-		rig.stack.github.listsRuns(unheadedCommit, completedRun(11, ciCheckRun, "success"))
+		rig.stack.record.webhook(parityRepo, unheadedCommit, ciCheckRun, 11, "completed", "success", ciRunCompletedAt)
 		return rig, other
 	}
 
@@ -505,7 +504,7 @@ const (
 		"k1's pass at the open head at_basis commit 1111111 | " +
 		"k4 compared with [commit 1111111], pass_stands no (no_result) at []: k4's pass at the merge commit other_commit | " +
 		"k5 compared with [commit 1111111], pass_stands no (no_result) at []: k5's pass at the merge commit other_commit"
-	commitNamingGateAtMain = "read true, failing [], CI heads 0"
+	commitNamingGateAtMain = "read true, failing []"
 )
 
 // TestACommitNamingReadOfAnUnprovenRowAnswersAsToday: the issue's pull request 41 is open at
@@ -551,12 +550,11 @@ func TestACommitNamingReadOfAnUnprovenRowAnswersAsToday(t *testing.T) {
 			}
 		}
 		before := rig.github.snapshot()
-		results, err := NewGateReader(rig.served.deps, nil).ResultsAt(t.Context(), rig.issue, headCommit, parityRepo, "main", 41,
-			mergebot.SnapshotChecks{Head: headCommit})
+		results, err := NewGateReader(rig.served.deps, nil).ResultsAt(t.Context(), rig.issue, headCommit, parityRepo, "main", 41)
 		if err != nil {
 			t.Fatalf("the gate's read at the open head %s: %v", when, err)
 		}
-		if got := fmt.Sprintf("read %v, failing %v, CI heads %d", results.Read, results.Failing, results.CIHeads); got != commitNamingGateAtMain {
+		if got := fmt.Sprintf("read %v, failing %v", results.Read, results.Failing); got != commitNamingGateAtMain {
 			t.Errorf("the gate's read at the open head %s answered %s, want main's %s", when, got, commitNamingGateAtMain)
 		}
 		if asked := rig.github.since(before); len(asked) != 0 {
@@ -896,7 +894,7 @@ func TestAProvenHeadKeepsTheCIOfItsCommitBesideAnUnprovenOne(t *testing.T) {
 					storeParityHead(t, rig.stack.rig.database, 41, unheadedCommit, rig.issue, rig.clock.now().Add(-time.Hour))
 				}
 				rig.github.answer(parityPull+" of "+parityRepo, discoveryServerError)
-				rig.stack.github.listsRuns(unheadedCommit, completedRun(11, ciCheckRun, "success"))
+				rig.stack.record.webhook(parityRepo, unheadedCommit, ciCheckRun, 11, "completed", "success", ciRunCompletedAt)
 				read, logID, lines := rig.readLogged(t, caller, "the read of the heads at one commit")
 				if ci := checkOf(t, read, "c1").CI; ci == nil || ci.State != row.state || ci.Case != row.ciCase || ci.Commit != unheadedCommit {
 					t.Errorf("c1's CI is %+v, want %s for %s at %s", ci, row.state, row.ciCase, unheadedCommit)

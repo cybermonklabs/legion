@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -399,6 +400,26 @@ func TestASettlementThatOnlyAddsSkippedChecksTellsNobody(t *testing.T) {
 		assertRoleMessages(t, pool, "LEGION-208", tell(t, messages, `CI settled at head: "approval" skipped, "build" success, `+hold+
 			` skipped, `+lead+` skipped, "unit" success; commit statuses: "deploy" failure; `+skippedSaid))
 	})
+}
+
+func TestTheStuckNoticeNamesASkippedCheckSkipped(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedMergeStateRound(t, pool, record.MergeStateBehind)
+	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+	apply("settled", naming(settledRunsAt(headOne, 1, []record.AttemptRun{wordedRun("unit tests", 2, "success"), skippedRun("envoy-go", 3)}),
+		status("deploy", "success", 1)))
+	apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
+		HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
+	told := reviewStuckNotices(t, pool)
+	want := "GitHub reported on head " + headOne + `: "envoy-go" skipped, "unit tests" success; commit statuses: "deploy" success; ` +
+		skippedSaid
+	if len(told) != 1 || !strings.HasSuffix(told[0].Reason, want) {
+		t.Fatalf("review-stuck notices %+v, want one ending %q", told, want)
+	}
+	if said := strings.Count(told[0].Reason, skippedSaid); said != 1 {
+		t.Fatalf("the notice says %q %d times, want once: %q", skippedSaid, said, told[0].Reason)
+	}
 }
 
 func TestTheWakeTaskNamesSkippedChecksSkipped(t *testing.T) {

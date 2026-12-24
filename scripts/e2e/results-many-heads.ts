@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { connect, type NatsConnection } from "nats";
@@ -105,6 +105,7 @@ import {
   withoutLinksTheOracleLacks,
 } from "./results-many-heads-answers";
 import {
+  ciDeliveriesOf,
   envelopeOf,
   githubSeedOf,
   type HistoryKeys,
@@ -158,6 +159,7 @@ const databaseUrl = process.env.RESULTS_MANY_HEADS_DATABASE_URL ?? "";
 const workDir = process.env.RESULTS_MANY_HEADS_WORK ?? "";
 const evidenceDir = process.env.RESULTS_MANY_HEADS_EVIDENCE ?? "";
 const pgDelay = process.env.RESULTS_MANY_HEADS_PG_DELAY ?? "on";
+const webhookSecret = process.env.RESULTS_MANY_HEADS_WEBHOOK_SECRET ?? "";
 
 function usage(): never {
   process.stderr.write(
@@ -165,7 +167,8 @@ function usage(): never {
       "  seed-prior <stack.json> | seed-read <stack.json> | before <id> <stack.json> |\n" +
       "  cell <id> <stack.json> | report\n" +
       "  each mode but cells and released reads RESULTS_MANY_HEADS_AGENT_TOKEN,\n" +
-      "  RESULTS_MANY_HEADS_DATABASE_URL, RESULTS_MANY_HEADS_WORK and RESULTS_MANY_HEADS_EVIDENCE\n"
+      "  RESULTS_MANY_HEADS_DATABASE_URL, RESULTS_MANY_HEADS_WORK, RESULTS_MANY_HEADS_EVIDENCE\n" +
+      "  and RESULTS_MANY_HEADS_WEBHOOK_SECRET\n"
   );
   process.exit(2);
 }
@@ -735,6 +738,20 @@ const hangControlled: readonly HangKind[] = [
   "repository",
 ];
 
+// Event serving reads a head's CI from Dispatch's CI record alone. Cell 7 reads no check's answer
+// and counts the events around its first read, so it is fed nothing. Nor is a cell that plants a
+// failure on the head's check-runs read, or on the token it lists them with, since only legacy
+// serving, which a server keeps until `ci-lane serve`, makes that read.
+function feedsCIRecord(cell: Cell): boolean {
+  return (
+    cell.server === "head" &&
+    cell.credentials !== true &&
+    cell.hang !== "check-runs" &&
+    cell.diagnosis?.dependency !== "check-runs" &&
+    !(cell.diagnosis !== undefined && isAppCall(cell.diagnosis.dependency))
+  );
+}
+
 function dependenciesOf(cell: Cell): string[] {
   const j = cell.judge;
   switch (j.kind) {
@@ -786,6 +803,7 @@ interface Stack {
   readonly proxy_url: string;
   readonly github_url: string;
   readonly nats_url: string;
+  readonly listener_url?: string;
   readonly server_log: string;
   readonly exchanges_dir: string;
   readonly cell_dir: string;
@@ -812,6 +830,7 @@ function requireEnvironment(): void {
     RESULTS_MANY_HEADS_AGENT_TOKEN: agentToken,
     RESULTS_MANY_HEADS_DATABASE_URL: databaseUrl,
     RESULTS_MANY_HEADS_EVIDENCE: evidenceDir,
+    RESULTS_MANY_HEADS_WEBHOOK_SECRET: webhookSecret,
     RESULTS_MANY_HEADS_WORK: workDir,
   }).filter(([, value]) => value === "");
   if (missing.length > 0) {
@@ -845,6 +864,96 @@ async function callJson(
 ): Promise<JsonObject> {
   const answer: unknown = await dispatchCall(base, method, path, headers, body);
   return objectOf(answer === undefined ? null : parsedJson(JSON.stringify(answer)));
+}
+
+async function awaitFact(what: string, ms: number, read: () => Promise<string>): Promise<void> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const reason = await read();
+    if (reason === "") return;
+    if (Date.now() >= deadline) throw new Error(`${what} within ${ms / 1000} s: ${reason}`);
+    await Bun.sleep(250);
+  }
+}
+
+const ciLaneActivatedAt = "2000-01-01T00:00:00Z";
+
+async function feedCIRecord(stack: Stack, manifest: Manifest): Promise<string> {
+  const listener = stack.listener_url;
+  if (listener === undefined) throw new Error("a head stack runs no listener");
+  await awaitFact("the CI intake to bind dispatch-ci", 60_000, async () =>
+    (await psql(
+      databaseUrl,
+      "select count(*) from ci_event_positions where durable = 'dispatch-ci'"
+    )) === "0"
+      ? "it holds no position"
+      : ""
+  );
+  await psql(
+    databaseUrl,
+    `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
+     values (1, 'activate', 'results-many-heads-long-ago', 'results-many-heads', '${ciLaneActivatedAt}', 0, 0,
+       'lane-control:1:results-many-heads-long-ago', '{}')`
+  );
+  const posted: string[] = [];
+  for (const run of manifest.ci_runs) {
+    for (const { body, event } of ciDeliveriesOf(run)) {
+      const delivery = `results-many-heads-${event}-${run.id}-${randomBytes(4).toString("hex")}`;
+      const bytes = JSON.stringify(body);
+      const response = await fetch(new URL("/webhook/github", listener), {
+        body: bytes,
+        headers: {
+          "Content-Type": "application/json",
+          "X-GitHub-Delivery": delivery,
+          "X-GitHub-Event": event,
+          "X-Hub-Signature-256": `sha256=${createHmac("sha256", webhookSecret).update(bytes).digest("hex")}`,
+        },
+        method: "POST",
+      });
+      const text = await response.text();
+      if (!response.ok) {
+        throw new Error(
+          `the listener answered the ${event} delivery ${delivery} ${response.status}: ${text.slice(0, 300)}`
+        );
+      }
+      posted.push(delivery);
+    }
+  }
+  const ids = posted.map((delivery) => `'${delivery}'`).join(", ");
+  await awaitFact(
+    `Dispatch's CI intake to apply the ${posted.length} deliveries`,
+    60_000,
+    async () => {
+      const [applied = "", parked = ""] = (
+        await psql(
+          databaseUrl,
+          `select (select count(distinct a.delivery_id) from applied_deliveries a
+                   where a.delivery_id in (${ids}) and a.effect like 'ci\\_%'
+                     and not exists (select 1 from ci_event_held h
+                                     where h.delivery_id = a.delivery_id and h.effect = a.effect))
+            || '|' || (select count(*) from ci_event_parked p where p.delivery in (${ids}))`
+        )
+      ).split("|");
+      if (parked !== "0")
+        throw new Error(
+          `Dispatch's CI intake parked ${parked} of the deliveries; see ci_event_parked`
+        );
+      return applied === String(posted.length) ? "" : `${applied} of ${posted.length} applied`;
+    }
+  );
+  if (
+    (await psql(
+      databaseUrl,
+      `update ci_lane_controls set serving = true, backfill_completed_at = clock_timestamp()
+       where generation = 1 and op = 'activate'
+         and generation = (select max(generation) from ci_lane_controls)
+       returning generation`
+    )) !== "1"
+  ) {
+    throw new Error("could not select event serving for the head cell's activation");
+  }
+  await psql(databaseUrl, `select pg_notify('dispatch_ci_serving', '')`);
+  return `fed Dispatch's CI record ${manifest.ci_runs.length} whole heads through the listener (${posted.length} deliveries)`;
 }
 
 async function seed(stack: Stack): Promise<void> {
@@ -2458,7 +2567,12 @@ function routesOf(cellDir: string, record: ReadRecord): JsonObject {
   return objectOf(githubRequestsOf(cellDir, record).routes);
 }
 
-function boundProblems(read: LoadedRead, routes: JsonObject, once: boolean): string[] {
+function boundProblems(
+  read: LoadedRead,
+  routes: JsonObject,
+  once: boolean,
+  fed: boolean
+): string[] {
   const problems: string[] = [];
   const printed = read.stderr.trim() || read.stdout.trim();
   if (read.record.code !== 0) {
@@ -2468,6 +2582,12 @@ function boundProblems(read: LoadedRead, routes: JsonObject, once: boolean): str
     problems.push(`it took ${read.record.wall_ms} ms, past the client's ${clientBoundMs}`);
   }
   if (answerOf(read) === undefined) problems.push("its client got no complete 200 answer");
+  const listed = Object.keys(objectOf(routes.check_runs));
+  if (fed && listed.length > 0) {
+    problems.push(
+      `it asked GitHub for the check runs of ${listed.join(", ")}, where the head build reads CI only from Dispatch's CI record`
+    );
+  }
   if (once) problems.push(...oncePerKeyProblems(routes));
   return problems;
 }
@@ -2595,7 +2715,26 @@ function faultProblems(
     }
     return problems;
   }
-  if (fault === "5d" || fault === "5e") {
+  if (fault === "5e") {
+    const problems: string[] = [];
+    if (oracle === undefined) problems.push("the oracle holds no complete answer to compare with");
+    else {
+      const diff = answerDiff(answer, oracle);
+      if (diff.length > 0)
+        problems.push(
+          `the head's answer differs from the oracle's: ${diff.slice(0, 3).join("; ")}`
+        );
+    }
+    if (
+      !checksOfAnswer(answer).some((check) => check.block_id === "c-ci" && passOf(check) === "yes")
+    ) {
+      problems.push(
+        "c-ci's pass does not stand, though the check-runs fault touches no read of the head"
+      );
+    }
+    return problems;
+  }
+  if (fault === "5d") {
     const problems: string[] = [];
     if (base === undefined) problems.push("the base cell holds no complete answer to compare with");
     else {
@@ -2603,28 +2742,21 @@ function faultProblems(
       if (diff.length > 0)
         problems.push(`the head's answer differs from the base's: ${diff.slice(0, 3).join("; ")}`);
     }
-    const checks = checksOfAnswer(answer);
-    if (fault === "5d") {
-      const branchChecks = checks.filter(
-        (each) => each.block_id === "c-after" || each.block_id === "c-default"
-      );
-      for (const check of branchChecks) {
-        if (
-          objectsOf(check.results).some((result) => standsOf(result).startsWith("other_commit"))
-        ) {
-          problems.push(
-            `${textOf(check.block_id)}: a result stands other_commit while its comparison failed`
-          );
-        }
+    const branchChecks = checksOfAnswer(answer).filter(
+      (each) => each.block_id === "c-after" || each.block_id === "c-default"
+    );
+    for (const check of branchChecks) {
+      if (objectsOf(check.results).some((result) => standsOf(result).startsWith("other_commit"))) {
+        problems.push(
+          `${textOf(check.block_id)}: a result stands other_commit while its comparison failed`
+        );
       }
-      const unknown = branchChecks
-        .flatMap((check) => objectsOf(check.results))
-        .some((result) => standsOf(result).startsWith("unknown"));
-      if (!unknown)
-        problems.push("no branch check's result is unknown, so the compare fault reached no read");
-    } else if (checks.some((check) => check.block_id === "c-ci" && passOf(check) === "yes")) {
-      problems.push("c-ci reads a pass while a head's check runs were not read");
     }
+    const unknown = branchChecks
+      .flatMap((check) => objectsOf(check.results))
+      .some((result) => standsOf(result).startsWith("unknown"));
+    if (!unknown)
+      problems.push("no branch check's result is unknown, so the compare fault reached no read");
     return problems;
   }
   if (fault === "5i" && read.record.form === "at-open") {
@@ -2806,7 +2938,8 @@ function hangVerdict(
   kind: HangKind,
   dir: string,
   read: LoadedRead,
-  manifest: Manifest
+  manifest: Manifest,
+  fed: boolean
 ): { problems: string[]; notes: string[]; diagnosed: DiagnosedRead } {
   const hang = hangOf(kind, manifest);
   const routes = routesOf(dir, read.record);
@@ -2818,7 +2951,7 @@ function hangVerdict(
     .filter(([key]) => hungKey === undefined || hungKey === null || key === hungKey)
     .map(([key, counts]) => `${key} ${JSON.stringify(objectOf(counts).statuses)}`);
   const problems = [
-    ...boundProblems(read, routes, true),
+    ...boundProblems(read, routes, true, fed),
     ...historyPeakProblems(read.record.github.peak_compare_history_in_flight, {
       atMost: resultsReadCallCap,
     }),
@@ -2920,9 +3053,12 @@ function historyVerdict(
     const routes = routesOf(dir, read.record);
     const appCall = cell.diagnosis !== undefined && isAppCall(cell.diagnosis.dependency);
     problems.push(
-      ...boundProblems(read, appCall ? withoutAppRoutes(routes) : routes, once).map(
-        (problem) => `read ${index + 1}: ${problem}`
-      )
+      ...boundProblems(
+        read,
+        appCall ? withoutAppRoutes(routes) : routes,
+        once,
+        feedsCIRecord(cell)
+      ).map((problem) => `read ${index + 1}: ${problem}`)
     );
     if (once) {
       problems.push(
@@ -3298,7 +3434,7 @@ function coldReadVerdict(
     figures,
     notes,
     problems: [
-      ...boundProblems(read, routes, true),
+      ...boundProblems(read, routes, true, feedsCIRecord(cell)),
       ...(answer === undefined ? [] : defaultAnswerProblems(answer, manifest)),
       ...coldReadProblems(figures),
       ...historyPeakProblems(read.record.github.peak_compare_history_in_flight, {
@@ -3329,6 +3465,7 @@ function judge(
   const first = loaded[0];
   const spec = cell.reads[0] ?? mainRead("full");
   const j = cell.judge;
+  const fed = feedsCIRecord(cell);
   for (const read of loaded) {
     const answers = read.record.answers
       .map(
@@ -3372,7 +3509,7 @@ function judge(
     if (first === undefined || want === undefined)
       problems.push(`no read, or no cell ${j.to} to compare with`);
     else {
-      problems.push(...boundProblems(first, routesOf(dir, first.record), true));
+      problems.push(...boundProblems(first, routesOf(dir, first.record), true, fed));
       const answer = answerOf(first);
       if (answer !== undefined) problems.push(...contentProblems(spec, answer, manifest));
       problems.push(...equalityProblems(first, want, j.to, join(dir, "diff.txt")));
@@ -3393,7 +3530,7 @@ function judge(
       const baseRead =
         baseRecord === undefined ? undefined : loadRead(cellDirOf(baseId), baseRecord);
       const base = baseRead === undefined ? undefined : answerOf(baseRead);
-      problems.push(...boundProblems(read, routes, true));
+      problems.push(...boundProblems(read, routes, true, fed));
       problems.push(...faultProblems(j.fault, read, first ?? read, routes, oracle, base, manifest));
       if (j.fault === "5i" && read.record.form === "at-open") {
         if (baseRead === undefined) problems.push(`${baseId} holds no read to compare with`);
@@ -3418,7 +3555,7 @@ function judge(
       for (const read of [head, released]) {
         const label = read.record.client.label;
         problems.push(
-          ...boundProblems(read, routesOf(dir, read.record), true).map(
+          ...boundProblems(read, routesOf(dir, read.record), true, fed).map(
             (problem) => `${label}: ${problem}`
           )
         );
@@ -3438,7 +3575,7 @@ function judge(
       problems.push(`no answer of ${j.to} to compare with`);
     for (const [index, read] of loaded.entries()) {
       problems.push(
-        ...boundProblems(read, {}, false).map((problem) => `read ${index + 1}: ${problem}`)
+        ...boundProblems(read, {}, false, fed).map((problem) => `read ${index + 1}: ${problem}`)
       );
       if (want !== undefined) {
         const diff = printedDiff(read.stdout, want.stdout);
@@ -3484,7 +3621,7 @@ function judge(
     if (first === undefined || cell.hang === undefined) {
       problems.push("the cell kept no read of a route GitHub never answers");
     } else {
-      const verdict = hangVerdict(cell.hang, dir, first, manifest);
+      const verdict = hangVerdict(cell.hang, dir, first, manifest, fed);
       problems.push(...verdict.problems);
       notes.push(...verdict.notes);
       diagnosed.push(verdict.diagnosed);
@@ -3536,6 +3673,7 @@ async function runCell(id: string, stack: Stack): Promise<void> {
   const nats = await connect({ name: `results-many-heads-${id}`, servers: stack.nats_url });
   await awaitDeliveryIntake(nats, 60_000, 250);
   await Bun.sleep(1_000);
+  const fed = feedsCIRecord(cell) ? await feedCIRecord(stack, manifest) : undefined;
   let faults = faultsOfCell(cell, manifest);
   const firstDelays = cell.history === "a15" ? { compare_history: intakeHoldMs } : delaysOf(cell);
   const delays: Readonly<Record<string, unknown>>[] = [firstDelays];
@@ -3577,7 +3715,7 @@ async function runCell(id: string, stack: Stack): Promise<void> {
     await fixture(stack, "PUT", "/__fixture/faults", faults);
   }
   const reads: ReadRecord[] = [];
-  const notes: string[] = prepared === undefined ? [] : [prepared];
+  const notes: string[] = [fed, prepared].filter((each): each is string => each !== undefined);
   let rows: CredentialRow[] = [];
   if (cell.credentials === true) {
     rows = await credentialRows(stack, manifest);

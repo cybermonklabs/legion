@@ -105,6 +105,17 @@ func newDiagnosticsRig(t *testing.T, appKey, project string, configure func(*tes
 	return &diagnosticsRig{discoveryRig: rig, logged: logged}
 }
 
+// legacyServing runs the server in legacy serving, where a results read lists a head's check runs
+// at GitHub, with configure's options too.
+func legacyServing(configure func(*testServerOptions)) func(*testServerOptions) {
+	return func(options *testServerOptions) {
+		options.stagedCI = true
+		if configure != nil {
+			configure(options)
+		}
+	}
+}
+
 // another is a rig of a second issue of parityRepo on the same Dispatch, whose Verification
 // document is verification.
 func (r *diagnosticsRig) another(t *testing.T, project, verification string) *diagnosticsRig {
@@ -726,7 +737,7 @@ func TestEachNotKnownAnswerNamesItsCause(t *testing.T) {
 			want: causeWant{dependencyOnBranch, map[string]any{"repo": parityRepo, "branch": "main", "commit": diagnosticsOnMain}, "deadline exceeded"}},
 		{name: "the head's check runs answer 500",
 			plant: func(t *testing.T) (*diagnosticsRig, string) {
-				rig := newDiagnosticsRig(t, appKey, "CEB", nil)
+				rig := newDiagnosticsRig(t, appKey, "CEB", legacyServing(nil))
 				rig.upload(t, ciCheckBlock("c1", ciCheckKept))
 				storeParityHead(t, rig.stack.rig.database, 41, headCommit, rig.issue, rig.clock.now().Add(-time.Hour))
 				rig.github.answer(parityCheckRuns+" of "+parityRepo, discoveryServerError)
@@ -735,7 +746,7 @@ func TestEachNotKnownAnswerNamesItsCause(t *testing.T) {
 			want: causeWant{dependencyCheckRuns, map[string]any{"repo": parityRepo, "commit": headCommit}, "500"}},
 		{name: "the head's check runs time out",
 			plant: func(t *testing.T) (*diagnosticsRig, string) {
-				rig := newDiagnosticsRig(t, appKey, "CEC", withTimeout)
+				rig := newDiagnosticsRig(t, appKey, "CEC", legacyServing(withTimeout))
 				rig.upload(t, ciCheckBlock("c1", ciCheckKept))
 				storeParityHead(t, rig.stack.rig.database, 41, headCommit, rig.issue, rig.clock.now().Add(-time.Hour))
 				holdUntilGivenUp(t, rig, keyed(parityCheckRuns+" of "+parityRepo))
@@ -830,7 +841,7 @@ func TestEachNotKnownAnswerNamesItsCause(t *testing.T) {
 			want:  causeWant{dependencyHolds, map[string]any{"repo": parityRepo, "commit": diagnosticsOnMain, "merge": mergeCommit}, githubDeadlineCause}},
 		{name: "the head's check runs never answer past the results read's GitHub deadline",
 			plant: func(t *testing.T) (*diagnosticsRig, string) {
-				rig := newDiagnosticsRig(t, appKey, "GDI", stopped)
+				rig := newDiagnosticsRig(t, appKey, "GDI", legacyServing(stopped))
 				rig.upload(t, ciCheckBlock("c1", ciCheckKept))
 				storeParityHead(t, rig.stack.rig.database, 41, headCommit, rig.issue, rig.clock.now().Add(-time.Hour))
 				holdUntilGivenUp(t, rig, keyed(parityCheckRuns+" of "+parityRepo))
@@ -839,7 +850,7 @@ func TestEachNotKnownAnswerNamesItsCause(t *testing.T) {
 			bound: ciReadDeadline, want: causeWant{dependencyCheckRuns, map[string]any{"repo": parityRepo, "commit": headCommit}, githubDeadlineCause}},
 		{name: "the installation token the check runs' read waits on is never minted past the results read's GitHub deadline",
 			plant: func(t *testing.T) (*diagnosticsRig, string) {
-				rig := newDiagnosticsRig(t, appKey, "GDJ", stopped)
+				rig := newDiagnosticsRig(t, appKey, "GDJ", legacyServing(stopped))
 				rig.upload(t, ciCheckBlock("c1", ciCheckKept))
 				storeParityHead(t, rig.stack.rig.database, 41, headCommit, rig.issue, rig.clock.now().Add(-time.Hour))
 				holdUntilGivenUp(t, rig, mints)
@@ -1058,7 +1069,7 @@ func TestANotKnownSubjectsCheckRunFailureWritesItsCause(t *testing.T) {
 	failed := fmt.Sprintf("pull request 42 at %.7s", headCommit)
 	t.Run("a subject whose check runs answer 500", func(t *testing.T) {
 		t.Parallel()
-		rig := newDiagnosticsRig(t, appKey, "NSA", nil)
+		rig := newDiagnosticsRig(t, appKey, "NSA", legacyServing(nil))
 		rig.upload(t, ciCheckBlock("c1", ciCheckKept))
 		storeParityHead(t, rig.stack.rig.database, 42, headCommit, rig.issue, rig.clock.now().Add(-time.Hour))
 		storeParityHead(t, rig.stack.rig.database, 41, unreadRunsCommit, rig.issue, rig.clock.now().Add(-time.Hour))
@@ -1106,7 +1117,7 @@ func TestANotKnownSubjectsCheckRunFailureWritesItsCause(t *testing.T) {
 				t.Errorf("the read writes a cause line though no answer of k1 rests on a read that failed: %v", line)
 			}
 		}
-		body, reader, _, err := rig.served.readIssueChecks(t.Context(), rig.issue, noCommitNamed, nil, nil, nil)
+		body, reader, err := rig.served.readIssueChecks(t.Context(), rig.issue, noCommitNamed, nil, nil, nil)
 		if err != nil || len(body.Checks) != 1 {
 			t.Fatalf("read the issue's checks again: %+v, %v", body.Checks, err)
 		}

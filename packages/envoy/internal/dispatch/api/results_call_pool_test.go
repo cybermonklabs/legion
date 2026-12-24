@@ -273,12 +273,15 @@ type poolRig struct {
 	issues  int
 }
 
+// newPoolRig serves in legacy serving (stagedCI with no activation), where a results read lists a
+// head's check runs at GitHub, which the check-run rows count against the pool.
 func newPoolRig(t *testing.T) *poolRig {
 	t.Helper()
 	github := newPoolGitHub(t)
 	handler, _, deps, served := newRegisteredTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: fixtureAppPEM(t)},
 		githubAPIBase: github.upstream(t),
+		stagedCI:      true,
 	})
 	standingResultsClock(served)
 	warmDefaultBranch(t, served, parityRepo)

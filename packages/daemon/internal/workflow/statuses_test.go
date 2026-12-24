@@ -83,28 +83,61 @@ func TestTheCIMessageNamesEachStatus(t *testing.T) {
 	}
 }
 
-func TestANewHeadsSettlementKeepsNoStatusFromThePreviousHead(t *testing.T) {
+func TestTheStuckNoticeNamesStatusesOfTheCurrentHeadAlone(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	seedMergeStateRound(t, pool, record.MergeStateBehind)
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-	apply("settled", naming(settledRunsAt(headOne, 1, []record.AttemptRun{{Name: "unit tests", ID: 2}}), status("ci", "failure", 1)))
-	apply("push", intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: headOne, After: headTwo, Pusher: "legion-implementer[bot]"})
-	apply("sync", intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headTwo})
-	pr := recordedPR(t, pool, "LEGION-208")
-	if pr.HeadSHA != headTwo || !reflect.DeepEqual(pr.Statuses, []record.CommitStatus{keptStatus("ci", "failure", 1, headOne)}) {
-		t.Fatalf("after the push the pull request is at %s with statuses %+v, want head %s with ci's failure stamped at %s",
-			pr.HeadSHA, pr.Statuses, headTwo, headOne)
-	}
-	apply("settled-new-head", settledRunsAt(headTwo, 1, []record.AttemptRun{{Name: "unit tests", ID: 3}}))
-	pr = recordedPR(t, pool, "LEGION-208")
-	if pr.HeadSHA != headTwo || pr.CheckedHead != headTwo || len(pr.Statuses) != 0 {
-		t.Fatalf("after the new head settled the pull request is at %s, checked %s, with statuses %+v; want %s checked with no status from %s",
-			pr.HeadSHA, pr.CheckedHead, pr.Statuses, headTwo, headOne)
-	}
-	if got := issuePhase(t, pool); got != phase.Reviewing {
-		t.Fatalf("after the new head settled the issue is in %s, want reviewing", got)
-	}
+	const earlier = "0000000000000000000000000000000000000abc"
+	t.Run("the current head's statuses", func(t *testing.T) {
+		pool := migratedPool(t)
+		seedMergeStateRound(t, pool, record.MergeStateBehind)
+		apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+		apply("settled", naming(settledRunsAt(headOne, 1, []record.AttemptRun{{Name: "unit tests", ID: 2}}),
+			status("deploy", "success", 1), status("ci", "failure", 1)))
+		apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
+			HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
+		told := reviewStuckNotices(t, pool)
+		want := "GitHub reported on head " + headOne + `: "unit tests" succeeded; commit statuses: "ci" failure, "deploy" success`
+		if len(told) != 1 || !strings.HasSuffix(told[0].Reason, want) {
+			t.Fatalf("review-stuck notices %+v, want one ending %q", told, want)
+		}
+	})
+	t.Run("a new head whose settlement names none", func(t *testing.T) {
+		pool := migratedPool(t)
+		seedMergeStateRound(t, pool, record.MergeStateBehind)
+		apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+		apply("settled", naming(settledRunsAt(headOne, 1, []record.AttemptRun{{Name: "unit tests", ID: 2}}), status("ci", "failure", 1)))
+		apply("push", intake.Push{Repo: "sjawhar/legion", Branch: "legion/LEGION-208", Before: headOne, After: headTwo, Pusher: "legion-implementer[bot]"})
+		apply("sync", intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headTwo})
+		if got := recordedPR(t, pool, "LEGION-208"); !reflect.DeepEqual(got.Statuses, []record.CommitStatus{keptStatus("ci", "failure", 1, headOne)}) {
+			t.Fatalf("after the move the record keeps %+v, want ci failed at %s: this test proves nothing without it", got.Statuses, headOne)
+		}
+		apply("settled-new-head", settledRunsAt(headTwo, 1, []record.AttemptRun{{Name: "unit tests", ID: 3}}))
+		apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headTwo,
+			HeadSHA: headTwo, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headTwo)})
+		apply("behind", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headTwo,
+			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateBehind})
+		told := reviewStuckNotices(t, pool)
+		want := "GitHub reported on head " + headTwo + `: "unit tests" succeeded`
+		if len(told) != 1 || !strings.HasSuffix(told[0].Reason, want) {
+			t.Fatalf("review-stuck notices %+v, want one ending %q and naming no status of %s", told, want, headOne)
+		}
+	})
+	t.Run("a list an earlier release left beside its checked head", func(t *testing.T) {
+		pool := migratedPool(t)
+		seedMergeStateRound(t, pool, record.MergeStateBehind)
+		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
+			Number: 42, Branch: "legion/LEGION-208", HeadSHA: headOne, Failing: []string{}, Cancelled: []string{},
+			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateBehind,
+			CheckedHead: headOne, CheckRuns: []record.AttemptRun{{Name: "unit tests", ID: 1, Head: headOne, Conclusion: record.RunSucceeded}},
+			Statuses: []record.CommitStatus{keptStatus("ci", "failure", 1, earlier)}})
+		apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+		apply("approve", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne,
+			HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
+		told := reviewStuckNotices(t, pool)
+		want := "GitHub reported on head " + headOne + `: "unit tests" succeeded`
+		if len(told) != 1 || !strings.HasSuffix(told[0].Reason, want) {
+			t.Fatalf("review-stuck notices %+v, want one ending %q and naming no status of %s", told, want, earlier)
+		}
+	})
 }
 
 func TestAFailedStatusMovesNoIssue(t *testing.T) {

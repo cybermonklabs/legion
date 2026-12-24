@@ -29,6 +29,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -38,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -75,9 +77,9 @@ const apiTestParallelism = 8
 // TestMain sets the package's default -parallel (apiTestParallelism), points the default logger at
 // a file (sendDefaultLoggerToFile) and runs its tests through the Dispatch harness's Main, which
 // waits for their databases to drop and drops the templates the binary made for itself (Open's,
-// the server's, stays on the server), and inside it through testnats.Main, which removes the NATS
-// server the CI verification tests share; each merge-window harness's origin is a copy of the one
-// built for the binary (mergewindowtest.Run). The contract rows' broker databases are each a
+// the server's, stays on the server), and through testnats.Main, which removes the shared NATS
+// server used by the CI verification route tests. Each merge-window harness's origin is a copy of
+// the one built for the binary (mergewindowtest.Run). The contract rows' broker databases are each a
 // test's own (brokerstoretest.URL), dropped in that test's cleanup, so no broker harness wraps the
 // run. Once the tests end it removes the counted test binary that the walks of the list of terms
 // share if they built it under go test (removeCountedWalkBuild). Under Bazel the tests run the
@@ -252,6 +254,11 @@ type testServerOptions struct {
 	questionBlocksCache          *refs.QuestionBlocksCache
 	questionMapHooks             *questionMapReadHooks
 	graphExcerptLogs             *slog.Logger
+	ciRecord                     *ciRecordRig
+	ciEvidence                   cievents.Reader
+	dispatchChecks               cievents.DispatchChecks
+	githubRate                   *githubrate.Counter
+	stagedCI                     bool
 }
 
 const testTakeoverWindow = 750 * time.Millisecond
@@ -364,6 +371,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	if database == nil {
 		database = storetest.Open(t)
 	}
+	if options.ciRecord != nil {
+		options.ciRecord.attach(database.Pool)
+	}
 	if options.tracer != nil {
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, options.tracer, nil)}
 	}
@@ -475,8 +485,12 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		MergeWindowQueueCaps:     options.mergeWindowQueueCaps,
 		Clock:                    options.clock,
 		Logger:                   cmp.Or(options.logger, logs),
-		CIRecords:                options.ciRecords,
+		CIEvidence:               options.ciEvidence,
+		DispatchChecks:           options.dispatchChecks,
+		GitHubRate:               options.githubRate,
 
+		StagedCI:                     options.stagedCI,
+		CIRecords:                    options.ciRecords,
 		CheckStatesCurrentHeadExpiry: options.checkStatesCurrentHeadExpiry,
 	})
 	if err != nil {

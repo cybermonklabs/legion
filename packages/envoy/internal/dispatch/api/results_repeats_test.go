@@ -301,7 +301,7 @@ func TestABranchAnswerIsReadOncePerKey(t *testing.T) {
 	database := storetest.Open(t)
 	sent := &sentStatements{}
 	options := resultsGitHubOptions(t, map[string]bool{parityRepo: true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil)
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	options.store, options.tracer, options.identity = database, sent, headerIdentity(database)
 	handler, _, _, served := newRegisteredTestServer(t, options)
 	issue := issueInRepository(t, handler, "REPB", parityRepo, "A trunk check")

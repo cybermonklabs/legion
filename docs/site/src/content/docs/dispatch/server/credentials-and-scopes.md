@@ -174,6 +174,8 @@ Both refusals come before the route's scopes, the sign-in check, the `Idempotenc
 for a broker token, its spent DPoP proof and, wherever the process holds no memory of the tie (on its session's first request in the process, when the token names another person than the one the process last tied the session to, or when its memory of 4096 sessions dropped the session), the session's tie to the token's person ([The person a session acts for](/legion/dispatch/server/project-ownership/#the-person-a-session-acts-for)), both of which the token's verification records before the refusal; for a personal token, its last use.
 `GET /api/v1/issues/{key}/results` is a read:
 a read-only token's read of it asks GitHub exactly what a writer's read made at the same moment asks, answers what that read answers on the rows stored then, and stores no pull request head, no branch commit and no event.
+In event serving, both read each check CI proves from Dispatch's [CI record](/legion/dispatch/server/ci-intake/), without listing check runs at GitHub or writing to that record.
+In [legacy serving](/legion/dispatch/server/ci-lane/), both list the head's check runs from GitHub.
 The REST transport records a limit GitHub answers in `github_rate_limits` for every process (`githubapp.Client.recordRESTLimit`).
 So every read at the present time asks GitHub what a writer's read at that moment asks.
 For each result commit of a `before_merge` check, in a repository the read can read, whose plan finds no stored head, writer's completed or failed claim, settle or long hold covering it, the request makes one pulls read (`GET /repos/{owner}/{repo}/commits/{sha}/pulls`); a stored head at that commit left incomplete and not credited to the check's issue covers nothing, and nor does a writer's claim still in flight, unless that writer's fetch of the commit's pull requests on the same process is one the request joins: the request then waits for that fetch's answer and makes no pulls read of its own (`packages/envoy/ARCHITECTURE.md`).
@@ -188,16 +190,16 @@ For a pull request a pulls read names, it reads none where the process's memo ho
 A read at the present time that names no commit can also read again, once each, the pull request of each head and merge of the checks' issues whose credit a history could change and no whole read has proved, with its whole history where that history can decide the credit and the process's memo does not hold it (`resolveUnproven`, `internal/dispatch/api/results_unproven.go`).
 A pulls read planned before an earlier application of the same read learns a head at that commit is discarded when applied and still counts.
 It makes one compare read for each step of an `after_merge` or `default_branch` walk that no fresh stored branch row and no unseen hold answers.
-It reads the check runs for a check CI proves at the newest pull request head on every read, following each next page GitHub names, up to 100 pages of 100 runs.
+For a check CI proves it reads the newest pull request head in scope.
 A run of ci-ok's (`ci-ok`, or `ci-ok (<why>)`) whose `started_at` is at or after 2026-12-19T02:00:00Z, or that carries none, derives no result and reads `absent` (`CIOKEvidenceEnd`, `internal/contracts/ci_ok.go`):
 ci-ok is a roll-up of every job, so from then a check names the job or target that proves it, never ci-ok.
-Of a head's runs of ci-ok's, the newest that started before then decides, whatever later run of the name the head holds, such as the plain `ci-ok` a label event's run posts at a head it tested before.
+Of a head's runs of ci-ok's, those that started before then decide, by the selection that decides every check CI proves (`cichecks`), whatever later run of the name the head holds, such as the plain `ci-ok` a label event's run posts at a head it tested before.
 It reads the default branch where the process's cached answer is older than five minutes or the newest read of the repository failed, however fresh that failure is (`delivery.Branches.DefaultBranchOf`).
 A read of results [at a cut](/legion/dispatch/server/reads-at-a-past-time/) asks GitHub nothing.
 It answers the results as they stood at the cut and refuses `?at=` with `400 AS_OF_NOT_SERVED`.
-A read at the present time that names a commit with `?at=` makes only the reads of GitHub for a check CI proves:
-its check runs, and, where the issue has no open pull request, the read of a merged one Dispatch holds no time of merge for, with its whole history where that history can decide its credit (`fillMergeTimes`), which orders the merged heads.
-Those reads spend the rate limit of the installation whose token they carry: the GitHub App installation's, the one the writers' reads and both reconciles spend, or, where Dispatch reads results through the secrets broker, that of the installation behind the broker's repository-scoped token.
+A read at the present time that names a commit with `?at=` can fill a missing time of merge (`fillMergeTimes`), with a merged pull request's whole history where that history can decide its credit, to order an issue's merged heads when it has no open pull request.
+In legacy serving that read also lists check runs for the heads it compares.
+Those reads spend the rate limit of the installation whose token they carry: the GitHub App installation's, the one the writers' reads and the delivery reconcile spend, or, where Dispatch reads results through the secrets broker, that of the installation behind the broker's repository-scoped token.
 GitHub gives an installation at least 5,000 REST requests an hour and reports the budget in `X-RateLimit-Limit`.
 A poll every N seconds of an issue whose read makes R of those reads costs R × 3600 / N of them an hour:
 a read of three calls polled every 10 seconds spends 1,080 an hour, and a read whose issue has 300 uncovered result commits of `before_merge` checks can make 300 pulls reads, one for each, so 17 such reads can spend 5,000.
@@ -215,7 +217,8 @@ While it holds, a results read cannot read the repository or a commit's pull req
 each check it could change reads `unknown` for `read_failed`, never another commit (`GET /api/v1/issues/{key}/results`, described in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
 A writer's ask of a commit's pull requests that GitHub or the token mint failed, the limit's refusal among them, holds that commit's later reads on that process off GitHub until the claim's five minutes end (`delivery.CommitPullReadStaleAfter`), while an ask that only the read's own GitHub deadline cut holds no later read off GitHub, where the cut was in its own call or in the history read of an open or merged pull request it names whose attribution that cut left incomplete, headed at the commit, or past it and not credited to the check's issue.
 A cut history read of any other pull request the ask names, a closed one or one past the commit credited to the check's issue, leaves the ask's answer to hold later reads off GitHub as a whole answer does.
-While the rate limit's hold lasts, a check CI proves can answer `unread` (`github_unreadable`), the CI reconcile's pass ends at the limit, and each step of the delivery reconcile is refused.
+While the rate limit's hold lasts, a check CI proves is still read from Dispatch's CI record in event serving, but in legacy serving an unreadable listing leaves the check `unread` (`github_unreadable`).
+The legacy CI reconcile and the [CI-results repair](/legion/dispatch/server/ci-results-repair/) stop at the applicable limit, and GitHub reads during delivery reconcile are refused.
 No cap bounds how many reads a read-only caller makes; its reads take the same results slots, eight a server, and the same pool of 64 GitHub calls as a writer's results reads.
 The undo is to end the poll, or to end the read-only token, by its kind:
 

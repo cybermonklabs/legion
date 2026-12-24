@@ -61,6 +61,7 @@ stack_dir=''
 nats_pid=''
 fake_envoy_pid=''
 fake_github_pid=''
+listener_pid=''
 dispatch_pid=''
 dispatch_proxy_pid=''
 pg_delay_proxy_pid=''
@@ -74,10 +75,11 @@ stop_stack() {
   stop_pid "$dispatch_proxy_pid"
   stop_pid "$dispatch_pid"
   stop_pid "$pg_delay_proxy_pid"
+  stop_pid "$listener_pid"
   stop_pid "$fake_github_pid"
   stop_pid "$fake_envoy_pid"
   stop_pid "$nats_pid"
-  nats_pid='' fake_envoy_pid='' fake_github_pid='' dispatch_pid='' dispatch_proxy_pid=''
+  nats_pid='' fake_envoy_pid='' fake_github_pid='' listener_pid='' dispatch_pid='' dispatch_proxy_pid=''
   pg_delay_proxy_pid=''
   if [ -n "$stack_dir" ]; then
     rm -rf "${stack_dir:?}/nats-store" "${stack_dir:?}/web-dist" "${stack_dir:?}/tmp"
@@ -191,7 +193,11 @@ before_bin=$work/bin/envoy-dispatch-before
 go -C "$root/packages/envoy" build -tags testhooks -o "$head_bin" ./cmd/dispatch || fail "the head's ./cmd/dispatch did not build"
 go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
   fail "./internal/testnats/cmd/natsd did not build"
-note "built the head's envoy-dispatch from $head_commit ($changed paths changed in the working copy)"
+go -C "$root/packages/envoy" build -o "$work/bin/listener" ./cmd/listener ||
+  fail "the head's ./cmd/listener did not build"
+go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
+  fail "./internal/testnats/cmd/fixturebuckets did not build"
+note "built the head's envoy-dispatch and envoy-listener from $head_commit ($changed paths changed in the working copy)"
 origin=$(git -C "$root" remote get-url origin) || fail "the checkout has no origin to fetch the named commits from"
 toolchain=$(go -C "$root/packages/envoy" env GOVERSION GOOS GOARCH | tr '\n' '-') ||
   fail "go did not name its toolchain"
@@ -313,6 +319,7 @@ if [ -z "$dispatch_port" ]; then
   keep_port dispatch_port_keeper dispatch_port
   dispatch_kept=yes
 fi
+webhook_secret=$(openssl rand -hex 32)
 dispatch_url=http://127.0.0.1:$dispatch_port
 note "every stack's server serves $dispatch_url"
 pass
@@ -322,15 +329,17 @@ stack_envoy_port=''
 stack_github_url=''
 stack_proxy_url=''
 stack_pg_proxy_port=''
+stack_listener_url=''
 
 write_stack() {
   local dir=$1 pg_proxy_url=''
   [ -z "$stack_pg_proxy_port" ] || pg_proxy_url=postgres://127.0.0.1:$stack_pg_proxy_port
   jq -n --arg dispatch "$dispatch_url" --arg proxy "$stack_proxy_url" --arg github "$stack_github_url" \
-    --arg nats "$stack_nats_url" --arg pg_proxy "$pg_proxy_url" --arg log "$dir/logs/dispatch.log" \
-    --arg exchanges "$dir/exchanges" --arg cell "$dir" \
+    --arg nats "$stack_nats_url" --arg listener "$stack_listener_url" --arg pg_proxy "$pg_proxy_url" \
+    --arg log "$dir/logs/dispatch.log" --arg exchanges "$dir/exchanges" --arg cell "$dir" \
     '{dispatch_url: $dispatch, proxy_url: $proxy, github_url: $github, nats_url: $nats,
-      pg_proxy_url: $pg_proxy, server_log: $log, exchanges_dir: $exchanges, cell_dir: $cell}
+      listener_url: $listener, pg_proxy_url: $pg_proxy, server_log: $log, exchanges_dir: $exchanges,
+      cell_dir: $cell}
      | with_entries(select(.value != ""))' >"$dir/stack.json"
 }
 
@@ -340,7 +349,7 @@ start_fakes() {
   [ -n "$dispatch_kept" ] || fixed+=("$dispatch_port")
   stack_dir=$dir
   evidence=$dir
-  stack_envoy_port=$envoy_port stack_proxy_url='' stack_pg_proxy_port=''
+  stack_envoy_port=$envoy_port stack_proxy_url='' stack_pg_proxy_port='' stack_listener_url=''
   mkdir -p "$dir/logs" "$dir/exchanges" "$dir/web-dist" "$dir/tmp"
   for port in "${fixed[@]}"; do
     [ -n "$port" ] || continue
@@ -376,9 +385,25 @@ start_fakes() {
 }
 
 start_server() {
-  local dir=$1 server=$2 db=$3 stack_proxy_port=$proxy_port
+  local dir=$1 server=$2 db=$3 stack_proxy_port=$proxy_port listener_address
   local -a settings
   shift 3
+  if [ "$server" = "$head_bin" ]; then
+    start_with_settings listener \
+      PATH="$PATH" \
+      TMPDIR="$dir/tmp" \
+      DISPATCH_E2E_LISTENER_BIN="$work/bin/listener" \
+      DISPATCH_E2E_NATS_URLS="$stack_nats_url" \
+      DISPATCH_E2E_GITHUB_WEBHOOK_SECRET="$webhook_secret" \
+      -- bash "$root/packages/dispatch/e2e/run-github-listener.sh"
+    await_start listener "$listener_pid" 60 "the listener to report its address" \
+      grep -qE '"msg":"envoy-listener listening".*"addr":"127\.0\.0\.1:[0-9]+"' "$dir/logs/listener.log"
+    listener_address=$(grep -m1 -oE '"addr":"127\.0\.0\.1:[0-9]+"' "$dir/logs/listener.log")
+    listener_address=${listener_address#'"addr":"'}
+    stack_listener_url=http://${listener_address%'"'}
+    await_start listener "$listener_pid" 60 "the listener's /healthz to report it healthy" \
+      bash -c 'curl -fsS --max-time 2 "$1/healthz" | grep -qF "\"status\":\"healthy\""' _ "$stack_listener_url"
+  fi
   settings=(
     PATH="$PATH"
     TMPDIR="$dir/tmp"
@@ -445,6 +470,7 @@ driver_db=''
 driver() {
   RESULTS_MANY_HEADS_AGENT_TOKEN=$agent_token \
     RESULTS_MANY_HEADS_DATABASE_URL=$driver_db \
+    RESULTS_MANY_HEADS_WEBHOOK_SECRET=$webhook_secret \
     RESULTS_MANY_HEADS_WORK=$work \
     RESULTS_MANY_HEADS_EVIDENCE=$evidence_root \
     bun "$root/scripts/e2e/results-many-heads.ts" "$@"

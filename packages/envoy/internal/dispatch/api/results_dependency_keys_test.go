@@ -36,7 +36,6 @@ const (
 	onBranchRow      = "a commit on a branch"
 	holdsRow         = "a merge a commit holds"
 	defaultBranchRow = "the repository's default branch"
-	checkRunsRow     = "a head's check runs"
 	installationRow  = "the installation lookup"
 	grantRow         = "the installation's grant"
 	tokenRow         = "the installation's token"
@@ -101,11 +100,6 @@ var dependencyKeys = []dependencyRow{
 		key: func(r *http.Request) string { return repositoryKey(standInRepo(r)) },
 	},
 	{
-		name: checkRunsRow, route: parityCheckRuns,
-		pages: ciCheckRunPages, attempts: 1,
-		key: func(r *http.Request) string { return checkRunsKey(standInRepo(r), r.PathValue("sha")) },
-	},
-	{
 		name: installationRow, route: parityInstallation,
 		pages: 1, attempts: 1,
 		key: func(r *http.Request) string { return installationKey(standInRepo(r)) },
@@ -140,10 +134,6 @@ func historyKeyOf(repo, base, head string) string {
 
 func repositoryKey(repo string) string {
 	return "the repository " + repo
-}
-
-func checkRunsKey(repo, sha string) string {
-	return "the check runs of " + repo + " at " + sha
 }
 
 func installationKey(repo string) string {
@@ -209,6 +199,7 @@ func TestOneResultsReadAsksGitHubEachKeyOnce(t *testing.T) {
 				t.Errorf("the read asked GitHub for %s in %v, want one fetch of two requests: a 502 and its retry",
 					pullsKey(parityRepo, keyedUnheaded), counted)
 			}
+			requireNoCIReadOfGitHub(t, fixture.github.counter, "the read by "+caller.who)
 		})
 	}
 	for _, fixture := range []struct {
@@ -348,13 +339,12 @@ func dependencyRowNamed(name string) *dependencyRow {
 }
 
 type keyedGitHub struct {
-	url       string
+	counter   *githubtest.Counter
 	mu        sync.Mutex
 	pulls     map[string]string
 	merged    map[string]linkedMerge
 	histories map[string]keyedHistory
 	carries   map[string]bool
-	runs      map[string][]map[string]any
 	faults    map[string][]int
 	lapsing   bool
 	refusals  int
@@ -394,7 +384,7 @@ func newKeyedGitHub(t *testing.T, lapsing bool) *keyedGitHub {
 	t.Helper()
 	g := &keyedGitHub{
 		pulls: map[string]string{}, merged: map[string]linkedMerge{}, histories: map[string]keyedHistory{}, carries: map[string]bool{},
-		runs: map[string][]map[string]any{}, faults: map[string][]int{}, lapsing: lapsing,
+		faults: map[string][]int{}, lapsing: lapsing,
 	}
 	mux, heads := http.NewServeMux(), &pullHeads{}
 	g.route(mux, parityInstallation, func(w http.ResponseWriter, _ *http.Request) {
@@ -509,27 +499,13 @@ func newKeyedGitHub(t *testing.T, lapsing bool) *keyedGitHub {
 		}
 		fmt.Fprintf(w, `{"status":%q}`, status)
 	})
-	g.route(mux, parityCheckRuns, func(w http.ResponseWriter, r *http.Request) {
-		g.mu.Lock()
-		runs := g.runs[checkRunsKey(standInRepo(r), r.PathValue("sha"))]
-		g.mu.Unlock()
-		if requestedPage(r) != 1 || runs == nil {
-			runs = []map[string]any{}
-		}
-		body, err := json.Marshal(map[string]any{"total_count": len(runs), "check_runs": runs})
-		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		}
-		_, _ = w.Write(body)
-	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		route := r.Method + " " + r.URL.Path
 		g.keep(standInRequest{route: route, key: route, page: requestedPage(r), status: http.StatusNotFound})
 		w.WriteHeader(http.StatusNotFound)
 		fmt.Fprint(w, `{"message":"Not Found"}`)
 	})
-	g.url = githubtest.Server(t, githubtest.Spec{Handle: heads.recording(mux).ServeHTTP})
+	g.counter = githubtest.NewCounter(t, githubtest.Spec{Handle: heads.recording(mux).ServeHTTP})
 	return g
 }
 
@@ -628,8 +604,6 @@ var keyedTwice = map[string][]string{
 	onBranchRow:      {onBranchKey(parityRepo, "main", keyedOnMain), onBranchKey(parityRepo, "main", keyedOffMain)},
 	holdsRow:         {holdsKey(parityRepo, keyedOnMain, keyedMerge)},
 	defaultBranchRow: {repositoryKey(parityRepo)},
-	checkRunsRow:     {checkRunsKey(parityRepo, keyedHead), checkRunsKey(parityLinkedRepo, keyedLinkedHead)},
-	installationRow:  {installationKey(parityRepo), installationKey(parityLinkedRepo)},
 	tokenRow:         {tokenKey("77")},
 }
 
@@ -644,6 +618,7 @@ var keyedStored = []string{
 type keyedFixture struct {
 	identity *parityPair
 	github   *keyedGitHub
+	record   *ciRecordRig
 	origin   keyedProcess
 	issue    string
 }
@@ -655,7 +630,7 @@ type keyedProcess struct {
 
 func newKeyedFixture(t *testing.T, lapsing bool) *keyedFixture {
 	t.Helper()
-	fixture := &keyedFixture{identity: newParityIdentity(t, fixtureAppPEM(t)), github: newKeyedGitHub(t, lapsing)}
+	fixture := &keyedFixture{identity: newParityIdentity(t, fixtureAppPEM(t)), github: newKeyedGitHub(t, lapsing), record: newCIRecordRig(t)}
 	fixture.origin = fixture.process(t, nil)
 	handler, database := fixture.origin.rig.handler, fixture.origin.rig.database
 	fixture.issue = issueInRepository(t, handler, "KEYS", parityRepo, "Work whose results read GitHub").Key
@@ -673,6 +648,7 @@ func newKeyedFixture(t *testing.T, lapsing bool) *keyedFixture {
 		}
 	}
 	settleAndQuiesce(t, fixture.origin.rig, fixture.origin.documentClock)
+	deliverCIRuns(t, fixture.record, parityRepo, keyedHead, []map[string]any{completedRun(1, ciCheckRun, "success")})
 	github := fixture.github
 	github.mu.Lock()
 	defer github.mu.Unlock()
@@ -692,7 +668,6 @@ func newKeyedFixture(t *testing.T, lapsing bool) *keyedFixture {
 	}
 	github.carries[onBranchKey(parityRepo, "main", keyedOnMain)] = true
 	github.carries[holdsKey(parityRepo, keyedOnMain, keyedMerge)] = true
-	github.runs[checkRunsKey(parityRepo, keyedHead)] = []map[string]any{completedRun(1, ciCheckRun, "success")}
 	return fixture
 }
 
@@ -747,12 +722,16 @@ func newRefreshedPullFixture(t *testing.T, pastTheList bool) *keyedFixture {
 func (f *keyedFixture) process(t *testing.T, database *store.Store) keyedProcess {
 	t.Helper()
 	process := keyedProcess{documentClock: clocktest.New(time.Now())}
-	process.rig = newBrokerTokenRigOn(t, testServerOptions{
+	options := testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: f.identity.appKey},
-		githubAPIBase: f.github.url,
+		githubAPIBase: f.github.counter.URL(),
 		documentClock: process.documentClock,
 		store:         database,
-	})
+	}
+	if database == nil {
+		options.ciRecord = f.record
+	}
+	process.rig = newBrokerTokenRigOn(t, options)
 	process.rig.served.resultsClock = f.identity.clock.now
 	process.rig.broker.Says(parityWriterToken, f.identity.writing)
 	process.rig.broker.Says(parityReadOnlyToken, f.identity.narrowed)
