@@ -132,9 +132,9 @@ theorem inheritedNudgeInstalledThroughRun (r : Runner Original) (boot : Boots r)
     · obtain ⟨k, lower, upper, chosen⟩ := any
       obtain ⟨m, later, before, exit, last⟩ := lastBoundedEdge Exit start (finish-1) ⟨k, lower, by omega, chosen⟩
       have beforeFinal : m < finish := by omega
-      obtain ⟨from, to, draining⟩ := exitStartsDraining r m issue limits (config m) exit
+      obtain ⟨oldMode, targetMode, draining⟩ := exitStartsDraining r m issue limits (config m) exit
       obtain ⟨fence, earlier, epoch, fenced, window, noEarlyExit⟩ :=
-        bootedDrainHasExactFenceOrigin r boot limits config m issue from to draining
+        bootedDrainHasExactFenceOrigin r boot limits config m issue oldMode targetMode draining
       have afterStart : start ≤ fence := by
         apply Classical.byContradiction
         intro beforeStart
@@ -143,15 +143,15 @@ theorem inheritedNudgeInstalledThroughRun (r : Runner Original) (boot : Boots r)
         exact OpaqueModeDrain.Phase.noConfusion (phaseAtStart.symm.trans initialPhase)
       obtain ⟨oldRow, seen, rowEpoch⟩ := R9ADelivery.fenceReadsAlignedRow r (config fence) fenced
       have oldEntry := prior fence (by omega) afterStart
-        ⟨from, oldRow, seen, fenced.1, fenced.2.1.trans rowEpoch.symm⟩
+        ⟨oldMode, oldRow, seen, fenced.1, fenced.2.1.trans rowEpoch.symm⟩
         (fun j lo hi => current j lo (by omega)) (fun j lo hi => unreplaced j lo (by omega))
         (fun j lo hi => pending j lo (by omega)) (fun j lo hi => unwritten j lo (by omega))
       have epochAtExit := (window m earlier (Nat.le_refl _)).2
-      obtain ⟨abort, conclusion⟩ := actualDrainExitConcludes r boot m issue (epoch+1) from to limits (config m)
+      obtain ⟨abort, conclusion⟩ := actualDrainExitConcludes r boot m issue (epoch+1) oldMode targetMode limits (config m)
         (drainExitFromDispatch r m issue exit) exit draining epochAtExit
       let installed := if abort then epoch+2 else epoch+1
       have atInstall := onwardInheritedNudgeInstallationIsExact r boot limits config fence m epoch owed
-        {entry with installed := some epoch} from to abort
+        {entry with installed := some epoch} oldMode targetMode abort
         (by simpa only [fenced.2.1] using oldEntry) rfl fenced earlier noEarlyExit conclusion
         (fun j lo hi => current j (by omega) (by omega)) (fun j lo hi => unreplaced j (by omega) (by omega))
         (fun j lo hi => pending j (by omega) (by omega)) (fun j lo hi => unwritten j (by omega) (by omega))
