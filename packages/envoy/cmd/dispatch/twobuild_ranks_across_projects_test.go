@@ -422,6 +422,20 @@ func rankFirstInversion(t *testing.T, ctx context.Context, builds *twoBuilds, b 
 		return rankAcrossHasOwner(t, ctx, database, pid, store.IssueOwner(b.x), false)
 	})
 	if !rankAcrossHasRankKey(t, ctx, database, olderPID, b.q, true) || !rankAcrossHasOwner(t, ctx, database, olderPID, store.IssueOwner(b.y), true) {
+		rows, err := database.Pool.Query(ctx, `select format('DIAG backend %s%s (%s, %s, state %s, wait %s/%s, transaction %s old): %s; advisory: %s',
+			a.pid, case when a.pid = $1 then ' [the waiter found]' else '' end, a.application_name, a.backend_type, a.state, a.wait_event_type, a.wait_event,
+			now() - a.xact_start, left(regexp_replace(coalesce(a.query, ''), '\s+', ' ', 'g'), 400),
+			(select string_agg(format('%s/%s/%s %s granted=%s', l.classid, l.objid, l.objsubid, l.mode, l.granted), '; ' order by l.granted, l.objid)
+				from pg_locks l where l.pid = a.pid and l.locktype = 'advisory'))
+			from pg_stat_activity a where a.datname = current_database() and a.pid <> pg_backend_pid() order by a.pid`, olderPID)
+		if err == nil {
+			lines, _ := pgx.CollectRows(rows, pgx.RowTo[string])
+			t.Logf("DIAG at the failing check, rank key %q, owners %s=%v %s=%v:\n%s", "issue-rank:"+b.q,
+				b.x, store.IssueOwner(b.x).LockKey(), b.y, store.IssueOwner(b.y).LockKey(), strings.Join(lines, "\n"))
+		} else {
+			t.Logf("DIAG read the backends: %v", err)
+		}
+		t.Logf("DIAG holders of %s and %s: %v", b.x, b.y, rankAcrossOwnerHolders(t, ctx, database, store.IssueOwner(b.x), store.IssueOwner(b.y)))
 		t.Fatalf("the rank-first release's move waits for %s's owner lock without holding %s's rank key and %s's owner lock: it is no release that takes the rank lock first",
 			b.x, b.q, b.y)
 	}
@@ -535,6 +549,7 @@ func TestTwoEqualMovesOfThisBuildWhoseRunsCrossTwoProjectsBothFinish(t *testing.
 	t.Parallel()
 	builds := newRankFirstBuilds(t)
 	failOnDeadlockLogged(t, builds)
+	diagLogBuildErrors(t, builds)
 	current := builds.startNamed(t, false, currentApplication)
 	database, ctx := builds.database, testwait.Context(t)
 	requireNoEarlierRankLockOrder(t, ctx, database, "beside this build alone")
@@ -588,6 +603,7 @@ func TestTheRankFirstReleaseStartedDuringAnEqualMoveFinishesItsMoveAndTheRetryIs
 	builds := newRankFirstBuilds(t)
 	dispatchSlots.reserve(t, 2)
 	failOnDeadlockLogged(t, builds)
+	diagLogBuildErrors(t, builds)
 	current := builds.startNamed(t, false, currentApplication)
 	database, ctx := builds.database, testwait.Context(t)
 	b := seedRankAcrossBoard(t, ctx, database, current)
@@ -652,4 +668,88 @@ func TestTheRankFirstReleaseServingWithALapsedRowFinishesItsMoveAndTheEqualMoveT
 	}
 	requireRankAcrossEvents(t, ctx, database, since, b.keys(), map[string]string{b.y: "", b.moved: "", b.x: b.moved})
 	releaseRankAcrossHolder(t, ctx, registry)
+}
+
+func diagLogBuildErrors(t *testing.T, builds *twoBuilds) {
+	start := time.Now()
+	sampleCtx, stopSampling := context.WithCancel(context.Background())
+	sampled := make(chan []string, 1)
+	go func() {
+		var kept []string
+		last := ""
+		defer func() { sampled <- kept }()
+		tick := time.NewTicker(250 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-sampleCtx.Done():
+				return
+			case <-tick.C:
+			}
+			rows, err := builds.database.Pool.Query(sampleCtx, `select
+				format('%s/%s/%s/%s/%s', a.pid, a.state, a.wait_event_type, a.wait_event, pg_blocking_pids(a.pid)),
+				format('DIAG w %s +%ss pid %s (%s, %s) %s/%s for %s, blocked by %s, transaction %s old: %s',
+					to_char(clock_timestamp(), 'HH24:MI:SS.MS'), round(extract(epoch from clock_timestamp() - $1::timestamptz)::numeric, 2),
+					a.pid, a.application_name, a.state, a.wait_event_type, a.wait_event,
+					date_trunc('milliseconds', clock_timestamp() - a.state_change), pg_blocking_pids(a.pid),
+					date_trunc('milliseconds', clock_timestamp() - a.xact_start), left(regexp_replace(coalesce(a.query, ''), '\s+', ' ', 'g'), 220))
+				from pg_stat_activity a
+				where a.datname = current_database() and a.pid <> pg_backend_pid() and (
+					(a.state = 'active' and a.wait_event_type in ('Lock', 'LWLock', 'IO', 'IPC', 'BufferPin') and clock_timestamp() - a.state_change > interval '300 milliseconds')
+					or a.pid in (select unnest(pg_blocking_pids(b.pid)) from pg_stat_activity b where b.datname = current_database()))
+				order by a.pid`, start)
+			if err != nil {
+				continue
+			}
+			type sample struct{ Key, Line string }
+			got, err := pgx.CollectRows(rows, pgx.RowToStructByPos[sample])
+			if err != nil {
+				continue
+			}
+			keys := make([]string, len(got))
+			for i, s := range got {
+				keys[i] = s.Key
+			}
+			if key := strings.Join(keys, ";"); key != last {
+				last = key
+				if len(got) == 0 {
+					kept = append(kept, fmt.Sprintf("DIAG w +%.2fs no waits", time.Since(start).Seconds()))
+				}
+				for _, s := range got {
+					if len(kept) < 400 {
+						kept = append(kept, s.Line)
+					}
+				}
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		for _, p := range []*dispatchProcess{builds.previous(), builds.current()} {
+			if p == nil {
+				continue
+			}
+			n := 0
+			for line := range strings.Lines(p.Output.String()) {
+				if n < 80 && (strings.Contains(line, "level=ERROR") || strings.Contains(line, "status=500") || strings.Contains(line, "panic") || strings.Contains(line, "SQLSTATE")) {
+					t.Logf("DIAG %s: %s", builds.buildName(p), strings.TrimSpace(line))
+					n++
+				}
+			}
+		}
+	})
+	t.Cleanup(func() {
+		stopSampling()
+		kept := <-sampled
+		elapsed := time.Since(start).Round(time.Millisecond)
+		if !t.Failed() && elapsed < 15*time.Second {
+			return
+		}
+		t.Logf("DIAG waits sampled over %s, %d lines:\n%s", elapsed, len(kept), strings.Join(kept, "\n"))
+		if !t.Failed() {
+			t.Errorf("DIAG slow run: %s", elapsed)
+		}
+	})
 }
