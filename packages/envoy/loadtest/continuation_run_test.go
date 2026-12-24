@@ -706,36 +706,13 @@ grant insert on index_builds to copy_probe;`)
 		return missing
 	}
 
-	t.Run("the write phases' capability list names each one a login lacks", func(t *testing.T) {
-		for _, tc := range []struct{ name, deny, restore string }{
-			{"CHECKPOINT", "revoke pg_checkpoint from copy_probe", "grant pg_checkpoint to copy_probe"},
-			{"physical replication slot (superuser or REPLICATION)", "alter role copy_probe noreplication", "alter role copy_probe replication"},
-			{"EXECUTE on pg_create_physical_replication_slot(name, boolean, boolean) of pg_catalog", "revoke execute on function pg_catalog.pg_create_physical_replication_slot(name, boolean, boolean) from copy_probe", "grant execute on function pg_catalog.pg_create_physical_replication_slot(name, boolean, boolean) to copy_probe"},
-			{"writable primary database", "alter role copy_probe set default_transaction_read_only = on", "alter role copy_probe reset default_transaction_read_only"},
-			{"ownership of public.issues", "alter table issues owner to postgres; grant select on issues to copy_probe", "alter table issues owner to copy_probe"},
-			{"ownership of public.issue_list_times", "alter table issue_list_times owner to postgres; grant select, insert, update on issue_list_times to copy_probe", "alter table issue_list_times owner to copy_probe"},
-			{"SELECT on public.events", "revoke select on events from copy_probe", "grant select on events to copy_probe"},
-			{"INSERT on public.issue_list_times", "revoke insert on issue_list_times from copy_probe", "grant insert on issue_list_times to copy_probe"},
-			{"UPDATE on public.issue_list_times", "revoke update on issue_list_times from copy_probe", "grant update on issue_list_times to copy_probe"},
-			{"pg_read_all_stats", "revoke pg_read_all_stats from copy_probe", "grant pg_read_all_stats to copy_probe"},
-			{"EXECUTE on pg_current_wal_lsn() of pg_catalog", "revoke execute on function pg_catalog.pg_current_wal_lsn() from copy_probe", "grant execute on function pg_catalog.pg_current_wal_lsn() to copy_probe"},
-			{"EXECUTE on pg_stat_force_next_flush() of pg_catalog", "revoke execute on function pg_catalog.pg_stat_force_next_flush() from copy_probe", "grant execute on function pg_catalog.pg_stat_force_next_flush() to copy_probe"},
-			{"EXECUTE on pg_stat_clear_snapshot() of pg_catalog", "revoke execute on function pg_catalog.pg_stat_clear_snapshot() from copy_probe", "grant execute on function pg_catalog.pg_stat_clear_snapshot() to copy_probe"},
-			{"EXECUTE on pg_get_wal_records_info(pg_lsn, pg_lsn) of pg_walinspect", "revoke execute on function walinspect.pg_get_wal_records_info(pg_lsn, pg_lsn) from copy_probe", "grant execute on function walinspect.pg_get_wal_records_info(pg_lsn, pg_lsn) to copy_probe"},
-			{"EXECUTE on pg_get_wal_block_info(pg_lsn, pg_lsn, boolean) of pg_walinspect", "revoke execute on function walinspect.pg_get_wal_block_info(pg_lsn, pg_lsn, boolean) from copy_probe", "grant execute on function walinspect.pg_get_wal_block_info(pg_lsn, pg_lsn, boolean) to copy_probe"},
-			{"USAGE on the pg_walinspect schema", "revoke usage on schema walinspect from copy_probe", "grant usage on schema walinspect to copy_probe"},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				execute(tc.deny)
-				missing := missingCapabilities(t, probe.String())
-				execute(tc.restore)
-				if len(missing) != 1 || !strings.Contains(missing[0], tc.name) {
-					t.Fatalf("the list named %q for a login that lacks %s alone", missing, tc.name)
-				}
-			})
+	t.Run("the write phases' capability list names a login that is not a superuser and nothing a superuser holds", func(t *testing.T) {
+		if missing := missingCapabilities(t, dsn); len(missing) != 0 {
+			t.Fatalf("the list named %q for a superuser on a server that meets every need", missing)
 		}
-		if missing := missingCapabilities(t, probe.String()); len(missing) != 0 {
-			t.Fatalf("the list named %q for a login that holds every capability", missing)
+		want := []string{"superuser login (the write phases run as the database's superuser)"}
+		if missing := missingCapabilities(t, probe.String()); !slices.Equal(missing, want) {
+			t.Fatalf("the list named %q for a login that holds every right but is no superuser, want %q", missing, want)
 		}
 	})
 
@@ -766,16 +743,12 @@ grant execute on function walinspect.pg_get_wal_records_info(pg_lsn, pg_lsn),
 		if err != nil {
 			t.Fatalf("a superuser on a copy that has no issue_list_times or pg_walinspect yet: %v\n%s", err, out)
 		}
-		for _, want := range []string{"ownership of public.issue_list_times", "SELECT on public.issue_list_times", "INSERT on public.issue_list_times", "UPDATE on public.issue_list_times", "USAGE on the pg_walinspect schema", "EXECUTE on pg_get_wal_block_info(pg_lsn, pg_lsn, boolean) of pg_walinspect"} {
-			if !slices.Contains(strict, want) {
-				t.Errorf("after the boot, the list named %q on a database without issue_list_times or pg_walinspect, want %q among them", strict, want)
-			}
+		walinspectNeeds := []string{"pg_get_wal_block_info(pg_lsn, pg_lsn, boolean) of pg_walinspect", "pg_get_wal_records_info(pg_lsn, pg_lsn) of pg_walinspect"}
+		if got := slices.Sorted(slices.Values(strict)); !slices.Equal(got, walinspectNeeds) {
+			t.Errorf("after the boot, the list named %q for a superuser on a database without pg_walinspect, want its functions alone, %q", got, walinspectNeeds)
 		}
-		// pg_walinspect is no trusted extension, so CREATE in public lets a login make the tables a
-		// migration makes, but not the extension.
-		walinspectNeeds := []string{"EXECUTE on pg_get_wal_block_info(pg_lsn, pg_lsn, boolean) of pg_walinspect", "EXECUTE on pg_get_wal_records_info(pg_lsn, pg_lsn) of pg_walinspect", "USAGE on the pg_walinspect schema"}
-		if got := slices.Sorted(slices.Values(probeBeforeBoot)); !slices.Equal(got, walinspectNeeds) {
-			t.Errorf("before the boot, the list named %q for a login that may create in public but is no superuser, want pg_walinspect's needs alone, %q", got, walinspectNeeds)
+		if want := []string{"superuser login (the write phases run as the database's superuser)"}; !slices.Equal(probeBeforeBoot, want) {
+			t.Errorf("before the boot, the list named %q for a login that is no superuser, want %q", probeBeforeBoot, want)
 		}
 		execute(`alter role postgres set default_transaction_read_only = on`)
 		out, err, _ = runContinuationShell(t, bin, dsn, `copy_preflight "$pgfile"`)
@@ -792,7 +765,7 @@ grant execute on function walinspect.pg_get_wal_records_info(pg_lsn, pg_lsn),
 		execute(`drop extension pg_walinspect; create extension pg_walinspect schema walinspect;
 grant execute on function walinspect.pg_get_wal_records_info(pg_lsn, pg_lsn),
   walinspect.pg_get_wal_block_info(pg_lsn, pg_lsn, boolean) to copy_probe`)
-		want := "copy is missing capability: EXECUTE on pg_get_wal_block_info(pg_lsn, pg_lsn, boolean) of pg_walinspect"
+		want := "copy is missing capability: pg_get_wal_block_info(pg_lsn, pg_lsn, boolean) of pg_walinspect"
 		if err == nil || !strings.Contains(out, want) || strings.Count(out, "copy is missing capability") != 1 {
 			t.Fatalf("a superuser on a copy whose pg_walinspect is version 1.0: err=%v output=%q, want the one refusal %q", err, out, want)
 		}

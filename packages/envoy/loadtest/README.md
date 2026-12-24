@@ -5043,8 +5043,8 @@ script's header describes in full:
   For a superuser it names each need the server does not meet, the write phases' from
   `continuation-writes-capabilities.sql`, which `loadgen continuation-writes` checks again after
   the boot, and the copy's own (`ALTER SYSTEM` enabled, PostgreSQL 18's completed-checkpoint
-  count, `pg_walinspect` available); a table or extension the head's migrations or the write
-  phases create counts as held before the boot. A refusal ends the run without a verdict; no phase
+  count, `pg_walinspect` available); a missing `pg_walinspect`, which the write phases create,
+  counts as held before the boot. A refusal ends the run without a verdict; no phase
   is skipped and no grant is made.
   Dispatch's boot runs the head's migrations there, with the stack's listener as `ENVOY_URL`,
   so `route_status=no_holder` reads its roster; no seed.
@@ -5349,16 +5349,17 @@ db="pgcap_$(date +%s)" && createdb -h 127.0.0.1 -p 5433 -U legion_test "$db" &&
   dropdb -h 127.0.0.1 -p 5433 -U legion_test "$db"
 ```
 
-The write phases check the capabilities `continuation-writes-capabilities.sql` names before
-changing the database: the tables, roles and server settings they need, and each function their
-statements call, those behind the system views they read and the operators they apply included,
-by the name and argument types PostgreSQL resolves the call to, in `pg_catalog` or in the schema
-that holds `pg_walinspect`, so an installed `pg_walinspect` that lacks one (version 1.0 has no
-`pg_get_wal_block_info`) is refused by that function's name. `loadgen continuation-writes` sets
-`continuation.preflight` on its own session, so the credits that `copy_preflight` gives what the
-boot creates count for nothing after it, whatever a role, database or URL option sets.
-`TestContinuationWritesCapabilitiesNameEachFunctionItsStatementsCall` holds the list to the
-functions the statements' rewritten trees name.
+The write phases run as the database's superuser on PostgreSQL 18 or later, and check before
+changing the database what `continuation-writes-capabilities.sql` names: a superuser login,
+PostgreSQL 18, whose `pg_catalog` holds every built-in function they call, the server settings
+they need, and each function outside `pg_catalog` their statements call, by the name and argument
+types PostgreSQL resolves the call to, in the schema that holds its extension, so an installed
+`pg_walinspect` that lacks one (version 1.0 has no `pg_get_wal_block_info`) is refused by that
+function's name. `loadgen continuation-writes` sets `continuation.preflight` on its own session,
+so the credit that `copy_preflight` gives a `pg_walinspect` the boot creates counts for nothing
+after it, whatever a role, database or URL option sets.
+`TestContinuationWritesCapabilitiesNameEachFunctionOutsidePgCatalogItsStatementsCall` holds the
+list to the functions outside `pg_catalog` that the statements' rewritten trees name.
 A temporary physical replication slot belongs to the measurement connection, so closing that
 session releases retained WAL even if the process cannot run cleanup.
 TERM and INT cancel measurements; cleanup uses fresh connections under a 25-second total bound.

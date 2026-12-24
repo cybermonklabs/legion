@@ -20,8 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// writesFunction is a function as continuation-writes-capabilities.sql lists it: pg_catalog's, or
-// the named extension's in whatever schema holds it, by its name and argument types.
+// writesFunction is a function as continuation-writes-capabilities.sql lists it: the named
+// extension's, in whatever schema holds it, by its name and argument types.
 type writesFunction struct{ source, name, arguments string }
 
 func (f writesFunction) String() string {
@@ -29,20 +29,21 @@ func (f writesFunction) String() string {
 }
 
 var (
-	writesListedFunction = regexp.MustCompile(`\('(pg_catalog|pg_walinspect)', '([a-z_0-9]+)', '([^']*)'\)`)
+	writesListedFunction = regexp.MustCompile(`\('([a-z_0-9]+)', '([a-z_0-9]+)', '([^']*)'\)`)
 	writesCalledFunction = regexp.MustCompile(`:(?:funcid|aggfnoid|winfnoid|opfuncid) (\d+)`)
 	writesFormatVerb     = regexp.MustCompile(`%(?:\[\d+\])?[a-z]`)
 	writesInspectVerb    = regexp.MustCompile(`%(?:\[1\])?s\.pg_get_wal_`)
 	writesQueryWords     = []string{"select", "with", "insert", "update", "delete", "values"}
 )
 
-// TestContinuationWritesCapabilitiesNameEachFunctionItsStatementsCall holds the capability list
-// to the write phases' statements: each function a statement calls, as PostgreSQL resolves it in
-// the statement's rewritten tree (debug_print_rewritten), which holds each view the statement
-// reads by its own query and each operator by its function (:opfuncid), is a row of the list's
-// functions, and the list names no other, so the check before any change, and copy_preflight's
-// before a copy's boot, refuse a server that lacks one or a login that may not execute it.
-func TestContinuationWritesCapabilitiesNameEachFunctionItsStatementsCall(t *testing.T) {
+// TestContinuationWritesCapabilitiesNameEachFunctionOutsidePgCatalogItsStatementsCall holds the
+// capability list to the write phases' statements: each function outside pg_catalog that a
+// statement calls, as PostgreSQL resolves it in the statement's rewritten tree
+// (debug_print_rewritten), which holds each view the statement reads by its own query and each
+// operator by its function (:opfuncid), is a row of the list's functions, and the list names no
+// other, so the check before any change, and copy_preflight's before a copy's boot, refuse a
+// server that lacks one. The list's PostgreSQL 18 requirement stands for pg_catalog's.
+func TestContinuationWritesCapabilitiesNameEachFunctionOutsidePgCatalogItsStatementsCall(t *testing.T) {
 	t.Parallel()
 	statements := writesSentStatements(t)
 	db := storetest.Open(t)
@@ -98,7 +99,7 @@ func TestContinuationWritesCapabilitiesNameEachFunctionItsStatementsCall(t *test
   from pg_proc p join pg_namespace n on n.oid = p.pronamespace
   left join pg_depend d on d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e'
   left join pg_extension e on e.oid = d.refobjid
- where p.oid = any($1::oid[])`, oids)
+ where p.oid = any($1::oid[]) and n.nspname <> 'pg_catalog'`, oids)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -114,7 +115,7 @@ func TestContinuationWritesCapabilitiesNameEachFunctionItsStatementsCall(t *test
 		}
 	}
 	if len(called) == 0 {
-		t.Fatalf("the rewritten trees of %d statements named no function: debug_print_rewritten no longer writes :funcid", len(statements))
+		t.Fatalf("the rewritten trees of %d statements named no function outside pg_catalog: debug_print_rewritten no longer writes :funcid, or no statement reads pg_walinspect", len(statements))
 	}
 	listed := map[writesFunction]bool{}
 	for _, m := range writesListedFunction.FindAllStringSubmatch(writesCapabilitiesStatement, -1) {
@@ -141,13 +142,11 @@ func writesFirstLine(text string) string {
 	return line
 }
 
-// writesFillVerbs gives a statement's format verbs the values the write phases give them: the
-// schema that holds pg_walinspect before a function of it, and pg_stat_checkpointer as the
-// checkpoint counters a snapshot reads.
+// writesFillVerbs gives a statement's format verbs the value the write phases give them: the
+// schema that holds pg_walinspect before a function of it.
 func writesFillVerbs(t *testing.T, statement, schema string) string {
 	t.Helper()
 	text := writesInspectVerb.ReplaceAllLiteralString(statement, schema+".pg_get_wal_")
-	text = strings.ReplaceAll(text, "from %s c", "from pg_catalog.pg_stat_checkpointer c")
 	if verb := writesFormatVerb.FindString(text); verb != "" {
 		t.Fatalf("a statement of the write phases holds a format verb %s whose value this test does not know:\n%s", verb, statement)
 	}

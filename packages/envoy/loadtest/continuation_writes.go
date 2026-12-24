@@ -77,8 +77,8 @@ var writesTables = []string{"issues", "issue_list_times", "events"}
 var writesTableFields = [8]string{"n_tup_ins", "n_tup_upd", "n_tup_hot_upd", "n_tup_del",
 	"vacuum_count", "autovacuum_count", "analyze_count", "autoanalyze_count"}
 
-// pg_stat_checkpointer's counters, and pg_stat_bgwriter's before PostgreSQL 17.
-var writesCheckpointFields = []string{"num_timed", "num_requested", "num_done", "checkpoints_timed", "checkpoints_req"}
+// pg_stat_checkpointer's counters.
+var writesCheckpointFields = []string{"num_timed", "num_requested", "num_done"}
 
 var (
 	writesKeyIndex     = regexp.MustCompile(`USING btree \(key\)$`)
@@ -99,7 +99,6 @@ select json_build_object(
   'wal_compression', current_setting('wal_compression'),
   'checkpoint_timeout', current_setting('checkpoint_timeout'),
   'max_wal_size', current_setting('max_wal_size'),
-  'has_checkpointer', to_regclass('pg_catalog.pg_stat_checkpointer') is not null,
   'side_name', to_regclass('public.issue_list_times')::text,
   'side', (select json_build_object('kind', relkind, 'persistence', relpersistence, 'reloptions', reloptions, 'oid', oid)
              from pg_class where oid = to_regclass('public.issue_list_times')),
@@ -124,7 +123,7 @@ select json_build_object(
   'lsn', pg_current_wal_lsn()::text,
   'wal', (select to_jsonb(w) from pg_stat_wal w),
   'database_stats_reset', (select stats_reset from pg_stat_database where datname = current_database()),
-  'checkpoints', (select to_jsonb(c) from %s c),
+  'checkpoints', (select to_jsonb(c) from pg_catalog.pg_stat_checkpointer c),
   'tables', (select json_object_agg(c.relname, to_jsonb(s))
                from pg_stat_user_tables s join pg_class c on c.oid = s.relid
               where s.relid in ('public.issues'::regclass, 'public.issue_list_times'::regclass, 'public.events'::regclass)))`
@@ -560,7 +559,6 @@ type writesMeta struct {
 	LCCollate         string            `json:"lc_collate"`
 	LocaleProvider    string            `json:"locale_provider"`
 	LCCtype           string            `json:"lc_ctype"`
-	HasCheckpointer   bool              `json:"has_checkpointer"`
 	SideName          string            `json:"side_name"`
 	Side              *writesMetaSide   `json:"side"`
 	SideColumns       []writesColumn    `json:"side_columns"`
@@ -751,7 +749,6 @@ type continuationWrites struct {
 	originalAutovacuum *string
 	inspectSchema      string
 	sideName           string
-	checkpointView     string
 
 	pick        kindsPick
 	closePool   []string
@@ -777,7 +774,7 @@ type continuationWrites struct {
 func runContinuationWrites(args []string) error {
 	fs := flag.NewFlagSet("continuation-writes", flag.ExitOnError)
 	base := fs.String("url", "", "Dispatch's base URL on this machine's loopback, written to as person-0 (X-Dispatch-User)")
-	pgFile := fs.String("pg-file", "", "file holding the postgres:// URL of the database Dispatch serves, as a role that may alter issues and issue_list_times, run CHECKPOINT, make a replication slot and execute pg_walinspect's functions")
+	pgFile := fs.String("pg-file", "", "file holding the postgres:// URL of the database Dispatch serves, as its superuser, on PostgreSQL 18 or later")
 	project := fs.String("project", "", "the project whose issues the writes go to and in which they create issues: the largest, whose list the cost run timed")
 	out := fs.String("out", "", "an empty directory, made where missing, for summary.json, report.md, http.jsonl, snapshots.jsonl, sequence.jsonl, sql.jsonl, meta.json and each window's <phase>-wal.json")
 	count := fs.Int("count", 1000, "the measured writes of each kind in each of its three phases")
@@ -1148,10 +1145,6 @@ func (w *continuationWrites) setup(ctx context.Context) error {
 	}
 	fmt.Printf("continuation-writes: preflight: PostgreSQL %s, %s; checkpoint_timeout %s, max_wal_size %s\n", meta.ServerVersion, meta.LCCollate, meta.CheckpointTimeout, meta.MaxWALSize)
 	w.sideName, w.inspectSchema = meta.SideName, meta.Walinspect.Schema
-	w.checkpointView = "pg_catalog.pg_stat_bgwriter"
-	if meta.HasCheckpointer {
-		w.checkpointView = "pg_catalog.pg_stat_checkpointer"
-	}
 	if v, ok := meta.Side.options()["autovacuum_enabled"]; ok {
 		w.originalAutovacuum = &v
 	}
@@ -1206,7 +1199,7 @@ func (w *continuationWrites) snapshot(ctx context.Context, label string) (*write
 		}
 	}
 	s := &writesSnapshot{}
-	if err := w.sqlJSON(ctx, label, fmt.Sprintf(writesSnapshotStatement, w.checkpointView), s); err != nil {
+	if err := w.sqlJSON(ctx, label, writesSnapshotStatement, s); err != nil {
 		return nil, err
 	}
 	s.Label = label

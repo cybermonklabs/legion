@@ -942,8 +942,8 @@ PY
 # read-only transaction: a login that is no superuser is refused by that name alone, since copy mode
 # runs as the copy pod's POSTGRES_USER; a superuser's run is refused naming each need the server
 # does not meet, the write phases' (continuation-writes-capabilities.sql of the tree, which loadgen
-# continuation-writes checks again after the boot, here with the tables the head's migrations create
-# counted as held) and the copy's own.
+# continuation-writes checks again after the boot, here with a missing pg_walinspect, which the
+# write phases create, counted as held) and the copy's own.
 copy_preflight() {
   local pgfile=$1 missing capability writes=$src/packages/envoy/loadtest/continuation-writes-capabilities.sql
   [ -f "$writes" ] || fail "the tree at $head_commit holds no $writes; no copy change was attempted"

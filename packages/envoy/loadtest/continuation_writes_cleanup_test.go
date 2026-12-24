@@ -192,11 +192,15 @@ func TestContinuationWritesCancelledSQLRestoresOriginalAutovacuum(t *testing.T) 
 	}
 }
 
-func TestContinuationWritesSlotCapabilityRefusedBeforeSideChanges(t *testing.T) {
+// TestContinuationWritesRefusesALoginThatIsNotASuperuserBeforeAnyChange holds that the write
+// phases run as a superuser alone: a login that owns the tables and holds replication, the
+// checkpoint and statistics roles and every function the phases call, but is no superuser, is
+// refused by that name before the slot, the side table's settings or a trigger change.
+func TestContinuationWritesRefusesALoginThatIsNotASuperuserBeforeAnyChange(t *testing.T) {
 	w, admin := writesCleanupDatabase(t)
 	writesTestExec(t, admin, "create extension if not exists pg_walinspect")
 	role := pgx.Identifier{w.slot}.Sanitize()
-	writesTestExec(t, admin, "create role "+role+" nologin noreplication")
+	writesTestExec(t, admin, "create role "+role+" nologin replication")
 	t.Cleanup(func() {
 		writesTestExec(t, admin, "reassign owned by "+role+" to current_user; drop owned by "+role+"; drop role "+role)
 	})
@@ -206,8 +210,8 @@ func TestContinuationWritesSlotCapabilityRefusedBeforeSideChanges(t *testing.T) 
 	before := writesSideOptions(t, admin)
 	writesTestExec(t, w.conn, "set role "+role)
 	err := w.setup(testwait.Context(t))
-	if err == nil || !strings.Contains(err.Error(), "physical replication slot") {
-		t.Fatalf("a table owner without replication capability: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "superuser login") {
+		t.Fatalf("a login that holds every right but is no superuser: %v, want its refusal by that name", err)
 	}
 	if after := writesSideOptions(t, admin); !reflect.DeepEqual(before, after) {
 		t.Errorf("denied setup changed side-table options from %v to %v", before, after)
@@ -241,9 +245,9 @@ func TestContinuationWritesRefusesAMissingPgWalinspectUnderAnInheritedBeforeBoot
 	parsed.RawQuery = strings.ReplaceAll(query.Encode(), "+", "%20")
 	w.dsn = parsed.String()
 	err = w.run(testwait.Context(t))
-	want := "EXECUTE on pg_get_wal_block_info(pg_lsn, pg_lsn, boolean) of pg_walinspect"
-	if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "USAGE on the pg_walinspect schema") {
-		t.Fatalf("a session that arrives with continuation.preflight=before-boot on a database without pg_walinspect: %v, want its refusal naming %q and the schema's USAGE", err, want)
+	want := []string{"pg_get_wal_block_info(pg_lsn, pg_lsn, boolean) of pg_walinspect", "pg_get_wal_records_info(pg_lsn, pg_lsn) of pg_walinspect"}
+	if err == nil || !strings.Contains(err.Error(), want[0]) || !strings.Contains(err.Error(), want[1]) {
+		t.Fatalf("a session that arrives with continuation.preflight=before-boot on a database without pg_walinspect: %v, want its refusal naming %q", err, want)
 	}
 	var summary writesSummary
 	raw, err := os.ReadFile(filepath.Join(w.out, "summary.json"))
@@ -253,7 +257,7 @@ func TestContinuationWritesRefusesAMissingPgWalinspectUnderAnInheritedBeforeBoot
 	if err := json.Unmarshal(raw, &summary); err != nil {
 		t.Fatal(err)
 	}
-	if summary.Status != "failed" || !strings.Contains(summary.Error, want) {
+	if summary.Status != "failed" || !strings.Contains(summary.Error, want[0]) {
 		t.Errorf("the failure record holds status %q and error %q, want failed and the refusal", summary.Status, summary.Error)
 	}
 	sequence, err := os.ReadFile(filepath.Join(w.out, "sequence.jsonl"))
