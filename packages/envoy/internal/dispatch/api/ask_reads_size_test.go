@@ -237,7 +237,7 @@ func (b *readSize) askCountsAndParts(call askSizeCall, ids []string) {
 		b.t.Fatal(err)
 	}
 	refs.QueueAskPartRows(&batch, ids)
-	read := slices.DeleteFunc(slices.Clone(batch.QueuedQueries), func(q *pgx.QueuedQuery) bool { return len(q.Arguments) == 0 })
+	read := slices.DeleteFunc(slices.Clone(batch.QueuedQueries), func(q *pgx.QueuedQuery) bool { return statementBoundName(q.SQL) != "" })
 	for i, name := range []string{"refs.QueueAskBacklinkCounts", "refs.AskPartRowsStatement"} {
 		q := read[i]
 		b.stage(call, name, q.SQL, q.Arguments...)

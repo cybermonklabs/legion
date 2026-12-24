@@ -88,26 +88,15 @@ type referenceLoadCapture struct {
 }
 
 func (c *referenceLoadCapture) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
-	if c.edgeQueryer != nil {
-		q := c.edgeQueryer
-		c.edgeQueryer = nil
-		return q.SendBatch(ctx, batch)
-	}
-	return c.SendBatchInOneTrip(ctx, batch)
+	return c.edgeQueryer.SendBatch(ctx, batch)
 }
 
-func (c *referenceLoadCapture) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	if c.edgeQueryer != nil {
-		q := c.edgeQueryer
-		c.edgeQueryer = nil
-		return q.Query(ctx, sql, args...)
-	}
-	c.loads = append(c.loads, benchtime.Statement{SQL: sql, Args: dismissedScaleArgs(args)})
-	return emptyRows{}, nil
+func (*referenceLoadCapture) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	panic("the inbound edge read uses SendBatch and its loaders SendBatchInOneTrip")
 }
 
 func (*referenceLoadCapture) QueryRow(context.Context, string, ...any) pgx.Row {
-	panic("the inbound edge read and its loaders use Query")
+	panic("the inbound edge read uses SendBatch and its loaders SendBatchInOneTrip")
 }
 
 func (c *referenceLoadCapture) SendBatchInOneTrip(_ context.Context, batch *pgx.Batch) pgx.BatchResults {

@@ -91,7 +91,7 @@ func (r roundTripRoute) target(c threadCorpus) string {
 var sightGateStages = []readStage{{"access.VisibleProjectsSQL"}}
 
 var (
-	askCountsStage         = readStage{"store.SaveStatementTimeout", "refs.backlinkCountStatementTimeout", "refs.QueueAskBacklinkCounts", "store.RestoreStatementTimeout", "refs.AskPartRowsStatement"}
+	askCountsStage         = readStage{"store.SaveStatementTimeout", "store.StatementTimeoutConfig", "refs.QueueAskBacklinkCounts", "store.RestoreStatementTimeout", "refs.AskPartRowsStatement"}
 	askDetailsStage        = slices.Concat(readStage{"openedEventIDsStatement"}, askCountsStage)
 	askListDetailsStage    = slices.Concat(askDetailsStage, readStage{"inboxsql.AskRewrites"})
 	singleAskThreadStage   = readStage{"replyChainQuery(ask_id)", "askEditsAndRewriteStatement", "askAnswersStatement", "asks.FollowersQuery", "inboxsql.AskReaches"}
@@ -318,11 +318,13 @@ func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 		if err := refs.QueueAskBacklinkCounts(t.Context(), &batch, model.Actor{}, ids, nil); err != nil {
 			t.Fatal(err)
 		}
-		queued := batch.QueuedQueries[from:]
-		add("store.SaveStatementTimeout", queued[0].SQL)
-		add("refs.backlinkCountStatementTimeout", queued[1].SQL)
-		add("refs.QueueAskBacklinkCounts", queued[2].SQL)
-		add("store.RestoreStatementTimeout", queued[3].SQL)
+		for _, queued := range batch.QueuedQueries[from:] {
+			if bound := statementBoundName(queued.SQL); bound != "" {
+				add(bound, queued.SQL)
+			} else {
+				add("refs.QueueAskBacklinkCounts", queued.SQL)
+			}
+		}
 	}
 	probe := new(statementProbe)
 	_, _, _ = refs.Node(t.Context(), probe, model.Actor{}, "comment", missingReadID, false)
@@ -404,7 +406,7 @@ func (r readWireRig) request(t *testing.T, target string, trees bool) (*httptest
 		if len(trip.Statements) == 1 && trip.Statements[0].SQL == storetest.PoolPing {
 			continue
 		}
-		if len(trip.Statements) == 1 && trip.Statements[0].ConnectionFirst && trip.Statements[0].SQL == store.RecordDefaultStatementTimeoutQuery {
+		if len(trip.Statements) == 1 && trip.Statements[0].ConnectHook() {
 			continue
 		}
 		exchanges = append(exchanges, trip)
@@ -559,7 +561,7 @@ func (r roundTripRoute) atCut() (status int, code string, stages []readStage) {
 	for i, stage := range r.stages {
 		for _, statement := range stage {
 			switch statement {
-			case "store.SaveStatementTimeout", "refs.backlinkCountStatementTimeout", "refs.QueueAskBacklinkCounts",
+			case "store.SaveStatementTimeout", "store.StatementTimeoutConfig", "refs.QueueAskBacklinkCounts",
 				"store.RestoreStatementTimeout", "refs.AskPartRowsStatement", "inboxsql.AskRewrites":
 				continue
 			case "askEditsAndRewriteStatement":
@@ -906,4 +908,18 @@ func requireInboxDeliveryIDs(t *testing.T, trips []storetest.RoundTrip, names ma
 	if count != 1 {
 		t.Errorf("Inbox read sent %d deliveries statements, want 1", count)
 	}
+}
+
+var statementTimeoutConfigPrefix = strings.TrimSuffix(store.StatementTimeoutConfig(time.Millisecond), "1', true)")
+
+func statementBoundName(sql string) string {
+	switch {
+	case sql == store.SaveStatementTimeout:
+		return "store.SaveStatementTimeout"
+	case sql == store.RestoreStatementTimeout:
+		return "store.RestoreStatementTimeout"
+	case strings.HasPrefix(sql, statementTimeoutConfigPrefix):
+		return "store.StatementTimeoutConfig"
+	}
+	return ""
 }

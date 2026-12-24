@@ -124,6 +124,8 @@ func requireReferenceFarBatch(t *testing.T, pass string, trips []storetest.Round
 				after = min(after, i)
 			case referenceNodeLoadKind(statement.SQL) != "":
 				runs = append(runs, "root "+referenceNodeLoadKind(statement.SQL))
+			case statementBoundName(statement.SQL) != "":
+				runs = append(runs, statementBoundName(statement.SQL))
 			default:
 				runs = append(runs, strings.TrimSpace(statement.SQL))
 			}
@@ -154,7 +156,8 @@ func requireReferenceFarBatch(t *testing.T, pass string, trips []storetest.Round
 	// The sight gate reads the caller's viewer before the handler. The list read runs in a
 	// transaction of its own whose first statement sets jit off (inReferencesListRead), so its
 	// begin, that setting and its rollback are exchanges of their own.
-	wantStages := []string{"viewer", "root issue", "begin", "set local jit = off", "edges", strings.Join(want, ","), "excerpts", "rollback"}
+	edgeStage := "store.SaveStatementTimeout,store.StatementTimeoutConfig,edges,store.RestoreStatementTimeout"
+	wantStages := []string{"viewer", "root issue", "begin", "set local jit = off", edgeStage, strings.Join(want, ","), "excerpts", "rollback"}
 	if inbound && !slices.Equal(stages, wantStages) {
 		t.Errorf("inbound executing stages = %v, want %v", stages, wantStages)
 	}

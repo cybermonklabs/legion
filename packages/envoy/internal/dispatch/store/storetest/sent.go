@@ -75,6 +75,13 @@ type SentStatement struct {
 	values          [][]byte
 }
 
+// ConnectHook reports whether s is the connect hook's record of the session's default
+// statement_timeout (store.RecordDefaultStatementTimeoutQuery), the first statement of each
+// connection a pool opens and none of a read's own.
+func (s SentStatement) ConnectHook() bool {
+	return s.ConnectionFirst && s.SQL == store.RecordDefaultStatementTimeoutQuery
+}
+
 func (s SentStatement) Text(index int) (string, bool) {
 	if index >= len(s.values) || s.values[index] == nil {
 		return "", false

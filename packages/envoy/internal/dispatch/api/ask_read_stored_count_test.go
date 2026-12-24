@@ -87,7 +87,7 @@ func TestTheAskReadAnswersAnExactStoredCountWithoutReadingTheCountedTables(t *te
 	capture.mu.Lock()
 	capture.armed = true
 	for _, queued := range probe.QueuedQueries {
-		if len(queued.Arguments) > 0 {
+		if statementBoundName(queued.SQL) == "" {
 			capture.want = queued.SQL
 		}
 	}

@@ -725,7 +725,7 @@ func TestSentStatementStringsReadsABoundArray(t *testing.T) {
 			if err := recorded.Pool.QueryRow(ctx, tc.sql, tc.mode, tc.arg).Scan(&n); err != nil {
 				t.Fatal(err)
 			}
-			statements := slices.DeleteFunc(sent.Statements(), connectHook)
+			statements := slices.DeleteFunc(sent.Statements(), SentStatement.ConnectHook)
 			if len(statements) != 1 || len(sent.Blind()) != 0 {
 				t.Fatalf("got %+v, blind %v; want one statement and no blind messages", statements, sent.Blind())
 			}
@@ -740,12 +740,8 @@ func TestSentStatementStringsReadsABoundArray(t *testing.T) {
 	}
 }
 
-func connectHook(statement SentStatement) bool {
-	return statement.ConnectionFirst && statement.SQL == store.RecordDefaultStatementTimeoutQuery
-}
-
 func withoutConnectHooks(trips []RoundTrip) []RoundTrip {
 	return slices.DeleteFunc(trips, func(trip RoundTrip) bool {
-		return len(trip.Statements) == 1 && connectHook(trip.Statements[0])
+		return len(trip.Statements) == 1 && trip.Statements[0].ConnectHook()
 	})
 }
