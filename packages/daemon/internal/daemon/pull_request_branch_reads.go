@@ -16,32 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// pullRequestBranchRead runs the read of the branches of an issue's tasks
-// (record.PullRequestBranchRead, dispatch://INFRA-5910 D5, R2 of dispatch://INFRA-4091): the close
-// of the last open pull request of the issue's set that held its close queued it (workflow's
-// closed), and its fact decides that close (intake.PullRequestBranchReadDone, workflow's
-// pullRequestBranchRead). The start's read looks a task's branch up only where the record holds no
-// open or merged pull request for that task (readIssuesAtStart), so this read is what finds a pull
-// request an earlier daemon's record lost, or whose opened the daemon never got, before that close
-// is told.
-//
-// Each attempt first reads the issue's record, and finishes the row without reading GitHub where
-// the record holds no such issue, holds it at another generation than the row's, or names no GitHub
-// repository of it: the fact would decide nothing, and the workflow judges the rest of what moved
-// on itself. Otherwise it lists, in the issue's repository with the implement App, the open pull
-// requests on each branch the row names (openPullRequestsOn, as the per-issue read lists a task's
-// branch, issuePullRequest), each list bounded by issueRead, since the row's context has no
-// deadline and a running row renews its lease, and logs one line for each pull request it finds.
-// What it found is the fact: each pull request listed, in number order, the order GitHub opened
-// them in, as the opened its webhook would have carried (intake.PullRequestOpened), naming the
-// repository as that webhook's fact would (heardSpelling). A list that fails is read again after the
-// runtime's wait, or after GitHub's Retry-After when that is longer (readAgainAfter), as the
-// merge-queue read reads again, up to mergeStateLadderReads attempts in all; the last attempt
-// applies its failure in the fact (Unread) beside what the other branches showed, so the close is
-// told whatever GitHub does. The fact is applied under an event id that names the row, so a row run
-// again after its finish was lost applies it once. The list and the wait are the runtime's, which
-// attach gives the outbox: an outbox a test builds by hand has neither, and the row fails with an
-// error that names the missing read rather than reading nothing.
 func (r *outbox) pullRequestBranchRead(ctx context.Context, row record.OutboxRow, payload record.PullRequestBranchRead) error {
 	if r.openPullRequestsOn == nil || r.heardSpelling == nil || r.mergeStateWait == nil {
 		return errors.New("branch read executor has no read of a branch's open pull requests from GitHub")
@@ -62,6 +36,14 @@ func (r *outbox) pullRequestBranchRead(ctx context.Context, row record.OutboxRow
 	}
 	attempt := row.Attempts + 1
 	repo := r.heardSpelling(issue.GitHubRepo)
+	streamAt := r.streamAt
+	if streamAt == nil {
+		streamAt = streamPointWithoutConsumers
+	}
+	at, err := streamAt(ctx)
+	if err != nil {
+		return fmt.Errorf("read the stream's position before the read of %s's branches: %w", row.Issue, err)
+	}
 	var open []intake.PullRequestOpened
 	var failed []string
 	var lastErr error
@@ -93,7 +75,7 @@ func (r *outbox) pullRequestBranchRead(ctx context.Context, row record.OutboxRow
 	}
 	slices.SortFunc(open, func(a, b intake.PullRequestOpened) int { return cmp.Compare(a.Number, b.Number) })
 	fact := intake.PullRequestBranchReadDone{Issue: row.Issue, Generation: payload.Generation, Repo: payload.Repo, Number: payload.Number,
-		Open: open, Unread: unread}
+		Open: open, Unread: unread, StreamAt: at}
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("branch-read:%s:%d", row.Issue, row.ID), fact, r.handlers...); err != nil {
 		return fmt.Errorf("apply the read of %s's branches after the close of %s: %w", row.Issue, closed, err)
 	}

@@ -3,6 +3,7 @@ package record
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -10,20 +11,16 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// stateRun is the run id the state rows of these tests carry.
 const stateRun = "0b9f5c2e-4f1d-4c8a-9d57-2f3a6e8b1c40"
 
-// stateQuerier is what stateRowsOf reads through: the pool, which sees every committed row, or a
-// transaction, which sees its own rows before they commit as well.
 type stateQuerier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
-// stateRowsOf is every state row of project that q sees, by sequence; a row that has not taken
-// its sequence yet comes last.
 func stateRowsOf(t *testing.T, q stateQuerier, project string) []OutboxRow {
 	t.Helper()
 	rows, err := q.Query(context.Background(), "select "+outboxColumns+` from outbox
@@ -46,8 +43,6 @@ func stateRowsOf(t *testing.T, q stateQuerier, project string) []OutboxRow {
 	return out
 }
 
-// stateLabels names each row by what it reports, read back through the outbox's own decoder: the
-// issue of a state change, and the kind of any other state row.
 func stateLabels(t *testing.T, rows []OutboxRow) []string {
 	t.Helper()
 	labels := make([]string, 0, len(rows))
@@ -65,7 +60,6 @@ func stateLabels(t *testing.T, rows []OutboxRow) []string {
 	return labels
 }
 
-// stateSeqs is the sequence of each row.
 func stateSeqs(rows []OutboxRow) []int64 {
 	seqs := make([]int64, 0, len(rows))
 	for _, row := range rows {
@@ -74,41 +68,94 @@ func stateSeqs(rows []OutboxRow) []int64 {
 	return seqs
 }
 
-// A state row takes its sequence, its time and its transaction's id when the transaction that
-// queued it commits, from its project's counter row (migration 20261126163320_state_events). So the
-// sequence is the order the transactions committed in, whatever order they queued their rows in;
-// a transaction that rolls back, or that deleted its own row, takes no step, so the sequence has
-// no gap; every row of one transaction shares its time and its transaction; and the time never
-// goes backwards, even when the clock does. A transaction whose commit finds the counter row
-// locked by another's waits for that commit alone, and then takes the next sequence. The rows are
-// queued as the workflow queues any payload (NewOutboxRow, then Enqueue), with the bare project
-// key as the issue.
-//
-// The state lane then runs a project's rows strictly in sequence order (outboxInOrder): DueRows and
-// ClaimRow offer only the lowest unfinished state row of the project, a row that fails holds every
-// later one until it is published, and neither another project's state rows nor a row of another
-// kind carrying the same project key are held by it.
+func stateChangeRow(t *testing.T, project, issue string, at time.Time) OutboxRow {
+	t.Helper()
+	payload := StateChange{Project: project, Run: stateRun, Issue: issue, Changes: []StateFieldChange{
+		{Field: StateFieldPhase, Old: json.RawMessage(`null`), New: json.RawMessage(`"planning"`)},
+	}}
+	row, err := NewOutboxRow(project, payload, at)
+	must(t, err)
+	return row
+}
+
+func stateRowOf(t *testing.T, project string, kind OutboxKind, at time.Time) OutboxRow {
+	t.Helper()
+	var payload OutboxPayload
+	switch kind {
+	case OutboxKindStateChange:
+		return stateChangeRow(t, project, project+"-1", at)
+	case OutboxKindStateAdmission:
+		payload = StateAdmission{Project: project, Run: stateRun, Admission: json.RawMessage(`{"cap":4}`)}
+	case OutboxKindStateBoot:
+		payload = StateBoot{Project: project, Run: stateRun, Settings: json.RawMessage(`{"dispatch_url":"https://dispatch.example"}`)}
+	default:
+		t.Fatalf("%s is no state kind", kind)
+	}
+	row, err := NewOutboxRow(project, payload, at)
+	must(t, err)
+	return row
+}
+
+var stateKindSets = [][]OutboxKind{
+	LaneKinds(LaneState),
+	{OutboxKindStateChange},
+	{OutboxKindStateAdmission},
+	{OutboxKindStateBoot},
+	{OutboxKindStateChange, OutboxKindStateAdmission},
+}
+
+func generalDueIDs(t *testing.T, tx pgx.Tx, project, issue string, kinds []OutboxKind, at time.Time) []int64 {
+	t.Helper()
+	rows, err := tx.Query(context.Background(), string(dueRowsOfIssueSQL), outboxDueArgs(at, project, kindNames(kinds), issue)...)
+	if err != nil {
+		t.Fatalf("list the due rows of %s through the general list: %v", issue, err)
+	}
+	ids, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (int64, error) {
+		row, err := scanOutbox(r)
+		return row.ID, err
+	})
+	if err != nil {
+		t.Fatalf("read the due rows of %s through the general list: %v", issue, err)
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+func requireTheStateListAgrees(t *testing.T, st *store.Store, step, project, issue string, at time.Time) []OutboxRow {
+	t.Helper()
+	ctx := context.Background()
+	var head []OutboxRow
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, kinds := range stateKindSets {
+			due, err := NewStore().DueRows(ctx, tx, project, issue, kinds, at)
+			must(t, err)
+			if len(due) > 1 {
+				t.Errorf("%s: DueRows(%s, %s, %v) = %d rows, want at most the lane's head", step, project, issue, kinds, len(due))
+			}
+			got := make([]int64, 0, len(due))
+			for _, row := range due {
+				got = append(got, row.ID)
+			}
+			slices.Sort(got)
+			if want := generalDueIDs(t, tx, project, issue, kinds, at); !slices.Equal(got, want) {
+				t.Errorf("%s: DueRows(%s, %s, %v) = rows %v, want %v, the rows the general list offers", step, project, issue, kinds, got, want)
+			}
+			if slices.Equal(kinds, stateKindSets[0]) {
+				head = due
+			}
+		}
+	})
+	return head
+}
+
 func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
 	now := time.Date(2026, 11, 18, 16, 0, 0, 0, time.UTC)
 	const project = "LEGION"
 
-	stateRow := func(project string, payload OutboxPayload) OutboxRow {
-		t.Helper()
-		row, err := NewOutboxRow(project, payload, now)
-		must(t, err)
-		return row
-	}
-	// change is a state change of project that moves issue's phase.
-	change := func(project, issue string) OutboxRow {
-		t.Helper()
-		return stateRow(project, StateChange{Project: project, Run: stateRun, Issue: issue, Changes: []StateFieldChange{
-			{Field: StateFieldPhase, Old: json.RawMessage(`null`), New: json.RawMessage(`"planning"`)},
-		}})
-	}
-	// begin opens a transaction on a connection of its own, which the test commits or rolls back.
 	begin := func() pgx.Tx {
 		t.Helper()
 		tx, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
@@ -147,10 +194,9 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 		t.Fatalf("StatePublication of a project with no state row = %+v, want sequence 0 and no store id", none)
 	}
 
-	// Two transactions that commit in the reverse of the order they queued their rows in.
 	first, second := begin(), begin()
-	enqueue(first, change(project, "LEGION-1"))
-	enqueue(second, change(project, "LEGION-2"))
+	enqueue(first, stateChangeRow(t, project, "LEGION-1", now))
+	enqueue(second, stateChangeRow(t, project, "LEGION-2", now))
 	if own := stateRowsOf(t, first, project); len(own) != 1 || own[0].StateSeq != 0 || !own[0].StateAt.IsZero() || own[0].StateTx != 0 {
 		t.Fatalf("the row read inside its own transaction before the commit = %+v, want one row with no sequence, time or transaction yet", own)
 	}
@@ -168,12 +214,11 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 	}
 	t.Logf("the rows queued first and second committed second and first, and took sequences 2 and 1")
 
-	// A rolled-back transaction, and a transaction that deleted the row it queued, take no step.
 	rolled := begin()
-	enqueue(rolled, change(project, "LEGION-3"))
+	enqueue(rolled, stateChangeRow(t, project, "LEGION-3", now))
 	must(t, rolled.Rollback(ctx))
 	deleted := begin()
-	id, err := records.EnqueueID(ctx, deleted, change(project, "LEGION-4"))
+	id, err := records.EnqueueID(ctx, deleted, stateChangeRow(t, project, "LEGION-4", now))
 	must(t, err)
 	if _, err := deleted.Exec(ctx, "delete from outbox where id = $1", id); err != nil {
 		t.Fatalf("delete the row inside the transaction that queued it: %v", err)
@@ -183,7 +228,7 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 		t.Fatalf("StateSeq after a rollback and a deleted row = %d, want 2: neither leaves a row, so neither may take a step", seq)
 	}
 	after := begin()
-	enqueue(after, change(project, "LEGION-5"))
+	enqueue(after, stateChangeRow(t, project, "LEGION-5", now))
 	commit(after)
 	rows = committed()
 	if got, seqs := stateLabels(t, rows), stateSeqs(rows); !slices.Equal(got, []string{"LEGION-2", "LEGION-1", "LEGION-5"}) || !slices.Equal(seqs, []int64{1, 2, 3}) {
@@ -191,11 +236,10 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 	}
 	t.Logf("a rollback and a row deleted before its commit left no row and no step")
 
-	// Every row of one transaction shares its time and its transaction, in the order queued.
 	together := begin()
-	enqueue(together, change(project, "LEGION-6"))
-	enqueue(together, stateRow(project, StateAdmission{Project: project, Run: stateRun, Admission: json.RawMessage(`{"cap":4}`)}))
-	enqueue(together, stateRow(project, StateBoot{Project: project, Run: stateRun, Settings: json.RawMessage(`{"dispatch_url":"https://dispatch.example"}`)}))
+	enqueue(together, stateChangeRow(t, project, "LEGION-6", now))
+	enqueue(together, stateRowOf(t, project, OutboxKindStateAdmission, now))
+	enqueue(together, stateRowOf(t, project, OutboxKindStateBoot, now))
 	commit(together)
 	rows = committed()
 	group := rows[3:]
@@ -212,11 +256,8 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 	}
 	t.Logf("three rows of one transaction share %v and transaction %d", group[0].StateAt, group[0].StateTx)
 
-	// A transaction whose commit needs the counter row while another transaction holds it waits
-	// for that commit, and no longer. The holder takes the lock as its own commit would, by
-	// running the deferred trigger now, and stays open.
 	holder := begin()
-	enqueue(holder, change(project, "LEGION-7"))
+	enqueue(holder, stateChangeRow(t, project, "LEGION-7", now))
 	if _, err := holder.Exec(ctx, "set constraints outbox_state_sequence immediate"); err != nil {
 		t.Fatalf("run the holder's commit trigger before its commit: %v", err)
 	}
@@ -224,7 +265,7 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 		t.Fatalf("the holder's row = %+v, want sequence 7, taken with the counter row's lock", own[len(own)-1])
 	}
 	waiter := begin()
-	enqueue(waiter, change(project, "LEGION-8"))
+	enqueue(waiter, stateChangeRow(t, project, "LEGION-8", now))
 	var pid int
 	if err := waiter.QueryRow(ctx, "select pg_backend_pid()").Scan(&pid); err != nil {
 		t.Fatalf("read the waiting transaction's backend: %v", err)
@@ -260,20 +301,17 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 	}
 	t.Logf("the second commit waited on the counter row until the holder committed, then took sequence 8")
 
-	// The clock went back an hour, which leaves the counter's time an hour ahead of it: a row's
-	// time is the previous one's plus a microsecond rather than the clock's, and every row of one
-	// transaction still shares it.
 	var ahead time.Time
 	if err := st.Pool().QueryRow(ctx, `update state_publication set last_at = clock_timestamp() + interval '1 hour'
 		where project = $1 returning last_at`, project).Scan(&ahead); err != nil {
 		t.Fatalf("set LEGION's counter an hour ahead of the clock: %v", err)
 	}
 	behind := begin()
-	enqueue(behind, change(project, "LEGION-9"))
+	enqueue(behind, stateChangeRow(t, project, "LEGION-9", now))
 	commit(behind)
 	both := begin()
-	enqueue(both, change(project, "LEGION-10"))
-	enqueue(both, change(project, "LEGION-11"))
+	enqueue(both, stateChangeRow(t, project, "LEGION-10", now))
+	enqueue(both, stateChangeRow(t, project, "LEGION-11", now))
 	commit(both)
 	rows = committed()
 	tail := rows[len(rows)-3:]
@@ -299,9 +337,8 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 	}
 	t.Logf("eleven rows took sequences 1 to 11 with no gap, and no transaction's time is before an earlier one's")
 
-	// The lane: only the lowest unfinished state row of the project is claimable.
 	inTx(t, st, func(tx pgx.Tx) {
-		enqueue(tx, change("INFRA", "INFRA-1"))
+		enqueue(tx, stateChangeRow(t, "INFRA", "INFRA-1", now))
 		must(t, records.EnqueueGatedSteps(ctx, tx, GatedStepsPublish{Project: project, Steps: []DesignStep{DesignStepSpec}}, now))
 	})
 	due := func(project string, at time.Time) (state []OutboxRow, other []OutboxKind) {
@@ -343,7 +380,6 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 			t.Fatalf("ClaimRow of the state row at 1 = %+v, %t, want it claimed", head, ok)
 		}
 	})
-	// The head fails and waits for its retry: every later row of the lane waits behind it.
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.RetryOutbox(ctx, tx, head.ID, head.LeaseToken, now.Add(time.Minute), "the listener refused the publish", nil))
 	})
@@ -366,4 +402,230 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 		t.Fatalf("LEGION's due state rows once the row at 1 finished = %v, want the row at 2 alone", stateSeqs(state))
 	}
 	t.Logf("the lane offered the row at 1 alone, held the rest behind its retry, and offered the row at 2 once it finished")
+}
+
+func TestTheStateLanesListOffersWhatTheOutboxRulesOffer(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	now := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+	const project = "LEGION"
+
+	agree := func(step, project, issue string, at time.Time, want ...int64) {
+		t.Helper()
+		if got := stateSeqs(requireTheStateListAgrees(t, st, step, project, issue, at)); !slices.Equal(got, want) {
+			t.Fatalf("%s: the state lane's list of %s = rows at %v, want %v", step, issue, got, want)
+		}
+	}
+	commitState := func(project string, kinds ...OutboxKind) {
+		t.Helper()
+		inTx(t, st, func(tx pgx.Tx) {
+			for _, kind := range kinds {
+				must(t, records.Enqueue(ctx, tx, stateRowOf(t, project, kind, now)))
+			}
+		})
+	}
+	claim := func(project string, seq int64, at time.Time) OutboxRow {
+		t.Helper()
+		var id int64
+		for _, row := range stateRowsOf(t, st.Pool(), project) {
+			if row.StateSeq == seq {
+				id = row.ID
+			}
+		}
+		if id == 0 {
+			t.Fatalf("%s has no state row at %d", project, seq)
+		}
+		var claimed OutboxRow
+		inTx(t, st, func(tx pgx.Tx) {
+			var ok bool
+			var err error
+			claimed, ok, err = records.ClaimRow(ctx, tx, id, at, time.Minute)
+			must(t, err)
+			if !ok {
+				t.Fatalf("ClaimRow of %s's state row at %d at %v claimed nothing", project, seq, at)
+			}
+		})
+		return claimed
+	}
+	finish := func(head OutboxRow, through int64) error {
+		t.Helper()
+		return store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			return records.FinishStateRows(ctx, tx, head, through)
+		})
+	}
+
+	agree("the empty lane", project, project, now)
+
+	commitState(project, OutboxKindStateChange)
+	commitState(project, OutboxKindStateAdmission, OutboxKindStateChange)
+	commitState(project, OutboxKindStateBoot)
+	commitState("INFRA", OutboxKindStateChange, OutboxKindStateBoot)
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.EnqueueGatedSteps(ctx, tx, GatedStepsPublish{Project: project, Steps: []DesignStep{DesignStepSpec}}, now))
+	})
+	_, asked, err := st.Pause(ctx, store.PauseRequest{Project: project, By: store.PauseActor{Kind: store.PauseByOperator},
+		Reason: "the model provider is down", At: now,
+		StopRow: func(store.Pause, store.PauseStopClaim) (store.PauseRow, error) {
+			return store.PauseRow{}, errors.New("this project has no claim to stop")
+		}})
+	must(t, err)
+	if len(asked) != 0 {
+		t.Fatalf("the pause asked to stop %+v, want nothing: the project has no claim", asked)
+	}
+	if seqs := stateSeqs(stateRowsOf(t, st.Pool(), project)); !slices.Equal(seqs, []int64{1, 2, 3, 4}) {
+		t.Fatalf("LEGION's committed state rows = %v, want sequences 1 to 4", seqs)
+	}
+	agree("the head due and unleased", project, project, now, 1)
+
+	claim(project, 1, now)
+	agree("the head under a live lease", project, project, now)
+	lapsed := now.Add(2 * time.Minute)
+	agree("the head with its lease lapsed", project, project, lapsed, 1)
+
+	head := claim(project, 1, lapsed)
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, records.RetryOutbox(ctx, tx, head.ID, head.LeaseToken, now.Add(10*time.Minute), "the listener refused the publish", nil))
+	})
+	agree("the head inside its backoff", project, project, now.Add(5*time.Minute))
+	retried := now.Add(11 * time.Minute)
+	agree("the head past its backoff", project, project, retried, 1)
+
+	head = claim(project, 1, retried)
+	must(t, finish(head, head.StateSeq))
+	agree("a state_admission at the head, a state_change behind it", project, project, retried, 2)
+
+	agree("INFRA's key under LEGION", project, "INFRA", retried)
+	agree("INFRA's own lane", "INFRA", "INFRA", retried, 1)
+
+	first := claim(project, 2, retried)
+	var after []OutboxRow
+	inTx(t, st, func(tx pgx.Tx) {
+		var err error
+		after, err = records.StateRowsAfter(ctx, tx, first)
+		must(t, err)
+	})
+	if seqs := stateSeqs(after); !slices.Equal(seqs, []int64{3}) {
+		t.Fatalf("the rows that committed with the head at 2 = %v, want the row at 3", seqs)
+	}
+	taken := retried.Add(2 * time.Minute)
+	second := claim(project, 2, taken)
+	if err := finish(first, 3); !errors.Is(err, ErrOutboxLeaseLost) {
+		t.Fatalf("the first runner's finish once the second took the head = %v, want %v", err, ErrOutboxLeaseLost)
+	}
+	if seqs := stateSeqs(stateRowsOf(t, st.Pool(), project)); !slices.Equal(seqs, []int64{2, 3, 4}) {
+		t.Fatalf("LEGION's state rows after the first runner's lost finish = %v, want 2, 3 and 4: it finishes none", seqs)
+	}
+	agree("the head under the second runner's lease", project, project, taken)
+	must(t, finish(second, 3))
+	agree("the head after the second runner's finish", project, project, taken, 4)
+
+	must(t, finish(claim(project, 4, taken), 4))
+	must(t, finish(claim("INFRA", 1, taken), 2))
+	agree("LEGION's lane drained", project, project, taken)
+	agree("INFRA's lane drained", "INFRA", "INFRA", taken)
+	for _, of := range []string{project, "INFRA"} {
+		if left := stateRowsOf(t, st.Pool(), of); len(left) != 0 {
+			t.Fatalf("%s's state rows once drained = %v, want none", of, stateSeqs(left))
+		}
+	}
+}
+
+func TestEveryCommittedStateRowCarriesItsSequence(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	now := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+	const project = "LEGION"
+
+	begin := func() pgx.Tx {
+		t.Helper()
+		tx, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
+		must(t, err)
+		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+		return tx
+	}
+	exec := func(tx pgx.Tx, sql string, args ...any) {
+		t.Helper()
+		if _, err := tx.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	queue := func(tx pgx.Tx) {
+		t.Helper()
+		for _, kind := range LaneKinds(LaneState) {
+			must(t, records.Enqueue(ctx, tx, stateRowOf(t, project, kind, now)))
+		}
+	}
+	commit := func(tx pgx.Tx) {
+		t.Helper()
+		must(t, tx.Commit(ctx))
+	}
+	committed := 0
+	requireSequenced := func(shape string, queued int) {
+		t.Helper()
+		committed += queued
+		var rows, bare int
+		if err := st.Pool().QueryRow(ctx, `select count(*), count(*) filter (where state_seq is null or state_at is null or state_tx is null)
+			from outbox where kind = any($1)`, stateKindNames).Scan(&rows, &bare); err != nil {
+			t.Fatalf("%s: read the committed state rows: %v", shape, err)
+		}
+		if bare != 0 {
+			t.Fatalf("%s: %d of the %d committed state rows lack a sequence, a time or a transaction", shape, bare, rows)
+		}
+		if rows != committed {
+			t.Fatalf("%s: %d committed state rows, want %d", shape, rows, committed)
+		}
+	}
+
+	plain := begin()
+	queue(plain)
+	commit(plain)
+	requireSequenced("a plain commit", 3)
+
+	immediate := begin()
+	queue(immediate)
+	exec(immediate, "set constraints all immediate")
+	queue(immediate)
+	commit(immediate)
+	requireSequenced("a commit after set constraints all immediate", 6)
+
+	updated := begin()
+	queue(updated)
+	tag, err := updated.Exec(ctx, "update outbox set next_at = $1 where issue = $2 and state_seq is null", now.Add(time.Minute), project)
+	must(t, err)
+	if tag.RowsAffected() != 3 {
+		t.Fatalf("updated %d queued rows before their commit, want all three state kinds", tag.RowsAffected())
+	}
+	commit(updated)
+	requireSequenced("a commit of rows its own transaction updated", 3)
+
+	released := begin()
+	exec(released, "savepoint queued")
+	queue(released)
+	exec(released, "release savepoint queued")
+	commit(released)
+	requireSequenced("a commit of rows a released savepoint queued", 3)
+
+	rolledBack := begin()
+	queue(rolledBack)
+	exec(rolledBack, "savepoint dropped")
+	queue(rolledBack)
+	exec(rolledBack, "rollback to savepoint dropped")
+	commit(rolledBack)
+	requireSequenced("a commit whose rolled-back savepoint queued other rows", 3)
+
+	first, second := begin(), begin()
+	queue(first)
+	queue(second)
+	commit(first)
+	requireSequenced("the first of two open transactions committed", 3)
+	commit(second)
+	requireSequenced("the second of two open transactions committed", 3)
+
+	if seqs := stateSeqs(requireTheStateListAgrees(t, st, "after every shape", project, project, now)); !slices.Equal(seqs, []int64{1}) {
+		t.Fatalf("the state lane's list after every shape = rows at %v, want the head at 1", seqs)
+	}
 }

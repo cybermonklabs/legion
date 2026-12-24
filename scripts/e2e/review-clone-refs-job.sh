@@ -1,115 +1,25 @@
 #!/usr/bin/env bash
-# The real-process run of a reviewer's own clone on a clone that lacks an ancestor of a ref it
-# holds, and of the teardown of a reviewer's role-init whose setup fails, as one Kubernetes Job
-# under gVisor: the check c-reproduce runs it with a binary built at the head and one built at its
-# merge base, and c-production with the image a deployment runs and the image of the release
-# before. The Job builds packages/daemon/internal/launcher/reviewclonereplay at --harness, whose
-# package comment says what it does: it replays, with plain git, the history after which a shared
-# clone keeps the tracking ref of a branch origin deleted at a commit whose history it holds only
-# down to shallow roots, and makes the reviewer's clone as legion-v26.106.2 made one, that
-# release's refresh fetch at the clone's making among it, which runs with a deadline of a minute
-# that kills its process group. After the branch's deletion it plants in that clone, at every run,
-# the state that refresh fetch left there, with the pack the workspace unit tests use: the clone
-# holds a ref's tip and its parent without the commit below them. It does not run that fetch
-# there: on this history the fetch's lazy fetches of what it lacks loop, and in a gVisor Job they
-# never leave the state within a bound (it ran to its deadline at peaks above 10,000 processes),
-# while a replay of that release whose loop ended when its forks failed left exactly this state.
-# Each binary under test then runs from its own copy of that state: its real `legion launcher
-# role-init` for the reviewer, as a gVisor issue pod's launcher runs it, twice; and for a binary
-# that holds the fix, a third launch whose provision fails at its first fetch after starting a
-# child in a session of its own, and a fourth that does the same with a process planted in
-# role-init's user namespace, which role-init's teardown cannot reach. The harness counts the
-# role's processes by their user namespace before, at their peak during, and after each launch,
-# beside a count of the whole container.
-#
-# One harness drives every binary: --harness names the commit reviewclonereplay is built at, which
-# is the head at both commits of c-reproduce. Each --build is a commit whose ./cmd/legion the Job
-# builds with the worker image's go and runs in that image; a --build at --harness's commit is
-# built in the harness's own checkout, so that commit is fetched once. Each --from-image is an
-# image whose own /opt/legion/bin/legion runs in a container of that image, so its own git and jj
-# run the provision.
-#
-# The Job writes its result, one JSON document, and its whole log under --out, with the pod's own
-# credential, and this script reads both back from there: the worker deletes the Job's pods seconds
-# after the Job ends, and the cluster that takes the Job may let this pod read neither its pods nor
-# their logs. A Job holds no checkout, so the shell each container runs is written into the
-# manifest here.
-#
-# Inputs. Every value private to a deployment is an input and never a literal here: this
-# repository is public, and its deployment's namespace, compute class, bucket and the labels and
-# annotations its admission requires are in that deployment's own declaration.
-#
-#   --image <ref>@sha256:<64 hex>   required: the worker image, by digest, never by tag: its go
-#                                   builds the harness and each --build, its git and jj build the
-#                                   state, and each --build runs in it (docs/kubernetes.md, "Pin by
-#                                   digest, never by tag").
-#   --harness <commit>              required: the full commit of this repository reviewclonereplay
-#                                   is built at, fetched from GitHub at depth one.
-#   --build <commit>                repeatable: a full commit whose ./cmd/legion the Job builds and
-#                                   runs, fetched from GitHub at depth one, or at --harness's
-#                                   commit built in the harness's checkout.
-#   --from-image <ref>@sha256:<hex> repeatable: an image whose own /opt/legion/bin/legion runs, in a
-#                                   container of that image, in place of a --build.
-#   --fixed <commit or image>       repeatable: a --build or --from-image expected to hold the fix.
-#                                   The default is the --build at --harness's commit. Every other
-#                                   binary is expected not to hold it, and the run needs at least one
-#                                   binary of each kind.
-#   --namespace <namespace>         required: the namespace the Job is created in.
-#   --kubeconfig <path>             the kubeconfig of the cluster the Job is created on, set as
-#                                   KUBECONFIG for every kubectl; the default is kubectl's own.
-#   --node-selector <key=value>[,…] required: the compute class the Job's pod selects, a class that
-#                                   admits `runtimeClassName: gvisor`, which this Job always sets.
-#   --label <key=value>             repeatable: a label on the Job's metadata and on its pod
-#                                   template's, as the namespace's admission requires.
-#   --annotation <key=value>        repeatable: an annotation on both, the same way.
-#   --out gs://<bucket>/<prefix>    required: where the Job writes <prefix>/<run>.json, its result,
-#                                   and <prefix>/<run>.log, its log, <run> being this run's own id.
-#   --prefix <generateName prefix>  the Job's metadata.generateName, ending in a hyphen (default
-#                                   review-clone-refs-).
-#   --dry-run                       render the manifest, validate it with kubectl (the namespace's
-#                                   admission where this pod may create a Job, else kubectl's own
-#                                   schema, and no validation where kubectl reaches no cluster),
-#                                   print it, create nothing, and exit.
-#
-# Fixed here: gVisor; uid and gid 1000, runAsNonRoot, no privilege escalation, every capability
-# dropped and the RuntimeDefault seccomp profile, as an issue pod's; activeDeadlineSeconds 3600 on
-# the Job and its pod; ttlSecondsAfterFinished; backoffLimit 2 with podReplacementPolicy Failed, so
-# a pod lost with its machine is followed by a whole new attempt; no service account token; 8 GiB
-# of memory; and an emptyDir with no medium, on the node's disk, for role-init's layout, the clones
-# and the builds: role-init's overlay over the home is made only on a disk (`CheckRoleNamespaces`).
-#
-# The verdict is this script's, read from the result's fields; each check prints one PASS or FAIL
-# line, and the rules are in scripts/e2e/docs/review-clone-refs-job.md. Exit statuses:
-#
-#   0  every check held.
-#   1  the Job ran and a check did not hold: its FAIL lines say which.
-#   2  the harness could not run: a usage error, a missing input, no Kubernetes credential or a
-#      namespace that refuses the Job, or a result that could not be read. Nothing is proved.
-#   3  the Job reached no result inside its deadline. Nothing is proved.
-#
-# This script is synchronous and runs for as long as the Job does, half an hour or more with two
-# builds, and its clean-up is a trap, so a role that runs it from its own bash tool runs it
-# detached (docs/kubernetes.md, "Running a workload in the cluster from a role"). Run it with
-# `--dry-run` first:
-#
-#   log=$(mktemp "${TMPDIR:-/tmp}/review-clone-refs.XXXXXX")
-#   flock "$log" setsid -f bash scripts/e2e/review-clone-refs-job.sh \
-#     --image <ref>@sha256:<digest> --harness <head> --build <merge base> --build <head> \
-#     --namespace <namespace> --kubeconfig <path> --node-selector <key=value> \
-#     --label <key=value> … --annotation <key=value> … --out gs://<bucket>/<prefix> \
-#     > "$log" 2>&1 < /dev/null
-#   flock "$log" cat "$log"     # waits for the run to end, then prints everything it printed
+
+
+
+
+
+
+
 set -euo pipefail
 
 repo_url=https://github.com/cybermonklabs/legion
-deadline=3600            # activeDeadlineSeconds of the Job and its pod
-job_ttl=3600             # after it finishes
-wait_grace=900           # past the deadline from the Job's start, for its end to be recorded
-poll=15                  # how often the wait reads the Job
+deadline=3600
+job_ttl=3600
+wait_grace=900
+poll=15
 cpu=4
 memory=8Gi
-ephemeral_storage=20Gi   # the emptyDir, the builds' caches and module downloads among it
+ephemeral_storage=20Gi
 run_label_key=review-clone-refs-run
+result_max_bytes=$((1024 * 1024))
+metadata_max_bytes=$((1024 * 1024))
+log_max_bytes=$((4 * 1024 * 1024))
 
 image=""
 harness=""
@@ -129,7 +39,7 @@ usage() {
   cat << 'USAGE'
 usage: scripts/e2e/review-clone-refs-job.sh --image <ref>@sha256:<64 hex> --harness <commit>
                                             (--build <commit> | --from-image <ref>@sha256:<64 hex>)…
-                                            [--fixed <commit or image>]…
+                                            --fixed <clone-era fixed commit or image>…
                                             --namespace <namespace> [--kubeconfig <path>]
                                             --node-selector <key=value>[,<key=value>…]
                                             [--label <key=value>]… [--annotation <key=value>]…
@@ -140,8 +50,8 @@ usage: scripts/e2e/review-clone-refs-job.sh --image <ref>@sha256:<64 hex> --harn
   --harness        the full commit reviewclonereplay is built at.
   --build          a full commit whose ./cmd/legion is built and run; repeatable.
   --from-image     an image whose /opt/legion/bin/legion runs in a container of it; repeatable.
-  --fixed          a --build or --from-image expected to hold the fix; repeatable (default: the
-                   --build at --harness's commit).
+  --fixed          required: a clone-era --build or --from-image expected to repair missing
+                   ancestors and clean up failed setup; repeatable, with no default.
   --namespace      the namespace the Job is created in.
   --kubeconfig     the kubeconfig of the cluster the Job is created on.
   --node-selector  the compute class the pod selects; it must admit runtimeClassName: gvisor.
@@ -153,9 +63,14 @@ usage: scripts/e2e/review-clone-refs-job.sh --image <ref>@sha256:<64 hex> --harn
 
 The values of --namespace, --node-selector, --out and of the labels and annotations are the
 deployment's own; this public repository carries none of them.
+The harness commit does not classify a candidate. Name at least one clone-era fixed candidate
+with --fixed and one clone-era negative control. Shared-workspace binaries are not candidates
+for these legacy clone assertions. Use shared-review-kind.sh and review-head-relaunch.sh for them.
+
 
 exit statuses: 0 every check held; 1 the Job ran and a check did not hold; 2 the harness could not
-run and nothing is proved; 3 the Job reached no result inside its deadline.
+run, or an object read back from --out ran past its cap, and nothing is proved; 3 the Job reached
+no result inside its deadline.
 USAGE
 }
 
@@ -191,8 +106,6 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-# yaml_quote <text>: the text as one YAML double-quoted scalar. A control character could change
-# what the manifest says, so it is refused rather than escaped.
 yaml_quote() {
   local text=$1
   [[ ! $text =~ [[:cntrl:]] ]] || return 1
@@ -201,8 +114,6 @@ yaml_quote() {
   printf '"%s"' "$text"
 }
 
-# A digest and nothing else. A tag is mutable, and a run on an image nobody can name again proves
-# nothing (docs/kubernetes.md, "Pin by digest").
 digest_shape='^[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}$'
 commit_shape='^[0-9a-f]{40}$'
 [ -n "$image" ] || refuse "no --image: name the worker image, by digest"
@@ -235,14 +146,8 @@ case "/$out_prefix/" in
   *//* | */../* | */./*) refuse "--out's prefix $out_prefix holds an empty, . or .. segment" ;;
 esac
 
-# The binaries, in the order given, each with its name in the result, where it comes from and
-# whether it is expected to hold the fix.
-expected_fixed() { # expected_fixed <commit or image>: whether it is named to hold the fix
+expected_fixed() {
   local named
-  if [ "${#fixed_inputs[@]}" -eq 0 ]; then
-    [ "$1" = "$harness" ]
-    return
-  fi
   for named in "${fixed_inputs[@]}"; do
     [ "$named" != "$1" ] || return 0
   done
@@ -258,8 +163,8 @@ done
 binary_names=()
 binary_sources=()
 binary_fixed=()
-build_specs=""   # name:commit:expectation, each, for the prepare container
-image_specs=()   # "name expectation image", each, for the container of that image
+build_specs=""
+image_specs=()
 index=0
 for commit in "${builds[@]}"; do
   index=$((index + 1))
@@ -281,12 +186,10 @@ for ref in "${from_images[@]}"; do
   image_specs+=("image-$index $expect $ref")
 done
 [[ " ${binary_fixed[*]} " == *" fixed "* ]] ||
-  refuse "no binary is expected to hold the fix: pass a --build at --harness's commit, or name one with --fixed"
+  refuse "no clone-era fixed candidate: explicitly name a --build or --from-image with --fixed"
 [[ " ${binary_fixed[*]} " == *" unfixed "* ]] ||
   refuse "every binary is expected to hold the fix: the run needs one that does not, its negative control"
 
-# The compute class, as the YAML lines a nodeSelector takes. Each pair is checked rather than
-# pasted, so a mistyped input is a refusal here and not a Job the scheduler never places.
 qualified='^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$'
 label_value='^([A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?)?$'
 [ -n "$node_selector" ] || refuse "no --node-selector: the namespace's admission requires the deployment's compute class"
@@ -300,9 +203,7 @@ for pair in "${selector_pairs[@]}"; do
 done
 [ -n "$selector_yaml" ] || refuse "the node selector named no pair"
 
-# The labels and annotations, each on the Job and on its pod template. A key given twice is
-# refused: which of the two the manifest kept would be a guess.
-map_yaml() { # map_yaml <indent> <field> [<key=value>…]: one map field's YAML, `{}` when it is empty
+map_yaml() {
   local indent=$1 field=$2 pair
   shift 2
   if [ $# -eq 0 ]; then
@@ -335,12 +236,6 @@ for pair in "${annotations[@]}"; do
   seen["annotation:$key"]=1
 done
 
-# ---------------------------------------------------------------------------------------------
-# What each container of the Job's pod runs. Every container's shell first appends everything it
-# prints to /work/run.log, the log the last container uploads; the prepare container and each
-# image's container exit 0 whatever happened, so the containers after them still run, and what
-# failed is in the log and in the records.
-# ---------------------------------------------------------------------------------------------
 read -r -d '' prelude << 'SH' || true
 exec 8>&1 >> /work/run.log 2>&1
 echo "== review-clone-refs: $RCR_CONTAINER, $(date -u +%FT%TZ), uid $(id -u), gid $(id -g)"
@@ -348,8 +243,6 @@ export HOME=/work/home TMPDIR=/work/tmp
 mkdir -p /work/bin /work/src /work/out /work/home /work/tmp
 SH
 
-# The prepare container, on the worker image: it builds the harness and each --build, builds the
-# state, and runs each --build.
 read -r -d '' prepare_body << 'SH' || true
 fail() {
   echo "prepare: $*; nothing after it runs here"
@@ -395,7 +288,6 @@ done
 exit 0
 SH
 
-# A container of one --from-image: that image's own legion, git and jj.
 read -r -d '' image_body << 'SH' || true
 if [ -x /work/bin/reviewclonereplay ]; then
   fixed=()
@@ -408,8 +300,6 @@ fi
 exit 0
 SH
 
-# The report container, on the worker image: the result, then the upload of the result and the
-# log with the pod's own credential, which no process's arguments carry.
 read -r -d '' report_body << 'SH' || true
 token() {
   curl -sS -H 'Metadata-Flavor: Google' \
@@ -442,8 +332,6 @@ cat /work/run.log >&8
 exit "$status"
 SH
 
-# container <name> <image> <body> [<NAME=value>…]: one container of the pod, which runs the
-# prelude and then body, with the run's own variables and each NAME=value in its environment.
 container() {
   local name=$1 ref=$2 body=$3 pair
   shift 3
@@ -483,11 +371,7 @@ YAML
   printf '%s\n%s\n' "$prelude" "$body" | awk '{ if (length($0) > 0) printf "              %s\n", $0; else print "" }'
 }
 
-# ---------------------------------------------------------------------------------------------
-# The manifest. Every field below is one of the rules of docs/kubernetes.md, "Running a workload
-# in the cluster from a role", or one the namespace's admission requires; the comments say which.
-# ---------------------------------------------------------------------------------------------
-render_manifest() { # render_manifest <file>: the Job of the run $run
+render_manifest() {
   local spec name expect ref
   {
     cat << YAML
@@ -557,8 +441,6 @@ echo "selector:"
 printf '%s' "$selector_yaml"
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/review-clone-refs-job.XXXXXX")
-# Outside the checkout on purpose: a workspace is a jj working copy of this public repository, so
-# a manifest written there would be snapshotted into the role's own commit.
 
 if [ "$dry_run" -eq 1 ]; then
   manifest=$work/job-dry-run.yaml
@@ -568,10 +450,6 @@ if [ "$dry_run" -eq 1 ]; then
   echo "== the manifest, rendered and not created"
   cat "$manifest"
   echo
-  # A server dry run runs the namespace's own admission and creates nothing, which is what says
-  # whether this manifest would be admitted. Where this pod may not create a Job, the client dry
-  # run is what is left: it validates the manifest against kubectl's own schema. Where kubectl
-  # reaches no cluster at all, nothing validates it.
   if ! command -v kubectl > /dev/null 2>&1; then
     echo "== no kubectl on this pod's PATH, so the manifest is not validated"
     rm -rf "$work"
@@ -615,10 +493,8 @@ run=""
 cleanup() {
   status=$?
   trap - EXIT INT TERM HUP
-  trap '' INT TERM HUP                        # this shell ignores any further stop
+  trap '' INT TERM HUP
   set +e
-  # Each kubectl runs under `setsid -w`, in a session of its own, out of this group: kubectl dies
-  # of a SIGTERM it inherited ignored, and its waits catch SIGINT and SIGHUP too.
   if [ -n "$workload" ]; then
     echo "== cleanup: deleting Job $workload"
     setsid -w kubectl -n "$namespace" delete job "$workload" --ignore-not-found ||
@@ -627,9 +503,6 @@ cleanup() {
     echo "== cleanup: no Job name was read; deleting by label $run_label_key=$run"
     setsid -w kubectl -n "$namespace" delete job -l "$run_label_key=$run" --ignore-not-found ||
       { echo "cleanup: the Job's delete failed"; [ "$status" -ne 0 ] || status=2; }
-    # An empty listing is no proof that none is left: a create the API server stored after this
-    # listing leaves a Job this never saw. List it again once this script has ended, and delete it
-    # with `kubectl -n <namespace> delete job -l review-clone-refs-run=<the printed value>`.
     setsid -w kubectl -n "$namespace" get jobs -l "$run_label_key=$run"
   fi
   rm -rf "$work"
@@ -641,7 +514,6 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
-# The gate: this run creates a Job, and reads nothing else of the cluster but that Job.
 echo
 echo "== what this pod may do in $namespace"
 can_create=$(kubectl -n "$namespace" auth can-i create jobs 2>&1 || true)
@@ -669,9 +541,6 @@ echo "its result: gs://$out_bucket/$result_object, its log: gs://$out_bucket/$lo
 
 echo
 echo "== waiting for the Job to end (its deadline, $deadline s, counts from its start)"
-# A Job that waits in a queue for a worker is suspended, and no clock runs on it: it is not a
-# failure. Once it has started, it ends within its deadline, and this wait gives its end
-# $wait_grace s more to be recorded.
 last_state=""
 conditions=""
 unread=0
@@ -705,20 +574,37 @@ token() {
     "http://${GCE_METADATA_HOST:-metadata.google.internal}/computeMetadata/v1/instance/service-accounts/default/token" |
     jq -r .access_token
 }
-# gcs_get <object name> <file> [media]: the object's metadata, or with media its bytes, into file.
 gcs_get() {
-  local name query=""
+  local -
+  set +e
+  local name query="" kind=metadata bytes=""
+  local -a statuses
   name=$(jq -rn --arg n "$1" '$n|@uri')
-  [ "${3:-}" != media ] || query="?alt=media"
-  curl -sS -f -o "$2" -H @/dev/fd/3 "https://storage.googleapis.com/storage/v1/b/$out_bucket/o/$name$query" \
-    3< <(printf 'Authorization: Bearer %s\n' "$(token)")
+  if [ "${4:-}" = media ]; then
+    query="?alt=media"
+    kind=bytes
+  fi
+  curl -sS -f -o - -H @/dev/fd/3 "https://storage.googleapis.com/storage/v1/b/$out_bucket/o/$name$query" \
+    3< <(printf 'Authorization: Bearer %s\n' "$(token)") | head -c "$(($3 + 1))" > "$2"
+  statuses=("${PIPESTATUS[@]}")
+  if ! bytes=$(wc -c 2> /dev/null < "$2"); then
+    return 1
+  fi
+  if [ "$bytes" -gt "$3" ]; then
+    echo "the $kind of gs://$out_bucket/$1 ran past the cap of $3 bytes; none of it is read"
+    exit 2
+  fi
+  if [ "${statuses[0]}" -ne 0 ] || [ "${statuses[1]}" -ne 0 ]; then
+    return 1
+  fi
+  return 0
 }
 
 echo
 echo "== the Job's result and log"
 result=$work/result.json
 log=$work/run.log
-if ! gcs_get "$result_object" "$result" media || ! jq -e . "$result" > /dev/null 2>&1; then
+if ! gcs_get "$result_object" "$result" "$result_max_bytes" media || ! jq -e . "$result" > /dev/null 2>&1; then
   echo "the result gs://$out_bucket/$result_object could not be read"
   case " $conditions " in
     *" Failed:DeadlineExceeded "*) exit 3 ;;
@@ -726,18 +612,16 @@ if ! gcs_get "$result_object" "$result" media || ! jq -e . "$result" > /dev/null
   exit 2
 fi
 for object in "$result_object" "$log_object"; do
-  if gcs_get "$object" "$work/meta.json"; then
+  if gcs_get "$object" "$work/meta.json" "$metadata_max_bytes"; then
     echo "gs://$out_bucket/$object#$(jq -r .generation "$work/meta.json")"
   fi
 done
-if gcs_get "$log_object" "$log" media; then
+if gcs_get "$log_object" "$log" "$log_max_bytes" media; then
   cat "$log"
 else
   echo "the log gs://$out_bucket/$log_object could not be read; the result still decides"
 fi
 
-# The checks, each one line, read from the result's fields; scripts/e2e/docs/review-clone-refs-job.md
-# maps each to the expected result it holds.
 read -r -d '' verdict_program << 'JQ' || true
 # check(ok; name; detail): one line, PASS where ok is true and FAIL otherwise, a missing field
 # among the otherwise; the detail's own line breaks are spaces.

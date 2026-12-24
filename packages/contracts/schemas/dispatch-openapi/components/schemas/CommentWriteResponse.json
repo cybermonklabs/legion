@@ -110,6 +110,12 @@
         "null"
       ]
     },
+    "people": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "reply_block": {
       "anyOf": [
         {
@@ -160,6 +166,9 @@
         "null",
         "string"
       ]
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
     }
   },
   "required": [

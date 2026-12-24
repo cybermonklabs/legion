@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A Go test that starts tests3's SeaweedFS server no longer fails now and then with "the filer did
+  not put the rule for tests3 in force within a minute". `one-collection.sh prepare` no longer gives
+  the filer a rule and waits for the filer to process an event, which SeaweedFS 3.97's filer can
+  leave unread. The server now starts with `-filer.collection=tests3`, and before the first write
+  `prepare` grows that collection, makes each bucket with `weed shell`'s `s3.bucket.create` and
+  grows each bucket's collection. The script takes a comma-separated list of collections, the
+  server's own first and then the buckets, and `check` fails on any collection outside the list.
+  `tests3.Start` no longer makes its bucket with an S3 PUT.
+time: 2026-12-18T18:01:40Z
+custom:
+  Issue: pr6985

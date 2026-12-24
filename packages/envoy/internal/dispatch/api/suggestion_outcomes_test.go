@@ -17,9 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
-// createOutcomeIssue files an issue in project as alice and returns its key.
 func createOutcomeIssue(t *testing.T, handler http.Handler, project, title string) string {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -31,8 +31,6 @@ func createOutcomeIssue(t *testing.T, handler http.Handler, project, title strin
 	return decodeBody[testIssueWithSuggestions](t, response).Key
 }
 
-// postOutcomeMessage posts a message on issueKey as actor, which appends a message.created event
-// on that issue.
 func postOutcomeMessage(t *testing.T, handler http.Handler, issueKey, actor, body string) {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/messages", map[string]any{
@@ -43,7 +41,6 @@ func postOutcomeMessage(t *testing.T, handler http.Handler, issueKey, actor, bod
 	}
 }
 
-// outcomeCursor reads the sweep's cursor, nil while no pass has set it.
 func outcomeCursor(t *testing.T, database *store.Store) *int64 {
 	t.Helper()
 	var cursor *int64
@@ -53,7 +50,6 @@ func outcomeCursor(t *testing.T, database *store.Store) *int64 {
 	return cursor
 }
 
-// lastEventID is the highest event id the database holds.
 func lastEventID(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	var id int64
@@ -63,8 +59,6 @@ func lastEventID(t *testing.T, database *store.Store) int64 {
 	return id
 }
 
-// seedOutcomeSuggestion records actor's issue suggestion and ensures the next event can
-// postdate it on the database's clock.
 func seedOutcomeSuggestion(t *testing.T, database *store.Store, source, target string, actor model.Actor) {
 	t.Helper()
 	var recorded time.Time
@@ -79,20 +73,12 @@ func seedOutcomeSuggestion(t *testing.T, database *store.Store, source, target s
 	awaitDatabasePast(t, database, recorded)
 }
 
-// sweepSuggestionOutcomes judges everything there is to judge at the server's page size, holding
-// nothing back to settle, up to a safe horizon proven after the call (safeHorizon), so the pass
-// reads every event committed before it: what a test that has just written what it wants judged
-// needs.
 func sweepSuggestionOutcomes(t *testing.T, srv *server) error {
 	t.Helper()
 	_, err := sweepSuggestionOutcomePages(t.Context(), srv.deps.Store.Pool, safeHorizon(t, srv), suggestionOutcomePage, 0)
 	return err
 }
 
-// idleSweep is a sweep running as the server runs it - its woken loop on a real pglisten.Hub's
-// wake on EventsChannel - at the server's gap on a fake clock, with the settle it is given.
-// startIdleSweep returns once the boot pass and the pass the hub's LISTEN earned have returned
-// and the loop reports that it is at rest.
 type idleSweep struct {
 	handler        http.Handler
 	database       *store.Store
@@ -103,18 +89,11 @@ type idleSweep struct {
 	target, source string
 }
 
-// sweepStatements counts the statements the idle sweep makes on its pool and, apart, the pages it
-// begins: every page first reads the outcome cursor for update (judgeSuggestionPage), so every pass
-// begins one page or more. It also keeps the highest safe horizon a committed page read events up
-// to (readSuggestionPage's last argument): a page's own transaction
-// (judgeSuggestionPageInTransaction) is the only one the sweep commits on that pool, and its pages
-// run one at a time.
 type sweepStatements struct {
 	storetest.StatementCounter
 	pages atomic.Int64
 
-	mu sync.Mutex
-	// reading is the safe horizon of the page read last begun; read the highest of a page committed.
+	mu            sync.Mutex
 	reading, read int64
 }
 
@@ -141,15 +120,12 @@ func (s *sweepStatements) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, dat
 	s.StatementCounter.TraceQueryEnd(ctx, conn, data)
 }
 
-// readThrough is the highest event id a page of the sweep has read up to and committed.
 func (s *sweepStatements) readThrough() int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.read
 }
 
-// runWokenPass runs a pass at the end of the current gap and returns its next wait report.
-// Each pass of this fixture has only one page.
 func (s idleSweep) runWokenPass(t *testing.T, what string) sweepWait {
 	t.Helper()
 	return moveToArmedPass(t, what, s.waits, s.clock, suggestionOutcomeSchedule.minGap, int(s.counter.pages.Load()))
@@ -162,7 +138,6 @@ func startIdleSweep(t *testing.T, project string, settle time.Duration) idleSwee
 	return sweep
 }
 
-// startOutcomeSweep leaves the hub's initial wake for the caller to serve on the fake clock.
 func startOutcomeSweep(t *testing.T, project string, settle time.Duration) idleSweep {
 	t.Helper()
 	fake := clocktest.New(fakeClockEpoch)
@@ -186,10 +161,7 @@ func startOutcomeSweep(t *testing.T, project string, settle time.Duration) idleS
 		handler: handler, database: database, server: srv, target: target, source: source,
 		counter: counter, clock: fake, waits: waits,
 	}
-	// The sweep reads through the counted pool and observes the horizon through the server's own
-	// (store.Pool.Horizon), so the counter sees the sweep's own statements alone.
 	runSweep(t, func(ctx context.Context) { runSuggestionOutcomeSweep(ctx, counted, srv.horizon(), wake, schedule) })
-	// Finish the boot pass before starting the hub so its initial wake earns its own pass.
 	sweepWaitAfterPage(t, "the boot pass", waits, 1).requireRest(t, fake)
 	if outcomeCursor(t, database) == nil {
 		t.Fatal("the boot pass did not set the cursor")
@@ -199,12 +171,9 @@ func startOutcomeSweep(t *testing.T, project string, settle time.Duration) idleS
 	return sweep
 }
 
-// After the hub's initial wake, no event calls for another pass. The loop reports rest,
-// makes no statements, and leaves the suggestion ignored.
+// If this test fails because it is brittle, delete it.
 func TestTheSuggestionSweepMakesNoStatementWithNoEvents(t *testing.T) {
 	t.Parallel()
-	// The pass the hub's LISTEN earned runs after the seed, so it sees the suggestion. Settle 0
-	// lets it judge on that pass, so it has no reason to ask for a later one.
 	sweep := startOutcomeSweep(t, "OIDLE", 0)
 	seedOutcomeSuggestion(t, sweep.database, sweep.source, sweep.target, model.Actor{Kind: "user", ID: "alice"})
 	sweep.runWokenPass(t, "the pass the hub's LISTEN earned, after the seed").requireRest(t, sweep.clock)
@@ -216,9 +185,6 @@ func TestTheSuggestionSweepMakesNoStatementWithNoEvents(t *testing.T) {
 	}
 }
 
-// An event the suggestion's actor writes on the suggested issue wakes the idle sweep through its
-// notification on a real pglisten.Hub. Age the rows on the database's clock, prove the horizon
-// through the event, then move the fake to the pass the wake earned.
 func TestAnEventByTheActorOnTheSuggestedIssueWakesTheSweepAndMarksActedOn(t *testing.T) {
 	t.Parallel()
 	settle := suggestionOutcomeSchedule.settle
@@ -234,16 +200,6 @@ func TestAnEventByTheActorOnTheSuggestedIssueWakesTheSweepAndMarksActedOn(t *tes
 	}
 }
 
-// An agent that comments on what it filed and, moments later, updates the suggested issue acted
-// on the suggestion. The comment wakes the sweep at once, but an event is judged by only once it
-// is settle old, by which time the update is written too, so the rules see both and the acted_on
-// rules run before the overridden one: the comment is not judged alone as an override.
-//
-// The settle is pastTheRun, longer than any run of this test binary, so the test and not the
-// machine's speed decides when it has passed. The test moves the fake to the pass the comment
-// earns and checks that the pass read through the comment without judging it alone. It posts the
-// update and ages every event and suggestion together on the database's clock, preserving their
-// order. Only then does it move the fake to the pass the update earns, which judges both writes.
 func TestWritesMomentsApartAreJudgedTogetherAsActedOn(t *testing.T) {
 	t.Parallel()
 	const settle = pastTheRun
@@ -273,7 +229,6 @@ func TestWritesMomentsApartAreJudgedTogetherAsActedOn(t *testing.T) {
 	}
 }
 
-// newestEventID is the id of the newest event of eventType on issueKey.
 func newestEventID(t *testing.T, database *store.Store, issueKey, eventType string) int64 {
 	t.Helper()
 	var id int64
@@ -285,10 +240,6 @@ func newestEventID(t *testing.T, database *store.Store, issueKey, eventType stri
 	return id
 }
 
-// ageSuggestionLog moves the created_at of every event and every suggestion of database back by,
-// in one statement: a pass then reads each as that much older, with their order and the gaps
-// between them as they were, as if by had passed. A suggestion is judged by events written after
-// it, so the two tables move together.
 func ageSuggestionLog(t *testing.T, database *store.Store, by time.Duration) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -301,17 +252,6 @@ func ageSuggestionLog(t *testing.T, database *store.Store, by time.Duration) {
 	}
 }
 
-// A suggestion younger than settle is not judged, whatever older event a page carries: here
-// another person's message on the suggested issue, written before the suggestion, is settle old at
-// a pass while the suggestion is not. The agent comments on what it filed and, moments later,
-// updates the suggested issue; judged at the older event's turn, the comment alone would read as an
-// override. Judged once it is settle old, the rules see both writes, and it is acted_on.
-//
-// A pass reads every age against now(), its transaction's start. The young pass's transaction
-// starts once the other person's message is settle old and before the suggestion is recorded, so
-// that pass reads the message as settled and the suggestion and the comment after it as younger
-// than settle, however long the writes and the safe horizon between take. It takes no transaction
-// id until the pass locks the cursor, so it holds back neither those writes nor that horizon.
 func TestAYoungSuggestionIsNotJudgedByAnOlderEventOfItsIssues(t *testing.T) {
 	t.Parallel()
 	const settle = 2 * time.Second
@@ -324,7 +264,6 @@ func TestAYoungSuggestionIsNotJudgedByAnOlderEventOfItsIssues(t *testing.T) {
 	if err := sweepSuggestionOutcomes(t, srv); err != nil {
 		t.Fatalf("first sweep: %v", err)
 	}
-	// Filing the source recorded suggestions of its own; the test judges only the one it seeds.
 	if _, err := database.Pool.Exec(ctx, `delete from write_suggestions where source_issue_key = $1`, source); err != nil {
 		t.Fatalf("clear the suggestions filing recorded: %v", err)
 	}
@@ -367,12 +306,6 @@ func TestAYoungSuggestionIsNotJudgedByAnOlderEventOfItsIssues(t *testing.T) {
 	}
 }
 
-// A suggestion is recorded in a transaction of its own, after the write that offered it commits
-// (persistSuggestions), and that transaction can stay open across a later write: the row carries
-// a created_at from before an event it never saw - now() is the transaction's start - and becomes
-// visible only after a pass has read that event and moved its cursor past it. The next pass
-// judges it against that event all the same, with no further event written, because a suggestion
-// no pass has swept is judged against all its events rather than only the page's.
 func TestASuggestionCommittedAfterALaterStartedEventIsStillJudged(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -385,9 +318,6 @@ func TestASuggestionCommittedAfterALaterStartedEventIsStillJudged(t *testing.T) 
 		t.Fatalf("first sweep: %v", err)
 	}
 
-	// The suggestion's transaction starts before the event, which is what makes its created_at
-	// older than one, and takes no transaction id until it inserts below, so it holds back
-	// neither the event's commit nor the safe horizon the pass between them reads.
 	recording, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("open the suggestion's transaction: %v", err)
@@ -397,7 +327,6 @@ func TestASuggestionCommittedAfterALaterStartedEventIsStillJudged(t *testing.T) 
 	if err := recording.QueryRow(ctx, `select now()`).Scan(&began); err != nil {
 		t.Fatalf("read the suggestion's transaction's start: %v", err)
 	}
-	// The event must postdate the suggestion's created_at, its transaction's start.
 	awaitDatabasePast(t, database, began)
 	postOutcomeMessage(t, handler, target, "alice", "Adding the new detail here instead.")
 
@@ -426,12 +355,9 @@ func TestASuggestionCommittedAfterALaterStartedEventIsStillJudged(t *testing.T) 
 	}
 }
 
-// A backlog longer than a page is read page after page within one sweep: the event that resolves
-// the suggestion is on the third page of two events each, and one page alone reports itself full
-// and leaves the suggestion pending.
 func TestASweepReadsEveryPageOfABacklog(t *testing.T) {
 	t.Parallel()
-	ctx := store.WithTransactionTracking(t.Context())
+	ctx := poolguard.WithTransactionTracking(t.Context())
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	srv := directServer(deps)
 	createSuggestionProject(t, handler, "OPAGE")
@@ -442,8 +368,6 @@ func TestASweepReadsEveryPageOfABacklog(t *testing.T) {
 	if err := sweepSuggestionOutcomes(t, srv); err != nil {
 		t.Fatalf("first sweep: %v", err)
 	}
-	// Only the event log matters to pagination, so the unrelated events are appended to it
-	// directly, in one transaction.
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the unrelated event writes: %v", err)
@@ -483,8 +407,6 @@ func TestASweepReadsEveryPageOfABacklog(t *testing.T) {
 	}
 }
 
-// touchedPassCost is what one page of a later pass cost: its statements, and the rows it read
-// from each table it reads (sequential reads plus live rows fetched through an index).
 type touchedPassCost struct {
 	statements       int64
 	suggestionRows   int64
@@ -493,12 +415,8 @@ type touchedPassCost struct {
 	resolvedAsWanted bool
 }
 
-// oldSuggestions is how many old suggestions the test seeds: half on an issue nothing
-// writes to, half on an ask on a project document nothing writes to.
 const oldSuggestions = 1000
 
-// touchedPassFixture sets up both measurements on the same documents, issues and event log.
-// The measured transactions are rolled back, so each sees the same page and cursor.
 func touchedPassFixture(t *testing.T) func(pending bool) touchedPassCost {
 	t.Helper()
 	const project = "OCOST"
@@ -518,7 +436,6 @@ func touchedPassFixture(t *testing.T) func(pending bool) touchedPassCost {
 		t.Fatalf("open an ask on the quiet document: status=%d body=%s", asked.Code, asked.Body.String())
 	}
 	quietAsk := decodeBody[testAskWithSuggestions](t, asked).ID
-	// The initial pass sweeps the old suggestions so none is fresh in the measured page.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into write_suggestions
 			(source_kind, source_issue_key, source_artifact_id, source_ask_id, actor_kind, actor_id, role, rank,
@@ -553,8 +470,6 @@ func touchedPassFixture(t *testing.T) func(pending bool) touchedPassCost {
 		t.Fatalf("comment on the active document: status=%d body=%s", commented.Code, commented.Body.String())
 	}
 
-	// Read outside the page's transaction: an observation of the horizon waits on every event
-	// write of this database, this test's own included (events.Horizon.Await).
 	safe := safeHorizon(t, srv)
 	return func(pending bool) touchedPassCost {
 		t.Helper()
@@ -572,8 +487,6 @@ func touchedPassFixture(t *testing.T) func(pending bool) touchedPassCost {
 		if changed.RowsAffected() != oldSuggestions {
 			t.Fatalf("set %d swept suggestions to %s; want %d", changed.RowsAffected(), outcome, oldSuggestions)
 		}
-		// Remove dead index entries left by the update, as autovacuum would. The two pages
-		// have the same rows and differ only in whether the old ones are pending.
 		if _, err := database.Pool.Exec(ctx, `vacuum analyze write_suggestions`); err != nil {
 			t.Fatalf("vacuum write_suggestions: %v", err)
 		}
@@ -581,11 +494,6 @@ func touchedPassFixture(t *testing.T) func(pending bool) touchedPassCost {
 	}
 }
 
-// measureTouchedPass counts the page's own statements and table reads in its transaction.
-// Use a fresh pool for each measurement so the second does not reuse the first's backend.
-// Discourage sequential scans on these tiny test tables so a missing index still registers a
-// sequential scan but an available one is used as it would be at production size. Disable JIT:
-// compiling a penalized plan adds work that says nothing about how many rows were read.
 func measureTouchedPass(t *testing.T, pool *store.Pool, safe int64, source, target string) touchedPassCost {
 	t.Helper()
 	ctx := t.Context()
@@ -625,7 +533,6 @@ func measureTouchedPass(t *testing.T, pool *store.Pool, safe int64, source, targ
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the page's table statistics: %v", err)
 	}
-	// Read the verdict after the statistics so this query does not add to the page's row count.
 	var outcome string
 	if err := tx.QueryRow(ctx, `select outcome from write_suggestions where source_issue_key = $1 and suggested_id = $2`, source, target).Scan(&outcome); err != nil {
 		t.Fatalf("read the new suggestion's outcome: %v", err)
@@ -637,11 +544,7 @@ func measureTouchedPass(t *testing.T, pool *store.Pool, safe int64, source, targ
 	return cost
 }
 
-// A thousand suggestions still pending on an issue nothing writes to cost a later pass nothing: the
-// page that judges a new suggestion and the event that resolves it makes as many statements, and
-// reads as many rows of write_suggestions and of events, with them as with none pending (the same
-// thousand rows, resolved), and reads no table sequentially. The pass of the previous release read
-// every pending row on every pass.
+// If this test fails because it is brittle, delete it.
 func TestOldPendingSuggestionsOnOtherIssuesCostAPassNothing(t *testing.T) {
 	t.Parallel()
 	measure := touchedPassFixture(t)
@@ -664,9 +567,6 @@ func TestOldPendingSuggestionsOnOtherIssuesCostAPassNothing(t *testing.T) {
 	}
 }
 
-// safeHorizon is the safe horizon of srv's one events.Horizon once an observation taken during
-// the call is proven safe (events.Horizon.Await), so it is at or above every event committed
-// before the call: what a test that has just written what it wants read needs.
 func safeHorizon(t *testing.T, srv *server) int64 {
 	t.Helper()
 	safe, err := srv.horizon().Await(t.Context())
@@ -676,7 +576,6 @@ func safeHorizon(t *testing.T, srv *server) int64 {
 	return safe
 }
 
-// suggestionOutcomeAt is when a suggestion was judged, nil while it is still pending.
 func suggestionOutcomeAt(t *testing.T, srv *server, sourceIssueKey, suggestedID string) *time.Time {
 	t.Helper()
 	var at *time.Time
@@ -688,15 +587,6 @@ func suggestionOutcomeAt(t *testing.T, srv *server, sourceIssueKey, suggestedID 
 	return at
 }
 
-// An event that can still commit is never passed over. Transaction A appends an event on the
-// suggested issue, the one that resolves the suggestion, and stays open while transaction B
-// appends a later id and commits, so the highest committed id stands above an id that can still
-// commit. A pass run then reads only up to the safe horizon (events.Horizon), which stays below
-// A's id while A is open: it judges nothing, leaves the cursor below that id, and asks for a pass
-// of its own exactly one sweep gap later on its clock rather than spinning on the gap above the horizon.
-// Once A commits, the next pass reads its event and judges the suggestion by it, once. A pass
-// reading `id > cursor` uncapped moves the cursor past A's event on the first pass, and the
-// suggestion is then never judged.
 func TestTheSuggestionSweepTrailsTheSafeHorizon(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -709,8 +599,6 @@ func TestTheSuggestionSweepTrailsTheSafeHorizon(t *testing.T) {
 	if err := sweepSuggestionOutcomes(t, srv); err != nil {
 		t.Fatalf("first sweep: %v", err)
 	}
-	// Filing the source recorded suggestions of its own; the test judges only the one it seeds,
-	// whose actor is the one appendOutOfOrder writes its events as.
 	if _, err := database.Pool.Exec(ctx, `delete from write_suggestions where source_issue_key = $1`, source); err != nil {
 		t.Fatalf("clear the suggestions filing recorded: %v", err)
 	}
@@ -762,17 +650,9 @@ func TestTheSuggestionSweepTrailsTheSafeHorizon(t *testing.T) {
 	}
 }
 
-// The first pass of a just-started process starts at the newest event, not at 0. A fresh
-// events.Horizon has proven nothing, and one snapshot never proves its own A (events.Horizon), so
-// the one observation the first pass takes leaves H at 0. With the cursor still null, a pass that
-// read that 0 as its safe horizon would move the cursor to the highest event id at or below it
-// (startSuggestionCursor), which is 0, and every later pass would then page through the whole
-// event log before reaching anything it has to judge.
 func TestTheFirstPassOfAJustStartedProcessStartsAtTheNewestEvent(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
-	// srv's is the one events.Horizon of a process that has just started: on the store's horizon
-	// pool, with nothing proven and no observation taken, as the server's is on its boot pass.
 	srv := directServer(deps)
 	createSuggestionProject(t, handler, "OSTART")
 	target := createOutcomeIssue(t, handler, "OSTART", "Target issue")

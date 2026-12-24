@@ -11,23 +11,17 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// bodyTreeFooter is the footer an agent's session appends to what it writes: an HTML comment,
-// which GitHub draws as nothing and a body reading must draw as nothing too (pmdoc.DisplayBody).
 const bodyTreeFooter = `<!-- legion: {"session":"s1","phase":"retro"} -->`
 
-// footedBody is a body ending in bodyTreeFooter as a block of its own, its words made a text no
-// reader of this process has been shown (unshownText), so its tree is the table's or the read's
-// and never the display cache's leftover from another test.
 func footedBody(words string) string {
 	return unshownText(words) + "\n\n" + bodyTreeFooter
 }
 
-// treeStrings is every string the encoded tree holds - each text node's text and each attribute's
-// value, an `html` node's among them - decoded, so a `<` the encoding wrote as `\u003c` is read
-// as the character it is.
 func treeStrings(t *testing.T, tree json.RawMessage) []string {
 	t.Helper()
 	var decoded any
@@ -54,9 +48,6 @@ func treeStrings(t *testing.T, tree json.RawMessage) []string {
 	return held
 }
 
-// requireBodyTreeWithoutTheFooter fails unless the answer carries a tree at treePath that holds
-// one of words - the body was read - and holds no HTML comment and no word of the footer anywhere:
-// the body reading drew the footer as nothing.
 func requireBodyTreeWithoutTheFooter(t *testing.T, what string, answer *httptest.ResponseRecorder, treePath string, words ...string) {
 	t.Helper()
 	tree, held := valueAt(t, answer, treePath)
@@ -66,7 +57,6 @@ func requireBodyTreeWithoutTheFooter(t *testing.T, what string, answer *httptest
 	requireTreeWithoutTheFooter(t, what, tree, words...)
 }
 
-// requireTreeWithoutTheFooter is requireBodyTreeWithoutTheFooter for a tree in hand.
 func requireTreeWithoutTheFooter(t *testing.T, what string, tree json.RawMessage, words ...string) {
 	t.Helper()
 	found := false
@@ -83,9 +73,6 @@ func requireTreeWithoutTheFooter(t *testing.T, what string, tree json.RawMessage
 	}
 }
 
-// requireTreeKeepsTheFooter fails unless tree holds the footer whole as one of its strings: the
-// latest-mode reading kept the HTML comment as its author wrote it. what names the tree, and
-// want says why that tree must keep it.
 func requireTreeKeepsTheFooter(t *testing.T, what, want string, tree json.RawMessage) {
 	t.Helper()
 	for _, text := range treeStrings(t, tree) {
@@ -96,17 +83,6 @@ func requireTreeKeepsTheFooter(t *testing.T, what, want string, tree json.RawMes
 	t.Errorf("%s holds no %q, want %s:\n\t%s", what, bodyTreeFooter, want, tree)
 }
 
-// A comment, a message and a reply a person reads on the Answers page, each ending in Legion's
-// footer as a block of its own, are answered with a body tree that holds no HTML comment - the
-// body reading, which draws the footer as nothing, as the browser draws a body it parses itself -
-// by the read of each one, by the write's own answer, and by the event log's tree of the post's
-// payload. The comment's tree is read back from text_trees too: the write stored the body reading
-// (mode 2) and no latest-mode row, so a read after a restart serves those bytes.
-//
-// A document is the control. It keeps an HTML comment byte for byte and writes it back as written,
-// so its tree - the latest reading, which documents are read in - keeps the comment's node. A
-// document's write refuses a block of HTML (pmdoc.ErrBlockHTML), so the document holds the same
-// footer inline, the one place a document can hold it.
 func TestBodyTreeOfAStoredCommentMessageAndReplyDrawsTheFooterAsNothing(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -216,10 +192,6 @@ func TestBodyTreeOfAStoredCommentMessageAndReplyDrawsTheFooterAsNothing(t *testi
 	})
 }
 
-// A title cut from a comment's or a message's body - an Inbox row's subject (GET /api/v1/me/replies)
-// and an ambiguous id prefix's candidate first line (writeAmbiguousID) - is read in the body mode,
-// so an HTML comment on that first line draws as nothing. An ask's question keeps the latest mode,
-// so its HTML comment stays.
 func TestBodyModeReachesReplySubjectsAndAmbiguousFirstLines(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -316,11 +288,200 @@ func TestBodyModeReachesReplySubjectsAndAmbiguousFirstLines(t *testing.T) {
 	})
 }
 
-// A comment hit and a message hit whose bodies end in Legion's footer answer a snippet_tree in
-// DisplayBody - no string holding `<!--` or `legion:`, formatted words and search highlight
-// intact - while the raw snippet field of the comment hit still holds the footer's text. A
-// document hit whose paragraph holds the same comment inline keeps it in its snippet_tree
-// (DisplayLatest).
+func TestFirstLineTreesRespectTheTextStart(t *testing.T) {
+	t.Parallel()
+	handler, _, _, _, _ := directConversationFrom(t, "alice")
+	issue := createInteractionIssue(t, handler, "LINEEXT", "First-line extents", "A spec.")
+	for _, row := range []struct {
+		name, body, line, markdown string
+		piece                      bool
+	}{
+		{"a heading after a blank line", "\n\ufeff# Heading", "\ufeff# Heading", "\n\ufeff# Heading", true},
+		{"a heading at the body's first byte", "\ufeff# Heading", "\ufeff# Heading", "\ufeff# Heading", false},
+		{"a key after a blank line", "\n\ufeffCORE-1", "\ufeffCORE-1", "\n\ufeffCORE-1", true},
+		{"a key at the body's first byte", "\ufeffCORE-1", "\ufeffCORE-1", "\ufeffCORE-1", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			root := createThreadComment(t, handler, issue.Key, map[string]any{"body": row.body}, "alice")
+			createThreadComment(t, handler, issue.Key, map[string]any{"body": "A reply.", "reply_to": root.ID}, "bob")
+			agent, _ := agentThread(t, handler, "btw", row.body, "An agent reply.")
+
+			for _, route := range []struct {
+				target, list, id, text string
+				ids                    []string
+			}{
+				{"/api/v1/me/replies?kind=reply,agent", "rows", "thread_id", "subject", []string{root.ID, agent.ID}},
+				{"/api/v2/me/threads?kind=reply,agent", "items", "thread_id", "subject", []string{root.ID, agent.ID}},
+				{"/api/v1/people/alice/nodes", "rows", "id", "title", []string{root.ID}},
+				{"/api/v2/nodes?person=alice", "items", "id", "title", []string{root.ID}},
+			} {
+				for _, trees := range []bool{false, true} {
+					answer := treesRequest(t, handler, route.target, trees)
+					raw, present := valueAt(t, answer, route.list)
+					if !present {
+						t.Fatalf("GET %s carries no %s: %s", route.target, route.list, answer.Body.String())
+					}
+					var rows []map[string]json.RawMessage
+					if err := json.Unmarshal(raw, &rows); err != nil {
+						t.Fatalf("decode GET %s's rows: %v", route.target, err)
+					}
+					for _, id := range route.ids {
+						found := false
+						for _, got := range rows {
+							var gotID string
+							if err := json.Unmarshal(got[route.id], &gotID); err != nil {
+								t.Fatalf("decode GET %s's row id: %v", route.target, err)
+							}
+							if gotID != id {
+								continue
+							}
+							found = true
+							what := route.target + " row " + id
+							var line string
+							if err := json.Unmarshal(got[route.text], &line); err != nil {
+								t.Fatalf("decode %s's %s: %v", what, route.text, err)
+							}
+							if line != row.line {
+								t.Errorf("%s has %s %q, want %q", what, route.text, line, row.line)
+							}
+							piece, hasPiece := got[route.text+"_piece"]
+							if want := trees && row.piece; hasPiece != want || hasPiece && string(piece) != "true" {
+								t.Errorf("%s (trees=%v) has %s_piece %s (present %v), want true present %v",
+									what, trees, route.text, piece, hasPiece, want)
+							}
+							tree, hasTree := got[route.text+"_tree"]
+							if trees {
+								requireTreeOf(t, what, tree, row.markdown, pmdoc.DisplayBody)
+							} else if hasTree {
+								t.Errorf("%s carries %s_tree without Dispatch-Trees", what, route.text)
+							}
+						}
+						if !found {
+							t.Errorf("GET %s lists no row for %s", route.target, id)
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestFirstLineTreesAreChosenPastTheMarkTheirTextStartsWith(t *testing.T) {
+	t.Parallel()
+	handler, database, _, _, _ := directConversationFrom(t, "alice")
+	issue := createInteractionIssue(t, handler, "LINEMARK", "First lines past the mark", "A spec.")
+	for _, row := range []struct{ name, body, line, paragraph, prefix string }{
+		{"a mark, a blank line and a line", "\ufeff\nShip it", "Ship it", "Ship it", "fe000001"},
+		{"two marks, a blank line and a line", "\ufeff\ufeff\nShip it", "\ufeff\ufeff", "\ufeff", "fe000002"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			requireParagraph := func(what string, tree json.RawMessage) {
+				t.Helper()
+				if len(tree) == 0 {
+					t.Errorf("%s carries no tree, want one paragraph of %q", what, row.paragraph)
+					return
+				}
+				var drawn snippetNode
+				if err := json.Unmarshal(tree, &drawn); err != nil {
+					t.Fatalf("decode %s's tree %s: %v", what, tree, err)
+				}
+				if len(drawn.Content) != 1 || drawn.Content[0].Type != "paragraph" || treeText(t, tree) != row.paragraph {
+					t.Errorf("%s draws\n\t%s\nwant one paragraph of %q", what, tree, row.paragraph)
+				}
+			}
+			root := createThreadComment(t, handler, issue.Key, map[string]any{"body": row.body}, "alice")
+			createThreadComment(t, handler, issue.Key, map[string]any{"body": "A reply.", "reply_to": root.ID}, "bob")
+			agent, _ := agentThread(t, handler, "btw", row.body, "An agent reply.")
+			for nth := 1; nth <= 2; nth++ {
+				seedExec(t, database, "a comment", `
+					insert into comments (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, $4)
+				`, chosenID(row.prefix, nth), issue.Key, idPrefixAuthor, row.body)
+			}
+
+			page := decodeBody[displaymodel.MyRepliesResponse](t, treesRequest(t, handler, "/api/v1/me/replies?kind=reply,agent", true))
+			for _, id := range []string{root.ID, agent.ID} {
+				thread := replyRow(t, page, id)
+				if thread.Subject != row.line {
+					t.Errorf("thread %s has subject %q, want %q", id, thread.Subject, row.line)
+				}
+				requireParagraph("thread "+id, json.RawMessage(thread.SubjectTree))
+			}
+
+			nodes := decodeBody[struct {
+				Rows []personNode `json:"rows"`
+			}](t, treesRequest(t, handler, "/api/v1/people/alice/nodes", true))
+			found := false
+			for _, node := range nodes.Rows {
+				if node.ID != root.ID {
+					continue
+				}
+				found = true
+				if node.Title != row.line {
+					t.Errorf("node %s has title %q, want %q", root.ID, node.Title, row.line)
+				}
+				requireParagraph("node "+root.ID, json.RawMessage(node.TitleTree))
+			}
+			if !found {
+				t.Fatalf("the person page lists no row for comment %s", root.ID)
+			}
+
+			for _, candidate := range ambiguousCandidates(t, handler, "/api/v1/comments/"+row.prefix, false, true) {
+				if candidate.FirstLine != row.line {
+					t.Errorf("candidate %s has the first line %q, want %q", candidate.ID, candidate.FirstLine, row.line)
+				}
+				requireParagraph("candidate "+candidate.ID, json.RawMessage(candidate.FirstLineTree))
+			}
+		})
+	}
+}
+
+func TestAmbiguousFirstLineTreesRespectTheTextStart(t *testing.T) {
+	t.Parallel()
+	const line = "\ufeff# Heading"
+	for _, row := range []struct {
+		name, kind, body, markdown string
+		block                      bool
+	}{
+		{"an interior comment line", "comment", "\n" + line, "\n" + line, false},
+		{"a comment line at byte zero", "comment", line, line, false},
+		{"a document block's line", "block", line, "\n" + line, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			firstLine, piece := refs.FirstLine(row.body, text.Origins{})
+			if row.block {
+				piece = true
+			}
+			candidate := refs.Candidate{Kind: row.kind, ID: "candidate", FirstLine: firstLine, FirstLinePiece: piece}
+			request := httptest.NewRequest(http.MethodGet, "/api/v1/comments/abcd1234", nil)
+			request.Header.Set("Dispatch-Trees", "1")
+			answer := httptest.NewRecorder()
+			writeAmbiguousID(answer, request, &refs.ErrPrefixAmbiguous{Prefix: "abcd1234", Candidates: []refs.Candidate{candidate, candidate}})
+			if answer.Code != http.StatusConflict {
+				t.Fatalf("writeAmbiguousID: status=%d body=%s", answer.Code, answer.Body.String())
+			}
+			read := decodeBody[ambiguousIDAnswer](t, answer)
+			if len(read.Candidates) != 2 {
+				t.Fatalf("writeAmbiguousID lists %d candidates, want two", len(read.Candidates))
+			}
+			mode := pmdoc.DisplayBody
+			if row.block {
+				mode = pmdoc.DisplayLatest
+			}
+			for _, got := range read.Candidates {
+				if got.FirstLine != line {
+					t.Errorf("the candidate's first line is %q, want %q", got.FirstLine, line)
+				}
+				requireTreeOf(t, row.name, json.RawMessage(got.FirstLineTree), row.markdown, mode)
+			}
+			for _, field := range []string{"FirstLinePiece", "first_line_piece"} {
+				if _, present := valueAt(t, answer, "candidates.0."+field); present {
+					t.Errorf("the candidate exposes the internal field %s", field)
+				}
+			}
+		})
+	}
+}
+
 func TestBodyModeSearchHitSnippetsDrawTheFooterAsNothing(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -382,8 +543,6 @@ func TestBodyModeSearchHitSnippetsDrawTheFooterAsNothing(t *testing.T) {
 	})
 }
 
-// referenceEdgeExcerptTree is the excerpt tree, read with `Dispatch-Trees: 1`, of the edge the
-// references read at target lists from the node picked chooses.
 func referenceEdgeExcerptTree(t *testing.T, handler http.Handler, target string, picked func(model.GraphNode) bool) json.RawMessage {
 	t.Helper()
 	answer := treesRequest(t, handler, target, true)
@@ -407,9 +566,6 @@ func referenceEdgeExcerptTree(t *testing.T, handler http.Handler, target string,
 	return nil
 }
 
-// referenceNameTree is the name_tree, read with `Dispatch-Trees: 1`, of the row an issue's
-// references read at target lists for the node of kind and id: a row of linked_from in GET
-// /api/v1/issues/{key}/references, a row of items in a page of GET /api/v2/issues/{key}/references.
 func referenceNameTree(t *testing.T, handler http.Handler, target, kind, id string) json.RawMessage {
 	t.Helper()
 	answer := treesRequest(t, handler, target, true)
@@ -433,14 +589,6 @@ func referenceNameTree(t *testing.T, handler http.Handler, target, kind, id stri
 	return nil
 }
 
-// Every text of a comment that a reference read draws - an edge's excerpt of the comment's block,
-// the block's own text and the text a pin to it recorded, the name an issue's references give the
-// comment, the batched reference read's text of the block and the block a reply quotes - is read
-// in the body mode, so the Legion footer the comment ends in draws as nothing there. A document's
-// paragraph that ends in the same footer keeps it in every one of those reads that draws a
-// document's text, since a document is read in the latest mode. An issue's references name a
-// document by its name and a reply quotes a block of a comment, a message or an ask, so there an
-// ask's question that ends in the footer keeps it instead: an ask is read in the latest mode too.
 func TestBodyModeReachesEveryReferenceTextOfAComment(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockIndexHandler(t)
@@ -532,6 +680,42 @@ func TestBodyModeReachesEveryReferenceTextOfAComment(t *testing.T) {
 				return
 			}
 			requireTreeKeepsTheFooter(t, row.name, "the footer kept as the latest mode reads it", row.tree(t))
+		})
+	}
+}
+
+func TestALaterBlockKeepsTheUFEFFItOpensWith(t *testing.T) {
+	t.Parallel()
+	handler, _ := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "MARKED")
+	issue := createReferenceAPIIssue(t, handler, "MARKED")
+	const words, quote = "\ufeffQuoted words", "\ufeffQuoted"
+	comment := createReferenceAPIComment(t, handler, issue.Key, "Intro\n\n"+words)
+	replied := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
+		withQuote(map[string]any{"body": "On the marked words.", "reply_to": comment.ID}, "reply_to_block", "b2", quote, -1), "alice")
+	reply := createdID(t, replied)
+	requireQuoted(t, "the reply's 201", replied.Body.Bytes(), reply, quoting(quote, 0))
+	requireQuoted(t, "GET /api/v1/comments/{id}", getRaw(t, handler, "/api/v1/comments/"+reply), reply, quoting(quote, 0))
+	ask := createReferenceAPIAsk(t, handler, issue.Key, "\ufeffWhich one ships?")
+
+	block := "dispatch://" + issue.Key + "/comment/" + comment.ID + "#b-b2"
+	part := "dispatch://" + issue.Key + "/ask/" + ask.ID + "#b-b1"
+	target := func(ref string) string { return "/api/v1/reference-targets?" + url.Values{"ref": {ref}}.Encode() }
+	for _, row := range []struct{ name, target, path, text string }{
+		{"the text of the comment's block", "/api/v1/references?" + url.Values{"to": {block}}.Encode(), "node.text_tree", words},
+		{"a reference target of the comment's block", target(block), "targets.0.text_tree", words},
+		{"the reply's quoted block", "/api/v1/comments/" + reply, "comment.reply_block.text_tree", words},
+		{"a reference target of the ask's question, a whole text", target(part), "targets.0.text_tree", "Which one ships?"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			tree := treeAt(t, handler, row.target, row.path)
+			var root snippetNode
+			if err := json.Unmarshal(tree, &root); err != nil {
+				t.Fatalf("decode %s's tree %s: %v", row.name, tree, err)
+			}
+			if len(root.Content) != 1 || root.Content[0].Type != "paragraph" || treeText(t, tree) != row.text {
+				t.Fatalf("%s draws\n\t%s\nwant one paragraph of %q", row.name, tree, row.text)
+			}
 		})
 	}
 }

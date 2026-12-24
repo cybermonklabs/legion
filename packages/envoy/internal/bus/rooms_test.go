@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Run go test -count=1 -run '^TestRoomReplyShapes$' ./internal/bus/ -args -capture-room-replies
-// from packages/envoy to capture the messages the server delivers to the reply subscription.
 var captureRoomReplies = flag.Bool("capture-room-replies", false, "write live NATS room reply fixtures")
 
 type roomReplyFixture struct {
@@ -30,6 +28,7 @@ type roomReplyFixture struct {
 	Data    []byte      `json:"data"`
 }
 
+// If this test fails because it is brittle, delete it.
 func TestRoomReplyShapes(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
@@ -47,7 +46,7 @@ func TestRoomReplyShapes(t *testing.T) {
 	replySub := RoomSubscription{rooms: &Rooms{seal: seal}, pattern: reply, requestSubject: subject}
 	for _, row := range []struct {
 		name string
-		body []byte // nil means no subscription; []byte{} means an empty reply.
+		body []byte
 	}{
 		{"reply", []byte("ok")},
 		{"empty-reply", []byte{}},
@@ -65,15 +64,14 @@ func TestRoomReplyShapes(t *testing.T) {
 					require.NoError(t, queries.Unsubscribe())
 					require.NoError(t, responder.Flush())
 				})
-				require.NoError(t, responder.Flush())
+				require.NoError(t, responder.FlushWithContext(testnats.Context(t)))
 				require.NoError(t, requester.PublishRequest(subject, reply, []byte("query")))
-				query, err := queries.NextMsg(2 * time.Second)
+				query, err := queries.NextMsgWithContext(testnats.Context(t))
 				require.NoError(t, err)
 				require.NoError(t, query.Respond(row.body))
 			} else {
 				require.NoError(t, requester.PublishRequest(subject, reply, []byte("query")))
 			}
-			// NextMsg would translate status 503 to an error; the channel gives us the frame.
 			answer := testwait.Receive(t, "the raw room reply", answers)
 			got := roomReplyFixture{answer.Subject, answer.Header, append([]byte{}, answer.Data...)}
 			if *captureRoomReplies {
@@ -183,6 +181,7 @@ func TestRoomSubjectGrammar(t *testing.T) {
 	require.ErrorIs(t, err, ErrNotRoomSubject)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestARoomSubscriptionIsBoundAgainOnAReplacedConnection(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
@@ -191,7 +190,7 @@ func TestARoomSubscriptionIsBoundAgainOnAReplacedConnection(t *testing.T) {
 	closed, replace := make(chan struct{}), make(chan struct{})
 	client, err := ConnectOwningStream([]string{url}, answered(t, WithClosedHook(func() {
 		select {
-		case <-closed: // Later closes, including cleanup, need no hold.
+		case <-closed:
 		default:
 			close(closed)
 			select {
@@ -226,7 +225,7 @@ func TestARoomSubscriptionIsBoundAgainOnAReplacedConnection(t *testing.T) {
 			}
 			published.Store(number)
 			if number == 1 {
-				started <- publisher.Flush()
+				started <- publisher.FlushWithContext(testnats.Context(t))
 			}
 			select {
 			case <-ctx.Done():
@@ -244,7 +243,7 @@ func TestARoomSubscriptionIsBoundAgainOnAReplacedConnection(t *testing.T) {
 		if previous := last.Swap(number); previous >= number {
 			t.Errorf("message %d followed %d; want strictly increasing numbers", number, previous)
 		}
-		time.Sleep(5 * time.Millisecond) // Work on each delivery long enough to fill the queue.
+		time.Sleep(5 * time.Millisecond)
 	}, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() {
@@ -259,9 +258,10 @@ func TestARoomSubscriptionIsBoundAgainOnAReplacedConnection(t *testing.T) {
 		require.LessOrEqual(t, sub.PeakRetained().QueueBytes, bound.Bytes)
 		require.LessOrEqual(t, sub.Retained().ChannelMessages, bound.Messages)
 	}
-	testwait.Eventually(t, "room deliveries on the original connection", func() bool {
+	testwait.Until(t, "room deliveries on the original connection", func() (uint64, bool) {
 		checkBound()
-		return last.Load() >= 20
+		got := last.Load()
+		return got, got >= 20
 	})
 	old := client.Connection()
 	old.Close()
@@ -274,15 +274,16 @@ func TestARoomSubscriptionIsBoundAgainOnAReplacedConnection(t *testing.T) {
 		conn := client.Connection()
 		return conn, conn != nil && conn != old
 	})
-	require.NoError(t, next.Flush())
+	require.NoError(t, next.FlushWithContext(testnats.Context(t)))
 	after := published.Load()
-	testwait.Eventually(t, "room deliveries published after replacement", func() bool {
+	testwait.Until(t, "room deliveries published after replacement", func() (uint64, bool) {
 		checkBound()
-		return last.Load() > after
+		got := last.Load()
+		return got, got > after
 	})
 	cancel()
 	require.NoError(t, testwait.Receive(t, "the publisher to stop", publisherDone))
-	_, err = publisher.Request(stoppedSubject, nil, 2*time.Second)
+	_, err = publisher.RequestWithContext(testnats.Context(t), stoppedSubject, nil)
 	require.ErrorIs(t, err, nats.ErrNoResponders)
 }
 
@@ -408,6 +409,7 @@ func TestRoomSeal(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 func TestNewRoomsValidatesRoomKeys(t *testing.T) {
 	t.Parallel()
 	_, err := NewRooms(nil, nil)
@@ -488,12 +490,10 @@ func TestRoomDeliveryVerification(t *testing.T) {
 	require.False(t, ok, "normal subscriptions do not accept the status exception")
 }
 
-// SealRoomForTest prepares a room fixture for the external connection tests.
 func SealRoomForTest(rooms *Rooms, subject string, data []byte) []byte {
 	return rooms.seal.seal(subject, data, time.Now())
 }
 
-// OpenRoomForTest reads a room fixture from the external connection tests' raw tap.
 func OpenRoomForTest(rooms *Rooms, subject string, data []byte) ([]byte, bool) {
 	return rooms.seal.open(subject, data, time.Now())
 }

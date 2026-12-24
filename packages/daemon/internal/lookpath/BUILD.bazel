@@ -9,7 +9,9 @@ go_library(
 
 go_test(
     name = "lookpath_test",
+    size = "small",
     srcs = ["lookpath_test.go"],
     embed = [":lookpath"],
+    tags = ["x86_64"],
     deps = ["//packages/envoy/testexec"],
 )

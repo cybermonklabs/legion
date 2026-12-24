@@ -50,6 +50,16 @@ func TestIssueAndVerifySessionCookie(t *testing.T) {
 	}
 }
 
+func TestVerifySessionReturnsTheSignedExpiry(t *testing.T) {
+	t.Parallel()
+	expiry := time.Now().Add(time.Hour).Truncate(time.Millisecond)
+	value := signedCookie("sami@example.com", 7, expiry.UnixMilli(), "signing-key")
+	session, ok := VerifySession(value, testKeys)
+	if !ok || !session.Expires.Equal(expiry) {
+		t.Fatalf("verify returned expiry %v, valid %t; want %v", session.Expires, ok, expiry)
+	}
+}
+
 // An email holds the characters the payload's separators and a cookie value cannot: dots, a plus,
 // an at sign. The cookie carries any of them back unchanged.
 func TestSessionCookieRoundTripsAnyEmail(t *testing.T) {
@@ -77,14 +87,24 @@ func TestIssueSessionCookieInsecureFlag(t *testing.T) {
 	}
 }
 
+// A cookie verifies only as issued: one hex digit of its MAC changed, its MAC spelled in
+// uppercase (the same bytes, in a spelling no signer writes) and a MAC under another key are
+// refused.
 func TestVerifySessionRejectsTamperedCookie(t *testing.T) {
 	value := cookieValue(t, IssueSessionCookie("sami@example.com", 0, testKeys, false))
+	if _, ok := VerifySession(value, testKeys); !ok {
+		t.Fatalf("the issued cookie does not verify: %q", value)
+	}
 	tampered := value[:len(value)-1] + "a"
 	if value[len(value)-1] == 'a' {
 		tampered = value[:len(value)-1] + "b"
 	}
 	if _, ok := VerifySession(tampered, testKeys); ok {
 		t.Errorf("tampered cookie should not verify")
+	}
+	at := strings.LastIndexByte(value, '.') + 1
+	if _, ok := VerifySession(value[:at]+strings.ToUpper(value[at:]), testKeys); ok {
+		t.Errorf("the cookie with its MAC in uppercase verifies")
 	}
 	other := signedCookie("mallory@example.com", 0, time.Now().Add(time.Hour).UnixMilli(), "another-key")
 	if _, ok := VerifySession(other, testKeys); ok {
@@ -195,8 +215,9 @@ func TestFingerprintsNameEachKeyCurrentFirst(t *testing.T) {
 }
 
 // A value signed for a purpose verifies under every set holding the key it was signed with, for
-// that purpose alone: not for another purpose, not under a set without the key, and a session
-// cookie's signature (the signing key's own MAC) never verifies for a purpose.
+// that purpose alone: not for another purpose, not under a set without the key, not spelled in
+// uppercase, and a session cookie's signature (the signing key's own MAC) never verifies for a
+// purpose.
 func TestSignForVerifiesForItsPurposeUnderAnyKeyOfTheSet(t *testing.T) {
 	const purpose, payload = "dispatch test purpose v1", "s1.payload"
 	signature := parseKeys(t, "K0 K1").SignFor(purpose, payload)
@@ -217,6 +238,9 @@ func TestSignForVerifiesForItsPurposeUnderAnyKeyOfTheSet(t *testing.T) {
 	}
 	if keys.VerifyFor(purpose, payload, sign256(payload, "K0")) {
 		t.Error("the signing key's own MAC, a session cookie's signature, verifies for a purpose")
+	}
+	if keys.VerifyFor(purpose, payload, strings.ToUpper(signature)) {
+		t.Error("the signature in uppercase verifies")
 	}
 	if keys.VerifyFor(purpose, payload, "not hex") {
 		t.Error("a signature that is not hex verifies")
@@ -245,14 +269,8 @@ func TestLoadOrCreateSigningKeyYieldsTheFileKeyAlone(t *testing.T) {
 }
 
 func TestNewSigningKeyIsFreshEachCall(t *testing.T) {
-	first, err := NewSigningKey()
-	if err != nil {
-		t.Fatalf("first key: %v", err)
-	}
-	second, err := NewSigningKey()
-	if err != nil {
-		t.Fatalf("second key: %v", err)
-	}
+	first := NewSigningKey()
+	second := NewSigningKey()
 	if first == second {
 		t.Fatalf("two calls returned the same key %q", first)
 	}

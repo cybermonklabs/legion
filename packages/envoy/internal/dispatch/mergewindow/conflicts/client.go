@@ -13,14 +13,11 @@ import (
 	"time"
 )
 
-// Client calls a conflict worker's API.
 type Client struct {
 	baseURL string
 	http    *http.Client
 }
 
-// NewClient calls the worker at baseURL through client, or through a client with a 5-minute
-// timeout when client is nil.
 func NewClient(baseURL string, client *http.Client) *Client {
 	if client == nil {
 		client = &http.Client{Timeout: 5 * time.Minute}
@@ -28,10 +25,21 @@ func NewClient(baseURL string, client *http.Client) *Client {
 	return &Client{baseURL: strings.TrimRight(baseURL, "/"), http: client}
 }
 
-// URL names the worker a client calls, so a compatibility warning identifies the older build.
-func (c *Client) URL() string { return c.baseURL }
+type workerRequest interface {
+	secrets() []string
+}
 
-func (c *Client) post(ctx context.Context, path string, request, response any) error {
+type workerRequestError struct {
+	message    string
+	contextErr error
+}
+
+func (e workerRequestError) Error() string { return e.message }
+func (e workerRequestError) Is(target error) bool {
+	return e.contextErr != nil && target == e.contextErr
+}
+
+func (c *Client) post(ctx context.Context, path string, request workerRequest, response any) error {
 	body, err := json.Marshal(request)
 	if err != nil {
 		return fmt.Errorf("encode the conflict worker's request: %w", err)
@@ -41,23 +49,75 @@ func (c *Client) post(ctx context.Context, path string, request, response any) e
 		return fmt.Errorf("make the conflict worker's request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	secrets := slices.DeleteFunc(request.secrets(), func(secret string) bool { return secret == "" })
+	longest := 1
+	for _, secret := range secrets {
+		longest = max(longest, len(secret))
+	}
+	scrub := func(text string) string {
+		for _, secret := range secrets {
+			text = strings.ReplaceAll(text, secret, "[redacted]")
+		}
+		return text
+	}
+	failure := func(prefix string, err error) error {
+		end := ctx.Err()
+		if end != nil {
+			if context.Cause(ctx) != end {
+				err = end
+			}
+		} else if errors.Is(err, context.Canceled) {
+			end = context.Canceled
+		} else if errors.Is(err, context.DeadlineExceeded) {
+			end = context.DeadlineExceeded
+		}
+		return workerRequestError{message: prefix + scrub(err.Error()), contextErr: end}
+	}
 	res, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("call the conflict worker: %w", err)
+		return failure("call the conflict worker: ", err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		reason, _ := io.ReadAll(io.LimitReader(res.Body, 512))
-		return fmt.Errorf("the conflict worker answered %s %s: %s", req.URL.Path, res.Status, strings.TrimSpace(string(reason)))
+		const reasonBytes = 512
+		reason, readErr := io.ReadAll(io.LimitReader(res.Body, reasonBytes+int64(longest)))
+		status := scrub(res.Status)
+		if readErr != nil {
+			return fmt.Errorf("the conflict worker answered %s %s: its error body could not be read", req.URL.Path, status)
+		}
+		if path == "/v1/staging" && res.StatusCode == http.StatusConflict {
+			var refusal stagingRefusal
+			if json.Unmarshal(reason, &refusal) == nil && refusal.Code == staleStackCode && refusal.Number > 0 {
+				return &StaleStackError{Number: refusal.Number}
+			}
+		}
+		text := string(reason)
+		end := min(len(text), reasonBytes)
+		if len(text) > reasonBytes {
+			for extended := true; extended; {
+				extended = false
+				for _, secret := range secrets {
+					for start := 0; start < end; {
+						at := strings.Index(text[start:], secret)
+						if at < 0 || start+at >= end {
+							break
+						}
+						start += at + len(secret)
+						if start > end {
+							end, extended = start, true
+						}
+					}
+				}
+			}
+		}
+		return fmt.Errorf("the conflict worker answered %s %s: %s", req.URL.Path, status, strings.TrimSpace(clip(scrub(clip(text, end)), reasonBytes)))
 	}
 	if err := json.NewDecoder(io.LimitReader(res.Body, maxResponseBytes)).Decode(response); err != nil {
-		return fmt.Errorf("read the conflict worker's answer: %w", err)
+		return failure("read the conflict worker's answer: ", err)
 	}
 	return nil
 }
 
-// Conflicts asks the worker req's questions, at most 64 (the worker refuses more); the response
-// holds one answer per question, in order, and a response of any other length is an error.
 func (c *Client) Conflicts(ctx context.Context, req Request) (Response, error) {
 	var res Response
 	if err := c.post(ctx, "/v1/conflicts", req, &res); err != nil {
@@ -69,19 +129,6 @@ func (c *Client) Conflicts(ctx context.Context, req Request) (Response, error) {
 	return res, nil
 }
 
-// ForwardMerges asks the worker, for each pair, whether To only merges Base into From and resolves
-// no conflict doing so: From is an ancestor of To, and every commit From..To adds that Base lacks
-// is a merge of two parents of which Base holds at least one, the first or the second, and whose
-// tree is the tree a clean re-merge of its two parents writes (ForwardMergeAnswer). It also lists
-// the conflict merges of each range, even when From is not an ancestor of To. The worker answers
-// at most 64 pairs a request and refuses more, so ForwardMerges sends any number of pairs 64 at a
-// time, one request after another, each under ctx and, where ctx has a deadline, carrying it as
-// the request's Deadline, by which the worker answers what it has.
-// The response holds one answer per pair, in the pairs' order: the answers of each request that
-// completed, and, for each pair of a request that failed or answered the wrong number of pairs,
-// or that was never sent because ctx had ended, an error answer saying which. A request that
-// fails does not stop the ones after it, unless ctx has ended. The error joins the error of each
-// request whose pairs have those answers (errors.Join), and is nil where every request completed.
 func (c *Client) ForwardMerges(ctx context.Context, req ForwardMergeRequest) (ForwardMergeResponse, error) {
 	if deadline, ok := ctx.Deadline(); ok {
 		req.Deadline = deadline
@@ -95,9 +142,9 @@ func (c *Client) ForwardMerges(ctx context.Context, req ForwardMergeRequest) (Fo
 		}
 	}
 	for pairs := range slices.Chunk(req.Pairs, maxQuestions) {
-		if ctx.Err() != nil {
+		if err := ctx.Err(); err != nil {
 			rest := req.Pairs[len(res.Answers):]
-			unanswered(rest, fmt.Errorf("sent no request for the last %d forward-merge pairs, since the call's context had ended: %w", len(rest), context.Cause(ctx)))
+			unanswered(rest, fmt.Errorf("sent no request for the last %d forward-merge pairs, since the call's context had ended: %w", len(rest), err))
 			break
 		}
 		part := req
@@ -114,4 +161,15 @@ func (c *Client) ForwardMerges(ctx context.Context, req ForwardMergeRequest) (Fo
 		res.Answers = append(res.Answers, got.Answers...)
 	}
 	return res, errors.Join(errs...)
+}
+
+func (c *Client) Stage(ctx context.Context, req StageRequest) (StageAnswer, error) {
+	var res StageAnswer
+	err := c.post(ctx, "/v1/staging", req, &res)
+	return res, err
+}
+
+func (c *Client) DeleteStagingRefs(ctx context.Context, req DeleteRefsRequest) error {
+	var res struct{}
+	return c.post(ctx, "/v1/staging-refs/delete", req, &res)
 }

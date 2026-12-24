@@ -80,6 +80,9 @@ prints no other part of the DSN, because the user name and the password are in i
 
 This helper needs libpq itself. Where ctypes.util.find_library("pq") finds none, every DSN is
 refused and the refusal names libpq: there is no second, weaker check to fall back on.
+
+Stage 1 also imports host_and_keywords and connection_string to construct its wrong-password
+and proxied connections to the run's own database.
 """
 
 import ctypes
@@ -90,14 +93,11 @@ import sys
 
 USAGE = __doc__.split("\n\n", 2)[1]
 
-#: The three host names this helper accepts.
+
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
-#: The two prefixes that make libpq read a DSN as a URL. It reads any other text as keyword/value.
 URL_PREFIXES = ("postgresql://", "postgres://")
 
-#: The characters Go's net/url takes in a URL's user information (validUserinfo in
-#: net/url/url.go, Go 1.27.3), less the `@` that ends it.
 USERINFO = frozenset(string.ascii_letters + string.digits + "-._:~!$&'()*+,;=%")
 
 
@@ -152,8 +152,8 @@ def parsed(library, dsn):
     message = ctypes.c_char_p()
     options = library.PQconninfoParse(dsn, ctypes.byref(message))
     if not options:
-        # libpq's own message quotes the text it stopped at, which can be the password, so the
-        # refusal says that libpq refused the DSN and not what it said about it.
+
+
         raise Refusal("is no connection string libpq can parse")
     read = {}
     index = 0
@@ -212,8 +212,8 @@ def host_and_keywords(dsn, what):
             " and a reader that stops at the end of a line reads less of it"
         )
     read = parsed(libpq(), dsn.encode("utf-8", "surrogateescape"))
-    # libpq decodes a percent sign, so a value it read can hold a character that does not print
-    # where the DSN's own text holds none. These three are the values a refusal prints.
+
+
     for keyword in ("host", "hostaddr", "service"):
         code = unprintable_character(read.get(keyword, ""))
         if code is not None:
@@ -254,8 +254,8 @@ def rewritten(dsn, what, database):
     Refusal it earns. libpq reads the string back: the check is libpq's answer, not the rebuild.
     """
     host, read = host_and_keywords(dsn, what)
-    # Every value the DSN sets reaches the rebuilt string, and libpq decodes a percent sign, so
-    # a value can hold a character that does not print where the DSN's own text holds none.
+
+
     for keyword in sorted(read):
         code = unprintable_character(read[keyword])
         if code is not None:
@@ -283,8 +283,8 @@ def net_url_host_and_port(hostport):
     It is parseHost of Go's net/url/url.go (Go 1.27.3) for a scheme that is not http or https,
     less the decode of a percent sign, which none of the three loopback names holds: a host that
     starts with `[` is an IPv6 address that ends at the last `]`, a `[` anywhere else is refused,
-    any other host ends at its last `:`, and what follows the host is nothing, or a `:` and
-    decimal digits.
+    a name or an IPv4 address in brackets is refused, any other host ends at its last `:`, and
+    what follows the host is nothing, or a `:` and decimal digits.
     """
     opening = hostport.rfind("[")
     if opening > 0:
@@ -295,7 +295,6 @@ def net_url_host_and_port(hostport):
             return None
         host, colon_port = hostport[1:closing], hostport[closing + 1 :]
         if ":" not in host:
-            # A name or an IPv4 address: url.Parse refuses both in brackets.
             return None
     elif ":" in hostport:
         host, _, port = hostport.rpartition(":")
@@ -309,7 +308,11 @@ def net_url_host_and_port(hostport):
 
 def url_host(dsn, what):
     """Return the one loopback host libpq reads from dsn where Go's net/url reads the same
-    authority from the DSN's own text, or raise the Refusal dsn earns."""
+    authority from the DSN's own text, or raise the Refusal dsn earns.
+
+    libpq ends the user information at the first `@` before the first `/`. net/url ends the
+    authority at the first `/` or `?`, and the user information at the authority's last `@`.
+    """
     host, read = host_and_keywords(dsn, what)
     if not dsn.startswith(URL_PREFIXES):
         raise Refusal(
@@ -323,8 +326,6 @@ def url_host(dsn, what):
             " first `#`, where libpq reads on; write a `#` of a user name, a password or a"
             " parameter as %23"
         )
-    # libpq ends the user information at the first `@` before the first `/`. net/url ends the
-    # authority at the first `/` or `?`, and the user information at the authority's last `@`.
     before_path = dsn.partition("://")[2].partition("/")[0]
     authority = before_path.partition("?")[0]
     at = authority.rfind("@")
@@ -355,6 +356,7 @@ def url_host(dsn, what):
             f" {reads}, and {what}"
         )
     return host
+
 
 
 def main(argv):

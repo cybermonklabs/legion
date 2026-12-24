@@ -1,5 +1,10 @@
 # nats-callout-sessions.sh
 
+Run `bazel test //scripts:nats_callout_sessions_test` for the plugin proof.
+It uses the real NATS callout stack and client code with stand-in hosts.
+Bazel supplies the nine server and client programs, the Bun install and PostgreSQL.
+The optional `--real-hosts` run below needs live model credentials.
+
 ```sh
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
   bash scripts/e2e/nats-callout-sessions.sh [--real-hosts] [--binaries <dir>]     # → "nats-callout-sessions: 19 of 19 checks passed (hosts: plugins)", exit 0
@@ -48,6 +53,12 @@ Four negative controls, `NATS_CALLOUT_SESSIONS_CONTROL`:
 `withhold-ack-codex` (default mode) has each Codex stand-in take each message the plugin's `codex queue` hands it and never answer, so that command does not return while the session runs and the listener acks nothing: the first receive of each Codex session FAILs `not acked`, the later ones FAIL `not acked` or held behind it, and the Oh My Pi and Claude Code ones and every probe row pass;
 `manifest-drops-nats-auth` installs the Codex plugin with `NATS_AUTH` taken out of its manifest's `env_vars`, so Codex hands `codex-env`'s server no `NATS_AUTH` and it dials with no credential: `codex-env`'s receives FAIL `not admitted`, naming the manifest, its probe row FAILs, presenting none, and the others pass.
 Each exits 1.
+
+In plugins mode, Claude startup normally waits for a successful `envoy_whoami` response before the driver emits `ready:true`.
+The `seedless` control instead requests `--startup-stage transport-initialized` and waits for the separate `transportInitialized:true` signal after the MCP handshake succeeds.
+That signal never includes `ready:true` and does not assert an admitted identity.
+The driver still handles local `clear`, `deliveries` and inbox operations, so all control rows execute and retain their documented failures.
+A failed MCP handshake still refuses startup.
 
 | input | default | meaning |
 | :--- | :--- | :--- |

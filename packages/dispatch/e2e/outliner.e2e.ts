@@ -16,12 +16,12 @@ import {
   selectEditorQuote,
   selectEditorText,
 } from "./editor";
+import { type Item, listItems } from "./list-items";
 import { settledValue } from "./settled";
 import { devices, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 async function keys(page: Page) {
-  // The context's user agent is fixed at creation; document loading cannot change this platform.
   const mac = await page.evaluate(() => navigator.userAgent.includes("Mac"));
   return {
     move: mac ? "Meta+Shift" : "Alt+Shift",
@@ -36,19 +36,13 @@ async function openOutliner(page: Page, spec: string, last: string) {
   return { editor: documentEditor(page), issue };
 }
 
-function listItems(editor: Locator): Promise<[string, string | null][]> {
-  return editor.locator("li").evaluateAll((items) =>
-    items.map((item) => {
-      const text = (element: Element) => element.querySelector(":scope > p")?.textContent ?? "";
-      const parent = item.parentElement?.closest("li");
-      return [text(item), parent ? text(parent) : null];
-    })
-  );
-}
-
-async function blockControl(page: Page, source: Locator, name?: string) {
-  // Clicking supplies the caret block on touch; hovering supplies the pointed-at block on desktop.
-  await source.click();
+async function blockControl(
+  page: Page,
+  source: Locator,
+  name?: string,
+  { click = true }: { click?: boolean } = {}
+) {
+  if (click) await source.click();
   await source.hover();
   const controls = page.locator(".proof-outline-controls:visible");
   const id = await settledValue("source block ID", () =>
@@ -67,7 +61,6 @@ async function dragBlock(page: Page, source: Locator, target: Locator, edge: "be
   const start = await settledValue("source handle geometry", () => handle.boundingBox());
   const end = await settledValue("destination block geometry", () => target.boundingBox());
   if (!start || !end) throw new Error("Missing visible drag endpoints");
-  // This context's pointer capabilities are fixed at creation; document layout cannot change them.
   const coarse = await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches);
   expect(start.x).toBeGreaterThanOrEqual(0);
   expect(start.width).toBe(24);
@@ -78,7 +71,6 @@ async function dragBlock(page: Page, source: Locator, target: Locator, edge: "be
       return { top: rect.top, bottom: rect.bottom };
     })
   );
-  // The handle is entirely to the left of its text, not an overlay on the words.
   const text = await settledValue("source text geometry", () => source.boundingBox());
   if (!text) throw new Error("Missing source text");
   expect(start.x + start.width).toBeLessThanOrEqual(text.x);
@@ -178,7 +170,7 @@ test("nested items move with their children by selection and by the gutter, neve
     "- Parent\n  - First\n  - **Second**\n    - Child\n  - Third\n- Outside\n",
     "Outside"
   );
-  const flat: [string, string | null][] = [
+  const flat: Item[] = [
     ["Parent", null],
     ["First", "Parent"],
     ["Second", "Parent"],
@@ -392,6 +384,61 @@ test("heading and list folds are reader-local and preserve remote edits", async 
   }
 });
 
+// SLOW(>=2s): One reader folds and unfolds two list items by the gutter and by key in the live
+test("a list item folded on its own by the gutter or by key shows its child list the moment it unfolds", async ({
+  page,
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    title: "List item folds",
+    spec: "# Section\n\nIntro words\n\n- Parent\n  - Child item\n- Second item\n\n# Alone\n\n- Only item\n  - Only child\n\n# End\n\nVisible tail\n",
+  });
+  await openSpecAndAwaitHeadingIds(page, issue.key, issue.primary_artifact_id, "Visible tail");
+  const editor = documentEditor(page);
+  const key = await keys(page);
+  const before = await getArtifactText(issue.primary_artifact_id);
+  for (const [parent, child] of [
+    ["Parent", "Child item"],
+    ["Only item", "Only child"],
+  ] as const) {
+    const item = editor.locator("li > p", { hasText: parent });
+    const nested = editor.locator("li", { hasText: parent }).locator(":scope > ul");
+    const folded = async () => {
+      await expect(nested).toHaveAttribute("hidden", "until-found");
+      await expect(item).toBeVisible();
+    };
+    const unfolded = async () => {
+      await expect(nested).not.toHaveAttribute("hidden");
+      await expect(editor.locator("li > p", { hasText: child })).toBeVisible();
+    };
+    for (const click of [true, false]) {
+      await (await blockControl(page, item, "Fold block")).click();
+      await folded();
+      await (await blockControl(page, item, "Unfold block", { click })).click();
+      await unfolded();
+    }
+    await placeCaret(page, "after", parent);
+    await page.keyboard.press(`${key.mod}+Alt+f`);
+    await folded();
+    await page.keyboard.press(`${key.mod}+Alt+f`);
+    await unfolded();
+  }
+  await expect(editor.locator("[hidden='until-found']")).toHaveCount(0);
+  const after = await getArtifactText(issue.primary_artifact_id);
+  expect(after.token).toBe(before.token);
+  expect(after.markdown).toBe(before.markdown);
+  const bob = await asUser(browser, "bob");
+  try {
+    const other = await bob.newPage();
+    await openSpec(other, issue.key, "Visible tail");
+    await expect(documentEditor(other).locator("[hidden='until-found']")).toHaveCount(0);
+  } finally {
+    await bob.close();
+  }
+});
+
 // SLOW(>=2s): Two readers exchange both link writes and their separate undo steps.
 test("Mod-K and URL paste link selected text, cancel restores focus, and empty-selection Mod-K stays search", async ({
   page,
@@ -578,7 +625,6 @@ test("a coarse pointer keeps one 24 by 44 control on the caret block's first lin
       `# ${headingText}\n\n${paragraphText}\n\nEnd\n`,
       "End"
     );
-    // Context capabilities are fixed before the page opens, unlike the layout measured below.
     expect(await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(true);
     const heading = editor.locator("h1", { hasText: headingText });
     const paragraph = editor.locator(":scope > p", { hasText: paragraphText });
@@ -625,8 +671,6 @@ test("a coarse pointer keeps one 24 by 44 control on the caret block's first lin
         Math.abs(target.y + target.height / 2 - (text.firstTop + text.firstBottom) / 2)
       ).toBeLessThan(1);
       if (name === "Fold block") {
-        // The form follows the input in use: a mouse on a touch device serves the block under it,
-        // and a tap serves the caret's block again.
         await paragraph.hover();
         await expect(
           controls.getByRole("button", { name: "Move block", exact: true })
@@ -641,7 +685,6 @@ test("a coarse pointer keeps one 24 by 44 control on the caret block's first lin
         await expect(paragraph).not.toHaveAttribute("hidden");
       }
     }
-    // A tap is the input in use, so the caret's block, the empty line, decides the control.
     await editor.locator(":scope > p").last().tap();
     await placeCaret(page, "after", "End");
     await page.keyboard.press("Enter");
@@ -669,7 +712,6 @@ test("on a desktop pointer the block controls sit in the page column's margin, n
   );
   const text = await settledValue("heading text geometry", () => heading.boundingBox());
   if (!column || !controls || !text) throw new Error("Missing page column, controls or text");
-  // The navigation sidebar ends where the page column starts: no control is drawn over it.
   expect(controls.x).toBeGreaterThanOrEqual(column.x);
   expect(controls.x + controls.width).toBeLessThanOrEqual(text.x);
 });
@@ -709,8 +751,6 @@ test("a comment on a block a fold hides stands at the fold in the margin, not be
 
   await (await blockControl(page, folded, "Fold block")).click();
   await expect(item).not.toBeVisible();
-  // The fold closes above the next visible heading; the card stands there, not beside a block
-  // the reader sees below it, and its place is read from the fold rather than the hidden text.
   await expect.poll(async () => (await top(card)) <= (await top(next)) + 1).toBe(true);
 
   await (await blockControl(page, folded, "Unfold block")).click();

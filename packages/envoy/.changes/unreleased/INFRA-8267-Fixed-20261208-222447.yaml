@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  Dispatch can stop an unanswered verify episode held by a running check suite when a fresh read of that request's own pull request proves it closed or at another head.
+  The guarded stop preserves the listener's claim, generation, request and stream fences, authorizes no settlement, and deletes the request only after the episode stopped or had already ended.
+  Each Dispatch process attempts the named-pull read at most once each 30 minutes for the same request, under the existing App and installation budgets.
+  A replacement process can make one additional read of each held request.
+  Current heads keep their running-suite hold and whole verify reads.
+  Requests from listeners that mint no claim ID keep their existing hold.
+  When a pass takes up a stopped head, a whole read followed by fresh evidence that its own pull request is open at that head can clear exactly its three stop fields without changing its snapshot or generation.
+  The listener then claims and asks again before it can publish.
+  A refused clear, including a changed-stream refusal, leaves the head eligible at the next pass without the unrecorded-head wait.
+  Any other clear error keeps that wait.
+  Retirement and reactivation log their own read evidence at INFO and add no listener rollout order; a TTL-old stop with no take-up still waits for record expiry.
+time: 2026-12-08T22:24:47Z
+custom:
+    Issue: INFRA-8267

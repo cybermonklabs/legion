@@ -6,7 +6,9 @@ go_library(
     importpath = "github.com/sjawhar/envoy/infra/cmd/envoy-infra",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/infra/buckets",
         "//packages/envoy/infra/render",
+        "//packages/envoy/infra/roles",
         "//packages/envoy/infra/routes",
         "//packages/envoy/infra/seed",
         "//packages/envoy/infra/topology",
@@ -19,20 +21,59 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
+# keep
+go_binary(
+    name = "envoy-infra_test_stamped",
+    embed = [":envoy-infra_lib"],
+    x_defs = {"main.version": "9.9.9"},
+)
+
 go_test(
     name = "envoy-infra_test",
-    srcs = ["main_test.go"],
+    size = "small",  # keep
+    srcs = [
+        "generation_test.go",
+        "main_test.go",
+    ],
+    data = [
+        ":envoy-infra",  # keep
+        ":envoy-infra_test_stamped",  # keep
+    ],
+    deadline = 60,  # keep
     embed = [":envoy-infra_lib"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
+    env = {"ENVOY_TEST_BINARIES": json.encode([
+        {
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath :envoy-infra)",
+            }],
+            "command": "envoy-infra",
+        },
+        {
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath :envoy-infra)",
+            }],
+            "command": "local",
+        },
+        {
+            "binaries": [{
+                "flags": [
+                    "-ldflags",
+                    "-X main.version=9.9.9",
+                ],
+                "path": "$(rlocationpath :envoy-infra_test_stamped)",
+            }],
+            "command": "stamped",
+        },
+    ])},  # keep
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/routes",
         "//packages/envoy/infra/seed",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/rolegeneration",
+        "//packages/envoy/rolegeneration/rolegenerationtest",
     ],
 )

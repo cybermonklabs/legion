@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// Inlining q must not turn a window's owner lookup into a Cartesian join.
-// Count executed work on the row/order oracle's corpus, with normal scan settings:
-// a small estimated join can otherwise compare every window with every owner.
 func TestJoinedMeaningPlansKeepOwnerLookupsBounded(t *testing.T) {
 	t.Parallel()
 	fixture := newSearchResultsFixture(t)
@@ -23,9 +20,9 @@ func TestJoinedMeaningPlansKeepOwnerLookupsBounded(t *testing.T) {
 	for _, author := range []string{"", "alice"} {
 		for _, mode := range []string{"custom", "generic"} {
 			t.Run("author="+author+"/"+mode, func(t *testing.T) {
-				parameters := searchParameters{text: "wombat", project: fixture.projects[0], author: author, limit: searchDefaultLimit}
+				parameters := searchParameters{text: "wombat", project: fixture.projects[0], author: author, limit: searchDefaultLimit, viewer: everyProjectViewer}
 				statement := parameters.kinds.statements().meaningJoined
-				arguments := searchMeaningQueryArguments(parameters, vectors[0], fixture.embedder.Identity())
+				arguments := presentMeaningArguments(t, ctx, fixture.database, parameters, vectors[0], fixture.embedder.Identity())
 				settings := searchScanSettings(searchMeaningScan, searchStatementBound)
 				var plan json.RawMessage
 				if mode == "generic" {
@@ -39,8 +36,6 @@ func TestJoinedMeaningPlansKeepOwnerLookupsBounded(t *testing.T) {
 				} else {
 					plan = explaintest.AnalyzedPlanUnder(t, ctx, fixture.database.Pool, statement, settings, arguments...)
 				}
-				// Allow ten complete passes over a kind's corpus, not a product of
-				// its 1,500 windows and the 750 owners in the requested project.
 				const bound = 10 * searchResultsItems
 				readWindows := false
 				for _, node := range explaintest.Nodes(t, plan) {

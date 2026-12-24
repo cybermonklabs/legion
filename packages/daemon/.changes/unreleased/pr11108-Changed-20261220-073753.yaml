@@ -1,0 +1,19 @@
+kind: Changed
+body: >-
+  The repository cache keeps the files of the snapshot whose history it checked last beside the
+  clone (`.legion-verified-snapshot-<digest>`, its packs and indexes links to the clone's) and
+  streams that snapshot on /tar, naming its digest in `Legion-Verified-History`, until the check of
+  the next snapshot passes. An issue pod that starts while the cache checks a new snapshot, minutes
+  for the whole history of a large repository after a repack, a fresh fill or a restart, no longer
+  runs `git fsck --connectivity-only` itself. A check that fails keeps the snapshot checked before
+  and is logged. The cache drops the kept snapshot by one of four rules, each named in the line it
+  logs (`dropped the snapshot of <clone> checked whole, <digest>, by the <rule> rule, since <why>`):
+  `rewritten` and `unreadable` when the clone's default branch no longer reaches it, or git cannot
+  say, checked at each fetch and at the cache's start; `out-of-space` when it removes the clone for
+  lack of space; and `unheld` before a repack, or after a fetch or a fresh fill that failed for lack
+  of space, while the snapshot holds packs the clone no longer does. Until the next check passes
+  after a drop, pods check the history themselves as before. A record the cache cannot write
+  switches nothing: /tar keeps the snapshot the volume's record names.
+time: 2026-12-20T07:37:53Z
+custom:
+    Issue: pr11108

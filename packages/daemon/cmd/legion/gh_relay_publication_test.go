@@ -46,8 +46,6 @@ func TestTheRelayWaitsForSameKeyPublicationWithoutBlockingOtherRequests(t *testi
 		}
 	})
 	relays, config := ghRelayPeer(t, roots)
-	budget, _, stderr := ghBudgetRig(t, 20)
-	relays.call.budget = budget
 	child := relays.children[0]
 	ghRelayRedirectUpstream(child, upstream)
 	waits := map[string]chan struct{}{
@@ -117,9 +115,6 @@ func TestTheRelayWaitsForSameKeyPublicationWithoutBlockingOtherRequests(t *testi
 		}
 		held.requireHeld(t)
 	}
-	if count := ghBudgetStored(t, budget).Count; count != 1 {
-		t.Errorf("ended waiters retained budget reservations: count=%d, want 1", count)
-	}
 	_, repeat := ghRelayStartRequest(t, config, request("repeat", uri))
 	testwait.Receive(t, "the repeat lookup to wait before sending upstream", waits["repeat"])
 	for _, row := range []struct {
@@ -155,9 +150,9 @@ func TestTheRelayWaitsForSameKeyPublicationWithoutBlockingOtherRequests(t *testi
 		t.Errorf("made %d same-key upstream requests, want one cold read and one revalidation", count)
 	}
 	line := ghReportLine(t, relays.call, true)
-	ghRelayWantTotals(t, []map[string]any{line}, 5, 1, 0)
-	if line["cache_errors"] != float64(0) || stderr.Len() != 0 {
-		t.Errorf("publication waits produced an error or refusal: counts=%v, stderr=%q", line, stderr.String())
+	ghRelayWantTotals(t, []map[string]any{line}, 5, 1)
+	if number(line, "rest") != 7 || line["cache_errors"] != float64(0) {
+		t.Errorf("publication waits counted an ended waiter or a cache error: %v", line)
 	}
 }
 
@@ -165,7 +160,6 @@ func TestTheCacheWaitsForEveryPublisherOfTheSameKey(t *testing.T) {
 	t.Parallel()
 	cache := ghCacheBoundary(t)
 	const uri = "/two-cold-misses"
-	// Both lookups precede either response, so these remain two independent upstream reads.
 	first := cache.request(ghCacheBoundaryRequest(t, uri), nil)
 	second := cache.request(ghCacheBoundaryRequest(t, uri), nil)
 	capture := func(read *ghCacheRead, body string) *ghCacheCapture {
@@ -188,7 +182,7 @@ func TestTheCacheWaitsForEveryPublisherOfTheSameKey(t *testing.T) {
 	go func() { received <- cache.request(request, nil) }()
 	testwait.Receive(t, "the third lookup to wait for both publishers", tracked.waiting)
 	one.store()
-	one.release() // The handler's deferred release must not release the other publisher.
+	one.release()
 	select {
 	case <-received:
 		t.Fatal("the lookup returned before every publisher finished")

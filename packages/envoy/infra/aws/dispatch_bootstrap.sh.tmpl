@@ -1,5 +1,5 @@
 set -eu
-export PGPASSWORD="$DISPATCH_MASTER_PASSWORD"
+{{.Bundle}}export PGPASSWORD="$DISPATCH_MASTER_PASSWORD"
 psql --set=ON_ERROR_STOP=1 \
   --host="$DISPATCH_DB_HOST" --username="$DISPATCH_MASTER_USERNAME" --dbname=postgres \
   --set=dispatch_database="$DISPATCH_DATABASE" \

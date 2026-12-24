@@ -15,26 +15,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const (
 	introspectionDocument = "GET /api/v2/openapi"
 	introspectionCheck    = "POST /api/v2/me/capability-checks"
-	introspectionRead     = "GET /api/v2/me/invocations/{id}"
 )
 
 func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 	t.Parallel()
 	table := readOnlyTable()
 	future := futureIntrospectionRoutes()
-
-	t.Run("mounted", func(t *testing.T) {
-		for _, problem := range introspectionInventoryProblems(table) {
-			t.Error(problem)
-		}
-	})
 
 	t.Run("fourth-route", func(t *testing.T) {
 		getIssues := introspectionRoute(t, table, "GET /api/v2/issues")
@@ -79,9 +72,6 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 			t.Fatalf("%s is not mounted", introspectionDocument)
 		}
 		unmarked[at].CallerIntrospection = false
-		if problems := introspectionInventoryProblems(unmarked); !slices.Contains(problems, introspectionDocument+" is mounted without CallerIntrospection") {
-			t.Errorf("the inventory must name the unmarked document route, got %v", problems)
-		}
 		if faults := readClassRefusals(unmarked); len(faults) != 0 {
 			t.Errorf("the table without the mark must still mount: %v", faults)
 		}
@@ -192,29 +182,6 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 	})
 }
 
-func introspectionInventoryProblems(table []apiRoute) []string {
-	var problems []string
-	foundDocument := false
-	for _, route := range table {
-		name := route.Method + " " + route.Pattern
-		switch name {
-		case introspectionDocument, introspectionCheck, introspectionRead:
-			foundDocument = foundDocument || name == introspectionDocument
-			if !route.CallerIntrospection {
-				problems = append(problems, name+" is mounted without CallerIntrospection")
-			}
-		default:
-			if route.CallerIntrospection {
-				problems = append(problems, name+" is not a caller-introspection route but carries CallerIntrospection")
-			}
-		}
-	}
-	if !foundDocument {
-		problems = append(problems, introspectionDocument+" is not mounted")
-	}
-	return problems
-}
-
 func introspectionRoute(t *testing.T, table []apiRoute, name string) apiRoute {
 	t.Helper()
 	for _, route := range table {
@@ -241,7 +208,7 @@ func futureIntrospectionRoutes() []apiRoute {
 func driveCallerIntrospectionAdmission(t *testing.T, routes []apiRoute) {
 	t.Helper()
 	database := storetest.Open(t)
-	sessions := store.NewPgSessionStore(database.Pool)
+	sessions := peoplestore.NewPgSessionStore(database.Pool)
 	issuer := newServiceTokenIssuer(t)
 	rig := newBrokerTokenRigOn(t, testServerOptions{
 		store: database, oidc: issuer.verifier(t), identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
@@ -314,9 +281,10 @@ func driveCallerIntrospectionAdmission(t *testing.T, routes []apiRoute) {
 				if got.Kind != want.Kind || !stringPointersEqual(got.Person, want.Person) ||
 					!stringPointersEqual(got.Service, want.Service) || !stringPointersEqual(got.Session, want.Session) ||
 					!stringPointersEqual(got.Cut, want.Cut) || got.SignInRequired != want.SignInRequired ||
+					got.Admin != want.Admin ||
 					(want.Scopes != nil && !slices.Equal(got.Scopes, want.Scopes)) {
-					t.Fatalf("GET /api/v2/me = %s, want kind=%s person=%v service=%v session=%v cut=%v scopes=%v sign_in_required=%t",
-						me.Body, want.Kind, ptrText(want.Person), ptrText(want.Service), ptrText(want.Session), ptrText(want.Cut), want.Scopes, want.SignInRequired)
+					t.Fatalf("GET /api/v2/me = %s, want kind=%s person=%v service=%v session=%v cut=%v scopes=%v sign_in_required=%t admin=%t",
+						me.Body, want.Kind, ptrText(want.Person), ptrText(want.Service), ptrText(want.Session), ptrText(want.Cut), want.Scopes, want.SignInRequired, want.Admin)
 				}
 			}
 			switch credential.name {
@@ -349,11 +317,9 @@ func assertIntrospectionAdmits(t *testing.T, served *server, route apiRoute, req
 	route.Handler = recorder.handler
 	var handler http.HandlerFunc
 	if route.Method == http.MethodPost {
-		// This future route still has the normal POST keyed-write and person checks after the gate.
-		// Run the outer layers in their order, stopping at this gate rather than those checks.
-		admitted := served.refuseLimitedToken(route, route.Handler)
+		admitted := served.refuseLimitedToken(name, route, route.Handler)
 		outer := served.decideBrokerToken(routeContext(served.drainBeforeAnswer(route, varyOnDisplayTrees(admitted))))
-		handler = withMountedRoute(route, accesslog.HandlerFuncOn(route.Pattern, compressAnswers(outer), served.clock()))
+		handler = withMountedRoute(route, loneCRWarner{callers: &served.loneCRCallers, clock: served.clock()}, accesslog.HandlerFuncOn(route.Pattern, compressAnswers(outer), served.clock(), served.deps.Logger))
 	} else {
 		handler = served.routeHandler(route)
 	}

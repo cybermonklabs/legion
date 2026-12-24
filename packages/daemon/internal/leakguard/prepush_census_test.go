@@ -2,6 +2,7 @@ package leakguard_test
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,9 +15,6 @@ import (
 	"time"
 )
 
-// prepushProcess is a process as /proc shows it: its pid, its command line, its environment, and
-// the fields of its stat after the command's name (its state, its parent, its process group, its
-// session, and on).
 type prepushProcess struct {
 	pid     int
 	argv    []string
@@ -24,12 +22,8 @@ type prepushProcess struct {
 	stat    []string
 }
 
-// processesOf is each process, but a zombie, whose environment holds the mark of the push whose
-// directory is dir, or why the process table could not be read, which is no answer that no process
-// is left.
 func processesOf(dir string) ([]prepushProcess, error) {
 	mark := []byte(prepushPushMark + "=" + dir + "\x00")
-	// The mark as an entry after another, whose NUL byte comes before it.
 	afterEntry := append([]byte{0}, mark...)
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
@@ -59,11 +53,14 @@ func processesOf(dir string) ([]prepushProcess, error) {
 	return found, nil
 }
 
-// leftOf is each process, but a zombie, whose environment holds the mark of the push whose
-// directory is dir, waited for until deadline to go: a process the step killed may take a moment
-// to be reaped. Each is its pid and command line. A process table it cannot read fails the test.
 func leftOf(t *testing.T, dir string, deadline time.Time) []string {
 	t.Helper()
+	return leftWhere(t, dir, deadline, func(prepushProcess) bool { return true })
+}
+
+func leftWhere(t *testing.T, dir string, deadline time.Time, keep func(prepushProcess) bool) []string {
+	t.Helper()
+	empty := 0
 	for ; ; time.Sleep(100 * time.Millisecond) {
 		processes, err := processesOf(dir)
 		if err != nil {
@@ -71,17 +68,23 @@ func leftOf(t *testing.T, dir string, deadline time.Time) []string {
 		}
 		var left []string
 		for _, process := range processes {
-			left = append(left, strconv.Itoa(process.pid)+": "+strings.Join(process.argv, " "))
+			if keep(process) {
+				left = append(left, strconv.Itoa(process.pid)+": "+strings.Join(process.argv, " "))
+			}
 		}
-		if len(left) == 0 || time.Now().After(deadline) {
+		switch {
+		case len(left) == 0:
+			if empty++; empty == 2 {
+				return nil
+			}
+		case time.Now().After(deadline):
 			return left
+		default:
+			empty = 0
 		}
 	}
 }
 
-// killMarked kills with SIGKILL each process the census finds with the mark of the push or the
-// hand run whose directory is dir, by the pid the census read, and fails the test where it cannot
-// read the process table. Its callers are cleanups, once no process of the push may still run.
 func killMarked(t testing.TB, dir string) {
 	processes, err := processesOf(dir)
 	if err != nil {
@@ -93,33 +96,78 @@ func killMarked(t testing.TB, dir string) {
 	}
 }
 
-// prepushPidChanged is how strace ends the line of an execve a thread made when the process takes
-// its leader's pid, which the line that resumes it is under: ` <pid changed to <pid> ...>`.
 var prepushPidChanged = regexp.MustCompile(` <pid changed to ([0-9]+) \.\.\.>$`)
 
-// programsOf is every program strace logged in trace as started, with its arguments, with dir, the
-// push's own directory, written <push> in each, and its environment, sorted by the arguments: two
-// pushes that started the same programs give the same list, whatever order their processes ran in.
+var prepushSuperseded = regexp.MustCompile(`^\+\+\+ superseded by execve in pid ([0-9]+) \+\+\+$`)
+
+var prepushSupersededAtEnd = regexp.MustCompile(`\+\+\+ superseded by execve in pid [0-9]+ \+\+\+$`)
+
+const prepushLogWindow = 64 << 10
+
 func programsOf(t *testing.T, trace, dir string) []prepushExec {
 	t.Helper()
 	read, err := os.ReadFile(trace)
 	if err != nil {
 		t.Fatalf("the recorder wrote no log: %v", err)
 	}
-	// An execve strace could not print whole is left unfinished on the line of the thread that
-	// made it and resumed on the line of the process: under a thread of a multi-threaded program,
-	// legion's or jj's, the process takes the pid of its leader, and strace says so on the
-	// unfinished line, or, now and then, does not; a line that resumes an execve of a pid with
-	// none unfinished resumes the one execve left unfinished, where one alone is.
+	programs, err := programsOfLog(read, dir)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, keepStraceLog(t, read, err))
+	}
+	return programs
+}
+
+func keepStraceLog(t *testing.T, log []byte, err error) string {
+	note := ""
+	if outputs := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"); outputs != "" {
+		name := strings.Map(func(r rune) rune {
+			if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' {
+				return r
+			}
+			return '_'
+		}, t.Name()) + ".strace"
+		werr := os.WriteFile(filepath.Join(outputs, name), log, 0o644)
+		if werr == nil {
+			return fmt.Sprintf("The recorder's whole log is %s in the test's undeclared outputs (test.outputs/outputs.zip).", name)
+		}
+		note = fmt.Sprintf("The recorder's log could not be kept in the test's undeclared outputs: %v.\n", werr)
+	}
+	end := len(log)
+	var refused *straceLogError
+	if errors.As(err, &refused) {
+		end = refused.end
+	}
+	start := max(0, end-prepushLogWindow)
+	return fmt.Sprintf("%sThe recorder's log, bytes %d to %d of %d:\n%s", note, start, end, len(log), log[start:end])
+}
+
+type straceLogError struct {
+	end int
+	err error
+}
+
+func (e *straceLogError) Error() string { return e.err.Error() }
+
+func (e *straceLogError) Unwrap() error { return e.err }
+
+func programsOfLog(log []byte, dir string) ([]prepushExec, error) {
 	unfinished := map[string]string{}
 	var programs []prepushExec
-	for line := range strings.Lines(string(read)) {
+	end := 0
+	for line := range strings.Lines(string(log)) {
+		end += len(line)
 		line = strings.TrimSuffix(line, "\n")
 		pid, rest, ok := strings.Cut(line, " ")
 		if !ok {
 			continue
 		}
 		rest = strings.TrimLeft(rest, " ")
+		if start, record, ok := supersededAtEnd(pid, rest); ok {
+			if !strings.HasPrefix(start, "execve(") && !strings.HasPrefix(start, "???(") {
+				return nil, &straceLogError{end, fmt.Errorf("the recorder's line %q ends a start that is no execve with a superseded record", line)}
+			}
+			rest = record
+		}
 		var call string
 		switch {
 		case strings.HasPrefix(rest, "execve("):
@@ -132,15 +180,18 @@ func programsOf(t *testing.T, trace, dir string) []prepushExec {
 				unfinished[call[changed[2]:changed[3]]] = call[:changed[0]]
 				continue
 			}
-		case strings.HasPrefix(rest, "<... execve resumed>"):
-			before, ok := unfinished[pid]
-			if !ok && len(unfinished) == 1 {
-				for other, call := range unfinished {
-					pid, before, ok = other, call, true
+		case strings.HasPrefix(rest, "+++ "):
+			if superseded := prepushSuperseded.FindStringSubmatch(rest); superseded != nil {
+				if moved, ok := unfinished[superseded[1]]; ok {
+					delete(unfinished, superseded[1])
+					unfinished[pid] = moved
 				}
 			}
+			continue
+		case strings.HasPrefix(rest, "<... execve resumed>"):
+			before, ok := unfinished[pid]
 			if !ok {
-				t.Fatalf("the recorder's line %q resumes an execve it did not start", line)
+				return nil, &straceLogError{end, fmt.Errorf("the recorder's line %q resumes an execve it did not start", line)}
 			}
 			call = before + strings.TrimPrefix(rest, "<... execve resumed>")
 			delete(unfinished, pid)
@@ -152,7 +203,7 @@ func programsOf(t *testing.T, trace, dir string) []prepushExec {
 		}
 		program, env, err := straceProgram(call)
 		if err != nil {
-			t.Fatalf("the recorder's line %q: %v", line, err)
+			return nil, &straceLogError{end, fmt.Errorf("the recorder's line %q: %w", line, err)}
 		}
 		for i := range program {
 			program[i] = strings.ReplaceAll(program[i], dir, "<push>")
@@ -160,19 +211,27 @@ func programsOf(t *testing.T, trace, dir string) []prepushExec {
 		programs = append(programs, prepushExec{argv: program, env: env})
 	}
 	sortPrograms(programs)
-	return programs
+	return programs, nil
 }
 
-// sortPrograms sorts programs by their arguments.
+func supersededAtEnd(pid, rest string) (start, record string, ok bool) {
+	at := prepushSupersededAtEnd.FindStringIndex(rest)
+	if at == nil || at[0] == 0 {
+		return "", "", false
+	}
+	start, ok = strings.CutSuffix(rest[:at[0]], fmt.Sprintf("%-5s ", pid))
+	if !ok || start == "" {
+		return "", "", false
+	}
+	return start, rest[at[0]:], true
+}
+
 func sortPrograms(programs []prepushExec) {
 	slices.SortFunc(programs, func(a, b prepushExec) int {
 		return strings.Compare(strings.Join(a.argv, "\x00"), strings.Join(b.argv, "\x00"))
 	})
 }
 
-// atKit is programs with kitDir, the directory of the kit the push ran, written <kit> in each, and
-// sorted again: two pushes through two kits' copies of the wrappers and hook that started the
-// same programs give the same list.
 func atKit(programs []prepushExec, kitDir string) []prepushExec {
 	normal := make([]prepushExec, len(programs))
 	for i, program := range programs {
@@ -186,15 +245,10 @@ func atKit(programs []prepushExec, kitDir string) []prepushExec {
 	return normal
 }
 
-// prepushExec is one program the recorder logged as started: its path and then its arguments, and
-// the environment it was started with.
 type prepushExec struct {
 	argv, env []string
 }
 
-// straceProgram is the path and the arguments of one execve, and its environment, as strace -v
-// prints its arguments: `"<path>", ["<arg>", …], ["<name>=<value>", …]`, each string in C's
-// escapes.
 func straceProgram(call string) (program, env []string, err error) {
 	path, rest, err := straceString(call)
 	if err != nil {
@@ -219,7 +273,6 @@ func straceProgram(call string) (program, env []string, err error) {
 	return program, env, nil
 }
 
-// straceString reads the quoted string s starts with and answers it and what follows it.
 func straceString(s string) (string, string, error) {
 	if !strings.HasPrefix(s, `"`) {
 		return "", "", fmt.Errorf("no string at %q", s)
@@ -230,7 +283,6 @@ func straceString(s string) (string, string, error) {
 		switch {
 		case c == '"':
 			rest := s[i+1:]
-			// strace marks a string it cut with "..." after the quote; -s 65535 cuts none.
 			if strings.HasPrefix(rest, "...") {
 				return "", "", fmt.Errorf("strace cut the string %q", s[:i+1])
 			}
@@ -276,16 +328,12 @@ func straceString(s string) (string, string, error) {
 	return "", "", fmt.Errorf("an unterminated string at %q", s)
 }
 
-// samePrograms fails the test unless a push with the step and the same push with it taken out
-// started the same programs, each with the same argument vector.
 func samePrograms(t *testing.T, with, without []prepushExec) {
 	t.Helper()
 	if len(with) == 0 {
 		t.Fatal("the recorder logged no program of the push")
 	}
 	if !slices.EqualFunc(with, without, func(a, b prepushExec) bool { return slices.Equal(a.argv, b.argv) }) {
-		// One program a line, each word quoted, so two vectors that differ only in where a word
-		// ends read apart.
 		show := func(programs []prepushExec) string {
 			lines := make([]string, len(programs))
 			for i, program := range programs {
@@ -298,11 +346,6 @@ func samePrograms(t *testing.T, with, without []prepushExec) {
 	}
 }
 
-// workShell is the pid of the step's work, prepush-work, run under timeout in a session of its own
-// (prepush-check's `setsid -w timeout -k "$grace" "$work" <prepush-work> "$@"`), among the
-// processes of the push whose directory is dir: the shell running prepush-work whose parent is
-// timeout, where the parent of each of the work's subshells is the work. 0 for none; the error is
-// why the process table could not be read.
 func workShell(dir string) (int, error) {
 	processes, err := processesOf(dir)
 	if err != nil {

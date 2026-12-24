@@ -7,43 +7,20 @@ import {
   type LayoutBreachKind,
   type LayoutReading,
   measureLayout,
+  WIDE_WIDTHS,
 } from "./layout-measure";
 import type { LayoutRoute, LayoutSeed, LayoutState } from "./layout-routes";
 import {
   type RouteAnsweredRequests,
   trackDocumentRequests,
+  WIDE_LAYOUT_MIN_PX,
   waitForRouteSettled,
 } from "./review-routes";
 
-/** The fewest elements a page's own region (`[data-testid="main-content"]`) holds once it has
- *  drawn, unless the route names a floor of its own (`minElements`) with why. */
 export const MIN_ELEMENTS = 100;
 
 const HEIGHT = 900;
 
-/** The faces the rows draw the app's font stacks in, from the files committed under `e2e/fonts/`
- *  (each directory holds its licence), in the faces CI's Chromium resolves today (read with
- *  `CSS.getPlatformFontsForNode`). The pages load no font file for these stacks, so each machine
- *  draws them in what it holds, and the list's exact counts follow the text's width. Each face is
- *  declared under the first family its stack names, and an installed font of that name loses to
- *  it on any browser. A stack whose first family is a keyword some browser resolves itself
- *  (`ui-monospace`, `-apple-system`) cannot be won that way, since `@font-face` does not override
- *  a keyword, so the two stacks that open with one, which are Tailwind's variables, are set below
- *  to open with their pinned face:
- *  - `Inter`, the root's first family, written on `:root` in `web/src/styles.css` (every page but
- *    the new issue page, which ships its own face): DejaVu Sans 2.37.
- *  - `--font-mono`, Tailwind's `font-mono`, which `code`, `kbd`, `samp` and `pre` take through
- *    `--default-mono-font-family`: set to open with `Liberation Mono`, Liberation Mono 2.1.5, the
- *    face its `"Liberation Mono"` gives on Linux.
- *  - `--font-sans`, Tailwind's `font-sans`: set to open with `Liberation Sans`, Liberation Sans
- *    2.1.5, the face its `Arial` gives on Linux. The new issue page sets its own `--font-sans` on
- *    `html:has([data-issue-page])`, which outranks this sheet's `:root`.
- *  - `SF Mono`, the first family of the document editor's code stack (`.milkdown code`, in the
- *    editor's own sheet), and `JetBrains Mono`, the diagrams' (`.mono` in a Mermaid picture):
- *    DejaVu Sans Mono 2.37.
- *  Each is a Book and a Bold face. A weight between is matched to them as the browser matches it
- *  to the installed fonts, and italic is drawn slanted from Book; a monospace face's advances do
- *  not change with its slant, and that machine holds no DejaVu Sans Oblique. */
 const PINNED_FACES = [
   ...["Inter"].flatMap((family) => [
     { dir: "dejavu", family, file: "DejaVuSans.ttf", weight: 400 },
@@ -62,59 +39,78 @@ const PINNED_FACES = [
     { dir: "dejavu", family, file: "DejaVuSansMono-Bold.ttf", weight: 700 },
   ]),
 ];
-/** The family names those faces are declared under, which every stack a row reads opens with
- *  (`e2e/layout-measure.stub.e2e.ts` holds the app's stacks to it). */
-export const PINNED_FAMILIES: readonly string[] = [
-  ...new Set(PINNED_FACES.map((face) => face.family)),
-];
-/** Each pinned face by the family and weight a page asks for it and finds it under. */
 const PINNED_FACE_NAMES = PINNED_FACES.map(({ family, weight }) => ({ family, weight }));
-const PINNED_FACE_PATH = "/__layout-fonts/";
-/** The faces, and Tailwind's two font variables opened with their pinned face. */
-export const PINNED_FACE_SHEET = [
-  ...PINNED_FACES.map(
-    ({ dir, family, file, weight }) =>
-      `@font-face { font-family: ${JSON.stringify(family)}; font-style: normal; font-weight: ${weight}; src: url("${PINNED_FACE_PATH}${dir}/${file}") format("truetype"); }`
-  ),
-  ':root { --font-mono: "Liberation Mono", monospace; --font-sans: "Liberation Sans", sans-serif; }',
-].join("\n");
+const PINNED_STACK_SHEET =
+  ':root { --font-mono: "Liberation Mono", monospace; --font-sans: "Liberation Sans", sans-serif; }';
 
-/** The sheet every document a layout row loads gets before it draws: no transitions, so a width
- *  change is read settled (as `e2e/accessibility.e2e.ts` says of colours), and the pinned faces. */
-const LAYOUT_SHEET = `*, *::before, *::after { transition: none !important; }\n${PINNED_FACE_SHEET}`;
-/** The id of that sheet's `style` element, so it is added to a document once. */
+const LAYOUT_SHEET = `*, *::before, *::after { transition: none !important; }\n${PINNED_STACK_SHEET}`;
 const LAYOUT_SHEET_ID = "layout-pinned-sheet";
+
+type LayoutSheetInstall = {
+  count?: number;
+  installedAt?: number;
+  timeOrigin?: number;
+  token?: string;
+};
+type LayoutSheetWindow = Window & {
+  __layoutPinnedFaces?: true;
+  __layoutPinnedSheetInstall?: LayoutSheetInstall;
+};
+
+interface LayoutSheetInit {
+  readonly faces: readonly {
+    readonly family: string;
+    readonly file: string;
+    readonly weight: number;
+  }[];
+  readonly files: Readonly<Record<string, string>>;
+  readonly id: string;
+  readonly sheet: string;
+}
+
+let sheetInit: LayoutSheetInit | undefined;
+
+function layoutSheetInit(): LayoutSheetInit {
+  if (sheetInit === undefined) {
+    const files: Record<string, string> = {};
+    for (const { dir, file } of PINNED_FACES) {
+      const path = `${dir}/${file}`;
+      files[path] ??= readFileSync(new URL(`./fonts/${path}`, import.meta.url)).toString("base64");
+    }
+    sheetInit = {
+      faces: PINNED_FACES.map(({ dir, family, file, weight }) => ({
+        family,
+        file: `${dir}/${file}`,
+        weight,
+      })),
+      files,
+      id: LAYOUT_SHEET_ID,
+      sheet: LAYOUT_SHEET,
+    };
+  }
+  return sheetInit;
+}
 
 const pinnedPages = new WeakSet<Page>();
 
-/** Adds the layout sheet to every document the page loads from now on, before its first frame,
- *  and answers the faces' requests from `e2e/fonts/`; once per page. An init script, not a style
- *  tag added after the load: a page can replace its document after `page.goto` returns - a
- *  reload for a chunk that failed to download (`features/shell/DeploymentResilience.tsx`),
- *  which a loaded box can provoke - and a tag added then lands in the old document, or fails
- *  with "Execution context was destroyed". The script runs before the document's own scripts,
- *  when it may hold no root element yet, so it waits for the root element if it has to. */
 async function installLayoutSheet(page: Page): Promise<void> {
   if (pinnedPages.has(page)) return;
   pinnedPages.add(page);
-  await page.route(`**${PINNED_FACE_PATH}**`, async (route) => {
-    const asked = new URL(route.request().url()).pathname.slice(PINNED_FACE_PATH.length);
-    const face = PINNED_FACES.find((candidate) => `${candidate.dir}/${candidate.file}` === asked);
-    if (face === undefined) {
-      await route.fulfill({ body: `no pinned face ${asked}`, status: 404 });
-      return;
-    }
-    await route.fulfill({
-      body: readFileSync(new URL(`./fonts/${face.dir}/${face.file}`, import.meta.url)),
-      contentType: "font/ttf",
-    });
-  });
-  await page.addInitScript(addLayoutSheet, { id: LAYOUT_SHEET_ID, sheet: LAYOUT_SHEET });
+  await page.addInitScript(addLayoutSheet, layoutSheetInit());
 }
 
-/** Adds the sheet to the document it runs in, once: now when the document has a root element,
- *  else as soon as it has one. Runs in the page, so it closes over nothing. */
-function addLayoutSheet({ id, sheet }: { id: string; sheet: string }): void {
+function addLayoutSheet({ faces, files, id, sheet }: LayoutSheetInit): void {
+  const pinned = window as LayoutSheetWindow;
+  if (pinned.__layoutPinnedFaces !== true) {
+    pinned.__layoutPinnedFaces = true;
+    const Bytes = Uint8Array as unknown as { fromBase64(data: string): Uint8Array<ArrayBuffer> };
+    const bytes = new Map<string, Uint8Array<ArrayBuffer>>();
+    for (const [path, data] of Object.entries(files)) bytes.set(path, Bytes.fromBase64(data));
+    for (const { family, file, weight } of faces) {
+      const data = bytes.get(file) ?? new Uint8Array();
+      document.fonts.add(new FontFace(family, data, { style: "normal", weight: String(weight) }));
+    }
+  }
   const add = (): boolean => {
     if (document.getElementById(id) !== null) return true;
     const root = document.documentElement;
@@ -123,6 +119,22 @@ function addLayoutSheet({ id, sheet }: { id: string; sheet: string }): void {
     style.id = id;
     style.textContent = sheet;
     root.appendChild(style);
+    const install: LayoutSheetInstall = {};
+    try {
+      install.count = ((window as LayoutSheetWindow).__layoutPinnedSheetInstall?.count ?? 0) + 1;
+    } catch {}
+    try {
+      install.installedAt = performance.now();
+    } catch {}
+    try {
+      install.timeOrigin = performance.timeOrigin;
+    } catch {}
+    try {
+      install.token = Math.random().toString(36).slice(2, 10);
+    } catch {}
+    try {
+      (window as LayoutSheetWindow).__layoutPinnedSheetInstall = install;
+    } catch {}
     return true;
   };
   if (add()) return;
@@ -132,63 +144,14 @@ function addLayoutSheet({ id, sheet }: { id: string; sheet: string }): void {
   observer.observe(document, { childList: true });
 }
 
-/** Fails unless every pinned face loaded in the page's current document. A route that stopped
- *  answering, or a sheet that never reached the page, would leave the text in the host's own
- *  faces, which only a host with other fonts than CI's would show; `document.fonts.ready`
- *  resolves either way, so each face is asked for by its family and weight. That downloads every
- *  face, drawn or not, so it is `pinFontFaces`' check, made by a row before its text draws, and
- *  not a layout reading's (`expectDrawnInPinnedFaces`). */
-async function expectPinnedFacesLoaded(page: Page): Promise<void> {
-  const unloaded = await page.evaluate(async (faces) => {
-    const missing: string[] = [];
-    for (const { family, weight } of faces) {
-      try {
-        const loaded = await document.fonts.load(`${weight} 16px ${JSON.stringify(family)}`);
-        if (loaded.length === 0 || loaded.some((face) => face.status !== "loaded")) {
-          missing.push(`${family} ${weight}`);
-        }
-      } catch {
-        missing.push(`${family} ${weight} (load rejected)`);
-      }
-    }
-    return missing;
-  }, PINNED_FACE_NAMES);
-  expect(unloaded, "pinned faces that did not load: the font route or the sheet is broken").toEqual(
-    []
-  );
-}
-
-/** The face the root's stack opens with, which every app page but the new issue page draws its
- *  text in: `Inter` at 400, DejaVu Sans Book. */
-const ROOT_FACE = { family: "Inter", weight: 400 } as const;
-
-/** Fails unless the page's current document draws its text in the pinned faces: a layout
- *  reading's check (`measureSettledPage`), made once the page has settled, when the text it
- *  measures has drawn. It waits for `document.fonts.ready`, then fails on:
- *  - no layout sheet in the document;
- *  - a pinned face with no `FontFace` in the document, as when the sheet never reached the page;
- *  - a pinned face that is `error`, as when the page drew it and its request failed, or that is
- *    still `loading`;
- *  - `Inter` 400 still `unloaded` where the root's stack opens with `Inter`, so the root's text
- *    is not drawn in DejaVu Sans Book. The new issue page sets its own face on
- *    `html:has([data-issue-page])`, so its root opens with another family, and there no pinned
- *    face has to load unless the page draws one.
- *  Unlike `pinFontFaces`, it asks the browser to load no face: a face no text draws changes no
- *  reading, so loading each face would download, on every reading, the files of faces the page
- *  never draws; and a load by name marks the face loaded, so it would hide an `Inter` 400 the
- *  text is not drawn in. */
-export async function expectDrawnInPinnedFaces(page: Page): Promise<void> {
-  const problems = await page.evaluate(
-    async ({ faces, root, sheetId }) => {
-      // A web font that lands after the wait widens every line it sets.
+export async function expectPinnedFaces(page: Page): Promise<void> {
+  // This read waits inside the document until its font set is ready.
+  const { diagnostics, problems } = await page.evaluate(
+    async ({ faces, sheetId }) => {
       await document.fonts.ready;
-      // The browser may write a family name in quotes.
       const unquoted = (family: string): string => family.trim().replace(/^(["'])(.*)\1$/s, "$2");
       const found: string[] = [];
       if (document.getElementById(sheetId) === null) found.push("no layout sheet");
-      const rootFamily = unquoted(
-        getComputedStyle(document.documentElement).fontFamily.split(",")[0]
-      );
       const fontFaces = [...document.fonts];
       for (const { family, weight } of faces) {
         const name = `${family} ${weight}`;
@@ -196,65 +159,57 @@ export async function expectDrawnInPinnedFaces(page: Page): Promise<void> {
           .filter((face) => unquoted(face.family) === family && Number(face.weight) === weight)
           .map((face) => face.status);
         if (statuses.length === 0) found.push(`${name} (no FontFace)`);
-        for (const status of statuses) {
-          if (status !== "unloaded" && status !== "loaded") found.push(`${name} (${status})`);
-        }
-        // A face that is `error` or `loading` is named above already.
-        if (
-          rootFamily === root.family &&
-          family === root.family &&
-          weight === root.weight &&
-          statuses.length > 0 &&
-          statuses.every((status) => status === "unloaded")
-        ) {
-          found.push(`${name} (unloaded)`);
-        }
+        for (const status of statuses) if (status !== "loaded") found.push(`${name} (${status})`);
       }
-      return found;
+      if (found.length === 0) return { diagnostics: null, problems: found };
+      const pinned = window as LayoutSheetWindow;
+      return {
+        diagnostics: {
+          facesMade: pinned.__layoutPinnedFaces === true,
+          fontSetSize: document.fonts.size,
+          fontSetStatus: document.fonts.status,
+          install: pinned.__layoutPinnedSheetInstall ?? null,
+          styleSheetCount: document.styleSheets.length,
+          timeOrigin: performance.timeOrigin,
+        },
+        problems: found,
+      };
     },
-    {
-      faces: PINNED_FACE_NAMES,
-      root: ROOT_FACE,
-      sheetId: LAYOUT_SHEET_ID,
-    }
+    { faces: PINNED_FACE_NAMES, sheetId: LAYOUT_SHEET_ID }
   );
   expect(
     problems,
-    "pinned faces the page does not draw in: the font route or the sheet is broken"
+    "the pinned faces or the layout sheet did not reach the document" +
+      (diagnostics === null ? "" : `\nfont diagnostics: ${JSON.stringify(diagnostics)}`)
   ).toEqual([]);
 }
 
-/** Draws the page's text in the pinned faces, and waits until each has loaded in the current
- *  document. From the first call on, every document the page loads gets the sheet before it
- *  draws; the current one gets it now if it has not. Call it before reading anything whose size
- *  follows its text, as a row that measures text does, such as a header's height. It asks for
- *  every face by name (`expectPinnedFacesLoaded`), not only those the page draws now: such a row
- *  calls it once, after it loads its page and before the text it measures has drawn, so each
- *  face must have loaded before that text draws. A layout reading pins its faces itself
- *  (`checkLayout`) and checks only the faces its page draws (`expectDrawnInPinnedFaces`). */
 export async function pinFontFaces(page: Page): Promise<void> {
+  if (!pinnedPages.has(page) && page.url() !== "about:blank") {
+    throw new Error(
+      `pinFontFaces comes before the page's first goto: the page already holds ${page.url()}, ` +
+        "which drew in other faces than the pinned ones"
+    );
+  }
   await installLayoutSheet(page);
-  await page.evaluate(addLayoutSheet, { id: LAYOUT_SHEET_ID, sheet: LAYOUT_SHEET });
-  await expectPinnedFacesLoaded(page);
 }
 
-/** One reading: a route, in one of its states or as it loads, at one width. */
 export interface ReadingPlace {
   readonly route: string;
   readonly state?: string;
   readonly width: number;
 }
 
-/** One failure of a reading, with the fields that name it and the message a row prints. */
+function placeText(place: ReadingPlace): string {
+  return `${place.route}${place.state === undefined ? "" : ` in ${place.state}`} at ${place.width}`;
+}
+
 export type LayoutFailure = { readonly message: string } & (
   | {
-      /** The viewport was not the width asked for, or the page's own region drew too little. */
-      readonly type: "viewport" | "too-few-elements";
+      readonly type: "viewport" | "too-few-elements" | "no-column" | "past-room" | "document-loads";
       readonly place: ReadingPlace;
     }
   | {
-      /** A breach of the rule, or a group the route must mark and the page does not: `count`
-       *  of them of one kind on one element. */
       readonly type: "breach";
       readonly place: ReadingPlace;
       readonly kind: LayoutBreachKind;
@@ -263,22 +218,25 @@ export type LayoutFailure = { readonly message: string } & (
     }
 );
 
-/** What a reading must hold beyond its breaches: the groups the page must mark, and the fewest
- *  elements its own region holds (`MIN_ELEMENTS` unless the route says why it draws fewer). */
 export interface ReadingNeeds {
   readonly groups?: readonly string[];
   readonly minElements?: number;
 }
 
-/** Judges one reading of `place`. Failures, in this order: a viewport of another width, a page
- *  whose own region drew too little, and each breach and each missing required group, those of
- *  one kind on one element counted as one failure. Nothing is accepted: every breach fails. */
-export function judgeReading(
+export function comparedNoColumn(reading: LayoutReading): boolean {
+  return (
+    reading.columns === 0 &&
+    (reading.pastRoom ?? []).length === 0 &&
+    !reading.breaches.some((breach) => breach.kind === "capped-column")
+  );
+}
+
+function judgeReading(
   place: ReadingPlace,
   reading: LayoutReading,
   { groups = [], minElements = MIN_ELEMENTS }: ReadingNeeds = {}
 ): LayoutFailure[] {
-  const where = `${place.route}${place.state === undefined ? "" : ` in ${place.state}`} at ${place.width}`;
+  const where = placeText(place);
   const failures: LayoutFailure[] = [];
   if (reading.viewport !== place.width) {
     failures.push({
@@ -294,6 +252,22 @@ export function judgeReading(
         `${minElements}, so it is blank, a sign-in page or a skeleton, and reads as no pass`,
       place,
       type: "too-few-elements",
+    });
+  }
+  if (comparedNoColumn(reading)) {
+    failures.push({
+      message:
+        `${where}: the column rule compared no column of the page's own region, so it read ` +
+        "nothing and reads as no pass",
+      place,
+      type: "no-column",
+    });
+  }
+  for (const past of reading.pastRoom ?? []) {
+    failures.push({
+      message: `${where}: ${past}: remove the margin that pulls it past the page's padding`,
+      place,
+      type: "past-room",
     });
   }
   const found = [
@@ -336,28 +310,17 @@ export function judgeReading(
   }
   console.log(
     `LAYOUT route=${place.route} state=${place.state ?? "-"} width=${place.width} ` +
-      `elements=${reading.elements} content=${reading.contentElements} breaches=${found.length}`
+      `elements=${reading.elements} content=${reading.contentElements} ` +
+      `columns=${reading.columns ?? "-"} breaches=${found.length}`
   );
   return failures;
 }
 
-/** How many times a load is issued again after the browser cancels it with
- *  `net::ERR_NETWORK_CHANGED`. Chromium cancels every request in flight when it sees the host's
- *  network addresses change, which a busy host does as other jobs start containers: a lazy chunk
- *  it cancels makes the app reload itself (`features/shell/DeploymentResilience.tsx`), and a
- *  document it cancels fails `page.goto` before anything is drawn (both seen in traces of the
- *  agents row under load). Nothing was committed then, so loading again is the same load. */
 const NETWORK_CHANGE_RETRIES = 2;
 
 const NETWORK_CHANGED = "net::ERR_NETWORK_CHANGED";
 
-/** Runs `load` until it does not fail for a network change, at most `NETWORK_CHANGE_RETRIES`
- *  times more; any other failure, or the last of those, is thrown. A failure is a network change
- *  when its message says `net::ERR_NETWORK_CHANGED`, or when `documentFailure` - the failure of
- *  the load's own document request - does: Playwright reports some such loads only as a
- *  navigation to Chromium's error page that interrupted them (seen in dispatch://INFRA-5200's
- *  reproduction under address changes). */
-export async function loadRetryingNetworkChange(
+async function loadRetryingNetworkChange(
   load: () => Promise<unknown>,
   documentFailure: () => Promise<string | undefined> = async () => undefined
 ): Promise<void> {
@@ -374,16 +337,39 @@ export async function loadRetryingNetworkChange(
   }
 }
 
-/** Loads `address` fresh and waits until `route` has settled, reading the page's requests from
- *  `requests`. The layout sheet is already in every document the page loads
- *  (`installLayoutSheet`), so a document the page replaces on its own after the load has it too,
- *  and the settle wait follows the page to that document. */
+async function parkPointer(page: Page): Promise<void> {
+  // One read of the document as drawn now is enough: the load before it has settled, and nothing
+  // moves a link under a corner or an edge until the next load or the state's own action.
+  const point = await page.evaluate(() => {
+    const width = document.documentElement.clientWidth;
+    const height = document.documentElement.clientHeight;
+    const candidates: readonly (readonly [number, number])[] = [
+      [0, 0],
+      [width - 1, 0],
+      [0, height - 1],
+      [width - 1, height - 1],
+      [Math.floor(width / 2), height - 1],
+      [Math.floor(width / 2), 0],
+    ];
+    for (const [x, y] of candidates) {
+      const element = document.elementFromPoint(x, y);
+      if (element === null || element.closest("a[href]") === null) return { x, y };
+    }
+    return undefined;
+  });
+  if (point === undefined) {
+    throw new Error("no corner or edge point of the page is free of a link to rest the pointer on");
+  }
+  await page.mouse.move(point.x, point.y);
+}
+
 async function loadSettled(
   page: Page,
   route: LayoutRoute,
   address: string,
   requests: RouteAnsweredRequests
 ): Promise<void> {
+  await parkPointer(page);
   await loadRetryingNetworkChange(
     () => page.goto(address),
     async () =>
@@ -393,77 +379,225 @@ async function loadSettled(
         ?.failure()?.errorText
   );
   await waitForRouteSettled(page, route, requests);
+  await parkPointer(page);
 }
 
-/** Reads the settled page: the pinned faces it draws loaded in the document that is current now
- *  (`expectDrawnInPinnedFaces`), then `measureLayout`. */
-async function measureSettledPage(page: Page): Promise<LayoutReading> {
-  await expectDrawnInPinnedFaces(page);
-  return await page.evaluate(measureLayout);
+type LayoutWidth = (typeof LAYOUT_WIDTHS)[number] | (typeof WIDE_WIDTHS)[number];
+
+export function layoutWidthsOf(route: Pick<LayoutRoute, "fillsWidth">): readonly LayoutWidth[] {
+  return route.fillsWidth === true ? [...LAYOUT_WIDTHS, ...WIDE_WIDTHS] : LAYOUT_WIDTHS;
 }
 
-/** The groups a reading of `route` must mark: the route's own, and in a state the state's too,
- *  since a state draws on the page its route loads. */
-export function requiredGroupsOf(
+const RESIZED_WIDTHS: ReadonlySet<LayoutWidth> = new Set<LayoutWidth>([1440, 1920, ...WIDE_WIDTHS]);
+
+async function resizeDrawn(page: Page, width: number): Promise<void> {
+  await page.evaluate(async (width) => {
+    const drawn = Promise.withResolvers<void>();
+    const observer = new ResizeObserver(() => {
+      if (window.innerWidth !== width) return;
+      observer.disconnect();
+      drawn.resolve();
+    });
+    observer.observe(document.documentElement);
+    await drawn.promise;
+    const frame = Promise.withResolvers<void>();
+    requestAnimationFrame(() => frame.resolve());
+    await frame.promise;
+  }, width);
+}
+
+async function measureSettledPage(page: Page, column: boolean): Promise<LayoutReading> {
+  await expectPinnedFaces(page);
+  return await page.evaluate(measureLayout, { column });
+}
+
+export async function expectColumnFills(page: Page): Promise<void> {
+  const before = page.viewportSize();
+  const found: string[] = [];
+  try {
+    for (const width of [
+      ...LAYOUT_WIDTHS.filter((layout) => layout >= WIDE_LAYOUT_MIN_PX),
+      ...WIDE_WIDTHS,
+    ]) {
+      await page.setViewportSize({ height: before?.height ?? HEIGHT, width });
+      await resizeDrawn(page, width);
+      // One reading after `resizeDrawn` is what this check reads: the page has drawn this width,
+      // and the state it reads was settled by the row before it called the check.
+      const reading = await page.evaluate(measureLayout, { column: true });
+      if (comparedNoColumn(reading)) found.push(`at ${width}: the column rule compared no column`);
+      found.push(
+        ...reading.breaches
+          .filter((breach) => breach.kind === "capped-column")
+          .map((breach) => `at ${width}: capped-column ${breach.where}: ${breach.detail}`),
+        ...(reading.pastRoom ?? []).map((past) => `at ${width}: ${past}`)
+      );
+    }
+  } finally {
+    if (before !== null) {
+      await page.setViewportSize(before);
+      await resizeDrawn(page, before.width);
+    }
+  }
+  expect(found, "content columns narrower than the room beside navigation, or past it").toEqual([]);
+}
+
+function requiredGroupsOf(
   route: Pick<LayoutRoute, "requiredGroups">,
   state?: Pick<LayoutState, "requiredGroups">
 ): string[] {
   return [...(route.requiredGroups ?? []), ...(state?.requiredGroups ?? [])];
 }
 
-/** A route row's time budget, which follows `checkLayout`'s readings: one per width as the page
- *  loads, and one per width in each of its states. Six seconds a reading is twice what one cost
- *  on CI (2.9 s on the agents row of D's branch, run 45301444362, whose 20 readings ran out of
- *  Playwright's 60 s); a route of few readings keeps that 60 s. */
-export function layoutRowTimeoutMs(route: Pick<LayoutRoute, "states">): number {
-  const readings = LAYOUT_WIDTHS.length * (1 + (route.states?.length ?? 0));
+export function layoutRowTimeoutMs(route: Pick<LayoutRoute, "fillsWidth" | "states">): number {
+  const readings = layoutWidthsOf(route).length * (1 + (route.states?.length ?? 0));
   return Math.max(60_000, readings * 6_000);
 }
 
-/** Reads `route` at every width of `LAYOUT_WIDTHS`: the page loaded fresh and settled, and then,
- *  for each of its states, loaded fresh again, settled, acted on and settled again. Fails once,
- *  after every reading, with every failure `judgeReading` found. */
+function refuseMisplacedContinuation(route: Pick<LayoutRoute, "name" | "states">): void {
+  const states = route.states ?? [];
+  for (const [index, state] of states.entries()) {
+    if (state.after === undefined) continue;
+    const before = states[index - 1]?.name;
+    if (state.after === before) continue;
+    throw new Error(
+      `${route.name}'s state ${state.name} continues ${state.after}, and ` +
+        (before === undefined
+          ? "it is the route's first state"
+          : `the state before it in the route's list is ${before}`) +
+        ": a continuing state is read on the page the state just before it has just read, so " +
+        "its after names that state"
+    );
+  }
+}
+
+type ReadingStep =
+  | { readonly resized: boolean }
+  | { readonly index: number; readonly state: Pick<LayoutState, "after"> };
+
+function expectedDocumentLoads(step: ReadingStep): {
+  readonly fresh: boolean;
+  readonly rule: string;
+} {
+  if ("resized" in step) {
+    return step.resized
+      ? { fresh: false, rule: "a width a reuseWide route reads by resizing loads none" }
+      : { fresh: true, rule: "a width's plain reading loads the page fresh" };
+  }
+  if (step.state.after !== undefined) {
+    return { fresh: false, rule: "a state that continues the state before it loads none" };
+  }
+  if (step.index === 0) {
+    return {
+      fresh: false,
+      rule: "a route's first state acts on the page its plain reading read and loads none",
+    };
+  }
+  return {
+    fresh: true,
+    rule: "a state that does not continue the state before it loads the page fresh",
+  };
+}
+
+function judgeDocumentLoads(
+  place: ReadingPlace,
+  step: ReadingStep,
+  seen: number,
+  moment: "before this reading" | "before its act" = "before this reading"
+): LayoutFailure[] {
+  const { fresh, rule } = expectedDocumentLoads(step);
+  if (fresh ? seen > 0 : seen === 0) return [];
+  return [
+    {
+      message: `${placeText(place)}: ${seen} document load${seen === 1 ? "" : "s"} ${moment}, where ${rule}`,
+      place,
+      type: "document-loads",
+    },
+  ];
+}
+
+async function countDocumentLoads(page: Page): Promise<() => number> {
+  const cdp = await page.context().newCDPSession(page);
+  let loads = 0;
+  cdp.on("Page.frameNavigated", (event) => {
+    if (event.frame.parentId === undefined) loads += 1;
+  });
+  await cdp.send("Page.enable");
+  return () => {
+    const since = loads;
+    loads = 0;
+    return since;
+  };
+}
+
 export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSeed): Promise<void> {
+  if (route.reuseWide === true && (route.states?.length ?? 0) > 0) {
+    throw new Error(
+      `${route.name} is marked reuseWide and has states: a state leaves a drawer or a selection ` +
+        "open, so a route with states loads fresh at every width"
+    );
+  }
+  refuseMisplacedContinuation(route);
   await route.prepare?.(page.context());
   await installLayoutSheet(page);
-  // The page answers from routes, so its settle wait reads requests by the document that sent
-  // them (`trackDocumentRequests` says why), from before the first load.
   const requests = await trackDocumentRequests(page);
-  // A minute after the seed, held there: a relative time ("just now", "2 minutes ago", "3 weeks
-  // ago") widens its column with the gap between the seed and the read, which moves with the
-  // run's pace on the stack and with the recording's age in a replay. `setFixedTime` keeps the
-  // page's timers running while `Date` reads the one moment for the whole row.
+  const documentLoads = await countDocumentLoads(page);
   await page.clock.setFixedTime(new Date(Date.parse(seed.seededAt) + 60_000));
   const address = route.path(seed);
   const minElements = route.minElements?.count;
+  const column = route.fillsWidth === true;
   const failures: LayoutFailure[] = [];
-  for (const width of LAYOUT_WIDTHS) {
-    // This reading starts at a new width. Do not resize under the pointer left by the last click.
+  let readItsWidth = false;
+  widths: for (const width of layoutWidthsOf(route)) {
+    const resized = route.reuseWide === true && RESIZED_WIDTHS.has(width) && readItsWidth;
     await page.mouse.move(0, 0);
     await page.setViewportSize({ height: HEIGHT, width });
-    await loadSettled(page, route, address, requests);
+    if (resized) {
+      await resizeDrawn(page, width);
+      await waitForRouteSettled(page, route, requests);
+    } else {
+      await loadSettled(page, route, address, requests);
+    }
     const plain = { route: route.name, width };
+    const reading = await measureSettledPage(page, column);
+    readItsWidth = reading.viewport === width;
+    const plainLoads = judgeDocumentLoads(plain, { resized }, documentLoads());
     failures.push(
-      ...judgeReading(plain, await measureSettledPage(page), {
+      ...plainLoads,
+      ...judgeReading(plain, reading, {
         groups: requiredGroupsOf(route),
         minElements,
       })
     );
-    for (const state of route.states ?? []) {
-      await loadSettled(page, route, address, requests);
+    if (plainLoads.length > 0) break;
+    for (const [index, state] of (route.states ?? []).entries()) {
+      const acted = { route: route.name, state: state.name, width };
+      const step = { index, state };
+      if (index > 0 && state.after === undefined) await loadSettled(page, route, address, requests);
+      const beforeAct = judgeDocumentLoads(acted, step, documentLoads(), "before its act");
+      if (beforeAct.length > 0) {
+        failures.push(...beforeAct);
+        break widths;
+      }
       await state.act(page, seed);
       await waitForRouteSettled(page, route, requests);
-      const acted = { route: route.name, state: state.name, width };
+      const actedReading = await measureSettledPage(page, column);
+      const sinceAct = documentLoads();
+      const afterAct = expectedDocumentLoads(step).fresh
+        ? []
+        : judgeDocumentLoads(acted, step, sinceAct);
       failures.push(
-        ...judgeReading(acted, await measureSettledPage(page), {
+        ...afterAct,
+        ...judgeReading(acted, actedReading, {
           groups: requiredGroupsOf(route, state),
           minElements,
         })
       );
+      if (afterAct.length > 0) break widths;
     }
   }
   expect(
     failures.map((failure) => failure.message),
-    "layout breaches, missing required groups, and pages that drew too little"
+    "layout breaches, missing required groups, pages that drew too little, and readings or a " +
+      "state's act after another count of document loads than their place makes"
   ).toEqual([]);
 }

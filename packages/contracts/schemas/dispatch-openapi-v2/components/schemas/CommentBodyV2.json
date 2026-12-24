@@ -18,6 +18,9 @@
     },
     "indexed": {
       "type": "boolean"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
     }
   },
   "required": [

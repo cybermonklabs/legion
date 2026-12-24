@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// TestPastTimeSearchAppliesTheConversationFilesOwnerRule runs the actual historical
-// keyword statement over legacy posts of a conversation file. Their owner is the
-// session, not HOME: even a restricted member of HOME must not read them.
 func TestPastTimeSearchAppliesTheConversationFilesOwnerRule(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -32,10 +29,6 @@ func TestPastTimeSearchAppliesTheConversationFilesOwnerRule(t *testing.T) {
 		from artifacts a where a.session_id = $1 returning id::text`, conversationSession).Scan(&ask); err != nil {
 		t.Fatalf("store the conversation file's ask: %v", err)
 	}
-	// No route creates posts on these legacy files. Give the seeded rows the
-	// creation events and text versions a historical statement reads. The text
-	// table requires a project key; the unscoped, filtered arm must use the post's
-	// actual owner rather than this fixture key.
 	seedExec(t, database, "legacy posts' creation events and versions", `
 		with comment_event as (
 			insert into events (artifact_id, seq, type, actor, payload, notify)
@@ -84,7 +77,7 @@ func TestPastTimeSearchAppliesTheConversationFilesOwnerRule(t *testing.T) {
 			}
 		}
 		parameters := searchParameters{text: "zebraquill OR spare", author: "alice", limit: searchMaxLimit, who: reader.actor, viewer: viewer}
-		answer := readStatementAnswer(t, ctx, database, statement, searchQueryArguments(parameters), nil)
+		answer := readStatementAnswer(t, ctx, database, statement, searchQueryArguments(ctx, parameters), nil)
 		for _, item := range []string{"comment/" + comment, "ask/" + ask} {
 			if found := slices.Contains(answer.items, item); found != reader.want {
 				t.Errorf("%s reads %s at the cut: %t, want %t (items %v)", reader.name, item, found, reader.want, answer.items)

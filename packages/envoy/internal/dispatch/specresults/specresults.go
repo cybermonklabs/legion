@@ -1,18 +1,3 @@
-// Package specresults is what every recorder of a result of a check of the spec files shares (R12
-// of the spec): the reads of GitHub a result is judged by, each held for the life of the process
-// (Reads), which are the check run a job's run names (Reads.CheckRun), what the spec files at a
-// commit hold (Reads.FilesAt) and whether the workflow file a job ran shows a check run to be a run
-// of a check's job (Reads.JobOfCheckRun); whether a run's repository is its project's default
-// repository, and which projects default to a repository (IsProjectsDefaultRepository,
-// DefaultRepositoryProjects); what a result keeps of what the job observed
-// (CutObserved); the one writer of spec_check_results (Insert), which writes each result with the
-// recorder its row names, and its read (Results); and the record of Dispatch's own reads of
-// CI-results runs, one for each run and attempt, with the results each read wrote or its refusal
-// (ReadOf, RecordRead, RefuseRead, reads.go). The results route, POST
-// /api/v1/projects/{key}/results (package api's spec_results.go), judges and writes a CI job's
-// result by it, and so does Dispatch's read of a CI-results run (package delivery's
-// ci_results.go). Each result is a new row of spec_check_results, which nothing updates or
-// deletes.
 package specresults
 
 import (
@@ -36,22 +21,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Dir is the directory of a repository that holds its spec files.
 const Dir = ".dispatch/spec"
 
-// The in-toto statement a result is stored as: its own type, and the type of its predicate.
 const (
 	inTotoStatementType          = "https://in-toto.io/Statement/v1"
 	specCheckResultPredicateType = "https://github.com/cybermonklabs/legion/attestations/spec-check-result/v1"
 )
 
-// CheckFacts is what a recorder reads of one check of the spec files at a commit: its procedure
-// digest, its procedure (program, query or agent), and its test part, empty for a check with none.
 type CheckFacts struct {
 	Digest    string `json:"digest"`
 	Procedure string `json:"procedure"`
@@ -60,22 +41,12 @@ type CheckFacts struct {
 	Job       string `json:"job"`
 }
 
-// Files is what a recorder reads of the spec files at a commit: how many problems the graph
-// logic finds in them and the first one, as specgraph.Judge orders them, and, when it finds none,
-// their checks by id. A set over notes.MaxFiles or notes.MaxSetSize is one problem, and each file
-// over notes.MaxFileSize is one, as they are to every reader of spec files, and then the graph
-// logic reads none of them.
 type Files struct {
 	Problems int                   `json:"problems,omitempty"`
 	First    string                `json:"first,omitempty"`
 	Checks   map[string]CheckFacts `json:"checks,omitempty"`
 }
 
-// Tree is the checks of files as a specgraph.Tree that holds checks alone, sorted by id as a
-// tree's checks are, each with what a planner of a job's report reads of it
-// (specreport.PlanReports): its id, its procedure and its test part, none for a check whose facts
-// name no runner, selector or job, since the graph logic refuses a program check's test part that
-// names no runner or no selector.
 func (files Files) Tree() specgraph.Tree {
 	tree := specgraph.Tree{Checks: make([]specgraph.Check, 0, len(files.Checks))}
 	for _, id := range slices.Sorted(maps.Keys(files.Checks)) {
@@ -89,9 +60,6 @@ func (files Files) Tree() specgraph.Tree {
 	return tree
 }
 
-// Refusal is why files, the spec files of repository at commit, hold no check to write a result
-// for, where the graph logic finds problems in them: how many it finds, and the first. The
-// results route and the reader of a CI-results run refuse with these words (SPEC_FILES_REFUSED).
 func (files Files) Refusal(repository, commit string) string {
 	problems := "1 problem"
 	if files.Problems != 1 {
@@ -101,38 +69,18 @@ func (files Files) Refusal(repository, commit string) string {
 		repository, commit, problems, files.First)
 }
 
-// CheckRunCommitRefusal is why a check run is no job of a run: GitHub names commit headSHA for
-// checkRun, which names the check run (`check run 501`, or `job "ci-results / go-checks" (check
-// run 501)`), and run, which names the run (`this token's run`, or `run 7001`), tested commit
-// runSHA. The results route and the reader of a CI-results run refuse with these words
-// (CHECK_RUN_NOT_THE_RUNS).
 func CheckRunCommitRefusal(headSHA, checkRun, run, runSHA string) string {
 	return fmt.Sprintf("GitHub names commit %s for %s, and %s tested commit %s: the check run is no job of this run",
 		headSHA, checkRun, run, runSHA)
 }
 
-// workflowJobs is what a recorder reads of a workflow file at a commit: the name GitHub gives the
-// check runs of each of its jobs, the job's `name:` where it sets one and else its id, among the
-// names of the jobs with a matrix or among those of the jobs with none. A job whose name holds an
-// expression (`${{`) is in neither, since the names of its check runs are known only once a run
-// evaluates it. Problem, when set, is why the file says nothing of its jobs: it is over
-// notes.MaxFileSize, or it does not read as a workflow file.
 type workflowJobs struct {
-	Problem string   `json:"problem,omitempty"`
-	Matrix  []string `json:"matrix,omitempty"`
-	Plain   []string `json:"plain,omitempty"`
-	// Expressions is whether a job of the file is named by something a run evaluates: its name
-	// holds an expression, or is no scalar. The name of a check run such a job makes is known only
-	// to that run, so no name of the file's own says which job made a given check run.
-	Expressions bool `json:"expressions,omitempty"`
+	Problem     string   `json:"problem,omitempty"`
+	Matrix      []string `json:"matrix,omitempty"`
+	Plain       []string `json:"plain,omitempty"`
+	Expressions bool     `json:"expressions,omitempty"`
 }
 
-// Reads keeps what a recorder reads of GitHub for the life of the process, since none of it
-// changes: a check run's name and commit, by repository and id, what the spec files hold, by
-// repository and commit, and the jobs of a workflow file, by repository, commit and path. Each is
-// held as JSON in a byte-bounded cache, so many runs and commits cannot grow it without bound
-// (bytelru). The zero value is ready: its first read makes the caches. The API's server holds one
-// for the results route (package api's server.specReads).
 type Reads struct {
 	once      sync.Once
 	checkRuns *bytelru.Cache[string, []byte]
@@ -140,9 +88,6 @@ type Reads struct {
 	workflows *bytelru.Cache[string, []byte]
 }
 
-// The bounds of the three caches: a check run is a hundred bytes, a commit's checks a few hundred
-// bytes each, and a workflow file's jobs a name each. The names are a part of a file of at most
-// notes.MaxFileSize, so the jobs of every file within that bound fit the workflow cache.
 const (
 	specCheckRunCacheBytes = 1 << 20
 	specChecksCacheBytes   = 16 << 20
@@ -157,18 +102,12 @@ func (c *Reads) init() {
 	})
 }
 
-// Repository reads one repository of GitHub through the App's client, and mints the repository's
-// installation token once a read needs it, so a request whose reads are all cached mints none.
 type Repository struct {
-	github *githubapp.Client
-	// full is the repository as GitHub names a run's repository, "<owner>/<name>", which the
-	// caches key the repository's reads by; owner and name are its two parts.
+	github            *githubapp.Client
 	full, owner, name string
 	token             string
 }
 
-// NewRepository is the reader of repository, "<owner>/<name>" as GitHub names a run's
-// repository, through github.
 func NewRepository(github *githubapp.Client, repository string) *Repository {
 	owner, name, _ := strings.Cut(repository, "/")
 	return &Repository{github: github, full: repository, owner: owner, name: name}
@@ -186,9 +125,6 @@ func (r *Repository) installationToken(ctx context.Context) (string, error) {
 	return token, nil
 }
 
-// readCached is what cache holds under key, decoded from the JSON it is held as, or, where it holds
-// nothing that decodes, what read answers, which is then held as JSON. An error of read is answered
-// with the zero value, and nothing is held.
 func readCached[T any](cache *bytelru.Cache[string, []byte], key string, read func() (T, error)) (T, error) {
 	if cached, ok := cache.Get(key); ok {
 		var value T
@@ -207,7 +143,6 @@ func readCached[T any](cache *bytelru.Cache[string, []byte], key string, read fu
 	return value, nil
 }
 
-// CheckRun is check run id of reader's repository: the process's cached answer, or GitHub's.
 func (c *Reads) CheckRun(ctx context.Context, reader *Repository, id int64) (githubapp.CheckRun, error) {
 	c.init()
 	return readCached(c.checkRuns, reader.full+"#"+strconv.FormatInt(id, 10), func() (githubapp.CheckRun, error) {
@@ -219,18 +154,6 @@ func (c *Reads) CheckRun(ctx context.Context, reader *Repository, id int64) (git
 	})
 }
 
-// FilesAt is what the spec files of reader's repository at commit hold: the process's cached
-// answer, or the files GitHub serves read with the graph logic's one reading of them
-// (specgraph.Judge), with no retired list, since the files hold no history. The spec files are the
-// entries of the spec directory that specgraph.IsFile keeps, the rule spec-check reads a directory
-// by, and a commit whose tree holds no spec directory holds no check. A set over the bounds of the
-// notes package is a problem of the files, not a GitHub that did not answer, found from GitHub's
-// listing before any file is read, as spec-check finds it (notes.ReadSet): a listing over
-// notes.MaxFiles files or notes.MaxSetSize bytes in sum is one problem (notes.CheckSet), and else
-// each listed file over notes.MaxFileSize is one; where none is, a file GitHub serves over it is
-// one. A listing GitHub truncates, or one over the response limit Dispatch reads it within, is one
-// problem too: a commit's tree never changes, so every read of it answers the same, and a write
-// again could never be judged.
 func (c *Reads) FilesAt(ctx context.Context, reader *Repository, commit string) (Files, error) {
 	c.init()
 	return readCached(c.checks, reader.full+"@"+commit, func() (Files, error) {
@@ -279,10 +202,6 @@ func (c *Reads) FilesAt(ctx context.Context, reader *Repository, commit string) 
 	})
 }
 
-// judgeSpecFiles is what a recorder keeps of files as specgraph.Judge reads them: how many
-// problems they have and the first, written as spec-check writes one, "<dir>/<file>:<line>:
-// <node>: <detail>" with each value of the input in it cut (specgraph.Problem.Text), or, with
-// none, every check by id.
 func judgeSpecFiles(read map[string][]byte) Files {
 	tree, problems := specgraph.Judge(read, specgraph.Options{})
 	if len(problems) > 0 {
@@ -300,17 +219,10 @@ func judgeSpecFiles(read map[string][]byte) Files {
 	return files
 }
 
-// NotThisJobError is JobOfCheckRun's refusal of a check run that the workflow file the job ran
-// does not show to be a run of the check's job, Words saying why. The results route answers it
-// with 409 CHECK_NOT_THIS_JOBS and those words.
 type NotThisJobError struct{ Words string }
 
 func (e *NotThisJobError) Error() string { return e.Words }
 
-// WorkflowReadError is JobOfCheckRun's failed read of the workflow file the job ran: What names
-// that file at its commit, Why says what the result needs it for, and Err is GitHub's failure,
-// which the caller judges (GitHub's 403 or 404 is githubapp.ErrRepositoryUnreadable). The results
-// route answers it as githubReadRefusal's (package api's spec_results.go).
 type WorkflowReadError struct {
 	What, Why string
 	Err       error
@@ -320,20 +232,6 @@ func (e *WorkflowReadError) Error() string { return "read " + e.What + ": " + e.
 
 func (e *WorkflowReadError) Unwrap() error { return e.Err }
 
-// JobOfCheckRun is the job and the leg that checkRun ran, checkRun being the check run of run (to
-// the results route, the run of the result's token; to Dispatch's read of a CI-results run, the
-// run read, delivery.CIResults) and reader the reader of run's repository,
-// where the workflow file the job ran shows that job to be the one check names (check being the
-// facts the files give the check of that id), or the refusal: a *NotThisJobError saying why, or a
-// *WorkflowReadError for the file. That file is the run's workflow at run.JobWorkflowSHA, the
-// commit of it whose jobs ran, and not at run.SHA, the commit the run tested: for a run of a
-// branch that calls the default branch's file, the branch's own copy at its commit can hold a job
-// the copy that ran lacks, or lack one it holds. The name is read every way readingsOf reads it.
-// A reading is the job's where its part is the job's name and workflowJobs.whyNotTheJob finds
-// nothing against it, or where legOf reads its part as a leg of the job and
-// workflowJobs.whyNotALeg finds nothing against it, and no job of the file makes another reading
-// (workflowJobs.otherReading). A name with no reading of either shape is refused before the file
-// is read.
 func (c *Reads) JobOfCheckRun(ctx context.Context, reader *Repository, run oauthwire.Run, checkRun githubapp.CheckRun, id string, check CheckFacts) (job, leg string, err error) {
 	readings := readingsOf(checkRun.Name)
 	var shaped []checkRunReading
@@ -386,16 +284,10 @@ func (c *Reads) JobOfCheckRun(ctx context.Context, reader *Repository, run oauth
 	return "", "", refusal
 }
 
-// CalledJobSeparator is what GitHub writes between the calling job's name and the called job's in
-// the name of the check run of a job of a called (reusable) workflow.
 const CalledJobSeparator = " / "
 
-// checkRunReading is one way to read a check run's name: part is the name GitHub gives the check
-// run of a job of the workflow file the job ran, and caller the name of the job that called that
-// file, "" where part is the whole name.
 type checkRunReading struct{ caller, part string }
 
-// of is the check run called name, as this reading reads it, for a refusal to say.
 func (r checkRunReading) of(name string) string {
 	if r.caller == "" {
 		return fmt.Sprintf("%q", name)
@@ -403,12 +295,6 @@ func (r checkRunReading) of(name string) string {
 	return fmt.Sprintf("%q, read as %q of the workflow file the job ran, called by the job %q", name, r.part, r.caller)
 }
 
-// readingsOf is every reading of name, a check run's name: the whole name, as GitHub names the
-// check run of a job of the file the job ran, and the rest after each " / " that has a name before
-// it and after it, as GitHub names the check run of a job of a called workflow: the calling job's
-// name, " / ", and the called job's own check run's name. The calling job is written in the
-// calling file, which names it as it likes, and a leg of a called matrix job carries its matrix
-// values, so either can hold " / ", and no one " / " is where the calling job's name ends.
 func readingsOf(name string) []checkRunReading {
 	readings := []checkRunReading{{part: name}}
 	for at := 1; at+len(CalledJobSeparator) < len(name); at++ {
@@ -419,11 +305,6 @@ func readingsOf(name string) []checkRunReading {
 	return readings
 }
 
-// otherReading is why jobs, the jobs of the workflow file the job ran (where names that file at
-// its commit), show a reading of readings other than taken to be a check run a job of theirs
-// makes, or "" where they show none: such a name reads as two check runs, so it does not say
-// which job ran. A job with no matrix makes the check run of its name, and a matrix job can make
-// one that legOf reads as a leg of it, since Dispatch reads no matrix values.
 func (jobs workflowJobs) otherReading(readings []checkRunReading, taken checkRunReading, where string) string {
 	for _, reading := range readings {
 		if reading == taken {
@@ -445,12 +326,6 @@ func (jobs workflowJobs) otherReading(readings []checkRunReading, taken checkRun
 	return ""
 }
 
-// legOf reads name, a check run's name, as GitHub names the check run of one leg of a matrix job
-// called job: the job's name, " (", the leg's matrix values, ")". The leg is all that the
-// parentheses hold, a matrix value that holds parentheses of its own included; ok is false for any
-// other name, and for a job of no name. GitHub writes that shape for a job that is no leg too, one
-// whose own name ends in parentheses, so the shape alone makes no check run a leg: JobOfCheckRun
-// takes the leg only where the workflow file the job ran says so (workflowJobs.whyNotALeg).
 func legOf(name, job string) (leg string, ok bool) {
 	if job == "" {
 		return "", false
@@ -463,15 +338,6 @@ func legOf(name, job string) (leg string, ok bool) {
 	return leg, ok && leg != ""
 }
 
-// whyNotTheJob is why jobs, the jobs of the workflow file the job ran (where names that file at
-// its commit), do not show the check run called name to be the job of that very name, or "" where
-// they show it. The one job of the file named name must have no matrix, since every leg of a
-// matrix job carries its values in its name, so a matrix job named name makes no check run of
-// that name at all. JobOfCheckRun takes a name only where one job of the file has it, so the name
-// is refused where a second job has it, whatever its kind (named counts both). The name is refused
-// too where a matrix job J can make it for a leg (legOf(name, J)), and where a job's name holds
-// an expression. A matrix job's legs are known only once a run expands its matrix, and Dispatch
-// reads no matrix values, so the leg's shape alone refuses the name.
 func (jobs workflowJobs) whyNotTheJob(name, where string) string {
 	switch {
 	case jobs.Problem != "":
@@ -486,13 +352,6 @@ func (jobs workflowJobs) whyNotTheJob(name, where string) string {
 	return jobs.otherMatrixJobsLeg(name, "", where)
 }
 
-// whyNotALeg is why jobs, the jobs of the workflow file the job ran (where names that file at
-// its commit), do not show the check run called name, which legOf reads as a leg of job, to be a
-// leg of job, or "" where they show it. They show it where some job named job has a matrix, no
-// job with no matrix is named name, no other matrix job can make the name for a leg of its own,
-// and no job's name holds an expression: such a job, or a name a run evaluates, can make a check
-// run of that very name, so the name would not say which job ran. A file that says nothing of its
-// jobs shows nothing.
 func (jobs workflowJobs) whyNotALeg(name, job, where string) string {
 	switch {
 	case jobs.Problem != "":
@@ -507,10 +366,6 @@ func (jobs workflowJobs) whyNotALeg(name, job, where string) string {
 	return jobs.otherMatrixJobsLeg(name, job, where)
 }
 
-// otherMatrixJobsLeg is why a matrix job of jobs other than one named own ("" for none) can make
-// a check run called name for a leg of its own (legOf), so the name does not say which job ran, or
-// "" where none can. A second matrix job named own is such another job. Dispatch reads no matrix
-// values, so a job whose legs' names can be name is one that can make it.
 func (jobs workflowJobs) otherMatrixJobsLeg(name, own, where string) string {
 	skipped := own == ""
 	for _, matrixJob := range jobs.Matrix {
@@ -525,7 +380,6 @@ func (jobs workflowJobs) otherMatrixJobsLeg(name, own, where string) string {
 	return ""
 }
 
-// named is how many of the file's jobs, with a matrix or without, are named name.
 func (jobs workflowJobs) named(name string) int {
 	count := 0
 	for _, held := range [][]string{jobs.Matrix, jobs.Plain} {
@@ -538,11 +392,6 @@ func (jobs workflowJobs) named(name string) int {
 	return count
 }
 
-// workflowAt is what the workflow file at path in reader's repository at commit says of its jobs:
-// the process's cached answer, or the file GitHub serves read with readWorkflowJobs. A file over
-// notes.MaxFileSize, or one whose answer is over the response limit Dispatch reads a file within,
-// is a problem of the file and not a GitHub that did not answer: a commit's file never changes, so
-// every read of it answers the same.
 func (c *Reads) workflowAt(ctx context.Context, reader *Repository, commit, path string) (workflowJobs, error) {
 	c.init()
 	return readCached(c.workflows, reader.full+"@"+commit+":"+path, func() (workflowJobs, error) {
@@ -564,10 +413,6 @@ func (c *Reads) workflowAt(ctx context.Context, reader *Repository, commit, path
 	})
 }
 
-// readWorkflowJobs reads the jobs of a workflow file (workflowJobs). A job's name is its `name:`
-// where that is set, else its id, as GitHub names the job's check runs. A job has a matrix where
-// its `strategy.matrix` is a mapping with a key, or an expression, which GitHub expands into legs
-// when the run starts. A file that YAML cannot read into jobs is a problem of the file.
 func readWorkflowJobs(content []byte) workflowJobs {
 	var workflow struct {
 		Jobs map[string]struct {
@@ -602,13 +447,11 @@ func readWorkflowJobs(content []byte) workflowJobs {
 			jobs.Plain = append(jobs.Plain, name)
 		}
 	}
-	// Sorted, so one file is held as one encoding whatever order the map gives its jobs in.
 	slices.Sort(jobs.Matrix)
 	slices.Sort(jobs.Plain)
 	return jobs
 }
 
-// YAMLValue is the node an alias names, followed to the end, or node itself where it is no alias.
 func YAMLValue(node *yaml.Node) *yaml.Node {
 	for node.Kind == yaml.AliasNode && node.Alias != nil {
 		node = node.Alias
@@ -616,13 +459,8 @@ func YAMLValue(node *yaml.Node) *yaml.Node {
 	return node
 }
 
-// CutObserved is what a result keeps of what a job observed: the text whole when it is
-// contracts.SpecCheckObservedMax runes or fewer, else its first contracts.SpecCheckObservedStart
-// runes, contracts.SpecCheckObservedCutNote and its last contracts.SpecCheckObservedEnd runes,
-// that many runes in all, so the stored text keeps the test's name at its start and why it failed
-// at its end, and says that the middle was cut. `dispatch result --project` cuts by the same rule
-// before it sends the text.
 func CutObserved(text string) string {
+	text = pmdoc.LineFeeds(text)
 	runes := utf8.RuneCountInString(text)
 	if runes <= contracts.SpecCheckObservedMax {
 		return text
@@ -631,8 +469,6 @@ func CutObserved(text string) string {
 		text[runeOffset(text, runes-contracts.SpecCheckObservedEnd):]
 }
 
-// runeOffset is the byte offset in text of its rune numbered n, counted from 0, and len(text)
-// for an n past its last rune.
 func runeOffset(text string, n int) int {
 	runes := 0
 	for i := range text {
@@ -644,11 +480,6 @@ func runeOffset(text string, n int) int {
 	return len(text)
 }
 
-// Row is one row of spec_check_results before it is written: what the request or Dispatch's read
-// of the run and the spec files gave, the run read whole (oauthwire.Run), from which the row's
-// repository, commit, check run, run and attempt columns and the attestation's subject and run are
-// all derived, and its recorder, which the attestation carries whole and whose session the row's
-// session column holds. The attestation the row stores is built from it alone (Insert).
 type Row struct {
 	Project, Check, ProcedureDigest, Job, Leg string
 	Run                                       oauthwire.Run
@@ -657,10 +488,6 @@ type Row struct {
 	Recorder                                  model.SpecCheckRecorder
 }
 
-// Insert is the one writer of spec_check_results: it appends row with the in-toto statement of
-// it, whose recorded_at is the row's own (the transaction's now(), written in UTC with a Z so
-// every reader decodes one instant the same way), and answers the row as the read answers it.
-// Nothing updates or deletes a row.
 func Insert(ctx context.Context, q store.Queryer, row Row) (model.SpecCheckResult, error) {
 	run := row.Run
 	statement := model.SpecCheckAttestation{
@@ -707,39 +534,18 @@ func Insert(ctx context.Context, q store.Queryer, row Row) (model.SpecCheckResul
 	return result, nil
 }
 
-// IsProjectsDefaultRepository answers whether repository, the repository GitHub names a run by,
-// is the default repository of project (projects.default_repo), the one repository Dispatch gives
-// a project: a project has one or none (package api's project_default_repository.go), so a project
-// with none is the project of no run. The stored default is read under the name its repository is
-// called today (refs.CanonicalRepoSQL over the column and renames, the pairs the boot read), as PUT
-// /api/v1/projects/{key}/default-repository stores the default, so a default that a build before
-// this one stored under a name its repository was renamed away from is still the run's
-// repository. The run's repository is compared as GitHub names it, in the broker's token of the
-// run or in GitHub's answer for the run, and never renamed: GitHub names a renamed repository's
-// runs by its new name, so a run named by an old name is a run of a repository made under that
-// name since the rename, which is not the project's. GitHub spells a repository as its owner does
-// and Dispatch stores the default lowercased, so both sides are compared lowercased, as every
-// comparison of a repository is (defaultRepositoryIs). The results route asks it of the run its
-// token names; Dispatch's read of a CI-results run asks DefaultRepositoryProjects, by the same test.
-func IsProjectsDefaultRepository(ctx context.Context, q store.Queryer, renames refs.Renames, project, repository string) (bool, error) {
+func IsProjectsDefaultRepository(ctx context.Context, q store.Queryer, project, repository string) (bool, error) {
 	var isDefault bool
 	if err := q.QueryRow(ctx, `
-		select exists (select 1 from projects where key = $1 and `+defaultRepositoryIs(renames, "$2")+`)`,
+		select exists (select 1 from projects where key = $1 and `+defaultRepositoryIs("$2")+`)`,
 		project, repository).Scan(&isDefault); err != nil {
 		return false, fmt.Errorf("read whether %s is the default repository of %s: %w", repository, project, err)
 	}
 	return isDefault, nil
 }
 
-// DefaultRepositoryProjects is every project whose default repository is repository, by key, as
-// IsProjectsDefaultRepository compares the two (defaultRepositoryIs), and none for a repository no
-// project defaults to. The schema lets two projects default to one repository (projects.default_repo
-// carries no unique index), and a rename can make two stored defaults one repository, so a caller
-// is given every such project rather than one: Dispatch's intake and its CI reconcile pass ask it
-// which project a CI-results run of the repository is read for, and the read refuses a run of a
-// repository two projects default to.
-func DefaultRepositoryProjects(ctx context.Context, q store.Queryer, renames refs.Renames, repository string) ([]string, error) {
-	rows, err := q.Query(ctx, `select key from projects where `+defaultRepositoryIs(renames, "$1")+` order by key`, repository)
+func DefaultRepositoryProjects(ctx context.Context, q store.Queryer, repository string) ([]string, error) {
+	rows, err := q.Query(ctx, `select key from projects where `+defaultRepositoryIs("$1")+` order by key`, repository)
 	if err != nil {
 		return nil, fmt.Errorf("read the projects whose default repository is %s: %w", repository, err)
 	}
@@ -750,17 +556,10 @@ func DefaultRepositoryProjects(ctx context.Context, q store.Queryer, renames ref
 	return projects, nil
 }
 
-// defaultRepositoryIs is the SQL test that a row of projects defaults to the repository the
-// parameter repository names: the stored default under the name its repository is called today
-// (refs.CanonicalRepoSQL over renames) and the repository as GitHub names it, never renamed, each
-// lowercased (IsProjectsDefaultRepository).
-func defaultRepositoryIs(renames refs.Renames, repository string) string {
-	return `lower(` + refs.CanonicalRepoSQL(renames, "default_repo") + `) = lower(` + repository + `)`
+func defaultRepositoryIs(repository string) string {
+	return `lower(default_repo) = lower(` + repository + `)`
 }
 
-// Results is the results read, GET /api/v1/projects/{key}/results's: every stored result of
-// project at commit, of check alone where check is not empty, newest first by record number, each
-// as Insert answered it.
 func Results(ctx context.Context, q store.Queryer, project, commit, check string) ([]model.SpecCheckResult, error) {
 	rows, err := q.Query(ctx, `
 		select id::text, seq, attestation from spec_check_results

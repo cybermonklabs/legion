@@ -2,19 +2,11 @@
 
 package daemon
 
-// approved_version_news_sessions_setup_live_test.go holds part two's setup of the
-// approved-version-news live proof (approved_version_news_sessions_live_test.go): the services the
-// proof starts beside each run's daemon (the model proxy, natsd and the Envoy listener), and each
-// run's seed, its setup check and its boot.
-
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -34,43 +26,27 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// sessionsProxyKey is what each pane's ANTHROPIC_API_KEY holds, where the profile's
-// `apiKey: ANTHROPIC_API_KEY` reads it (writeProfile): a placeholder, plainly not a key. The
-// counting proxy puts the model key in its place in each request it forwards, so no pane holds the
-// key, and a session that prints its environment shows none.
 const sessionsProxyKey = "legion-e2e-the-counting-proxy-holds-the-key"
 
-// sessionsModelProxy is the way every pane reaches the model: a reverse proxy in front of the
-// gateway that adds the model key to each request it forwards and counts each model request it
-// forwards, so a run can say how many calls it made. It keeps nothing of a request: no header, no
-// body, and no copy of the key between requests.
 type sessionsModelProxy struct {
 	url   string
 	calls atomic.Int64
 }
 
-// newSessionsModelProxy starts the proxy in front of gateway for the test's life, with the key
-// keyFile holds. It reads keyFile at each request (modelKey), since the script can write a new key
-// into it while runs go on, and puts that key in place of sessionsProxyKey in the request's
-// X-Api-Key and Authorization: a value that is the placeholder alone, or an Authorization of
-// `Bearer ` and the placeholder. A header that does not hold the placeholder goes on as it came. A
-// request it reads no key for is answered 502, with a body that names the file and why, and goes
-// no further.
 func newSessionsModelProxy(t *testing.T, gateway, keyFile string) *sessionsModelProxy {
 	t.Helper()
 	target, err := url.Parse(gateway)
@@ -79,7 +55,6 @@ func newSessionsModelProxy(t *testing.T, gateway, keyFile string) *sessionsModel
 	}
 	p := &sessionsModelProxy{}
 	forward := httputil.NewSingleHostReverseProxy(target)
-	// A turn streams its answer: each event goes on as it arrives.
 	forward.FlushInterval = -1
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		key, err := modelKey(keyFile)
@@ -107,15 +82,8 @@ func newSessionsModelProxy(t *testing.T, gateway, keyFile string) *sessionsModel
 	return p
 }
 
-// count is how many model requests the proxy has forwarded.
 func (p *sessionsModelProxy) count() int64 { return p.calls.Load() }
 
-// startSessionsNATS starts natsd from the checkout, with JetStream on a store of its own, on a port
-// the kernel picks, and returns the URL of the address its log names. With no -a, natsd claims a
-// loopback address of its own (a 127.a.b.c on Linux, 127.0.0.1 elsewhere), so the URL is built from
-// the `<address>:<port>` of its `Listening for client connections on` line, never from 127.0.0.1:
-// a server another stack holds on 127.0.0.1 at that port would be reached instead. It is stopped
-// when the test ends.
 func startSessionsNATS(t *testing.T, logs string) string {
 	t.Helper()
 	binary := testbuild.EnvoyBinary(t, "./internal/testnats/cmd/natsd")
@@ -136,12 +104,10 @@ func startSessionsNATS(t *testing.T, logs string) string {
 	return "nats://" + address
 }
 
-// startSessionsListener starts the Envoy listener from the checkout on natsURL, serving on a
-// loopback port held for it (ENVOY_LISTEN_FD), and waits for its /healthz to answer healthy. Its
-// environment is its own: nothing of this pod's Envoy or Dispatch settings reaches it.
 func startSessionsListener(t *testing.T, logs, natsURL string) string {
 	t.Helper()
 	binary := testbuild.EnvoyBinary(t, "./cmd/listener")
+	testbuild.ProvisionFixtureBuckets(t, natsURL)
 	held, port := heldSocket(t)
 	command := exec.Command(binary)
 	command.Env = []string{
@@ -168,8 +134,6 @@ func startSessionsListener(t *testing.T, logs, natsURL string) string {
 	return base
 }
 
-// sessionsLog is the file name in the evidence directory, appended to, with also when it is not
-// nil.
 func sessionsLog(t *testing.T, logs, name string, also io.Writer) io.Writer {
 	t.Helper()
 	file, err := os.OpenFile(filepath.Join(logs, name), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
@@ -183,8 +147,6 @@ func sessionsLog(t *testing.T, logs, name string, also io.Writer) io.Writer {
 	return io.MultiWriter(file, also)
 }
 
-// startSessionsProcess starts command and stops it when the test ends: SIGTERM, then SIGKILL ten
-// seconds on.
 func startSessionsProcess(t *testing.T, what string, command *exec.Cmd) {
 	t.Helper()
 	if err := command.Start(); err != nil {
@@ -206,8 +168,6 @@ func startSessionsProcess(t *testing.T, what string, command *exec.Cmd) {
 	})
 }
 
-// sessionsAwait polls ready every 250 ms until it holds, and fails the test naming what after
-// within.
 func sessionsAwait(t *testing.T, what string, within time.Duration, ready func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(within)
@@ -219,24 +179,6 @@ func sessionsAwait(t *testing.T, what string, within time.Duration, ready func()
 	}
 }
 
-// seed records every member as the daemon holds it mid-run and starts each role the run seeds
-// through the daemon's own start path, in one transaction whose commit runs the hooks its writes
-// register (store.Transact), as a fact the daemon applies writes them, as part one's seed does. Each
-// member is recorded in its tree, in its phase, holding an admission slot, on an open pull request
-// unless it stands in admitted, and its tree's lifecycle is opened under the workflow. A root whose
-// deployment gates spec holds its gate open at version 1, which the person approved on Dispatch
-// too, and its architect's row of the told record says so (seedArchitectTold). Each role is then
-// started by part one's startRoles, which raises its entry and, for a phase worker, writes its
-// issue's holder row from that gate; a child's own architect is started by the child's first
-// phase start, as every started child's is, which raises no entry. The start's row is taken off
-// the outbox (takeStart), and so are the other rows a child's first phase start queued
-// (takeFirstPhase), and the claim is written as that start leaves it (seedClaim), once the
-// lifecycles are open. No role prompt file is written below the state directory: such a file is
-// a launch's whole prompt (specs.rolePromptPaths), and the composed prompts would reach no pane.
-//
-// A row the seed writes by hand that differs from the row the start path writes fails the run's
-// harness here, after the transaction commits, naming the row, the field and both values. The
-// claims are checked before the boot (standAtTheirEntries).
 func (r *sessionsRun) seed() {
 	t := r.t
 	t.Helper()
@@ -253,15 +195,14 @@ func (r *sessionsRun) seed() {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The engine the booted daemon runs, built from the same configuration (engineConfig), so
-	// each start written through it is the row the daemon's own admission writes.
-	engine := workflow.New(record.NewStore(), engineConfig(r.cfg, "", nil), quietLogger())
+	engine := workflow.New(record.NewStore(), engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
 	one := 1
 	var starts map[claim.Token]record.SuperviseRequest
 	var differences []string
 	var firstPhase map[string][]string
-	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(ctx, r.st.Pool(), "the version news sessions' seed", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		starts, differences, firstPhase = map[claim.Token]record.SuperviseRequest{}, nil, map[string][]string{}
+		r.pulls = map[int]versionNewsPull{}
 		issues := make([]record.Issue, len(r.members))
 		for i, member := range r.members {
 			var listed struct {
@@ -270,13 +211,9 @@ func (r *sessionsRun) seed() {
 			}
 			r.dispatchAgent(http.MethodGet, "/api/v1/issues/"+member.key, nil, http.StatusOK, &listed)
 			status := sessionsStatus(member.phase)
-			title := member.title
-			if title == "" {
-				title = r.s.project
-			}
 			issue := record.Issue{
 				Key: member.key, Repo: r.repo, DefaultBranch: "main", GitHubRepo: r.repo, Tree: member.tree, Project: r.cfg.Project,
-				Title: title, Phase: member.phase, Generation: 1, Status: status,
+				Title: "Approved version news sessions", Phase: member.phase, Generation: 1, Status: status,
 				DispatchStatus: status, Rank: listed.Rank, LastDispatchSeq: listed.LastSeq,
 			}
 			if member.parent != "" {
@@ -284,7 +221,7 @@ func (r *sessionsRun) seed() {
 				issue.Parent = &parent
 			}
 			issues[i] = issue
-			if err := r.records.PutIssue(ctx, tx, issue); err != nil {
+			if _, err := seedIssueAt(ctx, tx, r.records, issue, seededPhase(member.phase, member.roles)); err != nil {
 				return err
 			}
 			if member.phase != phase.Admitted {
@@ -293,14 +230,11 @@ func (r *sessionsRun) seed() {
 					State: record.PullRequestOpen, Issue: member.key, Repo: r.repo, Number: int(number), Branch: "legion/" + member.key,
 					HeadSHA: versionNewsHead(member.key), Base: "main", Failing: []string{},
 				}
-				if member.number != 0 {
-					pr.Number = member.number
-				}
-				if member.head != "" {
-					pr.HeadSHA = member.head
-				}
 				if err := r.records.PutPullRequest(ctx, tx, pr); err != nil {
 					return err
+				}
+				if reviewerLaunchedFrom(member.phase) {
+					r.pulls[pr.Number] = versionNewsPull{key: member.key, head: pr.HeadSHA}
 				}
 			}
 			if err := r.admit(ctx, tx, member.key); err != nil {
@@ -311,8 +245,6 @@ func (r *sessionsRun) seed() {
 			if !gated || member.spec == "" {
 				continue
 			}
-			// The opening the architect's row is checked against is read before the gate row is
-			// written, so the probe meets a tree whose gate has never opened.
 			path, err := toldAtFirstOpening(ctx, tx, engine, issues[i], member.spec)
 			if err != nil {
 				return err
@@ -331,8 +263,6 @@ func (r *sessionsRun) seed() {
 			}
 		}
 		for i, member := range r.members {
-			// The last row the outbox held before the member's starts, so that the rows a
-			// child's first phase start queues beside its architect's are known (takeFirstPhase).
 			var before int64
 			if member.ownArchitect() {
 				if err := tx.QueryRow(ctx, `select coalesce(max(id), 0) from outbox`).Scan(&before); err != nil {
@@ -386,19 +316,8 @@ func (r *sessionsRun) seed() {
 	}
 }
 
-// sessionsArchitectTook is what the architect's row of the told record holds of a root whose
-// deployment gates spec once its gate opened at version 1 of the spec: that version, as the row
-// prints it.
 const sessionsArchitectTook = `{"spec": 1}`
 
-// seedArchitectTold writes the architect's row of the told record of root by hand, as its tree's
-// first opening leaves it, and answers how it differs from path, the row that opening writes
-// (toldAtFirstOpening), "" where it does not. The opening takes the row's baseline at the version
-// it approves (workflow's putGateTold), so the approval of version 1 that Dispatch carries is news
-// to nobody. It settles no opening on the row: a tree whose root holds no gate row has no step
-// closed by a row of its own, so its standing gate reads open before the opening as after it, and
-// no opened message goes (tellGateMoved). The seed writes the gate open without that opening, so
-// the start path writes no such row here.
 func seedArchitectTold(ctx context.Context, tx pgx.Tx, root string, path versionNewsTold) (string, error) {
 	differs, err := seedToldRow(ctx, tx, root, "architect", sessionsArchitectTook, "the architect's told row of "+root, path)
 	if err != nil {
@@ -411,14 +330,6 @@ func seedArchitectTold(ctx context.Context, tx pgx.Tx, root string, path version
 		"at version 1 of its spec", root, strings.Join(differs, ", ")), nil
 }
 
-// toldAtFirstOpening is the architect's row of the told record the daemon writes for root at its
-// tree's first opening, read in a savepoint of tx that is rolled back once the row is read
-// (toldInSavepoint). It is read while root holds no gate row, so the tree has never opened. In the
-// savepoint the architect's registration of spec at version 1 is applied as the daemon applies it
-// (workflow.Engine.Apply), carrying the person's approval of that version as register_gate reads it
-// from Dispatch (intake.GateRegistered): that registration opens the gate, which writes the row. It
-// is applied in a fact of its own, settled in the savepoint, as intake's settle applies a fact
-// (workflow.Engine.OpenFact, workflow.Engine.SettleFact).
 func toldAtFirstOpening(ctx context.Context, tx pgx.Tx, engine *workflow.Engine, root record.Issue, spec string) (versionNewsTold, error) {
 	return toldInSavepoint(ctx, tx, "the architect's told row of "+root.Key+" at its first opening", func(probe pgx.Tx) (versionNewsTold, error) {
 		fact := engine.OpenFact(ctx)
@@ -433,10 +344,6 @@ func toldAtFirstOpening(ctx context.Context, tx pgx.Tx, engine *workflow.Engine,
 	})
 }
 
-// takeStart takes off the outbox the one start the daemon's start path queued in tx for role on
-// issue, and answers it. Part two's claims are launches the daemon before the boot began, so that
-// daemon's outbox ran their starts: the start's row goes, as that run finished it, and no start
-// of the boot runs it again against the claim the seed writes in its place (seedClaim).
 func takeStart(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (record.SuperviseRequest, error) {
 	rows, err := tx.Query(ctx, `delete from outbox where kind = $1 and issue = $2 and payload->>'op' = 'start' and payload->>'role' = $3
 		returning id, payload`, string(record.OutboxKindSupervise), issue, string(role))
@@ -467,15 +374,6 @@ func takeStart(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (r
 	return start, nil
 }
 
-// takeFirstPhase takes off the outbox every row queued in tx on issue, a child, after the row
-// after, once takeStart has taken the starts of its roles, and answers what each row was, oldest
-// first. They are the rest of the child's first phase start (workflow.Engine.StartFirstPhase),
-// which started its own architect: the row that creates its branch and the notices of its move
-// into planning. Its planner's start is not among them: the start of the phase worker the child
-// stands in took that row's place, as a phase worker's start takes out the one its issue already
-// owes (record.Store.EnqueueStart), and takeStart took that start. The daemon before the boot ran
-// these rows long before the child reached the phase it stands in, as it ran the starts, so none
-// is left for the boot to run again.
 func takeFirstPhase(ctx context.Context, tx pgx.Tx, issue string, after int64) ([]string, error) {
 	rows, err := tx.Query(ctx, `with taken as (delete from outbox where issue = $1 and id > $2 returning id, kind, payload)
 		select kind, coalesce(payload->>'op', ''), coalesce(payload->>'role', ''), coalesce(payload->>'kind', '') from taken order by id`,
@@ -502,24 +400,6 @@ func takeFirstPhase(ctx context.Context, tx pgx.Tx, issue string, after int64) (
 	return taken, nil
 }
 
-// seedClaim records role's claim on member as start, the start the daemon's start path queued for
-// it, leaves it, with that start's launch begun and never recorded by the daemon before the boot,
-// which the boot relaunches: launching, with the hash of a boot token no pane holds. A start that
-// raised an entry gives the claim that entry, with the handshake the queue writes beside it
-// (supervise.Claim.GivenEntry, Handshake). A role its step gives a task of its own (member.tasks)
-// holds that task as the delivery of that entry, of the start's phase and run, unconfirmed, in
-// place of the start's own task: the daemon sends it once the relaunched pane is ready. A reviewer
-// its step gives a note (member.notes) holds the start's own task instead, as the start path
-// stored it, with the note before the review round's two sentences it ends with, and marked as
-// ending with them (supervise.Delivery.RoundNamed), as the start's own row is
-// (record.SuperviseRequest.RoundNamed): the daemon sends it as it stands, as it sends a news task
-// it put news into. A role with neither took its start's task before the boot
-// (supervise.Claim.ServedEntry), as a root architect mid-run has, and holds nothing. The plain
-// start of a child's own architect (workflow's childArchitectStart) raises no entry and carries no
-// task, so its claim is given none, holds no handshake and serves no run: its first instruction is
-// the catch-up at its launch's ready, and a step's task reaches it through the operator's route
-// once the run has booted (deliver). The run's runtime launches this claim and the others the run
-// seeds, and no other.
 func (r *sessionsRun) seedClaim(ctx context.Context, member *sessionsMember, role claim.Role, start record.SuperviseRequest) {
 	t := r.t
 	t.Helper()
@@ -562,15 +442,6 @@ func (r *sessionsRun) seedClaim(ctx context.Context, member *sessionsMember, rol
 	}
 }
 
-// standAtTheirEntries is the seed's SETUP check, part one's (versionNewsLive.standAtTheirEntries)
-// by the same rule (claimEntries, entryRefusal): each claim the seed wrote stands at an entry of 1
-// or more of its role's phases row, given that entry, and a claim that holds a task holds it at
-// that entry. A child's own architect is held to its plain start's rule instead
-// (plainStartRefusal): no entry, given none, holding no task. It runs before the boot, where part
-// one's runs after it, because part two's claims are written before the boot rather than by it: a
-// run whose seed differs stops before any pane starts or spends a model call. A claim that stands
-// anywhere else fails the run's harness, and the failure names the claim and both numbers. Each
-// tree's claims are noted with their entries, which is the run's evidence of them.
 func (r *sessionsRun) standAtTheirEntries() {
 	t := r.t
 	t.Helper()
@@ -618,12 +489,6 @@ func (r *sessionsRun) standAtTheirEntries() {
 	}
 }
 
-// plainStartRefusal is why a child's own architect, named name, that stands at entry of its role's
-// phases row and was given given does not stand where its plain start leaves it (workflow's
-// childArchitectStart, which the child's first phase start queues): that start raises no entry
-// and gives none, so both are 0. It is "" where the claim stands there. A claim given an entry, or
-// a child whose architect's row names one, was not started the way the daemon starts every
-// child's own architect, and the sentence names the claim and both numbers.
 func plainStartRefusal(name string, entry, given int64) string {
 	if entry == 0 && given == 0 {
 		return ""
@@ -632,43 +497,23 @@ func plainStartRefusal(name string, entry, given int64) string {
 		"which its first phase start queues, raises no entry and gives none", name, entry, given)
 }
 
-// boot boots the whole daemon over the local runtime, in the base arm after writing the base
-// commit's prompt files over the snapshot the boot wrote, then runs the run's beforePanes where it
-// has one, and waits for every seeded claim's pane to report ready. The daemon's token source is
-// the run's workflowTokens where it sets one, else a workflowTokenRecorder. The seed is checked
-// before the daemon starts (standAtTheirEntries). The run's bound (sessionsLive.bound) starts at
-// the boot.
 func (r *sessionsRun) boot() {
 	t := r.t
 	t.Helper()
 	r.seed()
 	r.standAtTheirEntries()
 	r.daemon = newRecordingLog(r.log())
-	o := r.rt.daemonOverrides(&sessionsRuntime{localRuntime: r.rt, launchable: r.launchable})
-	wired := o.runtime
-	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source,
-		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
-		// The boot snapshotted the prompts and wrote the panes' launcher directory before it
-		// builds the runtime (prompts.New and workerbin.Install, in the plan), and no pane starts
-		// before the runtime exists.
-		if r.arm == sessionsBase {
-			if err := r.s.writeBasePrompts(r.cfg.StateDir); err != nil {
-				return nil, err
-			}
-		}
-		if r.beforePanes != nil {
-			if err := r.beforePanes(r.cfg.StateDir); err != nil {
-				return nil, err
-			}
-		}
-		return wired(ctx, listener, address, apps, repository, st, cached)
+	launches := &sessionsRuntime{localRuntime: r.rt, launchable: r.launchable}
+	if r.arm == sessionsBase {
+		launches.base = r.s.base
 	}
-	o.workflowTokens = r.workflowTokens
-	if o.workflowTokens == nil {
-		o.workflowTokens = &workflowTokenRecorder{}
+	o := r.rt.daemonOverrides(launches)
+	o.workflowTokens = &workflowTokenRecorder{}
+	if o.githubAPI == "" {
+		o.githubAPI = versionNewsGitHub(t, r.pulls)
 	}
 	r.d = startDaemonLogging(t, r.cfg, o, slog.New(r.daemon))
-	r.deadline = time.Now().Add(r.s.bound)
+	r.deadline = time.Now().Add(sessionsRunBound)
 	for _, member := range r.members {
 		for _, role := range member.roles {
 			r.awaitReady(r.token(member, role))
@@ -676,16 +521,18 @@ func (r *sessionsRun) boot() {
 	}
 }
 
-// sessionsRuntime is the local runtime with every launch refused but those of the claims a run
-// seeded: a phase the daemon starts after a step's act starts no session of its own.
 type sessionsRuntime struct {
 	*localRuntime
 	launchable map[claim.Token]bool
+	base       string
 }
 
 func (g *sessionsRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	if !g.launchable[spec.Claim] {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: this proof starts only the sessions its run seeded", spec.Claim)
+	}
+	if err := g.useBasePrompt(&spec); err != nil {
+		return runtime.Locator{}, err
 	}
 	return g.localRuntime.Spawn(ctx, spec)
 }
@@ -694,70 +541,21 @@ func (g *sessionsRuntime) Resume(ctx context.Context, prev *runtime.Locator, spe
 	if !g.launchable[spec.Claim] {
 		return runtime.Locator{}, fmt.Errorf("resume %s: this proof starts only the sessions its run seeded", spec.Claim)
 	}
+	if err := g.useBasePrompt(&spec); err != nil {
+		return runtime.Locator{}, err
+	}
 	return g.localRuntime.Resume(ctx, prev, spec)
 }
 
-// writeBasePrompts writes the base commit's role prompt files over the snapshot below stateDir:
-// its roles/ over prompts/shared/ and its go/ over prompts/go/. A snapshot file the base commit
-// holds no copy of is left out, removed from the snapshot and named on a line of its own: a pane
-// that reads it then fails loudly, so no pane runs a prompt of neither commit. A base copy that
-// exists but cannot be read, or any other stat error, fails the arm.
-func (s *sessionsLive) writeBasePrompts(stateDir string) error {
-	written, differ, left := 0, 0, 0
-	for _, pair := range [][2]string{{"roles", "shared"}, {"go", "go"}} {
-		from := filepath.Join(s.base, "packages", "daemon", "internal", "prompts", pair[0])
-		to := filepath.Join(stateDir, "prompts", pair[1])
-		if err := filepath.WalkDir(to, func(path string, entry fs.DirEntry, err error) error {
-			if err != nil || entry.IsDir() {
-				return err
-			}
-			rel, err := filepath.Rel(to, path)
-			if err != nil {
-				return err
-			}
-			_, err = os.Stat(filepath.Join(from, rel))
-			if errors.Is(err, fs.ErrNotExist) {
-				if err := os.Remove(path); err != nil {
-					return err
-				}
-				left++
-				fmt.Printf("   the base arm: leaves out %s, which the base commit %s does not hold\n",
-					filepath.Join("prompts", pair[1], rel), s.baseCommit)
-				return nil
-			}
-			if err != nil {
-				return fmt.Errorf("the snapshot holds %s, and the base commit's copy of it cannot be read: %w", path, err)
-			}
-			return nil
-		}); err != nil {
-			return err
-		}
-		if err := filepath.WalkDir(from, func(path string, entry fs.DirEntry, err error) error {
-			if err != nil || entry.IsDir() {
-				return err
-			}
-			rel, err := filepath.Rel(from, path)
-			if err != nil {
-				return err
-			}
-			body, err := os.ReadFile(path)
-			if err != nil {
-				return err
-			}
-			target := filepath.Join(to, rel)
-			if head, err := os.ReadFile(target); err != nil || !bytes.Equal(head, body) {
-				differ++
-			}
-			if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
-				return err
-			}
-			written++
-			return os.WriteFile(target, body, 0o600)
-		}); err != nil {
-			return err
-		}
+func (g *sessionsRuntime) useBasePrompt(spec *runtime.SpawnSpec) error {
+	if g.base == "" {
+		return nil
 	}
-	fmt.Printf("   the base arm: %d prompt files of %s written over the snapshot below %s, %d of them unlike the head's, and %d of the head's left out\n",
-		written, s.baseCommit, stateDir, differ, left)
+	key := composedRole{spec.Role, claim.IsTreeArchitect(spec.Role, spec.Issue, spec.Tree)}
+	paths, err := sessionsPromptPaths(g.base, key)
+	if err != nil {
+		return err
+	}
+	spec.Prompt.RolePromptPaths = paths
 	return nil
 }

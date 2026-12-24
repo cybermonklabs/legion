@@ -1,9 +1,10 @@
 # Skills
 
-Each directory here is one skill that Oh My Pi sessions load.
-`scripts/pi-plugin-prepack.sh` puts each skill in exactly one plugin, `@sjawhar/pi-envoy` or `@sjawhar/pi-legion`.
-A new skill joins one list there and that plugin's version arguments in `.github/workflows/release.yaml` (`PI_ENVOY_VERSION_ARGS` or `PI_LEGION_VERSION_ARGS`).
-A Legion pane installs both plugins; any other session has only the skills of `@sjawhar/pi-envoy`.
+Each directory here is one skill.
+The root `ARCHITECTURE.md`, in the item "Skills, in `skills/`" under "Components", says which plugin ships each skill and how one skill links to another.
+A new `@sjawhar/pi-envoy` skill joins that plugin's list in `scripts/pi-plugin-prepack.sh`.
+A new Legion skill joins a row of `packages/pi-shared/src/role-skills.json`.
+Either also joins its plugin's version arguments in `.github/workflows/release.yaml` (`PI_ENVOY_VERSION_ARGS` or `PI_LEGION_VERSION_ARGS`).
 
 ## What a skill holds
 
@@ -16,7 +17,7 @@ A Legion pane installs both plugins; any other session has only the skills of `@
 - A procedure is numbered steps, with no narrative.
 
 - Detail goes in `references/`, one level deep.
-  `SKILL.md` names each reference where it is needed, with the condition for reading it ("Read `references/x.md` when ...").
+  `SKILL.md` names each reference where it is needed, with the condition for reading it ("Read `skill://<name>/references/x.md` when ...").
   Merge a small reference into `SKILL.md`, and delete one that nothing names.
 
 - No history: no dates, incidents, issue keys or pull request numbers.
@@ -25,15 +26,12 @@ A Legion pane installs both plugins; any other session has only the skills of `@
 - A fact lives in one skill, and the others link to it.
 
 - Keep each skill file path that code, a prompt or another skill names, or change the namer in the same change.
+  The skills guards resolve `skill://` links only in skills and daemon prompts, not in Go or TypeScript source.
 
 ## Links and names
 
-- Link into a skill as `skill://<name>/<path>`, never by relative path: each plugin's skills install on their own, so a relative link out of one dangles.
-
 - A Legion prompt (a skill, a role prompt in `packages/daemon/internal/prompts/roles/`, or an agent in `packages/pi-legion/agents/`) names a task agent only as `task(agent="<name>")` and a skill only as `skill://<name>`:
   the daemon's boot gate checks only those forms.
-
-- An agent or a skill that a Legion prompt names ships here or in `packages/pi-legion/agents/`, unless Oh My Pi bundles it.
 
 - A task agent runs as a background job, so a prompt that dispatches one also names `wait`, the tool that reads its result.
 

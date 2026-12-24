@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
@@ -115,7 +114,7 @@ func TestEveryGitHubRequestOfALegionGhCallTakesItsStatedRoute(t *testing.T) {
 			if len(lines) == 0 {
 				t.Fatalf("missing intended counts behavior: no legion_gh_calls line: %q", run.log.String())
 			}
-			ghRelayWantTotals(t, lines, row.charged, row.revalidated, 0)
+			ghRelayWantTotals(t, lines, row.charged, row.revalidated)
 			if row.guardREST > 0 && ghRelaySum(lines, "guard_rest") != row.guardREST {
 				t.Errorf("guard_rest=%d, want %d", ghRelaySum(lines, "guard_rest"), row.guardREST)
 			}
@@ -134,7 +133,7 @@ func ghRelaySum(lines []map[string]any, key string) int {
 	return sum
 }
 
-func ghRelayWantTotals(t *testing.T, lines []map[string]any, charged, revalidated, refused int) {
+func ghRelayWantTotals(t *testing.T, lines []map[string]any, charged, revalidated int) {
 	t.Helper()
 	for _, line := range lines {
 		for _, key := range []string{"charged", "revalidated", "refused", "cache_errors"} {
@@ -143,14 +142,13 @@ func ghRelayWantTotals(t *testing.T, lines []map[string]any, charged, revalidate
 			}
 		}
 	}
-	for key, want := range map[string]int{"charged": charged, "revalidated": revalidated, "refused": refused} {
+	for key, want := range map[string]int{"charged": charged, "revalidated": revalidated, "refused": 0} {
 		if got := ghRelaySum(lines, key); got != want {
 			t.Errorf("%s=%d, want %d", key, got, want)
 		}
 	}
 }
 
-// Reuse the shim's process and log capture for the actual pre-push command.
 func ghRelayPrePushRun(t *testing.T, dir string, env map[string]string, line string) ghShimRun {
 	t.Helper()
 	env["LEGION_TEST_SHIM_PRE_PUSH"] = "1"
@@ -158,18 +156,17 @@ func ghRelayPrePushRun(t *testing.T, dir string, env map[string]string, line str
 	return wait()
 }
 
-func TestARelayThatReachedNoAnswerSendsTheGuardToCurl(t *testing.T) {
+func TestTheParentLookupGoesThroughTheRelay(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
-	env["GH_STANDIN_RELAY_EOF_GUARD"] = "1"
-	env[testCurlEnv] = ghRelayCurlProgram(t, proxy)
-	env[leakguard.VisibilityReadVar] = "acme/widgets"
-	run := ghRelayRun(t, env, leakguard.VisibilityReadArgs("acme/widgets")...)
-	if run.code != 0 || run.stdout != "private\n" {
-		t.Errorf("missing intended EOF fallback: exit %d, stdout %q, stderr %q", run.code, run.stdout, run.stderr)
+	env["GH_HOST"] = "github.com"
+	ghRelaySetRequests(t, env, ghRelayRequest{Method: "GET", Host: "api.github.com", URI: "/repos/acme/widgets"})
+	run := ghRelayRun(t, env, leakguard.ParentLookupArgs("acme/widgets")...)
+	if run.code != 0 || run.stdout != ghRelayBody {
+		t.Errorf("the lookup = exit %d, stdout %q, stderr %q; want exit 0 and gh's %q", run.code, run.stdout, run.stderr, ghRelayBody)
 	}
-	requests := proxy.relayTake()
-	if len(requests) != 1 || !strings.HasPrefix(requests[0].auth, "Bearer ") {
-		t.Errorf("curl fallback sent %+v, want one authenticated direct curl read", requests)
+	if sent := proxy.relayTake(); len(sent) != 1 || sent[0].uri != "/repos/acme/widgets" {
+		t.Errorf("the lookup sent %+v upstream, want its one GET of /repos/acme/widgets", sent)
 	}
+	ghRelayRequireSocket(t, env)
 }

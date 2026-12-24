@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// countingWorker is a conflict worker over the harness's origin, the one NewHarness starts,
-// counting every request it takes.
 func countingWorker(t *testing.T, h *mergewindowtest.Harness) (*conflicts.Client, *atomic.Int64) {
 	t.Helper()
 	var requests atomic.Int64
@@ -31,8 +29,6 @@ func countingWorker(t *testing.T, h *mergewindowtest.Harness) (*conflicts.Client
 	return conflicts.NewClient(server.URL, server.Client()), &requests
 }
 
-// cleanWorker is a conflict worker whose method finds no conflict: it answers every question
-// clean, each answer naming method, and every forward merge as carrying.
 func cleanWorker(t *testing.T, method int) *conflicts.Client {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -62,10 +58,6 @@ func cleanWorker(t *testing.T, method int) *conflicts.Client {
 	return conflicts.NewClient(server.URL, server.Client())
 }
 
-// A completed input stands only for the build that completed it. An older release, whose method
-// found P's conflict with Q clean, published P a success. The same build at the same input skips
-// it, asking the worker nothing. A release of another build at the same input judges it again, once,
-// and replaces the stale success; after that its passes, and another replica's of it, skip.
 func TestACompletedInputStandsOnlyForItsBuild(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -107,8 +99,6 @@ func TestACompletedInputStandsOnlyForItsBuild(t *testing.T) {
 	}
 }
 
-// An answer of another method than Dispatch's (Answer.Method) is no answer: it makes no success,
-// it is not kept, and the pass is not complete, so the next pass asks again.
 func TestAnAnswerOfAnotherMethodPostsNoSuccess(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -122,12 +112,9 @@ func TestAnAnswerOfAnotherMethodPostsNoSuccess(t *testing.T) {
 	h.Evaluator.Worker, _ = countingWorker(t, h)
 	h.Clock.Advance(time.Minute)
 	h.Pass()
-	w.require(t, "answers of this method", create(x.p, "failure", "Held by #2"))
+	w.require(t, "answers of this method", retitle(x.p, "Held by #2"))
 }
 
-// Before the reconcile's first complete read the snapshot has no base, and the worker refuses a
-// request without one. The pass asks the worker nothing, posts what it posts with the carry unread
-// (Not judged: GitHub not read yet), and completes, so it is not retried until its input changes.
 func TestAnUnreadBaseAsksTheWorkerNothing(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -137,7 +124,7 @@ func TestAnUnreadBaseAsksTheWorkerNothing(t *testing.T) {
 	h.Evaluator.Worker = worker
 	p, q := fmt.Sprintf("%040x", 1), fmt.Sprintf("%040x", 2)
 	h.Evaluator.Load = func(_ context.Context, _ string, _ time.Time) (mergewindow.Snapshot, error) {
-		s := window(pull(1, issueRank(2, "INFRA", "A"), atHead(p), approvedEarlier), pull(2, issueRank(1, "INFRA", "A"), atHead(q)))
+		s := window(pull(1, issueAt("INFRA", 30), atHead(p), func(p *mergewindow.PullRequest) { p.Approvals[0].Commit = "older" }), pull(2, issueAt("INFRA", 20), atHead(q)))
 		s.DefaultBranch, s.BaseSHA, s.Unread = "", "", "GitHub not read yet"
 		return s, nil
 	}

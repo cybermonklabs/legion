@@ -1,16 +1,13 @@
 package daemon
 
-//ci:reads packages/daemon/**/*.go claimsInventory, which internal/daemon's claims-read tests use, walks the checkout's non-test Go source through testcheckout
-//ci:reads packages/daemon/internal/store/testdata/claims-statements.txt claimsInventory reads each statement's kind from the same checkout
-
 import (
 	"bufio"
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -18,213 +15,252 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/textcheck/claimwalk"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// claimsTrace is a pgx tracer that keeps each statement a pool sends, with its arguments, so a test
-// can hold what the daemon reads of claims to the inventory of those reads
-// (store/testdata/claims-statements.txt).
 type claimsTrace struct {
-	mu   sync.Mutex
-	sent []tracedStatement
-	// begun is the begin statement of the transaction open on each connection, by the PID of its
-	// backend.
+	mu    sync.Mutex
+	sent  []tracedStatement
 	begun map[uint32]string
 }
 
-// tracedStatement is one statement a traced pool sent.
 type tracedStatement struct {
-	SQL  string
-	Args []any
-	// PID is the backend of the connection the statement was sent on (pgconn.PgConn.PID).
-	PID uint32
-	// Begin is the begin statement of the transaction the statement was sent in, the last begin
-	// sent on its connection before it (a begin is its own), and empty where the connection was
-	// in no transaction. pgx sends a transaction's begin as a statement of its own
-	// (pgx.Conn.BeginTx), so the tracer sees it.
-	Begin string
+	SQL     string
+	Args    []any
+	PID     uint32
+	Begin   string
+	Callers []string
 }
 
 func (c *claimsTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	pid := conn.PgConn().PID()
-	if c.begun == nil {
-		c.begun = map[uint32]string{}
+	var callers []string
+	if claimsRelation.MatchString(data.SQL) {
+		callers = claimsCallers()
 	}
-	// The connection's status is the server's as it answered the last statement: idle, it is in
-	// no transaction, whatever begin it sent before.
-	if conn.PgConn().TxStatus() == 'I' {
-		delete(c.begun, pid)
-	}
-	if data.SQL == "begin" || strings.HasPrefix(data.SQL, "begin ") {
-		c.begun[pid] = data.SQL
-	}
-	c.sent = append(c.sent, tracedStatement{SQL: data.SQL, Args: slices.Clone(data.Args), PID: pid, Begin: c.begun[pid]})
+	c.record(conn, data.SQL, data.Args, conn.PgConn().TxStatus() == 'I', callers)
 	return ctx
 }
 
 func (*claimsTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// mark is how many statements the trace holds: what a step sends is read from there (since).
+func (c *claimsTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	idle := conn.PgConn().TxStatus() == 'I'
+	for i, query := range data.Batch.QueuedQueries {
+		var callers []string
+		if claimsRelation.MatchString(query.SQL) {
+			callers = claimsCallers()
+		}
+		c.record(conn, query.SQL, query.Arguments, idle && i == 0, callers)
+	}
+	return ctx
+}
+
+func (*claimsTrace) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (*claimsTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func (c *claimsTrace) record(conn *pgx.Conn, sql string, args []any, idle bool, callers []string) {
+	pid := conn.PgConn().PID()
+	if c.begun == nil {
+		c.begun = map[uint32]string{}
+	}
+	if idle {
+		delete(c.begun, pid)
+	}
+	if sql == "begin" || strings.HasPrefix(sql, "begin ") {
+		c.begun[pid] = sql
+	}
+	c.sent = append(c.sent, tracedStatement{SQL: sql, Args: slices.Clone(args), PID: pid, Begin: c.begun[pid], Callers: callers})
+}
+
 func (c *claimsTrace) mark() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return len(c.sent)
 }
 
-// since is every statement sent from mark on, in the order sent.
 func (c *claimsTrace) since(mark int) []tracedStatement {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return slices.Clone(c.sent[mark:])
 }
 
-// tracedStore is a store on dsn's database whose every statement trace sees.
 func tracedStore(t *testing.T, dsn string, trace *claimsTrace) *store.Store {
 	t.Helper()
-	st, err := store.OpenTraced(context.Background(), dsn, trace)
+	st, err := store.OpenGated(context.Background(), dsn, pg.Gate{}, trace)
 	if err != nil {
 		t.Fatalf("open the traced store: %v", err)
 	}
+	testpg.ForProject(st.Pool())
 	t.Cleanup(st.Close)
 	return st
 }
 
-// claimsRead is one statement that reads claims, with the inventory lines it can be.
 type claimsRead struct {
 	tracedStatement
-	lines []inventoryLine
+	methods []claimsMethod
 }
 
-// inventoryLine is one line of the inventory: the statement's key (package, function, order) and
-// the read it is.
-type inventoryLine struct {
+type claimsMethod struct {
 	key, kind string
 }
 
-// is whether the read is the inventory line key.
-func (r claimsRead) is(key string) bool {
-	return slices.ContainsFunc(r.lines, func(line inventoryLine) bool { return line.key == key })
+func (r claimsRead) matches(key string) bool {
+	fields := strings.Fields(key)
+	if len(fields) != 3 {
+		return false
+	}
+	function := fields[1]
+	if receiver, method, ok := strings.Cut(function, "."); ok {
+		function = "(*" + receiver + ")." + method
+	}
+	want := "github.com/sjawhar/legion/daemon/" + fields[0] + "." + function
+	return slices.ContainsFunc(r.Callers, func(frame string) bool {
+		return frame == want || strings.HasPrefix(frame, want+".func")
+	})
 }
 
-// ofKind is whether every line the read can be is of kind.
+func (r claimsRead) is(key string) bool {
+	return slices.ContainsFunc(r.methods, func(method claimsMethod) bool { return method.key == key })
+}
+
 func (r claimsRead) ofKind(kind string) bool {
-	return len(r.lines) > 0 && !slices.ContainsFunc(r.lines, func(line inventoryLine) bool { return line.kind != kind })
+	return len(r.methods) > 0 && !slices.ContainsFunc(r.methods, func(method claimsMethod) bool {
+		return method.kind != kind
+	})
 }
 
 func (r claimsRead) String() string {
-	keys := make([]string, 0, len(r.lines))
-	for _, line := range r.lines {
-		keys = append(keys, line.key+" ("+line.kind+")")
-	}
-	return fmt.Sprintf("%s with %v", strings.Join(keys, " or "), r.Args)
+	return fmt.Sprintf("%s with %v (callers: %v)", r.SQL, r.Args, r.Callers)
 }
 
-// claimsRelation is the walk's own pattern of a statement that names claims as a relation.
-var claimsRelation = regexp.MustCompile(`(?is)(?:\bfrom|\bjoin|\busing|\bupdate|\binto|,)\s+claims\b`)
+var claimsRelation = regexp.MustCompile(`(?is)(?:\b(?:from|join|using|update|into)\s+claims\b|\bfrom\b[^;]*,\s*claims\s+\w+)`)
 
-// claimsReads is each statement of sent that names claims, with its inventory lines. A statement
-// that names claims and is no text of a line of the inventory, as the walk reads each text a
-// statement can send, fails t: every statement the daemon sends of claims is a line
-// (internal/textcheck's TestEveryStatementThatReadsClaimsIsInTheInventory).
-func claimsReads(t *testing.T, sent []tracedStatement) []claimsRead {
-	t.Helper()
-	matcher, kinds := claimsInventory(t)
-	var reads []claimsRead
-	for _, statement := range sent {
-		if !claimsRelation.MatchString(statement.SQL) {
+func claimsCallers() []string {
+	size := 64
+	for {
+		pcs := make([]uintptr, size)
+		n := runtime.Callers(2, pcs)
+		if n == len(pcs) {
+			size *= 2
 			continue
 		}
-		read := claimsRead{tracedStatement: statement}
-		for _, matched := range matcher.Match(statement.SQL) {
-			if !read.is(matched.Key()) {
-				read.lines = append(read.lines, inventoryLine{key: matched.Key(), kind: kinds[matched.Key()]})
+		frames := runtime.CallersFrames(pcs[:n])
+		var callers []string
+		for {
+			frame, more := frames.Next()
+			if strings.HasPrefix(frame.Function, "github.com/sjawhar/legion/daemon/") {
+				callers = append(callers, frame.Function)
+			}
+			if !more {
+				return callers
 			}
 		}
-		if len(read.lines) == 0 {
-			t.Errorf("a statement of claims that is no line of the inventory was sent:\n%s", statement.SQL)
-		}
-		reads = append(reads, read)
 	}
-	return reads
 }
 
-// inventory is the walk of packages/daemon and the kinds the inventory gives its statements, read
-// once for the test binary.
-var inventory struct {
-	once    sync.Once
-	matcher *claimwalk.Matcher
-	kinds   map[string]string
-	err     error
-}
-
-// claimsInventory is the matcher of every statement of claims the daemon's source sends, and each
-// statement's kind by its key.
-func claimsInventory(t *testing.T) (*claimwalk.Matcher, map[string]string) {
-	t.Helper()
-	inventory.once.Do(func() {
-		root, err := testcheckout.Path("../..")
-		if err != nil {
-			inventory.err = err
-			return
-		}
-		result, err := claimwalk.Walk(root, "claims")
-		if err != nil {
-			inventory.err = err
-			return
-		}
-		inventory.matcher = result.Matcher()
-		inventory.kinds, inventory.err = readInventoryKinds(filepath.Join(root, "internal", "store", "testdata", "claims-statements.txt"))
-	})
-	if inventory.err != nil {
-		t.Fatalf("read the inventory of claims reads: %v", inventory.err)
-	}
-	return inventory.matcher, inventory.kinds
-}
-
-// readInventoryKinds is each inventory line's kind by its key.
-func readInventoryKinds(path string) (map[string]string, error) {
-	file, err := os.Open(path)
+var claimsMethods = sync.OnceValues(func() ([]claimsMethod, error) {
+	file, err := os.Open("../store/testdata/claims-statements.txt")
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
-	kinds := map[string]string{}
-	lines := bufio.NewScanner(file)
-	for lines.Scan() {
-		fields := strings.Fields(lines.Text())
+	var methods []claimsMethod
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
+		fields := strings.Fields(scanner.Text())
 		if len(fields) == 0 || strings.HasPrefix(fields[0], "#") {
 			continue
 		}
-		if len(fields) != 5 {
-			return nil, fmt.Errorf("%s: %q is not package, function, order, mark and kind", path, lines.Text())
+		if len(fields) != 4 {
+			return nil, fmt.Errorf("invalid claims plan row %q", scanner.Text())
 		}
-		kinds[strings.Join(fields[:3], " ")] = fields[4]
+		methods = append(methods, claimsMethod{key: strings.Join(fields[:3], " "), kind: fields[3]})
 	}
-	return kinds, lines.Err()
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	if len(methods) == 0 {
+		return nil, fmt.Errorf("claims plan list has no methods")
+	}
+	return methods, nil
+})
+
+var claimsPlumbingFrames = []string{
+	"/daemon.(*claimsTrace).TraceQueryStart",
+	"/store.(*Pool).Query", "/store.(*Pool).QueryRow", "/store.(*Pool).Exec",
+	"/pg.(*Pool).QueryText", "/pg.(*Pool).QueryRowText", "/pg.(*Pool).ExecText",
+	"/pg.(*storeTx).Query", "/pg.(*storeTx).QueryRow", "/pg.(*storeTx).Exec",
+	"/pg.(*MigrationTx).Exec", "/pg.(*MigrationTx).Query", "/pg.(*MigrationTx).QueryRow",
+	"/store.TransactWith", "/store.Transact", "/store.ReadOnly", "/pg.TransactRaw", "/pg.runWrite",
+	"/store.queryClaims", "/store.readClaims", "/store.liveRead",
+	"/store.(*Store).readClaimsOnly", "/store.(*Store).claimColumn", "/store.(*Store).claimWhere",
+	"/record.holderClaims", "/record.queryIssues",
+	"/store.(*PodRecords).listenerClaim",
+	"/store.claimInRelease",
 }
 
-// projectReads is each read of reads of every claim of the project, a page of them or the boot's
-// read of the whole database: what a path that answers one issue, one token or the live claims
-// must never send.
+func isPlumbingFrame(frame string) bool {
+	return slices.ContainsFunc(claimsPlumbingFrames, func(plumbing string) bool {
+		return strings.HasSuffix(frame, plumbing) ||
+			strings.Contains(frame, plumbing+".func") || strings.Contains(frame, plumbing+"[")
+	})
+}
+
+func recognizeClaimsRead(statement tracedStatement, methods []claimsMethod) claimsRead {
+	read := claimsRead{tracedStatement: statement}
+	for _, frame := range statement.Callers {
+		if !strings.HasPrefix(frame, "github.com/sjawhar/legion/daemon/internal/") || isPlumbingFrame(frame) {
+			continue
+		}
+		sender := claimsRead{tracedStatement: tracedStatement{Callers: []string{frame}}}
+		for _, method := range methods {
+			if sender.matches(method.key) {
+				read.methods = append(read.methods, method)
+			}
+		}
+		return read
+	}
+	return read
+}
+
+func claimsReads(t *testing.T, sent []tracedStatement) []claimsRead {
+	t.Helper()
+	methods, err := claimsMethods()
+	if err != nil {
+		t.Fatalf("read claims plan methods: %v", err)
+	}
+	var reads []claimsRead
+	for _, statement := range sent {
+		if claimsRelation.MatchString(statement.SQL) {
+			read := recognizeClaimsRead(statement, methods)
+			if len(read.methods) == 0 {
+				t.Errorf("a statement of claims has no plan-tested caller:\n%s\ncallers: %v", statement.SQL, statement.Callers)
+			}
+			reads = append(reads, read)
+		}
+	}
+	return reads
+}
+
 func projectReads(reads []claimsRead) []claimsRead {
 	return slices.DeleteFunc(slices.Clone(reads), func(read claimsRead) bool {
-		return !slices.ContainsFunc(read.lines, func(line inventoryLine) bool {
-			return line.kind == "project" || line.kind == "project-page" || line.kind == "boot-database"
+		return !slices.ContainsFunc(read.methods, func(method claimsMethod) bool {
+			return method.kind == "project" || method.kind == "project-page"
 		})
 	})
 }
 
-// argNames is whether one of the read's arguments is value, as a string or a list of strings.
 func (r claimsRead) argNames(value string) bool {
 	return slices.Contains(r.stringArgs(), value)
 }
 
-// stringArgs is every string the read was sent with, each string of a list argument among them,
-// a named string type (claim.Token) read as its string.
 func (r claimsRead) stringArgs() []string {
 	var strs []string
 	for _, arg := range r.Args {

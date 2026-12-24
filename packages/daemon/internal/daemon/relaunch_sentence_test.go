@@ -1,13 +1,5 @@
 package daemon
 
-// The sentence a relaunched process is told of what the last let-go of its process ended
-// (dispatch://INFRA-3276 R3), end to end over the real supervision, the real workflow and a real
-// Postgres, with a faked runtime: a root architect relaunched holding a task and holding none,
-// either one's catch-up, and the catch-up of one whose relaunch also lost its session; the
-// daemon-launched controller's start message; a phase worker's resume task behind the daemon's
-// own delivery of the sentence; and the phase task the operator's retry gives a phase worker the
-// operator stopped in its task's turn.
-
 import (
 	"context"
 	"fmt"
@@ -32,22 +24,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// relaunchDeliveryPrefix starts the id of the daemon's own delivery of a relaunch's sentence
-// (supervise's relaunchTaskPrefix), for the checks that read an id on its own, as a prompt the
-// shim was sent carries it; a check of a delivery asks it (supervise.Delivery.Relaunch).
 const relaunchDeliveryPrefix = "relaunch:"
 
-// rootArchitectRig is a tree's root architect as the daemon runs one: its root in the workflow,
-// its claim started by the outbox's start row and supervised over a real Postgres, its ready
-// applied to the real workflow (workflowRuntime.terminal), whose catch-up is queued in the outbox,
-// and its session's activity report read from the store as the daemon reads it
-// (supervise.Deps.ClaimActivity). rt is the faked runtime the claim's processes run on.
 type rootArchitectRig struct {
 	t       *testing.T
 	pool    *store.Pool
@@ -58,12 +44,11 @@ type rootArchitectRig struct {
 	token   claim.Token
 }
 
-// newRootArchitectRig starts the root architect of a running tree and brings its agent to ready.
 func newRootArchitectRig(t *testing.T) *rootArchitectRig {
 	t.Helper()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -78,14 +63,15 @@ func newRootArchitectRig(t *testing.T) *rootArchitectRig {
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Store = st
 	sup.deps.ClaimActivity = st.ClaimActivity
-	engine := workflow.New(records, workflow.Config{Project: root.Project, Repositories: testRepositories}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: root.Project, Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	sup.OnDurableState((&workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger()}).terminal)
 	runner := &outbox{log: quietLogger(), dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup,
 		trees: st, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), handlers: []intake.Handler{engine},
 		now: time.Now,
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
-		},
+		}},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 	}
 	rig := &rootArchitectRig{t: t, pool: pool, st: st, rt: rt, token: mustClaimToken(t, root.Key, claim.RoleArchitect), conn: fake.NewConn()}
 	sup.deps.Conns.(*fake.Conns).Register(rig.token, rig.conn)
@@ -104,13 +90,11 @@ func newRootArchitectRig(t *testing.T) *rootArchitectRig {
 
 func (r *rootArchitectRig) claim() supervise.Claim { return r.machine.Claim() }
 
-// handle hands the machine its events in order and waits for what they set going.
 func (r *rootArchitectRig) handle(events ...supervise.Event) {
 	r.t.Helper()
 	handleAll(r.t, r.machine, events...)
 }
 
-// handleAll hands m its events in order and waits for what they set going.
 func handleAll(t *testing.T, m *supervise.Machine, events ...supervise.Event) {
 	t.Helper()
 	for _, ev := range events {
@@ -118,11 +102,9 @@ func handleAll(t *testing.T, m *supervise.Machine, events ...supervise.Event) {
 			t.Fatalf("handle %T: %v", ev, err)
 		}
 	}
-	m.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
 }
 
-// boot drives the launched process through its shim's hello, its agent's registration and its
-// ready, at the generation the claim is launching.
 func (r *rootArchitectRig) boot() {
 	r.t.Helper()
 	generation := r.claim().Generation
@@ -131,15 +113,11 @@ func (r *rootArchitectRig) boot() {
 		supervise.RequestReady{Claim: r.token, Generation: generation, Session: "ses-architect"})
 }
 
-// report is the architect's session reporting a goal-red-team subagent running, through the
-// store's own write onto the launch it runs now (putActivity).
 func (r *rootArchitectRig) report() {
 	r.t.Helper()
 	putActivity(r.t, r.st, r.token, r.claim().Generation, "subagent")
 }
 
-// dies is the runtime finding the architect's process gone, and the relaunch that follows it
-// booting the new process to ready. It returns the runtime's account of the death.
 func (r *rootArchitectRig) dies() string {
 	r.t.Helper()
 	observation := runtime.Observation{Locator: *r.claim().Locator, Kind: runtime.Gone, At: time.Now(),
@@ -149,7 +127,6 @@ func (r *rootArchitectRig) dies() string {
 	return string(observation.Kind) + ": " + observation.Detail
 }
 
-// lastPrompt is the last prompt the architect's connection was sent.
 func (r *rootArchitectRig) lastPrompt() fake.Prompt {
 	r.t.Helper()
 	prompts := r.conn.Prompts()
@@ -159,8 +136,6 @@ func (r *rootArchitectRig) lastPrompt() fake.Prompt {
 	return prompts[len(prompts)-1]
 }
 
-// catchUpReasons is the reason of every catch-up notice the outbox holds, oldest first: the text
-// the architect reads of its catch-up.
 func catchUpReasons(t *testing.T, pool *store.Pool) []string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(),
@@ -175,8 +150,6 @@ func catchUpReasons(t *testing.T, pool *store.Pool) []string {
 	return reasons
 }
 
-// wantCatchUpOpensWith is the one catch-up the relaunch's ready queued, opening with sentence and
-// going on with the tree as the daemon records it.
 func wantCatchUpOpensWith(t *testing.T, pool *store.Pool, sentence string) {
 	t.Helper()
 	reasons := catchUpReasons(t, pool)
@@ -189,11 +162,6 @@ func wantCatchUpOpensWith(t *testing.T, pool *store.Pool, sentence string) {
 	}
 }
 
-// A root architect relaunched holding a task is sent that task behind the sentence of what the
-// relaunch ended — the turn of the task interrupted, the death in the runtime's own words, the
-// goal-red-team subagent its report named — and no delivery of the daemon's own. The catch-up its
-// ready queued opens with the same record's sentence. The turn that takes the task tells the
-// record; the catch-up's copy tells nothing.
 func TestARelaunchSentenceReachesARootArchitectRelaunchedHoldingATask(t *testing.T) {
 	t.Parallel()
 	rig := newRootArchitectRig(t)
@@ -241,9 +209,6 @@ func TestARelaunchSentenceReachesARootArchitectRelaunchedHoldingATask(t *testing
 	}
 }
 
-// A root architect relaunched holding nothing — its goal-red-team subagent reported running, its
-// process gone — is given a delivery of the daemon's own that carries the sentence alone, with no
-// phase, no run and no entry, and is sent it at once. Its catch-up opens with the same sentence.
 func TestARelaunchSentenceReachesARootArchitectRelaunchedHoldingNothing(t *testing.T) {
 	t.Parallel()
 	rig := newRootArchitectRig(t)
@@ -273,13 +238,6 @@ func TestARelaunchSentenceReachesARootArchitectRelaunchedHoldingNothing(t *testi
 	wantCatchUpOpensWith(t, rig.pool, sentence)
 }
 
-// A root architect whose relaunch also lost its session — the resume found the session in no
-// store, so a fresh agent runs in its place (supervise's startFresh) — is not told the old
-// session's record of what the relaunch ended: the forget of that session ends the record, told by
-// no delivery (supervise's forgetStored), since the abandoned session's sentence says that
-// everything of the old session is gone and the fresh session has no transcript of the work the
-// record describes. So the catch-up its ready queues states the tree with no relaunch sentence in
-// front of it, and the claim is given no delivery of the daemon's own.
 func TestARelaunchSentenceGivesWayToTheAbandonedSessionInTheCatchUp(t *testing.T) {
 	t.Parallel()
 	rig := newRootArchitectRig(t)
@@ -320,8 +278,6 @@ func TestARelaunchSentenceGivesWayToTheAbandonedSessionInTheCatchUp(t *testing.T
 	}
 }
 
-// controllerReady connects launch's shim, registers its agent as session and says it is ready, as
-// the controller's pod does, and returns the shim the daemon prompts it on.
 func controllerReady(t *testing.T, d *daemon, record *built, launch runtime.SpawnSpec, session string) *shim {
 	t.Helper()
 	sh, registration := registeredLaunch(t, d, record, launch, session)
@@ -333,8 +289,6 @@ func controllerReady(t *testing.T, d *daemon, record *built, launch runtime.Spaw
 	return sh
 }
 
-// workTurn is the controller's agent taking prompt: Oh My Pi's acknowledgement, the turn's start
-// and end, and the prompt's result behind it.
 func workTurn(sh *shim, prompt shimwire.Prompt) {
 	sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: true})
 	sh.send(shimwire.AgentStart{})
@@ -342,10 +296,6 @@ func workTurn(sh *shim, prompt shimwire.Prompt) {
 	sh.send(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
 }
 
-// The daemon-launched controller is given no delivery of the daemon's own at a relaunch: its
-// keeper sends the start message at every ready and only logs a refusal of it, so a delivery
-// queued first would make the start procedure wait behind a sentence. The start message is the
-// delivery that carries the sentence, in front of it, and the turn that takes it tells the record.
 func TestARelaunchSentenceGoesInFrontOfTheDaemonLaunchedControllersStartMessage(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -370,9 +320,6 @@ func TestARelaunchSentenceGoesInFrontOfTheDaemonLaunchedControllersStartMessage(
 		return c.State == string(supervise.StateIdle) && c.Pending == nil
 	})
 
-	// The controller's process dies while it is idle. Its session left no report the daemon holds,
-	// so what background work it ended is unknown, which the relaunch records.
-	// Its shim goes with it.
 	sh.conn.Close()
 	rt.Emit(runtime.Observation{Locator: *d.claim(token).Locator, Kind: runtime.Gone})
 	testwait.Eventually(t, "the controller's relaunch", func() bool {
@@ -399,19 +346,11 @@ func TestARelaunchSentenceGoesInFrontOfTheDaemonLaunchedControllersStartMessage(
 		c := d.claim(token)
 		return c.State == string(supervise.StateIdle) && c.Pending == nil
 	})
-	// The record is told by the confirmation's own write, at the turn's start, before the end
-	// that leaves the claim idle (supervise's confirmCarrying), so it is read once the turn is
-	// over.
 	if !storedClaim(t, cfg, token).EndedWork.Told {
 		t.Fatal("the start turn left the record untold, want it told by the turn that took the start message")
 	}
 }
 
-// A phase worker relaunched holding nothing is sent the daemon's own delivery of the sentence, and
-// still gets its phase's resume task: the ready read the claim holding nothing before that
-// delivery was queued (finishReady), so the workflow queued the task's row, which waits while the
-// delivery's acknowledged prompt is the session's next and goes once its turn is over. That turn
-// tells the record, so the resume task goes as it was queued.
 func TestARelaunchSentenceDeliveryLeavesAPhaseWorkerItsResumeTask(t *testing.T) {
 	t.Parallel()
 	rig := newReadyWorkerRig(t)
@@ -419,6 +358,7 @@ func TestARelaunchSentenceDeliveryLeavesAPhaseWorkerItsResumeTask(t *testing.T) 
 	rig.report("subagent")
 
 	rig.observe(runtime.Gone, false)
+	rig.noCompletedPhase()
 	rig.boot()
 
 	relaunch := rig.claim().Pending
@@ -433,7 +373,6 @@ func TestARelaunchSentenceDeliveryLeavesAPhaseWorkerItsResumeTask(t *testing.T) 
 		t.Fatalf("the relaunched tester was sent %+v, want the sentence alone under %s", sent, relaunch.ID)
 	}
 
-	// The resume task's row meets the acknowledged delivery and waits for its turn.
 	rig.run()
 	if held := rig.claim().Pending; held == nil || held.ID != relaunch.ID {
 		t.Fatalf("the tester holds %+v after the resume task's row ran, want the acknowledged delivery of the sentence still", held)
@@ -458,10 +397,6 @@ func TestARelaunchSentenceDeliveryLeavesAPhaseWorkerItsResumeTask(t *testing.T) 
 	}
 }
 
-// A newer task takes the place of the daemon's own delivery of the sentence when no prompt of it
-// waits on a result — here its send was answered busy, the relaunched agent in a turn of its own —
-// and carries the sentence in front of itself: the phase worker's resume task is not held behind
-// a sentence nobody is reading.
 func TestARelaunchSentenceDeliveryGivesWayToAPhaseWorkersResumeTask(t *testing.T) {
 	t.Parallel()
 	rig := newReadyWorkerRig(t)
@@ -469,6 +404,7 @@ func TestARelaunchSentenceDeliveryGivesWayToAPhaseWorkersResumeTask(t *testing.T
 	rig.report("subagent")
 
 	rig.observe(runtime.Gone, false)
+	rig.noCompletedPhase()
 	rig.conn.FailPrompt(keptBusy)
 	rig.boot()
 	rig.conn.FailPrompt(nil)
@@ -478,8 +414,6 @@ func TestARelaunchSentenceDeliveryGivesWayToAPhaseWorkersResumeTask(t *testing.T
 		t.Fatalf("the relaunched tester holds %+v, want the daemon's own delivery of the relaunch's sentence", relaunch)
 	}
 
-	// The resume task's row takes the place of the sentence's delivery, and nothing goes into the
-	// turn the busy answer named.
 	sentBefore := len(rig.conn.Prompts())
 	rig.run()
 	held := rig.claim().Pending
@@ -491,7 +425,6 @@ func TestARelaunchSentenceDeliveryGivesWayToAPhaseWorkersResumeTask(t *testing.T
 		t.Fatalf("the tester was sent %+v while the turn the busy answer named ran, want nothing more", sent[sentBefore:])
 	}
 
-	// The turn the busy answer named ends, and the resume task goes behind the sentence, once.
 	handleAll(t, rig.machine, supervise.StreamTurnEnd{Claim: rig.token})
 	prompts := rig.conn.Prompts()
 	if len(prompts) != sentBefore+1 {
@@ -505,7 +438,6 @@ func TestARelaunchSentenceDeliveryGivesWayToAPhaseWorkersResumeTask(t *testing.T
 	}
 }
 
-// dueNow brings every outbox row's next attempt to now, so the next pass runs a row that waited.
 func (r *readyWorkerRig) dueNow() {
 	r.t.Helper()
 	if _, err := r.pool.Exec(context.Background(), "update outbox set next_at = now() - interval '1 second'"); err != nil {
@@ -513,24 +445,10 @@ func (r *readyWorkerRig) dueNow() {
 	}
 }
 
-// The operator's stop of a phase worker in the turn of its phase's task, its session reporting a
-// subagent, and the operator's plain retry after it (dispatch://INFRA-3276 R3, an operator's
-// retry), each through the operator's own routes, as `legion claims stop` and `legion claims
-// retry` send them. The stop records on the claim's row what it ended, under its own cause: the
-// turn, that turn's task, and the subagent. The retry starts the worker's phase again (api's
-// retryStart), whose rows relaunch the stopped claim on the session it recorded and hand it the
-// phase's task, and the resumed process's first prompt is that task behind the sentence naming
-// the stop and the subagent. The stop retired the task its turn confirmed, so the phase's task
-// was in no turn of the stopped process, and the sentence says that the turn the agent was in
-// was interrupted, never its previous turn on this task (supervise's EndedWork.inFrontOf).
 func TestARelaunchSentenceTellsTheOperatorsRetryOfAStoppedWorkerWhatTheStopEnded(t *testing.T) {
 	t.Parallel()
 	rig := newReadyWorkerRig(t)
 	ctx := context.Background()
-	// The operator's own routes over this rig's supervisor and workflow, wired as the daemon wires
-	// them (newFreshSessionRig). The answer of a claim route carries the claim's step record,
-	// which the supervisor reads from the store itself (supervisor.Step), so the supervisor holds
-	// the rig's store for it.
 	rig.sup.store = rig.st
 	operatorAPI := api.NewServer("127.0.0.1", 8437, api.Options{
 		Supervisor: rig.sup, BootTokens: api.NewBootTokens(rig.st), Project: "legion", DispatchProject: "LEGION",
@@ -546,14 +464,6 @@ func TestARelaunchSentenceTellsTheOperatorsRetryOfAStoppedWorkerWhatTheStopEnded
 		return recorder
 	}
 
-	// The issue is at work, so it holds the admission slot its work holds: the task half of the
-	// retry's start, which relaunches the stopped claim, is claimable only while its issue holds
-	// one (workflow.StartOrOwe, record.NeedsSlot), as newFreshSessionRig seeds it.
-	if _, err := rig.pool.Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, rig.issue.Key); err != nil {
-		t.Fatalf("seed the issue's admission slot: %v", err)
-	}
-
-	// The tester is in the turn of its phase's task, and its session reports a subagent running.
 	handleAll(t, rig.machine, supervise.StreamTurnStart{Claim: rig.token})
 	rig.report("subagent")
 	working := rig.claim()
@@ -589,8 +499,6 @@ func TestARelaunchSentenceTellsTheOperatorsRetryOfAStoppedWorkerWhatTheStopEnded
 	if recorder := operator("retry"); recorder.Code != http.StatusAccepted {
 		t.Fatalf("the operator's retry of the stopped tester = %d, want 202; body %s", recorder.Code, recorder.Body)
 	}
-	// A start is two rows (workflow.StartOrOwe): the relaunch leaves a retired claim to the row
-	// that carries the task, so the drain runs until both have run.
 	for range 3 {
 		rig.run()
 	}
