@@ -318,17 +318,21 @@ func testRepositoriesNamedAfterBoot(t *testing.T, eventStore *telemetrytest.Stor
 	}
 	t.Logf("before %s, private, names %s, legion_reader reads rows of %s in each lane's view", private, added, both)
 
-	name(private, added)
 	namedAt := time.Now()
+	name(private, added)
+	deadline := namedAt.Add(repositoryNamedAfterBootHiddenWithin)
 	for _, lane := range repositoryLanes {
-		var got string
-		if !testwait.Holds(time.Until(namedAt.Add(repositoryNamedAfterBootHiddenWithin)), 100*time.Millisecond, func() bool {
-			got = seen(telemetrytest.Reader, lane.view)
-			return got == "['"+public+"']"
-		}) {
-			t.Fatalf("%s after the private project %s named %s, legion_reader still reads rows of %s in events.%s, want of %s alone\nevents.project_visibility holds (project, visibility, event id, snapshot, repositories):\n%s",
-				repositoryNamedAfterBootHiddenWithin, private, added, got, lane.view, public,
-				eventStore.Query(t, telemetrytest.Admin, "SELECT project_key, visibility, event_id, is_snapshot, repositories FROM events.project_visibility WHERE project_key IN ('"+other+"', '"+private+"') ORDER BY project_key, event_id, is_snapshot, written_at"))
+		got := both
+		for {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s after the private project %s named %s, legion_reader still reads rows of %s in events.%s, want of %s alone\nevents.project_visibility holds (project, visibility, event id, snapshot, repositories):\n%s",
+					repositoryNamedAfterBootHiddenWithin, private, added, got, lane.view, public,
+					eventStore.Query(t, telemetrytest.Admin, "SELECT project_key, visibility, event_id, is_snapshot, repositories FROM events.project_visibility WHERE project_key IN ('"+other+"', '"+private+"') ORDER BY project_key, event_id, is_snapshot, written_at"))
+			}
+			if got = seen(telemetrytest.Reader, lane.view); got == "['"+public+"']" {
+				break
+			}
+			testwait.Pause(100 * time.Millisecond)
 		}
 	}
 	t.Logf("%s after the private project %s named %s, legion_reader reads rows of %s alone in each lane's view", time.Since(namedAt).Round(100*time.Millisecond), private, added, public)

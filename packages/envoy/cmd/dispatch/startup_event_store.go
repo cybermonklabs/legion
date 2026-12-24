@@ -78,8 +78,9 @@ func readProjects(pool *store.Pool, statement string) func(context.Context) ([]t
 }
 
 const (
-	eventStoreProjectsGap      = 5 * time.Second
-	eventStoreProjectsInterval = time.Minute
+	eventStoreProjectsGap         = 5 * time.Second
+	eventStoreProjectsInterval    = time.Minute
+	eventStoreProjectsPassTimeout = 15 * time.Second
 )
 
 const (
@@ -93,35 +94,52 @@ func runEventStore(ctx context.Context, cfg telemetry.Config, database *store.St
 	if stored == nil {
 		return
 	}
-	current := currentProjectVisibilities(database.Pool)
-	behind := false
+	refresh := &projectsRefresh{read: currentProjectVisibilities(database.Pool), store: stored, timeout: eventStoreProjectsPassTimeout}
 	duty.RunWoken(ctx, duty.WokenLoop{
 		Wake:   wake,
 		MinGap: eventStoreProjectsGap,
 		Pass: func(ctx context.Context) time.Time {
 			next := time.Now().Add(eventStoreProjectsInterval)
-			projects, err := current(ctx)
-			changed := 0
-			if err == nil {
-				changed, err = stored.Update(ctx, projects)
-			}
-			switch {
-			case ctx.Err() != nil:
-			case err != nil:
-				if !behind {
-					slog.Error(eventStoreProjectsFailedLine, "error", err)
-				}
-				behind = true
-			default:
-				if behind {
-					slog.Info(eventStoreProjectsCaughtUp)
-				}
-				behind = false
-				if changed > 0 {
-					slog.Info(eventStoreProjectsLine, "projects", changed)
-				}
-			}
+			_ = refresh.pass(ctx)
 			return next
 		},
 	})
+}
+
+type projectsStore interface {
+	Update(ctx context.Context, current []telemetry.Visibility) (int, error)
+}
+
+type projectsRefresh struct {
+	read    func(context.Context) ([]telemetry.Visibility, error)
+	store   projectsStore
+	timeout time.Duration
+	behind  bool
+}
+
+func (r *projectsRefresh) pass(ctx context.Context) error {
+	passCtx, cancel := context.WithTimeout(ctx, r.timeout)
+	defer cancel()
+	projects, err := r.read(passCtx)
+	changed := 0
+	if err == nil {
+		changed, err = r.store.Update(passCtx, projects)
+	}
+	switch {
+	case ctx.Err() != nil:
+	case err != nil:
+		if !r.behind {
+			slog.Error(eventStoreProjectsFailedLine, "timeout", r.timeout.String(), "error", err)
+		}
+		r.behind = true
+	default:
+		if r.behind {
+			slog.Info(eventStoreProjectsCaughtUp)
+		}
+		r.behind = false
+		if changed > 0 {
+			slog.Info(eventStoreProjectsLine, "projects", changed)
+		}
+	}
+	return err
 }
