@@ -1,5 +1,5 @@
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_output", "bun_script_test", "bun_test")
-load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED", "all_files")  # keep
+load("//bazel/go:defs.bzl", "all_files")  # keep
 
 _GO_READS = [
     "//packages/daemon/internal/dispatch:reads_contracts",
@@ -282,15 +282,6 @@ filegroup(
     srcs = glob(
         ["**"],
         exclude = _GENERATED,
-    ),
-    visibility = ["//visibility:public"],
-)
-
-filegroup(
-    name = "context_files",
-    srcs = glob(
-        ["**"],
-        exclude = CONTEXT_EXCLUDED + _GENERATED,
     ),
     visibility = ["//visibility:public"],
 )
