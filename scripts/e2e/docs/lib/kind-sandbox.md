@@ -56,9 +56,11 @@ Each item below names a function, then what it does.
 
 - `kind_sandbox_worker_image COMMIT`
 
-  prints the worker image of `COMMIT` by digest: the digest the registry gives `ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of COMMIT>`, which `worker-image.yaml` publishes, read with an anonymous pull token that reaches `curl` on its standard input, never on an argv.
-  It fails where ghcr.io gives no token, and returns 1, printing nothing, where the registry has no such tag, so the caller fails naming the tag and what publishes it:
-  `shared-clone-kind.sh`, `shared-review-kind.sh`, `cache-remake-kind.sh`, `pod-update-scheduling-kind.sh`, `role-profile-kind.sh` and `automatic-upgrade-kind.sh` ask it for `HEAD` where `LEGION_E2E_IMAGE` is unset, and `issue-pod-start-kind.sh` for each arm's commit.
+  prints the worker image of `COMMIT` by digest.
+  It looks up `test-<full commit SHA>` first, then the production tag `sha-<first 12 hex>`.
+  The anonymous pull token reaches `curl` on standard input, not the command line.
+  If neither tag resolves, the command returns 1 and prints nothing.
+  `shared-clone-kind.sh`, `shared-review-kind.sh`, `cache-remake-kind.sh`, `pod-update-scheduling-kind.sh`, `role-profile-kind.sh` and `automatic-upgrade-kind.sh` ask it for `HEAD` where `LEGION_E2E_IMAGE` is unset, `issue-pod-start-kind.sh` for each arm's commit, and `pod-update-scheduling-kind.sh` also for its two control revisions.
   `claude-plugin-layout-kind.sh` always asks it for `HEAD` and accepts no image override.
 
 - `kind_sandbox_teardown STATUS EVIDENCE`

@@ -56,7 +56,7 @@ for tool in docker go git kubectl curl jq bun tar zstd sha256sum sha512sum; do
 done
 if [ -z "$image" ]; then
   image=$(kind_sandbox_worker_image "$head_revision") ||
-    fail "no worker image for $head_revision; dispatch worker-image.yaml at this exact head"
+    fail "No worker image for $head_revision. Dispatch worker-image-build.yaml on a ref at that commit or set LEGION_E2E_IMAGE to its image by digest."
 fi
 [[ $image =~ @sha256:[0-9a-f]{64}$ ]] || fail 'LEGION_E2E_IMAGE must be <worker image>@sha256:<64 hex>'
 [[ $(tar --help 2>/dev/null) == *--zstd* ]] || fail 'GNU tar with --zstd is required'
@@ -71,8 +71,8 @@ worker_image_of() {
   printf '%s\n' "$version" >"$evidence/$file"
 }
 worker_image_of "$head_revision" "$image" worker-image-version.txt
-base_image=$(kind_sandbox_worker_image "$base") || fail "no worker image for $base; dispatch worker-image.yaml at $base"
-standing_image=$(kind_sandbox_worker_image "$standing") || fail "no worker image for $standing; dispatch worker-image.yaml at $standing"
+base_image=$(kind_sandbox_worker_image "$base") || fail "No worker image for $base. Dispatch worker-image-build.yaml on a ref at that commit."
+standing_image=$(kind_sandbox_worker_image "$standing") || fail "No worker image for $standing. Dispatch worker-image-build.yaml on a ref at that commit."
 worker_image_of "$base" "$base_image" "worker-image-version-${base:0:12}.txt"
 worker_image_of "$standing" "$standing_image" "worker-image-version-${standing:0:12}.txt"
 
