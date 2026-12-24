@@ -27,17 +27,17 @@ import (
 
 func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) {
 	t.Parallel()
-	open := func(t *testing.T, url string) (*listenerDeps, *listenerRelay, *clocktest.Fake) {
+	open := func(t *testing.T, url string) (*listenerDeps, *listenerRelay, *routeBounds) {
 		t.Helper()
 		relay := startListenerRelay(t, url)
-		fake := clocktest.New(time.Unix(0, 0))
+		fake := &routeBounds{Fake: clocktest.New(time.Unix(0, 0))}
 		client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(fake))
 		if err != nil {
 			t.Fatalf("connect the listener through the relay: %v", err)
 		}
 		t.Cleanup(client.Close)
 		bustest.Fixture(client.Conn)
-		return budgetRouteDeps(t, client, fake), relay, fake
+		return budgetRouteDeps(t, client, fake.Fake), relay, fake
 	}
 	t.Run("the publish went out and was never acknowledged: 503 maybe_stored, ErrStoreUnconfirmed", func(t *testing.T) {
 		t.Parallel()
@@ -97,9 +97,12 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 		status, body, err := sendThroughDispatch(t, state, sendHandler(state, logging.New("test")), target, func() {
 			deadline := started.Add(sendRequestBudget)
 			fake.AwaitArmedAt(t, "the send request budget", deadline)
-			armed := fake.AwaitArmed(t, "the route budget and publish acknowledgement bound during reconnect", 2)
-			if len(armed) != 2 || !armed[0].Equal(deadline) || !armed[1].After(deadline) {
-				t.Fatalf("armed deadlines = %v, want the route deadline %v followed by the publish acknowledgement bound", armed, deadline)
+			taken := testwait.Until(t, "the publish to take its acknowledgement bound while the connection reconnects", func() ([]routeBound, bool) {
+				taken := fake.since(0)
+				return taken, len(taken) > 0
+			})
+			if len(taken) != 1 || !taken[0].due.After(deadline) {
+				t.Fatalf("publish acknowledgement bounds = %v, want one that ends after the route deadline %v", taken, deadline)
 			}
 			fake.Set(deadline)
 		})
