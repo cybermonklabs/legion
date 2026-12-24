@@ -358,6 +358,7 @@ go_test(
         "@io_k8s_client_go//tools/clientcmd",
         "@io_k8s_client_go//util/flowcontrol",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/runtime/sandbox/sandbox_test.tsv",
 )
 
 # keep
