@@ -727,7 +727,6 @@ func TestAReportIsNeverWrittenOnAConnectionWhoseAnswerCarriesNoSettings(t *testi
 			walking, release := make(chan struct{}), make(chan struct{})
 			reached := sync.OnceFunc(func() { close(walking) })
 			releaseWalk := sync.OnceFunc(func() { close(release) })
-			t.Cleanup(releaseWalk)
 			trims := useLauncherTrimmer(t, f, func(trim *trimmer) {
 				measure := trim.measure
 				trim.measure = func(ctx context.Context, dir *dirHandle, name string, at time.Time) measured {
@@ -738,6 +737,7 @@ func TestAReportIsNeverWrittenOnAConnectionWhoseAnswerCarriesNoSettings(t *testi
 			})
 
 			pod := newFleetDialed(t, 2*time.Second, podRoles...)
+			t.Cleanup(releaseWalk)
 			ackPod(pod, trimSettings())
 			trim := trims.await()
 
