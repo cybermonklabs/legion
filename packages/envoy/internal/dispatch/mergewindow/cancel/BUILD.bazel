@@ -54,7 +54,7 @@ go_test(
     ],
     embed = [":cancel"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/githubrate",

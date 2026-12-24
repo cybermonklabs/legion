@@ -130,7 +130,7 @@ go_test(
         "//.github/scripts:ci-targets/pr-state.sh",  # keep
     ],
     embed = [":mergewindow"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     shards = 4,  # keep
     tools = ["git"],
     deps = [
