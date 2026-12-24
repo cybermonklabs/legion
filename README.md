@@ -102,7 +102,10 @@ The merges of main `2cc10ea7` (`22a7d4f916d0615f556b35d254c3f3d8f6d78d5f`) and `
 Main's #11295 rewrites the outbox's refused-comment log line and its read of posted bodies, so
 `l4m4-no-alert` and `l4m5-message-behind-alert` are made again on that context with the same
 changed lines, and `l4m4-no-error-line` makes the same change, ERROR to WARN, on main's rewritten
-line. Every patch applies alone to 4ec0f7f0.
+line. The merges of main `89f09d9e` (`0a6c4e344265be28a5425ba0280f2b9e2fcac4b8`) and `9100113b`
+(`dd5bedc469f178d1fec32c67c47beb7247aedf35`) move none of the named lines either; main's #12529
+removes the issue-branch case of `permanentRefusal`, so `l4m3a-credential-dropped` is made again
+on that context with the same changed lines. Every patch applies alone to dd5bedc4.
 
 Every row but the two of the exit-wake round was seen red in builds-bet Jobs
 (`legion/remote-test/legion-remote-test.sh --namespace builds-bet --mem 8Gi --sh 'bash mutants/run.sh …'`)
