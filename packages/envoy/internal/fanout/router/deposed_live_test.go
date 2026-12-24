@@ -826,6 +826,13 @@ func (r *routerGapRig) damageB(t *testing.T) (arm *router.Arm, advance func(time
 		t.Fatalf("router B stopped with %v before a read store.DamageRecheck after its first miss of f", stopped())
 	}
 	if stream, seq, ok := fanouttest.DamageAlert(r.bLogs.Records()); ok {
+		for _, record := range r.bLogs.Records() {
+			if record.Level == slog.LevelError {
+				var attrs []string
+				record.Attrs(func(a slog.Attr) bool { attrs = append(attrs, a.String()); return true })
+				t.Logf("DIAG error record at %s: %q %v", record.Time.Format(time.RFC3339Nano), record.Message, attrs)
+			}
+		}
 		t.Fatalf("router B alerted on %s at %d before a read store.DamageRecheck after its first miss", stream, seq)
 	}
 	r.requireCopies(t, "while router B's reads of f miss it", r.sid, ctxN(1), r.m1)

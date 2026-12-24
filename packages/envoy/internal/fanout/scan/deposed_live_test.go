@@ -337,6 +337,13 @@ func (r *gapRig) ageOutF(t *testing.T) {
 func requireNoAlert(t *testing.T, logs *logtest.Recorder, what string) {
 	t.Helper()
 	if stream, seq, ok := fanouttest.DamageAlert(logs.Records()); ok {
+		for _, record := range logs.Records() {
+			if record.Level == slog.LevelError {
+				var attrs []string
+				record.Attrs(func(a slog.Attr) bool { attrs = append(attrs, a.String()); return true })
+				t.Logf("DIAG error record at %s: %q %v", record.Time.Format(time.RFC3339Nano), record.Message, attrs)
+			}
+		}
 		t.Fatalf("%s: B alerted on %s at %d", what, stream, seq)
 	}
 }
