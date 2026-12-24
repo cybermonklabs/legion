@@ -946,18 +946,34 @@ test("the drawer opens the same dialog with n", async ({ browser }) => {
   }
 });
 
-test("New Message opens offline for the first time after the Inbox has warmed it", async ({
+test("New Message warms after the Inbox's first load ends, then opens offline for the first time", async ({
   page,
   context,
 }) => {
+  const compose = /\/assets\/ComposeDialogBody-[\w-]+\.js$/;
+  let inFlight = 0;
+  let lastEnd = Date.now();
+  let warmedAfter: { inFlight: number; quietMs: number } | undefined;
+  const settled = () => {
+    inFlight -= 1;
+    lastEnd = Date.now();
+  };
+  page.on("request", (request) => {
+    if (warmedAfter === undefined && compose.test(new URL(request.url()).pathname)) {
+      warmedAfter = { inFlight, quietMs: Date.now() - lastEnd };
+    }
+    inFlight += 1;
+  });
+  page.on("requestfinished", settled);
+  page.on("requestfailed", settled);
   const warmed = page.waitForResponse(
-    (response) =>
-      /\/assets\/ComposeDialogBody-[\w-]+\.js$/.test(new URL(response.url()).pathname) &&
-      response.ok()
+    (response) => compose.test(new URL(response.url()).pathname) && response.ok()
   );
   await page.goto("/");
   await expect(newMessage(page)).toBeVisible();
   await warmed;
+  expect(warmedAfter).toEqual({ inFlight: 0, quietMs: expect.any(Number) });
+  expect(warmedAfter?.quietMs).toBeGreaterThanOrEqual(1_500);
   await context.setOffline(true);
   try {
     await newMessage(page).click();

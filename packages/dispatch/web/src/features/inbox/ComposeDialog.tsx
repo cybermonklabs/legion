@@ -3,6 +3,8 @@ import { lastReadEnd, readsInFlight } from "../../lib/read-observation";
 import { useDialog } from "../shell/useDialog";
 import type { ComposeDialogBody } from "./ComposeDialogBody";
 
+const NETWORK_QUIET_MS = 3_000;
+
 let pending: Promise<typeof ComposeDialogBody> | undefined;
 let ready: typeof ComposeDialogBody | undefined;
 
@@ -16,30 +18,45 @@ function loadCompose(): Promise<typeof ComposeDialogBody> {
   return pending;
 }
 
+function observeResourceEnds(): { last: () => number; stop: () => void } {
+  let last = Number.NEGATIVE_INFINITY;
+  if (
+    typeof PerformanceObserver === "undefined" ||
+    PerformanceObserver.supportedEntryTypes?.includes("resource") !== true
+  ) {
+    return { last: () => last, stop: () => undefined };
+  }
+  const observer = new PerformanceObserver((list) => {
+    for (const entry of list.getEntries() as PerformanceResourceTiming[]) {
+      last = Math.max(last, entry.responseEnd);
+    }
+  });
+  observer.observe({ buffered: true, type: "resource" });
+  return { last: () => last, stop: () => observer.disconnect() };
+}
+
 export function useWarmCompose(): void {
   useEffect(() => {
     if (ready !== undefined) return;
+    const resources = observeResourceEnds();
     let timer: number | undefined;
     let idle: number | undefined;
-    const warm = () => {
-      if (readsInFlight() > 0 || performance.now() - lastReadEnd() < 2000) {
-        afterLoad();
+    const settle = () => {
+      const quiet = performance.now() - Math.max(lastReadEnd(), resources.last());
+      if (readsInFlight() > 0 || quiet < NETWORK_QUIET_MS) {
+        timer = window.setTimeout(settle, Math.max(250, NETWORK_QUIET_MS - quiet));
         return;
       }
-      void loadCompose().catch(() => undefined);
+      resources.stop();
+      const warm = () => void loadCompose().catch(() => undefined);
+      if (typeof window.requestIdleCallback === "function") idle = window.requestIdleCallback(warm);
+      else warm();
     };
-    const afterLoad = () => {
-      timer = window.setTimeout(() => {
-        if (typeof window.requestIdleCallback === "function")
-          idle = window.requestIdleCallback(warm);
-        else warm();
-      }, 2000);
-    };
-    // Leave the initial route resources alone, then warm offline compose when idle.
-    if (document.readyState === "complete") afterLoad();
-    else window.addEventListener("load", afterLoad, { once: true });
+    if (document.readyState === "complete") settle();
+    else window.addEventListener("load", settle, { once: true });
     return () => {
-      window.removeEventListener("load", afterLoad);
+      resources.stop();
+      window.removeEventListener("load", settle);
       window.clearTimeout(timer);
       if (idle !== undefined) window.cancelIdleCallback(idle);
     };
