@@ -398,6 +398,18 @@ interface BeginOptions {
       }
     }
 
+    /** `pick`'s request once the service's observer holds its answer, which it can record after
+     *  the session took that answer. */
+    async function observedAnswer(
+      what: string,
+      pick: () => ServedRequest | undefined
+    ): Promise<ServedRequest> {
+      return until(`${what} answered on the service's observer`, () => {
+        const request = pick();
+        return request?.answer === undefined ? undefined : request;
+      });
+    }
+
     /**
      * Waits until `user`'s context has activated, its position's read_seq above 0. Catch-up answers
      * a read unavailable while the context's read before it is still on its work queue, and the
@@ -541,14 +553,14 @@ interface BeginOptions {
       await landSync();
       await pass(first.clock, periods.hostRetryMs, "E1 report success");
       await until("replacement after E2", () => commits(E1_E2).length === 3);
-      const sent = registrations(E1_E2, before);
-      const stale = sent.find(
-        (request) =>
-          acknowledgesOf(request)?.revision !== undefined &&
-          answerAs(request, decodeEnvoyContextChallenge) !== undefined
+      const stale = await until("the acknowledgement answered with E2 observed", () =>
+        registrations(E1_E2, before).find(
+          (request) =>
+            acknowledgesOf(request)?.revision !== undefined &&
+            answerAs(request, decodeEnvoyContextChallenge) !== undefined
+        )
       );
-      expect(stale).toBeDefined();
-      const e2 = answerAs(stale as ServedRequest, decodeEnvoyContextChallenge)?.challenge;
+      const e2 = answerAs(stale, decodeEnvoyContextChallenge)?.challenge;
       expect(e2?.revision).not.toBe(acknowledgesOf(stale)?.revision);
       expect(first.host.reports().at(-1)).toMatchObject({
         recordKey: gapChallengeRecordKey(e2 as EnvoyContextBinding),
@@ -573,11 +585,9 @@ interface BeginOptions {
       await pass(run.clock, periods.catchupAnswerWaitMs, "registration answer wait");
       await until("the found change's challenge reported", () => run.host.reports().length === 2);
       await reportRetryArmed(run.clock, FOUND_LOST, before);
-      const retry = registrations(FOUND_LOST, before)[0];
+      const retry = await observedAnswer("the retry", () => registrations(FOUND_LOST, before)[0]);
       expect(changeOf(retry)).toBe(commits(FOUND_LOST)[1]?.commit.change);
-      expect(
-        answerAs(retry as ServedRequest, decodeEnvoyContextChallenge)?.challenge
-      ).toMatchObject({
+      expect(answerAs(retry, decodeEnvoyContextChallenge)?.challenge).toMatchObject({
         revision: lost.revision,
         state: sha256(lost.bytes),
       });
@@ -924,11 +934,13 @@ interface BeginOptions {
       expect(host.reports()).toEqual([
         expect.objectContaining({ kind: "context_unknown", ctx: UNFOLLOWED.ctx }),
       ]);
-      const unfollows = service.requestsOf("unfollow", UNFOLLOWED);
-      expect(answerAs(unfollows[0] as ServedRequest, decodeEnvoyContextRefusal)).toMatchObject({
+      const refusedUnfollow = await observedAnswer(
+        "the first unfollow",
+        () => service.requestsOf("unfollow", UNFOLLOWED)[0]
+      );
+      expect(answerAs(refusedUnfollow, decodeEnvoyContextRefusal)).toMatchObject({
         refused: "unknown",
       });
-      // The service's observer can record an answer after the session already took it.
       const committed = await until("catch-up's commit answer to the unfollow observed", () => {
         const answers = service.requestsOf("unfollow", UNFOLLOWED).flatMap((request) => {
           const answer = answerAs(request, decodeEnvoyContextCommitAnswer);
