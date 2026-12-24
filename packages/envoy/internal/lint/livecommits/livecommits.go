@@ -36,6 +36,12 @@ var commitCallNames = []string{"applyCaptured", "applySuppressed", "applyRemoteB
 var transactionCallNames = []string{"Transact", "TransactE", "TransactContext", "TransactContextE"}
 
 var NonRoomCommitSites = map[string]string{
+	"Service.writeStoredState":                    "a live write's stored state, rebuilt for a later operation",
+	"applyWriteUpdates":                           "the write's stored state or its shadow's rebuilt state",
+	"Service.writeStateDocument":                  "the loss check's private copy of a live write's state",
+	"Service.lossJudgementDocument":               "the loss check's private state with a cold room merged into it",
+	"roomShadow.rebuilt":                          "the write's state rebuilt from its stored prefix",
+	"applyToShadow":                               "the shadow's rebuilt state",
 	"storedHistoryHolds":                          "a document of the stored history it folds",
 	"stateTree":                                   "a fresh copy of a read point's encoded state",
 	"refuseUndecodable":                           "a fresh copy of the write's fork's encoded state",

@@ -50,7 +50,7 @@ func (e *ErrAskBlockUnrepresentable) Error() string {
 
 // precondition carries the count of deletes the caller made the edit at
 // (model.EditPrecondition.DeleteCount), and an edit made at another count than the document's is
-// refused (withCallerContent, forkLive). Its content tokens are not read.
+// refused (withCallerContent, writeDocument). Its content tokens are not read.
 func (s *Service) SetAskBlockText(
 	ctx context.Context,
 	artifactID, blockID string,
@@ -60,22 +60,22 @@ func (s *Service) SetAskBlockText(
 ) (AskBlockText, error) {
 	ctx = withCallerContent(ctx, s.safeDeleteHooks, precondition)
 	var stored *AskBlockText
-	err := s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
-		valid, err := startTree(current, doc)
+	err := s.applyLiveWriting(ctx, artifactID, actor, func(txn *crdt.Transaction, current pmdoc.ValidDocument) (pmdoc.ValidDocument, error) {
+		valid, err := startTree(current, txn)
 		if err != nil {
-			return err
+			return pmdoc.ValidDocument{}, err
 		}
 		tree := valid.Node()
 		block, emptyQuestion, err := askBlockToEdit(tree, blockID)
 		if err != nil {
-			return err
+			return pmdoc.ValidDocument{}, err
 		}
 		if emptyQuestion {
 			if err := refuseEmptyQuestionEdit(block, edit); err != nil {
-				return err
+				return pmdoc.ValidDocument{}, err
 			}
 		} else if err := refuseAskContentEdit(tree, block); err != nil {
-			return err
+			return pmdoc.ValidDocument{}, err
 		}
 		want := AskBlockText{
 			Question:           block.question,
@@ -106,47 +106,45 @@ func (s *Service) SetAskBlockText(
 		var next *pmdoc.Node
 		if wroteBody {
 			if err := refuseLostOptionWords(block, edit); err != nil {
-				return err
+				return pmdoc.ValidDocument{}, err
 			}
 			children, err := askBlockChildren(block, edit, pmdoc.NewWriteBudget())
 			if err != nil {
-				return err
+				return pmdoc.ValidDocument{}, err
 			}
 			if edit.QuestionMarkdown {
 				if err := refuseDroppedInlines(block.node, &pmdoc.Node{Type: block.node.Type, Children: children}); err != nil {
-					return err
+					return pmdoc.ValidDocument{}, err
 				}
 			}
 			next, err = pmdoc.SetBlockBody(tree, blockID, children, attributes)
 			if err != nil {
-				return err
+				return pmdoc.ValidDocument{}, err
 			}
 			if edit.QuestionMarkdown && edit.Question != nil {
 				written, err := askBlockOf(next, blockID)
 				if err != nil {
-					return err
+					return pmdoc.ValidDocument{}, err
 				}
 				want.Question = written.question
 			}
 		} else {
 			next, err = pmdoc.SetBlockAttributes(tree, blockID, attributes)
 			if err != nil {
-				return err
+				return pmdoc.ValidDocument{}, err
 			}
 		}
 		if err := verifyAskBlockRoundTrip(next, blockID, want, wroteBody); err != nil {
-			return err
+			return pmdoc.ValidDocument{}, err
 		}
 		stored = &want
 		if next.EqualWithBlockIDs(tree) {
-			return nil
+			return valid, nil
 		}
-		fragment := doc.GetXmlFragment(fragmentName)
-		var updateErr error
-		transact(func(transaction *crdt.Transaction) {
-			updateErr = pmdoc.Update(transaction, fragment, next)
-		})
-		return updateErr
+		if err := pmdoc.Update(txn, txn.GetXmlFragment(fragmentName), next); err != nil {
+			return pmdoc.ValidDocument{}, err
+		}
+		return writtenDocument(next)
 	})
 	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
 		var unrepresentable *ErrAskBlockUnrepresentable

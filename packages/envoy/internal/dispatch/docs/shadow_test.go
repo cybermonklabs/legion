@@ -66,10 +66,10 @@ func TestAFlushStoresTheRoomsOwnClassWhenTheShadowIsReleasedUnderIt(t *testing.T
 	}
 	service.addConnection(artifactID, 1, storedOrderBob)
 	defer service.removeConnection(artifactID, 1)
-	service.afterForkRead = onFirst(artifactID, func() {
+	service.SetAfterFirstSpeculationForTest(func() {
 		editAsPeer(t, service, artifactID, retypeBlockID("Second.", "bob-retyped-second"))
 	})
-	defer func() { service.afterForkRead = nil }()
+	defer service.SetAfterFirstSpeculationForTest(nil)
 	var released atomic.Int64
 	service.beforeFlushMeasure = func(room string) {
 		if room != artifactID {
@@ -204,7 +204,7 @@ func TestAShadowMeasuresTheClassesInItsWindowAndCreditsWhatItMeasures(t *testing
 	fork := base.Clone(documentCopyOptions(maxUpdateItems)...)
 	_, added := peerEdit(t, base, appendBlocks(t, "Second.\n"))
 	instance, other := &roomCursor{}, &roomCursor{}
-	shadow := &roomShadow{doc: fork, cursor: instance, from: 1}
+	shadow := &roomShadow{rebuild: func() (*crdt.Doc, error) { return fork.Clone(documentCopyOptions(maxUpdateItems)...), nil }, cursor: instance, from: 1}
 	inflight, recorded, otherInflight := &UpdateCredit{}, &UpdateCredit{}, &UpdateCredit{}
 	class := func(seq uint64, cursor *roomCursor, changed bool, credit, roomCredit *UpdateCredit) *queuedClass {
 		return &queuedClass{documentUpdateClass: documentUpdateClass{

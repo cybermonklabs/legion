@@ -125,6 +125,11 @@ const appendUpdatesJoinedStatement = `
 	)
 	insert into doc_compaction_owed (artifact_id) select $1::uuid where $5 on conflict do nothing`
 
+const stampAppendedUpdatesStatement = `
+	update doc_updates set created_at = clock_timestamp()
+	from unnest($1::uuid[], $2::bigint[]) as appended(artifact_id, version)
+	where doc_updates.artifact_id = appended.artifact_id and doc_updates.version = appended.version`
+
 type appendPlan struct {
 	statements []writeStatement
 	last       persistence.Version

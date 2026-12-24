@@ -41,6 +41,25 @@ func readersDiffer(frag *crdt.YXmlFragment) string {
 	return ""
 }
 
+func transactionReadDiffers(doc *crdt.Doc) string {
+	want, wantErr := ReadUnshared(doc.GetXmlFragment("prosemirror"))
+	var got ValidDocument
+	var gotErr error
+	doc.Transact(func(txn *crdt.Transaction) {
+		got, gotErr = ReadUnsharedInTransaction(txn, txn.GetXmlFragment("prosemirror"))
+	})
+	if wantErr != nil || gotErr != nil {
+		if wantErr == nil || gotErr == nil || wantErr.Error() != gotErr.Error() && (!isMarkValueError(wantErr) || !isMarkValueError(gotErr)) {
+			return fmt.Sprintf("ReadUnshared: %v\nReadUnsharedInTransaction: %v", wantErr, gotErr)
+		}
+		return ""
+	}
+	if wantDump, gotDump := readerDump(want.Node()), readerDump(got.Node()); wantDump != gotDump {
+		return fmt.Sprintf("ReadUnshared:\n%s\nReadUnsharedInTransaction:\n%s", wantDump, gotDump)
+	}
+	return ""
+}
+
 func isMarkValueError(err error) bool {
 	return strings.Contains(err.Error(), " attributes: want object, got ")
 }
@@ -332,6 +351,9 @@ func readersAgreeOn(t *testing.T, doc *crdt.Doc) {
 	if diff := readersDiffer(doc.GetXmlFragment("prosemirror")); diff != "" {
 		t.Fatalf("the live document:\n%s", diff)
 	}
+	if diff := transactionReadDiffers(doc); diff != "" {
+		t.Fatalf("the live document:\n%s", diff)
+	}
 	v1 := crdt.New()
 	if err := crdt.ApplyUpdateV1(v1, crdt.EncodeStateAsUpdateV1(doc, nil), nil); err != nil {
 		t.Fatalf("decode its V1 update: %v", err)
@@ -339,11 +361,17 @@ func readersAgreeOn(t *testing.T, doc *crdt.Doc) {
 	if diff := readersDiffer(v1.GetXmlFragment("prosemirror")); diff != "" {
 		t.Fatalf("its V1 update decoded:\n%s", diff)
 	}
+	if diff := transactionReadDiffers(v1); diff != "" {
+		t.Fatalf("its V1 update decoded:\n%s", diff)
+	}
 	v2 := crdt.New()
 	if err := crdt.ApplyUpdateV2(v2, crdt.EncodeStateAsUpdateV2(doc, nil), nil); err != nil {
 		t.Fatalf("decode its V2 update: %v", err)
 	}
 	if diff := readersDiffer(v2.GetXmlFragment("prosemirror")); diff != "" {
+		t.Fatalf("its V2 update decoded:\n%s", diff)
+	}
+	if diff := transactionReadDiffers(v2); diff != "" {
 		t.Fatalf("its V2 update decoded:\n%s", diff)
 	}
 }
@@ -478,17 +506,48 @@ func TestReadUnsharedReadsWhatReadReads(t *testing.T) {
 	}
 	for _, test := range itemsCases() {
 		t.Run("items/"+test.name, func(t *testing.T) {
-			if diff := readersDiffer(itemsDoc(test.items()...).GetXmlFragment("prosemirror")); diff != "" {
+			doc := itemsDoc(test.items()...)
+			if diff := readersDiffer(doc.GetXmlFragment("prosemirror")); diff != "" {
+				t.Fatal(diff)
+			}
+			if diff := transactionReadDiffers(doc); diff != "" {
 				t.Fatal(diff)
 			}
 		})
 	}
+	t.Run("element/a hardbreak holding no attribute", func(t *testing.T) {
+		readersAgreeOn(t, bareHardbreakDoc(t))
+	})
 }
 
 func updatedDoc(t *testing.T, tree *Node) *crdt.Doc {
 	t.Helper()
 	doc := crdt.New(crdt.WithClientID(1))
 	writeUpdate(t, doc, doc.GetXmlFragment("prosemirror"), tree)
+	return doc
+}
+
+func bareHardbreakDoc(t *testing.T) *crdt.Doc {
+	t.Helper()
+	doc := crdt.New(crdt.WithClientID(1))
+	fragment := doc.GetXmlFragment("prosemirror")
+	doc.Transact(func(txn *crdt.Transaction) {
+		paragraph := crdt.NewYXmlElement("paragraph")
+		fragment.Insert(txn, 0, paragraph)
+		before, after := crdt.NewYXmlText(), crdt.NewYXmlText()
+		paragraph.InsertText(txn, 0, before)
+		paragraph.InsertElement(txn, 1, crdt.NewYXmlElement("hardbreak"))
+		paragraph.InsertText(txn, 2, after)
+		before.Insert(txn, 0, "a", nil)
+		after.Insert(txn, 0, "b", nil)
+	})
+	valid, err := ReadUnshared(fragment)
+	if err != nil {
+		t.Fatalf("the paragraph with a bare hardbreak does not read: %v", err)
+	}
+	if breaks := valid.Node().Children[0].Children; len(breaks) != 3 || breaks[1].Type != "hardbreak" {
+		t.Fatalf("the paragraph reads as\n%s\nwant a hardbreak between two texts", readerDump(valid.Node()))
+	}
 	return doc
 }
 
@@ -518,4 +577,44 @@ func FuzzReadUnshared(f *testing.F) {
 	f.Fuzz(func(t *testing.T, script []byte) {
 		readersAgreeOn(t, runTextScript(script))
 	})
+}
+
+func TestTransactionReaderErrorsKeepTheirBlockOrder(t *testing.T) {
+	t.Parallel()
+	refusal := func(item *crdt.Item) error {
+		t.Helper()
+		doc := itemsDoc(item)
+		fragment := doc.GetXmlFragment("prosemirror")
+		element := fragment.Children()[0].(*crdt.YXmlElement)
+		got := TransactionReaderError(element)
+		var want error
+		doc.Transact(func(txn *crdt.Transaction) {
+			_, want = ReadInTransaction(txn, fragment)
+		}, nil)
+		if got == nil || want == nil || got.Error() != want.Error() || !errors.Is(got, ErrSchema) {
+			t.Fatalf("cached strict refusal %v, whole strict reader %v", got, want)
+		}
+		return got
+	}
+	earlier := refusal(embedItem("a string"))
+	later := refusal(contentItem(crdt.NewContentBinary([]byte{1})))
+	original := (&Layout{}).WithTransactionReaderRefusals([]int{0, 4}, []error{earlier, later})
+	if got := original.TransactionReaderError(); got != earlier {
+		t.Fatalf("first refusal %v, want the earlier block's %v", got, earlier)
+	}
+	moved := original.WithTransactionReaderRefusals([]int{0, 4}, []error{later, earlier})
+	if got := moved.TransactionReaderError(); got != later {
+		t.Fatalf("after moving the blocks, first refusal %v, want %v", got, later)
+	}
+	cleared := original.WithTransactionReaderRefusals([]int{4}, []error{later})
+	if got := cleared.TransactionReaderError(); got != later {
+		t.Fatalf("after clearing the earlier block, first refusal %v, want %v", got, later)
+	}
+	empty := cleared.WithTransactionReaderRefusals(nil, nil)
+	if empty.TransactionReaderRefused() || empty.TransactionReaderError() != nil || len(empty.readerErrors) != 0 {
+		t.Fatal("the cleared layout retained a block's refusal")
+	}
+	if original.TransactionReaderError() != earlier {
+		t.Fatal("updating the flags mutated the prior layout")
+	}
 }

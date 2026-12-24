@@ -1,7 +1,6 @@
 package pmdoc
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 )
@@ -33,7 +32,7 @@ func BlockPathOf(doc *Node, blockID string) (BlockPath, error) {
 	}
 	indexes, _, ok := findBlock(doc, blockID)
 	if !ok {
-		return BlockPath{}, fmt.Errorf("%w: block %q", ErrTargetNotFound, blockID)
+		return BlockPath{}, missingBlock(doc, blockID)
 	}
 	path := BlockPath{ID: blockID, Path: make([]BlockPathEntry, len(indexes))}
 	node := doc

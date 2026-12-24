@@ -734,7 +734,7 @@ func unknownBeside(doc *Node, err error) error {
 // called only when nodes hold an element or a value to compare; the one that reads a document
 // (heldInFragment) reads it once.
 func refuseUncreatable(nodes []*Node, held func() *Node) error {
-	return refuseUncreatableIn(nodes, held, true)
+	return refuseUncreatableIn(nodes, held, func() []*Node { return nodes }, nil)
 }
 
 // refuseUncreatableFragment is refuseUncreatable of nodes, a fragment a write puts into held's
@@ -742,13 +742,23 @@ func refuseUncreatable(nodes []*Node, held func() *Node) error {
 // (ParseFragmentHolding, ParseFragmentInto, ParseInline), Splice's `with`, InsertInto's blocks
 // and InsertTableRows' rows. Its blocks have no place in held's order (heldMinutes).
 func refuseUncreatableFragment(nodes []*Node, held func() *Node) error {
-	return refuseUncreatableIn(nodes, held, false)
+	return refuseUncreatableIn(nodes, held, nil, nil)
 }
 
-// refuseUncreatableIn is refuseUncreatable of nodes, the whole document a write stores where whole
-// is true, and refuseUncreatableFragment otherwise.
-func refuseUncreatableIn(nodes []*Node, held func() *Node, whole bool) error {
-	if err := refuseSetMinutes(nodes, held, whole); err != nil {
+// refuseUncreatableInLayout is refuseUncreatableFragment that also reads the elements of held's
+// unfilled top-level stand-ins from their rendering's layout. Filled and changed blocks are read
+// from the current tree, so an element removed by an earlier operation is not kept alive by the
+// old layout.
+func refuseUncreatableInLayout(nodes []*Node, held func() *Node, layout *Layout) error {
+	return refuseUncreatableIn(nodes, held, nil, layout)
+}
+
+// refuseUncreatableIn is refuseUncreatable of nodes, blocks of the whole document a write stores
+// where document answers that document's top-level blocks, and refuseUncreatableFragment where
+// document is nil (refuseSetMinutes). A non-nil layout reads the elements of held's unfilled
+// stand-ins from that layout (refuseUncreatableInLayout).
+func refuseUncreatableIn(nodes []*Node, held func() *Node, document func() []*Node, layout *Layout) error {
+	if err := refuseSetMinutes(nodes, held, document); err != nil {
 		return err
 	}
 	manifest := active.Load()
@@ -778,6 +788,11 @@ func refuseUncreatableIn(nodes []*Node, held func() *Node, whole bool) error {
 				}
 				return true
 			})
+			if len(present) < len(made) {
+				if err := layout.heldUncreatable(source, present); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	for _, element := range made {

@@ -426,6 +426,28 @@ func (at TextblockAt) TextOver(r Range) (string, error) {
 	return TextContent(&Node{Type: "paragraph", Children: runs}), nil
 }
 
+func (at TextblockAt) SpellingOf(r Range, needle string) (Spelling, bool) {
+	runs, err := inlineRange(at.Node, at.Content.From-1, r.From, r.To)
+	if err != nil {
+		return Spelling{}, false
+	}
+	rendered, marked := renderedMarkdownQuote(needle)
+	if !marked {
+		return Spelling{}, false
+	}
+	text := buildFlattenedText(&Node{Type: "paragraph", Children: runs}, true)
+	for index := range text.positions {
+		text.positions[index] += r.From - 1
+	}
+	matches := normalizedMarkdownQuoteMatches(text, &rendered)
+	for _, match := range matches {
+		if match.Range == r {
+			return text.spelling(match), true
+		}
+	}
+	return Spelling{}, false
+}
+
 func (at TextblockAt) SpaceBeside(r Range, space string) (Range, error) {
 	beside := r
 	if r.From > at.Content.From {

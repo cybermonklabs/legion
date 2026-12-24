@@ -51,6 +51,7 @@ type recordedLoad struct {
 	instance   any
 	state      []byte
 	bootstrap  []crdt.LoggedUpdate
+	handed     bool
 	stream     *crdt.UpdateLog
 	classified func() bool
 }
@@ -993,7 +994,10 @@ func (row classifiedRow) checkBothTrees(t *testing.T) {
 	room := row.room
 	room.stream.checkDeliveries(t, room.record)
 	for index, loaded := range room.record.loads() {
-		if len(loaded.bootstrap) == 0 {
+		switch {
+		case loaded.handed && len(loaded.bootstrap) != 0:
+			t.Errorf("the bootstrap log of load %d holds %d entries, want none: the load was handed the document a socket's admission decoded, and decodes nothing", index+1, len(loaded.bootstrap))
+		case !loaded.handed && len(loaded.bootstrap) == 0:
 			t.Errorf("the bootstrap log of load %d holds no entry, want the load's decode of its stored state", index+1)
 		}
 		for entry, logged := range loaded.bootstrap {
@@ -1687,11 +1691,13 @@ func liveCommitRows() []liveCommitRow {
 			room.server = newTestServer(t, room.service)
 			connectPeer(t, room.server.URL, room.artifactID, "alice")
 			room.attach(t)
-			return bootstrapRow(t, room, ids, func(t *testing.T) {
+			row := bootstrapRow(t, room, ids, func(t *testing.T) {
 				if got := renders.Load(); got != 1 {
 					t.Errorf("the socket's open rendered the document %d times, want once: the load took the admission's preload", got)
 				}
 			})
+			row.head = func(t *testing.T) { requireHandedLoad(t, room) }
+			return row
 		}},
 		{name: "a refused apply", run: func(t *testing.T) classifiedRow {
 			ids := topBlockIDs(identifiedFixture(t, classifiedProse))
@@ -1908,6 +1914,13 @@ func bootstrapRow(t *testing.T, room *classifiedRoom, ids []string, both func(t 
 			both(t)
 		}
 	}}
+}
+
+func requireHandedLoad(t *testing.T, room *classifiedRoom) {
+	t.Helper()
+	if loads := room.record.loads(); len(loads) == 0 || !loads[0].handed {
+		t.Error("the room's first load was not handed the document its socket's admission decoded: it decoded the stored state again")
+	}
 }
 
 func heldObserverRow(t *testing.T) classifiedRow {

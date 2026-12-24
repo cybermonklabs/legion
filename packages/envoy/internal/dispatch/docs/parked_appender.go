@@ -81,6 +81,7 @@ func (s *Service) appendParked(room string, state *roomState) {
 }
 
 func (s *Service) storeParkedEntry(room string, entry parkedBytes) {
+	defer entry.instance.unlistParked(entry.listed)
 	if s.roomFailed(room) || entry.instance.cursor.droppedRefusal() {
 		return
 	}

@@ -129,13 +129,13 @@ func TestEveryFrameOfTheAnswerToABrowsersSyncStep1FitsTheFrameCap(t *testing.T) 
 	for round := range 3 {
 		for number, peer := range peers {
 			line := fmt.Sprintf("peer %d in round %d: %s", number, round, strings.Repeat("a line this browser typed. ", 3))
-			if _, err := peer.Send(typeParagraph(peer.Doc, line)); err != nil {
+			if _, err := peer.Send(typeParagraph(line)); err != nil {
 				t.Fatalf("peer %d's keystroke in round %d: %v", number, round, err)
 			}
 			waitForTheRoomAndItsPeersToAgree(t, service, artifactID, peers)
 		}
 	}
-	if _, err := peers[0].Send(typeParagraph(peers[0].Doc, pastedItem)); err != nil {
+	if _, err := peers[0].Send(typeParagraph(pastedItem)); err != nil {
 		t.Fatalf("the pasted item of %d bytes: %v", len(pastedItem), err)
 	}
 	waitForTheRoomAndItsPeersToAgree(t, service, artifactID, peers)

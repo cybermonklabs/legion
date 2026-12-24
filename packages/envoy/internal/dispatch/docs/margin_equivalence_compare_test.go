@@ -218,12 +218,10 @@ func (side *equivalenceSide) run(t *testing.T, document *equivalenceDocument, fl
 	write := joinedLiveWrite(joined, ids.artifact)
 	observed.Write = observeWrite(write)
 	var versions []int64
-	var client crdt.ClientID
 	if write != nil && flowErr == nil {
 		for _, version := range write.versions {
 			versions = append(versions, int64(version))
 		}
-		client = write.clientID
 	}
 	if flowErr == nil {
 		if err := ledger.Commit(ctx); err != nil {
@@ -241,7 +239,7 @@ func (side *equivalenceSide) run(t *testing.T, document *equivalenceDocument, fl
 		waitForLandedAppends(t, side.service, ids.artifact)
 	}
 
-	observed.Rows = side.rowEffects(t, document, ids.artifact, versions, client, history)
+	observed.Rows = side.rowEffects(t, document, ids.artifact, versions, r.clients, history)
 	observed.Anchors = side.anchors(t, ids)
 	if markdown, token, err := side.service.TextWithToken(ctx, ids.artifact); err != nil {
 		observed.Text = "error: " + err.Error()
@@ -272,7 +270,7 @@ func (side *equivalenceSide) run(t *testing.T, document *equivalenceDocument, fl
 	return observed
 }
 
-func (side *equivalenceSide) rowEffects(t *testing.T, document *equivalenceDocument, artifactID string, versions []int64, client crdt.ClientID, history []historyRow) []rowEffect {
+func (side *equivalenceSide) rowEffects(t *testing.T, document *equivalenceDocument, artifactID string, versions []int64, clients []crdt.ClientID, history []historyRow) []rowEffect {
 	t.Helper()
 	if len(versions) == 0 {
 		return nil
@@ -310,8 +308,8 @@ func (side *equivalenceSide) rowEffects(t *testing.T, document *equivalenceDocum
 		}
 		effect := rowEffect{
 			ContentChanged: row.contentChanged,
-			Inserted:       idRanges(ids.Inserts, client),
-			Deleted:        idRanges(ids.Deletes, client),
+			Inserted:       idRanges(ids.Inserts, clients),
+			Deleted:        idRanges(ids.Deletes, clients),
 		}
 		marks, err := doc.GetMap(marksMapName).ToJSON()
 		if err != nil {
@@ -336,12 +334,15 @@ func (side *equivalenceSide) rowEffects(t *testing.T, document *equivalenceDocum
 	return effects
 }
 
-func idRanges(set *crdt.IDSet, client crdt.ClientID) []string {
+func idRanges(set *crdt.IDSet, clients []crdt.ClientID) []string {
 	var ranges []string
 	for _, owner := range set.Clients() {
 		name := strconv.FormatUint(uint64(owner), 10)
-		if owner == client {
+		if index := slices.Index(clients, owner); index >= 0 {
 			name = "txn"
+			if index > 0 {
+				name += strconv.Itoa(index + 1)
+			}
 		}
 		for _, run := range set.Ranges(owner) {
 			ranges = append(ranges, fmt.Sprintf("%s:%d+%d", name, run.Clock, run.Len))

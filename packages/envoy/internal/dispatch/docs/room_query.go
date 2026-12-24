@@ -449,7 +449,9 @@ func awaitStored(ctx context.Context, instance *roomInstance, classes []*queuedC
 	}
 	for {
 		instance.unstoredMu.Lock()
-		listed := slices.ContainsFunc(classes, func(class *queuedClass) bool { return slices.Contains(instance.unstored, class) })
+		listed := slices.ContainsFunc(classes, func(class *queuedClass) bool {
+			return slices.Contains(instance.unstored, class) || slices.Contains(instance.parked, class)
+		})
 		var wake <-chan struct{}
 		if listed {
 			wake = instance.delivery.stored.wait()

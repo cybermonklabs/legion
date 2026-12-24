@@ -376,7 +376,9 @@ func routeAnswer(tree *pmdoc.Node, op model.EditOp) (*pmdoc.Node, EditOutcome, e
 		if err != nil {
 			return nil, EditOutcome{}, err
 		}
-		outcome.Written = batch.readBack(written.Node(), markdown, offsets)
+		if outcome.Written, err = batch.readBackOf(written, markdown, offsets); err != nil {
+			return nil, EditOutcome{}, err
+		}
 	}
 	return written.Node(), outcome, nil
 }

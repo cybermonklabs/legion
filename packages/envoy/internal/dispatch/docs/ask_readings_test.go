@@ -557,11 +557,11 @@ func TestPlacementQualificationKeepsItsWrappedRefusal(t *testing.T) {
 			var wrapped error
 			err := joinedWrite(service, func(ctx context.Context) error {
 				return service.applyLiveOperation(ctx, document, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, liveWriteOptions{},
-					func(_ *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
-						_, err := applyBatch(validatedBatchTree(current), ops, nil, "")
+					func(_ *crdt.Transaction, current pmdoc.ValidDocument) (pmdoc.ValidDocument, error) {
+						_, err := applyBatch(newBatchTree(current.Node()), ops, nil, "")
 						wrapped = errors.Join(errors.New("batch context"), err)
-						return wrapped
-					})
+						return pmdoc.ValidDocument{}, wrapped
+					}, nil)
 			})
 			if err != wrapped || !strings.Contains(err.Error(), "operation 1:") || !strings.Contains(err.Error(), "batch context") {
 				t.Fatalf("the qualified refusal lost its wrapper or emitted index: %v", err)

@@ -6,7 +6,6 @@ import (
 	"unsafe"
 
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestDocumentReadCacheCountsRetainedBlockAttributes(t *testing.T) {
@@ -33,7 +32,7 @@ func TestDocumentReadCacheCountsRetainedBlockAttributes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			read := &documentRead{
 				artifactID: "large",
-				blocks:     []model.ArtifactBlock{{Attributes: tc.attributes}},
+				blocks:     []renderedBlock{{Attributes: tc.attributes}},
 			}
 			read.weight = read.measure()
 			cache := newDocumentReads(8 * tc.heldBytes)

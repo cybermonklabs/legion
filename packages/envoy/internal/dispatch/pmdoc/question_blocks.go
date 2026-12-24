@@ -86,6 +86,20 @@ func scanBlocks(markdown string, answers bool) *blockScan {
 	return scan
 }
 
+// questionFenceLeftOpen is the fenced code block QuestionBlocks' read of markdown leaves open at
+// the document's level after its last line, which holds every later line of the document as code
+// until a line closes it, or none: its character and how many of them it opened with, which is
+// what a closing line must hold at least as many of. A fence opened inside a container ends where
+// the next top-level block's line leaves that container, so it is none.
+func questionFenceLeftOpen(markdown string) blockFence {
+	for _, block := range scanBlocks(markdown, false).opened {
+		if block.kind == scanFence && block.parent != nil && block.parent.kind == scanDocument {
+			return blockFence{char: block.char, width: int32(block.run)}
+		}
+	}
+	return blockFence{}
+}
+
 func frontMatterEnd(lines []string) (end int, unclosed bool) {
 	if !frontMatterFence(lines[0]) {
 		return 0, false

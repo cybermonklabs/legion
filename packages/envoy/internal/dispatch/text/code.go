@@ -111,14 +111,38 @@ func InCode(ranges []CodeRange, offset int) bool {
 	return found
 }
 
+// Offset-only readers must not allocate records for unrelated code blocks.
+type codeSink interface {
+	codeBlock(block CodeRange, opened CodeAt)
+	paragraphEnds(at int)
+	quotedParagraph(line quotedLine)
+}
+
+type codeBlockSink struct {
+	blocks []CodeRange
+	breaks []int
+	quoted []quotedLine
+}
+
+func (s *codeBlockSink) codeBlock(block CodeRange, _ CodeAt) { s.blocks = append(s.blocks, block) }
+
+func (s *codeBlockSink) paragraphEnds(at int) { s.breaks = append(s.breaks, at) }
+
+func (s *codeBlockSink) quotedParagraph(line quotedLine) { s.quoted = append(s.quoted, line) }
+
 func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedLine) {
+	var sink codeBlockSink
+	walkCodeLines(body, &sink)
+	return sink.blocks, sink.breaks, sink.quoted
+}
+
+func walkCodeLines(body string, sink codeSink) {
 	var stack []container
 	paragraph := false
 	leaf := noLeaf
 	start, last := 0, 0
 	var fenceChar byte
 	fenceWidth := 0
-
 	for at := 0; at < len(body); {
 		end, next := lineBounds(body, at)
 		matched, content, col := matchContainers(body, at, end, stack)
@@ -128,13 +152,13 @@ func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedL
 		case fencedLeaf:
 			if matched == len(stack) {
 				if column-col <= 3 && closesFence(body, indent, end, fenceChar, fenceWidth) {
-					blocks = append(blocks, CodeRange{Start: start, End: next})
+					sink.codeBlock(CodeRange{Start: start, End: next}, CodeAt{FenceChar: fenceChar, FenceWidth: fenceWidth})
 					leaf = noLeaf
 				}
 				at = next
 				continue
 			}
-			blocks = append(blocks, CodeRange{Start: start, End: at})
+			sink.codeBlock(CodeRange{Start: start, End: at}, CodeAt{FenceChar: fenceChar, FenceWidth: fenceWidth})
 			leaf = noLeaf
 		case indentedLeaf:
 			if matched == len(stack) {
@@ -147,7 +171,7 @@ func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedL
 					continue
 				}
 			}
-			blocks = append(blocks, CodeRange{Start: start, End: last})
+			sink.codeBlock(CodeRange{Start: start, End: last}, CodeAt{Indented: true})
 			leaf = noLeaf
 		}
 
@@ -237,13 +261,13 @@ func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedL
 			prose = true
 		}
 		if ends {
-			breaks = append(breaks, at)
+			sink.paragraphEnds(at)
 		}
 		if heading {
-			breaks = append(breaks, next)
+			sink.paragraphEnds(next)
 		}
 		if prose && paragraph && depth == matched && strings.IndexByte(body[at:content], '>') >= 0 {
-			quoted = append(quoted, quotedLine{start: at, text: content})
+			sink.quotedParagraph(quotedLine{start: at, text: content})
 		}
 		if !prose || !paragraph || depth > matched {
 			stack = stack[:depth]
@@ -254,11 +278,10 @@ func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedL
 
 	switch leaf {
 	case fencedLeaf:
-		blocks = append(blocks, CodeRange{Start: start, End: len(body)})
+		sink.codeBlock(CodeRange{Start: start, End: len(body)}, CodeAt{FenceChar: fenceChar, FenceWidth: fenceWidth})
 	case indentedLeaf:
-		blocks = append(blocks, CodeRange{Start: start, End: last})
+		sink.codeBlock(CodeRange{Start: start, End: last}, CodeAt{Indented: true})
 	}
-	return blocks, breaks, quoted
 }
 
 func matchContainers(body string, at, end int, stack []container) (matched, content, col int) {

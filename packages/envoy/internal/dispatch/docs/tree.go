@@ -263,6 +263,25 @@ func encodeDocumentTree(tree *pmdoc.Node) ([]byte, error) {
 }
 
 func encodeDocumentTreeHolding(tree, held *pmdoc.Node, margin map[string]any) ([]byte, error) {
+	doc, err := documentOfTree(tree, held, margin)
+	if err != nil {
+		return nil, err
+	}
+	return crdt.EncodeStateAsUpdateV1(doc, nil), nil
+}
+
+// encodeVersionedTree is encodeDocumentTreeHolding with the versionState of the document it
+// encodes: what the version a seed of tree is written beside records (SeedText, RebuildDocument).
+func encodeVersionedTree(tree, held *pmdoc.Node, margin map[string]any) ([]byte, *versionState, error) {
+	doc, err := documentOfTree(tree, held, margin)
+	if err != nil {
+		return nil, nil, err
+	}
+	return crdt.EncodeStateAsUpdateV1(doc, nil), versionStateOf(doc), nil
+}
+
+// documentOfTree is a document of its own holding tree, as encodeDocumentTreeHolding encodes it.
+func documentOfTree(tree, held *pmdoc.Node, margin map[string]any) (*crdt.Doc, error) {
 	doc := crdt.New()
 	fragment := doc.GetXmlFragment(fragmentName)
 	marks := doc.GetMap(marksMapName)
@@ -274,7 +293,7 @@ func encodeDocumentTreeHolding(tree, held *pmdoc.Node, margin map[string]any) ([
 	}); err != nil {
 		return nil, err
 	}
-	return crdt.EncodeStateAsUpdateV1(doc, nil), nil
+	return doc, nil
 }
 
 var errDocUnloaded = errors.New("document is not loaded")
@@ -290,15 +309,12 @@ func treeOf(doc *crdt.Doc) (*pmdoc.Node, error) {
 	return tree, nil
 }
 
-func treeOfUnshared(doc *crdt.Doc) (pmdoc.ValidDocument, error) {
+func treeOfUnshared(doc *crdt.Doc) (valid pmdoc.ValidDocument, err error) {
 	if doc == nil {
 		return pmdoc.ValidDocument{}, errDocUnloaded
 	}
-	valid, err := pmdoc.ReadUnshared(doc.GetXmlFragment(fragmentName))
-	if err != nil {
-		return pmdoc.ValidDocument{}, documentSchemaError(err)
-	}
-	return valid, nil
+	doc.Transact(func(txn *crdt.Transaction) { valid, err = treeInTransaction(txn) })
+	return valid, err
 }
 
 func treeOfTransaction(txn *crdt.Transaction, fragment *crdt.YXmlFragment) (*pmdoc.Node, error) {
@@ -337,6 +353,26 @@ func rewriteLiveWith(doc *crdt.Doc, origin any, edit func(live *pmdoc.Node) bool
 
 func writeJudged(transaction *crdt.Transaction, fragment *crdt.YXmlFragment, tree *pmdoc.Node) error {
 	return pmdoc.UpdateHolding(transaction, fragment, tree, tree)
+}
+
+// rewriteInTransaction rewrites the document's tree inside the speculation's transaction, as
+// rewriteLive rewrites a room's in one of its own: edit is handed the tree as the transaction
+// holds it, read there, and reports whether it changed it; only a changed tree is written. It
+// answers the tree the transaction leaves.
+func rewriteInTransaction(txn *crdt.Transaction, edit func(live *pmdoc.Node) bool) (*pmdoc.Node, error) {
+	fragment := txn.GetXmlFragment(fragmentName)
+	countWholeRead("ReadInTransaction")
+	live, err := treeOfTransaction(txn, fragment)
+	if err != nil {
+		return nil, err
+	}
+	if !edit(live) {
+		return live, nil
+	}
+	if err := pmdoc.Update(txn, fragment, live); err != nil {
+		return nil, documentSchemaError(err)
+	}
+	return live, nil
 }
 
 func renderTree(tree *pmdoc.Node) (string, error) {

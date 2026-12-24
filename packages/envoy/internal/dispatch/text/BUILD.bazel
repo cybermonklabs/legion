@@ -5,8 +5,10 @@ go_library(
     srcs = [
         "bytes.go",
         "code.go",
+        "code_carry.go",
         "dashboard_pages.go",
         "diff.go",
+        "difflib.go",
         "digit_byte.go",
         "doc.go",
         "head_runes.go",
@@ -19,19 +21,18 @@ go_library(
     embedsrcs = ["dashboard-pages.json"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/text",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = [
-        "//packages/envoy/internal/weborigin",
-        "@com_github_pmezard_go_difflib//difflib",
-    ],
+    deps = ["//packages/envoy/internal/weborigin"],
 )
 
 go_test(
     name = "text_test",
     srcs = [
         "bytes_test.go",
+        "code_carry_test.go",
         "code_test.go",
         "dashboard_pages_test.go",
         "diff_test.go",
+        "difflib_test.go",
         "fence_cases_test.go",
         "head_runes_test.go",
         "origins_test.go",
@@ -44,11 +45,13 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/text/text_test.tsv",
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/go-unicode-isspace.json",  # keep
+        "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
     ],
     embed = [":text"],
     deps = [
         "//packages/envoy/internal/dispatch/text/fencecases",
         "//packages/envoy/internal/dispatch/text/units16cases",
+        "@com_github_pmezard_go_difflib//difflib",
     ],
 )
 

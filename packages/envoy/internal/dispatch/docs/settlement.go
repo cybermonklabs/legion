@@ -53,6 +53,7 @@ type settlement struct {
 	reconciled     *pmdoc.Node
 	reconciledAt   settlementRead
 	versioned      *pmdoc.Node
+	versionedState *versionState
 	reconciliation settlementReconciliation
 	readHead       int64
 	snapshotCursor int64
@@ -280,7 +281,7 @@ func (st *settlement) commitFailed(advanced bool, err error) settleOutcome {
 
 func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome) {
 	s, room, state := st.service, st.room, st.state
-	st.reconciled, st.reconciledAt = st.read, settlementRead{point: st.first.point, through: st.first.through}
+	st.reconciled, st.reconciledAt = st.read, st.first
 	if pmdoc.BlockIDRepairCount(st.read) > 0 {
 		// The stamp's read, as each read of the settlement, loads the credit sequence before it
 		// reads, and takes the room's commit position in the same transaction as the tree: the
@@ -450,6 +451,15 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 			return settleDone, st.abandon(fmt.Errorf("store the room's updates through the settlement's version read: %w", err))
 		}
 		st.versioned = versionRead.tree
+	}
+	switch {
+	case len(st.slots) > 0:
+		st.versionedState = versionRead.state
+	case st.versioned == st.read:
+		st.versionedState = versionRead.state
+		if st.reconciliation.changedTree() {
+			st.versionedState = versionRead.state.withOrdinals(st.reconciliation.repairedBlocks(st.versioned))
+		}
 	}
 	credit, err := s.settlementCredit(ctx, tx, st.state, room, versionRead)
 	if err != nil {

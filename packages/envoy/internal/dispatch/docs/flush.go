@@ -65,56 +65,38 @@ func (s *Service) readPoint(room string, live *crdt.Doc) ([]byte, roomPoint, poi
 	return encoded, point, read, nil
 }
 
-func (s *Service) forkPoint(room string, live *crdt.Doc, client crdt.ClientID, at *roomPoint) (*crdt.Doc, roomPoint, pointRead, error) {
-	var fork *crdt.Doc
-	point, read, settles, err := s.atPoint(room, live, func(point roomPoint, view *crdt.ApplyView) {
-		if at != nil && *at != point {
-			return
-		}
-		if hook := s.commitHooks.afterForkPointPosition.Load(); hook != nil {
-			(*hook)(room)
-		}
-		fork = view.Clone(forkOptions(client)...)
-	})
-	if settles {
-		s.scheduleSettle(room)
-	}
-	switch {
-	case err != nil:
-		return nil, roomPoint{}, pointRead{}, err
-	case at != nil && *at != point:
-		return nil, roomPoint{}, pointRead{}, errForkReleased
-	}
-	read.mark.noPendingDeletes = fork.PendingStats().DeleteRanges == 0
-	return fork, point, read, nil
-}
-
-func (s *Service) treePoint(room string, live *crdt.Doc) (*pmdoc.Node, roomPoint, bool, error) {
+func (s *Service) treePoint(room string, live *crdt.Doc) (*pmdoc.Node, *versionState, roomPoint, bool, error) {
 	if live == nil {
-		return nil, roomPoint{}, false, errDocUnloaded
+		return nil, nil, roomPoint{}, false, errDocUnloaded
 	}
 	fragment := s.fragmentOf(live)
 	var snapshot *pmdoc.Node
+	var state *versionState
 	var readErr error
 	point, _, settles, err := s.atPoint(room, live, func(_ roomPoint, view *crdt.ApplyView) {
 		snapshot, readErr = pmdoc.ReadOwnedInView(view, fragment)
+		state = versionStateInView(view)
 	})
 	if err != nil {
-		return nil, roomPoint{}, settles, err
+		return nil, nil, roomPoint{}, settles, err
 	}
 	valid, validErr := validOwnedTree(snapshot, readErr)
 	if validErr != nil {
-		return nil, point, settles, validErr
+		return nil, nil, point, settles, validErr
 	}
-	return valid.Node(), point, settles, nil
+	return valid.Node(), state, point, settles, nil
 }
 
-func stateTree(state []byte) (*pmdoc.Node, error) {
+func stateTree(state []byte) (*pmdoc.Node, *versionState, error) {
 	doc := newDocumentCopy()
 	if err := crdt.ApplyUpdateV1(doc, state, nil); err != nil {
-		return nil, fmt.Errorf("decode the room's read state: %w", err)
+		return nil, nil, fmt.Errorf("decode the room's read state: %w", err)
 	}
-	return treeOf(doc)
+	tree, err := treeOf(doc)
+	if err != nil {
+		return nil, nil, err
+	}
+	return tree, versionStateOf(doc), nil
 }
 
 func (s *Service) committedSince(room string, live *crdt.Doc, point roomPoint) bool {

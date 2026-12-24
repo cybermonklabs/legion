@@ -144,6 +144,7 @@ type Service struct {
 	buildCommit                 string
 	markingRule                 int
 	blockIndexBound             int
+	totalsBackfilled            atomic.Bool
 	horizonOnce                 sync.Once
 	eventHorizon                *events.Horizon
 	objectPassFinished          atomic.Int64
@@ -171,6 +172,7 @@ type Service struct {
 	afterForkRead               func(room string)
 	afterAnchorRefresh          func(artifactID string, refreshed int)
 	checkRendering              func(at string, write *liveWrite)
+	afterSpeculativeMutation    atomic.Pointer[func()]
 	beforePublish               func(write *liveWrite)
 	afterSettleAuthorsTake      func(room string)
 	afterSettleRead             func(room string)
@@ -214,6 +216,7 @@ type Service struct {
 	afterRetireLeft             func(room string)
 	awaitingRetirement          func(room string)
 	bootstrapping               func(room string, state []byte)
+	treeDecoding                func(room string, state []byte)
 	inServiceTransaction        func(txn *crdt.Transaction)
 	markTimer                   func(time.Duration) (<-chan time.Time, func() bool)
 	now                         func() time.Time
@@ -241,6 +244,8 @@ type Service struct {
 	renderPaths                 renderPathCounts
 	commitHooks                 commitHooks
 	forkTrees                   forkTreeCounts
+	liveWrites                  liveWriteCounts
+	shadowMeasures              shadowMeasureCounts
 	instances                   sync.Map
 	roomLoads                   sync.Map
 	reads                       *documentReads
@@ -732,6 +737,7 @@ type RoomFigures struct {
 	Preloads           int                          `json:"preloads"`
 	ResidentBytes      int64                        `json:"resident_bytes"`
 	SettlementWakeups  uint64                       `json:"settlement_wakeups"`
+	LiveWriteReleases  map[string]uint64            `json:"live_write_releases"`
 	HoldMs             map[string]map[string]uint64 `json:"hold_ms"`
 }
 
@@ -764,6 +770,7 @@ func (s *Service) RoomFigures() RoomFigures {
 		ReadCache:         s.reads.figures(),
 		ResidentBytes:     s.residentBytes.Load(),
 		SettlementWakeups: s.settlementWakeups.Load(),
+		LiveWriteReleases: s.liveWrites.releasesByCause(),
 		HoldMs:            s.holdTimings.figures(),
 	}
 	lower := 1
@@ -1269,6 +1276,7 @@ func (credit settlementVersionCredit) versionActor() model.Actor {
 
 type settlementRead struct {
 	tree    *pmdoc.Node
+	state   *versionState
 	point   roomPoint
 	through uint64
 }
@@ -1278,14 +1286,14 @@ func (s *Service) readSettlementTree(state *roomState, doc *crdt.Doc, room strin
 	if afterTake != nil {
 		afterTake(room)
 	}
-	tree, point, settles, err := s.treePoint(room, doc)
+	tree, taken, point, settles, err := s.treePoint(room, doc)
 	if settles && followUp {
 		s.scheduleSettle(room)
 	}
 	if err != nil {
 		return settlementRead{}, err
 	}
-	return settlementRead{tree: tree, point: point, through: through}, nil
+	return settlementRead{tree: tree, state: taken, point: point, through: through}, nil
 }
 
 func (s *Service) settlementCredit(ctx context.Context, tx pgx.Tx, state *roomState, room string, read settlementRead) (settlementVersionCredit, error) {
@@ -1381,6 +1389,7 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 	if err := s.commitConsuming(ctx, tx, captures, ended); err != nil {
 		return advanced, err
 	}
+	ledger.joinRereads()
 	if advanced {
 		s.noteStoredUpdates(room, int64(appended[len(appended)-1]))
 	}

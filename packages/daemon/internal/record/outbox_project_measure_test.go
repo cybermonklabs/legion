@@ -37,6 +37,7 @@ type outboxPlanCapture struct {
 	version          string
 	fixtureSource    string
 	rows             int
+	generatedRows    int
 	relations        []outboxRelationCount
 	instrumentFailed bool
 	singleProject    bool
@@ -228,7 +229,7 @@ func TestOutboxProjectReadsUseTheProjectIndex(t *testing.T) {
 	if capture.instrumentFailed {
 		t.Error("the outbox plan capture reported an instrumentation failure")
 	}
-	t.Logf("PostgreSQL: %s; fixture source: %s; generated outbox rows=%d", capture.version, capture.fixtureSource, capture.rows-3)
+	t.Logf("PostgreSQL: %s; fixture source: %s; generated outbox rows=%d total outbox rows=%d", capture.version, capture.fixtureSource, capture.generatedRows, capture.rows)
 	for _, relation := range capture.relations {
 		t.Logf("relation=%s count=%d source=fixture", relation.name, relation.count)
 	}
@@ -275,30 +276,45 @@ func captureProjectOutboxStatements(t *testing.T) *outboxPlanCapture {
 	return capture
 }
 
+func outboxCaptureGeneratedRows(profile *outboxProductionProfile, growth int, backgroundRows string) (int, error) {
+	if profile != nil {
+		total := profile.selected().Outbox * growth
+		if total < 8 {
+			return 0, fmt.Errorf("outbox capture needs at least 8 rows for its seed cases, requested %d", total)
+		}
+		return total - 5, nil
+	}
+	n := 50000
+	if backgroundRows != "" {
+		var err error
+		n, err = strconv.Atoi(backgroundRows)
+		if err != nil || n < 50000 {
+			return 0, fmt.Errorf("LEGION_OUTBOX_PLAN_ROWS must be an integer >= 50000: %q", backgroundRows)
+		}
+	}
+	return n, nil
+}
+
 func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCapture {
 	t.Helper()
 	t.Logf("building the shared outbox fixture at %dx", growth)
 	ctx := context.Background()
 	profile := readOutboxProductionProfile(t)
-	fixtureSource := "generate_series plus one notice, two held starts, one pause, two issues and two slots"
+	fixtureSource := "generate_series plus one notice, two starts, held and publishable todos, one pause, two issues and two slots"
 	if profile != nil {
 		fixtureSource = "single-project " + profile.Shape + " production-count profile"
 		if growth > 1 {
 			fixtureSource += fmt.Sprintf(", outbox grown %dx over the same issues", growth)
 		}
 	}
-	n := 50000
+	n, err := outboxCaptureGeneratedRows(profile, growth, os.Getenv("LEGION_OUTBOX_PLAN_ROWS"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	projectKey, otherProject := "LEGION", "OTHR"
 	if profile != nil {
 		projectKey = strings.ToUpper(profile.Shape)
 		otherProject = projectKey
-		n = profile.selected().Outbox*growth - 3
-	} else if value := os.Getenv("LEGION_OUTBOX_PLAN_ROWS"); value != "" {
-		var err error
-		n, err = strconv.Atoi(value)
-		if err != nil || n < 50000 {
-			t.Fatalf("LEGION_OUTBOX_PLAN_ROWS must be an integer >= 50000: %q", value)
-		}
 	}
 	issue, otherIssue := projectKey+"-100", otherProject+"-100"
 	if profile != nil {
@@ -313,7 +329,7 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 	if profile != nil {
 		seedProject, issueCycle = projectKey, profile.selected().Issues-2
 	}
-	_, err = seed.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+	generated, err := seed.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 		select case when $2::text <> '' and i = 1 then '`+string(OutboxKindGateSeed)+`'
 		            when $2::text <> '' and i = 2 then '`+string(OutboxKindPendingBasisSeed)+`'
 		            when i = 3 then '`+string(OutboxKindStateChange)+`'
@@ -327,6 +343,10 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 		seed.Close()
 		t.Fatal(err)
 	}
+	if generated.RowsAffected() != int64(n) {
+		seed.Close()
+		t.Fatalf("generated %d outbox rows, want %d", generated.RowsAffected(), n)
+	}
 	row, err := NewOutboxRow(projectKey, ControllerNotice{Kind: IntakeGaveUpNotice, Count: 1, GiveUps: []NoticeGiveUp{{ID: 1, Consumer: "fixture", Subject: "fixture"}}}, time.Now().UTC())
 	if err != nil {
 		seed.Close()
@@ -336,6 +356,25 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 	if err != nil {
 		seed.Close()
 		t.Fatal(err)
+	}
+	var heldTodo OutboxRow
+	var heldTodoID int64
+	for i, at := range [2]time.Time{TodoHeldAt, time.Now().UTC()} {
+		todo, err := NewOutboxRow(projectKey, ControllerNotice{Kind: TodoNotice}, at)
+		if err != nil {
+			seed.Close()
+			t.Fatal(err)
+		}
+		var id int64
+		err = seed.QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			values ($1,$2,$3,0,$4,'') returning id`, string(todo.Kind), todo.Issue, string(todo.Payload), todo.NextAt).Scan(&id)
+		if err != nil {
+			seed.Close()
+			t.Fatal(err)
+		}
+		if i == 0 {
+			heldTodo, heldTodoID = todo, id
+		}
 	}
 	var pauseID int64
 	if err := seed.QueryRow(ctx, `insert into project_pauses (project, began_at, by_kind, reason)
@@ -362,13 +401,14 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 		t.Fatal(err)
 	}
 	if profile != nil {
-		if err := profile.seed(ctx, seed, projectKey, n+3, growth); err != nil {
+		if err := profile.seed(ctx, seed, projectKey, n+5, growth); err != nil {
 			seed.Close()
 			t.Fatal(err)
 		}
 	}
 	if _, err := seed.Exec(ctx, `analyze outbox; analyze slots; analyze issues; analyze claims; analyze project_pauses;
-		analyze pod_resumes; analyze pending_task_deliveries; analyze issue_releases`); err != nil {
+		analyze pod_resumes; analyze pending_task_deliveries; analyze issue_releases; analyze plan_tasks; analyze plan_steps;
+		analyze step_starts`); err != nil {
 		seed.Close()
 		t.Fatal(err)
 	}
@@ -377,8 +417,10 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 		seed.Close()
 		t.Fatal(err)
 	}
-	capture := &outboxPlanCapture{version: version, fixtureSource: fixtureSource, rows: n + 3, singleProject: profile != nil, growth: growth}
-	for _, relation := range []string{"outbox", "issues", "slots", "claims", "project_pauses", "pod_resumes", "pending_task_deliveries", "issue_releases"} {
+	capture := &outboxPlanCapture{version: version, fixtureSource: fixtureSource, rows: n + 5,
+		generatedRows: int(generated.RowsAffected()), singleProject: profile != nil, growth: growth}
+	for _, relation := range []string{"outbox", "issues", "slots", "claims", "project_pauses", "pod_resumes", "pending_task_deliveries", "issue_releases",
+		"plan_tasks", "plan_steps", "step_starts"} {
 		var count int64
 		if err := seed.QueryRow(ctx, "select count(*) from "+pgx.Identifier{relation}.Sanitize()).Scan(&count); err != nil {
 			seed.Close()
@@ -399,7 +441,9 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 			(select count(*) from claims where project <> lower($1)) +
 			(select count(*) from pod_resumes where project <> lower($1)) +
 			(select count(*) from project_pauses where project <> $1) +
-			(select count(*) from issue_releases where project <> lower($1))`, projectKey).Scan(&outside)
+			(select count(*) from issue_releases where project <> lower($1)) +
+			(select count(*) from plan_tasks where split_part(issue, '-', 1) <> $1) +
+			(select count(*) from step_starts where split_part(issue, '-', 1) <> $1)`, projectKey).Scan(&outside)
 		if err != nil || outside != 0 {
 			seed.Close()
 			t.Fatalf("fixture has %d rows outside %s: %v", outside, projectKey, err)
@@ -483,7 +527,13 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 			_, e := s.ControllerNoticesPending(ctx, tx, projectKey, TickNotice, []string{issue}, "")
 			return e
 		}, []outboxStatementPlan{project}},
-		{"HeldTodoWake", func(tx pgx.Tx) error { _, _, e := HeldTodoWake(ctx, tx, projectKey); return e }, []outboxStatementPlan{project}},
+		{"HeldTodoWake", func(tx pgx.Tx) error {
+			row, covered, err := HeldTodoWake(ctx, tx, projectKey)
+			if err == nil && (row.ID != heldTodoID || row.Issue != heldTodo.Issue || row.Kind != heldTodo.Kind || !row.NextAt.Equal(TodoHeldAt) || !covered) {
+				return fmt.Errorf("held todo = %+v, covered=%t, want row %d for %s and covered=true", row, covered, heldTodoID, projectKey)
+			}
+			return err
+		}, []outboxStatementPlan{project}},
 		{"OwedStarts", func(tx pgx.Tx) error {
 			rows, e := s.OwedStarts(ctx, tx, projectKey)
 			if e == nil && (len(rows) != 1 || rows[0].Issue != issue) {

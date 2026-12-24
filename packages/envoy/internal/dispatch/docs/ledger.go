@@ -53,11 +53,13 @@ type Ledger struct {
 	numbers      map[string]int
 	latest       map[string]latestVersionRow
 	now          *time.Time
+	rereads      []ledgerReread
 	anchors      map[string][]*PendingAnchor
 	approvals    map[string]*model.Ask
 	reviews      map[string]model.ArtifactReview
 	referenced   map[refs.Target][]refs.Target
 	blockIndexes map[string]refs.BlockIndex
+	indexBuffers []*indexBlockBuffer
 	askParts     map[string]refs.ItemIndex
 	askBlocks    map[string]map[string]model.Ask
 	owedAuthors  map[string]map[string]model.Actor
@@ -280,6 +282,77 @@ func (l *Ledger) queuedVersion(artifactID string, pending latestVersionRow) {
 	l.latest[artifactID] = pending
 }
 
+// ledgerReread is one re-read cache entry this transaction made for a version it queued and has
+// not written: the document it is a version of, the entry, and the slot of that document's room
+// it joins (rereadCache.keep).
+type ledgerReread struct {
+	artifactID string
+	entry      *rereadEntry
+	approved   bool
+}
+
+// keepReread records entry, which a compare of a version this transaction queued and has not
+// written made (rereadKeep). It is answered to the compares of this transaction alone (reread)
+// until the commit joins it to the document's room (joinRereads). A ledger that queues nothing
+// keeps nothing: its writes run at once, so no version of it is queued and unwritten.
+func (l *Ledger) keepReread(artifactID string, entry *rereadEntry, approved bool) {
+	if l == nil {
+		return
+	}
+	for _, kept := range l.rereads {
+		if kept.artifactID == artifactID && kept.entry == entry && kept.approved == approved {
+			return
+		}
+	}
+	l.rereads = append(l.rereads, ledgerReread{artifactID: artifactID, entry: entry, approved: approved})
+}
+
+// reread is the entry this transaction made for version number of artifactID (keepReread), and
+// nil where it made none. The last entry kept for a number is the one answered: a transaction
+// that queued several versions of one document holds the newest.
+func (l *Ledger) reread(artifactID string, number int) *rereadEntry {
+	if l == nil {
+		return nil
+	}
+	for index := len(l.rereads) - 1; index >= 0; index-- {
+		kept := l.rereads[index]
+		if kept.artifactID == artifactID && kept.entry.version == number {
+			return kept.entry
+		}
+	}
+	return nil
+}
+
+// rereadService is the service whose rooms this ledger's re-read compares reach, nil for a
+// ledger of no service (queueWrites) and for no ledger: such a compare renders as a cold edit
+// does and keeps nothing.
+func (l *Ledger) rereadService() *Service {
+	if l == nil {
+		return nil
+	}
+	return l.service
+}
+
+// joinRereads advances the room's latest-version cache past every version this transaction made
+// durable, then gives it each re-read entry made for a queued version (rereadCache.keep). It runs
+// in the commit's after-commit step, beside the publish, and after a settlement's own commit
+// (commitSettlement): a rollback neither invalidates the old latest version nor adds an entry for
+// a version whose number another write may reuse.
+func (l *Ledger) joinRereads() {
+	for artifactID, version := range l.latest {
+		if cache := l.rereadService().rereadRoom(artifactID); cache != nil {
+			cache.advanceLatest(version.Number)
+		}
+	}
+	kept := l.rereads
+	l.rereads = nil
+	for _, one := range kept {
+		if cache := l.rereadService().rereadRoom(one.artifactID); cache != nil {
+			cache.keep(one.entry, one.approved)
+		}
+	}
+}
+
 func (l *Ledger) queuedAuthors(artifactID string, authors []pendingAuthor) {
 	if l.owedAuthors == nil {
 		l.owedAuthors = make(map[string]map[string]model.Actor, 1)
@@ -317,7 +390,41 @@ func (l *Ledger) QueueVersion(ctx context.Context, artifactID, markdown string, 
 	if l.sealed {
 		return model.Version{}, ErrQueueSealed
 	}
-	return queueVersionInsert(withLedger(ctx, l), l.writer, artifactID, markdown, authors, summary != nil, summary, nil, l.RenderStampOf(artifactID, markdown), schemaVersion)
+	ctx = withLedger(ctx, l)
+	version, err := queueVersionInsert(ctx, l.writer, artifactID, markdown, authors, summary != nil, summary, nil, l.RenderStampOf(artifactID, markdown), schemaVersion)
+	if err != nil {
+		return model.Version{}, err
+	}
+	return version, l.queueVersionState(ctx, artifactID, version.Number, markdown)
+}
+
+// queueVersionState records the state of version number of artifactID, whose text is markdown,
+// that QueueVersion queued (storeVersionState): the state this transaction's whole-text write left
+// and its rendering's layout, where markdown is that rendering - its live write's (ReplaceText),
+// whose last operation read it in its speculation (liveWrite.versionState), or its seed's
+// (SeedText). A layout the write's last operation recorded none of (a cold write's) is the render
+// of its tree. Where markdown is neither rendering, nothing is recorded, and a load ahead of the
+// version finds no state.
+func (l *Ledger) queueVersionState(ctx context.Context, artifactID string, number int, markdown string) error {
+	if write := l.liveWriteFor(artifactID); write != nil && write.tree != nil {
+		if write.markdown != markdown {
+			return nil
+		}
+		layout := write.layout
+		if layout == nil {
+			rendered, _, own, err := pmdoc.RenderWithLayout(write.tree)
+			if err != nil || rendered != markdown {
+				return nil
+			}
+			layout = own
+		}
+		return storeVersionState(ctx, l.writer, artifactID, number, markdown, layout, write.versionState)
+	}
+	seed, held := l.seeds[artifactID]
+	if !held || seed.rendered.markdown != markdown {
+		return nil
+	}
+	return storeVersionState(ctx, l.writer, artifactID, number, markdown, seed.layout, seed.rendered.state)
 }
 
 type pendingRoom struct {
@@ -457,6 +564,29 @@ func (l *Ledger) PendingMarkdown(artifactID string) (string, bool) {
 	}
 	pending, queued := l.latest[artifactID]
 	return pending.markdown, queued
+}
+
+// PendingQuestionBlocks is what the version of artifactID this transaction has queued declares,
+// as the measure of the layout of the render that wrote it recorded block by block
+// (pmdoc.Layout.QuestionBlocks), so the reader of the queued text reads no block of it again
+// (refs.Pending). It answers false where the transaction queued no version of the document,
+// where the live write's latest operation left no layout, where that layout's rendering is not
+// the queued version's markdown, and where its blocks are not measured (pmdoc.Layout.MeasureBlocks):
+// measuring them costs a render of each block, far more than the caller's own read of the
+// markdown, so this reads a measure some other reader of the layout made and never makes one.
+func (l *Ledger) PendingQuestionBlocks(artifactID string) ([]pmdoc.QuestionBlock, bool) {
+	if l == nil || l.sealed {
+		return nil, false
+	}
+	pending, queued := l.latest[artifactID]
+	if !queued {
+		return nil, false
+	}
+	write := l.liveWriteFor(artifactID)
+	if write == nil || write.layout == nil || write.markdown != pending.markdown {
+		return nil, false
+	}
+	return write.layout.QuestionBlocks()
 }
 
 func (l *Ledger) PendingBlockAsks(artifactID string) []refs.PendingBlockAsk {
@@ -677,6 +807,7 @@ type ledgerVersion struct {
 type ledgerSeed struct {
 	actor       model.Actor
 	rendered    renderedTree
+	layout      *pmdoc.Layout
 	owesNothing bool
 }
 
@@ -732,6 +863,7 @@ func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, p
 		return err
 	}
 	l.publish()
+	l.joinRereads()
 	l.publishEvents()
 	events.ObserveCommitted(ctx, l.events...)
 	for _, room := range l.owedSettlements {
@@ -775,7 +907,7 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 		if l.service.checkRendering != nil && !write.finished {
 			l.service.checkRendering("commit", write)
 		}
-		if shadow := write.newShadow(); shadow != nil {
+		if shadow := write.newShadow(l.service); shadow != nil {
 			captures = append(captures, roomCapture{room: artifactID, capture: authorCapture{state: write.state}, shadow: shadow})
 		}
 	}
@@ -918,7 +1050,15 @@ func (l *Ledger) Discard() {
 	l.readBacks = nil
 	l.wholeTexts = nil
 	l.latest = nil
+	// A re-read entry still here is one of a version that never became durable, whose number
+	// the next transaction takes: it reaches no room (joinRereads took the committed ones).
+	l.rereads = nil
 	l.blockIndexes = nil
+	for _, buffer := range l.indexBuffers {
+		clear(buffer.blocks)
+		indexBlockBuffers.Put(buffer)
+	}
+	l.indexBuffers = nil
 	l.referenced = nil
 	l.askParts = nil
 	l.askBlocks = nil
@@ -999,7 +1139,51 @@ func (l *Ledger) commitWrites(ctx context.Context) error {
 	if err := l.recordSettlementCredit(ctx); err != nil {
 		return err
 	}
-	return l.announceAppends(ctx)
+	if err := l.announceAppends(ctx); err != nil {
+		return err
+	}
+	return l.stampAppendedRows(ctx)
+}
+
+// stampAppendedRows dates the rows this transaction's live writes appended at the moment its
+// statement runs rather than at the transaction's start, which doc_updates.created_at defaults to
+// (stampAppendedUpdatesStatement). It is the last statement of the write phase's one batch, after
+// the settlement credit's and the announcement (commitWrites), so the rows carry the latest time
+// a statement of this transaction can read, and the route's xid window stays that batch and the
+// COMMIT: nothing of this is a step of its own (AfterWrites) and nothing waits for a result.
+//
+// A live write's rows are read as young for compactTail from that time: compaction's tail rule
+// folds only rows older than it (compactRule, foldPointSQL), its queue schedules a room by the
+// same column (checkCompaction), and a write whose transaction stood open longer than the tail
+// would otherwise have the rows it just appended folded away before its publish had measured the
+// prefix they belong to. The versions stamped are the ones each write appended for its room: its
+// own updates and the room updates it stored ahead of them (RoomFlush.appended), which this
+// transaction wrote too.
+func (l *Ledger) stampAppendedRows(ctx context.Context) error {
+	if len(l.order) == 0 {
+		return nil
+	}
+	rooms := make([]string, 0, len(l.order))
+	versions := make([]int64, 0, len(l.order))
+	for _, artifactID := range l.order {
+		live := l.live[artifactID]
+		for _, version := range live.flushed.appended(live.versions) {
+			rooms = append(rooms, artifactID)
+			versions = append(versions, int64(version))
+		}
+	}
+	if len(versions) == 0 {
+		return nil
+	}
+	// l.tx, as announceAppends writes: a Join ledger's writer is l.tx, so the stamp joins the write
+	// phase's batch (batchFor); a joinAtOnce ledger sets no writer, so it runs at once in l.tx.
+	return write(ctx, l.tx, func(b *store.WriteBatch) error {
+		// The clock sample the stamp test reads goes immediately before the stamp, on this batch
+		// (queueCommitClockSample): a server sets none and queues nothing here.
+		l.queueCommitClockSample(b)
+		b.Queue("stamp the appended document updates", stampAppendedUpdatesStatement, rooms, versions)
+		return nil
+	})
 }
 
 func (l *Ledger) recordSettlementCredit(ctx context.Context) error {
@@ -1104,11 +1288,11 @@ func (l *Ledger) creditRooms() {
 	}
 }
 
-func (l *Ledger) seeded(artifactID string, rendered renderedTree, actor model.Actor, owes bool) {
+func (l *Ledger) seeded(artifactID string, rendered renderedTree, layout *pmdoc.Layout, actor model.Actor, owes bool) {
 	if l.seeds == nil {
 		l.seeds = make(map[string]ledgerSeed)
 	}
-	l.seeds[artifactID] = ledgerSeed{actor: actor, rendered: rendered, owesNothing: !owes}
+	l.seeds[artifactID] = ledgerSeed{actor: actor, rendered: rendered, layout: layout, owesNothing: !owes}
 }
 
 func (l *Ledger) seedOwes(artifactID string) bool {
@@ -1123,6 +1307,16 @@ func (l *Ledger) writtenRendering(artifactID string) renderedTree {
 		return renderedTree{tree: write.tree, markdown: write.markdown, offsets: write.offsets}
 	}
 	return l.seeds[artifactID].rendered
+}
+
+func (l *Ledger) writtenLayout(artifactID string) *pmdoc.Layout {
+	if l == nil {
+		return nil
+	}
+	if write := l.liveWriteFor(artifactID); write != nil && write.tree != nil {
+		return write.layout
+	}
+	return l.seeds[artifactID].layout
 }
 
 func (l *Ledger) wroteReadBack(artifactID string, read pmdoc.WrittenReadBack) {

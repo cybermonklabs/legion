@@ -151,9 +151,7 @@ func writerTakesUpALoadingSettlementRoom(t *testing.T, writeFirst bool) {
 	releaseLoad := func() { loadOnce.Do(func() { close(letLoad) }) }
 	testcleanup.Add(t, releaseLoad)
 	var loadHeld atomic.Bool
-	countLoad := r.service.bootstrapping
-	r.service.bootstrapping = func(room string, state []byte) {
-		countLoad(room, state)
+	r.service.bootstrapping = func(room string, _ []byte) {
 		if room == r.room && settlementDoc.Load() != nil && !loadHeld.Swap(true) {
 			close(loading)
 			<-letLoad
@@ -756,10 +754,12 @@ func unloadAcrossAReloadOnClock(t *testing.T, serviceClock clock.Clock) *reloade
 	}))
 	testcleanup.Add(t, server.Close)
 	r := &reloadedRoom{t: t, service: service, url: server.URL, room: room, closed: make(chan error, 1), unloaded: make(chan struct{}, 3), ended: ended}
-	service.bootstrapping = func(room string, _ []byte) {
+	loadDocument := service.srv.OnLoadDocument
+	service.srv.OnLoadDocument = func(ctx context.Context, room string, doc *crdt.Doc) error {
 		if room == r.room {
 			r.loads.Add(1)
 		}
+		return loadDocument(ctx, room, doc)
 	}
 	settleLastPeer := service.srv.OnLastPeer
 	service.srv.OnLastPeer = func(ctx context.Context, room string) {

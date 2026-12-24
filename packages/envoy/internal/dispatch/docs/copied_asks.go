@@ -55,13 +55,48 @@ func readCopiedAskSources(
 	if len(unindexed) == 0 {
 		return nil, nil
 	}
+	wordings := make([]copiedAskWording, 0, len(blocks))
+	for _, block := range blocks {
+		wordings = append(wordings, copiedAskWording{id: block.id, wording: block.canonicalWording()})
+	}
+	return readCopiedWordingSources(ctx, tx, artifactID, owner, wordings, unindexed)
+}
+
+type copiedAskWording struct {
+	id      string
+	wording *pmdoc.AskWording
+}
+
+func (block askBlock) canonicalWording() *pmdoc.AskWording {
+	return canonicalAskWording(model.AskEditPrevious{
+		Question: block.question, Options: block.options, Multiple: block.multiple, Urgency: block.urgency,
+	})
+}
+
+// readCopiedWordingSources keeps the transaction's source ordering, queued rows and historical
+// decision timing. Only the candidate block's immutable wording comes from a rendering.
+func readCopiedWordingSources(
+	ctx context.Context,
+	tx pgx.Tx,
+	artifactID string,
+	owner artifactOwner,
+	blocks []copiedAskWording,
+	unindexed []string,
+) (map[string]copiedSource, error) {
+	if len(unindexed) == 0 {
+		return nil, nil
+	}
 	query, ownerKey := copiedAskSourcesQuery(owner)
 	found, err := tx.Query(ctx, query, unindexed, artifactID, ownerKey)
 	if err != nil {
 		return nil, fmt.Errorf("load copied ask sources: %w", err)
 	}
 	defer found.Close()
-	candidates := map[string][]copiedSource{}
+	type sourceWording struct {
+		copiedSource
+		wording *pmdoc.AskWording
+	}
+	candidates := map[string][]sourceWording{}
 	for found.Next() {
 		var issueKey *string
 		var project, slug, kind string
@@ -79,7 +114,10 @@ func readCopiedAskSources(
 			continue
 		}
 		document := refs.ArtifactRef(issueKey, project, nil, slug, kind, primary)
-		candidates[*ask.BlockID] = append(candidates[*ask.BlockID], copiedSource{ask: ask, document: document})
+		candidates[*ask.BlockID] = append(candidates[*ask.BlockID], sourceWording{
+			copiedSource: copiedSource{ask: ask, document: document},
+			wording:      canonicalAskWording(model.NewAskEditPrevious(ask)),
+		})
 	}
 	if err := found.Err(); err != nil {
 		return nil, fmt.Errorf("iterate copied ask sources: %w", err)
@@ -90,7 +128,7 @@ func readCopiedAskSources(
 	var earlier []string
 	for _, block := range blocks {
 		for _, candidate := range candidates[block.id] {
-			if block.asks(model.NewAskEditPrevious(candidate.ask)) {
+			if block.wording.Equal(candidate.wording) {
 				break
 			}
 			earlier = append(earlier, candidate.ask.ID)
@@ -105,13 +143,52 @@ func readCopiedAskSources(
 	sources := map[string]copiedSource{}
 	for _, block := range blocks {
 		for _, candidate := range candidates[block.id] {
-			if block.asks(model.NewAskEditPrevious(candidate.ask)) || histories[candidate.ask.ID].shownBy(block, candidate.ask) {
-				sources[block.id] = candidate
+			if block.wording.Equal(candidate.wording) || histories[candidate.ask.ID].shownBy(block.wording, candidate.ask) {
+				sources[block.id] = candidate.copiedSource
 				break
 			}
 		}
 	}
 	return sources, nil
+}
+
+// copiedAskBlocks classifies unindexed ask blocks from retained wording before their live
+// holders are materialised. A nil wording is a known malformed ask and is no copy.
+//
+// kept for one release: stored-ask-state
+func (s *Service) copiedAskBlocks(
+	ctx context.Context,
+	tx pgx.Tx,
+	artifactID string,
+	rows map[string]model.Ask,
+	wordings map[string]*pmdoc.AskWording,
+) (map[string]bool, error) {
+	var blocks []copiedAskWording
+	var unindexed []string
+	for id, wording := range wordings {
+		if _, indexed := rows[id]; indexed || wording == nil {
+			continue
+		}
+		blocks = append(blocks, copiedAskWording{id: id, wording: wording})
+		unindexed = append(unindexed, id)
+	}
+	if len(unindexed) == 0 {
+		return nil, nil
+	}
+	slices.Sort(unindexed)
+	owner, err := documentOwner(ctx, tx, artifactID)
+	if err != nil {
+		return nil, err
+	}
+	sources, err := readCopiedWordingSources(ctx, tx, artifactID, owner, blocks, unindexed)
+	if err != nil {
+		return nil, err
+	}
+	copies := make(map[string]bool, len(sources))
+	for id := range sources {
+		copies[id] = true
+	}
+	return copies, nil
 }
 
 type blockAsks struct {
@@ -439,6 +516,16 @@ func (block askBlock) asks(content model.AskEditPrevious) bool {
 		block.multiple == content.Multiple && block.urgency == content.Urgency
 }
 
+// canonicalAskWording uses the same immutable fields and digest as the layout's rendering facts.
+// Source rows and event wordings are normalised at the transaction read, never cached in a layout.
+func canonicalAskWording(wording model.AskEditPrevious) *pmdoc.AskWording {
+	options := make([]pmdoc.AskWordingOption, len(wording.Options))
+	for index, option := range wording.Options {
+		options[index] = pmdoc.AskWordingOption{ID: option.ID, Label: option.Label, Description: option.Description}
+	}
+	return pmdoc.NewAskWording(wording.Question, options, wording.Multiple, wording.Urgency)
+}
+
 const copiedAskHistoryTypes = `('ask.opened', 'ask.edited', 'ask.answered', 'ask.resolved')`
 
 const copiedAskHistoryQuery = `
@@ -475,10 +562,10 @@ type askDecision struct {
 	at    time.Time
 }
 
-func (history askHistory) shownBy(block askBlock, ask model.Ask) bool {
+func (history askHistory) shownBy(block *pmdoc.AskWording, ask model.Ask) bool {
 	decided, known := history.decidedAt(ask)
 	for _, wording := range history.wordings {
-		if wording.until == 0 || !block.asks(wording.content) {
+		if wording.until == 0 || !block.Equal(canonicalAskWording(wording.content)) {
 			continue
 		}
 		if ask.State == "open" || known && decided >= wording.from && decided < wording.until {

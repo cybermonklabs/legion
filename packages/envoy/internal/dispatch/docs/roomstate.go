@@ -218,6 +218,7 @@ type parkedBytes struct {
 	guarded   bool
 	origin    any
 	admission *schemaAdmission
+	listed    *queuedClass
 }
 
 func (s *Service) queueUpdateClass(room string, update []byte, class documentUpdateClass, stored bool) *queuedClass {

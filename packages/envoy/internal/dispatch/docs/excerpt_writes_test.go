@@ -1447,7 +1447,7 @@ func testQueuedComputedMentions(t *testing.T, deferred bool) {
 }
 
 func replaceVersionRefsAndClear(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, located []text.Located, moved []refs.Target, excerpts map[refs.Target]model.GraphExcerpt, blocksIndexed bool) (model.ReferenceChanges, error) {
-	changes, clearOwed, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, located, moved, excerpts, blocksIndexed)
+	changes, clearOwed, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, located, moved, excerpts, blocksIndexed, nil, false)
 	if err != nil || clearOwed == nil {
 		return changes, err
 	}

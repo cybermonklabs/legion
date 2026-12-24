@@ -109,9 +109,48 @@ type servicePersistenceAdapter struct {
 	service *Service
 }
 
-func (a *servicePersistenceAdapter) LoadDoc(room string) (_ []byte, err error) {
+// LoadDocument is ygo's load of room's document: the room's read of the durable state it loads
+// (readRoom). Where that read takes a cold socket's preload holding the document the socket's
+// admission decoded (takePreload, preloadedDocument.doc), it hands ygo that document as the
+// room's own. ygo makes it the room's document in place of the empty one it made, sets its pending
+// caps and runs the room's load hook on it (onLoadDocument), as on a document decoded from bytes,
+// so the room's load decodes the stored state no second time, and the admission's tree and
+// rendering, which the room keeps (keepRendering), hold strings of the room's own document rather
+// than of a second decode of the same state. The admission decoded it as the room's load decodes
+// (loadDecodedTree), with ygo's format cleanup off, which is turned on here, before ygo hands the
+// document to anyone, as the room's own decode turns it on once it has decoded
+// (bootstrapLoadedState). A preload with no document - an empty history, a guarded landing - or a
+// stale one, and a read of the store, are answered nil: the state is on the load's record for the
+// load hook to decode, and LoadDoc, which ygo calls next, makes no read of its own.
+//
+// ctx is the context of the call that made the room. The read does not take it: every caller
+// waiting for the room shares the load, and a read cut short by the first caller's end would fail
+// the room for all of them.
+func (a *servicePersistenceAdapter) LoadDocument(_ context.Context, room string) (*crdt.Doc, error) {
+	doc, load, err := a.readRoom(room, true)
+	if err == nil && doc == nil {
+		load.markReadForLoadDoc()
+	}
+	return doc, err
+}
+
+var _ websocket.PersistenceAdapterLoadDocument = (*servicePersistenceAdapter)(nil)
+
+// LoadDoc hands ygo no bytes. ygo calls it only after LoadDocument answered no document, whose
+// read is on the load's record (takeReadForLoadDoc), so it reads nothing again; a call that no
+// LoadDocument came before, a test's or a benchmark's, makes that read itself (readRoom), and
+// takes a preload's state without its document.
+func (a *servicePersistenceAdapter) LoadDoc(room string) ([]byte, error) {
+	if value, ok := a.service.roomLoads.Load(room); ok && value.(*roomLoad).takeReadForLoadDoc() {
+		return nil, nil
+	}
+	_, _, err := a.readRoom(room, false)
+	return nil, err
+}
+
+func (a *servicePersistenceAdapter) readRoom(room string, handover bool) (_ *crdt.Doc, load *roomLoad, err error) {
 	defer a.service.logLoadFailure(room, "load_doc", &err)
-	load := a.service.beginRoomLoad(room)
+	load = a.service.beginRoomLoad(room)
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			err = fmt.Errorf("%w: %v", errLoadPanic, recovered)
@@ -120,19 +159,26 @@ func (a *servicePersistenceAdapter) LoadDoc(room string) (_ []byte, err error) {
 			a.service.failRoomLoad(room, load, err)
 		}
 	}()
-	if loaded, rendered, ok := a.service.takePreload(room); ok {
+	if loaded, rendered, doc, ok := a.service.takePreload(room); ok {
 		load.read(loaded, rendered)
-		return nil, nil
+		if !handover || doc == nil {
+			return nil, load, nil
+		}
+		// The document holds the state: the record keeps its head and size, and nothing for the
+		// load hook to decode.
+		load.takeState()
+		doc.SetFormatCleanup(true)
+		return doc, load, nil
 	}
 	result, err := loadRoomHistory(context.Background(), a.store, room)
 	if err == nil {
 		err = loadableHistory(result.Update)
 	}
 	if err != nil {
-		return nil, err
+		return nil, load, err
 	}
 	load.read(result, admissionRendering{})
-	return nil, nil
+	return nil, load, nil
 }
 
 func (a *servicePersistenceAdapter) StoreUpdate(room string, update []byte) error {
@@ -441,6 +487,13 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	default:
 		askBlocks = askBlockIDs(rendered.tree)
 	}
+	if renderErr == nil && rendered.rendering != nil {
+		withTotals, err := roomTotalsOf(ctx, rooms, room, doc, rendered.tree, rendered.rendering)
+		if err != nil {
+			s.log().Warn("dispatch: a room loaded without its rendering's stored totals", "room", room, "error", LoggedError(err))
+		}
+		rendered.rendering = withTotals
+	}
 	s.countResidentBytes(counted, int64(size))
 	if current, err := readLiveDeletes(ctx, rooms, room); err != nil {
 		return err
@@ -597,7 +650,9 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 		var entries []parkedBytes
 		if len(logged.Parked) > 0 {
 			seq, admission := instance.queueParked(logged.Origin)
-			entries = append(entries, parkedBytes{update: logged.Parked, instance: instance, seq: seq, admission: admission})
+			listed := &queuedClass{documentUpdateClass: documentUpdateClass{update: logged.Parked, instance: instance}}
+			instance.listParked(listed)
+			entries = append(entries, parkedBytes{update: logged.Parked, instance: instance, seq: seq, admission: admission, listed: listed})
 		}
 		if len(logged.Guarded) > 0 {
 			seq, admission := instance.queueParked(logged.Origin)

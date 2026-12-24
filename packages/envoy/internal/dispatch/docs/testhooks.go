@@ -3,6 +3,7 @@ package docs
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -20,11 +21,25 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// AskWordingDigestForTest reads the production wording metadata used by copied-ask matching.
+// Reflection lets job.sh copy the parity tests into checkouts without this method.
+func (s *Service) AskWordingDigestForTest(wording []byte) []byte {
+	var decoded model.AskEditPrevious
+	if err := json.Unmarshal(wording, &decoded); err != nil {
+		return nil
+	}
+	wordingFacts := canonicalAskWording(decoded)
+	return wordingFacts.Digest[:]
+}
+
 var blockReadBacksCounted atomic.Pointer[atomic.Int64]
 
-func countBlockReadBack() {
+func countBlockReadBack(id string) {
 	if count := blockReadBacksCounted.Load(); count != nil {
 		count.Add(1)
+	}
+	if recordsBlockWork() {
+		currentBlockWork().renderedReadBack(id)
 	}
 }
 
@@ -209,11 +224,12 @@ func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, mark
 	if err != nil {
 		return model.Version{}, err
 	}
+	var seeded *versionState
 	if len(tree) > 0 {
 		if !open {
 			return model.Version{}, ErrIssueClosed
 		}
-		if err := s.seedLiveTree(ctx, artifactID, seed); err != nil {
+		if seeded, err = s.seedLiveTree(ctx, artifactID, seed); err != nil {
 			return model.Version{}, err
 		}
 	}
@@ -227,6 +243,15 @@ func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, mark
 	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, []model.Actor{}, false, nil, nil, RenderStamp{}, schemaVersion)
 	if err != nil {
 		return model.Version{}, err
+	}
+	// The version records the state it seeded where markdown is that tree's rendering; a version
+	// of other markdown is one no state renders, as one written before the states were recorded.
+	if seeded != nil {
+		if rendered, _, layout, err := pmdoc.RenderWithLayout(seed.Node()); err == nil && rendered == markdown {
+			if err := storeVersionState(ctx, tx, artifactID, version.Number, markdown, layout, seeded); err != nil {
+				return model.Version{}, err
+			}
+		}
 	}
 	switch progress {
 	case SeedCounted:
@@ -267,8 +292,9 @@ func seedTree(update []byte) (pmdoc.ValidDocument, error) {
 	return tree, nil
 }
 
-func (s *Service) seedLiveTree(ctx context.Context, artifactID string, tree pmdoc.ValidDocument) error {
+func (s *Service) seedLiveTree(ctx context.Context, artifactID string, tree pmdoc.ValidDocument) (*versionState, error) {
 	var writeErr error
+	var state *versionState
 	err := s.srv.Apply(withOwnerVerified(ctx), artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
 		fragment := doc.GetXmlFragment(fragmentName)
 		transact(func(transaction *crdt.Transaction) {
@@ -287,22 +313,24 @@ func (s *Service) seedLiveTree(ctx context.Context, artifactID string, tree pmdo
 			}
 			if err := pmdoc.UpdateDocument(transaction, fragment, tree, held); err != nil {
 				writeErr = fmt.Errorf("%w: %w", ErrSeedTreeRefused, err)
+				return
 			}
+			state = versionStateIn(transaction)
 		})
 	})
 	if writeErr != nil {
-		return writeErr
+		return nil, writeErr
 	}
 	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
-		return err
+		return nil, err
 	}
 	if err := s.waitForPendingUpdates(ctx, artifactID); err != nil {
-		return err
+		return nil, err
 	}
 	if err := s.waitForDurableAppends(ctx, artifactID); err != nil {
-		return err
+		return nil, err
 	}
-	return s.roomFailure(artifactID)
+	return state, s.roomFailure(artifactID)
 }
 
 // AfterSettleLockForTest sets the hook every settlement runs once it holds its document's owner

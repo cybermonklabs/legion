@@ -53,15 +53,27 @@ func withoutFinalLineFeeds(rendering string) string {
 }
 
 func readsAsRendering(stored, rendering string) bool {
-	again, _, err := RenderingOf(stored)
+	again, _, err := fragmentRenderingOf(stored)
 	if err != nil {
 		return false
 	}
 	if SameRendering(again, rendering) {
 		return true
 	}
-	renderingAgain, _, err := RenderingOf(rendering)
+	renderingAgain, _, err := fragmentRenderingOf(rendering)
 	return err == nil && SameRendering(again, renderingAgain)
+}
+
+func fragmentRenderingOf(stored string) (rendering string, read bool, err error) {
+	tree, err := ParseRendering(stored)
+	if err != nil {
+		return "", false, err
+	}
+	r, err := renderBlockAlone(tree, maxSpanCells)
+	if err != nil {
+		return "", true, err
+	}
+	return r.b.String(), true, nil
 }
 
 func FragmentReadsAs(stored, rendering string) bool {
@@ -155,6 +167,7 @@ func RefuseMisreadDocument(doc *Node) error {
 }
 
 func RefuseMisreadWrite(before, after *Node) error {
+	observeWholeReadBack()
 	misread, err := newMisread(before, after, 0)
 	return refuseMisread(misread, nil, err)
 }
@@ -274,15 +287,18 @@ func differingSpan(wanted, read string) string {
 
 func AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
 	out := &Node{Type: doc.Type, Attrs: doc.Attrs, Children: slices.Clone(doc.Children)}
-	for index := first; index <= last; index++ {
-		out.Children[index] = cloneNode(doc.Children[index])
-	}
 	if halves {
+		for index := first; index <= last; index++ {
+			if doc.Children[index].Unfilled() {
+				continue
+			}
+			out.Children[index] = cloneNode(doc.Children[index])
+		}
 		kept := make([]*Node, 0, len(out.Children))
 		written := writtenChildren(out)
 		dropped := 0
 		for index, child := range out.Children {
-			changed := index >= first && index <= last
+			changed := index >= first && index <= last && !child.Unfilled()
 			if changed {
 				dropUnwrittenHalves(child)
 			}
@@ -307,14 +323,52 @@ func AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
 		return true
 	})
 	stale, known := staleSpreads(before)
+	var spreads map[*Node]Attr[bool]
 	spreadDifferences(out, back, first, last, func(node, read *Node) {
 		id := node.ID()
 		if previous, ok := held[id]; ok && previous.Equal(node) && (!known || stale[id]) {
 			return
 		}
-		setListSpread(node, listSpread(read))
+		if halves {
+			setListSpread(node, listSpread(read))
+			return
+		}
+		if spreads == nil {
+			spreads = map[*Node]Attr[bool]{}
+		}
+		spreads[node] = listSpread(read)
 	})
+	for index := first; index <= last && len(spreads) > 0; index++ {
+		block := out.Children[index]
+		if block.Unfilled() || !holdsAnyNode(block, spreads) {
+			continue
+		}
+		copied := cloneNode(block)
+		setSpreadsIn(block, copied, spreads)
+		out.Children[index] = copied
+	}
 	return out
+}
+
+// holdsAnyNode reports whether block, or a node under it, is a key of nodes.
+func holdsAnyNode(block *Node, nodes map[*Node]Attr[bool]) bool {
+	found := false
+	Walk(block, func(node *Node) bool {
+		_, found = nodes[node]
+		return !found
+	})
+	return found
+}
+
+// setSpreadsIn gives each list and list item of copied, a copy of original (cloneNode), the
+// spread spreads holds for the node of original it copies.
+func setSpreadsIn(original, copied *Node, spreads map[*Node]Attr[bool]) {
+	if spread, held := spreads[original]; held {
+		setListSpread(copied, spread)
+	}
+	for index, child := range original.Children {
+		setSpreadsIn(child, copied.Children[index], spreads)
+	}
 }
 
 func staleSpreads(before *Node) (map[string]bool, bool) {
@@ -416,7 +470,7 @@ func alignChildren(parent string, written, back []*Node, ignore skip) ([][2]int,
 			i, j = i+1, j+1
 			continue
 		}
-		di, dj, found := resync(written, back, i, j, ignore)
+		di, dj, found := resync(written, back, i, j, func(a, b *Node) bool { return readDifference(a, b, ignore) == "" })
 		if !found {
 			break
 		}
@@ -441,14 +495,17 @@ func alignChildren(parent string, written, back []*Node, ignore skip) ([][2]int,
 	return pairs, misread
 }
 
-func resync(written, back []*Node, i, j int, ignore skip) (int, int, bool) {
+// resync is the nearest offsets past written[i] and back[j], each at most resyncWindow, whose
+// blocks are the same by same, nearer by their summed distance and, at one distance, with fewer
+// written blocks skipped: where alignChildren and fingerprintAlignment pick up after a mismatch.
+func resync[T any](written, back []T, i, j int, same func(a, b T) bool) (int, int, bool) {
 	for distance := 1; distance <= 2*resyncWindow; distance++ {
 		for di := range distance + 1 {
 			dj := distance - di
 			if di > resyncWindow || dj > resyncWindow || i+di >= len(written) || j+dj >= len(back) {
 				continue
 			}
-			if readDifference(written[i+di], back[j+dj], ignore) == "" {
+			if same(written[i+di], back[j+dj]) {
 				return di, dj, true
 			}
 		}

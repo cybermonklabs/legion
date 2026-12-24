@@ -154,7 +154,7 @@ func TestAGuardedInsertNeverJudgedIsAnsweredZeroAndItsSocketGoesOn(t *testing.T)
 	a.sendOwnEdit(f.update)
 	a.awaitAnsweredZero(1, "U, whose predecessor the room lacks")
 	updates := a.updates
-	b.sendSync(ygsync.EncodeUpdate(docspeer.Transact(b.doc, typeParagraph(b.doc, "Another page's edit."))))
+	b.sendSync(ygsync.EncodeUpdate(docspeer.Transact(b.doc, typeParagraph("Another page's edit."))))
 	b.readUntil("the other page's answer", func() bool { return len(b.statuses) == 2 })
 	if b.statuses[1] != 1 {
 		t.Fatalf("the other page's edit was answered %v, want 1", b.statuses)
@@ -175,7 +175,7 @@ func TestAParkedDeletionWhoseStructArrivesIsAnsweredZeroThenTheResyncsOne(t *tes
 	t.Parallel()
 	s, room, a, b, _, _ := openGuardedPageRoom(t, false)
 	fragment := a.doc.GetXmlFragment(fragmentName)
-	inserted := docspeer.Transact(a.doc, typeParagraph(a.doc, "A paragraph the room receives late."))
+	inserted := docspeer.Transact(a.doc, typeParagraph("A paragraph the room receives late."))
 	deletion := docspeer.Transact(a.doc, func(txn *crdt.Transaction) { fragment.Delete(txn, 0, 1) })
 	a.sendSync(ygsync.EncodeUpdate(deletion))
 	a.awaitAnsweredZero(1, "the deletion of a paragraph the room lacks")

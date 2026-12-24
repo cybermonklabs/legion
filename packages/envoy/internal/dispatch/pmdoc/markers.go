@@ -138,20 +138,19 @@ func SetHeadingLevel(doc *Node, position, level int) (*Node, error) {
 	if target == nil {
 		return nil, fmt.Errorf("%w: heading at position %d", ErrTargetNotFound, position)
 	}
-	out := cloneNode(doc)
-	heading := nodeAtPath(out, target)
+	out, heading := pathCopy(doc, target)
 	attrs := attrsOf[HeadingAttrs](heading.Attrs.Core)
 	attrs.Level = Some(float64(level))
 	heading.Attrs.Core = attrs
 	heading.Attrs = heading.Attrs.withoutCarried("level")
-	if err := out.Validate(); err != nil {
+	if err := validateChanged(out, target[0]); err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
 func HeadingMarker(quote string) string {
-	marker := atxHeadingMarker.FindString(quote)
+	marker := atxHeadingMarker(quote)
 	if marker == quote {
 		return ""
 	}

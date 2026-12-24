@@ -72,12 +72,12 @@ func linesHolding(logged, substring string) string {
 	return matched.String()
 }
 
-func newTestServiceOn(t *testing.T, database *store.Store) *Service {
+func newTestServiceOn(t testing.TB, database *store.Store) *Service {
 	t.Helper()
 	return newTestServiceOnTo(t, database, nil)
 }
 
-func newTestServiceOnTo(t *testing.T, database *store.Store, logger *slog.Logger) *Service {
+func newTestServiceOnTo(t testing.TB, database *store.Store, logger *slog.Logger) *Service {
 	t.Helper()
 	deps := testServiceDeps(database)
 	deps.Logger = logger

@@ -1,0 +1,294 @@
+package pmdoc
+
+import (
+	"errors"
+	"reflect"
+	"slices"
+	"testing"
+)
+
+// totalsCopy is an edit's copy of doc's rendering holding totals, the totals of the measured
+// layout of the same rendering, with the blocks change replaces or deletes measured into it, as
+// the edit that read them measures them (MeasureBlock).
+func totalsCopy(t *testing.T, name string, doc *Node, totals DocumentTotals, change blockChange) (editCostRendering, *Layout) {
+	t.Helper()
+	markdown, offsets, layout, err := RenderWithLayout(doc)
+	if err != nil {
+		t.Fatalf("%s: render: %v", name, err)
+	}
+	copy := layout.WithDocumentTotals(totals)
+	if layout.BlocksMeasured() {
+		// A render that records its blocks' records itself (an empty document) is read as it
+		// stands, by every verdict and by the edit.
+		return editCostRendering{markdown: markdown, offsets: offsets, layout: copy}, copy
+	}
+	if !copy.HoldsDocumentTotals() {
+		t.Fatalf("%s: a layout of %d blocks takes no totals of %d blocks", name, len(layout.ends), totals.Blocks)
+	}
+	old := 0
+	for _, run := range change.runs {
+		switch run.Edit {
+		case BlockChanged, BlockDeleted:
+			for index := old; index < old+run.Blocks; index++ {
+				if err := copy.MeasureBlock(markdown, index, doc.Children[index]); err != nil {
+					t.Fatalf("%s: measure block %d: %v", name, index, err)
+				}
+			}
+			old += run.Blocks
+		case BlockKept:
+			old += run.Blocks
+		}
+	}
+	return editCostRendering{markdown: markdown, offsets: offsets, layout: copy}, copy
+}
+
+// An edit's copy of a rendering holding the totals of its blocks' records (WithDocumentTotals),
+// with only the blocks a change replaces or deletes measured (MeasureBlock), answers each verdict
+// over the whole document that the measured layout of the same rendering answers, over every shape
+// of the corpus and every single-block change: the weigh and the task counts before the change, the
+// read-backs of the change, and, where the change splices, the totals of the new rendering and the
+// stored verdict over the two. The totals of the splice's copy are the totals of the measured new
+// layout, so a version stores what a measure of every block would have summed.
+func TestATotalsCopyAnswersAsTheMeasuredLayout(t *testing.T) {
+	t.Parallel()
+	mint := countingMint("totals")
+	shapes, changes, spliced, verdicts, bytesSpliced := 0, 0, 0, 0, 0
+	for _, shape := range editCostCorpus(t) {
+		measured := renderingOf(t, shape.tree)
+		totals, ok := measured.layout.DocumentTotals()
+		if !ok {
+			t.Fatalf("%s: the measured layout answers no totals", shape.name)
+		}
+		_, whole := totalsCopy(t, shape.name, shape.tree, totals, blockChange{})
+		if got, want := fourOf(whole.Measure(measured.markdown)), fourOf(measured.layout.Measure(measured.markdown)); got != want {
+			t.Errorf("%s: the copy measures %v; the measured layout %v", shape.name, got, want)
+		}
+		gotTasks, gotOK := whole.TasksRecorded()
+		wantTasks, wantOK := measured.layout.TasksRecorded()
+		if gotTasks != wantTasks || gotOK != wantOK {
+			t.Errorf("%s: the copy counts tasks %+v, %t; the measured layout %+v, %t", shape.name, gotTasks, gotOK, wantTasks, wantOK)
+		}
+		for _, change := range editCostChanges(t, shape.tree, mint) {
+			name := shape.name + ": " + change.name
+			r, copy := totalsCopy(t, name, shape.tree, totals, change)
+			if got, want := copy.WriteReadsBackFromBlocks(shape.tree, change.next, change.runs), measured.layout.WriteReadsBackFromBlocks(shape.tree, change.next, change.runs); got != want {
+				t.Errorf("%s: the copy's WriteReadsBackFromBlocks %t; the measured layout's %t", name, got, want)
+			}
+			gotBack, gotDecided := copy.ReadsBackFromBlocks(shape.tree, change.next, change.runs)
+			wantBack, wantDecided := measured.layout.ReadsBackFromBlocks(shape.tree, change.next, change.runs)
+			if gotBack != wantBack || gotDecided != wantDecided {
+				t.Errorf("%s: the copy's ReadsBackFromBlocks %t, %t; the measured layout's %t, %t", name, gotBack, gotDecided, wantBack, wantDecided)
+			}
+			changes++
+			read := func(index int) (*Node, error) { return change.next.Children[index], nil }
+			_, _, copyNext, copyOK, _, _ := r.layout.AgentSplice(r.markdown, r.offsets, change.runs, read)
+			_, _, measuredNext, measuredOK, _, _ := measured.layout.AgentSplice(measured.markdown, measured.offsets, change.runs, read)
+			if copyOK != measuredOK {
+				t.Errorf("%s: the copy splices %t; the measured layout %t", name, copyOK, measuredOK)
+				continue
+			}
+			if !copyOK {
+				continue
+			}
+			spliced++
+			gotTotals, gotHeld := copyNext.DocumentTotals()
+			wantTotals, _ := measuredNext.DocumentTotals()
+			if !gotHeld || !reflect.DeepEqual(gotTotals, wantTotals) {
+				t.Errorf("%s: the splice's copy holds totals %+v (%t); the measured new layout's are %+v", name, gotTotals, gotHeld, wantTotals)
+			}
+			// A room's splice of a browser's commit measured none of the blocks it replaces: it
+			// takes their records from their bytes and the flags their render recorded, and holds
+			// the measured new layout's totals, whether or not a block holds a stored reading.
+			_, _, plain, err := RenderWithLayout(shape.tree)
+			if err != nil {
+				t.Fatalf("%s: render: %v", name, err)
+			}
+			bare := plain.WithDocumentTotals(totals)
+			replaces := slices.ContainsFunc(change.runs, func(run BlockRun) bool { return run.Edit == BlockChanged || run.Edit == BlockDeleted })
+			if _, _, bareNext, bareOK, _, _ := bare.AgentSplice(measured.markdown, measured.offsets, change.runs, read); bareOK && bare.HoldsDocumentTotals() {
+				bareTotals, bareHeld := bareNext.DocumentTotals()
+				switch {
+				case !bareHeld || !reflect.DeepEqual(bareTotals, wantTotals):
+					t.Errorf("%s: the splice that measured no replaced block holds totals %+v (%t); the measured new layout's are %+v", name, bareTotals, bareHeld, wantTotals)
+				case replaces:
+					bytesSpliced++
+				}
+			}
+			gotVerdict, gotCause := copyNext.StoredVerdictFromBlocks(copy, shape.tree, change.next)
+			wantVerdict, wantCause := measuredNext.StoredVerdictFromBlocks(measured.layout, shape.tree, change.next)
+			if gotCause == "" {
+				verdicts++
+				// The totals decide over the blocks the edit measured, so the misreads they excuse
+				// are those of the measured verdict's that stand in those blocks: every one of
+				// theirs is the measured verdict's, which names the untouched blocks' too.
+				left := map[StoredMisread]int{}
+				for _, misread := range wantVerdict.Excused {
+					left[misread]++
+				}
+				for _, misread := range gotVerdict.Excused {
+					if left[misread] == 0 {
+						t.Errorf("%s: the copies' stored verdict excuses %+v, which the measured layouts' does not (%+v, cause %q)", name, misread, wantVerdict, wantCause)
+					}
+					left[misread]--
+				}
+				if wantCause != "" {
+					t.Errorf("%s: the copies' stored verdict decides %+v; the measured layouts' takes the whole judgment for %q", name, gotVerdict, wantCause)
+				}
+			}
+		}
+		shapes++
+	}
+	t.Logf("shapes %d, changes %d, spliced %d, stored verdicts decided from the totals %d, splices measuring replaced blocks from their bytes %d", shapes, changes, spliced, verdicts, bytesSpliced)
+	if spliced == 0 || verdicts == 0 || bytesSpliced == 0 {
+		t.Fatalf("the corpus gave %d spliced changes, %d stored verdicts the totals decide and %d splices measuring from bytes: the test compares nothing", spliced, verdicts, bytesSpliced)
+	}
+}
+
+// TestTheTotalsMeasuresWriteEachBlockOnce holds WithMeasuredTotals and MeasureBlock to the one
+// writing of each block that checks its bytes (readsItsBytes), and to no render and no parse: an
+// edit's carry reads the carry units its layout holds (carryUnits), so a totals measure reads no
+// unit off its writing, which for an ask or a check would write the block again in each of its
+// carry variants.
+func TestTheTotalsMeasuresWriteEachBlockOnce(t *testing.T) {
+	t.Parallel()
+	tree := parsedTree(t, "Intro paragraph.\n\n:::ask{#q1}\nWhich day?\n\n- Monday: Start.\n- Friday: Wait.\n:::\n\n"+
+		":::check{#k1 subject=\"code\" program=\"worker\"}\nThe worker passes.\n:::\n")
+	markdown, _, layout, err := RenderWithLayout(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, once, _ := RenderActivityForTest(func() {
+		if _, err := Render(tree); err != nil {
+			t.Error(err)
+		}
+	})
+	read := func(index int) (*Node, error) { return tree.Children[index], nil }
+	var measured *Layout
+	renders, blocks, parses := RenderActivityForTest(func() {
+		measured, err = layout.WithMeasuredTotals(markdown, read)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if renders != 0 || parses != 0 || blocks != once {
+		t.Errorf("WithMeasuredTotals rendered %d documents, parsed %d and wrote %d blocks; a render writes %d", renders, parses, blocks, once)
+	}
+	totals, held := measured.DocumentTotals()
+	if !held {
+		t.Fatal("the measured copy holds no totals")
+	}
+	copy := layout.WithDocumentTotals(totals)
+	written := 0
+	for index, block := range tree.Children {
+		renders, blocks, parses := RenderActivityForTest(func() {
+			err = copy.MeasureBlock(markdown, index, block)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if renders != 0 || parses != 0 {
+			t.Errorf("MeasureBlock of block %d rendered %d documents and parsed %d", index, renders, parses)
+		}
+		written += blocks
+	}
+	if written != once {
+		t.Errorf("MeasureBlock of every block wrote %d blocks; a render writes %d", written, once)
+	}
+}
+
+// fourOf is Layout.Measure's four answers as one comparable value.
+func fourOf(weight, nodes, padding int, size DocumentSize) [4]any {
+	return [4]any{weight, nodes, padding, size}
+}
+
+// A block the edit could not measure - its node writes other bytes than the rendering holds for
+// it, which MeasureBlock refuses (docs' sparseBatch.fill then leaves it unmeasured) - sends every
+// verdict that needs its record to its whole path: the read-backs decide nothing, and the stored
+// verdict, which has no reading of the old block to excuse a new one by, decides only what the
+// measured layouts' verdict decides. The splice takes the block's record from its bytes
+// (keptTotalsFromBytes) and holds the totals a measure of the new document sums to, whether or
+// not a block holds a stored reading.
+func TestABlockTheEditCouldNotMeasureSendsItsVerdictsWhole(t *testing.T) {
+	t.Parallel()
+	other, err := Parse("A paragraph the rendering does not hold.\n")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	plain, err := Parse("Alpha paragraph opens.\n\nBravo paragraph follows.\n\nCharlie paragraph closes.\n")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	shapes := []*Node{plain}
+	for _, shape := range editCostCorpus(t) {
+		if measured := renderingOf(t, shape.tree); len(shape.tree.Children) >= 3 && measured.layout.measuredBlocks {
+			if len(measured.layout.recorded().stored) > 0 {
+				shapes = append(shapes, shape.tree)
+				break
+			}
+		}
+	}
+	if len(shapes) != 2 {
+		t.Fatal("the corpus holds no shape of three blocks or more holding a stored reading")
+	}
+	for _, tree := range shapes {
+		measured := renderingOf(t, tree)
+		totals, _ := measured.layout.DocumentTotals()
+		stored := len(measured.layout.recorded().stored)
+		markdown, offsets, layout, err := RenderWithLayout(tree)
+		if err != nil {
+			t.Fatalf("render: %v", err)
+		}
+		var change blockChange
+		for _, candidate := range editCostChanges(t, tree, countingMint("unmeasured")) {
+			if candidate.name == "block 1 changed" {
+				change = candidate
+			}
+		}
+		if change.next == nil {
+			t.Fatal("the corpus generator made no change of block 1")
+		}
+		copy := layout.WithDocumentTotals(totals)
+		if err := copy.MeasureBlock(markdown, 1, other.Children[0]); !errors.Is(err, ErrSchema) {
+			t.Fatalf("MeasureBlock of a node writing other bytes = %v, want ErrSchema", err)
+		}
+		if copy.WriteReadsBackFromBlocks(tree, change.next, change.runs) {
+			t.Errorf("stored %d: WriteReadsBackFromBlocks decided with the replaced block unmeasured", stored)
+		}
+		if _, decided := copy.ReadsBackFromBlocks(tree, change.next, change.runs); decided {
+			t.Errorf("stored %d: ReadsBackFromBlocks decided with the replaced block unmeasured", stored)
+		}
+		read := func(index int) (*Node, error) { return change.next.Children[index], nil }
+		_, _, next, ok, _, _ := copy.AgentSplice(markdown, offsets, change.runs, read)
+		_, _, measuredNext, measuredOK, _, _ := measured.layout.AgentSplice(measured.markdown, measured.offsets, change.runs, read)
+		if !ok || !measuredOK {
+			t.Fatalf("stored %d: the splice declined the change", stored)
+		}
+		got, held := next.DocumentTotals()
+		want, _ := measuredNext.DocumentTotals()
+		if !held || !reflect.DeepEqual(got, want) {
+			t.Errorf("stored %d: the splice's copy holds totals %+v (%t); a measure of the new document sums to %+v", stored, got, held, want)
+		}
+		if verdict, cause := next.StoredVerdictFromBlocks(copy, tree, change.next); cause == "" {
+			wantVerdict, wantCause := measuredNext.StoredVerdictFromBlocks(measured.layout, tree, change.next)
+			if wantCause != "" {
+				t.Errorf("stored %d: the stored verdict with the replaced block unmeasured decides %+v; the measured layouts' takes the whole judgment for %q", stored, verdict, wantCause)
+			}
+			for _, misread := range verdict.Excused {
+				if !slices.Contains(wantVerdict.Excused, misread) {
+					t.Errorf("stored %d: the stored verdict with the replaced block unmeasured excuses %+v, which the measured layouts' does not", stored, misread)
+				}
+			}
+		}
+		// Control: with the block measured, the same copy decides the read-back and holds totals.
+		decided := layout.WithDocumentTotals(totals)
+		if err := decided.MeasureBlock(markdown, 1, tree.Children[1]); err != nil {
+			t.Fatalf("MeasureBlock of the block as written: %v", err)
+		}
+		if _, ok := decided.ReadsBackFromBlocks(tree, change.next, change.runs); !ok {
+			t.Errorf("control, stored %d: ReadsBackFromBlocks decides nothing with the replaced block measured", stored)
+		}
+		if _, _, measuredCopy, spliced, _, _ := decided.AgentSplice(markdown, offsets, change.runs, read); !spliced || !measuredCopy.HoldsDocumentTotals() {
+			t.Errorf("control, stored %d: the splice's copy holds no totals with the replaced block measured", stored)
+		}
+	}
+}

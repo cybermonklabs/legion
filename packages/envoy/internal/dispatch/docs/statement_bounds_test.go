@@ -33,7 +33,7 @@ func TestAVersionInsertRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.
 	seen := storetest.RecordStatementTimeouts(t, database, "artifact_versions", "insert or update or delete")
 
 	tx := storetest.BoundedTransaction(t, database, boundsCallersTimeout)
-	_, insert, err := versionInsert(artifactID, "# Second\n", []model.Actor{storedOrderBob}, 2, time.Now(), false, nil, 0, RenderStamp{}, pmdoc.SchemaVersion())
+	_, insert, err := versionInsert(artifactID, "# Second\n", []model.Actor{storedOrderBob}, 2, time.Now(), false, nil, 0, RenderStamp{}, pmdoc.SchemaVersion(), versionSplice{})
 	if err != nil {
 		t.Fatalf("build the version's insert: %v", err)
 	}
@@ -390,7 +390,7 @@ func TestAWholeVersionsIndexRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *tes
 			issue := "CORE-1"
 			var indexed error
 			queued := holdDocumentBlocksPastTheDefault(t, database, "the index", tx.Conn().PgConn().PID(), func() {
-				_, indexed = service.indexStoredVersion(joined, tx, artifactOwner{IssueKey: &issue}, owed, 1, time.Now(), markdown, blocks, nil)
+				_, indexed = service.indexStoredVersion(joined, tx, artifactOwner{IssueKey: &issue}, owed, 1, time.Now(), markdown, blocks, nil, nil)
 			})
 			if indexed != nil {
 				t.Fatalf("the index answered %v after its read waited %s past the caller's own bound of %s, want nil",

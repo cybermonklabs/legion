@@ -35,10 +35,14 @@ type roomRendering struct {
 	asks      map[string]struct{}
 	seq       uint64
 	lastTaken takenRendering
-	scratch   noteScratch
-	notes     [][]byte
-	resident  residentRendering
-	verdict   atomic.Int32
+	// Release registrationMu and the registration's mu before calling ygo or taking a room state's mu.
+	registrationMu    sync.Mutex
+	writeRegistration *liveWriteRegistration
+	scratch           noteScratch
+	notes             [][]byte
+	resident          residentRendering
+	reread            rereadCache
+	verdict           atomic.Int32
 
 	paths  *renderPathCounts
 	hooks  *commitHooks
@@ -93,6 +97,11 @@ type layoutRendering struct {
 	markdown string
 	layout   *pmdoc.Layout
 	offsets  []pmdoc.BlockOffset
+	// totalsCause is why the load that made this rendering, or the rendering a room's splice
+	// made it from, holds no totals of its blocks where a version's state could have given them
+	// (totalsAheadOf): the cause the agent edit that measures every block of it counts that
+	// measure with, in place of the owed index (measureOwedIndexTotals). "" otherwise.
+	totalsCause string
 }
 
 func layoutRenderingWith(markdown string, offsets []pmdoc.BlockOffset, layout *pmdoc.Layout) *layoutRendering {
@@ -229,7 +238,46 @@ func (n *commitNote) MarshalJSON() ([]byte, error) {
 type roomBlock struct {
 	node crdt.SharedType
 	id   string
-	asks []string
+	rare *roomBlockRare
+}
+
+// roomBlockRare is what a block holds where it holds a credited block or one the transaction
+// reader refuses: its non-empty credited block ids, each ask, decision and reading visited by
+// pmdoc.WalkCreditedBlocks (askIDsOf), and the strict reader's refusal of it. A block that changes
+// either takes a new one (setAsks, setRefusal) and none is modified, since a copy of the block in
+// the room's other list can share it.
+type roomBlockRare struct {
+	asks               []string
+	refusesTransaction *transactionReaderRefusal
+}
+
+func (b roomBlock) asks() []string {
+	if b.rare == nil {
+		return nil
+	}
+	return b.rare.asks
+}
+
+func (b roomBlock) refusesTransaction() *transactionReaderRefusal {
+	if b.rare == nil {
+		return nil
+	}
+	return b.rare.refusesTransaction
+}
+
+func (b *roomBlock) setAsks(asks []string) {
+	b.rare = newRoomBlockRare(asks, b.refusesTransaction())
+}
+
+func (b *roomBlock) setRefusal(refusal *transactionReaderRefusal) {
+	b.rare = newRoomBlockRare(b.asks(), refusal)
+}
+
+func newRoomBlockRare(asks []string, refusal *transactionReaderRefusal) *roomBlockRare {
+	if len(asks) == 0 && refusal == nil {
+		return nil
+	}
+	return &roomBlockRare{asks: asks, refusesTransaction: refusal}
 }
 
 type takenRendering struct {
@@ -271,7 +319,11 @@ type commitHooks struct {
 	afterForkPointPosition     atomic.Pointer[func(room string)]
 	beforeReadPointDrain       atomic.Pointer[func(room string)]
 	beforeResidentBuildPublish atomic.Pointer[func(room string)]
-	beforeStoredTextCounts     atomic.Pointer[func(room string)]
+	// afterFirstSpeculation runs once a live write's first speculation has returned and let go
+	// of ygo's write lock, before the write's next operation (speculateOperation,
+	// SetAfterFirstSpeculationForTest).
+	afterFirstSpeculation  atomic.Pointer[func()]
+	beforeStoredTextCounts atomic.Pointer[func(room string)]
 }
 
 func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value any) {
@@ -291,6 +343,7 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 			r.rendering, r.asks = nil, nil
 			r.verdict.Store(int32(verdictUnknown))
 			r.blocks = appendChildBlocks(nil, view, fragment)
+			r.forgetLiveWriteCommit()
 			note.contentChanged, note.asks, note.verdict = true, nil, verdictUnknown
 			logTo(r.logger).Error("dispatch: the room's commit note failed; the commit counts as a content change", "room", r.room, "panic", recovered)
 		}
@@ -322,6 +375,11 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 
 	before := r.rendering
 	blocks, stale := r.touch(view, fragment, fragmentChanged, note)
+	// A catch-up of another process's stored rows carries rows a cold write that forked the
+	// store past this room already read (remoteUpdateOrigin, catchUpRoom), so a release for one
+	// is counted under its own cause.
+	_, caughtUp := txn.Origin.(*remoteUpdateOrigin)
+	r.recordForLiveWrite(note, fragmentChanged, inFragment, caughtUp)
 	published, taken := r.publishedOn(txn, view)
 	switch {
 	case stale:
@@ -361,6 +419,228 @@ func (r *roomRendering) moveGeneration() {
 	cache.mu.Unlock()
 }
 
+// liveWriteRegistration is what the rooms of a document have committed since an open live write's
+// read point. The write makes it when it takes the
+// document's writer slot and holds it until it ends (openLiveWrite), so the record outlives any
+// one room instance; the room the write reads holds it from its read point (Service.warmPoint,
+// Service.coldFork), a room that loads or replaces that instance while the write is open holds
+// it from its load (keepRendering), and every commit the note makes while a room holds it adds
+// to it, with no cap. A later operation of that write, which runs on the write's stored state
+// or, for a cold write, on its private document rather than on the room, then knows which
+// top-level blocks it may no longer touch (Service.refuseStoredStateConflict).
+//
+// Its mu guards every field, including reads by operations on a different document or by the
+// log's drain. No caller holds it across a ygo call or a room-state lock.
+type liveWriteRegistration struct {
+	mu sync.Mutex
+	// readPoint says a room instance registered the write at one of its read points
+	// (registerLiveWrite), so what this record holds is every commit since that point. A write
+	// whose read point stood behind no rendering state leaves it false, and nothing can say
+	// what the room committed since.
+	readPoint bool
+	// from is the commit position of the write's latest read point, which the record counts the
+	// room's commits from (registerLiveWrite).
+	from uint64
+	// commits counts the commits noted since.
+	commits int
+	// touched is every top-level block id those commits changed, inserted or deleted, by how the
+	// last of them touched it. A block the registration holds is one no later operation of the
+	// write may touch.
+	touched map[string]blockTouch
+	// caughtUp holds the ids of touched whose last touching commit was a catch-up of another
+	// process's stored rows (remoteUpdateOrigin), and childrenCaughtUp says the same of the
+	// last commit that changed the fragment's own children. The read point of a cold write that
+	// forked the store past its room already holds what such a commit carries, so a release for
+	// one is counted under releaseCountedCatchUp (Service.refuseStoredStateConflict).
+	caughtUp         map[string]struct{}
+	childrenCaughtUp bool
+	// children says a commit changed the fragment's own children - a block inserted, deleted or
+	// moved - so a later operation that changes them too is released.
+	children bool
+	// unknown marks a registration a failed note left incomplete, where nothing can say what the
+	// commit touched: every later operation of the write is released.
+	unknown bool
+	// parked, changedFragment and marginOnly count commits by what each did: left work parked,
+	// changed the fragment, or changed only the margin.
+	//
+	// Parking takes precedence: a commit can change the margin and park at once
+	// (interleaved_peers_test.go), and what sends a later operation down the stored-state path
+	// there is the parked work a prior's apply could drain, so such a commit is counted parked
+	// and not by what else it changed. changedFragment counts any change under the document's
+	// fragment, whether to its children or a block's text. children above distinguishes changes
+	// to the fragment's children for the guard, not for the counters.
+	parked, changedFragment, marginOnly int
+	// unkinded are the commits the note recorded whose kind the drain has not told yet. The
+	// note cannot tell a commit that parked: by the time it runs, its own transaction has
+	// committed, and the reads that say what the document holds parked refuse a transaction
+	// past its commit (crdt.Transaction.PendingDeleteRanges). The drain's logged entry carries
+	// the parked bytes, so the kind is settled there (takeEntries, kindForLiveWrite), and a
+	// commit no drain reached is counted by what its note saw (kindTheRest).
+	unkinded []registeredCommit
+}
+
+// registerLiveWrite makes held the registration this room instance adds its commits to and
+// starts it over at from, the commit position the write reads this instance at: the commits
+// before a read point are in the state the write read, so they count for nothing. A
+// registration already standing - an earlier instance's, or a write that did not end its own -
+// is replaced: one document takes one live write at a time (roomState.liveWriter). The caller
+// holds the document's read lock, which the commit note cannot run under.
+func (r *roomRendering) registerLiveWrite(held *liveWriteRegistration, from uint64) {
+	if r == nil || held == nil {
+		return
+	}
+	r.registrationMu.Lock()
+	defer r.registrationMu.Unlock()
+	held.mu.Lock()
+	defer held.mu.Unlock()
+	held.readPoint, held.from = true, from
+	held.commits, held.children, held.unknown, held.childrenCaughtUp = 0, false, false, false
+	held.parked, held.changedFragment, held.marginOnly = 0, 0, 0
+	held.unkinded = held.unkinded[:0]
+	clear(held.touched)
+	clear(held.caughtUp)
+	r.writeRegistration = held
+}
+
+// holdLiveWrite makes held the registration this room instance adds its commits to, keeping
+// what it holds: a room that loads while the write is open holds none of the write's own state,
+// so its commits join whatever the instance before it recorded. It runs in the load, before the
+// note is armed and before ygo hands the room to anyone (keepRendering).
+func (r *roomRendering) holdLiveWrite(held *liveWriteRegistration) {
+	if r == nil || held == nil {
+		return
+	}
+	r.registrationMu.Lock()
+	defer r.registrationMu.Unlock()
+	r.writeRegistration = held
+}
+
+// endLiveWrite takes held off, which the write that owns it does when it ends however it ends:
+// its commit, its discard and its release (finishLiveWrite). A registration another write holds
+// stays.
+func (r *roomRendering) endLiveWrite(held *liveWriteRegistration) {
+	if r == nil || held == nil {
+		return
+	}
+	r.registrationMu.Lock()
+	defer r.registrationMu.Unlock()
+	if r.writeRegistration == held {
+		r.writeRegistration = nil
+	}
+}
+
+// registeredCommit is one commit the note recorded on a write's registration whose kind the
+// drain has not told yet: its position, and whether it changed anything under the fragment.
+type registeredCommit struct {
+	seq        uint64
+	inFragment bool
+}
+
+// recordForLiveWrite adds one commit to the registration standing, if any: the top-level blocks
+// it touched, whether it changed the fragment's own children, whether a catch-up of another
+// process's stored rows carried it (caughtUp), and the commit itself, whose kind the drain
+// settles (kindForLiveWrite).
+func (r *roomRendering) recordForLiveWrite(note *commitNote, fragmentChanged, inFragment, caughtUp bool) {
+	r.registrationMu.Lock()
+	defer r.registrationMu.Unlock()
+	held := r.writeRegistration
+	if held == nil {
+		return
+	}
+	held.mu.Lock()
+	defer held.mu.Unlock()
+	held.commits++
+	for _, block := range note.touched {
+		if block.id == "" {
+			continue
+		}
+		held.touched[block.id] = block.kind
+		if !caughtUp {
+			delete(held.caughtUp, block.id)
+			continue
+		}
+		if held.caughtUp == nil {
+			held.caughtUp = map[string]struct{}{}
+		}
+		held.caughtUp[block.id] = struct{}{}
+	}
+	if fragmentChanged {
+		held.children, held.childrenCaughtUp = true, caughtUp
+	}
+	held.unkinded = append(held.unkinded, registeredCommit{seq: note.seq, inFragment: inFragment})
+}
+
+// kindForLiveWrite counts the commit at seq on the registration standing, if any, by its kind:
+// parked where the drain's entry carries parked bytes, otherwise by what its note saw.
+// It is called once per drained entry and does nothing where no write is registered.
+func (r *roomRendering) kindForLiveWrite(seq uint64, parked bool) {
+	r.registrationMu.Lock()
+	defer r.registrationMu.Unlock()
+	held := r.writeRegistration
+	if held == nil || seq == 0 {
+		return
+	}
+	held.mu.Lock()
+	defer held.mu.Unlock()
+	for index, commit := range held.unkinded {
+		if commit.seq != seq {
+			continue
+		}
+		held.unkinded = append(held.unkinded[:index], held.unkinded[index+1:]...)
+		held.count(commit.inFragment, parked)
+		return
+	}
+}
+
+// liveWriteCommitCounts is one locked read of the registration's commit kinds.
+type liveWriteCommitCounts struct {
+	readPoint, unknown                bool
+	commits, parked, fragment, margin int
+}
+
+// kindTheRest counts commits the drain has not reached and returns an owned snapshot.
+func (held *liveWriteRegistration) kindTheRest() liveWriteCommitCounts {
+	held.mu.Lock()
+	defer held.mu.Unlock()
+	for _, commit := range held.unkinded {
+		held.count(commit.inFragment, false)
+	}
+	held.unkinded = held.unkinded[:0]
+	return liveWriteCommitCounts{
+		readPoint: held.readPoint, unknown: held.unknown, commits: held.commits,
+		parked: held.parked, fragment: held.changedFragment, margin: held.marginOnly,
+	}
+}
+
+// count counts one commit under the one kind it belongs to. Parking takes precedence: a commit
+// can change the margin and park at once (interleaved_peers_test.go), and what sends a later
+// operation down the stored-state path there is the parked work a prior's apply could drain, so
+// such a commit is counted parked and not by what else it changed.
+// The caller holds held.mu.
+func (held *liveWriteRegistration) count(inFragment, parked bool) {
+	switch {
+	case parked:
+		held.parked++
+	case inFragment:
+		held.changedFragment++
+	default:
+		held.marginOnly++
+	}
+}
+
+// forgetLiveWriteCommit marks the registration standing, if any, as one no commit can be read
+// from: the note failed, so nothing says what that commit touched (note's recovery).
+func (r *roomRendering) forgetLiveWriteCommit() {
+	r.registrationMu.Lock()
+	defer r.registrationMu.Unlock()
+	if held := r.writeRegistration; held != nil {
+		held.mu.Lock()
+		held.commits++
+		held.unknown = true
+		held.mu.Unlock()
+	}
+}
+
 func (r *roomRendering) touch(view *crdt.ApplyView, fragment *crdt.YXmlFragment, fragmentChanged bool, note *commitNote) (blocks []roomBlock, stale bool) {
 	scratch := &r.scratch
 	changed := scratch.changed
@@ -376,6 +656,7 @@ func (r *roomRendering) touch(view *crdt.ApplyView, fragment *crdt.YXmlFragment,
 				hits++
 				edit = pmdoc.BlockChanged
 				old[index].id = blockIDOf(view, old[index].node)
+				old[index].setRefusal(transactionRefused(old[index].node))
 				note.touched = append(note.touched, touchedBlock{id: old[index].id, kind: blockTouchChanged})
 				scratch.reread = append(scratch.reread, index)
 			}
@@ -401,7 +682,7 @@ func (r *roomRendering) touch(view *crdt.ApplyView, fragment *crdt.YXmlFragment,
 		for ; taken < end; taken++ {
 			note.touched = append(note.touched, touchedBlock{id: old[taken].id, kind: blockTouchDeleted})
 			scratch.runs = pmdoc.AppendBlockRun(scratch.runs, pmdoc.BlockDeleted, 1)
-			if len(old[taken].asks) > 0 {
+			if len(old[taken].asks()) > 0 {
 				scratch.droppedAsks = true
 			}
 		}
@@ -421,6 +702,7 @@ func (r *roomRendering) touch(view *crdt.ApplyView, fragment *crdt.YXmlFragment,
 			if _, hit := changed[node]; hit {
 				edit = pmdoc.BlockChanged
 				block.id = blockIDOf(view, node)
+				block.setRefusal(transactionRefused(node))
 				note.touched = append(note.touched, touchedBlock{id: block.id, kind: blockTouchChanged})
 				scratch.reread = append(scratch.reread, len(next))
 			}
@@ -428,7 +710,7 @@ func (r *roomRendering) touch(view *crdt.ApplyView, fragment *crdt.YXmlFragment,
 			next = append(next, block)
 			return true
 		}
-		block := roomBlock{node: node, id: blockIDOf(view, node)}
+		block := roomBlock{node: node, id: blockIDOf(view, node), rare: newRoomBlockRare(nil, transactionRefused(node))}
 		note.touched = append(note.touched, touchedBlock{id: block.id, kind: blockTouchInserted})
 		scratch.reread = append(scratch.reread, len(next))
 		scratch.runs = pmdoc.AppendBlockRun(scratch.runs, pmdoc.BlockInserted, 1)
@@ -443,10 +725,27 @@ func (r *roomRendering) touch(view *crdt.ApplyView, fragment *crdt.YXmlFragment,
 func appendChildBlocks(dst []roomBlock, view *crdt.ApplyView, fragment *crdt.YXmlFragment) []roomBlock {
 	fragment.EachChild(func(_ int, child crdt.XMLNode) bool {
 		node, _ := child.(crdt.SharedType)
-		dst = append(dst, roomBlock{node: node, id: blockIDOf(view, node)})
+		block := roomBlock{node: node, id: blockIDOf(view, node), rare: newRoomBlockRare(nil, transactionRefused(node))}
+		dst = append(dst, block)
 		return true
 	})
 	return dst
+}
+
+// transactionReaderRefusal retains the strict reader's error beside a block's
+// flag. Ordinary blocks retain neither a record nor an error.
+type transactionReaderRefusal struct {
+	err error
+}
+
+// transactionRefused flags a top-level block while its content is already being
+// read or classified at load or commit, retaining the exact strict-reader error.
+func transactionRefused(node any) *transactionReaderRefusal {
+	element, ok := node.(*crdt.YXmlElement)
+	if !ok || !pmdoc.TransactionReaderRefuses(element) {
+		return nil
+	}
+	return &transactionReaderRefusal{err: pmdoc.TransactionReaderError(element)}
 }
 
 func (r *roomRendering) childBlocks(view *crdt.ApplyView, fragment *crdt.YXmlFragment) []roomBlock {
@@ -497,7 +796,7 @@ func askIDsOf(tree *pmdoc.Node) []string {
 func askUnion(blocks []roomBlock) map[string]struct{} {
 	union := make(map[string]struct{})
 	for _, block := range blocks {
-		for _, id := range block.asks {
+		for _, id := range block.asks() {
 			union[id] = struct{}{}
 		}
 	}
@@ -512,10 +811,10 @@ func (r *roomRendering) rereadAsks(view *crdt.ApplyView, blocks []roomBlock) boo
 			return false
 		}
 		asks := askIDsOf(tree)
-		if len(asks) > 0 || len(blocks[index].asks) > 0 {
+		if len(asks) > 0 || len(blocks[index].asks()) > 0 {
 			again = true
 		}
-		blocks[index].asks = asks
+		blocks[index].setAsks(asks)
 		return true
 	}
 	if r.asks == nil {
@@ -596,7 +895,13 @@ func (r *roomRendering) splice(view *crdt.ApplyView, blocks []roomBlock, before 
 	if !ok {
 		return nil
 	}
-	return layoutRenderingWith(markdown, offsets, layout)
+	spliced := layoutRenderingWith(markdown, offsets, layout)
+	if !layout.HoldsDocumentTotals() {
+		// The splice of a rendering whose load could take no totals holds none either, for the
+		// same cause.
+		spliced.totalsCause = before.totalsCause
+	}
+	return spliced
 }
 
 func (r *roomRendering) renderWhole(view *crdt.ApplyView, fragment *crdt.YXmlFragment, blocks []roomBlock, note *commitNote, before *layoutRendering) {
@@ -644,7 +949,7 @@ func asksOfTree(view *crdt.ApplyView, blocks []roomBlock, tree *pmdoc.Node) map[
 				asks = askIDsOf(block)
 			}
 		}
-		blocks[index].asks = asks
+		blocks[index].setAsks(asks)
 	}
 	return askUnion(blocks)
 }
@@ -659,9 +964,35 @@ func (r *roomRendering) finish(blocks []roomBlock, replaced, inFragment bool) {
 	if !inFragment || r.rendering == nil {
 		return
 	}
+	r.rendering = renderingWithReaderFlags(r.rendering, blocks)
 	r.resident.mu.Lock()
 	r.resident.rendering = r.rendering
 	r.resident.mu.Unlock()
+}
+
+// renderingWithReaderFlags attaches the blocks' transaction-reader refusal flags and errors to the layout.
+// A nil rendering or one without a layout is returned unchanged.
+// Unchanged refusal records also preserve the original rendering.
+// Otherwise it shallow-copies the rendering and replaces its layout without mutating the shared rendering.
+func renderingWithReaderFlags(rendering *layoutRendering, blocks []roomBlock) *layoutRendering {
+	if rendering == nil || rendering.layout == nil {
+		return rendering
+	}
+	var refused []int
+	var failures []error
+	for index, block := range blocks {
+		if refusal := block.refusesTransaction(); refusal != nil {
+			refused = append(refused, index)
+			failures = append(failures, refusal.err)
+		}
+	}
+	layout := rendering.layout.WithTransactionReaderRefusals(refused, failures)
+	if layout == rendering.layout {
+		return rendering
+	}
+	next := *rendering
+	next.layout = layout
+	return &next
 }
 
 func (r *roomRendering) noted(note *commitNote) {
@@ -700,6 +1031,7 @@ func (r *roomRendering) observe() drainedOutcome {
 	return got
 }
 
+// An empty log proves nothing while another drainer holds entries it has not classified.
 func (r *roomRendering) allClassified() bool {
 	if !r.deliver.TryLock() {
 		return false
@@ -749,6 +1081,9 @@ func (r *roomRendering) takeEntries(entries []crdt.LoggedUpdate, split uint64) (
 				(*hook)(r.room, r.cursor, seq, entry, note)
 			}
 		}
+		// The kind of the commit at seq, which the note could not tell: its own transaction
+		// had committed by then, and only the logged entry says what the commit parked.
+		r.kindForLiveWrite(seq, len(entry.Parked) > 0)
 		if r.classify != nil && (seq != 0 || len(entry.Parked) > 0) {
 			settled, credited, made := r.classify(entry, seq, contentChanged, asks)
 			target := &through
@@ -789,7 +1124,21 @@ func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog
 		if loaded != nil {
 			rendering.asks = asksOfTree(view, blocks, tree)
 		}
+		rendering.rendering = renderingWithReaderFlags(loaded, blocks)
+		rendering.resident.rendering = rendering.rendering
 	})
+	// The room has loaded nothing of the write open in this process's writer slot: its updates
+	// reach the room at its publish (publishLiveWrite). So every commit this instance makes is
+	// one that write's later operations may no longer touch, and they join the record the write
+	// holds, which this load reads off the slot under the record's own lock.
+	if state := s.lockExistingState(room); state != nil {
+		var held *liveWriteRegistration
+		if write := state.liveWriter; write != nil {
+			held = write.registration
+		}
+		s.unlockState(room, state)
+		rendering.holdLiveWrite(held)
+	}
 	listResident(&s.renderings, live, weak.Make(rendering))
 	return rendering
 }

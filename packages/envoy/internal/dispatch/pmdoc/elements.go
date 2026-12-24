@@ -24,6 +24,8 @@ var ErrTooManyElements = errors.New("document too large to store")
 type elementCount struct {
 	limit, made int
 	nodes       int
+	standIn     int
+	measuring   bool
 }
 
 func newElementCount(limit int) elementCount {
@@ -31,12 +33,13 @@ func newElementCount(limit int) elementCount {
 }
 
 type parseCount struct {
-	write    *elementCount
-	at, last int
-	stopped  bool
-	server   int
-	parent   ast.Node
-	children int
+	write           *elementCount
+	at, last        int
+	stopped         bool
+	server, standIn int
+	measuring       bool
+	parent          ast.Node
+	children        int
 }
 
 var elementCountKey = parser.NewContextKey()
@@ -45,7 +48,7 @@ func (c *elementCount) countParse(pc parser.Context, server int) *parseCount {
 	if c.limit == 0 {
 		return nil
 	}
-	count := &parseCount{write: c, at: -1, server: server}
+	count := &parseCount{write: c, at: -1, server: server, standIn: c.standIn, measuring: c.measuring}
 	pc.Set(elementCountKey, count)
 	return count
 }
@@ -64,7 +67,7 @@ func (c *elementCount) tooMany(what, passing string, line int, advice string) er
 }
 
 func (p *parseCount) charge(n, offset int) bool {
-	if p.passed() || offset < p.server {
+	if p.passed() || offset < p.server || p.standIn > 0 && offset >= p.standIn {
 		return p.passed()
 	}
 	p.write.nodes += n
@@ -208,22 +211,36 @@ func (s DocumentSize) TooLong() bool { return s.Bytes > MaxDocumentBytes }
 func (s DocumentSize) TooHeavy() bool { return !s.Counted || s.Elements > MaxDocumentElements }
 
 func MeasureDocument(markdown string) DocumentSize {
-	size := DocumentSize{Bytes: len(markdown)}
+	_, _, _, size := measureMarkdown(markdown)
+	return size
+}
+
+// measureMarkdown is what one parse of markdown, a whole document, counts of it: the elements
+// its tree weighs, the nodes goldmark made reading it, which the parse's guard counts, the cells
+// it padded its tables' short rows with on a write's budget, and the DocumentSize those give
+// (MeasureDocument). A parse that refused the markdown, or whose guard stopped it, weighs
+// nothing: the size is then uncounted, and the counts are what it made before it stopped. It is
+// the whole measure a layout's own stands in for (Layout.Measure), and the one a document no
+// block of which reads alone still takes.
+func measureMarkdown(markdown string) (weight, nodes, padding int, size DocumentSize) {
+	size = DocumentSize{Bytes: len(markdown)}
+	budget := NewWriteBudget()
 	unmarked, _ := text.WithoutLeadingMark(markdown)
 	source := []byte(unmarked)
 	_, rest, unclosedFrontmatter := parseFrontmatterBlock(source)
-	root, count, pc, err := blockReader.read(source[rest:], unclosedFrontmatter, NewWriteBudget(), 0)
+	root, count, pc, err := blockReader.read(source[rest:], unclosedFrontmatter, budget, 0)
+	nodes, padding = budget.elements.nodes, budget.cells
 	if err != nil || count.passed() {
-		return size
+		return 0, nodes, padding, size
 	}
 	if refused, _ := pc.Get(tablePaddingErrorKey).(error); refused != nil {
-		return size
+		return 0, nodes, padding, size
 	}
 	for node := root; node != nil; node = nextInTree(root, node) {
-		size.Elements += nodeWeight(node, source[rest:])
+		weight += nodeWeight(node, source[rest:])
 	}
-	size.Counted = true
-	return size
+	size.Elements, size.Counted = weight, true
+	return weight, nodes, padding, size
 }
 
 func (p *parseCount) weigh(root ast.Node, source []byte) {
@@ -231,10 +248,17 @@ func (p *parseCount) weigh(root ast.Node, source []byte) {
 		return
 	}
 	for node := root; node != nil; node = nextInTree(root, node) {
-		if p.server > 0 && nodeOffset(node) < p.server {
+		if p.server > 0 || p.standIn > 0 {
+			if offset := nodeOffset(node); p.server > 0 && offset < p.server || p.standIn > 0 && offset >= p.standIn {
+				continue
+			}
+		}
+		weight := nodeWeight(node, source)
+		if p.measuring {
+			p.write.made += weight
 			continue
 		}
-		if !p.write.spend(nodeWeight(node, source), 0) {
+		if !p.write.spend(weight, 0) {
 			p.at = nodeOffset(node)
 			return
 		}

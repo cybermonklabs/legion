@@ -167,6 +167,21 @@ func htmlBlockStart(line string, interrupt bool) bool {
 	return kind != 0 && !(interrupt && kind == ast.HTMLBlockType7)
 }
 
+func HTMLBlockStartOutlivingABlankLine(value string) int {
+	for line := value; line != ""; {
+		switch kind := htmlFlowKind(line, 0); kind {
+		case ast.HTMLBlockType1, ast.HTMLBlockType2, ast.HTMLBlockType3, ast.HTMLBlockType4, ast.HTMLBlockType5:
+			return int(kind)
+		}
+		end := htmlLineEnd(line)
+		if end < 0 {
+			return 0
+		}
+		line = line[end+1:]
+	}
+	return 0
+}
+
 func completeAttributes[T string | []byte](line T, at *int) bool {
 	char := func() byte {
 		if *at < len(line) {

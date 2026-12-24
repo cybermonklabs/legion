@@ -265,7 +265,7 @@ func askPartPairs(parts []itemblocks.Block, ids []string, indexed AskText, r, an
 			continue
 		}
 		node := []model.ArtifactBlock{{ID: ids[index], From: 0, To: len(part.Text)}}
-		pairs = append(pairs, blockPairs(node, located, nil)...)
+		pairs = append(pairs, blockPairs(everyBlock(node), located, nil)...)
 	}
 	return pairs
 }

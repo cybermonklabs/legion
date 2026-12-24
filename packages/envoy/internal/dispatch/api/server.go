@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -3925,15 +3926,43 @@ func (s *server) namedVersionDiff(ctx context.Context, tx pgx.Tx, ledger *docs.L
 
 // transactionVersionMarkdown is the markdown of version number of artifactID as tx sees it once its
 // queue has run: the ledger's, when it is the version this transaction queued
-// (docs.Ledger.PendingVersionMarkdown), else the stored row's text (versions.Text), the empty text
-// for a stored file version, which holds no markdown. False when neither holds it.
+// (docs.Ledger.PendingVersionMarkdown), else the stored row's text (versions.TextOf), the empty
+// text for a stored file version, which holds no markdown. False when neither holds it.
+//
+// A stored row's text is often the document as this transaction's write read it, which the
+// ledger holds already (docs.Ledger.ReadRendering): the version an edit names follows the one the
+// document stood at. The row is asked whether its text is that text, by its length and its
+// SHA-256, which Postgres reads where the text is (versions.DocumentSizeOf,
+// versions.TextSHA256Of), and that text is answered where it is, so the row's text is read only
+// where it is some other text.
 func transactionVersionMarkdown(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, artifactID string, number int) (string, bool, error) {
 	if markdown, pending := ledger.PendingVersionMarkdown(artifactID, number); pending {
 		return markdown, true, nil
 	}
-	stored, err := versions.Text(ctx, tx, artifactID, number)
+	read, sum, held := ledger.ReadRendering(artifactID)
+	var readSize, readSum any
+	if held {
+		readSize, readSum = len(read), hex.EncodeToString(sum[:])
+	}
+	var markdown *string
+	var same bool
+	err := tx.QueryRow(ctx, `
+		select case when s.same then null else `+versions.TextOf("v")+` end, s.same
+		from artifact_versions v
+		cross join lateral (
+			select coalesce(`+versions.DocumentSizeOf("v")+` = $3::integer
+				and `+versions.TextSHA256Of("v")+` = $4::text, false) as same
+		) s
+		where v.artifact_id = $1 and v.number = $2
+	`, artifactID, number, readSize, readSum).Scan(&markdown, &same)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
 	}
-	return stored.Text, err == nil, err
+	if err != nil {
+		return "", false, versions.WrapReadError(err)
+	}
+	if same {
+		return read, true, nil
+	}
+	return deref(markdown), true, nil
 }

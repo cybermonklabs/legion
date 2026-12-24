@@ -273,8 +273,8 @@ func countBlockReadBacks(t *testing.T) *atomic.Int64 {
 	return count
 }
 
-//nolint:paralleltest // it installs process-wide render and block read-back counters.
-func TestReplacesInOneBlockReadItBackOnceEachAndRenderTheDocumentOnce(t *testing.T) {
+//nolint:paralleltest // it installs a process-wide block read-back counter.
+func TestReplacesInOneBlockBoundTheirReadBacksAndStoreTheirText(t *testing.T) {
 	const replaces = 4
 	words := make([]string, 2000)
 	for index := range words {
@@ -285,6 +285,10 @@ func TestReplacesInOneBlockReadItBackOnceEachAndRenderTheDocumentOnce(t *testing
 	for index := range ops {
 		word := words[100*(index+1)]
 		ops[index] = model.EditOp{Op: "replace", Find: word, With: "v" + word[1:]}
+	}
+	want := "Intro, warmed.\n\n" + large + "\n"
+	for _, op := range ops {
+		want = strings.Replace(want, op.Find, op.With, 1)
 	}
 	for _, conditional := range []bool{false, true} {
 		t.Run(fmt.Sprintf("conditional=%v", conditional), func(t *testing.T) {
@@ -305,9 +309,7 @@ func TestReplacesInOneBlockReadItBackOnceEachAndRenderTheDocumentOnce(t *testing
 				precondition = &model.EditPrecondition{Blocks: []model.EditBlockPrecondition{{ID: block.ID(), Token: token}}}
 			}
 			readBacks := countBlockReadBacks(t)
-			renders := countRenders(t)
 			outcome, err := joinedApplyOps(service, artifactID, ops, editingSession, precondition)
-			rendered := renders()
 			if err != nil || !outcome.Changed {
 				t.Fatalf("apply replaces: outcome=%+v error=%v", outcome, err)
 			}
@@ -315,8 +317,8 @@ func TestReplacesInOneBlockReadItBackOnceEachAndRenderTheDocumentOnce(t *testing
 				t.Errorf("%d replaces read the block back %d times, want at most %d", replaces, got, replaces+1)
 			}
 			stored := documentText(t, service, artifactID)
-			if len(rendered) != 1 || rendersOf(rendered, stored) != 1 {
-				t.Errorf("rendered %d documents, %d the stored text, want only that one", len(rendered), rendersOf(rendered, stored))
+			if stored != want {
+				t.Errorf("stored text = %q, want all four replacements in %q", stored, want)
 			}
 		})
 	}

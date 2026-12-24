@@ -97,7 +97,23 @@ func (e *ErrHeadingNotFound) Unwrap() error { return ErrTargetNotFound }
 
 const nearestBlockCount = 3
 
-var atxHeadingMarker = regexp.MustCompile(`^#{1,6} +`)
+func atxHeadingMarker(quote string) string {
+	hashes := 0
+	for hashes < len(quote) && quote[hashes] == '#' {
+		hashes++
+	}
+	if hashes == 0 || hashes > 6 {
+		return ""
+	}
+	end := hashes
+	for end < len(quote) && quote[end] == ' ' {
+		end++
+	}
+	if end == hashes {
+		return ""
+	}
+	return quote[:end]
+}
 
 type Candidate struct {
 	Range
@@ -288,7 +304,7 @@ func (f *QuoteFinder) matches(quote string) ([]quoteMatch, error) {
 	if err := f.prepare(); err != nil {
 		return nil, err
 	}
-	if marker := atxHeadingMarker.FindString(quote); marker != "" && marker != quote {
+	if marker := atxHeadingMarker(quote); marker != "" && marker != quote {
 		return headingQuoteMatches(f.doc, f.text, quote[len(marker):]), nil
 	}
 	return f.cascade(quoteCascade[:], quote), nil
@@ -352,7 +368,8 @@ func (f *QuoteFinder) prepare() error {
 	}
 	if !f.prepared {
 		f.prepared = true
-		if !f.valid {
+		f.err = wholeDocumentStandIn(f.doc, "a quote finder")
+		if f.err == nil && !f.valid {
 			f.err = f.doc.Validate()
 		}
 		if f.err == nil {
@@ -438,6 +455,9 @@ func (d ValidDocument) FindHeading(title string, occurrence *int) (Range, error)
 }
 
 func findHeading(doc *Node, title string, occurrence *int) (Range, error) {
+	if err := wholeDocumentStandIn(doc, "FindHeading"); err != nil {
+		return Range{}, err
+	}
 	var matches []Candidate
 	pos := 0
 	for _, child := range doc.Children {
@@ -909,7 +929,7 @@ func markupInRange(marks []inlineMarkup, span range16) inlineMarkup {
 }
 
 func quoteNotFound(doc *Node, quote string) error {
-	if marker := atxHeadingMarker.FindString(quote); marker != "" {
+	if marker := atxHeadingMarker(quote); marker != "" {
 		quote = quote[len(marker):]
 	} else if item := ParseListItemQuote(quote); item.Text != "" {
 		quote = item.Text
@@ -1045,28 +1065,19 @@ func findAll[E comparable](haystack, needle []E) []int {
 	if len(needle) == 0 || len(needle) > len(haystack) {
 		return nil
 	}
-	borders := make([]int, len(needle))
-	for index, length := 1, 0; index < len(needle); index++ {
-		for length > 0 && needle[index] != needle[length] {
-			length = borders[length-1]
-		}
-		if needle[index] == needle[length] {
-			length++
-		}
-		borders[index] = length
-	}
+	borders := kmpBorders(needle)
 	var matches []int
 	matched := 0
 	for index, element := range haystack {
 		for matched > 0 && element != needle[matched] {
-			matched = borders[matched-1]
+			matched = int(borders[matched-1])
 		}
 		if element == needle[matched] {
 			matched++
 		}
 		if matched == len(needle) {
 			matches = append(matches, index-len(needle)+1)
-			matched = borders[matched-1]
+			matched = int(borders[matched-1])
 		}
 	}
 	return matches
@@ -1565,4 +1576,22 @@ func StripAnchorMarks(node *Node) *Node {
 		return nil
 	}
 	return cloneNode(writtenTree(node, false, false))
+}
+
+// kmpBorders is the border table findAll builds of a needle: borders[index] is the length of the
+// longest proper prefix of needle[:index+1] that is also its suffix, which a streaming match falls
+// back along where an element differs.
+func kmpBorders[E comparable](needle []E) []int32 {
+	borders := make([]int32, len(needle))
+	length := int32(0)
+	for index := 1; index < len(needle); index++ {
+		for length > 0 && needle[index] != needle[length] {
+			length = borders[length-1]
+		}
+		if needle[index] == needle[length] {
+			length++
+		}
+		borders[index] = length
+	}
+	return borders
 }

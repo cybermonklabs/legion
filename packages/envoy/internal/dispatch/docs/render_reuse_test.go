@@ -338,25 +338,32 @@ func (sh *renderShadow) forkRead() {
 		return
 	}
 	write := joinedLiveWrite(sh.opCtx, sh.artifactID)
-	if write == nil || write.fork == nil {
-		sh.failf("a fork read left the write no fork")
+	if write == nil || !write.opened {
+		sh.failf("a fork read left the write no read point")
 		sh.mu.Unlock()
 		return
 	}
-	copied := write.fork.Clone(documentCopyOptions(maxUpdateItems)...)
+	copied, copyErr := sh.service.writeStateDocument(write)
+	if copyErr != nil {
+		sh.failf("read the state the write's operations left: %v", copyErr)
+		sh.mu.Unlock()
+		return
+	}
 	markdown, _, renderErr := shadowRender(copied)
 	read := shadowRead{err: renderErr}
 	if markdown != nil {
 		read.markdown = *markdown
 	}
-	if write.forkMarkdown != nil {
+	// The read point's own rendering, which the first operation of a write starts from where
+	// the room holds one (liveWrite.pointRendering).
+	if write.pointRendering != nil && len(write.updates) == 0 {
 		sh.forkMarkdownChecks++
-		if markdown == nil || *write.forkMarkdown != *markdown {
-			sh.failf("forkMarkdown (%d bytes) is not the fork's rendering (%s)", len(*write.forkMarkdown), describeRendering(markdown))
+		if markdown == nil || write.pointRendering.markdown != *markdown {
+			sh.failf("the read point's rendering (%d bytes) is not the state's rendering (%s)", len(write.pointRendering.markdown), describeRendering(markdown))
 		}
 	}
 	if write.tree != nil && (markdown == nil || write.markdown != *markdown) {
-		sh.failf("the write kept a rendering (%d bytes) that is not its fork's (%s)", len(write.markdown), describeRendering(markdown))
+		sh.failf("the write kept a rendering (%d bytes) that is not its state's (%s)", len(write.markdown), describeRendering(markdown))
 	}
 	sh.reads = append(sh.reads, read)
 	action := sh.onForkRead
@@ -380,8 +387,8 @@ func (sh *renderShadow) op(t *testing.T, ctx context.Context, run func(ctx conte
 		t.Fatalf("operation: %v", err)
 	}
 	write := joinedLiveWrite(ctx, sh.artifactID)
-	if write == nil || write.fork == nil {
-		t.Fatal("the operation left no write with a fork")
+	if write == nil || !write.opened {
+		t.Fatal("the operation left no write with a read point")
 	}
 	var before shadowRead
 	switch {
@@ -390,15 +397,18 @@ func (sh *renderShadow) op(t *testing.T, ctx context.Context, run func(ctx conte
 	case sh.lastAfter != nil:
 		before = shadowRead{markdown: *sh.lastAfter}
 	default:
-		t.Fatal("the operation read no fork")
+		t.Fatal("the operation read no document")
 	}
-	copied := write.fork.Clone(documentCopyOptions(maxUpdateItems)...)
+	copied, err := sh.service.writeStateDocument(write)
+	if err != nil {
+		t.Fatalf("read the state the operation left: %v", err)
+	}
 	after, _, err := shadowRender(copied)
 	if err != nil {
-		t.Fatalf("render the fork the operation left: %v", err)
+		t.Fatalf("render the state the operation left: %v", err)
 	}
 	if write.tree == nil || write.markdown != *after {
-		t.Errorf("the write's rendering (%d bytes) is not the fork's (%d bytes)", len(write.markdown), len(*after))
+		t.Errorf("the write's rendering (%d bytes) is not its state's (%d bytes)", len(write.markdown), len(*after))
 	}
 	sh.ops = append(sh.ops, shadowOp{changed: before.err != nil || before.markdown != *after})
 	sh.lastAfter = after
@@ -963,7 +973,7 @@ func TestRenderReuseAColdWriteIsAlreadyInTheRoom(t *testing.T) {
 		{
 			name: "one operation",
 			ops:  []model.EditOp{{Op: "replace", Find: "Paragraph 18 opens", With: "Paragraph 18 now opens"}},
-			want: renderPaths{beforeRendered: 1},
+			want: renderPaths{beforeFromRoom: 1},
 		},
 		{
 			name: "two operations",
@@ -971,7 +981,7 @@ func TestRenderReuseAColdWriteIsAlreadyInTheRoom(t *testing.T) {
 				{Op: "replace", Find: "Paragraph 18 opens", With: "Paragraph 18 now opens"},
 				{Op: "replace", Find: "Paragraph 19 opens", With: "Paragraph 19 now opens"},
 			},
-			want: renderPaths{beforeRendered: 1, beforeFromWrite: 1},
+			want: renderPaths{beforeFromRoom: 1, beforeFromWrite: 1},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -1052,7 +1062,9 @@ func TestRenderReuseAColdWriteAppendedDuringALoadIsRendered(t *testing.T) {
 	}
 	ledger.publish()
 	sh.check(t)
-	m.expect(t, renderPaths{beforeRendered: 1, noteIncremental: 1})
+	// A cold write takes its starting rendering from loadRendering rather than rendering it
+	// again inside the operation.
+	m.expect(t, renderPaths{beforeFromRoom: 1, noteIncremental: 1})
 	sh.versions(t, write)
 }
 
@@ -1134,9 +1146,9 @@ func TestRenderReuseACommittedWriteKeepsNoRendering(t *testing.T) {
 		applyOps(service, artifactID, reuseAgent, model.EditOp{Op: "replace", Find: "Paragraph 24 opens", With: "Paragraph 24 now opens"}),
 		applyOps(service, artifactID, reuseAgent, model.EditOp{Op: "replace", Find: "Paragraph 25 opens", With: "Paragraph 25 now opens"}),
 	)
-	if write.fork != nil || write.tree != nil || write.updates != nil || write.renderings != nil || write.forkMarkdown != nil {
-		t.Errorf("the committed write kept fork=%t tree=%t updates=%d renderings=%d forkMarkdown=%t",
-			write.fork != nil, write.tree != nil, len(write.updates), len(write.renderings), write.forkMarkdown != nil)
+	if write.private != nil || write.tree != nil || write.updates != nil || write.renderings != nil || write.pointRendering != nil {
+		t.Errorf("the committed write kept private=%t tree=%t updates=%d renderings=%d pointRendering=%t",
+			write.private != nil, write.tree != nil, len(write.updates), len(write.renderings), write.pointRendering != nil)
 	}
 	sh.check(t)
 	m.expect(t, renderPaths{beforeFromRoom: 1, beforeFromWrite: 1, noteReused: 2})
@@ -1174,7 +1186,9 @@ func TestRenderReuseARoomBehindTheHeadRendersThePublish(t *testing.T) {
 		t.Fatal("the write forked the room behind the head, so nothing here is tested")
 	}
 	sh.check(t)
-	m.expect(t, renderPaths{beforeRendered: 1, noteIncremental: 1})
+	// A cold write takes its starting rendering from loadRendering rather than rendering it
+	// again inside the operation.
+	m.expect(t, renderPaths{beforeFromRoom: 1, noteIncremental: 1})
 	sh.versions(t, write)
 }
 

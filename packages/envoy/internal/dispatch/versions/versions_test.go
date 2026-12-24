@@ -811,6 +811,80 @@ func TestInsertWritesTheFormRowInItsOneStatement(t *testing.T) {
 	}
 }
 
+func TestInsertWritesASpliceOfAnEarlierRowsText(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := storetest.Open(t)
+	artifactID := seedDocument(t, db, "SPL", "SPL-1", 1, "spec")
+	first, second := "first 日本語 line\nkept\n", "second 日本語 line\nkept\n"
+	insertWholeVersion(t, db, artifactID, 1, first, 1)
+	insertWholeVersion(t, db, artifactID, 2, second, 1)
+	convertToDelta(t, db, artifactID, 1, second, first)
+	splice := func(number, previous int, at, cut int, with string) (string, []any, error) {
+		return versions.Insert(versions.InsertParams{
+			Columns:       "artifact_id, number, authors",
+			Values:        "$1::uuid, $2::integer, '[]'::jsonb",
+			From:          "artifact_versions previous where previous.artifact_id = $1::uuid and previous.number = $3::integer",
+			Args:          []any{artifactID, number, previous},
+			Splice:        &versions.Splice{Previous: "previous", At: at, Cut: cut, With: with},
+			SchemaVersion: 4,
+		})
+	}
+	for _, row := range []struct {
+		number, previous int
+		at, cut          int
+		with, want       string
+	}{
+		{3, 2, 0, len("second"), "third", "third 日本語 line\nkept\n"},
+		{4, 1, len("first "), len("日本語"), "ελληνικά", "first ελληνικά line\nkept\n"},
+	} {
+		stmt, args, err := splice(row.number, row.previous, row.at, row.cut, row.with)
+		if err != nil {
+			t.Fatalf("version %d: Insert: %v", row.number, err)
+		}
+		tag, err := db.Pool.Exec(ctx, stmt, args...)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("version %d: the splice answered (%v, %v), want one row written", row.number, tag, err)
+		}
+		stored, err := versions.Text(ctx, db.Pool, artifactID, row.number)
+		if err != nil || stored.Text != row.want || stored.File || stored.SchemaVersion != 4 {
+			t.Errorf("version %d reads (%+v, %v), want %q at schema version 4", row.number, stored, err, row.want)
+		}
+		forms := formRowsOf(t, db, artifactID, row.number)
+		if len(forms) != 1 || forms[0].schemaVersion == nil || *forms[0].schemaVersion != 4 || forms[0].textForm != nil || forms[0].delta != nil {
+			t.Errorf("version %d's form rows are %+v, want one with schema version 4 and no delta", row.number, forms)
+		}
+		var size int
+		var hash string
+		if err := db.Pool.QueryRow(ctx, `
+			select `+versions.DocumentSizeOf("v")+`, `+versions.TextSHA256Of("v")+`
+			  from artifact_versions v where v.artifact_id = $1::uuid and v.number = $2
+		`, artifactID, row.number).Scan(&size, &hash); err != nil {
+			t.Fatalf("version %d: read its size and hash: %v", row.number, err)
+		}
+		if sum := sha256.Sum256([]byte(row.want)); size != len(row.want) || hash != fmt.Sprintf("%x", sum) {
+			t.Errorf("version %d measures %d bytes hashing to %s, want those of %q", row.number, size, hash, row.want)
+		}
+	}
+	stmt, args, err := splice(5, 9, 0, 0, "x")
+	if err != nil {
+		t.Fatalf("Insert of a splice of a missing version: %v", err)
+	}
+	if tag, err := db.Pool.Exec(ctx, stmt, args...); err != nil || tag.RowsAffected() != 0 {
+		t.Errorf("a splice of a version the document does not hold answered (%v, %v), want no row written", tag, err)
+	}
+	for name, params := range map[string]versions.InsertParams{
+		"a whole text beside a splice": {Columns: "artifact_id, number, authors", Values: "$1::uuid, 6, '[]'", From: "artifact_versions previous",
+			Args: []any{artifactID}, Markdown: "whole", Splice: &versions.Splice{Previous: "previous"}, SchemaVersion: 1},
+		"a splice with no From": {Columns: "artifact_id, number, authors", Values: "$1::uuid, 6, '[]'",
+			Args: []any{artifactID}, Splice: &versions.Splice{Previous: "previous"}, SchemaVersion: 1},
+	} {
+		if _, _, err := versions.Insert(params); err == nil {
+			t.Errorf("Insert of %s was taken, want it refused", name)
+		}
+	}
+}
+
 func TestAVersionRowReadsItsMarkdownWhateverItsFormRowHolds(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

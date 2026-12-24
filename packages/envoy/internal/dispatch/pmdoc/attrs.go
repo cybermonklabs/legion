@@ -455,6 +455,10 @@ const (
 	rewriteAttrs
 	checkNul
 	matchAttrs
+	// displayAttrEntries appends what mapAttrs puts with its defaults left out, as entries
+	// (Attrs.appendDisplayEntries), so the display tree writes a node's attributes with no map
+	// built for them.
+	displayAttrEntries
 )
 
 type attrVisit struct {
@@ -510,17 +514,20 @@ func visitAttr[T any](v *attrVisit, decl attrDecl, attr *Attr[T], decode func(an
 		}
 		v.found = v.found || attr.state == attrHeld
 	case appendAttrs:
+		entry := attrEntry{name: decl.name, core: true}
 		if v.live && decl.liveNone != nil && attr.state != attrHeld {
 			if _, carried := v.carried[decl.name]; !carried {
-				v.entries = append(v.entries, attrEntry{name: decl.name, value: decl.liveNone, core: true})
+				entry.value = decl.liveNone
+				v.emitEntry(entry)
 				return
 			}
 		}
 		switch attr.state {
 		case attrHeld:
-			v.entries = append(v.entries, attrEntry{name: decl.name, value: attr.value, core: true})
+			entry.value = attr.value
+			v.emitEntry(entry)
 		case attrNull:
-			v.entries = append(v.entries, attrEntry{name: decl.name, core: true})
+			v.emitEntry(entry)
 		}
 	case tokenAttrsOnly:
 		if attr.state == attrHeld {
@@ -543,6 +550,15 @@ func visitAttr[T any](v *attrVisit, decl attrDecl, attr *Attr[T], decode func(an
 		} else if attr.state == attrNull && (!v.omitDefaults || !decl.omit || decl.editorDefault != nil) {
 			putAttr(&v.object, decl.name, nil)
 		}
+	case displayAttrEntries:
+		// mapAttrs' rule with omitDefaults, as the display tree takes it (asMap's display).
+		if attr.state == attrHeld {
+			if !decl.omit || any(attr.value) != decl.editorDefault {
+				v.entries = append(v.entries, displayEntry(decl.name, attr.value))
+			}
+		} else if attr.state == attrNull && (!decl.omit || decl.editorDefault != nil) {
+			v.entries = append(v.entries, attrEntry{name: decl.name})
+		}
 	case fillAttrs:
 		if _, carried := v.carried[decl.name]; !carried && decl.omit && attr.state == attrAbsent {
 			setDecodedAttr(attr, decl.editorDefault, decode)
@@ -557,6 +573,10 @@ func visitAttr[T any](v *attrVisit, decl attrDecl, attr *Attr[T], decode func(an
 			}
 		}
 	}
+}
+
+func (v *attrVisit) emitEntry(entry attrEntry) {
+	v.entries = append(v.entries, entry)
 }
 
 func sameCoreAttrValue[T any](a, b T) bool {
@@ -709,21 +729,23 @@ func recordMarkFields(by string) func(RecordMarkAttrs, attrVisit) (RecordMarkAtt
 }
 
 type attrCodec[I any] struct {
-	decls   []attrDecl
-	byName  map[string]struct{}
-	visit   func(I, attrVisit) (I, attrVisit)
-	accepts func(I) bool
+	decls     []attrDecl
+	byName    map[string]struct{}
+	zeroBoxed I
+	visit     func(I, attrVisit) (I, attrVisit)
+	accepts   func(I) bool
 }
 
 func codec[I, C any](fields func(C, attrVisit) (C, attrVisit), wrap func(C) I) attrCodec[I] {
 	var zero C
+	zeroBoxed := wrap(zero)
 	_, registered := fields(zero, attrVisit{action: registerAttrs})
 	byName := make(map[string]struct{}, len(registered.decls))
 	for _, d := range registered.decls {
 		byName[d.name] = struct{}{}
 	}
 	return attrCodec[I]{
-		decls: registered.decls, byName: byName,
+		decls: registered.decls, byName: byName, zeroBoxed: zeroBoxed,
 		visit: func(value I, v attrVisit) (I, attrVisit) {
 			out, v := fields(attrsOf[C](value), v)
 			if v.action == decodeAttrs || v.action == fillAttrs || v.action == rewriteAttrs && v.found {
@@ -736,6 +758,9 @@ func codec[I, C any](fields func(C, attrVisit) (C, attrVisit), wrap func(C) I) a
 }
 
 func (c attrCodec[I]) decode(raw map[string]any, live, own, node bool) (I, carriedAttrs) {
+	if len(raw) == 0 {
+		return c.zeroBoxed, nil
+	}
 	var zero I
 	core, v := c.visit(zero, attrVisit{action: decodeAttrs, raw: raw, live: live, own: own})
 	for name, value := range raw {
@@ -811,8 +836,43 @@ var nodeAttrCodecs = map[string]attrCodec[CoreAttrs]{
 	"footnote_definition": footnoteCodec, "footnote_reference": footnoteCodec,
 }
 
+var (
+	strongZero       CoreMarkAttrs = StrongAttrs{}
+	strongAsterisks  CoreMarkAttrs = StrongAttrs{Marker: Some("**")}
+	strongUnderscore CoreMarkAttrs = StrongAttrs{Marker: Some("__")}
+	emphasisZero     CoreMarkAttrs = EmphasisAttrs{}
+	emphasisAsterisk CoreMarkAttrs = EmphasisAttrs{Marker: Some("*")}
+	emphasisUnder    CoreMarkAttrs = EmphasisAttrs{Marker: Some("_")}
+)
+
+func wrapStrongAttrs(a StrongAttrs) CoreMarkAttrs {
+	switch a {
+	case StrongAttrs{}:
+		return strongZero
+	case StrongAttrs{Marker: Some("**")}:
+		return strongAsterisks
+	case StrongAttrs{Marker: Some("__")}:
+		return strongUnderscore
+	default:
+		return a
+	}
+}
+
+func wrapEmphasisAttrs(a EmphasisAttrs) CoreMarkAttrs {
+	switch a {
+	case EmphasisAttrs{}:
+		return emphasisZero
+	case EmphasisAttrs{Marker: Some("*")}:
+		return emphasisAsterisk
+	case EmphasisAttrs{Marker: Some("_")}:
+		return emphasisUnder
+	default:
+		return a
+	}
+}
+
 var markAttrCodecs = map[string]attrCodec[CoreMarkAttrs]{
-	"link": markCodec(linkFields), "strong": markCodec(strongFields), "emphasis": markCodec(emphasisFields),
+	"link": markCodec(linkFields), "strong": codec(strongFields, wrapStrongAttrs), "emphasis": codec(emphasisFields, wrapEmphasisAttrs),
 	"proofComment": recordCodec, "proofFlagged": recordCodec, "proofApproved": recordCodec, "dispatchAsk": recordCodec,
 	"proofAuthored": markCodec(recordMarkFields("human:unknown")), "proofSuggestion": markCodec(suggestionFields),
 }
@@ -839,10 +899,17 @@ func carryAll(raw map[string]any, own, node bool) carriedAttrs {
 }
 
 func decodeNodeAttrs(nodeType string, raw map[string]any, live, own bool) Attrs {
-	v, present := raw[BlockIDAttr]
+	id, present := raw[BlockIDAttr]
 	if live {
 		delete(raw, BlockIDAttr)
 	}
+	return decodeNodeAttrsBesideID(nodeType, raw, id, present, live, own)
+}
+
+// decodeNodeAttrsBesideID is decodeNodeAttrs of an element whose block id a read took apart from
+// raw, the rest of its attributes: id, where present says the element holds one. A live raw holds
+// no BlockIDAttr, and is nil for an element holding no other attribute.
+func decodeNodeAttrsBesideID(nodeType string, raw map[string]any, id any, present, live, own bool) Attrs {
 	var out Attrs
 	typ, typed := typedBlock(nodeType)
 	if typed {
@@ -860,13 +927,13 @@ func decodeNodeAttrs(nodeType string, raw map[string]any, live, own bool) Attrs 
 		out.carried = carryAll(raw, own, true)
 	}
 	if present {
-		switch id := v.(type) {
+		switch v := id.(type) {
 		case string:
-			out.BlockID = Some(id)
+			out.BlockID = Some(v)
 		case nil:
 			out.BlockID = Null[string]()
 		default:
-			carry(&out.carried, BlockIDAttr, v, own)
+			carry(&out.carried, BlockIDAttr, id, own)
 		}
 	}
 	return out
@@ -1005,6 +1072,39 @@ func (a Attrs) asMap(typ string, display bool) map[string]any {
 		putAttr(&out, name, value)
 	}
 	return out
+}
+
+// appendDisplayEntries appends to dst, as entries, what asMap(typ, true) puts in the map it
+// builds, in the order it puts them: the block id, the core attributes with their omittable
+// defaults left out, the block values and the carried ones. A later entry of a name stands for an
+// earlier one, as a later put of it overwrites the map's (displayAttrs.entries). The display tree
+// writes these (displayAttrs), so no map is built for a node's attributes to be encoded.
+func (a Attrs) appendDisplayEntries(dst []attrEntry, typ string) []attrEntry {
+	if id, ok := a.BlockID.Get(); ok {
+		dst = append(dst, attrEntry{name: BlockIDAttr, kind: tokenString, text: id})
+	} else if a.BlockID.Present() {
+		dst = append(dst, attrEntry{name: BlockIDAttr})
+	}
+	if c, ok := nodeAttrCodecs[typ]; ok && a.Core != nil {
+		_, v := c.visit(a.Core, attrVisit{action: displayAttrEntries, entries: dst})
+		dst = v.entries
+	}
+	return appendMapEntries(appendMapEntries(dst, a.Block), a.carried)
+}
+
+// displayEntry is a core attribute's entry as the display tree writes it: a string or a number
+// unboxed, as tokenAttrsOnly keeps them, and any other value as it stands.
+func displayEntry[T any](name string, value T) attrEntry {
+	entry := attrEntry{name: name, core: true}
+	switch typed := any(value).(type) {
+	case string:
+		entry.kind, entry.text = tokenString, typed
+	case float64:
+		entry.kind, entry.number = tokenNumber, typed
+	default:
+		entry.value = value
+	}
+	return entry
 }
 
 func (a MarkAttrs) asMap(typ string, display bool) map[string]any {

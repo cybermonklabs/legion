@@ -123,6 +123,48 @@ func inAnswerSpan(spans []pmdoc.AnswerSpan, offset int) bool {
 	return found
 }
 
+func (r *Reader) CollectMentions(scan func(mentions.Resolver) ([]text.Located, bool)) ([]text.Located, bool) {
+	candidates := &issueCandidates{Reader: r}
+	located, ok := scan(candidates)
+	if !ok || len(candidates.keys) == 0 {
+		return located, ok
+	}
+	keys := make([]string, 0, len(candidates.keys))
+	for key := range candidates.keys {
+		keys = append(keys, key)
+	}
+	found, _ := r.Issues(keys)
+	all := true
+	if r.source.issues == nil {
+		r.source.issues = make(map[string]bool, len(keys))
+	}
+	for _, key := range keys {
+		// Cache a failed lookup as unresolved too: a retry here would send a
+		// second issue read inside an already failed transaction.
+		r.source.issues[key] = found[key]
+		all = all && found[key]
+	}
+	if all {
+		return located, true
+	}
+	return scan(r)
+}
+
+type issueCandidates struct {
+	*Reader
+	keys map[string]bool
+}
+
+func (r *issueCandidates) Issues(keys []string) (map[string]bool, error) {
+	if r.keys == nil {
+		r.keys = make(map[string]bool, len(keys))
+	}
+	for _, key := range keys {
+		r.keys[key] = true
+	}
+	return r.keys, nil
+}
+
 func (r *Reader) Issues(keys []string) (map[string]bool, error) {
 	source := r.source
 	unknown := make([]string, 0, len(keys))

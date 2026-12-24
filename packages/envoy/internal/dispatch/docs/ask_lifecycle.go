@@ -115,18 +115,21 @@ func (s *Service) writeDocumentAskStates(
 		return ask, wanted
 	}
 	var writes *issueAskStateWrites
-	err := s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
+	err := s.applyLiveWriting(ctx, artifactID, actor, func(txn *crdt.Transaction, current pmdoc.ValidDocument) (pmdoc.ValidDocument, error) {
 		if current.Node() == nil {
 			s.log().Warn("dispatch: leave the ask blocks of a document outside Proof schema as they are", "artifact", artifactID)
-			return nil
+			return pmdoc.ValidDocument{}, nil
 		}
 		var err error
 		writes, err = readIssueAskStateWrites(ctx, tx, artifactID, owner, current.Node(), given, markUnindexed, twoBuilds)
 		if err != nil || writes.empty() {
-			return err
+			return current, err
 		}
-		_, err = rewriteLive(doc, nil, writes.apply)
-		return err
+		left, err := rewriteInTransaction(txn, writes.apply)
+		if err != nil {
+			return pmdoc.ValidDocument{}, err
+		}
+		return writtenDocument(left)
 	})
 	switch {
 	case err == nil, errors.Is(err, websocket.ErrNoChanges):
@@ -291,7 +294,7 @@ const dropSettledClosedEditSources = `
 		and not exists (select from doc_settlements_pending p where p.artifact_id = kept.artifact_id)`
 
 func (s *Service) followVersion(ctx context.Context, tx pgx.Tx, latest ClosedIssueVersion) error {
-	if err := moveApprovalAsk(ctx, tx, s.events, latest.artifactID, latest.version, latest.stored, nil, latest.mover, nil, true, s.origins); err != nil {
+	if err := moveApprovalAsk(ctx, tx, s.events, latest.artifactID, latest.version, renderedTree{markdown: latest.stored.Text, declared: latest.stored.SchemaVersion}, nil, latest.mover, nil, true, s.origins); err != nil {
 		return err
 	}
 	if err := refuseSecondCarry(ctx, tx, latest.artifactID); err != nil {

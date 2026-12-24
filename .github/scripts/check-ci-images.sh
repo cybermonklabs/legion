@@ -574,10 +574,10 @@ FETCHES_NOTHING = "a CI job runs it, and it fetches nothing"
 
 # Every file outside the reach that may name mirror.gcr.io, and the one ground that admits it.
 # `no CI job runs it`: the devbox live proofs and their libraries, single-node Compose,
-# the walkthrough recorder, documentation, and the legacy-subjects gate
-# (packages/envoy/scripts/legacy-subjects-gate.sh) and its purge driver (legacy-subjects-purge.sh),
-# whose nats-box digest each writes into its Jobs (the deployment's own moveImage pin) is pulled
-# only by the cluster an operator runs the gate against.
+# the walkthrough recorder, the hand-submitted edit-cost measurement Job, documentation,
+# and the legacy-subjects gate (packages/envoy/scripts/legacy-subjects-gate.sh) and its purge
+# driver (legacy-subjects-purge.sh), whose nats-box digest each writes into its Jobs (the
+# deployment's own moveImage pin) is pulled only by the cluster an operator runs the gate against.
 # `a CI job runs it, and it fetches nothing`: a script a CI job runs whose mirror.gcr.io text no
 # job ever hands to a registry — the load test's cluster copy (packages/envoy/loadtest/cluster/),
 # whose cluster.test.sh a test-x86_64 leg runs (//packages/envoy/loadtest:cluster_test) with a
@@ -592,6 +592,7 @@ EXCEPTIONS = {
     "docs/site/media/walkthroughs/legion-operator/record-casts.sh": NO_CI_JOB,
     "docs/solutions/testing/a-docker-run-line-is-proven-from-a-pod-with-no-container-runtime-as-a-two-container-job-whose-client-ships-in-the-image-pr2498.md": NO_CI_JOB,
     "packages/envoy/deploy/compose/single-node.compose.yml": NO_CI_JOB,
+    "packages/envoy/scripts/edit-cost-job/job.tmpl.yaml": NO_CI_JOB,
     "scripts/e2e/burstable-kind.sh": NO_CI_JOB,
     "scripts/e2e/controller-sweep-kind.sh": NO_CI_JOB,
     "scripts/e2e/share-volumes-kind.sh": NO_CI_JOB,

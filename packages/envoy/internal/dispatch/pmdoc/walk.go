@@ -25,24 +25,30 @@ func walk(doc *Node, visit func(n *Node, path []int, pos, end int) bool) {
 	if doc == nil || visit == nil {
 		return
 	}
-	sizes := make([]int, 0, walkedCount(doc))
+	count, depth := walkedDimensions(doc)
+	sizes := make([]int32, 0, count)
 	measure(doc, &sizes)
-	walkNode(doc, nil, 0, sizes, 0, visit)
+	walkNode(doc, make([]int, 0, depth), 0, sizes, 0, visit)
 }
 
-func walkNode(node *Node, path []int, pos int, sizes []int, index int, visit func(n *Node, path []int, pos, end int) bool) (int, bool) {
-	end := pos + sizes[index]
-	if !visit(node, path, pos, end) {
+func walkNode(node *Node, path []int, pos int, sizes []int32, index int, visit func(n *Node, path []int, pos, end int) bool) (int, bool) {
+	end := pos + int(sizes[index])
+	// The root's path is nil.
+	visitedPath := path
+	if len(visitedPath) == 0 {
+		visitedPath = nil
+	}
+	if !visit(node, visitedPath, pos, end) {
 		return 0, false
 	}
 	index++
-	if isOpaqueNodeType(node.Type) {
+	if isOpaqueNode(node) {
 		return index, true
 	}
 
 	childPos := pos + boundaryTokens(node.Type)/2
 	for childIndex, child := range node.Children {
-		size := sizes[index]
+		size := int(sizes[index])
 		var ok bool
 		if index, ok = walkNode(child, append(path, childIndex), childPos, sizes, index, visit); !ok {
 			return 0, false
@@ -56,7 +62,7 @@ func nodeSize(node *Node) int {
 	return measure(node, nil)
 }
 
-func measure(node *Node, sizes *[]int) int {
+func measure(node *Node, sizes *[]int32) int {
 	slot := 0
 	if sizes != nil {
 		slot = len(*sizes)
@@ -65,6 +71,8 @@ func measure(node *Node, sizes *[]int) int {
 	size := 0
 	switch {
 	case node == nil:
+	case node.Unfilled():
+		size = node.standInSize()
 	case isOpaqueNodeType(node.Type):
 		size = opaqueNodeSize(node.Type, node.Text)
 	default:
@@ -74,20 +82,29 @@ func measure(node *Node, sizes *[]int) int {
 		}
 	}
 	if sizes != nil {
-		(*sizes)[slot] = size
+		(*sizes)[slot] = int32(size)
 	}
 	return size
 }
 
-func walkedCount(node *Node) int {
-	count := 1
-	if node == nil || isOpaqueNodeType(node.Type) {
-		return count
+func walkedDimensions(node *Node) (count, depth int) {
+	count = 1
+	if node == nil || isOpaqueNode(node) {
+		return count, 0
 	}
 	for _, child := range node.Children {
-		count += walkedCount(child)
+		children, childDepth := walkedDimensions(child)
+		count += children
+		depth = max(depth, childDepth+1)
 	}
-	return count
+	return count, depth
+}
+
+// isOpaqueNode reports whether node is one walk visits without entering its children: a node of an
+// opaque type, or an unfilled stand-in, which holds none of its block's content and stands for all
+// of it (sparse.go).
+func isOpaqueNode(node *Node) bool {
+	return node.Unfilled() || isOpaqueNodeType(node.Type)
 }
 
 func isOpaqueNodeType(nodeType string) bool {

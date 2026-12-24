@@ -75,7 +75,7 @@ func TestARoomFailsAndRecoversWhenItsLogHoldsAnUnobservedCommit(t *testing.T) {
 	}
 
 	logged := logs.Len()
-	if _, err := alice.Send(typeParagraph(alice.Doc, unobservedText)); err != nil {
+	if _, err := alice.Send(typeParagraph(unobservedText)); err != nil {
 		t.Fatalf("send alice's keystroke: %v", err)
 	}
 	testwait.Receive(t, "the room's drain to deliver alice's keystroke marked unobserved", delivered)
@@ -101,7 +101,7 @@ func TestARoomFailsAndRecoversWhenItsLogHoldsAnUnobservedCommit(t *testing.T) {
 	if granted, err := bob.AwaitAuthentication(t, strconv.Itoa(pmdoc.SchemaVersion())); err != nil || granted != "read-write" {
 		t.Fatalf("bob's browser was granted %q (%v), want read-write", granted, err)
 	}
-	if _, err := bob.Send(typeParagraph(bob.Doc, laterText)); err != nil {
+	if _, err := bob.Send(typeParagraph(laterText)); err != nil {
 		t.Fatalf("send bob's keystroke: %v", err)
 	}
 	testwait.Until(t, "bob's keystroke to be stored", func() (string, bool) {

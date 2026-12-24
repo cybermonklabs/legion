@@ -324,7 +324,7 @@ func TestAMixedFrameKeepsItsValidPartAndLosesOnlyItsRefusedParkedPart(t *testing
 		t.Run(mode, func(t *testing.T) {
 			s, room, a, b, f, logs := openGuardedPageRoom(t, true)
 			validWriter := copyPageDocument(t, f.base, 826)
-			valid := docspeer.Transact(validWriter, typeParagraph(validWriter, "independent valid part"))
+			valid := docspeer.Transact(validWriter, typeParagraph("independent valid part"))
 			mixed, e := mergeUpdates([][]byte{valid, f.update})
 			if e != nil {
 				t.Fatal(e)
@@ -552,6 +552,8 @@ func TestOrdinaryEditsInEveryTypedBlockKindAreStoredAndRelayed(t *testing.T) {
 		"component":   ":::component{#block}\nBody.\n:::\n",
 		"conclusion":  ":::conclusion{#block}\nBody.\n:::\n",
 		"reading":     "::::decision{#decision}\nWe ship.\n\n:::reading{#block}\nBody.\n:::\n::::\n",
+		"component":   ":::component{#block}\nBody.\n:::\n",
+		"conclusion":  ":::conclusion{#block}\nBody.\n:::\n",
 	}
 	for _, typ := range manifest.Types {
 		seed, ok := seeds[typ.Name]

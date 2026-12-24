@@ -4,6 +4,9 @@ import "fmt"
 
 type ValidDocument struct {
 	doc *Node
+	// layout supplies the staged elements of unread top-level stand-ins for transforms over a
+	// sparse document (Layout.ValidateSparseDocument). Whole-tree validation leaves it nil.
+	layout *Layout
 }
 
 func ValidateDocument(doc *Node, operation string) (ValidDocument, error) {

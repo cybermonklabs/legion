@@ -414,6 +414,29 @@ func blockquoteChains(depth, nodes int) *Node {
 	return doc
 }
 
+//nolint:paralleltest // it measures allocations (testing.AllocsPerRun refuses a parallel test).
+func TestPositionedWalkReusesItsPath(t *testing.T) {
+	var baseline float64
+	for _, branches := range []int{100, 10_000} {
+		doc := blockquoteChains(5, branches)
+		allocations := testing.AllocsPerRun(3, func() {
+			visits := 0
+			walk(doc, func(*Node, []int, int, int) bool {
+				visits++
+				return true
+			})
+			if visits != branches {
+				t.Fatalf("the walk visited %d nodes, want %d", visits, branches)
+			}
+		})
+		if branches == 100 {
+			baseline = allocations
+		} else if allocations != baseline {
+			t.Fatalf("the walk allocated %.0f times on 100 branches and %.0f on 10,000, want the same", baseline, allocations)
+		}
+	}
+}
+
 var positionedWalkSink int
 
 func BenchmarkPositionedWalk(b *testing.B) {

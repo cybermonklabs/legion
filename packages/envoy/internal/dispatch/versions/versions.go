@@ -339,7 +339,7 @@ func scanStored(row pgx.Row, extra ...any) (Stored, error) {
 	targets = append(targets, &stored.Number, &text, &stored.File, &stored.SchemaVersion, &stored.RendererVersion)
 	targets = append(targets, extra...)
 	if err := row.Scan(targets...); err != nil {
-		return Stored{}, wrapReadError(err)
+		return Stored{}, WrapReadError(err)
 	}
 	if text != nil {
 		stored.Text = *text
@@ -360,7 +360,7 @@ func scanVersion(row pgx.Row, extra ...any) (Metadata, Stored, error) {
 	return metadata, stored, nil
 }
 
-func wrapReadError(err error) error {
+func WrapReadError(err error) error {
 	if err == nil {
 		return nil
 	}
@@ -425,7 +425,7 @@ func (f Form) Texts(ctx context.Context, q Querier, artifactID string, numbers [
 	}
 	rows, err := q.Query(ctx, query, artifactID, numbers)
 	if err != nil {
-		return nil, wrapReadError(err)
+		return nil, WrapReadError(err)
 	}
 	defer rows.Close()
 	out := make(map[int]Stored, len(numbers))
@@ -437,7 +437,7 @@ func (f Form) Texts(ctx context.Context, q Querier, artifactID string, numbers [
 		out[row.Number] = row
 	}
 	if err := rows.Err(); err != nil {
-		return nil, wrapReadError(err)
+		return nil, WrapReadError(err)
 	}
 	return out, nil
 }
@@ -458,10 +458,58 @@ func Newest(ctx context.Context, q Querier, artifactID string) (metadata Metadat
 	return metadata, stored, docUpdateVersion, nil
 }
 
+type Cut struct {
+	From, Length int
+}
+
+// Byte cuts may split a UTF-8 character, so the SQL slices bytea rather than text.
+func TextCuts(ctx context.Context, q Querier, artifactID string, number int, cuts []Cut) ([][]byte, error) {
+	if len(cuts) == 0 {
+		return nil, nil
+	}
+	froms, lengths := make([]int32, len(cuts)), make([]int32, len(cuts))
+	for at, cut := range cuts {
+		froms[at], lengths[at] = int32(cut.From), int32(cut.Length)
+	}
+	rows, err := q.Query(ctx, `
+		with version as materialized (
+			select convert_to(`+TextOf("v")+`, 'UTF8') as text
+			  from artifact_versions v
+			 where v.artifact_id = $1::uuid and v.number = $2
+		)
+		select substring(version.text from cut.from_byte + 1 for cut.length)
+		  from version, unnest($3::integer[], $4::integer[]) with ordinality as cut(from_byte, length, at)
+		 where version.text is not null
+		 order by cut.at
+	`, artifactID, number, froms, lengths)
+	if err != nil {
+		return nil, WrapReadError(err)
+	}
+	defer rows.Close()
+	out := make([][]byte, 0, len(cuts))
+	for rows.Next() {
+		var cut []byte
+		if err := rows.Scan(&cut); err != nil {
+			return nil, WrapReadError(err)
+		}
+		out = append(out, cut)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, WrapReadError(err)
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	if len(out) != len(cuts) {
+		return nil, fmt.Errorf("versions: version %d of %s answered %d of %d cuts", number, artifactID, len(out), len(cuts))
+	}
+	return out, nil
+}
+
 func Match(ctx context.Context, q Querier, artifactID, text string) (matched, newest *int, err error) {
 	err = q.QueryRow(ctx, MatchStatement, artifactID, text).Scan(&matched, &newest)
 	if err != nil {
-		return nil, nil, wrapReadError(err)
+		return nil, nil, WrapReadError(err)
 	}
 	return matched, newest, nil
 }
@@ -479,6 +527,8 @@ const MatchStatement = `
 		       (select max(number) from artifact_versions where artifact_id = $1)
 	`
 
+// pgx encodes arguments into one growing buffer. Put whole document text last
+// so a later argument does not cause that text to be copied again.
 type InsertParams struct {
 	With          string
 	Columns       string
@@ -487,8 +537,17 @@ type InsertParams struct {
 	Returning     string
 	Args          []any
 	Markdown      string
+	Splice        *Splice
 	SchemaVersion int
 }
+
+type Splice struct {
+	Previous string
+	At, Cut  int
+	With     string
+}
+
+var errSpliceAndMarkdown = errors.New("versions: an insert writes its text either whole (Markdown) or as a splice of a row From binds (Splice), not both")
 
 const (
 	insertedVersion     = "inserted_version"
@@ -499,9 +558,21 @@ func Insert(p InsertParams) (string, []any, error) {
 	if err := CheckSchemaVersion(p.SchemaVersion); err != nil {
 		return "", nil, err
 	}
-	args := slices.Concat(p.Args, []any{p.Markdown, p.SchemaVersion})
-	markdown := ", $" + strconv.Itoa(len(p.Args)+1)
-	schemaVersion := "$" + strconv.Itoa(len(p.Args)+2)
+	schemaVersion := "$" + strconv.Itoa(len(p.Args)+1)
+	var args []any
+	var markdown string
+	if p.Splice == nil {
+		args = slices.Concat(p.Args, []any{p.SchemaVersion, p.Markdown})
+		markdown = ", $" + strconv.Itoa(len(p.Args)+2)
+	} else {
+		if p.Markdown != "" || p.From == "" || p.Splice.Previous == "" {
+			return "", nil, errSpliceAndMarkdown
+		}
+		args = slices.Concat(p.Args, []any{p.SchemaVersion, p.Splice.With, p.Splice.At + 1, p.Splice.Cut})
+		with, at, cut := "$"+strconv.Itoa(len(p.Args)+2), "$"+strconv.Itoa(len(p.Args)+3), "$"+strconv.Itoa(len(p.Args)+4)
+		markdown = ", convert_from(overlay(convert_to(" + TextOf(p.Splice.Previous) + ", 'UTF8') placing convert_to(" + with +
+			"::text, 'UTF8') from " + at + "::integer for " + cut + "::integer), 'UTF8')"
+	}
 
 	var statement strings.Builder
 	if p.With != "" {
@@ -537,4 +608,9 @@ func Insert(p InsertParams) (string, []any, error) {
 	statement.WriteString(p.Returning)
 	statement.WriteString(" from " + insertedVersion)
 	return statement.String(), args, nil
+}
+
+func TextSHA256Of(alias string) string {
+	p := colPrefix(alias)
+	return "artifact_version_text_sha256(" + p + "artifact_id, " + p + "number)"
 }

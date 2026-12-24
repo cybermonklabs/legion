@@ -48,7 +48,7 @@ func minutesDigits(value any) string {
 	return strconv.FormatUint(uint64(n), 10)
 }
 
-func refuseSetMinutes(nodes []*Node, held func() *Node, whole bool) error {
+func refuseSetMinutes(nodes []*Node, held func() *Node, document func() []*Node) error {
 	var kept, written map[typedBlockKey][]*Node
 	var refusal error
 	for _, root := range nodes {
@@ -70,8 +70,8 @@ func refuseSetMinutes(nodes []*Node, held func() *Node, whole bool) error {
 				}
 				if kept == nil {
 					kept = heldTypedBlocks(held)
-					if whole {
-						written = typedBlocksByKey(nodes...)
+					if document != nil {
+						written = typedBlocksByKey(document()...)
 					}
 				}
 				if after, ok := heldMinutesValue(value); !ok || !slices.Contains(heldMinutes(kept, written, node, attribute.Name), after) {

@@ -28,6 +28,24 @@ func (instance *roomInstance) unlistUnstored(class *queuedClass) (dropped bool) 
 	return dropped
 }
 
+func (instance *roomInstance) listParked(class *queuedClass) {
+	instance.unstoredMu.Lock()
+	defer instance.unstoredMu.Unlock()
+	instance.parked = append(instance.parked, class)
+}
+
+func (instance *roomInstance) unlistParked(class *queuedClass) {
+	if instance == nil || class == nil {
+		return
+	}
+	instance.unstoredMu.Lock()
+	defer instance.unstoredMu.Unlock()
+	if index := slices.Index(instance.parked, class); index >= 0 {
+		instance.parked = slices.Delete(instance.parked, index, index+1)
+	}
+	instance.delivery.stored.wake()
+}
+
 func (instance *roomInstance) classifiedThrough(seq uint64) {
 	if instance == nil {
 		return
@@ -41,7 +59,7 @@ func (instance *roomInstance) classifiedThrough(seq uint64) {
 func (instance *roomInstance) unstoredUpdates() []*queuedClass {
 	instance.unstoredMu.Lock()
 	defer instance.unstoredMu.Unlock()
-	return slices.Clone(instance.unstored)
+	return slices.Concat(instance.unstored, instance.parked)
 }
 
 func awaitAppended(ctx context.Context, instance *roomInstance, classes []*queuedClass) (appended bool, err error) {

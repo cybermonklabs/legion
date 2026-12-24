@@ -25,8 +25,12 @@ type roomInstance struct {
 
 	unstoredMu sync.Mutex
 	unstored   []*queuedClass
-	delivery   roomDelivery
-	resyncs    parkedResyncs
+	// parked holds the ordinary parked bytes the drain queued until their append returns, for
+	// the reads that merge a room's unstored updates (unstoredSnapshot, awaitStored) alone:
+	// delivery holds sends behind parked bytes by its own count (parkedQueued, parkedStored).
+	parked   []*queuedClass
+	delivery roomDelivery
+	resyncs  parkedResyncs
 }
 
 type roomLoad struct {
@@ -38,6 +42,9 @@ type roomLoad struct {
 	instance *roomInstance
 	size     int
 	rendered admissionRendering
+	// readForLoadDoc is set where LoadDocument made the load's read and handed ygo no document,
+	// until the LoadDoc ygo calls next takes it and reads nothing again (takeReadForLoadDoc).
+	readForLoadDoc bool
 }
 
 func (s *Service) beginRoomLoad(room string) *roomLoad {
@@ -76,6 +83,23 @@ func (load *roomLoad) takeLoaded() (size int, rendered admissionRendering) {
 	size, rendered = load.size, load.rendered
 	load.rendered = admissionRendering{}
 	return size, rendered
+}
+
+// markReadForLoadDoc records that LoadDocument made this load's read and handed ygo no document.
+func (load *roomLoad) markReadForLoadDoc() {
+	load.mu.Lock()
+	defer load.mu.Unlock()
+	load.readForLoadDoc = true
+}
+
+// takeReadForLoadDoc is whether LoadDocument made this load's read (markReadForLoadDoc), once: the
+// LoadDoc that ygo calls after it takes it.
+func (load *roomLoad) takeReadForLoadDoc() bool {
+	load.mu.Lock()
+	defer load.mu.Unlock()
+	read := load.readForLoadDoc
+	load.readForLoadDoc = false
+	return read
 }
 
 func (s *Service) takeLoadedState(room string) []byte {

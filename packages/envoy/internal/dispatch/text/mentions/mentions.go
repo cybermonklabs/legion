@@ -85,6 +85,21 @@ func Mentions(body string, origins text.Origins, r Resolver) ([]text.Located, er
 	return append(merged, resolved...), nil
 }
 
+// Unresolved candidates can become mentions without their source text changing.
+func CandidateOffsets(body string) []int {
+	spans := text.ReferenceSpans(body)
+	candidates, _, _ := bareCandidates(body, spans)
+	offsets := make([]int, 0, len(spans)+len(candidates))
+	for len(spans) > 0 || len(candidates) > 0 {
+		if len(candidates) == 0 || len(spans) > 0 && spans[0][0] < candidates[0].offset {
+			offsets, spans = append(offsets, spans[0][0]), spans[1:]
+			continue
+		}
+		offsets, candidates = append(offsets, candidates[0].offset), candidates[1:]
+	}
+	return offsets
+}
+
 type bareMention struct {
 	offset int
 	key    string

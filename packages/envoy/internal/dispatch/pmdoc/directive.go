@@ -447,7 +447,7 @@ func paragraphDirectiveReason(lines *gmtext.Segments, source []byte, firstLine i
 	for index := range lines.Len() {
 		segment := lines.At(index)
 		written := bytes.TrimRight(bytes.TrimLeft(segment.Value(source), " \t"), " \t\n")
-		if index > 0 && paragraphTypedOpening.Match(written) {
+		if index > 0 && bytes.HasPrefix(written, []byte(":::")) && paragraphTypedOpening.Match(written) {
 			number := firstLine + bytes.Count(source[:segment.Start], []byte("\n"))
 			return fmt.Sprintf("line %d, %q, continues a paragraph, so it is the paragraph's text rather than a typed block: a typed block opens on a line of its own, indented less than four columns past the lines around it, and inline text holds no block; put it in code to write it as text", number, written), true
 		}
@@ -465,7 +465,7 @@ func paragraphDirectiveReason(lines *gmtext.Segments, source []byte, firstLine i
 
 func browserLineReason(read string) (string, bool) {
 	switch {
-	case read == ":::" || paragraphTypedOpening.MatchString(read):
+	case read == ":::" || strings.HasPrefix(read, ":::") && paragraphTypedOpening.MatchString(read):
 		return "", false
 	case strings.HasPrefix(read, ":::"):
 		return malformedDirectiveReason, true

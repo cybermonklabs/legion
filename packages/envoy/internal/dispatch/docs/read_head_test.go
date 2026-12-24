@@ -2,9 +2,12 @@ package docs
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -271,6 +274,79 @@ func TestAReadOfARoomBehindTheHeadHoldingItsOwnUpdateReadsTheStoreAndThatUpdate(
 		if !strings.Contains(text, want) {
 			t.Fatalf("the reader's read once its append landed = %q, want %q", text, want)
 		}
+	}
+}
+
+func TestAReadOfARoomBehindTheHeadHoldsAParkedEditAPublishReleased(t *testing.T) {
+	t.Parallel()
+	pair := newReadPair(t)
+	ctx := context.Background()
+	const parked = "[the browser's parked words] "
+	const written = "Second, written on the other process."
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var once sync.Once
+	letGo := func() { once.Do(func() { close(release) }) }
+	testcleanup.Add(t, letGo)
+	pair.reader.beforeParkedAppend = func(string) {
+		entered <- struct{}{}
+		<-release
+	}
+	appended := make(chan struct{})
+
+	if err := joinedWrite(pair.reader, func(ctx context.Context) error {
+		if err := pair.reader.JoinWrite(ctx, pair.artifactID); err != nil {
+			return fmt.Errorf("open the transaction's write: %w", err)
+		}
+		write := joinedLiveWrite(ctx, pair.artifactID)
+		if write == nil {
+			t.Fatal("the transaction holds no write to the document")
+		}
+		readPointParkedOnTheWrite(t, pair.reader, pair.artifactID, "The quick brown", write,
+			func(txn *crdt.Transaction, run *crdt.YXmlText) { run.Insert(txn, 1, parked, nil) })
+		go func() {
+			defer close(appended)
+			pair.reader.handOffParked(pair.artifactID)
+			pair.reader.parkedAppends.Wait()
+		}()
+		testwait.Receive(t, "the parked bytes' append to start", entered)
+		return readPointApply(ctx, pair.reader, pair.artifactID,
+			readPointReplaceOp("The quick brown", "The quick "+readPointPredictedInsert+"brown")...)
+	}); err != nil {
+		t.Fatalf("the reader's write beside the parked browser edit: %v", err)
+	}
+	if pending := pair.reader.srv.GetDoc(pair.artifactID).PendingStats(); pending.Items != 0 || pending.DeleteRanges != 0 {
+		t.Fatalf("the room still parks %+v once the write published, so its publish released nothing", pending)
+	}
+	if stored := storedMarkdown(t, pair.database, pair.artifactID); strings.Contains(stored, parked) {
+		t.Fatalf("the stored document = %q holds the parked edit while its append is held, so nothing here is tested", stored)
+	}
+	pair.leaveReaderBehind(t, "the writer's edit", func() {
+		if _, err := joinedApplyOps(pair.writer, pair.artifactID, []model.EditOp{
+			{Op: "replace", Find: "Second.", With: written},
+		}, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil); err != nil {
+			t.Fatalf("edit through the writer: %v", err)
+		}
+	})
+
+	text, err := pair.reader.Text(ctx, pair.artifactID)
+	if err != nil {
+		t.Fatalf("the reader's read while the parked bytes' append is held: %v", err)
+	}
+	for _, want := range []string{parked, written} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("the reader's read while the parked bytes' append is held = %q, want %q: the read is older than neither the room nor the store", text, want)
+		}
+	}
+
+	pair.gate.open()
+	waitFor(t, roomWait(t), "the reader's room to catch up", func() bool {
+		return !roomBehind(t, pair.reader, pair.artifactID)
+	})
+	letGo()
+	testwait.Receive(t, "the parked bytes' append to return", appended)
+	if stored := storedMarkdown(t, pair.database, pair.artifactID); !strings.Contains(stored, parked) {
+		t.Fatalf("the stored document = %q once the parked bytes' append returned, want %q in it", stored, parked)
 	}
 }
 

@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"bytes"
 	"math/bits"
 	"math/rand/v2"
 	"slices"
@@ -114,6 +115,17 @@ func footnoteHash(key string) uint64 {
 }
 
 func KeyFootnoteLabels(labels []string) FootnoteLabelKeys {
+	return keyFootnoteLabels(labels, true)
+}
+
+// keyFootnoteSources is KeyFootnoteLabels of labels as a parse's source bytes spell them
+// (sourceFootnoteLabels): each is keyed as it stands, since those bytes are the call's own
+// spelling, where a decoded label is keyed as the renderer escapes it.
+func keyFootnoteSources(labels []string) FootnoteLabelKeys {
+	return keyFootnoteLabels(labels, false)
+}
+
+func keyFootnoteLabels(labels []string, escape bool) FootnoteLabelKeys {
 	keys := FootnoteLabelKeys{
 		labels: labels,
 		keys:   make([]footnoteKey, 0, len(labels)),
@@ -121,7 +133,10 @@ func KeyFootnoteLabels(labels []string) FootnoteLabelKeys {
 	}
 	var keyer footnoteKeyer
 	for index, label := range labels {
-		key := keyer.key(escapeFootnoteLabel(label))
+		if escape {
+			label = escapeFootnoteLabel(label)
+		}
+		key := keyer.key(label)
 		keys.longest = max(keys.longest, len(key))
 		at := footnoteKeyHash{length: len(key), hash: footnoteHash(key)}
 		last, ok := keys.byHash[at]
@@ -259,7 +274,7 @@ func (keyer *footnoteKeyer) caseKey(label string) string {
 	return keyer.upper.String(keyer.lower.String(label))
 }
 
-func allASCII(value string) bool {
+func allASCII[T string | []byte](value T) bool {
 	for index := range len(value) {
 		if value[index] >= utf8.RuneSelf {
 			return false
@@ -320,12 +335,8 @@ func (footnoteReferenceParser) Parse(parent ast.Node, block gmtext.Reader, pc pa
 		return nil
 	}
 	label := line[start+1 : start+1+closure]
-	definitions := footnoteDefinitionsOf(pc)
 	written := block.Value(gmtext.NewSegment(segment.Start+start+1, segment.Start+start+1+closure))
-	definition, exact := definitions.byLabel[string(written)], true
-	if definition == nil {
-		definition, exact = definitions.byKey[FootnoteLabelKey(string(label))], false
-	}
+	definition, exact := footnoteParseOf(pc).definition(written, label)
 	if definition == nil {
 		return nil
 	}
@@ -345,27 +356,74 @@ func (footnoteReferenceParser) Parse(parent ast.Node, block gmtext.Reader, pc pa
 	return link
 }
 
+type footnoteParse struct {
+	slots       []*footnoteSlot
+	definitions footnoteDefinitions
+}
+
+var footnoteParseKey = parser.NewContextKey()
+
+func footnoteParseOf(pc parser.Context) *footnoteParse {
+	if parse, ok := pc.Get(footnoteParseKey).(*footnoteParse); ok {
+		return parse
+	}
+	parse := &footnoteParse{}
+	pc.Set(footnoteParseKey, parse)
+	return parse
+}
+
 type footnoteDefinitions struct {
+	scanned        int
 	byLabel, byKey map[string]*extensionast.Footnote
 }
 
-var footnoteKeysKey = parser.NewContextKey()
+const footnoteScannedReferences = 4
 
-func footnoteDefinitionsOf(pc parser.Context) footnoteDefinitions {
-	if definitions, ok := pc.Get(footnoteKeysKey).(footnoteDefinitions); ok {
-		return definitions
+func (p *footnoteParse) definition(written, label []byte) (*extensionast.Footnote, bool) {
+	definitions := &p.definitions
+	if definitions.byLabel == nil && definitions.scanned < footnoteScannedReferences && allASCII(label) {
+		definitions.scanned++
+		return p.scan(written, label)
 	}
-	slots, _ := pc.Get(footnoteSlotsKey).([]*footnoteSlot)
-	definitions := footnoteDefinitions{
-		byLabel: make(map[string]*extensionast.Footnote, len(slots)),
-		byKey:   make(map[string]*extensionast.Footnote, len(slots)),
+	if definitions.byLabel == nil {
+		p.keyDefinitions()
 	}
-	for _, slot := range slots {
-		definition, ok := slot.definition.(*extensionast.Footnote)
-		if !ok {
+	if definition := definitions.byLabel[string(written)]; definition != nil {
+		return definition, true
+	}
+	return definitions.byKey[FootnoteLabelKey(string(label))], false
+}
+
+func (p *footnoteParse) scan(written, label []byte) (*extensionast.Footnote, bool) {
+	for _, slot := range p.slots {
+		if definition := listedDefinition(slot); definition != nil && string(definition.Ref) == string(written) {
+			return definition, true
+		}
+	}
+	for _, slot := range p.slots {
+		definition := listedDefinition(slot)
+		if definition == nil {
 			continue
 		}
-		if _, listed := definition.Parent().(*extensionast.FootnoteList); !listed {
+		if allASCII(definition.Ref) {
+			if bytes.EqualFold(definition.Ref, label) {
+				return definition, false
+			}
+		} else if FootnoteLabelKey(string(definition.Ref)) == FootnoteLabelKey(string(label)) {
+			return definition, false
+		}
+	}
+	return nil, false
+}
+
+// keyDefinitions builds the parse's maps of its definitions (footnoteDefinitions).
+func (p *footnoteParse) keyDefinitions() {
+	definitions := &p.definitions
+	definitions.byLabel = make(map[string]*extensionast.Footnote, len(p.slots))
+	definitions.byKey = make(map[string]*extensionast.Footnote, len(p.slots))
+	for _, slot := range p.slots {
+		definition := listedDefinition(slot)
+		if definition == nil {
 			continue
 		}
 		if _, seen := definitions.byLabel[string(definition.Ref)]; !seen {
@@ -376,8 +434,18 @@ func footnoteDefinitionsOf(pc parser.Context) footnoteDefinitions {
 			definitions.byKey[key] = definition
 		}
 	}
-	pc.Set(footnoteKeysKey, definitions)
-	return definitions
+}
+
+// listedDefinition is the definition slot stands for where goldmark listed it, and nil otherwise.
+func listedDefinition(slot *footnoteSlot) *extensionast.Footnote {
+	definition, ok := slot.definition.(*extensionast.Footnote)
+	if !ok {
+		return nil
+	}
+	if _, listed := definition.Parent().(*extensionast.FootnoteList); !listed {
+		return nil
+	}
+	return definition
 }
 
 type footnotes struct{}
@@ -400,10 +468,7 @@ type footnoteSlot struct {
 	definition ast.Node
 }
 
-var (
-	kindFootnoteSlot = ast.NewNodeKind("FootnoteSlot")
-	footnoteSlotsKey = parser.NewContextKey()
-)
+var kindFootnoteSlot = ast.NewNodeKind("FootnoteSlot")
 
 func (s *footnoteSlot) Kind() ast.NodeKind { return kindFootnoteSlot }
 
@@ -412,8 +477,8 @@ func (s *footnoteSlot) Dump(source []byte, level int) { ast.DumpHelper(s, source
 func (p footnoteDefinitionParser) Close(node ast.Node, reader gmtext.Reader, pc parser.Context) {
 	slot := &footnoteSlot{definition: node}
 	node.Parent().InsertBefore(node.Parent(), node, slot)
-	slots, _ := pc.Get(footnoteSlotsKey).([]*footnoteSlot)
-	pc.Set(footnoteSlotsKey, append(slots, slot))
+	parse := footnoteParseOf(pc)
+	parse.slots = append(parse.slots, slot)
 	root := node.Parent()
 	for root.Parent() != nil {
 		root = root.Parent()
@@ -426,7 +491,10 @@ func (p footnoteDefinitionParser) Close(node ast.Node, reader gmtext.Reader, pc 
 }
 
 func definitionsInPlace(root ast.Node, context parser.Context) {
-	slots, _ := context.Get(footnoteSlotsKey).([]*footnoteSlot)
+	var slots []*footnoteSlot
+	if parse, ok := context.Get(footnoteParseKey).(*footnoteParse); ok {
+		slots = parse.slots
+	}
 	for _, slot := range slots {
 		if parent := slot.definition.Parent(); parent != nil {
 			parent.RemoveChild(parent, slot.definition)

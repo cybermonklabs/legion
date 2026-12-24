@@ -168,4 +168,9 @@ func loadedRoomKeepsNoLogBase(t *testing.T, preload bool, idle logBaseIdle) {
 			t.Errorf("the room's own drain handed over a base after %s with no edit, want none: the load drops it", idle)
 		}
 	})
+	if preload {
+		t.Run("head only: the load was handed the document the socket's admission decoded", func(t *testing.T) {
+			requireHandedLoad(t, room)
+		})
+	}
 }

@@ -1,11 +1,16 @@
 package refs
 
-import "context"
+import (
+	"context"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+)
 
 type Pending interface {
 	PendingIssue(key string) bool
 	PendingArtifact(refKey string) (id, ref string, ok bool)
 	PendingMarkdown(artifactID string) (string, bool)
+	PendingQuestionBlocks(artifactID string) ([]pmdoc.QuestionBlock, bool)
 	PendingBlockAsks(artifactID string) []PendingBlockAsk
 	PendingAsk(id string) (PendingBlockAsk, bool)
 }

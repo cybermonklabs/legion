@@ -22,15 +22,18 @@ const RenderStampValues = `(select version from head),
 		(select u.xmin::text from doc_updates u
 			where u.artifact_id = $1 and u.version = (select version from head))`
 
-func renderStampOf(logger *slog.Logger, artifactID string, tree *pmdoc.Node) RenderStamp {
+func renderStampOf(logger *slog.Logger, artifactID string, tree *pmdoc.Node, token string) RenderStamp {
 	if tree == nil {
 		return RenderStamp{}
 	}
-	token, err := nodeToken(tree)
-	if err != nil {
-		logTo(logger).Warn("dispatch: a document version stored no render stamp: its tree has no document token",
-			"artifact", artifactID, "error", err)
-		return RenderStamp{}
+	if token == "" {
+		encoded, err := nodeToken(tree)
+		if err != nil {
+			logTo(logger).Warn("dispatch: a document version stored no render stamp: its tree has no document token",
+				"artifact", artifactID, "error", err)
+			return RenderStamp{}
+		}
+		token = encoded
 	}
 	renderer := pmdoc.RendererVersion
 	return RenderStamp{Token: &token, Renderer: &renderer}
@@ -41,7 +44,7 @@ func (l *Ledger) RenderStampOf(artifactID, markdown string) RenderStamp {
 	if rendered.tree == nil || rendered.markdown != markdown {
 		return RenderStamp{}
 	}
-	return renderStampOf(l.logger(), artifactID, rendered.tree)
+	return renderStampOf(l.logger(), artifactID, rendered.tree, rendered.token)
 }
 
 var storedVersionSQL = `
@@ -62,7 +65,10 @@ func (s *Service) storedText(ctx context.Context, artifactID string) (versions.S
 	if err := s.awaitRoomRecovery(ctx, artifactID); err != nil {
 		return versions.Stored{}, "", false, err
 	}
-	live := s.srv.GetDoc(artifactID)
+	live, err := s.residentRoom(ctx, artifactID)
+	if err != nil {
+		return versions.Stored{}, "", false, err
+	}
 	if live == nil {
 		return versions.Stored{}, "", false, nil
 	}

@@ -502,7 +502,16 @@ func (a BlockAttributeSchema) InMarkdown() bool {
 }
 
 func typedAttributeValues(n *Node, typ BlockTypeSchema) ([]blockwire.BlockAttributeValue, error) {
-	values := make([]blockwire.BlockAttributeValue, 0, len(typ.Attributes))
+	written := 0
+	for _, attribute := range typ.Attributes {
+		if writesTypedAttribute(n, typ, attribute) {
+			written++
+		}
+	}
+	if written == 0 {
+		return nil, nil
+	}
+	values := make([]blockwire.BlockAttributeValue, 0, written)
 	for _, attribute := range typ.Attributes {
 		name, definition := attribute.Name, attribute.BlockAttributeSchema
 		if !definition.InMarkdown() {
@@ -525,10 +534,17 @@ func typedAttributeValues(n *Node, typ BlockTypeSchema) ([]blockwire.BlockAttrib
 		}
 		values = append(values, listed)
 	}
-	if len(values) == 0 {
-		return nil, nil
-	}
 	return values, nil
+}
+
+func writesTypedAttribute(n *Node, typ BlockTypeSchema, attribute BlockAttribute) bool {
+	if !attribute.InMarkdown() {
+		return false
+	}
+	if value, present := n.Attrs.Block[attribute.Name]; present {
+		return !nullReadsAbsent(typ, attribute, value)
+	}
+	return hasWrittenDefault(typ, attribute)
 }
 
 func renderTypedAttributes(n *Node, typ BlockTypeSchema) (string, []blockwire.BlockAttributeValue, error) {

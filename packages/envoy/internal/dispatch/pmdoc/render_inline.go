@@ -181,6 +181,7 @@ func (r *renderer) wwwMayFollow() bool {
 
 func (r *renderer) writeInlineRun(nodes []*Node, prefix string, context inlineContext, spelling runSpelling) (fused bool) {
 	from := r.b.Len()
+	r.cutCarryEscapes(from)
 	r.textFrom = from
 	r.openers = r.openers[:0]
 	r.markRuns = r.markRuns[:0]
@@ -201,6 +202,7 @@ func (r *renderer) writeInlineRun(nodes []*Node, prefix string, context inlineCo
 		return fused
 	}
 	r.b.Truncate(from)
+	r.cutCarryEscapes(from)
 	r.escapedOpeners = escaped
 	r.markRuns = r.markRuns[:0]
 	r.segments.reset(from)
@@ -505,6 +507,7 @@ func (r *renderer) shiftOffsets(after, by int) {
 		r.markRuns[index].end += by
 	}
 	r.segments.shift(after, by)
+	r.shiftCarryEscapes(after, by)
 }
 
 func (r *renderer) refusedByTheBrowserReading(written []byte, lineFrom int, candidate *lineCandidate) bool {
@@ -587,7 +590,7 @@ func (r *renderer) takesCodeLineIndent(rest string) bool {
 	for _, container := range r.scopes {
 		width := len(container.prefix) - from
 		from = len(container.prefix)
-		switch container.node.Type {
+		switch container.node.renderType() {
 		case "blockquote":
 			return taken > 0
 		case "list_item", "footnote_definition":
@@ -689,6 +692,7 @@ func (r *renderer) writeInlineText(node *Node, position *inlinePosition, prefix 
 			r.writeSyntax(numericEntity(char))
 			segmentStart = byteOffset + width
 		} else if escape {
+			r.recordCarryEscape(value, byteOffset, segmentStart, &context)
 			r.writeText(value[segmentStart:byteOffset])
 			r.writeSyntax(textEscape(char, context.tildeBackslash))
 			segmentStart = byteOffset + width
@@ -729,6 +733,7 @@ func markdownLineStart(written []byte, offset int) int {
 
 func (r *renderer) holdLineStart(before string, char rune, position *inlinePosition, prefix string, first, paragraph bool) {
 	r.writeText(before)
+	r.noteCarryListLine(char, position)
 	typed := r.scope().typed
 	r.heldLineStart = &lineCandidate{
 		at:          r.b.Len(),

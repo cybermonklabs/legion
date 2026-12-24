@@ -116,6 +116,24 @@ func TestAttributesCompareAsTheBaseCompares(t *testing.T) {
 			}
 		})
 	}
+	t.Run("nil-and-standin-boundaries", func(t *testing.T) {
+		var nilNode *Node
+		nonNil := &Node{Type: "paragraph", Attrs: Attrs{BlockID: Some("p1")}}
+		if !nilNode.Equal(nil) || !nilNode.EqualWithBlockIDs(nil) || !nilNode.EqualOutsideServerState(nil) {
+			t.Error("nil node must equal nil across Equal, EqualWithBlockIDs and EqualOutsideServerState")
+		}
+		if nilNode.Equal(nonNil) || nonNil.Equal(nilNode) ||
+			nilNode.EqualWithBlockIDs(nonNil) || nonNil.EqualWithBlockIDs(nilNode) ||
+			nilNode.EqualOutsideServerState(nonNil) || nonNil.EqualOutsideServerState(nilNode) {
+			t.Error("nil node must not equal a non-nil node")
+		}
+		s0 := StandIn(0, 5)
+		s0Same := StandIn(0, 5)
+		s1 := StandIn(1, 5)
+		if !s0.Equal(s0Same) || s0.Equal(s1) || s0.Equal(nonNil) || s0.Equal(nilNode) {
+			t.Error("stand-in equality did not match live index and span boundaries")
+		}
+	})
 }
 
 func TestABlockWithAnEmptyIdIsFoundAndOneWithNoneIsNot(t *testing.T) {

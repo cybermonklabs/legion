@@ -493,7 +493,7 @@ func (r *issueRestore) readState(ctx context.Context, settleDecisions bool) erro
 // kept for one release: decisions-step
 func (r *issueRestore) holdDecisionsRoomRemovals(ctx context.Context) error {
 	var live *pmdoc.Node
-	err := r.service.applyLive(ctx, r.decisions.id, DecisionStepActor, func(_ *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
+	err := r.service.applyLive(ctx, r.decisions.id, DecisionStepActor, func(_ *crdt.Transaction, current pmdoc.ValidDocument) error {
 		live = current.Node()
 		return nil
 	})
@@ -587,7 +587,7 @@ func (r *issueRestore) indexHeldVersion(ctx context.Context, document issueDocum
 	}
 	held := written.held
 	published, err := r.service.indexStoredVersion(ctx, r.tx, artifactOwner{IssueKey: &r.issue}, document.id,
-		written.Version.Number, written.Version.CreatedAt, held.markdown, offsetBlocks(held.offsets), held.tree)
+		written.Version.Number, written.Version.CreatedAt, held.markdown, offsetBlocks(held.offsets), held.tree, held.tree)
 	if err != nil {
 		return fmt.Errorf("index version %d of %s: %w", written.Version.Number, document.address, err)
 	}
