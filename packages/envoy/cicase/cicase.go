@@ -12,6 +12,7 @@ func Ended(ciCase string) bool {
 		slices.Contains(contracts.CheckCICasesTestReport, ciCase)
 }
 
+// NotEnded includes ambiguous runs: those that cannot establish one outcome.
 func NotEnded(ciCase string) bool {
 	return slices.Contains(contracts.CheckCICasesNotEnded, ciCase)
 }

@@ -22,6 +22,7 @@ import (
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -71,7 +72,7 @@ func outageIssueProjects(value string) ([]string, error) {
 
 func collectBootFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	var err error
-	boot.VerdictAppID, err = verdictAppID(env, problems.logger)
+	boot.VerdictAppID, err = verdictAppID(env)
 	problems.invalid("DISPATCH_VERDICT_APP_ID", err)
 	boot.RedeliveryHook, err = redeliveryHook(env)
 	problems.invalid("DISPATCH_REDELIVERY_HOOK", err)
@@ -108,6 +109,12 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		err = mergeBotStacksWithoutRepos(env)
 	}
 	problems.invalid("DISPATCH_MERGE_BOT_STACKS", err)
+	if mergeWindowReposValid {
+		boot.MergeWindowCIGate, err = mergeWindowCIGate(env, boot.MergeWindowRepos)
+	} else {
+		err = mergeWindowCIGateWithoutRepos(env)
+	}
+	problems.invalid("DISPATCH_MERGE_WINDOW_CI_GATE", err)
 	boot.MergeBotBroker = mergeBotBroker(env, boot.TestHooksEnabled, problems)
 	boot.MergeGroupCancels, err = mergeGroupCancels(env, boot.NATSDisabled)
 	problems.invalid("DISPATCH_MERGE_GROUP_CANCELS", err)
@@ -200,9 +207,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	boot.OIDCIssuers, err = oidc.ParseNamedIssuers("DISPATCH_OIDC_ISSUER", issuers)
 	problems.invalid("DISPATCH_OIDC_ISSUER", err)
 	boot.OIDCAudience = audience
-	// The readers' and the access accounts' issuer names are judged against the issuers, so a
-	// refused or missing issuer setting withholds that judgment, and only an entry with no subject
-	// is named beside it.
+	// A missing or invalid issuer must not mask a list entry with no subject.
 	issuersJudged := err == nil && !issuerRequired
 	readers := strings.Fields(env.get("DISPATCH_PROJECT_REPOSITORY_READERS"))
 	if issuersJudged {
@@ -211,6 +216,13 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		err = serviceSubjectShapes("DISPATCH_PROJECT_REPOSITORY_READERS", readers)
 	}
 	problems.invalid("DISPATCH_PROJECT_REPOSITORY_READERS", err)
+	consumers := strings.Fields(env.get("DISPATCH_SESSION_MOVE_CONSUMERS"))
+	if issuersJudged {
+		boot.SessionMoveConsumers, err = serviceSubjects("DISPATCH_SESSION_MOVE_CONSUMERS", consumers, boot.OIDCIssuers)
+	} else {
+		err = serviceSubjectShapes("DISPATCH_SESSION_MOVE_CONSUMERS", consumers)
+	}
+	problems.invalid("DISPATCH_SESSION_MOVE_CONSUMERS", err)
 	var accessAccounts []string
 	for entry := range strings.SplitSeq(env.get("DISPATCH_ACCESS_ACCOUNTS"), ",") {
 		if subject := strings.TrimSpace(entry); subject != "" {
@@ -297,7 +309,48 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		problems.add("DISPATCH_TEST_RUM_INTAKE_ORIGIN", class, err)
 	}
 	boot.ClickHouse = clickHouseConfig(env, problems)
+	boot.PodView = podViewConfig(env, problems)
 	return boot
+}
+
+var podViewSettings = map[string]string{
+	"Project":    podViewProjectSetting,
+	"Locations":  podViewLocationsSetting,
+	"Evictions":  podViewEvictionsSetting,
+	"OOMKills":   podViewOOMKillsSetting,
+	"DiskVolume": podViewDiskVolumeSetting,
+	"SpendTable": podViewSpendTableSetting,
+	"CallsTable": podViewCallsTableSetting,
+}
+
+func podViewConfig(env settingValues, problems *settingProblems) podview.Config {
+	config := podview.Config{
+		Project:    strings.TrimSpace(env.get(podViewProjectSetting)),
+		OOMKills:   strings.TrimSpace(env.get(podViewOOMKillsSetting)),
+		DiskVolume: strings.TrimSpace(env.get(podViewDiskVolumeSetting)),
+		SpendTable: strings.TrimSpace(env.get(podViewSpendTableSetting)),
+		CallsTable: strings.TrimSpace(env.get(podViewCallsTableSetting)),
+	}
+	for name := range strings.SplitSeq(env.get(podViewEvictionsSetting), ",") {
+		if name = strings.TrimSpace(name); name != "" {
+			config.Evictions = append(config.Evictions, name)
+		}
+	}
+	for entry := range strings.SplitSeq(env.get(podViewLocationsSetting), ",") {
+		if entry = strings.TrimSpace(entry); entry != "" {
+			cluster, namespace, _ := strings.Cut(entry, "/")
+			config.Locations = append(config.Locations, podview.Location{Cluster: cluster, Namespace: namespace})
+		}
+	}
+	refusals := config.Refusals()
+	for _, refusal := range refusals {
+		name := podViewSettings[refusal.Field]
+		problems.invalid(name, fmt.Errorf("%s: %w", name, refusal.Err))
+	}
+	if len(refusals) > 0 {
+		return podview.Config{}
+	}
+	return config
 }
 
 // clickHouseConfig is the DISPATCH_CLICKHOUSE_* settings as the boot takes them: none set, no

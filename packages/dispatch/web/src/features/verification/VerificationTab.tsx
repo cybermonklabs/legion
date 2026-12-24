@@ -62,7 +62,7 @@ const REASON_WORDS: Record<
 > = {
   no_pull_request_on_branches: () => NO_PULL_REQUEST_ON_BRANCHES_REASON,
   no_pull_request_or_branch: () => "This issue holds no pull request and no branch.",
-  not_merged: () => "The work has no merge that Dispatch knows.",
+  not_merged: () => "Dispatch knows of no merge into a default branch.",
   read_failed: (repo) =>
     repo === undefined
       ? "A read Dispatch made did not answer."

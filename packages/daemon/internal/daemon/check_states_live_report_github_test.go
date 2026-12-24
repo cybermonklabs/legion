@@ -6,7 +6,6 @@ import "fmt"
 
 const (
 	statesMakerReportIdentity = "report-identity"
-	statesReportRepoID        = 4843
 	statesReportRepositoryAPI = "/repos/" + liveRepo
 )
 

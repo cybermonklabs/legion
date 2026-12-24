@@ -55,6 +55,9 @@
     "ref": {
       "type": "string"
     },
+    "repo": {
+      "type": "string"
+    },
     "report": {
       "$ref": "#/components/schemas/CheckReport"
     },

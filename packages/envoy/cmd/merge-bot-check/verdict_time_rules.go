@@ -205,7 +205,16 @@ func requiredChecks(rules []branchRule) requiredSet {
 }
 
 func (required requiredSet) holds(run verdictCheckRun) bool {
-	return !mergewindow.IsMergeOutputCheck(run.Name) && slices.ContainsFunc(required, func(check requiredCheck) bool {
-		return check.Context == run.Name && (check.IntegrationID == nil || *check.IntegrationID == run.App.ID)
-	})
+	var pins []int64
+	in := false
+	for _, check := range required {
+		if check.Context != run.Name {
+			continue
+		}
+		if check.IntegrationID != nil {
+			pins = append(pins, *check.IntegrationID)
+		}
+		in = in || check.IntegrationID == nil || *check.IntegrationID == run.App.ID
+	}
+	return in && !mergewindow.IsMergeOutputRun(run.Name, run.App.ID, pins)
 }

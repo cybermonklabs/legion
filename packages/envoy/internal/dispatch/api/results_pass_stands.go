@@ -122,11 +122,19 @@ func namedCommitStands(check displaymodel.CheckBlock, compared comparison, basis
 	return stands
 }
 
-const passStandsReasonSnapshotUndecided = "snapshot_undecided"
+const (
+	passStandsReasonRecordUndecided   = "record_undecided"
+	passStandsReasonSnapshotUndecided = "snapshot_undecided"
+)
 
 func unreadReason(ci *model.CheckCI) string {
-	if ci != nil && ci.Case == ciCaseSnapshotUndecided {
-		return passStandsReasonSnapshotUndecided
+	if ci != nil {
+		switch ci.Case {
+		case ciCaseRecordUndecided:
+			return passStandsReasonRecordUndecided
+		case ciCaseSnapshotUndecided:
+			return passStandsReasonSnapshotUndecided
+		}
 	}
 	return model.PassStandsReasonReadFailed
 }

@@ -30,15 +30,16 @@ import (
 )
 
 type tourStep struct {
-	Method           string
-	Pattern          string
-	Name             string
-	Setup            func(t *testing.T, tour *routeTour) tourRequest
-	Status           int
-	Missing          []tourMissing
-	NoCredential     apicode.Code
-	UndeclaredMember apicode.Code
-	ReplayMoves      []string
+	Method            string
+	Pattern           string
+	Name              string
+	Setup             func(t *testing.T, tour *routeTour) tourRequest
+	Status            int
+	Missing           []tourMissing
+	NoCredential      apicode.Code
+	UndeclaredMember  apicode.Code
+	ReplayMoves       []string
+	RefusesUndeclared bool
 }
 
 type tourRequest struct {
@@ -209,6 +210,19 @@ func TestV2RouteTour(t *testing.T) {
 					body = map[string]any{}
 				}
 				request.Body = withUndeclaredMember(t, body)
+				if step.RefusesUndeclared {
+					awaitBackgroundWrites(t, tour.served)
+					before := databaseFingerprint(t, tour.database)
+					response := tour.send(t, route, request, "")
+					if code, text := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "INVALID_JSON" ||
+						!strings.Contains(text, "zz_undeclared") {
+						t.Fatalf("with a member the route does not declare: answered %d %s, want 400 INVALID_JSON naming zz_undeclared",
+							response.Code, response.Body.String())
+					}
+					awaitBackgroundWrites(t, tour.served)
+					assertUnchanged(t, step.name()+" with an undeclared member", before, databaseFingerprint(t, tour.database))
+					return
+				}
 				response := tour.send(t, route, request, "")
 				if want := step.UndeclaredMember; !want.IsZero() {
 					if code, _ := refusalOf(t, response); response.Code != want.Status() || code != want.Name() {

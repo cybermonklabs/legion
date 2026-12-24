@@ -101,6 +101,11 @@ var (
 	HistoryUnavailable    = Condition{"agent history relay unavailable"}
 )
 
+var (
+	PodViewNotConfigured = Condition{"pod view project configured without pod locations"}
+	PodSeriesUnreadable  = Condition{"pods' series unreadable in Cloud Monitoring"}
+)
+
 // The conditions of what the object a request's path names is, where the route serves another.
 var (
 	// DocumentOfIssue is an issue's document on a route of a project document's comments, asks,
@@ -150,6 +155,14 @@ var (
 	ProjectDocumentRemoved = Condition{"removal of a project document"}
 	// RestoreWithheld is a restore of a document, which this Dispatch refuses.
 	RestoreWithheld = Condition{"restore withheld"}
+	// EarlierPageWrite is a write of document text from an earlier page, one that names its build
+	// and not the document-delete capability, to a document whose count of deletes is above 0: the
+	// page cannot see the delete, so its text can predate it.
+	EarlierPageWrite = Condition{"earlier page's text to a deleted document"}
+	// DeletedSinceRead is a write of a document's content made at a count of deletes other than
+	// the document's, from a caller that is no earlier page: the document was deleted after the
+	// caller read it, so the write can carry text the delete took away.
+	DeletedSinceRead = Condition{"document deleted since its read"}
 	// NoSettledVersion is a review or an approval request of a document that has no settled
 	// version yet.
 	NoSettledVersion = Condition{"no settled version"}
@@ -377,6 +390,13 @@ var (
 	// CommentBodyMoved is a PUT of a comment's body whose If-Match names no ETag of the body the
 	// comment holds now: another save, or an index of its blocks, changed it after the editor read it.
 	CommentBodyMoved = Condition{"comment body moved"}
+	// TransactionPastBound is a write whose transaction was stopped at the bound of one server
+	// transaction before its COMMIT, waiting on a lock another writer held or on its own
+	// statements, so it rolled back and wrote nothing.
+	TransactionPastBound = Condition{"transaction past its bound"}
+	// CommitPastBound is a write whose bound of one server transaction ended while its COMMIT ran,
+	// so it may stand.
+	CommitPastBound = Condition{"commit past its bound"}
 )
 
 // The conditions of what a request names that nothing holds, or that names more than one thing.
@@ -553,9 +573,9 @@ var (
 	ResultInputInvalid     = Condition{"result input invalid"}
 	ResultCountsContradict = Condition{"result counts contradict its verdict"}
 	ResultOfCICheck        = Condition{"result of a check CI proves"}
-	// ResultPassWithoutNegativeControl is a pass of a before_merge check whose negative_control is
-	// absent, empty or whitespace alone.
-	ResultPassWithoutNegativeControl = Condition{"pass of a before_merge check with no negative control"}
+	// ResultPassWithoutNegativeControl is a before_merge pass whose negative_control
+	// is absent, empty or whitespace alone.
+	ResultPassWithoutNegativeControl = Condition{"pass with no negative control"}
 	CheckReworded                    = Condition{"check reworded while its result was written"}
 	ResultRetractedBefore            = Condition{"result retracted before"}
 	RetractionByOther                = Condition{"retraction by a caller the result is not open to"}
@@ -709,12 +729,8 @@ var (
 	GitHubAppKeyMissing = Condition{"github app key missing"}
 	// ForwardMergeQueryInvalid is a forward read without a branch or two immutable commits.
 	ForwardMergeQueryInvalid = Condition{"forward merge query invalid"}
-	// CIVerificationQueryInvalid is a CI verification read whose query names no issue key, no
-	// GitHub repository, no positive pull-request number or no whole commit id (commitid.Valid).
 	CIVerificationQueryInvalid = Condition{"ci verification query invalid"}
-	// CIVerificationNotFound is a CI verification read of an issue the caller cannot see, of an
-	// issue whose effective repository is another one, or of a head the CI bucket holds no record of.
-	CIVerificationNotFound = Condition{"ci verification context or head not found"}
+	CIVerificationNotFound     = Condition{"ci verification context or head not found"}
 	// BrokerUnreachable is a credential route's call the secrets broker did not answer.
 	BrokerUnreachable = Condition{"secrets broker unreachable"}
 	// ServiceAccountTokenUnreadable is a credential route's call that stopped at Dispatch's own
@@ -752,6 +768,7 @@ var (
 	BrokerCodeMismatch             = Condition{"CODE_MISMATCH relayed from the secrets broker"}
 	BrokerCodeRequired             = Condition{"CODE_REQUIRED relayed from the secrets broker"}
 	BrokerCredentialIDInput        = Condition{"CREDENTIAL_ID_INPUT relayed from the secrets broker"}
+	BrokerDatabaseUnavailable      = Condition{"DATABASE_UNAVAILABLE relayed from the secrets broker"}
 	BrokerDecideOnBrokerPage       = Condition{"DECIDE_ON_BROKER_PAGE relayed from the secrets broker"}
 	BrokerDispatchSigninOff        = Condition{"DISPATCH_SIGNIN_OFF relayed from the secrets broker"}
 	BrokerGrantIDInput             = Condition{"GRANT_ID_INPUT relayed from the secrets broker"}
@@ -900,9 +917,27 @@ var (
 	CallerProvesNoService = Condition{"caller proves no service"}
 	// CallerReadsNoProjectRepositories is a read of a project's repositories by an authenticated
 	// caller that is no listed reader: GET /api/v2/access/projects/{key}/repositories. The handler
-	// decides it from the caller it resolves, by the api package's readsProjectRepositories, before
-	// it reads anything.
+	// checks the resolved caller with listsServiceAccount before reading anything.
 	CallerReadsNoProjectRepositories = Condition{"caller reads no project repositories"}
+	// CallerConsumesNoSessionMoves is a move assignment or consume by an authenticated caller
+	// that is not a listed session watch.
+	CallerConsumesNoSessionMoves = Condition{"caller consumes no session moves"}
+	// SessionMoveUnheld is a consume with neither a live reservation nor an assignment for the Sandbox.
+	SessionMoveUnheld = Condition{"no live session move or assignment names the Sandbox"}
+	// SessionMoveSandboxHeld is an assignment for a Sandbox already reserved or assigned elsewhere.
+	SessionMoveSandboxHeld = Condition{"the Sandbox is already reserved or assigned"}
+	// SessionMoveOwnerConflict is a move that does not match a recorded owner.
+	SessionMoveOwnerConflict = Condition{"the move does not match the session's recorded owner"}
+	// SessionMoveSessionMismatch is a consume that expects a different session than the reservation names.
+	SessionMoveSessionMismatch = Condition{"the expected session id does not match the reservation"}
+	// SessionMoveRegistrationNonPerson is an authenticated registration whose principal is a service.
+	SessionMoveRegistrationNonPerson = Condition{"the authenticated registration names a service principal"}
+	// SessionMoveRegistrationUnsupported is an authenticated registration that is neither person nor service.
+	SessionMoveRegistrationUnsupported = Condition{"the authenticated registration uses an unsupported principal type"}
+	// SessionMoveRegistrationUnavailable is a first assignment whose Envoy owner cannot yet be confirmed.
+	SessionMoveRegistrationUnavailable = Condition{"Dispatch could not confirm the session's Envoy registration owner"}
+	// SessionMoveStale is a report or retry superseded by a more recent assignment.
+	SessionMoveStale = Condition{"the current assignment supersedes the report, reservation, or retry"}
 	// AdmissionBlocksScoped is the list of every project's admission blocks under a project scope.
 	AdmissionBlocksScoped = Condition{"admission blocks requested under a project scope"}
 )
@@ -958,6 +993,16 @@ var (
 	// Dispatch that runs without its test hooks or that lists no test model of that name
 	// (DISPATCH_TEST_MODELS).
 	TestModelUnserved = Condition{"test model not served"}
+)
+
+// The conditions of a person's Rewrite.
+var (
+	// RewriteInstructionsOverBound is a Rewrite whose instructions hold more characters than their
+	// bound, counted as code points once the white space at both ends is trimmed.
+	RewriteInstructionsOverBound = Condition{"rewrite instructions over their bound"}
+	// RewriteBodyGiven is a Rewrite with no instructions, POST /asks/{id}/rewrites, sent a body that
+	// holds anything: the route takes none.
+	RewriteBodyGiven = Condition{"rewrite body given"}
 )
 
 // The conditions of a person's Define and of the words a person asked about.

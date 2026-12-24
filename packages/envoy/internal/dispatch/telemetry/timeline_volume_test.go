@@ -52,6 +52,7 @@ FROM numbers(33)`); err != nil {
 	t.Run("IssueRoots", func(t *testing.T) {
 		const at = "2026-12-19 09:00:00"
 		const issues = "P1-%"
+		refreshTreeFacts(t, store)
 		if got := timelineRows(t, store, rootsQuery("issue_roots", "P1-9900", at)); got != "P1\tP1-9900\tCH-9901\tCH-9932\t32" {
 			t.Errorf("the 32-link tree on the volume store: got %q", got)
 		}
@@ -60,9 +61,31 @@ FROM numbers(33)`); err != nil {
 		if rows != "1251" {
 			t.Fatalf("issue_roots(%s) returned %s rows, want 1251", issues, rows)
 		}
-		for _, pattern := range []string{"TL-1", issues} {
-			read := timedRead(t, store, telemetrytest.DispatchReader, rootsQuery("issue_roots", pattern, at))
-			t.Logf("events.issue_roots(%s): median %d ms, %d rows and %d bytes read", pattern, read.median, read.rows, read.bytes)
+		dispatchRow(t, store, liveEvents, 9899999, "project.created", "P1", "", "2026-12-15 09:00:00", `{"visibility":"public"}`)
+		for _, bar := range []struct {
+			login       telemetry.Login
+			query       string
+			rows        string
+			boundMillis int
+		}{
+			{telemetrytest.DispatchReader, rootsQuery("issue_roots", "P1-1000", at), "1", 100},
+			{telemetrytest.DispatchReader, rootsQuery("issue_roots", issues, at), "1251", 1000},
+			{telemetrytest.Reader, rootsQuery("issue_roots_public", "P1-1000", at), "1", 100},
+			{telemetrytest.Reader, rootsQuery("issue_roots_public", issues, at), "1251", 1000},
+			{telemetrytest.DispatchReader, "SELECT * FROM events.first_starts WHERE project = 'P1' AND issue_key = 'P1-1000'", "1", 100},
+			{telemetrytest.DispatchReader, "SELECT * FROM events.first_starts WHERE project = 'P1'", "1250", 1000},
+			{telemetrytest.Reader, "SELECT * FROM events.first_starts_public WHERE project = 'P1' AND issue_key = 'P1-1000'", "1", 100},
+			{telemetrytest.Reader, "SELECT * FROM events.first_starts_public WHERE project = 'P1'", "1250", 1000},
+		} {
+			if got := store.Query(t, bar.login, "SELECT count() FROM ("+bar.query+")"); got != bar.rows {
+				t.Errorf("%s as %s: %s rows, want %s", bar.query, bar.login.User, got, bar.rows)
+				continue
+			}
+			read := timedRead(t, store, bar.login, bar.query)
+			t.Logf("%s as %s: median %d ms, %d rows and %d bytes read", bar.query, bar.login.User, read.median, read.rows, read.bytes)
+			if read.median >= bar.boundMillis {
+				t.Errorf("%s as %s: median %d ms, want under %d ms", bar.query, bar.login.User, read.median, bar.boundMillis)
+			}
 		}
 	})
 	const batchSize = 2000

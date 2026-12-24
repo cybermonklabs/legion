@@ -106,6 +106,13 @@ function uploadPreflight(url: RequestInfo | URL, init?: RequestInit): Response |
   return undefined;
 }
 
+function editTextRead(url: RequestInfo | URL): Response | undefined {
+  const { pathname } = new URL(String(url));
+  return /^\/api\/v1\/artifacts\/[^/]+\/text$/.test(pathname)
+    ? response({ markdown: "", version: 1, token: "sha256:live" })
+    : undefined;
+}
+
 let writeClock = 0;
 const writeRetry: DispatchWriteRetry = {
   ...DISPATCH_WRITE_RETRY,
@@ -3031,7 +3038,7 @@ describe("executeDispatchTool", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("a claim reads by the holder's live title and says when its session is not running, or when nobody can tell", async () => {
+  test("a claim uses the live title of a listed holder but cannot judge an unlisted holder", async () => {
     const agentCalls: string[] = [];
     let registryAnswers = true;
     const claimOf = (id: string, stamped: string) => ({
@@ -3039,7 +3046,7 @@ describe("executeDispatchTool", () => {
       at: "2026-09-24T06:00:00Z",
     });
     const serve =
-      (claim: unknown) =>
+      (claim: unknown, holderState?: "gone") =>
       async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
         if (target.pathname === "/api/v1/agents") {
@@ -3060,6 +3067,7 @@ describe("executeDispatchTool", () => {
             priority: null,
             assignee: null,
             claim,
+            holder_state: holderState,
             components: {
               mode: "inherit",
               ids: [],
@@ -3088,7 +3096,7 @@ describe("executeDispatchTool", () => {
         }
         throw new Error(`unexpected request: ${target.pathname}`);
       };
-    const read = (claim: unknown) =>
+    const read = (claim: unknown, holderState?: "gone") =>
       executeDispatchTool({
         tool: "dispatch_read",
         args: { issue: "DSP-1" },
@@ -3097,7 +3105,7 @@ describe("executeDispatchTool", () => {
         config,
         env: {},
         exec: repoExec("owner/repo"),
-        fetchImpl: serve(claim) as typeof fetch,
+        fetchImpl: serve(claim, holderState) as typeof fetch,
       });
 
     const claimed = await read(claimOf("session-one", "Stamped title"));
@@ -3105,11 +3113,18 @@ describe("executeDispatchTool", () => {
     expect(claimed.text).not.toContain("Stamped title");
     expect(agentCalls).toEqual(["/api/v1/agents"]);
 
-    const unlisted = await read(claimOf("session-gone", "Stamped title"));
+    const unlisted = await read(claimOf("session-hidden", "Stamped title"));
     expect(unlisted.text).toContain(
+      "Claimed by: Stamped title since 2026-09-24T06:00:00Z · liveness unknown\n"
+    );
+    expect(unlisted.text).not.toContain("not running");
+    expect(agentCalls).toHaveLength(2);
+
+    const stopped = await read(claimOf("session-hidden", "Stamped title"), "gone");
+    expect(stopped.text).toContain(
       "Claimed by: Stamped title since 2026-09-24T06:00:00Z · not running\n"
     );
-    expect(agentCalls).toHaveLength(2);
+    expect(agentCalls).toHaveLength(3);
 
     registryAnswers = false;
     const blind = await read(claimOf("session-one", "Stamped title"));
@@ -3117,13 +3132,13 @@ describe("executeDispatchTool", () => {
       "Claimed by: Stamped title since 2026-09-24T06:00:00Z · liveness unknown\n"
     );
     expect(blind.text).not.toContain("not running");
-    expect(agentCalls).toHaveLength(3);
+    expect(agentCalls).toHaveLength(4);
 
     const unclaimed = await read(null);
     expect(unclaimed.text).toContain("Claimed by: nobody");
     const human = await read({ actor: { kind: "user", id: "alice" }, at: "2026-09-24T06:00:00Z" });
     expect(human.text).toContain("Claimed by: alice since 2026-09-24T06:00:00Z\n");
-    expect(agentCalls).toHaveLength(3);
+    expect(agentCalls).toHaveLength(4);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -11736,6 +11751,8 @@ describe("executeDispatchTool", () => {
               : asks
           );
         }
+        const textRead = editTextRead(url);
+        if (textRead !== undefined) return textRead;
         if (target.pathname === "/api/v1/artifacts/artifact-42/edits") {
           edits.push(JSON.parse(init?.body as string).ops);
           return response({ applied: ops.length, version: { number: 5 }, token: "sha256:t" });
@@ -12862,6 +12879,8 @@ describe("executeDispatchTool", () => {
   test("renders a no-new-version document edit and forwards its summary and precondition", async () => {
     const requests: Array<{ url: string; init: RequestInit }> = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const textRead = editTextRead(url);
+      if (textRead !== undefined) return textRead;
       const request = { url: String(url), init: init ?? {} };
       requests.push(request);
       const path = new URL(request.url).pathname;
@@ -12917,6 +12936,8 @@ describe("executeDispatchTool", () => {
   test("edits the issue's primary document when no artifact names another", async () => {
     const requests: Array<{ url: string; init: RequestInit }> = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const textRead = editTextRead(url);
+      if (textRead !== undefined) return textRead;
       const request = { url: String(url), init: init ?? {} };
       requests.push(request);
       const path = new URL(request.url).pathname;
@@ -12958,6 +12979,8 @@ describe("executeDispatchTool", () => {
   // If this test fails because it is brittle, delete it.
   test("says nothing changed and names the operations that changed nothing", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+      const textRead = editTextRead(url);
+      if (textRead !== undefined) return textRead;
       const path = new URL(String(url)).pathname;
       if (path === "/api/v1/issues/DSP-42") {
         return response({
@@ -13014,6 +13037,8 @@ describe("executeDispatchTool", () => {
   // If this test fails because it is brittle, delete it.
   test("prints the ask block's check under the Applied line and the markdown it wrote under that", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+      const textRead = editTextRead(url);
+      if (textRead !== undefined) return textRead;
       const path = new URL(String(url)).pathname;
       if (path === "/api/v1/issues/DSP-42") {
         return response({
@@ -13073,6 +13098,8 @@ describe("executeDispatchTool", () => {
   // If this test fails because it is brittle, delete it.
   test("prints a Block guard line naming the typed blocks a guarded edit rewrote in place that its guard did not name", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+      const textRead = editTextRead(url);
+      if (textRead !== undefined) return textRead;
       const path = new URL(String(url)).pathname;
       if (path === "/api/v1/issues/DSP-42") {
         return response({
@@ -13137,6 +13164,8 @@ describe("executeDispatchTool", () => {
   // If this test fails because it is brittle, delete it.
   test("prints a Block guard line naming each block a refused guarded edit would remove with its token, the advice once in Dispatch's words", async () => {
     const refusal = (body: Record<string, unknown>) => async (url: RequestInfo | URL) => {
+      const textRead = editTextRead(url);
+      if (textRead !== undefined) return textRead;
       const path = new URL(String(url)).pathname;
       if (path === "/api/v1/issues/DSP-42") {
         return response({
@@ -13234,6 +13263,8 @@ describe("executeDispatchTool", () => {
   test("names the operations whose text the live document no longer has", async () => {
     const editResponse = (body: Record<string, unknown>) => {
       return async (url: RequestInfo | URL): Promise<Response> => {
+        const textRead = editTextRead(url);
+        if (textRead !== undefined) return textRead;
         const path = new URL(String(url)).pathname;
         if (path === "/api/v1/issues/DSP-42") {
           return response({
@@ -13299,6 +13330,8 @@ describe("executeDispatchTool", () => {
 
   test("omits the document token when the server returns none", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+      const textRead = editTextRead(url);
+      if (textRead !== undefined) return textRead;
       const path = new URL(String(url)).pathname;
       if (path === "/api/v1/issues/DSP-42") {
         return response({
@@ -14746,6 +14779,14 @@ describe("executeDispatchTool", () => {
       if (pathname === "/api/v1/markdown/round-trip") {
         return response({ markdown: JSON.parse(String(init?.body)).markdown });
       }
+      if (pathname === "/api/v1/issues/DSP-42/artifacts" && (init?.method ?? "GET") === "GET") {
+        return response([
+          { id: "artifact-plan", slug: "plan-md", name: "plan.md", kind: "doc", versions: [] },
+        ]);
+      }
+      if (pathname === "/api/v1/artifacts/artifact-plan/text") {
+        return response({ markdown: "# Old plan\n", version: 2, token: "sha256:old-plan" });
+      }
       if (pathname === "/api/v1/issues/DSP-42/artifacts" && init?.method === "POST") {
         posts.push(pathname);
         return response({
@@ -15068,7 +15109,7 @@ describe("executeDispatchTool", () => {
 
   test("names a difference past character 200 of its line whole", async () => {
     const control = `negative_control="${"Without the check, a reordered block is refused. ".repeat(5)}The count of refusals goes from 0 to > 0."`;
-    const storedControl = control.replaceAll(">", "&gt;");
+    const storedControl = control.replace("> 0.", "&gt; 1.");
     const opener = (attribute: string) =>
       `:::check{#c-long serves="dispatch://DSP-42/spec#b-r-one" surface="cli" when="before_merge" ${attribute}}`;
     const document = (attribute: string) =>
@@ -22571,11 +22612,21 @@ test("edits an open ask with the calling session identity", async () => {
 });
 
 test("reports why an answered ask cannot be edited", async () => {
-  const fetchImpl = async (_url: RequestInfo | URL, _init?: RequestInit): Promise<Response> =>
-    new Response(JSON.stringify({ error: "only open asks may be edited", code: "ASK_NOT_OPEN" }), {
-      status: 409,
-      headers: { "Content-Type": "application/json" },
-    });
+  const fetchImpl = async (_url: RequestInfo | URL, init?: RequestInit): Promise<Response> =>
+    (init?.method ?? "GET") === "GET"
+      ? response({
+          ask: {
+            id: "a5c42000-0000-4000-8000-000000000042",
+            issue_key: "DSP-42",
+            state: "answered",
+          },
+          replies: [],
+          answers: [],
+        })
+      : new Response(
+          JSON.stringify({ error: "only open asks may be edited", code: "ASK_NOT_OPEN" }),
+          { status: 409, headers: { "Content-Type": "application/json" } }
+        );
 
   await expect(
     executeDispatchTool({
@@ -22643,17 +22694,18 @@ test("rejects a non-ask Dispatch reference before issuing a request", async () =
 
 test("editing a document ask reports the document it lives on without claiming a follow", async () => {
   const requests: string[] = [];
-  const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+  const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const pathname = new URL(String(url)).pathname;
     requests.push(pathname);
     if (pathname === "/api/v1/asks/a5cd0c00-0000-4000-8000-0000000000d0") {
-      return response({
+      const ask = {
         id: "a5cd0c00-0000-4000-8000-0000000000d0",
         issue_key: null,
         artifact_id: "a4cf7999-cab2-4326-939d-cb1e76733cc3",
         question: documentReviewQuestion,
         state: "open",
-      });
+      };
+      return response((init?.method ?? "GET") === "GET" ? { ask, replies: [], answers: [] } : ask);
     }
     if (pathname === "/api/v1/artifacts/a4cf7999-cab2-4326-939d-cb1e76733cc3") {
       return response({
@@ -22692,6 +22744,7 @@ test("editing a document ask reports the document it lives on without claiming a
   });
   expect(requests).toEqual([
     "/api/v1/asks/a5cd0c00-0000-4000-8000-0000000000d0",
+    "/api/v1/asks/a5cd0c00-0000-4000-8000-0000000000d0",
     "/api/v1/artifacts/a4cf7999-cab2-4326-939d-cb1e76733cc3",
   ]);
 });
@@ -22726,7 +22779,7 @@ const askWriteTools = [
   {
     tool: "dispatch_edit_ask",
     args: (ask: string) => ({ ask, question: revisedPlanQuestion }),
-    writes: [`PATCH /api/v1/asks/${askUUID}`],
+    writes: [`GET /api/v1/asks/${askUUID}`, `PATCH /api/v1/asks/${askUUID}`],
   },
   {
     tool: "dispatch_resolve_ask",

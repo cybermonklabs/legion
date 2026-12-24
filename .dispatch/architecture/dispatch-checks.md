@@ -10,6 +10,8 @@ paths:
   - packages/envoy/internal/dispatch/testreport
   - packages/envoy/internal/dispatch/testreportwire
   - packages/envoy/internal/dispatch/model/checks_model.go
+  - packages/envoy/internal/dispatch/api/apicode/checks_codes.go
+  - packages/envoy/internal/dispatch/api/apicode/checks_conditions.go
   - packages/envoy/internal/cistore/verify_watch.go
   - packages/envoy/internal/cistore/verify_watch_test.go
   - packages/envoy/internal/cistore/verify_watch_listing_test.go

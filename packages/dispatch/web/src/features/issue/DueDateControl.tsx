@@ -117,14 +117,7 @@ export function DueDateControl({
   };
   const showsText = inDetails && !opened && draft === null && !write.pending;
   const textControl = useRef<HTMLButtonElement>(null);
-  /** The place the row's text or the box is drawn in, the box's clear control with it. */
   const place = useRef<HTMLSpanElement>(null);
-  // Whether the focus is on the row's text or in the box, its clear control included. Whichever
-  // of them takes the other's place takes the focus the other held, which the one leaving the
-  // page drops to the document: a press of the text leaves it in the box; Escape, or a write that
-  // lands, on the text. The text drawn again in its own place, as the day changes under it, hands
-  // nothing on, since that change is no press of the reader's. Only a focus still on the document
-  // is taken (`focusOnDocument`): anywhere else, the reader put it there.
   const focusHeld = useRef(false);
   const wasText = useRef(showsText);
   useEffect(() => {
@@ -245,9 +238,6 @@ export function DueDateControl({
                         focusHeld.current = true;
                       }
                 }
-                // A press here must not take focus from the box. The box writes what was typed
-                // when it is left, so the press would write a day the reader is throwing away and
-                // the click after it would write the clear: two writes for one action.
                 onMouseDown={(event) => event.preventDefault()}
                 type="button"
               >

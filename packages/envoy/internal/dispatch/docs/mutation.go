@@ -41,6 +41,7 @@ type versionWrite struct {
 	settled          *askBlockSources
 	closedIssue      bool
 	settlement       bool
+	deferBlockIndex  bool
 	keptEditor       *model.Actor
 	// kept for one release: decisions-step
 	steps decisionStepCases
@@ -659,7 +660,11 @@ type textRefusalError struct{ error }
 
 func (e *textRefusalError) Unwrap() error { return e.error }
 
+// locks; a replacement that names none is taken unchecked (see below). It also names the count of
+// deletes the caller made the replacement at, and a replacement made at another count than the
+// document's is refused (withCallerContent, forkLive). A replacement whose live
 func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (Stored, error) {
+	ctx = withCallerContent(ctx, s.safeDeleteHooks, precondition)
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return Stored{}, errUnjoined
@@ -692,10 +697,10 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 			current = nil
 		}
 		if repairing {
-			if precondition != nil {
+			if precondition.ChecksContent() {
 				return ErrPreconditionUnavailable
 			}
-		} else if precondition != nil {
+		} else if precondition.ChecksContent() {
 			if _, err := checkEditPrecondition(current, *precondition); err != nil {
 				return err
 			}
@@ -1713,12 +1718,19 @@ func (s *Service) currentToken(ctx context.Context, artifactID string) (string, 
 	return nodeToken(tree)
 }
 
+// check-to-apply window. An edit whose precondition names only the count of deletes the caller
+// made it at is unconditional; at another count than the document's it is refused
+// (withCallerContent, forkLive). An edit whose live state would pass the decode cap, because of
+// the items the document's earlier versions deleted, is stored as a fresh history of the document
+// while no room of it may be open (batchWrite.options, rebuildUpload), and is refused otherwise, as
+// the decode cap's ErrDocumentTooLarge, which the route serves as the edit's own refusal
 func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, precondition *model.EditPrecondition) (EditOutcome, error) {
+	ctx = withCallerContent(ctx, s.safeDeleteHooks, precondition)
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return EditOutcome{}, errUnjoined
 	}
-	if precondition == nil {
+	if !precondition.ChecksContent() {
 		return s.applyOpsUnconditional(ctx, artifactID, ops, actor)
 	}
 	if _, err := s.joinLiveWrite(ctx, ledgerFrom(ctx), artifactID); err != nil {
@@ -2416,7 +2428,7 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 	if err := RecordTaskProgress(ctx, tx, artifactID, tree); err != nil {
 		return versionWriteResult{}, err
 	}
-	changes, blocks, err := s.indexDocument(ctx, tx, artifactID, version.Number, version.CreatedAt, markdown, rendered, spec.settled)
+	changes, blocks, err := s.indexDocument(ctx, tx, artifactID, version.Number, version.CreatedAt, markdown, rendered, spec.settled, spec.deferBlockIndex)
 	if err != nil {
 		return versionWriteResult{}, err
 	}

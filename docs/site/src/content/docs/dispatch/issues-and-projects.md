@@ -17,6 +17,9 @@ create takes you, and an agent's `dispatch project --default-assignee <email>` n
 it is for.
 A key that is already taken is refused, whoever asks.
 
+A limited member can work in a project they can see but cannot change its settings, even
+through a personal agent token.
+
 A project page has up to three tabs:
 
 - **Issues**: the project's issues, as a List or a Board.
@@ -181,8 +184,12 @@ The Board has a column per status. Drag a card to reorder it or to change its st
 
 Dropping a card in Done closes the issue. Moving it out of Done reopens it.
 
-Icebox and Done start as narrow folded columns. They still take drops. **Show Icebox and Done**
-opens them in full, and Dispatch remembers that choice.
+Icebox and Done start folded, with their issue counts visible. They still take drops.
+**Show Icebox and Done** opens their cards, and Dispatch remembers that choice.
+
+The Board loads the cards of a visible column up to 50 at a time. Scroll to the end or use
+**Load more** to see the next cards. When priority lanes are shown, each cell loads its own
+cards. A column or cell outside the view shows its count until you reach it.
 
 A card with an open child stays in place while Dispatch checks a drop into Done. When an open
 issue blocks the close, the Board asks the same question as the issue page (see
@@ -251,8 +258,11 @@ A move or a clear that makes no issue P0 needs no scope. A move to no parent nev
 An ask waits on its explicitly named recipient, if it has one. Otherwise it waits on the issue's
 assignee, or on the project's default assignee while nobody holds the issue. Every project names a
 default, so every ask reaches somebody.
-Change the issue's assignee from its header. The choices are **Unassigned** and every login allowed
-to sign in. An issue created without an assignee takes the person its token acts for, else its
+Change the issue's assignee from its header. A full member can pick **Unassigned** or someone
+who has signed in. For a limited member, the API accepts themselves, the project owner, or
+someone who has written or acted in that project. The web picker does not list people for
+limited members. An invitation alone does not make someone assignable.
+An issue created without an assignee takes the person its token acts for, else its
 parent's assignee in the same project, else its project's default. An API create with
 `unassigned: true` leaves the issue unassigned. A person moves a project's default in
 **Settings → Projects**.
@@ -422,10 +432,13 @@ stop working at once.
   where the check names branches or the issue has other pull requests (a check that names a
   repository in `ci_repo` gives this reason only where the issue has a pull request in that
   repository, and one of the others where it has none); Dispatch could not read the repository; a
-  read Dispatch made did not answer; or, for an after-merge check, Dispatch holds no merge of the
-  issue's work yet. Each result carries the whole commit, the reading its role recorded, whether
-  that commit is one of the compared commits, and whether the check's words moved after the result
-  was recorded. Adding, changing or removing only the check's `branches` does not move its words.
+  read Dispatch made did not answer; or, for an after-merge check, the issue's work has not
+  reached a repository's default branch through a merge. After-merge checks use the newest such
+  merge in each repository. A newer merge into a side branch does not change the comparison until
+  a pull request lands that work on the default branch. Each result carries the whole commit, the
+  reading its role recorded, whether that commit is one of the compared commits, and whether the
+  check's words moved after the result was recorded. Adding, changing or removing only the check's
+  `branches` does not move its words.
   A retracted result shows as retracted with its reason, and counts as no evidence.
 
   The results routes and the check-state settler compare the check's words in the same way. If
