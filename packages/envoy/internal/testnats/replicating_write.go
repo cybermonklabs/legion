@@ -43,34 +43,40 @@ func (c *Cluster) MoveStreamLeader(t testing.TB, stream string, i int) {
 		describeStream)
 }
 
-// MoveAgreedStreamLeader moves the leader of account's stream to member i, and waits until the
-// running members agree that member i leads it with every copy current and member i serves it
-// (AwaitAgreedStreamLeader), so it needs a replicated stream of the global account with every
-// member running. It reads each member's own state rather than STREAM.INFO, which draws no answer
-// while the stream elects a leader. A step-down request reaches whichever member leads when it
-// lands, so it is sent only to a leader the members agree on, and again only once another member
-// leads or two seconds passed with no change.
-func (c *Cluster) MoveAgreedStreamLeader(t testing.TB, account, stream string, i int) {
+// MoveAgreedStreamLeader moves the leader of the global account's stream to member i, and waits
+// until the running members agree that member i leads it with every copy current and member i
+// serves it (AwaitAgreedStreamLeader), so it needs a replicated stream with every member running.
+// It reads each member's own state rather than STREAM.INFO, which draws no answer while the stream
+// elects a leader. A step-down request reaches whichever member leads when it lands, so it is sent
+// only to a leader the members agree on, and again only once another member leads or two seconds
+// passed with no change.
+func (c *Cluster) MoveAgreedStreamLeader(t testing.TB, stream string, i int) {
 	t.Helper()
-	conn := c.leaderReader(t, account)
+	conn := Connect(t, c.URL())
 	defer conn.Close()
+	js := c.JetStream(t)
 	want := c.Name(i)
 	request := stepDownRequest(t, want)
 	var askedMember int
 	var askedAt time.Time
-	until(t, boundOf(t), fmt.Sprintf("the running members to agree that %s leads stream %s, serving it with every copy current", want, stream),
+	end := boundOf(t)
+	until(t, end, fmt.Sprintf("the running members to agree that %s leads stream %s, serving it with every copy current", want, stream),
 		func() (streamLead, bool) {
-			lead := c.agreedLead(account, stream)
+			lead := c.agreedLead(natsserver.DEFAULT_GLOBAL_ACCOUNT, stream)
 			if lead.err != nil {
 				return lead, false
 			}
 			if lead.member == i {
-				lead = c.serving(conn, account, stream, lead)
+				lead = c.serving(js, stream, lead, end)
 				return lead, lead.err == nil
 			}
 			if lead.member != askedMember || time.Since(askedAt) > stepDownRetry {
+				wait, left := end.requestWait(stepDownWait)
+				if !left {
+					return lead, false
+				}
 				askedMember, askedAt = lead.member, time.Now()
-				lead.err = askStepDown(conn, stream, c.Name(lead.member), request, stepDownWait)
+				lead.err = askStepDown(conn, stream, c.Name(lead.member), request, wait)
 			}
 			return lead, false
 		})

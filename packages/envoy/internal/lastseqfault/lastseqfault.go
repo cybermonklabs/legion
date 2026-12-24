@@ -173,7 +173,7 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 	t.Helper()
 	rig := start(t)
 	c.Provision(t, rig)
-	rig.Cluster.MoveAgreedStreamLeader(t, c.Account, c.Stream, leaderMember)
+	rig.Cluster.MoveAgreedStreamLeader(t, c.Stream, leaderMember)
 	a, b := c.Contenders(t, rig, run)
 	first, second := &entrant{Contender: a}, &entrant{Contender: b}
 	ctx := testwait.Context(t)
@@ -188,6 +188,7 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		wctx, cancel := context.WithTimeout(ctx, wait)
 		defer cancel()
 		who.answer = who.Write(wctx)
+		who.answeredAt = time.Now()
 		who.answered = true
 		if who == second && run.Variant == PlantedSuccess && who.answer != nil {
 			who.planted = true
@@ -204,7 +205,7 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		}
 	}
 	breakFor := func() {
-		last := rig.requireLeader(t, c.Stream)
+		last := rig.Cluster.LeaderLastSeq(t, c.Stream, leaderMember)
 		switch run.Fault {
 		case LeaderCopy:
 			rig.breakBlock(t, c, leaderMember)
@@ -251,35 +252,38 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		select {
 		case <-reached:
 		case <-done:
-			// In an AfterLanding case a writer that reads first can find the first record and
-			// write nothing: that answer is the trial's outcome. Before the landing it must write.
-			hold.Disarm()
-			if c.Shape == BeforeLanding {
-				t.Fatalf("the second writer answered before its write reached the seam, so it wrote nothing to race: %s", answerText(second))
-			}
-			wroteNothing = true
 		case <-ctx.Done():
 			t.Fatalf("the second writer's write never reached the seam: %v", ctx.Err())
 		}
+		select {
+		case <-reached:
+			return
+		default:
+		}
+		// In an AfterLanding case a writer that reads first can find the first record and write
+		// nothing: that answer is the trial's outcome. Before the landing it must write.
+		hold.Disarm()
+		if c.Shape == BeforeLanding {
+			t.Fatalf("the second writer answered before its write reached the seam, so it wrote nothing to race: %s", answerText(second))
+		}
+		wroteNothing = true
 	}
 	land := func() {
 		write(first)
 		requireLanded(t, first)
 		acked = rig.Hooks.Mark()
+		rig.Cluster.AwaitApplied(t, c.Stream, leaderMember)
 	}
+	var releasedAt time.Time
 	release := func() {
 		if wroteNothing {
-			hold.Release()
 			return
-		}
-		select {
-		case <-done:
-			t.Fatalf("the second writer answered before its held write was released, so its budget ran out before the fault could meet the write: %s", answerText(second))
-		default:
 		}
 		released := rig.Hooks.Mark()
 		hold.Release()
-		rig.Hooks.Await(t, testnats.LastSeqCheck, testnats.After(released), testnats.Subject(c.Subject), testnats.Stream(c.Stream))
+		releasedAt = time.Now()
+		check := rig.Hooks.Await(t, testnats.LastSeqCheck, testnats.After(released), testnats.Subject(c.Subject), testnats.Stream(c.Stream))
+		rig.requireFaultedCheck(t, run, check)
 	}
 	switch {
 	case run.Placement == BeforeReads:
@@ -300,6 +304,9 @@ func runOnce(t *testing.T, c Case, run Trial) Outcome {
 		release()
 	}
 	testwait.Receive(t, "the second writer's answer", done)
+	if !releasedAt.IsZero() && second.answeredAt.Before(releasedAt) {
+		t.Fatalf("the second writer answered before its held write was released, so its budget ran out before the fault could meet the write: %s", answerText(second))
+	}
 	if wroteNothing && failure != nil {
 		failure.Disarm()
 	}
@@ -344,9 +351,10 @@ var errTransient = errors.New("lastseqfault: the block could not be loaded this 
 // error as success.
 type entrant struct {
 	*Contender
-	answered bool
-	answer   error
-	planted  bool
+	answered   bool
+	answeredAt time.Time
+	answer     error
+	planted    bool
 }
 
 // requireLanded fails t unless the first writer's write landed: every run's harm is measured
@@ -428,16 +436,21 @@ func (r *Rig) order(started, acked int, second string) (Shape, string) {
 	return observedOrder(events[0].N, events[0].Subject, acked)
 }
 
-func (r *Rig) requireLeader(t *testing.T, stream string) uint64 {
+// requireFaultedCheck fails t unless the released write's last-sequence check met run's fault: a
+// failed load, on member 0 for a fault planted on member 0 alone. Only the stream's leader of the
+// moment checks a conditional write, so a check elsewhere means the lead moved off the fault.
+func (r *Rig) requireFaultedCheck(t *testing.T, run Trial, check testnats.Event) {
 	t.Helper()
-	info, err := r.Cluster.MemberJetStream(t, firstMember).StreamInfo(stream)
-	if err != nil {
-		t.Fatalf("read %s's leader: %v", stream, err)
+	if run.Fault == Transient && run.Variant == FaultedRead {
+		return
 	}
-	if want := r.Cluster.Name(leaderMember); info.Cluster == nil || info.Cluster.Leader != want {
-		t.Fatalf("%s's leader moved off %s before the fault landed: %+v", stream, want, info.Cluster)
+	on := r.serverOf(check.Store)
+	if run.Fault != EveryCopy && on != r.Cluster.Name(leaderMember) {
+		t.Fatalf("the released write's last-sequence check ran on %s, and the %s fault is on %s alone: %+v", on, run.Fault, r.Cluster.Name(leaderMember), check)
 	}
-	return info.State.LastSeq
+	if check.Err == "" {
+		t.Fatalf("the released write's last-sequence check on %s loaded the block, so it never met the %s fault: %+v", on, run.Fault, check)
+	}
 }
 
 // serverOf is the name of the member whose store holds store.
@@ -484,7 +497,7 @@ func (r *Rig) clear(t *testing.T, c Case) {
 		}
 	}
 	r.Cluster.AwaitReady(t)
-	last := r.Cluster.AwaitAgreedStreamLeader(t, c.Account, c.Stream)
+	last := r.Cluster.AwaitAgreedStreamLeader(t, c.Stream)
 	r.Cluster.AwaitStreamStored(t, c.Account, c.Stream, len(r.Cluster.Servers), last)
 }
 
