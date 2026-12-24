@@ -85,114 +85,17 @@ var statusOrderParts = map[string]statusOrderPart{
 
 // The status-order tests other than the first live in the file that sorts last, so they join the
 // end of daemon_test's list of tests. A test's shard is its place in that list, and tests added
-// earlier in it would move every later test into another shard.
+// earlier in it would move every later test into another shard. Each test here therefore lands in
+// a shard of its own, one after another in declaration order: the parts with the most schedules in
+// a row are declared where their shards' slowest tests are lightest, and the lightest beside the
+// slowest.
 
-func TestEveryOrderOfStatusRequestsFromTheArchitectTwiceKeepsTheInitiatingRequest(t *testing.T) {
+func TestEveryOrderOfStatusRequestsFromTheArchitectThenTheControllerKeepsTheInitiatingRequestWhenBothWritesLand(t *testing.T) {
 	t.Parallel()
 	exploreStatusOrders(t)
 }
 
-func TestEveryOrderOfStatusRequestsFromAPersonThenTheArchitectKeepsTheInitiatingRequest(t *testing.T) {
-	t.Parallel()
-	exploreStatusOrders(t)
-}
-
-func TestEveryOrderOfStatusRequestsFromTheControllerThenTheArchitectKeepsTheInitiatingRequest(t *testing.T) {
-	t.Parallel()
-	exploreStatusOrders(t)
-}
-
-func TestEveryOrderOfStatusRequestsFromAPersonThenTheControllerKeepsTheInitiatingRequestWhenBothWritesLand(t *testing.T) {
-	t.Parallel()
-	exploreStatusOrders(t)
-}
-
-func TestEveryOrderOfStatusRequestsFromAPersonThenTheControllerKeepsTheInitiatingRequestWhenTheFirstLandsAndTheSecondIsRetried(t *testing.T) {
-	t.Parallel()
-	exploreStatusOrders(t)
-}
-
-func TestEveryOrderOfStatusRequestsFromAPersonThenTheControllerKeepsTheInitiatingRequestWhenTheFirstIsRetriedAndTheSecondLands(t *testing.T) {
-	t.Parallel()
-	exploreStatusOrders(t)
-}
-
-func TestEveryOrderOfStatusRequestsFromAPersonThenTheControllerKeepsTheInitiatingRequestWhenBothWritesAreRetried(t *testing.T) {
-	t.Parallel()
-	exploreStatusOrders(t)
-}
-
-func TestEveryOrderOfStatusRequestsFromAPersonThenTheControllerKeepsTheInitiatingRequestWhenTheFirstLandsOrIsRetriedAndTheSecondIsRefusedOrLost(t *testing.T) {
-	t.Parallel()
-	exploreStatusOrders(t)
-}
-
-func TestEveryOrderOfStatusRequestsFromAPersonThenTheControllerKeepsTheInitiatingRequestWhenTheFirstIsRefusedOrLost(t *testing.T) {
-	t.Parallel()
-	exploreStatusOrders(t)
-}
-
-func TestEveryOrderOfStatusRequestsFromTheControllerThenAPersonKeepsTheInitiatingRequestWhenBothWritesLand(t *testing.T) {
-	t.Parallel()
-	exploreStatusOrders(t)
-}
-
-func TestEveryOrderOfStatusRequestsFromTheControllerThenAPersonKeepsTheInitiatingRequestWhenTheFirstLandsAndTheSecondIsRetried(t *testing.T) {
-	t.Parallel()
-	exploreStatusOrders(t)
-}
-
-func TestEveryOrderOfStatusRequestsFromTheControllerThenAPersonKeepsTheInitiatingRequestWhenTheFirstIsRetriedAndTheSecondLands(t *testing.T) {
-	t.Parallel()
-	exploreStatusOrders(t)
-}
-
-func TestEveryOrderOfStatusRequestsFromTheControllerThenAPersonKeepsTheInitiatingRequestWhenBothWritesAreRetried(t *testing.T) {
-	t.Parallel()
-	exploreStatusOrders(t)
-}
-
-func TestEveryOrderOfStatusRequestsFromTheControllerThenAPersonKeepsTheInitiatingRequestWhenTheFirstLandsOrIsRetriedAndTheSecondIsRefusedOrLost(t *testing.T) {
-	t.Parallel()
-	exploreStatusOrders(t)
-}
-
-func TestEveryOrderOfStatusRequestsFromTheControllerThenAPersonKeepsTheInitiatingRequestWhenTheFirstIsRefusedOrLost(t *testing.T) {
-	t.Parallel()
-	exploreStatusOrders(t)
-}
-
-func TestEveryOrderOfStatusRequestsFromTheControllerTwiceKeepsTheInitiatingRequestWhenBothWritesLand(t *testing.T) {
-	t.Parallel()
-	exploreStatusOrders(t)
-}
-
-func TestEveryOrderOfStatusRequestsFromTheControllerTwiceKeepsTheInitiatingRequestWhenTheFirstLandsAndTheSecondIsRetried(t *testing.T) {
-	t.Parallel()
-	exploreStatusOrders(t)
-}
-
-func TestEveryOrderOfStatusRequestsFromTheControllerTwiceKeepsTheInitiatingRequestWhenTheFirstIsRetriedAndTheSecondLands(t *testing.T) {
-	t.Parallel()
-	exploreStatusOrders(t)
-}
-
-func TestEveryOrderOfStatusRequestsFromTheControllerTwiceKeepsTheInitiatingRequestWhenBothWritesAreRetried(t *testing.T) {
-	t.Parallel()
-	exploreStatusOrders(t)
-}
-
-func TestEveryOrderOfStatusRequestsFromTheControllerTwiceKeepsTheInitiatingRequestWhenTheFirstLandsOrIsRetriedAndTheSecondIsRefusedOrLost(t *testing.T) {
-	t.Parallel()
-	exploreStatusOrders(t)
-}
-
-func TestEveryOrderOfStatusRequestsFromTheControllerTwiceKeepsTheInitiatingRequestWhenTheFirstIsRefusedOrLost(t *testing.T) {
-	t.Parallel()
-	exploreStatusOrders(t)
-}
-
-func TestEveryOrderOfStatusRequestsFromTheArchitectThenAPersonKeepsTheInitiatingRequestWhenBothWritesLand(t *testing.T) {
+func TestEveryOrderOfStatusRequestsFromAPersonThenAPersonKeepsTheInitiatingRequestWhenBothWritesAreRetried(t *testing.T) {
 	t.Parallel()
 	exploreStatusOrders(t)
 }
@@ -202,12 +105,47 @@ func TestEveryOrderOfStatusRequestsFromTheArchitectThenAPersonKeepsTheInitiating
 	exploreStatusOrders(t)
 }
 
-func TestEveryOrderOfStatusRequestsFromTheArchitectThenAPersonKeepsTheInitiatingRequestWhenTheFirstIsRetriedAndTheSecondLands(t *testing.T) {
+func TestEveryOrderOfStatusRequestsFromTheControllerThenAPersonKeepsTheInitiatingRequestWhenBothWritesAreRetried(t *testing.T) {
 	t.Parallel()
 	exploreStatusOrders(t)
 }
 
-func TestEveryOrderOfStatusRequestsFromTheArchitectThenAPersonKeepsTheInitiatingRequestWhenBothWritesAreRetried(t *testing.T) {
+func TestEveryOrderOfStatusRequestsFromAPersonThenAPersonKeepsTheInitiatingRequestWhenTheFirstLandsOrIsRetriedAndTheSecondIsRefusedOrLost(t *testing.T) {
+	t.Parallel()
+	exploreStatusOrders(t)
+}
+
+func TestEveryOrderOfStatusRequestsFromTheControllerTwiceKeepsTheInitiatingRequestWhenTheFirstIsRetriedAndTheSecondLands(t *testing.T) {
+	t.Parallel()
+	exploreStatusOrders(t)
+}
+
+func TestEveryOrderOfStatusRequestsFromTheControllerTwiceKeepsTheInitiatingRequestWhenBothWritesLand(t *testing.T) {
+	t.Parallel()
+	exploreStatusOrders(t)
+}
+
+func TestEveryOrderOfStatusRequestsFromTheControllerTwiceKeepsTheInitiatingRequestWhenTheFirstIsRefusedOrLost(t *testing.T) {
+	t.Parallel()
+	exploreStatusOrders(t)
+}
+
+func TestEveryOrderOfStatusRequestsFromAPersonThenTheControllerKeepsTheInitiatingRequestWhenTheFirstLandsOrIsRetriedAndTheSecondIsRefusedOrLost(t *testing.T) {
+	t.Parallel()
+	exploreStatusOrders(t)
+}
+
+func TestEveryOrderOfStatusRequestsFromTheArchitectThenTheControllerKeepsTheInitiatingRequestWhenTheFirstLandsAndTheSecondIsRetried(t *testing.T) {
+	t.Parallel()
+	exploreStatusOrders(t)
+}
+
+func TestEveryOrderOfStatusRequestsFromAPersonThenAPersonKeepsTheInitiatingRequestWhenTheFirstIsRefusedOrLost(t *testing.T) {
+	t.Parallel()
+	exploreStatusOrders(t)
+}
+
+func TestEveryOrderOfStatusRequestsFromTheArchitectThenTheControllerKeepsTheInitiatingRequestWhenTheFirstLandsOrIsRetriedAndTheSecondIsRefusedOrLost(t *testing.T) {
 	t.Parallel()
 	exploreStatusOrders(t)
 }
@@ -222,17 +160,7 @@ func TestEveryOrderOfStatusRequestsFromTheArchitectThenAPersonKeepsTheInitiating
 	exploreStatusOrders(t)
 }
 
-func TestEveryOrderOfStatusRequestsFromTheArchitectThenTheControllerKeepsTheInitiatingRequestWhenBothWritesLand(t *testing.T) {
-	t.Parallel()
-	exploreStatusOrders(t)
-}
-
-func TestEveryOrderOfStatusRequestsFromTheArchitectThenTheControllerKeepsTheInitiatingRequestWhenTheFirstLandsAndTheSecondIsRetried(t *testing.T) {
-	t.Parallel()
-	exploreStatusOrders(t)
-}
-
-func TestEveryOrderOfStatusRequestsFromTheArchitectThenTheControllerKeepsTheInitiatingRequestWhenTheFirstIsRetriedAndTheSecondLands(t *testing.T) {
+func TestEveryOrderOfStatusRequestsFromTheControllerThenAPersonKeepsTheInitiatingRequestWhenTheFirstLandsAndTheSecondIsRetried(t *testing.T) {
 	t.Parallel()
 	exploreStatusOrders(t)
 }
@@ -242,7 +170,17 @@ func TestEveryOrderOfStatusRequestsFromTheArchitectThenTheControllerKeepsTheInit
 	exploreStatusOrders(t)
 }
 
-func TestEveryOrderOfStatusRequestsFromTheArchitectThenTheControllerKeepsTheInitiatingRequestWhenTheFirstLandsOrIsRetriedAndTheSecondIsRefusedOrLost(t *testing.T) {
+func TestEveryOrderOfStatusRequestsFromTheArchitectThenTheControllerKeepsTheInitiatingRequestWhenTheFirstIsRetriedAndTheSecondLands(t *testing.T) {
+	t.Parallel()
+	exploreStatusOrders(t)
+}
+
+func TestEveryOrderOfStatusRequestsFromAPersonThenTheControllerKeepsTheInitiatingRequestWhenTheFirstIsRetriedAndTheSecondLands(t *testing.T) {
+	t.Parallel()
+	exploreStatusOrders(t)
+}
+
+func TestEveryOrderOfStatusRequestsFromTheArchitectTwiceKeepsTheInitiatingRequest(t *testing.T) {
 	t.Parallel()
 	exploreStatusOrders(t)
 }
@@ -252,27 +190,7 @@ func TestEveryOrderOfStatusRequestsFromTheArchitectThenTheControllerKeepsTheInit
 	exploreStatusOrders(t)
 }
 
-func TestEveryOrderOfStatusRequestsFromAPersonThenAPersonKeepsTheInitiatingRequestWhenTheFirstLandsAndTheSecondIsRetried(t *testing.T) {
-	t.Parallel()
-	exploreStatusOrders(t)
-}
-
-func TestEveryOrderOfStatusRequestsFromAPersonThenAPersonKeepsTheInitiatingRequestWhenTheFirstIsRetriedAndTheSecondLands(t *testing.T) {
-	t.Parallel()
-	exploreStatusOrders(t)
-}
-
-func TestEveryOrderOfStatusRequestsFromAPersonThenAPersonKeepsTheInitiatingRequestWhenBothWritesAreRetried(t *testing.T) {
-	t.Parallel()
-	exploreStatusOrders(t)
-}
-
-func TestEveryOrderOfStatusRequestsFromAPersonThenAPersonKeepsTheInitiatingRequestWhenTheFirstLandsOrIsRetriedAndTheSecondIsRefusedOrLost(t *testing.T) {
-	t.Parallel()
-	exploreStatusOrders(t)
-}
-
-func TestEveryOrderOfStatusRequestsFromAPersonThenAPersonKeepsTheInitiatingRequestWhenTheFirstIsRefusedOrLost(t *testing.T) {
+func TestEveryOrderOfStatusRequestsFromAPersonThenTheControllerKeepsTheInitiatingRequestWhenTheFirstIsRefusedOrLost(t *testing.T) {
 	t.Parallel()
 	exploreStatusOrders(t)
 }
@@ -310,4 +228,89 @@ func TestTheStatusOrderTestsExploreEveryPairOfTheThreeAskers(t *testing.T) {
 	if len(ran) != 225 {
 		t.Errorf("the status-order tests run %d rows, want every pair of the 3 askers and the 5 outcomes: 225", len(ran))
 	}
+}
+
+func TestEveryOrderOfStatusRequestsFromAPersonThenTheControllerKeepsTheInitiatingRequestWhenTheFirstLandsAndTheSecondIsRetried(t *testing.T) {
+	t.Parallel()
+	exploreStatusOrders(t)
+}
+
+func TestEveryOrderOfStatusRequestsFromAPersonThenTheControllerKeepsTheInitiatingRequestWhenBothWritesAreRetried(t *testing.T) {
+	t.Parallel()
+	exploreStatusOrders(t)
+}
+
+func TestEveryOrderOfStatusRequestsFromTheControllerTwiceKeepsTheInitiatingRequestWhenBothWritesAreRetried(t *testing.T) {
+	t.Parallel()
+	exploreStatusOrders(t)
+}
+
+func TestEveryOrderOfStatusRequestsFromTheArchitectThenAPersonKeepsTheInitiatingRequestWhenTheFirstIsRetriedAndTheSecondLands(t *testing.T) {
+	t.Parallel()
+	exploreStatusOrders(t)
+}
+
+func TestEveryOrderOfStatusRequestsFromAPersonThenTheControllerKeepsTheInitiatingRequestWhenBothWritesLand(t *testing.T) {
+	t.Parallel()
+	exploreStatusOrders(t)
+}
+
+func TestEveryOrderOfStatusRequestsFromAPersonThenTheArchitectKeepsTheInitiatingRequest(t *testing.T) {
+	t.Parallel()
+	exploreStatusOrders(t)
+}
+
+func TestEveryOrderOfStatusRequestsFromAPersonThenAPersonKeepsTheInitiatingRequestWhenTheFirstIsRetriedAndTheSecondLands(t *testing.T) {
+	t.Parallel()
+	exploreStatusOrders(t)
+}
+
+func TestEveryOrderOfStatusRequestsFromTheControllerThenAPersonKeepsTheInitiatingRequestWhenTheFirstIsRetriedAndTheSecondLands(t *testing.T) {
+	t.Parallel()
+	exploreStatusOrders(t)
+}
+
+func TestEveryOrderOfStatusRequestsFromTheControllerThenAPersonKeepsTheInitiatingRequestWhenTheFirstLandsOrIsRetriedAndTheSecondIsRefusedOrLost(t *testing.T) {
+	t.Parallel()
+	exploreStatusOrders(t)
+}
+
+func TestEveryOrderOfStatusRequestsFromTheControllerThenTheArchitectKeepsTheInitiatingRequest(t *testing.T) {
+	t.Parallel()
+	exploreStatusOrders(t)
+}
+
+func TestEveryOrderOfStatusRequestsFromTheArchitectThenAPersonKeepsTheInitiatingRequestWhenBothWritesAreRetried(t *testing.T) {
+	t.Parallel()
+	exploreStatusOrders(t)
+}
+
+func TestEveryOrderOfStatusRequestsFromAPersonThenAPersonKeepsTheInitiatingRequestWhenTheFirstLandsAndTheSecondIsRetried(t *testing.T) {
+	t.Parallel()
+	exploreStatusOrders(t)
+}
+
+func TestEveryOrderOfStatusRequestsFromTheControllerTwiceKeepsTheInitiatingRequestWhenTheFirstLandsAndTheSecondIsRetried(t *testing.T) {
+	t.Parallel()
+	exploreStatusOrders(t)
+}
+
+func TestEveryOrderOfStatusRequestsFromTheControllerThenAPersonKeepsTheInitiatingRequestWhenBothWritesLand(t *testing.T) {
+	t.Parallel()
+	exploreStatusOrders(t)
+}
+
+func TestEveryOrderOfStatusRequestsFromTheControllerTwiceKeepsTheInitiatingRequestWhenTheFirstLandsOrIsRetriedAndTheSecondIsRefusedOrLost(t *testing.T) {
+	t.Parallel()
+	exploreStatusOrders(t)
+}
+
+func TestEveryOrderOfStatusRequestsFromTheArchitectThenAPersonKeepsTheInitiatingRequestWhenBothWritesLand(t *testing.T) {
+	t.Parallel()
+	exploreStatusOrders(t)
+}
+
+func TestEveryOrderOfStatusRequestsFromTheControllerThenAPersonKeepsTheInitiatingRequestWhenTheFirstIsRefusedOrLost(t *testing.T) {
+	t.Parallel()
+	exploreStatusOrders(t)
 }
