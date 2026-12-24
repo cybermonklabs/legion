@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -161,39 +162,50 @@ func TestOnlyTheCurrentRunningAttemptPublishesAnEngineReceipt(t *testing.T) {
 	}
 }
 
-func TestTerminalSessionFactsDoNotInvalidateTheReplacement(t *testing.T) {
-	for _, terminal := range []struct {
-		name, state, cause string
-		replacementRunning bool
+func TestAReplacedAttemptsLateFactsCarryNoDaemonRequestKey(t *testing.T) {
+	type step struct {
+		replacement  bool
+		state, cause string
+		keyed        bool
+	}
+	started := []step{
+		{false, "starting", "starting", true},
+		{false, "running", "running", true},
+		{true, "starting", "starting", true},
+	}
+	replaced := slices.Concat(started, []step{{true, "running", "running", true}})
+	for _, tc := range []struct {
+		name  string
+		steps []step
 	}{
-		{"failed", "failed", "process_lost", true},
-		{"ended", "ended", "voluntary", true},
-		{"exhausted", "exhausted", "budget_spent", true},
-		{"replacement_fails_to_start", "failed", "start_timeout", false},
+		{"failed", slices.Concat(replaced, []step{{false, "failed", "process_lost", false}, {true, "failed", "process_lost", true}})},
+		{"ended", slices.Concat(replaced, []step{{false, "ended", "voluntary", false}, {true, "ended", "voluntary", true}})},
+		{"exhausted", slices.Concat(replaced, []step{{false, "exhausted", "budget_spent", false}, {true, "exhausted", "budget_spent", true}})},
+		{"waiting", slices.Concat(replaced, []step{{false, "waiting", "waiting", false}, {true, "waiting", "waiting", true}})},
+		{"replacement_fails_to_start", slices.Concat(started, []step{{true, "failed", "start_timeout", true}})},
+		{"after_a_late_unbound_running", slices.Concat(started, []step{
+			{false, "running", "running", false}, {false, "failed", "process_lost", false}, {true, "failed", "start_timeout", true},
+		})},
+		{"without_starting_facts", []step{
+			{false, "running", "running", true}, {true, "running", "running", true},
+			{false, "failed", "process_lost", false}, {true, "ended", "voluntary", true},
+		}},
 	} {
-		t.Run(terminal.name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			r := newWorkReportRig(t)
 			daemon := r.credential(t, legionDaemonToken)
-			post := func(r workReportRig, state, session, cause string) {
-				t.Helper()
-				body := r.fact(state, session)
-				body["cause"] = cause
-				requireWorkEngineStatus(t, r.postFact(t, daemon, body), http.StatusOK)
-			}
-			post(r, "starting", reportWorkerSession, "starting")
-			post(r, "running", reportWorkerSession, "running")
 			replacement := r
 			replacement.attempt = uuid.NewString()
-			const session = "engine-next-worker"
-			post(replacement, "starting", session, "starting")
-			if terminal.replacementRunning {
-				post(replacement, "running", session, "running")
-				assertSessionFactJournal(t, replacement, "running", true)
-				post(r, terminal.state, reportWorkerSession, terminal.cause)
-				assertSessionFactJournal(t, r, terminal.state, false)
+			for _, s := range tc.steps {
+				attempt, session := r, reportWorkerSession
+				if s.replacement {
+					attempt, session = replacement, "engine-next-worker"
+				}
+				body := attempt.fact(s.state, session)
+				body["cause"] = s.cause
+				requireWorkEngineStatus(t, attempt.postFact(t, daemon, body), http.StatusOK)
+				assertSessionFactJournal(t, attempt, s.state, s.keyed)
 			}
-			post(replacement, terminal.state, session, terminal.cause)
-			assertSessionFactJournal(t, replacement, terminal.state, true)
 		})
 	}
 }

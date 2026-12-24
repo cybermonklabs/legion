@@ -4,8 +4,11 @@ body: >-
   It retains acceptances of former heads without letting a later submission displace an
   acceptance of newer work. It preserves attester evidence and reports on finished work,
   sends current CI failure links to the assigned tester or reviewer, and publishes session
-  state. The request ID stays in the architect event but is null in the daemon event for
-  obsolete running or terminal receipts.
+  state. The architect event always names the work request. The daemon event names it for a
+  `starting` fact, a `running` fact that binds the work request, and a `waiting`, `failed`,
+  `ended` or `exhausted` fact of the request's current attempt; otherwise its `request_id` is
+  null, so a replaced attempt's late `running`, `waiting` or terminal fact cannot wake or end
+  a wait for its replacement.
 time: 2026-12-23T14:18:13Z
 custom:
     Issue: INFRA-3570

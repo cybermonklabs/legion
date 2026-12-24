@@ -1,9 +1,0 @@
-kind: Fixed
-body: >-
-  Dispatch keeps delayed session receipts in the architect's work record without letting a
-  replaced attempt wake or invalidate a wait for its replacement. The daemon event omits
-  the request ID when a running receipt cannot bind the work request or a terminal receipt
-  belongs to an older attempt.
-time: 2026-12-24T05:28:05Z
-custom:
-    Issue: INFRA-3570

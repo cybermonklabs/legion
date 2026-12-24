@@ -92,7 +92,7 @@ func (s *server) recordSessionFact(ctx context.Context, tx pgx.Tx, issue engineI
 	if in.State == "running" && !bound {
 		projected.Payload.RequestID = nil
 	}
-	if fact.RequestID != nil && (in.State == "failed" || in.State == "ended" || in.State == "exhausted") {
+	if fact.RequestID != nil && in.State != "starting" && in.State != "running" {
 		current, err := currentWorkAttempt(ctx, tx, issue, in)
 		if err != nil {
 			return engineevent.EngineHTTPAnswer{}, err
