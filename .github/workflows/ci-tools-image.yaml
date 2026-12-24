@@ -41,8 +41,9 @@ jobs:
   check-checkout:
     if: github.event_name == 'pull_request' && !github.event.pull_request.draft
     runs-on: ubuntu-24.04
-    # The same recipe took 127 s on this runner in run 50690735077.
-    timeout-minutes: 7
+    # A cold build of the recipe took 127 s on this runner in run 50690735077 and more than five
+    # minutes in run 51487229152.
+    timeout-minutes: 20
     permissions:
       contents: read
       pull-requests: read
@@ -61,7 +62,7 @@ jobs:
             provenance-add-gha=false
             image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
       - name: Build CI tools without publishing
-        timeout-minutes: 5
+        timeout-minutes: 15
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           BUILDX_METADATA_PROVENANCE: disabled
