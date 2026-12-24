@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  Push notifications' two lock-only waits, the push waits' lock that an enrollment and the
+  sender's comparison take and the subscriber's person row that an enrollment takes, now lift only
+  the session's default statement_timeout for the wait (store.ExecLockWait), as every other lock
+  wait of the server does, so a holder that keeps the lock past that default no longer fails the
+  waiter. The sender's two locked reads of a delivery's subscription and of the recipient's
+  session generation stay under the default and stand in the lockwaits analyzer's exemptions as
+  row locks whose answer their caller reads, so `//packages/envoy:go_vet_linux` passes on these
+  files again.
+time: 2026-12-24T05:16:46Z
+custom:
+  Issue: INFRA-1159

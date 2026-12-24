@@ -676,7 +676,9 @@
 //     workflow runs, workflow jobs and commit statuses a batch applies, each in key order
 //     (lockCheckRunRows, lockCheckSuiteRows, lockWorkflowRunRows, lockWorkflowJobRows,
 //     lockStatusRows), the lane controls (lockLaneControls) and a repair receipt's object
-//     (lockReceiptObject).
+//     (lockReceiptObject). In pushstore: the push waits, which an enrollment and the push
+//     sender's comparison take (LockWaits), and the person row of the subscriber an enrollment
+//     stores (lockPerson).
 //
 // A statement that takes a row lock and also does other work stays under the default: a for update
 // read whose answer its caller reads, and a lock inside a larger statement, such as a with … for no
