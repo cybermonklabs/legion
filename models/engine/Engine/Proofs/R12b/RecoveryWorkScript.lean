@@ -206,14 +206,16 @@ theorem workRecoveryFitsInputs (merge : OpaqueMerge.State) (arm : WorkArm) :
   · intro n episode; rw [atEvent]; cases arm <;> work_cases n <;> simp <;> try (split <;> simp)
   · intro n id; rw [atEvent]; cases arm <;> work_cases n <;> simp <;> try (split <;> simp)
   · intro n; rw [atEvent]; cases arm <;> work_cases n <;> simp <;> try (split <;> simp)
-  · intro n e; rw [atSender, atOwner, atEvent]; cases arm <;> work_cases n <;> simp [workRecoveryPulse]
+  · intro n e; rw [atSender, atOwner, atEvent]; cases arm <;> work_cases n <;>
+      simp [workRecoveryPulse] <;> split <;> simp
   · intro n req; rw [atSender]; work_cases n <;> simp
   · intro n req; rw [atSender]; work_cases n <;> simp
   · intro n req; rw [atSender]; work_cases n <;> simp
-  · intro n e; rw [atOwner, atEvent]; cases arm <;> work_cases n <;> simp [workRecoveryPulse]
+  · intro n e; rw [atOwner, atEvent]; cases arm <;> work_cases n <;>
+      simp [workRecoveryPulse] <;> split <;> simp
   · intro n e; simp only [Seen, atOwner, atEvent]
     cases arm <;> work_cases n <;> simp [workRecoveryPulse] <;>
-      first | (intro h; cases h; simp) | (split <;> simp)
+      first | (intro h; cases h <;> try simp) | (split <;> simp)
   · rw [(before.1 0 (by decide)).1]; cases arm <;> rfl
   · intro n id seen
     rw [atEvent] at seen
@@ -241,12 +243,13 @@ private theorem mutantDoesNotSendNine (merge : OpaqueMerge.State) (arm : WorkArm
     (m : Nat) (before : m < 24) :
     ¬ ∃ key, StartSent (workRecoveryRun merge arm) m 9 key := by
   rintro ⟨key, sent⟩
-  change timedEvent ((workRecoveryRun merge arm).event m) = some (.send 9) at sent
-  rw [(labels merge arm m).2.1] at sent
+  have selected := sent.1
+  change timedEvent ((workRecoveryRun merge arm).event m) = some (.send 9) at selected
+  rw [(labels merge arm m).2.1] at selected
   cases arm
   · exact fault rfl
-  · work_cases m <;> first | omega | cases sent
-  · work_cases m <;> first | omega | cases sent
+  · work_cases m <;> first | omega | cases selected
+  · work_cases m <;> first | omega | cases selected
 
 private theorem originalDoesNotOfferClosedDuty (merge : OpaqueMerge.State) :
     ¬ DutyIntakeOffered (workRecoveryRun merge .original) 20 (.work 4) 3 := by
@@ -420,7 +423,7 @@ theorem splitIntentOfMatchedTemporal (original : CertifiedOriginal Temporal Dura
   · intro m after
     exact ⟨mutantNoEpochExit merge .splitsIntent (by decide) m (by omega), splitNoWorkIntent merge m⟩
   · intro claims
-    have reaches := claims.2.2.2.1
+    have reaches := claims.2.2.2.2.1
     rcases reaches 16 0 4 probe.clock (.worker probe.decision.request)
       rfl rfl (by intro missing; cases missing) (splitHasProvenance merge) with prior | future
     · obtain ⟨m, _, intent⟩ := prior
@@ -430,5 +433,82 @@ theorem splitIntentOfMatchedTemporal (original : CertifiedOriginal Temporal Dura
       · exact mutantNoEpochExit merge .splitsIntent (by decide) m (by omega) replaced
 
 #print axioms splitIntentOfMatchedTemporal
+
+private theorem droppedDecisionNone (merge : OpaqueMerge.State) (n : Nat) :
+    (world ((workRecoveryRun merge .dropsDecision).state n)).dispatch.decided 4 = none := by
+  by_cases before : n < 30
+  · rw [((workRecoveryBefore merge .dropsDecision).1 n (by omega)).1]
+    work_cases n <;> first | omega | rfl
+  · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (show 30 ≤ n by omega)
+    rw [workRecoveryAfterState]
+    exact (recoveryDecisionTailKeepsPending merge k).1.2.2.2.2.2.1
+
+private theorem droppedNoWorkReply (merge : OpaqueMerge.State) (n req : Nat) :
+    (fleet ((workRecoveryRun merge .dropsDecision).state n)).workReplies req = none := by
+  by_cases before : n < 30
+  · rw [((workRecoveryBefore merge .dropsDecision).1 n (by omega)).1]
+    work_cases n <;> first | omega | rfl
+  · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (show 30 ≤ n by omega)
+    rw [workRecoveryAfterState]
+    rfl
+
+private theorem droppedNoDrain (merge : OpaqueMerge.State) (n : Nat) (d : AuthoredDecision) :
+    ¬ WorkDecisionDrainedBy (workRecoveryRun merge .dropsDecision) n 4 d := by
+  rintro ⟨origin, k, stamp, result, _, drain, _, _⟩
+  have selected := drain.2.2.2.2.2.2.1.1
+  have atEvent := (labels merge .dropsDecision k).2.1
+  have noDrain (action : NativeDrain.Event) : event .dropsDecision k ≠ .drain action := by
+    work_cases k <;> simp <;> split <;> simp
+  cases result
+  · exact noDrain _ (atEvent.symm.trans selected.2)
+  · rcases selected with h | h
+    · exact noDrain _ (atEvent.symm.trans h.2)
+    · exact noDrain _ (atEvent.symm.trans h.2.2)
+  · obtain ⟨_, _, move, _⟩ := selected
+    exact noDrain _ (atEvent.symm.trans move)
+  · exact selected
+
+theorem droppedDecisionOfMatchedTemporal (original : CertifiedOriginal Temporal DurableLife)
+    (merge : OpaqueMerge.State) (goodFair : Temporal (workRecoveryRun merge .original))
+    (badFair : Temporal (workRecoveryRun merge .dropsDecision)) :
+    r12_19_obligationDecision WorkArm.dropsDecision.rules := by
+  let good := workRecoveryRun merge .original
+  let bad := workRecoveryRun merge .dropsDecision
+  let i := workRecoveryOutside .original
+  let j := workRecoveryOutside .dropsDecision
+  have goodInput := workRecoveryFitsInputs merge .original
+  have badInput := workRecoveryFitsInputs merge .dropsDecision
+  have same := workSharedCut merge .dropsDecision
+  have fault : SingleFault WorkArm.dropsDecision.rules := by
+    unfold SingleFault
+    refine Or.inl ⟨by decide, ?_⟩
+    intro q member
+    simpa [WorkArm.rules] using member
+  have trigger (arm : WorkArm) : AtReboot (workRecoveryRun merge arm) 14 := by
+    unfold AtReboot Seen
+    rw [(labels merge arm 14).2.1]
+    rfl
+  refine ⟨fault, original, good, bad, i, j, 14, ⟨4, probe.clock, probe.decision⟩,
+    workBoots merge .original, workBoots merge .dropsDecision, goodInput, badInput, rfl,
+    workTapeMatches .dropsDecision 14 (by decide), workCausalArrivals merge .dropsDecision (by decide),
+    fun m before => same.1 m (by omega), fun m before => same.2 m (by omega), goodFair, badFair,
+    ⟨trigger .original, rfl, rfl, rfl, rfl⟩, ⟨trigger .dropsDecision, rfl, rfl, rfl, rfl⟩,
+    ⟨16, by decide, rfl⟩, ?_, original good i (workBoots merge .original) goodInput goodFair, ?_⟩
+  · intro m later
+    refine ⟨mutantNoEpochExit merge .dropsDecision (by decide) m later, droppedDecisionNone merge m, ?_⟩
+    intro req _ reply
+    cases (droppedNoWorkReply merge m req).symm.trans reply
+  · intro claim
+    have reaches := claim.2.2.2.1
+    obtain ⟨m, later, committed | replaced | refused | drained⟩ := reaches 14 4 root probe.clock
+      rfl rfl ⟨14, Nat.le_refl _, by intro absent; cases absent⟩
+    · exact committed (droppedDecisionNone merge m)
+    · exact mutantNoEpochExit merge .dropsDecision (by decide) m later replaced
+    · obtain ⟨_, _, req, _, reply, _⟩ := refused
+      cases (droppedNoWorkReply merge m req).symm.trans reply
+    · obtain ⟨d, _, drained⟩ := drained
+      exact droppedNoDrain merge m d drained
+
+#print axioms droppedDecisionOfMatchedTemporal
 
 end Engine.V7.Proofs.R12b.RecoveredDecision
