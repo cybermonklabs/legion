@@ -15,7 +15,7 @@ import (
 // workflow run so, which tells a record an attempt whose workflow_run delivery it missed.
 func (s *Store) RecordSuiteEventHeld(ctx context.Context, observation contracts.SuiteEventObservation) ([]contracts.CIHead, error) {
 	return s.recordHeld(ctx, observation.Owner, observation.Repo, observation.SHA, "", func(contracts.CIHead) func(*State) bool {
-		return func(st *State) bool { return applySuiteEvent(st, observation) }
+		return identified(observation.Repository, func(st *State) bool { return applySuiteEvent(st, observation) })
 	})
 }
 

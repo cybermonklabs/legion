@@ -69,19 +69,27 @@ type fixtureConcludedRun struct {
 	Group      string      `json:"group"`
 }
 
+type fixtureRepository struct {
+	ID     uint64 `json:"id"`
+	NodeID string `json:"node_id"`
+}
+
 type settlementFixture struct {
 	VerdictAppID string                       `json:"verdictAppId"`
+	Repository   *fixtureRepository           `json:"repository"`
 	CheckRuns    []map[string]json.RawMessage `json:"checkRuns"`
 	Statuses     []fixtureCommitStatus        `json:"statuses"`
 	Settlement   struct {
-		CheckRuns      []fixtureRun          `json:"check_runs"`
-		CheckRunsByApp []fixtureRun          `json:"check_runs_by_app"`
-		Failed         []fixtureName         `json:"failed"`
-		Cancelled      []fixtureName         `json:"cancelled"`
-		Skipped        []fixtureName         `json:"skipped"`
-		Passed         *[]fixtureName        `json:"passed"`
-		Statuses       []fixtureStatus       `json:"statuses"`
-		ConcludedRuns  []fixtureConcludedRun `json:"concluded_runs"`
+		RepositoryID     string                `json:"repository_id"`
+		RepositoryNodeID string                `json:"repository_node_id"`
+		CheckRuns        []fixtureRun          `json:"check_runs"`
+		CheckRunsByApp   []fixtureRun          `json:"check_runs_by_app"`
+		Failed           []fixtureName         `json:"failed"`
+		Cancelled        []fixtureName         `json:"cancelled"`
+		Skipped          []fixtureName         `json:"skipped"`
+		Passed           *[]fixtureName        `json:"passed"`
+		Statuses         []fixtureStatus       `json:"statuses"`
+		ConcludedRuns    []fixtureConcludedRun `json:"concluded_runs"`
 	} `json:"settlement"`
 }
 
@@ -126,6 +134,15 @@ func TestTheListenerSettlesRunsOfTwoAppsAsItsFixtureSays(t *testing.T) {
 			len(fixture.Settlement.CheckRunsByApp), len(fixture.Settlement.CheckRuns))
 	}
 	settlesAsTheFixtureSays(t, fixture, fixtureHead{owner: "example-org", repo: "example-repo", number: "44", sha: "fedcba0987654321fedcba0987654321fedcba09"}, nil)
+}
+
+func TestTheListenerSettlesWithTheRepositoryIDsOfItsDeliveriesAsItsFixtureSays(t *testing.T) {
+	fixture := readSettlementFixture(t, "repository-ids.json")
+	if fixture.Repository == nil || fixture.Settlement.RepositoryID == "" || fixture.Settlement.RepositoryNodeID == "" {
+		t.Fatalf("the fixture's deliveries carry the repository %+v and its settlement names the ids %q and %q; want both",
+			fixture.Repository, fixture.Settlement.RepositoryID, fixture.Settlement.RepositoryNodeID)
+	}
+	settlesAsTheFixtureSays(t, fixture, fixtureHead{owner: "example-org", repo: "example-repo", number: "45", sha: "0123456789abcdef0123456789abcdef01234567"}, nil)
 }
 
 func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtureHead, wantUnrecorded []string) {
@@ -185,6 +202,9 @@ func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtu
 		}
 	}
 	repository := fmt.Sprintf(`{"name": %q, "owner": {"login": %q}}`, head.repo, head.owner)
+	if ids := fixture.Repository; ids != nil {
+		repository = fmt.Sprintf(`{"id": %d, "node_id": %q, "name": %q, "owner": {"login": %q}}`, ids.ID, ids.NodeID, head.repo, head.owner)
+	}
 	postEvent("pull_request", fmt.Sprintf(`{
 		"action": "opened", "number": %s,
 		"pull_request": {"head": {"sha": %q}, "updated_at": "2026-10-28T08:00:00Z"},
@@ -246,10 +266,16 @@ func settlesAsTheFixtureSays(t *testing.T, fixture settlementFixture, head fixtu
 	if !slices.Equal(settled.CheckRuns, wantRuns) || !slices.Equal(settled.CheckRunsByApp, fixture.Settlement.CheckRunsByApp) ||
 		!slices.Equal(last.Failed.Checks, wantFailed) || !slices.Equal(last.Cancelled.Checks, wantCancelled) ||
 		!slices.Equal(last.Skipped.Checks, wantSkipped) || passedDiffers || !slices.Equal(settled.Statuses, wantStatuses) ||
-		!slices.Equal(settled.ConcludedRuns, wantConcluded) {
-		t.Fatalf("the listener's settlement\nruns %v\nruns by App %v\nfailed %v\ncancelled %v\nskipped %v\npassed %v\nstatuses %v\nconcluded runs %v\n"+
-			"want the fixture's\nruns %v\nruns by App %v\nfailed %v\ncancelled %v\nskipped %v\npassed %v (compared only where the fixture writes it)\nstatuses %v\nconcluded runs %v",
+		!slices.Equal(settled.ConcludedRuns, wantConcluded) ||
+		last.RepositoryID != fixture.Settlement.RepositoryID || last.RepositoryNodeID != fixture.Settlement.RepositoryNodeID {
+		t.Fatalf("the listener's settlement\nruns %v\nruns by App %v\nfailed %v\ncancelled %v\nskipped %v\npassed %v\nstatuses %v\nconcluded runs %v\nrepository ids %q %q\n"+
+			"want the fixture's\nruns %v\nruns by App %v\nfailed %v\ncancelled %v\nskipped %v\npassed %v (compared only where the fixture writes it)\nstatuses %v\nconcluded runs %v\nrepository ids %q %q",
 			settled.CheckRuns, settled.CheckRunsByApp, last.Failed.Checks, last.Cancelled.Checks, last.Skipped.Checks, last.Passed.Checks, settled.Statuses, settled.ConcludedRuns,
-			wantRuns, fixture.Settlement.CheckRunsByApp, wantFailed, wantCancelled, wantSkipped, wantPassed, wantStatuses, wantConcluded)
+			last.RepositoryID, last.RepositoryNodeID,
+			wantRuns, fixture.Settlement.CheckRunsByApp, wantFailed, wantCancelled, wantSkipped, wantPassed, wantStatuses, wantConcluded,
+			fixture.Settlement.RepositoryID, fixture.Settlement.RepositoryNodeID)
+	}
+	if fixture.Settlement.RepositoryID == "" && (strings.Contains(env.Payload, `"repository_id"`) || strings.Contains(env.Payload, `"repository_node_id"`)) {
+		t.Fatalf("a settlement of deliveries that name no repository id names one: %s", env.Payload)
 	}
 }
