@@ -331,7 +331,7 @@ func (s *Server) Stop(t testing.TB) {
 func (s *Server) stop(t testing.TB) {
 	t.Helper()
 	end, bounded := testwait.GiveUpAt(t)
-	s.stopBy(t, end, bounded, "when every wait for a fact gives up")
+	stopTogether(t, []*Server{s}, end, bounded, "when every wait for a fact gives up")
 }
 
 func (s *Server) cleanup(t testing.TB) {
@@ -340,51 +340,81 @@ func (s *Server) cleanup(t testing.TB) {
 		s.stop(t)
 		return
 	}
-	end := time.Now().Add(testwait.CleanupShare())
-	if giveUp, bounded := testwait.GiveUpAt(t); bounded {
-		latest := testwait.DeadlineGivingUpAt(giveUp).Add(-testwait.CleanupShare())
-		if latest.Before(end) {
-			end = latest
-		}
-	}
-	s.stopBy(t, end, true, "when its cleanup allowance ended")
+	stopInCleanup(t, []*Server{s})
 }
 
-func (s *Server) stopBy(t testing.TB, end time.Time, bounded bool, cutoff string) {
+func stopInCleanup(t testing.TB, servers []*Server) {
 	t.Helper()
-	srv := s.detach()
-	if srv == nil {
-		return
-	}
-	down := make(chan struct{})
-	go func() {
-		defer close(down)
-		srv.Shutdown()
-		srv.WaitForShutdown()
-	}()
+	end, description, bounded := testwait.BeforeDeadline(t)
+	stopTogether(t, servers, end, bounded, "at "+description)
+}
+
+type serverStop struct {
+	server *Server
+	down   chan struct{}
+	took   time.Duration
+}
+
+func stopTogether(t testing.TB, servers []*Server, end time.Time, bounded bool, cutoff string) {
+	t.Helper()
 	began := time.Now()
+	var stops []*serverStop
+	for _, server := range servers {
+		srv := server.detach()
+		if srv == nil {
+			continue
+		}
+		stop := &serverStop{server: server, down: make(chan struct{})}
+		stops = append(stops, stop)
+		go func() {
+			srv.Shutdown()
+			srv.WaitForShutdown()
+			stop.took = time.Since(began)
+			close(stop.down)
+		}()
+	}
 	var expired <-chan time.Time
 	if bounded {
 		timer := time.NewTimer(time.Until(end))
 		defer timer.Stop()
 		expired = timer.C
 	}
-	select {
-	case <-down:
-		return
-	case <-expired:
+wait:
+	for _, stop := range stops {
+		select {
+		case <-stop.down:
+		case <-expired:
+			break wait
+		}
 	}
-	select {
-	case <-down:
-		return
-	default:
+	var running []*serverStop
+	var stopped []string
+	for _, stop := range stops {
+		select {
+		case <-stop.down:
+			stopped = append(stopped, fmt.Sprintf("%s in %s", stop.server.label(), stop.took.Round(time.Millisecond)))
+		default:
+			running = append(running, stop)
+		}
 	}
-	name := s.url
+	for _, stop := range running {
+		others := ""
+		if len(stops) > 1 {
+			others = "; no other server of its stop had shut down"
+			if len(stopped) > 0 {
+				others = "; the others of its stop shut down: " + strings.Join(stopped, ", ")
+			}
+		}
+		t.Errorf("the NATS server %s (store %s) had not shut down %s after its stop began, %s%s",
+			stop.server.label(), stop.server.store, time.Since(began).Round(time.Millisecond), cutoff, others)
+	}
+}
+
+func (s *Server) label() string {
 	if s.name != "" {
-		name = s.name + " at " + s.url
+		return s.name + " at " + s.url
 	}
-	t.Errorf("the NATS server %s (store %s) had not shut down %s after its stop began, %s",
-		name, s.store, time.Since(began).Round(time.Millisecond), cutoff)
+	return s.url
 }
 
 func (s *Server) detach() *natsserver.Server {
