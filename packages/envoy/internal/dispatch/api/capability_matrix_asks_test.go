@@ -572,6 +572,12 @@ var _ = capabilityMatrixStates{
 	"PUT /api/v2/asks/{id}/state docs.ScanAsk": {noFixture: "it reads the path's ask by its id (readAskForTransition, readTransitionAsk), " +
 		"which the handler read first (requireReadAskV2), answering one no row holds 404 ASK_NOT_FOUND, and no statement of this server " +
 		"deletes an ask, so its row exists"},
+	"PUT /api/v2/asks/{id}/state versions.Text": {noFixture: "the judge reaches it through the at-call ledger commit (blockStateAtCall), " +
+		"where the version write carries and moves approvals through docs.approvedVersion, whose callers hand it a version a read of the same " +
+		"transaction found: NewestReview's newest review (carryApproval) and openApprovalAsk's requested version (moveApprovalAsk); a review and " +
+		"an approval request name a version that stood when they were written, and only a document's removal deletes its versions, all at " +
+		"once, refusing a document any review or approval request names (artifactIsUntouched), so the version row always exists and no state " +
+		"makes the read find none"},
 	"api.followerSessionOf": {cases: []string{"dispatch_follow/session-of-no-literal-token", "dispatch_unfollow/session-blank-once-trimmed"}},
 	"api.followerRefusal": {noInput: "dispatch_follow and dispatch_unfollow fill {session_id} with the caller's own session (@session), " +
 		"which a credential acting as that session follows itself"},

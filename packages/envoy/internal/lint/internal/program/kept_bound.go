@@ -2,6 +2,7 @@ package program
 
 import (
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"slices"
@@ -711,7 +712,7 @@ func (k *keepReader) logged(sequence []ast.Stmt, variable *types.Var) bool {
 		return false
 	}
 	statement, ok := sequence[0].(*ast.IfStmt)
-	if !ok || statement.Else != nil || k.nilTest(statement.Cond, []*types.Var{variable}) != variable || k.exits(statement.Body.List) {
+	if !ok || statement.Else != nil || k.nilTest(statement.Cond, []*types.Var{variable}) != variable || k.exits(statement.Body.List) && !k.answersZero(statement.Body.List) {
 		return false
 	}
 	for _, ident := range k.refs[variable] {
@@ -723,7 +724,7 @@ func (k *keepReader) logged(sequence []ast.Stmt, variable *types.Var) bool {
 		case ident.Pos() >= statement.Cond.Pos() && ident.Pos() < statement.Cond.End():
 		case ident.Pos() >= statement.Body.Pos() && ident.Pos() < statement.Body.End():
 			call, ok := k.parents[ident].(*ast.CallExpr)
-			if !ok || !k.logCall(call) {
+			if !ok || !k.logCall(call) && !k.logValue(call) {
 				return false
 			}
 		default:
@@ -731,4 +732,52 @@ func (k *keepReader) logged(sequence []ast.Stmt, variable *types.Var) bool {
 		}
 	}
 	return true
+}
+
+func (k *keepReader) logValue(c *ast.CallExpr) bool {
+	outer, ok := k.parents[c].(*ast.CallExpr)
+	if !ok || !k.logCall(outer) || !slices.Contains(outer.Args, ast.Expr(c)) {
+		return false
+	}
+	fn := calledFunc(k.info, c)
+	if fn == nil || fn.Signature().Results().Len() != 1 {
+		return false
+	}
+	named, ok := types.Unalias(fn.Signature().Results().At(0).Type()).(*types.Named)
+	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "log/slog" && (named.Obj().Name() == "Value" || named.Obj().Name() == "Attr")
+}
+
+func (k *keepReader) answersZero(body []ast.Stmt) bool {
+	if len(body) == 0 || k.exits(body[:len(body)-1]) {
+		return false
+	}
+	returned, ok := body[len(body)-1].(*ast.ReturnStmt)
+	results := k.sig.Results()
+	if !ok || len(returned.Results) != results.Len() {
+		return false
+	}
+	for index, expression := range returned.Results {
+		if HoldsError(results.At(index).Type()) || !k.zeroValue(expression) {
+			return false
+		}
+	}
+	return true
+}
+
+func (k *keepReader) zeroValue(expression ast.Expr) bool {
+	if k.isNil(expression) {
+		return true
+	}
+	value := k.info.Types[expression].Value
+	switch {
+	case value == nil:
+		return false
+	case value.Kind() == constant.String:
+		return constant.StringVal(value) == ""
+	case value.Kind() == constant.Bool:
+		return !constant.BoolVal(value)
+	case value.Kind() == constant.Int, value.Kind() == constant.Float, value.Kind() == constant.Complex:
+		return constant.Sign(value) == 0
+	}
+	return false
 }

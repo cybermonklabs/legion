@@ -62,19 +62,17 @@ func legionLabelRefusal(key string) error {
 	return errorf(apicode.LegionLabelNotPermitted, "%s keeps its legion label: only a person or its project controller can remove it.", key)
 }
 
-const controllerStatusSessionLock = controllerStatusSessionSelect + ` for share`
-
 func recheckStatusController(
-	ctx context.Context, q queryer, read string, writer issueWriter, before model.Issue, reopen patchReopenDecision,
-	authority statusAuthorization, labelController bool,
+	ctx context.Context, q queryer, matches func(context.Context, queryer, issueWriter, string) (bool, error), writer issueWriter,
+	before model.Issue, reopen patchReopenDecision, authority statusAuthorization, labelController bool,
 ) (statusAuthorization, error) {
 	if reopen == reopenAsController {
-		return authority, requireChildReopenController(projectControllerMatches(ctx, q, writer, before.Project, read))
+		return authority, requireChildReopenController(matches(ctx, q, writer, before.Project))
 	}
 	if !authority.controller && !labelController {
 		return authority, nil
 	}
-	matched, err := projectControllerMatches(ctx, q, writer, before.Project, read)
+	matched, err := matches(ctx, q, writer, before.Project)
 	switch {
 	case err != nil:
 		return authority, err

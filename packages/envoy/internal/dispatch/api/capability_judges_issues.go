@@ -198,10 +198,10 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 			return nil, err
 		}
 	}
-	if _, err := recheckPatchP0(ctx, q, controllerP0SessionSelect, decision, before.Project, key, call.writer.actor.ID, read.p0, move); err != nil {
+	if _, err := recheckPatchP0(ctx, q, readProjectP0ControllerMatch, decision, before.Project, key, call.writer.actor.ID, read.p0, move); err != nil {
 		return nil, err
 	}
-	if _, err := recheckStatusController(ctx, q, controllerStatusSessionSelect, call.writer, before, reopen, authority, labelController); err != nil {
+	if _, err := recheckStatusController(ctx, q, projectStatusControllerMatches, call.writer, before, reopen, authority, labelController); err != nil {
 		return nil, err
 	}
 	if read.componentsProvided {

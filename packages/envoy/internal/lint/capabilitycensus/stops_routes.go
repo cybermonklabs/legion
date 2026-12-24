@@ -6,7 +6,7 @@ import (
 
 var routeStops = map[string]map[string]RouteStop{
 	"PATCH /api/v2/issues/{key}":   issuePatchStops,
-	"PATCH /api/v2/asks/{id}":      withStops(runOnlyWrites, documentGraphWrites),
+	"PATCH /api/v2/asks/{id}":      withStops(runOnlyWrites, documentGraphWrites, map[string]RouteStop{"versions.Text": versionTextStop}),
 	"PATCH /api/v2/comments/{id}":  withStops(runOnlyWrites, documentGraphWrites, commentEditStops),
 	"DELETE /api/v2/comments/{id}": withStops(runOnlyWrites, documentGraphWrites, commentDeleteStops),
 	"PATCH /api/v2/messages/{id}":  withStops(runOnlyWrites, messageCorrectionStops),
@@ -52,6 +52,7 @@ var routeStops = map[string]map[string]RouteStop{
 	},
 	"PUT /api/v2/comments/{id}/state": {
 		"api.socketProjectCredential.canReadRoom": socketProjectAccessStop,
+		"versions.Text": versionTextStop,
 	},
 	"PUT /api/v2/asks/{id}/followers/{session_id}": {
 		"asks.Follow":            {Kind: Holds, Reason: askFollowReason},
@@ -69,6 +70,7 @@ var routeStops = map[string]map[string]RouteStop{
 		"docs.Service.AcquireConditionalEdit": {Kind: Holds, Reason: "the bound of the conditional edits that wait on one document, which only the edits waiting at the call decide, " +
 			"as a lock not taken in time: no read can judge it"},
 		"api.socketProjectCredential.canReadRoom": socketProjectAccessStop,
+		"versions.Text": versionTextStop,
 	},
 	"POST /api/v2/artifacts/{id}/approval-requests": approvalRequestStops,
 	"POST /api/v2/artifacts/{id}/plan-reviews": {
@@ -141,6 +143,7 @@ var commentCreateStops = map[string]RouteStop{
 	"asks.PlannedFollow.Queue": {Kind: Holds, Reason: "the follow of the ask a session's reply joins (asks.PlanFollowAuthor): the writer's own follow, over nodes the server builds; " +
 		"and " + askBlockFollowReason},
 	"api.socketProjectCredential.canReadRoom": socketProjectAccessStop,
+	"versions.Text": versionTextStop,
 }
 
 var commentEditStops = map[string]RouteStop{
@@ -150,10 +153,12 @@ var commentEditStops = map[string]RouteStop{
 		"with no read, and the document writes that commit applies are the margin projection of an anchored thread's record, which the judge " +
 		"answers at-call with this commit (judgeCommentEdit's threadMarkAtCall, projectMarkAtCall); an edit in no anchored thread projects none; " +
 		newerContentReason + "; " + ledgerPublishReason, Facts: ledgerPublishFacts},
+	"versions.Text": versionTextStop,
 }
 
 var commentDeleteStops = map[string]RouteStop{
 	"refs.PlanItemIndex": {Kind: Holds, Reason: "the delete's clear indexes the empty body it leaves (clearDeletedPostBody), which it cannot refuse"},
+	"versions.Text":      versionTextStop,
 }
 
 const ifMatchReason = "PATCH passes editCommentAs no If-Match, so only PUT /api/v2/comments/{id}/body holds the edit to the body read under one"
@@ -175,7 +180,7 @@ var architectureImportUnread = map[string]string{
 	"store.WriteBatch.Send":                                         "e1fbc8c3fdcdfc9a",
 	"store.argumentReleaser.TraceRelease":                           "39b0e692fcc02cde",
 	"the function literal #1 in store.WriteBatch.QueueLockWait":     "40008c8346333a9e",
-	"the function literal #1 in store.ensureTextTreePartitionInTx":  "713b78e3604f9e7b",
+	"the function literal #1 in store.ensureTextTreePartitionInTx":  "9e01f3077a34897e",
 	"the function literal #1 in store.guardedDropTextTreePartition": "4e411d4f94744f66",
 	"the function literal #1 in store.withTextTreePartitionKey":     "63bdaf924fbb7bb1",
 }
@@ -274,9 +279,9 @@ var issuePatchStops = withStops(runOnlyWrites, documentGraphWrites, map[string]R
 		"of WriteSeed); and no statement deletes an issue (Census.Undeleted), so each listed document has both until the write ends",
 		Facts: Facts{
 			Code: map[string]string{
-				"api.server.writeIssueAttempt":     "90f477bcd3839520",
+				"api.server.writeIssueAttempt":     "7f758c6eb2c38832",
 				"api.server.prepareRestoration":    "761b652900b187d0",
-				"api.server.planReopenAbove":       "8df44dd40d7e4c1d",
+				"api.server.planReopenAbove":       "66bd6a44d974a6ed",
 				"api.lockPatchOwnersAndParent":     "bfdc2608e64f520e",
 				"docs.Service.ClosedIssueVersions": "278fa66fcd1cbf75",
 				"docs.lockArtifactOwner":           "ec94ed964e2a7faf",
@@ -347,6 +352,7 @@ var issueCreateStops = map[string]RouteStop{
 		"neither read can find no row"},
 	"api.server.outageJoin":                   {Kind: Holds, Reason: "the outage route's join, which a create reaches only through the hooks of an outage create (outageCreate.Retry): POST /api/v2/issues passes none, so no step reaches it"},
 	"api.socketProjectCredential.canReadRoom": socketProjectAccessStop,
+	"versions.Text":                           versionTextStop,
 }
 
 const issueCreateNodesReason = "the issue's node and its spec's node, which the server builds from the key it numbers, the project the body names and the writer it resolves"
@@ -398,6 +404,7 @@ var askCreateStops = map[string]RouteStop{
 	"asks.PlannedFollow.Queue": {Kind: Holds, Reason: "the asker's follow of the ask it opened, over the writer the server resolves and the ask's node it builds; " +
 		"and " + askBlockFollowReason},
 	"api.socketProjectCredential.canReadRoom": socketProjectAccessStop,
+	"versions.Text": versionTextStop,
 }
 
 const (
@@ -436,6 +443,7 @@ var uploadStops = map[string]RouteStop{
 	"docs.Service.TextsWithAsks":              {Kind: Holds, Reason: uploadAnswerReason},
 	"docs.Service.VersionAskedText":           {Kind: Holds, Reason: uploadAnswerReason},
 	"api.socketProjectCredential.canReadRoom": socketProjectAccessStop,
+	"versions.Text":                           versionTextStop,
 }
 
 const uploadAnswerReason = "the upload's answer reads its row with no include (answerUploadV2), so it reads no document text and no blocks"
@@ -454,6 +462,37 @@ var socketProjectAccessStop = RouteStop{Kind: Holds, Reason: "the read of the pr
 		},
 		Callers: map[string][]string{
 			"api.socketProjectCredential.canReadRoom": {"api.withDocumentSocketCaller", "api.server.documentSocketStillReadsRoom"},
+		},
+	}}
+
+var versionTextStop = RouteStop{Kind: Holds, Reason: "versions.Text reads one stored version by its number, and its not-found reaches a writer " +
+	"on this route only through docs.approvedVersion, whose every caller hands it a number a read of the same transaction found: " +
+	"carryNewestApproval the newest review's version, which NewestReview reads on the write's transaction, through carryApproval " +
+	"(approval_carry.go:63), whose one caller is the document version write (writeVersionTx, mutation.go:2441), and through " +
+	"CarryUploadedApproval (approval_carry.go:78), an upload's (artifacts.go:912); changesAskAttributesAlone the version the open approval " +
+	"request names for the document, which openApprovalAsk reads on the write's transaction (moveApprovalAsk, approval_ask.go:77-101), whose " +
+	"callers are writeVersionTx (mutation.go:2438), an upload's MoveApprovalAsk (artifacts.go:906) and a reopen's follow (ask_lifecycle.go:294); " +
+	"and an issue restore's readSpecRemoval each number it read from artifact_versions on its transaction (decision_restore_plan.go:150,198). " +
+	"A review and an approval request name a version that stood when " +
+	"they were written, and a document's versions are deleted only all together by its removal (versions.DeleteVersionsOf, which only " +
+	"removeArtifact sends, through artifactRemovalClears), which refuses a document any review or approval request names (artifactIsUntouched) " +
+	"and takes its owner lock first, so the row stands on the write's snapshot. The other callers answer pgx.ErrNoRows themselves " +
+	"(editNoticeVersion and transactionVersionMarkdown as no version, specFormMarkdown and blockWordingAt as VERSION_NOT_FOUND, " +
+	"documentVersionAt and readParentApprovalContent with errors of their own), and refs.VersionTexts.BlockText runs on the reference reads and " +
+	"on POST /api/v2/issues/{key}/results alone, whose judge runs the same resolveCheckPin",
+	Facts: Facts{
+		Code: map[string]string{
+			"docs.approvedVersion":       "437b6acf08537ba1",
+			"docs.Service.carryApproval": "4dd3d494d2ab0346",
+			"docs.CarryUploadedApproval": "ae47e9b14dee8c07",
+			"docs.moveApprovalAsk":       "404ac7fee65901fd",
+			"docs.readSpecRemoval":       "a05a871b9d0efa8f",
+		},
+		Callers: map[string][]string{
+			"versions.Text": {"api.server.documentVersionAt", "api.server.blockWordingAt", "api.readParentApprovalContent",
+				"api.transactionVersionMarkdown", "api.specFormMarkdown", "docs.approvedVersion", "docs.editNoticeVersion",
+				"refs.VersionTexts.BlockText"},
+			"docs.approvedVersion": {"docs.carryNewestApproval", "docs.changesAskAttributesAlone", "docs.readSpecRemoval"},
 		},
 	}}
 

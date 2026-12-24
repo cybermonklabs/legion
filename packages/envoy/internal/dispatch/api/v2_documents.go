@@ -977,12 +977,7 @@ func (s *server) uploadAgentArtifactV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) uploadArtifactV2(w http.ResponseWriter, r *http.Request, target artifactTarget) {
-	var body jsonArtifactUpload
-	if agent, ok := v2BodyArm(r).(jsonAgentArtifactUpload); ok {
-		body = agent.upload()
-	} else {
-		body = v2Body[jsonArtifactUpload](r)
-	}
+	body := uploadBodyOf(v2BodyArm(r))
 	warnOfALoneCR(r, "name", body.Name)
 	var input artifactUploadInput
 	var err error
