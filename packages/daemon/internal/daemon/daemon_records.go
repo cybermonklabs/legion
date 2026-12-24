@@ -125,11 +125,7 @@ func (s projectRecords) Issue(ctx context.Context, tx pgx.Tx, key string) (*reco
 }
 
 func (s projectRecords) Issues(ctx context.Context, tx pgx.Tx) ([]record.Issue, error) {
-	all, err := s.Store.Issues(ctx, tx)
-	if err != nil {
-		return nil, err
-	}
-	return s.own(all), nil
+	return s.Store.ProjectIssues(ctx, tx, s.project)
 }
 
 func (s projectRecords) TreeIssues(ctx context.Context, tx pgx.Tx, tree string) ([]record.Issue, error) {

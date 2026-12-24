@@ -21,6 +21,7 @@ import {
   IDEMPOTENCY_KEY_HEADER,
   IDEMPOTENCY_KEY_IN_FLIGHT,
   IDEMPOTENCY_REPLAYED_HEADER,
+  KNOWN_SESSIONS_MAX,
   NO_ROUTE_MESSAGE_PREFIX,
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
   REFERENCE_TARGETS_MAX,
@@ -73,6 +74,7 @@ import { reachable, routeOf, unreachable } from "./reachability";
 import type {
   Actor,
   Agent,
+  AgentPodRow,
   AgentStateRow,
   ArtifactVersionContent,
   ArtifactVersionText,
@@ -1194,11 +1196,11 @@ export class DispatchApiClient {
     pattern: P,
     params: PathParams<Op<P, "get">>,
     query?: QueryParams<Op<P, "get">>,
-    options?: { trees?: boolean }
+    options?: { signal?: AbortSignal; trees?: boolean }
   ): Promise<Json200<Op<P, "get">>> {
     return this.exchange(
       routeUrl(pattern, params, query),
-      {},
+      options?.signal === undefined ? {} : { signal: options.signal },
       undefined,
       (response) => response.json() as Promise<Json200<Op<P, "get">>>,
       undefined,
@@ -1263,6 +1265,43 @@ export class DispatchApiClient {
 
   listProjects() {
     return this.read("/api/v1/projects", {});
+  }
+
+  getProjectAccess(project: string) {
+    return this.read("/api/v2/projects/{key}/access", { key: project });
+  }
+
+  putProjectAccess(
+    project: string,
+    input: Body<"/api/v2/projects/{key}/access", "put">,
+    bounds: WriteBounds
+  ) {
+    return this.put("/api/v2/projects/{key}/access", { key: project }, input, bounds);
+  }
+
+  addProjectAccessPerson(project: string, email: string, bounds: WriteBounds) {
+    return this.put(
+      "/api/v2/projects/{key}/access/persons/{email}",
+      { key: project, email },
+      undefined,
+      bounds
+    );
+  }
+
+  removeProjectAccessPerson(project: string, email: string, bounds: WriteBounds) {
+    return this.remove(
+      "/api/v2/projects/{key}/access/persons/{email}",
+      { key: project, email },
+      bounds
+    );
+  }
+
+  listMembers(query: Query<"/api/v2/members", "get"> = {}) {
+    return this.read("/api/v2/members", {}, query);
+  }
+
+  putMember(email: string, input: Body<"/api/v2/members/{email}", "put">, bounds: WriteBounds) {
+    return this.put("/api/v2/members/{email}", { email }, input, bounds);
   }
 
   createProject(input: Body<"/api/v1/projects", "post">, bounds: WriteBounds) {
@@ -1403,8 +1442,8 @@ export class DispatchApiClient {
     return this.post("/api/v1/issues", {}, input, bounds);
   }
 
-  getIssue(key: string) {
-    return this.read("/api/v1/issues/{key}", { key });
+  getIssue(key: string, query?: Query<"/api/v1/issues/{key}", "get">) {
+    return this.read("/api/v1/issues/{key}", { key }, query);
   }
 
   getIssueMap(key: string) {
@@ -1462,6 +1501,10 @@ export class DispatchApiClient {
     return this.read("/api/v1/projects/{key}/asks/waiting-count", { key });
   }
 
+  getProjectLabels(key: string) {
+    return this.read("/api/v2/projects/{key}/labels", { key });
+  }
+
   getProjectDelivery(key: string, window?: { readonly from: string; readonly to: string }) {
     return this.read(
       "/api/v2/projects/{key}/delivery",
@@ -1514,6 +1557,19 @@ export class DispatchApiClient {
     return statesOfList(await this.listAgents(), sessions, roles);
   }
 
+  async listAgentPods(sessions: readonly string[]): Promise<AgentPodRow[]> {
+    const rows: AgentPodRow[] = [];
+    for (let start = 0; start < sessions.length; start += KNOWN_SESSIONS_MAX) {
+      const page = await this.read(
+        "/api/v1/agents/pods",
+        {},
+        { id: sessions.slice(start, start + KNOWN_SESSIONS_MAX) }
+      );
+      rows.push(...(page.items ?? []));
+    }
+    return rows;
+  }
+
   getKnownSessions(sessions: readonly string[]) {
     return this.read("/api/v1/agents/known", {}, { id: [...sessions] });
   }
@@ -1524,9 +1580,19 @@ export class DispatchApiClient {
 
   async listIssueAsks(
     key: string,
-    state: "all" | "open" | "answered" = "all"
+    state: "all" | "open" | "answered" = "all",
+    document?: string,
+    withOpen = false
   ): Promise<IssueAskRow[]> {
-    const answer = await this.read("/api/v1/issues/{key}/asks", { key }, { state });
+    const answer = await this.read(
+      "/api/v1/issues/{key}/asks",
+      { key },
+      {
+        state,
+        document,
+        include_issue_open: withOpen ? "1" : undefined,
+      }
+    );
     return Array.isArray(answer) ? answer : (answer.threads ?? []);
   }
 
@@ -1568,17 +1634,25 @@ export class DispatchApiClient {
     return this.send(declineAskRequest(id, input), bounds);
   }
 
-  rewriteAsk(id: string, bounds: WriteBounds): Promise<AskRewriteAnswer> {
-    const { method, path } = writeRequest("post", "/api/v1/asks/{id}/rewrites", { id });
-    return this.send<AskRewriteAnswer>({ method, path }, bounds);
+  rewriteAsk(id: string, bounds: WriteBounds, instructions?: string): Promise<AskRewriteAnswer> {
+    const { body, method, path } =
+      instructions === undefined
+        ? writeRequest("post", "/api/v1/asks/{id}/rewrites", { id })
+        : writeRequest("post", "/api/v1/asks/{id}/instructed-rewrites", { id }, { instructions });
+    return this.send<AskRewriteAnswer>({ body, method, path }, bounds);
   }
 
   defineWords(input: Body<"/api/v1/definitions", "post">, bounds: WriteBounds) {
     return this.post("/api/v1/definitions", {}, input, bounds);
   }
 
-  getDefinition(id: string) {
-    return this.read("/api/v1/definitions/{id}", { id });
+  getDefinition(id: string, signal?: AbortSignal) {
+    return this.read(
+      "/api/v1/definitions/{id}",
+      { id },
+      undefined,
+      signal ? { signal } : undefined
+    );
   }
 
   getAsk(id: string, press?: NamedPress) {
@@ -1636,12 +1710,14 @@ export class DispatchApiClient {
   async listCommentThreads(
     key: string,
     query: ThreadPageQuery<"/api/v1/issues/{key}/comments"> = {},
-    whole?: (comments: CommentWithTrees[]) => CommentThreadPage
+    whole?: (comments: CommentWithTrees[]) => CommentThreadPage,
+    signal?: AbortSignal
   ): Promise<CommentThreadPage> {
     const answer = await this.read(
       "/api/v1/issues/{key}/comments",
       { key },
-      { ...query, order: "activity" }
+      { ...query, order: "activity" },
+      { signal }
     );
     if (!Array.isArray(answer)) return answer;
     if (whole === undefined) throw notOfferedYetError();
@@ -1826,6 +1902,18 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}/artifacts", { key }, query);
   }
 
+  getIssueArtifact(key: string, slug: string) {
+    return this.read("/api/v1/issues/{key}/artifacts/{slug}", { key, slug });
+  }
+
+  listArtifactVersions(id: string, offset: number) {
+    return this.read(
+      "/api/v2/artifacts/{id}/versions",
+      { id },
+      { limit: 50, offset, sort: "-number" }
+    );
+  }
+
   listProjectArtifacts(key: string, query?: Query<"/api/v1/projects/{key}/artifacts", "get">) {
     return this.read("/api/v1/projects/{key}/artifacts", { key }, query);
   }
@@ -1919,8 +2007,8 @@ export class DispatchApiClient {
     return this.read("/api/v1/artifacts/{id}/blocks", { id });
   }
 
-  getIssueDecisions(key: string) {
-    return this.read("/api/v1/issues/{key}/decisions", { key });
+  getIssueDecisions(key: string, view?: "spec-marks") {
+    return this.read("/api/v1/issues/{key}/decisions", { key }, { view });
   }
 
   keepDecision(id: string, blockId: string, textSha256: string, bounds: WriteBounds) {
@@ -2080,8 +2168,12 @@ export class DispatchApiClient {
     }
   }
 
-  getReferences(reference: string, options: { kind?: string } = {}) {
-    return this.read("/api/v1/references", {}, { kind: options.kind, to: reference });
+  getReferences(reference: string, options: { kind?: string; view?: "node" } = {}) {
+    return this.read(
+      "/api/v1/references",
+      {},
+      { kind: options.kind, to: reference, view: options.view }
+    );
   }
 
   getGitHubSnippet(
@@ -2209,9 +2301,8 @@ export class DispatchApiClient {
     return user;
   }
 
-  async whoAmIScopes(): Promise<string[]> {
-    const whoami = await this.read("/api/v1/whoami", {});
-    return whoami.scopes ?? [];
+  getMe() {
+    return this.read("/api/v2/me", {});
   }
 
   logout(): Promise<{ ok: true }> {

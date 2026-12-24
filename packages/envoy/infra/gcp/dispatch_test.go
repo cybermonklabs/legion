@@ -775,6 +775,11 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			a.MergeWindowRepos = []string{"owner-a/repo-a"}
 			a.MergeBotStacks = []string{"owner-a/repo-a", "owner-a/" + lower}
 		}},
+		{"a seed in a CI gate repository", "mergeWindowCIGateRepos[0]", func(a *gcp.DispatchArgs) {
+			a.MergeWindowImage = dispatchMergeWindowImage
+			a.MergeWindowRepos = []string{"owner-a/repo-a"}
+			a.MergeWindowCIGateRepos = []string{"owner-a/" + lower}
+		}},
 		{"a seed in a merge-group cancel entry", "mergeGroupCancels[1]", func(a *gcp.DispatchArgs) {
 			a.MergeGroupCancels = []string{"acme/widgets/ci.yaml", "acme/" + seed + "/ci.yaml"}
 		}},
@@ -820,6 +825,10 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		{"a seed as the OIDC audience", "oidcAudience", func(a *gcp.DispatchArgs) { a.OidcAudience = seed }},
 		{"a seed inside the OIDC issuer", "oidcIssuer", func(a *gcp.DispatchArgs) {
 			a.OidcAudience, a.OidcIssuer = dispatchOidcAudience, "https://"+lower+".internal.example"
+		}},
+		{"a seed inside a session move consumer", "sessionMoveConsumers", func(a *gcp.DispatchArgs) {
+			a.OidcAudience, a.OidcIssuer = dispatchOidcAudience, "other="+dispatchOidcIssuer
+			a.SessionMoveConsumers = []string{"system:serviceaccount:watch:" + lower + "=other"}
 		}},
 		{"a seed inside the project owner fallback", "projectOwnerFallback", func(a *gcp.DispatchArgs) { a.ProjectOwnerFallback = lower + "@example.com" }},
 		{"a seed as the app client ID", "appClientId", func(a *gcp.DispatchArgs) { a.AppClientId = seed }},
@@ -2519,6 +2528,67 @@ func TestDispatchRendersTheServiceAccountVerifierWhole(t *testing.T) {
 			}
 			require.Equal(t, row.issuer, env["DISPATCH_OIDC_ISSUER"])
 			require.Equal(t, row.admits, env["DISPATCH_OIDC_AUDIENCE"])
+		})
+	}
+}
+
+func TestDispatchRendersSessionMoveConsumers(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, want string
+		entries    []string
+	}{
+		{name: "unset"},
+		{name: "empty list", entries: []string{}},
+		{name: "named issuers",
+			entries: []string{"system:serviceaccount:watch:agent-session-watch=other", "system:serviceaccount:watch:agent-session-watch=own"},
+			want:    "system:serviceaccount:watch:agent-session-watch=other system:serviceaccount:watch:agent-session-watch=own"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := dispatchArgs()
+			args.OidcAudience, args.OidcIssuer = dispatchOidcAudience, "other="+dispatchOidcIssuer+",own="+azureIssuer
+			args.SessionMoveConsumers = row.entries
+			m, err := runDispatch(t, args, true)
+			require.NoError(t, err)
+			env := containerEnv(t, podContainer(t, deploymentPodTemplate(t, m, "example-dispatch"), "envoy-dispatch"))
+			if row.want == "" {
+				require.NotContains(t, env, "DISPATCH_SESSION_MOVE_CONSUMERS")
+				return
+			}
+			require.Equal(t, row.want, env["DISPATCH_SESSION_MOVE_CONSUMERS"])
+		})
+	}
+}
+
+func TestDispatchRefusesInvalidSessionMoveConsumers(t *testing.T) {
+	t.Parallel()
+	const (
+		subject  = "system:serviceaccount:watch:agent-session-watch"
+		entry    = subject + "=other"
+		sentinel = "do-not-print-this"
+	)
+	namedIssuer := "other=" + dispatchOidcIssuer
+	for _, row := range []struct {
+		name, audience, issuer string
+		entries                []string
+	}{
+		{"no issuer", dispatchOidcAudience, "", []string{entry}},
+		{"bare issuer", dispatchOidcAudience, dispatchOidcIssuer, []string{entry}},
+		{"unknown issuer name", dispatchOidcAudience, namedIssuer, []string{subject + "=" + sentinel}},
+		{"malformed subject", dispatchOidcAudience, namedIssuer, []string{"system:serviceaccount::watch=" + sentinel}},
+		{"malformed subject with whitespace", dispatchOidcAudience, namedIssuer, []string{"system:serviceaccount:watch:agent session=other"}},
+		{"missing issuer name", dispatchOidcAudience, namedIssuer, []string{subject}},
+		{"no audience", "", namedIssuer, []string{entry}},
+		{"blank audience", " \t", namedIssuer, []string{entry}},
+		{"duplicate", dispatchOidcAudience, namedIssuer, []string{entry, entry}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := dispatchArgs()
+			args.OidcAudience, args.OidcIssuer = row.audience, row.issuer
+			args.SessionMoveConsumers = row.entries
+			_, err := gcp.ResolveDispatch(args)
+			requireInputError(t, err, "sessionMoveConsumers")
+			require.NotContains(t, err.Error(), sentinel)
 		})
 	}
 }

@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -58,7 +57,7 @@ func TestIssueBranchAfterMergeLive(t *testing.T) {
 	l.note("Dispatch %s, project %s, issues %s (its own merge), %s (merged into %s's branch), %s (a next change) and %s; daemon at %s; origin %s",
 		l.dispatch.base, l.cfg.Project, l.issues[0].key, l.issues[1].key, l.issues[3].key, l.issues[2].key, l.issues[3].key, l.d.base, l.origin.Dir())
 	l.check("arm-one-no-branch-after-own-merge-completion-at-merged-head-taken", l.ownMerge)
-	l.check("arm-two-merge-into-another-issue-refused", l.mergeIntoAnotherIssue)
+	l.check("arm-two-merge-into-another-issue-taken", l.mergeIntoAnotherIssue)
 	l.check("arm-three-next-change-branch-at-base", l.nextChange)
 }
 
@@ -157,10 +156,9 @@ func changeOf(issue string) map[string]string {
 
 func (l *issueBranchAfterMergeLive) mergedRow(issue walkIssue, at time.Time) record.PullRequest {
 	m := l.merges[issue.key]
-	intoIssue := m.base != "main"
 	return record.PullRequest{State: record.PullRequestMerged, Issue: issue.key, Repo: liveRepo, Number: issue.number,
 		Branch: claim.IssueBranch(issue.key), Base: m.base, HeadSHA: m.head, MergeSHA: m.mergeSHA, MergedAt: at, HeadUpdatedAt: at,
-		MergedIntoIssueBase: intoIssue, MergedAsOwn: !intoIssue, Failing: []string{}}
+		MergedAsOwn: true, Failing: []string{}}
 }
 
 func (l *issueBranchAfterMergeLive) ownMerge() {
@@ -208,8 +206,8 @@ func (l *issueBranchAfterMergeLive) mergeIntoAnotherIssue() {
 	issue, carrier := l.issues[1], l.issues[3]
 	l.on(issue.key)
 	merged, branch := l.merges[issue.key], claim.IssueBranch(issue.key)
-	l.note("before the boot: %s's pull request #%d merged into %s at head %s as the merge commit %s, %s kept on origin at %s; the record holds #%d merged into %s's branch (MergedIntoIssueBase)",
-		issue.key, issue.number, merged.base, merged.head, merged.mergeSHA, branch, merged.head, issue.number, carrier.key)
+	l.note("before the boot: %s's own pull request #%d merged into %s at head %s as the merge commit %s, %s kept on origin at %s; the merge destination was %s's branch",
+		issue.key, issue.number, merged.base, merged.head, merged.mergeSHA, branch, merged.head, carrier.key)
 	implementer := l.startTask()
 	tip := l.origin.Head(t, branch)
 	l.note("%s's plan given and its gate opened; the implementer's task delivered and no issue_branch row of %s unfinished; origin's branches: %s",
@@ -222,8 +220,6 @@ func (l *issueBranchAfterMergeLive) mergeIntoAnotherIssue() {
 		workspace, l.standing(workspace), branch, merged.head)
 	outcome, line := l.completeAsPlugin(implementer, workspace, report)
 	l.note("issue-branch-after-merge.ts as %s printed %s", implementer.session, line)
-	stands := l.holdsIn(issue.key, phase.Implementing)
-	l.note("%s stands in %s for %s after the answer", issue.key, stands, liveSettle)
 	var failures []string
 	if tip != merged.head {
 		failures = append(failures, fmt.Sprintf("origin holds %s at %q once the branch row settled, want it still at the merged head %s", branch, tip, merged.head))
@@ -231,11 +227,10 @@ func (l *issueBranchAfterMergeLive) mergeIntoAnotherIssue() {
 	if err := reportsAt(outcome, merged.head, report); err != nil {
 		failures = append(failures, err.Error())
 	}
-	if err := refused(outcome.clientOutcome, http.StatusConflict, "HANDOFF_NO_PULL_REQUEST"); err != nil {
-		failures = append(failures, err.Error())
-	}
-	if stands != phase.Implementing {
-		failures = append(failures, fmt.Sprintf("%s moved to %s after the answer, want it to stay in implementing", issue.key, stands))
+	if !outcome.OK {
+		failures = append(failures, fmt.Sprintf("the client %s, want the completion taken", outcome))
+	} else if stands := l.phaseAfterWait(issue.key, phase.Testing); stands != phase.Testing {
+		failures = append(failures, fmt.Sprintf("%s stands in %s after completion, want testing", issue.key, stands))
 	}
 	if len(failures) > 0 {
 		t.Fatal(strings.Join(failures, "; "))

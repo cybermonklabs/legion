@@ -188,6 +188,7 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 		body         string
 		recordedRepo string
 		servingRepo  string
+		recordedBase string
 		fallback     bool
 		firstEmpty   bool
 		firstOther   bool
@@ -210,6 +211,8 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 			recordedRepo: "archive/infra", servingRepo: "current/infra", counts: true},
 		{name: "first matching basis is empty", firstEmpty: true},
 		{name: "only the first matching basis is compared", body: `{"status":"behind"}`, firstOther: true},
+		{name: "default-branch landing contains the recorded side merge", recordedBase: "slice/one", body: `{"status":"ahead"}`, counts: true},
+		{name: "default-branch merge does not contain the recorded side merge", recordedBase: "slice/one", body: `{"status":"diverged"}`},
 		{name: "exact merge needs no GitHub client", exact: true, noTokens: true, counts: true},
 		{name: "missing tokens fails ordinarily", noTokens: true, fails: true},
 	} {
@@ -218,6 +221,9 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 				MergedAt: since.Add(time.Duration(index+1) * time.Minute)}
 			if tc.recordedRepo != "" {
 				merge.Repo = tc.recordedRepo
+			}
+			if tc.recordedBase != "" {
+				merge.Base = tc.recordedBase
 			}
 			if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
 				_, err := records.PutMergeSnapshot(ctx, tx, "LEGION-208", merge)
@@ -368,8 +374,6 @@ func TestTheReadAtTheMergeHeadIsNotMadeForACheckThatNamesBranches(t *testing.T) 
 	scopedWhole := beforeMerge("source-whole", nil, partHead, true)
 	scopedWhole.CIRepo = "acme/infra"
 	scopedWhole.PassStands.Subjects[0].Basis.Repo = "acme/infra"
-	deferred := dispatch.CheckBlock{BlockID: "whole-deferred", When: dispatch.CheckBeforeMerge,
-		PassStands: dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonNotYetDue}}
 	for _, tc := range []struct {
 		name   string
 		checks []dispatch.CheckBlock
@@ -381,8 +385,6 @@ func TestTheReadAtTheMergeHeadIsNotMadeForACheckThatNamesBranches(t *testing.T) 
 		{name: "a check that names no branch whose compared heads do not hold the merge head",
 			checks: []dispatch.CheckBlock{beforeMerge("other", nil, partHead, true)}},
 		{name: "the two checks together", checks: []dispatch.CheckBlock{part, whole}, want: true},
-		{name: "a check that is not yet due", checks: []dispatch.CheckBlock{deferred}},
-		{name: "a deferred check beside another check needing a diagnostic read", checks: []dispatch.CheckBlock{deferred, whole}, want: true},
 		{name: "a check naming both repository and branches after its part merged", checks: []dispatch.CheckBlock{scopedPart}},
 		{name: "a check naming both repository and branches while its part is open", checks: []dispatch.CheckBlock{openScopedPart}},
 		{name: "a repository-scoped check with no branches", checks: []dispatch.CheckBlock{scopedWhole}},

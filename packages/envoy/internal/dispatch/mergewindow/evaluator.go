@@ -45,12 +45,14 @@ const (
 	requestsAtOnce        = 4
 	askTimeout            = 5 * time.Minute
 	verdictRowLife        = 7 * 24 * time.Hour
-	verdictRules          = 21
+	verdictRules          = 22
 )
 
 const _ = uint64(postSettled - postSendBy - githubWorks - clockSkew)
 
 var connectionBuild = sync.OnceValue(buildversion.ConnectionBuild)
+
+var errPassDeadline = errors.New("merge window: the pass's deadline")
 
 type Evaluator struct {
 	Pool           *store.Pool
@@ -67,6 +69,9 @@ type Evaluator struct {
 	WantsJudgement func(repo string) bool
 	OnPass         func(ctx context.Context, repo string)
 	Bot            BotView
+	CIGate         []string
+	Labels         LabelWrites
+	LabelBudget    time.Duration
 	Events         *events.Broker
 	leaseMu        sync.Mutex
 
@@ -75,8 +80,10 @@ type Evaluator struct {
 	checkTokens      map[string]repositoryToken
 	permissionLogged map[string]bool
 	work             map[string]*workerMemo
+	asks             map[string]*askState
 	mintFailures     map[string]mintFailure
 	botInputs        map[string]string
+	noLabelWriter    sync.Once
 	lendingTold      map[string]bool
 	ownEvents        *events.Broker
 }
@@ -171,6 +178,8 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 	if _, err := lease.Exec(ctx, `select merge_window_journal_claimed_dispatch_changes($1::text[])`, e.ClaimRepos); err != nil {
 		e.log().Error("dispatch: merge window: journal Dispatch's recorded changes", "error", err)
 	}
+	labels := e.newLabelBudget()
+	e.removeOwnLabels(ctx, lease, &labels)
 	reads := publicationReadBudget{remaining: publicationReadsPerPass}
 	members := make([]*member, 0, len(e.Repos))
 	for k, repo := range e.Repos {
@@ -197,7 +206,7 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 	for _, group := range groups {
 		var planned []*publication
 		for _, m := range group.members {
-			p, due := e.judge(lease, m, &reads)
+			p, due := e.judge(lease, m, &reads, &labels)
 			if p == nil {
 				next = sooner(next, due)
 				continue
@@ -206,6 +215,11 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 		}
 		e.publish(planned)
 		publications = append(publications, planned...)
+	}
+	for _, m := range members {
+		if !m.labelsSet && (m.class == classCurrent || m.class == classHeld) {
+			e.setRecordedLabels(m.ctx, lease, m, &labels)
+		}
 	}
 	e.patch(publications)
 	for _, p := range publications {
@@ -227,6 +241,7 @@ type passCost struct {
 
 	kept, withheld int
 
+	askBy       time.Time
 	againstHeld int
 	admissions  []string
 
@@ -291,6 +306,7 @@ type member struct {
 	mintGiveWaySince time.Time
 	undecided        []int64
 	fill             bool
+	labelsSet        bool
 }
 
 func (m *member) logPass() {
@@ -300,7 +316,7 @@ func (m *member) logPass() {
 		"refused", cost.refused, "queue_stays_kept", cost.kept,
 		"queue_stays_withheld", cost.withheld, "queue_entries", len(m.snapshot.Queue), "queue_cap", m.snapshot.QueueCap,
 		"queue_entries_against_held", cost.againstHeld, "admissions", cost.admissions,
-		"github_unread", m.unread, "requests", cost.requests.Counts())
+		"github_unread", m.unread, "requests", cost.requests.Counts(), "ask_by", cost.askBy.UTC().Format(time.RFC3339Nano))
 }
 
 func (m *member) logIfCalled() {
@@ -500,7 +516,7 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 	m.state = state
 }
 
-func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationReadBudget) (*publication, time.Time) {
+func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationReadBudget, labels *labelBudget) (*publication, time.Time) {
 	ctx, log, now, s := m.ctx, m.log, m.now, m.snapshot
 	if _, err := lease.Exec(ctx, `insert into merge_window_passes (repo, pending, watched_at) values ($1,$2,$3)
 		on conflict (repo) do update set completed = '', pending = excluded.pending, retry_at = null,
@@ -518,7 +534,8 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 		return nil, settle(m.state.mintRetryAt)
 	}
 	started := e.clock().Now()
-	workerCtx, cancel := e.clock().WithDeadline(ctx, started.Add(askTimeout))
+	askBy := started.Add(askTimeout)
+	workerCtx, cancel := e.clock().WithDeadlineCause(ctx, askBy, errPassDeadline)
 	defer cancel()
 	fetch := ""
 	if e.Worker != nil && len(s.PullRequests) > 0 && s.BaseSHA != "" {
@@ -540,12 +557,15 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 		s.Bot = &bot
 		w = newWindow(s)
 	}
-	answers, asked := e.ask(workerCtx, m.repo, fetch, w, &m.cost)
+	answers, asked := e.ask(workerCtx, m.repo, fetch, askBy, w, &m.cost)
 	cancel()
 	evaluation := w.evaluate(answers)
-	if err := e.decide(ctx, lease, m.repo, m.fingerprint, decisionsOf(s, evaluation), m.undecided, e.clock().Now()); err != nil {
+	decisions := decisionsOf(s, evaluation)
+	if err := e.decide(ctx, lease, m.repo, m.fingerprint, decisions, m.undecided, e.clock().Now()); err != nil {
 		log.Error("dispatch: merge window: record the pass's decisions", "error", err)
 	}
+	e.setLabels(ctx, lease, m.repo, s, decisions, labels)
+	m.labelsSet = true
 	if e.OnEvaluation != nil && e.WantsJudgement != nil && e.WantsJudgement(m.repo) {
 		evaluation.InputFingerprint = m.fingerprint
 		if err := lease.QueryRow(ctx, `select nextval('merge_window_judgements'), clock_timestamp()`).Scan(&evaluation.Judgement, &evaluation.PassAt); err != nil {
@@ -625,6 +645,7 @@ func fingerprintOf(build string, s Snapshot) string {
 	s.PullRequests = slices.Clone(s.PullRequests)
 	for k := range s.PullRequests {
 		s.PullRequests[k].Rank.Priority = nil
+		s.PullRequests[k].Labels = nil
 	}
 	encoded, err := json.Marshal(struct {
 		Build         string
@@ -663,32 +684,49 @@ func BaseHeads(s Snapshot) map[string]string {
 	return heads
 }
 
-func (e *Evaluator) ask(ctx context.Context, repo, token string, w *window, cost *passCost) (Answers, bool) {
+func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w *window, cost *passCost) (Answers, bool) {
 	answers := Answers{}
 	s := w.s
 	if s.Unread != "" {
 		return answers, true
 	}
-	all := w.needed()
-	if len(all) == 0 {
+	groups := w.subjectSets()
+	if len(groups) == 0 {
 		return answers, true
 	}
 	memo := e.memo(repo, s.BaseSHA)
-	var needed []conflicts.Question
-	for _, q := range all {
-		key := ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}
-		if a, ok := memo.answers[key]; ok {
-			answers[key] = a
-		} else {
-			needed = append(needed, q)
+	total := 0
+	counted := map[conflicts.Question]bool{}
+	for _, g := range groups {
+		for _, q := range g.questions {
+			if !counted[q] {
+				counted[q] = true
+				total++
+			}
+			key := ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}
+			if a, ok := memo.answers[key]; ok {
+				answers[key] = a
+			}
 		}
 	}
+	needed := e.askSequence(repo, groups, func(q conflicts.Question) bool {
+		_, ok := memo.answers[ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}]
+		return ok
+	})
 	cost.questions = len(needed)
+	cost.askBy = by
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, requestsAtOnce)
+	var sent []conflicts.Question
+	passDeadline := func() bool { return errors.Is(context.Cause(ctx), errPassDeadline) }
+	sendStop, requestCut := false, false
 	for batch := range slices.Chunk(needed, questionsPerRequest) {
-		if e.Worker == nil || token == "" || ctx.Err() != nil {
+		if e.Worker == nil || token == "" {
+			break
+		}
+		if ctx.Err() != nil {
+			sendStop = passDeadline()
 			break
 		}
 		select {
@@ -696,14 +734,22 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, w *window, cost
 		case <-ctx.Done():
 		}
 		if ctx.Err() != nil {
+			sendStop = passDeadline()
 			break
 		}
+		if !e.clock().Now().Before(by.Add(-conflicts.DeadlineMargin)) {
+			sendStop = true
+			break
+		}
+		sent = append(sent, batch...)
 		wg.Go(func() {
 			defer func() { <-slots }()
-			response, err := e.Worker.Conflicts(ctx, conflicts.Request{Repo: repo, FetchToken: token, Base: s.BaseSHA, Questions: batch})
+			response, err := e.Worker.Conflicts(ctx, conflicts.Request{Repo: repo, FetchToken: token, Base: s.BaseSHA, Questions: batch, Deadline: by})
+			cut := errors.Is(err, context.DeadlineExceeded) && passDeadline()
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
+				requestCut = requestCut || cut
 				e.log().Warn("dispatch: merge window: ask the conflict worker", "repository", repo, "questions", len(batch), "error", err)
 				return
 			}
@@ -726,7 +772,7 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, w *window, cost
 	}
 	wg.Wait()
 	memo.answers = Answers{}
-	cost.failed = len(all)
+	cost.failed = total
 	for key, a := range answers {
 		if answered(a) || staleStack(a) {
 			memo.answers[key] = a
@@ -734,9 +780,163 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, w *window, cost
 			cost.failed--
 		}
 	}
+	e.served(repo, s.BaseSHA, groups, answers, sent, sendStop || requestCut)
 	return answers, cost.failed == 0
 }
 
+type askState struct {
+	pass       int
+	lastServed map[int]int
+	offset     map[int]int
+	budget     int
+	paced      bool
+	head       int
+	planned    map[int][]conflicts.Question
+	turns      map[int]bool
+}
+
+func (e *Evaluator) askStateOf(repo string) *askState {
+	if e.asks == nil {
+		e.asks = map[string]*askState{}
+	}
+	st := e.asks[repo]
+	if st == nil {
+		st = &askState{lastServed: map[int]int{}, offset: map[int]int{}}
+		e.asks[repo] = st
+	}
+	return st
+}
+
+func (e *Evaluator) askSequence(repo string, sets []subjectQuestions, known func(conflicts.Question) bool) []conflicts.Question {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	st := e.askStateOf(repo)
+	st.head, st.planned, st.turns = 0, map[int][]conflicts.Question{}, map[int]bool{}
+	budget := questionsPerRequest
+	if st.paced {
+		budget = st.budget
+	}
+	left := budget
+	var questions []conflicts.Question
+	planned := map[conflicts.Question]bool{}
+	add := func(number int, qs []conflicts.Question) {
+		for _, q := range qs {
+			if !planned[q] {
+				planned[q] = true
+				questions = append(questions, q)
+				st.planned[number] = append(st.planned[number], q)
+			}
+		}
+	}
+	fresh := func(g subjectQuestions) []conflicts.Question {
+		start := st.offset[g.number] % len(g.questions)
+		var out []conflicts.Question
+		for _, part := range [2][]conflicts.Question{g.questions[start:], g.questions[:start]} {
+			for _, q := range part {
+				if !planned[q] && !known(q) {
+					out = append(out, q)
+				}
+			}
+		}
+		return out
+	}
+	var waited, rest []subjectQuestions
+	for _, g := range sets {
+		if !g.first || len(g.questions) > budget {
+			rest = append(rest, g)
+			continue
+		}
+		switch qs := fresh(g); {
+		case len(qs) == 0:
+		case len(qs) <= left:
+			add(g.number, qs)
+			st.turns[g.number] = true
+			left -= len(qs)
+		default:
+			waited = append(waited, g)
+		}
+	}
+	slices.SortStableFunc(rest, func(a, b subjectQuestions) int {
+		return cmp.Compare(st.lastServed[a.number], st.lastServed[b.number])
+	})
+	room := left
+	for _, g := range rest {
+		qs := fresh(g)
+		if len(qs) == 0 {
+			continue
+		}
+		if st.head == 0 {
+			st.head = g.number
+		}
+		switch {
+		case len(qs) <= left:
+			add(g.number, qs)
+			st.turns[g.number] = true
+			left -= len(qs)
+		case len(qs) > room && room > 0 && g.number == st.head:
+			add(g.number, qs)
+			st.turns[g.number] = true
+			left = 0
+		default:
+			waited = append(waited, g)
+		}
+	}
+	for _, g := range waited {
+		add(g.number, fresh(g))
+	}
+	return questions
+}
+
+func (e *Evaluator) served(repo, base string, sets []subjectQuestions, answers Answers, sent []conflicts.Question, deadline bool) {
+	answeredAt := func(q conflicts.Question) bool {
+		a, ok := answers[ConflictKey{Base: base, Below: q.Below, Head: q.Head, Protected: q.Protected}]
+		return ok && !(a.Verdict == conflicts.VerdictError && strings.HasPrefix(a.Error, conflicts.LateAnswerPrefix))
+	}
+	wasSent := make(map[conflicts.Question]bool, len(sent))
+	got := 0
+	for _, q := range sent {
+		wasSent[q] = true
+		if a, ok := answers[ConflictKey{Base: base, Below: q.Below, Head: q.Head, Protected: q.Protected}]; ok && answered(a) {
+			got++
+		}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	st := e.askStateOf(repo)
+	st.pass++
+	for _, g := range sets {
+		brought := st.planned[g.number]
+		sentOf := 0
+		lastSent := conflicts.Question{}
+		for _, q := range brought {
+			if wasSent[q] {
+				sentOf, lastSent = sentOf+1, q
+			}
+		}
+		var turn bool
+		switch {
+		case !st.turns[g.number]:
+			turn = !slices.ContainsFunc(g.questions, func(q conflicts.Question) bool { return !answeredAt(q) })
+		case g.number == st.head:
+			turn = sentOf > 0
+		default:
+			turn = sentOf == len(brought)
+		}
+		if turn {
+			st.lastServed[g.number] = st.pass
+		}
+		if sentOf > 0 {
+			st.offset[g.number] = (slices.Index(g.questions, lastSent) + 1) % len(g.questions)
+		}
+	}
+	cut := deadline || slices.ContainsFunc(sent, func(q conflicts.Question) bool {
+		a, ok := answers[ConflictKey{Base: base, Below: q.Below, Head: q.Head, Protected: q.Protected}]
+		return ok && a.Verdict == conflicts.VerdictError && strings.HasPrefix(a.Error, conflicts.LateAnswerPrefix)
+	})
+	if cut {
+		st.budget, st.paced = max(got, 1), true
+	}
+}
 func (e *Evaluator) published(ctx context.Context, lease *pgxpool.Conn, repo string, s Snapshot) ([]string, error) {
 	if s.QueueCap == 0 {
 		return nil, nil
@@ -774,12 +974,28 @@ type change struct {
 	row      verdictRow
 	update   bool
 	group    bool
+	stay     bool
 	revision int64
 	current  func(context.Context, store.Queryer) (bool, error)
 
 	revokes bool
 
 	queuePosition int
+}
+
+func (c change) halfBound(named bool) bool {
+	if c.group || c.verdict.mergeGroup() {
+		return false
+	}
+	return (!c.create && !c.update && !c.stay) || (named && c.create)
+}
+
+func writeOrder(a, b change, named bool) int {
+	aHalf, bHalf := a.halfBound(named), b.halfBound(named)
+	if order := falseFirst(aHalf, bHalf); order != 0 || !aHalf {
+		return order
+	}
+	return a.row.postedAt.Compare(b.row.postedAt)
 }
 
 func (v HeadVerdict) mergeGroup() bool {
@@ -860,7 +1076,7 @@ func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[
 			}
 			stay := HeadVerdict{Head: v.Head, Conclusion: row.conclusion, Title: row.title, Summary: queueStaySummary(v, numbers)}
 			if sum := summarySHA(stay.Summary); sum != row.summary {
-				patches = append(patches, change{verdict: stay, summary: sum, row: row})
+				patches = append(patches, change{verdict: stay, summary: sum, row: row, stay: true})
 			}
 			continue
 		}
@@ -1006,14 +1222,13 @@ func (e *Evaluator) patch(publications []*publication) {
 		}
 	}
 	slices.SortStableFunc(all, func(a, b pending) int {
+		if order := writeOrder(a.c, b.c, a.p.journal.named()); order != 0 {
+			return order
+		}
 		if a.c.capWait != b.c.capWait {
 			return falseFirst(a.c.capWait, b.c.capWait)
 		}
-		stalest := 0
-		if a.c.capWait {
-			stalest = a.c.row.postedAt.Compare(b.c.row.postedAt)
-		}
-		return cmp.Or(failureFirst(a.c, b.c), stalest, cmp.Compare(a.p.order, b.p.order), strings.Compare(a.c.verdict.Head, b.c.verdict.Head))
+		return cmp.Or(failureFirst(a.c, b.c), cmp.Compare(a.p.order, b.p.order), strings.Compare(a.c.verdict.Head, b.c.verdict.Head))
 	})
 	renewed := map[*publication]bool{}
 	for _, x := range all {
@@ -1061,18 +1276,19 @@ func (e *Evaluator) post(p *publication, c change) {
 		log = log.With("queue_position", p.groupPosition(c.verdict.Head))
 	}
 	perMinute, perHour := PostsPerMinute, PostsPerHour
-	if c.capWait || (j.named() && c.create && !group) {
+	if c.halfBound(j.named()) {
 		perMinute, perHour = CapWaitPostsPerMinute, CapWaitPostsPerHour
 	}
 	reservedAt := e.clock().Now()
-	reservation, due, err := j.reserveCheckWrite(ctx, e.Pool, e.GitHub.TokenScope(p.token), &reservedAt, perMinute, perHour)
+	reservation, due, spent, err := j.reserveCheckWrite(ctx, e.Pool, e.GitHub.TokenScope(p.token), &reservedAt, perMinute, perHour)
 	if err != nil {
 		log.Error(j.logPrefix+" reserve a check-write attempt", "error", err)
 		p.stop(time.Time{})
 		return
 	}
 	if reservation == 0 {
-		log.Info(j.logPrefix+" check-write budget refused", "retry_at", due)
+		log.Info(j.logPrefix+" check-write budget refused", "retry_at", due,
+			"minute_attempts", spent.minute, "hour_attempts", spent.hour)
 		p.cost.deferred += p.left
 		p.stop(due)
 		return
