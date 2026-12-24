@@ -31,12 +31,12 @@ func init() { graphcensus.ImportedDrives = importedDrives }
 // this order over one database, each needing what the ones before it wrote: an issue with its
 // spec, an upload and an edit of a document, a comment on the issue and one anchored to the
 // document mentioning a session whose send is held, that send's settle, a reply to a mention whose
-// send was refused, a targeted message's delivery, an ask a session opens, a follow of it, the
-// spec's approval request renewed on a retry and handed back, a settlement opening an ask a
-// session wrote as a block, and the tick indexing a version a build without the block index
-// wrote. The comment path's drives name the sites the path runs in turn (comment): the path
-// itself, which writes the comment's node before its row (queueCommentRow) and its tuples under its
-// event (queueCommentCreated), and who wrote it.
+// send was refused, a targeted message's delivery, a late native write receipt of a direct Send
+// Dispatch expired, an ask a session opens, a follow of it, the spec's approval request renewed
+// on a retry and handed back, a settlement opening an ask a session wrote as a block, and the tick
+// indexing a version a build without the block index wrote. The comment path's drives name the
+// sites the path runs in turn (comment): the path itself, which writes the comment's node before
+// its row (queueCommentRow) and its tuples under its event (queueCommentCreated), and who wrote it.
 //
 // The drives of a run's writes and of the reasoning kinds run right after the tick's, in this
 // order: a run of the command bar alice asks, a run an older pod recorded that a pass of the
