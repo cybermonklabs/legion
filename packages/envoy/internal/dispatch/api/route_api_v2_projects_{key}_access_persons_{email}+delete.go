@@ -17,6 +17,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"secrets broker the removal is 409 MACHINE_LOGIN_APPROVAL_IN_FLIGHT and changes nothing. Appends " +
 			"project.access_changed naming the caller, and answers the project's access.",
 		Handler:     s.deleteProjectAccessPerson,
+		GoingExempt: goingWriteProjectAccess,
 		Shape:       routeShape{Status: http.StatusOK, Response: model.ProjectAccess{}},
 		Scope:       scopeProject,
 		ProjectOf:   projectPathProject,

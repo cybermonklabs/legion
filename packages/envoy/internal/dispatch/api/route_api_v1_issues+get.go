@@ -3,9 +3,11 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -73,4 +75,5 @@ var _ = declareRoute(routeDecl{
 		Status: http.StatusOK, Response: []displaymodel.IssueSummary{}, Params: issueListQuery{},
 		Also: []routeAnswer{{Status: http.StatusOK, Body: displaymodel.IssueSummaryPage{}}},
 	},
+	AbsentFields: slices.Concat(asof.IssueListingFields("/*"), asof.IssueListingFields("/issues/*")),
 })

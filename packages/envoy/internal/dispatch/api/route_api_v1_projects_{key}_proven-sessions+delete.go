@@ -15,6 +15,7 @@ var _ = declareRoute(routeDecl{
 		" A project-scoped credential receives the same 403 PROJECT_SCOPE for an unknown project and for a " +
 		"private project it does not name. The project.updated payload is the project row after the change.",
 	Handler:          (*server).deleteProjectProvenSessions,
+	GoingExempt:      goingWriteProvenSessions,
 	Successor:        successorIs(http.MethodPatch, "/projects/{key}"),
 	WriteClass:       scopeProject,
 	OAuthScopes:      settingsScope,

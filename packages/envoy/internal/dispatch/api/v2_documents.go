@@ -264,7 +264,7 @@ type artifactListV2Query struct {
 
 type projectArtifactsV2Query struct {
 	pageQuery
-	Issue          queryFilter[string] `query:"issue"`
+	Issue          QueryFilter[string] `query:"issue"`
 	Slug           string              `query:"slug"`
 	IncludeDeleted bool                `query:"include_deleted"`
 	Include        []string            `query:"include,comma" enum:"text,blocks" renders:"text,blocks"`
@@ -841,7 +841,7 @@ func (s *server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Req
 
 type artifactVersionsV2Query struct {
 	pageQuery
-	Sort querySort `query:"sort" enum:"number" default:"number"`
+	Sort QuerySort `query:"sort" enum:"number" default:"number"`
 }
 
 func (s *server) listArtifactVersionsV2(w http.ResponseWriter, r *http.Request) {

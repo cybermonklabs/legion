@@ -40,10 +40,9 @@ var traversalWords = []string{
 // tuple store is a second way to hold what Dispatch already held, so the risk it carries is
 // reach: a new read that answers more than the read it stands beside, or an old read that
 // quietly answers something else. Each sub-test holds one half of that.
-func TestTheStoreAddsNoReachAndNoReadChangesShape(t *testing.T) {
-	t.Parallel()
+func theStoreAddsNoReachAndNoReadChangesShape(t *testing.T, served []apiRoute) {
 	t.Run("the person read admits a person and nobody else", personReadReach)
-	t.Run("a declared shape is not an authorization", threeBadRequests)
+	t.Run("a declared shape is not an authorization", func(t *testing.T) { threeBadRequests(t, served) })
 	t.Run("a build that cannot address the new kinds reads what it read before", olderBuildReadsTheGraph)
 	t.Run("an ask's followers who never commented read the same before and after the backfill", followersAcrossTheBackfill)
 }
@@ -221,10 +220,10 @@ func personPageRequest(t *testing.T, handler http.Handler, target, credential st
 	return response
 }
 
-func routesBeforeThisChild(t *testing.T, testHooks bool) []apiRoute {
+func routesBeforeThisChild(t *testing.T, table []apiRoute) []apiRoute {
 	t.Helper()
 	var rows []apiRoute
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: testHooks}}).routes() {
+	for _, route := range table {
 		if route.Method+" "+route.Pattern == personNodesRoute {
 			continue
 		}
@@ -245,12 +244,12 @@ func readRepositoryFile(t *testing.T, root, path string) string {
 	return string(source)
 }
 
-func threeBadRequests(t *testing.T) {
+func threeBadRequests(t *testing.T, table []apiRoute) {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		dashboardAssets: holdingSourceMap(storedSourceMapName),
 		ciStamps:        stampedCIStamps{},
 	})
-	rows := routesBeforeThisChild(t, false)
+	rows := routesBeforeThisChild(t, table)
 
 	for _, route := range rows {
 		if route.Auth == authPublic {
@@ -387,7 +386,7 @@ func threeBadRequests(t *testing.T) {
 		if route.decoded() {
 			code, _, _ := codePair(route.Version, apicode.QueryKeyUnknown)
 			sent, _ := url.ParseQuery(walk)
-			var refusal queryKeyUnknownBody
+			var refusal QueryKeyUnknownBody
 			_ = json.Unmarshal(walked.Body.Bytes(), &refusal)
 			if declared := declaredQueryOf(route); walked.Code != http.StatusBadRequest || refusal.Code != code ||
 				!sent.Has(refusal.Key) || !slices.Equal(refusal.Declared, declared) {

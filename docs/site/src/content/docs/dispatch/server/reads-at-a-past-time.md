@@ -85,7 +85,7 @@ A member whose payload key an older event does not have, because its column held
 
 ## Fields left out at a cut
 
-[`asof.AbsentFields`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/asof/absent.go) lists the JSON pointers each route can omit at a cut, and the `reason*` constants in the same file explain why the records cannot supply them.
+Each route's declaration lists the JSON pointers the route can omit at a cut (`AbsentFields`, in the route's file under `packages/envoy/internal/dispatch/api`), and the `Reason*` and `reason*` constants of [`asof`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/asof/absent.go) explain why the records cannot supply them.
 
 ## Read-only tokens with a cut
 

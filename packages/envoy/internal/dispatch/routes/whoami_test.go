@@ -73,7 +73,7 @@ func storeRouter(t *testing.T, database *store.Store) http.Handler {
 	if err != nil {
 		t.Fatalf("build context: %v", err)
 	}
-	handler, background := New(ctx)
+	handler, background := New(ctx, api.Register)
 	cleanupRouterBackground(t, background)
 	return handler
 }
@@ -262,7 +262,7 @@ func TestWhoamiRefusesWhenItCannotReadTheEventHead(t *testing.T) {
 			if err != nil {
 				t.Fatalf("build context: %v", err)
 			}
-			handler, background := New(ctx)
+			handler, background := New(ctx, api.Register)
 			cleanupRouterBackground(t, background)
 			request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/whoami", nil)
 			request.Header.Set("X-Dispatch-User", "alice@d.example")
@@ -301,7 +301,7 @@ func TestAnAnonymousWhoamiIsUnauthorizedWhileTheEventHeadCannotBeRead(t *testing
 		reads.Add(1)
 		return 0, errors.New("the database stopped answering")
 	}
-	handler, background := New(ctx)
+	handler, background := New(ctx, api.Register)
 	cleanupRouterBackground(t, background)
 	whoami := func(login string) (int, string) {
 		t.Helper()
@@ -360,7 +360,7 @@ func TestWhoamiAnswersEventHeadUnavailableOnlyWhileNoHeadIsProven(t *testing.T) 
 				t.Fatalf("build context: %v", err)
 			}
 			ctx.eventHead = func(context.Context) (int64, error) { return 0, tc.err }
-			handler, background := New(ctx)
+			handler, background := New(ctx, api.Register)
 			cleanupRouterBackground(t, background)
 			request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/whoami", nil)
 			request.Header.Set("X-Dispatch-User", "alice@d.example")

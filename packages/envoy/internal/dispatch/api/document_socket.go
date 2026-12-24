@@ -85,10 +85,10 @@ func nameDocumentSocketProcess(process string, next http.HandlerFunc) http.Handl
 
 // refuseDocumentSocketCredential applies the limited-token gate for the credential the upgrade
 func (s *server) refuseDocumentSocketCredential(next http.HandlerFunc) http.HandlerFunc {
-	broker := s.refuseLimitedToken(documentSocketRoute, apiRoute{}, next)
-	personal := s.refuseLimitedToken(documentSocketRoute, apiRoute{routeRow: routeRow{
-		Read: readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	}}, next)
+	broker := s.refuseLimitedToken(documentSocketRoute(), next)
+	present := documentSocketRoute()
+	present.Read = readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory}
+	personal := s.refuseLimitedToken(present, next)
 	return func(w http.ResponseWriter, r *http.Request) {
 		kind, _ := s.credentialOf(r)
 		switch kind {

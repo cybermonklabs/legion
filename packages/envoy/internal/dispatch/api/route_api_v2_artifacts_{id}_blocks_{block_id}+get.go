@@ -11,7 +11,7 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/artifacts/{id}/blocks/{block_id}", Auth: authAny, Versions: onlyV2,
 		Sight: sightPath,
-		Read:  declaredRead("GET /api/v1/artifacts/{id}/blocks/{block_id}"),
+		Read:  s.declaredRead("GET /api/v1/artifacts/{id}/blocks/{block_id}"),
 		Description: "Where one block stands in the live document: its path from the top-level block down" +
 			". block_id is the block's whole id " +
 			"or a unique prefix of 8 characters or more, a hex digit and then hex digits and hyphens alone. 404 " +

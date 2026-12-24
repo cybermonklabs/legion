@@ -19,6 +19,7 @@ var _ = declareRoute(routeDecl{
 		"it names this project. Each project stores its own default repository. No server setting sets it. " +
 		"The dashboard's Settings → Projects screen changes the same value.",
 	Handler:     (*server).putProjectDefaultRepository,
+	GoingExempt: goingWriteNoToolYet,
 	Successor:   successorIs(http.MethodPatch, "/projects/{key}"),
 	WriteClass:  scopeDeployment,
 	OAuthScopes: settingsScope,

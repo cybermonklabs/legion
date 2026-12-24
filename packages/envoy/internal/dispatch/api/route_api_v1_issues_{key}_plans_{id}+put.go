@@ -24,10 +24,11 @@ var _ = declareRoute(routeDecl{
 		planEventText + " Returns the stored plan with 200. " +
 		"Invalid fields, unknown needs or attesters, duplicate attesters and attester places below 1 return 400 PLAN_INPUT. " +
 		"A plan id already used on another issue returns 409 PLAN_OTHER_ISSUE. An unknown issue returns 404 ISSUE_NOT_FOUND.",
-	Handler:    (*server).putIssuePlan,
-	Successor:  successorIs(http.MethodPut, "/issues/{key}/plans/{id}"),
-	WriteClass: scopeProject,
-	ID:         &idRoute{Reason: "a plan id: the uuid the Legion daemon derives for the plan of one run of an issue"},
+	Handler:     (*server).putIssuePlan,
+	GoingExempt: goingWriteLegionRecord,
+	Successor:   successorIs(http.MethodPut, "/issues/{key}/plans/{id}"),
+	WriteClass:  scopeProject,
+	ID:          &idRoute{Reason: "a plan id: the uuid the Legion daemon derives for the plan of one run of an issue"},
 	Shape: routeShape{
 		Status: http.StatusOK, Response: model.PlanRecord{}, Request: planRecordInput{},
 	},

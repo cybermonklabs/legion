@@ -98,13 +98,13 @@ type askListV2Query struct {
 	pageQuery
 	State         string              `query:"state" enum:"open,answered,resolved,all"`
 	Project       []string            `query:"project"`
-	WaitingOn     queryFilter[string] `query:"waiting_on"`
+	WaitingOn     QueryFilter[string] `query:"waiting_on"`
 	AuthorSession string              `query:"author_session"`
 	Source        string              `query:"source"`
 	From          *time.Time          `query:"from"`
 	To            *time.Time          `query:"to"`
 	Include       []string            `query:"include,comma" enum:"thread,mark" renders:"thread"`
-	Sort          querySort           `query:"sort" enum:"priority,created_at" default:"priority"`
+	Sort          QuerySort           `query:"sort" enum:"priority,created_at" default:"priority"`
 }
 
 type askListV2 struct {
@@ -471,7 +471,7 @@ func (s *server) requireIssueV2(w http.ResponseWriter, r *http.Request, key stri
 	return held
 }
 
-func askListOrder(sort querySort) string {
+func askListOrder(sort QuerySort) string {
 	switch {
 	case sort.Field == "created_at" && sort.Descending:
 		return "a.created_at desc, a.id desc"

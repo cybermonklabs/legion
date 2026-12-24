@@ -13,6 +13,7 @@ var _ = declareRoute(routeDecl{
 	Sight:       sightUntilPrivate,
 	Description: "Un-snooze an inbox row for the caller.",
 	Handler:     (*server).deleteAskSnooze,
+	GoingExempt: goingWriteNoToolYet,
 	Successor:   successorIs(http.MethodPatch, "/me/marks/{kind}/{id}", "kind=ask"),
 	WriteClass:  scopeSession,
 	ID:          &idRoute{Kind: "ask", NoNotFound: true},

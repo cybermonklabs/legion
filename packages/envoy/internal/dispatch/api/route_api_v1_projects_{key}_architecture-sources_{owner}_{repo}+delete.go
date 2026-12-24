@@ -11,6 +11,7 @@ var _ = declareRoute(routeDecl{
 	Sight:            sightProjectSettings,
 	Description:      "Remove one architecture source of a project and the components it projected; every other source's components stay. Needs the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise).",
 	Handler:          (*server).deleteArchitectureSource,
+	GoingExempt:      goingWriteArchitecture,
 	Successor:        successorIs(http.MethodDelete, "/projects/{key}/architecture-sources/{owner}/{repo}"),
 	WriteClass:       scopeProject,
 	OAuthScopes:      settingsScope,

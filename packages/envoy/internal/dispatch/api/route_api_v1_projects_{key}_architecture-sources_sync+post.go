@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = declareRoute(routeDecl{
+var routePostV1ProjectsKeyArchitectureSourcesSync = declareRoute(routeDecl{
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/projects/{key}/architecture-sources/sync",
 	Auth:        authAny,

@@ -32,10 +32,10 @@ func listRefusals(more ...apicode.Refusal) []apicode.Refusal {
 }
 
 var (
-	seqPosition       = positionField{Field: "seq", Type: positionInteger}
-	eventIDPosition   = positionField{Field: "id", Type: positionInteger}
-	sourceSeqPosition = positionField{Field: "source_seq", Type: positionInteger}
-	dismissedPosition = positionField{Field: "dismissed_at,thread_id", Type: positionTimeAndID}
+	seqPosition       = positionField{Field: "seq", Type: PositionInteger}
+	eventIDPosition   = positionField{Field: "id", Type: PositionInteger}
+	sourceSeqPosition = positionField{Field: "source_seq", Type: PositionInteger}
+	dismissedPosition = positionField{Field: "dismissed_at,thread_id", Type: PositionTimeAndID}
 )
 
 const ownerLogText = "Position: seq, each event's place in its owner's log. after=<seq> keeps the events above it and " +
@@ -50,7 +50,7 @@ type eventLogV2Query struct {
 	pageQuery
 	After  *string   `query:"after"`
 	Before *string   `query:"before"`
-	Sort   querySort `query:"sort" enum:"id" default:"id"`
+	Sort   QuerySort `query:"sort" enum:"id" default:"id"`
 }
 
 type ownerEventsV2Query struct {
@@ -58,7 +58,7 @@ type ownerEventsV2Query struct {
 	After  *string   `query:"after"`
 	Before *string   `query:"before"`
 	IDs    []int64   `query:"ids,comma" min:"1"`
-	Sort   querySort `query:"sort" enum:"seq" default:"seq"`
+	Sort   QuerySort `query:"sort" enum:"seq" default:"seq"`
 }
 
 const maxEventIDs = 50
@@ -71,7 +71,7 @@ type referencesV2Query struct {
 	DependencyKind string    `query:"dependency_kind" enum:"build,runtime"`
 	After          *string   `query:"after"`
 	Before         *string   `query:"before"`
-	Sort           querySort `query:"sort" enum:"created_at,source_seq" default:"-created_at"`
+	Sort           QuerySort `query:"sort" enum:"created_at,source_seq" default:"-created_at"`
 }
 
 type referencesV2 struct {
@@ -144,7 +144,7 @@ func (s *server) highestEventID(ctx context.Context) func() (int64, error) {
 	}
 }
 
-func logOrder(r *http.Request, sort querySort, field string, positions logPositions) querySort {
+func logOrder(r *http.Request, sort QuerySort, field string, positions logPositions) QuerySort {
 	if decoded, ok := decodedV2(r); ok {
 		if _, named := decoded.values["sort"]; named {
 			return sort
@@ -152,14 +152,14 @@ func logOrder(r *http.Request, sort querySort, field string, positions logPositi
 	}
 	switch {
 	case positions.after != nil:
-		return querySort{Field: field}
+		return QuerySort{Field: field}
 	case positions.before != nil:
-		return querySort{Field: field, Descending: true}
+		return QuerySort{Field: field, Descending: true}
 	}
 	return sort
 }
 
-func sqlDirection(sort querySort) string {
+func sqlDirection(sort QuerySort) string {
 	if sort.Descending {
 		return "desc"
 	}
@@ -208,7 +208,7 @@ func (s *server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 type ownerEventsRead struct {
 	logPositions
 	ids  []int64
-	sort querySort
+	sort QuerySort
 	page pageQuery
 }
 
@@ -420,7 +420,7 @@ func (s *server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, referencesV2{Node: answer.Node, UnknownKinds: answer.UnknownKinds, page: pageOf(edges, query.pageQuery)})
 }
 
-func sortReferenceEdges(edges []graphEdgeRead, sort querySort) {
+func sortReferenceEdges(edges []graphEdgeRead, sort QuerySort) {
 	switch {
 	case sort.Field == "created_at" && !sort.Descending:
 		slices.Reverse(edges)

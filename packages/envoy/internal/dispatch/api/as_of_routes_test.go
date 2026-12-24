@@ -25,9 +25,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func declaredReads() map[string]readEntry {
+func declaredReads(declared []routeDecl) map[string]readEntry {
 	reads := map[string]readEntry{}
-	for _, route := range routeRegistry {
+	for _, route := range declared {
 		if route.Method == http.MethodGet {
 			reads[route.Method+" "+route.Pattern] = route.Read
 		}
@@ -50,7 +50,9 @@ func v2AnswersRows() map[string]routeDecl {
 	for _, row := range (&server{}).routeRows() {
 		if row.Method == http.MethodGet && row.Versions == onlyV2 && row.Read.AsOf == asOfAnswers {
 			pattern := versionPrefix(apiV2) + row.Pattern
-			rows[row.Method+" "+pattern] = routeDecl{Method: row.Method, Pattern: pattern, OAuthScopes: row.OAuthScopes, Read: row.Read}
+			rows[row.Method+" "+pattern] = routeDecl{
+				Method: row.Method, Pattern: pattern, OAuthScopes: row.OAuthScopes, Read: row.Read, AbsentFields: row.AbsentFields,
+			}
 		}
 	}
 	return rows
@@ -96,11 +98,9 @@ func (c *cutRecorder) handler(w http.ResponseWriter, r *http.Request) {
 // two mounts of the read of several records, which would otherwise answer a token's cut with the
 // present; it refuses a route of kind answers whose class says nothing of what it answers at a
 // cut (AtACut), and a route of another kind whose class says it, naming the route each time.
-// The refusals replace the package's declarations for their length
-// (withRouteRegistry).
-//
-//nolint:paralleltest // it writes the package variable routeRegistry, the declarations every server of the package reads at Register (plantedRefusal, withRouteRegistry).
+// Each refused table is installed through fresh registries (withRouteRegistry).
 func TestEveryGETRowNamesItsAsOfKind(t *testing.T) {
+	t.Parallel()
 	t.Run("register refuses a GET row whose AsOf is unset, naming the row", func(t *testing.T) {
 		if refusal := registerRefusal(t); refusal != "" {
 			t.Fatalf("api.Register refused the read class as it stands: %s", refusal)

@@ -23,8 +23,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"the hit's 1-based position in results plus offset. The response is 201 with {search_id, rank, kind, " +
 			"id, opened_at}. A hit belongs to the caller's search, not to a project. A project-scoped credential " +
 			"can report hits from its own searches.",
-		Handler:  s.createSearchOpenedHit,
-		Resource: "opened-hits", Kind: kindCollection,
+		Handler:     s.createSearchOpenedHit,
+		GoingExempt: "the command bar's own report of a hit a person opened from a search's answer",
+		Resource:    "opened-hits", Kind: kindCollection,
 		Body:  requestBody{Kind: bodyJSON, Type: searchOpenedHitInput{}},
 		Shape: routeShape{Status: http.StatusCreated, Response: searchOpenedHit{}},
 		Scope: scopeSession,
