@@ -9,7 +9,11 @@ body: |-
   statement_timeout, no longer waits up to a second for the watch's reading in flight, whose answer
   cannot change the error. After a 55P03 the stop still lets that reading finish: it may be the
   reading that names the lock the statement timed out on, which the error reports and whose holders
-  it diagnoses.
+  it diagnoses. A reading the stop ended, which Postgres may still run, no longer chooses a wait of
+  the runner's next statement: the watch cancels only a wait that began before the later of the
+  start of the last reading the watch answered with a row and its connection's backend start. A
+  lock granted between the reading's last check and its cancel can still let that cancel reach the
+  next statement.
 time: 2026-12-18T05:45:04Z
 custom:
   Issue: INFRA-7852

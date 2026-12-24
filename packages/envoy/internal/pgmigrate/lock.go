@@ -80,7 +80,7 @@ const FirstLockTimeout = 2 * time.Second
 // more than LockTimeoutRetryBudget in that one wait, so that attempt is the start's last, and the
 // next start tries again (RetryLockTimeouts); a build or drop that succeeds spends none of the
 // budget, however long it ran. The cut of a run's budget (ForRun, budgetCut) cancels only a wait
-// that holds readers (cancelWaitQuery), so a concurrent build's wait for older snapshots is not
+// that holds readers (the package doc), so a concurrent build's wait for older snapshots is not
 // cancelled once its attempt would take the run past the budget: the build still makes each of its
 // remaining waits (for writers, for older snapshots, and the drop of a leftover), each up to
 // IndexBuildLockTimeout. Nothing stops a build or drop at the Deployment's 600 s progress
@@ -351,7 +351,7 @@ const (
 // error ends the start, no later step begins, and the next start, or the next roll, goes on from
 // that step. Within an attempt, from its cut on (when it began plus what was left of the budget
 // then, budgetCut) and while the watch can read, the lock watch cancels only a wait of the runner's
-// backend that holds readers (cancelWaitQuery states the rule and its bound, and the build case
+// backend that holds readers (the package doc states the rule and its bound, and the build case
 // that keeps its own waits up to IndexBuildLockTimeout). Each lock wait is bounded by its
 // lock_timeout, not the attempt: a read of a table that an earlier statement in the transaction
 // locked waits through the later statements' lock waits, their execution and the commit or rollback
@@ -364,9 +364,11 @@ const (
 // between them, not the start: a start also takes its migrations' successful attempts, however
 // long they run, and the attempt running when the budget runs out overruns it. Where that
 // attempt's wait holds readers, the watch cuts it within deadlineInterval of the cut, after any
-// dial and failed reading from the cut on (cancelWaitQuery), and the package's own steps after
-// that take at most deadlineCleanup (8 s), once a cutting reading sends its query. Where its waits
-// hold none, it keeps each wait up to its own bound (its lock_timeout, or IndexBuildLockTimeout
+// dial and failed reading from the cut on, and one or two readings later where the wait began after the
+// watch's connection did and after the last reading the watch answered with a row (the
+// package doc). The package's own steps after the reading that cancels sends its query take at
+// most deadlineCleanup (8 s). Where its waits hold none, it keeps each wait up to its own bound
+// (its lock_timeout, or IndexBuildLockTimeout
 // for a concurrent build or drop), and the cutting reading in flight at the wait's 55P03, which
 // the stop lets finish (deadlineCancelTimeout, 1 s; stop), the close of the watch's connection
 // (watchCloseTimeout, 1 s) and the diagnosis after it follow (LockTimeout and
@@ -427,7 +429,7 @@ func (l Locking) retryBudget() time.Duration { return cmp.Or(l.RetryBudget, Lock
 // the start fails, no later step begins, and the next start goes on from that step. Within an
 // attempt, from its cut on (when it began plus what was left of the budget then) and while the
 // watch can read, the lock watch of an Exec or ExecNonTransactional on the copy cancels only a wait
-// of the runner's backend that holds readers (cancelWaitQuery states the rule, its bound, and the
+// of the runner's backend that holds readers (the package doc states the rule, its bound, and the
 // build case), and the attempt fails with a *LockTimeoutError whose RunDeadline is true. A Locking
 // without ForRun spends a budget of its own on each retry call, and no cut ends its lock waits.
 func (l Locking) ForRun() Locking {
@@ -503,8 +505,12 @@ func (l Locking) RetryTableLockTimeouts(ctx context.Context, what, table string,
 
 func lockTimedOut(err error) bool {
 	var lockTimeout *LockTimeoutError
+	return errors.As(err, &lockTimeout) || isLockNotAvailable(err)
+}
+
+func isLockNotAvailable(err error) bool {
 	var pgErr *pgconn.PgError
-	return errors.As(err, &lockTimeout) || errors.As(err, &pgErr) && pgErr.Code == lockNotAvailable
+	return errors.As(err, &pgErr) && pgErr.Code == lockNotAvailable
 }
 
 func (l Locking) retryLockTimeouts(ctx context.Context, what, key, name string, timedOut func(error) bool, attempt func(context.Context) error) error {
@@ -697,7 +703,7 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 // Timeout for the migration's statements), the lock it wanted and the sessions holding it, as the
 // watch last saw them. Where l is a run's (ForRun), the watch also cancels, from the attempt's cut
 // on (budgetCut: once the attempt would take the run past its retry budget) and while it can
-// read, each lock wait it sees that holds readers (cancelWaitQuery), and Exec reports that as a
+// read, each lock wait it sees that holds readers (the package doc), and Exec reports that as a
 // *LockTimeoutError whose RunDeadline is true. The holders' diagnoses
 // are not read yet: the error holds them pending, and DiagnoseLockTimeout reads them once tx has
 // rolled back (watchExec says why). Any other error comes back prefixed with the migration's file
@@ -821,7 +827,7 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 		return fmt.Errorf("migration %s: %w", bound.Migration, err)
 	}
 	deadlineCut := cancelled && mayBeTheCutsCancel(err)
-	if pgErr.Code != lockNotAvailable && !deadlineCut {
+	if !isLockNotAvailable(err) && !deadlineCut {
 		return fmt.Errorf("migration %s: %w", bound.Migration, err)
 	}
 	timedOut := &bound
@@ -1172,7 +1178,8 @@ const (
 				order by a.xact_start)
 			from pg_stat_activity a
 			where a.pid = any((select pg_blocking_pids(w.pid))::int[])
-		), '[]')`
+		), '[]'),
+		statement_timestamp()`
 	lockWaitRows = `
 	from pg_locks w
 	where w.pid = $1 and not w.granted
@@ -1182,13 +1189,17 @@ const (
 const lockWaitQuery = lockWaitColumns + lockWaitRows
 
 const cancelWaitQuery = lockWaitColumns + `,
-		case when (w.locktype = 'relation' and w.mode = 'AccessExclusiveLock')
+		case when ((w.locktype = 'relation' and w.mode = 'AccessExclusiveLock')
 			or exists (
 				select 1 from pg_locks h
 				join pg_class c on c.oid = h.relation
 				where h.pid = w.pid and h.granted and h.locktype = 'relation' and h.mode = 'AccessExclusiveLock'
-			)
-		then pg_cancel_backend(w.pid)
+			))
+			and w.waitstart < greatest($2::timestamptz, (select backend_start from pg_stat_activity where pid = pg_backend_pid()))
+		then case when exists (select 1 from pg_locks n where n.pid = w.pid and not n.granted and n.waitstart = w.waitstart)
+			then pg_cancel_backend(w.pid)
+			else false
+			end
 		else false
 		end` + lockWaitRows
 
@@ -1201,8 +1212,6 @@ type watch struct {
 	wait      *LockWait
 	err       error
 	cancelled bool
-	// Unlike cancelled, a cutting Scan that failed does not set signalled: that query may never
-	// have reached Postgres, and the reading after it may be the one that signals.
 	signalled atomic.Bool
 	heldBack  bool
 
@@ -1230,14 +1239,10 @@ func reportIndexBuildWait(ctx context.Context, conn *pgx.Conn, migration string,
 	}
 }
 
-// A loaded database can answer a cutting reading after deadlineCancelTimeout, so a test that needs
-// that reading's row bounds it by what is left of its own give-up instead.
 func withSignallingBound(bound func() time.Duration) watchOption {
 	return func(w *watch) { w.signallingBound = bound }
 }
 
-// A test that needs the stop's decision to come before a cutting reading's answer, whatever the
-// order its goroutines run in, holds that answer until stopDecided is called.
 func withStopDecided(decided func()) watchOption {
 	return func(w *watch) { w.stopDecided = decided }
 }
@@ -1257,6 +1262,7 @@ func (w *watch) run(ctx, readings context.Context, c clock.Clock, interval time.
 	defer close(w.done)
 	var conn *pgx.Conn
 	var release func()
+	var pin *time.Time
 	closeConn := func() {
 		if conn == nil {
 			return
@@ -1297,14 +1303,18 @@ func (w *watch) run(ctx, readings context.Context, c clock.Clock, interval time.
 			return
 		}
 		var wait LockWait
+		var answeredAt time.Time
 		var signals bool
-		columns := []any{&wait.LockType, &wait.Mode, &wait.Object, &wait.Holders}
+		columns := []any{&wait.LockType, &wait.Mode, &wait.Object, &wait.Holders, &answeredAt}
+		args := []any{pid}
 		if cancels {
 			columns = append(columns, &signals)
+			args = append(args, pin)
 		}
-		err := conn.QueryRow(queryCtx, query, pid).Scan(columns...)
+		err := conn.QueryRow(queryCtx, query, args...).Scan(columns...)
 		switch {
 		case err == nil:
+			pin = &answeredAt
 			w.observe(&wait)
 			if w.waitingMigration != "" && len(wait.Holders) != 0 && !c.Now().Before(nextWaitReport) {
 				reportIndexBuildWait(queryCtx, conn, w.waitingMigration, wait)
@@ -1355,11 +1365,9 @@ func (w *watch) run(ctx, readings context.Context, c clock.Clock, interval time.
 		ticks.Took()
 		switch {
 		case cutting:
-			// A dial bounded like a reading would begin again from nothing at each reading, and on a
-			// machine that dials slower than that bound no reading would ever come.
 			if connect(ctx) {
 				bound := deadlineCancelTimeout
-				if !w.signalled.Load() && w.signallingBound != nil {
+				if w.signallingBound != nil {
 					bound = w.signallingBound()
 				}
 				queryCtx, cancelQuery := context.WithTimeout(readings, bound)
@@ -1393,18 +1401,9 @@ func (w *watch) observe(wait *LockWait) {
 	}
 }
 
-// A cutting reading's query runs detached from the watch's own cancel, so that a stop after a fast
-// cancel (Postgres answers the runner's statement before the reading's row is read) does not abort
-// the Scan whose row makes err the cut. The stop lets the reading in flight finish only where its
-// row can still change what watchExec makes of err: a 55P03, for which watchExec reports and
-// diagnoses the wait the watch read last, which may be a later lock of the same statement
-// (takeFirstLocks); or a 57014 that may be the cut's, before any row has said the backend was
-// signalled.
 func (w *watch) stop(err error) (wait *LockWait, cancelled bool, watchErr error) {
-	// The watch's own cancel comes first, so no tick that falls due between the two starts a
-	// reading, or a dial, after the runner's statement has returned.
 	w.cancel()
-	if !lockTimedOut(err) && (!mayBeTheCutsCancel(err) || w.signalled.Load()) {
+	if !isLockNotAvailable(err) && (!mayBeTheCutsCancel(err) || w.signalled.Load()) {
 		w.abandon()
 	}
 	if w.stopDecided != nil {
