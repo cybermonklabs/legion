@@ -77,10 +77,20 @@ func TestFixedVerifiedProxyPeer(t *testing.T) {
 
 func TestWrongProxyCertificateNameIsRefused(t *testing.T) {
 	called := make(chan struct{}, 1)
-	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	reached := make(chan struct{}, 1)
+	upstream := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		called <- struct{}{}
 		w.WriteHeader(http.StatusNoContent)
 	}))
+	upstream.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			select {
+			case reached <- struct{}{}:
+			default:
+			}
+		}
+	}
+	upstream.StartTLS()
 	defer upstream.Close()
 	roots := x509.NewCertPool()
 	roots.AddCert(upstream.Certificate())
@@ -108,5 +118,10 @@ func TestWrongProxyCertificateNameIsRefused(t *testing.T) {
 	case <-called:
 		t.Fatal("proxy handled a request despite its wrong certificate name")
 	default:
+	}
+	select {
+	case <-reached:
+	default:
+		t.Fatal("the relay never connected to the upstream, so its certificate name was not what refused it")
 	}
 }
