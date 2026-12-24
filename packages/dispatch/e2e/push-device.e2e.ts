@@ -1,6 +1,7 @@
 /** @stack real Dispatch manages the browser device's enrollment and permission. */
 import { createECDH } from "node:crypto";
-import { mkdir, readdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { expect, type Page, type Worker } from "@playwright/test";
 import { devSignInPath } from "./api";
@@ -630,7 +631,8 @@ pushTest.describe("behind a cookie gate", () => {
   // SLOW(>=2s): Restarts the real server with a second web build before exercising chunk recovery.
   pushTest(
     "a controlling worker serves no requests and leaves deployment recovery alone",
-    async ({ browser, rig }, info) => {
+    async ({ browser, rig }) => {
+      const dest = await mkdtemp(join(tmpdir(), "dispatch-next-web-build-"));
       const context = await signInAt(browser, rig.origin);
       try {
         await context.grantPermissions(["notifications"], { origin: rig.origin });
@@ -649,12 +651,10 @@ pushTest.describe("behind a cookie gate", () => {
           });
         });
         const source = webDistOf("a");
-        const dest = info.outputPath("next-web-build");
         const index = await readFile(join(source, "index.html"), "utf8");
         const entry = /\/assets\/index-[\w-]+\.js/u.exec(index)?.[0];
         if (!entry) throw new Error("The running build names no entry chunk");
         const nextEntry = "/assets/index-push-next.js";
-        await mkdir(dest);
         await writeFile(join(dest, "index.html"), index.replaceAll(entry, nextEntry));
         await mkdir(join(dest, "assets"));
         for (const asset of await readdir(join(source, "assets"))) {
@@ -682,6 +682,7 @@ pushTest.describe("behind a cookie gate", () => {
         expect(responses.filter((row) => row.fromWorker)).toEqual([]);
       } finally {
         await context.close();
+        await rm(dest, { force: true, recursive: true });
       }
     }
   );
