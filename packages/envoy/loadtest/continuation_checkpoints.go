@@ -156,6 +156,14 @@ const continuationCheckpointTimeStatement = `select checkpoint_time from pg_cont
 // PostgreSQL 18), so readCheckpoint can name the version it needs.
 const continuationCheckpointsDoneStatement = `select (to_jsonb(c)->>'num_done')::bigint from pg_catalog.pg_stat_checkpointer c`
 
+// The checkpointer counts a checkpoint only once CreateCheckPoint returns, which after writing
+// pg_control still removes or recycles old WAL, and it reports that count before it sleeps in its
+// main loop (CheckpointerMain), never after
+// (https://github.com/postgres/postgres/blob/REL_18_STABLE/src/backend/postmaster/checkpointer.c),
+// so while it sleeps its count holds every checkpoint it completed. A login that may not read other
+// processes' wait_event (pg_read_all_stats) reads false.
+const continuationCheckpointerIdleStatement = `select coalesce(bool_or(wait_event = 'CheckpointerMain'), false) from pg_stat_activity where backend_type = 'checkpointer'`
+
 // checkpoint_timeout schedules checkpoints; it does not bound how long a running checkpoint takes.
 const continuationCheckpointTimeoutStatement = `select setting::bigint from pg_settings where name = 'checkpoint_timeout'`
 
@@ -168,22 +176,26 @@ const (
 // hours, so it marks a server that stopped answering, not one slow sample.
 const checkpointReadTimeout = 30 * time.Second
 
-// checkpointReading is one sample: the start of the newest completed checkpoint (pg_control) and
-// how many checkpoints the checkpointer has completed (num_done).
+// checkpointReading is one sample: the start of the newest completed checkpoint (pg_control), how
+// many checkpoints the checkpointer has completed (num_done), and whether the checkpointer was
+// asleep in its main loop.
 type checkpointReading struct {
 	Start time.Time
 	Done  int64
+	Idle  bool
 }
 
 type checkpointQueryer interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// readCheckpoint reads pg_control, the count and pg_control again, and reads the count and
-// pg_control again while the last two pg_control reads differ, so no checkpoint completed while the
-// count was read and the sample's start and count belong to one moment. The checkpointer counts a
-// completion only after it writes pg_control, so the count can still trail pg_control
-// (checkpointPoll.run). In one statement the reads have no set order.
+// readCheckpoint reads pg_control, whether the checkpointer sleeps, the count and pg_control again,
+// and reads the last three again while the last two pg_control reads differ, so no checkpoint
+// completed while the count was read. The count can trail pg_control for as long as the
+// checkpointer works on after writing it, but the checkpointer sleeps only once it has counted, so
+// an idle read after the pg_control read the sample keeps and before its count read means the count
+// holds every checkpoint the sample shows (continuationCheckpointerIdleStatement). In one statement
+// the reads have no set order.
 func readCheckpoint(ctx context.Context, conn checkpointQueryer) (checkpointReading, error) {
 	readStart := func() (time.Time, error) {
 		var start time.Time
@@ -197,6 +209,10 @@ func readCheckpoint(ctx context.Context, conn checkpointQueryer) (checkpointRead
 		return checkpointReading{}, err
 	}
 	for {
+		var idle bool
+		if err := conn.QueryRow(ctx, continuationCheckpointerIdleStatement).Scan(&idle); err != nil {
+			return checkpointReading{}, fmt.Errorf("read pg_stat_activity: %w", err)
+		}
 		var done *int64
 		if err := conn.QueryRow(ctx, continuationCheckpointsDoneStatement).Scan(&done); err != nil {
 			return checkpointReading{}, fmt.Errorf("read pg_stat_checkpointer: %w", err)
@@ -209,7 +225,7 @@ func readCheckpoint(ctx context.Context, conn checkpointQueryer) (checkpointRead
 			return checkpointReading{}, err
 		}
 		if again.Equal(start) {
-			return checkpointReading{Start: start, Done: *done}, nil
+			return checkpointReading{Start: start, Done: *done, Idle: idle}, nil
 		}
 		start = again
 	}
@@ -245,15 +261,20 @@ type checkpointPollStop struct {
 // had completed, which can be minutes before the sample that counts it, since a spread checkpoint
 // runs for most of checkpoint_timeout.
 //
-// The checkpointer counts a completion after it writes pg_control, so a count can trail pg_control
-// by a sample, and a checkpoint first counted at a sample completed after the sample two before it.
-// The newest checkpoint pg_control showed as of that sample therefore bounds when a missed
-// checkpoint, or one still running, started; and it settles the poll once it started after stop.at,
-// since one checkpoint runs at a time, so each one running when the groups ended completed before
-// it. A time with no completion proves nothing. Unsettled at checkpointSettleBound
-// checkpoint_timeout periods (stop.deadline, which also cancels a blocked read), or once ctx ends,
-// the poll closes with a span for a checkpoint possibly still running. A read that fails ends it
-// with its error, unless ctx ended.
+// The checkpointer counts a completion only after it writes pg_control and recycles WAL, so a
+// sample's count can lack checkpoints it shows for any number of samples, and a missed checkpoint's
+// count can hide that lag. Completions the count holds beyond the checkpoints shown are named
+// missed at once, since a lag only lowers the count. A sample that found the checkpointer asleep
+// counts every completion up to the checkpoint it shows (readCheckpoint). The anchor is that
+// checkpoint at the last such sample where every completion counted was shown or already named
+// missed: a later miss, or a checkpoint still running, started after the anchor completed, since
+// one checkpoint runs at a time, so its span starts at the anchor's lower bound. The poll settles
+// once the anchor started after stop.at, since each checkpoint running when the groups ended
+// completed before it and was named by then; a login that never reads the checkpointer asleep keeps
+// the first sample's anchor and so never settles. A time with no completion proves nothing.
+// Unsettled at checkpointSettleBound checkpoint_timeout periods (stop.deadline, which also cancels
+// a blocked read), or once ctx ends, the poll closes with a span for a checkpoint possibly still
+// running. A read that fails ends it with its error, unless ctx ended.
 func (p checkpointPoll) run(ctx context.Context, stop *checkpointPollStop) (checkpointsPolled, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	watched := make(chan struct{})
@@ -296,13 +317,10 @@ func (p checkpointPoll) run(ctx context.Context, stop *checkpointPollStop) (chec
 		return end(stop.since, fmt.Errorf("-checkpoint-poll: %w", err))
 	}
 	polled.Spans = append(polled.Spans, checkpointSpan{Start: first.Start, CompletionBy: observed, PossibleOverlap: true, Reason: "pg_control_checkpoint()"})
-	// shown[2] is the newest checkpoint pg_control showed as of the latest sample, shown[0] as of two
-	// samples before; lower bounds when it completed.
+	// lower is the earliest time the checkpoint can have completed.
 	type shownCheckpoint struct{ start, lower time.Time }
-	shown := [3]shownCheckpoint{}
-	for i := range shown {
-		shown[i] = shownCheckpoint{start: first.Start, lower: first.Start}
-	}
+	anchor := shownCheckpoint{start: first.Start, lower: first.Start}
+	newest := anchor
 	done, seen, missed := first.Done, int64(0), int64(0)
 	finished := func() bool {
 		select {
@@ -310,7 +328,7 @@ func (p checkpointPoll) run(ctx context.Context, stop *checkpointPollStop) (chec
 		default:
 			return false
 		}
-		if shown[0].start.After(stop.at) {
+		if anchor.start.After(stop.at) {
 			polled.Settled = true
 			return true
 		}
@@ -318,19 +336,18 @@ func (p checkpointPoll) run(ctx context.Context, stop *checkpointPollStop) (chec
 	}
 	for {
 		if finished() || !p.sleep(ctx) || finished() {
-			return end(shown[0].lower, nil)
+			return end(anchor.lower, nil)
 		}
 		got, began, observed, err := read()
 		switch {
 		case ctx.Err() != nil:
-			return end(shown[0].lower, nil)
+			return end(anchor.lower, nil)
 		case err != nil:
-			return end(shown[0].lower, fmt.Errorf("-checkpoint-poll: %w", err))
+			return end(anchor.lower, fmt.Errorf("-checkpoint-poll: %w", err))
 		case got.Done < done:
-			return end(shown[0].lower, fmt.Errorf("-checkpoint-poll: pg_stat_checkpointer's num_done fell from %d to %d, so its statistics were reset during the run", done, got.Done))
+			return end(anchor.lower, fmt.Errorf("-checkpoint-poll: pg_stat_checkpointer's num_done fell from %d to %d, so its statistics were reset during the run", done, got.Done))
 		}
-		shown[0], shown[1] = shown[1], shown[2]
-		if got.Start.After(shown[2].start) {
+		if got.Start.After(newest.start) {
 			polled.Spans = append(polled.Spans, checkpointSpan{
 				Start: got.Start, CompletionAfter: previous, CompletionBy: observed,
 				PossibleOverlap: true, Reason: "pg_control_checkpoint()",
@@ -339,16 +356,20 @@ func (p checkpointPoll) run(ctx context.Context, stop *checkpointPollStop) (chec
 			if previous.After(lower) {
 				lower = previous
 			}
-			shown[2] = shownCheckpoint{start: got.Start, lower: lower}
+			newest = shownCheckpoint{start: got.Start, lower: lower}
 			seen++
 		}
-		if unseen := got.Done - first.Done - seen; unseen > missed {
+		unseen := got.Done - first.Done - seen
+		if unseen > missed {
 			reason := "a completed checkpoint pg_control did not show"
 			if unseen-missed > 1 {
 				reason = fmt.Sprintf("%d completed checkpoints pg_control did not show", unseen-missed)
 			}
-			polled.Spans = append(polled.Spans, checkpointSpan{PossibleSince: shown[0].lower, CompletionBy: observed, PossibleOverlap: true, Reason: reason})
+			polled.Spans = append(polled.Spans, checkpointSpan{PossibleSince: anchor.lower, CompletionBy: observed, PossibleOverlap: true, Reason: reason})
 			missed = unseen
+		}
+		if got.Idle && unseen == missed {
+			anchor = newest
 		}
 		done, previous = got.Done, began
 	}

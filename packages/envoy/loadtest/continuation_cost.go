@@ -799,7 +799,7 @@ func (r *continuationCost) run(ctx context.Context, expectTotal int) error {
 		r.summary.CheckpointPoll = &polled
 		verdict.markCheckpoints(lines, polled.Spans, fmt.Sprintf("possible overlaps from pg_control_checkpoint(), read every %s; sampled completion bounds are not exact checkpoint intervals", checkpointPollEvery))
 		if !polled.Settled {
-			verdict.CheckpointsUnsettled = fmt.Sprintf("No completed checkpoint starting after the last group was observed within %d checkpoint_timeout periods (%s). Checkpoints still running or missed between samples cannot be excluded; sampled groups show possible overlaps, not exact coverage.", checkpointSettleBound, polled.Settle)
+			verdict.CheckpointsUnsettled = fmt.Sprintf("No read within %d checkpoint_timeout periods (%s) found the checkpointer asleep with a count that settles a checkpoint starting after the last group. Checkpoints still running or missed between samples cannot be excluded; sampled groups show possible overlaps, not exact coverage.", checkpointSettleBound, polled.Settle)
 		}
 	}
 	r.summary.Judge = &verdict

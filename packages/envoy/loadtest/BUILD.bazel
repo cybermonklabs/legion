@@ -200,6 +200,7 @@ go_test(
         "pullspy_test.go",
         "rosterfront_test.go",
         "run_test.go",
+        "seed_tree_test.go",
         "seedfinish_test.go",
         "stubembed_test.go",
     ],
@@ -212,7 +213,7 @@ go_test(
         "job/run-common.sh",  # keep
         # continuation_run_test.go runs this script's bed mode and its copy mode's shell paths, the
         # latter against a server of its own from the pinned PostgreSQL 18 (LOADTEST_PG_POSTGRES),
-        # and its phases' loadgen through stack.sh loadgen.
+        # and its phases' loadgen through stack.sh loadgen; seed_tree_test.go sources common.sh.
         "job/continuation-run.sh",  # keep
         ":common_scripts",  # keep
         "//bazel/postgres",  # keep

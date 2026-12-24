@@ -1562,6 +1562,7 @@ func TestTheContinuationCheckpointPollNamesEachCheckpointItFound(t *testing.T) {
 	type reading struct {
 		begin, end, start int
 		done              int64
+		idle              bool
 		err               error
 	}
 	first := func(start, by int) checkpointSpan {
@@ -1588,7 +1589,7 @@ func TestTheContinuationCheckpointPollNamesEachCheckpointItFound(t *testing.T) {
 				r := readings[next]
 				next++
 				clock = at(r.end)
-				return checkpointReading{Start: at(r.start), Done: r.done}, r.err
+				return checkpointReading{Start: at(r.start), Done: r.done, Idle: r.idle}, r.err
 			},
 			sleep: func(context.Context) bool {
 				if next == stopAfter {
@@ -1612,7 +1613,7 @@ func TestTheContinuationCheckpointPollNamesEachCheckpointItFound(t *testing.T) {
 	idle := func(from reading) []reading {
 		readings := []reading{from}
 		for second := from.end + 2; second <= from.end+18; second += 2 {
-			readings = append(readings, reading{begin: second, end: second, start: from.start, done: from.done})
+			readings = append(readings, reading{begin: second, end: second, start: from.start, done: from.done, idle: true})
 		}
 		return readings
 	}
@@ -1623,10 +1624,10 @@ func TestTheContinuationCheckpointPollNamesEachCheckpointItFound(t *testing.T) {
 	t.Run("a run with no completion beside its groups names only the checkpoint before it", func(t *testing.T) {
 		polled, err := poll(t, []reading{
 			{begin: 100, end: 100, start: 0, done: 5},
-			{begin: 102, end: 102, start: 0, done: 5},
+			{begin: 102, end: 102, start: 0, done: 5, idle: true},
 			{begin: 104, end: 104, start: 103, done: 6},
-			{begin: 106, end: 106, start: 103, done: 6},
-			{begin: 108, end: 108, start: 103, done: 6},
+			{begin: 106, end: 106, start: 103, done: 6, idle: true},
+			{begin: 108, end: 108, start: 103, done: 6, idle: true},
 		}, 1, 101)
 		if want := []checkpointSpan{first(0, 100), shown(103, 102, 104)}; err != nil || !polled.Settled || polled.Settle != "6s" || !slices.Equal(polled.Spans, want) {
 			t.Fatalf("a poll settled by a checkpoint after its stop answered %+v, %v; want settled with %v and no open span", polled, err, want)
@@ -1639,7 +1640,7 @@ func TestTheContinuationCheckpointPollNamesEachCheckpointItFound(t *testing.T) {
 	})
 
 	t.Run("a completion between samples is bounded by the reads around it", func(t *testing.T) {
-		readings := append([]reading{{begin: 100, end: 103, start: 0, done: 5}, {begin: 104, end: 108, start: 70, done: 6}}, idle(reading{begin: 110, end: 110, start: 70, done: 6})...)
+		readings := append([]reading{{begin: 100, end: 103, start: 0, done: 5}, {begin: 104, end: 108, start: 70, done: 6}}, idle(reading{begin: 110, end: 110, start: 70, done: 6, idle: true})...)
 		polled, err := poll(t, readings, 2, 108)
 		if want := []checkpointSpan{first(0, 103), shown(70, 100, 108), running(100)}; err != nil || polled.Settled || !slices.Equal(polled.Spans, want) {
 			t.Fatalf("a completion seen by a long read answered %+v, %v; want %v", polled, err, want)
@@ -1651,8 +1652,8 @@ func TestTheContinuationCheckpointPollNamesEachCheckpointItFound(t *testing.T) {
 			{begin: 100, end: 100, start: 0, done: 5},
 			{begin: 102, end: 102, start: 90, done: 6},
 			{begin: 104, end: 104, start: 101, done: 7},
-			{begin: 106, end: 106, start: 101, done: 7},
-			{begin: 108, end: 108, start: 101, done: 7},
+			{begin: 106, end: 106, start: 101, done: 7, idle: true},
+			{begin: 108, end: 108, start: 101, done: 7, idle: true},
 		}, 1, 100)
 		if want := []checkpointSpan{first(0, 100), shown(90, 100, 102), shown(101, 102, 104)}; err != nil || !polled.Settled || !slices.Equal(polled.Spans, want) {
 			t.Fatalf("a poll whose running checkpoint completed after its stop answered %+v, %v; want it settled only by the one that started after the stop, %v", polled, err, want)
@@ -1671,11 +1672,11 @@ func TestTheContinuationCheckpointPollNamesEachCheckpointItFound(t *testing.T) {
 		polled, err := poll(t, []reading{
 			{begin: 100, end: 100, start: 0, done: 5},
 			{begin: 102, end: 102, start: 101, done: 6},
-			{begin: 104, end: 104, start: 101, done: 6},
-			{begin: 106, end: 106, start: 101, done: 6},
+			{begin: 104, end: 104, start: 101, done: 6, idle: true},
+			{begin: 106, end: 106, start: 101, done: 6, idle: true},
 			{begin: 108, end: 108, start: 107, done: 8},
-			{begin: 110, end: 110, start: 107, done: 8},
-			{begin: 112, end: 112, start: 107, done: 8},
+			{begin: 110, end: 110, start: 107, done: 8, idle: true},
+			{begin: 112, end: 112, start: 107, done: 8, idle: true},
 		}, 1, 105)
 		missed := checkpointSpan{PossibleSince: at(101), CompletionBy: at(108), PossibleOverlap: true, Reason: "a completed checkpoint pg_control did not show"}
 		if want := []checkpointSpan{first(0, 100), shown(101, 100, 102), shown(107, 106, 108), missed}; err != nil || !polled.Settled || !slices.Equal(polled.Spans, want) {
@@ -1692,16 +1693,86 @@ func TestTheContinuationCheckpointPollNamesEachCheckpointItFound(t *testing.T) {
 		polled, err := poll(t, []reading{
 			{begin: 100, end: 100, start: 0, done: 5},
 			{begin: 102, end: 102, start: 101, done: 5},
-			{begin: 104, end: 104, start: 101, done: 6},
-			{begin: 106, end: 106, start: 101, done: 6},
+			{begin: 104, end: 104, start: 101, done: 6, idle: true},
+			{begin: 106, end: 106, start: 101, done: 6, idle: true},
 		}, 1, 100)
 		if want := []checkpointSpan{first(0, 100), shown(101, 100, 102)}; err != nil || !polled.Settled || !slices.Equal(polled.Spans, want) {
 			t.Fatalf("a count one sample behind answered %+v, %v; want %v", polled, err, want)
 		}
 	})
 
+	t.Run("a miss hidden behind two counts trailing pg_control is named from where the count last balanced", func(t *testing.T) {
+		// (A,1) (C,2) (D,3) (D,4): B completes unseen between A's sample and C's start, and C and D are
+		// each counted only after the sample that shows them, so B's deficit first shows at the fourth.
+		polled, err := poll(t, []reading{
+			{begin: 100, end: 100, start: 90, done: 5},
+			{begin: 104, end: 104, start: 103, done: 6},
+			{begin: 106, end: 106, start: 105, done: 7},
+			{begin: 108, end: 108, start: 105, done: 8, idle: true},
+		}, 1, 102)
+		pgControl := []checkpointSpan{first(90, 100), shown(103, 100, 104), shown(105, 104, 106)}
+		if err != nil || !polled.Settled || len(polled.Spans) != 4 || !slices.Equal(polled.Spans[:3], pgControl) {
+			t.Fatalf("a miss hidden behind two trailing counts answered %+v, %v; want it settled with %v and one missed checkpoint", polled, err, pgControl)
+		}
+		missed := polled.Spans[3]
+		if want := (checkpointSpan{PossibleSince: at(90), CompletionBy: at(108), PossibleOverlap: true, Reason: missed.Reason}); missed != want {
+			t.Fatalf("the missed checkpoint's span is %v, want %v, from A's start, the earliest B could start, to the fourth sample", missed, want)
+		}
+		v := continuationVerdict{Groups: []continuationGroup{{Name: "beside-b"}}}
+		v.markCheckpoints([]accessLine{group("beside-b", 102, 1_000)}, polled.Spans, "the poll")
+		if want := []string{missed.String()}; !slices.Equal(v.Groups[0].Checkpoints, want) {
+			t.Errorf("a group between A's sample and C's start names %q, want the missed checkpoint %q", v.Groups[0].Checkpoints, want)
+		}
+	})
+
+	t.Run("a miss hidden behind a longer chain of trailing counts holds the poll until the count shows it", func(t *testing.T) {
+		// (A,1) (C,2) (D,3) (E,4) (E,5): one more trailing count than above, so the count still hides
+		// B at the fourth sample.
+		chain := []reading{
+			{begin: 100, end: 100, start: 90, done: 5},
+			{begin: 104, end: 104, start: 103, done: 6},
+			{begin: 106, end: 106, start: 105, done: 7},
+			{begin: 108, end: 108, start: 107, done: 8},
+		}
+		pgControl := []checkpointSpan{first(90, 100), shown(103, 100, 104), shown(105, 104, 106), shown(107, 106, 108)}
+		polled, err := poll(t, append(slices.Clone(chain), reading{begin: 110, end: 110, start: 107, done: 9, idle: true}), 1, 102)
+		if err != nil || !polled.Settled || len(polled.Spans) != 5 || !slices.Equal(polled.Spans[:4], pgControl) {
+			t.Fatalf("a chain of trailing counts answered %+v, %v; want it settled only after the count shows the missed checkpoint, with %v and that one", polled, err, pgControl)
+		}
+		missed := polled.Spans[4]
+		if want := (checkpointSpan{PossibleSince: at(90), CompletionBy: at(110), PossibleOverlap: true, Reason: missed.Reason}); missed != want {
+			t.Fatalf("the missed checkpoint's span is %v, want %v, from A's start to the fifth sample", missed, want)
+		}
+
+		failure := errors.New("connection reset")
+		polled, err = poll(t, append(slices.Clone(chain), reading{begin: 110, end: 110, err: failure}), 0, 0)
+		if want := append(slices.Clone(pgControl), running(90)); !errors.Is(err, failure) || polled.Settled || !slices.Equal(polled.Spans, want) {
+			t.Fatalf("a poll that failed with the miss still hidden answered %+v, %v; want its cause and %v", polled, err, want)
+		}
+	})
+
+	t.Run("a count trailing pg_control past a repeated sample names the miss once the checkpointer sleeps", func(t *testing.T) {
+		// (A,1) (C,2) (C,2) (C,3): B completes unseen between A's sample and C's start, and C's count
+		// trails pg_control across the third sample while the checkpointer recycles WAL; only the
+		// fourth, which finds it asleep, holds C's count and so shows B's.
+		polled, err := poll(t, []reading{
+			{begin: 100, end: 100, start: 90, done: 5},
+			{begin: 104, end: 104, start: 103, done: 6},
+			{begin: 106, end: 106, start: 103, done: 6},
+			{begin: 108, end: 108, start: 103, done: 7, idle: true},
+		}, 1, 102)
+		pgControl := []checkpointSpan{first(90, 100), shown(103, 100, 104)}
+		if err != nil || !polled.Settled || len(polled.Spans) != 3 || !slices.Equal(polled.Spans[:2], pgControl) {
+			t.Fatalf("a count trailing past a repeated sample answered %+v, %v; want it settled with %v and one missed checkpoint", polled, err, pgControl)
+		}
+		missed := polled.Spans[2]
+		if want := (checkpointSpan{PossibleSince: at(90), CompletionBy: at(108), PossibleOverlap: true, Reason: missed.Reason}); missed != want {
+			t.Fatalf("the missed checkpoint's span is %v, want %v, from A's start, the earliest B could start, to the idle sample", missed, want)
+		}
+	})
+
 	t.Run("an unsettled end keeps a checkpoint possibly running from the newest completion", func(t *testing.T) {
-		readings := append([]reading{{begin: 100, end: 100, start: 0, done: 5}, {begin: 102, end: 102, start: 101, done: 6}}, idle(reading{begin: 104, end: 104, start: 101, done: 6})...)
+		readings := append([]reading{{begin: 100, end: 100, start: 0, done: 5}, {begin: 102, end: 102, start: 101, done: 6}}, idle(reading{begin: 104, end: 104, start: 101, done: 6, idle: true})...)
 		polled, err := poll(t, readings, 2, 102)
 		if want := []checkpointSpan{first(0, 100), shown(101, 100, 102), running(101)}; err != nil || polled.Settled || !slices.Equal(polled.Spans, want) {
 			t.Fatalf("a poll with no checkpoint after its stop answered %+v, %v; want %v", polled, err, want)
