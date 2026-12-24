@@ -249,6 +249,7 @@ go_test(
         "worker_closed_test.go",
         "worker_event_confirmations_test.go",
         "worker_event_lane_writes_test.go",
+        "worker_event_owed_age_test.go",
         "worker_event_refusals_test.go",
         "worker_events_test.go",
         "working_copy_test.go",
