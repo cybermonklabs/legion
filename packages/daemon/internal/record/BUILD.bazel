@@ -105,6 +105,7 @@ go_library(
         "session_waits.go",
         "settled_heads.go",
         "slot_binding.go",
+        "slot_reservations.go",
         "slot_rule.go",
         "slots_reading.go",
         "status_write.go",
