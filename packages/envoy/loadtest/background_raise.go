@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -77,32 +78,82 @@ func (def backgroundLoopDef) drainedLast() string {
 	return "; R was read after step 1's drain of it, after every other loop's, read the work that drain counts at 0 and at 0 again a poll later, since " + def.why
 }
 
+func (def backgroundLoopDef) raises() bool {
+	if def.raise != nil {
+		return true
+	}
+	for _, part := range def.parts {
+		if part.raise == nil {
+			return false
+		}
+	}
+	return len(def.parts) > 0
+}
+
 func raiseBackgroundLoop(ctx context.Context, tx pgx.Tx, def backgroundLoopDef, multiple float64, before, held *backgroundFile) (string, error) {
-	b, err := before.owed(def.name)
-	if err != nil {
-		return "", fmt.Errorf("-before: %w", err)
+	if def.raise != nil {
+		b, err := before.owed(def.name)
+		if err != nil {
+			return "", fmt.Errorf("-before: %w", err)
+		}
+		r, err := held.owed(def.name)
+		if err != nil {
+			return "", fmt.Errorf("-held: %w", err)
+		}
+		return raiseBy(ctx, tx, def, def.name, def.unit, def.raise, multiple, b, r, func() (int64, error) {
+			var owed int64
+			err := tx.QueryRow(ctx, def.count).Scan(&owed)
+			return owed, err
+		})
 	}
-	r, err := held.owed(def.name)
-	if err != nil {
-		return "", fmt.Errorf("-held: %w", err)
+	var owed []backgroundCount
+	hows := make([]string, len(def.parts))
+	for i, part := range def.parts {
+		b, err := before.partOwed(def.name, part.name)
+		if err != nil {
+			return "", fmt.Errorf("-before: %w", err)
+		}
+		r, err := held.partOwed(def.name, part.name)
+		if err != nil {
+			return "", fmt.Errorf("-held: %w", err)
+		}
+		how, err := raiseBy(ctx, tx, def, def.name+": "+part.name, part.unit, part.raise, multiple, b, r, func() (int64, error) {
+			if owed == nil {
+				_, parts, err := countBackgroundParts(ctx, tx, def)
+				if err != nil {
+					return 0, err
+				}
+				owed = parts
+			}
+			return owed[i].Owed, nil
+		})
+		if err != nil {
+			return "", err
+		}
+		hows[i] = part.name + ": " + how
 	}
+	return strings.Join(hows, "; "), nil
+}
+
+func raiseBy(ctx context.Context, tx pgx.Tx, def backgroundLoopDef, name, unit string, raise func(context.Context, pgx.Tx, int64) (int64, string, error),
+	multiple float64, b, r int64, counted func() (int64, error)) (string, error) {
 	extra := int64(math.Round(multiple*float64(max(b, r)))) - r
 	formula := fmt.Sprintf("M × max(B, R) − R = %g × max(%d, %d) − %d = %d", multiple, b, r, r, extra)
 	if extra <= 0 {
 		return "counted at the window's start: " + formula + ", so nothing was raised", nil
 	}
-	var owed int64
-	if err := tx.QueryRow(ctx, def.count).Scan(&owed); err != nil {
-		return "", fmt.Errorf("%s: count its owed %s: %w", def.name, def.unit, err)
-	}
-	raised, how, err := def.raise(ctx, tx, extra)
+	owed, err := counted()
 	if err != nil {
-		return "", fmt.Errorf("%s: raise its owed %s by %s: %w", def.name, def.unit, formula, err)
+		return "", fmt.Errorf("%s: count its owed %s: %w", name, unit, err)
+	}
+	raised, how, err := raise(ctx, tx, extra)
+	if err != nil {
+		return "", fmt.Errorf("%s: raise its owed %s by %s: %w", name, unit, formula, err)
 	}
 	if raised < extra {
-		return "", &raiseShortError{def: def, message: fmt.Sprintf("%s: the raise %s needs %d done %s to mark owed again, and the copy holds %d", def.name, formula, extra, def.unit, raised)}
+		return "", &raiseShortError{def: def, message: fmt.Sprintf("%s: the raise %s needs %d done %s to mark owed again, and the copy holds %d", name, formula, extra, unit, raised)}
 	}
-	return fmt.Sprintf("%s: from %d %s owed to %d, %s", how, owed, def.unit, owed+raised, formula), nil
+	return fmt.Sprintf("%s: from %d %s owed to %d, %s", how, owed, unit, owed+raised, formula), nil
 }
 
 type raiseShortError struct {
@@ -274,6 +325,64 @@ func raiseCheckStates(ctx context.Context, tx pgx.Tx, extra int64) (int64, strin
 	return raised, fmt.Sprintf("marked %d issues owed a settle again, each one no mark named that a trigger of check_states_owed can mark: "+
 		"one holding check states or a check result's check, one whose Verification document holds a check block, one a pull request head is attributed to, "+
 		"or one whose link names a pull request", raised), nil
+}
+
+func raiseUnreadHeads(ctx context.Context, tx pgx.Tx, extra int64) (int64, string, error) {
+	tag, err := tx.Exec(ctx, `
+		update pull_request_heads h set checked_at = null
+		from (select repo, number from pull_request_heads where `+deliveryHeadsRead+` order by repo, number limit $1) pick
+		where h.repo = pick.repo and h.number = pick.number`, extra)
+	if err != nil {
+		return 0, "", err
+	}
+	return tag.RowsAffected(), fmt.Sprintf("left unread %d open or merged heads a read had stamped at this build's attribution rule, as an issue write "+
+		"that changes a pull request's link leaves its head, which the reconcile reads again", tag.RowsAffected()), nil
+}
+
+func raiseHeadsBelowTheRule(ctx context.Context, tx pgx.Tx, extra int64) (int64, string, error) {
+	tag, err := tx.Exec(ctx, `
+		update pull_request_heads h set attribution_rule = $2
+		from (select repo, number from pull_request_heads where `+deliveryHeadsRead+` order by repo, number limit $1) pick
+		where h.repo = pick.repo and h.number = pick.number`, extra, delivery.AttributionRuleVersion-1)
+	if err != nil {
+		return 0, "", err
+	}
+	return tag.RowsAffected(), fmt.Sprintf("stamped %d open or merged heads a read had stamped at this build's attribution rule %d one rule below it, "+
+		"as a build that raises the rule finds every head read before it, which the reconcile judges again", tag.RowsAffected(), delivery.AttributionRuleVersion), nil
+}
+
+func raiseOwedDeliveries(ctx context.Context, tx pgx.Tx, extra int64) (int64, string, error) {
+	var stored, raised int64
+	if err := tx.QueryRow(ctx, `
+		with stored as (
+			select delivery_guid, subject, payload, kind, action, received_at,
+				row_number() over (order by owed_since, delivery_guid) as n, count(*) over () as total
+			from delivery_owed_envelopes
+		), copied as (
+			insert into delivery_owed_envelopes (delivery_guid, subject, payload, kind, action, received_at)
+			select s.delivery_guid || '.' || gen_random_uuid(), s.subject, s.payload, s.kind, s.action, s.received_at
+			from generate_series(1, $1::bigint) g join stored s on s.n = (g - 1) % s.total + 1
+			returning 1
+		)
+		select coalesce((select max(total) from stored), 0), (select count(*) from copied)`, extra).Scan(&stored, &raised); err != nil {
+		return 0, "", err
+	}
+	return raised, fmt.Sprintf("copied the %d deliveries the intake could not store into %d more, each under a delivery id of its own and due now, "+
+		"as the same deliveries sent again at the multiple and refused again would be owed, which the reconcile replays", stored, raised), nil
+}
+
+func raiseStaleAttributionInputs(ctx context.Context, tx pgx.Tx, extra int64) (int64, string, error) {
+	tag, err := tx.Exec(ctx, `
+		update delivery_pull_requests pr
+		set attribution_inputs_stale = true, attribution_gone_since = null, attribution_retry_after = null,
+			updated_at = greatest(clock_timestamp(), pr.updated_at + interval '1 microsecond')
+		from (select repo, number from delivery_pull_requests where `+deliveryInputsRead+` order by repo, number limit $1) pick
+		where pr.repo = pick.repo and pr.number = pick.number`, extra)
+	if err != nil {
+		return 0, "", err
+	}
+	return tag.RowsAffected(), fmt.Sprintf("marked stale the read attribution inputs of %d stored pull requests, as an edit of a merged pull request marks them "+
+		"(delivery.ForgetAttributionInputs), which the reconcile reads again from GitHub", tag.RowsAffected()), nil
 }
 
 const summaryIssues = 10

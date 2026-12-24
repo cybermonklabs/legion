@@ -14,6 +14,7 @@ import (
 const (
 	prewindowFile      = "phase.json"
 	prewindowWritesDir = "phase"
+	prewindowRoomsFile = "phase-rooms.json"
 	backgroundBaseFile = "background-base.json"
 )
 
@@ -73,6 +74,62 @@ type reportPrewindow struct {
 	Base            *backgroundFile      `json:"base,omitempty"`
 	Pods            []reportPrewindowPod `json:"pods"`
 	Readings        prewindowReadings    `json:"readings"`
+	Rooms           *prewindowRooms      `json:"rooms,omitempty"`
+}
+
+type prewindowRooms struct {
+	Multiple int               `json:"multiple"`
+	Sockets  int               `json:"sockets"`
+	BySize   prewindowRoomPick `json:"by_size"`
+	Fallback prewindowRoomPick `json:"fallback"`
+}
+
+type prewindowRoomPick struct {
+	Rooms    int   `json:"rooms"`
+	Bytes    int64 `json:"bytes"`
+	Smallest int64 `json:"smallest"`
+	Largest  int64 `json:"largest"`
+}
+
+func (r *prewindowRoomPick) add(bytes int64) {
+	if r.Rooms == 0 || bytes < r.Smallest {
+		r.Smallest = bytes
+	}
+	r.Largest = max(r.Largest, bytes)
+	r.Rooms++
+	r.Bytes += bytes
+}
+
+func (r prewindowRoomPick) text(what string) string {
+	if r.Rooms == 0 {
+		return "none " + what
+	}
+	return fmt.Sprintf("%d %s (%d to %d bytes, %d in all)", r.Rooms, what, r.Smallest, r.Largest, r.Bytes)
+}
+
+func readPrewindowRooms(step string) (*prewindowRooms, error) {
+	path := filepath.Join(step, prewindowRoomsFile)
+	drive, found, err := readStepFile[openDocsReport](path, "pre-window phase's rooms", "an open-documents drive report", true)
+	if err != nil || !found {
+		return nil, err
+	}
+	rooms := &prewindowRooms{Multiple: drive.Multiple}
+	for _, doc := range drive.Documents {
+		var stored int64
+		if doc.StoredBytes != nil {
+			stored = *doc.StoredBytes
+		}
+		switch doc.Pick {
+		case openDocsPickSize:
+			rooms.BySize.add(stored)
+		case openDocsPickFallback:
+			rooms.Fallback.add(stored)
+		default:
+			return nil, fmt.Errorf("%s holds document %s picked %q, not by size or from the fallback list", path, doc.ID, doc.Pick)
+		}
+		rooms.Sockets += doc.Sockets
+	}
+	return rooms, nil
 }
 
 type reportPrewindowPod struct {
@@ -222,6 +279,9 @@ func readStepPrewindow(step string, procs []dispatchProcess, window windowSeries
 		return nil, err
 	}
 	p.Readings = readingsBeforeWindow(procs, window, ws, we)
+	if p.Rooms, err = readPrewindowRooms(step); err != nil {
+		return nil, err
+	}
 	return p, nil
 }
 
@@ -347,6 +407,12 @@ func renderPrewindowMarkdown(b *strings.Builder, bg reportBackground) {
 	fmt.Fprintf(b, "Multiple %d. T %s: step 3's writes ran %.0f s, %d writes (every copy counted), %.2f a second.\n", p.Multiple, p.Duration, p.WritesSeconds, p.Writes, p.WritesPerSecond)
 	if p.Merges != nil {
 		fmt.Fprintf(b, "The merges driver published %d merges at %g a day, each %d times.\n", p.Merges.Merges, p.Merges.PerDay, max(p.Merges.Copies, 1))
+	}
+	if r := p.Rooms; r != nil {
+		fmt.Fprintf(b, "Rooms from step 3 through step 4's stop of the api and rooms pods: loadgen open-docs held the reading's documents %d times, %s and %s, with %d sockets.\n",
+			r.Multiple, r.BySize.text("by the reading's sizes"), r.Fallback.text("from the copy's documents that hold a mention or an ask block, whatever their size"), r.Sockets)
+	} else {
+		fmt.Fprintf(b, "Rooms: the step holds no %s, so the rooms the phase held are unrecorded.\n", prewindowRoomsFile)
 	}
 	renderSetupMarkdown(b, setupOf(p.Before))
 	fmt.Fprintf(b, "Step 0 waited for the embedding queue to come down to %d pending rows. %s\n", p.EmbedPending, stubEmbedSentence(p.StubEmbed))

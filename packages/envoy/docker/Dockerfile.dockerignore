@@ -36,8 +36,11 @@ skills/AGENTS.md
 # (the root .dockerignore says why).
 **/out
 
-# Test fixtures are not compiled into the image's binaries or web assets.
+# Test fixtures are not compiled into the image's binaries or web assets, but for the two NATS
+# grants internal/testnats embeds: the loadtest image's fixturebuckets compiles that package.
 **/testdata/**
+!packages/envoy/internal/testnats/testdata/host-permissions.json
+!packages/envoy/internal/testnats/testdata/listener-permissions.json
 
 # Envoy: test files and deploy tooling not needed in the image.
 packages/envoy/**/*_test.go

@@ -26,6 +26,7 @@ type mixRequest struct {
 	remapped           int
 	sources            []string
 	scheduleMinute     *mixMinuteCounts
+	landed             func()
 }
 
 type mixDrawer struct {
@@ -114,7 +115,17 @@ func (d *mixDrawer) draw(r *rand.Rand) mixRequest {
 	var b strings.Builder
 	holes := s.holes[e.Name]
 	hi := 0
-	cvals, csrcs, crem, issueKey := d.correlate(r, e)
+	var target *mixTarget
+	var cvals, csrcs map[string]string
+	var crem int
+	var issueKey string
+	if e.correlation == correlateTarget {
+		target, cvals, csrcs, crem, issueKey = d.correlateTarget(r, e, req.caller == mixPersonKind)
+		req.actAs(target)
+		req.landed = target.landed
+	} else {
+		cvals, csrcs, crem, issueKey = d.correlate(r, e)
+	}
 	req.remapped += crem
 	for _, seg := range e.segments {
 		b.WriteByte('/')
@@ -193,10 +204,13 @@ func (d *mixDrawer) draw(r *rand.Rand) mixRequest {
 				req.marker = d.marker()
 			}
 			session := ""
-			if req.caller == accesslog.KindSession {
+			switch {
+			case target != nil && target.session != "" && !target.refused && req.caller == accesslog.KindSession:
+				session = target.session
+			case req.caller == accesslog.KindSession:
 				session = writeSession(e.Method+" "+e.Route, req.reader, issueKey, req.credential)
 			}
-			req.body, req.target = gen(s, e, r, markerTag(d.nonce, req.marker), session)
+			req.body, req.target = gen(s, e, r, mixBodyIn{marker: markerTag(d.nonce, req.marker), session: session, target: target})
 		}
 	}
 	return req

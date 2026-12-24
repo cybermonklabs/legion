@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -12,91 +14,154 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The merge-group cancel's held count is the events the stopped delivery intake would open from the
-// merge_group deliveries its consumer holds past its ack floor: one for each cancel entry of a
-// delivery's repository, its subject's case aside; a delivery published twice under one key counts
-// once, and an event merge_group_cancel_events holds already counts for none. A delivery the intake
-// acknowledged, one of a repository no entry names, and one of an action or a ref the cancel does not
-// act on count for none. Without its consumer the count is unmeasured, naming it; with no entry it
-// owes nothing.
-func TestTheMergeGroupCancelCountsTheEventsTheStoppedIntakeHolds(t *testing.T) {
+// The merge-group cancel's count is its open events and the events the stopped delivery intake
+// would open from the merge_group deliveries its consumer holds past its effective ack floor
+// (delivery.MergeGroupCancelEvents, cancel.Reopened): started again on the same stream and
+// database, the server's own intake leaves exactly that many events open. Among those deliveries:
+// two of one key, one in its repository's other case, one whose earlier event failed (the intake
+// opens it again) and one whose earlier event was cancelled (it does not), each for both workflows
+// of the repository's entries; and, opening none, one of a repository no entry names, one whose
+// subject names another repository than its payload, one of an action and one of a ref the cancel
+// does not act on. A delivery the intake acknowledged before it stopped is an open event, not a
+// held one. Without the intake's consumer the count is unmeasured, naming it; with no entry it is
+// the open events alone.
+func TestTheMergeGroupCancelCountsWhatTheStoppedIntakeOpens(t *testing.T) {
 	t.Parallel()
 	c := openBackgroundCopy(t)
 	ctx := context.Background()
 	conn := openBackgroundConn(t, c)
-	cancels := []cancel.Entry{{Repo: "acme/app", Workflow: "ci.yaml"}, {Repo: "acme/app", Workflow: "merge.yaml"}}
+	cancels, err := parseMergeGroupCancels("acme/app/ci.yaml,acme/app/merge.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if held, err := heldMergeGroupEvents(ctx, conn, c.js, cancels); err != nil || !strings.Contains(held.unmeasured, "no consumer "+bus.DispatchDeliveryDurable) {
 		t.Fatalf("with no delivery intake consumer the held count is %+v, %v, want it unmeasured naming %s", held, err, bus.DispatchDeliveryDurable)
 	}
-	if held, err := heldMergeGroupEvents(ctx, conn, c.js, nil); err != nil || held.owed != 0 || held.unmeasured != "" {
-		t.Fatalf("with no cancel entry the held count is %+v, %v, want 0", held, err)
-	}
-	if _, err := c.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Durable: bus.DispatchDeliveryDurable, AckPolicy: natsgo.AckExplicitPolicy,
-		FilterSubject: contracts.GithubTopicPrefix + ">"}); err != nil {
-		t.Fatal(err)
-	}
 	queue := cancel.QueueRefPrefix + "main/pr-1-" + strings.Repeat("a", 40)
-	publish := func(owner, repo, key, action, ref string) {
+	publish := func(subjectOwner, subjectRepo, repo, key, action, ref string) {
 		t.Helper()
-		payload, err := json.Marshal(map[string]any{"kind": "merge_group", "repo": owner + "/" + repo, "action": action, "head_ref": ref,
+		payload, err := json.Marshal(map[string]any{"kind": "merge_group", "repo": repo, "action": action, "head_ref": ref,
 			"head_sha": strings.Repeat("b", 40), "base_ref": "refs/heads/main", "base_sha": strings.Repeat("c", 40)})
 		if err != nil {
 			t.Fatal(err)
 		}
-		data, err := json.Marshal(contracts.Envelope{EventID: "event-" + key, Source: "github", SourceEventID: "guid-" + key, DedupeKey: "github." + key,
-			Topic: contracts.GithubSubject(owner, repo, "merge_group"), IssuedAt: time.Now().UnixMilli(), Payload: string(payload)})
+		subject := contracts.GithubSubject(subjectOwner, subjectRepo, "merge_group")
+		data, err := json.Marshal(contracts.Envelope{EventID: "event-" + key + "-" + time.Now().Format(time.RFC3339Nano), Source: "github", SourceEventID: "guid-" + key,
+			DedupeKey: "github." + key, Topic: subject, IssuedAt: time.Now().UnixMilli(), Payload: string(payload)})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := c.js.Publish(contracts.GithubSubject(owner, repo, "merge_group"), data); err != nil {
+		if _, err := c.js.Publish(subject, data); err != nil {
 			t.Fatal(err)
 		}
 	}
-	publish("acme", "app", "taken", "checks_requested", queue)
-	sub, err := c.js.PullSubscribe(contracts.GithubTopicPrefix+">", bus.DispatchDeliveryDurable, natsgo.Bind(bus.Stream, bus.DispatchDeliveryDurable))
-	if err != nil {
-		t.Fatal(err)
+	intakes := startableDeliveryIntakes(t, c, cancels)
+
+	stop := intakes()
+	awaitDeliveryIntakeIdle(t, c)
+	publish("acme", "app", "acme/app", "taken", "checks_requested", queue)
+	awaitDeliveryIntakeIdle(t, c)
+	stop()
+	for key, outcome := range map[string]cancel.Outcome{"failed": cancel.OutcomeFailed, "cancelled": cancel.OutcomeCancelled} {
+		if _, err := cancel.RecordEvent(ctx, c.database.Pool, cancel.Delivery{Key: "github." + key, GUID: "guid-" + key, Repo: "acme/app", Workflow: "ci.yaml",
+			Action: cancel.ChecksRequested, HeadRef: queue, HeadSHA: strings.Repeat("b", 40), IssuedAt: time.Now()}, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		c.exec(t, `update merge_group_cancel_events set decided_at = now(), outcome = $2 where delivery_key = $1`, "github."+key, string(outcome))
 	}
-	taken, err := sub.Fetch(1, natsgo.Context(testnats.Context(t)))
-	if err != nil || len(taken) != 1 {
-		t.Fatalf("fetch the delivery the intake takes: %d, %v", len(taken), err)
-	}
-	if err := taken[0].AckSync(); err != nil {
-		t.Fatal(err)
-	}
-	publish("acme", "app", "one", "checks_requested", queue)
-	publish("acme", "app", "one", "checks_requested", queue)
-	publish("Acme", "App", "two", "destroyed", queue)
-	publish("acme", "app", "recorded", "checks_requested", queue)
-	publish("other", "repo", "elsewhere", "checks_requested", queue)
-	publish("acme", "app", "unacted", "opened", queue)
-	publish("acme", "app", "branch", "checks_requested", "refs/heads/main")
-	if _, err := cancel.RecordEvent(ctx, c.database.Pool, cancel.Delivery{Key: "github.recorded", GUID: "guid-recorded", Repo: "acme/app", Workflow: "ci.yaml",
-		Action: cancel.ChecksRequested, HeadRef: queue, HeadSHA: strings.Repeat("b", 40), IssuedAt: time.Now()}, time.Now()); err != nil {
-		t.Fatal(err)
-	}
+	publish("acme", "app", "acme/app", "one", "checks_requested", queue)
+	publish("acme", "app", "acme/app", "one", "checks_requested", queue)
+	publish("Acme", "App", "Acme/App", "two", "destroyed", queue)
+	publish("acme", "app", "acme/app", "failed", "checks_requested", queue)
+	publish("acme", "app", "acme/app", "cancelled", "checks_requested", queue)
+	publish("other", "repo", "other/repo", "elsewhere", "checks_requested", queue)
+	publish("other", "repo", "acme/app", "crossed", "checks_requested", queue)
+	publish("acme", "app", "acme/app", "unacted", "opened", queue)
+	publish("acme", "app", "acme/app", "branch", "checks_requested", "refs/heads/main")
+
 	held, err := heldMergeGroupEvents(ctx, conn, c.js, cancels)
-	if err != nil || held.unmeasured != "" || held.owed != 5 {
-		t.Errorf("the held count is %+v, %v, want 5: two deliveries for each of two workflows, and the one recorded for ci.yaml alone for merge.yaml", held, err)
+	if err != nil || held.unmeasured != "" || held.owed != 9 {
+		t.Errorf("the merge-group cancel's count with the intake stopped is %+v, %v, want 9: the 2 open events of the delivery it took, "+
+			"and 2 each of one, two and failed and 1 of cancelled it holds", held, err)
 	}
-	if !strings.Contains(held.where, "of the 7 merge_group deliveries") {
-		t.Errorf("the held count says %q, want it to name the 7 deliveries held past the ack floor", held.where)
+	if !strings.Contains(held.where, "of the 9 merge_group deliveries") {
+		t.Errorf("the held count says %q, want it to name the 9 deliveries held past the effective ack floor", held.where)
 	}
-	if _, loops := c.run(t, backgroundPhaseEnd, "1", "-merge-group-cancels", "Acme/App/ci.yaml,acme/app/merge.yaml"); loops["merge-group cancel"].Owed != 6 {
-		t.Errorf("loadgen background given the copy's cancels counts the merge-group cancel %+v, want 6: the open event and the 5 the intake holds", loops["merge-group cancel"])
+	stop = intakes()
+	awaitDeliveryIntakeIdle(t, c)
+	stop()
+	var open int64
+	if err := c.database.Pool.QueryRow(ctx, mergeGroupCancelOpen).Scan(&open); err != nil {
+		t.Fatal(err)
 	}
-	if _, loops := c.run(t, backgroundPhaseEnd, "1"); loops["merge-group cancel"].Owed != 1 {
-		t.Errorf("loadgen background given no cancel counts the merge-group cancel %+v, want its 1 open event", loops["merge-group cancel"])
+	if open != held.owed {
+		t.Errorf("once the server's intake took the deliveries it held, %d events are open, and the count with it stopped was %d: the count reads the intake's rule", open, held.owed)
+	}
+	if held, err := heldMergeGroupEvents(ctx, conn, c.js, nil); err != nil || held.owed != open || held.unmeasured != "" {
+		t.Errorf("with no cancel entry the count is %+v, %v, want the %d open events alone", held, err, open)
 	}
 }
 
-// The cancel entries are read as Dispatch reads DISPATCH_MERGE_GROUP_CANCELS: owner/name/workflow
-// file, split by commas, the repository without case, each entry once; an entry of another form is
-// refused, naming it.
+// startableDeliveryIntakes is a start of the server's delivery intakes (delivery.StartIntakes) on c's
+// stream and database with the merge-group cancels cancels and a GitHub App that answers nothing:
+// each call starts them, binding their durables as the server does, and answers their stop.
+func startableDeliveryIntakes(t *testing.T, c backgroundCopy, cancels []cancel.Entry) func() (stop func()) {
+	t.Helper()
+	github := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(github.Close)
+	_, pem := githubtest.Key(t)
+	app, err := githubapp.New(&auth.AppConfig{ID: 4242, ClientID: "Iv1.background", PEM: pem}, github.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	callers, err := c.database.Pool.Leases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases, err := delivery.ReserveIntakeLeases(callers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func() func() {
+		t.Helper()
+		ctx, cancel := context.WithCancel(context.Background())
+		stop, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
+			return bus.Connect([]string{c.natsURL}, bus.WithName(name))
+		}, c.database.Pool, leases, app, events.NewBroker(), nil, nil, delivery.NewAttributor(), nil, nil, cancels, delivery.WithShortTestHolds(true))
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		return func() {
+			cancel()
+			stop()
+		}
+	}
+}
+
+// awaitDeliveryIntakeIdle waits until the delivery intake's durable is bound and holds no message
+// undelivered or unacknowledged.
+func awaitDeliveryIntakeIdle(t *testing.T, c backgroundCopy) {
+	t.Helper()
+	testwait.UntilPolling(t, testwait.Poll, "the delivery intake to take every message it holds", func() (*natsgo.ConsumerInfo, bool) {
+		info, err := c.js.ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		return info, err == nil && info.PushBound && info.NumPending == 0 && info.NumAckPending == 0
+	})
+}
+
+// The cancel entries are read as Dispatch reads DISPATCH_MERGE_GROUP_CANCELS (cancel.ParseEntries):
+// owner/name/workflow file entries split by commas, the repository without case, each entry once; an
+// entry of another form, a repository GitHub could not name, and a workflow that is no workflow
+// file's name are refused, naming the flag and what it refuses.
 func TestTheMergeGroupCancelsAreReadAsDispatchReadsThem(t *testing.T) {
 	t.Parallel()
 	got, err := parseMergeGroupCancels(" Acme/App/ci.yaml, acme/app/ci.yaml ,other/x/merge.yml")
@@ -106,9 +171,16 @@ func TestTheMergeGroupCancelsAreReadAsDispatchReadsThem(t *testing.T) {
 	if got, err := parseMergeGroupCancels(""); err != nil || got != nil {
 		t.Errorf("no entries read %+v, %v, want none", got, err)
 	}
-	for _, bad := range []string{"acme/app", "acme/app/ci.yaml,", "acme//ci.yaml", "acme/app/.github/ci.yaml"} {
-		if _, err := parseMergeGroupCancels(bad); err == nil || !strings.Contains(err.Error(), "is not owner/name/workflow file") {
-			t.Errorf("the entries %q read with %v, want a refusal naming the entry", bad, err)
+	for bad, refused := range map[string]string{
+		"acme/app":                 `entry "acme/app"`,
+		"acme/app/ci.yaml,":        `entry ""`,
+		"acme//ci.yaml":            `repository "acme/"`,
+		"acme/-app/ci.yaml":        `repository "acme/-app"`,
+		"acme/app/.github/ci.yaml": `workflow ".github/ci.yaml"`,
+		"acme/app/ci.json":         `workflow "ci.json"`,
+	} {
+		if _, err := parseMergeGroupCancels(bad); err == nil || !strings.HasPrefix(err.Error(), "-merge-group-cancels: ") || !strings.Contains(err.Error(), refused) {
+			t.Errorf("the entries %q read with %v, want a refusal of -merge-group-cancels naming %s", bad, err, refused)
 		}
 	}
 }

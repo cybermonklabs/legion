@@ -33,9 +33,9 @@ const (
 )
 
 // TestTheCILaneReadReadsTheLaneThroughTheGuard: loadgen ci-lane reads the lane's mode, its latest
-// control and the CI record's size only after the copy target guard passes, and a target the guard
-// refuses gets no reading. The lane serves only with a CI record: serving with no ci_check_runs
-// row is an error, which loadgen background takes from the same reading.
+// control's generation, op and id and the CI record's size only after the copy target guard passes,
+// and a target the guard refuses gets no reading. The lane serves only with a CI record: serving
+// with no ci_check_runs row is an error, which loadgen background takes from the same reading.
 func TestTheCILaneReadReadsTheLaneThroughTheGuard(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -61,15 +61,15 @@ func TestTheCILaneReadReadsTheLaneThroughTheGuard(t *testing.T) {
 			t.Errorf("the reading %s serves %t, %v; want %t, with the empty CI record's error %t", strings.TrimSpace(line.String()), ok, err, serves, empty)
 		}
 	}
-	check(`{"view":true,"serving":false,"generation":0,"op":"none","check_runs":0}`, false, false)
+	check(`{"view":true,"serving":false,"generation":0,"op":"none","id":"","check_runs":0}`, false, false)
 	if _, err := database.Pool.Exec(ctx, ciLaneControlServingSQL); err != nil {
 		t.Fatal(err)
 	}
-	check(`{"view":true,"serving":true,"generation":1,"op":"activate","check_runs":0}`, false, true)
+	check(`{"view":true,"serving":true,"generation":1,"op":"activate","id":"test-serving","check_runs":0}`, false, true)
 	if _, err := database.Pool.Exec(ctx, ciCheckRunSQL); err != nil {
 		t.Fatal(err)
 	}
-	check(`{"view":true,"serving":true,"generation":1,"op":"activate","check_runs":1}`, true, false)
+	check(`{"view":true,"serving":true,"generation":1,"op":"activate","id":"test-serving","check_runs":1}`, true, false)
 	if ok, err := (ciLaneReading{View: false}).serves(); ok || err != nil {
 		t.Errorf("a database with no ci_lane_serving serves %t, %v; want false and no error", ok, err)
 	}

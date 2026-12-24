@@ -819,6 +819,7 @@ case $verb in
         case ${cmd[2]} in
           suspend | activate)
             printf 'f|%s|%s|%s\n' "${cmd[4]}" "${cmd[2]}" "$lane_runs" >"$FAKE_DIR/ci-lane"
+            printf '%s\n' "${cmd[6]}" >"$FAKE_DIR/ci-lane-id"
             echo "ci-lane: ${cmd[2]} generation ${cmd[4]} id \"${cmd[6]}\" digest 0a1b: applied"
             ;;
           serve)
@@ -999,8 +1000,14 @@ case $verb in
         [ -f "$FAKE_DIR/ci-lane" ] || printf '%s\n' "${FAKE_CI_LANE:-f|0|none|f}" >"$FAKE_DIR/ci-lane"
         printf '%s %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" "$(cat "$FAKE_DIR/ci-lane")" >>"$FAKE_DIR/ci-lane-reads"
         IFS='|' read -r lane_serving lane_gen lane_op lane_runs <"$FAKE_DIR/ci-lane"
-        jq -cn --arg s "$lane_serving" --argjson g "$lane_gen" --arg o "$lane_op" --arg r "$lane_runs" \
-          '{view: true, serving: ($s == "t"), generation: $g, op: $o, check_runs: (if $r == "t" then 3 else 0 end)}'
+        lane_id=""
+        if [ -f "$FAKE_DIR/ci-lane-id" ]; then
+          lane_id=$(cat "$FAKE_DIR/ci-lane-id")
+        elif ((lane_gen > 0)); then
+          lane_id=ops-$lane_gen
+        fi
+        jq -cn --arg s "$lane_serving" --argjson g "$lane_gen" --arg o "$lane_op" --arg r "$lane_runs" --arg id "$lane_id" \
+          '{view: true, serving: ($s == "t"), generation: $g, op: $o, id: $id, check_runs: (if $r == "t" then 3 else 0 end)}'
         ;;
       # replay-mix on a seed's copy: loadgen attribution-passes reads the window's attribution
       # passes into the step. The fake records its flags.
@@ -1140,9 +1147,16 @@ case $verb in
       *"/healthz")
         # outbox_publisher is true only for FAKE_OUTBOX_HOLDER's pod (the exec names the pod right
         # after "exec "), so replay-mix --kill outbox-holder finds the lease holder by its /healthz.
+        # commit is the run's dispatch_commit, or FAKE_HEALTHZ_COMMIT's JSON value where that is set.
         oh_pub=false
         [ -z "${FAKE_OUTBOX_HOLDER:-}" ] || [[ " $* " != *" exec ${FAKE_OUTBOX_HOLDER} "* ]] || oh_pub=true
-        printf '{"ok":true,"nats":true,"schema_version":121,"outbox_publisher":%s}\n' "$oh_pub"
+        hz_commit=null
+        if [ -n "${FAKE_HEALTHZ_COMMIT:-}" ]; then
+          hz_commit=$FAKE_HEALTHZ_COMMIT
+        elif [ -f "$FAKE_DIR/lock.json" ]; then
+          hz_commit=$(jq -c '.dispatch_commit // null' "$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$FAKE_DIR/lock.json")/state.json" 2>/dev/null) || hz_commit=null
+        fi
+        printf '{"ok":true,"nats":true,"schema_version":121,"outbox_publisher":%s,"commit":%s}\n' "$oh_pub" "${hz_commit:-null}"
         # FAKE_QUIET: two good reads of an idle Dispatch, 40 s apart, after any quiet check's start.
         if [ -n "${FAKE_QUIET:-}" ] && [ -f "$FAKE_DIR/lock.json" ]; then
           for at in 2099-01-01T00:00:00.000000Z 2099-01-01T00:00:40.000000Z; do
@@ -1173,6 +1187,19 @@ case $verb in
         ;;
       "nats --server nats://nats.$FAKE_NS.svc:4222 stream rm ENVOY_TEST_FIXTURE -f") rm -f "$FAKE_DIR/fixture-marker" ;;
       "nats --server nats://nats.$FAKE_NS.svc:4222 kv ls --names") echo interests ;;
+      # The listener's repairs durable: bound and folded, or with FAKE_CI_REPAIRS=absent none, and
+      # with FAKE_CI_REPAIRS=pending answers it has not folded.
+      "nats --server nats://nats.$FAKE_NS.svc:4222 consumer info ENVOY_NOTIFICATIONS listener-ci-repairs --json")
+        printf '%s %s\n' "$(wc -l <"$FAKE_DIR/kubectl.log")" "${FAKE_CI_REPAIRS:-folded}" >>"$FAKE_DIR/ci-repairs-reads"
+        case ${FAKE_CI_REPAIRS:-} in
+          absent)
+            echo 'nats: error: could not load Consumer ENVOY_NOTIFICATIONS > listener-ci-repairs: consumer not found' >&2
+            exit 1
+            ;;
+          pending) echo '{"stream_name":"ENVOY_NOTIFICATIONS","name":"listener-ci-repairs","num_pending":12,"num_ack_pending":3}' ;;
+          *) echo '{"stream_name":"ENVOY_NOTIFICATIONS","name":"listener-ci-repairs","num_pending":0,"num_ack_pending":0}' ;;
+        esac
+        ;;
       "nats --server nats://nats.$FAKE_NS.svc:4222 "*) ;;
       *"from pull_request_heads where state in ('open', 'merged')"*) echo "${FAKE_CI_LANE_OWNERS-acme cybermonklabs}" ;;
       *"interval '10 minutes'"*) echo 30 ;;
@@ -1285,6 +1312,9 @@ case $verb in
         printf 'artifact=a peer=0 sent=40 skipped=1 errors=0 error=""\nartifact=a peer=1 sent=38 skipped=0 errors=0 error=""\n'
         [ "${FAKE_TYPING_RC:-0}" = 0 ] || printf 'artifact=b peer=0 sent=0 skipped=0 errors=1 error="websocket: bad handshake"\n'
         ;;
+      # The pre-window phase's lists of the copy's documents (loadgen open-docs-lists -out), one
+      # artifact id a line.
+      "cat /work/steps/"*"/phase-rooms/"*.txt) printf '%s\n' 00000000-0000-4000-a000-000000000001 00000000-0000-4000-a000-000000000002 ;;
       # The stub embedder's, the answerer's and the sign-in's stand-ins' certificates, which each
       # writes once it holds its port, and the secrets broker's stand-in's log line that it serves,
       # which it writes then too. FAKE_STAND_IN_DOWN names a stand-in that never takes its port, so
@@ -1770,6 +1800,7 @@ case $1 in
   # directory's mode and its content) in FAKE_DIR/drive-credentials, prints the holding line,
   # writes open-docs.json from the -mix rows, -multiple times, and exits 0.
   # FAKE_DRIVE_SAMPLED=FILE holds until FILE holds a good sample, at most 60 s.
+  # FAKE_DRIVE_UNTIL_TERM holds until the drive's SIGTERM, at most 60 s.
   open-docs)
     mix="" token_file="" multiple=1 prev=""
     for a in "$@"; do
@@ -1789,10 +1820,13 @@ case $1 in
     echo "open-docs: seeding $(jq length <<<"$docs") documents" >&2
     printf 'open-docs: holding %s documents, %s sockets\n' "$(jq length <<<"$docs")" "$(jq 'map(.sockets) | add' <<<"$docs")"
     # Keep the drive alive on TERM until it writes open-docs.json.
-    trap ':' TERM
+    termed=""
+    trap 'termed=1' TERM
     for ((naps = 0; naps < 1200; naps++)); do
       if [ -n "${FAKE_DRIVE_SAMPLED:-}" ]; then
         ! grep -qF '"error":""' "$FAKE_DRIVE_SAMPLED" 2>/dev/null || break
+      elif [ -n "${FAKE_DRIVE_UNTIL_TERM:-}" ]; then
+        [ -z "$termed" ] || break
       else
         break
       fi
@@ -1853,10 +1887,12 @@ cat >"$bin/git" <<'EOF'
 # `archive SHA PATH...` writes a tar of those files under the PATHs. `diff A B [-- PATH...]` prints
 # FAKE_DIR/git-diffs/A..B, the whole patch, or none where there is no such file; with --name-only,
 # the name of each of its files, or of each that a PATH names or holds. The checkout's head is
-# FAKE_DIR/git-head's commit (`rev-parse HEAD^{commit}`), `merge-base` answers
-# FAKE_DIR/git-merge-base's commit, `rev-list --parents -n 1 SHA` adds FAKE_DIR/git-parents/SHA's
-# parents to SHA, and `rev-parse SHA:PATH` gives a file its tree holds a blob id, its content's
-# sha256.
+# FAKE_DIR/git-head's commit (`rev-parse HEAD^{commit}`), a commit's parents are FAKE_DIR/git-parents/SHA's
+# words, `rev-list --parents -n 1 SHA` adds them to SHA, `rev-list --first-parent --min-parents=2 -n 1 SHA`
+# prints the first commit with two or more parents on SHA's first-parent line, `merge-base --is-ancestor A B`
+# exits 0 where A is B or one of its ancestors, 1 where not, and 128 where B is refs/remotes/origin/main and
+# FAKE_DIR/git-main-ref, the commit it names, is missing, and `rev-parse SHA:PATH` gives a file its tree
+# holds a blob id, its content's sha256.
 printf '%s\n' "$*" >>"$FAKE_DIR/git.log"
 [ "${1:-}" != -C ] || shift 2
 case ${1:-} in
@@ -1873,8 +1909,41 @@ case ${1:-} in
       *) exit 1 ;;
     esac
     ;;
-  merge-base) cat -- "$FAKE_DIR/git-merge-base" 2>/dev/null ;;
+  merge-base)
+    [ "$2" = --is-ancestor ] || {
+      echo "fake git: unexpected call: $*" >&2
+      exit 1
+    }
+    from=$4
+    if [ "$from" = refs/remotes/origin/main ]; then
+      from=$(cat -- "$FAKE_DIR/git-main-ref" 2>/dev/null) || {
+        echo "fatal: Not a valid object name $4" >&2
+        exit 128
+      }
+    fi
+    todo=("$from")
+    while ((${#todo[@]} > 0)); do
+      c=${todo[0]}
+      todo=("${todo[@]:1}")
+      [ "$c" != "$3" ] || exit 0
+      if [ -f "$FAKE_DIR/git-parents/$c" ]; then
+        read -r -a more <"$FAKE_DIR/git-parents/$c"
+        todo+=("${more[@]}")
+      fi
+    done
+    exit 1
+    ;;
   rev-list)
+    if [ "$2" = --first-parent ]; then
+      c=${!#}
+      while [ -f "$FAKE_DIR/git-parents/$c" ]; do
+        read -r -a more <"$FAKE_DIR/git-parents/$c"
+        ((${#more[@]} < 2)) || break
+        c=${more[0]}
+      done
+      ((${#more[@]} < 2)) || printf '%s\n' "$c"
+      exit 0
+    fi
     printf '%s' "${!#}"
     [ ! -f "$FAKE_DIR/git-parents/${!#}" ] || printf ' %s' "$(cat -- "$FAKE_DIR/git-parents/${!#}")"
     printf '\n'
@@ -2036,14 +2105,15 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_RUNNER_EXEC_FAIL FAKE_RUNNER_EXEC_FAIL_AT_STOP FAKE_RUNNER_EXEC_FAIL_AT_KILL FAKE_RUNNER_EXEC_FAIL_AT_START \
   FAKE_SLEEP_GATE FAKE_SLEEP_GATE_SECONDS FAKE_SLEEP_GATE_FROM FAKE_SLEEP_HOLD \
   FAKE_IDENTITY_ANSWER FAKE_LISTENER_NO_PRINCIPAL FAKE_MINT_TOKEN FAKE_LOADGEN_NO_MINT FAKE_DAEMON_START_NAPS \
-  FAKE_DRIVE_HOLD FAKE_DRIVE_SAMPLED FAKE_DRIVE_NO_HOLD FAKE_DRIVE_RC FAKE_JUDGE_RC FAKE_METADATA_FAIL \
+  FAKE_DRIVE_HOLD FAKE_DRIVE_SAMPLED FAKE_DRIVE_UNTIL_TERM FAKE_DRIVE_NO_HOLD FAKE_DRIVE_RC FAKE_JUDGE_RC FAKE_METADATA_FAIL \
   FAKE_DRIVE_POD_WAIT_POLLS FAKE_REPLAY_NULL_DEFAULT FAKE_UV_FETCH \
   FAKE_MIGRATE FAKE_MIGRATE_IMAGE FAKE_MIGRATE_POLLS FAKE_MIGRATE_FAIL FAKE_MIGRATE_POD_GONE FAKE_READYZ_MISSING FAKE_RC_FAIL_JOB \
   CLUSTER_TEST_OVERRIDE CLUSTER_TEST_JQ_FAULT FAKE_KILL_REMOVES CLUSTER_TEST_REFUSE \
   FAKE_HUB_DF_DIR FAKE_HUB_DF_FAIL FAKE_HUB_PVCS FAKE_RUN_OBJECTS_FAIL FAKE_EVENTS_FAIL \
   FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
-  FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL
+  FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL \
+  FAKE_HEALTHZ_COMMIT FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
 export DISPATCH_URL=http://dispatch.invalid DISPATCH_TOKEN_FILE=$fake/token
 export LOADTEST_REPLAY_ISSUE=INFRA-639
@@ -2156,7 +2226,8 @@ reset_fake() {
     "$fake/run-objects.json" "$fake/events.json" \
     "$fake/ci-lane" "$fake/ci-lane-reads" "$fake/ci-lane-calls" "$fake/ci-lane-evidence" "$fake/ci-backfill-runs" "$fake/ci-backfill-polled" \
     "$fake/github-fake-admin" "$fake/listener-copies" "$fake/listener-verify" "$fake/fixturebuckets-runs" "$fake/ci-lane-guarded" \
-    "$fake/ci-backfill-pod.json" "$fake/ci-backfill-pod.log" "$fake/pods.role.ci-backfill.json" "$fake/git-head" "$fake/git-merge-base"
+    "$fake/ci-backfill-pod.json" "$fake/ci-backfill-pod.log" "$fake/pods.role.ci-backfill.json" "$fake/git-head" "$fake/git-main-ref" \
+    "$fake/ci-lane-id" "$fake/ci-repairs-reads"
   rm -rf -- "$fake/runner" "$fake/bundle-fixture" "$fake/drive" "$fake/restore"
   write_pods
   printf '%s\n' "$runner_pod" >"$fake/runner-pods"

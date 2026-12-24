@@ -960,7 +960,10 @@ var copyRules = map[string]copyTableRule{
 		Table: copyRuleOmit,
 		Why: "the relay's queue of each comment mention, direct message and broadcast copy to its addressee, which only the API's writes insert " +
 			"(api/delivery_intents.go), so the copy's inserts make none; the copy keeps none of production's: its truncate after the multiply " +
-			"(truncateNonKeptTables) empties it, so the relay owes the copy's listener no delivery until the run's posts write their own",
+			"(truncateNonKeptTables) empties it. The outbox's intent pass then gives an intent of its own to each pending mention or message attempt " +
+			"the copy keeps with none, where a build before the intents would have sent it: its claim lapsed, opened more than a lease and less than " +
+			"the duplicate window ago, and no later attempt standing in its place (internal/dispatch/outbox/intents_adoption.go's Outbox.adoptOldBuildAttempts). " +
+			"So the relay owes the copy's listener the sends of those adopted attempts, and beyond them only what the run's posts write",
 	},
 	"github_read_attempts": {
 		Table: copyRuleGlobal,

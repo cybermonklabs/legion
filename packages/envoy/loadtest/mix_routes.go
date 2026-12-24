@@ -160,7 +160,13 @@ func routeHoles(route string) []string {
 	return out
 }
 
-type mixBodyGen func(s *mixSetup, e *mixEntry, r *rand.Rand, marker, session string) (body any, target string)
+type mixBodyIn struct {
+	marker  string
+	session string
+	target  *mixTarget
+}
+
+type mixBodyGen func(s *mixSetup, e *mixEntry, r *rand.Rand, in mixBodyIn) (body any, target string)
 
 var mixBodyGens = map[string]mixBodyGen{
 	"POST /api/v1/issues":                           genIssueCreate,
@@ -255,6 +261,7 @@ const (
 	correlateHandoffs
 	correlateChange
 	correlateOwned
+	correlateTarget
 )
 
 func mixCorrelationOf(route string, q mixReadQuery) mixCorrelation {
@@ -302,6 +309,8 @@ func (c mixCorrelation) fills(hole string) bool {
 		return hole == "id"
 	case correlateOwned:
 		return hole == "key"
+	case correlateTarget:
+		return hole == "id" || hole == "key"
 	}
 	return false
 }

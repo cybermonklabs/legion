@@ -17,10 +17,14 @@ CI_BACKFILL_HOOK=(
   packages/envoy/cmd/dispatch/ci_backfill.go
   packages/envoy/cmd/dispatch/ci_backfill_pace.go
   packages/envoy/cmd/dispatch/ci_backfill_spacing_test.go
+  packages/envoy/cmd/dispatch/settings_ci_backfill.go
   packages/envoy/cmd/dispatch/test_hooks.go
 )
+CI_LANE_ID_PREFIX=loadtest-
+CI_REPAIRS_DURABLE=listener-ci-repairs
+CI_REPAIRS_READS=10
 CI_LANE_JSON=null CI_LANE_BACKFILL=null
-CI_LANE_SERVING="" CI_LANE_GENERATION=0 CI_LANE_OP=none CI_LANE_CHECK_RUNS=""
+CI_LANE_SERVING="" CI_LANE_GENERATION=0 CI_LANE_OP=none CI_LANE_CHECK_RUNS="" CI_LANE_ID=""
 CI_BACKFILL_COMMIT="" CI_BACKFILL_IMAGE="" CI_BACKFILL_CHECK=null CI_BACKFILL_CHECKED=""
 
 ci_lane_check_opts() {
@@ -44,6 +48,8 @@ ci_lane_check_opts() {
     [ -n "${OPT[ci-backfill-check]:-}" ] ||
       die "$cmd (in-cluster): --ci-backfill-check FILE is required with --ci-backfill-commit: in-cluster mode has no git to check the backfill commit against the checkout's head and the main commit it last merged, and no registry to read the commit's image, so run-job checks them and carries its record in that file"
     [ -f "${OPT[ci-backfill-check]}" ] || die "$cmd: --ci-backfill-check '${OPT[ci-backfill-check]}' is not a file"
+    valid commit "${LOADTEST_CLUSTER_COMMIT:-}" ||
+      die "$cmd (in-cluster): --ci-backfill-check is run-job's check made at its checkout's head, which must be this cluster.sh's own commit, and LOADTEST_CLUSTER_COMMIT ('${LOADTEST_CLUSTER_COMMIT:-}'), which the loadtest image sets from its build's LEGION_COMMIT, is no full 40-hex commit sha; run a loadtest image built with LEGION_COMMIT"
   else
     [ -z "${OPT[ci-backfill-check]:-}" ] ||
       die "$cmd: --ci-backfill-check is run-job's record for in-cluster mode (LOADTEST_CLUSTER_IN_CLUSTER=1); outside it cluster.sh checks the backfill commit itself"
@@ -70,17 +76,45 @@ ci_backfill_hook_required() {
     die "$cmd: the CI lane's switch runs the full backfill, and measured build $main's $CI_BACKFILL_PACE reads no DISPATCH_TEST_CI_BACKFILL_SPACING, so its calls would go 1 s apart, a ten-times copy's backfill ~55 h, past CI_BACKFILL_SECONDS; give --ci-backfill-commit, main plus the spacing hook, whose envoy-dispatch runs it in a pod of its own; the run stops before load"
 }
 
+ci_backfill_main() {
+  local cmd=$1 head=$2 merge parents p rc main=""
+  local -a list
+  merge=$(git -C "$REPO_DIR" rev-list --first-parent --min-parents=2 -n 1 "$head") ||
+    die "$cmd: reading the merges on this checkout's head $head's first-parent history failed; nothing was started"
+  [ -n "$merge" ] ||
+    die "$cmd: this checkout's head $head's first-parent history holds no merge, so it names no main commit it last merged; merge main into it; nothing was started"
+  parents=$(git -C "$REPO_DIR" rev-list --parents -n 1 "$merge") || die "$cmd: reading the parents of $merge, this checkout's head $head's last merge, failed"
+  read -r -a list <<<"$parents"
+  list=("${list[@]:1}")
+  ((${#list[@]} == 2)) ||
+    die "$cmd: this checkout's head $head's last merge $merge has ${#list[@]} parents (${list[*]}), so which of them is the main commit it merged is ambiguous; nothing was started"
+  for p in "${list[@]}"; do
+    rc=0
+    git -C "$REPO_DIR" merge-base --is-ancestor "$p" "$CI_BACKFILL_MAIN_REF" 2>/dev/null || rc=$?
+    case $rc in
+      0) main+="${main:+ }$p" ;;
+      1) ;;
+      *) die "$cmd: this checkout's git store ($REPO_DIR) could not say whether $p, a parent of its head $head's last merge $merge, is in $CI_BACKFILL_MAIN_REF's history, which names main; fetch main (jj git fetch); nothing was started" ;;
+    esac
+  done
+  case $main in
+    "") die "$cmd: neither parent of this checkout's head $head's last merge $merge (${list[*]}) is in $CI_BACKFILL_MAIN_REF's history, so that merge is not of main, or the ref is older than the main commit it merged; fetch main (jj git fetch); nothing was started" ;;
+    *" "*) die "$cmd: both parents of this checkout's head $head's last merge $merge ($main) are in $CI_BACKFILL_MAIN_REF's history, so which main commit it merged is ambiguous; nothing was started" ;;
+  esac
+  printf '%s %s\n' "$main" "$merge"
+}
+
 ci_backfill_check() {
-  local cmd=$1 main=$2 backfill=$3 head last parents changed file others="" image
+  local cmd=$1 main=$2 backfill=$3 head last merge parents changed file others="" image
   local -a hooked=()
   command -v git >/dev/null ||
     die "$cmd: --ci-backfill-commit is checked against this checkout's head and the main commit it last merged, in its git store, and git is not on PATH"
   head=$(git -C "$REPO_DIR" rev-parse -q --verify 'HEAD^{commit}') ||
     die "$cmd: this checkout ($REPO_DIR) has no head commit to check --ci-backfill-commit $backfill against; nothing was started"
-  last=$(git -C "$REPO_DIR" merge-base "$head" "$CI_BACKFILL_MAIN_REF" 2>/dev/null) ||
-    die "$cmd: this checkout's head $head and $CI_BACKFILL_MAIN_REF have no merge base in its git store ($REPO_DIR), so the main commit the head last merged is unknown; fetch main (jj git fetch); nothing was started"
+  last=$(ci_backfill_main "$cmd" "$head") || exit 1
+  read -r last merge <<<"$last"
   [ "$main" = "$last" ] ||
-    die "$cmd: the measured build $main is not $last, the main commit this checkout's head $head last merged (their merge base with $CI_BACKFILL_MAIN_REF); measure $last, or check out the head that last merged $main; nothing was started"
+    die "$cmd: the measured build $main is not $last, the main commit this checkout's head $head last merged (the parent of its last merge $merge that $CI_BACKFILL_MAIN_REF holds); measure $last, or check out the head that last merged $main; nothing was started"
   git -C "$REPO_DIR" cat-file -e "$backfill^{commit}" 2>/dev/null ||
     die "$cmd: --ci-backfill-commit $backfill is not a commit in this checkout's git store ($REPO_DIR); fetch it (jj git fetch); nothing was started"
   parents=$(git -C "$REPO_DIR" rev-list --parents -n 1 "$backfill") ||
@@ -108,12 +142,18 @@ ci_backfill_check() {
 }
 
 ci_lane_hook_check() {
-  local cmd=$1 main=$2
+  local cmd=$1 main=$2 head
   if [ -n "$IN_CLUSTER" ]; then
     if [ -n "$CI_BACKFILL_COMMIT" ]; then
-      CI_BACKFILL_CHECK=$(jq -ce --arg m "$main" --arg b "$CI_BACKFILL_COMMIT" --arg i "${OPT[ci-backfill-image]}" --argjson hook "$(ci_backfill_hook_json)" \
-        'select(.main == $m and .backfill == $b and .image == $i and .hook == $hook and (.head | type == "string"))' "${OPT[ci-backfill-check]}" 2>/dev/null) ||
+      CI_BACKFILL_CHECK=$(jq -ce --arg m "$main" --arg b "$CI_BACKFILL_COMMIT" --arg i "${OPT[ci-backfill-image]}" --argjson hook "$(ci_backfill_hook_json)" '
+        select(keys == ["backfill", "checked_at", "files", "head", "hook", "image", "main"]
+          and .main == $m and .backfill == $b and .image == $i and .hook == $hook and (.head | type == "string" and test("^[0-9a-f]{40}$"))
+          and (.checked_at | type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))
+          and (.files | type == "array" and all(.[]; IN($hook[]))))' "${OPT[ci-backfill-check]}" 2>/dev/null) ||
         die "$cmd: --ci-backfill-check '${OPT[ci-backfill-check]}' is not run-job's record of backfill commit $CI_BACKFILL_COMMIT, its image ${OPT[ci-backfill-image]}, on measured build $main under this cluster.sh's hook files; nothing was started"
+      head=$(jq -r .head <<<"$CI_BACKFILL_CHECK")
+      [ "$head" = "$LOADTEST_CLUSTER_COMMIT" ] ||
+        die "$cmd: --ci-backfill-check '${OPT[ci-backfill-check]}' is run-job's check at head $head, and this cluster.sh is commit $LOADTEST_CLUSTER_COMMIT's (LOADTEST_CLUSTER_COMMIT, its image's LEGION_COMMIT), so the hook files it held byte-equal are another build's; run run-job from a checkout at $LOADTEST_CLUSTER_COMMIT, or the loadtest image of $head; nothing was started"
     elif [ -z "${OPT[ci-lane]:-}" ]; then
       die "$cmd: the copy serves the CI lane as restored, so the run switches it, and in-cluster mode has no git to read whether measured build $main's ci-backfill takes the spacing hook; give --ci-lane serve, which run-job checks before it prints the Job, or --ci-backfill-commit with run-job's record; the run stops before load"
     fi
@@ -136,9 +176,15 @@ ci_lane_builds_check() {
 
 ci_lane_runjob() {
   local -a args=("$@")
+  local -A given=()
   local i lane="" main="" backfill="" image="" record want
   for ((i = 0; i < ${#args[@]}; i++)); do
     case ${args[i]} in
+      --ci-lane | --dispatch-commit | --ci-backfill-commit | --ci-backfill-image)
+        [ -z "${given[${args[i]}]:-}" ] ||
+          die "run-job: ${args[i]} appears twice in the cluster.sh args; cluster.sh takes one as the flag and another as a flag's value, or refuses it given twice, so run-job cannot tell which to check; give it once; no manifest was printed"
+        given[${args[i]}]=1
+        ;;&
       --ci-lane) lane=${args[i + 1]:-} ;;
       --dispatch-commit) main=${args[i + 1]:-} ;;
       --ci-backfill-commit) backfill=${args[i + 1]:-} ;;
@@ -171,7 +217,8 @@ ci_lane_run_check() {
 }
 
 ci_lane_read() {
-  local name=$1 script out err why line
+  local name=$1 script out err why fields
+  local -a lane
   copy_load_state
   put_loadgen
   err=$(mktemp "${TMPDIR:-/tmp}/ci-lane-read.XXXXXX") || die "replay-mix $name: the CI lane: making a file for loadgen ci-lane's errors failed"
@@ -182,15 +229,20 @@ ci_lane_read() {
     die "replay-mix $name: the CI lane: loadgen ci-lane read nothing of run $RUN's database through the copy target guard ($COPY_TARGET_NOTE): $why; the run stops before load"
   fi
   rm -f -- "$err"
-  line=$(jq -er 'if .view then "\(if .serving then "t" else "f" end)|\(.generation)|\(.op)|\(if .check_runs > 0 then "t" else "f" end)" else "" end' <<<"$out" 2>/dev/null) ||
-    die "replay-mix $name: the CI lane: loadgen ci-lane answered '$out', not its reading of the lane"
-  if [ -z "$line" ]; then
-    CI_LANE_SERVING="" CI_LANE_GENERATION=0 CI_LANE_OP=none CI_LANE_CHECK_RUNS=""
+  fields=$(jq -rs 'if length != 1 then error("not one reading") else .[0] end
+    | if .view == false then empty
+      elif .view == true and (.serving | type == "boolean") and (.generation | type == "number" and . >= 0 and . == floor)
+        and (.op | IN("activate", "suspend", "none")) and (.id | type == "string" and (contains("\n") | not))
+        and (.check_runs | type == "number" and . >= 0)
+      then (if .serving then "t" else "f" end), .generation, .op, (if .check_runs > 0 then "t" else "f" end), .id
+      else error("not a reading of the lane") end' <<<"$out" 2>/dev/null) ||
+    die "replay-mix $name: the CI lane: loadgen ci-lane answered '$out', not its reading of the lane: serving, generation, op and id of the latest control, and check runs"
+  if [ -z "$fields" ]; then
+    CI_LANE_SERVING="" CI_LANE_GENERATION=0 CI_LANE_OP=none CI_LANE_CHECK_RUNS="" CI_LANE_ID=""
     return 0
   fi
-  IFS='|' read -r CI_LANE_SERVING CI_LANE_GENERATION CI_LANE_OP CI_LANE_CHECK_RUNS <<<"$line"
-  [[ $CI_LANE_SERVING =~ ^[tf]$ && $CI_LANE_GENERATION =~ ^[0-9]+$ && $CI_LANE_OP =~ ^(activate|suspend|none)$ && $CI_LANE_CHECK_RUNS =~ ^[tf]$ ]] ||
-    die "replay-mix $name: the CI lane: loadgen ci-lane answered '$out', not serving, generation, op and check runs"
+  mapfile -t lane <<<"$fields"
+  CI_LANE_SERVING=${lane[0]} CI_LANE_GENERATION=${lane[1]} CI_LANE_OP=${lane[2]} CI_LANE_CHECK_RUNS=${lane[3]} CI_LANE_ID=${lane[4]:-}
 }
 
 ci_lane_empty() {
@@ -369,6 +421,10 @@ ci_lane_setup() {
     [ "$(state '.database // "incluster"')" = incluster ] ||
       die "replay-mix $name: the CI lane: $why, on run $RUN's database outside the pod, where the run cannot switch it (its switch reads the copy's heads and the activation's time in the copy's Postgres pod); the run stops before load"
     note "replay-mix $name: the CI lane: $why; the run records its own activation, backfill and serve all the same, so it serves from a record its own backfill wrote"
+  elif [[ $CI_LANE_ID == "$CI_LANE_ID_PREFIX"* ]]; then
+    why="the copy's latest CI lane control, generation $CI_LANE_GENERATION, is $CI_LANE_OP $CI_LANE_ID, a load test's switch that did not reach serving, so the lane is not as restored"
+    [ -n "${OPT[ci-lane]:-}" ] ||
+      die "replay-mix $name: the CI lane: $why, and its legacy mode is not production's; give --ci-lane serve to switch it again; the run stops before load"
   fi
   [ -z "${OPT[ci-lane]:-}" ] || why="--ci-lane serve${why:+, and $why}"
   if [ -z "$why" ]; then
@@ -379,6 +435,7 @@ ci_lane_setup() {
   [ -n "$(state '.github_fake // empty | .latency')" ] ||
     die "replay-mix $name: the CI lane's step stopped the run before load: $why, and its full backfill reads GitHub, and run $RUN names no --github-fake to answer it"
   [ -n "$CI_BACKFILL_CHECKED" ] || ci_lane_hook_check "replay-mix $name" "$(state .dispatch_commit)"
+  ci_lane_measured "$name"
   before=$(ci_lane_listener_settings "$name") || exit 1
   mapfile -t restore <<<"$before"
   isolated ci_lane_switch "$name" "$dir" "$why" "$copied"
@@ -387,6 +444,34 @@ ci_lane_setup() {
     die "replay-mix $name: the CI lane's switch stopped the run before load (above), and deployment listener is back to ${restore[*]}, its settings before the switch"
   fi
   CI_LANE_JSON=$(jq -ce . "$dir/$CI_LANE_FILE") || die "replay-mix $name: reading the CI lane's switch record $dir/$CI_LANE_FILE failed"
+}
+
+ci_lane_measured() {
+  local name=$1 main pod body commit
+  main=$(state .dispatch_commit)
+  pod=$(find_pod dispatch) && [ -n "$pod" ] ||
+    die "replay-mix $name: the CI lane's step stopped the run before load: no running Dispatch pod to read the measured build's /healthz in"
+  body=$(kube_read exec "$pod" -c envoy-dispatch -- curl -fsS --max-time 5 http://127.0.0.1:8766/healthz) ||
+    die "replay-mix $name: the CI lane's step stopped the run before load: reading /healthz of the Dispatch pod $pod, whose build the switch records as the measured build $main, failed"
+  commit=$(jq -r '.commit // empty | strings' <<<"$body" 2>/dev/null) || commit=""
+  [ "$commit" = "$main" ] ||
+    die "replay-mix $name: the CI lane's step stopped the run before load: the Dispatch pod $pod's /healthz names commit ${commit:-none}, not the measured build $main, so its image $(state .images.dispatch) is another build's, whose ci-lane activate, backfill and serve the run would record as $main's; give --dispatch-image of $main; the lane was not switched"
+  note "replay-mix $name: the CI lane: the Dispatch pod $pod's /healthz names commit $commit, the measured build"
+}
+
+ci_lane_repairs() {
+  local name=$1 folded=$2 try info=""
+  for ((try = 1; try <= CI_REPAIRS_READS; try++)); do
+    ((try == 1)) || sleep "$CI_BACKFILL_POLL_SECONDS"
+    if info=$(nats_box consumer info ENVOY_NOTIFICATIONS "$CI_REPAIRS_DURABLE" --json 2>/dev/null) &&
+      jq -e --arg d "$CI_REPAIRS_DURABLE" --arg f "$folded" '.name == $d and ($f == "" or (.num_pending == 0 and .num_ack_pending == 0))' <<<"$info" >/dev/null 2>&1; then
+      note "replay-mix $name: the CI lane: the listener's durable $CI_REPAIRS_DURABLE is bound${folded:+ and has folded the answers of the backfill, none pending or unacknowledged}"
+      return 0
+    fi
+  done
+  [ -n "$folded" ] ||
+    die "replay-mix $name: the CI lane's step stopped the run before load: the copy's NATS holds no durable $CI_REPAIRS_DURABLE on ENVOY_NOTIFICATIONS after $CI_REPAIRS_READS reads $CI_BACKFILL_POLL_SECONDS s apart, so no listener has bound it, and a durable made after the backfill publishes starts past its answers (runbook step 5); last read: ${info:-none}"
+  die "replay-mix $name: the CI lane's step stopped the run before load: the durable $CI_REPAIRS_DURABLE has not folded the backfill's answers after $CI_REPAIRS_READS reads $CI_BACKFILL_POLL_SECONDS s apart, and runbook step 5 holds ci-lane serve until it has; last read: ${info:-none}"
 }
 
 ci_lane_switch() {
@@ -402,7 +487,7 @@ ci_lane_switch() {
   gen=$((CI_LANE_GENERATION + 1))
   if [ "$CI_LANE_OP" = activate ]; then
     note "replay-mix $name: the CI lane: the copy's latest control, generation $CI_LANE_GENERATION, is an activation, and an activation follows only a suspension: ci-lane suspend --generation $gen first"
-    ci_lane_control "$name" "$pod" suspend "$gen" "loadtest-$RUN-$name-suspend"
+    ci_lane_control "$name" "$pod" suspend "$gen" "$CI_LANE_ID_PREFIX$RUN-$name-suspend"
     suspended=$gen
     gen=$((gen + 1))
   fi
@@ -410,8 +495,9 @@ ci_lane_switch() {
   runner=$pod
   [ -z "$CI_BACKFILL_COMMIT" ] || runner=$(ci_backfill_pod_start "$name" "$pod") || exit 1
   ci_lane_listener "$name" ENVOY_GITHUB_CI_COPIES=on
+  ci_lane_repairs "$name" ""
   evidence=$(ci_lane_evidence "$name") || exit 1
-  ci_lane_control "$name" "$pod" activate "$gen" "loadtest-$RUN-$name-activate" "$evidence"
+  ci_lane_control "$name" "$pod" activate "$gen" "$CI_LANE_ID_PREFIX$RUN-$name-activate" "$evidence"
   pause=$(psql_at dispatch "select greatest(0, ceil(extract(epoch from recorded_at + interval '10 minutes' - clock_timestamp()))::int + 1) from ci_lane_controls where generation = $gen and op = 'activate'") &&
     [[ $pause =~ ^[0-9]+$ ]] ||
     die "replay-mix $name: the CI lane's step stopped the run before load: reading activation $gen's time from ci_lane_controls failed (read '${pause:-}')"
@@ -420,6 +506,7 @@ ci_lane_switch() {
   ci_lane_backfill "$name" "$pod" "$runner" "$dir" "${owners[@]}"
   [ "$runner" = "$pod" ] || ci_backfill_pod_delete "$name"
   ci_lane_listener "$name" ENVOY_CI_VERIFY=off
+  ci_lane_repairs "$name" folded
   ci_lane_control "$name" "$pod" serve "$gen"
   ci_lane_read "$name"
   [ "$CI_LANE_SERVING" = t ] ||

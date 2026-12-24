@@ -192,7 +192,7 @@ func traceWrite(t *testing.T, setup *mixSetup, route dispatchapi.MountedRoute, p
 		req.who = who{person: "alice"}
 	}
 	if gen := mixBodyGens[route.Method+" "+route.Pattern]; gen != nil {
-		req.body, _ = gen(setup, entry, rand.New(rand.NewPCG(1, 1)), "trace", session)
+		req.body, _ = gen(setup, entry, rand.New(rand.NewPCG(1, 1)), mixBodyIn{marker: "trace", session: session})
 	}
 	return req
 }
@@ -407,7 +407,7 @@ func TestDispatchTakesEachCredentialTheReplayPresents(t *testing.T) {
 		source: &mixRoute{AnswerBytes: mixBytes{P50: 100, P95: 200}}}
 	write := func(credential string) mixRequest {
 		session := writeSession(messages.Method+" "+messages.Route, traceSession, traceIssue, credential)
-		body, _ := genIssueMessage(setup, messages, rand.New(rand.NewPCG(1, 1)), "credentials", session)
+		body, _ := genIssueMessage(setup, messages, rand.New(rand.NewPCG(1, 1)), mixBodyIn{marker: "credentials", session: session})
 		return mixRequest{entry: messages, method: http.MethodPost, path: "/api/v1/issues/" + traceIssue + "/messages", caller: accesslog.KindSession,
 			credential: credential, body: body}
 	}

@@ -1367,7 +1367,7 @@ func TestAReplayedHandoffIsCommittedOnce(t *testing.T) {
 	mr := newMixRun(&mixSetup{}, newLogger("test", io.Discard))
 	entry := &mixEntry{Name: route, Method: http.MethodPost, Route: "/api/v1/issues/{key}/handoffs/{phase}", Kind: kindWrite,
 		source: &mixRoute{AnswerBytes: mixBytes{P50: 100, P95: 200}}}
-	body, _ := mixBodyGens[route](mr.setup, entry, rand.New(rand.NewPCG(1, 1)), markerTag(nonce, 1), traceSession)
+	body, _ := mixBodyGens[route](mr.setup, entry, rand.New(rand.NewPCG(1, 1)), mixBodyIn{marker: markerTag(nonce, 1), session: traceSession})
 	recs := newCollector[reqRec](1)
 	mr.send(ctx, newAPI(server.URL, mixAgentToken, 1), mixRequest{entry: entry, method: http.MethodPost, path: "/api/v1/issues/" + traceIssue + "/handoffs/implement",
 		caller: accesslog.KindSession, credential: accesslog.KindSharedToken, marker: 1, body: body}, true, recs)

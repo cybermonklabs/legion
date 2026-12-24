@@ -4,6 +4,8 @@ BACKGROUND_BEFORE_SECONDS=14400
 BACKGROUND_BEFORE_FILE=background-before.json
 BACKGROUND_HELD_FILE=background-held.json
 PREWINDOW_FILE=phase.json
+PREWINDOW_ROOMS_DIR='phase-rooms'
+PREWINDOW_ROOMS_FILE='phase-rooms.json'
 PR_SUBSCRIBERS_FILE=pr-subscribers.json
 PR_SUBSCRIBERS_TRIES=100
 SETTLER_LOG_RE='level=(WARN|ERROR) msg="[^"]*check states'
@@ -61,6 +63,8 @@ webhook_rates_needed() {
       [ -z "${OPT[$flag]:-}" ] ||
         die "$cmd: --$flag is for the deliveries naming the open heads the GitHub fake's run seeded (seeded-heads.json), and $whose names no --github-fake"
     done
+    [ -z "${OPT[background-multiple]:-}" ] ||
+      die "$cmd: --background-multiple runs the pre-window phase, which counts and drains the delivery intakes through the two durables Dispatch binds for them, and $whose names no --github-fake: with no GitHub App Dispatch binds neither (delivery.StartIntakes), so steps 0 and 1 could not count them; bring the copy up with --github-fake. Nothing was started"
     return 0
   fi
   [ "$load" = true ] && [ -z "${OPT[webhook-rates]:-}${OPT[webhook-no-record]:-}" ] || return 0
@@ -227,6 +231,63 @@ replay_phase_stop_pods() {
   printf '%s' "$pods" | jq -sc .
 }
 
+prewindow_rooms_lists() {
+  local name=$1 m=$2 dir=$3 job=phase-rooms-$1 step=/work/steps/$1 rc list
+  endpoints "$job"
+  note "replay-mix $name: listing the copy's documents the open-documents drive holds (loadgen open-docs-lists -multiple $m)"
+  runner_start -C "$JOB_SECRETS" "$job" /work/loadgen open-docs-lists -multiple "$m" -pg-file "$JOB_SECRETS/pg-url" -out "$step/$PREWINDOW_ROOMS_DIR"
+  rc=$(runner_wait "$job" "$BACKGROUND_SECONDS" "$RUN_DIR/steps/$name")
+  [ "$rc" = 0 ] || {
+    note "replay-mix $name: loadgen open-docs-lists ended with $rc (see $RUN_DIR/steps/$name/$job.log)"
+    return 1
+  }
+  for list in docs fallback; do
+    kube_read exec "$RUNNER_POD" -c runner -- cat "$step/$PREWINDOW_ROOMS_DIR/$list.txt" >"$dir/$list.txt" || {
+      note "replay-mix $name: copying $step/$PREWINDOW_ROOMS_DIR/$list.txt back from the runner failed"
+      return 1
+    }
+  done
+  note "replay-mix $name: the copy holds $(wc -l <"$dir/docs.txt") documents near the reading's sizes and lists $(wc -l <"$dir/fallback.txt") that hold a mention or an ask block"
+}
+
+prewindow_rooms_start() {
+  local name=$1 m=$2 t=$3 dir=$RUN_DIR/steps/$1/$PREWINDOW_ROOMS_DIR warmup duration token secrets
+  PREWINDOW_EXIT=$(trap -p EXIT)
+  # shellcheck disable=SC2016 # expanded as the trap runs
+  trap 'drive_at_exit; [ -z "$PREWINDOW_EXIT" ] || { eval "set -- $PREWINDOW_EXIT"; eval "$3"; }' EXIT
+  mkdir -p -- "$dir" && prewindow_rooms_lists "$name" "$m" "$dir" || return 1
+  warmup=$(duration_seconds "$DRIVE_BESIDE_WARMUP")
+  duration=$(($(duration_seconds "$t") + 20 + RUNNER_RUN_SLACK_SECONDS + DRIVE_BESIDE_EXTRA_SECONDS))
+  drive_create "$dir" $((warmup + duration + DRIVE_DEADLINE_SLACK_SECONDS)) || return 1
+  # shellcheck disable=SC2153 # DRIVE_MIX is cluster.sh's
+  drive_put "$LOADGEN" /work/loadgen && drive_exec chmod 755 /work/loadgen && drive_put "$DRIVE_MIX" "$DRIVE_MIX_POD" &&
+    drive_put "$dir/docs.txt" /work/phase-rooms-docs.txt && drive_put "$dir/fallback.txt" /work/phase-rooms-fallback.txt || return 1
+  secrets=$RUNNER_SECRETS/drive.$(random_hex 8)
+  token=$(state .secrets.dispatch_token) || token=""
+  valid hex "$token" || {
+    note "$STATE holds no Dispatch agent token of the copy's shape"
+    return 1
+  }
+  drive_exec -i sh -c "$DRIVE_START" sh "$secrets" /work/loadgen open-docs -url "http://dispatch.$NS.svc:8766" \
+    -multiple "$m" -mix "$DRIVE_MIX_POD" -docs /work/phase-rooms-docs.txt -fallback /work/phase-rooms-fallback.txt \
+    -token-file "$secrets/dispatch-token" -warmup "$DRIVE_BESIDE_WARMUP" -duration "${duration}s" -updates-per-minute 1 -out /work/out <<<"$token" || {
+    note "replay-mix $name: the open-documents drive was not started in its pod $DRIVE_POD"
+    return 1
+  }
+  note "replay-mix $name: step 3: loadgen open-docs holds $m × the documents of ${DRIVE_MIX##*/} open on the copy's documents, by the reading's sizes where the copy holds them and else from those that hold a mention or an ask block, each socket typing an update a minute, until step 4 has stopped the api and rooms pods"
+  drive_wait_holding "$name" $((warmup + DRIVE_HOLD_MARGIN_SECONDS))
+}
+
+prewindow_rooms_end() {
+  local name=$1 step=$2
+  if [ -n "$PREWINDOW_EXIT" ]; then eval "$PREWINDOW_EXIT"; else trap - EXIT; fi
+  [ -n "$DRIVE_DIR" ] || return 0
+  local dir=$DRIVE_DIR
+  drive_finish "$name" 0 term
+  [ "$DRIVE_RC" = 0 ] || note "replay-mix $name: the open-documents drive ended with exit status $DRIVE_RC after its SIGTERM (see $dir/open-docs.log)"
+  [ -z "$step" ] || [ ! -f "$dir/open-docs.json" ] || runner_put "$dir/open-docs.json" "$step/$PREWINDOW_ROOMS_FILE"
+}
+
 replay_prewindow() {
   local name=$1 base=$2 hour=$3 m=${OPT[background-multiple]} t=${OPT[phase-duration]}
   local dir=$RUN_DIR/steps/$name step=/work/steps/$name rc seconds worker pods merges=()
@@ -241,6 +302,10 @@ replay_prewindow() {
   scale_to "$DISPATCH_WORKER" 0 "" "$DEPLOYMENT_LABEL=$DISPATCH_WORKER"
   replay_phase_count "$name" held
 
+  prewindow_rooms_start "$name" "$m" "$t" || {
+    prewindow_rooms_end "$name" ""
+    die "replay-mix $name: the pre-window phase stopped at step 3: the open-documents drive did not hold the copy's documents (above; its log is $dir/$PREWINDOW_ROOMS_DIR/open-docs.log)"
+  }
   endpoints "phase-$name"
   [ -z "${OPT[merges-per-day]:-}" ] ||
     merges=(-merges-per-day "${OPT[merges-per-day]}" -merge-heads "$COPY_DIR/seeded-heads.json" -merge-settings "$COPY_DIR/delivery-settings.json" -github-fake "http://github-fake.$NS.svc:9022")
@@ -255,13 +320,24 @@ replay_prewindow() {
   [ -z "${OPT[webhook-rates]:-}" ] || replay_webhooks_start "$name" "webhooks-phase-$name" "$step/phase/$WEBHOOKS_FILE" "$hour" "$t" -phase-copies "$m"
   seconds=$(($(duration_seconds "$t") + 20 + RUNNER_RUN_SLACK_SECONDS))
   rc=$(runner_wait "phase-$name" "$seconds" "$dir")
-  [ "$rc" = 0 ] || die "replay-mix $name: the pre-window phase stopped at step 3: its loadgen run ended with $rc (see $dir/phase-$name.log)"
+  [ "$rc" = 0 ] || {
+    prewindow_rooms_end "$name" ""
+    die "replay-mix $name: the pre-window phase stopped at step 3: its loadgen run ended with $rc (see $dir/phase-$name.log)"
+  }
   if [ -n "${OPT[webhook-rates]:-}" ]; then
     rc=$(runner_wait "webhooks-phase-$name" "$seconds" "$dir")
-    [ "$rc" = 0 ] || die "replay-mix $name: the pre-window phase stopped at step 3: its webhook sender ended with $rc (see $dir/webhooks-phase-$name.log)"
+    [ "$rc" = 0 ] || {
+      prewindow_rooms_end "$name" ""
+      die "replay-mix $name: the pre-window phase stopped at step 3: its webhook sender ended with $rc (see $dir/webhooks-phase-$name.log)"
+    }
   fi
 
-  pods=$(replay_phase_stop_pods "$name") || exit 1
+  pods=$(replay_phase_stop_pods "$name") || {
+    prewindow_rooms_end "$name" ""
+    exit 1
+  }
+  note "replay-mix $name: step 4 has stopped and started the api and rooms pods, so each room the drive held settled; stopping the open-documents drive"
+  prewindow_rooms_end "$name" "$step"
   # shellcheck disable=SC2016 # $m, $t, $n and $p are jq's variables
   jq --argjson m "$m" --arg t "$t" --argjson n "${OPT[embed-pending]}" --argjson p "$pods" \
     '{multiple: $m, duration: $t, embed_pending: $n, stub_embed: (.stub_embed // null), pods: $p}' "$STATE" >"$dir/$PREWINDOW_FILE" ||

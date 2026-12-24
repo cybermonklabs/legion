@@ -361,6 +361,11 @@ func starter(s *store.Store) func() {
 
 func steps(s *store.Store) []func(context.Context) { return []func(context.Context){s.Count, s.Prune} }
 
+func ordered(s *store.Store) []func(context.Context) {
+	store.Repair(context.Background(), s)
+	return []func(context.Context){s.Count, s.Prune}
+}
+
 func boot(s *store.Store) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -386,6 +391,7 @@ func boot(s *store.Store) {
 	for _, step := range steps(s) {
 		step(ctx)
 	}
+	ordered(s)[1](ctx)
 	passes["prune"] = s.Prune
 	drop := passes["prune"]
 	drop(ctx)
@@ -401,6 +407,7 @@ func refuse(ctx context.Context, s *store.Store) {
 	pass := hooks["titles"].(func(context.Context))
 	pass(ctx)
 	s.Pass("titles")(ctx)
+	s.Passes()[0](ctx)
 }
 `
 	storeSource := `package store
@@ -424,6 +431,10 @@ func (s *Store) Close()                    { s.pgx.Exec(context.Background(), "d
 
 func (s *Store) Pass(name string) func(context.Context) {
 	return s.hooks[name].(func(context.Context))
+}
+
+func (s *Store) Passes() []func(context.Context) {
+	return s.hooks["all"].([]func(context.Context))
 }
 
 type lane struct{ queue []func(context.Context) }
@@ -497,6 +508,7 @@ func Each(ctx context.Context, pass func(context.Context)) { pass(ctx) }
 		"boot: fill (in line)",
 		"boot: lanes (in line)",
 		"boot: next (in line)",
+		"boot: ordered()[1] (in line)",
 		"boot: repair (in line)",
 		"boot: repairer() (in line)",
 		"boot: runner.Each (in line)",
@@ -508,6 +520,7 @@ func Each(ctx context.Context, pass func(context.Context)) { pass(ctx) }
 		"boot: stop (in line)",
 		"boot: trim (in line)",
 		"closer: sync.OnceFunc (in line)",
+		"ordered: store.Repair (in line)",
 		"repairer: store.Repair (in line)",
 		"starter: s.Prune (started)",
 		"starter: store.Fill (in line)",
@@ -522,13 +535,16 @@ func Each(ctx context.Context, pass func(context.Context)) { pass(ctx) }
 	for _, at := range []string{
 		"cmd/server/main.go:" + lineOf(server, "\tpass(ctx)") + ": refuse: pass ",
 		"cmd/server/main.go:" + lineOf(server, "\ts.Pass(") + ": refuse: s.Pass(",
+		"cmd/server/main.go:" + lineOf(server, "\ts.Passes()[0]") + ": refuse: s.Passes()[0]",
 	} {
 		if err == nil || !strings.Contains(err.Error(), at) {
 			t.Errorf("Calls of refuse answered the error %v, want an error naming %q", err, at)
 		}
 	}
-	returned := regexp.MustCompile(`\binternal/store/store\.go:` + lineOf(storeSource, "\treturn s.hooks[name]") + `\b`)
-	if err == nil || !returned.MatchString(err.Error()) {
-		t.Errorf("Calls of refuse answered the error %v, want an error naming the returned value at %s", err, returned)
+	for _, value := range []string{"\treturn s.hooks[name]", "\treturn s.hooks[\"all\"]"} {
+		returned := regexp.MustCompile(`\binternal/store/store\.go:` + lineOf(storeSource, value) + `\b`)
+		if err == nil || !returned.MatchString(err.Error()) {
+			t.Errorf("Calls of refuse answered the error %v, want an error naming the returned value at %s", err, returned)
+		}
 	}
 }

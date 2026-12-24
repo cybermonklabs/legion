@@ -31,8 +31,9 @@
 # git does not ignore, so run it at the head: a line of that file begins `func <Name>(` outside a
 # comment and a string literal, raw strings included. A name that no such file declares is the
 # fault `evidence names <Name>, which no test of the tree declares`. The repository is read once,
-# and only when a row names a test: `git grep --untracked` lists each such file that has a line
-# beginning `func <Name>(` for a named test, and awk reads those files.
+# and only when a row names a test: `git grep --untracked -z` lists each such file that has a line
+# beginning `func <Name>(` for a named test, its names delimited by NUL, so a name may hold a
+# newline, and awk reads those files.
 # Each holder names the version the row read as the last part of its link, `@v<n>`; a holder
 # with no version is wrong. A holder has one of two forms:
 #   dispatch://<KEY>/spec#b-<block>@v<n>
@@ -42,8 +43,9 @@
 #     version n when the row read it. With no such line, any version that holds the block passes.
 #   dispatch://<KEY>/artifact/<slug>#<id>@v<n>
 #     Version n of KEY's artifact SLUG (`dispatch doc-read --issue <KEY> --artifact <slug>
-#     --version <n>`) must hold a heading line `### <id>: ...`: `### `, the id character for
-#     character, then the end of the line or a character other than a letter, a digit, `_` or `-`.
+#     --version <n>`) must hold a heading line `### <id>: ...` whose id, the longest run of
+#     letters, digits, `_` and `-` after `### `, is the fragment character for character: a
+#     fragment that carries the heading's delimiter, as `#F-1:`, names no entry.
 # Each read is made once per key, artifact and version.
 #
 # It prints one line per id (`<id>: ok` or `<id>: <what is wrong>`), then any extra-row line, then
@@ -194,14 +196,10 @@ approved_version() {
   approved_cache[$key]=$APPROVED
 }
 
-# doc_has_heading ID: succeed when a line of DOC is `### ` and ID character for character, then the
-# end of the line or a character other than a letter, a digit, `_` or `-`.
+# doc_has_heading ID: succeed when the id of a heading line of DOC, the longest run of letters,
+# digits, `_` and `-` after `### `, is ID character for character.
 doc_has_heading() {
-  local head="### $1" line
-  while IFS= read -r line; do
-    [[ $line == "$head"* && ${line:${#head}:1} != [A-Za-z0-9_-] ]] && return 0
-  done < <(grep -F -e "$head" <<<"$DOC")
-  return 1
+  grep -qxF -e "### $1" <<<"$(grep -oE '^### [A-Za-z0-9_-]+' <<<"$DOC")"
 }
 
 # check_holder HOLDER: set REASON empty when the holder names its version and that version holds
@@ -316,14 +314,15 @@ go_test_decls() {
 # reading only the files that have a line beginning `func <NAME>(` for a NAME. A failed read (as
 # outside a repository) exits 2.
 read_tree_tests() {
-  local names list out name rc=0
+  local names out name rc
   local -a files=()
   printf -v names '%s|' "$@"
-  list=$(git grep --untracked --no-color --no-full-name -l -z \
-    -E "^func[[:space:]]+(${names%|})[[:space:]]*\\(" -- ':(top)*_test.go' | tr '\0' '\n') || rc=$?
+  mapfile -d '' -t files < <(git grep --untracked --no-color --no-full-name -l -z \
+    -E "^func[[:space:]]+(${names%|})[[:space:]]*\\(" -- ':(top)*_test.go')
+  wait "$!"
+  rc=$?
   [ "$rc" -le 1 ] || die_read "git grep for the Go tests of the repository at $PWD failed (exit $rc)"
-  [ -n "$list" ] || return 0
-  mapfile -t files <<<"$list"
+  [ "${#files[@]}" -gt 0 ] || return 0
   out=$(go_test_decls "${files[@]/#/./}" 2>&1) ||
     die_read "awk could not read the Go tests of the repository at $PWD: $out"
   while IFS= read -r name; do

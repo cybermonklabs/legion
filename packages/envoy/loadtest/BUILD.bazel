@@ -108,6 +108,7 @@ go_library(
         "mix_credentials.go",
         "mix_credentials_mint.go",
         "mix_draws.go",
+        "mix_edits.go",
         "mix_fetch.go",
         "mix_line.go",
         "mix_logging.go",
@@ -119,11 +120,13 @@ go_library(
         "mix_request.go",
         "mix_routes.go",
         "mix_schedule.go",
+        "mix_targets.go",
         "oidcmint.go",
         "opendocs.go",
         "opendocs_day.go",
         "opendocs_judge.go",
         "opendocs_lines.go",
+        "opendocs_lists.go",
         "opendocs_mix.go",
         "opendocs_monitoring.go",
         "opendocs_series.go",
@@ -244,6 +247,7 @@ go_library(
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
+        "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/rank",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",
@@ -402,6 +406,7 @@ go_test(
         "opendocs_lines_test.go",
         "opendocs_mix_test.go",
         "opendocs_monitoring_test.go",
+        "opendocs_pick_test.go",
         "opendocs_series_test.go",
         "pgpoll_test.go",
         "pgstats_test.go",
@@ -924,10 +929,13 @@ go_test(
 # gazelle:exclude locked_buffer_test.go
 # gazelle:exclude merges_tell_test.go
 # gazelle:exclude merges_test.go
+# gazelle:exclude mix_creates_test.go
 # gazelle:exclude mix_credentials_test.go
+# gazelle:exclude mix_edits_test.go
 # gazelle:exclude mix_id_reads_test.go
 # gazelle:exclude mix_plan_test.go
 # gazelle:exclude mix_replay_test.go
+# gazelle:exclude mix_targets_test.go
 # gazelle:exclude server_routes_test.go
 # keep
 go_test(
@@ -945,11 +953,14 @@ go_test(
         "locked_buffer_test.go",
         "merges_tell_test.go",
         "merges_test.go",
+        "mix_creates_test.go",
         "mix_credentials_test.go",
+        "mix_edits_test.go",
         "mix_fixture_test.go",
         "mix_id_reads_test.go",
         "mix_plan_test.go",
         "mix_replay_test.go",
+        "mix_targets_test.go",
         "oidc_subjects_test.go",
         "server_routes_test.go",
         "testmain_test.go",
@@ -1003,6 +1014,7 @@ go_test(
 # gazelle:exclude background_phase_order_test.go
 # gazelle:exclude background_phase_setup_test.go
 # gazelle:exclude background_phase_test.go
+# gazelle:exclude background_reconcile_test.go
 # gazelle:exclude background_report_test.go
 # gazelle:exclude background_test.go
 # gazelle:exclude background_workflow_test.go
@@ -1010,6 +1022,7 @@ go_test(
 # gazelle:exclude fleet_peers_test.go
 # gazelle:exclude locksampler_test.go
 # gazelle:exclude mix_credentials_mint_test.go
+# gazelle:exclude opendocs_lists_test.go
 # gazelle:exclude prheads_test.go
 # gazelle:exclude replay_seed_creator_test.go
 # keep
@@ -1022,6 +1035,7 @@ go_test(
         "background_phase_order_test.go",
         "background_phase_setup_test.go",
         "background_phase_test.go",
+        "background_reconcile_test.go",
         "background_report_test.go",
         "background_test.go",
         "background_workflow_test.go",
@@ -1035,6 +1049,7 @@ go_test(
         "locksampler_test.go",
         "merge_state_github_test.go",
         "mix_credentials_mint_test.go",
+        "opendocs_lists_test.go",
         "prheads_test.go",
         "replay_seed_creator_test.go",
         "testmain_test.go",
@@ -1062,6 +1077,7 @@ go_test(
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/rank",
+        "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/workflowstore",

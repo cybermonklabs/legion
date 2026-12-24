@@ -7,8 +7,9 @@
 # (the --findings-version 2 case alone adds a findings fixture at version 2), so the passing case
 # proves the script reads those versions. Each case but the one outside a git repository runs in
 # cmd/ of a fixture git repository whose tests are TestOne and TestTwo, in pkg/one_test.go (the
-# names the passing rows' evidence holds), and TestAfterRaw, in pkg/raw_test.go; cmd/ holds no
-# test, so the passing case proves the script reads the whole repository.
+# names the passing rows' evidence holds), TestAfterRaw, in pkg/raw_test.go, and TestNewline, in a
+# file whose name holds a newline; cmd/ holds no test, so the passing case proves the script reads
+# the whole repository.
 #
 # It covers one case each: a passing table; a missing id; a doubled id; a row with no evidence; a
 # row naming an absent spec block (#b-r-nonesuch@v3); a rejected row with no rejected_by; the
@@ -18,14 +19,16 @@
 # block (v2; the block is in v3); a spec holder at a version newer than the approved one (v4, the
 # approved is v3); an artifact holder (ACME-2's findings-md at v2) that passes inside a passing
 # table; the same entry at a version that does not hold it (v1); an artifact holder naming
-# F-other-0. at v1, which holds only F-other-02 (a pattern match would pass it); a row whose
-# evidence names TestOne/case and TestGone, which only pkg/gone.go, not a test file, declares (the
-# line names TestGone alone); a row whose evidence names TestAfterRaw, TestRaw and TestInComment,
-# where pkg/raw_test.go has a `func TestRaw(` line only inside a raw string and a
+# F-other-0. at v1, which holds only F-other-02 (a pattern match would pass it); an artifact holder
+# naming F-other-02: at v2, which holds F-other-02 (the fragment carries the heading's delimiter);
+# a row whose evidence names TestOne/case and TestGone, which only pkg/gone.go, not a test file,
+# declares (the line names TestGone alone); a row whose evidence names TestAfterRaw, TestRaw and
+# TestInComment, where pkg/raw_test.go has a `func TestRaw(` line only inside a raw string and a
 # `func TestInComment(` line only inside a block comment, after a string, a rune and a line
 # comment that each hold a backtick (the line names TestRaw and TestInComment alone); a row whose
-# evidence holds PENDING (the line names the first 80 characters of the evidence) and a row whose
-# answer is PENDING; a row naming a test, run outside any git repository (exit 2);
+# evidence names TestNewline, which passes; a row whose evidence holds PENDING (the line names the
+# first 80 characters of the evidence) and a row whose answer is PENDING; a row naming a test, run
+# outside any git repository (exit 2);
 # --findings-version 2, which reads version 2's different ids; and --findings-version x, a usage
 # error (exit 2). Each case asserts the exit status and the line that names the fault.
 #
@@ -225,6 +228,7 @@ func TestRaw(t *testing.T) {}
 
 func TestAfterRaw(t *testing.T) {}
 EOF
+printf 'package pkg\n\nimport "testing"\n\nfunc TestNewline(t *testing.T) {}\n' >"$tree/pkg/new"$'\n'"line_test.go"
 git -C "$tree" init -q
 git -C "$tree" add pkg
 run_dir=$tree/cmd
@@ -280,6 +284,9 @@ jq -c '[.[] | if .entry == "F-acme-02" then .holders = ["dispatch://ACME-2/artif
 # A table whose F-acme-02 holder names F-other-0. at v1, which holds only F-other-02.
 jq -c '[.[] | if .entry == "F-acme-02" then .holders = ["dispatch://ACME-2/artifact/findings-md#F-other-0.@v1"] else . end]' <<<"$pass_rows" >"$fix/patternentry.json"
 
+# A table whose F-acme-02 holder names F-other-02: at v2, which holds F-other-02.
+jq -c '[.[] | if .entry == "F-acme-02" then .holders = ["dispatch://ACME-2/artifact/findings-md#F-other-02:@v2"] else . end]' <<<"$pass_rows" >"$fix/delimiterentry.json"
+
 # A table that matches ACME-1's findings at version 2 (F-acme-01, F-acme-03) and proposals at v2.
 jq -c '[.[] | if .entry == "F-acme-02" then .entry = "F-acme-03" else . end]' <<<"$pass_rows" >"$fix/findings-v2.json"
 
@@ -291,6 +298,10 @@ jq -c --arg ev "go test -run 'TestOne/case|TestGone' ./pkg" \
 # only inside a raw string and a comment.
 jq -c --arg ev "go test -run 'TestAfterRaw|TestRaw|TestInComment' ./pkg" \
   '[.[] | if .entry == "F-acme-02" then .evidence = $ev else . end]' <<<"$pass_rows" >"$fix/rawtest.json"
+
+# A table whose F-acme-02 evidence names TestNewline, which a file whose name holds a newline declares.
+jq -c --arg ev "go test -run 'TestNewline' ./pkg" \
+  '[.[] | if .entry == "F-acme-02" then .evidence = $ev else . end]' <<<"$pass_rows" >"$fix/newlinetest.json"
 
 # A table whose P-acme-01 evidence waits for a run, in 100 characters.
 jq -c --arg ev 'PENDING: the c-series run at the head; this row takes its result when the run ends, which it has not' \
@@ -366,6 +377,8 @@ assert "an artifact holder at a version without the entry is refused" 1 "holder 
   -- --issue ACME-1 --table "$fix/oldartifact.json"
 assert "an artifact holder's entry is matched as written, not as a pattern" 1 "holder dispatch://ACME-2/artifact/findings-md#F-other-0.@v1 names no entry" \
   -- --issue ACME-1 --table "$fix/patternentry.json"
+assert "an artifact holder's fragment that carries the heading's delimiter is refused" 1 "holder dispatch://ACME-2/artifact/findings-md#F-other-02:@v2 names no entry" \
+  -- --issue ACME-1 --table "$fix/delimiterentry.json"
 
 # Each Go test the evidence names must be declared by a test file of the repository the script runs in.
 assert_line "a row naming a test no test file declares is refused" 1 "F-acme-02: evidence names TestGone, which no test of the tree declares" \
@@ -373,6 +386,8 @@ assert_line "a row naming a test no test file declares is refused" 1 "F-acme-02:
 assert_line "a test named on a func line only inside a raw string or a comment is refused" 1 \
   "F-acme-02: evidence names TestRaw, which no test of the tree declares; evidence names TestInComment, which no test of the tree declares" \
   -- --issue ACME-1 --table "$fix/rawtest.json"
+assert "a test declared in a file whose name holds a newline is found" 0 "answers-check: 3 ids, 0 wrong" \
+  -- --issue ACME-1 --table "$fix/newlinetest.json"
 export GIT_CEILING_DIRECTORIES=$tmp
 mkdir -p "$tmp/plain"
 run_dir=$tmp/plain

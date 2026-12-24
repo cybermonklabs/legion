@@ -116,10 +116,10 @@ Run it from a checkout of the head. `polls-limits.sh --help` lists its steps, fi
 
 ### Open documents
 
-`loadgen open-docs` holds a whole-number multiple of a reading of production's peak of open documents open on a Dispatch, each document at its row's size with its row's sockets, every socket typing.
+`loadgen open-docs` holds a whole multiple of a reading of production's peak of open documents on a Dispatch, each with its row's size and sockets, every socket typing.
 The binary carries `open-docs-2026-11-30.json` ([Standing inputs](#standing-inputs)), which `loadgen open-docs-day` wrote from a day's access lines.
-`loadgen open-docs-series` turns a run of the drive into a series of each Dispatch process's memory and the documents open, and `loadgen open-docs-judge` judges it: every process below 80% of its memory limit, the documents at 95% of the target within the warm-up and through the window, no reading missing.
-On the cluster copy, `cluster.sh open-docs` runs the drive alone in a Job of its own, and `--open-docs M` runs it beside a step or a replay.
+`loadgen open-docs-series` turns a drive's run into a series of each Dispatch process's memory and the documents open, and `loadgen open-docs-judge` judges it: each process below 80% of its memory limit, the documents at 95% of the target within the warm-up and through the window, no reading missing.
+On the cluster copy, `cluster.sh open-docs` runs the drive alone in a Job, `--open-docs M` beside a step or a replay, and the pre-window phase on `loadgen open-docs-lists`' documents.
 Each command's `-h` gives its rules, files and fields.
 
 ## Replay
@@ -276,6 +276,7 @@ A check that runs on one machine and reads no copy of production, such as a `sta
      --file-store-no-record "$file_store_why" --legion-sample "$legion_sample" \
      --dump-bucket "$dump_bucket" --dump-prefix "$dump_prefix" --private-projects "$private_keys" \
      --mix "$mix_file" --rate-multiple "$rate_multiple" --session-multiple "$rate_multiple" --mix-hour peak --duration 1h \
+     --ci-backfill-commit "$backfill_commit" --ci-backfill-image "$backfill_image" \
      > "$job_manifest"
    ```
 
@@ -291,10 +292,10 @@ A check that runs on one machine and reads no copy of production, such as a `sta
    Agent requests present the copy's credential of each mix line's caller kind, from `loadgen mix-credentials` (its `-h` names the files), and a mix needing one the run lacks is refused before it starts.
    `cluster.sh replay-mix --help` gives each flag and, under "Output files", each file a step writes.
    The log also holds the copy's Deployments, pods and endpoints as the window starts, and each Deployment's rollout history after a roll.
-   **The CI lane** (`cluster/cilane.sh`). The copy keeps production's `ci_lane_controls`, no CI record; results routes read it only where `ci_lane_serving` is true, else the fake.
-   `--ci-lane serve` (needs `--github-fake`, the Postgres pod) and a copy serving as restored switch it as production is: CI streams, listener `ENVOY_GITHUB_CI_COPIES=on`, `ci-lane activate`, `ci-backfill`, `ENVOY_CI_VERIFY=off`, `ci-lane serve`.
-   A main without the spacing hook needs `--ci-backfill-commit`: one parent, the main the head last merged, plus the hook's files, each the head's; its `envoy:<commit>` digest backfills. `run-job` (with `git`) checks both.
-   A window mode other than the setup's, or serving with no `ci_check_runs` row, stops before load; `loadgen ci-lane` reads it via the copy guard.
+   **The CI lane** (`cluster/cilane.sh`): results routes read the copy's CI record (none copied) where `ci_lane_serving` is true, else the fake.
+   `--ci-lane serve` (`--github-fake`, Postgres pod) or a copy serving as restored switches it as production does (`replay-mix --help`), if Dispatch's `/healthz` names the measured commit.
+   A main lacking the spacing hook needs the example's `--ci-backfill-*`: one parent, the `main` parent of the head's last merge, plus the head's hook files; `run-job` (with `git`) checks it for a Job of the head's loadtest image.
+   A failed switch (until `--ci-lane serve`), a window mode other than the setup's, or serving with no `ci_check_runs` row stops before load.
 
 3. After the Job ends, read its run ID and time bounds, and run the judge with access to the Job's log: it reassembles and verifies the inputs from the log, reads the database's CPU (*db-cpu.json*, or Cloud Monitoring by `-instance` for a Cloud SQL database) and writes *REPORT.md* and *report.json*; `-floors tenfold` gates the load lines.
 

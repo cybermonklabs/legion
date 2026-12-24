@@ -53,6 +53,12 @@ var requestBuilders = map[string]bool{
 
 const exportsVariable = "WIRECHECK_EXPORTS"
 
+// Check type-checks pkgs, under dir, and answers each value whose type is no named type of wirePkg
+// that a function sending a request or reading an answer encodes or decodes as JSON, or passes to a
+// helper that does. Such a function takes an *http.Request or *http.Response, calls one that
+// returns an *http.Response, builds a request, decodes a body such a function passes it, or calls
+// a transport function: one of transport, or one that returns what a transport function's call
+// answered, as a wrapper that returns the answer's body does.
 func Check(t testing.TB, dir string, pkgs []string, wirePkg string, transport []string) []Finding {
 	t.Helper()
 	dir, listed, err := list(t, dir, pkgs)
@@ -301,6 +307,7 @@ type function struct {
 	params     map[*types.Var]int
 	codec      []jsonUse
 	calls      []call
+	returned   []string
 }
 
 type jsonUse struct {
@@ -384,6 +391,22 @@ func (a *analysis) collect() {
 		changed = false
 		for _, p := range a.packages {
 			for _, f := range p.funcs {
+				if !a.transport[f.name] && slices.ContainsFunc(f.returned, func(name string) bool { return a.transport[name] }) {
+					a.transport[f.name] = true
+					changed = true
+				}
+			}
+		}
+	}
+	for _, p := range a.packages {
+		for _, f := range p.funcs {
+			f.party = f.party || slices.ContainsFunc(f.calls, func(c call) bool { return a.transport[c.callee] })
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, p := range a.packages {
+			for _, f := range p.funcs {
 				if !f.party {
 					continue
 				}
@@ -459,6 +482,59 @@ func (a *analysis) read(f *function) {
 		}
 		return true
 	})
+	f.returned = a.returnedCalls(f)
+}
+
+func (a *analysis) returnedCalls(f *function) []string {
+	info := f.pkg.info
+	from := map[types.Object][]string{}
+	sources := func(exprs ...ast.Expr) []string {
+		var names []string
+		for _, expr := range exprs {
+			ast.Inspect(expr, func(node ast.Node) bool {
+				switch node := node.(type) {
+				case *ast.CallExpr:
+					if callee := calleeOf(info, node); callee != nil && a.functions[callee.Origin().FullName()] != nil {
+						names = append(names, callee.Origin().FullName())
+					}
+				case *ast.Ident:
+					names = append(names, from[info.Uses[node]]...)
+				}
+				return true
+			})
+		}
+		return names
+	}
+	assign := func(ident *ast.Ident, values []ast.Expr) {
+		object := info.Defs[ident]
+		if object == nil {
+			object = info.Uses[ident]
+		}
+		if object != nil {
+			from[object] = append(from[object], sources(values...)...)
+		}
+	}
+	var returned []string
+	ast.Inspect(f.decl.Body, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.AssignStmt:
+			for _, lhs := range node.Lhs {
+				if ident, ok := lhs.(*ast.Ident); ok {
+					assign(ident, node.Rhs)
+				}
+			}
+		case *ast.ValueSpec:
+			for _, name := range node.Names {
+				assign(name, node.Values)
+			}
+		case *ast.ReturnStmt:
+			returned = append(returned, sources(node.Results...)...)
+		}
+		return true
+	})
+	return returned
 }
 
 func (f *function) helperParams(a *analysis) []int {

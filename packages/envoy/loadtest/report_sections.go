@@ -245,24 +245,15 @@ func renderBackgroundMarkdown(b *strings.Builder, bg reportBackground) {
 				rows[l.Loop] = r
 				order = append(order, l.Loop)
 			}
-			cell := fmt.Sprint(l.Owed)
-			switch {
-			case l.Unmeasured != "":
-				cell = "unmeasured"
-			case l.Inactive != "":
-				cell = "inactive"
-			}
+			cell := countOf(f, l.Loop)
 			if !end {
 				r.start, r.how = cell, l.How
 				continue
 			}
 			r.end = cell
-			kind, why := "inactive", l.Inactive
-			if l.Unmeasured != "" {
-				kind, why = "unmeasured", l.Unmeasured
-			}
+			why := map[string]string{"unmeasured": l.Unmeasured, "inactive": l.Inactive}[cell]
 			if why != "" && !strings.Contains(r.how, why) {
-				ended := "at the window's end, " + kind + ": " + why
+				ended := "at the window's end, " + cell + ": " + why
 				if r.how == "" {
 					r.how = ended
 				} else {

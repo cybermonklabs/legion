@@ -245,6 +245,7 @@ type mixSetup struct {
 	questionFallback []mixSourceRef
 	pin              int
 	credentials      mixCredentials
+	edits            *mixEditWalks
 }
 
 func readMixFile(path string) (mixDocument, string, error) {
@@ -622,7 +623,7 @@ func (s *mixSetup) gap(e *mixEntry) string {
 	}
 	mount := e.Method + " " + e.Route
 	q := mixReadQueries[mount]
-	correlation := mixCorrelationOf(e.Route, q)
+	correlation := entryCorrelationOf(e.Method, e.Route)
 	for _, hole := range routeHoles(e.Route) {
 		if e.poll && hole == "session_id" {
 			continue
@@ -654,6 +655,8 @@ func (s *mixSetup) gap(e *mixEntry) string {
 			why = append(why, "its query names two versions of its document, and the copy holds no document of two versions")
 		case correlation == correlateOwned && len(s.pools.owned[table.pool()]) == 0:
 			why = append(why, fmt.Sprintf("its {id} names a row of %s, each part of one issue, and the copy holds none", table.pool()))
+		case correlation == correlateTarget && s.pools.targets[mount] == nil:
+			why = append(why, fmt.Sprintf("it writes to %s, and the copy holds none", mixTargetSpecs[mount].what))
 		case mixUploads[mount] && len(s.pools.uploadSizes) == 0:
 			of, from, to := s.uploadWindow()
 			why = append(why, fmt.Sprintf("its file takes the size of an upload of %s, and the copy holds no file version made from %s to %s",

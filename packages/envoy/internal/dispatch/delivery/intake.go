@@ -218,15 +218,9 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 	if raw == "" {
 		return false, in.applyWindow(ctx, envelope, nil, nil)
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(raw), &fields); err != nil {
-		return false, fmt.Errorf("%w: %w", errMalformedPayload, err)
-	}
-	var kind string
-	if field, ok := fields["kind"]; ok {
-		if err := json.Unmarshal(field, &kind); err != nil {
-			return false, fmt.Errorf("%w: kind: %w", errMalformedPayload, err)
-		}
+	fields, kind, err := decodePayload(raw)
+	if err != nil {
+		return false, err
 	}
 	payload := flatPayload(fields)
 	var handle func(context.Context, *DeliverySettings, map[string]string) (bool, error)
@@ -389,6 +383,18 @@ func (in *Intake) readCIResultsRun(ctx context.Context, payload map[string]strin
 }
 
 var errMalformedPayload = errors.New("malformed envelope payload")
+
+func decodePayload(raw string) (fields map[string]json.RawMessage, kind string, err error) {
+	if err := json.Unmarshal([]byte(raw), &fields); err != nil {
+		return nil, "", fmt.Errorf("%w: %w", errMalformedPayload, err)
+	}
+	if field, ok := fields["kind"]; ok {
+		if err := json.Unmarshal(field, &kind); err != nil {
+			return nil, "", fmt.Errorf("%w: kind: %w", errMalformedPayload, err)
+		}
+	}
+	return fields, kind, nil
+}
 
 func flatPayload(fields map[string]json.RawMessage) map[string]string {
 	payload := make(map[string]string, len(fields))

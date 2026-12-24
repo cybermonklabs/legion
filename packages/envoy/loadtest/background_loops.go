@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/mergestate"
@@ -48,8 +49,24 @@ var blockIndexOwed = `(select count(*) from document_block_versions n where n.ve
 	+ (select count(*) from message_block_state where owed_at is not null)
 	+ (select count(*) from ask_block_state where owed_at is not null)`
 
-var deliveryHeadsBelowTheRule = `select count(*) from pull_request_heads
-	where read_via is null and checked_at is not null and state in ('open', 'merged') and attribution_rule < ` + strconv.Itoa(delivery.AttributionRuleVersion)
+var blockIndexRule = strconv.Itoa(refs.BlockIndexMarkingRule)
+
+var blockIndexEventsOwed = `(select count(*) from events where id > coalesce(
+		(select min(c.event_id) from block_index_event_cursors c where c.build_commit in (
+			select p.commit from server_processes p where p.heartbeat_at > now() - make_interval(secs => ` +
+	strconv.FormatFloat(processes.LiveWindow.Seconds(), 'f', -1, 64) + `))),
+		(select max(c.event_id) from block_index_event_cursors c where c.marking_rule = ` + blockIndexRule + `),
+		(select max(h.event_id) from graph_backfill_horizon h where h.marking_rule = ` + blockIndexRule + `),
+		(select max(id) from events), 0))`
+
+var deliveryRule = strconv.Itoa(delivery.AttributionRuleVersion)
+
+var deliveryHeadsBelowTheRule = `select count(*) from pull_request_heads where ` + delivery.StaleHeadBelowRule(deliveryRule)
+
+var deliveryHeadsRead = `read_via is null and state in ('open', 'merged') and not (` + delivery.StaleHeadUnread + `)
+	and not (` + delivery.StaleHeadBelowRule(deliveryRule) + `)`
+
+var deliveryInputsRead = `not partial and unfetchable_at is null and not (` + delivery.AttributionInputsOwed + `)`
 
 var backgroundLoops = []backgroundLoopDef{
 	{
@@ -185,12 +202,13 @@ var backgroundLoops = []backgroundLoopDef{
 	},
 	{
 		name: "merge-group cancel", unit: "events", tables: []string{"merge_group_cancel_events"},
-		count: `select count(*) from merge_group_cancel_events where decided_at is null`,
+		count: mergeGroupCancelOpen,
 		held:  heldMergeGroupEvents,
 		class: classPhase, why: "step 1 waits for every open event to be decided; step 3's merge_group deliveries from the webhook " +
 			"sender (loadgen webhooks) reach the delivery intake, which opens them in each repository the copy's DISPATCH_MERGE_GROUP_CANCELS names " +
-			"(mergewindow/cancel's RecordEvent) once step 7 starts the worker, so the count adds to the open events those its consumer holds " +
-			"(heldMergeGroupEvents), and an event opened again would call GitHub's cancel again",
+			"(internal/dispatch/mergewindow/cancel/events.go's RecordEvent) once step 7 starts the worker, so the count adds to the open events those " +
+			"its consumer holds would open, by the intake's own rule (internal/dispatch/delivery/intake_merge_group_cancel.go's MergeGroupCancelEvents), " +
+			"and an event opened again would call GitHub's cancel again",
 		drain: &phaseDrain{bound: 5 * time.Minute,
 			how: "the worker, woken by each event, decides each open event (mergewindow/cancel's worker); the delivery intakes' drain takes what their consumer holds"},
 	},
@@ -330,39 +348,43 @@ var backgroundLoops = []backgroundLoopDef{
 	{
 		name: "block index reconciliation", unit: "owed rows",
 		tables: []string{"document_block_versions", "document_blocks", "artifact_retirements", "comment_block_state", "comment_blocks", "message_block_state",
-			"message_blocks", "ask_block_state", "ask_blocks", "block_grammar_owed", "refs_grammar_owed"},
-		count: `select (` + blockIndexWindowsOwed + `), (` + blockIndexOwed + `)`,
+			"message_blocks", "ask_block_state", "ask_blocks", "block_grammar_owed", "refs_grammar_owed", "events", "block_index_event_cursors",
+			"server_processes", "graph_backfill_horizon"},
+		count: `select (` + blockIndexWindowsOwed + `), (` + blockIndexOwed + `), ` + blockIndexEventsOwed,
 		parts: []backgroundCountDef{
 			{name: "windows", unit: "documents and items"},
 			{name: "index", unit: "documents, texts and items"},
+			{name: "events", unit: "events"},
 		},
-		class: classPhase, why: "step 1 waits for the reconciliation to write every owed window and index every owed document and text; " +
-			"step 3's writes owe it windows in their own transactions, each comment, message and ask its item's " +
+		class: classPhase, why: "step 1 waits for the reconciliation to write every owed window, index every owed document and text and read every event " +
+			"after its cursor; step 3's writes owe it windows in their own transactions, each comment, message and ask its item's " +
 			"(internal/dispatch/refs/item_blocks.go's ItemIndexing.queueRecordIndexed) and each version its document's " +
 			"(internal/dispatch/refs/block_stand.go's RevisionFenceStatement), which the tick's window arm writes apart " +
 			"(internal/dispatch/docs/block_index.go's Service.windowDrift); a version whose blocks the write leaves to it owes it its document " +
 			"(internal/dispatch/docs/reference_excerpts.go's Service.indexDeferredVersion), and a comment, ask or message whose text holds a block mention " +
 			"owes block_grammar_owed its text through its trigger (migrations 0123 to 0125). The windows part is what the arm lists " +
 			"(internal/dispatch/refs/blocks.go's DocumentsOwedWindows, internal/dispatch/refs/item_blocks.go's ItemsOwedWindows), the index part what the " +
-			"tick counts owed (internal/dispatch/docs/block_index.go's Service.ReconcileBlockIndex)",
+			"tick counts owed (internal/dispatch/docs/block_index.go's Service.ReconcileBlockIndex), and the events part every event each write appends past " +
+			"the cursor of the build the live processes serve, which each tick reads a page of 1,000 at a time and marks the documents they name " +
+			"(internal/dispatch/docs/block_index_roll.go's Service.readEventsAfterCursor), counted from where a build with no cursor of its own starts " +
+			"where none of theirs stands",
 		drain: &phaseDrain{bound: 5 * time.Minute, period: "internal/dispatch/docs.BlockIndexReconcileInterval",
-			how: "the leased tick writes the owed windows and indexes the owed documents and texts in batches every 30 s (docs.BlockIndexReconcileInterval), " +
-				"and 2 s on while a batch comes back full"},
+			how: "the leased tick reads a page of the events after its cursor, writes the owed windows and indexes the owed documents and texts in batches " +
+				"every 30 s (docs.BlockIndexReconcileInterval), and 2 s on while a page or a batch comes back full"},
 	},
 	{
-		name: "delivery reconcile", unit: "owed rows", tables: []string{"pull_request_heads", "delivery_owed_envelopes"},
-		count: `select (select count(*) from pull_request_heads where read_via is null and checked_at is null and state in ('open', 'merged')),
-			(` + deliveryHeadsBelowTheRule + `), (select count(*) from delivery_owed_envelopes)`,
+		name: "delivery reconcile", unit: "owed rows", tables: []string{"pull_request_heads", "delivery_owed_envelopes", "delivery_pull_requests"},
+		count: `select (select count(*) from pull_request_heads where ` + delivery.StaleHeadUnread + `),
+			(` + deliveryHeadsBelowTheRule + `),
+			(select count(*) from delivery_owed_envelopes),
+			(select count(*) from delivery_pull_requests where ` + delivery.AttributionInputsOwed + `)`,
 		parts: []backgroundCountDef{
-			{name: "unread heads", unit: "pull requests"},
-			{name: "heads below the rule", unit: "pull requests"},
-			{name: "owed deliveries", unit: "deliveries"},
+			{name: "unread heads", unit: "pull requests", raise: raiseUnreadHeads},
+			{name: "heads below the rule", unit: "pull requests", raise: raiseHeadsBelowTheRule},
+			{name: "owed deliveries", unit: "deliveries", raise: raiseOwedDeliveries},
+			{name: "stale attribution inputs", unit: "pull requests", raise: raiseStaleAttributionInputs},
 		},
-		class: classOut, why: "a leased pass every 5 minutes (internal/dispatch/delivery/reconcile.go's ReconcileInterval) takes each part it owes in a bounded batch: " +
-			"at most 200 heads a write left unread or a read stamped below this build's attribution rule, 50 of them by the rule alone " +
-			"(internal/dispatch/delivery/pull_request_heads.go's ListStalePullRequestHeads, PullRequestHeadBatch and RejudgedHeadsPerPass), and at most 100 " +
-			"deliveries the intake could not store (internal/dispatch/delivery/owed_deliveries.go's Reconcile.replayOwedDeliveries), so what it owes past " +
-			"those batches waits for a later pass and adds nothing to its work in the window; the report gives what it owes, by part, at both edges of each run",
+		class: classReMark,
 	},
 }
 

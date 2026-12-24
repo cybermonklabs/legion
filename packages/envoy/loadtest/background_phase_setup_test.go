@@ -26,6 +26,7 @@ import (
 func TestStepZeroDrainsEachLoopsOwedWorkWithinTheBoundItsFirstMinuteGives(t *testing.T) {
 	t.Parallel()
 	c := openBackgroundCopy(t)
+	c.bindIntakeDurables(t)
 	ctx := context.Background()
 	conn := openBackgroundConn(t, c)
 	settle := func(ctx context.Context) error {

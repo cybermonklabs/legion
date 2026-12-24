@@ -2,17 +2,15 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 )
 
@@ -24,29 +22,23 @@ type heldCount struct {
 
 const heldMergeGroupFilter = contracts.GithubTopicPrefix + "*.*.merge_group"
 
+const mergeGroupCancelOpen = `select count(*) from merge_group_cancel_events where decided_at is null`
+
 func parseMergeGroupCancels(raw string) ([]cancel.Entry, error) {
-	if strings.TrimSpace(raw) == "" {
-		return nil, nil
-	}
-	var entries []cancel.Entry
-	for _, value := range strings.Split(raw, ",") {
-		entry := strings.TrimSpace(value)
-		owner, rest, _ := strings.Cut(entry, "/")
-		name, workflow, ok := strings.Cut(rest, "/")
-		if !ok || owner == "" || name == "" || workflow == "" || strings.Contains(workflow, "/") {
-			return nil, fmt.Errorf("-merge-group-cancels: entry %q is not owner/name/workflow file, the form of the copy's DISPATCH_MERGE_GROUP_CANCELS", entry)
-		}
-		parsed := cancel.Entry{Repo: strings.ToLower(owner + "/" + name), Workflow: workflow}
-		if !slices.Contains(entries, parsed) {
-			entries = append(entries, parsed)
-		}
+	entries, err := cancel.ParseEntries(raw)
+	if err != nil {
+		return nil, fmt.Errorf("-merge-group-cancels: %w, as Dispatch refuses it in DISPATCH_MERGE_GROUP_CANCELS", err)
 	}
 	return entries, nil
 }
 
 func heldMergeGroupEvents(ctx context.Context, conn *pgx.Conn, js nats.JetStreamContext, cancels []cancel.Entry) (heldCount, error) {
 	if len(cancels) == 0 {
-		return heldCount{where: "the copy's Dispatch names no merge-group cancel (-merge-group-cancels), so its delivery intake opens no event"}, nil
+		var open int64
+		if err := conn.QueryRow(ctx, mergeGroupCancelOpen).Scan(&open); err != nil {
+			return heldCount{}, fmt.Errorf("read the open merge-group cancel events: %w", err)
+		}
+		return heldCount{owed: open, where: "the copy's Dispatch names no merge-group cancel (-merge-group-cancels), so its delivery intake opens no event"}, nil
 	}
 	if js == nil {
 		return heldCount{unmeasured: "no -nats was given, so the merge_group deliveries the delivery intake holds, each an event it owes the cancel, were not read"}, nil
@@ -61,20 +53,23 @@ func heldMergeGroupEvents(ctx context.Context, conn *pgx.Conn, js nats.JetStream
 	case err != nil:
 		return heldCount{}, fmt.Errorf("consumer %s of %s: %w", bus.DispatchDeliveryDurable, bus.Stream, err)
 	}
-	floor := info.AckFloor.Stream
+	floor := bus.AckFloor(bus.ConsumerPosition{AckFloorStream: info.AckFloor.Stream, AckFloorConsumer: info.AckFloor.Consumer,
+		OptStartSeq: info.Config.OptStartSeq, DeliveredStream: info.Delivered.Stream, NumAckPending: info.NumAckPending})
 	keys, workflows, deliveries, err := readHeldMergeGroups(read, js, floor+1, cancels)
 	if err != nil {
 		return heldCount{}, err
 	}
-	var owed int64
-	if err := conn.QueryRow(ctx, `select count(*) from unnest($1::text[], $2::text[]) held (key, workflow)
-		where not exists (select 1 from merge_group_cancel_events e where e.delivery_key = held.key and e.workflow = held.workflow)`,
-		keys, workflows).Scan(&owed); err != nil {
-		return heldCount{}, fmt.Errorf("read which held merge_group deliveries merge_group_cancel_events holds already: %w", err)
+	var open, opens int64
+	if err := conn.QueryRow(ctx, `select (`+mergeGroupCancelOpen+`), (select count(*) from unnest($1::text[], $2::text[]) held (key, workflow)
+		where not exists (select 1 from merge_group_cancel_events e
+			where e.delivery_key = held.key and e.workflow = held.workflow and not coalesce(`+cancel.Reopened("e")+`, false)))`,
+		keys, workflows).Scan(&open, &opens); err != nil {
+		return heldCount{}, fmt.Errorf("read the open merge-group cancel events and the held merge_group deliveries that would open one: %w", err)
 	}
-	return heldCount{owed: owed, where: fmt.Sprintf("%d of its count the delivery intake owes it: of the %d merge_group deliveries consumer %s of %s holds past its ack floor "+
-		"(stream sequence %d), one event for each cancel entry of a delivery's repository it would open, %d, less those merge_group_cancel_events holds already",
-		owed, deliveries, bus.DispatchDeliveryDurable, bus.Stream, floor, len(keys))}, nil
+	return heldCount{owed: open + opens, where: fmt.Sprintf("%d open events, and %d the delivery intake owes it: of the %d merge_group deliveries consumer %s of %s holds "+
+		"past its effective ack floor (stream sequence %d), the %d events they would open (delivery.MergeGroupCancelEvents), less those whose key and workflow "+
+		"merge_group_cancel_events holds in a row cancel.RecordEvent would not open again, read in one statement with the open events after the stream was read",
+		open, opens, deliveries, bus.DispatchDeliveryDurable, bus.Stream, floor, len(keys))}, nil
 }
 
 func readHeldMergeGroups(ctx context.Context, js nats.JetStreamContext, from uint64, cancels []cancel.Entry) (keys, workflows []string, deliveries int, err error) {
@@ -90,18 +85,17 @@ func readHeldMergeGroups(ctx context.Context, js nats.JetStreamContext, from uin
 	if info.NumPending == 0 && info.Delivered.Consumer == 0 {
 		return nil, nil, 0, nil
 	}
-	seen := map[cancel.Entry]bool{}
+	seen := map[[2]string]bool{}
 	for {
 		msg, err := sub.NextMsgWithContext(ctx)
 		if err != nil {
 			return nil, nil, 0, fmt.Errorf("read %s of %s from stream sequence %d after %d messages: %w", heldMergeGroupFilter, bus.Stream, from, deliveries, err)
 		}
 		deliveries++
-		key, owed := heldMergeGroupWorkflows(msg, cancels)
-		for _, workflow := range owed {
-			if event := (cancel.Entry{Repo: key, Workflow: workflow}); !seen[event] {
-				seen[event] = true
-				keys, workflows = append(keys, key), append(workflows, workflow)
+		for _, event := range delivery.MergeGroupCancelEvents(msg, cancels) {
+			if opened := [2]string{event.Key, event.Workflow}; !seen[opened] {
+				seen[opened] = true
+				keys, workflows = append(keys, event.Key), append(workflows, event.Workflow)
 			}
 		}
 		meta, err := msg.Metadata()
@@ -112,36 +106,4 @@ func readHeldMergeGroups(ctx context.Context, js nats.JetStreamContext, from uin
 			return keys, workflows, deliveries, nil
 		}
 	}
-}
-
-func heldMergeGroupWorkflows(msg *nats.Msg, cancels []cancel.Entry) (key string, workflows []string) {
-	tokens := strings.Split(msg.Subject, ".")
-	var envelope contracts.Envelope
-	if len(tokens) != 5 || json.Unmarshal(msg.Data, &envelope) != nil || envelope.DedupeKey == "" || envelope.SourceEventID == "" {
-		return "", nil
-	}
-	var fields map[string]any
-	if json.Unmarshal([]byte(envelope.Payload), &fields) != nil {
-		return "", nil
-	}
-	field := func(name string) string {
-		value, _ := fields[name].(string)
-		return value
-	}
-	repo := field("repo")
-	owner, name, ok := strings.Cut(repo, "/")
-	switch {
-	case field("kind") != "merge_group" || !ok:
-		return "", nil
-	case !strings.EqualFold(contracts.SanitizeSubjectSegment(owner), tokens[2]) || !strings.EqualFold(contracts.SanitizeSubjectSegment(name), tokens[3]):
-		return "", nil
-	case !slices.Contains(cancel.Actions, cancel.Action(field("action"))) || !strings.HasPrefix(field("head_ref"), cancel.QueueRefPrefix) || field("head_sha") == "":
-		return "", nil
-	}
-	for _, entry := range cancels {
-		if strings.EqualFold(entry.Repo, repo) {
-			workflows = append(workflows, entry.Workflow)
-		}
-	}
-	return envelope.DedupeKey, workflows
 }

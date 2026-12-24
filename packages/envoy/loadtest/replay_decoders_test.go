@@ -97,14 +97,16 @@ func decodeRecords() map[string]decodeRecord {
 // Every decode of the replay, and of the harness's other readers of Dispatch, of an answer, an
 // event payload or a frame is into a type of the server, or into a record of the load test that
 // reads only fields the server's shape carries: wirecheck finds each value decoded where the
-// replay reads Dispatch, and each record's fields are held to the server's answer (the OpenAPI
-// document the server renders), the server's type or the keys its payload builder writes. A
-// decode into a type the list does not name, or a record field the server does not carry, fails
-// by name.
+// replay reads Dispatch, also where a function returns what a transport call answered it, as
+// replaySeeder.write returns POST /api/v1/issues's answer to createIssue, and each record's fields
+// are held to the server's answer (the OpenAPI document the server renders), the server's type or
+// the keys its payload builder writes. A decode into a type the list does not name, or a record
+// field the server does not carry, fails by name.
 func TestTheReplayDecodesOnlyFieldsOfTheServersShapes(t *testing.T) {
 	t.Parallel()
 	records := decodeRecords()
 	seen := map[string]bool{}
+	decodedIn := map[string]bool{}
 	for _, f := range wirecheck.Check(t, "..", []string{"./loadtest"}, "github.com/sjawhar/envoy/internal/dispatch/model", replayTransport) {
 		decode := f.Call == "encoding/json.Unmarshal" || f.Call == "(*encoding/json.Decoder).Decode" ||
 			f.Call == "github.com/sjawhar/envoy/loadtest.decodePayload" || f.Call == "github.com/sjawhar/envoy/loadtest.getJSON"
@@ -112,6 +114,7 @@ func TestTheReplayDecodesOnlyFieldsOfTheServersShapes(t *testing.T) {
 			continue
 		}
 		t.Logf("%s decodes into %s", f.Pos, f.Type)
+		decodedIn[filepath.Base(f.Pos.Filename)+": "+f.Type] = true
 		pkg, _, _ := strings.Cut(f.Type, ".")
 		typ := strings.ReplaceAll(f.Type, "jsontext.Value", "json.RawMessage")
 		switch {
@@ -140,6 +143,9 @@ func TestTheReplayDecodesOnlyFieldsOfTheServersShapes(t *testing.T) {
 		for _, miss := range readsBeyond(reflect.TypeOf(r.value), server, "") {
 			t.Errorf("%s (%s) reads %s, which the server's shape does not carry", name, r.what, miss)
 		}
+	}
+	if !decodedIn["replay_seed.go: main.servedIssue"] {
+		t.Error("wirecheck finds no decode into main.servedIssue in replay_seed.go: the answer of POST /api/v1/issues that replaySeeder.write returns to createIssue goes unchecked")
 	}
 }
 

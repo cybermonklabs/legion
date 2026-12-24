@@ -433,8 +433,9 @@
 #       source.from to source.to), and so is each sample up kept the day of (state.json
 #       named_days, up's help); one of another day, or a state.json that records none, is refused
 #       by name before anything of the replay is made.
-#       --background-multiple M (1 to 100; it needs --phase-duration T, --embed-pending N and a copy
-#       of --layout split) is at most the copy's multiple, read from
+#       --background-multiple M (1 to 100; it needs --phase-duration T, --embed-pending N, a copy
+#       of --layout split and a --github-fake, since with no GitHub App Dispatch binds neither
+#       delivery intake) is at most the copy's multiple, read from
 #       the runner's /work/copy/copy.json before anything of the replay is made, since the phase
 #       writes each of its items to M replicas; a larger M is refused, naming both. It
 #       runs the pre-window phase before the window, each step stopping the run on a failure, naming
@@ -490,23 +491,27 @@
 #       with no --github-fake is refused before anything is made.
 #       The CI lane (cilane.sh): after the copy is up and before anything of the window, every run
 #       reads the copy's CI lane through loadgen ci-lane in the runner, behind the copy target guard,
-#       a refusal of which stops the run before load: the view ci_lane_serving, the latest row of
-#       ci_lane_controls (which the copy keeps as production holds it) and how many rows
-#       ci_check_runs holds (the copy keeps none of production's CI record), the reading that
-#       loadgen background takes too. With --ci-lane serve (it needs --github-fake and the copy's
-#       Postgres pod, and is refused otherwise before anything is made), or where the copy serves
-#       the lane as restored (outside the pod, where the run cannot switch it, that stops the run
-#       before load), the run switches the lane as an operator switches production
+#       a refusal of which stops the run before load: the view ci_lane_serving, the generation, op
+#       and id of the latest row of ci_lane_controls (which the copy keeps as production holds it)
+#       and how many rows ci_check_runs holds (the copy keeps none of production's CI record), the
+#       reading that loadgen background takes too. With --ci-lane serve (it needs --github-fake and
+#       the copy's Postgres pod, and is refused otherwise before anything is made), or where the
+#       copy serves the lane as restored (outside the pod, where the run cannot switch it, that stops
+#       the run before load), the run switches the lane as an operator switches production
 #       (docs/site/src/content/docs/dispatch/server/ci-lane.md), each command envoy-dispatch of the
-#       build in a Dispatch pod: ci-lane suspend where the latest control is an activation;
-#       fixturebuckets -ci-evidence makes the streams ENVOY_CI_COPIES and ENVOY_CI_RECEIPTS with
-#       their consumers on the copy's NATS, each stream's byte limit a hub pod's whole claim; the
-#       copy's listener rolled to ENVOY_GITHUB_CI_COPIES=on, so it copies each CI delivery onto
-#       GitHub's lane as a serving production listener does; ci-lane activate at the next
-#       generation, id loadtest-<run>-<step>-activate, with the evidence record the docs say to
-#       gather, read from Service listener's EndpointSlices and each replica's start line
-#       (ENVOY_GITHUB_CI_COPIES=on), refused before activation where a replica does not copy or
-#       terminates; a wait until the database's clock is 10 minutes past the activation, the full
+#       build in a Dispatch pod, whose /healthz must name the measured build's commit, else the
+#       switch is refused before anything changes: ci-lane suspend where the latest control is an
+#       activation; fixturebuckets -ci-evidence makes the streams ENVOY_CI_COPIES and
+#       ENVOY_CI_RECEIPTS with their consumers on the copy's NATS, each stream's byte limit a hub
+#       pod's whole claim; the copy's listener rolled to ENVOY_GITHUB_CI_COPIES=on, so it copies
+#       each CI delivery onto GitHub's lane as a serving production listener does, and binds its
+#       durable listener-ci-repairs on ENVOY_NOTIFICATIONS, which the run reads (up to
+#       CI_REPAIRS_READS, 10, reads 30 s apart) until it exists, since a durable made after the
+#       backfill publishes starts past its answers; ci-lane activate at the next generation, id
+#       loadtest-<run>-<step>-activate, with the evidence record the docs say to gather, read from
+#       Service listener's EndpointSlices and each replica's start line (ENVOY_GITHUB_CI_COPIES=on),
+#       refused before activation where a replica does not copy or terminates; a wait until the
+#       database's clock is 10 minutes past the activation, the full
 #       ci-backfill (--steady-hour <owner>=0 for each owner of the copy's open and merged heads, its
 #       reads answered by the GitHub fake, run in the background and read every 30 s for up to
 #       24 hours, its log <step>/ci-backfill.log; the fake first stamps every head's check suites,
@@ -520,7 +525,9 @@
 #       250000 even with the copy's loops spending production's whole 15000 beside it; its time
 #       counts in run.ready_to_start_hours); the listener rolled to ENVOY_CI_VERIFY=off, as a
 #       serving listener runs (the listener's suite-completeness guard and its listener-ci-repairs
-#       reader are its build's own, and run wherever it takes GitHub's webhooks); then ci-lane serve
+#       reader are its build's own, and run wherever it takes GitHub's webhooks); listener-ci-repairs
+#       read, as often, until it holds no pending or unacknowledged answer, so the listener has
+#       folded the backfill's answers (the docs' recovery step 5); then ci-lane serve
 #       --generation N. The backfill runs in the Dispatch pod where the measured build's
 #       ci_backfill_pace.go reads DISPATCH_TEST_CI_BACKFILL_SPACING; where it does not (a main
 #       commit from before the hook), the switch is refused before anything is made unless
@@ -528,18 +535,25 @@
 #       runs the backfill in a pod of its own, ci-backfill, made from the Dispatch pod's settings
 #       with that commit's own image, envoy:<commit> by digest (--ci-backfill-image in-cluster),
 #       and deleted after it. The run checks in the checkout's git store that the measured build is
-#       the main commit the checkout's head last merged (their merge base with
-#       refs/remotes/origin/main), and that the backfill commit's one parent is that commit and its
-#       diff from it holds only the hook's files (CI_BACKFILL_HOOK), each byte-equal to the head's,
-#       and stops before load naming the file otherwise; in-cluster, which has no git and no
-#       registry, run-job makes that check, refuses a --ci-backfill-image other than the commit's
-#       image, and --ci-backfill-check carries its record. A copy that serves the lane as restored
-#       takes the same check before its switch. A switch that fails puts the listener's
-#       ENVOY_GITHUB_CI_COPIES and ENVOY_CI_VERIFY back as they were before it. It goes on only where
-#       ci_lane_serving then reads true and ci_check_runs holds a row; a command that fails, or
-#       another read, stops the run before load, naming the step. As the window would open, a lane in
-#       another mode than the setup left it, or that serves with no ci_check_runs row, stops the
-#       run before load.
+#       the main commit the checkout's head last merged: of the two parents of the last merge on the
+#       head's first-parent line, the one refs/remotes/origin/main holds, refused, naming why, where
+#       the head holds no merge, the merge has more parents, or the ref holds neither parent (a ref
+#       older than that main) or both. It checks that the backfill commit's one parent is that
+#       commit and its diff from it holds only the hook's files (CI_BACKFILL_HOOK), each byte-equal
+#       to the head's, and stops before load naming the file otherwise; in-cluster, which has no git
+#       and no registry, run-job makes that check, refuses a --ci-backfill-image other than the
+#       commit's image, and --ci-backfill-check carries its record, which the run takes only whole,
+#       as run-job writes it, and made at the head that is its own cluster.sh's commit,
+#       LOADTEST_CLUSTER_COMMIT, which the loadtest image sets from its build's LEGION_COMMIT; an
+#       image that sets none, or another head, is refused before anything is made, naming both. A
+#       copy that serves the lane as restored takes the same check before its switch. A switch that
+#       fails puts the listener's ENVOY_GITHUB_CI_COPIES and ENVOY_CI_VERIFY back as they were
+#       before it, and leaves the copy's latest control a load test's that does not serve, which a
+#       later step refuses before load unless --ci-lane serve switches the lane again. It goes on
+#       only where ci_lane_serving then reads true and ci_check_runs holds a row; a command that
+#       fails, or another read, stops the run before load, naming the step. As the window would
+#       open, a lane in another mode than the setup left it, or that serves with no ci_check_runs
+#       row, stops the run before load.
 #   cluster.sh replay-prepare --namespace NS [--manifest FILE] [--from-dir DIR]
 #       INFRA-639's LINUX replay inputs (default manifest ../replay-2026-10-26.json) into the
 #       template database dispatch_replay. Refuses, before it touches the copy, a manifest whose
@@ -722,7 +736,11 @@
 #       store (or, with no --ci-backfill-commit, that the build takes the spacing hook), resolves
 #       the backfill commit's image envoy:<commit> and refuses a --ci-backfill-image other than it,
 #       prints no Job where it refuses, and carries its record as --ci-backfill-check
-#       ci-backfill-check/ci-backfill-check.json.
+#       ci-backfill-check/ci-backfill-check.json, which the Job takes only where the loadtest image
+#       is of the checkout's head (The CI lane, replay-mix above). It refuses, printing no Job, args
+#       that hold --ci-lane, --dispatch-commit, --ci-backfill-commit or --ci-backfill-image twice:
+#       cluster.sh takes one as the flag and the other as a flag's value (--webhook-no-record
+#       --ci-lane, say), or refuses it given twice, and run-job cannot tell which it checks.
 #       The Job:
 #       serviceAccountName dispatch-scratch-runner (the one manifest that names a ServiceAccount)
 #       with its token mounted, backoffLimit 0, restartPolicy Never, activeDeadlineSeconds N, a pod
@@ -7243,14 +7261,10 @@ cmd_run_job() {
   done
   ((total <= 1048576)) ||
     die "run-job: the files the cluster.sh args name are $total bytes together ($sizes), over the 1 MiB (1048576 bytes) Kubernetes holds one ConfigMap's data to; they cannot be carried in the Job's ConfigMap"
-  local args_json='[]' file_items='[]' a
-  for a in "${rewritten[@]}"; do
-    args_json=$(jq -c --arg a "$a" '. + [$a]' <<<"$args_json") || die "run-job: could not render the cluster.sh args"
-  done
-  for a in "${found_paths[@]}"; do
-    file_items=$(jq -c --arg p "$a" '. + [{key: ($p | split("/")[0]), path: $p}]' <<<"$file_items") ||
-      die "run-job: could not render the ConfigMap file paths"
-  done
+  local args_json file_items
+  args_json=$(jq -nc '$ARGS.positional' --args -- "${rewritten[@]}") || die "run-job: could not render the cluster.sh args"
+  file_items=$(jq -nc '[$ARGS.positional[] | {key: split("/")[0], path: .}]' --args -- "${found_paths[@]}") ||
+    die "run-job: could not render the ConfigMap file paths"
   local has_files=0
   ((${#found_flags[@]} > 0)) && has_files=1
   local job

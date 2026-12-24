@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -118,6 +117,18 @@ func (c backgroundCopy) bindCIRepairDurable(t *testing.T) {
 	if _, err := c.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Durable: bus.DispatchCINotificationsDurable, AckPolicy: natsgo.AckExplicitPolicy,
 		FilterSubject: contracts.GithubCIRepairFilter()}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// bindIntakeDurables binds the durables the server binds for the delivery intakes and the Legion
+// state intake, each delivering only new messages, as a copy whose Dispatch has started holds them.
+func (c backgroundCopy) bindIntakeDurables(t *testing.T) {
+	t.Helper()
+	for _, durable := range []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable} {
+		if _, err := c.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Durable: durable, AckPolicy: natsgo.AckExplicitPolicy, DeliverPolicy: natsgo.DeliverNewPolicy,
+			FilterSubject: contracts.GithubTopicPrefix + durable + ".>"}); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -798,128 +809,6 @@ func TestBackgroundCountsEachCILaneLoopInItsMode(t *testing.T) {
 	}
 	if l := serving["CI verify"]; l.Inactive != verify.lane.why || l.Owed != 0 || l.Unmeasured != "" || l.Class != "" {
 		t.Errorf("with the CI lane serving, the CI verify is %+v, want it inactive, owing 0, with no class, saying %q", l, verify.lane.why)
-	}
-}
-
-// TestTheRefsFormsReconciliationOwesTheQueueRowsThisBuildsWritesLeave: the refs forms
-// reconciliation, a loop the pre-window phase drains and feeds, owes the ask of each ask block a
-// document's block index adds or drops, which this build's own triggers owe it (migration
-// 20261224033131), and counts each of its queues' rows, a text two queues hold once in each, the
-// one source rule's live and seed queues among them.
-func TestTheRefsFormsReconciliationOwesTheQueueRowsThisBuildsWritesLeave(t *testing.T) {
-	t.Parallel()
-	c := openBackgroundCopy(t)
-	ctx := context.Background()
-	if def := loopDef(t, "refs forms reconciliation"); !def.class.covered() || !def.class.drained() {
-		t.Errorf("the refs forms reconciliation is classed %q, want a covered loop the pre-window phase drains: this build's writes fill its queues", def.class)
-	}
-	doc := c.documents(t, "FRM", 1)[0]
-	var ask string
-	if err := c.database.Pool.QueryRow(ctx, `insert into asks (author, question, artifact_id, block_artifact_id, block_id)
-		values ('{"kind":"user","id":"alice"}'::jsonb, 'Which?', $1, $1, 'b-ask1') returning id::text`, doc).Scan(&ask); err != nil {
-		t.Fatal(err)
-	}
-	settle := func() {
-		t.Helper()
-		c.exec(t, `delete from refs_forms_owed`)
-		for _, queue := range []string{"refs_decisions_forms_owed", "refs_store_forms_owed", "refs_result_forms_owed", "refs_one_source_owed"} {
-			c.exec(t, `delete from `+queue)
-		}
-	}
-	owed := func(want int64, what string) {
-		t.Helper()
-		_, loops := c.run(t, backgroundPhaseEnd, "1")
-		if got := loops["refs forms reconciliation"]; got.Owed != want || got.Unit != "queue rows" {
-			t.Errorf("the refs forms reconciliation owes %d %s, want %d queue rows: %s", got.Owed, got.Unit, want, what)
-		}
-	}
-	settle()
-	c.exec(t, `insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
-		values ($1, 'b-ask1', 'node-ask1', 'ask', 'sha', 'Which?', 1, now())`, doc)
-	owed(1, "the ask whose block the document's index added")
-	settle()
-	c.exec(t, `delete from document_blocks where artifact_id = $1`, doc)
-	owed(1, "the ask whose block the document's index dropped")
-	c.exec(t, `insert into refs_one_source_owed (kind, id) values ('ask', $1::uuid)`, ask)
-	c.exec(t, `insert into refs_one_source_seed_owed (kind, id) values ('comment', gen_random_uuid()), ('artifact', gen_random_uuid())`)
-	owed(4, "the ask once in each of two queues, and the seed's two texts")
-}
-
-// TestTheBlockIndexReconciliationOwesTheWindowsItsArmLists: the block index reconciliation, a loop
-// the pre-window phase drains and feeds, owes the windows of each document and item its window arm
-// lists, as the server lists them (refs.DocumentsOwedWindows, refs.ItemsOwedWindows): a document
-// whose version write marked it, and a retired one; a marked document owed a block index that
-// holds no block is no window the arm writes, and the index part owes it instead.
-func TestTheBlockIndexReconciliationOwesTheWindowsItsArmLists(t *testing.T) {
-	t.Parallel()
-	c := openBackgroundCopy(t)
-	ctx := context.Background()
-	if def := loopDef(t, "block index reconciliation"); !def.class.covered() || !def.class.drained() {
-		t.Errorf("the block index reconciliation is classed %q, want a covered loop the pre-window phase drains: this build's writes owe it windows", def.class)
-	}
-	docs := c.documents(t, "BIX", 3)
-	written, retired, unindexed := docs[0], docs[1], docs[2]
-	c.exec(t, `insert into artifact_retirements (artifact_id) values ($1)`, retired)
-	for _, table := range []string{"document_block_versions", "block_grammar_owed", "refs_grammar_owed"} {
-		c.exec(t, `delete from `+table)
-	}
-	for _, table := range []string{"comment_block_state", "message_block_state", "ask_block_state"} {
-		c.exec(t, `update `+table+` set owed_at = null, windows_owed_at = null`)
-	}
-	c.exec(t, `insert into document_block_versions (artifact_id, version, store_version, windows_owed_at)
-		values ($1, 1, 1, now()), ($2, null, null, now()), ($3, null, null, now())`, written, retired, unindexed)
-	documents, err := refs.DocumentsOwedWindows(ctx, c.database.Pool, "", 100)
-	if err != nil {
-		t.Fatal(err)
-	}
-	listed := len(documents)
-	for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemMessage, refs.ItemAsk} {
-		items, err := refs.ItemsOwedWindows(ctx, c.database.Pool, kind, "", 100)
-		if err != nil {
-			t.Fatal(err)
-		}
-		listed += len(items)
-	}
-	_, loops := c.run(t, backgroundPhaseEnd, "1")
-	got := loops["block index reconciliation"]
-	parts := map[string]int64{}
-	for _, p := range got.Parts {
-		parts[p.Name] = p.Owed
-	}
-	if listed != 2 || parts["windows"] != int64(listed) || parts["index"] != 1 || got.Owed != 3 {
-		t.Errorf("the block index reconciliation owes %+v, and the server's window arm lists %d, want 2 windows, as many as it lists, and 1 document owed its index", got, listed)
-	}
-}
-
-// TestTheDeliveryReconcileIsCountedByPart: the delivery reconcile, out of R20 for the bounded
-// batches its passes take, is counted in the report by part: the heads a write left unread and
-// those a read stamped below this build's attribution rule, which together are what the server's
-// pass lists (delivery.ListStalePullRequestHeads), and the deliveries the intake could not store;
-// a head read through a fork and a closed one are neither.
-func TestTheDeliveryReconcileIsCountedByPart(t *testing.T) {
-	t.Parallel()
-	c := openBackgroundCopy(t)
-	ctx := context.Background()
-	c.exec(t, `insert into pull_request_heads (repo, number, head_sha, state, checked_at, attribution_rule, read_via) values
-		('acme/app', 1, repeat('1', 40), 'open', null, 0, null),
-		('acme/app', 2, repeat('2', 40), 'merged', now(), 0, null),
-		('acme/app', 3, repeat('3', 40), 'open', now(), $1, null),
-		('acme/app', 4, repeat('4', 40), 'open', null, 0, 'acme/fork'),
-		('acme/app', 5, repeat('5', 40), 'closed', null, 0, null)`, delivery.AttributionRuleVersion)
-	c.exec(t, `insert into delivery_owed_envelopes (delivery_guid, subject, payload, kind, action) values ('guid-1', 'notifications.github.acme.app.pr', '{}', 'pr', 'opened')`)
-	stale, err := delivery.ListStalePullRequestHeads(ctx, c.database.Pool, delivery.PullRequestHeadBatch)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, loops := c.run(t, backgroundPhaseEnd, "1")
-	got := loops["delivery reconcile"]
-	parts := map[string]int64{}
-	for _, p := range got.Parts {
-		parts[p.Name] = p.Owed
-	}
-	if got.Class != classOut.String() || got.Owed != 3 || parts["unread heads"] != 1 || parts["heads below the rule"] != 1 || parts["owed deliveries"] != 1 ||
-		int64(len(stale)) != parts["unread heads"]+parts["heads below the rule"] {
-		t.Errorf("the delivery reconcile is %+v, and the server's pass lists %d stale heads, want it out of R20 owing 1 unread head, 1 below the rule and 1 delivery, the heads as many as the pass lists", got, len(stale))
 	}
 }
 

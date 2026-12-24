@@ -395,3 +395,44 @@ func TestThePrewindowReaderRefusesAnIncompletePhase(t *testing.T) {
 		})
 	}
 }
+
+// The phase's rooms come from the open-documents drive's report, which step 4 leaves as
+// phase-rooms.json: the report names how many rooms the drive held by the reading's sizes and how
+// many from the copy's documents that hold a mention or an ask block, each with their sizes, and the
+// sockets; a phase with no such file says its rooms are unrecorded, and a document of another pick
+// is refused, naming it.
+func TestTheReportNamesThePhasesRoomsByHowEachWasPicked(t *testing.T) {
+	t.Parallel()
+	step, ws, start := prewindowStep(t)
+	render := func() string {
+		t.Helper()
+		p, err := readStepPrewindow(step, nil, windowSeries{}, ws, ws.Add(10*time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var b strings.Builder
+		renderBackgroundMarkdown(&b, reportBackground{Start: start, Prewindow: p})
+		return b.String()
+	}
+	if got := render(); !strings.Contains(got, "Rooms: the step holds no phase-rooms.json, so the rooms the phase held are unrecorded.") {
+		t.Errorf("a phase with no rooms file renders\n%s\nwant it to say its rooms are unrecorded", got)
+	}
+	size := func(n int64) *int64 { return &n }
+	drive := openDocsReport{Multiple: 10, Documents: []openDocsReportDocument{
+		{ID: "a", StoredBytes: size(1000), Sockets: 1, Pick: openDocsPickSize},
+		{ID: "b", StoredBytes: size(52000), Sockets: 2, Pick: openDocsPickSize},
+		{ID: "c", StoredBytes: size(300), Sockets: 1, Pick: openDocsPickFallback},
+	}}
+	writeStepJSON(t, filepath.Join(step, prewindowRoomsFile), drive)
+	want := "Rooms from step 3 through step 4's stop of the api and rooms pods: loadgen open-docs held the reading's documents 10 times, " +
+		"2 by the reading's sizes (1000 to 52000 bytes, 53000 in all) and 1 from the copy's documents that hold a mention or an ask block, " +
+		"whatever their size (300 to 300 bytes, 300 in all), with 4 sockets."
+	if got := render(); !strings.Contains(got, want) {
+		t.Errorf("the phase's rooms render\n%s\nwant\n%s", got, want)
+	}
+	drive.Documents = append(drive.Documents, openDocsReportDocument{ID: "d", StoredBytes: size(10), Sockets: 1, Pick: openDocsPickSeed})
+	writeStepJSON(t, filepath.Join(step, prewindowRoomsFile), drive)
+	if _, err := readStepPrewindow(step, nil, windowSeries{}, ws, ws.Add(10*time.Minute)); err == nil || !strings.Contains(err.Error(), `document d picked "seed"`) {
+		t.Errorf("a rooms file holding a seeded document read with %v, want a refusal naming it", err)
+	}
+}

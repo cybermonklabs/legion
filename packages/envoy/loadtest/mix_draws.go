@@ -51,7 +51,7 @@ func (s *mixSetup) planHoles() {
 		e.routeHoles = routeHoles(e.Route)
 		e.segments = strings.Split(strings.TrimPrefix(e.Route, "/"), "/")
 		e.searchKeys = sortedKeys(e.source.SearchShapes)
-		e.correlation = mixCorrelationOf(e.Route, mixReadQueries[e.Method+" "+e.Route])
+		e.correlation = entryCorrelationOf(e.Method, e.Route)
 		for _, hole := range e.routeHoles {
 			s.holes[e.Name] = append(s.holes[e.Name], s.newHoleDraw(e.Route, holeSpread(e.source.Keys, hole)))
 		}

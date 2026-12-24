@@ -181,6 +181,7 @@ COPY packages/envoy/loadtest/common.sh /usr/local/common.sh
 
 ARG LEGION_COMMIT=
 LABEL org.opencontainers.image.revision=${LEGION_COMMIT}
+ENV LOADTEST_CLUSTER_COMMIT=${LEGION_COMMIT}
 
 USER loadtest
 
