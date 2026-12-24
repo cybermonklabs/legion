@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_test")
+load("//bazel/go:defs.bzl", "go_test", "model_go_case_cap")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
@@ -24,9 +24,9 @@ go_test(
     shared_inner = True,  # keep
     tools = ["quint"],  # keep
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testnats",
@@ -43,6 +43,8 @@ go_srcs(
     deps = [":roleepoch_test"],
 )
 
+_REPLAY = model_go_case_cap("formal_model_role-epoch", None)
+
 # keep
 with_tools_test(
     name = "formal_model_role-epoch",
@@ -55,7 +57,7 @@ with_tools_test(
         "role-epoch",
         "$(rlocationpath :roleepoch_test_inner)",
     ],
-    data = [
+    data = _REPLAY.data + [
         ":roleepoch_test_inner",
         ":test_files",
         "//:bazel_pins",
@@ -70,7 +72,7 @@ with_tools_test(
         "//tools/models/cmd/models",
     ],
     deadline = 1500,
-    env = {"MODELS_GO_TEST_BINARY": json.encode({
+    env = _REPLAY.env | {"MODELS_GO_TEST_BINARY": json.encode({
         "import_path": "github.com/sjawhar/envoy/modelreplay/roleepoch",
         "model": "role-epoch",
         "module": "packages/envoy",
@@ -78,6 +80,7 @@ with_tools_test(
         "test2json": "$(rlocationpath //bazel/go:test2json)",
     })},
     tags = [
+        "go-case-cap",
         "block-network",
         "cpu:16",
     ],
