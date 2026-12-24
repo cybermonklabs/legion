@@ -65,6 +65,18 @@ func everyAnswerPathKeepsItsRulesAlone(t *testing.T) {
 			t.Run(rule.name+"_"+path.name, func(t *testing.T) { rule.run(t, path) })
 		}
 	}
+	t.Run("repair_then_write", aRepairLeavesALaterWriteItsLockWait)
+}
+
+func visibilityAnswerPathNamed(t *testing.T, name string) visibilityAnswerPath {
+	t.Helper()
+	for _, path := range visibilityAnswerPaths {
+		if path.name == name {
+			return path
+		}
+	}
+	t.Fatalf("no visibility answer path is named %s", name)
+	return visibilityAnswerPath{}
 }
 
 func theTableListsEveryAnswerRoute(t *testing.T) {
@@ -174,18 +186,19 @@ func (f visibilityFieldsFixture) floorAboveTheClock(t *testing.T, served *server
 	return floor
 }
 
+const deploymentRaiseWait, deploymentRaiseWaitMargin = 2 * time.Second, 1500 * time.Millisecond
+
 func (f visibilityFieldsFixture) wantRefusedPastTheWait(t *testing.T, answered <-chan *httptest.ResponseRecorder, sent time.Time, what, held, rows string) {
 	t.Helper()
-	const margin = 5 * time.Second
-	response, ok := testwait.Within(answered, startRaiseWait+margin)
+	response, ok := testwait.Within(answered, deploymentRaiseWait+deploymentRaiseWaitMargin)
 	if !ok {
 		t.Fatalf("step 2: %s has not answered %s after it was sent, while %s; want 503 %s once a deployment's wait of %s passed",
-			what, startRaiseWait+margin, held, apicode.VisibilityNotReady.Name(), startRaiseWait)
+			what, deploymentRaiseWait+deploymentRaiseWaitMargin, held, apicode.VisibilityNotReady.Name(), deploymentRaiseWait)
 	}
 	waited := testwait.Now().Sub(sent)
-	if waited < startRaiseWait {
+	if waited < deploymentRaiseWait {
 		t.Errorf("step 2: %s answered %d after %s, while %s; want no answer before a deployment's wait of %s passed",
-			what, response.Code, waited, held, startRaiseWait)
+			what, response.Code, waited, held, deploymentRaiseWait)
 	}
 	wantAccess(t, "step 2: "+what+", after "+waited.String(), response, http.StatusServiceUnavailable, apicode.VisibilityNotReady)
 	if retry := response.Header().Get("Retry-After"); retry != strconv.Itoa(startRaiseRetryAfter) {
@@ -275,6 +288,34 @@ func aRepairPastItsWaitIsRefused(t *testing.T, path visibilityAnswerPath) {
 	hold.Release()
 	if answer, ok := f.answerSentAgain(t, b, path, what, "PRIV's owner lock is free"); ok {
 		wantAbove(t, "step 3", []visibilityFieldsAnswer{answer}, floor, "B's floor for PRIV")
+	}
+}
+
+func aRepairLeavesALaterWriteItsLockWait(t *testing.T) {
+	f := newPathFixture(t)
+	b, served := f.startServerBWith(t, func(options *testServerOptions) {
+		options.deploymentStartRaiseWait = true
+		options.store = storetest.SingleConnection(t, f.database)
+	})
+	floor := f.floorAboveTheClock(t, served, "PRIV")
+	read := visibilityAnswerPathNamed(t, "access")
+	if answer, ok := f.answerAlone(t, "step 2: B's read on its one connection, with B's floor for PRIV a minute past the database clock", b, read, "PRIV"); ok {
+		wantAbove(t, "step 2", []visibilityFieldsAnswer{answer}, floor, "B's floor for PRIV")
+	}
+
+	hold := lockstep.HoldOwner(t, f.database, &lockstep.Hold{Name: "PRIV's owner lock"}, store.ProjectOwner("PRIV"))
+	request := visibilityAnswerPathNamed(t, "write").request(t, f, "PRIV")
+	what := "B's " + request.Method + " " + request.URL.String() + " on the connection that raised PRIV's row"
+	answered := startResultRequest(b, request)
+	if early, ok, _ := storetest.AwaitOwnerLockWaiter(t, f.database, "step 3: "+what, answered); ok {
+		t.Fatalf("step 3: %s answered %d (%.400s) before it waited on PRIV's owner lock, which the test holds", what, early.Code, early.Body.String())
+	}
+	testwait.Quiet(t, "step 3: "+what, answered, deploymentRaiseWait+time.Second, "a write waits for the project's owner lock "+
+		"with no bound, so it outlasts the raise's lock bound only if that bound ended with the raise's transaction; the test "+
+		"reads no state of that wait inside B")
+	hold.Release()
+	if answer, ok := visibilityAnswerOf(t, "step 4: "+what+", once PRIV's owner lock is free", awaitResponse(t, answered)); ok {
+		wantAbove(t, "step 4", []visibilityFieldsAnswer{answer}, floor, "B's floor for PRIV")
 	}
 }
 
