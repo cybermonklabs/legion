@@ -4,14 +4,17 @@ namespace Engine.V7.Contracts.Proofs.R12a2.AllReplyTransport
 open Engine.V6 TimedFleet RuleRunner
 
 private def merge : OpaqueMerge.State := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩
-private abbrev base := turnPrefix merge false
-private abbrev sc := clearedTurn merge false
+private noncomputable abbrev base := turnPrefix merge false
+private noncomputable abbrev sc := clearedTurn merge false
 private abbrev req : RequestRef := .grant 9
 private def expire : SenderState := { turnMail with expired := put turnMail.expired req (some ()) }
 private def retried : SenderState := { turnMail with retryCount := fun i => if i = req then turnMail.retryCount i + 1 else turnMail.retryCount i }
 
+private theorem recorded : RequestRecorded sc req := by intro h; cases h
+private theorem nonWork (id : Nat) : req ≠ .work id := by intro h; cases h
+
 private theorem silenceStep : SenderStep sc turnMail .daemon (.silence req) expire :=
-  .silence _ _ (by intro _ h; cases h) (by intro h; cases h) rfl rfl
+  .silence turnMail req nonWork recorded rfl rfl
 
 private theorem retryStep : SenderStep sc expire .daemon (.retry req) retried := by
   have empty : put expire.expired req none = turnMail.expired := by
@@ -20,8 +23,10 @@ private theorem retryStep : SenderStep sc expire .daemon (.retry req) retried :=
     by_cases same : i = req
     · subst i; rfl
     · simp [put, same]
-  have edge := SenderStep.retry sc expire req (by intro _ h; cases h) (by intro h; cases h) rfl rfl
-  simpa only [expire, empty] using edge
+  have edge := SenderStep.retry (s := sc) expire req nonWork recorded rfl rfl
+  change SenderStep sc expire .daemon (.retry req)
+    { retried with expired := put expire.expired req none } at edge
+  rwa [empty] at edge
 
 private noncomputable def mail (n : Nat) : SenderState :=
   if n ≤ 15 then base.sender n else if n = 16 then expire else retried
@@ -46,8 +51,10 @@ private noncomputable def «prefix» : FairContinuation.Prefix Original 17 where
         · have : k = 15 := by omega
           subst k; rfl
       rw [next n (by omega), next (n + 1) (by omega)]
+      have old : ComposedStep Original (base.state n) (base.sender n) (turnOwner n) (turnEvent false n)
+          (turnSenderEvent n) (base.state (n + 1)) (base.sender (n + 1)) := base.valid n early
       simpa only [mail, show n ≤ 15 by omega, show n + 1 ≤ 15 by omega, ite_true,
-        owner, label, wire, early] using base.valid n early
+        owner, label, wire, early] using old
     · have late : n = 15 ∨ n = 16 := by omega
       rcases late with rfl | rfl
       · exact ⟨rfl, ⟨rfl, silenceStep⟩, .inr (.inl trivial)⟩
@@ -57,28 +64,35 @@ private theorem settled : SettledTail.Settled sc retried := by
   have h := turnSettled merge false
   exact { h with mailReceived := h.mailReceived, mailNotOffered := h.mailNotOffered, mailNotExpired := h.mailNotExpired }
 
-private abbrev tail := SettledTail.quietRun settled .original
+private noncomputable abbrev tail := SettledTail.quietRun settled .original
 noncomputable def run : Runner Original := «prefix».join tail rfl rfl rfl
 
 private theorem carries : «prefix».ReleaseCarry := by
   intro n h episode active unused
   by_cases early : n < 15
-  · have atBase : (fleet (base.state n)).release = .active episode := by simpa [sample, early] using active
-    have missing : (base.state n).native.releaseEnds episode = none := by simpa [sample, early] using unused
+  · have atBase : (fleet (base.state n)).release = .active episode := by
+      simpa only [«prefix», sample, early, ite_true] using active
+    have missing : (base.state n).native.releaseEnds episode = none := by
+      simpa only [«prefix», sample, early, ite_true] using unused
     rcases turnCarry merge false n early episode atBase missing with ⟨m, later, inside, release, event⟩ | rest
-    · exact .inl ⟨m, later, by omega, by simpa [sample, inside] using release, by simpa [label, inside] using event⟩
+    · exact .inl ⟨m, later, by omega,
+        by simpa only [«prefix», sample, inside, ite_true] using release,
+        by simpa only [«prefix», label, inside, ite_true] using event⟩
     · exact .inr rest
-  · have done : (fleet sc).release = .active episode := by simpa [sample, early] using active
+  · have done : (fleet sc).release = .active episode := by
+      simpa only [«prefix», sample, early, ite_false] using active
     cases done
 
 theorem fair : Temporal run :=
   «prefix».temporalJoin tail rfl rfl rfl carries (SettledTail.quietRunTemporal settled .original)
 
-private theorem before := «prefix».joinBefore tail rfl rfl rfl
+private theorem before (n : Nat) (inside : n < 17) :
+    run.owner n = owner n ∧ run.event n = label n ∧ run.senderEvent n = wire n :=
+  («prefix».joinBefore tail rfl rfl rfl).2 n inside
 
 @[local simp] private theorem labelAt (n : Nat) : run.event n = label n := by
   by_cases first : n < 17
-  · exact (before.2 n first).2.1
+  · exact (before n first).2.1
   · have later : n = 17 + (n - 17) := by omega
     have e : run.event (17 + (n - 17)) = .fleet .tick := «prefix».joinEventAtTail tail rfl rfl rfl _
     rw [← later] at e
@@ -86,7 +100,7 @@ private theorem before := «prefix».joinBefore tail rfl rfl rfl
 
 @[local simp] private theorem wireAt (n : Nat) : run.senderEvent n = wire n := by
   by_cases first : n < 17
-  · exact (before.2 n first).2.2
+  · exact (before n first).2.2
   · have later : n = 17 + (n - 17) := by omega
     have e : run.senderEvent (17 + (n - 17)) = none := «prefix».joinSenderEventAtTail tail rfl rfl rfl _
     rw [← later] at e
@@ -94,7 +108,7 @@ private theorem before := «prefix».joinBefore tail rfl rfl rfl
 
 @[local simp] private theorem ownerAt (n : Nat) : run.owner n = owner n := by
   by_cases first : n < 17
-  · exact (before.2 n first).1
+  · exact (before n first).1
   · have later : n = 17 + (n - 17) := by omega
     have e : run.owner (17 + (n - 17)) = .daemon := «prefix».joinOwnerAtTail tail rfl rfl rfl _
     rw [← later] at e
@@ -109,13 +123,19 @@ attribute [local simp] timedEvent RuleRunner.Event.capturedFleet NativeDuties.Ev
 attribute [local simp] nativeInputAt Input.isNativeIntake DispatchCommand Seen Nat.add_assoc
 attribute [local simp] RuleRunner.EligibilityVerdict.event StopCleanup.submit StopCleanup.answer
 
+@[local simp] private theorem pastEarly (n : Nat) : ¬ n + 17 < 15 := by omega
+@[local simp] private theorem pastSilence (n : Nat) : n + 17 ≠ 15 := by omega
+@[local simp] private theorem pastRetry (n : Nat) : n + 17 ≠ 16 := by omega
+
 local macro "samples " n:Lean.Parser.Tactic.elimTarget : tactic =>
   `(tactic| rcases $n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later <;> simp (disch := omega))
 
 set_option maxHeartbeats 1200000 in
 private theorem fits : FitsInputs run input := by
   unfold FitsInputs NativeInputsFit
-  refine ⟨⟨?_, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
+  refine ⟨⟨?_, ?_⟩,
+    ?_, ?_, ?_, ?_, ?_, ?_, ?_,
+    ?_, ?_, ?_, ?_, ?_, ?_, ?_,
     FairContinuation.sampleScriptDelivers (fun _ _ _ _ => rfl), FairContinuation.sampleScriptListed,
     FairContinuation.sampleScriptOrdered, rfl⟩
   · intro n e; samples n
@@ -160,7 +180,7 @@ theorem counterexample : Boots run ∧ CausalInputs run input ∧ Temporal run �
     have tagged : run.senderEvent n ≠ some (.receive req) := by samples n
     change (if run.senderEvent n = some (.receive req) then (run.sender (n + 1)).reply req else none) = _
     rw [ite_eq_right tagged]
-  obtain ⟨k, _, reply, seen, _⟩ := transport.2.2 15 req (.inr (.inl rfl)) (by intro h; cases h)
+  obtain ⟨k, _, reply, seen, _⟩ := transport.2.2 15 req (.inr (.inl rfl)) recorded
     (fun m _ => noneReceived m)
   rw [noneReceived] at seen
   cases seen
