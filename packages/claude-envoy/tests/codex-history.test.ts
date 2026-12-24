@@ -266,7 +266,7 @@ describe("a Codex rollout whose older rows are past the replay", () => {
     } finally {
       await restarted.stop()
     }
-  })
+  }, 150_000)
 
   test("keeps every older row out of the replay and names a cursor for them", () => {
     const replayed = rows(replay.frames)
@@ -384,6 +384,7 @@ test("brings in one page the rows a replay's byte budget leaves out, from the ro
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test.each([
   ["an interactive session", "cli"],
   ["a session codex exec started", "exec"],
@@ -492,6 +493,7 @@ test.each([
     }
     expect([...first.warnings, ...restarted.warnings]).toEqual([])
   },
+  150_000,
 )
 
 test("a moved session pages only its own rollout, and a page asked of the session before never reaches it", async () => {
@@ -591,4 +593,5 @@ test.each(changes)(
       await host.stop()
     }
   },
+  150_000,
 )

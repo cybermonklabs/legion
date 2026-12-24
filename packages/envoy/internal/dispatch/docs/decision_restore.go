@@ -20,14 +20,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// DecisionStepActor is the actor the decisions step's third phase writes as: the versions it
-// writes, their events, and the facts it appends.
-//
 // kept for one release: decisions-step
 var DecisionStepActor = model.Actor{Kind: "system", ID: "dispatch-decisions-step"}
 
-// DecisionIssue is what the third phase did for one issue, or, under a dry run, would have done.
-//
 // kept for one release: decisions-step
 type DecisionIssue struct {
 	Issue                                       string
@@ -42,10 +37,6 @@ type DecisionIssue struct {
 	Rebuilt                                     []RebuiltDocument
 }
 
-// RebuiltDocument is one document whose stored history a write of the third phase rebuilt past the
-// decode cap (rebuildUpload): its artifact id, what the rebuild removed (RebuildReport), the head
-// of its fresh history, and how many clients of the replaced history it retired.
-//
 // kept for one release: decisions-step
 type RebuiltDocument struct {
 	Artifact                         string
@@ -54,14 +45,6 @@ type RebuiltDocument struct {
 	ReplacedHistoryClients           int
 }
 
-// RestoredAsk is one ask block the restore wrote: its ask's id, "" for a block of the decisions
-// document no row names, its shape (graphcensus.RestoreReturns, RestoreMoves), the address of the
-// block it moved from where it moved (a block of the decisions document, which a moved_to tuple
-// now names), "" where it returns under the spec's own address, and the address of the block it
-// stands at now, with whether that block took a new id. Read is, for an ask of the main shape,
-// what the restore read of the version that left its block out of the spec (restoreReadNoPerson,
-// restoreReadNeverHeld, restoreReadNoAuthors), and "" for an ask the restore moves.
-//
 // kept for one release: decisions-step
 type RestoredAsk struct {
 	Ask, Shape, From, To, Read string
@@ -74,24 +57,12 @@ const (
 	restoreReadNoAuthors = "no_authors"
 )
 
-// DeclinedAsk is one answered ask the restore declined to write into its spec: its id, the person
-// who removed its block, and a version. For an ask of the main shape it is the person's version of
-// the spec that left the block out. For an ask the restore would move it is the person's version
-// of the decisions document that left the block out, 0 where the event that recorded the removal
-// names no version. For a deletion in the decisions document's room that no settlement had
-// versioned, it is the version of that document the pass wrote, which states the removal
-// (writeDecisionsDocument).
-//
 // kept for one release: decisions-step
 type DeclinedAsk struct {
 	Ask, Person string
 	Version     int
 }
 
-// DecisionSupersededApproval is an approval the phase superseded: the document's address, the
-// approval, and the asks the restore wrote whose versions superseded it, each as the ask's node
-// (dispatch://KEY/ask/<id>) and its block's address.
-//
 // kept for one release: decisions-step
 type DecisionSupersededApproval struct {
 	Document string
@@ -100,9 +71,6 @@ type DecisionSupersededApproval struct {
 	Nodes    []string
 }
 
-// CarriesVersionText is the carried version in the restore's report and log, or "null"
-// where the superseded approval is no carry.
-//
 // kept for one release: decisions-step
 func (approval *DecisionSupersededApproval) CarriesVersionText() string {
 	if approval.Approval.CarriesVersion == nil {
@@ -532,7 +500,7 @@ func (r *issueRestore) holdDecisionsRoomRemovals(ctx context.Context) error {
 	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
 		return err
 	}
-	authors, err := pendingRoomAuthors(ctx, r.tx, r.decisions.id, joinedLiveWrite(ctx, r.decisions.id))
+	authors, err := r.service.pendingRoomAuthors(ctx, r.tx, r.decisions.id, joinedLiveWrite(ctx, r.decisions.id))
 	if err != nil {
 		return err
 	}

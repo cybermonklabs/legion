@@ -36,7 +36,7 @@ def read_coverage(url, bearer, timeout):
                 except (ValueError, RecursionError):
                     body = {}
     except (ConnectionRefusedError, RemoteDisconnected, ConnectionResetError, TimeoutError) as error:
-        # The socket can already be listening while the build is still starting.
+
         return {"status": None, "error": type(error).__name__}
     if not isinstance(body, dict):
         body = {}

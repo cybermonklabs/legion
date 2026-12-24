@@ -1,12 +1,5 @@
 package delivery
 
-// The intake in a deployment that has never saved delivery settings. A pull request's head row is
-// what a `before_merge` check's results are compared with and what a check CI proves is read at
-// (api/results_ci.go, NewestPullRequestHead), and no part of the delivery timeline, so the intake
-// binds its durable and writes that row whatever the settings say; only the delivery timeline's
-// own work waits for the settings. Its first bind starts at the stream's next message, so a
-// deployment that turns the intake on does not replay the stream's whole retained history.
-
 import (
 	"context"
 	"fmt"
@@ -19,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// openedForKey is the `pull_request` envelope GitHub's `opened` makes for a pull request of
-// deliveryRepo whose branch is legion/<key> and whose body names the issue on a `Dispatch:` line,
-// at head sha: the shape a Legion implementer opens.
 func openedForKey(number int, key, sha string) map[string]string {
 	return map[string]string{
 		"kind": "pr", "action": "opened", "merged": "false", "repo": deliveryRepo,
@@ -33,7 +23,6 @@ func openedForKey(number int, key, sha string) map[string]string {
 	}
 }
 
-// headRows is how many pull_request_heads rows deliveryRepo's pull request number has.
 func headRows(t *testing.T, ctx context.Context, pool *store.Pool, number int) int {
 	t.Helper()
 	var rows int
@@ -44,14 +33,6 @@ func headRows(t *testing.T, ctx context.Context, pool *store.Pool, number int) i
 	return rows
 }
 
-// The reported case: a deployment with no delivery_settings row, and a pull request opened on a
-// repository Dispatch serves, its branch legion/<KEY> and its body `Dispatch: <KEY>`. The intake
-// binds its durable, writes the head row attributed to KEY, and the read `dispatch results` makes
-// (NewestPullRequestHead) finds that head, so a check CI proves is derived at it rather than read
-// as no_head. The branch names an issue held to the pull request's repository, so no commit
-// message is read and GitHub is asked nothing. A workflow run and a merge in the same deployment
-// are the delivery timeline's: the run is acknowledged and fetches nothing, and the merge writes
-// its head row and no delivery row.
 func TestAnIntakeWithNoDeliverySettingsRecordsAPullRequestsHead(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -106,13 +87,6 @@ func TestAnIntakeWithNoDeliverySettingsRecordsAPullRequestsHead(t *testing.T) {
 	}
 }
 
-// The first bind of a deployment that never had the durable starts at the stream's next message,
-// as an explicit start sequence: a pull request opened before the bind, which the stream still
-// holds, gets no head row from it. A take-over of that durable before it has acknowledged anything
-// replays none of it either, and a pull request opened after the take-over gets its row. The
-// take-over's start rules, row by row, are TestATakeOverStartsAtTheFloorRuleOrTheTip's, and the
-// tests beside it take a never-bound durable and one whose floor lies past the stream's end over on
-// a server (takeover_start_test.go).
 func TestAFirstBindStartsAtTheStreamsNextMessageAndATakeOverKeepsThatStart(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

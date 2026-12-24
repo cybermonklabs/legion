@@ -237,7 +237,8 @@ The run ends with `SMOKE ROLE TAKEOVER PASS:`, or with the rows that did not hol
 
 - **INFRA-2747**, one row — a session that holds a role restarts: its Oh My Pi process is
   killed, a new one starts under the same session id and is granted the role once the live
-  window passes, and within 90 seconds of that process's first registration
+  window passes, and within 10 seconds of that process's first registration (90 seconds under
+  `SMOKE_DROP_ROLE_FROM_COPY=1`, below)
   `GET /v1/roles/<role>` and `GET /v1/sessions?include=unresponsive` name the same holder, or
   both name none. The lookup reads the claim record and the listing the listener's copy of the
   role claims, so a copy that lost the claim shows as the holder listed with no role. The
@@ -296,7 +297,8 @@ asks the listener to take the role out of its copy of the role claims
 the listing once and requires that the drop took the role out of it, sends the process no
 heartbeat, and requires at the end that the process sent no registration and no claim, so
 nothing but the listener's own repair can put the role back in the copy. The comparison starts
-once the drop has answered and keeps the same window. Only a scratch build serves the route: a
+once the drop has answered and its window is 90 seconds: the listener reads the role claim bucket
+whole once a minute, and that read repairs the copy. Only a scratch build serves the route: a
 patch that adds it is applied to a `git archive` of the revision under `$TMPDIR`, built there with
 `go build ./cmd/listener`, and passed with `--listener-bin`. The patch is never committed. A
 listener that repairs its copy within the window passes the row; one that does not lists the

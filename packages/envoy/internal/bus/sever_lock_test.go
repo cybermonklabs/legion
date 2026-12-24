@@ -16,17 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Sever does not wait for the client's own lock. A caller can hold that lock while it waits for
-// nats.go's: ResendRefusedCore reads its connection's status under it, and Close closes the
-// connection under it. Connected does not: it is one atomic load (Client.ConnectedConn). A
-// Sever that took the client's lock to find the connection would wait behind such a caller for as
-// long as a write holds nats.go's lock, and once the link moves, the publish waiting behind the
-// write would go out before the sever. Two subtests: with no such caller (the control), and with a
-// ResendRefusedCore left waiting for nats.go's lock, which the row waits for until the client's
-// lock stays taken. Each requires that Sever returns while the write still holds the lock, and that
-// the publish that waited behind the write never reaches the server: once the client has a
-// connection of its own again, a second marker published and flushed on it is the first the
-// subscriber receives.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it reads back something the whole process shares, every goroutine's stack, which HoldStalledWrite reads to find its stalled write.
 func TestASeverDoesNotWaitForACallerHoldingTheClientsLock(t *testing.T) {
@@ -57,9 +47,6 @@ func TestASeverDoesNotWaitForACallerHoldingTheClientsLock(t *testing.T) {
 					_ = client.ResendRefusedCore()
 					close(read)
 				}()
-				// The read holds the client's lock while it waits for nats.go's. The row polls until
-				// the lock stays taken across three polls, which no caller that holds it only briefly
-				// does, so Sever runs once the read holds it.
 				taken := 0
 				testwait.UntilPolling(t, 5*time.Millisecond, "the read holding the client's lock (the last read is across how many polls in a row it was taken)", func() (int, bool) {
 					select {
@@ -81,8 +68,6 @@ func TestASeverDoesNotWaitForACallerHoldingTheClientsLock(t *testing.T) {
 				client.Sever()
 				close(severed)
 			}()
-			// A Sever that waits for the client's lock waits until the write is thawed, which only
-			// the test's end does (HoldStalledWrite's cleanup), so the wait names it.
 			testwait.Receive(t, "Sever to return while the write holds nats.go's lock", severed)
 			thaw()
 			testwait.Until(t, "the client's connection of its own after the sever", func() (bool, bool) {
@@ -103,12 +88,6 @@ func TestASeverDoesNotWaitForACallerHoldingTheClientsLock(t *testing.T) {
 	}
 }
 
-// A socket nats.go drops without closing it -- as it drops the socket of a reconnect whose
-// handshake failed, which a refused credential makes on every attempt -- is not kept open by the
-// bus's dialer: the garbage collector's finalizer closes it, and its peer reads the end of the
-// stream. A dialer that kept every socket until nats.go closed it kept these for the life of the
-// process, one descriptor per refused attempt.
-//
 //nolint:paralleltest // it runs the whole process's garbage collector in a loop (runtime.GC) until the finalizers of its dropped sockets have closed them.
 func TestASeverableDialerKeepsNoSocketItsConnectionDropped(t *testing.T) {
 	listener, err := testport.ListenLoopback()
@@ -163,7 +142,5 @@ func TestASeverableDialerKeepsNoSocketItsConnectionDropped(t *testing.T) {
 		}
 		return ended, all
 	})
-	// The connection keeps its dialer for its whole life (nats.Options.CustomDialer), so the row
-	// keeps it too: a dialer the collector frees takes everything it holds with it.
 	runtime.KeepAlive(dialer)
 }

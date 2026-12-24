@@ -5,12 +5,8 @@ import (
 	"time"
 )
 
-// foldDays are the two UTC days the hand-built parts below are of.
 var foldDays = []time.Time{time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), time.Date(2026, 10, 2, 0, 0, 0, 0, time.UTC)}
 
-// minutesParts are two days' minutes, the first day's few and short and the second's many and
-// long, so the quantile of their union and the mean of their two daily quantiles part ways: the
-// union [1 2 3 10 20 30 40 100] has median 15 and p90 58, where the days' medians are 2 and 30.
 func minutesParts(counts ...map[string]float64) []DayPart {
 	count := func(day int) map[string]float64 {
 		if day < len(counts) {
@@ -24,8 +20,6 @@ func minutesParts(counts ...map[string]float64) []DayPart {
 	}
 }
 
-// TestAQuantileFoldsTheMergeOfTheDaysSamples: FoldLeadTime, FoldTimeToRestore and FoldTiming read
-// the quantile of every sample of the parts, not the mean of each day's quantile.
 func TestAQuantileFoldsTheMergeOfTheDaysSamples(t *testing.T) {
 	parts := minutesParts(
 		map[string]float64{CountSuccess: 3, CountFailure: 0, CountCancelled: 1},
@@ -44,12 +38,7 @@ func TestAQuantileFoldsTheMergeOfTheDaysSamples(t *testing.T) {
 		*lead.MedianMinutes, *lead.P90Minutes, meanOfDailyMedians)
 }
 
-// TestAShareFoldsTheSummedNumeratorOverTheSummedDenominator: FoldDeployRunSuccess,
-// FoldReworkShare and FoldChangeFailureRate read Σnum/Σden over the parts, not the mean of each
-// day's share; a count beside a share is summed.
 func TestAShareFoldsTheSummedNumeratorOverTheSummedDenominator(t *testing.T) {
-	// One run of one concluded on the first day, one of nine on the second: 2/10 in all, where the
-	// days' shares, 1 and 1/9, average 5/9.
 	share := func(series string, counts ...map[string]float64) []DayPart {
 		first, second := map[string]float64(nil), map[string]float64(nil)
 		if len(counts) == 2 {
@@ -86,8 +75,6 @@ func TestAShareFoldsTheSummedNumeratorOverTheSummedDenominator(t *testing.T) {
 	t.Logf("summed share %v; the mean of the two daily shares would read %v", *success.Rate, meanOfDailyShares)
 }
 
-// TestACountFoldsTheSumOfTheDays: FoldDeployFrequency adds the days' deploys and the deploys that
-// shipped a pull request, and divides each by the window's days.
 func TestACountFoldsTheSumOfTheDays(t *testing.T) {
 	parts := []DayPart{
 		CountPart(foldDays[0], SeriesDeploys, 3, map[string]float64{CountWithPRs: 1}),
@@ -99,11 +86,6 @@ func TestACountFoldsTheSumOfTheDays(t *testing.T) {
 	}
 }
 
-// TestNoPartsReadNoValueAndAZeroPartReadsZero: a fold of no part of its series reads no value,
-// never 0, whether the set is empty or holds only another series' parts; a zero part, a day built
-// with no rows, reads zero counts, and a share over its zero denominator still reads no value. The
-// change failure rate is the exception: it reads every count and every rate 0 for no part and for
-// a zero part alike, as the Delivery page has always read it with no failure source.
 func TestNoPartsReadNoValueAndAZeroPartReadsZero(t *testing.T) {
 	window := Window{From: foldDays[0], To: foldDays[0].Add(day)}
 	other := []DayPart{CountPart(foldDays[0], "elsewhere", 4, nil), RatioPart(foldDays[0], "elsewhere", 1, 2, nil)}

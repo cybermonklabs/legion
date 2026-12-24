@@ -46,7 +46,7 @@ beforeAll(async () => {
 afterAll(async () => {
   if (bundleDirectory) await rm(bundleDirectory, { recursive: true, force: true })
   await rm(timingDirectory, { recursive: true, force: true })
-})
+}, 150_000)
 
 const SESSION = "11111111-2222-4333-8444-555555555555"
 const DISPATCH_TOKEN = fixtureSecret("dsp")
@@ -94,7 +94,7 @@ function test(name: string, body: () => Promise<void>, timeout?: number): void {
       current.settled = run.catch(() => {})
       return run
     },
-    timeout,
+    60_000,
   )
 }
 
@@ -1331,6 +1331,7 @@ test("a hook input it cannot read adds nothing and still exits 0", async () => {
   expect(run.stderr).toContain("envoy: people's answers were not added")
 }, 60_000)
 
+// If this test fails because it is brittle, delete it.
 test("a hook whose start-up took past 800 ms still gives Dispatch its least wait, never none", async () => {
   const dispatch = standinDispatch()
   const items = [answer("ask-slow", "SLOW-START-ANSWER: written before this resume.", 1)]

@@ -17,30 +17,21 @@ import {
   titleOf,
 } from "./reference-titles";
 
-/** One candidate in the document. Kept as an undrawn inline decoration so mapping carries its
- *  range through an edit outside its text block. */
 interface CandidateSpec {
   readonly key: string;
-  /** Whether the candidate is a mention, which `EditorReferences.mentions` answers. */
   readonly mention: boolean;
-  /** The marks its title is drawn inside: those of its first character. */
   readonly marks: readonly Mark[];
 }
 
-/** What the host answered for the document's candidates: `EditorReferences` without its reader. */
 type ReferenceAnswers = Pick<EditorReferences, "mentions" | "targets">;
 
 const NO_ANSWERS: ReferenceAnswers = { mentions: new Map(), targets: new Map() };
 
 interface ReferenceDecorations {
-  /** What the host last set, or `null` while it has set nothing. */
   readonly references: EditorReferences | null;
   readonly candidates: DecorationSet;
-  /** The distinct references `candidates` name, sorted as `EditorReferences.onKeys` reports them;
-   *  the same array while that set is unchanged. */
   readonly keys: readonly OfferedReference[];
   readonly focused: boolean;
-  /** The ranges (`from:to`) of the resolved candidates the selection touches, joined by spaces. */
   readonly revealed: string;
   readonly decorations: DecorationSet;
 }
@@ -51,8 +42,6 @@ type ReferenceChange =
 
 const referencesKey = new PluginKey<ReferenceDecorations>("dispatch-reference-decorations");
 
-/** The candidates of one text block whose content starts at `start` (`textblockCandidates`), as
- *  undrawn inline decorations of the document. */
 function blockCandidates(
   block: ProseMirrorNode,
   start: number,
@@ -66,7 +55,6 @@ function blockCandidates(
   );
 }
 
-/** Every candidate in the text blocks `from` to `to` touches, code blocks excepted. */
 function candidatesBetween(
   doc: ProseMirrorNode,
   from: number,
@@ -115,14 +103,6 @@ function candidateKeys(
   return same ? previous : keys;
 }
 
-/** The candidates after `transaction`: the previous ones mapped past the part of the document it
- *  changed, with each text block that part touches read again. The part is where the document
- *  before and the document after differ, not the range each step names: y-prosemirror applies a
- *  peer's change as one step that replaces the whole document (its sync plugin's
- *  `_typeChanged`), built from the nodes it keeps for each block the peer left alone, so that
- *  step's range is every block, and mapping through it drops every candidate. The comparison
- *  steps over each node the two documents share without reading it and stops in the block the
- *  peer typed in; it finds the part any other kind of step changed as well. */
 function nextCandidates(
   candidates: DecorationSet,
   transaction: Transaction,
@@ -132,12 +112,7 @@ function nextCandidates(
   const diff = fragmentDiff(before.content, doc.content);
   if (diff === null) return candidates;
   const { start, endA, endB } = diff;
-  // The one replacement the comparison found, so every candidate outside it keeps its place.
   const next = candidates.map(new Mapping([new StepMap([start, endA - start, endB - start])]), doc);
-  // The text blocks the changed part overlaps, read again as one run from the first one's start
-  // to the last one's end. A block the change split is read whole, as the part runs from one of
-  // its halves into the other, and so is a block it joined, which holds the whole part. A part
-  // that overlaps no text block, as a whole block deleted, leaves mapping to carry every candidate.
   let from = -1;
   let to = -1;
   doc.nodesBetween(start, endB, (node, pos) => {
@@ -150,9 +125,6 @@ function nextCandidates(
   return next.remove(next.find(from, to)).add(doc, candidatesBetween(doc, from, to, references));
 }
 
-/** The ranges each resolved candidate's title stands for that the selection touches (a caret
- *  inside or at either end, or a range overlapping one), while the editor has focus; empty
- *  otherwise. */
 function revealedRanges(
   state: EditorState,
   candidates: DecorationSet,
@@ -174,9 +146,6 @@ function revealedRanges(
   return ranges.sort().join(" ");
 }
 
-/** The title drawn over a resolved candidate (`drawReferenceTitle`), which a press neither moves
- *  the caret with nor focuses the editor by, so the title stays drawn until the click lands and
- *  the host follows it. */
 function titleWidget(
   target: ReferenceTarget,
   statusMark: EditorReferences["statusMark"]
@@ -209,7 +178,6 @@ function drawnDecorations(
       Decoration.inline(candidate.from, to, { class: REFERENCE_TEXT_CLASS }),
       Decoration.widget(candidate.from, titleWidget(target, references.statusMark), {
         ignoreSelection: true,
-        // Widgets with the same key are interchangeable, so ProseMirror keeps the drawn one.
         key: JSON.stringify([target, spec.marks]),
         marks: spec.marks,
         side: 1,
@@ -243,8 +211,6 @@ function sameTargets(
   return true;
 }
 
-/** Whether two sets of references say the same thing, so a host that hands over a fresh value on
- *  every render of its own redraws nothing. */
 function sameReferences(left: EditorReferences, right: EditorReferences): boolean {
   return (
     left.scan === right.scan &&
@@ -260,19 +226,6 @@ function dispatchReferenceChange(view: EditorView, change: ReferenceChange): voi
   view.dispatch(view.state.tr.setMeta(referencesKey, change).setMeta("addToHistory", false));
 }
 
-/**
- * The editor's reference titles, drawn without a change to the stored text. The host's reader
- * reads each text block (code blocks, code spans and a link's own text left out) and says what
- * each candidate's key resolves to, and what each mention draws; both reach the plugin through
- * `setReferences`, as a host's change marks reach `./editor-change-decorations.ts`, because a
- * host class written on editor DOM is read back as an edit. A resolved candidate is drawn as its
- * target's title, after the host's mark of the status the target names, a link carrying
- * `data-dispatch-href` (words and no link for a target that opens no page), with its stored text
- * hidden; while the focused editor's selection touches it,
- * the stored text shows instead, so an author edits what is stored. An edit, the author's or a
- * peer's, re-reads the text blocks from the first place it touched to the last; mapping carries
- * the other candidates.
- */
 export const referenceDecorationsPlugin = $prose(
   () =>
     new Plugin<ReferenceDecorations>({
@@ -345,12 +298,7 @@ export const referenceDecorationsPlugin = $prose(
     })
 );
 
-/** Draws the references `references` resolves over the document, in place of whatever was drawn
- *  before; `null` draws none. A value saying what the current one says changes nothing. */
 export function setReferences(view: EditorView, references: EditorReferences | null): void {
-  // A host writes its references from an effect, and an effect of a child runs after the effect
-  // of the parent that tore this editor down, so the write can arrive here after the view is
-  // gone; `dispatchReferenceChange` reads the same flag.
   if (view.isDestroyed) return;
   const current = referencesKey.getState(view.state);
   if (current === undefined || current.references === references) return;
@@ -361,15 +309,6 @@ export function setReferences(view: EditorView, references: EditorReferences | n
   ) {
     return;
   }
-  // The host's answer for a title arrives whenever its read does, which can be after a key moved
-  // the caret and before ProseMirror read the move, and the redraw of the titles has ProseMirror
-  // write the selection it holds over the page's. So ProseMirror reads the page first, where
-  // `canReadTheCaret` says it may, and the redraw writes the caret the page already shows. The read
-  // is here and not in `dispatchReferenceChange`, which the plugin's own `focus` and `blur` DOM
-  // handlers call too: prosemirror-view runs a plugin's `handleDOMEvents` before its own focus
-  // handler sets `view.input.lastFocus`, which `DOMObserver.flush` reads to tell the browser's
-  // reset of the caret to the document's start on a focus from the reader's own caret, so a read in
-  // the plugin's `focus` handler could take that reset as the reader's caret.
   if (canReadTheCaret(view)) readThePage(view);
   dispatchReferenceChange(view, { kind: "references", references });
 }

@@ -69,6 +69,7 @@ describe.skipIf(!envoyStackEnabled)("a NATS connection whose path freezes", () =
       unackedBytes: 32 * 1024 * 1024,
     },
   ]) {
+    // If this test fails because it is brittle, delete it.
     test(row, async () => {
       const envoy = stack;
       if (envoy === undefined) throw new Error("the Envoy stack did not start");

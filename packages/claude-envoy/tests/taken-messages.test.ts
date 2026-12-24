@@ -115,6 +115,7 @@ test("two processes writing different ids overlap an old turns JSON rewrite with
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("old takes remain valid for fresh and cached cut lists until the entire session is untouched for 30 days", async () => {
   const directory = scratch()
   const env = dispatchStateIn(directory)

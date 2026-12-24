@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/answerswindow"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
@@ -69,20 +70,18 @@ const pairScale = 0.0025
 const oldSchemaScale = 0.001
 
 const dropBeforeSearchTable = `
-	drop function search_items_bm25_config cascade;
+	drop table search_items_bm25_terms, search_items_bm25_terms_fill;
+	drop function search_items_bm25_terms_write, search_items_bm25_terms_of, search_items_bm25_min_bytes,
+	              search_items_bm25_fieldnorm, search_items_bm25_fingerprint, search_items_bm25_config cascade;
 	drop function search_items_queue_by_id, issues_search_items_queue, messages_search_items_queue,
 	              document_search_items_queue cascade;
 	drop table search_items_queue, search_items, search_items_fill`
 
-// TestSeedAtASmallScale seeds two fresh databases and holds the pair, and then one of them, to
-// everything the seed promises. Both runs are in one test so that the pair is seeded once: a test
-// of its own for each check would seed a database to read one data set each time. The two seeds
-// run at once, in this process (seedAtOnce), and so do the reads of the two databases that the pair
-// is compared on (readBothAtOnce). The first seed is held to its census at 0.01
-// (assertSeedKeepsItsShapes), so a smaller data set keeps every table, graph arm, size band and
-// anchor shape of that census; what else its subtests need of the data set, pairScale says.
+// TestSeedAtASmallScale owns both databases until the checks finish, so the
+// seeds and the document service's cleanup do not share time with other tests
+// in this shard. The pair is seeded concurrently and compared before either
+// database is changed.
 func TestSeedAtASmallScale(t *testing.T) {
-	t.Parallel()
 	first, second := storetest.Open(t), storetest.Open(t)
 	runs := seedAtOnce(t, pairScale, first, second)
 	firstRun := runs[0]
@@ -93,6 +92,9 @@ func TestSeedAtASmallScale(t *testing.T) {
 	t.Run("two runs at one scale write the same rows", func(t *testing.T) {
 		assertSameRowCounts(t, first, second)
 		assertSameChecksums(t, first, second)
+	})
+	decisionsOK := t.Run("the first decisions-step tick leaves every seeded ask as the seed wrote it", func(t *testing.T) {
+		assertTheFirstDecisionsStepTickLeavesEverySeededAskAsTheSeedWroteIt(t, second)
 	})
 	t.Run("the plan counts every kind the seed writes", func(t *testing.T) {
 		assertPlanCountsEveryKindTheSeedWrites(t, first, pairScale)
@@ -139,6 +141,9 @@ func TestSeedAtASmallScale(t *testing.T) {
 		leaveAsksUnmarked(t, first)
 		assertEveryGraphArmHoldsRows(t, first)
 	})
+	t.Run("every dependency edge is stored with the plan's kind", func(t *testing.T) {
+		assertDependencyEdgesCarryThePlansKinds(t, first, firstRun)
+	})
 	t.Run("the store census reads no difference and every comment its author", func(t *testing.T) {
 		assertStoreCensusAgrees(t, first)
 	})
@@ -181,9 +186,7 @@ func TestSeedAtASmallScale(t *testing.T) {
 	t.Run("the keyword fill reads the seeded log to its newest event", func(t *testing.T) {
 		assertKeywordFillReadsTheLog(t, first)
 	})
-	if !t.Run("the first decisions-step tick leaves every seeded ask as the seed wrote it", func(t *testing.T) {
-		assertTheFirstDecisionsStepTickLeavesEverySeededAskAsTheSeedWroteIt(t, second)
-	}) {
+	if !decisionsOK {
 		t.Fatal("the decisions step's first tick failed on the second database, and its restore may have written there, so the checks that read that database after it do not run")
 	}
 	t.Run("the settle step refuses an issue whose asks the repair would withdraw or restore", func(t *testing.T) {
@@ -455,15 +458,25 @@ func TestSeedBuildsTermStatisticsOnMainsSchema(t *testing.T) {
 	}
 }
 
+// TestSeedCommentsOnTheSchemaBeforeAnswers seeds a database whose comments carry no answers
+// column, the schema 20261105014808's rollback leaves. That rollback restates graph_edges with
+// seven columns, which `create or replace view` cannot do over the eighth, dependency_kind, that
+// 20261222162113 adds, so that later migration's rollback runs first and gives the view its seven
+// columns back.
 func TestSeedCommentsOnTheSchemaBeforeAnswers(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	rollback, err := os.ReadFile("../../internal/dispatch/store/migrations/20261105014808_comments_answers.down.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := database.Pool.Exec(context.Background(), string(rollback)); err != nil {
-		t.Fatalf("restore the schema before comment answers: %v", err)
+	for _, rollback := range []string{
+		"20261222162113_component_depends_kind.down.sql",
+		"20261105014808_comments_answers.down.sql",
+	} {
+		text, err := os.ReadFile("../../internal/dispatch/store/migrations/" + rollback)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := database.Pool.Exec(context.Background(), string(text)); err != nil {
+			t.Fatalf("restore the schema before comment answers, %s: %v", rollback, err)
+		}
 	}
 	seedAtOnce(t, oldSchemaScale, database)
 	var replies int
@@ -472,6 +485,89 @@ func TestSeedCommentsOnTheSchemaBeforeAnswers(t *testing.T) {
 	}
 	if replies == 0 {
 		t.Fatal("the old schema holds no comment replies")
+	}
+}
+
+// TestSeedOnTheSchemaBeforeDependencyKinds seeds a database whose component_depends has no kind
+// column, the schema of a release before 20261222162113, which the measurement protocol seeds
+// with --no-migrate (Seed): the writer asks the catalogue for the column
+// (seedRun.hasColumn), writes each edge with its three columns, and the seed runs to its
+// end. As TestSeedCommentsOnTheSchemaBeforeAnswers does, the test runs that migration's rollback
+// on a database migrated to the head, since a test process has no checkout of that release to
+// migrate from.
+func TestSeedOnTheSchemaBeforeDependencyKinds(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	rollback, err := os.ReadFile("../../internal/dispatch/store/migrations/20261222162113_component_depends_kind.down.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, string(rollback)); err != nil {
+		t.Fatalf("restore the schema before dependency kinds: %v", err)
+	}
+	run := seedAtOnce(t, oldSchemaScale, database)[0]
+	kinds, err := run.hasColumn(ctx, "component_depends", "kind")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kinds {
+		t.Fatal("component_depends carries kind after the rollback, so this seed ran on the head's schema")
+	}
+	if got, want := storedEdges(t, database, false), plannedEdges(run.plan, false); !slices.Equal(got, want) {
+		t.Fatalf("component_depends holds %v\nthe plan's edges are %v", got, want)
+	}
+}
+
+func plannedEdges(plan *seedPlan, withKind bool) []string {
+	var edges []string
+	for _, component := range plan.components {
+		if component.Depends.ID == "" {
+			continue
+		}
+		edge := plan.projects[component.Project].Key + "/" + component.ID + "->" + component.Depends.ID
+		if withKind {
+			edge += " " + string(component.Depends.Kind)
+		}
+		edges = append(edges, edge)
+	}
+	slices.Sort(edges)
+	return edges
+}
+
+func storedEdges(t *testing.T, database *store.Store, withKind bool) []string {
+	t.Helper()
+	kind := ""
+	if withKind {
+		kind = ` || ' ' || coalesce(kind, 'null')`
+	}
+	rows, err := database.Pool.Query(context.Background(),
+		`select project_key || '/' || from_id || '->' || to_id`+kind+` from component_depends`)
+	if err != nil {
+		t.Fatalf("read component_depends: %v", err)
+	}
+	edges, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read component_depends: %v", err)
+	}
+	slices.Sort(edges)
+	return edges
+}
+
+func assertDependencyEdgesCarryThePlansKinds(t *testing.T, database *store.Store, run *seedRun) {
+	t.Helper()
+	want := plannedEdges(run.plan, true)
+	if got := storedEdges(t, database, true); !slices.Equal(got, want) {
+		t.Fatalf("component_depends holds %v\nthe plan's edges are %v", got, want)
+	}
+	planned := map[notes.DependencyKind]int{}
+	for _, component := range run.plan.components {
+		if component.Depends.ID != "" {
+			planned[component.Depends.Kind]++
+		}
+	}
+	if planned[notes.Build] == 0 || planned[notes.Runtime] == 0 {
+		t.Fatalf("the plan's edges are %d build and %d runtime, want at least one of each", planned[notes.Build], planned[notes.Runtime])
 	}
 }
 
@@ -1705,7 +1801,7 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 	ctx := context.Background()
 	arms := graphEdgeArms(t, database)
 	if len(arms) != graphArmCount {
-		t.Fatalf("graph_edges has %d arms, not the %d 20261218043224, the last migration to restate it, states; read the view and update the test",
+		t.Fatalf("graph_edges has %d arms, not the %d 20261222162113, the last migration to restate it, states; read the view and update the test",
 			len(arms), graphArmCount)
 	}
 	pairs := map[[2]string]bool{}

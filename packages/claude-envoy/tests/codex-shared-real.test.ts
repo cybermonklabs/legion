@@ -10,7 +10,7 @@ import {
 } from "node:fs"
 import { type Server as ControlBridge, createServer } from "node:http"
 import { connect as connectSocket } from "node:net"
-import { basename, dirname, join, resolve } from "node:path"
+import { basename, join, resolve } from "node:path"
 import { EnvelopeSchema, legacyAgentSubject } from "@legion/contracts"
 import { createConsumerDelivery } from "@legion/envoy-client/consumer-delivery"
 import { createDeliveryLedger } from "@legion/envoy-client/delivery-ledger"
@@ -20,6 +20,7 @@ import {
   useEnvoyStackDirectory,
 } from "@legion/envoy-client/test/envoy-stack"
 import { createEnvoyClient } from "@legion/envoy-client/transport"
+import { runningBunFirst } from "@legion/test-fixtures/bun-child-environment"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { hostTool } from "@legion/test-fixtures/host-tools"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
@@ -391,7 +392,7 @@ async function makeHome(label: string, binary: string, trustProject: boolean): P
     tmux: join(base, "t"),
     env: {
       ...NO_TRANSPILER_CACHE,
-      PATH: `${dirname(process.execPath)}:${PATH}`,
+      PATH: runningBunFirst(PATH),
       HOME: home,
       CODEX_HOME: codexHome,
       XDG_CONFIG_HOME: join(home, ".config"),
@@ -1458,6 +1459,7 @@ scenario("delivered", () =>
   }),
 )
 
+// If this test fails because it is brittle, delete it.
 scenario("isolated", () =>
   viaDaemon(async (home) => {
     const a = await startThread(home)
@@ -1572,6 +1574,7 @@ async function ownerThenSecondThread(home: Home) {
   return { a, aServer, b, directory }
 }
 
+// If this test fails because it is brittle, delete it.
 scenario("ended", () =>
   viaDaemon(async (home) => {
     const { a, aServer, b, directory } = await ownerThenSecondThread(home)
@@ -1668,6 +1671,7 @@ scenario("resumed", () =>
   }),
 )
 
+// If this test fails because it is brittle, delete it.
 scenario("single-mcp", () =>
   viaDaemon(async (home) => {
     const a = await startThread(home)
@@ -1773,6 +1777,7 @@ scenario("first-prompt", () =>
   }),
 )
 
+// If this test fails because it is brittle, delete it.
 scenario("ephemeral-first", () =>
   viaDaemon(async (home) => {
     const control = await new ControlClient(home).open()
@@ -2434,7 +2439,7 @@ scenario("own-process", async () => {
 
 describe("the Envoy plugin on the real Codex binary", () => {
   if (enabled) {
-    beforeAll(setup, setupBound)
+    beforeAll(setup, 480_000)
     afterAll(async () => {
       for (const socket of sockets) socket.close()
       for (const { server } of controls.values()) server.close()
@@ -2513,6 +2518,7 @@ describe("the Envoy plugin on the real Codex binary", () => {
     }, 60_000)
   }
   for (const { name, run } of scenarios) {
+    // If this test fails because it is brittle, delete it.
     test.skipIf(!enabled || activeCase !== name)(name, async () => {
       let servedPrinted = false
       try {

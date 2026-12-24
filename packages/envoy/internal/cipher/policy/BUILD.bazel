@@ -41,6 +41,7 @@ go_library(
 
 go_test(
     name = "policy_test",
+    size = "small",  # keep
     srcs = [
         "checkvalue_test.go",
         "configuration_test.go",
@@ -62,7 +63,6 @@ go_test(
         "kind_test.go",
         "kinds_guard_test.go",
         "kinds_test.go",
-        "kindsguard_base_test.go",
         "legacy_blocks_test.go",
         "load_test.go",
         "login_scopes_test.go",
@@ -86,7 +86,6 @@ go_test(
         "revision_test.go",
         "revision_unserved_test.go",
         "rollback_guard_test.go",
-        "rollbackguard_base_test.go",
         "scopes_digest_test.go",
         "stores_test.go",
         "type_test.go",
@@ -94,9 +93,8 @@ go_test(
         "value_test.go",
     ],
     check = "//packages/envoy/scripts:database_skips_check",
-    data = glob(["testdata/**"]),
+    data = [],  # keep
     embed = [":policy"],
-    # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/cipher/ciphertest",

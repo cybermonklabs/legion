@@ -33,8 +33,8 @@ type stoppingStagingStore struct {
 	stop *stagingStop
 }
 
-func (s *stoppingStagingStore) StartStaging(ctx context.Context, st mergebot.Staging) (bool, error) {
-	ok, err := s.StagingStore.StartStaging(ctx, st)
+func (s *stoppingStagingStore) StartStaging(ctx context.Context, st mergebot.Staging, drops []mergebot.StagingDrop) (bool, error) {
+	ok, err := s.StagingStore.StartStaging(ctx, st, drops)
 	if err == nil && ok {
 		err = s.stop.check("after_start")
 	}
@@ -198,7 +198,7 @@ func TestMergeBotStagingHalfKeepsOnlyCurrentReadyHeads(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newStagingRig(t)
 			split := mergebot.Staging{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), Group: r.group.ID, BaseSHA: "older", Members: r.group.Members}
-			if ok, err := r.s.StartStaging(t.Context(), split); err != nil || !ok {
+			if ok, err := r.s.StartStaging(t.Context(), split, nil); err != nil || !ok {
 				t.Fatal(ok, err)
 			}
 			if ok, err := r.s.EndStaging(t.Context(), stagingRepo, split.ID, 0, 0, mergebot.StagingSplits, nil, [][]int{{1, 2}, {3, 4}}, mergebot.ModeLand); err != nil || !ok {
@@ -284,7 +284,7 @@ func TestMergeBotStagingTwoOverlappingPodsEndOnce(t *testing.T) {
 func seedStagingSplit(t *testing.T, r *stagingRig, halves [][]int) mergebot.Staging {
 	t.Helper()
 	s := mergebot.Staging{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), Group: r.group.ID, BaseSHA: "old-base", Members: r.group.Members}
-	if ok, err := r.s.StartStaging(t.Context(), s); !ok || err != nil {
+	if ok, err := r.s.StartStaging(t.Context(), s, nil); !ok || err != nil {
 		t.Fatal(ok, err)
 	}
 	if ok, err := r.s.EndStaging(t.Context(), s.Repo, s.ID, 0, 0, mergebot.StagingSplits, nil, halves, mergebot.ModeLand); !ok || err != nil {

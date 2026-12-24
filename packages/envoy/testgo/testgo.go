@@ -13,6 +13,7 @@ package testgo
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -32,7 +33,6 @@ func Output(cmd *exec.Cmd) ([]byte, error) {
 		return nil, errors.New("testgo.Output: cmd.Stderr is set, and Output writes standard error to this process's itself")
 	}
 	var stdout bytes.Buffer
-	// Both of go's streams, which exec copies on two goroutines.
 	output := &lockedBuffer{}
 	cmd.Stdout, cmd.Stderr = io.MultiWriter(&stdout, output), io.MultiWriter(os.Stderr, output)
 	if err := cmd.Run(); err != nil {
@@ -41,7 +41,21 @@ func Output(cmd *exec.Cmd) ([]byte, error) {
 	return stdout.Bytes(), nil
 }
 
-// lockedBuffer is a bytes.Buffer that two goroutines write at once.
+// OutputWithin runs cmd, a go command exec.CommandContext made with ctx, as Output does, and
+// reports whether ctx had ended once go exited. A run that ctx ended always has an error for the
+// caller's message to carry: go's own, or, where go exited 0 as ctx ended, one that names the
+// command and carries its standard output.
+func OutputWithin(ctx context.Context, cmd *exec.Cmd) (out []byte, ended bool, err error) {
+	out, err = Output(cmd)
+	if ctx.Err() == nil {
+		return out, false, err
+	}
+	if err == nil {
+		err = fmt.Errorf("%s exited 0; its standard output:\n%s", cmd, out)
+	}
+	return out, true, err
+}
+
 type lockedBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer

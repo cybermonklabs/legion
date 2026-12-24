@@ -1,0 +1,5 @@
+["TestProductionPushAndDispatchOverlap"]	300
+["TestProductionSlotCoversAllPublishersBeforeAnyBuild"]	300
+["TestRealLatestGuardRejectsLateOlderAndDivergentImages"]	300
+["TestRealOffMainCandidateReceiverHasNoProductionSlot"]	300
+["TestTakenTagRefusalAndFreshVersionUseGitState"]	300

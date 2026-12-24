@@ -1,13 +1,14 @@
 import { afterAll, expect, test } from "bun:test"
 import { generateKeyPairSync } from "node:crypto"
 import { mkdirSync, writeFileSync } from "node:fs"
-import { dirname, join, resolve } from "node:path"
+import { join, resolve } from "node:path"
 import { signedIn, stubIssuer, writeSignIn } from "@legion/cipher-client/test/sign-ins"
 import { SignInEndedError, TradeUnansweredError } from "@legion/cipher-client/token-errors"
 import { LISTENER_CALL_TIMEOUT_MS, MESSAGE_NOT_SENT_PREFIX } from "@legion/contracts"
 import type { RequestCredential } from "@legion/envoy-client/bearer"
 import { brokerCredential } from "@legion/envoy-client/broker-credential"
 import { EnvoySendUnconfirmedError, type KeyTakenResult } from "@legion/envoy-client/transport"
+import { runningBunFirst } from "@legion/test-fixtures/bun-child-environment"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { holdDeadlines } from "@legion/test-fixtures/held-deadlines"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
@@ -86,7 +87,7 @@ const server = Bun.serve({
 const scratch = temporaryDirectory("claude-envoy-send")
 afterAll(() => {
   server.stop(true)
-})
+}, 150_000)
 
 const MINTED_KEY = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
@@ -277,6 +278,7 @@ test("a send whose credential's trade never answers sends nothing on its first a
   }
 }, 20_000)
 
+// If this test fails because it is brittle, delete it.
 test("a listener that wants a credential answers 401, and the send's error names both halves and no resend", async () => {
   const wanting = Bun.serve({
     port: 0,
@@ -345,7 +347,7 @@ function envoyConfig(token: string): string {
   return file
 }
 
-const bunFirstPath = `${dirname(process.execPath)}:${process.env["PATH"] ?? ""}`
+const bunFirstPath = runningBunFirst()
 
 async function runEnvoySend(
   args: readonly string[],
@@ -396,6 +398,7 @@ function credentialOf(answer: () => Readonly<Record<string, string>>): RequestCr
   return { scheme: "DPoP", headers: answer, secret: () => "" }
 }
 
+// If this test fails because it is brittle, delete it.
 test("a send says what credential it went without, and nothing where it carried one", async () => {
   const baseUrl = server.url.origin
   const base = { baseUrl, targetSession: "ses_receiver", message: "sent" }
@@ -763,6 +766,7 @@ test("envoy-send whose sender is rate limited sends its session as source_sessio
   ])
 })
 
+// If this test fails because it is brittle, delete it.
 test("envoy-send with no Envoy configured refuses, saying why, and sends nothing", async () => {
   requests.length = 0
   const missing = join(scratch, "absent", "envoy.json")

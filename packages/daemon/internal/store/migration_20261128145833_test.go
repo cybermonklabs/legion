@@ -13,24 +13,16 @@ import (
 )
 
 const (
-	// planStepAgentVersion is the version of the migration this file tests, so the test can
-	// migrate through everything before it whatever lands beside it.
 	planStepAgentVersion = 20261128145833
-	// planStepAgentRelease names the release whose way back that migration's header carries, as
-	// a failure to read the block names it.
 	planStepAgentRelease = "the release that names each step's agent"
 )
 
-// planStepAgents is each plan_steps row of the store, as `<issue> <generation>/<task>/<position>
-// <agent>`, ordered by those four: what the migration names, and what the way back drops.
 func planStepAgents(t *testing.T, store *Store) []string {
 	t.Helper()
 	return rowsAsText(t, store, `select issue || ' ' || generation || '/' || task || '/' || position || ' ' || agent
 		from plan_steps order by issue, generation, task, position`)
 }
 
-// seedPlanSteps writes the plan of issue at generation, one task `a`, with steps, each a role and
-// its agent key: the rows a plan_steps read finds, without the name of any agent.
 func seedPlanSteps(t *testing.T, store *Store, issue string, generation int, steps ...[2]string) {
 	t.Helper()
 	ctx := context.Background()
@@ -50,17 +42,6 @@ func seedPlanSteps(t *testing.T, store *Store, issue string, generation int, ste
 	}
 }
 
-// 20261128145833 adds the name of each step's agent (record.PlanStep.Agent) and names every row
-// it finds: for the rows here, the names record.NameAgents gives the two versions in turn, a case
-// where the two agree (the migration's header says where they differ). A step with no key is
-// named for its role, which named its agent in the release before. A step of the key owner has no
-// name, since its agent is the issue's own architect. A step of any other key, a row a later
-// release wrote before a rollback, takes the role of the key's first row of its issue, by
-// generation, task and place: key k's first step is the implementer's in generation 1 and the
-// tester's in generation 2, and every step of k is named implementer, as NameAgents names the two
-// versions in turn. A key is an issue's own: the same key on another issue names another agent. A
-// name written after the migration reads back as it was written, through a store reopened as a
-// daemon restart reopens it, and the column refuses null, which the plan read cannot scan.
 func TestThePlanStepAgentMigrationNamesEveryStepItFinds(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -124,10 +105,6 @@ func TestThePlanStepAgentMigrationNamesEveryStepItFinds(t *testing.T) {
 	}
 }
 
-// The way back the header gives, its last paragraph (migrations.WayBack), drops the column and the
-// migration's version row, so the release before boots over a plan_steps it knows, and the roll
-// forward then adds the column again and names every step again: a step the release before stored
-// with no name is named as any step the migration finds.
 func TestThePlanStepAgentWayBackDropsTheColumnAndTheRollForwardNamesEveryStepAgain(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

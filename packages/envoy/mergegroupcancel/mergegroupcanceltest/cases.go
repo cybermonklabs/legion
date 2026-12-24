@@ -68,8 +68,6 @@ func ReadCases(t testing.TB, path string) []Case {
 	return table.Cases
 }
 
-// queueBranch is the queue branch pattern of mergegroupcancel's DecideStarted, whose first group
-// is the branch's base.
 var queueBranch = regexp.MustCompile(`^gh-readonly-queue/(.+)/pr-([0-9]+)-[0-9a-f]{7,64}$`)
 
 // ParseRead reads git ls-remote's <sha>\t<ref> lines for removedRef and its base,
@@ -84,8 +82,6 @@ func ParseRead(removedRef, lines string) (mergegroupcancel.Read, error) {
 	var read mergegroupcancel.Read
 	var branchFound, baseFound bool
 	for line := range strings.SplitSeq(lines, "\n") {
-		// IFS=TAB read -r sha ref discards outer tabs and collapses those
-		// between the two fields, but does not strip spaces from either.
 		sha, ref, ok := strings.Cut(strings.Trim(line, "\t"), "\t")
 		if !ok {
 			continue

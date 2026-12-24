@@ -4,7 +4,10 @@ go_library(
     name = "storewriters",
     srcs = ["storewriters.go"],
     importpath = "github.com/sjawhar/envoy/internal/lint/storewriters",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
         "//packages/envoy/internal/lint/internal/astread",

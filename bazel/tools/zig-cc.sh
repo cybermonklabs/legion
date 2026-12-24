@@ -2,7 +2,7 @@
 set -eu
 case $(uname -m) in
   x86_64) target=x86_64-linux-gnu.2.28 ;;
-  aarch64) target=aarch64-linux-gnu.2.28 ;;
+  aarch64) target=aarch64-linux-gnu ;;
   *)
     echo "zig-cc.sh: no Zig target for the CPU $(uname -m)" >&2
     exit 2

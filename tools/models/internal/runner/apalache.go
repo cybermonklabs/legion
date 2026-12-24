@@ -4,15 +4,16 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 )
 
-// Server is the run's Apalache server as the runner sees it.
 type Server interface {
 	Pid() int
 	Port() int
@@ -23,9 +24,6 @@ type Server interface {
 	Stop() *time.Duration
 }
 
-// StartServer starts command, an Apalache server whose command asks for port (the run asks for 0,
-// the kernel's choice), and returns it once its own process owns LISTEN sockets on exactly one
-// port and accepts a connection there, within ctx.
 type StartServer func(ctx context.Context, command checker.Command, port int) (Server, error)
 
 func startApalache(ctx context.Context, command checker.Command, port int) (Server, error) {
@@ -141,6 +139,8 @@ func (a *apalacheServer) start(ctx context.Context, q *search, deadline time.Tim
 	if err != nil {
 		return err
 	}
+	env := maps.Clone(q.env)
+	env["JVM_ARGS"] = strings.TrimSpace(env["JVM_ARGS"] + " " + statisticsOptInDomain)
 	launcher := filepath.Join(q.env["QUINT_HOME"], "apalache-dist-"+q.apalache, "apalache", "bin", "apalache-mc")
 	start := q.StartServer
 	if start == nil {
@@ -149,7 +149,7 @@ func (a *apalacheServer) start(ctx context.Context, q *search, deadline time.Tim
 	waited, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	began := time.Now()
-	proc, err := start(waited, checker.Command{Args: []string{launcher, "server", "--port=0"}, Dir: dir, Env: q.env}, 0)
+	proc, err := start(waited, checker.Command{Args: []string{launcher, "server", "--port=0"}, Dir: dir, Env: env}, 0)
 	if err != nil {
 		const name = "the Apalache server started with --port=0"
 		logf(a.log, "models: %s did not serve: %s\n", name, err)

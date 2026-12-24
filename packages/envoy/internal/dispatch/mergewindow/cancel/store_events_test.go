@@ -11,18 +11,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 )
 
-// A delivery is recorded once, keyed by its dedupe key and its workflow, due at its receipt, with
-// a notification on cancel.Channel naming its repository. A repeated delivery records no second
-// event: it opens again an event decided failed or handed off, due at its own receipt with no
-// reads and no decision, and leaves an open event and one decided cancelled or kept as they stand,
-// with no notification. The same delivery is one event for each workflow of its repository.
 func TestARepeatedDeliveryAddsNoEventAndReopensOnlyAFailedOrHandedOffOne(t *testing.T) {
 	t.Parallel()
 	pool, ctx := openPool(t)
 	notified := listen(t, pool)
 	d := delivery("guid-1")
-	// A marker of another repository, never due in this test, whose notification follows each
-	// step that should notify nothing, so a notification a step made in error comes first.
 	marker := func(guid string) {
 		t.Helper()
 		m := delivery(guid)
@@ -127,9 +120,6 @@ func TestARepeatedDeliveryAddsNoEventAndReopensOnlyAFailedOrHandedOffOne(t *test
 	}
 }
 
-// The due events are the open events whose next due time has come, held or not, in the order they
-// fell due; the next due time is the earliest time an open event can be claimed. A pass persists
-// when its event is next due and its reads, and a read the event holds already is kept.
 func TestTheDueEventsAndTheNextDueTime(t *testing.T) {
 	t.Parallel()
 	pool, ctx := openPool(t)
@@ -184,7 +174,6 @@ func TestTheDueEventsAndTheNextDueTime(t *testing.T) {
 	if got := guids(due(t, pool, at(99))); !slices.Equal(got, []string{"guid-a"}) {
 		t.Fatalf("due at 99 s: %v, want guid-b due at 100 s", got)
 	}
-	// A pass decides with its own token after its claim expired, while no pass has taken it.
 	if err := cancel.Decide(ctx, pool, a.ID, a.Owner, at(61), cancel.OutcomeKept); err != nil {
 		t.Fatal(err)
 	}
@@ -214,18 +203,11 @@ func TestTheDueEventsAndTheNextDueTime(t *testing.T) {
 	}
 }
 
-// The purge deletes each event received more than 72 hours ago that has no active attempt, each
-// call row older than that which is not attempting and which no event left standing names, and each
-// recorded run whose last delivery is older than that. It keeps an event whose call is attempting,
-// one a live claim holds, one received again since, and the old call that event names, a recent
-// call no event names, and a run delivered since.
 func TestPurgeKeepsACallARetainedEventNames(t *testing.T) {
 	t.Parallel()
 	pool, ctx := openPool(t)
 	now := t0.Add(100 * time.Hour)
 	ago := func(d time.Duration) time.Time { return now.Add(-d) }
-	// step records guid at receivedAt, has a pass claim it at claimAt and attempt run, answer it
-	// status (none for 0), and decide outcome (none for "").
 	step := func(guid string, receivedAt, claimAt time.Time, run int64, status int, outcome cancel.Outcome) {
 		t.Helper()
 		record(t, pool, delivery(guid), receivedAt)

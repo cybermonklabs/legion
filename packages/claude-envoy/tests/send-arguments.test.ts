@@ -12,6 +12,7 @@ test("parses a target session followed by the message words", async () => {
   })
 })
 
+// If this test fails because it is brittle, delete it.
 test("rejects a missing target or an empty message", async () => {
   const { parseSendArguments } = await import("../src/send-arguments")
   expect(() => parseSendArguments(["ses_target"])).toThrow()

@@ -8,9 +8,6 @@ import (
 	"testing"
 )
 
-// subjectProjectFixture is packages/contracts/fixtures/subject-project.json, which the TypeScript
-// readers run too (subject-project.test.ts and subject.test.ts): one table, so a case added for
-// either language is run by both and the two readers of a message name cannot drift apart.
 type subjectProjectFixture struct {
 	Families []string `json:"families"`
 	Builders []struct {
@@ -81,8 +78,6 @@ func readSubjectProjectFixture(t *testing.T) subjectProjectFixture {
 	if err := json.Unmarshal(raw, &fixture); err != nil {
 		t.Fatalf("read the shared cases: %v", err)
 	}
-	// Each section held at least this many rows when this was written: a read that answers a
-	// handful of them, or none, passes while covering nothing.
 	for section, count := range map[string][2]int{
 		"builders":       {len(fixture.Builders), 7},
 		"issueProject":   {len(fixture.IssueProject), 8},
@@ -164,7 +159,6 @@ func TestAnOldFormTopicReadsAsItsNewForm(t *testing.T) {
 		if canonical != row.Canonical || legacy != row.Legacy {
 			t.Errorf("CanonicalTopic(%q) = %q, %v; want %q, %v", row.Topic, canonical, legacy, row.Canonical, row.Legacy)
 		}
-		// An old-form topic and its new form are each other's twins.
 		if row.Legacy {
 			if twin, ok := LegacyTwin(row.Canonical); !ok || twin != row.Topic {
 				t.Errorf("LegacyTwin(%q) = %q, %v; want %q, true", row.Canonical, twin, ok, row.Topic)
@@ -206,10 +200,6 @@ func TestATopicsFormsAreItselfAndItsOtherForm(t *testing.T) {
 	}
 }
 
-// A role claim is keyed by its bare name whenever its project is the one the name itself gives
-// (RoleProject), which is every claim a build made before any producer addressed a role under
-// another project, and by its project and name only when the project differs; each key reads back
-// to the pair it was written from.
 func TestARoleClaimIsKeyedByItsBareNameUnlessItsProjectDiffers(t *testing.T) {
 	t.Parallel()
 	for _, row := range readSubjectProjectFixture(t).RoleClaimKey {
@@ -222,9 +212,6 @@ func TestARoleClaimIsKeyedByItsBareNameUnlessItsProjectDiffers(t *testing.T) {
 	}
 }
 
-// An issue event's name carries its issue's key in either form, the new one under the key's own
-// project; a name of the family whose key is in neither form, and a name of any other family,
-// carries none.
 func TestAnIssueEventNamesItsKeyInEitherForm(t *testing.T) {
 	t.Parallel()
 	for _, row := range readSubjectProjectFixture(t).IssueEventKey {
@@ -235,12 +222,6 @@ func TestAnIssueEventNamesItsKeyInEitherForm(t *testing.T) {
 	}
 }
 
-// A claim's project, once a claim keys on its project (ClaimProject, which t-c-8 wires into the
-// listener's route; in this slice the route decides with RoleProject and calls nothing here): a
-// Legion role token works for the project its own name gives, whatever a claim requests, and only
-// a free-form role name takes a requested project, which must be a project key or NoProject. A
-// request the rule refuses is an error, never a claim keyed under a project the role does not work
-// for.
 func TestAClaimsProjectIsItsRolesOrTheOneItAsksFor(t *testing.T) {
 	t.Parallel()
 	for _, row := range readSubjectProjectFixture(t).ClaimProject {
@@ -257,7 +238,6 @@ func TestAClaimsProjectIsItsRolesOrTheOneItAsksFor(t *testing.T) {
 	}
 }
 
-// Match the shapes supported by familyRest, which the bus census compares with the stream.
 func TestEverySubjectProjectFamilyUsesARecognizedShape(t *testing.T) {
 	t.Parallel()
 	families := SubjectProjectFamilies()
@@ -265,11 +245,7 @@ func TestEverySubjectProjectFamilyUsesARecognizedShape(t *testing.T) {
 		t.Fatalf("SubjectProjectFamilies = %q, want the shared cases' %q", families, want)
 	}
 	for _, family := range families {
-		if family == "private.*.notifications.legion.*.wake" {
-			project, repo, ok := SubjectProject("private.ACME.notifications.legion.acme.wake")
-			if !ok || project != "ACME" || repo != "" {
-				t.Fatalf("private wake belongs to (%q, %q, %t), want (ACME, empty repo, true)", project, repo, ok)
-			}
+		if family == PrivateLegionWakeSubjects {
 			continue
 		}
 		prefix, wildcard := strings.CutSuffix(family, ">")

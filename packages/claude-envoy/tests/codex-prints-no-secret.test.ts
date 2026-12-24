@@ -16,6 +16,7 @@ const refusal = (shown: string): string =>
   `The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: the subject token was not minted for ${shown}, which is the audience this broker accepts from https://kubernetes.default.svc.`
 
 describe("the Codex server's stderr", () => {
+  // If this test fails because it is brittle, delete it.
   test.each(["whole", "a run of it"] as const)(
     "shows a broker's refusal echoing the subject token (%s) with the token withheld",
     async (form) => {

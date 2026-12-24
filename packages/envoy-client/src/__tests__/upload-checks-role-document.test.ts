@@ -51,6 +51,7 @@ const HELD_AS = [
 ] as const;
 
 describe("artifactNameExistsProblem for a Markdown upload over an issue's role document held as a file", () => {
+  // If this test fails because it is brittle, delete it.
   test.each(
     ROLE_DOCUMENTS.flatMap(([slug, name]) =>
       HELD_AS.map(([label, kind, token]) => [slug, label, name, kind, token] as const)
@@ -75,6 +76,7 @@ describe("artifactNameExistsProblem for a Markdown upload over an issue's role d
 });
 
 describe("artifactNameExistsProblem for every other upload of another kind than the name holds", () => {
+  // If this test fails because it is brittle, delete it.
   test.each([
     [
       "a Markdown upload over a project's plan-md held as a file",
