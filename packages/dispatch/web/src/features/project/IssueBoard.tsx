@@ -744,7 +744,7 @@ export function IssueBoard({
               (lane === undefined || issuePriority(issue).level === lane)
           );
         const position = column.findIndex((issue) => issue.key === key);
-        if (position !== -1) {
+        if (position !== -1 || target.status === "done") {
           setAnnouncement(announceMove(key, target.status, position + 1, column.length));
         }
       }
