@@ -37,9 +37,12 @@ func (r *backlinkRelayRig) retried() int {
 //     read fails and the relay tries again, finds the process holding no definition, and sends the
 //     first frame null; the issue read answers the live count, and once the function is made again
 //     the next fallback tick turns the stored read on.
-//   - The issue read on fresh connections: once the function is dropped a third time and the
-//     pool's idle connections are closed, the next issue read prepares its row statement again,
-//     which fails before any row is read, and the process holds no definition; the next issue
+//   - The issue read on fresh connections, by each of two readers: alice, who sees every row while
+//     no project is private, so her read prepares the plain row statement, and carol, a restricted
+//     member ACME's access list names, who does not, so her read prepares the row statement that
+//     binds her visibility. For each, once the function is dropped again and the pool's idle
+//     connections are closed, the reader's next issue read prepares its row statement again, which
+//     fails before any row is read, and the process holds no definition; the reader's next issue
 //     read answers the live count, and once the function is made again the next fallback tick
 //     turns the stored read on.
 func TestADroppedFunctionOfTheStoredReadSendsReadsToTheLiveCount(t *testing.T) {
@@ -50,6 +53,8 @@ func TestADroppedFunctionOfTheStoredReadSendsReadsToTheLiveCount(t *testing.T) {
 			ctx := context.Background()
 			rig := newBacklinkRelayRig(t, testServerOptions{})
 			createReferenceAPIProject(t, rig.handler, "ACME")
+			const restricted = "carol@example.com"
+			seedMember(t, rig.database, rig.served.deps, restricted, "restricted", "ACME")
 			target := rig.issue(t, "ACME", "Counted target", nil)
 			host := rig.issue(t, "ACME", "Discussion host", nil)
 			rig.cite(t, host, target)
@@ -87,19 +92,19 @@ func TestADroppedFunctionOfTheStoredReadSendsReadsToTheLiveCount(t *testing.T) {
 					t.Fatalf("%s: %v", what, err)
 				}
 			}
-			read := func() *httptest.ResponseRecorder {
+			read := func(login string) *httptest.ResponseRecorder {
 				t.Helper()
-				return dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+target, nil, "alice")
+				return dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+target, nil, login)
 			}
-			requireCount := func(want int, what string) {
+			requireCount := func(login string, want int, what string) {
 				t.Helper()
-				response := read()
+				response := read(login)
 				var answer struct {
 					ReferencedByCount *int `json:"referenced_by_count"`
 				}
 				if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &answer) != nil || answer.ReferencedByCount == nil || *answer.ReferencedByCount != want {
-					t.Fatalf("%s, the issue read of %s answers %d with the count %v, want 200 and %d: %s",
-						what, target, response.Code, answer.ReferencedByCount, want, cutBody(response.Body.String()))
+					t.Fatalf("%s, %s's issue read of %s answers %d with the count %v, want 200 and %d: %s",
+						what, login, target, response.Code, answer.ReferencedByCount, want, cutBody(response.Body.String()))
 				}
 			}
 			holdsNone := func(what string) {
@@ -109,7 +114,7 @@ func TestADroppedFunctionOfTheStoredReadSendsReadsToTheLiveCount(t *testing.T) {
 					return holds, !holds
 				})
 			}
-			remake := func(what string) {
+			remake := func(login, what string) {
 				t.Helper()
 				exec("make "+signature+" again", definition)
 				select {
@@ -121,20 +126,20 @@ func TestADroppedFunctionOfTheStoredReadSendsReadsToTheLiveCount(t *testing.T) {
 					_, holds := rig.identity.Current()
 					return holds, holds
 				})
-				requireCount(live-1, what)
+				requireCount(login, live-1, what)
 			}
 			client := rig.dialBuild(t, "dev", asUser("alice"))
 
-			requireCount(live-1, "before the drop")
+			requireCount("alice", live-1, "before the drop")
 			exec("drop "+signature, "drop function "+signature)
-			if failed := read(); failed.Code != http.StatusInternalServerError {
+			if failed := read("alice"); failed.Code != http.StatusInternalServerError {
 				t.Fatalf("the issue read of %s right after the drop of %s answers %d, want 500: its stored read fails", target, signature, failed.Code)
 			}
 			holdsNone("the identity loop to hold no definition once the issue read failed")
-			requireCount(live, "after the failed read")
+			requireCount("alice", live, "after the failed read")
 			client.send(t, backlinkSubscribe(t, "after-the-failed-read", target))
 			requireBacklinkFrame(t, client.backlinkMembers(t, "the first frame after the failed read"), "after-the-failed-read", target, "null")
-			remake("once the function is made again and a fallback tick")
+			remake("alice", "once the function is made again and a fallback tick")
 
 			retried := rig.retried()
 			exec("drop "+signature+" again", "drop function "+signature)
@@ -144,19 +149,25 @@ func TestADroppedFunctionOfTheStoredReadSendsReadsToTheLiveCount(t *testing.T) {
 				t.Errorf("the relay answered the subscription that read first with no stored read tried again: its read of the dropped %s never failed", signature)
 			}
 			holdsNone("the identity loop to hold no definition once the subscription's read failed")
-			requireCount(live, "after the subscription's failed read")
-			remake("once the function is made again after the subscription and a fallback tick")
+			requireCount("alice", live, "after the subscription's failed read")
+			remake("alice", "once the function is made again after the subscription and a fallback tick")
 
-			exec("drop "+signature+" a third time", "drop function "+signature)
-			for _, conn := range rig.database.Pool.AcquireAllIdle(ctx) {
-				_ = conn.Hijack().Close(ctx)
+			for _, reader := range []struct{ login, statement string }{
+				{"alice", "row statement"},
+				{restricted, "row statement that binds her visibility"},
+			} {
+				exec("drop "+signature+" before "+reader.login+"'s read on a fresh connection", "drop function "+signature)
+				for _, conn := range rig.database.Pool.AcquireAllIdle(ctx) {
+					_ = conn.Hijack().Close(ctx)
+				}
+				if failed := read(reader.login); failed.Code != http.StatusInternalServerError {
+					t.Fatalf("%s's issue read of %s on a fresh connection after the drop of %s answers %d, want 500: the prepare of its %s fails",
+						reader.login, target, signature, failed.Code, reader.statement)
+				}
+				holdsNone("the identity loop to hold no definition once " + reader.login + "'s issue read's prepare failed")
+				requireCount(reader.login, live, "after "+reader.login+"'s failed prepare")
+				remake(reader.login, "once the function is made again after "+reader.login+"'s failed prepare and a fallback tick")
 			}
-			if failed := read(); failed.Code != http.StatusInternalServerError {
-				t.Fatalf("the issue read of %s on a fresh connection after the drop of %s answers %d, want 500: the prepare of its row statement fails", target, signature, failed.Code)
-			}
-			holdsNone("the identity loop to hold no definition once the issue read's prepare failed")
-			requireCount(live, "after the failed prepare")
-			remake("once the function is made again after the failed prepare and a fallback tick")
 		})
 	}
 }

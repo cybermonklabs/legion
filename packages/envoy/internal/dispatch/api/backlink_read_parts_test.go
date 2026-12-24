@@ -494,10 +494,13 @@ func TestIssueReadWritesNothingInEitherForm(t *testing.T) {
 // TestTheStoredReadKeepsAPrivateParentHidden reads a visible child of a private parent, once its
 // stored count is settled, in each form that reads the stored count (no form, stored,
 // stored_or_live and /api/v2's include=referenced_by_count), as the private project's owner and
-// through a token scoped to the child's project. Each answer must equal, count included, the live
-// read of a process over the same store that holds no definition: main's visible issue row for that
-// reader and the base statement's count for that reader. The owner sees the parent; the scoped
-// reader sees neither the parent nor the priority source.
+// through a token scoped to the child's project, a session she owns. The child is cited by a
+// comment of the child's project and mentioned by an interaction of the private project reserved
+// for the owner's own credential, which an interaction compares whole, so the owner's live count
+// is one more than the scoped token's. Each answer must equal, count included, the live read of a
+// process over the same store that holds no definition: main's visible issue row for that reader
+// and the base statement's count for that reader. The owner sees the parent; the scoped reader
+// sees neither the parent nor the priority source.
 func TestTheStoredReadKeepsAPrivateParentHidden(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -520,6 +523,18 @@ func TestTheStoredReadKeepsAPrivateParentHidden(t *testing.T) {
 	host := rig.issue(t, brokerTestProject, "Discussion host", nil)
 	createThreadComment(t, rig.handler, host, map[string]any{"body": "Waits on dispatch://" + child + "."}, brokerTestPerson)
 	rig.makePrivate(t)
+	if _, err := raw.Pool.Exec(ctx, `
+		with interaction as (
+			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, project_key, source_event)
+			select $1, gen_random_uuid()::text, $1, $2, 'live', now(), made_by, $3, 0
+			from graph_nodes where kind = 'issue' and id = $4
+			returning id
+		)
+		insert into refs (from_kind, from_id, to_kind, to_id, kind)
+		select $1, id, 'issue', $5, 'mentions' from interaction
+	`, graphstore.KindInteraction, graphstore.VisibilityAuthor, privateTestProject, parent, child); err != nil {
+		t.Fatalf("mention %s by an interaction reserved for the owner's credential: %v", child, err)
+	}
 	worker := &refs.BacklinkWorker{Pool: raw.Pool, Definition: definition.ID, Process: "backlink-private-parent", Logger: slog.New(slog.DiscardHandler)}
 	refstest.SettleBacklinks(t, raw.Pool, func(ctx context.Context) error {
 		_, err := worker.Pass(ctx)
@@ -531,6 +546,22 @@ func TestTheStoredReadKeepsAPrivateParentHidden(t *testing.T) {
 		PriorityFrom *string `json:"priority_from"`
 	}
 	v1, v2 := "/api/v1/issues/"+child, "/api/v2/issues/"+child+"?include=referenced_by_count"
+	liveCount := func(t *testing.T, what string, base *httptest.ResponseRecorder) int {
+		t.Helper()
+		requireTaken(t, "the live "+what, base, http.StatusOK)
+		count, isNumber := decodeAnswerObject(t, base)["referenced_by_count"].(json.Number)
+		q, err := strconv.Atoi(string(count))
+		if !isNumber || err != nil {
+			t.Fatalf("the live %s answers no count: %s", what, base.Body)
+		}
+		return q
+	}
+	owner := liveCount(t, "GET "+v1+" as the owner", live.asPerson(t, http.MethodGet, v1, nil))
+	outside := liveCount(t, "GET "+v1+" through the scoped token", live.serve(rig.caller.presenting(t, http.MethodGet, v1, scopedToken, nil)))
+	if owner != outside+1 {
+		t.Fatalf("the live count of %s is %d for the owner and %d for the scoped token, want the owner's one more: the interaction reserved for her credential",
+			child, owner, outside)
+	}
 	for _, read := range []struct{ target, base string }{
 		{v1, v1},
 		{v1 + "?referenced_by_count=stored", v1},
@@ -547,12 +578,7 @@ func TestTheStoredReadKeepsAPrivateParentHidden(t *testing.T) {
 				base = live.serve(rig.caller.presenting(t, http.MethodGet, read.base, scopedToken, nil))
 			}
 			requireTaken(t, what, answered, http.StatusOK)
-			requireTaken(t, "the live "+what, base, http.StatusOK)
-			liveCount, isNumber := decodeAnswerObject(t, base)["referenced_by_count"].(json.Number)
-			q, err := strconv.Atoi(string(liveCount))
-			if !isNumber || err != nil {
-				t.Fatalf("the live %s answers no count: %s", what, base.Body)
-			}
+			q := liveCount(t, what, base)
 			requireAnswerButCount(t, what, answered, base, "the live read of a process that holds no definition", &q)
 			got := decodeBody[row](t, answered)
 			shown := got.Parent != nil && *got.Parent == parent && got.PriorityFrom != nil && *got.PriorityFrom == parent

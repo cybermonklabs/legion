@@ -830,8 +830,10 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 						t.Errorf("the v1 read of %s (%s) sent the stored read %d times and the issue's live count %d times, want once and %d times",
 							issue.key, issue.shape.name, stored, live, wantLive)
 					}
-					if more := map[bool]int{true: len(liveCountStatements(t))}[state == uncounted]; len(read) != len(none)+more {
-						t.Errorf("the v1 read of %s (%s) sent %d statements and its read in the form none %d, want %d more",
+					if more := map[bool]int{true: 6}[state == uncounted]; len(read) != len(none)+more {
+						t.Errorf("the v1 read of %s (%s) sent %d statements and its read in the form none %d, want %d more: "+
+							"an uncounted issue's live count sends six, its plan_cache_mode and work_mem settings, the save of the "+
+							"statement_timeout, its bound, the count and the restore",
 							issue.key, issue.shape.name, len(read), len(none), more)
 					}
 				}
