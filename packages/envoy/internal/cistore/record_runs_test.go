@@ -392,3 +392,32 @@ func TestAnOlderRunThatDidNotConcludeIsNoConcludedRun(t *testing.T) {
 		})
 	}
 }
+
+func TestAnOlderRunReplayedWithNoAppKeepsItsAppAndTheHeadSettles(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s := openStore(t, conn)
+	const app = "9000"
+	older := recordRunsCheck("lint", 100, "completed", "failure", "2026-12-24T00:01:00Z")
+	older.AppID, older.SuiteID = app, "500"
+	newer := recordRunsCheck("lint", 200, "completed", "success", "2026-12-24T00:02:00Z")
+	newer.AppID, newer.SuiteID = app, "501"
+	recordAll(t, s, older, newer)
+	before, _ := recordRunsStored(t, s)
+	if kept := before.Runs["lint"]; len(kept) != 1 || kept[0].CheckRunID != 100 || kept[0].AppID != app {
+		t.Fatalf("run 100 is kept as %+v, want it among lint's other runs with App %s", kept, app)
+	}
+	if !SettlementReady(before) {
+		t.Fatalf("before the replay the record is not ready to settle: %+v", before)
+	}
+	replayed := older
+	replayed.AppID = ""
+	recordAll(t, s, replayed)
+	st, _ := recordRunsStored(t, s)
+	if kept := st.Runs["lint"]; len(kept) != 1 || kept[0].CheckRunID != 100 || kept[0].AppID != app {
+		t.Fatalf("run 100 replayed with no App is kept as %+v, want App %s", kept, app)
+	}
+	if !SettlementReady(st) {
+		t.Fatalf("after run 100 is replayed with no App the record is held for suite gaps %+v, want it ready", suiteGaps(st, ""))
+	}
+}
