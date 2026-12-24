@@ -32,7 +32,8 @@ private def spentPrefix (merge : OpaqueMerge.State) : Prefix Original 17 :=
 
 private noncomputable def afterDrain (s : RuleRunner.State) (e : NativeDrain.Event)
     (next : NativeDrain.State) (f : TimedFleet.State) : RuleRunner.State :=
-  { s with fleet := f
+  { s with
+    fleet := f
     native := { s.native with drain := next, dutyDrain := Original.afterNativeDutyDrain s 0 f e }
     gap := s.gap.map fun cursor => { cursor with published := cursor.published + 1 } }
 
@@ -42,9 +43,11 @@ private noncomputable def fenced (merge : OpaqueMerge.State) : RuleRunner.State 
   afterDrain s (.fence 0 .a1) d (NativeDrain.reflect s.fleet 0 row .a2 1)
 
 private theorem fence (merge : OpaqueMerge.State) :
-    RuleRunner.Step Original (spent merge) .dispatch (.drain (.fence 0 .a1)) (fenced merge) :=
-  .drain _ rfl (.fence _ _ 0 row .a2 .a1 rfl (by decide : OpaqueModeDrain.Process.running ≠ .crashed)
-    rfl rfl rfl (by decide : OpaqueModeDrain.Mode.a1 ≠ .a2)) (by intro _ h; cases h)
+    RuleRunner.Step Original (spent merge) .dispatch (.drain (.fence 0 .a1)) (fenced merge) := by
+  let s := spent merge
+  have move := NativeDrain.Step.fence s.native.drain s.fleet 0 row .a2 .a1 rfl
+    (by decide : OpaqueModeDrain.Process.running ≠ .crashed) rfl rfl rfl (by decide)
+  exact .drain s rfl move (by intro _ h; cases h)
     (Or.inr (Or.inr (by decide : (none : Option IssueId) ≠ some 0))) trivial
 
 private noncomputable def completed (s : RuleRunner.State) (addr : NativeDrain.Addr) : RuleRunner.State :=
@@ -63,60 +66,68 @@ private theorem complete (s : RuleRunner.State) (a : NativeDrain.Addr) (effect :
     (by intro _ h; rw [unattached] at h; cases h) (Or.inr (Or.inl rfl)) trivial
 
 private noncomputable def addressed (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
+  let s0 := fenced merge
+  let s1 := completed s0 (.admissionGrant 0, 3)
+  let s2 := completed s1 (.start, 3)
+  let s3 := completed s2 (.executionGrant, 3)
+  let s4 := completed s3 (.workDecision, 9)
+  let s5 := completed s4 (.start, 7)
   match n with
-  | 0 => fenced merge
-  | 1 => completed (addressed merge 0) (.admissionGrant 0, 3)
-  | 2 => completed (addressed merge 1) (.start, 3)
-  | 3 => completed (addressed merge 2) (.executionGrant, 3)
-  | 4 => completed (addressed merge 3) (.workDecision, 9)
-  | 5 => completed (addressed merge 4) (.start, 7)
-  | _ => completed (addressed merge 5) (.executionGrant, 7)
+  | 0 => s0
+  | 1 => s1
+  | 2 => s2
+  | 3 => s3
+  | 4 => s4
+  | 5 => s5
+  | _ => completed s5 (.executionGrant, 7)
 
 private theorem architectStartSettled (merge : OpaqueMerge.State) :
     let s := addressed merge 1
     s.native.drain.mayCompleteStart s.fleet 0 ⟨3, .start, .a2, 0⟩ 0 := by
+  dsimp only
   intro _
   exact ⟨rfl, ⟨key, .architect, 1⟩, .running 0, .running, rfl, rfl, rfl, rfl, (by decide), rfl⟩
 
 private theorem workerStartSettled (merge : OpaqueMerge.State) :
     let s := addressed merge 4
     s.native.drain.mayCompleteStart s.fleet 0 ⟨7, .start, .a2, 0⟩ 0 := by
+  dsimp only
   intro _
   exact ⟨rfl, ⟨key, .worker, 1⟩, .running 0, .running, rfl, rfl, rfl, rfl, (by decide), rfl⟩
 
 private noncomputable def drainedPrefix (merge : OpaqueMerge.State) : Prefix Original 24 :=
   let p18 := appendNative (spentPrefix merge) .dispatch (.drain (.fence 0 .a1)) (addressed merge 0)
-    (fence merge) (Or.inr (Or.inl trivial))
+    (fence merge) (by exact Or.inr (Or.inl True.intro))
   let p19 := appendNative p18 .dispatch (.drain (.complete 0 (.admissionGrant 0, 3))) (addressed merge 1)
-    (complete _ _ ⟨3, .admissionGrant 0, .a2, 0⟩
+    (complete (addressed merge 0) _ ⟨3, .admissionGrant 0, .a2, 0⟩
       ⟨(by decide : OpaqueModeDrain.Process.running ≠ .crashed), .a2, .a1, rfl⟩
       ⟨rfl, rfl, rfl, by decide⟩ rfl (Nat.lt_succ_self 0)
-      (by intro h; cases h) rfl) (Or.inr (Or.inl trivial))
+      (by intro h; cases h) rfl) (by exact Or.inr (Or.inl True.intro))
   let p20 := appendNative p19 .dispatch (.drain (.complete 0 (.start, 3))) (addressed merge 2)
-    (complete _ _ ⟨3, .start, .a2, 0⟩
+    (complete (addressed merge 1) _ ⟨3, .start, .a2, 0⟩
       ⟨(by decide : OpaqueModeDrain.Process.running ≠ .crashed), .a2, .a1, rfl⟩
       ⟨rfl, rfl, rfl, by decide⟩ rfl (Nat.lt_succ_self 0)
-      (architectStartSettled merge) rfl) (Or.inr (Or.inl trivial))
+      (architectStartSettled merge) rfl) (by exact Or.inr (Or.inl True.intro))
   let p21 := appendNative p20 .dispatch (.drain (.complete 0 (.executionGrant, 3))) (addressed merge 3)
-    (complete _ _ ⟨3, .executionGrant, .a2, 0⟩
+    (complete (addressed merge 2) _ ⟨3, .executionGrant, .a2, 0⟩
       ⟨(by decide : OpaqueModeDrain.Process.running ≠ .crashed), .a2, .a1, rfl⟩
       ⟨rfl, rfl, rfl, by decide⟩ rfl (Nat.lt_succ_self 0)
-      (by intro h; cases h) rfl) (Or.inr (Or.inl trivial))
+      (by intro h; cases h) rfl) (by exact Or.inr (Or.inl True.intro))
   let p22 := appendNative p21 .dispatch (.drain (.complete 0 (.workDecision, 9))) (addressed merge 4)
-    (complete _ _ ⟨9, .workDecision, .a2, 0⟩
+    (complete (addressed merge 3) _ ⟨9, .workDecision, .a2, 0⟩
       ⟨(by decide : OpaqueModeDrain.Process.running ≠ .crashed), .a2, .a1, rfl⟩
       ⟨rfl, rfl, rfl, by decide⟩ rfl (Nat.lt_succ_self 0)
-      (by intro h; cases h) rfl) (Or.inr (Or.inl trivial))
+      (by intro h; cases h) rfl) (by exact Or.inr (Or.inl True.intro))
   let p23 := appendNative p22 .dispatch (.drain (.complete 0 (.start, 7))) (addressed merge 5)
-    (complete _ _ ⟨7, .start, .a2, 0⟩
+    (complete (addressed merge 4) _ ⟨7, .start, .a2, 0⟩
       ⟨(by decide : OpaqueModeDrain.Process.running ≠ .crashed), .a2, .a1, rfl⟩
       ⟨rfl, rfl, rfl, by decide⟩ rfl (Nat.lt_succ_self 0)
-      (workerStartSettled merge) rfl) (Or.inr (Or.inl trivial))
+      (workerStartSettled merge) rfl) (by exact Or.inr (Or.inl True.intro))
   appendNative p23 .dispatch (.drain (.complete 0 (.executionGrant, 7))) (addressed merge 6)
-    (complete _ _ ⟨7, .executionGrant, .a2, 0⟩
+    (complete (addressed merge 5) _ ⟨7, .executionGrant, .a2, 0⟩
       ⟨(by decide : OpaqueModeDrain.Process.running ≠ .crashed), .a2, .a1, rfl⟩
       ⟨rfl, rfl, rfl, by decide⟩ rfl (Nat.lt_succ_self 0)
-      (by intro h; cases h) rfl) (Or.inr (Or.inl trivial))
+      (by intro h; cases h) rfl) (by exact Or.inr (Or.inl True.intro))
 
 /-- The exact worker has filled its budget before the fence. All six
 old-epoch effect receipts have a concrete disposition. -/
