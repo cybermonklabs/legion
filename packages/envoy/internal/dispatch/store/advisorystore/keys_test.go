@@ -284,6 +284,8 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockCILaneControls()
 	case &CILoss:
 		return LockCILoss(in["receipt"])
+	case &MergeWindowBase:
+		return LockMergeWindowBase(in["repo"])
 	case &HNSWFreezeWork:
 		return LockHNSWFreezeWork(mode)
 	case &ClickHouseMigration:

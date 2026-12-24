@@ -35,7 +35,8 @@ const stagingSelectSuffix = `) order by p.n)
  from merge_bot_stagings s `
 
 const stagingSelect = stagingSelectPrefix + stagingSelectSuffix
-const stagingHistorySelect = stagingSelectPrefix + `,'Retry',p.retry` + stagingSelectSuffix
+const stagingHistorySelect = stagingSelectPrefix + `,'Retry',p.retry,'BaseRuns',coalesce(
+ (select c.base_runs from merge_bot_run_causes c where c.repo=p.repo and c.run=p.run and c.attempt=1 and c.group_sha=s.sha),'[]'::jsonb)` + stagingSelectSuffix
 
 type stagingRead struct {
 	staging mergebot.Staging
@@ -92,6 +93,16 @@ func (s *Store) stagingList(ctx context.Context, query string, args ...any) ([]m
 func (s *Store) DayStagings(ctx context.Context, repo string, day time.Time) ([]mergebot.Staging, error) {
 	from, to := dayBounds(day)
 	return s.stagingList(ctx, stagingHistorySelect+`where s.repo=$1 and s.started_at >= $2 and s.started_at < $3 order by s.started_at,s.id`, repo, from, to)
+}
+
+func (s *Store) StagingRunsAt(ctx context.Context, repo, sha string) ([]int64, error) {
+	rows, err := s.pool.Query(ctx, `select distinct p.run
+ from merge_bot_stagings s join merge_bot_staging_pushes p on p.repo=s.repo and p.staging=s.id
+ where s.repo=$1 and s.sha=$2 and p.run is not null order by p.run`, repo, sha)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[int64])
 }
 
 // StartStaging starts staging. A half's start (HalfOf) consumes its half of the split and records

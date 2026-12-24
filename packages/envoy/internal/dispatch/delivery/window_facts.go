@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // MergeWindowRefreshChannel wakes a GitHub read between complete passes. A queue move
@@ -101,6 +102,7 @@ type WindowFacts struct {
 	Mergeable             string
 	MergeableReadAt       time.Time
 	ReviewDecision        string
+	Labels                []string
 	approvalCheck         *windowApprovalCheckRead
 	approvalCheckAnswered int64
 	checkRuns             []cievents.RunRef
@@ -247,10 +249,8 @@ func windowStoredCause(cause string) string {
 }
 
 // RecordWindowEnvelope records one envelope payload's window facts for a repository in repos:
-// kinds pr, review, merge_group and push. Pushes can update the default branch's head or invalidate
-// lists on any base branch. It answers whether it wrote a row. Intake.route records the payload it
-// has decoded already (recordWindowFields). A head's checks come from Dispatch's CI record
-// (window_checks.go), never from an envelope of this intake.
+// kinds pr, review, checks, merge_group and push. A head's active checks come from the selected
+// CI record. Intake uses applyWindow to record source facts and journal rows in one transaction.
 //
 // A pr event that applies, and every review the window records, touches the pull request's facts
 // row (writeWindowFacts), so its updated_at is the time of the newest event and a reconcile read
@@ -276,12 +276,12 @@ type windowEnvelope struct {
 func (e windowEnvelope) number() (int, error) {
 	number, err := strconv.Atoi(e.p["number"])
 	if err != nil || number <= 0 {
-		return 0, fmt.Errorf("window %s payload has no pull request number", e.p["kind"])
+		return 0, fmt.Errorf("%w: window %s payload has no pull request number", errWindowMalformed, e.p["kind"])
 	}
 	return number, nil
 }
 
-func recordWindowFields(ctx context.Context, pool *store.Pool, repos []string, p map[string]string, fields map[string]json.RawMessage, approval ...mergewindow.ApprovalCheck) (bool, error) {
+func recordWindowFields(ctx context.Context, db windowDB, repos []string, p map[string]string, fields map[string]json.RawMessage, approval ...mergewindow.ApprovalCheck) (bool, error) {
 	i := slices.IndexFunc(repos, func(repo string) bool { return strings.EqualFold(repo, p["repo"]) })
 	if i < 0 {
 		return false, nil
@@ -289,25 +289,25 @@ func recordWindowFields(ctx context.Context, pool *store.Pool, repos []string, p
 	e := windowEnvelope{repo: repos[i], p: p, fields: fields}
 	switch p["kind"] {
 	case "pr":
-		return recordWindowPullRequestEvent(ctx, pool, e)
+		return recordWindowPullRequestEvent(ctx, db, e)
 	case "review":
-		return recordWindowReview(ctx, pool, e)
+		return recordWindowReview(ctx, db, e)
 	case "checks":
 		var check mergewindow.ApprovalCheck
 		if len(approval) != 0 {
 			check = approval[0]
 		}
-		return recordLegacyWindowChecks(ctx, pool, e, check)
+		return recordLegacyWindowChecks(ctx, db, e, check)
 	case "merge_group":
-		return recordWindowMergeGroup(ctx, pool, e)
+		return recordWindowMergeGroup(ctx, db, e)
 	case "push":
-		return recordWindowPush(ctx, pool, e)
+		return recordWindowPush(ctx, db, e)
 	}
 	return false, nil
 }
 
-func writeWindowFacts(ctx context.Context, pool *store.Pool, repo string, number int, head string, touch bool, write func(pgx.Tx) (bool, error)) (bool, error) {
-	tx, err := pool.Begin(ctx)
+func writeWindowFacts(ctx context.Context, db windowDB, repo string, number int, head string, touch bool, write func(pgx.Tx) (bool, error)) (bool, error) {
+	tx, err := db.Begin(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -330,7 +330,7 @@ func writeWindowFacts(ctx context.Context, pool *store.Pool, repo string, number
 	return wrote, tx.Commit(ctx)
 }
 
-func recordWindowPullRequestEvent(ctx context.Context, pool *store.Pool, e windowEnvelope) (bool, error) {
+func recordWindowPullRequestEvent(ctx context.Context, db windowDB, e windowEnvelope) (bool, error) {
 	number, err := e.number()
 	if err != nil {
 		return false, err
@@ -367,7 +367,8 @@ func recordWindowPullRequestEvent(ctx context.Context, pool *store.Pool, e windo
 		clear = append(clear, mergewindow.UnreadStack)
 	}
 	head := e.p["head_sha"]
-	return writeWindowFacts(ctx, pool, e.repo, number, head, false, func(tx pgx.Tx) (bool, error) {
+	changedFiles, additions, deletions := windowCount(e.p["changed_files"]), windowCount(e.p["additions"]), windowCount(e.p["deletions"])
+	return writeWindowFacts(ctx, db, e.repo, number, head, false, func(tx pgx.Tx) (bool, error) {
 		requested := false
 		if move || push || canObserveBase {
 			tag, err := tx.Exec(ctx, `
@@ -397,6 +398,9 @@ func recordWindowPullRequestEvent(ctx context.Context, pool *store.Pool, e windo
 				stack_number = case when $6 then $8 else f.stack_number end,
 				stack_base_ref = case when $6 then $9 else f.stack_base_ref end,
 				event_at = greatest(f.event_at, $10),
+				changed_files = case when $14::bigint is not null then $14 when $3 <> '' and $3 <> f.head_sha then null else f.changed_files end,
+				additions = case when $15::bigint is not null then $15 when $3 <> '' and $3 <> f.head_sha then null else f.additions end,
+				deletions = case when $16::bigint is not null then $16 when $3 <> '' and $3 <> f.head_sha then null else f.deletions end,
 				closed_head = case when $12 and $10::timestamptz is not null and (f.event_at is null or $10 > f.event_at)
 					then null else f.closed_head end,
 				updated_at = stamp.written_at,
@@ -404,7 +408,7 @@ func recordWindowPullRequestEvent(ctx context.Context, pool *store.Pool, e windo
 			from stamp
 			where f.repo = $1 and f.number = $2 and ($10::timestamptz is null or f.event_at is null or $10 >= f.event_at)`,
 			e.repo, number, head, draft, cross, stackRead, base, stack, trunk, eventAt, clear, e.p["state"] == "open",
-			windowNames(mergewindow.UnreadState, mergewindow.UnreadApprovalCheck, mergewindow.UnreadStack))
+			windowNames(mergewindow.UnreadState, mergewindow.UnreadApprovalCheck, mergewindow.UnreadStack), changedFiles, additions, deletions)
 		if err != nil {
 			return false, err
 		}
@@ -412,7 +416,7 @@ func recordWindowPullRequestEvent(ctx context.Context, pool *store.Pool, e windo
 	})
 }
 
-func recordWindowReview(ctx context.Context, pool *store.Pool, e windowEnvelope) (bool, error) {
+func recordWindowReview(ctx context.Context, db windowDB, e windowEnvelope) (bool, error) {
 	number, err := e.number()
 	if err != nil {
 		return false, err
@@ -423,15 +427,15 @@ func recordWindowReview(ctx context.Context, pool *store.Pool, e windowEnvelope)
 	}
 	id, err := strconv.ParseInt(e.p["review_id"], 10, 64)
 	if err != nil || id <= 0 {
-		return false, errors.New("window review has no review id")
+		return false, fmt.Errorf("%w: window review has no review id", errWindowMalformed)
 	}
 	submitted, parseErr := time.Parse(time.RFC3339Nano, e.p["submitted_at"])
 	if parseErr != nil && action != "dismissed" {
-		return false, fmt.Errorf("window review submitted_at: %w", parseErr)
+		return false, fmt.Errorf("%w: window review submitted_at: %w", errWindowMalformed, parseErr)
 	}
 	keyed := e.p["author"] != "" && parseErr == nil
 	dismissal := action == "dismissed"
-	return writeWindowFacts(ctx, pool, e.repo, number, e.p["head_sha"], dismissal, func(tx pgx.Tx) (bool, error) {
+	return writeWindowFacts(ctx, db, e.repo, number, e.p["head_sha"], dismissal, func(tx pgx.Tx) (bool, error) {
 		if !dismissal {
 			if _, err := tx.Exec(ctx, `
 				with stamp as materialized (select clock_timestamp() as written_at)
@@ -478,7 +482,7 @@ func askWindowApprovalCheckRead(ctx context.Context, tx pgx.Tx, repo string, num
 	return tag.RowsAffected() > 0, err
 }
 
-func recordWindowMergeGroup(ctx context.Context, pool *store.Pool, e windowEnvelope) (bool, error) {
+func recordWindowMergeGroup(ctx context.Context, db windowDB, e windowEnvelope) (bool, error) {
 	head := e.p["head_sha"]
 	if head == "" {
 		return false, nil
@@ -502,35 +506,55 @@ func recordWindowMergeGroup(ctx context.Context, pool *store.Pool, e windowEnvel
 	default:
 		return false, nil
 	}
-	tag, err := pool.Exec(ctx, statement, e.repo, head, e.p["head_ref"], e.p["base_sha"])
+	tag, err := db.Exec(ctx, statement, e.repo, head, e.p["head_ref"], e.p["base_sha"])
 	return tag.RowsAffected() > 0, err
 }
 
 var errWindowBasePushNotRecorded = errors.New("merge window base branch move was not recorded")
 
-func recordWindowPush(ctx context.Context, pool *store.Pool, e windowEnvelope) (bool, error) {
+func recordWindowPush(ctx context.Context, db windowDB, e windowEnvelope) (bool, error) {
 	ref, before, after := e.p["ref"], e.p["before"], e.p["after"]
 	var invalidated bool
 	var invalidationErr error
-	forced := e.p[contracts.GithubPushForcedField]
-	moved := forced == "true" || commitid.Zero(before) || commitid.Zero(after) ||
-		(forced == "" && before != "" && after != "" && before != after)
-	if branch, isBranch := strings.CutPrefix(ref, "refs/heads/"); isBranch && branch != "" && moved {
-		invalidated, invalidationErr = markWindowBaseForcePush(ctx, pool, e, branch)
+	if branch, moved := windowPushMovesBase(e.p); moved {
+		invalidated, invalidationErr = markWindowBaseForcePush(ctx, db, e, branch)
 		if invalidationErr != nil {
 			invalidationErr = fmt.Errorf("%w: %s %s: %w", errWindowBasePushNotRecorded, e.repo, ref, invalidationErr)
 		}
 	}
-	tag, err := pool.Exec(ctx, `
-		update merge_window_repositories set base_sha = $3
+	if e.p["code_owners_owed"] != "false" {
+		if _, err := db.Exec(ctx, `
+			update merge_window_repositories set code_owners_owed = true
+			where repo = $1 and 'refs/heads/' || default_branch = $2 and not code_owners_owed`, e.repo, ref); err != nil {
+			return invalidated, errors.Join(invalidationErr, err)
+		}
+	}
+	tag, err := db.Exec(ctx, `
+		update merge_window_repositories set base_sha = $3, base_moved_at = clock_timestamp()
 		where repo = $1 and 'refs/heads/' || default_branch = $2 and base_sha = $4 and $4 <> ''`,
 		e.repo, ref, after, before)
 	return invalidated || tag.RowsAffected() > 0, errors.Join(invalidationErr, err)
 }
 
-func markWindowBaseForcePush(ctx context.Context, pool *store.Pool, e windowEnvelope, branch string) (bool, error) {
+func windowPushMovesBase(p map[string]string) (string, bool) {
+	before, after, forced := p["before"], p["after"], p[contracts.GithubPushForcedField]
+	moved := forced == "true" || commitid.Zero(before) || commitid.Zero(after) ||
+		(forced == "" && before != "" && after != "" && before != after)
+	branch, isBranch := strings.CutPrefix(p["ref"], "refs/heads/")
+	return branch, isBranch && branch != "" && moved
+}
+
+func lockWindowBase(ctx context.Context, q advisorystore.Execer, repo string) error {
+	_, err := advisorystore.LockMergeWindowBase(repo).Exec(ctx, q)
+	return err
+}
+
+func markWindowBaseForcePush(ctx context.Context, db windowDB, e windowEnvelope, branch string) (bool, error) {
+	if err := lockWindowBase(ctx, db, e.repo); err != nil {
+		return false, err
+	}
 	var wrote bool
-	err := appliedOnce(ctx, pool, "merge_window_base_force_push", func(q dbWriter) error {
+	err := appliedOnce(ctx, db, "merge_window_base_force_push", func(q dbWriter) error {
 		err := q.QueryRow(ctx, `
 		with marked as (
 			insert into merge_window_base_force_pushes as kept (repo, base_ref, pushed_at, invalidated_at, uncertain)
@@ -782,7 +806,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 			&f.queueStay,
 			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &causes, &p.cross, &p.closedRead, &f.Mergeable, &mergeableReadAt,
 			&checksHead, &settlement, &checksUnread, &f.EventCIEvidence, &p.linkedFrom, &p.claimIssue, &p.claimDeclared,
-			&checkHead, &checkName, &checkRun, &checkApp, &checkConclusion, &checkCompleted, &f.approvalCheckAnswered, &f.ReviewDecision); err != nil {
+			&checkHead, &checkName, &checkRun, &checkApp, &checkConclusion, &checkCompleted, &f.approvalCheckAnswered, &f.ReviewDecision, &f.Labels); err != nil {
 			return p, err
 		}
 		if factsHead == nil {
@@ -919,7 +943,8 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 			f.approval_check_head, f.approval_check_name, f.approval_check_run_id, f.approval_check_app_id,
 			f.approval_check_conclusion, f.approval_check_completed_at,
 			coalesce(f.approval_check_answered, 0),
-			case when f.review_decision_head = h.head_sha then coalesce(f.review_decision, '') else '' end
+			case when f.review_decision_head = h.head_sha then coalesce(f.review_decision, '') else '' end,
+			f.labels
 		from pull_request_heads h
 		left join pull_request_window_facts f on f.repo = $1 and f.number = h.number
 		left join merge_window_repositories w on w.repo = f.repo

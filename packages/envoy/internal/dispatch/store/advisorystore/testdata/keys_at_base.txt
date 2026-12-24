@@ -116,3 +116,5 @@ session-moves|exclusive|transaction|session=fixture-session|advisory|4215476706|
 ci-lane-controls|exclusive|transaction||advisory|0|1748386486|1|ExclusiveLock
 # captured at 27881922 (internal/dispatch/cievents/repair_receipts.go:193)
 ci-loss|exclusive|transaction|receipt=1:fixture-receipt|advisory|896038643|1530843069|1|ExclusiveLock
+# captured at d53d2670 (internal/dispatch/delivery/window_facts.go:551)
+merge-window-base|exclusive|transaction|repo=example/acme|advisory|1962471318|3770894692|1|ExclusiveLock

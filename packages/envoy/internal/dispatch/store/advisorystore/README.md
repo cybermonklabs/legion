@@ -111,6 +111,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `session-moves`
 - `ci-lane-controls`
 - `ci-loss`
+- `merge-window-base`
 - `backlink-counts-expansion`
 - `backlink-counts-ask`
 - `search-coverage-counts`

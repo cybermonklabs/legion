@@ -39,6 +39,7 @@ LOCK_ORDER_TESTS=(
   internal/dispatch/boardrank/lock_waits_test.go
   internal/dispatch/dashboard/dashboard_test.go
   internal/dispatch/delivery/deploys_test.go
+  internal/dispatch/delivery/intake_push_test.go
   internal/dispatch/events/broker_test.go
   internal/dispatch/goingrun/goingrun_test.go
   internal/dispatch/mergewindow/stack_lending_test.go

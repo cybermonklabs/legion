@@ -465,6 +465,11 @@ func LockCILoss(receipt string) Take {
 	return take(&CILoss, Exclusive, Transaction, receipt, receipt)
 }
 
+// LockMergeWindowBase takes the lock of repo's merge-window base.
+func LockMergeWindowBase(repo string) Take {
+	return take(&MergeWindowBase, Exclusive, Transaction, repo, repo)
+}
+
 // LockHNSWFreezeWork takes the HNSW freeze's work guard, tried by a pass or held, waiting, by
 // freezetest's fixture, on a connection of the caller's own.
 func LockHNSWFreezeWork(mode Mode) Take {

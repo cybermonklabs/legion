@@ -269,6 +269,7 @@ const (
 	sessionMovesSQL               = `select pg_advisory_xact_lock(hashtextextended('session-moves:' || $1, 0))`
 	ciLaneControlsSQL             = `select pg_advisory_xact_lock(hashtext('ci_lane_controls'))`
 	ciLossSQL                     = `select pg_advisory_xact_lock(hashtextextended('ci-loss:' || $1, 0))`
+	mergeWindowBaseSQL            = `select pg_advisory_xact_lock(hashtextextended('merge_window_base:' || $1, 0))`
 	hnswFreezeWorkTry             = `select pg_try_advisory_lock($1, 0)`
 	hnswFreezeWorkExclusive       = `select pg_advisory_lock($1, 0)`
 	hnswFreezeWorkUnlock          = `select pg_advisory_unlock($1, 0)`
@@ -542,7 +543,7 @@ var (
 	}
 	SearchItems = Row{
 		Name: "search-items", Key: pair(hashName("dispatch-search-items"), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
-		Guards:        "Reads and writes of search_items by the queue worker and the fill.",
+		Guards:        "Reads and writes of search_items by the queue worker, the fill and the BM25 counts fill.",
 		Why:           "Any worker or fill batch can write an item the other reads; each batch must read after the previous one commits so an older read cannot overwrite a newer item.",
 		KeyCapturedAt: "fbf8cf6f",
 		Statements:    []Statement{{Exclusive, Transaction, searchItemsSQL}},
@@ -686,6 +687,13 @@ var (
 		KeyCapturedAt: "27881922",
 		Statements:    []Statement{{Exclusive, Transaction, ciLossSQL}},
 	}
+	MergeWindowBase = Row{
+		Name: "merge-window-base", Key: single(extendedHash("merge_window_base:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "One repository's merge-window base: a push's mark of a base branch move and the repair's mark of a base move it found lost, each with the repository's base it reads.",
+		ChanceMeeting: chance64,
+		KeyCapturedAt: "d53d2670",
+		Statements:    []Statement{{Exclusive, Transaction, mergeWindowBaseSQL}},
+	}
 	// The freeze pass tries HNSWFreezeWork; only freezetest's fixture holds it, waiting, to hold
 	// every pass off until both of its processes have booted.
 	HNSWFreezeWork = Row{
@@ -725,7 +733,7 @@ var Rows = []*Row{
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
 	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
-	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &BacklinkCountsExpansion, &BacklinkCountsAsk,
+	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &BacklinkCountsExpansion, &BacklinkCountsAsk,
 	&GitHubGraphQLSlot, &DeferredIndexBuild, &GoingAgent, &GoingRuns,
 }
 

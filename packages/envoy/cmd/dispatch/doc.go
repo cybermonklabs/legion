@@ -668,15 +668,18 @@
 //     locks of accessrule.RecordReachedProjects.
 //   - In delivery: a program's deploys, the session groups, the change log's lock, a merged head's
 //     kept CI runs (lockMergedHeadCI), the link reads of the stored pull requests a pass writes
-//     (lockStoredPullRequests), and a pull request's facts row, which a settlement holding its
-//     approval check ask holds to its commit (lockWindowFacts). In mergebotstore: a repository's
-//     staging start (Store.StartStaging) and the link reads of a staging half's pull requests
-//     (Store.RetireStagingHalf). In prioritystore: the priority order's rank allocation.
-//   - In store: the search items lock of the worker and the fill (lockSearchItems); the lock that
-//     the priority_members and issue_resolved boot fills' batches take (lockPriorityMembers); the
-//     snippet cache's publication (GitHubSnippets.Publish); a pending GitHub link's row, which a
-//     completion holds to its commit (lockPendingLink); and a GitHub GraphQL lane's slot, a
-//     session-level lock on the lane's own connection (Pool.TakeGraphQLSlot).
+//     (lockStoredPullRequests), a pull request's facts row, which a settlement holding its
+//     approval check ask holds to its commit (lockWindowFacts), and a repository's merge-window
+//     base, which a base move's mark holds to its commit (lockWindowBase). In mergebotstore: a
+//     repository's staging start (Store.StartStaging) and the link reads of a staging half's pull
+//     requests (Store.RetireStagingHalf). In prioritystore: the priority order's rank allocation.
+//   - In store: the search items lock of the worker and the fills (lockSearchItems); the share
+//     lock the BM25 counts fill's batch takes on the rows it writes (lockBM25CountsFillRows); the
+//     lock that the priority_members and issue_resolved boot fills' batches take
+//     (lockPriorityMembers); the snippet cache's publication (GitHubSnippets.Publish); a pending
+//     GitHub link's row, which a completion holds to its commit (lockPendingLink); and a GitHub
+//     GraphQL lane's slot, a session-level lock on the lane's own connection
+//     (Pool.TakeGraphQLSlot).
 //   - In refs: an item's block state row (ItemIndexing.queueStateLock) and a document's mention rows
 //     that an owe of its excerpts takes (ClearExcerpts). In graphstore: the nodes a scope fill fills
 //     (lockScopeNodes), a run's interaction node (LockInteraction), the node whose pointer a

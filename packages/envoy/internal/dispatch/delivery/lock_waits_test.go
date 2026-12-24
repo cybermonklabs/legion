@@ -14,10 +14,11 @@ import (
 // statement_timeout and gives its transaction back the bound in force before, as every registry
 // take that waits does (advisorystore's lockwait.go) and store.ExecLockWait does for the facts row
 // lock: the deploy, the group write, the drain, the intake line, the head write, the write of a
-// merged head's kept CI runs, or a settlement holding a pull request's facts row ahead holds it to
-// its commit (storetest.RequireLockWaitsPastTheRolesDefault). The park takes the link read's lock
-// of each pull request it parks, the same lock a head write of that pull request takes, so a park
-// waits behind a head write.
+// merged head's kept CI runs, a settlement holding a pull request's facts row ahead, or a base
+// move's mark of a repository's merge-window base holds it to its commit
+// (storetest.RequireLockWaitsPastTheRolesDefault). The park takes the link read's lock of each
+// pull request it parks, the same lock a head write of that pull request takes, so a park waits
+// behind a head write.
 //
 //nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
@@ -45,6 +46,9 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	facts := func(ctx context.Context, tx pgx.Tx) error {
 		return lockWindowFacts(ctx, tx, "example/wait", 7)
 	}
+	windowBase := func(ctx context.Context, tx pgx.Tx) error {
+		return lockWindowBase(ctx, tx, "example/wait")
+	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a program's deploys (lockDeployProgram)", Hold: deploys, Wait: deploys},
 		{Name: "the session groups (lockSessionGroups)", Hold: lockSessionGroups, Wait: lockSessionGroups},
@@ -53,5 +57,6 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "the park's link reads behind a head write (lockParkableLinkReadsOf)", Hold: headLinkRead, Wait: parks},
 		{Name: "a merged head's kept CI runs (lockMergedHeadCI)", Hold: mergedHeadCI, Wait: mergedHeadCI},
 		{Name: "a pull request's facts row behind a settlement (lockWindowFacts)", Hold: facts, Wait: facts},
+		{Name: "a repository's merge-window base (lockWindowBase)", Hold: windowBase, Wait: windowBase},
 	})
 }

@@ -550,6 +550,7 @@ var Order = []string{
 	SessionMoves.Name,
 	CILaneControls.Name,
 	CILoss.Name,
+	MergeWindowBase.Name,
 	BacklinkCountsExpansion.Name,
 	BacklinkCountsAsk.Name,
 	SearchCoverageCounts.Name,

@@ -207,6 +207,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/refs/item_blocks.go":                 {"queueStateLock"},
 	"internal/dispatch/store/github_link_flow.go":           {"lockPendingLink"},
 	"internal/dispatch/store/meaning_vectors_partitions.go": {"attachMeaningVectorPartitionInTx"},
+	"internal/dispatch/store/search_items.go":               {"bm25CountsFillLockQuery", "lockBM25CountsFillRows"},
 	"internal/dispatch/store/text_tree_partitions.go":       {"guardedDropTextTreePartition"},
 	"internal/dispatch/textversions/restore.go":             {"lockCursorRow"},
 }
@@ -237,7 +238,7 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/api/inbox_read.go": {
 		"markInboxReadAgentReplies": {{"with locked as materialized ( select user_agent_reply_read.reply_id from user_agent_reply_read,", lockInsideALargerStatement}}},
 	"internal/dispatch/api/message_delivery.go": {
-		"acceptDeliveryAs":      {{"from message_deliveries where message_id = $1 and attempt = $2 for update", rowLockReadsItsAnswer}},
+		"acceptDeliveryLocked":  {{"from message_deliveries where message_id = $1 and attempt = $2 for update", rowLockReadsItsAnswer}},
 		"answerMessageDelivery": {{"from message_deliveries where message_id = $1 and attempt = $2 for update", rowLockReadsItsAnswer}},
 		"recordPendingMessageDelivery": {
 			{"where message_id = $1 and state = 'pending' order by attempt limit 1 for update", rowLockReadsItsAnswer},
@@ -303,6 +304,10 @@ var Exemptions = map[string]map[string][]exemption{
 		"parkLinkReads":           {{"with locked as materialized ( select l.number from pull_request_link_reads l", lockInsideALargerStatement}},
 		"windowChecksVersionLock": {{"select version is not distinct from $4::bigint from pull_request_event_window_checks", rowLockReadsItsAnswer}},
 		"writePull":               {{"select updated_at < $3, (queued or queue_request is not null)", rowLockReadsItsAnswer}}},
+	"internal/dispatch/delivery/window_repair.go": {
+		"finishWindowEvents":      {{"select caught_up_at from merge_window_event_stream where stream = $1 for update", rowLockReadsItsAnswer}},
+		"markWindowLostBaseMove":  {{"from merge_window_repositories where repo = $1 for update", rowLockReadsItsAnswer}},
+		"markWindowOwedBaseMoves": {{"select base_ref from merge_window_base_moves_owed where repo = $1 order by base_ref for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/docs/block_index_roll.go": {
 		"markVersionedDocuments": {{"with held as ( select b.artifact_id from document_block_versions b", lockInsideALargerStatement}},
 		"readEventsAfterCursor":  {{"with held as ( select b.artifact_id from document_block_versions b", lockInsideALargerStatement}}},
@@ -365,6 +370,9 @@ var Exemptions = map[string]map[string][]exemption{
 		"recordBatch": {{"order by e.id for no key update of e", lockInsideALargerStatement}}},
 	"internal/dispatch/outbox/role_expiry.go": {
 		"lockPublisherHold": {{"from duty_holds where name = $1 for share", rowLockReadsItsAnswer}}},
+	"internal/dispatch/podview/shared_metrics.go": {
+		"publishMetricSnapshot": {{"order by cache.session_id for update of cache ) update podview_metric_cache", lockInsideALargerStatement}},
+		"refreshMetric":         {{"order by cache.session_id for update of cache ) update podview_metric_cache", lockInsideALargerStatement}}},
 	"internal/dispatch/prioritystore/read.go": {
 		"ReadForWrite": {{"from priority_nodes where kind = 'priority' and id = $1 and state = 'live' for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/refs/kept_counts_worker.go": {
@@ -399,6 +407,7 @@ var Exemptions = map[string]map[string][]exemption{
 		"EndSubject": {{"select coalesce(sub, '') from people where email = $1 for update", rowLockReadsItsAnswer}},
 		"signIn":     {{"select coalesce(sub, ''), signin_epoch from people", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/search_items.go": {
+		"fillBM25CountsBatch":        {{"select kind, id, done, force from search_items_bm25_terms_fill for update", rowLockReadsItsAnswer}},
 		"fillSearchItemsBatch":       {{"select kind, id, done from search_items_fill for update", rowLockReadsItsAnswer}},
 		"fillSearchItemsCursorQuery": {{"select kind, id, done from search_items_fill for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/session_titles_fill.go": {
