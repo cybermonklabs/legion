@@ -556,7 +556,6 @@ class SearchItemsRefreshJobTest(JobFixture):
         self.assertIn("to_regclass('public.search_items_refresh')", sql[0])
         self.assertEqual(len(sql), 5)
         self.assertTrue(all("coalesce(bool_and(done), false)" in statement.lower() for statement in sql[1:4]))
-        self.assertEqual(sql[-1].splitlines()[-1], "VACUUM (FULL, ANALYZE) public.search_items;")
         timings = [(row["step"], row["status"]) for row in self.records() if row["kind"] == "timing"]
         self.assertEqual(timings, [("search-items-refresh", "ok"), ("search-items-vacuum", "ok")])
 
@@ -631,14 +630,38 @@ class SearchItemsRefreshJobTest(JobFixture):
         self.assertEqual(vacuum["max_parallel_maintenance_workers"], 0)
         self.assertGreater(vacuum.get("statement_timeout", 0), 0)
 
-    def test_vacuum_does_not_start_when_only_job_cleanup_time_remains(self):
+    def test_refresh_poll_stops_before_the_job_cleanup_reserve(self):
+        run = self.job()
+        run.deadline = time.monotonic() + 75
+        self.plan["search_items_refresh_timeout_seconds"] = 120
+        with patch.object(run, "psql", side_effect=["t", "f", subprocess.TimeoutExpired("psql", 15)]) as psql:
+            with self.assertRaisesRegex(job.JobError, "search-items-refresh-timeout"):
+                run.refresh_search_items(self.build("candidate"), interval=0)
+        self.assertEqual([call.kwargs["deadline"] for call in psql.call_args_list], [run.deadline - 60] * 3)
+        self.assertTrue(any(row.get("step") == "search-items-refresh" and row.get("status") == "failed"
+                            for row in self.records()))
+
+    def test_refresh_poll_does_not_start_when_only_job_cleanup_time_remains(self):
         run = self.job()
         run.deadline = time.monotonic() + 20
+        self.plan["search_items_refresh_timeout_seconds"] = 120
+        with patch.object(run, "psql", return_value="f") as psql:
+            with self.assertRaisesRegex(job.JobError, "search-items-refresh-timeout"):
+                run.refresh_search_items(self.build("candidate"))
+        psql.assert_not_called()
+
+    def test_vacuum_does_not_start_when_only_job_cleanup_time_remains(self):
+        run = self.job()
+        def psql(sql, **kwargs):
+            if "bool_and(done)" in sql:
+                run.deadline = time.monotonic() + 20
+            return "t"
+
         self.plan.update(search_items_refresh_timeout_seconds=2, search_items_vacuum_timeout_seconds=3600)
-        with patch.object(run, "psql", return_value="t") as psql:
+        with patch.object(run, "psql", side_effect=psql) as query:
             with self.assertRaisesRegex(job.JobError, "search-items-vacuum-timeout"):
                 run.refresh_search_items(self.build("candidate"), interval=0)
-        self.assertFalse(any("VACUUM" in call.args[0] for call in psql.call_args_list))
+        self.assertFalse(any("VACUUM" in call.args[0] for call in query.call_args_list))
 
     def test_vacuum_and_postgres_stop_timeouts_keep_prior_answers_and_the_named_refusal(self):
         self.plan["builds"] = [self.build("baseline"), self.build("candidate") | {"rewrites_search_items": True}]

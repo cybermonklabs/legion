@@ -1504,18 +1504,21 @@ class ScoringJoinTest(CommandTest):
         client, query = self.query_set()
         baseline = build("baseline", "main")
         rewrite = build("candidate", rewrites_search_items=True)
-        self.runner.frames = self.runner.frame_log(
-            *(saved_record(baseline | {"commit": MAIN}, mode, 2, [query["id"]]) for mode in MODES),
-            {"kind": "cleanup_failure", "step": "job-close", "reason": "timeout"},
-            {"kind": "build_refused", "build": "candidate", "code": "search-items-vacuum-timeout"})
-        request = spec(builds=[rewrite, baseline], set={"issue": "ACME-2"})
-        self.assertEqual(self.invoke(request, client=client), 1, self.error)
-        answers = [name for _, name, _ in self.uploads if name.startswith("answers-")]
-        self.assertEqual(len(answers), 2)
-        self.assertTrue(all("-build-1-" in name for name in answers))
-        [record] = [json.loads(data) for _, name, data in self.uploads if name.startswith("copy-run-")]
-        self.assertEqual(record["builds"]["candidate"]["build_refused"][0]["code"], "search-items-vacuum-timeout")
-        self.assertFalse(self.runner.scores)
+        for code in ("search-items-vacuum-timeout", "search-items-refresh-timeout"):
+            with self.subTest(code=code):
+                self.uploads.clear()
+                self.runner.frames = self.runner.frame_log(
+                    *(saved_record(baseline | {"commit": MAIN}, mode, 2, [query["id"]]) for mode in MODES),
+                    {"kind": "cleanup_failure", "step": "job-close", "reason": "timeout"},
+                    {"kind": "build_refused", "build": "candidate", "code": code})
+                request = spec(builds=[rewrite, baseline], set={"issue": "ACME-2"})
+                self.assertEqual(self.invoke(request, client=client), 1, self.error)
+                answers = [name for _, name, _ in self.uploads if name.startswith("answers-")]
+                self.assertEqual(len(answers), 2)
+                self.assertTrue(all("-build-1-" in name for name in answers))
+                [record] = [json.loads(data) for _, name, data in self.uploads if name.startswith("copy-run-")]
+                self.assertEqual(record["builds"]["candidate"]["build_refused"][0]["code"], code)
+                self.assertFalse(self.runner.scores)
 
     def test_the_seeded_item_file_holds_each_top10_text_and_each_unreturned_pooled_items_owner_key_and_text(self):
         client, query = self.query_set()
