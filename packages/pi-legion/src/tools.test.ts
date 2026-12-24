@@ -693,9 +693,10 @@ for (const mode of ["direct", "held"]) {
     const held = { issue: "LEGION-208", decision: "escalate", to, reason };
     const parameters =
       mode === "direct" ? { op: "escalate", to, reason } : { op: "retry_or_escalate", ...held };
-    await expect(
-      tool.execute("", parameters, undefined, undefined, context())
-    ).resolves.toEqual({ content: [{ type: "text", text: "{}" }], details: {} });
+    await expect(tool.execute("", parameters, undefined, undefined, context())).resolves.toEqual({
+      content: [{ type: "text", text: "{}" }],
+      details: {},
+    });
     const grantId = "grant-for-one-command";
     if (mode === "direct") {
       expect(posted.at(-1)).toEqual([
@@ -814,7 +815,13 @@ test("sign_off, retry_or_escalate and request_backward_move send the task they n
   for (const [parameters, text] of [
     [{ op: "sign_off", issue: "LEGION-208", task: " " }, "sign_off requires task"],
     [
-      { op: "retry_or_escalate", issue: "LEGION-208", decision: "escalate", to: "person", task: "" },
+      {
+        op: "retry_or_escalate",
+        issue: "LEGION-208",
+        decision: "escalate",
+        to: "person",
+        task: "",
+      },
       "retry_or_escalate requires task",
     ],
   ] as const) {

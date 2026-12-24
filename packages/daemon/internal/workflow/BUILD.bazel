@@ -19,6 +19,7 @@ go_library(
         "//packages/daemon/internal/core/workflow",
         "//packages/daemon/internal/corerun",
         "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/escalation",
         "//packages/daemon/internal/experiment",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/intake",
