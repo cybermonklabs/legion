@@ -686,6 +686,57 @@ func TestAMergeOfTheDeployRepositoryIsSavedWhileTheAppIsNotInstalled(t *testing.
 	}
 }
 
+// A merge into the deploy repository that carries neither the task nor the non-task label waits
+// on a person's label, so it is saved at its first delivery instead of holding an intake slot
+// through its redeliveries, and the reconcile stores it once the label is there.
+func TestAnUnlabeledMergeOfTheDeployRepositoryDoesNotHoldTheIntakeSlot(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	fake := newFakeGitHub(t)
+	answerGitHub(t, fake, nil)
+	var labeled atomic.Bool
+	var reads atomic.Int32
+	fake.handle("GET /repos/acme/widgets/pulls/42", func(w http.ResponseWriter, _ *http.Request) {
+		reads.Add(1)
+		labels := []any{}
+		if labeled.Load() {
+			labels = append(labels, map[string]any{"name": "non-task"})
+		}
+		mustEncode(t, w, map[string]any{
+			"number": 42, "title": "feat: a widget", "html_url": "https://github.com/acme/widgets/pull/42",
+			"user": map[string]any{"login": "octocat"}, "labels": labels,
+			"state": "closed", "merged": true, "created_at": "2024-01-01T00:00:00Z", "updated_at": "2024-01-01T02:00:00Z", "merged_at": "2024-01-01T02:00:00Z",
+		})
+	})
+	fake.handle("GET /repos/acme/widgets/pulls/42/commits", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{map[string]any{"commit": map[string]any{
+			"message": "feat: a widget", "author": map[string]any{"date": "2024-01-01T00:00:00Z"},
+		}}})
+	})
+	natsClient := intakeTestClient(t)
+	tuning := tuningFor(t)
+	tuning.headWriteMaxDeliveries = 3
+	tuning.headWriteRedeliverAfter = 20 * time.Millisecond
+	startIntake(t, newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
+		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
+	awaitBoundDurable(t, natsClient)
+	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, map[string]string{
+		"kind": "pr", "action": "closed", "repo": "acme/widgets", "number": "42", "author": "octocat",
+		"state": "closed", "merged": "true", "merged_at": "2024-01-01T02:00:00Z", "updated_at": "2024-01-01T02:00:00Z",
+		"head_repo": "acme/fork", "head_sha": sha("b"), "base_ref": "main",
+	})
+	awaitAcknowledged(t, natsClient)
+	if got, saved := reads.Load(), owedCount(t, ctx, pool); got != 1 || saved != 1 {
+		t.Fatalf("an unlabeled merge of the deploy repository: %d reads of it and %d saved envelopes; want 1 and 1, saved at its first delivery", got, saved)
+	}
+	labeled.Store(true)
+	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(newMergedHeadRecords(natsClient)).runOnce(ctx)
+	if !mergeOf42Stored(t, ctx, pool) || owedCount(t, ctx, pool) != 0 {
+		t.Errorf("after the merge was labeled: merge stored %t, %d saved envelopes; want true and 0", mergeOf42Stored(t, ctx, pool), owedCount(t, ctx, pool))
+	}
+}
+
 func TestANewerSavedDeliveryIsReplayedAheadOfABatchThatKeepsFailing(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

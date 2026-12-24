@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -23,6 +24,10 @@ type RawPullRequest struct {
 	Labels   []string
 	MergedAt time.Time
 }
+
+// errUnclassifiedPullRequest is a pull request of the deploy repository that carries neither the
+// task nor the non-task label. Only a person's label settles it, so no redelivery can store it.
+var errUnclassifiedPullRequest = errors.New("delivery: unclassified pull request")
 
 var fixTitle = regexp.MustCompile(`(?i)^(fix|revert|hotfix)\b`)
 
@@ -81,7 +86,7 @@ func IsTaskPR(repo string, number int, labels []string, settings DeliverySetting
 		return false, nil
 	}
 
-	return false, fmt.Errorf("delivery: unclassified pull request %s#%d has neither task nor non-task label", repo, number)
+	return false, fmt.Errorf("%w %s#%d has neither task nor non-task label", errUnclassifiedPullRequest, repo, number)
 }
 
 func IsRework(title string) bool {
