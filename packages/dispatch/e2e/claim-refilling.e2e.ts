@@ -1,5 +1,11 @@
 /** @stack real the claim's lapse is the server's judgement against the agent list */
-import { holdPageClockWhen, setListsState, setLiveSessions, spendPageTimeUntil } from "./agents";
+import {
+  holdPageClockWhen,
+  setListsState,
+  setLiveSessions,
+  setSessionRecord,
+  spendPageTimeUntil,
+} from "./agents";
 import { claimIssue, createIssue, createProject, mintAgentToken } from "./api";
 import { pickFilterOption } from "./filters";
 import { expect, test } from "./test";
@@ -67,22 +73,23 @@ test("a refilling agent list never lapses a session's claim on the chip or in th
   }
 });
 
-test("a complete agent list without the holder lapses its claim on the chip and in the Claimed by filter", async ({
-  browser,
-}) => {
+test("the issue read and the table confirm a stopped holder", async ({ browser }) => {
   const key = await seedSessionClaim();
-  await setLiveSessions([]);
+  const unclaimed = await createIssue({ project: "CORE", title: "Nobody holds this" });
+  await setSessionRecord(holder.session_id, "absent");
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${key}`);
     await expect(page.getByTestId("issue-claim")).toHaveAttribute("title", /no longer running/);
     await page.goto("/projects/CORE/issues");
+    const table = page.getByRole("table", { name: "Project issues table" });
+    const claimed = table.locator(`[data-issue-row="${key}"]`);
+    await expect(claimed.getByTestId("issue-claim")).toHaveAttribute("title", /no longer running/);
     await pickFilterOption(page, "Claimed by", "Nobody or lapsed");
     await expect(page).toHaveURL(/unclaimed=1/);
-    await expect(
-      page.getByRole("table", { name: "Project issues table" }).locator(`[data-issue-row="${key}"]`)
-    ).toHaveCount(1);
+    await expect(table.locator(`[data-issue-row="${unclaimed.key}"]`)).toBeVisible();
+    await expect(claimed).toBeVisible();
     await expect(page.getByTestId("unclaimed-unchecked")).toHaveCount(0);
   } finally {
     await alice.close();
