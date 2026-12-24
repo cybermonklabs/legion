@@ -139,24 +139,25 @@ func TestAReplicaRegistersItsEndpointsAgainWhileEveryCauseHolds(t *testing.T) {
 }
 
 // requireServesNothingAfterAFailedRegistration fails t unless the replica, whose registration of
-// its endpoints failed with failure, serves nothing, when names the moment: member 0 lists no
-// subscription of its endpoints or under $SRV.; $SRV.PING.envoy-catchup has no responder; its
-// connections published no write since the test last read them (since) but the store of its
-// served marker and the writes on the subjects of allowed; and its health is unhealthy, naming
-// failure.
+// its endpoints failed with failure, serves nothing, when names the moment, once the server has
+// read everything the replica's connections sent, the unsubscriptions of its stopped endpoints
+// among them (since): member 0 lists no subscription of its endpoints or under $SRV.;
+// $SRV.PING.envoy-catchup has no responder; its connections published no write since the test last
+// read them but the store of its served marker and the writes on the subjects of allowed; and its
+// health is unhealthy, naming failure.
 func (h *hubReplica) requireServesNothingAfterAFailedRegistration(t *testing.T, r *rig, failure error, when string, allowed ...string) {
 	t.Helper()
-	if subs := catchupSubscriptions(t, r.cluster, 0); len(subs) > 0 {
-		t.Errorf("%s, member %s lists the replica's subscriptions %v, want none of catch-up's", when, r.cluster.Name(0), subs)
-	}
-	if answer, err := r.operator.RequestWithContext(testwait.Context(t), "$SRV.PING."+catchup.ServiceName, nil); !errors.Is(err, natsgo.ErrNoResponders) {
-		t.Errorf("%s, $SRV.PING.%s answered %v (%v), want no responder", when, catchup.ServiceName, answer, err)
-	}
 	var writes []string
 	for _, subject := range startWrites(h.since(t)) {
 		if subject != servedKeySubject && !slices.Contains(allowed, subject) {
 			writes = append(writes, subject)
 		}
+	}
+	if subs := catchupSubscriptions(t, r.cluster, 0); len(subs) > 0 {
+		t.Errorf("%s, member %s lists the replica's subscriptions %v, want none of catch-up's", when, r.cluster.Name(0), subs)
+	}
+	if answer, err := r.operator.RequestWithContext(testwait.Context(t), "$SRV.PING."+catchup.ServiceName, nil); !errors.Is(err, natsgo.ErrNoResponders) {
+		t.Errorf("%s, $SRV.PING.%s answered %v (%v), want no responder", when, catchup.ServiceName, answer, err)
 	}
 	if len(writes) > 0 {
 		t.Errorf("%s, the replica's connections published %v, want no write but its served marker's and those on %v", when, writes, allowed)
