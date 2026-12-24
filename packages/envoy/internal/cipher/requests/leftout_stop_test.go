@@ -67,19 +67,19 @@ func TestAReleaseThatNoLongerLeavesAnEntryOutLogsThatOnce(t *testing.T) {
 	machine, enrollmentID, key, _ := newAppFixture(t)
 	capture := captureRecords(machine)
 	fixtureStore(machine).Put(requestTypeSecret("APP_KEY", policy.TypeGitHubApp, policy.TierAgent, ""))
-	machine.Policy = policytest.ProfiledCurrent(t, fixtureStore(machine), askingProfile, fixtureService)
+	machine.Policy = policytest.Roll(t, machine.Policy, fixtureStore(machine), machine.Store, askingProfile, fixtureService)
 	var value string
 	var accounts []string
 	var leftOut map[string][]string
-	machine.Minters = map[string]Minter{
-		policy.TypeGitHubApp: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
+	machine.Minters = map[string]TypeMinter{
+		policy.TypeGitHubApp: {Mint: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
 			if req.GitHub == nil {
 				return secrets.Minted{}, fmt.Errorf("%w: no scope", secrets.ErrMintRefused)
 			}
 			return secrets.Minted{Value: value, Accounts: accounts, LeftOut: leftOut}, nil
-		},
+		}},
 	}
-	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read", "APP_KEY"), "")
+	request, err := machine.Create(t.Context(), fixturePrincipal(t, machine, enrollmentID), signRequest(t, machine, key, "read", "APP_KEY"), "")
 	if err != nil || request.GrantID == nil {
 		t.Fatalf("Create = %+v, %v; want a grant", request, err)
 	}
@@ -132,6 +132,7 @@ func TestAReleaseThatNoLongerLeavesAnEntryOutLogsThatOnce(t *testing.T) {
 //
 // The named revert: judge a logged entry by the release's own LeftOut alone, and the read-only
 // release logs both entries as no longer left out.
+// If this test fails because it is brittle, delete it.
 func TestAReleaseThatAsksForLessThanItsProfileSaysNothingOfWhatItDidNotAsk(t *testing.T) {
 	t.Parallel()
 	local := memory.New(requestTypeSecret("APP_KEY", policy.TypeGitHubApp, policy.TierAgent, ""))

@@ -20,12 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// agentTokensPath is the route that lists and mints the caller's personal tokens; a token's own
-// path, which changes its scopes, is agentTokensPath, a slash and its id.
 const agentTokensPath = "/api/v1/me/agent-tokens"
 
-// personalTokenID is the id of the personal token whose plaintext is token, which
-// personalTokenHolding wrote straight to agent_tokens.
 func personalTokenID(t *testing.T, database *store.Store, token string) string {
 	t.Helper()
 	hash := sha256.Sum256([]byte(token))
@@ -36,8 +32,6 @@ func personalTokenID(t *testing.T, database *store.Store, token string) string {
 	return id
 }
 
-// decodeTokenAnswer decodes the answer of a personal-token route. A mint's answer holds the
-// token's plaintext, so a failure never prints the body or the decoder's error.
 func decodeTokenAnswer[T any](t *testing.T, response *httptest.ResponseRecorder) T {
 	t.Helper()
 	var value T
@@ -47,8 +41,6 @@ func decodeTokenAnswer[T any](t *testing.T, response *httptest.ResponseRecorder)
 	return value
 }
 
-// listedTokenScopes is alice's tokens as GET /api/v1/me/agent-tokens lists them to her browser: the
-// scopes each one holds, by its id.
 func listedTokenScopes(t *testing.T, handler http.Handler) map[string][]string {
 	t.Helper()
 	listed := dispatchRequest(t, handler, http.MethodGet, agentTokensPath, nil, "alice")
@@ -62,8 +54,6 @@ func listedTokenScopes(t *testing.T, handler http.Handler) map[string][]string {
 	return scopes
 }
 
-// requireTokensUnchanged fails unless alice's tokens are listed as before, each holding the scopes
-// it held, and no token holds a scope it did not hold before.
 func requireTokensUnchanged(t *testing.T, handler http.Handler, before map[string][]string) {
 	t.Helper()
 	after := listedTokenScopes(t, handler)
@@ -79,10 +69,8 @@ func requireTokensUnchanged(t *testing.T, handler http.Handler, before map[strin
 	}
 }
 
-// tokenSender sends one request from one credential of alice's.
 type tokenSender func(t *testing.T, method, path string, body any) *httptest.ResponseRecorder
 
-// browserSender is alice at a browser, and bearerSender a personal token of hers.
 func browserSender(handler http.Handler) tokenSender {
 	return func(t *testing.T, method, path string, body any) *httptest.ResponseRecorder {
 		return dispatchRequest(t, handler, method, path, body, "alice")
@@ -92,6 +80,32 @@ func browserSender(handler http.Handler) tokenSender {
 func bearerSender(handler http.Handler, token string) tokenSender {
 	return func(t *testing.T, method, path string, body any) *httptest.ResponseRecorder {
 		return agentRequest(t, handler, method, path, body, token)
+	}
+}
+
+func TestSettingsScopeMustBeExplicitAndCannotBeReadOnly(t *testing.T) {
+	t.Parallel()
+	request := httptest.NewRequest(http.MethodPost, agentTokensPath, nil)
+	browser := model.Actor{}
+	answer := httptest.NewRecorder()
+	explicit := []string{"settings"}
+	if scopes, ok := tokenScopes(answer, request, browser, &explicit); !ok || !slices.Equal(scopes, explicit) {
+		t.Fatalf("explicit settings: %q, accepted=%t, response=%s", scopes, ok, answer.Body.String())
+	}
+	for _, actor := range []model.Actor{
+		browser,
+		{Act: &model.ActorAct{Scopes: []string{"person", "p0", "settings"}}},
+	} {
+		answer := httptest.NewRecorder()
+		scopes, ok := tokenScopes(answer, request, actor, nil)
+		if !ok || slices.Contains(scopes, "settings") || slices.Contains(scopes, "p0") {
+			t.Fatalf("implicit scopes=%q accepted=%t, want neither settings nor p0", scopes, ok)
+		}
+	}
+	readOnly := []string{"read", "settings"}
+	answer = httptest.NewRecorder()
+	if scopes, ok := tokenScopes(answer, request, browser, &readOnly); ok || answer.Code != http.StatusBadRequest {
+		t.Fatalf("read with settings: %q accepted=%t status=%d", scopes, ok, answer.Code)
 	}
 }
 

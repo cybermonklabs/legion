@@ -10,9 +10,6 @@ interface FootFloatProps {
   readonly testId?: string;
 }
 
-/** A float of the foot's status layer, as Pending changes is (`hooks/useFootInset.ts`).
- *  happy-dom lays nothing out, so the test gives the float a box 48 px tall at the window's
- *  foot by default. Set `boxHeight` to 0 to remove the box without unmounting the float. */
 export function FootFloat({
   active = true,
   boxHeight = 48,

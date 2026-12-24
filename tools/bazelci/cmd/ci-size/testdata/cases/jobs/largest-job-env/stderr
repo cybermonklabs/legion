@@ -1,0 +1,1 @@
+ci-size: .github/workflows/ci.yaml:targets sets CI_LARGEST_LEGS in its job env:; only ci.yaml's workflow-level env: declares it
