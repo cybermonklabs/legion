@@ -148,6 +148,7 @@ func (s *session) publishChildEnd(e core.PublishChildEnd) error {
 	}
 	end := s.endOfSession()
 	var b strings.Builder
+	b.WriteString(event.HarnessNotice("Subagent completion") + "\n")
 	fmt.Fprintf(&b, "The subagent %s (agent %s) ended with code %s.", s.id, s.head.Spec.Agent, end.Code)
 	fmt.Fprintf(&b, "\nModel: %s. Tokens: %d. Duration: %d ms.", end.Summary.Model, end.Summary.Tokens, end.Summary.DurationMS)
 	if len(end.Summary.ChangedFiles) > 0 {

@@ -93,7 +93,7 @@ func placeholder(item event.Item) string {
 
 // SummaryItem is the message that opens a window with a summary of what came before.
 func SummaryItem(summary string) event.Item {
-	item := event.Text(event.RoleUser, "Summary of the conversation before this point:\n\n"+summary)
+	item := event.Text(event.RoleUser, event.HarnessNotice("summary of the earlier conversation")+"\n\n"+summary)
 	item.ID = summaryID
 	return item
 }
@@ -101,10 +101,12 @@ func SummaryItem(summary string) event.Item {
 // NotesItem is the message that carries the latest revision of the notes document into a window
 // whose summary replaced the notes tool call that wrote it.
 func NotesItem(text string) event.Item {
-	item := event.Text(event.RoleUser, "Your notes document, as you last saved it:\n\n"+text)
+	item := event.Text(event.RoleUser, notesHeader+text)
 	item.ID = notesID
 	return item
 }
+
+var notesHeader = event.HarnessNotice("your notes document, as you last saved it") + "\n\n"
 
 // The ids that mark the summary and notes messages a soft window opens with, so the next soft
 // compaction finds them.
@@ -143,7 +145,7 @@ func Soft(ctx context.Context, w Window, coversTo int64, maxInputTokens int, sum
 		case item.ID == summaryID:
 			transcript.WriteString("Previous summary:\n" + text(item.Content) + "\n\n")
 		case item.ID == notesID:
-			notes = strings.TrimPrefix(text(item.Content), "Your notes document, as you last saved it:\n\n")
+			notes = strings.TrimPrefix(text(item.Content), notesHeader)
 		default:
 			writeItem(&transcript, item)
 		}

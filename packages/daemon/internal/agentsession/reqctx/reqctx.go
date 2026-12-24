@@ -98,10 +98,10 @@ func decodeBody(ev event.Event) body {
 			b.err = err
 			break
 		}
-		item := event.Text(event.RoleUser, "[The workspace was detached. Workspace tools cannot run.]")
+		item := event.Text(event.RoleUser, event.HarnessNotice("The workspace was detached. Workspace tools cannot run."))
 		item.ID = event.WorkspaceDetachedItem
 		if set.Workspace != nil {
-			item = event.Text(event.RoleUser, "[A workspace is attached. Workspace tools can run.]")
+			item = event.Text(event.RoleUser, event.HarnessNotice("A workspace is attached. Workspace tools can run."))
 			item.ID = event.WorkspaceAttachedItem
 		}
 		b.input = &event.Input{Items: []event.Item{item}}
