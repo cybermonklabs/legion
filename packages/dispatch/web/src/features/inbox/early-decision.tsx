@@ -22,6 +22,7 @@ import type { Ask, AskRead, AskWithTrees } from "../../api/types";
 import { InboxOpenPaintScope, useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { INBOX_OPEN_BODY_ATTRIBUTE } from "../../lib/timing-contract";
 import { dangerText } from "../../theme/shell-classes";
+import { BlockInstructionsSlot } from "../ask-body/RewriteInstructionsBox";
 import {
   type AskBlockFooterHost,
   type PlacedAskBlock,
@@ -287,11 +288,12 @@ interface DecisionFooter {
   readonly blockId: string;
   readonly element: HTMLElement;
   readonly host: AskBlockFooterHost;
-  readonly report: (own: ReactNode) => void;
+  readonly report: (own: ReactNode, instructions: HTMLElement | null) => void;
   readonly subscribe: (listener: () => void) => () => void;
 }
 
 const reportedFooters = new WeakMap<DecisionFooter, ReactNode>();
+const reportedSlots = new WeakMap<DecisionFooter, HTMLElement | null>();
 
 function createDecisionFooter(
   askId: string,
@@ -300,8 +302,9 @@ function createDecisionFooter(
 ): DecisionFooter {
   const element = window.document.createElement("div");
   const listeners = new Set<() => void>();
-  const report = (next: ReactNode) => {
+  const report = (next: ReactNode, instructions: HTMLElement | null) => {
     reportedFooters.set(footer, next);
+    reportedSlots.set(footer, instructions);
     for (const listener of listeners) listener();
   };
   const hold = (target: HTMLElement) => {
@@ -314,7 +317,7 @@ function createDecisionFooter(
   const footer: DecisionFooter = {
     blockId,
     element,
-    host: { hold, onPlaced: (_block, next) => report(next) },
+    host: { hold, onPlaced: (_block, next, instructions) => report(next, instructions) },
     report,
     subscribe: (listener) => {
       listeners.add(listener);
@@ -339,7 +342,11 @@ export function DecisionFooterPortal({
   const own = useSyncExternalStore(footer.subscribe, () => reportedFooters.get(footer));
   return createPortal(
     <InboxOpenPaintScope threadId={item}>
-      <div data-inbox-decision-footer={item}>{children ?? own}</div>
+      <div data-inbox-decision-footer={item}>
+        <BlockInstructionsSlot.Provider value={reportedSlots.get(footer) ?? null}>
+          {children ?? own}
+        </BlockInstructionsSlot.Provider>
+      </div>
     </InboxOpenPaintScope>,
     footer.element
   );
@@ -504,8 +511,8 @@ export function useFooterOnPlaced(footers: DecisionFooters, item: string) {
     () =>
       currentFooter === undefined
         ? undefined
-        : (block: PlacedAskBlock, own: ReactNode) => {
-            currentFooter.report(own);
+        : (block: PlacedAskBlock, own: ReactNode, instructions: HTMLElement | null) => {
+            currentFooter.report(own, instructions);
             setPlacedBlock((current) =>
               current?.item === item && samePlacedBlock(current.block, block)
                 ? current

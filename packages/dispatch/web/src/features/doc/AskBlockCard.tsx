@@ -56,20 +56,18 @@ export const AskBlockCard = memo(function AskBlockCard({
   const footer = askBlockFooterChoice({ ask, facts, readOnly, rowResolution });
   const header = askBlockHeaderChoice(footer, facts, ask);
   const own = (
-    <BlockInstructionsSlot.Provider value={instructionsSlot}>
-      <AskBlockFooter
-        ask={ask}
-        choice={footer}
-        detached={detached}
-        facts={facts}
-        inBody={inBody}
-        onAnswered={onAnswered}
-        owner={owner}
-      />
-    </BlockInstructionsSlot.Provider>
+    <AskBlockFooter
+      ask={ask}
+      choice={footer}
+      detached={detached}
+      facts={facts}
+      inBody={inBody}
+      onAnswered={onAnswered}
+      owner={owner}
+    />
   );
   useLayoutEffect(() => {
-    onPlaced?.({ ask, facts, readOnly, rowResolution }, own);
+    onPlaced?.({ ask, facts, readOnly, rowResolution }, own, instructionsSlot);
   });
   return (
     <>
@@ -80,7 +78,16 @@ export const AskBlockCard = memo(function AskBlockCard({
         </>,
         host.header
       )}
-      {createPortal(moved === undefined ? own : <ThreadHost hold={moved.hold} />, host.footer)}
+      {createPortal(
+        moved === undefined ? (
+          <BlockInstructionsSlot.Provider value={instructionsSlot}>
+            {own}
+          </BlockInstructionsSlot.Provider>
+        ) : (
+          <ThreadHost hold={moved.hold} />
+        ),
+        host.footer
+      )}
     </>
   );
 });
