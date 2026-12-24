@@ -10,8 +10,8 @@ go_library(
 go_test(
     name = "shellprefix_test",
     srcs = ["shellprefix_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/runtime/shellprefix/shellprefix_test.tsv",
     embed = [":shellprefix"],
     tags = ["x86_64"],
     deps = ["//packages/daemon/internal/testwait"],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/runtime/shellprefix/shellprefix_test.tsv",
 )

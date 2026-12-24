@@ -105,7 +105,6 @@
 ["TestDirMissingDirectoryIsAnEmptyListing"]	300
 ["TestDirTruncatedTreeIsTyped"]	300
 ["TestDispatchMintsOnlyItsTokenSet"]	300
-["TestEachCachedLookupSizesItsDeadlineByItsOwnCalls"]	300
 ["TestEachCallIsBoundedByTheClientsRequestTimeout"]	300
 ["TestEachGitHubLimitAnswerIsClassifiedAndWaitedAsGitHubAsks"]	300
 ["TestEachReadOfASHA256RepositoryTakesItsCommits"]	300

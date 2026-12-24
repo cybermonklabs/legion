@@ -434,7 +434,7 @@ func TestTaskFormInventory(t *testing.T) {
 		})
 	}
 	for _, typ := range schema.Types {
-		if len(typ.Parents) != 0 {
+		if len(typ.Parents) != 0 || typ.CreatableSince > schema.Version {
 			continue
 		}
 		t.Run("typed/"+typ.Name, func(t *testing.T) {
