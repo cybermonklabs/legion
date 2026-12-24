@@ -136,13 +136,10 @@ func (r *toolwrapStdin) Read(p []byte) (int, error) {
 // errCrash fails a held call as the death of the process that made it would.
 var errCrash = errors.New("sim: the process that made this call died")
 
-// database is one migrated harness log for a test: a log whose leases last as long as a test
-// needs, a second handle on it whose Renew ends a lease by the database's clock at once, and a pool
-// for reading the head row and the clock.
+// database is a migrated harness log and a pool for reading its rows and setting fixture state.
 type database struct {
 	dsn   string
 	log   *sessionlog.PG
-	short *sessionlog.PG
 	pool  *pgxpool.Pool
 }
 
@@ -158,17 +155,12 @@ func openDatabase(t *testing.T, lease time.Duration) *database {
 	if _, err := log.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	short, err := sessionlog.Open(ctx, dsn, sessionlog.Config{Lease: time.Microsecond})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(short.Close)
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	return &database{dsn: dsn, log: log, short: short, pool: pool}
+	return &database{dsn: dsn, log: log, pool: pool}
 }
 
 // lease is the session row's lease epoch and whether it is live by the database's clock.
@@ -178,17 +170,17 @@ func (db *database) lease(ctx context.Context, sid uuid.UUID) (epoch int64, live
 	return epoch, live, err
 }
 
-// expire ends the live lease of epoch now, as a holder that stopped renewing sees it run out: a
-// Renew through the handle whose lease lasts a microsecond, then a wait until the database's clock
-// has passed it.
+// expire moves only the current lease's expiry, at the step the replay model expires it.
 func (db *database) expire(ctx context.Context, sid uuid.UUID, epoch int64) error {
-	if err := db.short.Renew(ctx, sid, epoch); err != nil {
-		return fmt.Errorf("end the lease of epoch %d: %w", epoch, err)
+	tag, err := db.pool.Exec(ctx, `update sessions set lease_expires_at = clock_timestamp()
+		where id = $1 and lease_epoch = $2 and lease_expires_at > clock_timestamp()`, sid, epoch)
+	if err != nil {
+		return fmt.Errorf("expire the lease of epoch %d: %w", epoch, err)
 	}
-	return within(ctx, fmt.Sprintf("the lease of epoch %d to run out by the database's clock", epoch), func() bool {
-		_, live, err := db.lease(ctx, sid)
-		return err == nil && !live
-	})
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("expire the live lease %s/%d: updated %d rows, want 1", sid, epoch, tag.RowsAffected())
+	}
+	return nil
 }
 
 // events is every event of the session's log, in order.

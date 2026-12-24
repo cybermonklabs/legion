@@ -481,11 +481,12 @@ func startCallAcrossRenewals(t *testing.T, r *rig, reg sessionlog.Executor, endp
 		registerForRenewalTest(t, r, reg)
 	}
 	r.agent("coder", "You code.")
+	wait, _ := holdTool(t, r.execCfg.Workdir)
 	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
 		if len(req.results()) > 0 {
 			return say("after the tool"), nil
 		}
-		return calls(toolCall{"call", "bash", `{"command":"sleep 300"}`}), nil
+		return calls(toolCall{"call", "bash", fmt.Sprintf(`{"command":"%s"}`, wait)}), nil
 	}
 	reads := &incarnationReads{Log: r.log}
 	runReply := make(chan error, 1)
@@ -762,8 +763,9 @@ func TestACancelAfterATokenChangeKillsTheTool(t *testing.T) {
 	r := newRig(t, rigOptions{})
 	r.agent("coder", "You code.")
 	dir, rotated, refused := rotatingDirectory(t, r.exec)
+	wait, _ := holdTool(t, r.execCfg.Workdir)
 	r.model.script = func(context.Context, request) (agentloop.CallResult, error) {
-		return calls(toolCall{"call", "bash", `{"command":"sleep 30"}`}), nil
+		return calls(toolCall{"call", "bash", fmt.Sprintf(`{"command":"%s"}`, wait)}), nil
 	}
 	r.start("driver", func(c *Config) { c.Executor, c.CurrentExecutor = dir.Cached, dir.Current })
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
@@ -913,54 +915,142 @@ func TestADriverDecodesOnlyNewEventsBetweenModelCalls(t *testing.T) {
 	}
 }
 
-// A driver paused past its lease while its tool runs writes nothing once it wakes, and the driver
-// that takes the session next attaches to the running tool rather than run it again, then ends the
-// turn with its result. Control: a driver that ignores the executor's answer to Reconcile reports
-// the running tool as one that may have run, and the test fails.
+// holdTool returns a shell fragment that waits for the test to release the tool in dir.
+func holdTool(t *testing.T, dir string) (string, func()) {
+	t.Helper()
+	const gate = ".test-release"
+	release := sync.OnceValue(func() error {
+		return os.WriteFile(filepath.Join(dir, gate), nil, 0o600)
+	})
+	t.Cleanup(func() { _ = release() })
+	return "until [ -f " + gate + " ]; do sleep 0.05; done", func() {
+		t.Helper()
+		if err := release(); err != nil {
+			t.Fatalf("release the held tool: %v", err)
+		}
+	}
+}
+
+// expireLease changes only the expiry, leaving the owner and epoch for the real Acquire to fence.
+func (r *rig) expireLease(sid uuid.UUID, epoch int64) {
+	r.t.Helper()
+	ctx := testwait.Context(r.t)
+	pool, err := pgxpool.New(ctx, r.dsn)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	defer pool.Close()
+	tag, err := pool.Exec(ctx, `update sessions set lease_expires_at = clock_timestamp()
+		where id = $1 and lease_epoch = $2 and lease_expires_at > clock_timestamp()`, sid, epoch)
+	if err != nil || tag.RowsAffected() != 1 {
+		r.t.Fatalf("expire the live lease %s/%d: updated %d rows, %v", sid, epoch, tag.RowsAffected(), err)
+	}
+}
+
+// Hold the first driver at tool_started, expire its lease, and let the next driver recover the
+// still-live call. Once the tool finishes, let the old driver try to continue before the new
+// driver writes its reply: the old write must be fenced and the tool must not run again.
 func TestAPausedDriverWritesNothingAndTheNextDriverAttachesItsTool(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, rigOptions{lease: time.Second})
+	r := newRig(t, rigOptions{lease: time.Hour})
 	r.agent("coder", "You code.")
-	runs := filepath.Join(t.TempDir(), "runs")
+	wait, finishTool := holdTool(t, r.execCfg.Workdir)
+	runs := filepath.Join(r.execCfg.Workdir, "runs")
 	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
 		if res := req.results(); len(res) > 0 {
 			return say("the tool said " + res[0].text), nil
 		}
-		return calls(toolCall{"call_1", "bash", fmt.Sprintf(`{"command":"echo run >> %s; sleep 2.5; printf finished"}`, runs)}), nil
+		return calls(toolCall{"call_1", "bash", fmt.Sprintf(`{"command":"echo run >> runs; %s; printf finished"}`, wait)}), nil
 	}
-	r.start("paused", func(c *Config) { c.Renew, c.Stop = time.Hour, 2*time.Hour })
+	held, resume := make(chan struct{}), make(chan struct{})
+	resumeOld := sync.OnceFunc(func() { close(resume) })
+	defer resumeOld()
+	fenced := make(chan struct{})
+	markFenced := sync.OnceFunc(func() { close(fenced) })
+	pause := sync.OnceFunc(func() { close(held); <-resume })
+	_, stopOld := r.start("paused", func(c *Config) {
+		c.Renew, c.Stop = time.Hour, 2*time.Hour
+		c.Stepped = func(_ uuid.UUID, _ core.State, e core.Event) {
+			switch e.(type) {
+			case core.ToolStarted:
+				pause()
+			case core.LeaseLost:
+				markFenced()
+			}
+		}
+	})
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
 	r.send(sid, "d1", "run it")
 	started := r.await(sid, "the tool to start", kind(event.KindToolStarted))
-	r.start("next", nil)
+	call := decode[event.ToolStarted](t, started).CallID
+	testwait.Receive(t, "the first driver to pause at tool_started", held)
+	testwait.Eventually(t, "the held tool to write its run marker", func() bool {
+		data, err := os.ReadFile(runs)
+		return err == nil && string(data) == "run\n"
+	})
+	r.expireLease(sid, started.Epoch)
+
+	recovered := make(chan core.Recovered, 1)
+	continueNext := make(chan struct{})
+	resumeNext := sync.OnceFunc(func() { close(continueNext) })
+	defer resumeNext()
+	observed := &observedRuns{Commander: r.exec}
+	r.start("next", func(c *Config) {
+		c.Executor = func(context.Context, string) (executor.Commander, error) { return observed, nil }
+		c.Stepped = func(_ uuid.UUID, _ core.State, e core.Event) {
+			switch e := e.(type) {
+			case core.Recovered:
+				select {
+				case recovered <- e:
+				default:
+				}
+			case core.ToolResult:
+				// Hold the next driver's reply so the old driver's write hits the lease
+				// fence, not a turn the next driver has already ended.
+				<-continueNext
+			}
+		}
+	})
+	takeover := testwait.Receive(t, "the next driver to reconcile the live call", recovered)
+	if !slices.Equal(takeover.Live, []core.CallID{core.CallID(call)}) || len(takeover.Exited)+len(takeover.Missing) != 0 {
+		t.Fatalf("the next driver recovered %+v, want only %s as live", takeover, call)
+	}
+	head := r.head(sid)
+	if head.LeaseOwner != "next" || head.Epoch != started.Epoch+1 {
+		t.Fatalf("lease owner and epoch = %q/%d, want next/%d", head.LeaseOwner, head.Epoch, started.Epoch+1)
+	}
+	finishTool()
+	r.await(sid, "the live tool's result to commit", kind(event.KindToolResult))
+	resumeOld()
+	testwait.Receive(t, "the old driver to observe its lost lease", fenced)
+	stopOld()
+	resumeNext()
 	end := r.await(sid, "turn 1 to end", turnEnded(1))
+	if n := observed.runs.Load(); n != 0 {
+		t.Errorf("the next driver sent %d Run commands, want none", n)
+	}
 	evs := r.events(sid)
-	var result event.ToolResult
-	firstNew := int64(0)
+	var results []event.ToolResult
 	for _, ev := range evs {
 		switch {
 		case ev.Kind == event.KindToolStarted && ev.Seq != started.Seq:
 			t.Errorf("a second tool_started at seq %d", ev.Seq)
 		case ev.Kind == event.KindToolResult:
-			result = decode[event.ToolResult](t, ev)
+			results = append(results, decode[event.ToolResult](t, ev))
 			if ev.Author != event.AuthorExecutor {
 				t.Errorf("the result was written by %s, want the executor", ev.Author)
 			}
 		}
-		if ev.Author == event.AuthorDriver && ev.Epoch > started.Epoch && firstNew == 0 {
-			firstNew = ev.Seq
+		if ev.Author == event.AuthorDriver && ev.Epoch == started.Epoch && ev.Seq > started.Seq {
+			t.Errorf("the paused driver wrote seq %d (%s) after tool_started at seq %d", ev.Seq, ev.Kind, started.Seq)
 		}
 	}
-	if result.Status != event.StatusOK || result.Result.Content[0].Text != "finished" {
-		t.Fatalf("the result is %+v, want ok with the attached tool's output", result)
+	if len(results) != 1 || results[0].CallID != call || results[0].Status != event.StatusOK ||
+		len(results[0].Result.Content) != 1 || results[0].Result.Content[0].Text != "finished" {
+		t.Fatalf("the results are %+v, want one ok result with %s's output", results, call)
 	}
-	for _, ev := range evs {
-		if ev.Author == event.AuthorDriver && ev.Epoch == started.Epoch && ev.Seq > firstNew {
-			t.Errorf("the paused driver wrote seq %d (%s) after the next driver's first write at seq %d", ev.Seq, ev.Kind, firstNew)
-		}
-	}
-	if end.Epoch <= started.Epoch || firstNew == 0 {
-		t.Fatalf("turn 1 ended under epoch %d, the tool started under %d: want the next driver's", end.Epoch, started.Epoch)
+	if code := decode[event.TurnEnded](t, end).Code; end.Epoch != head.Epoch || code != event.CodeDone {
+		t.Fatalf("turn 1 ended %s at epoch %d, want done at the next driver's epoch %d", code, end.Epoch, head.Epoch)
 	}
 	data, err := os.ReadFile(runs)
 	if err != nil {
@@ -1099,13 +1189,14 @@ func TestANotStartedCallEndsItsTurn(t *testing.T) {
 // text, and the test fails.
 func TestAReconcileRacingTheResultFeedsTheRealResult(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r := newRig(t, rigOptions{lease: time.Hour})
 	r.agent("coder", "You code.")
+	wait, finishTool := holdTool(t, r.execCfg.Workdir)
 	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
 		if res := req.results(); len(res) > 0 {
 			return say("the tool said " + res[0].text), nil
 		}
-		return calls(toolCall{"call_1", "bash", `{"command":"sleep 2; printf finished"}`}), nil
+		return calls(toolCall{"call_1", "bash", fmt.Sprintf(`{"command":"%s; printf finished"}`, wait)}), nil
 	}
 	_, stopA := r.start("a", nil)
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
@@ -1114,6 +1205,8 @@ func TestAReconcileRacingTheResultFeedsTheRealResult(t *testing.T) {
 	call := decode[event.ToolStarted](t, started).CallID
 	stopA()
 	held, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
 	var once sync.Once
 	var mu sync.Mutex
 	var missing []core.CallID
@@ -1132,13 +1225,14 @@ func TestAReconcileRacingTheResultFeedsTheRealResult(t *testing.T) {
 		}
 	})
 	testwait.Receive(t, "b to feed tool_started on resume", held)
+	finishTool()
 	r.await(sid, "the tool's result", kind(event.KindToolResult))
 	record := filepath.Join(r.execDir, sid.String(), call+".json")
 	testwait.Eventually(t, "the executor to delete the record", func() bool {
 		_, err := os.Stat(record)
 		return os.IsNotExist(err)
 	})
-	close(release)
+	unblock()
 	end := r.await(sid, "turn 1 to end", turnEnded(1))
 	mu.Lock()
 	raced := slices.Contains(missing, core.CallID(call))
@@ -1172,13 +1266,14 @@ func TestAReconcileRacingTheResultFeedsTheRealResult(t *testing.T) {
 // Control: a driver that sends Run for a missing call fails the observed command count.
 func TestALostRecordShowsTheCallAsMayHaveRun(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, rigOptions{lease: time.Second, poll: time.Second})
+	r := newRig(t, rigOptions{lease: time.Hour})
 	r.agent("coder", "You code.")
+	wait, _ := holdTool(t, r.execCfg.Workdir)
 	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
 		if res := req.results(); len(res) > 0 {
 			return say("noted that it may have run"), nil
 		}
-		return calls(toolCall{"call_1", "bash", `{"command":"sleep 60"}`}), nil
+		return calls(toolCall{"call_1", "bash", fmt.Sprintf(`{"command":"%s"}`, wait)}), nil
 	}
 	r.start("paused", func(c *Config) { c.Renew, c.Stop = time.Hour, 2*time.Hour })
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
@@ -1195,20 +1290,22 @@ func TestALostRecordShowsTheCallAsMayHaveRun(t *testing.T) {
 	if err := r.exec.Close(); err != nil {
 		t.Fatal(err)
 	}
-	// Freeze toolwrap so the crash leaves no exit record.
-	if err := syscall.Kill(rec.Supervisor, syscall.SIGSTOP); err != nil {
+	// Stop toolwrap before killing its tool, so it cannot publish an exit record.
+	if err := syscall.Kill(rec.Supervisor, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
+	testwait.Eventually(t, "the toolwrap supervisor to exit", func() bool {
+		start, alive := toolwrap.StartTime(rec.Supervisor)
+		return !alive || start != rec.SupervisorStart
+	})
 	if err := syscall.Kill(-rec.PGID, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if err := syscall.Kill(rec.Supervisor, syscall.SIGKILL); err != nil {
-		t.Fatal(err)
-	}
 	r.openExecutor()
+	r.expireLease(sid, started.Epoch)
 	observed := &observedRuns{Commander: r.exec}
 	r.start("next", func(c *Config) {
 		resolve := c.Executor
@@ -1460,17 +1557,20 @@ func TestReplyFreeTurnHasNoModel(t *testing.T) {
 // lands after the turn's cancelled end.
 func TestACancelReadWithAResultStartsNoModelCall(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r := newRig(t, rigOptions{lease: time.Hour})
 	r.agent("coder", "You code.")
+	wait, finishTool := holdTool(t, r.execCfg.Workdir)
 	var turnCalls atomic.Int32
 	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
 		turnCalls.Add(1)
 		if len(req.results()) > 0 {
 			return say("after the tool"), nil
 		}
-		return calls(toolCall{"call_1", "bash", `{"command":"sleep 0.5; printf hi"}`}), nil
+		return calls(toolCall{"call_1", "bash", fmt.Sprintf(`{"command":"%s; printf hi"}`, wait)}), nil
 	}
 	held, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
 	var once sync.Once
 	r.start("driver", func(c *Config) {
 		c.Stepped = func(_ uuid.UUID, _ core.State, e core.Event) {
@@ -1484,12 +1584,13 @@ func TestACancelReadWithAResultStartsNoModelCall(t *testing.T) {
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
 	r.send(sid, "d1", "go")
 	testwait.Receive(t, "the loop to feed tool_started", held)
+	finishTool()
 	r.await(sid, "the tool's result", kind(event.KindToolResult))
 	if _, _, err := r.log.AppendInput(testwait.Context(t), sid, testOwner, mustEvent(t, event.KindCancelRequested, event.AuthorGateway,
 		event.CancelRequested{DeliveryID: "cancel-1"}), sessionlog.AppendOpts{}); err != nil {
 		t.Fatal(err)
 	}
-	close(release)
+	unblock()
 	end := r.await(sid, "turn 1 to end", turnEnded(1))
 	r.awaitRelease(sid)
 	if b := decode[event.TurnEnded](t, end); b.Code != event.CodeCancelled {
@@ -1552,11 +1653,13 @@ func TestACancelReadBeforeAQueuedRunStartsNoTool(t *testing.T) {
 			return say("after"), nil
 		}
 		return calls(
-			toolCall{"c1", "bash", fmt.Sprintf(`{"command":"echo c1 >> %s; sleep 5"}`, marker)},
-			toolCall{"c2", "bash", fmt.Sprintf(`{"command":"echo c2 >> %s; sleep 5"}`, marker)},
+			toolCall{"c1", "bash", fmt.Sprintf(`{"command":"echo c1 >> %s"}`, marker)},
+			toolCall{"c2", "bash", fmt.Sprintf(`{"command":"echo c2 >> %s"}`, marker)},
 		), nil
 	}
 	held, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
 	var once sync.Once
 	r.start("driver", func(c *Config) {
 		c.Stepped = func(_ uuid.UUID, _ core.State, e core.Event) {
@@ -1573,7 +1676,7 @@ func TestACancelReadBeforeAQueuedRunStartsNoTool(t *testing.T) {
 		event.CancelRequested{DeliveryID: "cancel-1"}), sessionlog.AppendOpts{}); err != nil {
 		t.Fatal(err)
 	}
-	close(release)
+	unblock()
 	end := r.await(sid, "turn 1 to end", turnEnded(1))
 	r.awaitRelease(sid)
 	if b := decode[event.TurnEnded](t, end); b.Code != event.CodeCancelled {

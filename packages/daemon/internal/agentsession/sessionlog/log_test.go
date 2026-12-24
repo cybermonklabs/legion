@@ -332,11 +332,19 @@ func TestAcquireRefusesALiveLease(t *testing.T) {
 	}
 }
 
+// expireAuditLease expires the row without changing its owner or epoch.
 func expireAuditLease(t *testing.T, l *PG, sid uuid.UUID) {
 	t.Helper()
 	if err := l.pool.Write(testwait.Context(t), func(ctx context.Context, tx pg.Tx) error {
-		_, err := tx.Exec(ctx, pg.Write(`update sessions set lease_expires_at = clock_timestamp() where id = $1`, sid))
-		return err
+		tag, err := tx.Exec(ctx, pg.Write(`update sessions set lease_expires_at = clock_timestamp()
+			where id = $1 and lease_expires_at > clock_timestamp()`, sid))
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return fmt.Errorf("expire the live lease of %s: updated %d rows, want 1", sid, tag.RowsAffected())
+		}
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -349,23 +357,6 @@ func acquire(t *testing.T, l *PG, sid uuid.UUID, owner string) int64 {
 		t.Fatal(err)
 	}
 	return epoch
-}
-
-// waitPastExpiry waits until the database's clock is past sid's lease expiry: the log judges
-// expiry by that clock, not the test's.
-func waitPastExpiry(t *testing.T, l *PG, sid uuid.UUID) {
-	t.Helper()
-	ctx := testwait.Context(t)
-	testwait.Eventually(t, "the database clock to pass the lease's expiry", func() bool {
-		var past bool
-		err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
-			return tx.QueryRow(ctx, pg.Read(`select lease_expires_at <= clock_timestamp() from sessions where id = $1`, sid)).Scan(&past)
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return past
-	})
 }
 
 // The fenced write's SQL predicate, the one Write, Renew and Release send, agrees with the core's
@@ -459,7 +450,7 @@ func TestTheFenceAgreesWithTheCoresAccept(t *testing.T) {
 // turn has a cancel applied.
 func TestAPausedWriterPastItsLeaseIsFenced(t *testing.T) {
 	t.Parallel()
-	l := openLog(t, time.Second)
+	l := openLog(t, time.Hour)
 	ctx := testwait.Context(t)
 	sid := newSession(t, l)
 
@@ -470,7 +461,7 @@ func TestAPausedWriterPastItsLeaseIsFenced(t *testing.T) {
 	if _, err := l.Write(ctx, sid, first, mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1})); err != nil {
 		t.Fatal(err)
 	}
-	waitPastExpiry(t, l, sid)
+	expireAuditLease(t, l, sid)
 	reply := mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{Turn: 1, Step: 1, Model: "m"})
 	if _, err := l.Write(ctx, sid, first, reply); !errors.Is(err, ErrFenced) {
 		t.Fatalf("write past expiry: %v, want ErrFenced", err)
