@@ -124,8 +124,10 @@ printf 'jj build\n' >"$jj_bytes"
 jj_digest=$(sha256sum <"$jj_bytes" | cut -d ' ' -f1)
 repo=$scratch/repo
 mkdir -p "$repo/scripts/e2e/lib" "$repo/.github/scripts/ci-targets" "$repo/.github/actions/install-strace" \
-  "$repo/bazel/postgres" "$repo/packages/envoy/scripts" "$repo/mod"
+  "$repo/.github/actions/setup-bazel" "$repo/bazel/postgres" "$repo/packages/envoy/scripts" "$repo/mod"
 cp "$e2e/daemon-go-job.sh" "$e2e/daemon-go-job.yaml" "$repo/scripts/e2e/"
+cp "$lib/daemon-go-ci-only-report.jq" "$lib/daemon-go-events.jq" "$repo/scripts/e2e/lib/"
+cp "$e2e/../../.github/actions/setup-bazel/downloader.cfg" "$repo/.github/actions/setup-bazel/"
 for tool in daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh daemon-go-job-auth.go daemon-go-nats-image.py report-port.sh \
   daemon-go-job-fixtures.py daemon_go_job_test_selection.py daemon-go-job-envoy.py; do
   : >"$repo/scripts/e2e/lib/$tool"
