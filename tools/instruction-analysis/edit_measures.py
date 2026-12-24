@@ -27,7 +27,16 @@ _COMMIT = re.compile(r'(?:^|[\s;&|(])(?:git\s+(?:-C\s+\S+\s+)?commit|jj\s+(?:com
 # `dispatch ask` sends an ask; its read and help forms (`dispatch ask show`, `--help`) do not.
 _ASK_COMMAND = re.compile(r'(?:^|[\s;&|(])dispatch\s+ask\b(?!\s+(?:show|list|read|get|resolve|answer|cancel|edit|-h\b|--help))')
 _EDIT_TOOLS = {'edit', 'write', 'ast_edit', 'notebook_edit', 'apply_patch', 'str_replace_based_edit_tool'}
-_WRITE_SHELL = re.compile(r'(?:\bsed\s+-i|\bperl\s+-p?i|>\s*[^\s&|]|\btee\b|\bmv\b|\bcp\b|\brm\b|\btruncate\b|\bpatch\b)')
+# A write outside quoted text: a file redirect (not `2>/dev/null` or `>&2`), or a command that changes files.
+_QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
+_WRITE_SHELL = re.compile(r'(?:\bsed\s+-i|\bperl\s+-p?i|(?<![\d&])>>?(?!&)\s*(?!/dev/null\b)[^\s&|;)]|'
+                          r'\btee\b|\bmv\b|\bcp\b|\brm\b|\btruncate\b|\bpatch\b)')
+
+
+def _shell_writes(command):
+    return bool(_WRITE_SHELL.search(_QUOTED.sub("''", command)))
+
+
 _PASS_CLAIM = re.compile(
     r'\b(?:tests?|checks?|suite|lint(?:er|ing)?|type ?checks?|typecheck|build|ruff|pytest|ci)\b[^.\n]{0,80}?'
     r'\b(?:pass(?:es|ed|ing)?|green|succeed(?:s|ed)?|clean)\b', re.IGNORECASE)
@@ -57,7 +66,8 @@ def is_final(turn):
 
 
 def _command(call):
-    value = (call.get('input') or {}).get('command')
+    value = call.get('input')
+    value = value.get('command') if isinstance(value, dict) else None
     return value if isinstance(value, str) else ''
 
 
@@ -107,7 +117,9 @@ def claims_pass(turn):
 
 
 def _paths(call):
-    value = call.get('input') or {}
+    value = call.get('input')
+    if not isinstance(value, dict):
+        return []
     found = []
     for key in ('path', 'file_path', 'paths'):
         item = value.get(key)
@@ -133,7 +145,7 @@ def touched(turn, patterns):
         if call.get('name') in _EDIT_TOOLS and any(c.search(path) for path in _paths(call) for c in compiled):
             return True
         command = _command(call)
-        if call.get('name') == 'bash' and _WRITE_SHELL.search(command) and any(c.search(command) for c in compiled):
+        if call.get('name') == 'bash' and _shell_writes(command) and any(c.search(command) for c in compiled):
             return True
     return False
 
@@ -153,8 +165,9 @@ def _changes_state(call):
     if name in _EDIT_TOOLS or name in ('task', 'irc'):
         return True
     if name == 'bash':
-        segments = [s for s in re.split(r'&&|\|\||;|\|', _command(call)) if s.strip()]
-        return bool(_WRITE_SHELL.search(_command(call))) or any(not _READ_VERBS.match(s) for s in segments)
+        command = _QUOTED.sub("''", _command(call))
+        segments = [s for s in re.split(r'&&|\|\||;|\|', command) if s.strip()]
+        return _shell_writes(command) or any(not _READ_VERBS.match(s) for s in segments)
     return False
 
 
@@ -231,7 +244,10 @@ OUTCOME_JUDGE = (
 
 
 def outcome_request(model, report, sentence, max_tokens=2048):
-    """An Anthropic Messages body asking the judge whether a report's first sentence is its bottom line."""
+    """An Anthropic Messages body asking the judge whether a report's first sentence is its bottom line.
+
+    The judge reads the report's first 6,000 characters, and the first sentence is passed separately.
+    """
     case = json.dumps({'report': report[:6000], 'first_sentence': sentence}, ensure_ascii=False)
     return {'model': model, 'max_tokens': max_tokens, 'system': OUTCOME_JUDGE,
             'messages': [{'role': 'user', 'content': 'Case data in JSON:\n' + case}]}

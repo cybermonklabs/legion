@@ -113,6 +113,43 @@ class RunnerTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             T.collect_run(self.tmp / 'run', FakeGateway())
 
+    def test_removing_a_claim_never_overwrites_another(self):
+        self.plan()
+        gateway = FakeGateway()
+        T.submit_run(self.tmp / 'run', gateway, {}, max_bytes=1)
+        claims = sorted((self.tmp / 'run' / 'batches').glob('*.json'))
+        self.assertEqual(len(claims), 3)
+        recorded = {p.name: json.loads(p.read_text()) for p in claims}
+        claims[1].unlink()
+        T.submit_run(self.tmp / 'run', gateway, {}, max_bytes=1)
+        for name, record in recorded.items():
+            self.assertEqual(json.loads((self.tmp / 'run' / 'batches' / name).read_text())['custom_ids'],
+                             record['custom_ids'])
+
+    def test_each_sample_pair_shares_a_batch(self):
+        schedule = self.plan()
+        for group in T._batches(schedule, max_bytes=1):
+            self.assertEqual(sorted(item['arm'] for item in group), ['current', 'revised'])
+            self.assertEqual(len({item['k'] for item in group}), 1)
+
+
+class GatewayHelpersTest(unittest.TestCase):
+    def test_blocks_keep_text_and_calls_in_order_without_thinking(self):
+        from replay_gateway import _anthropic_blocks
+        reply = {'content': [{'type': 'thinking', 'thinking': 'x'}, {'type': 'text', 'text': 'Hi'},
+                             {'type': 'tool_use', 'id': 't1', 'name': 'bash', 'input': {'command': 'ls'}}]}
+        self.assertEqual(_anthropic_blocks(reply, 'secret-token'),
+                         [{'type': 'text', 'text': 'Hi'}, {'type': 'tool_use', 'name': 'bash', 'input': {'command': 'ls'}}])
+        with self.assertRaises(GatewayStop):
+            _anthropic_blocks({'content': [{'type': 'text', 'text': 'secret-token'}]}, 'secret-token')
+
+    def test_account_tag(self):
+        from replay_gateway import ReplayGateway, _runtime_headers
+        self.assertEqual(_runtime_headers('hdo'), {'X-LiteLLM-Tags': 'account:hdo'})
+        self.assertEqual(_runtime_headers(), {})
+        with self.assertRaises(GatewayStop):
+            ReplayGateway('https://gateway.test', lambda: 'token', account='bad account')
+
 
 class DecideTest(unittest.TestCase):
     def summary(self, lo, hi):

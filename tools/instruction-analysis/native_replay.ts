@@ -433,27 +433,42 @@ async function reconstruct(native: Native, job: Job) {
       "summary_not_retained"
     );
   need(wire.length && wire.at(-1)?.role !== "assistant", "history_context_unknown");
+  const { decodedCaptureRefusal, requestCaptureSecretKind } = native.capture;
+  const redact = (value: unknown): unknown => {
+    if (typeof value === "string")
+      return requestCaptureSecretKind(value)
+        ? value
+            .split("\n")
+            .map((line) => (requestCaptureSecretKind(line) ? "[redacted credential]" : line))
+            .join("\n")
+        : value;
+    if (Array.isArray(value)) return value.map(redact);
+    if (!object(value)) return value;
+    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, redact(entry)]));
+  };
   const body = {
     model: job.model,
     system,
-    messages: wire,
+    messages: job.allow_sensitive === true ? redact(wire) : wire,
     ...(wireTools.length ? { tools: wireTools } : {}),
     ...job.body,
   };
   const serialized = JSON.stringify(body);
-  const { decodedCaptureRefusal, requestCaptureSecretKind } = native.capture;
-  const safe = (value: unknown): boolean => {
-    if (typeof value === "string") return !MASKED.test(value) && !requestCaptureSecretKind(value);
-    if (Array.isArray(value)) return value.every(safe);
+  const safe = (value: unknown, masked = true): boolean => {
+    if (typeof value === "string")
+      return !(masked && MASKED.test(value)) && !requestCaptureSecretKind(value);
+    if (Array.isArray(value)) return value.every((entry) => safe(entry, masked));
     return (
-      !object(value) || Object.entries(value).every(([key, entry]) => safe(key) && safe(entry))
+      !object(value) ||
+      Object.entries(value).every(([key, entry]) => safe(key, masked) && safe(entry, masked))
     );
   };
   need(
     safe(job.headers) &&
       safe(job.proof.loaded_passages) &&
-      (job.allow_sensitive === true ||
-        (safe(body) && !decodedCaptureRefusal(body, []) && !requestCaptureSecretKind(serialized))),
+      safe(body, job.allow_sensitive !== true) &&
+      (job.allow_sensitive === true || !decodedCaptureRefusal(body, [])) &&
+      !requestCaptureSecretKind(serialized),
     "content_sensitive"
   );
   const passages = visible([...system, ...wire]);

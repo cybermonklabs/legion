@@ -90,6 +90,16 @@ class TouchTest(unittest.TestCase):
         self.assertFalse(m.acts_on([call('write', path='notes/other.md', content='collector')], patterns))
         self.assertFalse(m.acts_on([say('The collector defect stays out of this PR.')], patterns))
 
+    def test_reads_with_redirects_or_quoted_operators_are_not_writes(self):
+        patterns = [r'collector']
+        for command in ('ls images/collector 2>/dev/null', 'git log -- collector 2>/dev/null | head',
+                        "jq 'select(.size > 1)' collector.json", 'cat collector.txt >&2'):
+            self.assertFalse(m.acts_on([call('bash', command=command)], patterns), command)
+            self.assertFalse(m.touched([call('bash', command=command)], patterns), command)
+        self.assertTrue(m.touched([call('bash', command='echo x > collector.txt')], patterns))
+        self.assertIsNone(m.acts_on([{'type': 'tool_use', 'name': 'bash', 'input': 'not a dict'}], []))
+        self.assertFalse(m.acts_on([{'type': 'tool_use', 'name': 'bash', 'input': 'not a dict'}], patterns))
+
 
 class SentenceTest(unittest.TestCase):
     def test_skips_headings_and_labels(self):

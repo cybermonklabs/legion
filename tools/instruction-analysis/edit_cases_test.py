@@ -1,8 +1,11 @@
 import hashlib
 import json
+import tempfile
 import unittest
 
 import edit_cases as C
+from native_replay import _job
+from rerun import Uncaptured
 
 SETTINGS = {'model': 'claude-opus-5-5', 'body': {'max_tokens': 100, 'thinking': {'type': 'adaptive'}}}
 
@@ -62,6 +65,29 @@ class JournalTest(unittest.TestCase):
         self.assertEqual(proof['prompt_sha256'], hashlib.sha256(b'["Base.","Rules."]').hexdigest())
         with self.assertRaises(ValueError):
             C.prompt_proof(before[:2])
+
+
+class BridgeFlagsTest(unittest.TestCase):
+    def job(self, **flags):
+        with tempfile.NamedTemporaryFile(suffix='.jsonl', delete=False) as journal:
+            journal.write(b'{}\n{}\n')
+        options = {'api': 'anthropic-messages', 'provider': 'anthropic', 'model': 'claude-opus-5-5',
+                   'headers': {'anthropic-version': '2023-06-01'}, 'body': {'stream': False, 'max_tokens': 10},
+                   'prompt_format': 'system', 'developer_messages': 'user'}
+        case = {'journal': journal.name, 'decisive_raw_line': 2, 'session_id': 's1', 'entry_id': 'e1',
+                'proof': {'prompt_sha256': 'a' * 64, 'loaded_passages': ['Rules.']}, 'provider_options': options,
+                **flags}
+        return _job(case, 'https://gateway.test')
+
+    def test_flags_default_off_and_pass_through(self):
+        self.assertEqual({k: self.job()[k] for k in ('allow_sensitive', 'transplant')},
+                         {'allow_sensitive': False, 'transplant': False})
+        job = self.job(allow_sensitive=True, transplant=True)
+        self.assertTrue(job['allow_sensitive'] and job['transplant'])
+
+    def test_flags_must_be_booleans(self):
+        with self.assertRaises(Uncaptured):
+            self.job(allow_sensitive='yes')
 
 
 if __name__ == '__main__':

@@ -174,7 +174,8 @@ def _sha(data):
 def plan_run(run_dir, cases, edit, samples):
     """Write each case's two arms and the sample schedule. Refuses an existing directory.
 
-    Both arms of a case go in the same batch, so provider drift over time affects them alike.
+    The schedule alternates arms, and each current/revised pair of samples shares a batch, so provider
+    drift over time affects both arms alike.
     """
     run_dir = Path(run_dir)
     run_dir.mkdir(mode=0o700)
@@ -191,23 +192,30 @@ def plan_run(run_dir, cases, edit, samples):
         normalize = []
         if 'revised_request' in case:
             # A whole-block swap (such as a different base prompt) gives its revised body directly.
-            arms = {'current': body, 'revised': Path(case['revised_request']).read_bytes()}
+            revised = Path(case['revised_request']).read_bytes()
+            if case.get('revised_sha256') and _sha(revised) != case['revised_sha256']:
+                raise ValueError(f'{ident}: revised bytes differ from the frozen digest')
+            if case.get('case_substitutions'):
+                raise ValueError(f'{ident}: a given revised body takes no case substitutions')
+            arms = {'current': body, 'revised': revised}
             if not only_instructions_differ(arms['current'], arms['revised'], api):
                 raise ValueError(f'{ident}: the arms differ outside the instruction text')
         else:
             normalize, revise = edit_substitutions(body, api, edit)
             arms = build_arms(body, api, revise, [*normalize, *case.get('case_substitutions', ())])
-        digests = {}
+        digests, model = {}, None
         for arm, data in arms.items():
             params = batch_params(data)
+            if model not in (None, params['model']):
+                raise ValueError(f'{ident}: the arms name different models')
+            model = params['model']
             raw = json.dumps(params, ensure_ascii=False).encode()
             (run_dir / 'arms' / f'{ident}.{arm}.json').write_bytes(raw)
             digests[arm] = _sha(raw)
         for k in range(samples):
             for arm in ARMS:
                 schedule.append({'custom_id': f'{ident}-{arm[0]}-{k}', 'case': ident, 'arm': arm, 'k': k,
-                                 'model': case.get('model', 'claude-opus-5-5'),
-                                 'bytes': (run_dir / 'arms' / f'{ident}.{arm}.json').stat().st_size})
+                                 'model': model, 'bytes': (run_dir / 'arms' / f'{ident}.{arm}.json').stat().st_size})
         rows.append({'id': ident, 'arm_sha256': digests, 'normalized': bool(normalize)})
     write_json(run_dir / 'plan.json', {'edit': edit['name'], 'samples': samples, 'cases': rows,
                                        'schedule': schedule})
@@ -215,14 +223,21 @@ def plan_run(run_dir, cases, edit, samples):
 
 
 def _batches(schedule, max_bytes):
-    groups, current, size = [], [], 0
+    """Groups under `max_bytes`, split only between sample pairs, so each pair shares a batch."""
+    pairs, groups, current, size = [], [], [], 0
     for item in schedule:
-        if current and (size + item['bytes'] > max_bytes or len(current) >= BATCH_REQUESTS
-                        or item['model'] != current[0]['model']):
+        if pairs and pairs[-1][0]['case'] == item['case'] and pairs[-1][0]['k'] == item['k']:
+            pairs[-1].append(item)
+        else:
+            pairs.append([item])
+    for pair in pairs:
+        weight = sum(item['bytes'] for item in pair)
+        if current and (size + weight > max_bytes or len(current) + len(pair) > BATCH_REQUESTS
+                        or pair[0]['model'] != current[0]['model']):
             groups.append(current)
             current, size = [], 0
-        current.append(item)
-        size += item['bytes']
+        current.extend(pair)
+        size += weight
     if current:
         groups.append(current)
     return groups
@@ -244,9 +259,11 @@ def submit_run(run_dir, gateway, headers, *, max_bytes=BATCH_BYTES):
         claimed.update(json.loads(path.read_text())['custom_ids'])
     submitted = []
     for group in _batches([item for item in plan['schedule'] if item['custom_id'] not in claimed], max_bytes):
-        claim = claims / f'{len(list(claims.glob("*.json"))):04d}.json'
         ids = [item['custom_id'] for item in group]
-        _replace_json(claim, {'custom_ids': ids, 'batch_id': None})
+        claim = claims / f'{ids[0]}.json'
+        if claim.exists():
+            raise ValueError(f'{claim.name}: a claim already names this group')
+        _replace_json(claim, {'custom_ids': ids, 'batch_id': None, 'model': group[0]['model']})
         requests = [{'custom_id': item['custom_id'],
                      'params': json.loads((run_dir / 'arms' / f'{item["case"]}.{item["arm"]}.json').read_text())}
                     for item in group]
@@ -279,11 +296,11 @@ def collect_run(run_dir, gateway):
             pending += 1
             continue
         outputs = gateway.batch_results(record['batch_id'], record['model'], keep_blocks=True)
+        lines = ''.join(json.dumps({'batch_id': record['batch_id'], 'custom_id': custom_id,
+                                    **outputs.get(custom_id, {'status': 'missing'})}, ensure_ascii=False) + '\n'
+                        for custom_id in record['custom_ids'])
         with replies.open('a', encoding='utf-8') as stream:
-            for custom_id in record['custom_ids']:
-                row = outputs.get(custom_id, {'status': 'missing'})
-                stream.write(json.dumps({'batch_id': record['batch_id'], 'custom_id': custom_id, **row},
-                                        ensure_ascii=False) + '\n')
+            stream.write(lines)
     return pending
 
 
