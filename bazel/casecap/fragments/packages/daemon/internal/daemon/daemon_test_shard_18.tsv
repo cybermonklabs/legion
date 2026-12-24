@@ -1,9 +1,0 @@
-["TestABootSuspendsAClaimRecordingANameNoRowCanHold"]	120
-["TestAPlannerPhaseTaskGoesAtOnceWhileTheArchitectSends"]	120
-["TestAPodWorkspaceReadIsBoundedByItsRoundBudget"]	120
-["TestAnOutboxFenceOrdersAnInFlightRouteAgainstScratchDispatch"]	120
-["TestNoReaderConfirmationDoesNotRetryAPauseStoppedRound"]	120
-["TestPodUpdateBoundEveryAnswerEndsTheRoundBeforeTheBound"]	120
-["TestPodUpdateEndsOnlyTheDeadRoundOfATwoRoundGroup"]	120
-["TestPollHoldReleaseRetriesAFailedClosingPass"]	120
-["TestProjectReleaseTakesTheSandboxesItsFirstListDidNotHold"]	120
