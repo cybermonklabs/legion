@@ -24,5 +24,5 @@ It starts its own NATS broker, or uses the binary named by `LEGION_E2E_NATS_BIN`
 The driver uses the daemon's HTTP routes, worker stream and GitHub event handlers with test stand-ins for external services.
 The driver checks that the daemon schedules confirmation one minute after the first GitHub read.
 It then moves the recorded first-read time and that confirmation's due time back together, and lets the live executor reread GitHub.
-Once the merge and failed check events have applied, the driver counts role messages after their outbox rows finish.
+After the move into merging and after the failed check, the driver counts role messages once their outbox rows finish.
 `CONFLICT_MERGER_EVIDENCE_DIR` keeps the driver transcript, NATS log and daemon log.
