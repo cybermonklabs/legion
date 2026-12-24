@@ -12,12 +12,8 @@ import (
 
 const readRole = "dispatch_reader"
 
-// readRoleVersionColumns are the columns of the version table that readRole reads. They are named,
-// so a column added to the table later is unreadable to the role until it is named here.
 var readRoleVersionColumns = slices.Concat([]string{"version", "applied_at"}, pgmigrate.IdentityColumnNames)
 
-// readRoleVersionColumnsUnread lists the named columns the role cannot read yet. The runner grants
-// only those: a GRANT that changes nothing still rewrites each column's catalog row on every boot.
 const readRoleVersionColumnsUnread = `
 select coalesce(pg_catalog.string_agg(pg_catalog.quote_ident(a.attname), ', ' order by a.attnum), '')
   from pg_catalog.pg_attribute a
@@ -28,9 +24,6 @@ select coalesce(pg_catalog.string_agg(pg_catalog.quote_ident(a.attname), ', ' or
    and case when r.oid is null then false
             else not pg_catalog.has_column_privilege(r.oid, a.attrelid, a.attnum, 'SELECT') end`
 
-// grantVersionTable grants readRole the named columns of the version table, which the runner makes
-// rather than a migration. It runs after the run's migrations, since 20261224052013 takes every
-// table grant of the role away first, and it grants nothing where the role does not exist.
 func (s *Store) grantVersionTable(ctx context.Context, locking pgmigrate.Locking) error {
 	return locking.RetryVersionTableLockTimeouts(ctx, versionTable, func(ctx context.Context) error {
 		return s.inMigrationLockTx(ctx, func(ctx context.Context, tx pgx.Tx) error {

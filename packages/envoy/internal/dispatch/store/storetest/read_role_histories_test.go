@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// readRoleUnread is each column of each table and view of schema public, as <table>.<column>, that
-// dispatch_reader cannot read, in order. A partition is read through its partitioned table, and an
-// extension's relations keep the grants their extension gives.
 func readRoleUnread(t *testing.T, st *store.Store) []string {
 	t.Helper()
 	rows, err := st.Pool.Query(t.Context(), `
@@ -53,7 +50,7 @@ func TestEachPendingHistoryEndsWithTheColdGrantsOfTheReadRole(t *testing.T) {
 		t.Fatalf("the cold database's census finds %v unread, which holds no withheld credential, so it shows nothing", want)
 	}
 	for name, open := range map[string]func(testing.TB) *store.Store{
-		"the first text of 20261204090404": OpenAtSendRequestKeyColumn,
+		"the first text of 20261204090404":   OpenAtSendRequestKeyColumn,
 		"the question map revisions pending": OpenAtQuestionMapRevisionsPending,
 		"the version form pending":           OpenBeforeVersionForm,
 	} {

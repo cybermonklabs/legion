@@ -26,8 +26,6 @@ var deliveryRankForwardFiles = []string{
 	"migrations/20261208135834_merge_window_stack_lending.up.sql",
 }
 
-// readRoleColumnsFile grants dispatch_reader the columns of merge_window_stack_lending, so a
-// history in which that table's migration is pending has it pending too.
 const readRoleColumnsFile = "migrations/20261224052013_dispatch_reader_columns.up.sql"
 
 func deliveryRankMigrationFiles(t *testing.T) fstest.MapFS {

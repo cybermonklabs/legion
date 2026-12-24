@@ -11,15 +11,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// readerGrantVersion is the migration that grants dispatch_reader each column by name.
 const (
 	readerGrantVersion = 20261224052013
 	readerGrantFile    = "20261224052013_dispatch_reader_columns.up.sql"
 )
 
-// dispatchReaderNeverRead is each column, as <table>.<column>, that dispatch_reader may never read:
-// a credential, a key, a token or its hash. A migration that adds such a column grants it to no
-// one and names it here. passkey_links.token_sha256 names a table no migration has made yet.
 var dispatchReaderNeverRead = []string{
 	"agent_read_tokens.token_hash",
 	"agent_tokens.token_hash",
@@ -34,9 +30,6 @@ var dispatchReaderNeverRead = []string{
 	"push_subscriptions.p256dh",
 }
 
-// readerColumnCensus is each column of each table and view of schema public, as <table>.<column>,
-// and whether dispatch_reader may read it. A partition is read through its partitioned table, and
-// an extension's relations keep the grants their extension gives.
 const readerColumnCensus = `
 select c.relname || '.' || a.attname, has_column_privilege('dispatch_reader', c.oid, a.attnum, 'SELECT')
   from pg_class c join pg_namespace n on n.oid = c.relnamespace
@@ -49,8 +42,6 @@ type readerQuerier interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }
 
-// readColumnCensus answers readerColumnCensus by column. A census that finds no column fails t,
-// since it would show nothing.
 func readColumnCensus(t *testing.T, q readerQuerier) map[string]bool {
 	t.Helper()
 	rows, err := q.Query(t.Context(), readerColumnCensus)
@@ -76,8 +67,6 @@ func readColumnCensus(t *testing.T, q readerQuerier) map[string]bool {
 	return columns
 }
 
-// unreadColumns is each column of the census that dispatch_reader cannot read and that
-// dispatchReaderNeverRead does not name, in order.
 func unreadColumns(columns map[string]bool) []string {
 	var unread []string
 	for name, readable := range columns {
@@ -89,7 +78,6 @@ func unreadColumns(columns map[string]bool) []string {
 	return unread
 }
 
-// readableCredentials is each column of dispatchReaderNeverRead that dispatch_reader can read.
 func readableCredentials(columns map[string]bool) []string {
 	var readable []string
 	for _, name := range dispatchReaderNeverRead {
@@ -107,8 +95,6 @@ func readerSQL(t *testing.T, tx pgx.Tx, sql string) {
 	}
 }
 
-// readerTx is a transaction the test rolls back when it ends, so a role or a grant it makes does not
-// outlive the test: a role is the server's, not the database's.
 func readerTx(t *testing.T, st *Store) pgx.Tx {
 	t.Helper()
 	tx, err := st.Pool.Begin(t.Context())
@@ -119,8 +105,6 @@ func readerTx(t *testing.T, st *Store) pgx.Tx {
 	return tx
 }
 
-// readerProbeRole makes, in tx, a role of its own that holds dispatch_reader as a read login does
-// (INHERIT TRUE, SET FALSE), and that the test login may SET ROLE to.
 func readerProbeRole(t *testing.T, tx pgx.Tx) string {
 	t.Helper()
 	role := pgx.Identifier{"dispatch_reader_probe_" + strings.ReplaceAll(uuid.NewString(), "-", "")}.Sanitize()
@@ -130,7 +114,6 @@ func readerProbeRole(t *testing.T, tx pgx.Tx) string {
 	return role
 }
 
-// readAs runs query as role in a savepoint it rolls back, and answers the query's error.
 func readAs(t *testing.T, tx pgx.Tx, role, query string) error {
 	t.Helper()
 	child, err := tx.Begin(t.Context())
@@ -207,9 +190,6 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 	}
 }
 
-// readerWideGrants is each privilege of dispatch_reader that reaches a column no migration named:
-// table SELECT on a relation of schema public that is no member of an extension, and a default
-// privilege that names the role.
 const readerWideGrants = `
 select coalesce(string_agg(g, ', ' order by g), '') from (
   select format('table %s', c.oid::regclass) as g
@@ -288,10 +268,6 @@ func TestTheReadRoleMigrationEndsTheFormerGrants(t *testing.T) {
 	}
 }
 
-// readerLiveCheck is the check that shows a deployment's read role holds the migrations' grants:
-// the number of table privileges of dispatch_reader, and whether it holds a column privilege. A
-// member of the role runs it, and information_schema shows it the privileges of each role it
-// inherits.
 const readerLiveCheck = `select (select count(*) from information_schema.table_privileges where grantee = 'dispatch_reader')::text
 	|| '|' || (select count(*) > 0 from information_schema.column_privileges where grantee = 'dispatch_reader')::text`
 

@@ -427,10 +427,6 @@ const embeddingsStatistics = `alter table embeddings set (autovacuum_enabled = f
 // drains the queue first (api's drainThenAnalyze).
 const searchItemsStatistics = `alter table search_items set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`
 
-// readRoleGrants takes dispatch_reader's grants out of each template migrateWith builds. Each
-// column grant is a row of the shared catalog pg_shdepend, and a clone copies every such row of its
-// template through the write-ahead log (TestACloneWritesTheLogOfAFileCopyNotOfTheTemplate). No test
-// of a clone reads as the role; package store tests the grants on templates of its own.
 const readRoleGrants = `do $$
 begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
@@ -440,9 +436,6 @@ begin
 end
 $$`
 
-// readRoleColumnsVersion is the migration that grants dispatch_reader each column by name. A
-// history that leaves out a migration that makes one of those columns leaves it out too: no
-// release held it before them.
 const readRoleColumnsVersion = "20261224052013"
 
 // templateSteps are the statements migrateWith runs, each in turn and in this order, on each

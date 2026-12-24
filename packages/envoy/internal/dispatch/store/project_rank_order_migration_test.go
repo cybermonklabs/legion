@@ -27,9 +27,8 @@ const (
 // the embedded set names them, the forward migration first. A set that leaves out a forward
 // migration leaves out its rollback script too, which the runner refuses without it.
 // rankRevisionSettingFiles are the files of a later migration of this tree that puts a trigger on
-// project_rank_orders, and readRoleColumnsFiles those of the later migration that grants the read
-// role each table's columns, project_rank_orders' among them: the release before holds neither, and
-// neither can run before the table exists, so the Migrate a test calls applies them after the three.
+// project_rank_orders: the release before does not hold it either, and it cannot run before the
+// table exists, so the Migrate a test calls applies it after the three.
 var (
 	rankOrderFiles           = []string{"migrations/20261201141645_project_rank_order.up.sql"}
 	rankOrderCarryFiles      = []string{"migrations/20261206233626_project_rank_orders_carry.up.sql"}
@@ -63,11 +62,10 @@ const rankOrderFirstText = "-- 20261201141645_project_rank_order.up.sql — the 
 
 // openBeforeTheRankOrderSetting returns a store on a database of the test's own as a release that
 // does not hold this tree's migrations of the setting left it. It applies every embedded migration
-// but the carry's, the widening's, the delivery-rank setting trigger's (rankRevisionSettingFiles)
-// and the read role's columns' (readRoleColumnsFiles), which need the table, and, of
-// rankOrderVersion, either none (first false), as production holds it, having never run that
-// version though it ran versions after it, or the first text (first true, rankOrderFirstText), as
-// a database that ran the column holds it.
+// but the carry's, the widening's and the delivery-rank setting trigger's
+// (rankRevisionSettingFiles), which need the table, and, of rankOrderVersion, either none (first
+// false), as production holds it, having never run that version though it ran versions after it,
+// or the first text (first true, rankOrderFirstText), as a database that ran the column holds it.
 // A test writes the rows that release wrote, then calls Migrate, as the next release's boot does.
 // The store is a clone of the template at the version before rankOrderVersion
 // (openMigratedTestStore), to which it applies that set. The set leaves the baseline out, since it
