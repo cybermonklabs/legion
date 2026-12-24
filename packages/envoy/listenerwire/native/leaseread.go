@@ -20,9 +20,9 @@ import (
 //     is from 1: 0 is what a role service that leaves it unset writes;
 //   - LeaseResultNoLease: nothing more.
 //
-// A number is a whole number from 0 to JSONSequenceMax, and each decoder takes only the text its
-// encoder writes, so one value has one text. The TypeScript twins are in
-// packages/contracts/src/envoy-native-roles.ts, and both run
+// A number is a whole number up to JSONSequenceMax, from 1 for holder_generation and from 0 for
+// every other number, and each decoder takes only the text its encoder writes, so one value has
+// one text. The TypeScript twins are in packages/contracts/src/envoy-native-roles.ts, and both run
 // fixtures/envoy-native/role-lease-read.json.
 
 // RoleLeaseReadRequest is a lease read's request: the role mailbox whose role's lease the caller
