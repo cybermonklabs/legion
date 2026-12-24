@@ -627,14 +627,11 @@ func (o *orderOracle) settleProbe() error {
 	frame := o.frames[o.probe]
 	o.probing = false
 	o.forgetFrames(-1)
-	switch frame.probeReply {
-	case bus.RelayReplyDone:
+	if frame.probeReply == bus.RelayReplyDone {
 		o.counts.acks++
 		if frame.probeReceipt {
 			o.counts.roleReceipts++
 		}
-	case bus.RelayReplyNak:
-		o.counts.consumerNaks++
 	}
 	return nil
 }

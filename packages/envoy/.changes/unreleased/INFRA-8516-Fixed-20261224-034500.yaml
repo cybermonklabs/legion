@@ -12,7 +12,14 @@ body: |-
   notice still unanswered, not at the notice's publish; a nak of a notice counts a nak and no
   refusal. A copy or notice whose publish failed keeps no reply token, though a hand-over still
   gives its message back; a nak through a forgotten token counts once; and a `done` that carries
-  only `Envoy-Relay-Withheld: true` counts a refusal under `other` and sends no role receipt.
+  only `Envoy-Relay-Withheld: true` counts a refusal under `other` and makes no role receipt owed,
+  though a withheld `done` to a live frame sends one a completion already left owed. A copy framed
+  after a message's role receipt went out sends none again, and a role receipt whose publish failed
+  for a reason that can pass, or that a pause probe did not settle, stays owed to the next `done`.
+  A message settled with no completion stays in the awaiting and oldest-owed gauges, and counts a
+  `stream_removed` expiry, while a whole copy the relay published under a reply token it still
+  holds has no first answer; a live answer that retires a frame holding both a whole copy's and its
+  notice's token keeps the other token answerable as a forgotten one.
   A registration refused because it changes its principal without the recorded key or proof counts
   under `registration_continuity` in `envoy_registrations_refused_total`. Under interest retention
   of `ENVOY_NOTIFICATIONS`, which the listener reads from the stream's own configuration, the

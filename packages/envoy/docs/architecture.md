@@ -713,7 +713,7 @@ A fleet reading adds the listeners' counters and each gauge the table reads by "
 | `envoy_session_delivery_open_receipts_total` | listener | counter | none | receipts a relay took and saw no completion for, counted when the relay ends; a run that a new run replaces adds nothing | sum |
 | `envoy_session_delivery_open_receipts` | listener | gauge | none | the open receipts of this listener's relays now | sum |
 | `envoy_session_relay_moves_total` | listener | counter | `kind`: `machine`, `binding`, `other` | relay starts that take a session over from another listener ("Moves", below) | sum |
-| `envoy_session_delivery_awaiting_receipt` | listener | gauge | none | distinct stored messages framed to a session with no receipt yet | sum |
+| `envoy_session_delivery_awaiting_receipt` | listener | gauge | none | distinct stored messages a run owes ("Open receipts", below) with no receipt yet | sum |
 | `envoy_session_delivery_owed_oldest_seconds` | listener | gauge | `recipient_state`: `live`, `unresponsive` | the age of the oldest stored message a run owes with no completion, by the state of the session it is owed to | maximum |
 | `envoy_session_delivery_presence_backlog` | listener | gauge | none | owed messages waiting for a presence read ("The presence observer", below); 0 under interest retention, where the observer reads no single message | sum |
 | `envoy_registrations_refused_total` | listener | counter | `cause`: each cause of "Registration refusals", below, and `other` | each refused `POST /v1/interests/subscribe`, once, where its answer is written | sum |
@@ -771,10 +771,12 @@ The relay keeps in memory, for its whole life, a record of the stored messages i
 So a copy it sends again after its own pause or consumer restart, which the server numbers as delivery 1, counts no second receipt.
 A `received` or `done` that arrives after a pause or a restart forgot the frame's reply token still counts once through the record, and acknowledges nothing.
 The record keeps only a message's newest four forgotten reply tokens, its copies' and the notices' sent in their place (`relayForgottenTokensKept`), since each rewind or restart at the ack floor sends the session its unacknowledged messages again under new tokens: a reply to an older token counts nothing, as a reply to any token the relay does not hold counts nothing.
+A forget walks a run's frames in the order they were sent (`framesInSendOrder`), so the four it keeps are the newest on every run.
 A copy or a notice whose publish failed reached no session, so the relay marks it unsent at the failure, takes back a notice's token (`framePublishFailed`, `noticeUnsent`), and no forget keeps its tokens among those four; the relay still holds the message the consumer delivered for it, so a hand-over gives that message back with the run's other frames.
 No identity is dropped for that bound: a session that wakes answers every copy it read, the newest among them, and that answer counts the receipt or, for a notice, settles the message.
 The in-memory receipt identity bookkeeping writes no NATS state, and no listener keeps receipt state for another listener's relay.
 A live frame's `done` reply still acknowledges its message with `Ack()`; a reply through a forgotten token never ACKs or NAKs the message: one to a copy counts its receipt or completion, and one to a notice counts as an answer to the notice does.
+A live `done` or `nak` that retires a frame holding both a whole copy's and its notice's reply token keeps the other token among the forgotten ones, so that copy's or notice's later answers still count.
 A `nak` through a forgotten token counts once, however often the session sends it: a pause probe sends each copy under the frame's one token, and the session answers each copy it received.
 The answer the socket bridge writes itself for a frame the edge withholds carries `Envoy-Relay-Answer: withheld`, and the relay counts it as a refusal, never as the session's receipt, completion or nak.
 A `done` that carries `Envoy-Relay-Withheld: true` and no `Envoy-Relay-Answer`, the form of a socket bridge of an earlier release, is the same refusal, under `other` (`relayAnswerOf`), and owes no role receipt.
@@ -801,6 +803,8 @@ The relay keeps the count across its runs, and its end adds the count to `envoy_
 A run end that leaves the relay adds nothing.
 `envoy_session_delivery_open_receipts` is the sum of the open receipts of the listener's relays now.
 `envoy_session_delivery_owed_oldest_seconds` reads the messages that the listener's running relays have sent and not seen completed, so it leaves out every owed message that no running relay has sent, a backlog that a relay has not pulled among them, and the messages left with no relay record once relays end, while no process holds the machine's binding or after the session's record lapses while its consumer stays.
+A message settled with no completion, by its notice's `done` or a withheld `done`, stays owed in both gauges while a whole copy the relay published under a reply token it still holds, live or forgotten, has no first answer, since the client has not seen that copy and hands it to its host as a new delivery; a whole copy published after such a settlement makes the message owed again (`owedNow`).
+`envoy_session_delivery_awaiting_receipt` counts the owed messages with no receipt counted, and a removal from the stream counts `stream_removed` only for an owed message.
 
 ### What the record holds
 
@@ -1604,17 +1608,21 @@ another session (`takeOverFrame`), one too large to relay, which it acknowledges
 `done` to the notice sent in its place (`noticeReply`), and one an edge's relay socket withholds
 from its session, which it answers done marked withheld (`Envoy-Relay-Answer: withheld`, with the
 header `Envoy-Relay-Withheld: true`, which a relay socket of an earlier release sends alone;
-`relayAnswerOf`). None of them sends a receipt. A message sent both as its notice and as a whole
-copy sends the receipt only where the session's first `done` is to the whole copy: the session's
-client hands its host the first copy that reaches it and answers `done` to each copy in arrival
-order, so a `done` to the notice first means the host read the notice, and a copy the client took
-with the notice sends no receipt at its `done`. A copy whose first answer reaches the relay after
-that `done` is one the client hands its host as a new delivery, since the notice carries nothing
-the client matches to the message, so its `done` sends the receipt. The receipt goes out once for
-each message the relay records: a whole copy's `done` that settles the message through a
-forgotten reply token acknowledges nothing, and the message's next live frame sends it at its
-`done` (`roleReceiptDueLocked`). The answer stays the word `done`, which a relay of an
-earlier release acknowledges as before; a relay socket older still sets neither header, so during
+`relayAnswerOf`). None of them makes a receipt owed. A message sent both as its notice and as a
+whole copy sends the receipt only where the session's first `done` is to the whole copy: the
+session's client hands its host the first copy that reaches it and answers `done` to each copy in
+arrival order, so a `done` to the notice first means the host read the notice, and a copy the
+client took with the notice sends no receipt at its `done`. A copy whose first answer reaches the
+relay after that `done` is one the client hands its host as a new delivery, since the notice
+carries nothing the client matches to the message, so its `done` sends the receipt. The receipt
+goes out once for each message the relay records: a whole copy's `done` that settles the message
+through a forgotten reply token acknowledges nothing, and the message's next live frame sends it
+at its `done`, a withheld `done` included (`roleReceiptDueLocked`). A copy framed after the
+receipt went out, whose message the record holds as a done sequence, sends none; a receipt whose
+publish failed for a reason that can pass, or that a pause probe's settlement did not send, stays
+owed to the message's next `done` (`receiptOwedAgain`). The answer stays the word `done`, which a
+relay of an earlier release acknowledges as before; a relay socket older still sets neither
+header, so during
 a roll a frame such a socket withholds still sends its receipt, until the roll ends. Only a sender
 that asked for receipts gets one: a Legion daemon's
 role publish under its own session, on the daemon's own broker token (`daemonSendsAsItself`), whose

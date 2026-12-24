@@ -1,5 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
-load(":test_groups.bzl", "ARCHITECTURE_DOC_READERS", "GROUPS", "listener_test_parts")  # keep
+load(":test_groups.bzl", "ARCHITECTURE_DOC_READERS", "GROUPS", "ORDER_TESTS", "listener_order_test_parts", "listener_test_parts")  # keep
 
 # gazelle:build_tags envoy_observation_test
 # gazelle:build_tags natslive
@@ -515,6 +515,8 @@ go_test(
         "daemon_outbox_key_test.go",
         "delegation_rig_test.go",
         "delegation_test.go",
+        "delivery_order_model_test.go",
+        "delivery_order_test.go",
         "delivery_outcomes_live_test.go",
         "delivery_outcomes_test.go",
         "delivery_role_forward_test.go",
@@ -703,6 +705,8 @@ go_test(
         "publish_refusal_answers_test.go",
         "publish_refusal_exception_test.go",
         "q1_held_reconnect_test.go",
+        "race_disabled_test.go",
+        "race_enabled_test.go",
         "reap_copy_behind_test.go",
         "reaper_bench_test.go",
         "receipt_route_test.go",
@@ -966,7 +970,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + EVENT_STORE + ARCHITECTURE_DOC_READERS),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + EVENT_STORE + ARCHITECTURE_DOC_READERS + ORDER_TESTS),
     ],  # keep
     case_caps = {
         "listener_test": "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
@@ -1180,6 +1184,12 @@ go_test_part(
     deadline = 60,
     services = [],
     shared = True,
+)
+
+# keep
+listener_order_test_parts(
+    name = "listener_order_test",
+    cases = ORDER_TESTS,
 )
 
 # keep
