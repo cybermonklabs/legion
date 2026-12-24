@@ -432,7 +432,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	}, {
 		// An issue's title written for a run alice asked: the issue's node named changed by it.
 		Name: "api/issue_patch.go#patchIssue, made for a run", Database: r.database,
-		Sites: []string{"api/issue_patch.go#writeIssueAttempt"},
+		Sites: []string{"api/issue_close_core.go#queueLockedIssueEvents"},
 		Ready: func(t *testing.T) { run = r.askRun(t, "Retitle the issue.") },
 		Drive: func(t *testing.T) {
 			r.requestForRun(t, run, http.MethodPatch, "/api/v1/issues/"+r.issue,
