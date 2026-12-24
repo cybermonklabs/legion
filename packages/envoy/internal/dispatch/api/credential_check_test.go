@@ -1579,29 +1579,29 @@ func TestABrokerSocketWhoseKeptEndNoCheckRefreshesIsCheckedOnceNotInASpin(t *tes
 	}
 }
 
-// holdViewerGate holds the live socket's sight gate in its viewer read (holdLiveUpgradeRead) on
-// project_access, which the read's statement names (access.Resolve's VisibleProjectsSQL, through
-// accessrule.PersonSeesProjectSQL) and which nothing else the gate's rows run reads or writes: not
-// the resolution of a sign-in or a broker token, not a broker token's session tie
-// (access.TieSession), not a sign-out's writes and not a check's reads.
+// holdViewerGate holds a socket upgrade's sight gate, the live socket's or the document socket's,
+// in its viewer read (holdLiveUpgradeRead) on project_access, which the read's statement names
+// (access.Resolve's VisibleProjectsSQL, through accessrule.PersonSeesProjectSQL) and which nothing
+// else the gate's rows run reads or writes: not the resolution of a sign-in or a broker token, not a
+// broker token's session tie (access.TieSession), not a sign-out's writes and not a check's reads.
 func holdViewerGate(t *testing.T, database *store.Store, upgrade func() *heldUpgrade) (*heldUpgrade, func()) {
 	t.Helper()
 	return holdLiveUpgradeRead(t, database, "project_access", "viewer read", upgrade)
 }
 
-// holdLiveUpgradeRead holds the live upgrade that upgrade dials in its read of table, under an
-// ACCESS EXCLUSIVE lock on table; read is what its waits call that read. It answers once a backend
-// of the test's own database waits on a lock (lockWaiters), which is that read where nothing else
-// reads or writes table while the lock is held, and the release.
+// holdLiveUpgradeRead holds the socket upgrade that upgrade dials, live or document, in its read of
+// table, under an ACCESS EXCLUSIVE lock on table; read is what its waits call that read. It answers
+// once a backend of the test's own database waits on a lock (lockWaiters), which is that read where
+// nothing else reads or writes table while the lock is held, and the release.
 func holdLiveUpgradeRead(t *testing.T, database *store.Store, table, read string, upgrade func() *heldUpgrade) (*heldUpgrade, func()) {
 	t.Helper()
 	release := holdLock(t, database, "lock table "+table+" in access exclusive mode")
 	held := upgrade()
-	waitUntil(t, "the live upgrade's "+read+" to wait on the lock of "+table, func() bool {
+	waitUntil(t, "the upgrade's "+read+" to wait on the lock of "+table, func() bool {
 		return ended(held.answered) || lockWaiters(t, database) > 0
 	})
 	if ended(held.answered) {
-		t.Fatalf("the live upgrade was answered (%v) before its %s waited on the lock", held.err, read)
+		t.Fatalf("the upgrade was answered (%v) before its %s waited on the lock", held.err, read)
 	}
 	return held, release
 }
@@ -1697,18 +1697,43 @@ func TestAPersonalTokensLiveUpgradeIsCheckedWhileItsViewerGateWaits(t *testing.T
 // A personal token's document upgrade is checked from its caller's resolution, beside the sight
 // gate's read of the caller's viewer (documentSocketViewer), as a live upgrade is, so a token that
 // expires while that read waits is refused before any 101. B's store reads its clock at at, the
-// token is minted to live 4 s past it and dials B's document socket while the read waits
-// (holdViewerGate); the first check is armed one check after the open, the token's expiry moves to
-// at, and B's clock moves a check at a time to the end of B's entry for the token, which its 4 s of
-// life end, and whose check refuses it. The upgrade is then refused 401 TOKEN_EXPIRED, what a request
-// with the token is answered, while the read still waits.
+// token is minted to live 4 s past it and dials B's document socket while the read waits on
+// project_access, as holdViewerGate holds it; the first check is armed one check after the open,
+// the token's expiry moves to at, and B's clock moves a check at a time to the end of B's entry for
+// the token, which its 4 s of life end, and whose check refuses it. The upgrade is then refused 401
+// TOKEN_EXPIRED, what a request with the token is answered, while the read still waits.
 //
-// Control: the document socket's checks starting once its admission is recorded
-// (seenDocumentSocket), after the gate's reads, arm no check while the read waits, and the row gives
-// up waiting for the first; the read's own error answered in place of the check's refusal answers
-// 500 INTERNAL.
+// Controls, each a planted edit: the sight gate wrapping the checks' loop (documentSocketHandler
+// handing holdUntilPrivate whileCallerResolves over seenDocumentSocket), so the checks start after
+// the viewer read, arms no check while the read waits, and the row gives up waiting for the first;
+// documentSocketViewer answering the read's own error in place of the check's refusal answers 500
+// INTERNAL.
 func TestAPersonalTokensDocumentUpgradeIsRefusedAtItsExpiryWhileItsViewerGateWaits(t *testing.T) {
 	t.Parallel()
+	documentUpgradeRefusedAtExpiry(t, "project_access", "viewer read")
+}
+
+// A personal token's document upgrade is checked too while its admission reads the room's
+// document's project (seenDocumentSocket's roomReadBy), after the sight gate: the row holds that
+// read on artifacts, which roomReadBy's artifactProject reads and neither the caller's resolution
+// nor the viewer read does, and the token expires while it waits. The check at the end of B's entry
+// for the token refuses it and cancels the read, and the upgrade is refused 401 TOKEN_EXPIRED before
+// any 101, never the 404 of a room the caller cannot read.
+//
+// Control, a planted edit: seenDocumentSocket answering a room read that failed with
+// RefuseHiddenDocument whatever a check found answers 404, and the row fails at its refusal, which
+// shows that the read the row holds is the room read.
+func TestAPersonalTokensDocumentUpgradeIsRefusedAtItsExpiryWhileItsRoomReadWaits(t *testing.T) {
+	t.Parallel()
+	documentUpgradeRefusedAtExpiry(t, "artifacts", "room read")
+}
+
+// documentUpgradeRefusedAtExpiry dials B's document socket with a personal token that lives 4 s
+// past B's store clock while the upgrade waits in its read of table (holdLiveUpgradeRead), waits for
+// the first check, moves the token's expiry to that clock and B's clock to the end of its entry,
+// and wants the upgrade refused 401 TOKEN_EXPIRED while the read still waits.
+func documentUpgradeRefusedAtExpiry(t *testing.T, table, read string) {
+	t.Helper()
 	const check = time.Second
 	const life = 4 * time.Second
 	database := storetest.Open(t)
@@ -1717,15 +1742,15 @@ func TestAPersonalTokensDocumentUpgradeIsRefusedAtItsExpiryWhileItsViewerGateWai
 	artifact := pair.createSpec(t)
 	id, secret := pair.mint(t, map[string]any{"name": "the expiring document token", "scopes": []string{model.ScopePerson}, "expires_at": at.Add(life).Format(time.RFC3339Nano)})
 	opened := pair.b.clock.Now()
-	upgrade, release := holdViewerGate(t, pair.database, func() *heldUpgrade {
+	upgrade, release := holdLiveUpgradeRead(t, pair.database, table, read, func() *heldUpgrade {
 		return dialHeld(t, pair.b.wsURL("/ws/doc/"+artifact+"?schema_version="+strconv.Itoa(pmdoc.SchemaVersion())), withBearer(secret))
 	})
-	awaitArmedAt(t, pair.b.clock, "the document upgrade's first check while its viewer read waits", opened.Add(check))
+	awaitArmedAt(t, pair.b.clock, "the document upgrade's first check while its "+read+" waits", opened.Add(check))
 	setTokenExpiry(t, pair.database, tokenKinds[0], id, at)
 	next := opened.Add(life)
 	socketChecksResolve(t, pair.b.served, pair.b.clock, pair.b.reads, opened.Add(check), next, check, nil, "the expiring token's document upgrade")
 	pair.b.clock.Set(next)
-	testwait.Receive(t, "the document upgrade's answer while its viewer read waits on the lock", upgrade.answered)
+	testwait.Receive(t, "the document upgrade's answer while its "+read+" waits on the lock", upgrade.answered)
 	requireUpgradeRefused(t, pair.b.served, upgrade, http.StatusUnauthorized, "TOKEN_EXPIRED", "the expired personal token's document upgrade")
 	release()
 }
@@ -2074,10 +2099,10 @@ func TestABrokerUpgradeWhoseKeptAnswerEndedBeforeItsCallerResolvedIsRefusedOnThe
 			held.rig.broker.Says(held.token, ciphertoken.Introspection{Active: false})
 			held.answer()
 			testwait.Receive(t, "the upgrade's answer once the broker answered its fresh ask", held.upgrade.answered)
-			requireUpgradeRefused(t, held.rig.served, held.upgrade, http.StatusUnauthorized, "BROKER_TOKEN_NOT_ACTIVE", "the upgrade on a token the broker revoked")
 			if got := held.rig.broker.Count() - asked; got != 1 {
 				t.Fatalf("the upgrade on a token the broker revoked sent %d introspections to the broker once its spend returned, want 1, its fresh ask", got)
 			}
+			requireUpgradeRefused(t, held.rig.served, held.upgrade, http.StatusUnauthorized, "BROKER_TOKEN_NOT_ACTIVE", "the upgrade on a token the broker revoked")
 		})
 	}
 }
