@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func TestQueuedWorkBecomesClaimableWhenTheProjectionArrives(t *testing.T) {
@@ -64,6 +65,60 @@ func TestQueuedWorkBecomesClaimableWhenTheProjectionArrives(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestKnownLegacyRunCanStartWithoutAnEngineProjection(t *testing.T) {
+	t.Parallel()
+	pool := migratedStore(t).Pool()
+	ctx := t.Context()
+	records := NewStore()
+	now := time.Now()
+	const key, token, session = "TEST-12", "legion-test-test-12-architect", "legacy-architect"
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutStanding(ctx, tx, Issue{
+			Key: key, Tree: key, Project: "TEST", Title: key, Repo: "example/widgets", GitHubRepo: "example/widgets",
+			DefaultBranch: "main", LastDispatchSeq: 8, DispatchRunEpoch: 3, Generation: 2, Status: "in_progress", Phase: phase.Implementing,
+		}, PhaseCopy{Phase: phase.Implementing}); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, state, generation, serving_generation,
+			session, session_file, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+			values ($1, 'test', $2, $2, 'architect', 'ready', 4, 2, $3, '', 0, 0, 0, 0)`, token, key, session); err != nil {
+			return err
+		}
+		c := supervise.Claim{Token: token, Issue: key, Role: claim.RoleArchitect, Generation: 4, ServingGeneration: 2, Session: session}
+		run, err := ReadEngineClaimRun(ctx, tx, "TEST", c)
+		if err != nil {
+			return err
+		}
+		if run.Projected || !run.Current || !run.ReceiptCurrent {
+			t.Errorf("the durable legacy claim is current without a feed projection: %+v", run)
+		}
+		for _, witness := range []struct {
+			epoch int64
+			want  bool
+		}{{2, false}, {3, true}} {
+			row, err := NewOutboxRow(key, RoleMessage{Role: token, Body: "A decision in the current run"}, now)
+			if err != nil {
+				return err
+			}
+			row.BindRunEpoch(witness.epoch)
+			id, err := records.EnqueueID(ctx, tx, row)
+			if err != nil {
+				return err
+			}
+			_, claimed, err := records.ClaimRow(ctx, tx, id, now, time.Minute)
+			if err != nil {
+				return err
+			}
+			if claimed != witness.want {
+				t.Errorf("epoch %d row took a lease = %t; want %t", witness.epoch, claimed, witness.want)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 

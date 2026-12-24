@@ -21,22 +21,26 @@ import (
 func TestA1ConnectionTakesWorkOnlyAfterEngineReplay(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		live bool
+		name      string
+		projected bool
+		live      bool
 	}{
-		{name: "old claim during recovery"},
-		{name: "current claim after replay", live: true},
+		{name: "old claim during recovery", projected: true},
+		{name: "current claim after replay", projected: true, live: true},
+		{name: "unprojected legacy claim during recovery"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w, rt, _ := newEngineRequestFixture(t)
 			ctx := pg.Worker(t.Context(), pg.ClassSupervise)
 			const issue, task = "TEST-216", "Continue the pending A1 task."
-			if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-				_, err := record.PutEngineIssue(ctx, tx, record.EngineIssue{IssueKey: issue, Project: "TEST",
-					Status: "in_progress", Revision: 10, RunEpoch: 2, Mode: "a1", ModeEpoch: 1, Legion: true, AppliedEventSeq: 10})
-				return err
-			}); err != nil {
-				t.Fatal(err)
+			if tc.projected {
+				if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+					_, err := record.PutEngineIssue(ctx, tx, record.EngineIssue{IssueKey: issue, Project: "TEST",
+						Status: "in_progress", Revision: 10, RunEpoch: 2, Mode: "a1", ModeEpoch: 1, Legion: true, AppliedEventSeq: 10})
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
 			}
 			putOutboxIssue(t, w.pool, w.records, record.Issue{Key: issue, Project: "TEST", Tree: issue,
 				Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main",
@@ -67,7 +71,7 @@ func TestA1ConnectionTakesWorkOnlyAfterEngineReplay(t *testing.T) {
 
 			readyErr := machine.Handle(ctx, supervise.RequestReady{Claim: c.Token, Generation: c.Generation, Session: c.Session})
 			testwait.Returns(t, "the ready decision to finish sending", machine.Wait)
-			if tc.live {
+			if tc.live || !tc.projected {
 				prompts := conn.Prompts()
 				if readyErr != nil || len(prompts) != 1 || prompts[0].Message != task {
 					t.Fatalf("current A1 ready returned %v and sent %+v; want the pending task once", readyErr, prompts)
