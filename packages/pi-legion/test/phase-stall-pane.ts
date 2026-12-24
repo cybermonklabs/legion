@@ -354,7 +354,6 @@ async function stallPane(
     if (connection === undefined) {
       const opened = await connect({ servers: run.nats });
       cleanup.push(() => opened.close());
-      await deleteRelayCapturingStreams(opened);
       connection = opened;
     }
     relayed += 1;
