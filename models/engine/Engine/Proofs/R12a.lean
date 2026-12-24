@@ -8,3 +8,4 @@ import Engine.Proofs.R12a.GrantCrash
 import Engine.Proofs.R12a.Row04
 import Engine.Proofs.R12a.Row05
 import Engine.Proofs.R12a.Row07
+import Engine.Proofs.R12a.OwnerCertificates

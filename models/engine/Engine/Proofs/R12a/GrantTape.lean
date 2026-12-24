@@ -6,6 +6,7 @@ open Engine.V6 TimedFleet
 
 inductive LaunchProfile where
   | original | staleParent | lateReport | forcedClose | skippedRecovery
+  | droppedWake | replacedWait | releasedWait
 
 def LaunchProfile.fleet : LaunchProfile → Audit.Variant
   | .original => .original
@@ -13,6 +14,9 @@ def LaunchProfile.fleet : LaunchProfile → Audit.Variant
   | .lateReport => .acceptsUnapprovedLateReport
   | .forcedClose => .refusesReadyClose
   | .skippedRecovery => .skipsArchitectRecovery
+  | .droppedWake => .dropsWake
+  | .replacedWait => .replacesPersonWait
+  | .releasedWait => .releasesSlotOnRegisteredWait
 
 def LaunchProfile.rules (profile : LaunchProfile) : Rules := { fleet := profile.fleet }
 
