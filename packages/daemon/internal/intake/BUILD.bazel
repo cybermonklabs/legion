@@ -279,6 +279,7 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/admit:__pkg__",
+        "//packages/daemon/internal/blockers:__pkg__",
         "//packages/daemon/internal/daemon:__pkg__",
     ],
 )

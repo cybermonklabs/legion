@@ -37,7 +37,7 @@ go_test(
         "waited_on_test.go",
     ],
     data = [
-        "//packages/daemon/internal/intake:all_files",  # keep
+        "//packages/daemon/internal/intake:testdata/dispatch/issue-updated.json",  # keep
     ],
     embed = [":blockers"],
     services = ["postgres"],

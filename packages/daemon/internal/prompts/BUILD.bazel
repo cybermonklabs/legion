@@ -47,11 +47,9 @@ go_test(
         "repository_role_test.go",
         "roles_test.go",
     ],
-    data = [
-        "roles/mechanics/interactive.md",  # keep
-        "//packages/pi-legion:tree",  # keep
-    ],
+    data = [],  # keep
     embed = [":prompts"],
+    package_test_files = False,  # keep
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/claim",

@@ -43,7 +43,6 @@ go_test(
     ],  # keep
     data = [
         "//packages/daemon/internal/dispatch:files_testdata_resolved_any",  # keep
-        "//packages/daemon/internal/intake:all_files",  # keep
         "//packages/daemon/internal/intake:files_testdata_dispatch_resolved_any",  # keep
         "//packages/daemon/internal/intake:testdata/dispatch/issue-updated.json",  # keep
         "//packages/daemon/internal/workflow:all_files",  # keep
