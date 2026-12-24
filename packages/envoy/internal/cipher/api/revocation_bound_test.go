@@ -113,14 +113,17 @@ type presentation struct {
 }
 
 func TestARevokedTokenIsLastAcceptedWithinTenSecondsWhenAnswersArriveAtOnce(t *testing.T) {
+	t.Parallel()
 	revokedTokenIsLastAcceptedWithinTenSeconds(t, 0)
 }
 
 func TestARevokedTokenIsLastAcceptedWithinTenSecondsWhenAnswersArriveThreeSecondsLate(t *testing.T) {
+	t.Parallel()
 	revokedTokenIsLastAcceptedWithinTenSeconds(t, 3*time.Second)
 }
 
 func TestARevokedTokenIsLastAcceptedWithinTenSecondsWhenAnswersArrive4900MillisecondsLate(t *testing.T) {
+	t.Parallel()
 	revokedTokenIsLastAcceptedWithinTenSeconds(t, 4900*time.Millisecond)
 }
 
@@ -231,6 +234,7 @@ checking:
 			t.Errorf("a check %s after the revocation was asked for answered %v, want ErrNotActive", p.at.Sub(revokeStart), p.err)
 		}
 	}
+	t.Logf("last accepted %s after revokeStart; the revoke call took %s", last.Sub(revokeStart), revokeEnd.Sub(revokeStart))
 	if took := last.Sub(revokeStart); took > 10*time.Second {
 		t.Fatalf("the revoked token was last accepted %s after its revocation was asked for, want at most 10s", took)
 	}

@@ -1,6 +1,15 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # gazelle:exclude settings_backend_count_test.go
+
+# Each case holds a ten-second bound on the wall clock: they run beside each other in
+# api_revocation_bound_test, never beside the rest of api_test, whose load could push them past it.
+# keep
+REVOCATION_BOUND = [
+    "TestARevokedTokenIsLastAcceptedWithinTenSecondsWhenAnswersArrive4900MillisecondsLate",
+    "TestARevokedTokenIsLastAcceptedWithinTenSecondsWhenAnswersArriveAtOnce",
+    "TestARevokedTokenIsLastAcceptedWithinTenSecondsWhenAnswersArriveThreeSecondsLate",
+]
 
 # keep
 filegroup(name = "test_files")
@@ -197,6 +206,10 @@ go_test(
         "unreadable_key_set_answers_test.go",
         "unreadable_key_set_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(REVOCATION_BOUND),
+    ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/api/api_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = ["testdata/unreadable-key-set-answers.json"],  # keep
@@ -272,6 +285,19 @@ go_test(
         "@org_golang_google_grpc//codes",
         "@org_golang_x_oauth2//:oauth2",
     ],
+)
+
+# keep
+go_test_part(
+    name = "api_revocation_bound_test",
+    size = "small",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(REVOCATION_BOUND),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
 )
 
 # keep

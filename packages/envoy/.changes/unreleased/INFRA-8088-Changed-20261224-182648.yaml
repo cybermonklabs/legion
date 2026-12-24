@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The three cases that hold a revoked broker token to the ten-second bound run in a test target of
+  their own, `//packages/envoy/internal/cipher/api:api_revocation_bound_test`, beside each other,
+  and `api_test` leaves them out. Each case waits about 21 seconds on the wall clock; run one after
+  another inside `api_test`, they took both of its shards past 60 seconds. Each case also logs how
+  long after the revocation was asked for the token was last accepted, and how long the revocation
+  took.
+time: 2026-12-24T18:26:48Z
+custom:
+  Issue: INFRA-8088
