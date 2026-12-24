@@ -25,10 +25,11 @@ type branchPageTestNode struct {
 }
 
 type branchPageTestAnswer struct {
-	Nodes     []branchPageTestNode `json:"nodes"`
-	Cursor    *string              `json:"cursor"`
-	Remaining *int                 `json:"remaining"`
-	Documents struct {
+	Nodes          []branchPageTestNode `json:"nodes"`
+	Cursor         *string              `json:"cursor"`
+	Remaining      *int                 `json:"remaining"`
+	CommentsBefore *string              `json:"comments_before"`
+	Documents      struct {
 		Spec *string `json:"spec"`
 	} `json:"documents"`
 	DocumentNodes []struct {
@@ -365,5 +366,102 @@ func TestTreeEachSourceAnswersItsChildren(t *testing.T) {
 			got.Nodes[0].Parent == nil || got.Nodes[0].Parent.ID != example.parent {
 			t.Errorf("branch %s did not answer its %s %s only: %+v", example.parent, example.kind, example.id, got.Nodes)
 		}
+	}
+}
+
+func TestTreeRootCommentWindows(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	createTestProject(t, handler, "TRWN")
+	issue := createAtCutIssue(t, handler, "TRWN", "Two comment windows", nil)
+	var want []string
+	for n := range 255 {
+		// Explicit UUIDs make the expected times and membership independent of tree sorting.
+		want = append(want, fmt.Sprintf("00000000-0000-4000-8000-%012d", n))
+	}
+	seedExec(t, database, "write 255 visible root comments in order", `
+		insert into comments (id, issue_key, author, body, created_at)
+		select id, $1, '{"kind":"user","id":"alice"}', 'Comment ' || n, statement_timestamp() + n * interval '1 second'
+		from unnest($2::uuid[]) with ordinality as seq(id, n)`, issue, want)
+	path := "/api/v2/issues/" + issue + "/tree"
+	readWindow := func(before *string, expected []string) *string {
+		t.Helper()
+		params := make(url.Values)
+		if before != nil {
+			params.Set("comments_before", *before)
+		}
+		var got []string
+		var previous *string
+		for page := range 6 {
+			now, _ := readAsAlice[branchPageTestAnswer](t, handler, path+"?"+params.Encode())
+			if page == 0 {
+				previous = now.CommentsBefore
+			}
+			for _, node := range now.Nodes {
+				if node.Kind == "comment" && node.Parent != nil && node.Parent.ID == issue {
+					got = append(got, node.ID)
+				}
+			}
+			if now.Cursor == nil {
+				if !slices.Equal(got, expected) {
+					t.Fatalf("comment window got %d roots (first %v), want %d roots (first %s)", len(got), got[:min(3, len(got))], len(expected), expected[0])
+				}
+				return previous
+			}
+			params.Set("cursor", *now.Cursor)
+		}
+		t.Fatal("comment window did not end within six pages")
+		return nil
+	}
+	older := readWindow(nil, want[55:])
+	if older == nil || !strings.HasSuffix(*older, ","+want[55]) {
+		t.Fatalf("next comment window must start strictly before the oldest root of the first window: %v", older)
+	}
+	if next := readWindow(older, want[:55]); next != nil {
+		t.Fatalf("the oldest window unexpectedly gives another continuation: %s", *next)
+	}
+}
+
+func TestTreeReplyContinuationFromOlderCommentWindow(t *testing.T) {
+	t.Parallel()
+	handler, _ := newTestHandlerWithStore(t)
+	createTestProject(t, handler, "TRRP")
+	issue := createAtCutIssue(t, handler, "TRRP", "Older thread with replies", nil)
+	parent := createThreadComment(t, handler, issue, map[string]any{"body": "The older thread."}, "alice")
+	marker := createThreadComment(t, handler, issue, map[string]any{"body": "The next thread."}, "alice")
+	var want []string
+	for n := range 55 {
+		reply := createThreadComment(t, handler, issue, map[string]any{
+			"body": fmt.Sprintf("Reply %02d", n), "reply_to": parent.ID,
+		}, "alice")
+		want = append(want, reply.ID)
+	}
+	path := "/api/v2/issues/" + issue + "/tree"
+	markerParam := url.Values{"comments_before": {marker.CreatedAt.UTC().Format(threadActivityTime) + "," + marker.ID}}
+	window, _ := readAsAlice[branchPageTestAnswer](t, handler, path+"?"+markerParam.Encode())
+	var cursor *string
+	var shown []string
+	for _, node := range window.Nodes {
+		if node.ID == parent.ID {
+			cursor = node.ChildrenCursor
+		}
+		if node.Parent != nil && node.Parent.ID == parent.ID {
+			shown = append(shown, node.ID)
+		}
+	}
+	if cursor == nil || !slices.Equal(shown, want[:50]) {
+		t.Fatalf("the older thread must show its first 50 replies and its own branch cursor; got %d replies", len(shown))
+	}
+	params := url.Values{"branch": {parent.ID}, "cursor": {*cursor}}
+	tail, _ := readAsAlice[branchPageTestAnswer](t, handler, path+"?"+params.Encode())
+	var got []string
+	for _, node := range tail.Nodes {
+		if node.Parent == nil || node.Parent.ID != parent.ID {
+			t.Fatalf("reply continuation returned a node outside %s: %+v", parent.ID, node)
+		}
+		got = append(got, node.ID)
+	}
+	if !slices.Equal(got, want[50:]) || tail.Cursor != nil {
+		t.Fatalf("the reply continuation changed membership or did not end: got %v, want %v", got, want[50:])
 	}
 }
