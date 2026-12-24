@@ -132,7 +132,8 @@ func (s *Postgres) SetCheckStatesSeq(ctx context.Context, tx pgx.Tx, issue strin
 const (
 	setCheckStatesSerial = `update issues set check_states_seq = greatest(coalesce(check_states_seq, 0), $2),
 		check_states_serial = greatest(check_states_serial, $3) where key = $1`
-	raiseCheckStatesSerial = setCheckStatesSerial + ` and check_states_serial = $3::bigint - 1`
+	raiseCheckStatesSerial = `update issues set check_states_seq = greatest(coalesce(check_states_seq, 0), $2),
+		check_states_serial = $3 where key = $1 and check_states_serial = $3::bigint - 1`
 )
 
 func (s *Postgres) SetCheckStatesSerial(ctx context.Context, tx pgx.Tx, issue string, seq, serial int64) error {

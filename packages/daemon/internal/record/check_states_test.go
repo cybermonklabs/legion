@@ -207,16 +207,16 @@ func TestTheCheckStatesCursorIsRaisedAndNeverLowered(t *testing.T) {
 		return held
 	}
 	for _, step := range []struct {
-		what             string
-		seq, serial      int64
-		raise            bool
-		cursor, wantHeld int64
+		what                   string
+		seq, serial            int64
+		raise                  bool
+		wantCursor, wantSerial int64
 	}{
 		{"a live state event of serial 2 at 9, with serial 1 unapplied, raises nothing", 9, 2, true, 7, 0},
 		{"a live state event of serial 1 at 8 raises both", 8, 1, true, 8, 1},
 		{"the live state event of serial 2 at 9 then raises both", 9, 2, true, 9, 2},
 		{"a live state event with no serial raises nothing", 12, 0, true, 9, 2},
-		{"a redelivered state event of serial 1 at 5 lowers nothing", 5, 1, true, 9, 2},
+		{"a live state event of a lower serial at a lower sequence lowers nothing", 5, 1, true, 9, 2},
 		{"the catch-up's write of serial 6 at 20 raises both", 20, 6, false, 20, 6},
 		{"the catch-up's write of no serial at 15 lowers nothing", 15, 0, false, 20, 6},
 		{"a live state event of a serial already held raises nothing", 25, 1, true, 20, 6},
@@ -228,8 +228,8 @@ func TestTheCheckStatesCursorIsRaisedAndNeverLowered(t *testing.T) {
 			}
 			must(t, records.SetCheckStatesSerial(ctx, tx, issue.Key, step.seq, step.serial))
 		})
-		if got, held := cursor(), heldSerial(); got != step.cursor || held != step.wantHeld {
-			t.Fatalf("%s: the cursor and serial = %d, %d; want %d, %d", step.what, got, held, step.cursor, step.wantHeld)
+		if got, held := cursor(), heldSerial(); got != step.wantCursor || held != step.wantSerial {
+			t.Fatalf("%s: the cursor and serial = %d, %d; want %d, %d", step.what, got, held, step.wantCursor, step.wantSerial)
 		}
 	}
 }

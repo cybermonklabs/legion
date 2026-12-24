@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"context"
 	"encoding/json"
 	"slices"
 	"strconv"
@@ -39,8 +38,8 @@ func (r *busRig) stateEvent(key string, serial int64, check string) busEvent {
 func (r *busRig) catchUpSeqs(key string) []int64 {
 	r.t.Helper()
 	var seqs []int64
-	for _, id := range textRows(r.t, r.st.Pool(), `select event_id from processed_events where source = 'daemon' and event_id like $1`,
-		"check-states-catch-up:"+key+":%") {
+	for _, id := range textRows(r.t, r.st.Pool(), `select event_id from processed_events where source = $1 and event_id like $2`,
+		catchUpSource, "check-states-catch-up:"+key+":%") {
 		parts := strings.Split(id, ":")
 		if len(parts) != 4 {
 			r.t.Fatalf("the catch-up's processed_events row %q is not check-states-catch-up:<issue>:<sequence>:<boot>", id)
@@ -128,16 +127,7 @@ func TestARestartCatchesUpOnlyTheStateEventsTheLiveConsumerDidNotApply(t *testin
 	t.Run("a refused event applied late raises the cursor to itself and no further", func(t *testing.T) {
 		t.Parallel()
 		r, key := newStatesRestartRig(t)
-		for _, statement := range []string{
-			`create function refuse_check_state() returns trigger language plpgsql as $$
-				begin raise exception 'the store refuses the state of %', new.check_id; end $$`,
-			`create trigger refuse_check_state before insert or update on check_states for each row
-				when (new.check_id = 'k2') execute function refuse_check_state()`,
-		} {
-			if _, err := r.st.Pool().Exec(context.Background(), statement); err != nil {
-				t.Fatalf("have the store refuse the state of k2: %v", err)
-			}
-		}
+		lift := refuseCheckState(t, r.st.Pool(), "k2")
 		first := r.stateEvent(key, 1, "k1")
 		r.applied(first)
 		refused := r.stateEvent(key, 2, "k2")
@@ -153,9 +143,7 @@ func TestARestartCatchesUpOnlyTheStateEventsTheLiveConsumerDidNotApply(t *testin
 				after.Seq, refused.Seq, got, refused.Seq)
 		}
 
-		if _, err := r.st.Pool().Exec(context.Background(), `drop trigger refuse_check_state on check_states`); err != nil {
-			t.Fatalf("have the store take the state of k2 again: %v", err)
-		}
+		lift()
 		r.waitProcessed(refused.ID)
 		late := statesCursor(t, r.st.Pool(), key)
 

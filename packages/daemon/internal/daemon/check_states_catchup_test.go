@@ -655,22 +655,22 @@ func (r *stalledPagesRig) seenAt(ctx context.Context, reads []string) stallSeen 
 	return seen
 }
 
-func (r *stalledPagesRig) failState(check string) (lift func()) {
-	r.t.Helper()
+func refuseCheckState(t *testing.T, pool *store.Pool, check string) (lift func()) {
+	t.Helper()
 	for _, statement := range []string{
 		`create function refuse_check_state() returns trigger language plpgsql as $$
 			begin raise exception 'the store refuses the state of %', new.check_id; end $$`,
 		`create trigger refuse_check_state before insert or update on check_states for each row
 			when (new.check_id = '` + check + `') execute function refuse_check_state()`,
 	} {
-		if _, err := r.pool.Exec(context.Background(), statement); err != nil {
-			r.t.Fatalf("have the store refuse the state of %s: %v", check, err)
+		if _, err := pool.Exec(context.Background(), statement); err != nil {
+			t.Fatalf("have the store refuse the state of %s: %v", check, err)
 		}
 	}
 	return func() {
-		r.t.Helper()
-		if _, err := r.pool.Exec(context.Background(), `drop trigger refuse_check_state on check_states`); err != nil {
-			r.t.Fatalf("have the store take the state of %s again: %v", check, err)
+		t.Helper()
+		if _, err := pool.Exec(context.Background(), `drop trigger refuse_check_state on check_states`); err != nil {
+			t.Fatalf("have the store take the state of %s again: %v", check, err)
 		}
 	}
 }
@@ -733,7 +733,7 @@ func TestTheCheckStatesCatchUpResumesPageByPage(t *testing.T) {
 	t.Run("floor", func(t *testing.T) {
 		t.Parallel()
 		r := newStalledPagesRig(t)
-		lift := r.failState("k1")
+		lift := refuseCheckState(t, r.pool, "k1")
 		d := r.boot()
 
 		stall := r.stalledOnce()

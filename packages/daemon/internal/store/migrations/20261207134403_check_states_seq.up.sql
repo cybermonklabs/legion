@@ -2,15 +2,16 @@
 --
 -- issues.check_states_seq is the sequence of the issue's Dispatch event log up to which the daemon
 -- applied its check.state_changed events: the boot's catch-up reads on after it (the daemon's
--- catchUpCheckStates, record.Store.CheckStatesSeqs and SetCheckStatesSeq), and the fact that applies
--- a state event raises it once every earlier one is applied (record.Store.RaiseCheckStatesSerial,
--- 20261224064840_check_states_serial). Every row the table holds takes 0, so the
--- first catch-up of each issue reads its log from the start, and a state event Dispatch published
--- while a release before this one ran, which no live consumer delivered to it, is held too. The
--- column is nullable, with 0 for its default and its check kept: the release before names each
--- column of issues it reads and writes, so it neither reads nor writes this one, and still runs on
--- the database this one migrated, during a roll or a rollback. No statement of this release writes
--- a null, and its read of the cursor takes one as 0 (record.Postgres.CheckStatesSeqs).
+-- catchUpCheckStates, record.Store.CheckStatesSeqs, SetCheckStatesSeq and SetCheckStatesSerial),
+-- and the fact that applies a state event raises it once every earlier one is applied
+-- (record.Store.RaiseCheckStatesSerial, 20261224064840_check_states_serial). Every row the table
+-- holds takes 0, so the first catch-up of each issue reads its log from the start, and a state
+-- event Dispatch published while a release before this one ran, which no live consumer delivered
+-- to it, is held too. The column is nullable, with 0 for its default and its check kept: the
+-- release before names each column of issues it reads and writes, so it neither reads nor writes
+-- this one, and still runs on the database this one migrated, during a roll or a rollback. No
+-- statement of this release writes a null, and its read of the cursor takes one as 0
+-- (record.Postgres.CheckStatesSeqs).
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
 -- .down.sql file exists. The release before runs with this column in place. Run the way back that

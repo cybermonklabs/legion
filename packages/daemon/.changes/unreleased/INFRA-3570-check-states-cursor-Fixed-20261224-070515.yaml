@@ -13,8 +13,9 @@ body: |-
   applied after a later one (a nak and a redelivery) raises the cursor to itself only, the issue's
   later live state events raise nothing until a boot's catch-up records a serial again, and that
   boot applies them all again. The column starts at 0 on every issue, and the boot's catch-up
-  records the serial of each state event it applies, so the live consumer raises an issue's cursor
-  from the issue's first state event, or once a boot's catch-up applied one of its state events.
+  records the serial of each state event it applies, unless an earlier state event of its read
+  failed, so the live consumer raises an issue's cursor from the issue's first state event, or once
+  a boot's catch-up applied one of its state events.
   The first boot of this release still applies every state event since the last finished catch-up,
   and an issue that had no state event since then is raised live only after a later boot applies
   one of its state events, so that boot applies again what the live consumer applied before it.
