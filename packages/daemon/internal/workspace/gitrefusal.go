@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/sjawhar/envoy/githubrate"
 )
 
@@ -74,16 +76,31 @@ type gitTraceEvent struct {
 	Msg   string   `json:"msg"`
 }
 
-// Read reads conn's events until it fails, as at its read deadline.
+// Read reads conn's events until it fails, as at its read deadline, and then every event still
+// in its queue: a read past the deadline fails before it looks at the queue, and a reader slow to
+// run would otherwise drop the events git sent last, among them a die's 429.
 func (w *GitRefusalWatch) Read(conn *net.UnixConn) {
 	buffer := make([]byte, 1<<18)
 	for {
 		n, err := conn.Read(buffer)
 		if err != nil {
-			return
+			break
 		}
 		w.read(buffer[:n], time.Now())
 	}
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		return
+	}
+	_ = raw.Control(func(fd uintptr) {
+		for {
+			n, _, err := unix.Recvfrom(int(fd), buffer, unix.MSG_DONTWAIT)
+			if err != nil {
+				return
+			}
+			w.read(buffer[:n], time.Now())
+		}
+	})
 }
 
 func (w *GitRefusalWatch) read(data []byte, at time.Time) {
@@ -102,6 +119,10 @@ func (w *GitRefusalWatch) read(data []byte, at time.Time) {
 	case "error":
 		refusal, ok := githubrate.GitTransportRefusalIn([]byte(event.Msg), w.remotes[event.Sid])
 		if !ok {
+			return
+		}
+		if refusal.Owner == "" {
+			w.Write(GitWatchGap("a 429 from a git whose remote no event named"))
 			return
 		}
 		receipt := gitRefusalReceipt{Msg: githubrate.QuotaRefusalMsg, Source: "git", Resource: "git",

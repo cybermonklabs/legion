@@ -588,12 +588,16 @@ the caller's descriptors and exit. `git-refusals` reads the trace2 events of tha
 git it starts until that git exits; for each error event that reports a 429 (`The requested URL
 returned error: 429`, `RPC failed; HTTP 429`, `rate limited, waiting <n> seconds before retry`,
 `rate limited by '<url>'`) it writes `msg: "github_quota_refusal"` with `class: "git_transport"`,
-`source` and `resource` `"git"`, `status: 429`, `observed_timestamp_seconds`, and the `owner`,
-`repository` and `installation` of the URL of the remote helper that met it. A URL on a host other
-than `github.com` is no receipt. The
-workspace runner of a pod process (`workspace-init`, `role-init`) writes the same line to its standard error, the container's log, for each such 429 of a git
-or jj it runs, except for a command that names a remote URL other than GitHub's, such as the git
-cache's; it names no installation.
+`source` and `resource` `"git"`, `status: 429`, `observed_timestamp_seconds`, `role` and `issue`
+from `LEGION_ROLE` and `LEGION_ISSUE`, and the `owner`, `repository` and `installation` of the URL
+the remote helper that met it serves, after any `insteadOf`. A URL on a host other than
+`github.com`, such as the git cache's, is no receipt. Where `legion git` finds the log but cannot
+start the watch, and for a 429 whose remote no event names, it writes `msg: "legion_gh_quota_gap"`
+with `source: "git"`, `unwatched: 1` and `why`, so a count reads that git as unknown. After git
+exits, the watch reads every event still queued, however late it runs. The workspace runner of a pod process
+(`workspace-init`, `role-init`) watches each git and jj it runs the same way, in its own process,
+and writes the same lines to its standard error, the container's log; it names no installation.
+A host's runner writes none.
 
 Under a set `GH_TOKEN` or `GITHUB_TOKEN`, `legion gh` runs these calls and refuses every other one:
 the leak guard's own two visibility reads, each exactly for the repository `PUBLIC_LEAK_CHECK_VISIBILITY_READ` names, with that token;

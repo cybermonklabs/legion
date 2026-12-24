@@ -6,15 +6,17 @@ body: |-
   GitHub answer; with the name before it, Cloud Logging kept the line as text, so no metric on
   `jsonPayload.msg` counted a refusal of a worker pod's `gh`. In a role's pod `legion git` now
   starts `legion git-refusals` beside git and points git's `GIT_TRACE2_EVENT` at its socket; git
-  still runs in `legion git`'s place with the caller's own descriptors. For each HTTP 429 that git
-  or a git it starts reports in a trace2 error event (`The requested URL returned error: 429`,
-  `RPC failed; HTTP 429`, `rate limited, waiting <n> seconds before retry`, `rate limited by
-  '<url>'`) on a GitHub URL, it writes a `github_quota_refusal` line with `class` `git_transport`,
-  `source` and `resource` `git`, `status` 429, the owner and repository of the remote helper's
-  URL, and the installation of the owner's gh directory. A caller that sets `GIT_TRACE2_EVENT`
-  itself, and a git outside a worker shim, are left as before. The workspace runner
-  of a pod process writes the same line to its standard error, the container's log, for each such 429 of a git or jj it runs,
-  except a command that names a remote URL other than github.com, such as the git cache's.
+  still runs in `legion git`'s place with the caller's own descriptors and exit. For each HTTP
+  429 that git, or a git it starts, reports in a trace2 error event on a GitHub URL (`The
+  requested URL returned error: 429`, `RPC failed; HTTP 429`, `rate limited, waiting <n> seconds
+  before retry`, `rate limited by '<url>'`), it writes a `github_quota_refusal` line with `class`
+  `git_transport`, `source` and `resource` `git`, `status` 429, `role`, `issue`, the owner and
+  repository of the URL the remote helper serves, and the installation of the owner's gh
+  directory. Where it finds the log but cannot start the watch, it writes a
+  `legion_gh_quota_gap` line with `source` `git` and `unwatched` 1. A caller that sets
+  `GIT_TRACE2_EVENT` itself, and a git outside a worker shim, are left as before. The workspace
+  runner of a pod process watches each git and jj it runs the same way and writes the same lines
+  to its standard error, the container's log; a host's runner writes none.
 time: 2026-12-24T22:27:04Z
 custom:
   Issue: INFRA-3663
