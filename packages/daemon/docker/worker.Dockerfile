@@ -964,7 +964,7 @@ COPY --from=tools /opt/tools/watchman /usr/local/bin/watchman
 COPY --from=tools /opt/tools/gh /usr/local/libexec/gh-real
 COPY --from=tools /opt/tools/gitleaks /usr/local/bin/gitleaks
 ARG GITLEAKS_VERSION
-ENV PUBLIC_LEAK_CHECK_GITLEAKS=/legion/scratch/leak-check/gitleaks-build/gitleaks
+ENV PUBLIC_LEAK_CHECK_GITLEAKS=/usr/local/bin/gitleaks
 COPY --chmod=0555 packages/daemon/docker/gh-stock.sh /usr/local/bin/gh
 COPY --from=tools /opt/tools/gh-extensions /opt/legion/gh-extensions
 COPY --from=tools /usr/local/bin/mise /usr/local/bin/mise
@@ -994,7 +994,7 @@ USER 1000:1000
 WORKDIR /home/legion
 RUN set -eu; \
     bun --version; omp --version; omp --help | grep -q -e '--session-id'; jj --version; watchman --version; gh --version; git --version; codegraph --version; \
-    test "$(/usr/local/bin/gitleaks version)" = "$GITLEAKS_VERSION"; \
+    test "$("$PUBLIC_LEAK_CHECK_GITLEAKS" version)" = "$GITLEAKS_VERSION"; \
     scratch="$(mktemp -d)"; \
     MISE_CACHE_DIR="$scratch/mise-cache" MISE_DATA_DIR="$scratch/mise-data" mise --version; \
     git init --quiet --bare "$scratch/origin.git"; \

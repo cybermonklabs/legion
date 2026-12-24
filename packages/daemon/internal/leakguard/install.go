@@ -32,6 +32,10 @@ const InstalledCheck = InstallDir + "/" + checkName
 
 const tagFile = ".installed-tag"
 
+const GitleaksVar = "PUBLIC_LEAK_CHECK_GITLEAKS"
+
+const gitleaksBuild = "gitleaks-build/gitleaks"
+
 const TagVariable = "LEGION_LEAK_CHECK_TAG"
 
 const checkDirectory = "leak-check"
@@ -499,6 +503,14 @@ func Installed(env []string, dir string) (string, error) {
 		}
 	}
 	return check, nil
+}
+
+func InstalledGitleaks(dir string) string {
+	build := filepath.Join(dir, gitleaksBuild)
+	if info, err := os.Lstat(build); err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	return build
 }
 
 const tagLimit = 256

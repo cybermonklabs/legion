@@ -17,6 +17,7 @@ type checkInstall struct {
 	start    procgroup.Starter
 	done     atomic.Bool
 	bytecode atomic.Pointer[string]
+	gitleaks atomic.Pointer[string]
 
 	mu              sync.Mutex
 	sequence        string
@@ -87,8 +88,10 @@ func (c *checkInstall) receive(ctx context.Context, frame shimwire.LauncherLeakC
 	if err != nil {
 		return refuse(leakguard.Cause(err.Error(), nil))
 	}
+	gitleaks := leakguard.InstalledGitleaks(c.dir)
 	c.installedDigest = frame.SHA256
 	c.bytecode.Store(&bytecode)
+	c.gitleaks.Store(&gitleaks)
 	c.done.Store(true)
 	logf("launcher: installed the shared public leak check %s at %s, served by the daemon (sha256 %s)",
 		frame.Tag, c.dir, frame.SHA256[:12])
@@ -120,10 +123,27 @@ func (c *checkInstall) bytecodeChecker() string {
 	return ""
 }
 
+func (c *checkInstall) installedGitleaks() string {
+	if c == nil {
+		return ""
+	}
+	if gitleaks := c.gitleaks.Load(); gitleaks != nil {
+		return *gitleaks
+	}
+	return ""
+}
+
 func bytecodeCheckerEnv(env []string, bytecode string) []string {
 	env = shimwire.WithoutEnv(env, leakguard.BytecodeCheckerVar)
 	if bytecode == "" || shimwire.EnvValue(env, leakguard.CheckerVar) == "" {
 		return env
 	}
 	return append(env, leakguard.BytecodeCheckerVar+"="+bytecode)
+}
+
+func gitleaksEnv(env []string, gitleaks string) []string {
+	if gitleaks == "" {
+		return env
+	}
+	return append(shimwire.WithoutEnv(env, leakguard.GitleaksVar), leakguard.GitleaksVar+"="+gitleaks)
 }
