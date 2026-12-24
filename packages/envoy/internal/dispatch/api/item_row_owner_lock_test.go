@@ -918,7 +918,11 @@ func (f itemRowFixture) askAnchorArtifactID(t *testing.T, askID string) string {
 
 func oneConnectionStore(t *testing.T, deps Deps) (*store.Store, uint32) {
 	t.Helper()
-	config := deps.Store.Pool.Config()
+	return oneConnectionStoreOn(t, deps.Store.Pool.Config())
+}
+
+func oneConnectionStoreOn(t *testing.T, config *pgxpool.Config) (*store.Store, uint32) {
+	t.Helper()
 	config.MaxConns = 1
 	config.MinConns = 0
 	config.MinIdleConns = 0

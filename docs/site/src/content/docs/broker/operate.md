@@ -859,9 +859,32 @@ such a registrar cannot call the route, so it registers nothing, and the boot lo
 `pod-session registrars` line, with the number of `entries` and whether a `registration_audience` is
 set.
 
-Unset, the broker starts and the route admits no registration: it refuses every one
-`403 POD_REGISTRAR_NOT_LISTED`, the one `403` of this route that the Legion daemon retries. So
-a deployment sets `BROKER_POD_REGISTRARS` before its first daemon sets `exchange_audience`.
+The broker refuses an unlisted pair with `403 POD_REGISTRAR_NOT_LISTED`, which the Legion
+daemon retries. Configure either a legacy pair or a restricted entry before setting a daemon's
+`exchange_audience`.
+
+Use `BROKER_RESTRICTED_POD_SERVICES` when a worker account must enroll and register only through
+one daemon and one cluster issuer. Its entries are whitespace-separated `service=pod account=registrar
+account` triples. The service must already be registered by an independent `BROKER_SERVICES`
+entry or a service binding from an identity provider. `BROKER_SERVICE_LOGINS` alone does not
+register a service. For example, if `legion-daemon` already serves an existing worker account:
+
+```text
+BROKER_SERVICES=legion-daemon=system:serviceaccount:work:existing-worker
+BROKER_SERVICE_LOGINS=legion-daemon=system:serviceaccount:launch:daemon=first
+BROKER_RESTRICTED_POD_SERVICES=legion-daemon=system:serviceaccount:work:worker=system:serviceaccount:launch:daemon
+BROKER_EXCHANGE_K8S_ISSUER=first,second
+BROKER_EXCHANGE_ACCOUNTS=system:serviceaccount:work:worker=EXAMPLE=ada@example.com==second
+```
+
+This example assumes `BROKER_K8S_OIDC_ISSUER` names `first` and `second`, with the pod and exchange
+audiences configured. The registrar's token is subject to `BROKER_SERVICE_LOGINS`. When a worker's
+exchange entry omits its issuer field, it takes the first `BROKER_K8S_OIDC_ISSUER` entry, which must
+also be in `BROKER_EXCHANGE_K8S_ISSUER`. A missing exchange entry or multiple resolved issuers
+stops broker startup. The broker checks
+the verified worker issuer and both accounts before enrollment or session registration.
+Keep the restricted worker out of `BROKER_SERVICES` and `BROKER_POD_REGISTRARS`. Older brokers
+ignore this setting. It does not remove any independently authorized rule on an older broker.
 
 `BROKER_PANE_REGISTRARS` (optional) lists the machine identities whose box's daemon may register
 its tmux panes' sessions at `POST /v1/oauth/exchange/pane-sessions`, whitespace-separated

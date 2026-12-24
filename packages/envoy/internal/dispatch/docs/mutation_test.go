@@ -76,7 +76,7 @@ func TestEveryDocumentWriteRefusesAnUnjoinedContext(t *testing.T) {
 			return service.KeepAskBlockInStep(unjoined, model.Ask{ID: "ask", State: "answered", Answer: &answer, BlockID: &block, BlockArtifactID: &artifactID}, alice)
 		}},
 		{"SetAskBlockText", func() error {
-			_, err := service.SetAskBlockText(unjoined, artifactID, "ask-1", AskBlockEdit{Question: new("Ship it now?")}, alice)
+			_, err := service.SetAskBlockText(unjoined, artifactID, "ask-1", AskBlockEdit{Question: new("Ship it now?")}, alice, nil)
 			return err
 		}},
 	} {
@@ -790,16 +790,7 @@ func TestNamedVersionCreditsNoAuthorOfAnEditMadeAfterItsForkRead(t *testing.T) {
 
 func TestSnapshotCreditsAnEditMadeBetweenItsCreditBoundAndReadOnce(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
-	settleCurrentGeneration(t, service, artifactID)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	if _, err := joinedReplaceText(service, artifactID, "First, alice.\n\nSecond.\n", alice); err != nil {
-		t.Fatalf("alice's edit: %v", err)
-	}
-	bob := model.Actor{Kind: "user", ID: "bob"}
-	service.addConnection(artifactID, 1, bob)
+	service, artifactID, alice, bob := aliceEditFixture(t, "First.\n\nSecond.\n")
 
 	ctx := context.Background()
 	tx, err := service.store.Pool.Begin(ctx)
@@ -827,6 +818,9 @@ func TestSnapshotCreditsAnEditMadeBetweenItsCreditBoundAndReadOnce(t *testing.T)
 	}
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit snapshot: %v", err)
+	}
+	if notice, named := readEditNotice(t, service, artifactID); !named || notice.lastEditor != bob {
+		t.Errorf("snapshot %d's edit notice names %+v as its last editor (named %t), want bob, whose edit it stored last", snapshot.Version.Number, notice.lastEditor, named)
 	}
 
 	service.afterCaptureAuthorsTake = nil
