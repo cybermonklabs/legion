@@ -211,13 +211,14 @@ def images_targets():
 
     tool_harness_test(
         name = "jj_pin_attestation_test",
+        size = "small",
         src = "jj-pin-attestation.test.sh",
         data = native.glob(["testdata/jj-pin-attestation/**"]) + [
             "ci-tools.sh",
             "jj-pin-attestation.sh",
             "test-lib.sh",
         ],
-        tools = _PYYAML + ["tar"],
+        tools = _PYYAML + ["jq", "tar"],
     )
 
     tool_harness_test(

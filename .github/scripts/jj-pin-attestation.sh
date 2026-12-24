@@ -57,6 +57,7 @@ pin_of() {
   local file=$1 row=$2 listed repo version digest primary archive
   listed=$(CI_TOOLS_MANIFEST=$file ci_tools_rows)
   grep -qxF -- "$row" <<<"$listed" || return 0
+  CI_TOOLS_MANIFEST=$file ci_tools__row "$row" || return 1
   repo=$(CI_TOOLS_MANIFEST=$file github_repo "$row")
   version=$(CI_TOOLS_MANIFEST=$file ci_tools_field "$row" version)
   digest=$(CI_TOOLS_MANIFEST=$file ci_tools_digest "$row")
@@ -86,6 +87,7 @@ fi
 
 missing=0
 for row in "${changed[@]}"; do
+  ci_tools__row "$row"
   signer=$(field_of "$row" signer_workflow)
   from=$(field_of "$row" source_ref)
   if [[ ! $signer =~ ^\.github/workflows/[A-Za-z0-9._-]+$ ]]; then
