@@ -16,7 +16,7 @@ private theorem nativeCursorEdge {s t : RuleRunner.State} {p e}
   cases move <;> try exact .inl rfl
   case request => exact .inr ⟨_, _, _, by assumption, rfl, rfl, by assumption⟩
 
-private theorem cursorEdge (r : Runner Original) (n : Nat) :
+theorem cursorEdge (r : Runner Original) (n : Nat) :
     (r.state (n + 1)).request = (r.state n).request ∨
       ∃ before after e, (r.state n).request = some before ∧ (r.state (n + 1)).request = some after ∧
         r.event n = .request e ∧ Move (r.state n).fleet before (r.owner n) e after := by
@@ -220,7 +220,7 @@ private theorem receiveResult {v f c d p id} (step : RequestTransport.Step v f c
   cases step
   exact ⟨rfl, rfl, _, by assumption, rfl⟩
 
-private theorem firedReceive (r : Runner Original) (boot : Boots r) (k id : Nat)
+theorem firedReceive (r : Runner Original) (boot : Boots r) (k id : Nat)
     (selected : r.event k = .request (.receive id)) :
     ∃ reply next, (r.state (k + 1)).request = some next ∧ next.id = id ∧ next.receipt = some reply ∧
       (fleet (r.state k)).workReplies id = some reply := by
@@ -355,7 +355,7 @@ theorem certifiedRetryCompletes : CertifiedOriginal Temporal (fun r _ => Contrac
       obtain ⟨d, found, key, openAt⟩ := cursors m (by omega)
       have lawful : d.retryValid id := ⟨openAt, expired m (by omega) quiet d found, key.symm⟩
       simp only [policy]
-      exact ⟨m, Nat.le_trans enough after, _, _, rfl,
+      exact ⟨m, after, _, _, rfl,
         .request _ found (.retry d id duty (key.symm ▸ stored m (by omega))
           (.inl ⟨lawful, by decide⟩)), quietPermits _ quiet _⟩)
     obtain ⟨d, found, untimed, quiet⟩ := retryClears r m id selected
@@ -364,6 +364,8 @@ theorem certifiedRetryCompletes : CertifiedOriginal Temporal (fun r _ => Contrac
     cases expiredAgain
 
 #print axioms certifiedRetryCompletes
+#print axioms cursorEdge
+#print axioms firedReceive
 
 #print axioms ReplyFrame
 
