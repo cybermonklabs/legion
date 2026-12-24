@@ -1632,42 +1632,41 @@ func (s *Service) endCredential(ctx context.Context, tx pgx.Tx, id, host string,
 	return tokens, nil
 }
 
-func (s *Service) Lookup(ctx context.Context, id string) (string, bool, error) {
+func (s *Service) Lookup(ctx context.Context, id string) (proof.Enrollment, bool, error) {
 	if _, err := uuid.Parse(id); err != nil {
-		return "", false, nil
+		return proof.Enrollment{}, false, nil
 	}
-	var thumbprint string
+	var row proof.Enrollment
 	var live bool
-	var service, subject, operator, issuer *string
 	err := s.Store.Pool.QueryRow(ctx, `select e.thumbprint, e.revoked_at is null and enrollment_lease_live(e.lease_expires_at),
-			c.service, e.subject, e.operator, e.issuer
-		from enrollments e left join launcher_credentials c on c.id = e.launcher_credential_id
-		where e.id=$1`, id).Scan(&thumbprint, &live, &service, &subject, &operator, &issuer)
+		e.kind, coalesce(e.session_id,''), e.operator, c.service, e.subject, e.issuer, e.projects
+		from enrollments e left join launcher_credentials c on c.id = e.launcher_credential_id where e.id=$1`, id).
+		Scan(&row.Thumbprint, &live, &row.Kind, &row.Session, &row.Operator, &row.Service, &row.Subject, &row.Issuer, &row.Projects)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
+		return proof.Enrollment{}, false, nil
 	}
 	if err != nil {
-		return "", false, err
+		return proof.Enrollment{}, false, err
 	}
-	if live && !proof.MatchesPresentedKey(ctx, thumbprint) {
-		return thumbprint, true, nil
+	if live && !proof.MatchesPresentedKey(ctx, row.Thumbprint) {
+		return row, true, nil
 	}
-	if live && loginOperator(service) == podperson.LoginService && subject != nil && operator != nil {
-		issuerName := s.issuerName(issuer)
-		person := record.CanonicalLogin(*operator)
-		refusal := &RosterRefusal{Enrollment: id, Person: person, Namespace: podperson.Namespace(*subject)}
-		if s.PersonOf(issuerName, podperson.LoginService, *subject, *operator) != person {
+	if live && loginOperator(row.Service) == podperson.LoginService && row.Subject != nil && row.Operator != nil {
+		issuerName := s.issuerName(row.Issuer)
+		person := record.CanonicalLogin(*row.Operator)
+		refusal := &RosterRefusal{Enrollment: id, Person: person, Namespace: podperson.Namespace(*row.Subject)}
+		if s.PersonOf(issuerName, podperson.LoginService, *row.Subject, *row.Operator) != person {
 			refusal.Reason = "the settings make its account no person's pod's"
-			return thumbprint, false, refusal
+			return row, false, refusal
 		}
-		if record.CanonicalLogin(s.PodOperators[*subject]) == "" {
-			if err := s.Persons.Snapshot(issuerName, *subject, person).Err(); err != nil {
+		if record.CanonicalLogin(s.PodOperators[*row.Subject]) == "" {
+			if err := s.Persons.Snapshot(issuerName, *row.Subject, person).Err(); err != nil {
 				refusal.Reason, refusal.Stale = err.Error(), errors.Is(err, podperson.ErrRosterUnavailable)
-				return thumbprint, false, refusal
+				return row, false, refusal
 			}
 		}
 	}
-	return thumbprint, live, nil
+	return row, live, nil
 }
 
 type RosterRefusal struct {
