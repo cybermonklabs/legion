@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -67,18 +68,30 @@ var listenerRoutes = []string{"listener-publish", "github-webhook", "github-ci"}
 
 func TestOneRecordThroughTheListener(t *testing.T) {
 	t.Parallel()
+	timing := newSetupTiming(t)
 	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
-	store.Migrate(t)
+	timing.mark("telemetrytest.Start")
+	defer timing.dump(store)
+	store.MigrateSchema(t)
+	timing.mark("MigrateSchema")
+	store.StartReader(t)
+	timing.mark("StartReader")
 	store.GrantReaders(t)
+	timing.mark("GrantReaders")
 	env := append(slices.Clone(githubWebhookEnv), webhook.CILaneEnvVar+"=on")
-	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), store.NATSURL, "event-store-route-"+id.New(), env...)
+	binary := cmdtest.Build(t, "envoy-listener")
+	timing.mark("cmdtest.Build")
+	listener := startListenerProcess(t, binary, store.NATSURL, "event-store-route-"+id.New(), env...)
+	timing.mark("startListenerProcess")
 	listener.waitHealthy(t)
+	timing.mark("waitHealthy")
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the listener's output:\n%s", listener.Output.String())
 		}
 	})
 	requireCIStreamAsFound(t, listener)
+	timing.mark("requireCIStreamAsFound")
 	route := &listenerSender{listener: listener}
 
 	counts := map[string]telemetrytest.CaseCounts{}
@@ -95,11 +108,15 @@ func TestOneRecordThroughTheListener(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			counts[name] = loaded.DeliverTwice(t, store, route.send)
 		})
+		timing.mark("case " + name)
 	}
 
 	route.requireDaemonRoute(t, store)
+	timing.mark("requireDaemonRoute")
 	route.requireGitHubRedelivery(t)
+	timing.mark("requireGitHubRedelivery")
 	route.requireCILane(t)
+	timing.mark("requireCILane")
 	state := counts["daemon-state"]["legion_state_events"]
 	t.Logf("daemon-state through the listener: events.legion_state_events: %d owner ids, %d keyed on the envelope's event_id, %d on the content", state.Owners, state.Envelope, state.Content)
 	if state.Owners == 0 || state.Envelope != state.Owners {
@@ -109,7 +126,125 @@ func TestOneRecordThroughTheListener(t *testing.T) {
 		t.Errorf("control: the daemon's events keyed on their content count %d, want more than none and fewer than the %d owner ids: the case's events of one content and two seqs", state.Content, state.Owners)
 	}
 	route.requireIdempotencyControl(t, store)
+	timing.mark("requireIdempotencyControl")
 	route.requireUncapturedRefused(t, store)
+	timing.mark("requireUncapturedRefused")
+}
+
+type setupTiming struct {
+	t     *testing.T
+	began time.Time
+	last  time.Time
+	marks []timingMark
+}
+
+type timingMark struct {
+	what       string
+	start, end time.Time
+}
+
+func newSetupTiming(t *testing.T) *setupTiming {
+	now := time.Now()
+	t.Logf("timing: began at %s UTC", now.UTC().Format("15:04:05.000"))
+	return &setupTiming{t: t, began: now, last: now}
+}
+
+func (s *setupTiming) mark(what string) {
+	now := time.Now()
+	s.marks = append(s.marks, timingMark{what: what, start: s.last, end: now})
+	s.t.Logf("timing: %-30s %7.2fs, done at +%7.2fs (%s UTC)", what, now.Sub(s.last).Seconds(), now.Sub(s.began).Seconds(), now.UTC().Format("15:04:05.000"))
+	s.last = now
+}
+
+type queryTotal struct {
+	count int
+	ms    int64
+	max   int64
+}
+
+func (s *setupTiming) dump(store *telemetrytest.Store) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	client := store.Client(telemetrytest.Admin)
+	if err := client.Exec(ctx, "SYSTEM FLUSH LOGS"); err != nil {
+		s.t.Logf("timing: flush the query log: %v", err)
+		return
+	}
+	answer, err := client.Query(ctx, "SELECT toUnixTimestamp64Micro(query_start_time_microseconds), query_duration_ms, query_kind, user, toString(normalized_query_hash), replaceRegexpAll(substring(query, 1, 110), '[[:space:]]+', ' ') FROM system.query_log WHERE type = 'QueryFinish' AND is_initial_query ORDER BY query_start_time_microseconds FORMAT TabSeparated")
+	if err != nil {
+		s.t.Logf("timing: read the query log: %v", err)
+		return
+	}
+	windows := map[string]map[string]*queryTotal{}
+	statements := map[string]*queryTotal{}
+	texts := map[string]string{}
+	rows := 0
+	for line := range strings.Lines(answer) {
+		fields := strings.Split(strings.TrimSuffix(line, "\n"), "\t")
+		if len(fields) != 6 {
+			continue
+		}
+		micros, err1 := strconv.ParseInt(fields[0], 10, 64)
+		ms, err2 := strconv.ParseInt(fields[1], 10, 64)
+		if err1 != nil || err2 != nil {
+			continue
+		}
+		rows++
+		started := time.UnixMicro(micros)
+		window := "after the last mark"
+		if started.Before(s.began) {
+			window = "before the test"
+		}
+		for i, m := range s.marks {
+			if !started.Before(m.start) && started.Before(m.end) {
+				window = fmt.Sprintf("%02d %s", i, m.what)
+				break
+			}
+		}
+		kind := fields[2] + " by " + fields[3]
+		if windows[window] == nil {
+			windows[window] = map[string]*queryTotal{}
+		}
+		for _, total := range []*queryTotal{windowTotal(windows[window], kind), windowTotal(statements, fields[4])} {
+			total.count++
+			total.ms += ms
+			total.max = max(total.max, ms)
+		}
+		texts[fields[4]] = fields[5]
+	}
+	s.t.Logf("timing: the query log holds %d finished initial queries", rows)
+	names := make([]string, 0, len(windows))
+	for name := range windows {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		kinds := make([]string, 0, len(windows[name]))
+		for kind := range windows[name] {
+			kinds = append(kinds, kind)
+		}
+		slices.Sort(kinds)
+		for _, kind := range kinds {
+			total := windows[name][kind]
+			s.t.Logf("timing: window %-32s %-22s %5d queries, %8.2fs in the server, max %6dms", name, kind, total.count, float64(total.ms)/1000, total.max)
+		}
+	}
+	hashes := make([]string, 0, len(statements))
+	for hash := range statements {
+		hashes = append(hashes, hash)
+	}
+	slices.SortFunc(hashes, func(a, b string) int { return int(statements[b].ms - statements[a].ms) })
+	for _, hash := range hashes[:min(25, len(hashes))] {
+		total := statements[hash]
+		s.t.Logf("timing: statement %5d runs, %8.2fs, max %6dms: %s", total.count, float64(total.ms)/1000, total.max, texts[hash])
+	}
+}
+
+func windowTotal(totals map[string]*queryTotal, key string) *queryTotal {
+	if totals[key] == nil {
+		totals[key] = &queryTotal{}
+	}
+	return totals[key]
 }
 
 func caseRoutes(c telemetrytest.Case) []string {
