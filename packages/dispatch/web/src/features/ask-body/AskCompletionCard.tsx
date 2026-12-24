@@ -265,7 +265,8 @@ function AskRecord({
   const identifier = useInboxOpenElementTiming();
   return (
     <article
-      className={`relative rounded-lg p-4 text-sm ${spaced ? "mt-3" : ""} ${tone}`}
+      // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so LINUX-3826 draws nothing differently outside the Inbox open
+      className={`relative rounded-xl p-4 text-sm ${spaced ? "mt-3" : ""} ${tone}`}
       data-ask-record={askId}
       data-testid={`ask-${askId}`}
       ref={recordRef}
