@@ -1317,6 +1317,51 @@ async function expectShownFirst(page: Page, made: CreatedAgentToken): Promise<vo
   );
 }
 
+test("at 390 px with a coarse pointer each scope box of the New token dialog keeps its 16 px mark under the 44 px button floor, and its label holds the 44 px target and takes the tap @phone @phone-only", async ({
+  page,
+}) => {
+  await page.goto("/settings");
+  const coarse = await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches);
+  expect(coarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+  const dialog = await openNewToken(page);
+  const boxes = dialog.getByRole("checkbox");
+  const count = await boxes.count();
+  expect(count, "the New token dialog's scope boxes").toBeGreaterThan(0);
+  for (let index = 0; index < count; index += 1) {
+    const box = boxes.nth(index);
+    const name = (await box.getAttribute("aria-label")) ?? `scope box ${index}`;
+    const drawn = await box.evaluate((button) => {
+      button.scrollIntoView({ block: "center" });
+      const label = button.closest("label");
+      if (label === null) throw new Error("a scope box needs its label");
+      const mark = button.getBoundingClientRect();
+      const face = label.getBoundingClientRect();
+      const before = getComputedStyle(label, "::before");
+      let [left, top, right, bottom] = [face.left, face.top, face.right, face.bottom];
+      if (before.position === "absolute") {
+        const width = Number.parseFloat(before.width);
+        const height = Number.parseFloat(before.height);
+        const x = face.left + face.width / 2;
+        const y = face.top + face.height / 2;
+        left = Math.min(left, x - width / 2);
+        right = Math.max(right, x + width / 2);
+        top = Math.min(top, y - height / 2);
+        bottom = Math.max(bottom, y + height / 2);
+      }
+      const hit = document.elementFromPoint(face.left + face.width / 2, top + 1);
+      return {
+        mark: { width: mark.width, height: mark.height },
+        target: { width: right - left, height: bottom - top },
+        hits: hit !== null && label.contains(hit),
+      };
+    });
+    expect(drawn.mark, `${name}'s mark`).toEqual({ width: 16, height: 16 });
+    expect(drawn.target.width, `${name}'s target width`).toBeGreaterThanOrEqual(44);
+    expect(drawn.target.height, `${name}'s target height`).toBeGreaterThanOrEqual(44);
+    expect(drawn.hits, `${name}'s label takes input at the top of its target`).toBe(true);
+  }
+});
+
 test("c-c-token-layout (4): at 1440 px with the 896 px column of (1), once Create token closes the dialog, the one-time value stands in the viewport above the token list and its panel holds the focus", async ({
   page,
 }, testInfo) => {
