@@ -207,7 +207,7 @@ func requireMainsRows(t *testing.T, f *answersFixture, step string) {
 			each.want, each.wantErr = queryAnswerRows(f.database, mainQuery, each.session, mainsArguments(each.session, each.since))
 		})
 		reads.Go(func() {
-			each.got, each.gotErr = queryAnswerRows(f.database, query, each.session, []any{each.session, each.since, serverVisibility})
+			each.got, each.gotErr = queryAnswerRows(f.database, query, each.session, []any{each.session, each.since, serverVisibility, noBound})
 		})
 	}
 	reads.Wait()
@@ -367,9 +367,9 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 		control            bool
 		failedReceiptScans int
 	}{
-		{"the legacy answers read", query, []any{answersReader, since, serverVisibility}, false, 0},
-		{"the command-capable answers read", commandQuery, []any{answersReader, since, serverVisibility}, false, 1},
-		{"the member's answers read", query, []any{answersReader, since, memberVisibility}, false, 0},
+		{"the legacy answers read", query, []any{answersReader, since, serverVisibility, noBound}, false, 0},
+		{"the command-capable answers read", commandQuery, []any{answersReader, since, serverVisibility, noBound}, false, 1},
+		{"the member's answers read", query, []any{answersReader, since, memberVisibility, noBound}, false, 0},
 		{"main's answers read", mainQuery, mainsArguments(answersReader, since), true, 0},
 	}
 	for number, text := range texts {
@@ -568,6 +568,7 @@ func readsTheSessionsWindow(t testing.TB, plan json.RawMessage, subject string) 
 		case isOwnWriteProbe(node):
 			ownWrites++
 		case (node.Type == "Index Scan" || node.Type == "Index Only Scan") && node.Index == askPayloadIndex:
+		case isReceiptLookup(node) || isReceiptsAfterScan(node):
 		case node.Type == "Index Scan" && node.Index == eventsKey && explaintest.CondNamesFirstKey(node.IndexCond, "id"):
 			probes = append(probes, node)
 		default:
@@ -584,10 +585,10 @@ func readsTheSessionsWindow(t testing.TB, plan json.RawMessage, subject string) 
 		reads = append(reads, sessionsWindowRead{index: scan.Bitmap, rows: scan.Scan})
 	}
 	for _, scan := range explaintest.BitmapHeapScans(t, plan, "events") {
-		answerEvents := len(scan.BitmapIndexScans) > 0 && !slices.ContainsFunc(scan.BitmapIndexScans, func(index explaintest.Node) bool {
-			return index.Index != askPayloadIndex
+		indexedRead := len(scan.BitmapIndexScans) > 0 && !slices.ContainsFunc(scan.BitmapIndexScans, func(index explaintest.Node) bool {
+			return index.Index != askPayloadIndex && !isReceiptLookup(index)
 		})
-		if !answerEvents && !isFailedReceiptScan(scan.Bitmap) {
+		if !indexedRead && !isFailedReceiptScan(scan.Bitmap) {
 			t.Errorf("%s reads events by a Bitmap Heap Scan through %s, want a probe of %s by the row's event, or an indexed read by ask or session actor:\n%s",
 				subject, scan.Bitmap, eventsKey, plan)
 		}

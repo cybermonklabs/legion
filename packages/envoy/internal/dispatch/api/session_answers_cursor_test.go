@@ -130,8 +130,8 @@ func TestMalformedAnswersCursorsAnswer400(t *testing.T) {
 	f := newAnswersFixture(t)
 	for _, cursor := range []string{
 		"", "not-a-cursor", "41.x", "01.5", "41.5.0", "9223372036854775808.5",
-		"r1:", "r1:41", "r1:41.x", "r1:01.5", "r1:41.5.0", "r1:r1:41.5", "r2:41.5",
-		"r1:9223372036854775808.5", "r1:41.9223372036854775808", "r1:41.5.9223372036854775808",
+		"r1:", "r1:41", "r1:41.5", "r1:41.x", "r1:01.5", "r1:41.5.0", "r1:r1:41.5.6", "r2:41.5.6",
+		"r1:9223372036854775808.5.6", "r1:41.9223372036854775808.6", "r1:41.5.9223372036854775808",
 	} {
 		requireAnswersRefusal(t, "cursor "+cursor, f.answersRead(t, answersSession, "?after="+url.QueryEscape(cursor)),
 			http.StatusBadRequest, "INVALID_QUERY")
@@ -416,11 +416,11 @@ func TestAnAfterReadCarriesTheAskACommentInItsThreadMadeTheSessionsOwn(t *testin
 	}
 }
 
-// An after read renders the week, whatever start the full read that took its cursor named, so that
-// read's cursor holds at an earlier published event the catch-up pass has not passed even where the
-// event falls before the read's own start (sessionanswers.PositionAt's since): once the pass writes
-// the event's row, the next after read names the comment, with and without a catch-up cursor.
-func TestAnAfterReadNamesACatchUpRowBeforeItsFullReadsStart(t *testing.T) {
+// An after read renders the window its cursor carries, the start the full read that took the
+// cursor named, so once the catch-up pass writes the row of a published event before that start,
+// the after read names nothing, with and without a catch-up cursor, as a full read from the same
+// start lists nothing.
+func TestAnAfterReadLeavesOutACatchUpRowBeforeItsFullReadsStart(t *testing.T) {
 	t.Parallel()
 	for _, hasCursor := range []bool{false, true} {
 		t.Run(fmt.Sprintf("catch-up-cursor=%t", hasCursor), func(t *testing.T) {
@@ -442,15 +442,22 @@ func TestAnAfterReadNamesACatchUpRowBeforeItsFullReadsStart(t *testing.T) {
 					`insert into event_recipients_catch_up (published_at, event_id) values ($1, 0)`, earlier.Add(-time.Second))
 			}
 
-			full := f.list(t, answersSession, "?since="+url.QueryEscape(time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano)))
+			since := "?since=" + url.QueryEscape(time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano))
+			full := f.list(t, answersSession, since)
 			if len(full.Items) != 0 {
 				t.Fatalf("the full read from an hour back lists %d items, want none before its start", len(full.Items))
 			}
 			f.catchUpAnswers(t)
+			if rows := f.count(t, `select count(*) from event_recipients where event_id = $1 and addressee = $2`, id, answersSession); rows == 0 {
+				t.Fatalf("the catch-up pass wrote no row of %s for the comment's event %d", answersSession, id)
+			}
 
 			change := f.changesAfter(t, answersSession, full.Cursor)
-			if len(change.Changed) != 1 || change.Changed[0].ID != comment {
-				t.Fatalf("the after read names %+v changed, want the comment %s whose row the catch-up pass wrote", change.Changed, comment)
+			if len(change.Changed) != 0 || len(change.Removed) != 0 {
+				t.Fatalf("the after read names %+v changed and %+v removed, want nothing before the window its cursor carries", change.Changed, change.Removed)
+			}
+			if again := f.list(t, answersSession, since); len(again.Items) != 0 {
+				t.Fatalf("the full read from the same start lists %d items after the catch-up pass, want none", len(again.Items))
 			}
 		})
 	}

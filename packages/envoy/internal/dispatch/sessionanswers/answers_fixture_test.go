@@ -561,6 +561,11 @@ func (f *answersFixture) commentDelivery(c *writtenComment, session, state strin
 		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at)
 		values ($1, $2, 1, 'steer', $3, $4, $5)
 	`, c.ID, "session:"+session, session, state, at)
+	if state != model.DeliveryStatePending {
+		f.event(c.owner, "comment.delivery", relay, model.CommentDeliveryEventPayload{
+			CommentID: c.ID, Target: "session:" + session, Attempt: 1, Delivery: "steer", SessionID: &session, State: state,
+		}, at)
+	}
 }
 
 func (f *answersFixture) messageDelivery(m *writtenMessage, session, delivery, state string, at time.Time) {
@@ -568,7 +573,14 @@ func (f *answersFixture) messageDelivery(m *writtenMessage, session, delivery, s
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state, created_at)
 		values ($1, 1, $2, $3, $4, $5)
 	`, m.ID, delivery, session, state, at)
+	if state != model.DeliveryStatePending {
+		f.event(m.owner, "message.delivery", relay, model.MessageDeliveryEventPayload{
+			MessageID: m.ID, Attempt: 1, Delivery: delivery, SessionID: session, State: state,
+		}, at)
+	}
 }
+
+var relay = model.Actor{Kind: "system", ID: "dispatch"}
 
 func newCommandAnswersFixture(t *testing.T) *answersFixture {
 	t.Helper()

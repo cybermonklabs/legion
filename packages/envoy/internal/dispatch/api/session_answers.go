@@ -85,21 +85,23 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var cursor string
+	items := []model.SessionAnswer{}
 	if needsCursor {
 		horizon, err := s.sinceHorizon(r.Context())
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		position, err := sessionanswers.PositionAt(r.Context(), s.deps.Store.Pool, viewer, horizon, now.Add(-sessionAnswersOldest))
+		position, read, err := sessionanswers.ListAsOf(r.Context(), s.deps.Store.Pool, viewer, session, horizon, since, now.Add(-sessionAnswersOldest), commandOutcomes)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
 		cursor = position.Cursor()
-	}
-	items := []model.SessionAnswer{}
-	if listed {
+		if listed {
+			items = read
+		}
+	} else if listed {
 		if items, err = sessionanswers.List(r.Context(), s.deps.Store.Pool, viewer, session, since, commandOutcomes); err != nil {
 			s.writeHandlerError(w, r, err)
 			return

@@ -622,8 +622,8 @@ func TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange(t *testing.T) {
 
 	since := time.Now().Add(-72 * time.Hour)
 	const session = "session-1"
-	requireMessageDeliveryPlan(t, explain(query, session, since, serverVisibility), "custom plan")
-	requireMessageDeliveryPlan(t, explain(commandQuery, session, since, serverVisibility), "capable custom plan")
+	requireMessageDeliveryPlan(t, explain(query, session, since, serverVisibility, noBound), "custom plan")
+	requireMessageDeliveryPlan(t, explain(commandQuery, session, since, serverVisibility, noBound), "capable custom plan")
 	// Move the message test outside the ordered subquery: the result is the same, but
 	// every command reads the recipient's window again before checking message IDs.
 	control := strings.NewReplacer(
@@ -635,31 +635,30 @@ func TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange(t *testing.T) {
 		"where d.session_id = $1 and d.state in",
 		"where d.message_id = m.id and d.session_id = $1 and d.state in",
 	).Replace(query)
-	broad := explain(control, session, since, serverVisibility)
+	broad := explain(control, session, since, serverVisibility, noBound)
 	explaintest.RequireControlFails(t, "custom plan", "window scan on each command", "a window scan from a message-keyed probe",
 		broad, func(t testing.TB) { requireMessageDeliveryPlan(t, broad, "window scan on each command") })
-	if _, err := tx.Exec(ctx, "prepare session_answers (text, timestamptz, jsonb) as "+query); err != nil {
+	if _, err := tx.Exec(ctx, "prepare session_answers (text, timestamptz, jsonb, bigint) as "+query); err != nil {
 		t.Fatalf("prepare the read: %v", err)
 	}
 	if _, err := tx.Exec(ctx, "set local plan_cache_mode = force_generic_plan"); err != nil {
 		t.Fatalf("force generic plans: %v", err)
 	}
-	requireMessageDeliveryPlan(t, explain(`execute session_answers('session-1', now() - interval '72 hours', '`+serverVisibility+`')`),
+	requireMessageDeliveryPlan(t, explain(`execute session_answers('session-1', now() - interval '72 hours', '`+serverVisibility+`', 9223372036854775807)`),
 		"generic plan")
-	if _, err := tx.Exec(ctx, "prepare command_session_answers (text, timestamptz, jsonb) as "+commandQuery); err != nil {
+	if _, err := tx.Exec(ctx, "prepare command_session_answers (text, timestamptz, jsonb, bigint) as "+commandQuery); err != nil {
 		t.Fatalf("prepare the capable read: %v", err)
 	}
-	requireMessageDeliveryPlan(t, explain(`execute command_session_answers('session-1', now() - interval '72 hours', '`+serverVisibility+`')`),
+	requireMessageDeliveryPlan(t, explain(`execute command_session_answers('session-1', now() - interval '72 hours', '`+serverVisibility+`', 9223372036854775807)`),
 		"capable generic plan")
 }
 
-// requireMessageDeliveryPlan permits only the source's one index-only scan of the window, the two
-// command probes keyed by message ID, and the message intent arm's one probe of each intent's
-// attempt by its message and attempt (pendingIntents' messageAttempt), not a window scan for each
-// command.
+// requireMessageDeliveryPlan permits only the source's one index-only scan of the window and the
+// two command probes keyed by message ID, not a window scan for each command, and requires the
+// intent arms to read each intent's receipts by its post (isReceiptLookup) rather than its attempt.
 func requireMessageDeliveryPlan(t testing.TB, plan json.RawMessage, subject string) {
 	t.Helper()
-	var windows, probes, intentProbes int
+	var windows, probes int
 	for _, node := range explaintest.Nodes(t, plan) {
 		if node.Relation != "message_deliveries" {
 			continue
@@ -668,9 +667,6 @@ func requireMessageDeliveryPlan(t testing.TB, plan json.RawMessage, subject stri
 		case node.Alias == "md" && node.Type == "Index Only Scan" && node.Index == "message_deliveries_session_taken" &&
 			strings.Contains(node.IndexCond, "(session_id = ") && strings.Contains(node.IndexCond, "(created_at >= "):
 			windows++
-		case node.Alias == "message_attempt" && strings.HasPrefix(node.IndexCond, "((message_id = ") &&
-			strings.Contains(node.IndexCond, ".post_id) AND (attempt = ") && strings.HasSuffix(node.IndexCond, ".attempt))"):
-			intentProbes++
 		case node.Alias != "md" && strings.Contains(node.IndexCond, "(message_id = "):
 			probes++
 		default:
@@ -678,9 +674,12 @@ func requireMessageDeliveryPlan(t testing.TB, plan json.RawMessage, subject stri
 				subject, node, node.Alias, node.IndexCond, plan)
 		}
 	}
-	if windows != 1 || probes != 2 || intentProbes != 1 {
-		t.Errorf("%s: %d window scans, %d message ID probes, %d intent probes; want 1, 2 and 1:\n%s",
-			subject, windows, probes, intentProbes, plan)
+	if windows != 1 || probes != 2 {
+		t.Errorf("%s: %d window scans and %d message ID probes; want 1 and 2:\n%s", subject, windows, probes, plan)
+	}
+	if !slices.ContainsFunc(explaintest.Nodes(t, plan), isReceiptLookup) {
+		t.Errorf("%s reads the intents' receipts by no read of %s that names the post and bounds the id:\n%s",
+			subject, receiptsIndex, plan)
 	}
 }
 
