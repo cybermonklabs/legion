@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Set the explicit protected branches of a configured repository. Its GitHub default, when known, stays protected. This repository request uses zero run and mode epochs, zero expected revision and a null authority epoch. Resend the same body under the same request_id to recover its first answer.",
+    "description": "Set the explicit protected branches of a repository configured by a project the caller can see. Restricted members cannot write. Its GitHub default, when known, stays protected. This repository request uses zero run and mode epochs, zero expected revision and a null authority epoch. Resend the same request ID, repository and body to recover the first answer. The same caller's reuse for another request is 409 with reason request_id_reused.",
     "operationId": "putApiV2RepositoriesByOwnerByRepoProtectedBases",
     "parameters": [
       {
@@ -67,6 +67,40 @@
               "anyOf": [
                 {
                   "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "403": {
+        "description": "Forbidden",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/EngineRequestAnswerPayload"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "409": {
+        "description": "Conflict",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/EngineRequestAnswerPayload"
                 },
                 {
                   "$ref": "#/components/schemas/ErrorBody"

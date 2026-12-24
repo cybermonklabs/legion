@@ -103,6 +103,10 @@ func (s *server) commitEngineRequest(
 		closeWork.closes.Sweep(outlivingTheClient(r), s)
 	}
 	s.maybeLoseEngineAnswer(r, string(req.Kind), committedNow)
+	writeEngineAnswer(w, answer)
+}
+
+func writeEngineAnswer(w http.ResponseWriter, answer engineevent.EngineHTTPAnswer) {
 	status := http.StatusOK
 	if answer.Answer == "refused" {
 		status = http.StatusConflict
@@ -127,6 +131,51 @@ func engineRequestIdentity(actor model.Actor) (json.RawMessage, error) {
 		Actor     model.Actor `json:"actor"`
 		Principal string      `json:"principal"`
 	}{actor.Recorded(), principal})
+}
+
+type engineRequestLedger struct {
+	id, kind, issue, repository string
+	requester                   json.RawMessage
+	digest                      []byte
+}
+
+func (l engineRequestLedger) read(ctx context.Context, tx pgx.Tx, revision int64) (engineevent.EngineHTTPAnswer, bool, error) {
+	answer := engineevent.EngineHTTPAnswer{RequestID: l.id, RequestKind: l.kind}
+	var sameRequester, sameRequest bool
+	err := tx.QueryRow(ctx, `select same_requester, same_request, answer, reason, current_revision,
+		case when same_requester and same_request then result end
+		from (select requester = $2::jsonb as same_requester,
+			issue_key is not distinct from nullif($3,'') and repository is not distinct from nullif($4,'')
+				and kind = $5 and payload_digest = $6 as same_request,
+			answer, reason, current_revision, result
+			from engine_requests where request_id = $1) recorded`,
+		l.id, l.requester, l.issue, l.repository, l.kind, l.digest).
+		Scan(&sameRequester, &sameRequest, &answer.Answer, &answer.Reason, &answer.CurrentRevision, &answer.Result)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return engineevent.EngineHTTPAnswer{}, false, nil
+	}
+	if err != nil {
+		return engineevent.EngineHTTPAnswer{}, false, err
+	}
+	if !sameRequester {
+		return engineRequesterRefusal(engineRequest{ID: l.id, Kind: l.kind}, engineIssue{Revision: revision}, "writer_not_permitted"), true, nil
+	}
+	if !sameRequest {
+		return engineRequesterRefusal(engineRequest{ID: l.id, Kind: l.kind}, engineIssue{Revision: revision}, "request_id_reused"), true, nil
+	}
+	return answer, true, nil
+}
+
+func (l engineRequestLedger) record(ctx context.Context, tx pgx.Tx, answer *engineevent.EngineHTTPAnswer) error {
+	answer.RequestID, answer.RequestKind = l.id, l.kind
+	if len(answer.Result) == 0 {
+		answer.Result = json.RawMessage("null")
+	}
+	return tx.QueryRow(ctx, `insert into engine_requests
+		(request_id, issue_key, repository, kind, requester, payload_digest, answer, reason, current_revision, result)
+		values ($1,nullif($2,''),nullif($3,''),$4,$5,$6,$7,$8,$9,$10) returning result`,
+		l.id, l.issue, l.repository, l.kind, l.requester, l.digest,
+		answer.Answer, answer.Reason, answer.CurrentRevision, answer.Result).Scan(&answer.Result)
 }
 
 func (s *server) storeEngineRequest(
@@ -206,22 +255,9 @@ func (s *server) storeEngineRequest(
 	if err != nil {
 		return answer, false, err
 	}
-	var sameRequester, sameBody bool
-	err = tx.QueryRow(ctx, `select coalesce(issue_key = $2 and kind = $3 and requester = $4::jsonb,false), payload_digest = $5,
-		request_id::text, kind, answer, reason, current_revision, result
-		from engine_requests where request_id = $1`, req.ID, key, req.Kind, requester, digest).
-		Scan(&sameRequester, &sameBody, &answer.RequestID, &answer.RequestKind, &answer.Answer, &answer.Reason, &answer.CurrentRevision, &answer.Result)
-	if err == nil {
-		if sameRequester && sameBody {
-			return answer, false, nil
-		}
-		if sameRequester {
-			return engineRequesterRefusal(req, issue, "request_id_reused"), false, nil
-		}
-		return engineRequesterRefusal(req, issue, "writer_not_permitted"), false, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return answer, false, err
+	ledger := engineRequestLedger{id: req.ID, kind: req.Kind, issue: key, requester: requester, digest: digest}
+	if previous, found, err := ledger.read(ctx, tx, issue.Revision); err != nil || found {
+		return previous, false, err
 	}
 
 	var reason string
@@ -287,17 +323,10 @@ func (s *server) storeEngineRequest(
 			return answer, false, err
 		}
 	}
-	answer.RequestID, answer.RequestKind = req.ID, req.Kind
 	if err := tx.QueryRow(ctx, `select last_seq + 1 from issues where key = $1`, key).Scan(&answer.CurrentRevision); err != nil {
 		return answer, false, err
 	}
-	if len(answer.Result) == 0 {
-		answer.Result = json.RawMessage("null")
-	}
-	if err := tx.QueryRow(ctx, `insert into engine_requests
-		(request_id, issue_key, kind, requester, payload_digest, answer, reason, current_revision, result)
-		values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning result`, req.ID, key, req.Kind, requester, digest,
-		answer.Answer, answer.Reason, answer.CurrentRevision, answer.Result).Scan(&answer.Result); err != nil {
+	if err := ledger.record(ctx, tx, &answer); err != nil {
 		return answer, false, err
 	}
 	var engine any

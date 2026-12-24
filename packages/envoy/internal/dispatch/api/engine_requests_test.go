@@ -3,10 +3,12 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/engineevent"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func newWorkLedgerRig(t *testing.T) (*brokerTokenRig, *brokerCaller, string, int64) {
@@ -123,5 +125,73 @@ func TestADecisionCommitsOnceAndItsActionsKeepTheirIDsAcrossARetry(t *testing.T)
 	}
 	if actions != 1 || requests != 1 || answers != 2 || facts != 2 {
 		t.Fatalf("actions=%d requests=%d answers=%d answer facts=%d, want one action and two durable answers", actions, requests, answers, facts)
+	}
+}
+
+func TestEngineRequestIDBelongsToTheRequesterAcrossKindsAndIssues(t *testing.T) {
+	t.Parallel()
+	rig, caller, key, revision := newWorkLedgerRig(t)
+	other := createdIssue(t, "create another issue", dispatchRequest(t, rig.handler, http.MethodPost,
+		"/api/v1/issues", map[string]any{"project": "WORK", "title": "Another issue"}, "alice")).Key
+	body := workLedgerBody(revision)
+	path := func(issue string) string { return "/api/v2/issues/" + issue + "/work-record/" }
+	const decisions = "decisions"
+	requestID := body["request_id"].(string)
+	first := rig.serve(caller.presenting(t, http.MethodPost, path(key)+decisions, "architect", body))
+	requireTaken(t, "commit the first decision", first, http.StatusOK)
+
+	check := func(label string, got *httptest.ResponseRecorder, code int, kind, reason string) {
+		t.Helper()
+		requireTaken(t, label, got, code)
+		answer := decodeBody[engineevent.EngineHTTPAnswer](t, got)
+		if answer.RequestID != requestID || answer.RequestKind != kind || answer.Answer != "refused" ||
+			answer.Reason == nil || *answer.Reason != reason || string(answer.Result) != "null" {
+			t.Errorf("%s: unexpected refusal %s", label, got.Body)
+		}
+	}
+	check("the same caller reuses an ID on another issue",
+		rig.serve(caller.presenting(t, http.MethodPost, path(other)+decisions, "architect", body)),
+		http.StatusConflict, "work_decision", "request_id_reused")
+	set := engineevent.EngineDeliverySetRequest{
+		RequestID: requestID, RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: revision,
+		AuthorityEpoch: 1, ExpectedRecordRevision: 1, Delivers: "repository",
+		VerificationVersion: 1, PullRequests: []engineevent.EngineDeliveryPullRequest{},
+	}
+	check("the same caller reuses an ID for another request kind",
+		rig.serve(caller.presenting(t, http.MethodPut, path(key)+"delivery-set", "architect", set)),
+		http.StatusConflict, "delivery_set", "request_id_reused")
+	check("another session neither replays nor learns the first answer",
+		rig.serve(caller.presenting(t, http.MethodPost, path(key)+decisions, "worker", body)),
+		http.StatusForbidden, "work_decision", "writer_not_permitted")
+	retry := rig.serve(caller.presenting(t, http.MethodPost, path(key)+decisions, "architect", body))
+	if retry.Code != http.StatusOK || retry.Body.String() != first.Body.String() {
+		t.Fatalf("retry: %d %s, want the first answer %s", retry.Code, retry.Body, first.Body)
+	}
+}
+
+func TestProtectedBaseRequestIDUsesTheEngineConflictAnswer(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	seedExec(t, database, "configure two repositories", `insert into projects (key,name,default_assignee,default_repo)
+		values ('PBAS','one','alice','acme/widgets'),('PFRN','two','alice','acme/tools')`)
+	person := personalTokenHolding(t, database, model.ScopePerson)
+	id := uuid.NewString()
+	put := func(repo, branch string) *httptest.ResponseRecorder {
+		return agentRequest(t, handler, http.MethodPut, "/api/v2/repositories/acme/"+repo+"/protected-bases",
+			engineevent.EngineProtectedBasesRequest{RequestID: id, AuthorityEpoch: []byte("null"), BaseRefs: []string{branch}}, person)
+	}
+	first := put("widgets", "release")
+	requireTaken(t, "set protected bases", first, http.StatusOK)
+	for _, row := range []struct{ repo, branch string }{{"widgets", "main"}, {"tools", "release"}} {
+		conflict := put(row.repo, row.branch)
+		requireTaken(t, "reuse of a protected base request ID", conflict, http.StatusConflict)
+		answer := decodeBody[engineevent.EngineHTTPAnswer](t, conflict)
+		if answer.RequestID != id || answer.RequestKind != "protected_bases" || answer.Answer != "refused" ||
+			answer.Reason == nil || *answer.Reason != "request_id_reused" || answer.CurrentRevision != 0 || string(answer.Result) != "null" {
+			t.Errorf("repository collision returned %s", conflict.Body)
+		}
+	}
+	if retry := put("widgets", "release"); retry.Code != http.StatusOK || retry.Body.String() != first.Body.String() {
+		t.Fatalf("retry: %d %s, want the first answer %s", retry.Code, retry.Body, first.Body)
 	}
 }

@@ -135,7 +135,7 @@ func TestProtectedBasesReplaysItsFirstAnswer(t *testing.T) {
 	if retry.Body.String() != first.Body.String() {
 		t.Errorf("retry answered %s; want exact first answer %s", retry.Body, first.Body)
 	}
-	requireTaken(t, "one ID cannot change the repository twice", put(firstID, "changed", 0), http.StatusBadRequest)
+	requireTaken(t, "one ID cannot change the repository twice", put(firstID, "changed", 0), http.StatusConflict)
 	var count int
 	if err := database.Pool.QueryRow(t.Context(), `select count(*) from engine_requests
 		where request_id=$1 and kind='protected_bases' and repository='acme/widgets' and answer='committed'`, firstID).Scan(&count); err != nil || count != 1 {

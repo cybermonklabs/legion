@@ -2,11 +2,10 @@ package api
 
 import (
 	"crypto/sha256"
-	"errors"
+	"encoding/json"
 	"net/http"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -88,13 +87,20 @@ func (s *server) putProtectedBases(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	digest := sha256.Sum256(v2BodyBytes(r))
-	var result protectedBasesLedgerResult
-	var sameRequest bool
-	err = tx.QueryRow(ctx, `select coalesce(repository=$2 and kind='protected_bases' and requester=$3::jsonb and payload_digest=$4,false),result
-		from engine_requests where request_id=$1`, input.RequestID, repo, requester, digest[:]).Scan(&sameRequest, &result)
-	if err == nil {
-		if !sameRequest {
-			writeError(w, r, apicode.InvalidBody, "request_id already belongs to another request")
+	ledger := engineRequestLedger{id: input.RequestID, kind: "protected_bases", repository: repo, requester: requester, digest: digest[:]}
+	previous, found, err := ledger.read(ctx, tx, 0)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if found {
+		if previous.Answer == "refused" {
+			writeEngineAnswer(w, previous)
+			return
+		}
+		var result protectedBasesLedgerResult
+		if err := json.Unmarshal(previous.Result, &result); err != nil {
+			s.writeHandlerError(w, r, err)
 			return
 		}
 		if err := tx.Rollback(ctx); err != nil {
@@ -109,19 +115,16 @@ func (s *server) putProtectedBases(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, http.StatusOK, result.protectedBasesResponse)
 		return
 	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	bases, appended, err := delivery.PutProtectedBases(ctx, tx, s.deps.Events, s.captureCloseBasis, repo, input.BaseRefs)
 	if err == nil {
-		result.BaseRefs = bases
+		result := protectedBasesLedgerResult{protectedBasesResponse: protectedBasesResponse{BaseRefs: bases}}
 		for _, event := range appended {
 			result.EventIDs = append(result.EventIDs, event.ID)
 		}
-		_, err = tx.Exec(ctx, `insert into engine_requests
-			(request_id,repository,kind,requester,payload_digest,answer,current_revision,result)
-			values ($1,$2,'protected_bases',$3,$4,'committed',0,$5)`, input.RequestID, repo, requester, digest[:], result)
+		var encoded json.RawMessage
+		if encoded, err = encodeJSON(result); err == nil {
+			err = ledger.record(ctx, tx, &engineevent.EngineHTTPAnswer{Answer: "committed", Result: encoded})
+		}
 	}
 	if err == nil {
 		err = tx.Commit(ctx)
@@ -131,5 +134,5 @@ func (s *server) putProtectedBases(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.publish(ctx, appended...)
-	WriteJSON(w, http.StatusOK, result.protectedBasesResponse)
+	WriteJSON(w, http.StatusOK, protectedBasesResponse{BaseRefs: bases})
 }
