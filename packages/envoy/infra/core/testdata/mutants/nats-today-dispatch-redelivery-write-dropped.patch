@@ -4,9 +4,9 @@
 # must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-dispatch
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -273,6 +273,9 @@
+@@ -284,6 +284,9 @@
+ 		b.stream(holder(topology.CICopiesStream), ClientsAccount, advisory)
  	}
- 	b.service(holder(topology.CIEventsStream), ClientsAccount, topology.CIEventsSubjects, Response{})
  	for _, bucket := range clientsKeyWrites() {
 +		if step == StepContainment && bucket == bus.WebhookRedeliveryBucket {
 +			continue

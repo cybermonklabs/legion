@@ -13,17 +13,20 @@ directory; `<KEY>` is an issue key such as `WIDGETS-12`.
 ## A task waits while another task runs
 
 Independent tasks can run at the same time in separate working copies of one issue.
-A task with dependencies waits for their own final-step passes and for its join.
+A task with dependencies waits for their final-step passes. The implementer merges the input
+commits named in the brief.
 A task also waits if its logical agent or claim is already working another step.
 `legion state --json` shows each task's position, wait and worker.
 
 An input's own pass does not attest its merge.
 A dependent tester or reviewer must attest the current input commit.
-If a joined test fails, only the inputs named by that failure return.
-The dependent task rejoins their fixes before its tester continues.
+If a test of combined work fails, only the inputs named by that failure return.
+The next run uses the corrected inputs.
 A task is done only on an ancestry read of the head of its last own pass, save the task that merges once its own pull request merged: the merge finishes it.
-Where that read finds an input missing, a task with an implementation step goes back to its last one, and its start names the input to merge; a task with none joins its inputs again when the missing input is one its join takes.
-A passed task, or the task that merges at its gate, whose step has no run in the issue's current generation cannot be read: one with an implementation step goes back to its last one the same way, and one with none is joined again, so its own step runs again.
+If an input is missing in a task with implementation, the task returns to its last implementation step. The brief names the input to merge. A read-only check reads the updated input in the issue's working copy.
+Legion checks passed tasks and tasks waiting at the merge gate. If a task in either group has no
+run of its current step in this generation, Legion reruns the work. It returns an implementing
+task to its last implementation step. Otherwise it restarts the step that reads the inputs.
 A task whose own pull request merged is not sent back for a failure of its own work: it stands as merged and holds no task that needs it.
 A request for changes on a linked pull request sends an implementing task back unless the task's own pull request has merged. In that case, Legion leaves the task unchanged and tells its reviewer once that the work was not sent back. A task with no implementation step fails its inputs, not itself. If every input that the review fails has merged, Legion does not apply the request for changes.
 The task that merges, merged so, goes on from the merge's gate to its merge, and the issue's checks in verifying find what is missing.
@@ -511,34 +514,21 @@ Check, in order:
    Where `admission.rank.unread` says `Dispatch has no delivery-rank route: it runs a release before the reader release`, the daemon still starts the line, in the order it used before the reader release, priority first.
    It logs `delivery rank fallback` at each such read.
 
-5. **GitHub refuses its branch.** Before the architect starts, the daemon creates the issue's
-   branch, `legion/<KEY>`, on GitHub in the issue's recorded repository at its recorded default
-   branch, as the implement App, and again before the worker of each tree member's first step
-   starts, so no agent's push is the one that creates it (GitHub can refuse that push on a large
-   repository). A branch GitHub already has is kept as it is. While GitHub answers with a rate
-   limit, a 5xx, a 401 or nothing, the architect or the worker waiting for it does not start: the
-   daemon retries, backing off to about a minute, and logs each failure as an error whose `msg` is
-   `outbox row failed`, with `kind` `issue_branch`.
-
-   A refusal that a retry meets again ends the row instead: a 403 that is no rate limit, a 404, a
-   409, a create's 422, a base ref that names no commit, or a branch name the deployment's
-   private-name rules match. The daemon logs it once, records it, tells the owning architect once
-   for each generation (a `branch-refused` notice), and starts the issue's roles without the write,
-   so the first push makes the branch. The daemon logs the refusal for good like this:
-
-   ```text
-   {"level":"ERROR","msg":"outbox issue branch refused for good and dropped, and its architect is told once a generation","row":81,"issue":"WIDGETS-12","write":"create","refusal":"forbidden","told":true,"error":"create the branch of WIDGETS-12, which its roles' starts wait for: create refs/heads/legion/WIDGETS-12 on acme/widgets at <default branch's commit>: GitHub answered POST /git/refs with 403: {\"message\":\"Resource not accessible by integration\",…}"}
-   ```
-
-   `legion state` lists the refusal in its `refused issue branches` block. Fix what GitHub names,
-   such as the implement App's permissions or a ruleset on `legion/*` branches. The issue's next
-   branch row, at its next change or its next run, then clears the refusal from `legion state` once
-   a create ends with no error — the branch it makes or one the roles' first push made already
-   standing — or a next change's move writes the branch.
-6. **Someone else holds it.** A root's architect's first act is to claim the root in Dispatch.
+5. **Someone else holds it.** A root's architect's first act is to claim the root in Dispatch.
    When a person or another session already holds that claim, the root's architect starts nothing
    and asks the holder, on the root, to release it or take the issue back; the tree keeps its slot
    meanwhile. A child's own architect claims nothing in Dispatch.
+
+## A worker cannot prepare its task branch
+
+Read the worker's `legion working-copy` error. Check the repository, branch and start revision
+in its brief. For `--from`, use the first input commit in the brief, or the default branch tip
+if there are no inputs. The command creates a missing branch through the GitHub REST API.
+If GitHub refuses branch creation, check the Implement App's permissions (`Contents: Read and write`) and
+the ruleset on that branch. Do not force a push to create the branch.
+
+For a task with an implementation step, merge the exact commits in the brief. Resolve conflicts
+on the task's branch.
 
 ## A tree waits on a person
 
@@ -1389,8 +1379,8 @@ A merger started after an architect's sign-off whose launch had not run before t
 that list too, in the first queue: the daemon keeps that sign-off's mark on the merger's claim
 until the merger's session is ready or takes a turn, a later start of the merger runs, or the
 marked launch fails, its issue leaves the start or the claim retires, so a restart and a pause
-keep it there, while a later start of the merger in `merging`, for a merge forward, a CI
-settlement or a held merge's retry, waits in the second queue.
+keep it there, while a later start of the merger in `merging` after a CI settlement or a retry
+waits in the second queue.
 A merger whose sign-off an earlier release made, which the store's records could not prove owed,
 gets no sign-off priority, though a waiting message or a charged death still puts it first, and
 the daemon names its start at Warn with the reason (`workflow: the merger's start has no proved
@@ -1752,20 +1742,25 @@ Under tmux the `jj` in the state directory's `bin/` does, or the image's wrapper
 The daemon sends a ready task at once, to a role as its working copy stands: it sets no author, moves no `@`, makes no working copy, and waits for no turn or background work of another role.
 What a working copy needs, the role does in its own turn, from its task's text:
 
-- A task on a branch of its own names that branch and its working copy's directory, and offers `legion working-copy --branch legion/<KEY>.<slug>`, which makes that working copy beside the issue's where it is not there yet, or brings it up to date, and prints its directory.
-  The task also gives the plain jj that makes it where the directory is not there yet, for a role whose image's `legion` has no `working-copy` command (a pod an earlier release made).
-  It runs every jj command in the issue's shared clone, which it finds from the git directory of the issue's working copy, and none in the issue's working copy, so it snapshots no edit that another role left there.
-  It fetches the task's branch and keeps the commits that the fetch leaves unreachable, refuses a branch that origin does not have before it adds anything, tracks origin's branch, and adds the working copy beside the issue's, named for the task, with every file checked out.
-  Every role of the task works in that one working copy: the tester and the reviewer reuse the one the implementer made, which the command brings up to date and makes no other.
+- A task on its own branch names the branch and its working copy's directory. For an implementation
+  step, use the brief's `legion working-copy --branch legion/<KEY>.<slug> --from <revision>` command.
+  Use the first input commit in the brief, or the default branch tip if there are no inputs.
+  A tester or reviewer uses the checkout command in its brief for the branch the implementer prepared.
+  The command creates or updates the task's working copy and prints its directory. The tester and reviewer reuse this copy.
+  It fetches in the shared clone, keeps commits the fetch leaves unreachable, and does not snapshot the issue's working copy.
+  If your binary lacks the required command or flag, use the fallback in the brief. For a branch
+  you must prepare, the fallback creates the missing ref through the GitHub REST API before it creates the working copy.
 
-- Each phase task of a next change that works on the issue's own branch, `legion/<KEY>`, tells its role to start its working copy at that branch before it changes a file, with `legion working-copy --branch legion/<KEY> --base <base> --merged-head <head>`.
-  The command moves nothing in a working copy that already stands there, and it refuses to move one that holds work origin does not hold: it names that work, and leaves the working copy where it was.
-  The task also gives the plain jj that does the same, for a role whose image's `legion` has no `working-copy` command.
-  It fetches the branch and the base, and keeps the commits that the fetch leaves unreachable whatever the clone's configuration says, so a start that it refuses moves nothing.
-  It refuses, and moves nothing, where the local bookmark `legion/<KEY>` does not stand where origin's does: a move that was never pushed, an origin branch that the clone does not track, or a bookmark in conflict.
-  It changes nothing where the working copy's one parent is the branch's commit; a working copy with a second parent is not at the branch.
-  Otherwise it moves the working copy to the branch only where it reaches no commit that origin's branches and the merged head's ancestry lack; else it names those commits, fails, and moves nothing.
-  A task of the change on a branch of its own, `legion/<KEY>.<slug>`, is not told to start its working copy at `legion/<KEY>`: its task offers `legion working-copy --branch legion/<KEY>.<slug>`, as in the item above.
+- For a next change on the issue's own branch, use the command in the brief before you edit:
+  `legion working-copy --branch legion/<KEY> --base <base> --merged-head <head>`.
+  Use the final head of the merged pull request for `<head>`, not the merge commit.
+  The command creates a missing branch at the base tip. It also moves the branch there if it still
+  points to the merged head or one of its ancestors. It leaves any branch tip outside that ancestry in place.
+  The command refuses to move a working copy if that move would leave work behind. The fetch can still update the bookmark.
+  The `jj` fallback can only check out the branch when origin needs no change.
+  If origin needs a creation or reset, use a Legion binary that supports the preparation command above.
+  If a local bookmark conflicts with origin or differs from it, follow the remedy in the error.
+  For an implementing task on its own branch, use `--from` instead, as in the previous item.
 
 A daemon of an earlier release adopts the shared working copy under the role's App identity before it sends a phase task, so on such a daemon a commit can carry the App of the role that the next phase task went to.
 Its log names each adoption with `supervise: the working copy was adopted for the phase task`, whose `claim` is that role's claim.
@@ -1906,7 +1901,11 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   the workflow, the claim's suspension is held, as any launching claim's is, and the next try
   suspends the claim instead of launching it; when the issue is its tree's root and the tree's
   cleanup runs first (at once where the tree lingers for no time), the cleanup retires the claim.
-  Nothing to do.
+  If the task needs its own pull request and lacks an implementation step, ask the architect to add
+  the [preparation step](/legion/legion/concepts/#the-plan-of-an-issue). If the task is already running,
+  the architect stops it before registering the revised plan. Keep qualifying tester or reviewer
+  steps for the input tasks that implement: the reviewer after preparation attests only the prepared task.
+  Otherwise, a transient launch wait needs no action.
 - **`first-message start released: its message's keep has ended and no turn started from it, so
   the claim's later starts run`** (INFO) means a role started by its first message (the start row
   marked `firstMessage`) took no turn from that message within 3 hours 5 minutes of the row's
@@ -2408,58 +2407,15 @@ Any merged answer records GitHub's actual merged head, merge commit, base and me
 ends that reader, including a whole GraphQL answer that replaces an earlier open REST answer.
 The merge-queue read remains bound to its head and applies no synchronize.
 
-An issue that stays in `testing`, `reviewing`, `step`, `accepting`, `retro` or `merging` while its head
-conflicts with its base is waiting on a merge forward or on nothing at all. The daemon
-reads the pull request's mergeability twice, at least a minute apart, and acts only on a conflict
-both reads report, and only when the next step needs a mergeable head. That is so in four cases.
-The issue stands in `merging`. A check the base requires has no green result on the head once the
-head's checks end: while a check of the head runs, the daemon waits for the head's CI settlement and
-logs `workflow: a confirmed conflict needs no merge yet` with `headChecks` `running`. The base
-requires a current branch. The daemon could not read the base's rules. In `testing` and
-`reviewing` none of the last three asks a merge, so the round goes on at the conflicting head;
-after a reviewer hands off its technical review without a decision, the daemon waits until
-GitHub confirms that no check is running. Then it asks the implementer to merge if it cannot
-read the base rules or a required check has no result at the head. If every step has run,
-in `accepting` with no step after acceptance, or in `retro` on a run from before the retro moved
-beside the merge, the
-conflict waits for the merger. Its log says which: `workflow: a conflict
-read waits for a second read` for a first read, `workflow: a second read did not confirm the
-conflict` for a read GitHub took back or a second read whose attempts all answered no state (the
-merge-state reads then follow the head), `workflow: a confirmed conflict needs no merge yet` with the
-required contexts and the green ones, and `workflow: merge forward asked` with the reason. A read
-GitHub answered before the newest read the record holds of the same head is dropped whole, with
-`workflow: GitHub's merge state answered before the read the record holds; the read is dropped`,
-so an answer that waited behind a newer one never releases a first read or clears a conflict. A merge
-forward keeps the phase: the role asked — the implementer, or in `merging` the merger — merges in
-the issue workspace and pushes with no handoff and no completion, the phase's worker, when that is
-the reviewer, where the merge follows its technical review, or, at `step`, the role of the
-issue's plan whose step runs, is told to stop writing the workspace and not to complete its phase at
-the old head, and is then told the new head, and `workflow: the merge forward landed` names both
-heads.
-A completion of `testing`, `reviewing`, `step` or `retro`, the phase the issue stands in (`retro`
-only on a run from before the retro moved beside the merge), that names a head a merge
-forward replaced, the head an earlier merge forward replaced included, or that names no head once
-a merge forward landed, is refused `HANDOFF_HEAD_MERGED_FORWARD` and moves nothing; the daemon
-keeps the refusal, so the same call again is answered `HANDOFF_ALREADY_RECORDED`, and the
-completion is made again at the new head. A completion of a phase the issue has already left is
-recorded or refused as a completion behind its phase entry is
-([Concepts](/legion/legion/concepts/#review-signalling)). A merge forward after the reviewer's
-approval asks no new review. A red check sends nothing back from anywhere.
+The daemon reports a conflict after GitHub confirms it in two reads at least one minute apart.
+It does not stop a tester or reviewer or ask an implementer to merge the base. If the first read
+reports a conflict, the log says `workflow: a conflict read waits for a second read`.
+If the second read takes the conflict back or returns no answer, the log says
+`workflow: a second read did not confirm the conflict`. A mergeable answer clears the recorded conflict.
 
-That refusal compares heads by name, so one completion at `step` escapes it. A role the issue's plan
-defines reports the commit its workspace stands on, `@-`. When that role made a commit of its own on
-top of the head a merge forward replaced, its completion names that commit, which is neither the
-replaced head nor the new one, and the daemon takes it: it keeps the heads each merge forward
-replaced and left, not a commit graph, and a commit the role did not push is on no remote. To find
-such a pass, read the commit the role reported:
-
-```sh
-legion state --config legion.yaml --json | jq -r '.issues["<KEY>"].workers["<role>"].handoffCommit'
-```
-
-In the issue's workspace, `git log -1 --format=%P <commit>` prints that commit's parents.
-If a parent is the `head` named by `workflow: the merge forward landed`, the step judged the code before the merge.
-The current phase's worker sends the task back to that step with `request_backward_move` and sets `return_to` to the step's place.
+An approved head that is behind can advance to the merger. If GitHub reports a real conflict
+or the repository requires an up-to-date head, the merger updates the branch. A clean base
+merge preserves the approval. GitHub still enforces the repository's rules.
 
 The pull request's state as the daemon sees it:
 

@@ -347,6 +347,16 @@ func TestTheApprovalReaderFixturesAreThisBuildsAnswers(t *testing.T) {
 		capture.keep("events.json", event.scenario, onlyEvent(t, events, event.eventType, event.artifactID, event.version))
 	}
 
+	parent := newParentApprovalFixture(t)
+	child := parent.child(t, parent.parentRequirementRef())
+	requireTaken(t, "capture the direct parent approval",
+		parent.approve(t, child.Key, parentApprovalOwnerToken, map[string]any{
+			"spec_version": 1,
+			"divides":      map[string]string{"read-title": parent.parentRequirementRef()},
+		}), http.StatusCreated)
+	capture.keep("events.json", "parent_approved", onlyEvent(t, readerEvents(t, parent.rig.handler, child.Key),
+		"artifact.approved", child.PrimaryArtifactID, 1))
+
 	documents := capture.documents()
 	if *updateFixtures {
 		if err := os.MkdirAll(approvalReaderFixtures, 0o755); err != nil {

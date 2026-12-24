@@ -295,7 +295,16 @@ func declare(step Step, in Inputs) (Layout, error) {
 	for _, family := range clientsFamilies() {
 		b.service(holder(bus.Stream), ClientsAccount, family, Response{})
 	}
-	b.service(holder(topology.CIEventsStream), ClientsAccount, topology.CIEventsSubjects, Response{})
+	for _, ci := range []struct{ stream, subjects string }{
+		{topology.CIEventsStream, topology.CIEventsSubjects},
+		{topology.CICopiesStream, topology.CICopiesSubjects},
+		{topology.CIReceiptsStream, topology.CIReceiptsSubjects},
+	} {
+		b.service(holder(ci.stream), ClientsAccount, ci.subjects, Response{})
+	}
+	for _, advisory := range natsgrant.CICopyAdvisories() {
+		b.stream(holder(topology.CICopiesStream), ClientsAccount, advisory)
+	}
 	for _, bucket := range clientsKeyWrites() {
 		b.service(holder(kvStream+bucket), ClientsAccount, kvKeys+bucket+".>", Response{})
 	}

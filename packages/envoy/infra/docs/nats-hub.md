@@ -8,10 +8,10 @@ component its providers, and write a host's NATS seed is in [the module's README
 instead of one VM: [The clustered hub](#the-clustered-hub-gcpclusterednatshub), at the end of this
 document, says how it differs in running, updating and watching it.
 
-## Purging the notification stream
+## Purging the CI copy stream
 
 Use `envoy-dispatch ci-purge --token-file <file> --seq <n>` or `--all` to purge
-`ENVOY_NOTIFICATIONS`, under a writer hold (`envoy-infra hold`, while the hold row reads `held`).
+`ENVOY_CI_COPIES`, under a writer hold (`envoy-infra hold`, while the hold row reads `held`).
 The command connects as the deployment's operator, the `BROKER_NATS_SERVICES`
 entry of kind `operator`: it presents the operator's platform identity token, read once from
 `<file>`, as the password of the user `service`, and takes its replies under the operator's inbox
@@ -24,10 +24,9 @@ database, from the first `dispatch-ci` message above its acknowledgement floor t
 sequence. It needs `DATABASE_URL` and the hub's NATS URLs. That span may hold messages already
 acknowledged out of order, since NATS does not report those message identities. Do not replace
 the stream or change the `dispatch-ci` consumer while the command runs:
-its identity recheck and purge are not atomic. It is the only purge that writes gap rows; the one
-other documented purge of the stream, `legacy-subjects-purge.sh`
-(`packages/envoy/scripts/README.md`), removes only old-form subjects of the rename, each by its
-literal subject, none under `dispatch-ci`'s filters.
+its identity recheck and purge are not atomic. Dispatch checks that the copy stream's first
+retained sequence passed the recorded gap before it spends a GitHub read. The purge does not
+touch `ENVOY_CI_RECEIPTS` or `ENVOY_NOTIFICATIONS`; do not delete individual copies.
 
 ## What `gcp:NatsHub` deploys
 
@@ -1688,6 +1687,7 @@ Every store account exports the listeners' prefix under its word, `_INBOX_envoy.
 Each store account that holds a stream an edge listener creates consumers on exports that listener's inbox prefix under its word, `_INBOX_envoy_edge_<machine id>.<word>.>`: `JETSTREAM` for the notification stream, and `LEGACY`, `ROLECLAIMS` and `CISTATE` for the buckets the edge listener watches.
 `CISTATE` and `REDELIVERY` also export nats.go's root under their word, `_INBOX.<word>.>`, for the clients of that root that watch their buckets, each through an ordered push consumer: envoy-dispatch's watches of the CI state, merge-state and webhook redelivery buckets, and the listings of `envoy_private_projects` that Dispatch's writer and every listener but an edge listener make.
 `LEGACY` and `ROLECLAIMS` export no default-root prefix: their buckets' only watchers are the listeners and edge listeners, which at the cut watch under their own prefixes.
+At each step the account that holds `ENVOY_CI_COPIES` also exports the stream's create and delete advisories, `$JS.EVENT.ADVISORY.STREAM.CREATED.ENVOY_CI_COPIES` and `$JS.EVENT.ADVISORY.STREAM.DELETED.ENVOY_CI_COPIES`, to `CLIENTS`, which the webhook listener host watches (`natsgrant.CICopyAdvisories`).
 So a consumer of `ENVOY_NOTIFICATIONS` that delivers to `_INBOX.notifications.<nuid>` reaches its client, and one that delivers to `_INBOX.<nuid>` reaches none: the server keeps its messages pending.
 A request's reply comes back through its service import's response under either prefix.
 

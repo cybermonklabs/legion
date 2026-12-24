@@ -5,11 +5,11 @@
 # must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/first-hold/layout-webhook
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -271,7 +271,6 @@
- 	for _, family := range clientsFamilies() {
+@@ -274,7 +274,6 @@
  		b.service(holder(bus.Stream), ClientsAccount, family, Response{})
  	}
--	b.service(holder(topology.CIEventsStream), ClientsAccount, topology.CIEventsSubjects, Response{})
- 	for _, bucket := range clientsKeyWrites() {
- 		b.service(holder(kvStream+bucket), ClientsAccount, kvKeys+bucket+".>", Response{})
- 	}
+ 	for _, ci := range []struct{ stream, subjects string }{
+-		{topology.CIEventsStream, topology.CIEventsSubjects},
+ 		{topology.CICopiesStream, topology.CICopiesSubjects},
+ 		{topology.CIReceiptsStream, topology.CIReceiptsSubjects},
+ 	} {

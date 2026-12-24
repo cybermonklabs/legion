@@ -49,10 +49,14 @@ var todayStaticKinds = map[string]string{
 // and a callout client all of its kind's. A stored publish and a key write get a PubAck naming the
 // stream that captures them, whose count rises; a core publish reaches another CLIENTS subscriber;
 // each JetStream request is answered with no API error and names what it asked for, a stream
-// create the stream it made, a leader step-down as requireStepDownAnswer says, a pull delivers a
-// message of its consumer, and an acknowledgement is confirmed and takes its message from the
-// consumer's pending count. Between two test users of CLIENTS a nested request, answered after a
-// stream info of the responder's own, carries that info, and an SDK service answers. At the first
+// create the stream it made, a stream update, sent with the stream's own configuration, the stream
+// it updated, a leader step-down as requireStepDownAnswer says, a pull delivers a message of its
+// consumer, and an acknowledgement is confirmed and takes its message from the consumer's pending
+// count. Each static user of the listener's kind also writes and reads back, as its grant admits,
+// the keys that name its machine or a session, which no reviewed row can carry (todayOwnKeys), its
+// refusal record among them, and is refused another machine's refusal record. Between two test
+// users of CLIENTS a nested request, answered after a stream info of the responder's own, carries
+// that info, and an SDK service answers. At the first
 // hold, where JETSTREAM exports each inbox root whole to CLIENTS, each push consumer a client makes
 // today delivers into CLIENTS in today's form, under the root its connection takes: the store side
 // makes it, the client subscribes its deliver subject, and the stored message reaches the client.
@@ -164,7 +168,12 @@ func todayServices(t *testing.T, step string) []todayClient {
 
 // todayCaptures are the subjects of the streams a stored publish of today's clients lands in.
 func todayCaptures() map[string][]string {
-	return map[string][]string{bus.Stream: bus.StreamCarriedSubjects(), topology.CIEventsStream: {topology.CIEventsSubjects}}
+	return map[string][]string{
+		bus.Stream:                bus.StreamCarriedSubjects(),
+		topology.CIEventsStream:   {topology.CIEventsSubjects},
+		topology.CICopiesStream:   {topology.CICopiesSubjects},
+		topology.CIReceiptsStream: {topology.CIReceiptsSubjects},
+	}
 }
 
 // todayCall is what a reviewed operation's subject names: a JetStream API request's operation, its
@@ -251,6 +260,11 @@ func startTodayRig(t *testing.T, step natslayout.Step, clients []todayClient) *t
 			needed[call.stream] = true
 		}
 	}
+	if kinds[natsgrant.KindListener] {
+		for _, k := range todayOwnKeys(rigListener) {
+			needed[kvStream(k.bucket)] = true
+		}
+	}
 	watcher := &rigStatic{name: "fixture-today-watcher", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{Publish: []string{"layout.today.watcher"}, Subscribe: []string{">"}}}
 	d := &todayRig{
 		sides:     map[string]*rigClient{},
@@ -311,7 +325,8 @@ func startTodayRig(t *testing.T, step natslayout.Step, clients []todayClient) *t
 }
 
 // todaySubjects are the subjects the test makes stream with: a bucket's keys, the role mailboxes'
-// test family (mailboxTestFamily) for the mailbox stream, or the captures.
+// test family (mailboxTestFamily) for the mailbox stream, the captures, or else the subjects
+// topology declares for the store.
 func todaySubjects(t *testing.T, stream string) []string {
 	t.Helper()
 	if bucket, ok := strings.CutPrefix(stream, "KV_"); ok {
@@ -320,9 +335,13 @@ func todaySubjects(t *testing.T, stream string) []string {
 	if stream == native.MailboxStream {
 		return []string{mailboxTestFamily}
 	}
-	subjects, ok := todayCaptures()[stream]
-	require.True(t, ok, "the test makes no stream %s", stream)
-	return subjects
+	if subjects, ok := todayCaptures()[stream]; ok {
+		return subjects
+	}
+	declared := topology.Declared()
+	i := slices.IndexFunc(declared, func(s topology.Store) bool { return s.Name() == stream })
+	require.GreaterOrEqual(t, i, 0, "the test makes no stream %s", stream)
+	return declared[i].Config().Subjects
 }
 
 // seed is a subject stream captures, which a consumer of it with no filter delivers.
@@ -413,6 +432,9 @@ func (d *todayRig) drive(t *testing.T, step string, c todayClient) {
 		}
 	}
 	machine, root := d.identity(t, c)
+	if c.static && c.kind == natsgrant.KindListener {
+		t.Run("own-keys", func(t *testing.T) { d.ownKeyWrites(t, conn, grant, machine) })
+	}
 	if step != string(natslayout.StepContainment) {
 		d.pushesToday(t, conn, grant, c, machine)
 		return
@@ -427,6 +449,57 @@ func (d *todayRig) drive(t *testing.T, step string, c todayClient) {
 		}
 		t.Run("push/"+p.label, func(t *testing.T) { d.pushSwitched(t, d.connectUnder(t, c, todayPrefix(root, p.account)), p) })
 		t.Run("unswitched/"+p.label, func(t *testing.T) { d.pushUnswitched(t, conn, p) })
+	}
+}
+
+// todayOwnKey is a key a listener of machine writes that names that machine or a session, so no
+// reviewed row can carry it, with its bucket. A required key is one every listener's grant admits
+// and no other machine's does.
+type todayOwnKey struct {
+	bucket, key string
+	required    bool
+}
+
+func (k todayOwnKey) subject() string { return "$KV." + k.bucket + "." + k.key }
+
+// todayOwnKeys are machine's lease, a session's last-seen key and a refusal record of machine's
+// durable, the required one.
+func todayOwnKeys(machine string) []todayOwnKey {
+	return []todayOwnKey{
+		{bucket: bus.ListenerStateBucket, key: bus.ListenerLeaseKey(machine)},
+		{bucket: bus.LastSeenBucket, key: bus.LastSeenPrefix + "s1"},
+		{bucket: bus.RefusalsBucket, key: bus.RefusalPrefix(bus.ListenerDurable(machine)) + "d1.s1", required: true},
+	}
+}
+
+// ownKeyWrites: c, a static user of the listener's kind for machine, reaches through CLIENTS'
+// imports each key of todayOwnKeys its rendered grant admits, each required one among them: the
+// bucket's stream info where the grant admits it, the key's write, stored, and the key's direct get,
+// which answers the stored value. Another machine's required keys are refused it, write and get.
+func (d *todayRig) ownKeyWrites(t *testing.T, conn *rigClient, grant *clientsGrant, machine string) {
+	for _, k := range todayOwnKeys(machine) {
+		stream, subject := kvStream(k.bucket), k.subject()
+		if k.required {
+			require.True(t, grant.admits(subject), "%s's grant refuses its own key %s", machine, subject)
+		}
+		if !grant.admits(subject) {
+			continue
+		}
+		if info := "$JS.API.STREAM.INFO." + stream; grant.admits(info) {
+			require.Equal(t, stream, streamInfoName(t, requireAPIAnswer(t, conn.Conn, info, nil).Data))
+		}
+		requireStored(t, conn.Conn, d.streams[stream], subject)
+		get := "$JS.API.DIRECT.GET." + stream + "." + subject
+		require.True(t, grant.admits(get), "%s's grant writes %s and has no direct get of it", machine, subject)
+		answer := requireAPIAnswer(t, conn.Conn, get, nil)
+		require.Empty(t, answer.Header.Get("Status"), "%s found no message: %v", get, answer.Header)
+		require.Equal(t, "stored", string(answer.Data), "%s's value", subject)
+	}
+	for _, k := range todayOwnKeys("another-machine") {
+		if k.required {
+			requireRefusedPublish(t, conn, k.subject(), conn.NewInbox(), []byte("refused"))
+			requireRefusedPublish(t, conn, "$JS.API.DIRECT.GET."+kvStream(k.bucket)+"."+k.subject(), conn.NewInbox(), nil)
+		}
 	}
 }
 
@@ -875,6 +948,12 @@ func (d *todayRig) request(t *testing.T, c *rigClient, subject string, call toda
 		require.NoError(t, err)
 		require.Equal(t, call.stream, streamInfoName(t, requireAPIAnswer(t, c.Conn, subject, body).Data))
 		storeOn(t, d.sides[call.stream].Conn, d.seed(t, call.stream), "seed")
+	case "STREAM.UPDATE":
+		info, err := d.streams[call.stream].Info(rigContext(t))
+		require.NoError(t, err)
+		body, err := json.Marshal(info.Config)
+		require.NoError(t, err)
+		require.Equal(t, call.stream, streamInfoName(t, requireAPIAnswer(t, c.Conn, subject, body).Data))
 	case "STREAM.LEADER.STEPDOWN", "CONSUMER.LEADER.STEPDOWN":
 		requireStepDownAnswer(t, c.Conn, subject)
 	default:
