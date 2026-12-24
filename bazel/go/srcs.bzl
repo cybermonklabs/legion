@@ -88,7 +88,6 @@ def _go_source_tree_impl(ctx):
         arguments = [tree.path, listing.path],
         inputs = files + [listing],
         outputs = [tree],
-        execution_requirements = {} if ctx.attr.remote_cache else {"no-remote-cache": "1"},
         mnemonic = "GoSourceTree",
         progress_message = "Laying out the Go sources of %{label}",
     )
@@ -97,10 +96,6 @@ def _go_source_tree_impl(ctx):
 go_source_tree = rule(
     implementation = _go_source_tree_impl,
     attrs = {
-        "remote_cache": attr.bool(
-            default = True,
-            doc = "Whether to look up and store the assembled tree in the remote cache.",
-        ),
         "srcs": attr.label_list(
             allow_files = True,
             mandatory = True,

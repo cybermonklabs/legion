@@ -56,8 +56,6 @@ def _e2e_import_closure_impl(ctx):
             "DO_NOT_TRACK": "1",
             "NO_COLOR": "1",
         },
-        # Copying this closure costs less than validating the cached tree's member blobs.
-        execution_requirements = {"no-remote-cache": "1"},
         mnemonic = "E2eImportClosure",
         progress_message = "Walking the browser imports of %{label}",
     )

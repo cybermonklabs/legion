@@ -256,8 +256,6 @@ go_source_tree(
 go_source_tree(
     name = "forced_order_linked_tree",
     testonly = True,
-    # Copying these files locally is cheaper than validating the large cached tree.
-    remote_cache = False,
     srcs = ["forced-order.sh"] + _FORCED_ORDER_LINKED_SOURCES,
 )
 
