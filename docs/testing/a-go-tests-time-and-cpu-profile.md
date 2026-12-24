@@ -28,7 +28,7 @@ jq -c -n -R --slurpfile results <directory>/ordinary/test-results.jsonl '
      testAttemptDurationMillis: .testResult.testAttemptDurationMillis}' <directory>/ordinary/bep.json
 ```
 
-The command reads `bep.json` line by line and skips a line that is not whole JSON, such as the last line of a run that was cut, as `.github/scripts/leg-evidence.sh` does.
+The command reads `bep.json` line by line and skips a line that is not a JSON object, such as the last line of a run that was cut, as `.github/scripts/leg-evidence.sh` does.
 A target's time is the `testAttemptDurationMillis` of its result in `bep.json`, in milliseconds, which Bazel writes as a string.
 `test-results.jsonl` gives each result's `execution`: `executed`, `reused-local` or `reused-remote`.
 Only an `executed` result's time is work that this leg did.

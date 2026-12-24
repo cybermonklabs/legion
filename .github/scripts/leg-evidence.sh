@@ -52,7 +52,7 @@
 # bazel/<job>-<leg>/ holds targets.txt, a copy of the labels file (the labels the run requests),
 # and an empty executed.jsonl, so a missing or cut BEP never reads as a run with nothing in it.
 # This is the evidence copy the bazel-test action made beside its BEP, for one BEP and one
-# directory. A BEP line that is not JSON (a run cut off while writing its last event) is skipped,
+# directory. A BEP line that is not a JSON object (such as a cut run's last line) is skipped,
 # so the events before it are still kept; the leg's verdict reads the BEP itself and calls such a
 # file incomplete. A run that left no BEP has nothing to keep: the script exits 0 and the leg's
 # verdict names the missing file. With no leg/go-tests it says so and converts nothing. An executed
