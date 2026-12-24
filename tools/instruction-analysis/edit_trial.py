@@ -1,0 +1,348 @@
+"""Test one instruction edit as a paired replay: the same requests, with the current or the revised text.
+
+A case is one recorded model request at a moment where the edited instruction applies. The two
+arms send that request with only the edited instruction text changed, N times each, through
+Anthropic Message Batches on the gateway. A frozen mechanical measure (or a validated judge) scores
+each proposed turn. The runner records proposed tool calls; it never executes them.
+"""
+
+import hashlib
+import json
+import random
+import re
+import statistics
+from pathlib import Path
+
+from edit_measures import measure
+from rerun import _edit, _span, _wire_object
+from sources import write_json
+
+ARMS = ('current', 'revised')
+_ANTHROPIC = 'anthropic-messages'
+_RESPONSES = 'openai-responses'
+_CASE_ID = re.compile(r'[A-Za-z0-9_-]{1,40}')
+BATCH_BYTES = 180 * 1024 * 1024
+BATCH_REQUESTS = 5000
+BOOTSTRAP = 10000
+
+
+class EditAnchor(ValueError):
+    """An edited passage did not occur exactly once where the edit names it."""
+
+
+def _text_fields(obj, api, scope):
+    """JSON paths of the instruction (or user message) strings a substitution may change."""
+    paths = []
+    if api == _ANTHROPIC:
+        if scope == 'instructions':
+            system = obj.get('system')
+            if isinstance(system, str):
+                paths.append(['system'])
+            elif isinstance(system, list):
+                paths += [['system', i, 'text'] for i, b in enumerate(system)
+                          if isinstance(b, dict) and b.get('type') == 'text']
+        else:
+            for i, message in enumerate(obj.get('messages') or []):
+                if not isinstance(message, dict) or message.get('role') != 'user':
+                    continue
+                content = message.get('content')
+                if isinstance(content, str):
+                    paths.append(['messages', i, 'content'])
+                elif isinstance(content, list):
+                    paths += [['messages', i, 'content', j, 'text'] for j, b in enumerate(content)
+                              if isinstance(b, dict) and b.get('type') == 'text']
+    elif api == _RESPONSES:
+        roles = ('developer', 'system') if scope == 'instructions' else ('user',)
+        if scope == 'instructions' and isinstance(obj.get('instructions'), str):
+            paths.append(['instructions'])
+        for i, item in enumerate(obj.get('input') or []):
+            if not isinstance(item, dict) or item.get('role') not in roles:
+                continue
+            content = item.get('content')
+            if isinstance(content, str):
+                paths.append(['input', i, 'content'])
+            elif isinstance(content, list):
+                paths += [['input', i, 'content', j, 'text'] for j, b in enumerate(content)
+                          if isinstance(b, dict) and isinstance(b.get('text'), str)]
+    else:
+        raise ValueError(f'unsupported api {api}')
+    return paths
+
+
+def _get(obj, path):
+    for key in path:
+        obj = obj[key]
+    return obj
+
+
+def substitute(body, api, substitutions):
+    """Apply each `{old, new, scope}` once, keeping every other byte of the request.
+
+    `old` must occur exactly once across the scope's fields (instructions by default).
+    """
+    text = body.decode('utf-8') if isinstance(body, bytes) else body
+    for sub in substitutions:
+        old, new, scope = sub.get('old'), sub.get('new'), sub.get('scope', 'instructions')
+        if not isinstance(old, str) or not old or not isinstance(new, str) or old == new:
+            raise ValueError('a substitution needs distinct nonempty old text and a new text')
+        if scope not in ('instructions', 'messages'):
+            raise ValueError('substitution scope must be instructions or messages')
+        obj = _wire_object(text)
+        hits = [(path, _get(obj, path).count(old)) for path in _text_fields(obj, api, scope)]
+        found = [(path, n) for path, n in hits if n]
+        if sum(n for _, n in found) != 1:
+            raise EditAnchor(f'{sub.get("name", "substitution")}: expected one occurrence, found '
+                             f'{sum(n for _, n in found)}')
+        path = found[0][0]
+        start, stop, value = _span(text, path)
+        lo = value.find(old)
+        text = _edit(text, (start, stop, value, lo, lo + len(old)), new)
+    return text.encode('utf-8')
+
+
+def _masked(obj, api):
+    copy = json.loads(json.dumps(obj))
+    for path in _text_fields(copy, api, 'instructions'):
+        parent = _get(copy, path[:-1])
+        parent[path[-1]] = '<instruction>'
+    return copy
+
+
+def only_instructions_differ(current, revised, api):
+    a, b = _wire_object(current.decode()), _wire_object(revised.decode())
+    return _masked(a, api) == _masked(b, api) and a != b
+
+
+def edit_substitutions(body, api, edit):
+    """Split an edit into the case substitutions both arms get and the substitutions only `revised` gets.
+
+    `edit` names `region` (the first and the last line's opening words of the edited passage as any
+    recorded version wrote it), `current` (the live text), `revised` and optional `extra`
+    substitutions. A request with an older version of the passage gets the live text in both arms,
+    so the comparison is always live text against revised text.
+    """
+    obj = _wire_object(body.decode() if isinstance(body, bytes) else body)
+    first, last = edit['region']
+    found = []
+    for path in _text_fields(obj, api, 'instructions'):
+        value = _get(obj, path)
+        start = value.find(first)
+        while start != -1:
+            tail = value.find(last, start)
+            if tail == -1:
+                raise EditAnchor(f'{edit["name"]}: region opens without its last line')
+            end = value.find('\n', tail)
+            found.append(value[start:len(value) if end == -1 else end])
+            start = value.find(first, start + 1)
+    if len(found) != 1:
+        raise EditAnchor(f'{edit["name"]}: expected one region, found {len(found)}')
+    case = [] if found[0] == edit['current'] else [
+        {'name': 'live text', 'old': found[0], 'new': edit['current']}]
+    return case, [{'name': edit['name'], 'old': edit['current'], 'new': edit['revised']}, *edit.get('extra', [])]
+
+
+def build_arms(body, api, edit_substitutions, case_substitutions=()):
+    """Return {'current', 'revised'} request bytes. Case substitutions (constructed cases) go in both."""
+    current = substitute(body, api, case_substitutions) if case_substitutions else body
+    revised = substitute(current, api, edit_substitutions)
+    if not only_instructions_differ(current, revised, api):
+        raise ValueError('the arms differ outside the instruction text')
+    return {'current': current, 'revised': revised}
+
+
+def batch_params(body):
+    params = _wire_object(body.decode())
+    params.pop('stream', None)
+    return params
+
+
+# Runner: a run directory holds plan.json, one params file per case and arm, batch claims and replies.
+
+def _sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def plan_run(run_dir, cases, edit, samples):
+    """Write each case's two arms and the sample schedule. Refuses an existing directory.
+
+    Both arms of a case go in the same batch, so provider drift over time affects them alike.
+    """
+    run_dir = Path(run_dir)
+    run_dir.mkdir(mode=0o700)
+    (run_dir / 'arms').mkdir()
+    schedule, rows = [], []
+    for case in cases:
+        ident = case['id']
+        if not _CASE_ID.fullmatch(ident):
+            raise ValueError(f'invalid case id {ident!r}')
+        body = Path(case['request']).read_bytes()
+        if case.get('request_sha256') and _sha(body) != case['request_sha256']:
+            raise ValueError(f'{ident}: request bytes differ from the frozen digest')
+        api = case.get('api', _ANTHROPIC)
+        normalize, revise = edit_substitutions(body, api, edit)
+        arms = build_arms(body, api, revise, [*normalize, *case.get('case_substitutions', ())])
+        digests = {}
+        for arm, data in arms.items():
+            params = batch_params(data)
+            raw = json.dumps(params, ensure_ascii=False).encode()
+            (run_dir / 'arms' / f'{ident}.{arm}.json').write_bytes(raw)
+            digests[arm] = _sha(raw)
+        for k in range(samples):
+            for arm in ARMS:
+                schedule.append({'custom_id': f'{ident}-{arm[0]}-{k}', 'case': ident, 'arm': arm, 'k': k,
+                                 'model': case.get('model', 'claude-opus-5-5'),
+                                 'bytes': (run_dir / 'arms' / f'{ident}.{arm}.json').stat().st_size})
+        rows.append({'id': ident, 'arm_sha256': digests, 'normalized': bool(normalize)})
+    write_json(run_dir / 'plan.json', {'edit': edit['name'], 'samples': samples, 'cases': rows,
+                                       'schedule': schedule})
+    return schedule
+
+
+def _batches(schedule):
+    groups, current, size = [], [], 0
+    for item in schedule:
+        if current and (size + item['bytes'] > BATCH_BYTES or len(current) >= BATCH_REQUESTS
+                        or item['model'] != current[0]['model']):
+            groups.append(current)
+            current, size = [], 0
+        current.append(item)
+        size += item['bytes']
+    if current:
+        groups.append(current)
+    return groups
+
+
+def submit_run(run_dir, gateway, headers):
+    """Submit every unclaimed group once. A claim without a batch ID is ambiguous: never resubmit it."""
+    run_dir = Path(run_dir)
+    plan = json.loads((run_dir / 'plan.json').read_text())
+    claims = run_dir / 'batches'
+    claims.mkdir(exist_ok=True)
+    submitted = []
+    for index, group in enumerate(_batches(plan['schedule'])):
+        claim = claims / f'{index:04d}.json'
+        if claim.exists():
+            continue
+        ids = [item['custom_id'] for item in group]
+        write_json(claim, {'custom_ids': ids, 'batch_id': None})
+        requests = [{'custom_id': item['custom_id'],
+                     'params': json.loads((run_dir / 'arms' / f'{item["case"]}.{item["arm"]}.json').read_text())}
+                    for item in group]
+        batch_id = gateway.submit_batch(requests, headers)
+        write_json(claim, {'custom_ids': ids, 'batch_id': batch_id, 'model': group[0]['model']})
+        submitted.append(batch_id)
+    return submitted
+
+
+def collect_run(run_dir, gateway):
+    """Read each ended batch once into replies.jsonl. Returns the count of batches still running."""
+    run_dir = Path(run_dir)
+    replies = run_dir / 'replies.jsonl'
+    done = set()
+    if replies.exists():
+        done = {json.loads(line)['batch_id'] for line in replies.read_text().splitlines() if line.strip()}
+    pending = 0
+    for claim in sorted((run_dir / 'batches').glob('*.json')):
+        record = json.loads(claim.read_text())
+        if record['batch_id'] is None:
+            raise ValueError(f'{claim.name}: submission outcome unknown; recover the batch before collecting')
+        if record['batch_id'] in done:
+            continue
+        if gateway.batch_status(record['batch_id']) != 'ended':
+            pending += 1
+            continue
+        outputs = gateway.batch_results(record['batch_id'], record['model'], keep_blocks=True)
+        with replies.open('a', encoding='utf-8') as stream:
+            for custom_id in record['custom_ids']:
+                row = outputs.get(custom_id, {'status': 'missing'})
+                stream.write(json.dumps({'batch_id': record['batch_id'], 'custom_id': custom_id, **row},
+                                        ensure_ascii=False) + '\n')
+    return pending
+
+
+# Scoring and the paired report.
+
+def score_rows(plan, replies, cases):
+    """One row per scheduled sample: its case, arm and measured value (None when unmeasured)."""
+    by_case = {case['id']: case for case in cases}
+    seen = {}
+    for row in replies:
+        seen[row['custom_id']] = row
+    scored = []
+    for item in plan['schedule']:
+        case = by_case[item['case']]
+        reply = seen.get(item['custom_id'])
+        value = None
+        status = 'missing' if reply is None else reply.get('status')
+        if status == 'ok':
+            value = measure(case['measure'], reply.get('blocks'), case)
+            if case.get('condition') is not None and not measure(case['condition'], reply.get('blocks'), case):
+                status, value = 'condition_unmet', None
+        scored.append({'case': item['case'], 'arm': item['arm'], 'k': item['k'], 'group': case['group'],
+                       'status': status, 'value': value})
+    return scored
+
+
+def _quantile(values, q):
+    values = sorted(values)
+    position = (len(values) - 1) * q
+    lo = int(position)
+    hi = min(lo + 1, len(values) - 1)
+    return values[lo] + (values[hi] - values[lo]) * (position - lo)
+
+
+def paired_summary(scored, group, seed):
+    """Per-arm rates and the mean per-case difference (revised minus current) with a 95% interval.
+
+    The interval resamples cases, then samples within each chosen case (two-stage bootstrap).
+    A case needs at least one measured sample in each arm to count.
+    """
+    cells = {}
+    for row in scored:
+        if row['group'] != group or row['value'] is None:
+            continue
+        cells.setdefault(row['case'], {arm: [] for arm in ARMS})[row['arm']].append(1 if row['value'] else 0)
+    cases = sorted(c for c, arms in cells.items() if all(arms[arm] for arm in ARMS))
+    if not cases:
+        return {'group': group, 'cases': 0, 'status': 'unmeasured'}
+    rng = random.Random(seed)
+    rate = {arm: statistics.fmean(statistics.fmean(cells[c][arm]) for c in cases) for arm in ARMS}
+    pooled = {arm: [sum(sum(cells[c][arm]) for c in cases), sum(len(cells[c][arm]) for c in cases)] for arm in ARMS}
+    per_case = {c: statistics.fmean(cells[c]['revised']) - statistics.fmean(cells[c]['current']) for c in cases}
+    draws = []
+    for _ in range(BOOTSTRAP):
+        chosen = [rng.choice(cases) for _ in cases]
+        total = 0.0
+        for c in chosen:
+            a, b = cells[c]['current'], cells[c]['revised']
+            total += (sum(rng.choice(b) for _ in b) / len(b)) - (sum(rng.choice(a) for _ in a) / len(a))
+        draws.append(total / len(chosen))
+    unmeasured = sum(1 for row in scored if row['group'] == group and row['value'] is None)
+    return {'group': group, 'cases': len(cases), 'rate': rate, 'pooled': pooled,
+            'difference': rate['revised'] - rate['current'],
+            'interval': [_quantile(draws, 0.025), _quantile(draws, 0.975)],
+            'per_case': per_case, 'unmeasured_samples': unmeasured, 'status': 'measured'}
+
+
+def decide(target, preservation, rule):
+    """Apply the preregistered rule.
+
+    rule: {"direction": +1 or -1 for the target difference, "margin": the largest harmful change in
+    the preserved behaviour, "preserve_direction": +1 when a rise in the preserved measure is harm}.
+    """
+    if target.get('status') != 'measured':
+        return 'unmeasured'
+    lo, hi = target['interval']
+    benefit = lo > 0 if rule['direction'] > 0 else hi < 0
+    harm = hi < 0 if rule['direction'] > 0 else lo > 0
+    preserved = None
+    if preservation is not None and preservation.get('status') == 'measured':
+        p_lo, p_hi = preservation['interval']
+        preserved = p_hi < rule['margin'] if rule['preserve_direction'] > 0 else p_lo > -rule['margin']
+    if harm or preserved is False:
+        return 'reject'
+    if benefit and preserved:
+        return 'adopt'
+    if benefit and preserved is None:
+        return 'benefit, preservation unmeasured'
+    return 'inconclusive'

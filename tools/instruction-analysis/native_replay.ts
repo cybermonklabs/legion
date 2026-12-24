@@ -15,6 +15,10 @@ type Job = {
   headers: Record<string, string>;
   body: Data;
   proof: { prompt_sha256: string; loaded_passages: string[]; prompt_digest?: string };
+  // Opt-in, recorded on each case: carry a history that holds credential-shaped text (the caller
+  // redacts known patterns), and rebuild another provider's history as an Anthropic request.
+  allow_sensitive?: boolean;
+  transplant?: boolean;
 };
 
 type Tool = Data & { name: string; description: string; parameters: Data };
@@ -197,9 +201,10 @@ function onBranch(native: Native, raw: string, job: Job) {
     "decisive_not_completed"
   );
   need(
-    action.provider === "anthropic" &&
-      action.api === "anthropic-messages" &&
-      action.model === job.model,
+    job.transplant === true ||
+      (action.provider === "anthropic" &&
+        action.api === "anthropic-messages" &&
+        action.model === job.model),
     "route_unsupported"
   );
   return { path: path.slice(0, -1), action };
@@ -309,7 +314,18 @@ function retained(path: Entry[]) {
   return { entries: [summaryEntry, ...path.slice(cut + 1)], summary };
 }
 
-function portable(message: Data): Data {
+// A transplant carries another provider's recorded history to Anthropic: provider-only fields are
+// dropped and tool call IDs are mapped to the Anthropic alphabet on both the call and its result.
+const anthropicId = (value: unknown) =>
+  typeof value === "string" ? value.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 64) : value;
+
+function portable(input: Data, transplant: boolean): Data {
+  let message = input;
+  if (transplant) {
+    const { providerPayload: _payload, providerMetadata: _metadata, ...rest } = message;
+    message = rest;
+    if (message.role === "toolResult") message = { ...message, toolCallId: anthropicId(message.toolCallId) };
+  }
   need(!message.providerPayload && !message.providerMetadata, "provider_history_unsupported");
   if (message.role !== "assistant") {
     need(
@@ -341,17 +357,23 @@ function portable(message: Data): Data {
         need(typeof block.text === "string", "content_unsupported");
         content.push(block);
         break;
-      case "toolCall":
+      case "toolCall": {
+        let call = block;
+        if (transplant) {
+          const { rawBlock: _raw, providerMetadata: _metadata, ...rest } = block;
+          call = { ...rest, id: anthropicId(block.id) };
+        }
         need(
-          identifier(block.id) &&
-            identifier(block.name) &&
-            object(block.arguments) &&
-            !block.rawBlock &&
-            !block.providerMetadata,
+          identifier(call.id) &&
+            identifier(call.name) &&
+            object(call.arguments) &&
+            !call.rawBlock &&
+            !call.providerMetadata,
           "tool_history_invalid"
         );
-        content.push(block);
+        content.push(call);
         break;
+      }
       default:
         throw new Refused("provider_history_unsupported");
     }
@@ -402,7 +424,9 @@ async function reconstruct(native: Native, job: Job) {
   const context = native.context.buildSessionContext(entries, entries.at(-1)?.id, undefined, {
     model: effectiveModel,
   });
-  const messages = native.messages.convertToLlm(context.messages).map(portable);
+  const messages = native.messages
+    .convertToLlm(context.messages)
+    .map((message: Data) => portable(message, job.transplant === true));
   need(messages.length, "history_context_unknown");
   const wire: Data[] = native.anthropic.convertAnthropicMessages(messages, effectiveModel, false, {
     dropAllThinking: true,
@@ -430,11 +454,10 @@ async function reconstruct(native: Native, job: Job) {
     );
   };
   need(
-    safe(body) &&
-      safe(job.headers) &&
+    safe(job.headers) &&
       safe(job.proof.loaded_passages) &&
-      !decodedCaptureRefusal(body, []) &&
-      !requestCaptureSecretKind(serialized),
+      (job.allow_sensitive === true ||
+        (safe(body) && !decodedCaptureRefusal(body, []) && !requestCaptureSecretKind(serialized))),
     "content_sensitive"
   );
   const passages = visible([...system, ...wire]);
