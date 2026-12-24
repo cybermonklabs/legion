@@ -462,6 +462,10 @@ const EffectRound EffectKind = "round"
 
 const EffectTakeMerge EffectKind = "take_merge"
 
+// EffectStartCarriedTask starts a step after its input revisions have been saved.
+// RestartFrom and RestartReason carry a fresh read's instructions; otherwise it uses the saved start.
+const EffectStartCarriedTask EffectKind = "start_carried_task"
+
 const EffectCarryDefects EffectKind = "carry_defects"
 
 // EffectRecordDefect records a failed step's finding about work already on main. The issue's next
@@ -495,12 +499,15 @@ type Effect struct {
 	Tell      Tell
 	Late      LateReview
 	Inputs    ReadInputs
-	Join      Join
 	AgentWait AgentWaitIdentity
 
 	Message Message
 	Forward ReadForward
 	Defect  Defect
+
+	CarriedTask   string `json:",omitempty"`
+	RestartFrom   Phase  `json:",omitempty"`
+	RestartReason string `json:",omitempty"`
 }
 
 const (

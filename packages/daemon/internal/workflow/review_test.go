@@ -1640,6 +1640,9 @@ func TestARoundStuckOnOtherCodeNamesWhatEndsIt(t *testing.T) {
 				if r.outcome != roundStuck || r.cause != stuckApprovedOtherCode {
 					t.Fatalf("the round is %+v, want it stuck on an approval of other code", r)
 				}
+				if !strings.Contains(r.reason, headOne) || !strings.Contains(r.reason, headTwo) {
+					t.Errorf("the stuck notice does not name both the earlier head and the current head: %q", r.reason)
+				}
 				want := comment && tc.decision.Person
 				if named := strings.HasSuffix(r.reason, "only a REQUEST_CHANGES from an account with write access to the repository ends the round"); named != want {
 					t.Errorf("the stuck notice says only a request for changes by an account with write access ends the round: %t, want %t: %q", named, want, r.reason)
