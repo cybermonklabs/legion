@@ -43,6 +43,7 @@ WEB_READS = WEB_WIDE_READS | {
     "web/src/features/issue-page/words-scroll-fixtures.ts": _STYLES,
     "web/src/features/issue/parent-status/status-change-fixtures.ts": [_API + "status-change/"],
     "web/src/features/issue/useIssueDrafts.exploration.test.ts": [],
+    "web/src/features/push/browser-push.ts": ["web/public/push-label.js"],
     "web/src/features/refs/head-refs.test.ts": ["../envoy/internal/dispatch/text/testdata/head-refs.json"],
     "web/src/features/refs/referenced-by-source-keys.test.ts": [
         "../envoy/internal/dispatch/refs/testdata/referenced-by-source-shapes.json",
@@ -76,6 +77,7 @@ WEB_DYNAMIC_READERS = sorted(WEB_WIDE_READS.keys()) + [
     "../test-fixtures/src/remove-trees.ts",
     "../test-fixtures/src/temporary-directories.ts",
     "../test-fixtures/src/timer-record.ts",
+    "web/src/features/push/browser-push.ts",
     "web/src/precompressed-assets.test.ts",
     "web/src/precompressed-assets.ts",
     "web/src/theme/typography.test.ts",

@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { type CommentThreadPage, ID_AMBIGUOUS } from "@legion/contracts";
+import { ID_AMBIGUOUS } from "@legion/contracts";
 import {
   type FetchStatus,
   QueryClient,
@@ -12,6 +12,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { commentThreadPage } from "../__tests__/comment-fixture";
 import {
   type CorrectionFeed,
   correction,
@@ -52,6 +53,7 @@ const WORDS_TREE = { content: [{ text: OLD_WORDS, type: "text" }], type: "doc" }
 function commentOf(id = POST, more: Partial<CommentWithTrees> = {}): CommentWithTrees {
   return {
     anchor: null,
+    ask_id: null,
     author: { id: "alice", kind: "user" },
     body: OLD_WORDS,
     created_at: "2026-11-19T00:00:00Z",
@@ -627,61 +629,6 @@ const ROWS: readonly WriteRow[] = [
     kind: "comment",
   },
   {
-    answer: {
-      pageParams: [0, 20],
-      pages: [
-        {
-          items: [
-            {
-              created_at: "2026-11-19T00:00:00Z",
-              direction: "in",
-              excerpt: { text: OLD_WORDS, text_tree: WORDS_TREE },
-              kind: "mentions",
-              node: { id: POST, kind: "comment" },
-              source_seq: 7,
-            },
-          ],
-          limit: 20,
-          more: true,
-          node: { id: "CORE-1", kind: "issue" },
-          offset: 0,
-          sources: [{ key: `dispatch://OPS-1/comment/${POST}`, nodes: 2 }],
-          total: null,
-        },
-        {
-          items: [
-            {
-              created_at: "2026-11-19T00:00:00Z",
-              direction: "in",
-              excerpt: { block_id: "b2", text: OLD_WORDS },
-              kind: "mentions",
-              node: {
-                block_id: "b2",
-                id: `comment/${POST}#b2`,
-                kind: "block",
-                parent: { id: POST, kind: "comment" },
-              },
-              source_seq: 8,
-            },
-          ],
-          limit: 20,
-          more: false,
-          node: { id: "CORE-1", kind: "issue" },
-          offset: 20,
-          sources: [{ key: `dispatch://OPS-1/comment/${POST}`, nodes: 2 }],
-          total: null,
-        },
-      ],
-    },
-    copies: (answer) => [
-      marksAt(answer, "pages", 0, "items", 0, "node"),
-      marksAt(answer, "pages", 1, "items", 0, "node"),
-    ],
-    family: "referenced-by",
-    key: ["referenced-by", "dispatch://CORE-1", "details"],
-    kind: "comment",
-  },
-  {
     answer: commentReferences(),
     copies: (answer) => [marksAt(answer, "linked_from", 0, "node")],
     family: "issue",
@@ -1070,12 +1017,12 @@ test("a margin action refused after its comment's delete puts back no word of th
   const suggestion = { accepted: null, replace_with: "Hold the deploy until Monday." };
   client.setQueryData(["issue", "CORE-1"], { artifacts: [SPEC], primary_artifact_id: SPEC.id });
   client.setQueryData(["asks", "CORE-1"], []);
-  client.setQueryData(comments, [commentOf(POST, { suggestion })]);
+  client.setQueryData(comments, [commentOf(POST, { anchor: INSERT_ANCHOR, suggestion })]);
   client.setQueryData(["inbox"], []);
   client.setQueryData(["user-state"], {});
   const save = Promise.withResolvers<never>();
   const acceptComment = spyOn(api, "acceptComment").mockReturnValue(save.promise);
-  const listCommentThreads = spyOn(api, "listCommentThreads").mockRejectedValue(
+  const listComments = spyOn(api, "listCommentThreads").mockRejectedValue(
     new Error("the read failed")
   );
   const places = new Map();
@@ -1106,7 +1053,7 @@ test("a margin action refused after its comment's delete puts back no word of th
       save.reject(new ApiError(409, { code: "POST_DELETED", error: "this comment is deleted" }));
     });
     await waitFor(() => expect(client.isMutating()).toBe(0));
-    await waitFor(() => expect(listCommentThreads).toHaveBeenCalled());
+    await waitFor(() => expect(listComments).toHaveBeenCalled());
     await waitFor(() => expect(client.isFetching()).toBe(0));
 
     expect({
@@ -1117,7 +1064,7 @@ test("a margin action refused after its comment's delete puts back no word of th
   } finally {
     hook.unmount();
     acceptComment.mockRestore();
-    listCommentThreads.mockRestore();
+    listComments.mockRestore();
     client.clear();
   }
 });
@@ -1145,11 +1092,15 @@ test("the margin's read after its own save of an edit is neither given up nor as
   });
   client.setQueryData(["issue", "CORE-1"], { artifacts: [SPEC], primary_artifact_id: SPEC.id });
   client.setQueryData(["asks", "CORE-1"], []);
-  client.setQueryData(issueMarginCommentsKey("CORE-1", SPEC.id), [commentOf()]);
+  client.setQueryData(issueMarginCommentsKey("CORE-1", SPEC.id), [
+    commentOf(POST, { anchor: INSERT_ANCHOR }),
+  ]);
   client.setQueryData(["inbox"], []);
   client.setQueryData(["user-state"], {});
-  const read = Promise.withResolvers<CommentThreadPage>();
-  const listCommentThreads = spyOn(api, "listCommentThreads").mockReturnValue(read.promise);
+  const read = Promise.withResolvers<CommentWithTrees[]>();
+  const listComments = spyOn(api, "listCommentThreads").mockImplementation(async () =>
+    commentThreadPage(await read.promise)
+  );
   const places = new Map();
   const hook = renderHook(
     () =>
@@ -1166,26 +1117,21 @@ test("the margin's read after its own save of an edit is neither given up nor as
         Promise.resolve({ body: NEW_WORDS, id: POST })
       );
     });
-    await waitFor(() => expect(listCommentThreads).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(listComments).toHaveBeenCalledTimes(1));
 
     act(() => markCorrectedPost(client, correction("comment", POST, true), "alice"));
-    expect({ edited_at: shown()?.edited_at, reads: listCommentThreads.mock.calls.length }).toEqual({
+    expect({ edited_at: shown()?.edited_at, reads: listComments.mock.calls.length }).toEqual({
       edited_at: EDITED_AT,
       reads: 1,
     });
-    const edited = commentOf(POST, { body: NEW_WORDS });
     await act(async () =>
-      read.resolve({
-        before: null,
-        remaining: 0,
-        threads: [{ comment: edited, last_activity_at: edited.created_at, replies: [] }],
-      })
+      read.resolve([commentOf(POST, { anchor: INSERT_ANCHOR, body: NEW_WORDS })])
     );
     await waitFor(() => expect(shown()?.body).toBe(NEW_WORDS));
     expect(shown()?.edited_at).toBe(EDITED_AT);
   } finally {
     hook.unmount();
-    listCommentThreads.mockRestore();
+    listComments.mockRestore();
     client.clear();
   }
 });

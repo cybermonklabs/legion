@@ -21,7 +21,6 @@ import (
 const intakePackagePath = "github.com/sjawhar/legion/daemon/internal/intake"
 const workflowPackagePath = "github.com/sjawhar/legion/daemon/internal/workflow"
 
-// namedType resolves aliases and pointer types to their named type, if any.
 func namedType(typ types.Type) *types.Named {
 	if typ == nil {
 		return nil
@@ -44,8 +43,6 @@ func isIdent(expr ast.Expr, name string) bool {
 	return ok && ident.Name == name
 }
 
-// setsUnspent recognizes intake.Result literals and field assignments by their Go type, not by
-// the spelling of an import or alias.
 func setsUnspent(body *ast.BlockStmt, info *types.Info) bool {
 	found := false
 	ast.Inspect(body, func(node ast.Node) bool {
@@ -70,8 +67,6 @@ func setsUnspent(body *ast.BlockStmt, info *types.Info) bool {
 	return found
 }
 
-// unspentPolicyFaults checks the fact-type parameters of each function that sets Unspent. The one
-// generic handler, Engine.apply, is held by intake's ArchitectRequest policy test instead.
 func unspentPolicyFaults(t *testing.T, pkg *packages.Package, owners *engine.Owners) (faults []string, producers int) {
 	t.Helper()
 	facts := map[engine.Kind]bool{}
@@ -119,7 +114,6 @@ func unspentPolicyFaults(t *testing.T, pkg *packages.Package, owners *engine.Own
 	return faults, producers
 }
 
-// loadWorkflow loads the actual production package with optional source overlays for controls.
 func loadWorkflow(t *testing.T, dir string, overlay map[string][]byte) *packages.Package {
 	t.Helper()
 	cfg := &packages.Config{Dir: dir, Overlay: overlay,
@@ -135,7 +129,6 @@ func loadWorkflow(t *testing.T, dir string, overlay map[string][]byte) *packages
 	return loaded[0]
 }
 
-// pushControl plants Unspent into an empty Result literal in the actual push handler.
 func pushControl(t *testing.T, path string, source []byte) []byte {
 	t.Helper()
 	fset := token.NewFileSet()
@@ -170,8 +163,6 @@ func pushControl(t *testing.T, path string, source []byte) []byte {
 	return append(planted, source[pos:]...)
 }
 
-// Each handler that leaves a fact unspent handles a fact that retries or is judged again. The
-// control plants Unspent in the actual push handler, whose Final policy must then be reported.
 func TestEveryHandlerThatLeavesAFactUnspentRetriesIt(t *testing.T) {
 	t.Parallel()
 	owners, err := intake.FactOwners()
@@ -199,7 +190,6 @@ func TestEveryHandlerThatLeavesAFactUnspentRetriesIt(t *testing.T) {
 	}
 }
 
-// An alias of a fact remains that fact for the policy check.
 func TestUnspentPolicyWalkResolvesAliasedFactTypes(t *testing.T) {
 	t.Parallel()
 	owners, err := intake.FactOwners()

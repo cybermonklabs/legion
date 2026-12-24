@@ -115,16 +115,6 @@ func appliedFacts(t *testing.T, w *workflowRuntime, claims []supervise.Claim) ma
 	return applied
 }
 
-// A boot's replay of the stored claims' terminal facts goes on past one that fails for a cause
-// of its own, as INFRA-8856's planner's ready failed on 2026-12-19 and stopped INFRA's daemon at
-// every start: the fact stays unapplied (no processed_events row), the replay applies the facts
-// after it, the daemon logs it at ERROR with the claim, its launch and the error, and raises one
-// alert of it, keyed by its event id. A second replay in the same boot holds the fact back behind
-// itself (the claim has a fact left unapplied) and raises no second alert. The control applies
-// every fact, and logs and alerts nothing.
-//
-// The fault it catches is the replay returning the fact's error, which the boot turns into an exit
-// (daemon.go's settle): the red run on main fails at the replay's answer.
 func TestABootReplayGoesOnPastATerminalFactThatFailsAndLeavesItUnapplied(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -184,9 +174,6 @@ func TestABootReplayGoesOnPastATerminalFactThatFailsAndLeavesItUnapplied(t *test
 	}
 }
 
-// The live apply of a claim's ready that fails for a cause of its own leaves the workflow running:
-// the fact stays unapplied, and the daemon logs it at ERROR and raises its alert, as the replay
-// does.
 func TestALiveTerminalFactThatFailsLeavesTheWorkflowRunning(t *testing.T) {
 	t.Parallel()
 	w, _, logged := terminalUnappliedRuntime(t, "LEGION-1", nil)
@@ -200,9 +187,6 @@ func TestALiveTerminalFactThatFailsLeavesTheWorkflowRunning(t *testing.T) {
 	}
 }
 
-// A live ready whose apply fails once for a cause the store may clear (a deadlock, 40P01) is tried
-// again until it lands: it is applied in the same boot, with no unapplied line and no alert. The
-// red run on a release that does not try again leaves it unapplied.
 func TestALiveTerminalFactThatFailsOnceForATransientCauseIsApplied(t *testing.T) {
 	t.Parallel()
 	w, handler, logged := terminalUnappliedRuntime(t, "LEGION-1", nil)
@@ -225,10 +209,6 @@ func TestALiveTerminalFactThatFailsOnceForATransientCauseIsApplied(t *testing.T)
 	}
 }
 
-// A claim's ready that fails live is not overtaken by the claim's later failure: the failure is
-// held back behind it for the boot, and so is the replay of it in the same boot. Neither applies,
-// and the next boot's replay of the claim's stored state applies the failure, the state the claim
-// moved to. The red run applies the failure over the unapplied ready.
 func TestALiveReadyThatFailsIsNotOvertakenByTheClaimsFailure(t *testing.T) {
 	t.Parallel()
 	w, handler, logged := terminalUnappliedRuntime(t, "LEGION-1", errors.New("planted: the ready is refused"))
@@ -249,10 +229,6 @@ func TestALiveReadyThatFailsIsNotOvertakenByTheClaimsFailure(t *testing.T) {
 	}
 }
 
-// A boot's replay ends the boot, as every failure did before, where the failure is the store's
-// and no fact's own: an administrator's shutdown (57P01) and a column the binary is ahead of the
-// migration for (42703). The fact is not left unapplied as a fact's own failure, and nothing is
-// alerted. The control is the deadline, which ended the boot before the change too.
 func TestABootReplayEndsTheBootOnAStoreFailure(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -287,10 +263,6 @@ func (h waitingHandler) Apply(ctx context.Context, _ pgx.Tx, _ intake.Fact) (int
 	return intake.Result{}, ctx.Err()
 }
 
-// A boot's replay still ends the boot where a fact runs past its budget or the daemon stops while
-// it waits, as before the change: the replay answers an error, the fact holds no processed_events
-// row, and nothing is logged as left unapplied or alerted. The control of the two rows is the
-// change's condition that ends the boot planted false, under which both rows fail.
 func TestABootReplayStillEndsTheBootAtItsBudgetAndAtTheStop(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -333,9 +305,6 @@ func TestABootReplayStillEndsTheBootAtItsBudgetAndAtTheStop(t *testing.T) {
 	}
 }
 
-// One boot alerts of at most factAlertCap (10) facts of one kind one by one, each keyed by its
-// event id alone, and then once that more were left (key <kind>/more): 12 claims whose ready fails
-// give 12 ERROR lines and 11 alert lines. The red run alerts of every fact.
 func TestABootAlertsOfTenFactsOfAKindAndThenOnceThatMoreWereLeft(t *testing.T) {
 	t.Parallel()
 	w, _, logged := terminalUnappliedRuntime(t, "", nil)
