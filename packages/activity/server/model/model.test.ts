@@ -794,3 +794,66 @@ test("each session's observed span is the same after an incremental publish as a
     full.close();
   }
 });
+
+test("after an older writer's publish, the next publish rebuilds every observed session span", async () => {
+  const recorded: Record<string, [number, number]> = { stable: [10, 110], changed: [30, 115] };
+  const spanReads: string[] = [];
+  const data: Sources = {
+    ...source(),
+    async *memberships() {
+      for (const sessionId of Object.keys(recorded))
+        yield {
+          issueKey: "DEMO-1",
+          host: "h",
+          sessionId,
+          title: null,
+          role: null,
+          startedAt: 0,
+          endedAt: null,
+          evidence: ["title"],
+        };
+    },
+    async *transcriptSpans(cut) {
+      spanReads.push(cut.sessions?.map(({ sessionId }) => sessionId).join() ?? "all");
+      for (const [sessionId, [from, to]] of Object.entries(recorded))
+        if (from < cut.to && to > cut.from)
+          if (!cut.sessions || cut.sessions.some((s) => s.sessionId === sessionId))
+            yield { host: "h", sessionId, from, to };
+    },
+    async *changedSessions() {
+      yield { host: "h", sessionId: "changed" };
+    },
+    async coverage(cut) {
+      return [
+        { source: "transcripts", host: "h", through: cut.to, state: "complete", detail: null },
+      ];
+    },
+  };
+  const model = openModel(":memory:");
+  const spans = () =>
+    model.db
+      .query("SELECT session_id, from_at, to_at FROM session_spans ORDER BY session_id")
+      .all();
+  try {
+    await model.refresh(data, first, signal());
+    expect(model.hasCertifiedGeneration()).toBe(true);
+    // An older writer publishes the next generation. It stamps its work sums but knows nothing of
+    // session spans, so they stay as this writer left them, and they are stale: in that copy the
+    // "stable" session ends at 60.
+    model.db.run(
+      "UPDATE generation SET id = 'older-writer', work_sums_generation_id = 'older-writer'"
+    );
+    model.db.run("UPDATE session_spans SET to_at = 60 WHERE session_id = 'stable'");
+    expect(model.hasCertifiedGeneration()).toBe(false);
+    spanReads.length = 0;
+    await model.refresh(data, second, signal());
+    expect(spanReads).toEqual(["all"]);
+    // A stored span ends one past the last recorded time.
+    expect(spans()).toEqual([
+      { session_id: "changed", from_at: 30, to_at: 116 },
+      { session_id: "stable", from_at: 20, to_at: 111 },
+    ]);
+  } finally {
+    model.close();
+  }
+});

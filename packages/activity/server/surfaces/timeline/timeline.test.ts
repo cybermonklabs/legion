@@ -15,7 +15,7 @@ import { classifiedWaitingLabel } from "../../../web/src/surfaces/timeline/prese
 import { createHandler } from "../../http";
 import { openModel } from "../../model";
 import { TranscriptObservationError } from "../../sources";
-import type { Sources } from "../../sources/types";
+import type { Evidence, Sources } from "../../sources/types";
 import { migrations, routes, refresh as timelineRefresh } from "./index";
 
 const refresh = timelineRefresh();
@@ -1457,6 +1457,99 @@ test("a marker label longer than the limit is cut and marked", async () => {
     ).toEqual([
       ["cut", markerLabelCharacters, true],
       ["whole", markerLabelCharacters, undefined],
+    ]);
+  } finally {
+    model.close();
+  }
+});
+
+test("a session outside the window gets 404 before any store read", async () => {
+  const model = openModel(":memory:", migrations);
+  const sources = fixture();
+  try {
+    const { id } = await model.refresh(sources, span, new AbortController().signal, refresh);
+    let storeReads = 0;
+    sources.transcript = async () => {
+      storeReads++;
+      return [];
+    };
+    const handle = createHandler(routes({ model, sources }));
+    const get = (path: string, session: string) =>
+      handle(
+        new Request(
+          `http://localhost/api/${path}?root=DEMO-1&issue=DEMO-2&host=good&session=${session}&generation=${id}&${window}`,
+          { headers: header }
+        )
+      );
+    // "outside" is a member of DEMO-2 whose span ends before the window starts.
+    for (const path of ["timeline/transcript", "timeline/markers"]) {
+      const response = await get(path, "outside");
+      expect([response.status, (await response.json()).error.code]).toEqual([
+        404,
+        "session_not_in_scope",
+      ]);
+    }
+    expect(storeReads).toBe(0);
+    // The control: a member of DEMO-2 whose span overlaps the window reads the store.
+    expect((await get("timeline/transcript", "old-open")).status).toBe(200);
+    expect(storeReads).toBe(1);
+  } finally {
+    model.close();
+  }
+});
+
+test("session pages order and continue by the same key, also when a claim starts after the span", async () => {
+  const model = openModel(":memory:", migrations);
+  const sources = fixture();
+  // Fifty sessions whose span and belonging start at t + 2 min, and one that belongs from its
+  // claim at t + 2.5 min but whose span starts at t. Sorted by belonging start, the claimed session
+  // comes last; sorted by span start, it comes first.
+  const titled = Array.from({ length: 50 }, (_, i) => `titled-${String(i).padStart(2, "0")}`);
+  const member = (sessionId: string, startedAt: number, evidence: Evidence[]) => ({
+    issueKey: "DEMO-100",
+    host: "good",
+    sessionId,
+    title: null,
+    role: "reviewer",
+    startedAt,
+    endedAt: null,
+    evidence,
+  });
+  const memberships = sources.memberships;
+  sources.memberships = async function* (cut, signal) {
+    yield* memberships(cut, signal);
+    for (const sessionId of titled) yield member(sessionId, t + 2 * minute, ["title"]);
+    yield member("claimed", t + 2.5 * minute, ["claim"]);
+  };
+  const spans = sources.transcriptSpans;
+  sources.transcriptSpans = async function* (cut, signal) {
+    yield* spans?.(cut, signal) ?? [];
+    for (const sessionId of titled)
+      yield { host: "good", sessionId, from: t + 2 * minute, to: span.to - 1 };
+    yield { host: "good", sessionId: "claimed", from: t, to: span.to - 1 };
+  };
+  try {
+    const { id } = await model.refresh(sources, span, new AbortController().signal, refresh);
+    const handle = createHandler(routes({ model, sources }));
+    const page = async (cursor: string | null) =>
+      sessionsSchema.parse(
+        await (
+          await handle(
+            new Request(
+              `http://localhost/api/timeline/sessions?root=DEMO-1&issue=DEMO-100&role=reviewer&generation=${id}&${window}${cursor === null ? "" : `&cursor=${encodeURIComponent(cursor)}`}`,
+              { headers: header }
+            )
+          )
+        ).json()
+      ).sessions;
+    const first = await page(null);
+    expect(first.rows).toHaveLength(50);
+    expect(first.next).not.toBeNull();
+    const second = await page(first.next);
+    expect(second.next).toBeNull();
+    expect([...first.rows, ...second.rows].map(({ sessionId }) => sessionId)).toEqual([
+      "claimed",
+      ...titled,
     ]);
   } finally {
     model.close();
