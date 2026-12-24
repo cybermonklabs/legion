@@ -48,6 +48,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   The listener's answer to a send lives only in the outbox's memory, so that resend is how a fresh process recovers it, and past the window a resend would be a first delivery.
   What the row knows of the answer is durable on its `first_publish` (`record.AnswerClass`): written before each send, "not stored" after the listener's 429 `sender_rate_limited`, and "handled" by an end the row's own run commits under its lease, in the transaction that records what that run holds of it.
 
+- A stopped tree's re-hold of a kept catch-up releases the claims the row holds with its end, so a replay after a lost finish holds nothing to hand over, as the successful finish does; a key already told keeps them for `settleTold`, which commits after the end, since released first a start or a ready could name the told decisions again.
+
 - The rules that decide what an event does to the record are pure functions (`internal/classify`).
 
 - One state machine per role claim (`internal/supervise`) is the only place process facts, agent facts, timers and API requests meet.
@@ -167,6 +169,9 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - A claim keeps its session across restarts.
   A notice goes to the nearest architect at or above its issue whose claim holds its role, else the tree root; child status and close notices start at the parent, and catch-ups and owner-step notices stay with the issue's own architect, in order across a relaunch or an idle release.
+
+- A `workspace-kept` or `workspace-taken` notice whose architect will not hold its role again goes to the project's controller before its row ends undelivered.
+  The daemon counts a kept pod as told once it queues the notice and keeps the pod until a read finds it clean, and a `workspace-taken` notice is the only word that a disk is gone, so neither may end with nobody told.
 
 - A phase worker may declare a wait, only on its own current run, up to 24 hours from when the daemon records it; a wake time that has passed is due at once.
   The daemon checks the claim's own session and secret, and records nothing for an invalid text, time, session or run.
