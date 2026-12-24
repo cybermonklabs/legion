@@ -505,6 +505,7 @@ func TestSweepAsksAgainForALegacyTerminalOrExhaustedRecord(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			h := newHarness(t)
 			failed := h.fail("guid-legacy", tc.status, 30*time.Minute)
 			if _, err := h.state.Create("guid.guid-legacy", []byte(tc.record(failed, h.clock.Now().Add(-10*time.Minute)))); err != nil {
@@ -813,6 +814,7 @@ func TestARunningSweepRecordsAReadItGaveUpOnAsFailed(t *testing.T) {
 		succeeded: true,
 	}} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			h := newHarness(t)
 			row.arrange(h)
 			reads := &readRecorder{}
@@ -888,6 +890,7 @@ func TestARefusedDeliveryOutsideTheWindowIsAskedAgain(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name+" then accepted", func(t *testing.T) {
+			t.Parallel()
 			h := newHarness(t)
 			opts := tc.first(h)
 			old := h.fail("guid-old", http.StatusServiceUnavailable, 2*time.Hour)
@@ -906,6 +909,7 @@ func TestARefusedDeliveryOutsideTheWindowIsAskedAgain(t *testing.T) {
 			}
 		})
 		t.Run(tc.name+" then refused past five requests", func(t *testing.T) {
+			t.Parallel()
 			h := newHarness(t)
 			opts := tc.first(h)
 			old := h.fail("guid-old", http.StatusServiceUnavailable, 2*time.Hour)
