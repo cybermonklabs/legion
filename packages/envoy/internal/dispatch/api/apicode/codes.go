@@ -500,11 +500,14 @@ var (
 	// browser: a confirmed box sign-in's token on any route whose declaration carries
 	// CreatesCredential or CreatesCredentialStates (so only a human browser caller looks up or
 	// decides a credential request or mints or changes a personal token).
-	BrowserSignInRequired = both("BROWSER_SIGN_IN_REQUIRED", http.StatusForbidden)
-	PauseArmed            = both("PAUSE_ARMED", http.StatusConflict)
-	PauseNotArmed         = both("PAUSE_NOT_ARMED", http.StatusNotFound)
-	PausePointInput       = both("PAUSE_POINT_INPUT", http.StatusBadRequest)
-	PlanApprovedByReview  = both("PLAN_APPROVED_BY_REVIEW", http.StatusConflict)
+	BrowserSignInRequired    = both("BROWSER_SIGN_IN_REQUIRED", http.StatusForbidden)
+	PushOff                  = both("PUSH_OFF", http.StatusNotFound)
+	PushEndpointRefused      = both("PUSH_ENDPOINT_REFUSED", http.StatusBadRequest)
+	PushSubscriptionNotFound = both("PUSH_SUBSCRIPTION_NOT_FOUND", http.StatusNotFound)
+	PauseArmed               = both("PAUSE_ARMED", http.StatusConflict)
+	PauseNotArmed            = both("PAUSE_NOT_ARMED", http.StatusNotFound)
+	PausePointInput          = both("PAUSE_POINT_INPUT", http.StatusBadRequest)
+	PlanApprovedByReview     = both("PLAN_APPROVED_BY_REVIEW", http.StatusConflict)
 	// PodViewUnavailable refuses a configured pod view that cannot read its bindings or series.
 	PodViewUnavailable = both("POD_VIEW_UNAVAILABLE", http.StatusServiceUnavailable)
 	PossibleDuplicate  = both("POSSIBLE_DUPLICATE", http.StatusConflict)
