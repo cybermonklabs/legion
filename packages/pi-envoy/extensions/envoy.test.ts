@@ -432,6 +432,7 @@ async function bootDirectSession(
     readonly ensureOnDisk?: () => Promise<void>;
     readonly sideTurn?: (prompt: string) => string | Promise<string>;
     readonly dispatchCredential?: "broker";
+    readonly beforeAccept?: (messageID: string) => Promise<void>;
   } = {}
 ) {
   process.env.DISPATCH_URL = "http://dispatch.test";
@@ -451,16 +452,15 @@ async function bootDirectSession(
     if (url.pathname.startsWith("/api/v1/messages/")) {
       const authorization = new Headers(init?.headers).get("Authorization");
       if ((init?.method ?? "GET") === "POST" && url.pathname.endsWith("/accept")) {
+        const messageID = url.pathname.split("/").at(-4) ?? "";
+        await options.beforeAccept?.(messageID);
         accepts.push({
           authorization,
           key: new Headers(init?.headers).get("Idempotency-Key"),
           body: JSON.parse(init?.body?.toString() ?? "null"),
           path: url.pathname,
         });
-        const answer = await (options.accept ?? acceptOnce())(
-          accepts.length,
-          url.pathname.split("/").at(-4) ?? ""
-        );
+        const answer = await (options.accept ?? acceptOnce())(accepts.length, messageID);
         return keyedLayer(
           (_input: string | URL | Request, _init?: RequestInit) =>
             acceptResponse(
@@ -3269,13 +3269,18 @@ describe("envoy OMP extension", () => {
     const readingAsks = Promise.withResolvers<void>();
     const releaseAsks = Promise.withResolvers<void>();
     const requestedBoth = Promise.withResolvers<"accepts">();
+    const secondArrived = Promise.withResolvers<void>();
     const firstBody = "First stored Send";
     const secondBody = "Second stored Send";
     const { accepts, agent, context, delivered, fixture, posts, recordedWhenDelivered, sends } =
       await bootDirectSession("send-accept-before-card-arming", {
-        accept: (count) => {
+        beforeAccept: async (messageID) => {
+          if (messageID === DIRECT_MESSAGE_ID) await secondArrived.promise;
+        },
+        accept: (count, messageID) => {
+          if (messageID === NEXT_MESSAGE_ID) secondArrived.resolve();
           if (count === 2) requestedBoth.resolve("accepts");
-          return { accepted: true, body: count === 1 ? firstBody : secondBody };
+          return { accepted: true, body: messageID === DIRECT_MESSAGE_ID ? firstBody : secondBody };
         },
         dispatch: async (url) => {
           if (url.pathname !== "/api/v1/asks/open") return undefined;
@@ -3318,8 +3323,8 @@ describe("envoy OMP extension", () => {
         )
       ).toBe("accepts");
       expect(accepts.map((accept) => accept.path)).toEqual([
-        `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
         `/api/v1/messages/${NEXT_MESSAGE_ID}/deliveries/1/accept`,
+        `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
       ]);
       expect(sends).toEqual([]);
       expect(repliesFor("received")).toEqual(["card", "first", "second"]);
