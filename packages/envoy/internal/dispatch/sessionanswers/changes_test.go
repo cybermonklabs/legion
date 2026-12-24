@@ -895,6 +895,92 @@ func TestARetryThatSupersedesAPendingAttemptRemovesItsCommentOnce(t *testing.T) 
 	f.requireNamedThenQuiet(t, cursor, nil, []model.SessionAnswerRef{ref})
 }
 
+// The session's error callback fails a message's own attempt, writing the attempt failed and the
+// session's message.delivery receipt in one transaction, while the attempt's intent is still
+// pending; the session then replies in the same send, which moves the attempt from failed to sent
+// with the reply and appends no receipt, only the reply's message.answered. The full read lists the
+// message from that reply, and lacks it before (the control), and the first after read from a
+// cursor taken before the reply names it changed once, by the reply's event, which names the
+// message it answers; the after reads that follow name nothing.
+func TestAReplyAfterTheSessionsFailureReceiptNamesItsMessageOnce(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	target := "session:" + answersReader
+	at := time.Now().Add(-time.Minute)
+	message := f.message(fixtureMessage{issue: "AN-1", author: alice, body: "Please look at the pool.", target: &target, at: at})
+	f.messageCreated(message)
+	f.ownMessage(message)
+	const failure = "the session could not take the message"
+	f.exec(`update message_deliveries set state = 'failed', error = $2, session_id = $3 where message_id = $1 and attempt = 1`,
+		message.ID, failure, answersReader)
+	f.event(message.owner, "message.delivery", reader, model.MessageDeliveryEventPayload{
+		MessageID: message.ID, Attempt: 1, Delivery: "steer", SessionID: answersReader, State: "failed", Error: failure,
+	}, at.Add(time.Second))
+	f.send()
+	f.catchUp(t)
+	ref := model.SessionAnswerRef{Kind: model.SessionAnswerKindMessage, ID: message.ID}
+	if _, ok := f.rendered(t, answersReader)[ref]; ok {
+		t.Fatal("control: the reader's list holds the message whose attempt the session failed")
+	}
+	cursor := f.position(t)
+	reply := f.message(fixtureMessage{issue: "AN-1", author: reader, body: "Looked: the pool holds 40.", inReplyTo: message, at: time.Now()})
+	f.exec(`update message_deliveries set state = 'sent', error = null, reply_id = $2 where message_id = $1 and attempt = 1`,
+		message.ID, reply.ID)
+	f.messageCreated(reply)
+	f.send()
+	if _, ok := f.rendered(t, answersReader)[ref]; !ok {
+		t.Fatal("control: the reader's list lacks the message its reply answered")
+	}
+
+	f.requireNamedThenQuiet(t, cursor, []model.SessionAnswerRef{ref}, nil)
+}
+
+// The same for a mention: the session's error callback fails a mention's own attempt with its
+// comment.delivery receipt while the intent is still pending, and the session then answers the
+// mention in the same send, which moves the attempt from failed to sent with the reply and appends
+// no receipt, only the reply's comment.answered, whose answers names the comment. The walk reads
+// that event as the session's own, so the first after read from a cursor taken before the reply
+// names the comment changed once, as the full read then renders it, and the after reads that
+// follow name nothing.
+func TestAReplyAfterTheSessionsFailureReceiptNamesItsMentionOnce(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	target := "session:" + answersReader
+	at := time.Now().Add(-time.Minute)
+	mention := f.mentionedComment("AN-3", "@session-reader, the shard moved.", target, at, &at,
+		issueOwner("AN-3").topic("comment.created"), roleTopic)
+	f.ownMention(mention, "comment.created")
+	const failure = "the session could not take the mention"
+	f.exec(`
+		update comment_deliveries set state = 'failed', error = $3, session_id = $4
+		where comment_id = $1 and target = $2 and attempt = 1
+	`, mention.ID, target, failure, answersReader)
+	f.event(mention.owner, "comment.delivery", reader, model.CommentDeliveryEventPayload{
+		CommentID: mention.ID, Target: target, Attempt: 1, Delivery: "steer", SessionID: new(answersReader), State: "failed", Error: failure,
+	}, at.Add(time.Second))
+	f.send()
+	f.catchUp(t)
+	ref := model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: mention.ID}
+	if _, ok := f.rendered(t, answersReader)[ref]; ok {
+		t.Fatal("control: the reader's list holds the mention whose attempt the session failed")
+	}
+	cursor := f.position(t)
+	replied := time.Now()
+	reply := f.comment(fixtureComment{issue: "AN-3", author: reader, body: "Moved it back.", replyTo: mention, at: replied})
+	f.exec(`
+		update comment_deliveries set state = 'sent', error = null, reply_id = $3
+		where comment_id = $1 and target = $2 and attempt = 1
+	`, mention.ID, target, reply.ID)
+	f.event(reply.owner, "comment.answered", reader, f.commentPayload(reply), replied, roleTopic)
+	f.send()
+	if item, ok := f.rendered(t, answersReader)[ref]; !ok || item.Relation != model.SessionAnswerRelationMentionedYou {
+		t.Fatalf("control: the reader's list holds the mention as %+v (listed %t) once the reader answered it, want it %s",
+			item, ok, model.SessionAnswerRelationMentionedYou)
+	}
+
+	f.requireNamedThenQuiet(t, cursor, []model.SessionAnswerRef{ref}, nil)
+}
+
 // A person's event the outbox has not published for longer than Window, whose rows may still grow,
 // holds a position's Unsettled at its time, but an after read re-reads the session's rows from no
 // earlier than Window before its cursor's event: a comment whose row addresses the reader before
