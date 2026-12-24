@@ -305,10 +305,14 @@ func awaitAgent(s State, at core.Time, start Owe) (State, []Effect) {
 	}
 	st := &stepping{s: s, at: at}
 	if !startBusy(s, t, step, start.Claim) {
+		if t.Wait != "" {
+			t.Wait = ""
+			st.s.Tasks = putTask(st.s.Tasks, ti, t)
+		}
 		if slices.ContainsFunc(s.Owed, func(o Owed) bool {
 			return o.Task == t.ID && o.Place == t.At && o.Role == step.Role && o.Claim == start.Claim
 		}) {
-			return s, nil
+			return st.s, nil
 		}
 		st.enterReady(t, step, start.Claim, start.MovedBack, start.Report, start.Reason, Notice{}, true, start.Failed, start.Fresh)
 		return st.s, st.effects

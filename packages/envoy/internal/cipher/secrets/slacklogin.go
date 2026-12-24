@@ -135,6 +135,41 @@ func (m *SlackLogin) now() time.Time {
 	return time.Now()
 }
 
+func (m *SlackLogin) Metadata(ctx context.Context, req MintRequest) (Metadata, error) {
+	value, err := ParseValue(typeSlackLogin, req.Value)
+	if err != nil {
+		return Metadata{}, err
+	}
+	if m.Sealer == nil || m.Chains == nil {
+		return Metadata{}, fmt.Errorf("%w: the deployment binds no Cloud KMS key to Slack login chains", ErrMintNotBound)
+	}
+	key := slackChainKey{req.Source, slackDigest(value.SlackLogin.RefreshToken)}
+	var row slackChain
+	var retired bool
+	err = m.Chains.InTx(ctx, func(tx secretstore.Tx) error {
+		var err error
+		if row, err = slackRead(ctx, tx, key, false); err != nil || !row.createdAt.IsZero() {
+			return err
+		}
+		return tx.QueryRow(ctx, `select exists (select 1 from slack_login_retired_seeds where source=$1 and seed_digest=$2)`,
+			key.source, key.seed).Scan(&retired)
+	})
+	switch {
+	case err != nil:
+		return Metadata{}, slackChainFailure("read")
+	case retired:
+		return Metadata{}, slackChainFailure("claim a refresh of")
+	case row.refused != "":
+		return Metadata{}, slackSignIn(row.refused)
+	case row.claimID != "" && !row.markerLive:
+		return Metadata{}, slackSignIn("claim_expired")
+	case len(row.sealed) != 0 && (row.fresh(m.now()) || !row.inFlight()):
+		if _, err := m.open(ctx, key, row); err != nil {
+			return Metadata{}, err
+		}
+	}
+	return Metadata{}, nil
+}
 func (m *SlackLogin) Mint(ctx context.Context, req MintRequest) (Minted, error) {
 	value, err := ParseValue(typeSlackLogin, req.Value)
 	if err != nil {
@@ -425,7 +460,7 @@ func (m *SlackLogin) exchange(ctx context.Context, client *http.Client, key slac
 }
 
 func (m *SlackLogin) refreshAttempt(client *http.Client, request *http.Request, attempt int) ([]byte, http.Header, error) {
-	return mintAttempt(client, request, attempt, m.Retry.now, "refresh Slack login", "Slack", http.StatusOK, mintResponseLimit)
+	return mintAttempt(client, request, attempt, m.Retry, "refresh Slack login", "Slack", http.StatusOK, mintResponseLimit)
 }
 
 func (m *SlackLogin) retryRefresh(ctx context.Context, client *http.Client, request *http.Request, key slackChainKey, claimID string, attempt int) (body []byte, headers http.Header, err error, sent bool) {
