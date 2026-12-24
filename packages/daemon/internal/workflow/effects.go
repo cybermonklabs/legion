@@ -69,8 +69,6 @@ func ReportExplainsQuiet(background bool, nextReminder time.Time, now time.Time)
 	return background || nextReminder.After(now)
 }
 
-// It is 24 hours, the longest wait a worker can declare. After that bound a waiting issue's
-// quiet worker may appear in the controller's tick, and an idle-release backstop may wake its pod.
 const WaitSilenceBound = 24 * time.Hour
 
 func SilenceBound(issue record.Issue, configured time.Duration) time.Duration {

@@ -88,8 +88,6 @@ func assertStartAgent(t *testing.T, pool *pgxpool.Pool, key string, role claim.R
 	}
 }
 
-// Each resume path names the agent of the worker's own step: sendOwedEntry, readyWorkerTask
-// and startSuspendedOwner. The non-joined cases name step:1:a for the implementer.
 func TestEachResumeStartNamesItsStepsAgent(t *testing.T) {
 	t.Parallel()
 

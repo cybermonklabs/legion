@@ -118,8 +118,6 @@ func (s finishingStore) OwnerStepPending(ctx context.Context, tx pgx.Tx, issue s
 	return s.Store.OwnerStepPending(ctx, tx, issue, step)
 }
 
-// A notice can finish between the first read of the run and the read of the queue. The
-// owner backstop uses the reread run's notice end to measure its bound, not the old run.
 func TestTheOwedReadSeesANoticeThatJustFinished(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
