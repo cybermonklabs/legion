@@ -1,0 +1,38 @@
+diff --git a/packages/envoy/internal/dispatch/api/check_states_ci.go b/packages/envoy/internal/dispatch/api/check_states_ci.go
+index 151987a6d3..0488889091 100644
+--- a/packages/envoy/internal/dispatch/api/check_states_ci.go
++++ b/packages/envoy/internal/dispatch/api/check_states_ci.go
+@@ -193,6 +193,33 @@ func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, he
+ 	names := read.names()
+ 	selected, byID := ciSelectRecorded(recorded, head.ciMap, names, read.current, read.at)
+ 	needsRead := !recorded.RunsWhole || slices.ContainsFunc(names, func(name string) bool { return len(selected[name].Missing) > 0 })
++	// Planted (c-ambiguous-surface control 18): the settler takes record.Checks as main's settler does:
++	// each name is decided by the merged record's one run of it in Checks (or, for ci-ok's, the run
++	// from before the end the check keeps beside a run that proves nothing), and is absent where
++	// Checks holds none.
++	states := make([]cistore.State, 0, len(held))
++	for _, state := range held {
++		states = append(states, state)
++	}
++	merged := cistore.MergeStates(states...)
++	for _, checkName := range names {
++		key := contracts.CheckNameKey(checkName)
++		check, inChecks := merged.Checks[key]
++		if !inChecks {
++			selected[checkName] = cichecks.Answer{Case: cichecks.CaseAbsent, Detail: fmt.Sprintf("No CI run named %s is on %s.", checkName, ciHeadPlace(read.at))}
++			continue
++		}
++		run := ciRecordedRun(key, check)
++		if before := check.BeforeCIOKEnd; before.CheckRunID > 0 && contracts.NamesCIOK(run.Name) && !contracts.CIOKRunProves(run.StartedAt) {
++			for _, kept := range recorded.Runs {
++				if kept.ID == int64(before.CheckRunID) {
++					run = kept
++				}
++			}
++		}
++		selected[checkName] = cichecks.Answer{Runs: []cichecks.Run{run}}
++		byID[run.ID] = ciRunOfSelection(run)
++	}
+ 
+ 	var whole ciWholeReads
+ 	for _, pr := range head.pullRequests {

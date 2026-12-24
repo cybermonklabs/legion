@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/internal/dispatch/cichecks/select.go b/packages/envoy/internal/dispatch/cichecks/select.go
+index 2bdb5fffd8..33c6074d23 100644
+--- a/packages/envoy/internal/dispatch/cichecks/select.go
++++ b/packages/envoy/internal/dispatch/cichecks/select.go
+@@ -175,6 +175,11 @@ func (s *selection) choose(name string) choice {
+ 		kept = proving
+ 	}
+ 	if unknown := s.unknownNeeded(name, kept); len(unknown) > 0 {
++		// Planted (c-ambiguous-surface control 11): a name whose runs stand in two or more suites, none
++		// of whose facts the record holds, is decided by its run of the highest id in place of unread.
++		if suites := len(suitesOf(kept)); suites > 1 && len(unknown) == suites {
++			return choice{answer: decided(kept[len(kept)-1]), held: true, app: app, others: others}
++		}
+ 		answer := Answer{Case: CaseReadFailed, Detail: s.unknownSuitesDetail(name, kept, unknown)}
+ 		for _, suite := range unknown {
+ 			if s.head.Suites[suite].State == SuiteMissing {

@@ -1,0 +1,9 @@
+{
+ "check": "c-gate-surface",
+ "n": 10,
+ "control": "In another, log nothing for an ambiguous answer whose earlier attempts are not recorded: the test finds no line naming that head and that fact, and the test fails.",
+ "test": "TestMergeBotResultsReadsRuntime",
+ "expect": "assertion earlier-attempts-logged fails: no 'dispatch: merge gate: the listener's CI record cannot decide a check' line names #12's head with check_run go-checks and fact 'earlier attempts not recorded'. earlier-attempts-not-passing and undecided-logged before it still hold.",
+ "change": "packages/envoy/internal/dispatch/api/results_ci.go, logRecordCannotDecide (the legacy gate's log): a line is written only where ciRecordCannotDecide answers and the answer is read_failed, so an ambiguous answer whose earlier attempts are not recorded writes no line.",
+ "note": "Rewritten, as control 8. Legacy mode only: the event subtest's gate reads through readCIRecordAt, which this patch leaves unchanged, so only the legacy part of TestMergeBotResultsReadsRuntime can fail."
+}

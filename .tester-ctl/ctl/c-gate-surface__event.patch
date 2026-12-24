@@ -1,0 +1,17 @@
+diff --git a/packages/envoy/internal/dispatch/api/results_ci.go b/packages/envoy/internal/dispatch/api/results_ci.go
+index ae9f50b39d..c83e17b51d 100644
+--- a/packages/envoy/internal/dispatch/api/results_ci.go
++++ b/packages/envoy/internal/dispatch/api/results_ci.go
+@@ -329,6 +329,12 @@ func (s *server) readCIRecordAt(ctx context.Context, reader *comparisonReader, i
+ 		if at.skipped {
+ 			continue
+ 		}
++		// Planted (c-gate-surface event control): in the event mode, a gate read lists the head's check
++		// runs at GitHub (s.readCIRuns, through s.deps.GitHub) before it reads the record, and discards
++		// the listing.
++		if gate != nil {
++			_ = s.readCIRuns(ctx, head, ciMaps[refs.RepoKey(head.Repo)].RunNames(asked))
++		}
+ 		recorded, err := evidence.Read(ctx, head.Repo, head.HeadSHA)
+ 		switch {
+ 		case err != nil:

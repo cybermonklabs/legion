@@ -1,0 +1,9 @@
+{
+ "check": "c-read-cost-surface",
+ "n": 6,
+ "control": "In a sixth, take no lease of architecture-import: once the five-minute pass runs, the fake records the import's routes outside a sync that the test ran, and the test fails.",
+ "test": "TestResultsRulesCostNoRequestAndOneStatement",
+ "expect": "Subtest \"outside the test's steps each loopback GitHub answered only the rate reading's GET /app and GET /app/installations\" fails: the second process of each build starts with DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START=1, so the import's first pass runs at its start; with no lease held by the test it imports the enabled source, and its requests (GET /repos/<rulesRepo>, the .dispatch tree, the map blob for the head; the .dispatch/architecture tree for the base) fall outside every step. Beside it: the first-import subtest (the head's sync step then finds the default branch held and the map stored) and, in each run subtest, the end-of-run check that architecture-import reads held by the test.",
+ "change": "packages/envoy/cmd/dispatch/results_rules_e2e_test.go, holdBackgroundLeases: skips architecture-import in its loop, so the test takes only the other leases.",
+ "note": "At this head the cost test also checks at each build's end that every lease in rulesBackgroundLeases reads held (duty.LeaseHeld, results_rules_cost_e2e_test.go:293-297). If no process holds architecture-import then, the test can fail there as well as at the import-route record the control names. Read the failure's assertion before judging the control [INFERENCE: not run]."
+}

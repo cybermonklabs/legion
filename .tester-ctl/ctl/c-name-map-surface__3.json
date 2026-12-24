@@ -1,0 +1,9 @@
+{
+ "check": "c-name-map-surface",
+ "n": 3,
+ "control": "In a third copy, resolve the map in the results read alone: the stored state of the renamed job's row at the new head reads absent, and the test fails.",
+ "test": "TestResultsRulesResolveARenamedJobThroughTheMap",
+ "expect": "Subtest 'dispatch results --at the new head reads the renamed job's check a pass through the map, and the stored state moves to it with no new CI' fails in requireStoredAsRead: dispatch results reads pass ci-run:3201+3202 through the map, but the settler selects with a map that names no rename, so the stored state of c-test at the new head stays no_result/absent.",
+ "change": "packages/envoy/internal/dispatch/api/check_states_ci.go, checkStatesListenerCIAt (the legacy settler): ciSelectRecorded gets a copy of head.ciMap with Checks set to nil, so the settler resolves no name through the map while the results read and the gate still do.",
+ "note": "Rewritten against checkStatesListenerCIAt. At this head the legacy settler is checkStatesListenerCIAt; the event mode settles through checkStatesCIAt (cievents), which this patch leaves unchanged."
+}

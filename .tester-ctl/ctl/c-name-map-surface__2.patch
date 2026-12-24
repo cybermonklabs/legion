@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/dispatch/cichecks/select.go b/packages/envoy/internal/dispatch/cichecks/select.go
+index 2bdb5fffd8..ce66cae938 100644
+--- a/packages/envoy/internal/dispatch/cichecks/select.go
++++ b/packages/envoy/internal/dispatch/cichecks/select.go
+@@ -392,6 +392,10 @@ func (s *selection) throughMap(name string, own choice, mapped []string) Answer
+ 				continue
+ 			}
+ 			answer.Runs = append(answer.Runs, run)
++			if index > 0 {
++				// Only the first mapped name's run decides the verdict.
++				continue
++			}
+ 			switch cievidence.Conclusion(run.Conclusion).Class() {
+ 			case cievidence.ClassPass:
+ 			case cievidence.ClassFail:

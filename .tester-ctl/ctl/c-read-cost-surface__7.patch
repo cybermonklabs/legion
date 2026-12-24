@@ -1,0 +1,18 @@
+diff --git a/packages/envoy/internal/dispatch/api/results_ci.go b/packages/envoy/internal/dispatch/api/results_ci.go
+index ae9f50b39d..276b446e7c 100644
+--- a/packages/envoy/internal/dispatch/api/results_ci.go
++++ b/packages/envoy/internal/dispatch/api/results_ci.go
+@@ -487,6 +487,13 @@ func (s *server) readCIAtHeads(ctx context.Context, reader *comparisonReader, is
+ 			Map: ciMaps[refs.RepoKey(head.Repo)], Runs: read.runs, Suites: recorded.Suites,
+ 			OpenCurrent: len(pulls.open) > 0, RunsWhole: true, Repo: head.Repo, Place: ciHeadPlace(head),
+ 		}, asked)
++		// The defect: at a head the listener holds no record of, every check reads unread,
++		// also one whose runs decide it without a suite's facts.
++		if recordErr == nil && !recorded.Found {
++			for name, answer := range answers {
++				answers[name] = cichecks.Answer{Case: cichecks.CaseReadFailed, Detail: answer.Detail}
++			}
++		}
+ 		if note := ciRecordNote(head, pulls.numbers, s.deps.CIRecords == nil, recorded, recordErr); note != "" {
+ 			for name, answer := range answers {
+ 				if answer.Case == cichecks.CaseReadFailed {

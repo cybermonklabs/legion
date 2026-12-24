@@ -1,0 +1,8 @@
+{
+ "check": "c-ambiguous-surface",
+ "n": 12,
+ "control": "In another, have the reconcile list only where the record holds no suite of the head: the half-recorded row stays unread after the pass instead of deciding, and the test fails.",
+ "test": "TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous",
+ "expect": "Subtest 'dispatch results reads the half-recorded head's pass from the named workflow once the reconcile listed the missing suite' fails: the record holds the facts of the other.yaml suite, so the reconcile's whole read lists no workflow run, the named.yaml suite stays missing, and the row still reads unread/read_failed where requireCI wants pass from ci-run:149700003902. The unknown-suite row (38) also gets no listing: its detail lacks 'did not give' and its listing count is 0, not 1.",
+ "change": "packages/envoy/internal/dispatch/cireconcile/heads.go, Reconciler.readWorkflowRuns: after the existing lacking test, a second loop keeps lacking only where the record holds none of the GitHub Actions suites of the runs GitHub answered, so the reconcile lists only where the record holds no suite of the head."
+}

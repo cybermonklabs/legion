@@ -1,0 +1,9 @@
+{
+ "check": "c-attempts-surface",
+ "n": 2,
+ "control": "In another copy, publish an envelope for the fold: the subscriber receives one more envelope than from the base's listener, and the test fails.",
+ "test": "TestResultsRulesRecordEachWorkflowRunAttempt",
+ "expect": "Subtest 'a subscriber of notifications.github.acme.widgets.> receives the same envelopes from the head's listener as from the base's listener for the same deliveries' fails (slices.Equal(fromHead, fromBase) is false): the head's listener publishes one workflow envelope for each workflow_run delivery it folded (the pull-request-listed runs of #91), which the base's listener does not publish.",
+ "change": "packages/envoy/internal/webhook/github.go, GitHubHandler: right after items := contracts.GithubEnvelopes(input, trigger), where the fold recorded a suite event (recordedEvents > 0), the delivery's contracts.GithubEnvelope is appended to the items published.",
+ "note": "Placed by hand: patch -F3 put the old hunk before items is declared, which would not compile. It now sits right after items := contracts.GithubEnvelopes(...), where the old patch stood relative to the published items."
+}

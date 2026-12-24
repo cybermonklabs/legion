@@ -1,0 +1,17 @@
+diff --git a/packages/envoy/internal/dispatch/cichecks/select.go b/packages/envoy/internal/dispatch/cichecks/select.go
+index 2bdb5fffd8..2d3e51ca2a 100644
+--- a/packages/envoy/internal/dispatch/cichecks/select.go
++++ b/packages/envoy/internal/dispatch/cichecks/select.go
+@@ -158,11 +158,7 @@ func (s *selection) choose(name string) choice {
+ 	}
+ 	var kept, others []Run
+ 	for _, run := range s.runs[name] {
+-		if run.AppID == app {
+-			kept = append(kept, run)
+-		} else {
+-			others = append(others, run)
+-		}
++		kept = append(kept, run)
+ 	}
+ 	if len(kept) == 0 {
+ 		return choice{answer: Answer{Case: CaseAbsent, Detail: s.noRunDetail(name, app, others)}, app: app, others: others}

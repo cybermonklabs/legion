@@ -1,0 +1,9 @@
+{
+ "check": "c-read-cost-surface",
+ "n": 4,
+ "control": "In a fourth, list in the settler where the record lacks a suite: the fake records a request during the settle, and the test fails.",
+ "test": "TestResultsRulesCostNoRequestAndOneStatement",
+ "expect": "Subtest \"no settle, of the fifth head before the pass and after it or of any other head, makes a GitHub request\" fails for step \"the listener's webhooks and the settles they cause\": the settle of the fifth head, whose record lacks the named suite (the selection's answer has Missing), sends GET /repos/<rulesRepo>/actions/runs?head_sha=<fifth commit>, and a token mint if the token is not cached.",
+ "change": "packages/envoy/internal/dispatch/api/check_states_ci.go, checkStatesListenerCIAt (the legacy settler): where any asked name's selection answer has Missing suites, it mints the repository token and calls HeadWorkflowRuns for the head (one page), its answer discarded, through a *githubapp.Client that the patch adds to checkStateHead (github) and to checkStatesSettler in packages/envoy/internal/dispatch/api/check_states.go (set from deps.GitHub in newCheckStatesSettler and passed in compute).",
+ "note": "Rewritten: the settler holds no GitHub client at this head, so the patch adds one (check_states.go and check_states_ci.go). At this head the legacy settler is checkStatesListenerCIAt; the event mode settles through checkStatesCIAt (cievents), which this patch leaves unchanged."
+}

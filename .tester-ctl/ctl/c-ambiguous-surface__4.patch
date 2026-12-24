@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cichecks/select.go b/packages/envoy/internal/dispatch/cichecks/select.go
+index 2bdb5fffd8..3db4fd167f 100644
+--- a/packages/envoy/internal/dispatch/cichecks/select.go
++++ b/packages/envoy/internal/dispatch/cichecks/select.go
+@@ -244,6 +244,8 @@ func (s *selection) decide(name string, counted []Run) Answer {
+ 	}
+ 	slices.SortFunc(ran, byID)
+ 	counting := withoutSkipped(ran)
++	// Planted (c-ambiguous-surface control 4): no wait: a run that has not completed counts for nothing.
++	counting = slices.DeleteFunc(counting, func(run Run) bool { return !completed(run) })
+ 	switch {
+ 	case len(counting) == 0:
+ 		return decided(ran[len(ran)-1])

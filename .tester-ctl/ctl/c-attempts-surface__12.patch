@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/dispatch/api/check_states_ci.go b/packages/envoy/internal/dispatch/api/check_states_ci.go
+index 151987a6d3..b9e982eec4 100644
+--- a/packages/envoy/internal/dispatch/api/check_states_ci.go
++++ b/packages/envoy/internal/dispatch/api/check_states_ci.go
+@@ -191,7 +191,9 @@ func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, he
+ 	}
+ 	recorded := ciRecordedHeadOf(reads)
+ 	names := read.names()
+-	selected, byID := ciSelectRecorded(recorded, head.ciMap, names, read.current, read.at)
++	// Planted (c-attempts-surface control 12): the settler tells the selection the head is no open pull
++	// request's current head, so a lone suite whose runs concluded alike decides with its event unknown.
++	selected, byID := ciSelectRecorded(recorded, head.ciMap, names, false, read.at)
+ 	needsRead := !recorded.RunsWhole || slices.ContainsFunc(names, func(name string) bool { return len(selected[name].Missing) > 0 })
+ 
+ 	var whole ciWholeReads

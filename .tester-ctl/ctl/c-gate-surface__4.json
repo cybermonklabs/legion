@@ -1,0 +1,11 @@
+{
+ "check": "c-gate-surface",
+ "n": 4,
+ "control": "In another, read a record gap as read_failed in the gate's read at a head: the issue whose checks name no branches leaves the lower pull request that conflicts not judged, and the test fails.",
+ "test": "TestMergeBotResultsReadsRuntime",
+ "expect": "assertion lower-conflicting-free fails: at ACME-1's read at a head, #3's suite-facts gap and #4's overflow read read_failed, the gate takes the results as not read, and the lower conflicting pull requests #7 and #8 are not judged free. All assertions before it (listings, #1, #2, #11) still hold.",
+ "change": "packages/envoy/internal/dispatch/api/results_ci.go, readCIRecordsAt (the legacy gate read): where the read names a commit, at.undecided is set to ciCaseReadFailed in place of ciCaseRecordUndecided, so a record gap there reads read_failed.",
+ "control_v49": "In another, read a record gap as read_failed in the gate's read at a head: the issue whose checks name no branches and the issue with a check naming branches each leave their lower pull request that conflicts not judged, and the test fails.",
+ "expect_v49": "At the final head: the gate's read at a head fails the lower-conflicting-free row for both ACME-1 and ACME-2 (the assertion names of the final head's test to be read then).",
+ "note": "At this head the gate reads only at the named commit (ciGate.skips; main's #11296 removed the gate's ordinary read), so reader.at != noCommitNamed holds at every gate read that reads a head, and the patch covers both issues' gate reads, as v53's sentence (control_v49) names. Legacy mode only: the event subtest's gate reads through readCIRecordAt, which this patch leaves unchanged, so only the legacy part of TestMergeBotResultsReadsRuntime can fail."
+}

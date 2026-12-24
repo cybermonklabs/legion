@@ -1,0 +1,22 @@
+diff --git a/packages/envoy/internal/dispatch/api/results_ci.go b/packages/envoy/internal/dispatch/api/results_ci.go
+index ae9f50b39d..87547830c0 100644
+--- a/packages/envoy/internal/dispatch/api/results_ci.go
++++ b/packages/envoy/internal/dispatch/api/results_ci.go
+@@ -487,6 +487,17 @@ func (s *server) readCIAtHeads(ctx context.Context, reader *comparisonReader, is
+ 			Map: ciMaps[refs.RepoKey(head.Repo)], Runs: read.runs, Suites: recorded.Suites,
+ 			OpenCurrent: len(pulls.open) > 0, RunsWhole: true, Repo: head.Repo, Place: ciHeadPlace(head),
+ 		}, asked)
++		// The defect: where the record lacks a suite a name needs, the results read lists the
++		// head's workflow runs itself.
++		for _, answer := range answers {
++			if len(answer.Missing) == 0 {
++				continue
++			}
++			if token, tokenErr := s.deps.GitHub.RepositoryToken(ctx, owner, repo); tokenErr == nil {
++				_, _ = s.deps.GitHub.HeadWorkflowRuns(ctx, token, owner, repo, head.HeadSHA, 1, nil)
++			}
++			break
++		}
+ 		if note := ciRecordNote(head, pulls.numbers, s.deps.CIRecords == nil, recorded, recordErr); note != "" {
+ 			for name, answer := range answers {
+ 				if answer.Case == cichecks.CaseReadFailed {

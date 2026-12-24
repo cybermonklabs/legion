@@ -1,0 +1,8 @@
+{
+ "check": "c-ambiguous-surface",
+ "n": 11,
+ "control": "In another, decide the two-suite head with no recorded delivery by the run of the highest id in place of unread: the LINUX-3358 row with the entry and without deliveries passes from check run 149587544943 before the reconcile's listing, and the test fails.",
+ "test": "TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous",
+ "expect": "Subtest 'dispatch results reads unread LINUX-3358's check at a pull request whose deliveries no listener recorded, and lists no workflow run' fails: both suites of unit-tests-2 / test lack facts, so the run of the highest id decides and the row reads pass from ci-run:149587544943 where requireCI wants unread/read_failed with no result. The withheld INFRA-6274 row (reads no_result/skipped) and the listing-error row (reads pass) fail too, and no settle asks the listing-error head for a whole read, so the reconcile subtest's wait for it fails.",
+ "change": "packages/envoy/internal/dispatch/cichecks/select.go, selection.choose: where unknownNeeded names a suite and the name's runs stand in two or more suites none of whose facts the record holds, returns decided(kept[len(kept)-1]) in place of the read_failed answer."
+}

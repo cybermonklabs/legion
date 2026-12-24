@@ -1,0 +1,8 @@
+{
+ "check": "c-name-map-surface",
+ "n": 2,
+ "control": "In another copy, pass a split check on its first mapped name alone: the row where one mapped run failed reads a pass, and the test fails.",
+ "test": "TestResultsRulesResolveARenamedJobThroughTheMap",
+ "expect": "Subtest 'dispatch results --at the new head reads the check a fail once a re-run of one mapped job fails, as the stored state does' fails: go / unit 3201 passed and go / race's re-run 3203 failed, but only the first mapped name's run decides the verdict, so the check reads pass (ci-run:3201+3203) where requireCI wants fail. The earlier rows (pass ci-run:3201+3202, the absent rows) still read as they want.",
+ "change": "packages/envoy/internal/dispatch/cichecks/select.go, selection.throughMap: still collects each mapped name's concluded run but skips the conclusion test for every mapped name after the first (index > 0), so a fail of go / race no longer fails the check."
+}

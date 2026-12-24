@@ -1,0 +1,7 @@
+{
+ "check": "c-ambiguous-surface",
+ "n": 30,
+ "test": "TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous",
+ "control": "In another, rank them by run id alone, copies included: the older-suite row reads the older suite's outcome, and the test fails.",
+ "change": "packages/envoy/internal/dispatch/cichecks/select.go, selection.decide: rule 5 returns byLatest, the outcome of the suite of the latest non-skipped run, copies included, alone."
+}

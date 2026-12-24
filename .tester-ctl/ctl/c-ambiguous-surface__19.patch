@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cichecks/select.go b/packages/envoy/internal/dispatch/cichecks/select.go
+index 2bdb5fffd8..2c3672a2d0 100644
+--- a/packages/envoy/internal/dispatch/cichecks/select.go
++++ b/packages/envoy/internal/dispatch/cichecks/select.go
+@@ -261,7 +261,7 @@ func (s *selection) decide(name string, counted []Run) Answer {
+ 	switch {
+ 	case len(pending) > 0:
+ 		return Answer{Case: CaseNotCompleted, Detail: s.pendingDetail(name, pending)}
+-	case len(files) > 1:
++	case len(files) > 1 && !concludedAlike(counting):
+ 		return Answer{Case: CaseAmbiguous, Detail: s.filesDetail(name, counting, len(files))}
+ 	}
+ 	if latest := counting[len(counting)-1]; latest.AppID != GitHubActionsAppID {

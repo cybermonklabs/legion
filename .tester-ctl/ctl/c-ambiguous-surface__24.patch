@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/internal/dispatch/cichecks/select.go b/packages/envoy/internal/dispatch/cichecks/select.go
+index 2bdb5fffd8..156411766d 100644
+--- a/packages/envoy/internal/dispatch/cichecks/select.go
++++ b/packages/envoy/internal/dispatch/cichecks/select.go
+@@ -264,9 +264,8 @@ func (s *selection) decide(name string, counted []Run) Answer {
+ 	case len(files) > 1:
+ 		return Answer{Case: CaseAmbiguous, Detail: s.filesDetail(name, counting, len(files))}
+ 	}
+-	if latest := counting[len(counting)-1]; latest.AppID != GitHubActionsAppID {
+-		return decided(latest)
+-	}
++	// Planted (c-ambiguous-surface control 24): a suite of another App takes rule 5 and the attempt
++	// rules too, as a suite of GitHub Actions does.
+ 	newest := slices.MaxFunc(counting, func(a, b Run) int { return cmp.Compare(a.SuiteID, b.SuiteID) })
+ 	latest := slices.MaxFunc(withoutSkipped(counted), byID)
+ 	byLatest := s.suiteOutcome(name, bySuite[latest.SuiteID])

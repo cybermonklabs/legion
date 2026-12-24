@@ -1,0 +1,9 @@
+{
+ "check": "c-attempts-surface",
+ "n": 8,
+ "control": "In an eighth, start each new record without the whole mark: that head's stored state reads unread, and the fake records a whole read of it, and the test fails.",
+ "test": "TestResultsRulesRecordEachWorkflowRunAttempt",
+ "expect": "Subtest 'the head's listener creates the first record of three heads, and the settler settles each from its record' fails: #95's c-build (and #92's) reads unread because its new record is not whole, and its whole-read request gets set (t.Errorf 'the whole-read request of #95 names ...'). The pass then reads #95 whole, so subtest 'the head whose first record the head's listener created was settled from it with no read of its check runs, check suites, statuses or workflow runs' fails: the fake served reads of #95's head.",
+ "change": "packages/envoy/internal/cistore/combine.go, Store.updateWith: the identity a write creates a new record from (writeBatch's last argument) no longer sets RunsWhole: true, so each new record starts without the whole mark.",
+ "note": "Rewritten: the creating write is now Store.updateWith (combine.go), and its line no longer has the old comment above it."
+}

@@ -1,0 +1,8 @@
+{
+ "check": "c-ambiguous-surface",
+ "n": 25,
+ "control": "In another, need a suite's facts only where counting runs stand in two or more suites: dispatch results passes the withheld INFRA-6274 row with the derived result ci-run:150523306409, and the test fails.",
+ "test": "TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous",
+ "expect": "Subtest 'dispatch results reads unread INFRA-6274's check at a pull request whose deliveries no listener recorded' fails: its one counting run (150523306409, the pass; 150523338205 is skipped) stands in one suite, so no facts are needed, its event is not known and it counts, and the row reads pass with derived result ci-run:150523306409 where requireCI wants unread/read_failed with no result.",
+ "change": "packages/envoy/internal/dispatch/cichecks/select.go, selection.unknownNeeded: returns nil unless the name's counting runs (withoutSkipped(kept)) stand in two or more suites, in place of the test of the open current head, the workflows entry and the suite's conclusions."
+}

@@ -1,0 +1,8 @@
+{
+ "check": "c-ambiguous-surface",
+ "n": 14,
+ "control": "In another, count every run whatever its event: the INFRA-6274 row passes from check run 150523306409, and the test fails.",
+ "test": "TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous",
+ "expect": "Subtest 'dispatch results gives INFRA-6274's check no result: the dispatched pass does not count and the pull request's run was skipped' fails: the workflow_dispatch suite's pass 150523306409 now counts beside the skipped pull_request run, so the row reads pass from ci-run:150523306409 where requireCI wants no_result/skipped with no result. The LINUX-3358 row without the entry (now two counted files: ambiguous) and the workflow_dispatch-alone row (now pass) fail too.",
+ "change": "packages/envoy/internal/dispatch/cichecks/select.go, selection.choose: the case that drops a run whose suite's event contracts.CountedWorkflowEvent does not count is removed, so every run counts whatever its event."
+}

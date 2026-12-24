@@ -1,0 +1,22 @@
+diff --git a/packages/envoy/internal/dispatch/api/results_ci.go b/packages/envoy/internal/dispatch/api/results_ci.go
+index ae9f50b39d..707f75c025 100644
+--- a/packages/envoy/internal/dispatch/api/results_ci.go
++++ b/packages/envoy/internal/dispatch/api/results_ci.go
+@@ -408,7 +408,16 @@ func (s *server) readCIRecordsAt(ctx context.Context, reader *comparisonReader,
+ 				at.answers[name] = cichecks.Answer{Case: cichecks.CaseReadFailed, Detail: note}
+ 			}
+ 		} else {
+-			at.answers, at.read.byID = ciSelectRecorded(recorded, ciMaps[refs.RepoKey(head.Repo)], asked, len(pulls.open) > 0, head)
++			ciMap := ciMaps[refs.RepoKey(head.Repo)]
++			apps := maps.Clone(ciMap.Apps)
++			if apps == nil {
++				apps = map[string]int64{}
++			}
++			for _, run := range recorded.Runs {
++				apps[run.Name] = run.AppID
++			}
++			ciMap.Apps = apps
++			at.answers, at.read.byID = ciSelectRecorded(recorded, ciMap, asked, len(pulls.open) > 0, head)
+ 		}
+ 		if at.undecided == ciCaseRecordUndecided {
+ 			s.logRecordCannotDecide(issueKey, head, pulls.numbers, at.answers, ciRecordGap(recorded, s.deps.CIRecords == nil, true))

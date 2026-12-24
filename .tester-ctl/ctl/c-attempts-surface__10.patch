@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/dispatch/api/check_states_ci.go b/packages/envoy/internal/dispatch/api/check_states_ci.go
+index 151987a6d3..1e2993e72d 100644
+--- a/packages/envoy/internal/dispatch/api/check_states_ci.go
++++ b/packages/envoy/internal/dispatch/api/check_states_ci.go
+@@ -199,8 +199,8 @@ func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, he
+ 		if pr.isFormer {
+ 			continue
+ 		}
+-		state, found := held[pr.number]
+-		settled := found && state.RunsWhole && state.HoldsEverySuite()
++		_, found := held[pr.number]
++		settled := found && !needsRead
+ 		row := checkStatePRRow{repo: pr.rowRepo, number: pr.number}
+ 		switch {
+ 		case settled && pr.wholeRead == head.sha:

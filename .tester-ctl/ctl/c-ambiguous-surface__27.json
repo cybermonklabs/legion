@@ -1,0 +1,8 @@
+{
+ "check": "c-ambiguous-surface",
+ "n": 27,
+ "test": "TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous",
+ "control": "In another, take runs that share a start, end and conclusion for copies wherever they number no more than the suite's recorded attempts: the three-attempt row of the two jobs passes, and the test fails.",
+ "expect": "the two-jobs three-attempt row passes where ambiguous is wanted",
+ "change": "packages/envoy/internal/dispatch/cichecks/select.go, withoutCopies: drops a group's later members wherever the group numbers no more than the suite's recorded attempts (alone = len(members) <= len(attempts))."
+}

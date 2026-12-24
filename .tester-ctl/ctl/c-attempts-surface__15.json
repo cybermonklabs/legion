@@ -1,0 +1,9 @@
+{
+ "check": "c-attempts-surface",
+ "n": 15,
+ "control": "In a fifteenth, let a read-only caller's read set the request: the column is set after the read-only read, before the writer's, and the test fails.",
+ "test": "TestResultsRulesRecordEachWorkflowRunAttempt",
+ "expect": "Subtest 'a read-only caller's read of the head whose record holds no run of a listed GitHub Actions suite, after its settles have finished, reads the check unread and leaves its whole-read request empty' fails: after the read-only read, #99's ci_read_whole_sha names its head (t.Errorf 'after the read-only read the whole-read request of #99 names ...').",
+ "change": "packages/envoy/internal/dispatch/api/results_ci.go, readCIAtHeads (the legacy results read): the reader.readOnly test is removed from the condition that skips the whole-read request, so a read-only caller's read sets it too.",
+ "note": "readCIAtHeads is now the legacy results read alone; the event mode reads through readCIRecordAt, which this patch leaves unchanged."
+}

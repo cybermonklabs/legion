@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/dispatch/cichecks/select.go b/packages/envoy/internal/dispatch/cichecks/select.go
+index 2bdb5fffd8..936273e14b 100644
+--- a/packages/envoy/internal/dispatch/cichecks/select.go
++++ b/packages/envoy/internal/dispatch/cichecks/select.go
+@@ -194,8 +194,7 @@ func (s *selection) choose(name string) choice {
+ 			dropped = append(dropped, run)
+ 		case named:
+ 			unknownWorkflow = append(unknownWorkflow, run)
+-		case known && !contracts.CountedWorkflowEvent(suite.Event):
+-			dropped = append(dropped, run)
++		// Planted (c-ambiguous-surface control 14): every run counts whatever its suite's event.
+ 		default:
+ 			counted = append(counted, run)
+ 		}

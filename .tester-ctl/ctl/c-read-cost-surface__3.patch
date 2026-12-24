@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/dispatch/cireconcile/heads.go b/packages/envoy/internal/dispatch/cireconcile/heads.go
+index 4efb5f1fa5..269febcc8e 100644
+--- a/packages/envoy/internal/dispatch/cireconcile/heads.go
++++ b/packages/envoy/internal/dispatch/cireconcile/heads.go
+@@ -254,7 +254,8 @@ func (r *Reconciler) recordWorkflowRuns(ctx context.Context, writer Writer, head
+ 			Attempt: run.RunAttempt, RunStartedAt: run.RunStartedAt,
+ 		})
+ 	}
+-	changed, err := writer.RecordWorkflowRuns(ctx, contracts.CIHead{Owner: head.owner, Repo: head.repo, Number: head.number, SHA: head.sha}, runs, suites)
++	// The defect: the listing is written nowhere, so no suite's facts reach the record.
++	changed, err := false, error(nil)
+ 	if err != nil {
+ 		r.Logger.Warn("ci reconcile did not record the workflow runs of a head",
+ 			"runs", len(runs), "repository", head.repository(),

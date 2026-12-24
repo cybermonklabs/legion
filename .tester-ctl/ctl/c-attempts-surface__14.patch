@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/api/results_ci.go b/packages/envoy/internal/dispatch/api/results_ci.go
+index ae9f50b39d..77c9309d8f 100644
+--- a/packages/envoy/internal/dispatch/api/results_ci.go
++++ b/packages/envoy/internal/dispatch/api/results_ci.go
+@@ -506,7 +506,7 @@ func (s *server) readCIAtHeads(ctx context.Context, reader *comparisonReader, is
+ 		}
+ 		wholeReads = append(wholeReads, delivery.CIWholeRead{Repo: open.RowRepo(), Number: open.Number, SHA: head.HeadSHA})
+ 	}
+-	if err := delivery.RequestCIWholeReads(ctx, s.deps.Store.Pool, wholeReads); err != nil {
++	if err := delivery.RequestCIWholeReads(ctx, s.deps.Store.Pool, nil); err != nil {
+ 		return nil, err
+ 	}
+ 	return atHeads, nil

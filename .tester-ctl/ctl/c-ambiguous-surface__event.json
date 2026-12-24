@@ -1,0 +1,8 @@
+{
+ "check": "c-ambiguous-surface",
+ "n": "event",
+ "control": "In the event mode, have cievents.SelectionInput drop each suite's workflow file: the twin's rows of the LINUX-3358 case read unread in place of a pass and of absent, and the twin fails.",
+ "test": "TestResultsRulesReadTwoRunsOfOneNameAsAmbiguousInEventMode",
+ "expect": "The LINUX-3358 rows under the workflows entry fail: subtest 'dispatch results reads LINUX-3358's check a pass from check run 149586833002 of the named workflow' and the row whose one run is of pull-request.yaml, which should read absent naming it. With no suite path, selection.choose sends every run of a name that has a workflows entry to unknownWorkflow, so the check reads unread (read_failed) in place of a pass and of absent.",
+ "change": "packages/envoy/internal/dispatch/cievents/selection.go, SelectionInput: each GitHub Actions suite's facts are built without its workflow file (the Path field of cichecks.Suite is no longer set from suite.Workflow.Path), so in the event mode no run is of a named workflow file."
+}

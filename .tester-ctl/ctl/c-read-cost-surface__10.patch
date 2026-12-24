@@ -1,0 +1,31 @@
+diff --git a/packages/envoy/internal/dispatch/delivery/ci_read_whole.go b/packages/envoy/internal/dispatch/delivery/ci_read_whole.go
+index 4de7b08f37..b26de57cb7 100644
+--- a/packages/envoy/internal/dispatch/delivery/ci_read_whole.go
++++ b/packages/envoy/internal/dispatch/delivery/ci_read_whole.go
+@@ -22,17 +22,15 @@ func RequestCIWholeReads(ctx context.Context, q dbWriter, reads []CIWholeRead) e
+ 	if len(reads) == 0 {
+ 		return nil
+ 	}
+-	repos, numbers, shas := make([]string, len(reads)), make([]int64, len(reads)), make([]string, len(reads))
+-	for i, read := range reads {
+-		repos[i], numbers[i], shas[i] = read.Repo, int64(read.Number), read.SHA
+-	}
+-	if _, err := q.Exec(ctx, `
+-		update pull_request_heads h set ci_read_whole_sha = v.sha
+-		from unnest($1::text[], $2::bigint[], $3::text[]) as v(repo, number, sha)
+-		where lower(h.repo) = lower(v.repo) and h.number = v.number and h.state = 'open' and h.head_sha = v.sha
+-		  and h.ci_read_whole_sha is distinct from v.sha
+-		  and `+HeadWinsItsSpellings, repos, numbers, shas); err != nil {
+-		return fmt.Errorf("ask a whole CI read of %s#%d at %s and %d more: %w", reads[0].Repo, reads[0].Number, reads[0].SHA, len(reads)-1, err)
++	// The defect: the set sends one statement for each head, in place of one for every head.
++	for _, read := range reads {
++		if _, err := q.Exec(ctx, `
++			update pull_request_heads h set ci_read_whole_sha = $3
++			where lower(h.repo) = lower($1) and h.number = $2 and h.state = 'open' and h.head_sha = $3
++			  and h.ci_read_whole_sha is distinct from $3
++			  and `+HeadWinsItsSpellings, read.Repo, read.Number, read.SHA); err != nil {
++			return fmt.Errorf("ask a whole CI read of %s#%d at %s: %w", read.Repo, read.Number, read.SHA, err)
++		}
+ 	}
+ 	return nil
+ }

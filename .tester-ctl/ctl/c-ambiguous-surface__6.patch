@@ -1,0 +1,28 @@
+diff --git a/packages/envoy/internal/dispatch/cichecks/select.go b/packages/envoy/internal/dispatch/cichecks/select.go
+index 2bdb5fffd8..59cb8e3d96 100644
+--- a/packages/envoy/internal/dispatch/cichecks/select.go
++++ b/packages/envoy/internal/dispatch/cichecks/select.go
+@@ -330,6 +330,23 @@ func (s *selection) suiteOutcome(name string, ran []Run) Answer {
+ 			newest, newestAttempt = run, numbers[index]
+ 		}
+ 	}
++	// Planted (c-ambiguous-surface control 6): a newest attempt that holds a run of each job is the suite's runs,
++	// whatever earlier attempts hold.
++	if !unplaced && twoJobs {
++		jobs, top := 0, 0
++		for number, count := range held {
++			jobs, top = max(jobs, count), max(top, number)
++		}
++		var last []Run
++		for index, run := range ran {
++			if numbers[index] == top {
++				last = append(last, run)
++			}
++		}
++		if runs := withoutSkipped(last); held[top] == jobs && len(runs) > 0 && concludedAlike(runs) {
++			return decided(runs[len(runs)-1])
++		}
++	}
+ 	if !unplaced && !twoJobs {
+ 		return decided(newest)
+ 	}

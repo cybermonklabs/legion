@@ -1,0 +1,17 @@
+diff --git a/packages/envoy/internal/dispatch/api/check_states_ci.go b/packages/envoy/internal/dispatch/api/check_states_ci.go
+index 151987a6d3..7c171583f4 100644
+--- a/packages/envoy/internal/dispatch/api/check_states_ci.go
++++ b/packages/envoy/internal/dispatch/api/check_states_ci.go
+@@ -191,7 +191,11 @@ func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, he
+ 	}
+ 	recorded := ciRecordedHeadOf(reads)
+ 	names := read.names()
+-	selected, byID := ciSelectRecorded(recorded, head.ciMap, names, read.current, read.at)
++	// Planted (c-name-map-surface control 3): the settler resolves no name through the map; only the
++	// results read does.
++	settlerMap := head.ciMap
++	settlerMap.Checks = nil
++	selected, byID := ciSelectRecorded(recorded, settlerMap, names, read.current, read.at)
+ 	needsRead := !recorded.RunsWhole || slices.ContainsFunc(names, func(name string) bool { return len(selected[name].Missing) > 0 })
+ 
+ 	var whole ciWholeReads

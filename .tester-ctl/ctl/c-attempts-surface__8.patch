@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/cistore/combine.go b/packages/envoy/internal/cistore/combine.go
+index 4fcf008844..bb7b9ff0f3 100644
+--- a/packages/envoy/internal/cistore/combine.go
++++ b/packages/envoy/internal/cistore/combine.go
+@@ -71,7 +71,8 @@ func (s *Store) updateWith(ctx context.Context, owner, repo, number, sha string,
+ 			return false, err
+ 		}
+ 	}
+-	changed, created, err := s.writeBatch(ctx, key, c, own, State{Owner: owner, Repo: repo, Number: number, SHA: sha, RunsWhole: true})
++	// Planted (c-attempts-surface control 8): a record this write creates starts without the whole mark.
++	changed, created, err := s.writeBatch(ctx, key, c, own, State{Owner: owner, Repo: repo, Number: number, SHA: sha})
+ 	if created {
+ 		s.takePendingJobs(ctx, owner, repo, number, sha)
+ 	}

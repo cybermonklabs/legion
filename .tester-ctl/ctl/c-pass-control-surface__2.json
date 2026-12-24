@@ -1,0 +1,8 @@
+{
+ "check": "c-pass-control-surface",
+ "n": 2,
+ "control": "In another copy, remove the refusal: every row of a pass with no control fails.",
+ "test": "TestResultsRulesRefuseAPassWithNoNegativeControl",
+ "expect": "Every subtest '<route> refuses a pass of the <when> check whose negative_control is ... with 400 NEGATIVE_CONTROL_REQUIRED' (all four whens, both versions and both dry runs), each '<route> on a closed issue refuses a pass of the after_merge|default_branch check ...', and each 'dispatch result --verdict pass ... is refused NEGATIVE_CONTROL_REQUIRED' fails: the pass is recorded (201) or the dry run answers 200.",
+ "change": "packages/envoy/internal/dispatch/api/results.go, refuseMissingNegativeControl: returns nil always (its if block is removed), so neither the dry run nor the record refuses a pass with no negative_control."
+}

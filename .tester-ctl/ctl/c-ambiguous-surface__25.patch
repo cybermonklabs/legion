@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/internal/dispatch/cichecks/select.go b/packages/envoy/internal/dispatch/cichecks/select.go
+index 2bdb5fffd8..c53489cc84 100644
+--- a/packages/envoy/internal/dispatch/cichecks/select.go
++++ b/packages/envoy/internal/dispatch/cichecks/select.go
+@@ -219,8 +219,9 @@ func (s *selection) unknownNeeded(name string, kept []Run) []int64 {
+ 			}
+ 		}
+ 	}
+-	_, named := s.head.Map.Workflows[name]
+-	if !s.head.OpenCurrent && !named && len(suites) == 1 && concludedAlike(withoutSkipped(kept)) {
++	// Planted (c-ambiguous-surface control 25): a suite's facts are needed only where counting runs of
++	// the name stand in two or more suites.
++	if len(suitesOf(withoutSkipped(kept))) < 2 {
+ 		return nil
+ 	}
+ 	var unknown []int64

@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/internal/dispatch/api/results_ci.go b/packages/envoy/internal/dispatch/api/results_ci.go
+index ae9f50b39d..aaa1bfbdb9 100644
+--- a/packages/envoy/internal/dispatch/api/results_ci.go
++++ b/packages/envoy/internal/dispatch/api/results_ci.go
+@@ -398,6 +398,11 @@ func (s *server) readCIRecordsAt(ctx context.Context, reader *comparisonReader,
+ 			gate.noteRecords(owner, repo, pulls.numbers, head.HeadSHA)
+ 			recorded, recordErr = readCIRecordedHead(ctx, s.deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)
+ 		}
++		if reader.at != noCommitNamed {
++			if listed := s.readCIRuns(ctx, head, ciMaps[refs.RepoKey(head.Repo)].RunNames(asked)); listed.err == nil {
++				recorded.Runs, recorded.RunsWhole = listed.runs, true
++			}
++		}
+ 		at.undecided = ciCaseRecordUndecided
+ 		if note := ciRecordNote(head, pulls.numbers, s.deps.CIRecords == nil, recorded, recordErr); note != "" {
+ 			if recordErr != nil {

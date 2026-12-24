@@ -1,0 +1,8 @@
+{
+ "check": "c-read-cost-surface",
+ "n": 11,
+ "test": "TestResultsRulesCostNoRequestAndOneStatement",
+ "control": "In an eleventh, read the issue's repository with a statement of its own on a read at a commit: the read at a commit makes the base's plus 1 for the issue with no check CI proves, which holds no check that names ci_repo, and the test fails.",
+ "expect": "the at-a-commit db_calls row for the issue with no check CI proves: head = base + 1, want at most the base's",
+ "change": "packages/envoy/internal/dispatch/api/results.go, readIssueChecks: newComparisonReader gets the repository from the Verification document's read only where no commit is named, so a read at a commit resolves the repository with a statement of its own (repositoryOf)."
+}

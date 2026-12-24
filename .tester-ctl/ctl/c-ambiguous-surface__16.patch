@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/dispatch/cichecks/select.go b/packages/envoy/internal/dispatch/cichecks/select.go
+index 2bdb5fffd8..149887d98a 100644
+--- a/packages/envoy/internal/dispatch/cichecks/select.go
++++ b/packages/envoy/internal/dispatch/cichecks/select.go
+@@ -256,7 +256,9 @@ func (s *selection) decide(name string, counted []Run) Answer {
+ 		if !completed(run) {
+ 			pending = append(pending, run)
+ 		}
+-		files[s.fileOf(run)] = true
++		// Planted (c-ambiguous-surface control 16): each suite counts as a file of its own, so two suites of
++		// one workflow file read as ambiguous.
++		files[s.fileOf(run)+" "+strconv.FormatInt(run.SuiteID, 10)] = true
+ 	}
+ 	switch {
+ 	case len(pending) > 0:
