@@ -453,9 +453,11 @@ func blockKindAt(kind string) string {
 //
 // who is the person or session the read acts for, which decides which nodes it answers at all:
 // an edge whose other end is reserved for its author is absent for every other reader, and so
-// is one at a block that is (visibility.go). Each edge carries what its excerpt was cut from
-// (Edge.Source): the string the node's loader scanned where the read cut the excerpt from it, and
-// a document block's text_sha256 where the excerpt is the block's stored one.
+// is one at a block that is (visibility.go), and so is an edge whose other end who's viewer may
+// not read (nodeKind.access), as an edge to an address no node holds is. Each edge carries what
+// its excerpt was cut from (Edge.Source): the string the node's loader scanned where the read cut
+// the excerpt from it, and a document block's text_sha256 where the excerpt is the block's stored
+// one.
 func Edges(ctx context.Context, q BatchQueryer, who model.Actor, query Query) ([]Edge, error) {
 	resolved, err := resolveEdges(ctx, q, who, query)
 	if err != nil {
@@ -892,8 +894,8 @@ func ExcerptedNodes(ctx context.Context, q store.Queryer, who model.Actor, targe
 //
 // Project is the key of the project the target's node belongs to (model.GraphNode.Project), and
 // on a Gone entry its post's; "" for a node of no project, such as a file of an agent's
-// conversation. TargetNames applies the node rule alone: whether the reader may see that project
-// is the project rule's (access), which a caller that answers across projects asks of it.
+// conversation. TargetNames answers no node who's viewer may not read (nodeKind.access): such a
+// target answers as an address no node holds.
 type TargetName struct {
 	Name         string
 	Gone         bool
@@ -986,8 +988,8 @@ type TargetNode struct {
 // kind is read in one statement whatever the number of targets, so a batch costs a statement per
 // kind, not per target.
 //
-// It applies the node rule alone: whether who may see the project a node belongs to is the
-// project rule's (access), which a caller that reads across projects asks beside it.
+// It answers no node who's viewer may not read (nodeKind.access): such a target answers as an
+// address no node holds.
 func TargetNodes(ctx context.Context, q store.Queryer, who model.Actor, targets []Target, origins text.Origins) (map[Target]TargetNode, error) {
 	nodes, err := resolveTargets(ctx, q, who, false, targets)
 	if err != nil {
