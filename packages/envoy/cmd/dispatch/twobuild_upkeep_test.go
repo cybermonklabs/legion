@@ -252,6 +252,9 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 
 func TestADeadMarkOfTheHeadStaysFailedAfterARollback(t *testing.T) {
 	b := newTwoBuilds(t)
+	if _, current := twoBuildCurrentSource(t); b.build.commit == current {
+		t.Skip("this lane uses the head as both builds; the case needs the release before's queue protocol")
+	}
 	db := b.database
 	holdHeadUpkeepRecount(t, db)
 	const seededOwner = "dead-mark-seed"
@@ -262,6 +265,7 @@ func TestADeadMarkOfTheHeadStaysFailedAfterARollback(t *testing.T) {
 	}
 	seededItems := requireUpkeepItemsMatchSource(t, db, releaseBeforeShape)
 	env, calls := upkeepModel(t, rejectedUpkeepText)
+	env[blockIndexWakeSetting] = "1"
 	head := b.startCurrent(t, env)
 	prepareUpkeepProject(t, db, head)
 	issue := createUpkeepIssue(t, head, rejectedUpkeepText)
@@ -270,6 +274,7 @@ func TestADeadMarkOfTheHeadStaysFailedAfterARollback(t *testing.T) {
 		t.Fatal("the head's terminal failure was not mirrored to the old queue")
 	}
 	waitForNoOwnerOwedWindows(t, db)
+	waitForLiveQueueStored(t, db)
 	waitForNoUpkeepMarks(t, db)
 	assertUpkeepRoutes(t, db, upkeepCoverageSource(t), head)
 	headItems := requireUpkeepItemsMatchSource(t, db, headShape)
@@ -392,6 +397,9 @@ func TestAWindowTheReleaseBeforeStoredKeepsItsWriteTime(t *testing.T) {
 	upkeepRequire(t, json.Unmarshal(older.call(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
 		`{"body":"The earlier build indexes this window and stores it under model A."}`, http.StatusCreated), &comment))
 	owner := "comment/" + comment.ID
+	stop(t, older)
+	upkeepExec(t, db, `delete from duty_passes where lease = $1 or starts_with(lease, $1 || '/')`, docs.BlockIndexLease)
+	older = b.startPrevious(t, env)
 	waitForBlockIndex(t, db, "the earlier block index to write the window", `select exists(select from embeddings where kind='comment_block' and split_part(id,'#',1)=$1)`, owner)
 	var window string
 	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select id from embeddings where kind='comment_block' and split_part(id,'#',1)=$1`, owner).Scan(&window))
@@ -758,11 +766,25 @@ func waitForNoUpkeepMarks(t *testing.T, db *store.Store) {
 
 func waitForNoOwnerOwedWindows(t *testing.T, db *store.Store) {
 	t.Helper()
-	upkeepWaitFor(t, db, "the head's block index to owe no owner blocks or windows", `select
+	waitForBlockIndex(t, db, "the head's block index to owe no owner blocks or windows", `select
 		not exists (select from document_block_versions where version is null or windows_owed_at is not null)
 		and not exists (select from comment_block_state where owed_at is not null or windows_owed_at is not null)
 		and not exists (select from message_block_state where owed_at is not null or windows_owed_at is not null)
 		and not exists (select from ask_block_state where owed_at is not null or windows_owed_at is not null)`)
+}
+
+func waitForLiveQueueStored(t *testing.T, db *store.Store) {
+	t.Helper()
+	testwait.Eventually(t, "the head's embedder to store every item that is not dead", func() bool {
+		if upkeepSQLBool(t, db, `select not exists (select from embedding_queue where not dead)`) {
+			return true
+		}
+		upkeepExec(t, db, `with due as (
+			update embedding_queue set next_attempt_at=now() where not dead and next_attempt_at>now()
+			returning 1
+		) select pg_notify('dispatch_embeddings','') from due limit 1`)
+		return false
+	})
 }
 
 func requireQueueAgreesWithOldShape(t *testing.T, db *store.Store) {
