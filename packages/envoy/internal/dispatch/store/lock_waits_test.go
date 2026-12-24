@@ -601,17 +601,17 @@ func TestConnectionsAcrossARoleDefaultChangeEachLiftTheirOwnDefault(t *testing.T
 // column it returns changed type, the server answers each run of it SQLSTATE 0A000 (cached plan
 // must not change result type). Those two subtests run such a lock wait, of a statement that reads
 // a row's varchar column, change that column to text from another session, and then send the same
-// text bare. On a pool of PoolConfig's with one connection, the first bare read may answer 0A000,
-// and the next bare read and the next lock wait answer the row. On a connection of Connect's, a
-// bare read that answers 0A000 leaves the connection closed. Without the hook, every later
-// statement of that text on the connection answers 0A000. The last three see a statement of another
-// text whose plan changed answer 0A000 as pgx answers it and leave the connection open, so its
-// caller goes on: on a connection of Connect's that prepared a lock wait under its lift, a read of
-// another table whose column changed type answers 0A000, and the connection stays open and answers
-// the next read. So it does when that read is bare, when it runs in a batch between the save and
-// the restore of a bound, texts the lock wait prepared under its lift, and when it runs outside
-// pgx's queries and batches, as a statement prepared and run through the PgConn, which the
-// registry's tracer does not see.
+// text bare. On a pool of PoolConfig's with one connection, the first bare read answers 0A000, and
+// the next bare read and the next lock wait answer the row. On a connection of Connect's, the bare
+// read answers 0A000 and leaves the connection closed. Without the hook, every later statement of
+// that text on the connection answers 0A000. The last three see a statement of another text whose
+// plan changed answer 0A000 as pgx answers it and leave the connection open, so its caller goes on:
+// on a connection of Connect's that prepared a lock wait under its lift, a read of another table
+// whose column changed type answers 0A000, and the connection stays open and answers the next read.
+// So it does when that read is bare, when it runs in a batch between the save and the restore of a
+// bound, texts the lock wait prepared under its lift, and when it runs outside pgx's queries and
+// batches, as a statement prepared and run through the PgConn, which the registry's tracer does not
+// see.
 func TestAStatementALockWaitPreparedFailsOnceOnAConnectionAfterItsResultTypeChanges(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -668,8 +668,8 @@ func TestAStatementALockWaitPreparedFailsOnceOnAConnectionAfterItsResultTypeChan
 			t.Fatalf("the lock wait before the change answered %v, want nil", err)
 		}
 		change()
-		if _, err := read(t, pool, lockSQL); err != nil && !cachedPlanChanged(err) {
-			t.Fatalf("the first bare read after the change answered %v, want nil or SQLSTATE 0A000", err)
+		if _, err := read(t, pool, lockSQL); !cachedPlanChanged(err) {
+			t.Fatalf("the first bare read after the change answered %v, want SQLSTATE 0A000", err)
 		}
 		if name, err := read(t, pool, lockSQL); err != nil || name != "one" {
 			t.Fatalf("the second bare read after the change answered %q, %v, want %q, nil: a statement a lock wait prepared fails one statement on its connection", name, err, "one")
@@ -689,13 +689,11 @@ func TestAStatementALockWaitPreparedFailsOnceOnAConnectionAfterItsResultTypeChan
 			t.Fatalf("the lock wait before the change answered %v, want nil", err)
 		}
 		change()
-		if _, err := read(t, conn, lockSQL); err != nil {
-			if !cachedPlanChanged(err) {
-				t.Fatalf("the bare read after the change answered %v, want nil or SQLSTATE 0A000", err)
-			}
-			if !conn.IsClosed() {
-				t.Fatal("the bare read answered SQLSTATE 0A000 and left its connection open, where every later statement of that text answers 0A000")
-			}
+		if _, err := read(t, conn, lockSQL); !cachedPlanChanged(err) {
+			t.Fatalf("the bare read after the change answered %v, want SQLSTATE 0A000", err)
+		}
+		if !conn.IsClosed() {
+			t.Fatal("the bare read answered SQLSTATE 0A000 and left its connection open, where every later statement of that text answers 0A000")
 		}
 	})
 	for _, tc := range []struct {
