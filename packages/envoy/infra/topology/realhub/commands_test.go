@@ -33,6 +33,10 @@ var madeLines = []string{
 	"made stream KV_envoy_merge_state",
 	"made stream KV_envoy_webhook_redelivery",
 	"made stream KV_envoy_presence",
+	"made stream ENVOY_CI_COPIES",
+	"made consumer dispatch-ci on stream ENVOY_CI_COPIES",
+	"made stream ENVOY_CI_RECEIPTS",
+	"made consumer dispatch-ci-receipts on stream ENVOY_CI_RECEIPTS",
 }
 
 func TestTopologyCommandsOnARealHub(t *testing.T) {
@@ -232,6 +236,22 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.Zero(t, got.MaxAge)
 			require.EqualValues(t, 3181<<20, got.MaxBytes)
 		}},
+		{topology.CICopiesStream, func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{topology.CICopiesSubjects}, got.Subjects, "subjects")
+			require.Equal(t, nats.LimitsPolicy, got.Retention, "retention")
+			require.Equal(t, nats.DiscardNew, got.Discard, "discard")
+			require.Equal(t, 12*time.Hour, got.MaxAge, "age")
+			require.Equal(t, int64(1_002_000_000_000), got.MaxBytes, "byte limit")
+			require.True(t, got.DenyDelete, "deny delete")
+		}},
+		{topology.CIReceiptsStream, func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{topology.CIReceiptsSubjects}, got.Subjects, "subjects")
+			require.Equal(t, nats.LimitsPolicy, got.Retention, "retention")
+			require.Equal(t, nats.DiscardNew, got.Discard, "discard")
+			require.Equal(t, 72*time.Hour, got.MaxAge, "age")
+			require.Equal(t, int64(303_000_000_000), got.MaxBytes, "byte limit")
+			require.True(t, got.DenyDelete, "deny delete")
+		}},
 	}
 	var names []string
 	for _, stream := range streams {
@@ -239,8 +259,10 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 	}
 	require.ElementsMatch(t, names, declared, "the streams topology.Declared() names")
 	require.Equal(t, map[string][]string{
-		"ENVOY_CI_EVENTS": {"clickhouse-ci"},
-		intakeStream:      {githubDurable, slackDurable},
+		"ENVOY_CI_EVENTS":         {"clickhouse-ci"},
+		intakeStream:              {githubDurable, slackDurable},
+		topology.CICopiesStream:   {"dispatch-ci"},
+		topology.CIReceiptsStream: {"dispatch-ci-receipts"},
 	}, durables, "the durables topology.Declared() names")
 
 	reader := h.open(t, service("jsread"))
@@ -248,7 +270,7 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 	for _, stream := range streams {
 		t.Run(stream.name, func(t *testing.T) {
 			probe := reader
-			if stream.name == intakeStream || stream.name == bodyStream {
+			if stream.name == intakeStream || stream.name == bodyStream || stream.name == topology.CICopiesStream || stream.name == topology.CIReceiptsStream {
 				probe = admin
 			}
 			got := probe.stream(t, stream.name)

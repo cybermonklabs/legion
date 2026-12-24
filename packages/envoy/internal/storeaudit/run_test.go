@@ -18,9 +18,11 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/storesites"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // The hubs a run's account holds.
@@ -656,6 +658,8 @@ func (c *cluster) drive(t *testing.T, list storesites.List, acc *runAccount, r r
 			n := c.kick(t, acc.name, l.id.user())
 			time.Sleep(10 * time.Second)
 			driven = append(driven, fmt.Sprintf("reconnect: %d connections dropped", n))
+		case "ci-copy-reference":
+			driven = append(driven, "ci-copy-reference: "+c.ciCopyReference(t, acc, l, s))
 		case "role-routed-outbox":
 			driven = append(driven, "role-routed-outbox: "+c.claimRole(t, acc)+", "+roleRoutedComment(t, s, retries))
 		case "ci-verification-read":
@@ -668,6 +672,85 @@ func (c *cluster) drive(t *testing.T, list storesites.List, acc *runAccount, r r
 		}
 	}
 	return driven, remade
+}
+
+// ciCopyReference registers, through l's API with the rig's bearer, a session that follows a CI
+// subject, and publishes as acc's admin one copy reference on that subject, which l's relay for the
+// session resolves by reading the copy from ENVOY_CI_COPIES (cmd/listener's resolveCICopy). The
+// reference names a copy no hub of the rig holds: a hub with the stream answers that it lacks the
+// message, and the relay withholds the frame; a hub without it answers that the stream is missing.
+// A reference published before the session's consumer exists reaches no relay, so it publishes
+// again, up to three times, until l's output shows the resolve. It answers each step, for the report.
+func (c *cluster) ciCopyReference(t *testing.T, acc *runAccount, l *launch, s *started) string {
+	t.Helper()
+	const session, owner, repo = "storeaudit-ci-follower", "storeaudit", "audit"
+	registration, err := json.Marshal(listenerwire.SubscribeRequest{
+		SessionID:      session,
+		SelfSubscribed: true,
+		Topics:         []string{contracts.LegacyAgentSubject(session), contracts.GithubSubject(owner, repo, contracts.GithubCIKind+".>")},
+		Delivery:       &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "storeaudit"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := http.NewRequest(http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(s.port)+"/v1/interests/subscribe", bytes.NewReader(registration))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+l.apiToken)
+	request.Header.Set("Content-Type", "application/json")
+	response, err := (&http.Client{Timeout: 30 * time.Second}).Do(request)
+	if err != nil {
+		return "subscribe: " + err.Error()
+	}
+	var answer bytes.Buffer
+	_, _ = answer.ReadFrom(response.Body)
+	response.Body.Close()
+	out := []string{fmt.Sprintf("subscribe %d", response.StatusCode)}
+	if response.StatusCode != http.StatusOK {
+		return out[0] + ": " + answer.String()
+	}
+	const raw = `{"action":"completed","repository":{"full_name":"` + owner + "/" + repo + `"},"workflow_job":{"id":51,"head_sha":"abcdef1234567890abcdef1234567890abcdef12","run_attempt":1}}`
+	input := contracts.GithubEnvelopeInput{Event: "workflow_job", Delivery: "storeaudit-delivery", EventID: "raw", TraceID: "storeaudit"}
+	if err := json.Unmarshal([]byte(raw), &input.Body); err != nil {
+		t.Fatal(err)
+	}
+	copied, ok := contracts.GithubCICopy(input, []byte(raw))
+	if !ok {
+		t.Fatal("the rig's workflow_job delivery has no CI copy")
+	}
+	input.EventID = "receipt"
+	receipt, err := contracts.GitHubCIReceiptForCopy(input, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reference := contracts.GitHubCICopyReference(copied, receipt)
+	data, err := json.Marshal(reference)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := c.admin(t, acc, 0)
+	defer conn.Close()
+	for range 3 {
+		seen := len(s.Output.String())
+		if err := conn.Publish(reference.Topic, data); err != nil {
+			return strings.Join(append(out, "publish: "+err.Error()), ", ")
+		}
+		if err := conn.Flush(); err != nil {
+			return strings.Join(append(out, "flush: "+err.Error()), ", ")
+		}
+		end := time.Now().Add(10 * time.Second)
+		for time.Now().Before(end) {
+			for line := range strings.Lines(s.Output.String()[seen:]) {
+				if strings.Contains(line, "CI copy reference") || strings.Contains(line, "ci_copy_absent") {
+					return strings.Join(append(out, "published "+reference.Topic, "resolved: "+strings.TrimSpace(line)), ", ")
+				}
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+		out = append(out, "published "+reference.Topic+": no resolve within 10 s")
+	}
+	return strings.Join(out, ", ")
 }
 
 // auditRole is the role the driven comment mentions.

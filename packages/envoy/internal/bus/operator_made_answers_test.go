@@ -216,3 +216,34 @@ func TestAnOperatorMadeReconnectMakesNoStream(t *testing.T) {
 		t.Fatalf("the failed reconnect hook logged %q, want it to end with %q", logged, want)
 	}
 }
+
+// A read of a dedicated CI stream the hub lacks names the topology Job, its maker, followed by the
+// server's answer: with StreamsOperatorMadeEnvVar set as a missing-store error that reads as
+// ErrStreamNotMade, and with it unset in the same words less the variable.
+func TestTheCIStreamReadNamesAMissingTableStoresMaker(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	for _, row := range []struct {
+		name        string
+		environment func(string) (string, bool)
+	}{
+		{"variable set", operatorMadeEnvironment},
+		{"variable unset", func(string) (string, bool) { return "", false }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			client, err := Connect([]string{uri}, WithEnvironment(row.environment))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(client.Close)
+			_, err = client.CIStreamInfo(testwait.Context(t), "ENVOY_CI_COPIES")
+			want := "ENVOY_CI_COPIES is missing"
+			if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), fmt.Sprint(RepairTopologyJob)) || !strings.Contains(err.Error(), "stream not found") {
+				t.Fatalf("the read of a missing ENVOY_CI_COPIES = %v, want %q naming %q and the server's answer", err, want, RepairTopologyJob)
+			}
+			if made := errors.Is(err, ErrStreamNotMade); made != client.StreamsOperatorMade() {
+				t.Fatalf("the read's error reads as ErrStreamNotMade = %t, want %t", made, client.StreamsOperatorMade())
+			}
+		})
+	}
+}

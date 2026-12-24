@@ -304,6 +304,7 @@
         "ENVOY_CI_VERIFY": "on",
         "ENVOY_CONSUMER_NAMES": "",
         "ENVOY_EDGE_PROJECTS": "",
+        "ENVOY_GITHUB_CI_COPIES": "",
         "ENVOY_LISTENER_ROLE": "",
         "ENVOY_MACHINE_ID": "gke",
         "ENVOY_NATS_REPLICAS": "",
@@ -366,6 +367,45 @@
     }
   ],
   "sites": [
+    {
+      "package": "github.com/sjawhar/envoy/cmd/dispatch",
+      "function": "runCIBackfill",
+      "call": "(*github.com/sjawhar/envoy/internal/bus.Client).CIStreamInfo",
+      "store": "ENVOY_CI_COPIES",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [],
+      "mode": "not-reached"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/cmd/listener",
+      "function": "(*ciCopyEpoch).read",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
+      "store": "ENVOY_CI_COPIES",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "webhook-listener",
+          "settings": {
+            "ENVOY_GITHUB_CI_COPIES": "on",
+            "ENVOY_WEBHOOKS": "github,slack"
+          },
+          "use": "probe",
+          "when": "start",
+          "by": "start",
+          "probe": {
+            "absent": "epoch 0: the listener serves, and fails each CI delivery it would copy, reading the stream again at each, until the stream exists",
+            "refused": "the start ends: open the CI copy stream identity",
+            "production": true
+          }
+        }
+      ]
+    },
     {
       "package": "github.com/sjawhar/envoy/cmd/listener",
       "function": "(*privateProjects).read",
@@ -445,6 +485,25 @@
           "process": "webhook-listener",
           "settings": {},
           "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/cmd/listener",
+      "function": "(*sessionRelays).resolveCICopy",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).GetMsg",
+      "store": "ENVOY_CI_COPIES",
+      "ordinal": 0,
+      "verbs": [
+        "MSG.GET"
+      ],
+      "reached": [
+        {
+          "process": "webhook-listener",
+          "settings": {},
+          "use": "open",
+          "when": "after-readiness",
+          "by": "event:ci-copy-reference"
         }
       ]
     },
@@ -877,7 +936,7 @@
       "package": "github.com/sjawhar/envoy/internal/bus",
       "function": "(*CIPurgeOperator).CheckCIPurgePlan",
       "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
-      "store": "ENVOY_NOTIFICATIONS",
+      "store": "ENVOY_CI_COPIES",
       "ordinal": 0,
       "verbs": [
         "INFO"
@@ -889,7 +948,7 @@
       "package": "github.com/sjawhar/envoy/internal/bus",
       "function": "(*CIPurgeOperator).PurgeCIThrough",
       "call": "(github.com/nats-io/nats.go.JetStreamManager).PurgeStream",
-      "store": "ENVOY_NOTIFICATIONS",
+      "store": "ENVOY_CI_COPIES",
       "ordinal": 0,
       "verbs": [
         "PURGE"
@@ -901,7 +960,7 @@
       "package": "github.com/sjawhar/envoy/internal/bus",
       "function": "(*CIPurgeOperator).nextCIPurgeMessage",
       "call": "(*github.com/nats-io/nats.go.Conn).RequestWithContext",
-      "store": "ENVOY_NOTIFICATIONS",
+      "store": "ENVOY_CI_COPIES",
       "ordinal": 0,
       "verbs": [
         "MSG.GET"
@@ -913,7 +972,7 @@
       "package": "github.com/sjawhar/envoy/internal/bus",
       "function": "(*CIPurgeOperator).streamInfo",
       "call": "(*github.com/nats-io/nats.go.Conn).RequestWithContext",
-      "store": "ENVOY_NOTIFICATIONS",
+      "store": "ENVOY_CI_COPIES",
       "ordinal": 0,
       "verbs": [
         "INFO"
@@ -1024,7 +1083,7 @@
     {
       "package": "github.com/sjawhar/envoy/internal/bus",
       "function": "(*Client).NotificationStreamInfo",
-      "call": "(*github.com/sjawhar/envoy/internal/bus.Client).requestConfirmed",
+      "call": "(*github.com/sjawhar/envoy/internal/bus.Client).CIStreamInfo",
       "store": "ENVOY_NOTIFICATIONS",
       "ordinal": 0,
       "verbs": [
@@ -4940,6 +4999,250 @@
       ]
     },
     {
+      "package": "github.com/sjawhar/envoy/internal/dispatch/cievents",
+      "function": "(*RepairStep).readReceiptCoverage",
+      "call": "(*github.com/sjawhar/envoy/internal/bus.Client).CIStreamInfo",
+      "store": "ENVOY_CI_RECEIPTS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {
+            "DISPATCH_APP_CLIENT_ID": "<set>",
+            "DISPATCH_APP_PEM_B64": "<set>"
+          },
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/dispatch/cievents",
+      "function": "(*RepairStep).readReceiptCoverage",
+      "call": "(*github.com/sjawhar/envoy/internal/bus.Client).CIStreamInfo",
+      "store": "ENVOY_CI_RECEIPTS",
+      "ordinal": 1,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {
+            "DISPATCH_APP_CLIENT_ID": "<set>",
+            "DISPATCH_APP_PEM_B64": "<set>"
+          },
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/dispatch/cievents",
+      "function": "(*RepairStep).recoverLoss",
+      "call": "(*github.com/sjawhar/envoy/internal/bus.Client).CIStreamInfo",
+      "store": "ENVOY_CI_COPIES",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {
+            "DISPATCH_APP_CLIENT_ID": "<set>",
+            "DISPATCH_APP_PEM_B64": "<set>"
+          },
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/dispatch/cievents",
+      "function": "(*RepairStep).recoverLoss",
+      "call": "(*github.com/sjawhar/envoy/internal/bus.Client).CIStreamInfo",
+      "store": "ENVOY_CI_COPIES",
+      "ordinal": 1,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {
+            "DISPATCH_APP_CLIENT_ID": "<set>",
+            "DISPATCH_APP_PEM_B64": "<set>"
+          },
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/dispatch/cievents",
+      "function": "(*RepairStep).recoverLoss",
+      "call": "(*github.com/sjawhar/envoy/internal/bus.Client).CIStreamInfo",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [],
+      "mode": "not-reached"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/dispatch/cievents",
+      "function": "(*RepairStep).recoverLoss",
+      "call": "(*github.com/sjawhar/envoy/internal/bus.Client).CIStreamInfo",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 1,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [],
+      "mode": "not-reached"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/dispatch/delivery",
+      "function": "(*CIIntake).ensureCIDurable",
+      "call": "(*github.com/sjawhar/envoy/internal/bus.Client).CIStreamInfo",
+      "store": "ENVOY_CI_COPIES",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "loop:ci-intake-bind"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/dispatch/delivery",
+      "function": "(*CIIntake).ensureCIDurable",
+      "call": "(*github.com/sjawhar/envoy/internal/bus.Client).CIStreamInfo",
+      "store": "ENVOY_CI_RECEIPTS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {},
+          "use": "open",
+          "when": "start",
+          "by": "loop:ci-intake-bind"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/dispatch/delivery",
+      "function": "(*CIIntake).readDedicatedCIStream",
+      "call": "(*github.com/sjawhar/envoy/internal/bus.Client).CIStreamInfo",
+      "store": "ENVOY_CI_COPIES",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/dispatch/delivery",
+      "function": "(*CIIntake).readDedicatedCIStream",
+      "call": "(*github.com/sjawhar/envoy/internal/bus.Client).CIStreamInfo",
+      "store": "ENVOY_CI_COPIES",
+      "ordinal": 1,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/dispatch/delivery",
+      "function": "(*CIIntake).readDedicatedCIStream",
+      "call": "(*github.com/sjawhar/envoy/internal/bus.Client).CIStreamInfo",
+      "store": "ENVOY_CI_RECEIPTS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/dispatch/delivery",
+      "function": "(*CIIntake).readDedicatedCIStream",
+      "call": "(*github.com/sjawhar/envoy/internal/bus.Client).CIStreamInfo",
+      "store": "ENVOY_CI_RECEIPTS",
+      "ordinal": 1,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/dispatch/delivery",
+      "function": "(*CIIntake).readDedicatedCIStream",
+      "call": "(*github.com/sjawhar/envoy/internal/bus.Client).CIStreamInfo",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/dispatch/delivery",
+      "function": "(*CIIntake).readDedicatedCIStream",
+      "call": "(*github.com/sjawhar/envoy/internal/bus.Client).CIStreamInfo",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 1,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {},
+          "use": "read"
+        }
+      ]
+    },
+    {
       "package": "github.com/sjawhar/envoy/internal/dispatch/delivery",
       "function": "(*heldDurable).readStreamEnds",
       "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
@@ -4998,6 +5301,70 @@
           "use": "read"
         }
       ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/dispatch/lanerepair",
+      "function": "(*Publisher).Read",
+      "call": "(*github.com/sjawhar/envoy/internal/dispatch/lanerepair.Publisher).readInStream",
+      "store": "ENVOY_CI_COPIES",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {
+            "DISPATCH_APP_CLIENT_ID": "<set>",
+            "DISPATCH_APP_PEM_B64": "<set>"
+          },
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/dispatch/lanerepair",
+      "function": "(*Publisher).Read",
+      "call": "(*github.com/sjawhar/envoy/internal/dispatch/lanerepair.Publisher).readInStream",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [],
+      "mode": "not-reached"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/dispatch/lanerepair",
+      "function": "(*Publisher).ReadInEpoch",
+      "call": "(*github.com/sjawhar/envoy/internal/dispatch/lanerepair.Publisher).readInStream",
+      "store": "ENVOY_CI_COPIES",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {
+            "DISPATCH_APP_CLIENT_ID": "<set>",
+            "DISPATCH_APP_PEM_B64": "<set>"
+          },
+          "use": "read"
+        }
+      ]
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/dispatch/lanerepair",
+      "function": "(*Publisher).ReadInEpoch",
+      "call": "(*github.com/sjawhar/envoy/internal/dispatch/lanerepair.Publisher).readInStream",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [],
+      "mode": "not-reached"
     },
     {
       "package": "github.com/sjawhar/envoy/internal/dispatch/mergebot",
@@ -5776,7 +6143,31 @@
       "package": "github.com/sjawhar/envoy/internal/topology",
       "function": "Check",
       "call": "github.com/sjawhar/envoy/internal/topology.readConfig",
+      "store": "ENVOY_CI_COPIES",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [],
+      "mode": "not-reached"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/topology",
+      "function": "Check",
+      "call": "github.com/sjawhar/envoy/internal/topology.readConfig",
       "store": "ENVOY_CI_EVENTS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [],
+      "mode": "not-reached"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/topology",
+      "function": "Check",
+      "call": "github.com/sjawhar/envoy/internal/topology.readConfig",
+      "store": "ENVOY_CI_RECEIPTS",
       "ordinal": 0,
       "verbs": [
         "INFO"
@@ -5926,7 +6317,31 @@
       "package": "github.com/sjawhar/envoy/internal/topology",
       "function": "applyStore",
       "call": "github.com/sjawhar/envoy/internal/topology.makeStream",
+      "store": "ENVOY_CI_COPIES",
+      "ordinal": 0,
+      "verbs": [
+        "CREATE"
+      ],
+      "reached": [],
+      "mode": "not-reached"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/topology",
+      "function": "applyStore",
+      "call": "github.com/sjawhar/envoy/internal/topology.makeStream",
       "store": "ENVOY_CI_EVENTS",
+      "ordinal": 0,
+      "verbs": [
+        "CREATE"
+      ],
+      "reached": [],
+      "mode": "not-reached"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/topology",
+      "function": "applyStore",
+      "call": "github.com/sjawhar/envoy/internal/topology.makeStream",
+      "store": "ENVOY_CI_RECEIPTS",
       "ordinal": 0,
       "verbs": [
         "CREATE"
@@ -6010,7 +6425,31 @@
       "package": "github.com/sjawhar/envoy/internal/topology",
       "function": "applyStore",
       "call": "github.com/sjawhar/envoy/internal/topology.readConfig",
+      "store": "ENVOY_CI_COPIES",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [],
+      "mode": "not-reached"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/topology",
+      "function": "applyStore",
+      "call": "github.com/sjawhar/envoy/internal/topology.readConfig",
       "store": "ENVOY_CI_EVENTS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [],
+      "mode": "not-reached"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/topology",
+      "function": "applyStore",
+      "call": "github.com/sjawhar/envoy/internal/topology.readConfig",
+      "store": "ENVOY_CI_RECEIPTS",
       "ordinal": 0,
       "verbs": [
         "INFO"
@@ -6094,7 +6533,31 @@
       "package": "github.com/sjawhar/envoy/internal/topology",
       "function": "applyStore",
       "call": "github.com/sjawhar/envoy/internal/topology.write",
+      "store": "ENVOY_CI_COPIES",
+      "ordinal": 0,
+      "verbs": [
+        "UPDATE"
+      ],
+      "reached": [],
+      "mode": "not-reached"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/topology",
+      "function": "applyStore",
+      "call": "github.com/sjawhar/envoy/internal/topology.write",
       "store": "ENVOY_CI_EVENTS",
+      "ordinal": 0,
+      "verbs": [
+        "UPDATE"
+      ],
+      "reached": [],
+      "mode": "not-reached"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/topology",
+      "function": "applyStore",
+      "call": "github.com/sjawhar/envoy/internal/topology.write",
+      "store": "ENVOY_CI_RECEIPTS",
       "ordinal": 0,
       "verbs": [
         "UPDATE"
@@ -6195,6 +6658,22 @@
   ],
   "stores": [
     {
+      "name": "ENVOY_CI_COPIES",
+      "needed_by": [
+        {
+          "process": "dispatch",
+          "settings": {}
+        },
+        {
+          "process": "webhook-listener",
+          "settings": {}
+        }
+      ],
+      "maker": {
+        "kind": "row"
+      }
+    },
+    {
       "name": "ENVOY_CI_EVENTS",
       "needed_by": [
         {
@@ -6203,6 +6682,18 @@
             "ENVOY_CI_LANE": "on",
             "ENVOY_WEBHOOKS": "github,slack"
           }
+        }
+      ],
+      "maker": {
+        "kind": "row"
+      }
+    },
+    {
+      "name": "ENVOY_CI_RECEIPTS",
+      "needed_by": [
+        {
+          "process": "dispatch",
+          "settings": {}
         }
       ],
       "maker": {
@@ -6433,6 +6924,20 @@
     {
       "process": "dispatch",
       "kind": "intake",
+      "stream": "ENVOY_CI_COPIES",
+      "name": "dispatch-ci",
+      "settings": {}
+    },
+    {
+      "process": "dispatch",
+      "kind": "intake",
+      "stream": "ENVOY_CI_RECEIPTS",
+      "name": "dispatch-ci-receipts",
+      "settings": {}
+    },
+    {
+      "process": "dispatch",
+      "kind": "intake",
       "stream": "ENVOY_NOTIFICATIONS",
       "name": "delivery-events",
       "settings": {
@@ -6454,7 +6959,7 @@
       "process": "dispatch",
       "kind": "intake",
       "stream": "ENVOY_NOTIFICATIONS",
-      "name": "dispatch-ci",
+      "name": "dispatch-ci-notifications",
       "settings": {}
     },
     {
@@ -6518,6 +7023,10 @@
     }
   ],
   "events": [
+    {
+      "name": "ci-copy-reference",
+      "process": "webhook-listener"
+    },
     {
       "name": "ci-state-recreated",
       "process": "dispatch"

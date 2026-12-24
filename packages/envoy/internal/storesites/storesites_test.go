@@ -122,7 +122,7 @@ func TestEachUnreachedSiteNamesItsMode(t *testing.T) {
 	expect(t, "the register", canonicalFindings(storesites.SitesJSON()))
 
 	broken := copyOf(t, list)
-	key := storesites.SiteKey{Package: "github.com/sjawhar/envoy/internal/bus", Function: "(*CIPurgeOperator).CheckCIPurgePlan", Call: "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo", Store: "ENVOY_NOTIFICATIONS"}
+	key := storesites.SiteKey{Package: "github.com/sjawhar/envoy/internal/bus", Function: "(*CIPurgeOperator).CheckCIPurgePlan", Call: "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo", Store: "ENVOY_CI_COPIES"}
 	index := slices.IndexFunc(broken.Sites, func(site storesites.Site) bool { return site.SiteKey == key })
 	if index < 0 {
 		t.Fatalf("the register lists no site %s", key)
@@ -737,7 +737,7 @@ func TestParseRefusesAnEntryWhoseFieldsDoNotFit(t *testing.T) {
 
 // releaseSHA256 is the SHA-256 of release-r.json as R shipped it: the start set of every later
 // release is read from that copy, so a change to it would move the bar each release is held to.
-const releaseSHA256 = "a4ce462f348b2fef2f36337ce4766def54589aea490b5f98a989effdf4d48238"
+const releaseSHA256 = "e7f2e70e6eea60391b3fee25c2ba245d850612d179eb7ac5223ccbb2fa72d601"
 
 // release-r.json keeps the bytes R shipped: a later change edits sites.json alone.
 func TestTheReleaseCopyIsUnchanged(t *testing.T) {

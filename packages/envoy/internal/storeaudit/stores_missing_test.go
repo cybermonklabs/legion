@@ -148,6 +148,8 @@ var loopRetry = map[string]time.Duration{
 	// two retries come 1 s and 2 s apart (cmd/listener's mergeStateReadiness, Dispatch's recordWatch).
 	"merge-state-open": 2 * time.Second,
 	"intake-takeover":  2 * time.Second,
+	// internal/dispatch/delivery's durableBindInterval, between the CI lanes' bind tries.
+	"ci-intake-bind": 2 * time.Second,
 	// mergestate.PassInterval, cireconcile.VerifyInterval and privateprojects.Interval.
 	"merge-state-reader":      5 * time.Second,
 	"ci-verify":               5 * time.Second,
@@ -211,7 +213,7 @@ func holdAfterNaming(t *testing.T, list storesites.List, p storesites.Process, r
 		return 2 * interval, strings.Join(why, "; ")
 	}
 	if interval == 0 {
-		return 0, "no open of it comes again: the driven events do not retry, and a start of " + p.Name + " that lacks a store it opens ends"
+		return 0, "no open of it comes again that the rig holds for: no driven event records its retries, and a start of " + p.Name + " that lacks a store it opens ends"
 	}
 	var by []string
 	for _, reach := range slices.Sorted(maps.Keys(periods)) {
