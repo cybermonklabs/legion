@@ -70,14 +70,11 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 				return nil
 			}
 			value, err := parseTestHookDuration(setting.name, raw)
-			if err != nil {
-				return hookGatedRefusal(env, setting.name, err)
+			if err == nil {
+				err = testHookDurationBound(setting.name, raw, value)
 			}
-			if err := testHookDurationBound(setting.name, raw, value); err != nil {
-				return hookGatedRefusal(env, setting.name, err)
-			}
-			if env.get("DISPATCH_TEST_HOOKS") != "1" {
-				return testHooksRequired(setting.name)
+			if err := hookGated(env, setting.name, err); err != nil {
+				return err
 			}
 			*setting.target = value
 			return nil
@@ -90,11 +87,12 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 			return nil
 		}
 		value, err := strconv.ParseInt(raw, 10, 64)
+		var refusal error
 		if err != nil || value <= 0 || strings.TrimLeft(raw, "0123456789") != "" {
-			return hookGatedRefusal(env, name, fmt.Errorf("DISPATCH_TEST_HNSW_FREEZE_THRESHOLD=%q (expected a positive int64 age)", raw))
+			refusal = fmt.Errorf("DISPATCH_TEST_HNSW_FREEZE_THRESHOLD=%q (expected a positive int64 age)", raw)
 		}
-		if env.get("DISPATCH_TEST_HOOKS") != "1" {
-			return testHooksRequired(name)
+		if err := hookGated(env, name, refusal); err != nil {
+			return err
 		}
 		boot.HNSWFreezeThreshold = value
 		return nil
@@ -180,15 +178,18 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	problems.judge(env, "DISPATCH_TEST_CUTOVER_HOLD_DIR", "invalid", func(env settingValues) error {
 		const name = "DISPATCH_TEST_CUTOVER_HOLD_DIR"
 		dir := env.get(name)
-		switch {
-		case dir == "":
+		if dir == "" {
 			return nil
+		}
+		var refusal error
+		switch {
 		case !startup.CutoverTestHooks:
-			return hookGatedRefusal(env, name, fmt.Errorf("%s requires a build with the testhooks tag", name))
+			refusal = fmt.Errorf("%s requires a build with the testhooks tag", name)
 		case !filepath.IsAbs(dir):
-			return hookGatedRefusal(env, name, fmt.Errorf("%s must name an absolute directory", name))
-		case env.get("DISPATCH_TEST_HOOKS") != "1":
-			return testHooksRequired(name)
+			refusal = fmt.Errorf("%s must name an absolute directory", name)
+		}
+		if err := hookGated(env, name, refusal); err != nil {
+			return err
 		}
 		boot.TestCutoverHoldDirectory = dir
 		return nil
@@ -260,14 +261,21 @@ func testHooksRequired(name string) error {
 	return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
 }
 
-// hookGatedRefusal picks only the words of a refusal that the value's own
-// form or bounds decide, so its read of the gate is not recorded: the value
-// is refused with the hooks on or off, and ranks as an own-value refusal.
-func hookGatedRefusal(env settingValues, name string, valueRefusal error) error {
-	if env.unrecorded().get("DISPATCH_TEST_HOOKS") != "1" {
+// hookGated judges a test hook's value by its own form or bounds first. A
+// refused value is refused with the hooks on or off, so the gate only picks the
+// refusal's words and its read is not recorded, and the refusal ranks as an
+// own-value refusal; an accepted value needs DISPATCH_TEST_HOOKS=1.
+func hookGated(env settingValues, name string, valueRefusal error) error {
+	if valueRefusal != nil {
+		if env.unrecorded().get("DISPATCH_TEST_HOOKS") != "1" {
+			return testHooksRequired(name)
+		}
+		return valueRefusal
+	}
+	if env.get("DISPATCH_TEST_HOOKS") != "1" {
 		return testHooksRequired(name)
 	}
-	return valueRefusal
+	return nil
 }
 
 func parseTestHookDuration(name, raw string) (time.Duration, error) {
@@ -284,11 +292,8 @@ func testHookDuration(env settingValues, name string, target *time.Duration) err
 		return nil
 	}
 	value, err := parseTestHookDuration(name, raw)
-	if err != nil {
-		return hookGatedRefusal(env, name, err)
-	}
-	if env.get("DISPATCH_TEST_HOOKS") != "1" {
-		return testHooksRequired(name)
+	if err := hookGated(env, name, err); err != nil {
+		return err
 	}
 	*target = value
 	return nil
@@ -300,11 +305,12 @@ func testHookDeadline(env settingValues, name string, target *clock.Deadline) er
 		return nil
 	}
 	deadline, err := clock.ParseDeadline(raw)
+	var refusal error
 	if err != nil {
-		return hookGatedRefusal(env, name, fmt.Errorf("%s=%q (expected an RFC 3339 moment, or none for no end)", name, raw))
+		refusal = fmt.Errorf("%s=%q (expected an RFC 3339 moment, or none for no end)", name, raw)
 	}
-	if env.get("DISPATCH_TEST_HOOKS") != "1" {
-		return testHooksRequired(name)
+	if err := hookGated(env, name, refusal); err != nil {
+		return err
 	}
 	*target = deadline
 	return nil
@@ -346,11 +352,8 @@ func testHookCount(env settingValues, name string, target *int) error {
 		return nil
 	}
 	value, err := positiveSetting(env, name)
-	if err != nil {
-		return hookGatedRefusal(env, name, err)
-	}
-	if env.get("DISPATCH_TEST_HOOKS") != "1" {
-		return testHooksRequired(name)
+	if err := hookGated(env, name, err); err != nil {
+		return err
 	}
 	*target = value
 	return nil
@@ -363,11 +366,12 @@ func testHookPoolBudget(env settingValues) (int, error) {
 		return 0, nil
 	}
 	budget, err := strconv.Atoi(raw)
+	var refusal error
 	if err != nil || strings.TrimLeft(raw, "0123456789") != "" || budget < store.MinBudget() {
-		return 0, hookGatedRefusal(env, name, fmt.Errorf("%s=%q (expected a whole number of connections, at least store.MinBudget's %d)", name, raw, store.MinBudget()))
+		refusal = fmt.Errorf("%s=%q (expected a whole number of connections, at least store.MinBudget's %d)", name, raw, store.MinBudget())
 	}
-	if env.get("DISPATCH_TEST_HOOKS") != "1" {
-		return 0, testHooksRequired(name)
+	if err := hookGated(env, name, refusal); err != nil {
+		return 0, err
 	}
 	return budget, nil
 }

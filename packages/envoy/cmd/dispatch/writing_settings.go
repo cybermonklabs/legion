@@ -358,10 +358,7 @@ func (reading azureModelReading) String() string {
 func modelSignInReader(env settingValues) azureModelReading {
 	unrecorded := env.unrecorded()
 	if standIn, _ := usableStandIn(unrecorded); standIn != "" {
-		switch azureModelReader(unrecorded) {
-		case azureTestModel:
-			_ = env.get("DISPATCH_TEST_MODEL_URL")
-		case azureRewriteDefine:
+		if azureModelReader(unrecorded) != noAzureModel {
 			_, _ = usableStandIn(env)
 		}
 		return noAzureModel
@@ -751,20 +748,19 @@ func testModelsOfKind(env settingValues, kind string) []testModelEntry {
 func readTestModelsOfKind(env settingValues, kind string, gateDecides func([]testModelEntry, error) bool) ([]testModelEntry, error) {
 	list, _ := env.fact(testModelsSetting, nil)
 	hooks, _ := env.fact("DISPATCH_TEST_HOOKS", nil)
-	if strings.TrimSpace(list) != "" {
-		listed, err := parseTestModelList(list)
-		if gateDecides(testModelEntriesOfKind(listed, kind), err) {
-			hooks = env.get("DISPATCH_TEST_HOOKS")
-		}
+	listed, err := parseTestModelList(list)
+	listed = testModelEntriesOfKind(listed, kind)
+	if strings.TrimSpace(list) != "" && gateDecides(listed, err) {
+		hooks = env.get("DISPATCH_TEST_HOOKS")
 	}
 	if hooks != "1" {
 		return nil, nil
 	}
-	entries, err := parseTestModels(env)
+	env.get(testModelsSetting)
 	if err != nil {
 		return nil, err
 	}
-	return testModelEntriesOfKind(entries, kind), nil
+	return listed, nil
 }
 
 func testModelEntriesOfKind(entries []testModelEntry, kind string) []testModelEntry {

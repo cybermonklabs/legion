@@ -20,11 +20,12 @@ func testHookDeliveryCommit(env settingValues, target *string) error {
 	if raw == "" {
 		return nil
 	}
+	var refusal error
 	if raw != deliveryCommitHold && raw != deliveryCommitRollback {
-		return hookGatedRefusal(env, name, fmt.Errorf("%s=%q (expected %s, %s or unset)", name, raw, deliveryCommitHold, deliveryCommitRollback))
+		refusal = fmt.Errorf("%s=%q (expected %s, %s or unset)", name, raw, deliveryCommitHold, deliveryCommitRollback)
 	}
-	if env.get("DISPATCH_TEST_HOOKS") != "1" {
-		return testHooksRequired(name)
+	if err := hookGated(env, name, refusal); err != nil {
+		return err
 	}
 	*target = raw
 	return nil
