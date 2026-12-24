@@ -27,7 +27,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   The daemon saves its project cursor only after applying the page; a redelivery can repeat that work, but cannot skip an earlier fact with the same issue revision.
   A session request commits its attempt before the cursor moves.
   A separate launch worker starts it outside the journal read's timeout.
-  On startup the launch worker waits for replay to reach the journal's tail, so a historical request that Dispatch has already retired does not start during recovery.
+  On startup the launch and turn delivery workers wait for replay to reach the journal's tail, so retired requests and stale waits do not act on the previous projection during recovery.
   For an engine wait, the daemon makes the attempt ready to receive the agent's next declaration before sending the wake.
   The wake's delivery and its outgoing Dispatch fact have separate durable receipts.
 
