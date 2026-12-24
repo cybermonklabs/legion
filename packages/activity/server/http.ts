@@ -66,7 +66,9 @@ export class HttpError extends Error {
   constructor(
     readonly status: number,
     readonly code: string,
-    message: string
+    message: string,
+    /** Sent as `Retry-After`, for an answer that a later try can change. */
+    readonly retryAfterSeconds?: number
   ) {
     super(message);
   }
@@ -273,7 +275,13 @@ export function routeRunner(routes: readonly Route[]): RouteRunner {
         return { status: 200, body: JSON.stringify(parsed.data) };
       } catch (cause) {
         if (signal.aborted) return abortedResult(signal);
-        if (cause instanceof HttpError) return errorResult(cause.status, cause.code, cause.message);
+        if (cause instanceof HttpError)
+          return {
+            ...errorResult(cause.status, cause.code, cause.message),
+            ...(cause.retryAfterSeconds !== undefined && {
+              headers: { "Retry-After": String(cause.retryAfterSeconds) },
+            }),
+          };
         if (cause instanceof SelectionError)
           return errorResult(400, "invalid_selection", cause.message, cause.field);
         console.error(

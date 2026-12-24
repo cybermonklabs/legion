@@ -3,7 +3,7 @@ import { getEventListeners } from "node:events";
 import { settled } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import { createHandler, defineRoute } from "../http";
-import { createReader, type StoreReader } from "./store";
+import { createReader, type StoreReader, StoreUnavailableError } from "./store";
 
 const valueSchema = z.strictObject({ value: z.number() });
 const decode = (row: unknown) => valueSchema.parse(row);
@@ -189,9 +189,11 @@ test("a reader with retry repeats a read the store's door refused before any row
     answers.push(503, 502, 504);
     expect(await query()).toEqual([{ value: 1 }, { value: 2 }]);
     expect([requests, retried]).toEqual([4, [1, 2, 3]]);
-    // The last try's refusal reaches the caller.
+    // After the last try, the caller gets a plain "unavailable" error that keeps the refusal.
     answers.push(503, 503, 503, 503);
-    await expect(query()).rejects.toThrow("HTTP 503");
+    const refused = await query().catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(StoreUnavailableError);
+    expect(String((refused as Error).cause)).toContain("HTTP 503");
     // A refusal that a retry cannot fix, and a failure after a returned row, are not repeated.
     for (const answer of [500, 404, "clickhouse", "partial"] as const) {
       requests = 0;
@@ -202,16 +204,15 @@ test("a reader with retry repeats a read the store's door refused before any row
     // Without the option a reader makes one try.
     requests = 0;
     answers.push(503);
-    await expect(
-      Array.fromAsync(
-        createReader({ TRANSCRIPT_STORE_URL: store.url.href })(
-          "SELECT 1 AS value",
-          {},
-          decode,
-          new AbortController().signal
-        )
+    const once = await Array.fromAsync(
+      createReader({ TRANSCRIPT_STORE_URL: store.url.href })(
+        "SELECT 1 AS value",
+        {},
+        decode,
+        new AbortController().signal
       )
-    ).rejects.toThrow("HTTP 503");
+    ).catch((error: unknown) => error);
+    expect(once).toBeInstanceOf(StoreUnavailableError);
     expect(requests).toBe(1);
   } finally {
     await store.stop(true);
@@ -371,6 +372,58 @@ test("a retry whose wait ends on its timer leaves no abort listener on the calle
     expect(store.requests()).toBe(2);
     expect(getEventListeners(signal, "abort")).toHaveLength(0);
   } finally {
+    await store.stop();
+  }
+});
+
+test("a request whose store read the door refused answers 503 with Retry-After, and a store error stays 500", async () => {
+  const store = refusingStore((request) =>
+    request === 1
+      ? new Response("", { status: 503 })
+      : new Response("Code: 241", {
+          status: 500,
+          headers: { "X-ClickHouse-Exception-Code": "241" },
+        })
+  );
+  // A port with nothing listening: the connection is refused.
+  const closed = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("") });
+  const closedUrl = closed.url.href;
+  await closed.stop(true);
+  const errors = spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    const route = (url: string) =>
+      defineRoute({
+        path: "/api/store",
+        schema: z.array(valueSchema),
+        handle: ({ signal }) =>
+          Array.fromAsync(
+            createReader({ TRANSCRIPT_STORE_URL: url })("SELECT 1 AS value", {}, decode, signal)
+          ),
+      });
+    const ask = (url: string) =>
+      createHandler([route(url)])(
+        new Request("http://localhost/api/store", {
+          headers: { "Tailscale-User-Login": "operator@example.com" },
+        })
+      );
+    const unavailable = {
+      error: {
+        code: "unavailable",
+        message: "The transcript store is not available. Try again in a few seconds.",
+      },
+    };
+    for (const url of [store.url, closedUrl]) {
+      const answer = await ask(url);
+      expect([answer.status, answer.headers.get("Retry-After"), await answer.json()]).toEqual([
+        503,
+        "5",
+        unavailable,
+      ]);
+    }
+    const failed = await ask(store.url);
+    expect([failed.status, (await failed.json()).error.code]).toEqual([500, "internal_error"]);
+  } finally {
+    errors.mockRestore();
     await store.stop();
   }
 });

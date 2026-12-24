@@ -34,6 +34,7 @@ Every read-model connection waits up to 5 s for a lock.
 When the last connection closes, SQLite removes the WAL index, and the next connection to open the file rebuilds it; read workers that start together wait for that one instead of failing with `SQLITE_BUSY_RECOVERY`.
 A failed refresh leaves the last complete generation available and records the refresh error separately.
 The writer repeats a store read that the store's door refused with 502, 503 or 504, or whose connection closed, before it returned a row: five tries over about two minutes, at the same pinned cut.
+A read worker makes one try, so a request still answers inside its deadline; when the door refuses that read or its connection fails before a row, the request answers 503 `unavailable` with `Retry-After`, and the browser tries it again.
 The service reports the selected window, generation, and source coverage together.
 The age of a generation is not the import age of its sources.
 The Timeline indexes hold packed activity timestamps.

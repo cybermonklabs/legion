@@ -111,7 +111,7 @@ test("the writer process retries a store read the door refused, at the same cut"
   }
 }, 20_000);
 
-test("a read worker process makes one store try, so a read the door refused fails at once", async () => {
+test("a read worker process makes one store try, so a read the door refused answers 503 at once", async () => {
   let requests = 0;
   const store = Bun.serve({
     hostname: "127.0.0.1",
@@ -168,7 +168,7 @@ await runService({ path: import.meta.path, surfaces: [storeProbe] });
         headers: { "Tailscale-User-Login": "operator@example.com" },
       })
     );
-    expect([response.status, requests]).toEqual([500, 1]);
+    expect([response.status, response.headers.get("Retry-After"), requests]).toEqual([503, "5", 1]);
   } finally {
     await pool.close();
     await store.stop(true);

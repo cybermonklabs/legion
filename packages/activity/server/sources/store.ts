@@ -1,4 +1,4 @@
-import { remainingRequestSeconds } from "../http";
+import { HttpError, remainingRequestSeconds } from "../http";
 
 export type Param = string | number | readonly Param[];
 export type Params = Readonly<Record<string, Param>>;
@@ -20,6 +20,23 @@ export class StoreResponseError extends Error {
         ? `The activity store read failed (HTTP ${status}).`
         : `The activity store read failed (ClickHouse ${clickHouseCode}).`
     );
+  }
+}
+
+/**
+ * A read the store's door refused (502, 503 or 504), or whose connection closed or was refused,
+ * before any row came back, after the reader's last try. A request answers it with 503 and
+ * `Retry-After`; `cause` keeps the store's own failure.
+ */
+export class StoreUnavailableError extends HttpError {
+  constructor(cause: unknown) {
+    super(
+      503,
+      "unavailable",
+      "The transcript store is not available. Try again in a few seconds.",
+      5
+    );
+    this.cause = cause;
   }
 }
 
@@ -121,8 +138,8 @@ export function createReader(
         return;
       } catch (error) {
         const delayMs = retry?.delaysMs[attempt - 1];
-        if (returnedRows || delayMs === undefined || signal.aborted || !retryable(error))
-          throw error;
+        if (returnedRows || signal.aborted || !retryable(error)) throw error;
+        if (delayMs === undefined) throw new StoreUnavailableError(error);
         retry?.onRetry?.(error, attempt, attempts, delayMs);
         await wait(delayMs, signal);
       }
