@@ -22,10 +22,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The rows that seed a version's totals (seedVersionTotals, BenchmarkAgentEdit) store them in this
-// tree, whose versions hold totals.
+// The rows that seed a version's totals (seedVersionTotals) store them in this tree, whose versions
+// hold totals, and the rows that need a rendering with none (BenchmarkAgentEdit's owed rows) drop
+// them here.
 func init() {
 	seedTreeTotals = storeTreeTotals
+	dropTreeTotals = deleteTreeTotals
+}
+
+func deleteTreeTotals(tb testing.TB, pool *store.Pool, artifactID string) error {
+	tb.Helper()
+	_, err := pool.Exec(context.Background(), `delete from document_version_totals where artifact_id = $1`, artifactID)
+	return err
 }
 
 // The key a version's totals are stored and read under is the SHA-256 of a rendering of any size,
@@ -252,7 +260,7 @@ func TestAnEditOfAVersionWithNoTotalsIndexesAsTheOwedIndex(t *testing.T) {
 	t.Parallel()
 	service, artifactID := versionTotalsRoom(t)
 	// A rendering the index pass has not reached yet: no version holds its totals.
-	if _, err := service.store.Pool.Exec(context.Background(), `delete from document_version_totals where artifact_id = $1`, artifactID); err != nil {
+	if err := deleteTreeTotals(t, service.store.Pool, artifactID); err != nil {
 		t.Fatalf("clear the stored totals of document %s: %v", artifactID, err)
 	}
 	if _, err := editCostApply(service, artifactID, []model.EditOp{{Op: "replace", Find: "Intro paragraph names", With: "Intro paragraph states"}}, nil); err != nil {
@@ -310,6 +318,54 @@ func TestABrowserSavedVersionStoresTheTotalsTheNextEditReads(t *testing.T) {
 		t.Fatal("this tree's document service records no block work")
 	}
 	editWorkNoWhole(t, "the agent edit after the browser's settled version", work)
+}
+
+// A version a whole-text write indexes in its own request - a creation's, which a new document's
+// upload makes, and a replacement's, which an upload over a document makes - stores the totals of
+// its rendering with that index, as the block-index pass stores them with the index it writes, so
+// the first agent edit of that rendering counts no owed index.
+func TestAWholeTextWriteStoresTheTotalsTheFirstEditReads(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		replaced string
+	}{
+		{"a creation", ""},
+		{"a replacement", strings.Replace(versionTotalsMarkdown, "Intro paragraph names", "Intro paragraph states", 1)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			f := newCreatedDocuments(t)
+			artifact, _ := f.create(t, "DOC-1", "totals", versionTotalsMarkdown)
+			if row.replaced != "" {
+				if err := joinedWrite(f.service, func(ctx context.Context) error {
+					_, err := WriteDocumentText(ctx, f.service, artifact.ID, row.replaced, model.Actor{Kind: "user", ID: "alice"}, nil, false, nil)
+					return err
+				}); err != nil {
+					t.Fatalf("replace the text of %s: %v", artifact.ID, err)
+				}
+			}
+			markdown, want := measuredTotalsOf(t, f.service, artifact.ID)
+			got, stored := storedTotals(t, f.service, artifact.ID, markdown)
+			if !stored {
+				t.Errorf("%s's version stored no totals of its rendering %q", row.name, markdown)
+			} else if !reflect.DeepEqual(got, want) {
+				t.Errorf("%s's version stored the totals %+v; a measure of every block of its rendering sums to %+v", row.name, got, want)
+			}
+			if _, err := editCostApply(f.service, artifact.ID, []model.EditOp{{Op: "replace", Find: "Tail paragraph closes it.", With: "Tail paragraph ends it."}}, nil); err != nil {
+				t.Fatalf("the first agent edit answered %v, want it taken", err)
+			}
+			work, held := readBlockWork(t, f.service)
+			if !held {
+				t.Fatal("this tree's document service records no block work")
+			}
+			for _, whole := range work.Whole {
+				if whole.Cause == wholeCauseOwedIndex {
+					t.Errorf("the first agent edit after %s counted the whole work %+v, an owed index", row.name, whole)
+				}
+			}
+		})
+	}
 }
 
 // A room whose load found the totals of its rendering stored keeps them through each browser

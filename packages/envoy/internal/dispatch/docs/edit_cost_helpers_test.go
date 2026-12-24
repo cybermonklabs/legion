@@ -264,6 +264,11 @@ func seedVersionTotals(tb testing.TB, service *Service, artifactID string) {
 // whose versions store no totals, it stays nil.
 var seedTreeTotals func(tb testing.TB, pool *store.Pool, artifactID string, tree *pmdoc.Node) error
 
+// dropTreeTotals deletes every totals row of artifactID, leaving its rendering with none, as a
+// version written before versions stored totals leaves it. version_totals_test.go installs it, and
+// in the base tree, which has no totals table, it stays nil, as seedTreeTotals does.
+var dropTreeTotals func(tb testing.TB, pool *store.Pool, artifactID string) error
+
 // indexSeededVersion versions and indexes the document a helper seeded over createDocument's
 // placeholder version 1 (seedServiceText: SeedText, which writes no version), before a row
 // measures an edit of it, through the production writers a create's seed is versioned and indexed

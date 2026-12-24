@@ -1309,6 +1309,16 @@ func (l *Ledger) writtenRendering(artifactID string) renderedTree {
 	return l.seeds[artifactID].rendered
 }
 
+func (l *Ledger) writtenLayout(artifactID string) *pmdoc.Layout {
+	if l == nil {
+		return nil
+	}
+	if write := l.liveWriteFor(artifactID); write != nil && write.tree != nil {
+		return write.layout
+	}
+	return l.seeds[artifactID].layout
+}
+
 func (l *Ledger) wroteReadBack(artifactID string, read pmdoc.WrittenReadBack) {
 	if l == nil || read.Tree == nil {
 		return

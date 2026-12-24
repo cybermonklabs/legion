@@ -77,7 +77,19 @@ func (s *Service) IndexDocumentReferences(ctx context.Context, artifactID string
 			"artifact", artifactID, "version", version)
 		rendered = renderedTree{}
 	}
-	return s.indexDocument(ctx, tx, artifactID, version, versionAt, markdown, rendered, nil, true)
+	changes, stated, err := s.indexDocument(ctx, tx, artifactID, version, versionAt, markdown, rendered, nil, true)
+	if err != nil {
+		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+	}
+	if rendered.tree != nil && len(rendered.offsets) <= s.blockIndexBound {
+		// The version's block index is written in this request, so its totals are recorded with
+		// it, as the block-index pass records them with the index it writes (indexStoredVersion):
+		// otherwise the first edit of this rendering measures every block as an owed index.
+		if _, err := recordVersionTotals(ctx, tx, artifactID, version, markdown, rendered.tree, ledger.writtenLayout(artifactID)); err != nil {
+			return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+		}
+	}
+	return changes, stated, nil
 }
 
 func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, rendered renderedTree, settled *askBlockSources) (model.ReferenceChanges, graphstore.Uncaused, error) {
