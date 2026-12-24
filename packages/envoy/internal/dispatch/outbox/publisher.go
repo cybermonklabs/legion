@@ -376,7 +376,10 @@ func scanBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID) (ba
 //
 // Before the window opens, the batch records the forms of the rows it makes a topic send of
 // (recordChainForms), so no topic send goes with its row's form unset: a batch whose forms' write
-// finds the hold another's sends nothing and is fenced, as one whose record does.
+// finds the hold another's sends nothing and is fenced, as one whose record does. An owner a row
+// of which another process recorded meanwhile sends nothing and is settled at the batch's end,
+// which it blocks, so the scan stops and the next one reads the recorded forms; every other owner
+// with no chain has no send to wait for, so it settles before the window opens.
 //
 // An owner is settled, recorded and released as soon as the last chain of its own has finished
 // (sendChains), so its next events and the owners this batch left behind are read while the rest
@@ -568,9 +571,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 			deps.lanes.releaseEarly(owner)
 		}
 	}
-	// An owner with no chain has no send to wait for, so it settles before the window opens, save
-	// one whose forms another process recorded meanwhile: it is settled at the batch's end, which
-	// it blocks, so the scan stops and the next one reads the recorded forms.
+	// An owner with no chain has no send to wait for, so it settles before the window opens.
 	sending := map[string]struct{}{}
 	for _, c := range chains {
 		sending[c.owner] = struct{}{}

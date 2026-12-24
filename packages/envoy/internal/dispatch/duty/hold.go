@@ -59,12 +59,8 @@ type HoldOptions struct {
 	TTL, Renew, Margin time.Duration
 	Token              string
 	CompareToken       bool
-	// CarryBuild makes the take carry the build the row names to the new holder: a take of a row
-	// that names its holder's build (NameBuild) names the build for the new holder too, and any
-	// other take leaves the row naming none (Hold.BuildNamed).
-	CarryBuild bool
-	Logger     *slog.Logger
-	Clock      clock.Clock
+	Logger             *slog.Logger
+	Clock              clock.Clock
 }
 
 // The statements a hold sends. Every duration crosses as float seconds into make_interval, which
@@ -79,15 +75,10 @@ const (
 	// same holder that TryHold gave up on can reach the database after a later take and record its
 	// own write id over the later one's; with CompareToken, as a delivery intake takes, it takes
 	// only a row that still records the token it read, so the token stays, and the live hold then
-	// loses its next SetToken, and so its hold, and no start it recorded.
+	// loses its next SetToken, and so its hold, and no start it recorded. The take carries the build
+	// the row names to the new holder (Hold.BuildNamed), reading it from the row the upsert locked,
+	// not from a snapshot taken before it waited, and answers whether it did.
 	takeHold = `insert into duty_holds (name, holder, token, expires_at, token_write)
-		values ($1, $2, $3, now() + make_interval(secs => $4), $6)
-		on conflict (name) do update
-			set holder = excluded.holder, token = excluded.token, expires_at = excluded.expires_at, token_write = excluded.token_write
-			where (duty_holds.expires_at <= now() or duty_holds.holder = excluded.holder)
-				and (not $5::boolean or duty_holds.token = excluded.token)`
-	// The comparison must read the row locked by the upsert, not a snapshot taken before it waits.
-	takeHoldCarryingBuild = `insert into duty_holds (name, holder, token, expires_at, token_write)
 		values ($1, $2, $3, now() + make_interval(secs => $4), $6)
 		on conflict (name) do update
 			set holder = excluded.holder, token = excluded.token, expires_at = excluded.expires_at, token_write = excluded.token_write,
@@ -190,8 +181,9 @@ type Hold struct {
 // TryHold takes name for holder, and returns nil, nil when another holder holds it live, or when
 // opts.CompareToken is set and the row records another token than opts.Token. It takes the name
 // when its row is absent, lapsed or already holder's, in one statement that sets the expiry to the
-// database's now() plus opts.TTL and records opts.Token. On success it starts the renewal, which
-// runs until Release or until the hold is lost. ctx bounds the take alone.
+// database's now() plus opts.TTL, records opts.Token and carries the build the row names
+// (Hold.BuildNamed). On success it starts the renewal, which runs until Release or until the hold
+// is lost. ctx bounds the take alone.
 func TryHold(ctx context.Context, db Holds, name string, holder uuid.UUID, opts HoldOptions) (*Hold, error) {
 	if opts.Margin < 0 || opts.TTL <= opts.Margin || opts.Renew <= 0 || opts.Renew >= opts.TTL-opts.Margin {
 		return nil, fmt.Errorf("hold %q: options TTL %s, Renew %s, Margin %s: need 0 <= Margin < TTL and 0 < Renew < TTL - Margin",
@@ -200,23 +192,13 @@ func TryHold(ctx context.Context, db Holds, name string, holder uuid.UUID, opts 
 	opts.Clock = orReal(opts.Clock)
 	sent := opts.Clock.Now()
 	write := uuid.New()
-	buildNamed := false
-	if opts.CarryBuild {
-		err := db.QueryRow(ctx, takeHoldCarryingBuild, name, holder, opts.Token, opts.TTL.Seconds(), opts.CompareToken, write).Scan(&buildNamed)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, nil
-		}
-		if err != nil {
-			return nil, fmt.Errorf("take hold %q: %w", name, err)
-		}
-	} else {
-		tag, err := db.Exec(ctx, takeHold, name, holder, opts.Token, opts.TTL.Seconds(), opts.CompareToken, write)
-		if err != nil {
-			return nil, fmt.Errorf("take hold %q: %w", name, err)
-		}
-		if tag.RowsAffected() == 0 {
-			return nil, nil
-		}
+	var buildNamed bool
+	err := db.QueryRow(ctx, takeHold, name, holder, opts.Token, opts.TTL.Seconds(), opts.CompareToken, write).Scan(&buildNamed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("take hold %q: %w", name, err)
 	}
 	renewing, stop := context.WithCancel(context.Background())
 	h := &Hold{
@@ -239,15 +221,15 @@ func TryHold(ctx context.Context, db Holds, name string, holder uuid.UUID, opts 
 }
 
 // BuildNamed reports whether the take found the row naming its holder's build and carried it to
-// this holder (HoldOptions.CarryBuild). It is false for a take without CarryBuild, for the insert
-// of a free name and for a row that named no build or another holder's, and it answers what the
-// take found: a later NameBuild does not change it.
+// this holder. It is false for the insert of a free name and for a row that named no build or
+// another holder's, and it answers what the take found: a later NameBuild does not change it.
 func (h *Hold) BuildNamed() bool { return h.buildNamed }
 
 // NameBuild names holder's build on name's row, only while the row is holder's and live: it
-// answers ErrHoldLost where it changed no row. The row names the build until a take without
-// CarryBuild, which writes no build, takes it, or Release deletes it. db can be the caller's
-// transaction, so the naming commits with the caller's own writes.
+// answers ErrHoldLost where it changed no row. The row names the build until a process of an
+// earlier build takes it, whose take moves the row to its holder and leaves build_holder naming
+// the one before, or Release deletes it. db can be the caller's transaction, so the naming commits
+// with the caller's own writes.
 func NameBuild(ctx context.Context, db Holds, name string, holder uuid.UUID) error {
 	tag, err := db.Exec(ctx, nameBuild, name, holder)
 	if err != nil {
@@ -260,7 +242,7 @@ func NameBuild(ctx context.Context, db Holds, name string, holder uuid.UUID) err
 }
 
 // HoldNamesBuildSQL is a SQL expression, true while the hold whose name the statement passes as
-// nameParam (such as "$1") names its current holder's build (NameBuild, HoldOptions.CarryBuild).
+// nameParam (such as "$1") names its current holder's build (NameBuild, TryHold).
 // A hold with no row names none.
 func HoldNamesBuildSQL(nameParam string) string {
 	return `exists (select from duty_holds where name = ` + nameParam + ` and build_holder = holder)`

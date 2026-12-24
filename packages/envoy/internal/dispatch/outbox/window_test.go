@@ -700,8 +700,6 @@ func TestAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicates(t *tes
 	if left := unpublishedCount(t, database); left != count {
 		t.Fatalf("%d events were marked published though every mark failed", count-left)
 	}
-	// The stopped outbox's lapsed row is still there; the dead holder is a process of this build,
-	// so its row names the build and the next take reverts nothing.
 	dead := uuid.New()
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into duty_holds (name, holder, expires_at, build_holder) values ($1, $2, now() + make_interval(secs => $3), $2)

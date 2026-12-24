@@ -232,6 +232,9 @@ func lockMessageIDState(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
+var agreementIdleBound = "set local idle_in_transaction_session_timeout = " +
+	strconv.FormatInt(store.OutboxIdleTransactionTimeout.Milliseconds(), 10)
+
 // RecordMessageIDCutoff is the agreement pass's write of the cutoff, run in the announcing
 // transaction (startup.Deps.Agreed). It records the events' last id, the cutoff a row must be
 // above to take the new form, only where no cutoff stands, while the publisher hold's row names
@@ -241,7 +244,16 @@ func lockMessageIDState(ctx context.Context, tx pgx.Tx) error {
 // new form at its first send however many agreements come first, as a backlog does across an
 // outage of the publisher; the revert after a take is the write that records it again or clears
 // it.
+//
+// Before it locks the state row it bounds, for the rest of the announcing transaction, how long
+// that transaction may sit idle to the outbox pool's bound (store.OutboxIdleTransactionTimeout),
+// set local, so the shared pool's sessions keep their own: an announcer that freezes while it
+// holds the lock loses its session within that bound, and the revert after a take
+// (revertAfterTake), which waits for the lock, goes on.
 func RecordMessageIDCutoff(ctx context.Context, tx pgx.Tx) error {
+	if _, err := tx.Exec(ctx, agreementIdleBound); err != nil {
+		return fmt.Errorf("bound the agreement's idle time: %w", err)
+	}
 	if err := lockMessageIDState(ctx, tx); err != nil {
 		return err
 	}
@@ -255,14 +267,26 @@ func RecordMessageIDCutoff(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// revertForms records today on every unpublished row whose form is new or unset. It reads only
-// the rows the outbox can send, as readBatchSQL does: a pending command is never published, and
-// with its predicate an index on the unpublished events (events_outbox_owner) serves the
-// statement, where the whole table would otherwise be read.
+// revertForms records today on each row of a chunk of ids that is still unpublished and whose form
+// is new or unset. The revert takes its chunks from revertRows, every unpublished row the outbox
+// can send, as readBatchSQL reads them: a pending command is never published, and with its
+// predicate an index on the unpublished events (events_outbox_owner) serves the read, where the
+// whole table would otherwise be read. It walks them through a cursor, revertChunk rows a fetch
+// whatever their form, so each statement does one chunk's work, well inside the role's statement
+// timeout (store.RoleStatementTimeout), however large the backlog.
 var revertForms = `
 	update events set message_id_form = ` + idFormToday.sql() + `
-	where published_at is null and (payload ->> 'pending') is distinct from 'true'
+	where id = any($1::bigint[]) and published_at is null
 		and (message_id_form = ` + idFormNew.sql() + ` or message_id_form is null)`
+
+const revertChunk = 1000
+
+const revertRows = `select id from events where published_at is null and (payload ->> 'pending') is distinct from 'true'`
+
+var (
+	revertDeclare = `declare revert_forms cursor for ` + revertRows
+	revertFetch   = `fetch forward ` + strconv.Itoa(revertChunk) + ` from revert_forms`
+)
 
 // revertTakeOver runs the revert (revertAfterTake) after a take that named no build
 // (duty.Hold.BuildNamed), before the intent pass or a scan sends anything under hold: such a take
@@ -286,20 +310,21 @@ func (o *Outbox) revertTakeOver(ctx context.Context, hold *duty.Hold) holdEnd {
 
 // revertAfterTake is the transaction a take that named no build runs before anything is sent
 // under it: such a take is a take-over from an earlier build, which may have sent any unpublished
-// row under today's form. It records today on every unpublished row whose form is new or unset
-// (revertForms), waiting on any forms' transaction still open on such a row and reading it again
-// once that ends; then, under the state row's lock, clears the cutoff while the registry holds a
-// row of an earlier build, live or lapsed, or records one; and last names this build on the hold
-// (duty.NameBuild), fenced on clock_timestamp(), so a holder stalled past its expiry rolls back
-// instead of reverting a later holder's rows. The naming takes the hold's row lock only across the
-// commit, so the hold's renewal never waits behind the events or the state row.
+// row under today's form. It records today on every unpublished row whose form is new or unset, a
+// chunk at a time (revertForms), waiting on any forms' transaction still open on such a row and
+// reading it again once that ends; then, under the state row's lock, clears the cutoff while the
+// registry holds a row of an earlier build, live or lapsed, or records one; and last names this
+// build on the hold (duty.NameBuild), fenced on clock_timestamp(), so a holder stalled past its
+// expiry rolls back instead of reverting a later holder's rows. The naming takes the hold's row
+// lock only across the commit, so the hold's renewal never waits behind the events or the state
+// row.
 func revertAfterTake(ctx context.Context, deps Deps, holder uuid.UUID) error {
 	tx, err := deps.Store.Pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("revert the topic sends' message ID forms: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, revertForms); err != nil {
+	if err := revertEveryChunk(ctx, tx); err != nil {
 		return fmt.Errorf("revert the topic sends' message ID forms: %w", err)
 	}
 	if err := lockMessageIDState(ctx, tx); err != nil {
@@ -324,4 +349,28 @@ func revertAfterTake(ctx context.Context, deps Deps, holder uuid.UUID) error {
 		return fmt.Errorf("revert the topic sends' message ID forms: %w", err)
 	}
 	return nil
+}
+
+func revertEveryChunk(ctx context.Context, tx pgx.Tx) error {
+	if _, err := tx.Exec(ctx, revertDeclare); err != nil {
+		return err
+	}
+	for {
+		rows, err := tx.Query(ctx, revertFetch)
+		if err != nil {
+			return err
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil {
+			return err
+		}
+		if len(ids) > 0 {
+			if _, err := tx.Exec(ctx, revertForms, ids); err != nil {
+				return err
+			}
+		}
+		if len(ids) < revertChunk {
+			return nil
+		}
+	}
 }

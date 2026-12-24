@@ -1853,9 +1853,6 @@ func TestARecordFromAProcessThatLostTheHoldWritesNoBackOff(t *testing.T) {
 	done, failing, behind := message("T-1"), message("T-2"), message("T-2")
 	publisher := &recordingPublisher{failTopic: roleTopic}
 	outbox := New(withHeldRoles(Deps{Store: database, Publisher: publisher}))
-	// The rows' forms are recorded under the outbox's own hold first, so the scan's forms' write
-	// has nothing left to record and the scan reaches its record. Another process holds the hold
-	// now.
 	holdRow(t, database, outbox.instance)
 	recordFormsAs(t, outbox.deps, outbox.instance, database, done, failing, behind)
 	holdRow(t, database, uuid.New())

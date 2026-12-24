@@ -146,8 +146,18 @@ type baseProcess struct {
 	database *store.Store
 	instance uuid.UUID
 	holder   uuid.UUID
-	hold     *duty.Hold
 }
+
+const baseTakeHold = `insert into duty_holds (name, holder, token, expires_at, token_write)
+	values ($1, $2, $3, now() + make_interval(secs => $4), $6)
+	on conflict (name) do update
+		set holder = excluded.holder, token = excluded.token, expires_at = excluded.expires_at, token_write = excluded.token_write
+		where (duty_holds.expires_at <= now() or duty_holds.holder = excluded.holder)
+			and (not $5::boolean or duty_holds.token = excluded.token)`
+
+const baseReleaseHold = `with released as (
+		delete from duty_holds where name = $1 and holder = $2 returning name)
+	select pg_notify('` + duty.HoldReleasedChannel + `', name) from released`
 
 func registerBaseProcess(t *testing.T, database *store.Store) *baseProcess {
 	t.Helper()
@@ -158,9 +168,7 @@ func registerBaseProcess(t *testing.T, database *store.Store) *baseProcess {
 		t.Fatalf("register a process of the base's build: %v", err)
 	}
 	t.Cleanup(func() {
-		if base.hold != nil {
-			_ = base.hold.Release(context.Background())
-		}
+		_, _ = database.Pool.Exec(context.Background(), baseReleaseHold, publisherHold, base.holder)
 		_, _ = database.Pool.Exec(context.Background(), `delete from server_processes where instance = $1`, base.instance)
 	})
 	return base
@@ -174,23 +182,21 @@ func startBaseProcess(t *testing.T, database *store.Store) *baseProcess {
 	return base
 }
 
-// takeHold takes the publisher hold under the outbox's own holder, as the base's outbox does: the
-// process's registry instance and its outbox's holder are two ids.
+// takeHold takes the publisher hold under the outbox's own holder with the base's statement, as
+// the base's outbox does: the process's registry instance and its outbox's holder are two ids.
 func (b *baseProcess) takeHold(t *testing.T) {
 	t.Helper()
-	hold, err := duty.TryHold(t.Context(), b.database.Pool, publisherHold, b.holder, duty.HoldOptions{
-		TTL: time.Hour, Renew: time.Minute, Margin: time.Second,
-	})
-	if err != nil || hold == nil {
-		t.Fatalf("take the publisher hold as the base's build: %v", err)
+	tag, err := b.database.Pool.Exec(t.Context(), baseTakeHold, publisherHold, b.holder, "", time.Hour.Seconds(), false, uuid.New())
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("take the publisher hold as the base's build: %d rows, error %v", tag.RowsAffected(), err)
 	}
-	b.hold = hold
 }
 
-// releaseHold deletes the hold's row (releaseHold), as the base's outbox does when it stops.
+// releaseHold deletes the hold's row and wakes the standbys, as the base's outbox does when it
+// stops.
 func (b *baseProcess) releaseHold(t *testing.T) {
 	t.Helper()
-	if err := b.hold.Release(t.Context()); err != nil {
+	if _, err := b.database.Pool.Exec(t.Context(), baseReleaseHold, publisherHold, b.holder); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -226,9 +232,7 @@ func (b *baseProcess) die(t *testing.T) {
 // processes.PruneAge, so the row stands.
 func (b *baseProcess) stall(t *testing.T) {
 	t.Helper()
-	if err := b.hold.Lapse(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	lapseMessageIDHold(t, b.database, b.holder)
 	if _, err := b.database.Pool.Exec(t.Context(), `
 		update server_processes set heartbeat_at = now() - make_interval(secs => $2) where instance = $1
 	`, b.instance, 2*processes.LiveWindow.Seconds()); err != nil {
@@ -849,8 +853,6 @@ func TestATakeOverFromAnEarlierBuildRevertsTheUnsentNewForm(t *testing.T) {
 		if _, err := scene.database.Pool.Exec(t.Context(), `update events set next_attempt_at = now() + interval '1 hour' where id = $1`, first[0].ID); err != nil {
 			t.Fatal(err)
 		}
-		// The base's outbox has released the hold and its process has not deregistered yet, the
-		// window its shutdown leaves between the two.
 		base.releaseHold(t)
 		next := New(scene.outbox.deps)
 		stop := runOn(t, next)
@@ -862,9 +864,6 @@ func TestATakeOverFromAnEarlierBuildRevertsTheUnsentNewForm(t *testing.T) {
 		assertMessageIDForms(t, scene.database, eventMessageIDs(first), idFormToday)
 		second := scene.append(t, 1, 1, 0, 0)
 		base.deregister(t)
-		// The append wakes the head, whose scan holds the second row back until the first's next
-		// attempt. The rows are made due only once that hold-back is written, so it cannot land
-		// after them and put the second row an hour out again.
 		waitFor(t, "the head holding the second row back behind the first", func() bool {
 			var held bool
 			if err := scene.database.Pool.QueryRow(t.Context(), `select next_attempt_at is not null from events where id = $1`, second[0].ID).Scan(&held); err != nil {
@@ -963,52 +962,71 @@ func TestARowAnEarlierBuildSentGoesAloneAfterTheTakeOver(t *testing.T) {
 
 func TestATakeOverBetweenTwoProcessesOfThisBuildRevertsNothing(t *testing.T) {
 	t.Parallel()
-	const tookFromTheBase = "a head that took from the base dies with its first send stored and unmarked"
-	for _, end := range []string{"the first dies between its answer and its mark", "the first stops cleanly", "the second takes and dies", tookFromTheBase} {
-		t.Run(end, func(t *testing.T) {
+	for _, row := range []struct {
+		end   string
+		setup func(t *testing.T, scene *laneScene) []model.Event
+	}{
+		{"the first dies between its answer and its mark", firstDiesBetweenItsAnswerAndItsMark},
+		{"the first stops cleanly", firstStopsCleanly},
+		{"the second takes and dies", secondTakesAndDies},
+		{"a head that took from the base dies with its first send stored and unmarked", headThatTookFromTheBaseDiesUnmarked},
+	} {
+		t.Run(row.end, func(t *testing.T) {
 			t.Parallel()
 			scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(laneAckWait(300*time.Millisecond)))
-			first := scene.outbox
-			var written []model.Event
-			switch end {
-			case tookFromTheBase:
-				lapseMessageIDHold(t, scene.database, first.instance)
-				startBaseProcess(t, scene.database).stop(t)
-				scene.publisher.firstGate = make(chan struct{})
-				first = New(scene.outbox.deps)
-				stop := runOn(t, first)
-				waitFor(t, "the head's revert recording the cutoff", func() bool { return readMessageIDCutoff(t, scene.database) != nil })
-				held := scene.proxy.WithholdPublishAck(bus.Stream, 40)
-				written = scene.append(t, 20, 0, 0, 0)
-				testwait.Receive(t, "the head's first send after its take stored with its answer withheld", held.Held())
-				stop()
-				held.Release()
-				assertMessageIDForms(t, scene.database, eventMessageIDs(written), idFormNew)
-			case "the first stops cleanly":
-				written = recordNewMessageIDLane(t, scene)
-				publishRecordedMessageIDLane(t, scene, written)
-				hold := takeMessageIDHold(t, first)
-				ctx, stop := context.WithCancel(t.Context())
-				stop()
-				if got := first.publish(ctx, hold); got != stopping {
-					t.Fatalf("the stopped holder ended %q, want %q", got, stopping)
-				}
-			default:
-				written = recordNewMessageIDLane(t, scene)
-				publishRecordedMessageIDLane(t, scene, written)
-				lapseMessageIDHold(t, scene.database, first.instance)
-			}
-			next := New(scene.outbox.deps)
-			if end == "the second takes and dies" {
-				takeMessageIDHold(t, next)
-				lapseMessageIDHold(t, scene.database, next.instance)
-				next = New(scene.outbox.deps)
-			}
-			runMessageIDSuccessor(t, next, scene, written)
+			written := row.setup(t, scene)
+			runMessageIDSuccessor(t, New(scene.outbox.deps), scene, written)
 			scene.assertStored(t, written, "")
 			assertMessageIDHeaders(t, scene, written, idFormNew)
 		})
 	}
+}
+
+func firstDiesBetweenItsAnswerAndItsMark(t *testing.T, scene *laneScene) []model.Event {
+	t.Helper()
+	written := recordNewMessageIDLane(t, scene)
+	publishRecordedMessageIDLane(t, scene, written)
+	lapseMessageIDHold(t, scene.database, scene.outbox.instance)
+	return written
+}
+
+func firstStopsCleanly(t *testing.T, scene *laneScene) []model.Event {
+	t.Helper()
+	written := recordNewMessageIDLane(t, scene)
+	publishRecordedMessageIDLane(t, scene, written)
+	hold := takeMessageIDHold(t, scene.outbox)
+	ctx, stop := context.WithCancel(t.Context())
+	stop()
+	if got := scene.outbox.publish(ctx, hold); got != stopping {
+		t.Fatalf("the stopped holder ended %q, want %q", got, stopping)
+	}
+	return written
+}
+
+func secondTakesAndDies(t *testing.T, scene *laneScene) []model.Event {
+	t.Helper()
+	written := firstDiesBetweenItsAnswerAndItsMark(t, scene)
+	second := New(scene.outbox.deps)
+	takeMessageIDHold(t, second)
+	lapseMessageIDHold(t, scene.database, second.instance)
+	return written
+}
+
+func headThatTookFromTheBaseDiesUnmarked(t *testing.T, scene *laneScene) []model.Event {
+	t.Helper()
+	lapseMessageIDHold(t, scene.database, scene.outbox.instance)
+	startBaseProcess(t, scene.database).stop(t)
+	scene.publisher.firstGate = make(chan struct{})
+	head := New(scene.outbox.deps)
+	stop := runOn(t, head)
+	waitFor(t, "the head's revert recording the cutoff", func() bool { return readMessageIDCutoff(t, scene.database) != nil })
+	held := scene.proxy.WithholdPublishAck(bus.Stream, 40)
+	written := scene.append(t, 20, 0, 0, 0)
+	testwait.Receive(t, "the head's first send after its take stored with its answer withheld", held.Held())
+	stop()
+	held.Release()
+	assertMessageIDForms(t, scene.database, eventMessageIDs(written), idFormNew)
+	return written
 }
 
 func TestAFreshDatabasesFirstTakeOpensTheNewForm(t *testing.T) {
@@ -1580,7 +1598,29 @@ func TestAnAgreementRecordsTheCutoffOnlyWhileTheHoldNamesThisBuild(t *testing.T)
 	}
 }
 
-func TestTheRevertReadsOnlyTheRowsTheOutboxCanSend(t *testing.T) {
+func TestAnAgreementLeftOpenFreesTheStateRowWithinTheOutboxsIdleBound(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	box := holding(t, Deps{Store: database, Publisher: &recordingPublisher{}})
+	agreement, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer agreement.Rollback(context.Background())
+	if err := RecordMessageIDCutoff(t.Context(), agreement); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*store.OutboxIdleTransactionTimeout)
+	defer cancel()
+	if err := revertAfterTake(ctx, box.deps, box.instance); err != nil {
+		t.Fatalf("the revert after a take answered %v while an agreement sat idle on the state row, want it committed once the outbox's idle bound ended the agreement", err)
+	}
+	if err := agreement.Commit(context.Background()); err == nil {
+		t.Fatal("the agreement left idle past the outbox's idle bound committed, want its session ended")
+	}
+}
+
+func TestTheRevertRewritesEveryRowTheOutboxCanSendAndNoOther(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
@@ -1589,15 +1629,25 @@ func TestTheRevertReadsOnlyTheRowsTheOutboxCanSend(t *testing.T) {
 		IssueKey: new("T-1"), Type: "subscription.remove_requested", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: map[string]any{"session_id": "session-removed", "topics": []string{"notifications.dispatch.issue.T-1"}, "pending": true},
 	})
-	sendable := appendIssueMessage(t, database, broker)
 	box := holding(t, Deps{Store: database, Publisher: &recordingPublisher{}})
+	commitMessageIDCutoff(t, database)
+	backlog := make([]model.Event, revertChunk+1)
+	for i := range backlog {
+		backlog[i] = model.Event{
+			IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+			Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "Next"}},
+		}
+	}
+	sendable := appendEvents(t, database, broker, backlog...)
+	recordFormsAs(t, box.deps, box.instance, database, sendable...)
+	assertMessageIDForms(t, database, eventMessageIDs(sendable), idFormNew)
 	if err := revertAfterTake(t.Context(), box.deps, box.instance); err != nil {
 		t.Fatal(err)
 	}
 	if row := readMessageIDRows(t, database, []int64{pending.ID})[pending.ID]; row.form != idFormUnset {
 		t.Errorf("the revert recorded form %d on a pending command, which the outbox never sends", row.form)
 	}
-	assertMessageIDForms(t, database, []int64{sendable.ID}, idFormToday)
+	assertMessageIDForms(t, database, eventMessageIDs(sendable), idFormToday)
 	tx, err := database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -1607,7 +1657,7 @@ func TestTheRevertReadsOnlyTheRowsTheOutboxCanSend(t *testing.T) {
 		t.Fatal(err)
 	}
 	var raw []byte
-	if err := tx.QueryRow(t.Context(), `explain (format json) `+revertForms).Scan(&raw); err != nil {
+	if err := tx.QueryRow(t.Context(), `explain (format json) `+revertRows).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
 	if plan := explaintest.OnePlan(t, raw); explaintest.SeqScansRelation(t, plan, "events") {

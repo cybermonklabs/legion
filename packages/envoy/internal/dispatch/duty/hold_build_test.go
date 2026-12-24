@@ -13,6 +13,21 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const earlierBuildTakeHold = `insert into duty_holds (name, holder, token, expires_at, token_write)
+	values ($1, $2, $3, now() + make_interval(secs => $4), $6)
+	on conflict (name) do update
+		set holder = excluded.holder, token = excluded.token, expires_at = excluded.expires_at, token_write = excluded.token_write
+		where (duty_holds.expires_at <= now() or duty_holds.holder = excluded.holder)
+			and (not $5::boolean or duty_holds.token = excluded.token)`
+
+func takeAndLapseAsAnEarlierBuild(t *testing.T, database *store.Store) {
+	t.Helper()
+	tag, err := database.Pool.Exec(t.Context(), earlierBuildTakeHold, holdName, uuid.New(), "", 0.0, false, uuid.New())
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("take the hold with an earlier build's statement: %d rows, error %v", tag.RowsAffected(), err)
+	}
+}
+
 func holdNamesBuild(t *testing.T, database *store.Store) bool {
 	t.Helper()
 	var named bool
@@ -69,7 +84,6 @@ func TestAHoldNamesABuildOnlyWhileItIsItsHoldersOwn(t *testing.T) {
 	}
 	requireNamed("no take", false)
 	opts := tokenHoldOptions("")
-	opts.CarryBuild = true
 	first := uuid.New()
 	firstHold := mustTakeHold(t, database.Pool, first, opts)
 	requireNamed("a take of a free name", false)
@@ -81,11 +95,7 @@ func TestAHoldNamesABuildOnlyWhileItIsItsHoldersOwn(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireNamed("the holder let the hold lapse", true)
-	older := opts
-	older.CarryBuild = false
-	if err := mustTakeHold(t, database.Pool, uuid.New(), older).Lapse(ctx); err != nil {
-		t.Fatal(err)
-	}
+	takeAndLapseAsAnEarlierBuild(t, database)
 	requireNamed("an earlier build's take", false)
 	next := uuid.New()
 	if mustTakeHold(t, database.Pool, next, opts).BuildNamed() {
@@ -136,7 +146,6 @@ func TestAHoldTakeCarriesOnlyTheBuildNamedByThePreviousHolder(t *testing.T) {
 				}
 			}
 			opts := tokenHoldOptions("next")
-			opts.CarryBuild = true
 			hold := mustTakeHold(t, database.Pool, next, opts)
 			if got := hold.BuildNamed(); got != row.wantNamed {
 				t.Errorf("BuildNamed = %t, want %t", got, row.wantNamed)
@@ -165,7 +174,6 @@ func TestAHoldsBuildAnswerIsTheTakeAnswer(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	opts := tokenHoldOptions("")
-	opts.CarryBuild = true
 	hold := mustTakeHold(t, database.Pool, uuid.New(), opts)
 	if hold.BuildNamed() {
 		t.Fatal("a fresh take named a build")
@@ -178,7 +186,7 @@ func TestAHoldsBuildAnswerIsTheTakeAnswer(t *testing.T) {
 	}
 }
 
-func TestACarryBuildTakePreservesTheLiveHolderAndComparedToken(t *testing.T) {
+func TestABuildCarryingTakePreservesTheLiveHolderAndComparedToken(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -187,7 +195,6 @@ func TestACarryBuildTakePreservesTheLiveHolderAndComparedToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	opts := tokenHoldOptions("current")
-	opts.CarryBuild = true
 	if hold, err := duty.TryHold(ctx, database.Pool, holdName, uuid.New(), opts); err != nil || hold != nil {
 		if hold != nil {
 			_ = hold.Release(ctx)
@@ -224,7 +231,6 @@ func TestAHoldsBuildSurvivesLapseButNotReleaseOrAnEarlierBuildsTake(t *testing.T
 				database := storetest.Open(t)
 				ctx := context.Background()
 				opts := tokenHoldOptions("")
-				opts.CarryBuild = true
 				first := mustTakeHold(t, database.Pool, uuid.New(), opts)
 				if _, err := database.Pool.Exec(ctx, `update duty_holds set build_holder = holder where name = $1`, holdName); err != nil {
 					t.Fatal(err)
@@ -244,12 +250,7 @@ func TestAHoldsBuildSurvivesLapseButNotReleaseOrAnEarlierBuildsTake(t *testing.T
 					}
 				}
 				if earlierBuild {
-					older := opts
-					older.CarryBuild = false
-					base := mustTakeHold(t, database.Pool, uuid.New(), older)
-					if err := base.Lapse(ctx); err != nil {
-						t.Fatal(err)
-					}
+					takeAndLapseAsAnEarlierBuild(t, database)
 				}
 				next := mustTakeHold(t, database.Pool, uuid.New(), opts)
 				want := ending != "release" && !earlierBuild
@@ -261,7 +262,7 @@ func TestAHoldsBuildSurvivesLapseButNotReleaseOrAnEarlierBuildsTake(t *testing.T
 	}
 }
 
-func TestACarryBuildTakeReadsTheRowItReplacesAfterWaiting(t *testing.T) {
+func TestABuildCarryingTakeReadsTheRowItReplacesAfterWaiting(t *testing.T) {
 	t.Parallel()
 	for _, namedAtCommit := range []bool{false, true} {
 		name := "marker cleared while taking"
@@ -299,7 +300,6 @@ func TestACarryBuildTakeReadsTheRowItReplacesAfterWaiting(t *testing.T) {
 				t.Fatal(err)
 			}
 			opts := tokenHoldOptions("")
-			opts.CarryBuild = true
 			type result struct {
 				hold *duty.Hold
 				err  error

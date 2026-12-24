@@ -105,37 +105,70 @@ func (c *stoppingContext) Err() error {
 	return nil
 }
 
-func TestAStoppedPassRecordsEveryAnswerItsLaneBatchAlreadyGave(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		ctx := &stoppingContext{Context: context.Background()}
-		sender := &laneStateSender{batches: make(chan laneStateBatch, 1)}
-		c := laneStateChain("T-1")
-		done := make(chan struct{})
-		go func() {
-			sendChains(ctx, Deps{LaneWindow: 200}, unfenced{}, uuid.Nil, sender, []*chain{c}, func(string) {})
-			close(done)
-		}()
-		synctest.Wait()
-		var batch laneStateBatch
-		select {
-		case batch = <-sender.batches:
-		default:
-			t.Fatal("the pass never opened the lane's batch")
-		}
+func TestAStoppedPassRecordsEveryAnswerItsLaneBatchGives(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		start func() (context.Context, func(answer func()))
+	}{
+		{"the answer is in before the pass reads the stop", answeredBeforeTheStopIsRead},
+		{"the answer comes after the pass woke to the stop", answeredAfterThePassWokeToTheStop},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, stop := row.start()
+				sender := &laneStateSender{batches: make(chan laneStateBatch, 1)}
+				c := laneStateChain("T-1")
+				done := make(chan struct{})
+				go func() {
+					sendChains(ctx, Deps{LaneWindow: 200}, unfenced{}, uuid.Nil, sender, []*chain{c}, func(string) {})
+					close(done)
+				}()
+				synctest.Wait()
+				var batch laneStateBatch
+				select {
+				case batch = <-sender.batches:
+				default:
+					t.Fatal("the pass never opened the lane's batch")
+				}
+				stop(func() { batch.answer <- bus.BatchOutcome{Sent: 3, Stored: 2, Err: context.Canceled} })
+				synctest.Wait()
+				select {
+				case <-done:
+				default:
+					t.Fatal("the pass did not return after its lane batch answered")
+				}
+				for index, send := range c.sends {
+					want := reached
+					if index == 2 {
+						want = lost
+					}
+					if send.state != want {
+						t.Errorf("send %d settled in state %d, want %d: the stream stored the first two of the batch", index, send.state, want)
+					}
+				}
+				if len(sender.plain) != 0 || len(sender.batches) != 0 {
+					t.Errorf("the stopped pass sent %d more publishes and %d more batches, want none", len(sender.plain), len(sender.batches))
+				}
+			})
+		})
+	}
+}
+
+func answeredBeforeTheStopIsRead() (context.Context, func(answer func())) {
+	ctx := &stoppingContext{Context: context.Background()}
+	return ctx, func(answer func()) {
 		ctx.stopped.Store(true)
-		batch.answer <- bus.BatchOutcome{Sent: 3, Stored: 3}
+		answer()
+	}
+}
+
+func answeredAfterThePassWokeToTheStop() (context.Context, func(answer func())) {
+	ctx, cancel := context.WithCancel(context.Background())
+	return ctx, func(answer func()) {
+		cancel()
 		synctest.Wait()
-		select {
-		case <-done:
-		default:
-			t.Fatal("the pass did not return after its lane batch answered")
-		}
-		for index, send := range c.sends {
-			if send.state != reached {
-				t.Errorf("send %d settled in state %d, want reached: the batch's answer covered it before the stop", index, send.state)
-			}
-		}
-	})
+		answer()
+	}
 }
 
 func TestALaneBatchSettlesItsOwnerWithoutWaitingForAnotherOwner(t *testing.T) {

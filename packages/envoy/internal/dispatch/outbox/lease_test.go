@@ -1232,9 +1232,6 @@ func TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal(t *testing.T) {
 	t.Cleanup(func() { bustest.Close(t, client) })
 	outbox := New(Deps{Store: database, Publisher: client})
 	outbox.holdClock = renewals
-	// The outbox's own row names this build, so its take reverts nothing, and its event's form is
-	// recorded under its own hold before the hold goes to the other process: the pass then reaches
-	// its record rather than ending at the forms' fence.
 	holdRow(t, database, outbox.instance)
 	hold, _ := outbox.tryHold(ctx)
 	if hold == nil {
@@ -1380,7 +1377,6 @@ func TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop(t *testing.T) {
 	fake := clocktest.New(time.Time{})
 	outbox.holdClock = fake
 	firstTick := fake.Now().Add(publisherHoldOptions.Renew)
-	// The outbox's own row names this build, so its take reverts nothing before the row lapses.
 	holdRow(t, database, outbox.instance)
 	hold, _ := outbox.tryHold(ctx)
 	if hold == nil {
