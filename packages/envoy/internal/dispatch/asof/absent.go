@@ -34,6 +34,8 @@ const (
 		"and only where no other block of that version has the same text. It gives no id of a table row or a table cell."
 	reasonUndatedBlockIndex = "The block index can be written after a version is saved, and no record gives the time of that write. " +
 		"So at a cut no record gives a check's version, its digest, or whether its words moved after a result."
+	reasonCheckRepository = "A migration filled each project's default repository with no event. " +
+		"So the records at a cut do not always give the repository that a check's issue resolved to."
 	reasonAnchorOrphaned = "No record gives the time at which the mark of this anchor went out of the document. " +
 		"Only an anchor refresh event gives that time."
 	reasonAnchorBlockID = "The backfill of anchor blocks writes this field with no event. " +
@@ -53,11 +55,8 @@ const (
 		"or the author deleted the post after the cut."
 	reasonGitHub        = "This field is a GitHub read now. A past-time answer makes no GitHub read."
 	reasonCurrentDeploy = "This field compares the result with the program's current deploy now. A past-time answer reads no current deploy."
-	// A person's thread marks (user_threads) and agent conversation marks are rows of the present,
-	// rewritten in place, so no record gives a thread entry or its unread count at a cut.
-	reasonThreadMarks = "user_threads and the agent conversation marks keep only the present state, so no record gives a thread entry at the cut."
-	// An issue's priority membership (priority_members) is rewritten in place.
-	reasonPriorityRank = "priority_members keeps only the present membership, so no record gives the priority an issue advanced at the cut."
+	reasonThreadMarks   = "user_threads and the agent conversation marks keep only the present state, so no record gives a thread entry at the cut."
+	reasonPriorityRank  = "priority_members keeps only the present membership, so no record gives the priority an issue advanced at the cut."
 )
 
 // AbsentFields is, by route ("<method> <pattern>" as in api/routes_table.go), each member that a
@@ -75,11 +74,12 @@ const (
 // boot pinned the review with no event (documentFields), the place of an anchored block, and of
 // the blocks that the text route gives, the anchored counts and the ids of a table's rows and
 // cells, which the block routes leave out too (blockFields), whether a result of a check that
-// reads the program's current deploy counts (not_counted, reasonCurrentDeploy), and the rewrite of
-// each ask (askFields, reasonRewrite). The list's snippet tree of a search result is here for an
-// ask hit alone, whose wording at the cut no record may give (searchFields): a past-time search
-// draws every other snippet tree from the headline of the text at the cut. A route that the plan
-// lists with no field has an empty list. A past-time answer names a member in the
+// reads the program's current deploy counts (not_counted, reasonCurrentDeploy), the repository
+// that a check's issue resolves to (repo, reasonCheckRepository), and the rewrite of each ask
+// (askFields, reasonRewrite). The list's snippet tree of a search result is here for an ask hit
+// alone, whose wording at the cut no record may give (searchFields): a past-time search draws
+// every other snippet tree from the headline of the text at the cut. A route that the plan lists
+// with no field has an empty list. A past-time answer names a member in the
 // Dispatch-As-Of-Absent header only when it leaves that member out, and it names only members
 // this table holds for its route (WriteHeaders, which tests check with ValidAbsent).
 //
@@ -110,19 +110,13 @@ var AbsentFields = map[string][]AbsentField{
 		{"/open_asks/*/anchor/block_id", reasonAnchorBlockID},
 		{"/open_asks/*/rewrite", reasonRewrite},
 	}, documentFields("/artifacts/*"), documentFields("/approval_gate/*"), askWordingFields("/open_asks/*")),
-	// An unpaged listing is an array of issues; a paged one holds them under issues. The listing
-	// counts an issue's open asks and resolve answers keys: neither gives an ask's wording.
 	"GET /api/v1/issues":         slices.Concat(issueListingFields("/*"), issueListingFields("/issues/*")),
 	"GET /api/v1/issues/resolve": {},
 
-	// An ask event's payload gives the wording that the event wrote, which is a record.
 	"GET /api/v1/issues/{key}/events":   eventLogFields(),
 	"GET /api/v1/artifacts/{id}/events": eventLogFields(),
 	"GET /api/v1/events/log":            eventLogFields(),
 
-	// A post gives no ask's wording: a comment gives only the id of the ask whose thread holds it,
-	// and the text of the block that a reply names, a part of an ask too, is left out at every cut
-	// (reasonReplyBlock).
 	"GET /api/v1/issues/{key}/comments":   commentFields("/*"),
 	"GET /api/v1/artifacts/{id}/comments": commentFields("/*"),
 	"GET /api/v1/comments/{id}": slices.Concat(commentFields("/comment"), commentFields("/replies/*"), []AbsentField{
@@ -134,31 +128,22 @@ var AbsentFields = map[string][]AbsentField{
 	"GET /api/v1/issues/{key}/messages/{id}": slices.Concat(messageFields("/message"), messageFields("/replies/*")),
 	"GET /api/v1/messages/{id}":              slices.Concat(messageFields("/message"), messageFields("/replies/*")),
 
-	// ?thread=1 gives each ask of the list its thread.
 	"GET /api/v1/issues/{key}/asks":   slices.Concat(askFields("/*"), routeReachFields("/*/thread"), commentFields("/*/thread/replies/*")),
 	"GET /api/v1/artifacts/{id}/asks": askFields("/*"),
 	"GET /api/v1/asks/{id}": slices.Concat(askFields("/ask"), routeReachFields(""), commentFields("/replies/*"), []AbsentField{
 		{"/ask/anchor_block", reasonAnchorBlock},
 	}),
-	// Each ask the route lists is open at the cut, and the record gives an open ask's wording: the
-	// restore writes only an ask whose decision came before the edit it undoes, so it writes an ask
-	// open at the cut after the ask's first state event after the cut, which holds the wording then.
 	"GET /api/v1/asks/open": {
 		{"/asks/*/waiting_on_person", reasonProjectDefault},
 	},
 	"GET /api/v1/inbox": slices.Concat([]AbsentField{
 		{"/*/snoozed_until", reasonNoEvent},
 	}, askFields("/*"), routeReachFields("/*/thread"), commentFields("/*/thread/replies/*"), documentFields("/*/approval_gate/*")),
-	// The one Inbox read answers each ask entry as GET /api/v1/inbox answers it, under
-	// /items/<n>/ask, and no thread entry at a cut: user_threads and the agent marks keep no history
-	// (inbox.AbsentAtACut).
 	"GET /api/v2/me/inbox": slices.Concat([]AbsentField{
 		{"/items/*/ask/snoozed_until", reasonNoEvent},
 		{"/items/*/priority_rank", reasonPriorityRank},
 		{"/items/*/thread", reasonThreadMarks},
 		{"/total", reasonThreadMarks},
-		// The ask counts count only asks the reader has not snoozed past now, and snoozes keep no
-		// history; the thread counts rest on the thread marks.
 		{"/counts/asks_waiting", reasonNoEvent},
 		{"/counts/threads_unread", reasonThreadMarks},
 		{"/counts/needs_you", reasonThreadMarks},
@@ -172,15 +157,12 @@ var AbsentFields = map[string][]AbsentField{
 		{"/total", reasonSessionPublication},
 	},
 
-	// A document gives the id of an approval request's ask and no wording. A version's markdown,
-	// an ask's block in it too, is a record: the restore's settlement writes a new version.
 	"GET /api/v1/issues/{key}/artifacts":               documentFields("/*"),
 	"GET /api/v1/issues/{key}/artifacts/{slug}":        documentFields(""),
 	"GET /api/v1/projects/{key}/artifacts":             documentFields("/*"),
 	"GET /api/v1/projects/{key}/artifacts/{slug}":      documentFields(""),
 	"GET /api/v1/agents/{session_id}/artifacts/{slug}": documentFields(""),
 	"GET /api/v1/artifacts/{id}":                       documentFields(""),
-	// ?blocks=true gives the blocks, each as the block routes give it.
 	"GET /api/v1/artifacts/{id}/text": slices.Concat([]AbsentField{
 		{"/token", reasonNoToken},
 	}, blockFields("/blocks/*")),
@@ -188,7 +170,6 @@ var AbsentFields = map[string][]AbsentField{
 	"GET /api/v1/projects/{key}/artifacts/{slug}/blocks": blockFields("/*"),
 	"GET /api/v1/artifacts/{id}/versions/{number}":       {},
 
-	// A check names no ask.
 	"GET /api/v1/issues/{key}/results": {
 		{"/checks/*/compared_with", reasonGitHub},
 		{"/checks/*/compared_nothing", reasonGitHub},
@@ -200,13 +181,13 @@ var AbsentFields = map[string][]AbsentField{
 		{"/checks/*/version", reasonUndatedBlockIndex},
 		{"/checks/*/sha256", reasonUndatedBlockIndex},
 		{"/checks/*/results/*/check_words_moved", reasonUndatedBlockIndex},
+		{"/checks/*/repo", reasonCheckRepository},
 	},
 
 	"GET /api/v1/search":         searchFields(),
 	"GET /api/v1/search/results": searchFields(),
 }
 
-// issueListingFields are the fields of an issue in the listing, each issue at prefix.
 func issueListingFields(prefix string) []AbsentField {
 	return []AbsentField{
 		{prefix + "/route_status", reasonLiveness},
@@ -217,8 +198,6 @@ func issueListingFields(prefix string) []AbsentField {
 	}
 }
 
-// eventLogFields are the fields of an event of the three event logs. A deleted post's own
-// events lose their body, as attachPostMarks marks them.
 func eventLogFields() []AbsentField {
 	return []AbsentField{
 		{"/*/payload/referenced_by_count", reasonGraph},
@@ -239,30 +218,16 @@ var (
 	undatedMessageAttempt = []string{"state", "reply_id", "envelope_id", "created_at", "requested_by", "delivery", "session_id"}
 )
 
-// commentFields are the fields of a comment at prefix: of a comment route's comment, and of each
-// reply of an ask's thread. Not in the plan's list: the text of the block that the reply names,
-// which the block index rewrites with no event as it rewrites whether the block is removed, and the
-// tree of that text, which an answer carries for a request with display trees; the delivery mode
-// and the session of an attempt, which a send resolves with no event, so for an attempt that no
-// event at the cut dates they are absent too (decision 5); and whether the mark of the comment's
-// anchor was gone, where a write with no event that dates it orphaned the anchor
-// (CommentAnchorsOrphanedNotGivenStatement). The block id of the comment's anchor is absent where
-// the backfill of anchor blocks wrote it with no event that dates it
-// (CommentAnchorBlocksNotGivenStatement).
 func commentFields(prefix string) []AbsentField {
 	return append(postFields(prefix, undatedCommentAttempt),
 		AbsentField{prefix + "/anchor/orphaned", reasonAnchorOrphaned},
 		AbsentField{prefix + "/anchor/block_id", reasonAnchorBlockID})
 }
 
-// messageFields are the fields of an issue message at prefix, with the block that the reply names
-// and the delivery mode and the session of an attempt for the reasons commentFields gives.
 func messageFields(prefix string) []AbsentField {
 	return postFields(prefix, undatedMessageAttempt)
 }
 
-// postFields are the fields of a post at prefix: its body, the block that it replies to, and the
-// members attempt of each of its delivery attempts.
 func postFields(prefix string, attempt []string) []AbsentField {
 	fields := []AbsentField{
 		{prefix + "/body", reasonBody},
@@ -276,10 +241,6 @@ func postFields(prefix string, attempt []string) []AbsentField {
 	return fields
 }
 
-// askFields are the fields of an ask at prefix. The block id of the ask's anchor is absent where
-// the backfill of anchor blocks wrote it with no event that dates it
-// (AskAnchorBlocksNotGivenStatement). The rewrite of the ask is absent at every cut
-// (reasonRewrite).
 func askFields(prefix string) []AbsentField {
 	return append([]AbsentField{
 		{prefix + "/referenced_by_count", reasonGraph},
@@ -293,11 +254,6 @@ func askFields(prefix string) []AbsentField {
 	}, askWordingFields(prefix)...)
 }
 
-// askWordingFields are the wording of an ask at prefix, which is unknown at a cut where a write
-// with no event changed it at a time that no record gives (AsksWordingUnknownStatement): the
-// question, the options, multiple and the urgency, and the question's tree, which an answer
-// carries for a request with display trees. The trees of an option's label and description are
-// members of the option, so they go out with the options. Not in the plan's list.
 func askWordingFields(prefix string) []AbsentField {
 	return []AbsentField{
 		{prefix + "/question", reasonAskWording},
@@ -308,9 +264,6 @@ func askWordingFields(prefix string) []AbsentField {
 	}
 }
 
-// routeReachFields are the reach of an ask's route at prefix, which the route roster gives now.
-// The route's status reason is not in the plan's list for an ask: it gives the reason for a
-// status, and a past-time answer gives no status.
 func routeReachFields(prefix string) []AbsentField {
 	return []AbsentField{
 		{prefix + "/route_status", reasonLiveness},
@@ -319,9 +272,6 @@ func routeReachFields(prefix string) []AbsentField {
 	}
 }
 
-// documentFields are the fields of a document at prefix: the documents of the approval request
-// that its approval awaits, and the content hash of its latest review and that hash's source,
-// which the fill at boot pinned with no event at a time that no record gives.
 func documentFields(prefix string) []AbsentField {
 	return []AbsentField{
 		{prefix + "/approval/documents", reasonMigrationFill},
@@ -330,8 +280,6 @@ func documentFields(prefix string) []AbsentField {
 	}
 }
 
-// blockFields are the fields of each block at prefix: of the two block routes' blocks, and of the
-// blocks the text route gives.
 func blockFields(prefix string) []AbsentField {
 	return []AbsentField{
 		{prefix + "/token", reasonNoEvent},
@@ -343,13 +291,6 @@ func blockFields(prefix string) []AbsentField {
 	}
 }
 
-// searchFields are the fields of a search answer. An ask hit's href links the ask's typed block
-// only while the block is a node of the reference graph, which is the graph now: it is left out
-// where the block's document changed after the cut. An ask hit's snippet, and its tree in an
-// answer with display trees, come from the keyword table's version of the ask at the cut, which
-// holds the wording of the ask's newest event at the cut: they are left out where the ask's
-// wording at the cut no record gives (AsksWordingUnknownStatement). The plan's list names the
-// snippet tree, and not the snippet.
 func searchFields() []AbsentField {
 	return []AbsentField{
 		{"/results/*/href", reasonGraph},

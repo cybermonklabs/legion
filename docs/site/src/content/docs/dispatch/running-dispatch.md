@@ -597,10 +597,8 @@ It also answers within the five-second health check timeout that an AWS Applicat
 
 ### GitHub reads
 
-Four of the background loops that read GitHub have an entry in `github`; others, such as the
-merge-state reads, the merge window's reconcile and the rate reading, have none. Each of the four
-runs under a lease, so one server makes each read in each period. `github` holds their entries in
-this order:
+`github` reports four background reads, in the order below. Each runs under a lease, so one server makes the read in each period.
+Other background reads of GitHub, such as the merge-state reads, the merge window's reconcile and the rate reading, have no entry.
 
 - `webhook_redelivery`: the sweep that asks GitHub to redeliver the webhook deliveries that
   failed, every 2 minutes.
@@ -611,11 +609,10 @@ this order:
   [Delivery](/legion/dispatch/delivery/) page shows, and of the pull request heads that results
   are compared with, every 5 minutes. Each hour it also reads the open pull requests of a fork's
   parent that Dispatch learned from the fork's commits, of a repository its App is installed on
-  nowhere, which no event reaches.
-- `ci_reconcile`: the read of the checks of the open pull request heads whose CI record may be
-  behind GitHub, such as a head an event left unread or one whose record expired, with each head's
-  commit statuses where the App's token for the repository holds Commit statuses, and of the
-  CI-results runs an event missed, every 5 minutes.
+  nowhere, which no event reaches. Each pass also runs the
+  [CI-results repair](/legion/dispatch/server/ci-results-repair/), which reads the CI-results runs
+  no event brought.
+- `ci_reconcile`: the [legacy CI reconcile](/legion/dispatch/server/ci-reconcile/) reads open heads whose checks the listener did not carry, every 5 minutes. It stops when [CI lane controls](/legion/dispatch/server/ci-lane/) switch serving to the event-fed record and resumes on `ci-lane legacy`.
 
 Each entry is `{"state": …, "at": …, "cause": …}`:
 
@@ -624,8 +621,9 @@ Each entry is `{"state": …, "at": …, "cause": …}`:
   - `failed`: the newest attempt met a failure. The lists below say which failures count.
   - `no_attempt`: no attempt is recorded yet.
   - `unknown`: this server has not read the record of attempts yet.
-  - `off`: this server does not run the read. All four are `off` without the App's private key,
-    and `webhook_redelivery` and `ci_reconcile` are `off` without NATS too.
+  - `off`: this server does not run the read. All four are `off` without the App's private key;
+    `webhook_redelivery` and `ci_reconcile` are also `off` without NATS. In event serving,
+    `ci_reconcile` is `off` even when both are configured.
 - `at` is when the newest attempt was recorded, as its pass ended, by the database's clock, in
   RFC 3339 UTC. It is `null` unless the state is `succeeded` or `failed`.
 - `cause` is the text of the first failure of that attempt, at most 1,024 bytes. A longer text is
@@ -648,9 +646,9 @@ the same App every 5 minutes, so a GitHub failure of those reads shows there wit
 
 An attempt is one pass of a loop, on the server that holds the loop's lease. It is recorded when
 the pass ends, in place of the attempt before it. A pass records nothing when it sent GitHub
-nothing and met no failure: for example, the sweep before NATS connects, a CI reconcile with no
-repository to read, an architecture import with no source to read, or a delivery reconcile with
-no delivery settings and no pull request to read again. While a server runs the delivery intake,
+nothing and met no failure: for example, the sweep before NATS connects, an architecture import
+with no source to read, or a delivery reconcile with no delivery settings, no pull request to read
+again and no repository a project defaults to. While a server runs the delivery intake,
 a push of a source's branch imports that source at once, and the architecture import leaves out a
 source whose latest sync succeeded within the hour, so while pushes keep every source synced its
 newest attempt can be any age on a healthy server. The intake counts as running
@@ -672,12 +670,13 @@ The second kind is a part of its read that a loop gives up:
 
 - The webhook redelivery sweep: the list of the App webhook's deliveries fails, GitHub refuses a
   redelivery request, or a rate limit stops the sweep.
-- The CI reconcile: a project's default repository that the App is not installed on, or whose
-  installation is suspended; a pull request head it cannot read (it gets no token for the head's
-  repository, or GitHub's answer is too large, among others); a failed read of a head's commit
-  statuses; a CI-results run it cannot list or read; or a rate limit that ends the pass, also one
-  already in force when the pass starts. A read that the pass's own time limit cut short is not
-  one of these.
+- The legacy CI reconcile: an unreadable head or commit-status read, or a rate limit that ends the pass.
+  Its pass line, `ci reconcile pass`, tells a failed read (`heads_failed`) from a pass that ran out of time (`deadline_reached`).
+- The CI-results repair, in the delivery reconcile's pass: a listing of a repository's CI-results
+  runs fails, a read of one of those runs fails, a listing of the jobs of a run GitHub holds queued
+  fails, a project's default repository is one the App is not installed on or whose App
+  installation is suspended, or a rate limit ends the repair, also one already in force when it
+  starts. A request that the repair's own time limit cut short is not one of these.
 - The architecture import: the sync of a source fails at a step that reads GitHub, which is its
   installation token, its branch head, its directory listing or its files. That includes the App
   not installed on the source's repository, a missing Contents permission, and a branch that
@@ -706,8 +705,10 @@ These answers are not failures. The loop takes each one as data and goes on, so 
   reconcile marks it as read);
 - a directory of an architecture source that GitHub answers `404 Not Found` for at the commit
   (the import reads it as an empty model);
-- a repository that only an issue names, which the App is not installed on (the CI reconcile
-  passes over it);
+- a repository that only an issue names, which the App is not installed on (the CI-results
+  repair passes over it);
+- a repository that holds no CI-results workflow file, which GitHub answers `404 Not Found` for
+  its listing of that workflow's runs (the CI-results repair lists nothing there);
 - a `304 Not Modified`;
 - a page that the delivery reconcile asks for again after a 502, a 504 or a timeout, and then
   reads;
@@ -869,16 +870,18 @@ its first reading, and after GitHub no longer has the repository it read before.
   and `graphql_used`, `graphql_limit` and `graphql_reset`, with each reset in RFC 3339 UTC. The
   used count is the largest observed in the established window, not necessarily the latest answer.
 - `core_own` and `graphql_own`: the calls this server made on that counter since its last reset,
-  by the part of Dispatch that made them. Those are `architecture_import`, `delivery_reconcile`
-  and `ci_reconcile` (three of the loops above; the import a push of a source's branch starts
-  counts as `architecture_import` too), `parent_pull_requests` (the delivery reconcile's hourly
-  read of the pull requests of a fork's parent, with the fork's token), `ci_verify` (the CI verify
-  loop), `merge_window` (the merge window's reconcile and its evaluator), `merge_bot` (the merge
-  bot's reads and its writes, such as check posts and merges), `merge_state` (the merge-state
-  reader: its queries of pull requests' `mergeable`, and for a topic record its reads of an
-  installation's repositories), `webhook_intake` (the delivery intakes), `results` (the results
-  read, whichever route reads it), `proxy` (the GitHub proxy), `api` (every other route of the
-  API), `rate_reading` (the reading itself) and `other` (a call whose code path names no kind).
+  by the part of Dispatch that made them. Those are `architecture_import` and `delivery_reconcile`
+  (the import a push of a source's branch starts counts as `architecture_import` too),
+  `ci_reconcile` and `ci_verify` (the legacy polling loops), `ci_results_repair` (the delivery
+  reconcile's CI-results repair), `ci_repair` (the [CI repair](/legion/dispatch/server/ci-repair/)
+  the delivery reconcile's pass runs), `parent_pull_requests` (the delivery reconcile's hourly read
+  of the pull requests of a fork's parent, with the fork's token), `merge_window` (the merge
+  window's reconcile and its evaluator), `merge_bot` (the merge bot's reads and its writes, such as
+  check posts and merges), `merge_state` (the merge-state reader: its queries of pull requests'
+  `mergeable`, and for a topic record its reads of an installation's repositories),
+  `webhook_intake` (the delivery intakes), `results` (results reads, including check-run listings
+  only in legacy serving), `proxy` (the GitHub proxy), `api` (every other route of the API),
+  `rate_reading` (the reading itself) and `other` (a call whose code path names no kind).
   The merge window's token mints, the conflict worker's among them, are signed by the App's
   JWT and count in `app_jwt_own` under `merge_window` (below).
   `webhook_redelivery` does not appear, since the sweep calls GitHub with the App's own credential
@@ -1140,11 +1143,11 @@ first; Dispatch checks the first for you.
   database while it lasts. The exceptions are the three stop-the-world migrations that the
   Migrations section names.
 
-Fourteen timer loops, including the [HNSW freeze](#hnsw-heap-freezing), record each pass in `duty_passes` under a named session-level advisory lease.
+Timer loops, including the [HNSW freeze](#hnsw-heap-freezing) and the legacy CI reconcile, record each pass in `duty_passes` under a named session-level advisory lease.
 Each loop runs once per period across the servers.
-Together with three leased woken loops, they make seventeen leased loops among the thirty leased names that the comment on `LeasePoolSize` lists ([`store/pool.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/pool.go)).
+The lease pool also reserves the legacy CI verify loop's own lease, even when the server is serving the event-fed CI record and runs neither legacy loop.
 Each lease caller reserves a connection by name at boot, and Dispatch refuses to serve unless the reservations match the lease pool's size.
-The [lease pool](/legion/dispatch/reference/limits/) also reserves two connections for the hold of each of the four intakes (the two delivery intakes, the Legion state intake and the CI intake) and two for the keyword fill's hold.
+The [lease pool](/legion/dispatch/reference/limits/) also reserves connections for the six callers of the three take-over intakes' holds, the two callers of the CI intake's hold and the two callers of the keyword fill's hold.
 
 A second server also costs connections: each server opens its own, and Postgres counts the connections of every server and every other client against its one limit.
 Each server opens a pool of connections for requests and a pool of its own for each other kind of work, such as the work it runs once across the servers, saving and loading documents, and its entry in the list of running servers, which it renews at the [registry heartbeat interval](/legion/dispatch/reference/limits/).

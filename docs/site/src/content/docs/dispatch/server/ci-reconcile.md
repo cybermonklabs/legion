@@ -1,7 +1,6 @@
 ---
-title: CI reconcile
+title: Legacy CI reconcile
 ---
-## CI reconcile
 
 - **A stopped head that is current again.**
   Before the pass reads the head whole, `cistore.Writer.CarriesHead` reports the stop of the record under the key the pass asks: the record's generation, its three `verify_*` fields, its exact KV revision and the bucket's stream identity.
@@ -67,21 +66,6 @@ title: CI reconcile
   Dispatch continues to read an unapproved fork head while its pull request stays open at that commit.
   Dispatch writes such a suite with the status `waiting` (`approvalWaitStatus`, `recordSuite`), its conclusion `action_required` and its `no_pull_request` kept, so it holds by the first rule; a listener's webhook writes it so too.
 
-- **Where a listing of CI-results runs starts.**
-  A listing of one workflow's runs of one repository starts at its watermark, and after each window it finished it moves the watermark on: to the creation time of the oldest run it saw and did not finish (one not completed, one whose read was pending or failed, one the cap of 100 reads left), so the next pass lists that run again; and where it finished every run it saw, to the start of that window, so the next pass lists the newest window again and a run GitHub lists late in it is not missed.
-  A window the pass's bound or a rate limit cut short moves nothing, and the window in which the cap first left a run unread is the last the listing reads.
-  A run whose latest attempt GitHub has held `queued` for more than a day (`cireconcile.CIResultsQueueLimit`) counts as finished where GitHub lists no job of that attempt, or answers 404 for its jobs, as it does for a run deleted since the listing: GitHub can leave such a run queued for good, and it would otherwise hold the watermark and every sweep's position at its creation.
-  The day is a margin this code chooses before it asks: GitHub documents no time within which it gives a queued run its jobs, and no queue limit for a job on its hosted runners, which the CI-results workflows run on; the one queue limit it documents is 24 hours, for a job waiting for a self-hosted runner.
-  The listing asks GitHub for that attempt's jobs once in the process's life when GitHub answers with the jobs or a 404 (a listing that fails otherwise is asked again at the next pass and holds the listing meanwhile), reads nothing else of the run, and logs it once at WARN, `ci reconcile skips a CI-results run GitHub left queued for more than a day`, with its `reason` (`no_job`, or `run_not_found` for the 404), `repository`, `run_id`, `attempt`, `created_at` and `queued_since`; a younger queued run, one GitHub lists a job of, and one in any other status that has not completed hold the listing as before.
-  The watermark is never before 7 days ago (`cireconcile.CIResultsRetention`), the time each job of `ci-results.yaml` keeps its report artifact after it uploads it, past which a read of a run no attempt re-ran finds no report to record.
-  Once a day (`cireconcile.CIResultsSweepInterval`) a listing sweeps: it starts at 72 days ago (`cireconcile.CIResultsSweepReach`) whatever its watermark.
-  A run can hold a fresh report to record until 72 days after its creation: GitHub lets a run be re-run up to 30 days after its creation (`cireconcile.CIResultsRerunLimit`), cancels a run that reaches 35 days of run time without saying whether a re-run starts that count again, so an attempt may last 35 days (`cireconcile.CIResultsRunTimeLimit`), and the re-run's report is kept 7 days from its upload.
-  The listing filters runs by their creation time, and a re-run keeps its run's, so a later attempt of a run created before the watermark, or more than 7 days ago, whose `workflow_run` event was lost, is listed only by such a sweep or, where the run was created in the window of a recent listing that did not finish, by that listing made again (`readRecentRuns`).
-  A sweep keeps a resume position of its own, which it moves on after each window it finished as the watermark moves: to the oldest run it saw and did not finish, or, where it finished every run, to the end of that window; the position is never before 72 days ago, so a sweep that saw a re-run still running past its run's 30 days goes on listing it until it completes.
-  A sweep that the pass's bound, a rate limit or the cap cut short, or that left a run pending or unread after a failed read, goes on in the next pass from that position, before the runs from the watermark; the sweep is done only once its position reaches the watermark, and the next sweep is due a day after that.
-  A sweep keeps the pass's pace, its bound and its cap of 100 reads, and a run whose latest attempt has a read recorded costs no read.
-  The watermark, the sweep's position and the time of the last sweep are the process's memory alone, so a process's first pass, a new holder's of the lease among them, sweeps the 72 days: a restart costs a listing of 72 days of runs, and no read of a run whose read is recorded.
-
 - A run GitHub has not finished (queued, in progress, waiting) is recorded too, as its own webhook would have been: a read that recorded a head's finished runs alone would leave the CI store a record of finished checks, and the store would announce `checks settled` for a head whose CI GitHub was still running.
   The record's ordering keeps such a write from taking the head back: a queued or running run never replaces the same run finished, nor a newer run of its name.
   A head's runs are one write of its record, one compare-and-swap (`cistore.Writer.RecordRuns`), so they land together or not at all; a failed write is named at WARN, `ci reconcile did not record the check runs of a head`.
@@ -146,6 +130,5 @@ title: CI reconcile
   Run that migration's down SQL only after every Dispatch instance runs a build that does not use the columns.
   The migration's version remains recorded; reapply its up SQL before upgrading again.
 
-- With `ENVOY_CI_VERIFY=on`, the verify read before each announcement is what takes a settled head's statuses: a required status that lands before the head's last check run completes, as a GitHub Actions `ci` status can land seconds before the job's last check run, is written by that read, which moves the record's snapshot, so the listener asks again and the settlement it publishes names the status.
-  Use `ENVOY_CI_VERIFY=on` wherever the daemon or merge window must see required commit statuses before settlement.
-
+- With `ENVOY_CI_VERIFY=on`, the verify read before each announcement also takes a settled head's statuses, beside the `status` deliveries of the listener's own App: a required status that lands before the head's last check run completes, as a GitHub Actions `ci` status can land seconds before the job's last check run, is written by that read, which moves the record's snapshot, so the listener asks again and the settlement it publishes names the status.
+  Keep `ENVOY_CI_VERIFY=on` wherever legacy settlement must see required commit statuses before it settles, until the guarded listener is ready for the [CI lane switch](/legion/dispatch/server/ci-lane/#recovery).

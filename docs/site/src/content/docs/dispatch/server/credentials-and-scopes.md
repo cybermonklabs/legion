@@ -24,7 +24,7 @@ A decision's Keep (`POST /api/v1/artifacts/{id}/blocks/{block_id}/keep`, and `PU
 
 ## Read-only tokens
 
-The GitHub reads of a read-only token's results read (`GET /api/v1/issues/{key}/results`) spend the GitHub App installation's rate limit, the one the writers' reads and the CI and delivery reconciles spend.
+The GitHub reads of a read-only token's results read (`GET /api/v1/issues/{key}/results`) spend the GitHub App installation's rate limit, the one the writers' reads, the delivery reconcile and, in legacy serving, the CI reconcile spend.
 GitHub gives an installation at least 5,000 REST requests an hour and reports the budget in `X-RateLimit-Limit`.
 A poll every N seconds of an issue whose read makes R of those reads costs R × 3600 / N of them an hour.
 An issue with two uncovered result commits where the first learns the pull request heading the second (row 2 of `TestAReadOnlyResultsReadAnswersAsAWriterInEveryState`) makes four: two pulls reads, one read of that pull request's commit messages, and the default-branch read.

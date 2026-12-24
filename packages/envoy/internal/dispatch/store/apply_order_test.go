@@ -32,28 +32,10 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// This file holds the apply-order test. The runner applies every version schema_migrations
-// lacks, in version order, so a migration a pull request adds below a version its base already
-// holds runs after that version on a deployed database, which ran the base's release first, and
-// before it on a fresh one. compareApplyOrders applies both orders to clones of one seeded
-// database and compares their schemas and rows; seedEveryTable writes the rows the real set is
-// compared over.
-
-// applyOrderPair is one reordered pair: a migration the head adds, and a migration of the base
-// with a higher version. A deployed database applied the base's migration first, and a fresh
-// database applies the added one first.
 type applyOrderPair struct {
 	added, base pgmigrate.Migration
 }
 
-// applyOrderPairs reads the reordered pairs of a base's set and a head's set: the added
-// migrations are the head's forward migrations whose versions the base lacks, in version order,
-// and each is paired with every migration of the base whose version is above its own, the pairs
-// of each added one in version order. Only the base is read, never the divergence point of the
-// head's branch, since every migration of the base ran on a deployed database before the added
-// ones, whichever branch merged it. A version the base holds and the head lacks is an error: a
-// run's tree holds its base, and the edit check refuses a deleted migration, so such a head is
-// not one this test can judge.
 func applyOrderPairs(base, head []pgmigrate.Migration) (pairs []applyOrderPair, added []pgmigrate.Migration, err error) {
 	inBase := make(map[int]bool, len(base))
 	for _, migration := range base {
@@ -86,50 +68,14 @@ func applyOrderPairs(base, head []pgmigrate.Migration) (pairs []applyOrderPair, 
 	return pairs, added, nil
 }
 
-// applyOrderResult is what compareApplyOrders found: the reordered pairs, the run-varying columns,
-// and the difference between the two orders, "" when they agree. A test that expects a difference
-// reads it here rather than failing on it.
 type applyOrderResult struct {
 	pairs      []applyOrderPair
 	varying    runVaryingColumns
 	difference string
 }
 
-// afterApply runs on each clone of compareApplyOrders once its order has been applied, before any
-// of it is read: order is "deployed" or "fresh". It is how a test changes what one order left.
 type afterApply func(ctx context.Context, order string, store *Store) error
 
-// compareApplyOrders applies a head's added migrations and each migration of the base above the
-// lowest of them in both orders, over the same rows, and compares the two databases:
-//
-//  1. It logs the base it read, the count of reordered pairs (applyOrderPairs) and each pair's two
-//     files. With no pair both orders are one order, and it returns at once.
-//  2. It makes one fresh database, migrates it through the prefix, the base's migrations below the
-//     lowest added version, which both orders share, writes seed's rows, logs each table's row
-//     count, and closes every connection to it (seededDatabase).
-//  3. It clones that database three times, so the three hold the same rows with equal values: a
-//     value the prefix or a default filled with now() or gen_random_uuid() is the same in all
-//     three, so a seeded column is not read as run-varying and keeps its full comparison. Two
-//     clones take the deployed order, the base's set and then the head's, and one the fresh order,
-//     the head's set, each through the runner; then hook, when not nil, runs on each.
-//  4. In each clone, each version's applied_checksum must be the sha256 of the text of the file
-//     that clone applied for it (appliedChecksumMismatches): in the deployed order the base's file
-//     for each version of the base and the head's for each added one, in the fresh order the
-//     base's file for each version of the prefix and the head's for every other. Where the prefix
-//     holds a baseline, the seeded database started from it, so in every clone a version the
-//     baseline covers must record the applied text the baseline pins for it (pinnedByThePrefix),
-//     which that version's file accepts.
-//  5. The run-varying columns are those whose values differ between the two clones of the deployed
-//     order (runVaryingOf); each is logged as <table>.<column>.
-//  6. It compares a clone of the deployed order with the fresh one (applyOrderDifference): the
-//     schemas, and the rows of every table with each run-varying column read as whether it is
-//     null and schema_migrations on its version and recorded identity (comparedRows).
-//  7. On a difference it applies each pair alone to find the pair that differs
-//     (divergentPair), and the result's difference names it.
-//
-// A fault of the comparison itself (a database it cannot make, a set it cannot load or apply)
-// fails t; a difference between the orders, or an applied_checksum that is not its text's, is the
-// result's, for the caller to judge.
 func compareApplyOrders(t *testing.T, ctx context.Context, base, head fs.FS, seed func(context.Context, *pgx.Conn) error, hook afterApply) applyOrderResult {
 	t.Helper()
 	baseSet, err := pgmigrate.LoadBuilt(base, "migrations")
@@ -230,15 +176,10 @@ func compareApplyOrders(t *testing.T, ctx context.Context, base, head fs.FS, see
 	return result
 }
 
-// appliedFile is the text a database applied for a version: the file it applied and the sha256 of
-// its text (pgmigrate.Checksum), read from the set's own file rather than from the loader, or, for
-// a file the baseline the database started from covers, that baseline (baseline) and the applied
-// text its covers line pins for the file.
 type appliedFile struct {
 	name, checksum, baseline string
 }
 
-// clause names the text f is, as the end of a sentence about a database that recorded another.
 func (f appliedFile) clause() string {
 	if f.baseline != "" {
 		return fmt.Sprintf("the baseline it started from, %s, pins the checksum %s for %s", f.baseline, f.checksum, f.name)
@@ -246,7 +187,6 @@ func (f appliedFile) clause() string {
 	return fmt.Sprintf("the file it applied, %s, has the checksum %s", f.name, f.checksum)
 }
 
-// appliedFileOf is migration's file in fsys, the set it was loaded from.
 func appliedFileOf(t *testing.T, fsys fs.FS, migration pgmigrate.Migration) appliedFile {
 	t.Helper()
 	text, err := fs.ReadFile(fsys, "migrations/"+migration.Name)
@@ -256,12 +196,6 @@ func appliedFileOf(t *testing.T, fsys fs.FS, migration pgmigrate.Migration) appl
 	return appliedFile{name: migration.Name, checksum: pgmigrate.Checksum(text)}
 }
 
-// pinnedByThePrefix is, by version, the applied text the baseline the seeded database started from
-// pins for each file it covers. The seeded database migrates the prefix, the migrations of baseSet
-// below lowestAdded, on a version table that records nothing, so where the prefix holds a baseline
-// it runs the newest one (pgmigrate.PlanRun) and records each file that baseline covers from its
-// covers line, never by applying the file; neither order touches those rows again, though a file
-// among them may since have taken an edit the edit rule permits, whose text then differs.
 func pinnedByThePrefix(baseSet []pgmigrate.Migration, lowestAdded int) map[int]appliedFile {
 	var prefix []pgmigrate.Migration
 	for _, migration := range baseSet {
@@ -280,12 +214,6 @@ func pinnedByThePrefix(baseSet []pgmigrate.Migration, lowestAdded int) map[int]a
 	return pinned
 }
 
-// appliedChecksumMismatches is one line for each version store's schema_migrations records whose
-// applied_checksum is not the checksum of the text that database applied for it (applied, by
-// version), each naming the database (which), the version, the file and the two checksums. The
-// two orders may apply two texts of one version, a prose-only edit with its replaces line, so this
-// is held in each database apart, and the comparison across the orders leaves applied_checksum
-// out (comparedRows).
 func appliedChecksumMismatches(t *testing.T, ctx context.Context, store *Store, which string, applied map[int]appliedFile) []string {
 	t.Helper()
 	read, err := store.Pool.Query(ctx, "select version, applied_checksum from schema_migrations order by version")
@@ -312,15 +240,9 @@ func appliedChecksumMismatches(t *testing.T, ctx context.Context, store *Store, 
 	return mismatches
 }
 
-// seededDatabase makes a fresh database, migrates it through prefix, writes seed's rows on a
-// connection of its own, logs each table's row count, and closes every connection to it, since
-// Postgres copies no database a session is connected to. It answers the database's name, which
-// the test drops when it ends.
 func seededDatabase(t *testing.T, ctx context.Context, prefix fstest.MapFS, seed func(context.Context, *pgx.Conn) error) string {
 	t.Helper()
 	store := openEmptyTestStore(t)
-	// An empty prefix holds no migrations directory, which the runner refuses to read; the
-	// database then holds no table until the orders apply theirs.
 	if len(prefix) > 0 {
 		if err := store.migrate(ctx, prefix); err != nil {
 			t.Fatalf("migrate the database to seed through the prefix: %v", err)
@@ -347,8 +269,6 @@ func seededDatabase(t *testing.T, ctx context.Context, prefix fstest.MapFS, seed
 	return name
 }
 
-// migrationSubset is the files of fsys's migrations directory whose version keep holds, each file
-// of a version (its up and down files) together, as a set the runner reads.
 func migrationSubset(t *testing.T, fsys fs.FS, keep func(version int) bool) fstest.MapFS {
 	t.Helper()
 	entries, err := fs.ReadDir(fsys, "migrations")
@@ -374,8 +294,6 @@ func migrationSubset(t *testing.T, fsys fs.FS, keep func(version int) bool) fste
 	return subset
 }
 
-// migrateSubset applies the migrations of fsys whose version keep holds and store has not
-// recorded, in version order, through the runner; with none, it applies nothing.
 func migrateSubset(t *testing.T, ctx context.Context, store *Store, fsys fs.FS, keep func(version int) bool) {
 	t.Helper()
 	subset := migrationSubset(t, fsys, keep)
@@ -387,14 +305,6 @@ func migrateSubset(t *testing.T, ctx context.Context, store *Store, fsys fs.FS, 
 	}
 }
 
-// runVaryingOf names the run-varying columns of two databases the deployed order brought from one
-// seeded database: each column of each application table, every table but schema_migrations,
-// whose values, taken as a multiset, differ between the two, as a column a migration fills with
-// now() or gen_random_uuid() does. The multiset is read as the md5 of the column's values, each as
-// its row's jsonb holds it (null as null), sorted and joined; a column one database's table holds
-// and the other's does not is run-varying too. schema_migrations is no application table: the
-// comparisons leave its applied_at and applied_checksum out (comparedRows), and read its version
-// and recorded identity whole.
 func runVaryingOf(t *testing.T, ctx context.Context, first, second *Store) runVaryingColumns {
 	t.Helper()
 	tables, err := comparedTableNames(ctx, first.Pool)
@@ -441,13 +351,6 @@ func runVaryingOf(t *testing.T, ctx context.Context, first, second *Store) runVa
 	return varying
 }
 
-// applyOrderDifference compares deployed, a database of the deployed order, with fresh, one of
-// the fresh order: their schemas (schemaDump, schemaDiff), then the rows of every table
-// (rowDigests), each run-varying column of varying read as whether it is null and
-// schema_migrations on its version and recorded identity (comparedRows). Each side's list of
-// tables is held to the catalog's (requireEveryTable). It answers "" when the two agree, else the
-// schemas' diff or the first table whose rows differ with that table's first differing row on
-// each side (firstRowDifference).
 func applyOrderDifference(t *testing.T, ctx context.Context, deployed, fresh *Store, varying runVaryingColumns) string {
 	t.Helper()
 	deployedSchema := schemaDump(t, deployed.Pool.Config().ConnString())
@@ -474,14 +377,6 @@ func applyOrderDifference(t *testing.T, ctx context.Context, deployed, fresh *St
 	return ""
 }
 
-// divergentPair applies each pair of pairs alone, in version order, to find the pair whose two
-// orders differ: two clones of the seeded database each apply every migration of the head below
-// the base's migration of the pair but the added one, then one applies the base's migration and
-// then the added one (the deployed order) and the other the added one and then the base's (the
-// fresh order), and the two are compared as the whole orders were (applyOrderDifference), with
-// the run-varying columns the two clones hold. It answers the first such pair with its two files
-// and its difference; where no pair alone differs, every pair, with the difference of the whole
-// orders (whole). Each pair's clones are dropped once compared.
 func divergentPair(t *testing.T, ctx context.Context, admin url.URL, seeded string, head fs.FS, pairs []applyOrderPair, varying runVaryingColumns, whole string) string {
 	t.Helper()
 	for _, pair := range pairs {
@@ -515,9 +410,6 @@ func divergentPair(t *testing.T, ctx context.Context, admin url.URL, seeded stri
 		strings.Join(names, "; "), whole)
 }
 
-// varyingIn is the run-varying columns of varying that store's tables hold: a pair is compared
-// before the migrations above it have run, so a table or a column one of them adds is not there
-// yet, and rowDigests refuses a run-varying column the database lacks.
 func varyingIn(t *testing.T, ctx context.Context, store *Store, varying runVaryingColumns) runVaryingColumns {
 	t.Helper()
 	held := runVaryingColumns{}
@@ -543,30 +435,14 @@ func varyingIn(t *testing.T, ctx context.Context, store *Store, varying runVaryi
 	return held
 }
 
-// applyOrderSeedEntry is one entry of applyOrderSeedValues. A table's entry, keyed by the table's
-// name, gives its rows (rows), each as column → SQL literal: two rows, or one for a table that
-// holds one row at most. A column's entry, keyed `<table>.<column>`, gives the literal every row
-// of the table takes in that column (literal). meets names the constraint, the trigger or the type
-// the entry meets. A column the entry names that the table does not have at the schema being
-// seeded is left out, and so is an entry of a table that schema does not hold, so one entry fits
-// an older prefix too.
 type applyOrderSeedEntry struct {
 	meets   string
 	rows    []map[string]string
 	literal string
 }
 
-// seedCommitSHA is a commit's sha as GitHub writes it, forty lower-case hex digits.
 const seedCommitSHA = "'0123456789abcdef0123456789abcdef01234567'"
 
-// applyOrderSeedValues are the values of seedEveryTable that a column's type cannot give: each
-// where the schema refuses the seed's own values, by a check, a unique key or a trigger, or where
-// the seed has no value for the column's type, written after the seed named the table and the
-// constraint, trigger or type it met. A table that already holds rows when the seed reaches it,
-// rows its migration or a trigger wrote, needs no entry, and nor does a later row that the
-// table's own unique or check constraint refuses once an earlier row of it has landed, which the
-// seed drops (seedRows). Any other refusal of a row rolls its table back, and a pull request whose
-// table, constraint, trigger or column type so leaves a table with no row adds its entry here.
 var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"access_groups": {
 		meets: "access_groups_name_check, a lower-case name, unique as the key",
@@ -626,6 +502,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"check_states.head_sha":         {meets: "check_states_head_sha_check", literal: seedCommitSHA},
 	"check_states.state":            {meets: "check_states_state_check", literal: "'yes'"},
 	"ci_event_parked.reason":        {meets: "ci_event_parked_reason_check", literal: "'no_handler'"},
+	"ci_loss_recovery.phase":        {meets: "ci_loss_recovery_phase_check", literal: "'waiting'"},
 	"ci_reconcile_passes": {
 		meets: "ci_reconcile_passes_outcome_check and ci_reconcile_passes_ended_with_an_outcome: an ended pass with its outcome, and one still running",
 		rows:  []map[string]string{{"outcome": "'complete'"}, {}},
@@ -898,78 +775,29 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"writing_check_events.outcome":  {meets: "writing_check_events_outcome_check", literal: "'rewrite_requested'"},
 }
 
-// seedTable is one table seedEveryTable writes, as the catalog describes it.
 type seedTable struct {
-	// name is the table as regclass prints it, which the seed's statements name it by; schema
-	// and relname are its pg_namespace.nspname and pg_class.relname, which a refusal names it by
-	// (pgconn.PgError's SchemaName and TableName).
 	name, schema, relname string
 	columns               []seedColumn
 	keys                  []seedForeignKey
-	// triggered says the table has an insert trigger of its own: a pg_trigger row that is not
-	// tgisinternal and whose tgtype has the INSERT bit. The internal triggers of a foreign key,
-	// which every table with one has, do not count.
-	triggered bool
+	triggered             bool
 }
 
-// seedColumn is one column of a seedTable, read from pg_attribute, pg_type and
-// information_schema.columns: typed catalog columns, never a constraint's or a default's text.
 type seedColumn struct {
-	name    string
-	notNull bool
-	// filled says the table fills the column itself: a default, an identity or a generated
-	// column, which the seed leaves to it.
-	filled bool
-	// typeName is pg_type.typname (int4, text, uuid), and category pg_type.typcategory (A for an
-	// array).
+	name               string
+	notNull            bool
+	filled             bool
 	typeName, category string
-	// sqlType is the column's type as format_type prints it, which a value is cast to.
-	sqlType string
-	// maxLength is a character column's length bound, 0 for none; typmod is the column's type
-	// modifier, a vector's width.
-	maxLength, typmod int
+	sqlType            string
+	maxLength, typmod  int
 }
 
-// seedForeignKey is one foreign key of a seedTable (pg_constraint contype f): its columns, from
-// conkey, and the parent's columns each refers to, from confkey, in the key's order.
 type seedForeignKey struct {
 	name, parent           string
 	columns, parentColumns []string
 }
 
-// seedEpoch is the time a seeded time column counts its days from.
 var seedEpoch = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 
-// seedEveryTable is a seed that writes rows into every table of the database conn is connected to
-// but schema_migrations, so a migration of a reordered pair reads and rewrites rows as it does on
-// a deployed database rather than an empty table, and logs through logf, each line starting
-// "seed: ". It writes the tables in seedOrder's order: each after the tables its foreign keys
-// (pg_constraint contype f) take a parent row from, but for a key whose columns its entry gives in
-// every row (seedWritesKey). A table that already holds rows when the seed reaches it, rows its
-// migration or a trigger wrote, gets none; every other table gets two rows, or the rows its entry
-// of applyOrderSeedValues gives, less a later row that the table's own unique or check constraint
-// refuses once an earlier row of the table has landed (seedRows). Each value of a row comes, in
-// this order, from:
-//
-//  1. the table's entry, or the column's, in applyOrderSeedValues;
-//  2. the table itself, where the column has a default (identity and generated columns
-//     included), which it keeps;
-//  3. nothing, in the second row, for a nullable column: so both a value and a null reach each
-//     migration, but in a table the seed leaves with one row, which is compared on that row
-//     alone, with no null row for its nullable columns;
-//  4. a parent's row, for a column of a foreign key: the key's columns of the parent's first or
-//     second row, sorted by their text, as the row is the table's first or second. A nullable
-//     column of a key to the table itself is left null, and a NOT NULL one needs a table entry;
-//  5. the column's type and the row's ordinal (seedTypeValue).
-//
-// A table on a cycle of foreign keys needs a table entry whose rows set the key that closes it. A
-// row fires the table's triggers, as production's writes do, and seedOrder says which tables its
-// order lets a trigger fill before the seed reaches them. Each table is written in a transaction
-// of its own; a refusal that the seed does not drop rolls the table back and is logged, and the
-// seed goes on with the next table, whose trigger may still fill it. Once every table is written,
-// the seed answers an error that names each table holding no row, each with its refusal where it
-// had one: the table, the constraint or trigger Postgres names and the error. So one run names
-// every table it cannot fill. No constraint's text is read: the fix of such a refusal is an entry.
 func seedEveryTable(logf func(format string, args ...any)) func(context.Context, *pgx.Conn) error {
 	return func(ctx context.Context, conn *pgx.Conn) error {
 		tables, err := seedTables(ctx, conn)
@@ -1005,9 +833,6 @@ func seedEveryTable(logf func(format string, args ...any)) func(context.Context,
 	}
 }
 
-// seedTables reads every table the seed writes, dbcompare.TableNames' list without
-// schema_migrations, with its columns, its foreign keys and whether it has an insert trigger of
-// its own.
 func seedTables(ctx context.Context, conn *pgx.Conn) (map[string]*seedTable, error) {
 	read, err := conn.Query(ctx, `select c.oid::regclass::text, n.nspname::text, c.relname::text, a.attname::text, a.attnotnull,
 			a.atthasdef or a.attidentity <> '' or a.attgenerated <> '',
@@ -1075,7 +900,6 @@ func seedTables(ctx context.Context, conn *pgx.Conn) (map[string]*seedTable, err
 	return tables, nil
 }
 
-// seedEntryRows is table's rows as its entry gives them, and whether it has a table entry.
 func seedEntryRows(table string) ([]map[string]string, bool) {
 	entry, ok := applyOrderSeedValues[table]
 	if !ok || entry.rows == nil {
@@ -1084,8 +908,6 @@ func seedEntryRows(table string) ([]map[string]string, bool) {
 	return entry.rows, true
 }
 
-// seedEntryValue is the literal an entry gives column of table in row, a row of table's entry or
-// nil, and whether one does.
 func seedEntryValue(table, column string, row map[string]string) (string, bool) {
 	if literal, ok := row[column]; ok {
 		return literal, true
@@ -1096,9 +918,6 @@ func seedEntryValue(table, column string, row map[string]string) (string, bool) 
 	return "", false
 }
 
-// seedWritesKey says whether the seed takes key's columns of table from a parent's row: not when
-// its entries give every column of the key in every row, which then names no parent row the
-// order must put first.
 func seedWritesKey(table *seedTable, key seedForeignKey) bool {
 	rows, ok := seedEntryRows(table.name)
 	if !ok {
@@ -1114,28 +933,6 @@ func seedWritesKey(table *seedTable, key seedForeignKey) bool {
 	return false
 }
 
-// seedOrder is the tables in the order the seed writes them. A table comes after every table its
-// foreign keys take a parent row from (seedWritesKey), and a key to the table itself orders
-// nothing. Among the tables whose parents are placed, it takes first a table of tier 0, one with
-// an insert trigger of its own (triggered); then one of tier 1, a table that a tier-0 table needs
-// through those keys, at any depth (needed); then one of tier 2, any other; within a tier, the
-// first by name. Every table that a table of tier 0 or 1 needs is itself in tier 0 or 1, so every
-// table of those tiers comes before every table of tier 2.
-//
-// The order reads the catalog alone, so it does not know which table a trigger fills. A table
-// with no insert trigger of its own that an insert trigger fills, and that no tier-0 table needs,
-// is in tier 2: it comes after the trigger's table, so it already holds the rows the trigger
-// wrote when the seed reaches it. A table that an insert trigger fills but that has an insert
-// trigger of its own, or that a tier-0 table needs, is in tier 0 or 1, and the seed can reach it
-// before the trigger's table.
-//
-// An entry's literal that reads another table through a subquery, as
-// `(select id from artifacts order by id limit 1)` does, reads that table as the seed has left
-// it. The table is written first where it, and each table it needs through those keys at any
-// depth, is either a table the entry's table needs or in a lower tier than the entry's table, or
-// in its tier and before it by name; elsewhere the entry can read it empty.
-//
-// Tables on a cycle of such keys are an error that names them.
 func seedOrder(tables map[string]*seedTable) ([]*seedTable, error) {
 	parents := map[string][]string{}
 	for name, table := range tables {
@@ -1145,8 +942,6 @@ func seedOrder(tables map[string]*seedTable) ([]*seedTable, error) {
 			}
 		}
 	}
-	// needed is every table that a table with an insert trigger needs through those keys, at any
-	// depth.
 	needed := map[string]bool{}
 	var next []string
 	for name, table := range tables {
@@ -1162,7 +957,6 @@ func seedOrder(tables map[string]*seedTable) ([]*seedTable, error) {
 			next = append(next, parents[name]...)
 		}
 	}
-	// tier is the rank of a table whose parents are placed: the lowest is written first.
 	tier := func(name string) int {
 		switch {
 		case tables[name].triggered:
@@ -1201,8 +995,6 @@ func seedOrder(tables map[string]*seedTable) ([]*seedTable, error) {
 	return order, nil
 }
 
-// reachesItself says whether table is its own ancestor through parents, among the tables not yet
-// placed.
 func reachesItself(table string, parents map[string][]string, placed map[string]bool) bool {
 	seen := map[string]bool{}
 	next := slices.Clone(parents[table])
@@ -1221,23 +1013,6 @@ func reachesItself(table string, parents map[string][]string, placed map[string]
 	return false
 }
 
-// seedRows writes table's rows (seedEveryTable) and logs through logf. It first reads whether the
-// table already holds rows, before it reads anything of the table's column types for a row: a
-// table that holds rows when the seed reaches it, rows its migration or a trigger wrote, gets
-// none, and the log names it with the count of its rows. Every other table is written in one
-// transaction, and each row in a savepoint of it (pgx.BeginFunc on the transaction), so a refused
-// row is rolled back alone. A row that a unique constraint (SQLSTATE 23505) or a check constraint
-// (23514) of the table itself refuses while the table already holds a row is dropped, and the log
-// names the table, the row's number, the constraint and the error: the table held no row when the
-// seed reached it, so it holds one exactly when an earlier row of this table's seed has landed.
-// The error must name a constraint and match the table's schema and relname (seedTable).
-// The code alone, or a constraint of another table, is not enough to drop the row.
-// A refusal while no row has landed, any other refusal, and a refusal at the commit roll the
-// whole transaction back and are the error seedRows answers, naming the table, the row or the
-// commit, the error and the constraint or trigger Postgres names. A deferred constraint trigger
-// fires at that commit, after the rows' savepoints, so a row it refuses is never dropped. The log
-// also names each table the seed leaves with one row, the one row it wrote, which is compared on
-// that row alone, with no null row for its nullable columns.
 func seedRows(ctx context.Context, conn *pgx.Conn, table *seedTable, logf func(format string, args ...any)) error {
 	var held int
 	if err := conn.QueryRow(ctx, "select count(*) from "+table.name).Scan(&held); err != nil {
@@ -1313,8 +1088,6 @@ func seedRows(ctx context.Context, conn *pgx.Conn, table *seedTable, logf func(f
 	return fmt.Errorf("%s refuses the seed %s: %w", table.name, at, err)
 }
 
-// parentKeys is key's parent columns of the parent's first two rows whose columns of the key are
-// all set, each as its text, sorted by that text.
 func parentKeys(ctx context.Context, conn *pgx.Conn, key seedForeignKey) ([][]string, error) {
 	texts := make([]string, len(key.parentColumns))
 	set := make([]string, len(key.parentColumns))
@@ -1323,8 +1096,6 @@ func parentKeys(ctx context.Context, conn *pgx.Conn, key seedForeignKey) ([][]st
 		texts[i] = quoted + "::text"
 		set[i] = quoted + " is not null"
 	}
-	// The keys are sorted by the array of their texts, the select's first column: an output name
-	// in an order by expression would read a column of the parent of the same name instead.
 	read, err := conn.Query(ctx, "select array["+strings.Join(texts, ", ")+"] from "+key.parent+
 		" where "+strings.Join(set, " and ")+" order by 1 limit 2")
 	if err != nil {
@@ -1333,9 +1104,6 @@ func parentKeys(ctx context.Context, conn *pgx.Conn, key seedForeignKey) ([][]st
 	return pgx.CollectRows(read, pgx.RowTo[[]string])
 }
 
-// seedInsert is the insert of table's row numbered ordinal (seedEveryTable's sources, in order),
-// with its arguments: an entry's literal stands in the statement as written, and every other value
-// is an argument cast from its text to the column's type.
 func seedInsert(table *seedTable, row map[string]string, ordinal int, parentRows map[string][][]string) (string, []any, error) {
 	var columns, values []string
 	var args []any
@@ -1384,7 +1152,6 @@ func seedInsert(table *seedTable, row map[string]string, ordinal int, parentRows
 	return "insert into " + table.name + " (" + strings.Join(columns, ", ") + ") values (" + strings.Join(values, ", ") + ")", args, nil
 }
 
-// seedKeyOf is the first of table's foreign keys, by name, that column belongs to.
 func seedKeyOf(table *seedTable, column string) (seedForeignKey, bool) {
 	for _, key := range table.keys {
 		if slices.Contains(key.columns, column) {
@@ -1394,15 +1161,6 @@ func seedKeyOf(table *seedTable, column string) (seedForeignKey, bool) {
 	return seedForeignKey{}, false
 }
 
-// seedTypeValue is the text of the value the seed gives column of table in the row numbered
-// ordinal, from the column's type alone: an integer or a number the ordinal; text, bytea and
-// tsvector `<table>.<column> <ordinal>`, cut to the column's length; a boolean true in the first
-// row and false in the second; a uuid made from the table, the column and the ordinal; a time
-// seedEpoch plus the ordinal in days; json `{"seed": <ordinal>}`; an array empty; a vector or a
-// halfvec zeros of its width. bytea and tsvector read the text as their own input does (its
-// bytes, its words): the schema holds many columns of each, and an entry for each would meet no
-// constraint, only the type. A type it has no value for is an error naming the table, the column
-// and the type.
 func seedTypeValue(table string, column seedColumn, ordinal int) (string, error) {
 	text := fmt.Sprintf("%s.%s %d", table, column.name, ordinal)
 	if column.category == "A" {
@@ -1436,15 +1194,10 @@ func seedTypeValue(table string, column seedColumn, ordinal int) (string, error)
 	return "", fmt.Errorf("%s.%s is of type %s, which the seed has no value for: give the column an entry in applyOrderSeedValues", table, column.name, column.sqlType)
 }
 
-// seedStatements is a seed that runs each statement on the seeded database: the crafted rows
-// write their own, into tables their sets create with no row, so a comparison that left the seed
-// out would find both orders empty and pass a pair that diverges.
 func seedStatements(statements ...string) func(context.Context, *pgx.Conn) error {
 	return func(ctx context.Context, conn *pgx.Conn) error { return applyStatements(ctx, conn, statements) }
 }
 
-// craftedSet is a set of migrations, each file's name under migrations/ to its text, with the
-// files of more added to it.
 func craftedSet(files map[string]string, more ...map[string]string) fstest.MapFS {
 	set := fstest.MapFS{}
 	for _, group := range append([]map[string]string{files}, more...) {
@@ -1455,7 +1208,6 @@ func craftedSet(files map[string]string, more ...map[string]string) fstest.MapFS
 	return set
 }
 
-// requirePairs fails t unless result's pairs are want, each an added file and the base's file.
 func requirePairs(t *testing.T, result applyOrderResult, want ...[2]string) {
 	t.Helper()
 	var got [][2]string
@@ -1467,7 +1219,6 @@ func requirePairs(t *testing.T, result applyOrderResult, want ...[2]string) {
 	}
 }
 
-// requireDifferenceNames fails t unless result found a difference whose text holds each of want.
 func requireDifferenceNames(t *testing.T, result applyOrderResult, want ...string) {
 	t.Helper()
 	if result.difference == "" {
@@ -1481,9 +1232,6 @@ func requireDifferenceNames(t *testing.T, result applyOrderResult, want ...strin
 	}
 }
 
-// seedProbe makes an empty database, creates a crafted row's tables in it with statements
-// (applyStatements), and runs seedEveryTable on it with a log function that records each line and
-// passes it to t.Log. It answers the database, the lines the seed logged and the seed's error.
 func seedProbe(t *testing.T, statements ...string) (*Store, []string, error) {
 	t.Helper()
 	ctx := context.Background()
@@ -1505,7 +1253,6 @@ func seedProbe(t *testing.T, statements ...string) (*Store, []string, error) {
 	return store, lines, seeded
 }
 
-// requireSeedRows fails t unless each table of want holds its count of rows in store.
 func requireSeedRows(t *testing.T, store *Store, want map[string]int) {
 	t.Helper()
 	for _, table := range slices.Sorted(maps.Keys(want)) {
@@ -1519,8 +1266,6 @@ func requireSeedRows(t *testing.T, store *Store, want map[string]int) {
 	}
 }
 
-// requireSeedError fails t unless seeded, the seed's error, is not nil and its text holds each of
-// want.
 func requireSeedError(t *testing.T, seeded error, want ...string) {
 	t.Helper()
 	if seeded == nil {
@@ -1535,7 +1280,6 @@ func requireSeedError(t *testing.T, seeded error, want ...string) {
 	}
 }
 
-// requireSeedLine fails t unless one line of lines, the seed's log, holds each of want.
 func requireSeedLine(t *testing.T, lines []string, want ...string) {
 	t.Helper()
 	for _, line := range lines {
@@ -1546,7 +1290,6 @@ func requireSeedLine(t *testing.T, lines []string, want ...string) {
 	t.Errorf("no line of the seed's log holds each of %q; it logged:\n%s", want, strings.Join(lines, "\n"))
 }
 
-// requireNoSeedLine fails t for each line of lines, the seed's log, that holds text.
 func requireNoSeedLine(t *testing.T, lines []string, text string) {
 	t.Helper()
 	for _, line := range lines {
@@ -1599,10 +1342,6 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 		t.Logf("the seed wrote rows into %d tables", len(tables)-1-len(empty))
 	})
 
-	// The shape of issue_resolved_fill: the creating statements insert the table's one row, whose
-	// xid8 column the seed has no value for. A seed that read the column's type for a row of the
-	// table would log a refusal of its row 1 in place of the line that it writes the table none;
-	// the seed itself would still pass, since the table holds its own row when the seed judges it.
 	t.Run("a table its migration fills passes with no entry", func(t *testing.T) {
 		t.Parallel()
 		store, lines, seeded := seedProbe(t,
@@ -1615,8 +1354,6 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 		requireSeedLine(t, lines, "seed: seed_probe_filled already holds 1 row(s)", "the seed writes it none")
 	})
 
-	// The shape of issue_sessions_fill: a singleton key that defaults to true and must be true, so
-	// the seed's second row meets its first on the key.
 	t.Run("a second row that a unique constraint refuses is dropped", func(t *testing.T) {
 		t.Parallel()
 		store, lines, seeded := seedProbe(t,
@@ -1630,8 +1367,6 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 			"compared on that row alone, with no null row for its nullable columns")
 	})
 
-	// A one-row table of another shape: a key that must be 1, which the seed's second row, 2,
-	// breaks.
 	t.Run("a second row that a check constraint refuses is dropped", func(t *testing.T) {
 		t.Parallel()
 		store, lines, seeded := seedProbe(t, "create table seed_probe_check (id smallint primary key check (id = 1), note text not null)")
@@ -1643,8 +1378,6 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 		requireSeedLine(t, lines, "seed: seed_probe_check is left with the one row the seed wrote into it")
 	})
 
-	// seedRows drops a refused row only while the table already holds a row: a check constraint
-	// that refuses the first row fails the table, and the error names the constraint.
 	t.Run("a first row that a check constraint refuses fails the table naming the constraint", func(t *testing.T) {
 		t.Parallel()
 		store, lines, seeded := seedProbe(t, "create table seed_probe_first_check (n integer not null check (n < 0))")
@@ -1654,14 +1387,6 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 		requireNoSeedLine(t, lines, "seed_probe_first_check drops")
 	})
 
-	// A second row refused for any other reason is not dropped: the refusal rolls the table's
-	// transaction back, so the table ends with no row, and the seed's error names it with the
-	// refusal. Each refusal comes from the table, by a sequence's volatile default or a trigger,
-	// never from an entry of applyOrderSeedValues, which the tests share while they run in
-	// parallel. A unique or a check violation's code is not enough for a drop: a trigger that
-	// raises one names no constraint, and a trigger's insert that another table's key refuses
-	// names that table, by its relname and its schema, so the source is refused and rolled back,
-	// and the other table, written later, takes the seed's own two rows.
 	for _, refused := range []struct {
 		reason, table string
 		statements    []string
@@ -1766,8 +1491,6 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 		})
 	}
 
-	// A trigger's raise can name the seeded table's own schema and table and a unique violation's
-	// code, yet name no constraint, so the seed does not drop the row it refuses.
 	t.Run("a trigger's raise that names its own table but no constraint is not dropped", func(t *testing.T) {
 		t.Parallel()
 		store, lines, seeded := seedProbe(t,
@@ -1815,12 +1538,6 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 		requireSeedLine(t, lines, "seed: seed_probe_unknown refuses the seed in its row 1: ", "of type point")
 	})
 
-	// The order rule: seed_probe_order_c_source's insert trigger fills seed_probe_order_a_filled,
-	// which has no foreign key to it and sorts first by name, and seed_probe_order_c_source needs
-	// a row of seed_probe_order_b_parent, which has no trigger and sorts after the filled table.
-	// The seed writes the parent and the source first, so the filled table holds the trigger's two
-	// rows when the seed reaches it and takes none of the seed's: four rows would mean the seed
-	// wrote it first.
 	t.Run("a trigger's table and the parent it needs are written before the table its trigger fills", func(t *testing.T) {
 		t.Parallel()
 		store, lines, seeded := seedProbe(t,
@@ -1841,10 +1558,6 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 		requireSeedLine(t, lines, "seed: seed_probe_order_a_filled already holds 2 row(s)")
 	})
 
-	// The order counts only the insert triggers that pg_trigger marks not tgisinternal
-	// (seedTables): a filled table whose foreign key gives it an internal insert trigger, and
-	// which sorts before the source, is still written after the source, so it holds the
-	// trigger's two rows and none of the seed's.
 	t.Run("a filled table's internal foreign-key trigger does not move it first", func(t *testing.T) {
 		t.Parallel()
 		store, _, seeded := seedProbe(t,
@@ -1864,12 +1577,6 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 		requireSeedRows(t, store, map[string]int{"seed_probe_it_a_parent": 2, "seed_probe_it_b_filled": 2, "seed_probe_it_c_source": 2})
 	})
 
-	// The order's tiers: seed_probe_tier_a_filled has no trigger and sorts first by name, and
-	// seed_probe_tier_c_child, which has an insert trigger, needs a row of it, so it is a table a
-	// trigger's table needs. seed_probe_tier_b_source's insert trigger fills it, and the source,
-	// whose parents are placed from the start, is written before it all the same: the filled
-	// table holds only the source's two rows when the seed reaches it, and the child takes its
-	// two rows from them. Four rows in the filled table would mean the seed wrote it first.
 	t.Run("a ready trigger's table is written before a table another trigger's table needs", func(t *testing.T) {
 		t.Parallel()
 		store, lines, seeded := seedProbe(t,
@@ -1896,9 +1603,6 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 		requireSeedLine(t, lines, "seed: seed_probe_tier_a_filled already holds 2 row(s)")
 	})
 
-	// The order counts only the triggers whose tgtype has the INSERT bit (seedTables): a filled
-	// table with an update trigger of its own, which sorts before the source, is still written
-	// after the source, so it holds the trigger's two rows and none of the seed's.
 	t.Run("a filled table's update trigger does not move it first", func(t *testing.T) {
 		t.Parallel()
 		store, lines, seeded := seedProbe(t,
@@ -1924,11 +1628,6 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 		requireSeedLine(t, lines, "seed: seed_probe_upd_a_filled already holds 2 row(s)")
 	})
 
-	// The judgment at the end: seed_probe_late_a_filled and seed_probe_late_b_source each have an
-	// insert trigger, so the name order reaches the filled table first, while it is empty, and
-	// refuses the seed's row, since the seed has no value for its xid8 column. The source's
-	// trigger then fills it, so once every table is written the seed answers no error; the refusal
-	// is in its log.
 	t.Run("a table refused when the seed reaches it and filled by a later table's trigger passes", func(t *testing.T) {
 		t.Parallel()
 		store, lines, seeded := seedProbe(t,
@@ -1965,8 +1664,6 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 // commit id.
 func TestTheAddedAndMergedMigrationsAgreeInBothOrders(t *testing.T) {
 	t.Parallel()
-	// This comparison reads the fetched commits, so every git child stands in the checkout
-	// rather than Bazel's runfiles directory and writes nothing there.
 	migrationsAt := func(which, revision string, historical bool) (fs.FS, string) {
 		root := testbaseline.Git(t, testcheckout.Dir(t), "rev-parse", "--show-toplevel")
 		commit := testbaseline.Git(t, root, "rev-parse", "--verify", revision+"^{commit}")
@@ -2001,13 +1698,8 @@ func TestTheAddedAndMergedMigrationsAgreeInBothOrders(t *testing.T) {
 	}
 }
 
-// applyOrderPackage is this package's directory below the repository's root, where a commit and
-// the change base's repository hold its migrations/.
 const applyOrderPackage = "packages/envoy/internal/dispatch/store"
 
-// migrationSetDigest is the count of the files of set's migrations/ and the sha256 of the lines
-// `<the file's sha256>  <its name>`, one a file in name order, as sha256sum writes them, so a
-// reader recomputes it with git and sha256sum for the commit it expects the test to have compared.
 func migrationSetDigest(t *testing.T, set fs.FS) string {
 	t.Helper()
 	entries, err := fs.ReadDir(set, "migrations")
@@ -2025,8 +1717,6 @@ func migrationSetDigest(t *testing.T, set fs.FS) string {
 	return fmt.Sprintf("%d files, sha256 %x", len(entries), sha256.Sum256([]byte(lines.String())))
 }
 
-// dropCensusCompanions leaves out of a base's files the census companions that a base predating
-// their removal still holds, which its loader accepted; the head must satisfy today's loader.
 func dropCensusCompanions(files fstest.MapFS) {
 	for name := range files {
 		if strings.HasSuffix(name, ".census.sql") {
@@ -2035,13 +1725,6 @@ func dropCensusCompanions(files fstest.MapFS) {
 	}
 }
 
-// changeBaseMigrations reads the change base's migrations from @dispatch_migrations_base
-// (bazel/change_base.bzl), the repository that MODULE.bazel fills from LEGION_BASE_SHA, the change
-// base CI names (.github/scripts/with-legion-base.sh), and whose state file
-// DISPATCH_MIGRATION_BASE_STATE names in the test's runfiles: under state base, each file of the
-// base's migrations/, served as migrations/, and a line naming it for the log. A run with no such
-// repository, or whose repository holds no base (state none or unset), named no base, which skips
-// the test outside CI and fails it in CI.
 func changeBaseMigrations(t *testing.T) (fs.FS, string) {
 	t.Helper()
 	const noBase = "the run names no change base: give bazel test LEGION_BASE_SHA=<commit>, or go test DISPATCH_MIGRATION_BASE=<commit>, the base the run's tree lands onto (in a checkout, git merge-base HEAD origin/main)"
@@ -2201,7 +1884,6 @@ func TestTheApplyOrderTestChecksEachAppliedChecksumAgainstItsOwnText(t *testing.
 
 	t.Run("each order's own text passes", func(t *testing.T) {
 		t.Parallel()
-		// The hook runs on one clone at a time, so the map needs no lock.
 		recorded := map[string][]string{}
 		result := compare(t, func(ctx context.Context, order string, store *Store) error {
 			var checksum string
@@ -2399,7 +2081,6 @@ func TestTheApplyOrderTestComparesTheBaselinePathWithTheDeployedPath(t *testing.
 			covers = append(covers, pgmigrate.CoveredRecord(migration))
 		}
 		head["migrations/0004_baseline.up.sql"] = &fstest.MapFile{Data: []byte(baselineText(covers, body))}
-		// The hook runs on one clone at a time, so the map needs no lock.
 		transactions := map[string][]int{}
 		result := compareApplyOrders(t, context.Background(), craftedSet(base), head, seedStatements(),
 			func(ctx context.Context, order string, store *Store) error {
@@ -2431,16 +2112,8 @@ func TestTheApplyOrderTestComparesTheBaselinePathWithTheDeployedPath(t *testing.
 	})
 }
 
-// applyOrderBaselineAdded is the migration the head adds over applyOrderBaselineBase's base, below
-// its 0006_w: it adds one to each n of t, and 0006_w adds two, so the pair commutes.
 const applyOrderBaselineAdded = "update t set n = n + 1;\n"
 
-// applyOrderBaselineBase is a base whose prefix holds a baseline: 0002_t and 0003_u create t and u,
-// 0004_baseline covers both and creates them, and a table of its own besides
-// (baselineRunnerCheckpoint), which a database the baseline built holds and one built file by file
-// does not, and 0006_w adds two to each n of t. Where edit is true, 0003_u in the base is a
-// permitted edit of the text the baseline pinned: a comment added, and the replaces line naming
-// that text. It answers the base's files and the record the baseline pins for 0003_u.
 func applyOrderBaselineBase(t *testing.T, edit bool) (map[string]string, pgmigrate.Covered) {
 	t.Helper()
 	files := map[string]string{
@@ -2464,10 +2137,6 @@ func applyOrderBaselineBase(t *testing.T, edit bool) (map[string]string, pgmigra
 	return files, u
 }
 
-// compareOverABaselineBase compares base, one of applyOrderBaselineBase's, with base and
-// applyOrderBaselineAdded as 0005_x, over the seeded row t.n = 1: one pair, 0005_x and 0006_w. Each
-// clone must hold the baseline's own table, so the seeded prefix was built from the baseline; then
-// hook, where it is not nil, runs on the clone.
 func compareOverABaselineBase(t *testing.T, base map[string]string, hook afterApply) applyOrderResult {
 	t.Helper()
 	checkpoint := baselineRunnerCheckpoint(4)
@@ -2517,7 +2186,6 @@ func TestTheApplyOrderTestHoldsACoveredRowToItsPinnedText(t *testing.T) {
 		}
 		ownText[version] = appliedFile{name: name, checksum: pgmigrate.Checksum([]byte(text))}
 	}
-	// The hook runs on one clone at a time, so the map needs no lock.
 	ownTextMismatches := map[string][]string{}
 	result := compareOverABaselineBase(t, base, func(ctx context.Context, order string, store *Store) error {
 		ownTextMismatches[order] = append(ownTextMismatches[order], appliedChecksumMismatches(t, ctx, store, "the "+order+" order's clone", ownText)...)
