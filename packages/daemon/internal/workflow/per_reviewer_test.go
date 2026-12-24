@@ -151,8 +151,10 @@ func TestApprovalDoesNotClearAnUnattributedChangeRequest(t *testing.T) {
 	seedReviewOf(t, pool, headOne, "green")
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	root := reviewRoot()
-	// A held round counts votes without settling on the old request.
-	heldByFailure(t, pool, engine, root.Key, claim.RoleReviewer, "")
+	apply := applyFactsRaw(t, pool, engine)
+	// An owner's stop counts votes without settling on the old request.
+	mustTake(t, "the owner's stop", apply("stop",
+		ownersStop(t, issueOf(t, pool, engine, root.Key), defaultTask)))
 	if got := issuePhase(t, pool); got != phase.Held {
 		t.Fatalf("setup: issue phase = %s, want held from reviewing", got)
 	}
@@ -161,7 +163,6 @@ func TestApprovalDoesNotClearAnUnattributedChangeRequest(t *testing.T) {
 	seedPhase(t, pool, row)
 	base := intake.PullRequestReview{Repo: root.Repo, Number: 42, State: "approved",
 		Author: "maintainer", SubmittedAt: engine.now()}
-	apply := applyFactsRaw(t, pool, engine)
 	approval := writerReview(base, base.Number, 200, headOne, time.Minute)
 	approval.Author = "another-maintainer"
 	mustTake(t, "approve", apply("approve", approval))

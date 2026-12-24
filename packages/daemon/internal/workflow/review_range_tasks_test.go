@@ -131,7 +131,7 @@ func (r *rangeRig) startsAt(task string, place int) (int64, string) {
 	r.t.Helper()
 	at := slices.IndexFunc(r.records.plan.Tasks, func(row record.PlanTask) bool { return row.Task == task })
 	left := r.scope(task)
-	from, back := left.placedAt(), place < left.walk.Place.Position
+	from, back := left.standsAt(), place < left.walk.Place.Position
 	if place == left.walk.Place.Position {
 		from = ""
 	}

@@ -170,8 +170,9 @@ func replayAuthorityAppRequestAcrossPush(t *testing.T) {
 			CommitID: headTwo, HeadSHA: headTwo, SubmittedAt: engine.now().Add(time.Minute), Body: "Fix the original change."}
 		replayAuthorityPostApp(t, pool, key, &app, reviewClaim, run.Entry.Entry, headOne)
 		// Retain the same reviewing entry until both notifications have been applied.
-		heldByFailure(t, pool, engine, key, claim.RoleReviewer, "")
 		apply := applyFactsRaw(t, pool, engine)
+		mustTake(t, "the owner's stop", apply("stop",
+			ownersStop(t, issueOf(t, pool, engine, key), defaultTask)))
 		for _, i := range order {
 			if i == 0 {
 				mustTake(t, "App request", apply("App-request", app))
@@ -329,8 +330,9 @@ func replayAuthorityCopiedRequestAcrossPush(t *testing.T) {
 			Generation: 1, Issue: key, Role: claim.RoleReviewer, Claim: reviewClaim,
 			Commit: headOne, Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1,
 		}))
-		heldByFailure(t, pool, engine, key, claim.RoleReviewer, "")
 		apply := applyFactsRaw(t, pool, engine)
+		mustTake(t, "the owner's stop", apply("stop",
+			ownersStop(t, issueOf(t, pool, engine, key), defaultTask)))
 		request := intake.PullRequestReview{Repo: own.Repo, Number: own.Number, ID: 31, State: "changes_requested",
 			CommitID: headOne, HeadSHA: headOne, Author: "maintainer", AuthorCanWrite: true,
 			SubmittedAt: engine.now().Add(time.Minute), Body: "Changes still required on the source."}
@@ -351,9 +353,13 @@ func replayAuthorityCopiedRequestAcrossPush(t *testing.T) {
 		// The pre-fix request-first order reaches this assertion with request 31 still copied.
 		replayAuthorityDecision(t, "copy on the moved target", pr.ReviewDecision, "none")
 		replayAuthorityDecision(t, "source's own request", reviewerDecision(t, pool), "changes_requested/31@"+headOne)
-		mustTake(t, "release the reviewing hold", apply("retry", intake.RetryOrEscalate{Issue: key, Decision: intake.RetryDecision}))
-		if got := issuePhase(t, pool); got != phase.Implementing {
-			t.Errorf("the source request left the issue in %s after release; want implementing", got)
+		stopped := issueOf(t, pool, engine, key)
+		mustTake(t, "a person's todo ends the stop", apply("todo", intake.DispatchIssue{
+			Key: key, ResolvedRepo: stopped.Repo, Seq: stopped.LastDispatchSeq + 1, Type: "issue.updated",
+			Status: "todo", Title: stopped.Title, Rank: stopped.Rank}))
+		// Main's 71281fa0950 removed retry-from-hold; todo restarts the task at its first step.
+		if got := issuePhase(t, pool); got != phase.Planning {
+			t.Errorf("the owner's stop left the issue in %s after todo; want planning", got)
 		}
 	})
 }
