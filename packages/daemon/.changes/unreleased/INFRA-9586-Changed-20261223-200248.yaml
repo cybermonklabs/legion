@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
-  Synchronize the daemon's Go dependency graph with Envoy's fast-batch publisher dependency and
-  remove requirements left unused after the shared module's test-container callers were removed.
+  The daemon's Go dependency graph carries Envoy's fast-batch publisher dependency, orbit.go's
+  `jetstreamext` v0.4.0 and `natsext` v0.1.3, as indirect requirements.
 time: 2026-12-23T20:02:48Z
 custom:
   Issue: INFRA-9586
