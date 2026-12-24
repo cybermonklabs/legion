@@ -34,8 +34,8 @@ func TestAnExceptionForAnUnsupportedNoticeDoesNotRehold(t *testing.T) {
 			if ok != tc.want {
 				t.Fatalf("accepted notice %q for re-hold = %t, want %t", tc.kind, ok, tc.want)
 			}
-			if ok && (notice.row != 9 || notice.issue != "LEGION-1" || string(notice.notice.Kind) != tc.kind) {
-				t.Fatalf("read notice %+v, want %s for LEGION-1 at row 9", notice, tc.kind)
+			if ok && (notice.key != "legion-outbox:9" || notice.issue != "LEGION-1" || string(notice.notice.Kind) != tc.kind) {
+				t.Fatalf("read notice %+v, want %s for LEGION-1 under legion-outbox:9", notice, tc.kind)
 			}
 		})
 	}

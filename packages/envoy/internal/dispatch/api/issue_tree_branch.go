@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -128,7 +129,11 @@ func (s *server) getIssueTreeV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	decoded, _ := decodedV2(r)
+	decoded, decodedOK := decodedV2(r)
+	if !decodedOK {
+		s.writeHandlerError(w, r, fmt.Errorf("%s %s: the issue tree holds no decoded query", r.Method, r.Pattern))
+		return
+	}
 	given := url.Values(decoded.values)
 	asked, err := parseIssueTreeQuery(given, who, treeProjectScope(r))
 	if err != nil {

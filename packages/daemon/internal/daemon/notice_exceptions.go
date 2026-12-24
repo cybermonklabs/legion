@@ -454,7 +454,7 @@ type reportedNotice struct {
 }
 
 func (r *outbox) exceptionNotice(ctx context.Context, exception roleLaneException) (reportedNotice, bool, error) {
-	_, createdAt, _, ok := record.ParseOutboxKey(exception.DedupeKey)
+	row, createdAt, _, ok := record.ParseOutboxKey(exception.DedupeKey)
 	if !ok {
 		return reportedNotice{}, false, nil
 	}
