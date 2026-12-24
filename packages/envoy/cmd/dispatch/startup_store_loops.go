@@ -56,10 +56,9 @@ func (startup *startupState) startStoreLoops() {
 	runner.startJob(jobFileTextExtractor, func() { api.RunFileTextExtractor(ctx, database, startup.fileStore) })
 	runner.startJob(jobSearchItemsFill, func() {
 		api.RunSearchItemsFill(ctx, database, leases.jobs[jobSearchItemsFill], boot.LeaseInterval)
+		api.RunBM25CountsFill(ctx, database, leases.jobs[jobSearchItemsFill], startup.answersLatency, startup.serving, boot.LeaseInterval)
 	})
-	runner.startJob(jobBM25CountsFill, func() {
-		api.RunBM25CountsFillAfterSearchItems(ctx, database, leases.jobs[jobBM25CountsFill], startup.answersLatency, startup.serving, boot.LeaseInterval)
-	})
+	runner.recordJob(jobBM25CountsFill)
 	startup.startSearchIndexBuild()
 	runner.startJob(jobIndexRetirement, func() {
 		api.RunIndexRetirement(ctx, database, api.IndexRetirementRetry, startup.serving)
