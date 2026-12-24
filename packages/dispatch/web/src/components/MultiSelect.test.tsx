@@ -12,13 +12,11 @@ import { type ListMarks, MultiSelect } from "./MultiSelect";
 function Host({
   error = null,
   onCreate,
-  onRetry,
   options,
   pickedFirst = false,
 }: {
   error?: string | null;
   onCreate?: (value: string) => void;
-  onRetry?: () => void;
   options: string[];
   pickedFirst?: boolean;
 }) {
@@ -33,7 +31,6 @@ function Host({
         onChange={setSelected}
         onCreate={onCreate}
         onOpenChange={setOpen}
-        onRetry={onRetry}
         open={open}
         options={pickedFirst ? [...new Set([...selected, ...options])] : options}
         searchLabel="Search labels"
@@ -166,59 +163,13 @@ test("the open list is the compact popover, its rows on the field list's grid", 
   }
 });
 
-test("a refused read says why on the choices' grid and offers Retry", async () => {
+test("a refused read says why on the choices' grid", async () => {
   const user = userEvent.setup();
-  let retries = 0;
-  const view = render(
-    <Host
-      error="Labels could not be read."
-      onRetry={() => {
-        retries += 1;
-      }}
-      options={["api"]}
-    />
-  );
+  const view = render(<Host error="Labels could not be read." options={["api"]} />);
   try {
     await user.click(screen.getByRole("button", { name: "Labels" }));
     expect(screen.getByRole("alert").textContent).toBe("Labels could not be read.");
-    await user.click(screen.getByRole("button", { name: "Retry" }));
-    expect(retries).toBe(1);
-  } finally {
-    view.unmount();
-  }
-});
-
-function RetryHost() {
-  const [open, setOpen] = useState(false);
-  const [failed, setFailed] = useState(true);
-  return (
-    <MultiSelect
-      emptyMessage="Nothing here."
-      error={failed ? "Labels could not be read." : null}
-      label="Labels"
-      onChange={() => undefined}
-      onOpenChange={setOpen}
-      onRetry={() => setFailed(false)}
-      open={open}
-      options={["api"]}
-      searchLabel="Search labels"
-      selected={[]}
-    />
-  );
-}
-
-test("a key's press of Retry hands the focus to the search box before the button goes", async () => {
-  const user = userEvent.setup();
-  const view = render(<RetryHost />);
-  try {
-    await user.click(screen.getByRole("button", { name: "Labels" }));
-    const retry = screen.getByRole("button", { name: "Retry" });
-    act(() => retry.focus());
-    await user.keyboard("{Enter}");
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
-    expect(screen.getByRole("combobox", { name: "Search labels" })).toHaveFocus();
-    await user.keyboard("{Escape}");
-    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
   } finally {
     view.unmount();
   }

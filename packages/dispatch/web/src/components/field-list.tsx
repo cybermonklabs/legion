@@ -24,7 +24,6 @@ import {
   card,
   dangerText,
   focusVisibleRing,
-  linkText,
   pageInkText,
   pageMutedText,
   pageQuietText,
@@ -146,34 +145,12 @@ export function FieldSearch({
   );
 }
 
-export function FieldFailure({
-  id,
-  message,
-  onRetry,
-  onRetryCapture,
-}: {
-  id: string;
-  message: string;
-  onRetry: (() => void) | undefined;
-  onRetryCapture?: (event: { readonly currentTarget: EventTarget }) => void;
-}): ReactNode {
+export function FieldFailure({ id, message }: { id: string; message: string }): ReactNode {
   const tooltips = useTooltips();
   return (
-    <>
-      <FieldNote className={tooltips ? dangerText : ON_PAGE.failure} id={id} role="alert">
-        {message}
-      </FieldNote>
-      {onRetry === undefined ? null : (
-        <ListboxAction
-          className={`${FIELD_CHOICE_SHAPE} ${surfaceMutedHoverBg} ${linkText}`}
-          onClick={onRetry}
-          onClickCapture={onRetryCapture}
-        >
-          <span />
-          Retry
-        </ListboxAction>
-      )}
-    </>
+    <FieldNote className={tooltips ? dangerText : ON_PAGE.failure} id={id} role="alert">
+      {message}
+    </FieldNote>
   );
 }
 

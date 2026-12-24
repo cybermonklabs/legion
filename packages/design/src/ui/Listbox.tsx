@@ -47,10 +47,10 @@ export type ListboxOptionProps = Omit<
 };
 
 const OPTION =
-  "flex min-h-7 w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm text-text hover:bg-surface-hover data-[active]:bg-surface-hover data-[active]:ring-1 data-[active]:ring-accent data-[active]:ring-inset aria-disabled:cursor-default aria-disabled:text-text-disabled";
+  "flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm text-text hover:bg-surface-hover data-[active]:bg-surface-hover data-[active]:ring-1 data-[active]:ring-accent data-[active]:ring-inset aria-disabled:cursor-default aria-disabled:text-text-disabled";
 
-const PRESS_SQUARE =
-  "relative any-pointer-coarse:after:absolute any-pointer-coarse:after:inset-x-0 any-pointer-coarse:after:inset-y-[min(0px,calc(50%_-_22px))] any-pointer-coarse:after:-z-1";
+const ROW =
+  "relative min-h-7! pointer-coarse:min-h-9! any-pointer-coarse:after:absolute any-pointer-coarse:after:inset-x-0 any-pointer-coarse:after:inset-y-[min(0px,calc(50%_-_22px))] any-pointer-coarse:after:-z-1";
 
 export type ListboxActionProps = Omit<ComponentPropsWithRef<"button">, "children" | "type"> & {
   readonly children: ReactNode;
@@ -60,7 +60,7 @@ export function ListboxAction({ className, ...props }: ListboxActionProps) {
   return (
     <button
       {...props}
-      className={`${PRESS_SQUARE} ${className ?? OPTION}`}
+      className={`${ROW} ${className ?? OPTION}`}
       data-design-focus=""
       type="button"
     />
@@ -87,7 +87,7 @@ export function ListboxOption({
     <button
       {...props}
       aria-selected={selected}
-      className={`${PRESS_SQUARE} ${className ?? OPTION}`}
+      className={`${ROW} ${className ?? OPTION}`}
       data-active={active ? "" : undefined}
       data-design-focus=""
       role="option"

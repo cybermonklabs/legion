@@ -85,7 +85,6 @@ interface SharedProps {
   readonly optionLabel?: (value: string) => string | undefined;
   readonly optionDetail?: (value: string) => string | undefined;
   readonly optionDetailLabel?: (value: string) => string | undefined;
-  readonly onRetry?: () => void;
   readonly searchInvalid?: boolean;
   readonly searchLabel: string;
   readonly searchPlaceholder?: string;
@@ -135,7 +134,6 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     optionDetail,
     optionDetailLabel,
     optionLabel = (value: string) => value,
-    onRetry,
     searchInvalid,
     searchLabel,
     searchPlaceholder = searchLabel,
@@ -563,14 +561,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
             )}
           </Listbox>
           {props.afterOptions}
-          {error === null ? null : (
-            <FieldFailure
-              id={errorId}
-              message={error}
-              onRetry={onRetry}
-              onRetryCapture={focusSearchFirst}
-            />
-          )}
+          {error === null ? null : <FieldFailure id={errorId} message={error} />}
           {props.mode === "single" || !drawsFoot ? null : (
             <FieldClear
               disabled={disabled}
