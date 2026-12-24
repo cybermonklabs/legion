@@ -99,7 +99,7 @@ create function marks(p_key text) returns void language sql as $$ insert into ma
 create function locked(p_key text) returns text language sql as $$ select key from steps where key = p_key for update $$;
 create function plain(p_key text) returns text language plpgsql as $$ begin return p_key; end $$;
 create function pathed(p_key text) returns text language sql set search_path = other as $$ select p_key $$;
-create function md5(p_key int) returns text language sql as $$ select 'x' $$;
+create function initcap(p_key int) returns text language sql as $$ select 'x' $$;
 create function relabel(p_key text) returns text language sql as $$ select p_key $$;
 create function relabeled(p_key text) returns text language plpgsql as $$ begin insert into marks values (p_key); return p_key; end $$;
 create function overloaded(p_key text) returns text language sql as $$ select p_key $$;
@@ -167,6 +167,9 @@ end $$;
 alter table tester_tokens_child inherit agent_tokens;
 alter table tester_tokens_child no inherit agent_tokens;
 `
+		procedure = "create procedure tester_adopt(integer) language plpgsql as $$ begin " + inherit + "end $$;\n"
+		staysInt4 = "makes tester_tokens_child no longer inherit agent_tokens, which the routine tester_adopt(int4) the migrations leave"
+		renamed   = "makes tester_tokens_child no longer inherit agent_tokens, which the routine tester_adopt_old(int4) the migrations leave"
 	)
 	for _, row := range []struct {
 		name, migration string
@@ -187,6 +190,49 @@ alter table tester_tokens_child no inherit agent_tokens;
 		{"both routines dropped", table + adopt + strings.ReplaceAll(adopt, "tester_adopt", "tester_other") + inherit +
 			"drop function tester_adopt(), tester_other();\n" + remove, nil},
 		{"cleanup actually removes routine", table + adopt + inherit + "drop function tester_adopt();\n" + remove, nil},
+		{"routine renamed by its argument list", table +
+			"create function tester_adopt(integer) returns void language plpgsql as $$ begin " + inherit + "end $$;\n" +
+			"alter function tester_adopt(integer) rename to tester_adopt_old;\n" +
+			"create function tester_adopt(integer) returns void language plpgsql as $$ begin null; end $$;\n" + inherit + remove,
+			[]string{"makes tester_tokens_child no longer inherit agent_tokens, which the routine tester_adopt_old(int4) the migrations leave"}},
+		{"routine renamed without its argument list", table +
+			"create function tester_adopt(integer) returns void language plpgsql as $$ begin " + inherit + "end $$;\n" +
+			"alter function tester_adopt rename to tester_adopt_old;\n" +
+			"create function tester_adopt(integer) returns void language plpgsql as $$ begin null; end $$;\n" + inherit + remove,
+			[]string{"makes tester_tokens_child no longer inherit agent_tokens, which the routine tester_adopt_old(int4) the migrations leave"}},
+		{"function dropped beside a procedure of its name", table + adopt + procedure + inherit + "drop function tester_adopt;\n" + remove,
+			[]string{staysInt4}},
+		{"procedure dropped beside a function of its name", table +
+			"create function tester_adopt(integer) returns void language plpgsql as $$ begin " + inherit + "end $$;\n" +
+			"create procedure tester_adopt() language plpgsql as $$ begin " + inherit + "end $$;\n" + inherit + "drop procedure tester_adopt;\n" + remove,
+			[]string{staysInt4}},
+		{"routine dropped without its argument list", table + procedure + inherit + "drop routine tester_adopt;\n" + remove, nil},
+		{"function renamed beside a procedure of its name", table +
+			"create function tester_adopt() returns void language plpgsql as $$ begin null; end $$;\n" + procedure + inherit +
+			"alter function tester_adopt rename to tester_adopt_old;\n" +
+			"create procedure tester_adopt_old(integer) language plpgsql as $$ begin null; end $$;\n" + remove,
+			[]string{staysInt4}},
+		{"procedure renamed by its argument list with its out parameter", table +
+			"create procedure tester_adopt(in a integer, out b integer) language plpgsql as $$ begin " + inherit + "end $$;\n" +
+			"alter procedure tester_adopt(integer, integer) rename to tester_adopt_old;\n" +
+			"create procedure tester_adopt(in a integer, out b integer) language plpgsql as $$ begin null; end $$;\n" + inherit + remove,
+			[]string{renamed}},
+		{"function renamed as a routine by its argument list with its out parameter", table +
+			"create function tester_adopt(in a integer, out b integer) language plpgsql as $$ begin " + inherit + "end $$;\n" +
+			"alter routine tester_adopt(integer, integer) rename to tester_adopt_old;\n" +
+			"create function tester_adopt(in a integer, out b integer) language plpgsql as $$ begin null; end $$;\n" + inherit + remove,
+			[]string{renamed}},
+		{"function dropped by a procedure's argument list where a body catches the refusal", table + procedure + inherit +
+			"do $$ begin drop function tester_adopt(integer); exception when others then null; end $$;\n" + remove,
+			[]string{staysInt4}},
+		{"procedure kept by a drop that marks a mode and lists its out parameter", table +
+			"create procedure tester_adopt(in a integer, out b integer) language plpgsql as $$ begin " + inherit + "end $$;\n" + inherit +
+			"drop procedure if exists tester_adopt(in integer, integer);\n" + remove,
+			[]string{staysInt4}},
+		{"function kept by a drop that lists its out parameter", table +
+			"create function tester_adopt(in a integer, out b integer) language plpgsql as $$ begin " + inherit + "end $$;\n" + inherit +
+			"drop function if exists tester_adopt(integer, integer);\n" + remove,
+			[]string{staysInt4}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -222,12 +268,13 @@ func TestABodyCannotReplaceOrRenameAnAttachingRoutine(t *testing.T) {
 		if len(read.faults) != 0 {
 			t.Fatal(read.faults)
 		}
-		state := migrationState{triggers: read.triggers, rules: read.rules, children: read.children,
-			routines: map[string][]childLink{"tester_adopt()": {{child: "tester_tokens_child", parent: "agent_tokens"}}}}
+		state := migrationState{triggers: read.triggers, rules: read.rules, children: read.children, routines: map[string]migrationRoutine{
+			"tester_adopt()": {name: "tester_adopt", kind: pg_query.ObjectType_OBJECT_FUNCTION, links: []childLink{{child: "tester_tokens_child", parent: "agent_tokens"}}},
+		}}
 		if fault := state.bodyRuns([]string{statement}); fault == "" {
 			t.Errorf("body statement %q changed a callable routine without a fault", statement)
 		}
-		if links := state.routines["tester_adopt()"]; len(links) != 1 {
+		if links := state.routines["tester_adopt()"].links; len(links) != 1 {
 			t.Errorf("body statement %q erased the callable routine's attachments: %v", statement, state.routines)
 		}
 	}
@@ -291,7 +338,7 @@ func readMigrations(t *testing.T, dir string) migrationsRead {
 	slices.Sort(paths)
 	var read migrationsRead
 	state := migrationState{queries: map[string]string{}, created: map[string]bool{}, functions: map[string][]migrationFunction{},
-		triggers: map[string]migrationTrigger{}, rules: map[string]migrationRule{}, children: map[string]migrationChild{}, routines: map[string][]childLink{}}
+		triggers: map[string]migrationTrigger{}, rules: map[string]migrationRule{}, children: map[string]migrationChild{}, routines: map[string]migrationRoutine{}}
 	for _, path := range paths {
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -460,7 +507,7 @@ type migrationState struct {
 	triggers    map[string]migrationTrigger
 	rules       map[string]migrationRule
 	children    map[string]migrationChild
-	routines    map[string][]childLink
+	routines    map[string]migrationRoutine
 	attachments *[]childLink
 }
 

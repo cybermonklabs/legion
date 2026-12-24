@@ -108,6 +108,14 @@ type personRule struct {
 	forcible bool
 }
 
+func takeRule(force bool) personRule {
+	return personRule{override: force, forcible: true}
+}
+
+func releaseRule(holdsPerson bool) personRule {
+	return personRule{override: holdsPerson}
+}
+
 type judgement struct {
 	holder *model.IssueClaim
 	live   holderLiveness
@@ -434,7 +442,7 @@ func (s *server) claimIssueAs(w http.ResponseWriter, r *http.Request, input clai
 		return
 	}
 	key := r.PathValue("key")
-	rule := personRule{override: input.Force, forcible: true}
+	rule := takeRule(input.Force)
 	s.claimCycle(w, r, key, actor, rule, func(before model.Issue, judged judgement) (claimChange, error) {
 		if err := claimTakeRefusal(before, actor, rule, judged, time.Now()); err != nil {
 			return claimChange{}, err
@@ -509,7 +517,7 @@ func (s *server) releaseIssueClaim(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) releaseIssueClaimAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
 	key := r.PathValue("key")
-	rule := personRule{override: s.callerHoldsScope(r, model.ScopePerson)}
+	rule := releaseRule(s.callerHoldsScope(r, model.ScopePerson))
 	s.claimCycle(w, r, key, actor, rule, func(before model.Issue, judged judgement) (claimChange, error) {
 		if before.Claim == nil {
 			return claimChange{}, nil

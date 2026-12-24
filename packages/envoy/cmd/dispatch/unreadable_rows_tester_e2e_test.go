@@ -454,19 +454,21 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 				proof.echoPair(t, c.tag, c.what, route, caller, c.id, "", route.bodyFor(t, caller), unreadableKeyKept, true)
 			}
 		}
+		unreadableGrant(t, server, unreadablePrivate)
 		for _, c := range []struct {
 			label string
 			body  map[string]any
 		}{{"v1-ask-answer", approveV1}, {"v2-ask-answered", approveV2}} {
-			if extra.approval == "" {
+			if extra.privateApproval == "" {
+				t.Errorf("the owner's private approval request was not made: %s", extra.unmade["private-approval"])
 				break
 			}
 			route := unreadableRouteNamed(t, c.label)
 			route.body = c.body
-			proof.pair(t, "approve-keyed", "an approval request, with an Idempotency-Key", route, approveOnly,
-				extra.approval, "", route.bodyFor(t, approveOnly), unreadableKeyAlways, true)
-			proof.pair(t, "approve-unkeyed", "an approval request, with no Idempotency-Key", route, approveOnly,
-				extra.approval, "", route.bodyFor(t, approveOnly), unreadableKeyNever, route.version() == "v1")
+			proof.pair(t, "approve-keyed", "a private approval request its person reads, with an Idempotency-Key", route, approveOnly,
+				extra.privateApproval, "", route.bodyFor(t, approveOnly), unreadableKeyAlways, true)
+			proof.pair(t, "approve-unkeyed", "a private approval request its person reads, with no Idempotency-Key", route, approveOnly,
+				extra.privateApproval, "", route.bodyFor(t, approveOnly), unreadableKeyNever, route.version() == "v1")
 		}
 		body := unreadableRouteNamed(t, "v2-comment-body")
 		for _, caller := range callers {
@@ -718,6 +720,39 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 				}
 			}
 		}
+		t.Run("approve-only", func(t *testing.T) {
+			unreadableGrant(t, server, unreadablePrivate)
+			if unmade := extra.unmade["short-approval"]; unmade != "" {
+				t.Fatalf("the approval requests whose ids share their first eight hex digits were not made: %s", unmade)
+			}
+			public, private := extra.shortPublicApproval, extra.shortPrivateApproval
+			both, privateOnly, none := unreadableShortIDs(t, private, public)
+			trimmed := func(answer serviceDescReply) string { return strings.TrimSpace(string(answer.body)) }
+			if read := proof.send(t, browser, http.MethodGet, "/api/v1/asks/"+both, nil, ""); read.status != http.StatusConflict || errorCodeOf(string(read.body)) != "ID_AMBIGUOUS" {
+				t.Fatalf("the browser, whose person reads the private approval request %s and the public %s, by the short id %s they share: %s answered %d %.512s, want 409 ID_AMBIGUOUS",
+					private, public, both, read.request, read.status, trimmed(read))
+			}
+			route := unreadableRouteNamed(t, "v1-ask-answer")
+			route.body = approveV1
+			body := route.bodyFor(t, approveOnly)
+			onlyPrivate := proof.writeKeyed(t, route, approveOnly, privateOnly, "", "", body)
+			nowhere := proof.writeKeyed(t, route, approveOnly, none, "", "", body)
+			if want := strings.ReplaceAll(trimmed(nowhere), none, privateOnly); onlyPrivate.status != nowhere.status || trimmed(onlyPrivate) != want {
+				t.Errorf("%s as the %s, by the short id %s that only the private approval request %s carries: %d %.512s; by the short id %s that no row carries: %d %.512s; want one answer",
+					route.name(), approveOnly.name, privateOnly, private, onlyPrivate.status, trimmed(onlyPrivate), none, nowhere.status, trimmed(nowhere))
+			}
+			if strings.Contains(strings.ToLower(trimmed(onlyPrivate)), private) {
+				t.Errorf("%s as the %s: %s names the private approval request's id %s: %.512s", route.name(), approveOnly.name, onlyPrivate.request, private, trimmed(onlyPrivate))
+			}
+			short := proof.writeKeyed(t, route, approveOnly, both, "", "", body)
+			var answered struct {
+				ID string `json:"id"`
+			}
+			if short.status != http.StatusOK || json.Unmarshal(short.body, &answered) != nil || answered.ID != public {
+				t.Errorf("%s as the %s, by the short id %s that the private approval request %s and the public %s share: %s answered %d %.512s, want 200 answering %s",
+					route.name(), approveOnly.name, both, private, public, short.request, short.status, trimmed(short), public)
+			}
+		})
 	})
 
 	t.Run("short-readers", func(t *testing.T) {
@@ -790,18 +825,29 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 			{"v2-ask-answered", "an approval request, with an Idempotency-Key", approveV2, true},
 			{"v2-ask-answered", "an approval request, with no Idempotency-Key", approveV2, false},
 		} {
-			if extra.approvals[at] == "" {
+			id := extra.approvals[at]
+			if id == "" {
 				t.Errorf("%s on %s: the owner's approval request was not made: %s", c.what, c.label, extra.approvalAnswers[at])
 				continue
 			}
+			proof.send(t, browser, http.MethodGet, "/api/v1/asks/"+id, nil, "").require(t, http.StatusOK, "")
 			route := unreadableRouteNamed(t, c.label)
 			route.body = c.body
-			key := ""
-			if c.keyed {
-				key = "ur-approve-reader-" + route.label
+			key := func(which string) string {
+				if !c.keyed {
+					return ""
+				}
+				return "ur-approve-reader-" + route.label + "-" + which
 			}
-			answer := proof.writeKeyed(t, route, approveOnly, extra.approvals[at], "", key, route.bodyFor(t, approveOnly))
-			lines.Write(unreadableLine(t, route.name()+" ("+c.what+")", route, approveOnly, answer, extra.approvals[at]))
+			body := route.bodyFor(t, approveOnly)
+			missing := proof.writeKeyed(t, route, approveOnly, unreadableMissingID, "", key("missing"), body)
+			unseen := proof.writeKeyed(t, route, approveOnly, id, "", key("row"), body)
+			requireUnreadableSame(t, route, approveOnly, c.what, missing, unseen, id)
+			if c.keyed || route.version() == "v1" {
+				requireUnreadableMissing(t, route, approveOnly, c.what, missing)
+			}
+			requireUnreadableKeyHeaders(t, route, approveOnly, c.what, missing, unseen, key("missing"), key("row"))
+			lines.Write(unreadableLine(t, route.name()+" ("+c.what+")", route, approveOnly, unseen, id))
 		}
 		unreadableAppendOut(t, unreadableReaderOutEnv, lines.Bytes())
 	})

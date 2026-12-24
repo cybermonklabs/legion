@@ -72,7 +72,7 @@ func (s *server) judgeDraftTransaction(ctx context.Context, q queryer, step rule
 	if err := commitCommented(ctx, q); err != nil {
 		return nil, err
 	}
-	return nil, readLineCommentDraft(ctx, step.key)
+	return nil, touchLineCommentDraft(ctx, step.key)
 }
 
 // A read on the pool whose SQL starts with a block comment: a read.
@@ -100,9 +100,7 @@ func commitCommented(ctx context.Context, q queryer) error {
 	return err
 }
 
-// A read on the pool behind a line comment, whose end the collapsed SQL no longer holds: the
-// census cannot read it.
-func readLineCommentDraft(ctx context.Context, key string) error {
-	var held bool
-	return sharedPool.QueryRow(ctx, "-- drafts: whether the draft is held\nselect exists (select 1 from drafts where key = $1)", key).Scan(&held)
+func touchLineCommentDraft(ctx context.Context, key string) error {
+	_, err := sharedPool.Exec(ctx, "-- drafts: mark the draft seen\nupdate drafts set seen_at = now() where key = $1", key)
+	return err
 }

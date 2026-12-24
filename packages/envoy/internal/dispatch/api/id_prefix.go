@@ -72,13 +72,6 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 			s.writeAuthenticationError(w, r, err)
 			return
 		}
-		if resolved && readsAsItsPerson(actor.Credential) {
-			seen, err = s.hiddenRowViewer(r, actor)
-			if err != nil {
-				s.writeAuthenticationError(w, r, viewerReadRefusal(err))
-				return
-			}
-		}
 		viewer := refs.Viewer{Human: human, Session: requestSession(r), Origins: s.deps.Origins, Projects: seen}
 		if !resolved || viewerSeesEveryRow(seen) {
 			viewer.Projects = *model.ServerViewer
@@ -156,12 +149,8 @@ func (s *server) resolveStepPrefixes(ctx context.Context, q queryer, caller rule
 	if id == "" && blockID == "" {
 		return true, nil
 	}
-	seen, err := caller.rowViewer(ctx, q)
-	if err != nil {
-		return false, err
-	}
-	viewer := refs.Viewer{Human: caller.human, Origins: s.deps.Origins, Projects: seen}
-	if viewerSeesEveryRow(seen) {
+	viewer := refs.Viewer{Human: caller.human, Origins: s.deps.Origins, Projects: caller.viewer}
+	if viewerSeesEveryRow(caller.viewer) {
 		viewer.Projects = *model.ServerViewer
 	}
 	missing, err := s.resolveShortIDs(ctx, q, *route.IDs, resolved, func(name, value string) { resolved[name] = value }, id, blockID, caller.actor.Recorded(), viewer)

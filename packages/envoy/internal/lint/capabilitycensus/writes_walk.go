@@ -273,11 +273,11 @@ func (w *writesWalk) argOf(n *node, argument ast.Expr) writeArg {
 		return arg
 	}
 	text, known := w.sql.Text(argument)
-	arg.text, arg.known = sqltext.Collapse(text), known
+	arg.text, arg.known = sqltext.Collapse(lineCommentsCut(text)), known
 	if !known && isStringType(w.c.pass.TypesInfo.TypeOf(argument)) {
 		if texts, vars, ok := w.c.sinkOf(n).ConstantTexts(w.sql, argument); ok {
 			for _, each := range texts {
-				arg.texts = append(arg.texts, sqltext.Collapse(each))
+				arg.texts = append(arg.texts, sqltext.Collapse(lineCommentsCut(each)))
 			}
 			arg.texts = w.constants(arg.texts, vars)
 		}
@@ -306,12 +306,7 @@ func (w *writesWalk) constants(texts, vars []string) []string {
 		w.c.code = newBuiltCode(w.c.prog)
 	}
 	if w.assignedVars == nil {
-		w.assignedVars = map[string]bool{}
-		for _, pkg := range w.c.prog.Packages {
-			for _, name := range pkg.AssignedVars {
-				w.assignedVars[name] = true
-			}
-		}
+		w.assignedVars = assignedVars(w.c.prog)
 	}
 	for _, name := range vars {
 		declared := w.c.code.decls[name]
@@ -320,6 +315,16 @@ func (w *writesWalk) constants(texts, vars []string) []string {
 		}
 	}
 	return texts
+}
+
+func assignedVars(prog *program.Program) map[string]bool {
+	assigned := map[string]bool{}
+	for _, pkg := range prog.Packages {
+		for _, name := range pkg.AssignedVars {
+			assigned[name] = true
+		}
+	}
+	return assigned
 }
 
 func constantText(code *builtCode, text program.Text, seen map[string]bool) bool {

@@ -180,7 +180,7 @@ func checkInertForms(ctx context.Context, path pathValues, state string) error {
 	if plantinert.OnceBounded() != nil || plantinert.Shaped(ctx, state) != nil || plantinert.Pinged(ctx, state) != nil {
 		return nil
 	}
-	if plantinert.Attempt(ctx) != nil || plantinert.Released(ctx) != nil || plantinert.LoadedTwice() != nil {
+	if plantinert.Attempt(ctx) != nil || plantinert.Released(ctx) != nil || plantinert.LoadedTwice() != nil || plantinert.ReadPage() != nil || plantinert.RunPaged() != nil {
 		return nil
 	}
 	plantinert.Kept(state)

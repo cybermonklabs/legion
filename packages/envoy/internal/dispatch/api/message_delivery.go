@@ -224,6 +224,13 @@ func messageIntentNamesSession(ctx context.Context, q queryer, message model.Mes
 	return named, err
 }
 
+func pendingIntentNamesSession(ctx context.Context, q queryer, message model.Message, attempt model.MessageDelivery, number int, session string) (bool, error) {
+	if attempt.SessionID != "" || attempt.State != model.DeliveryStatePending {
+		return false, nil
+	}
+	return messageIntentNamesSession(ctx, q, message, number, session)
+}
+
 func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor model.Actor, storedAt time.Time, elapsedMs float64) {
 	number, err := strconv.Atoi(r.PathValue("attempt"))
 	if err != nil || number < 1 || !fitsIntegerColumn(number) {
@@ -720,13 +727,10 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			attempt = pinned
 		}
 	}
-	intentNamesActor := false
-	if attempt.SessionID == "" && attempt.State == model.DeliveryStatePending {
-		intentNamesActor, err = messageIntentNamesSession(r.Context(), tx, message, input.Attempt, actor.ID)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
+	intentNamesActor, err := pendingIntentNamesSession(r.Context(), tx, message, attempt, input.Attempt, actor.ID)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	if err := replierRefusal(attempt, actor, roleReply, messageTarget(message.Target), intentNamesActor); err != nil {
 		s.writeHandlerError(w, r, err)

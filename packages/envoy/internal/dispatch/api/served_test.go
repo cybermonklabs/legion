@@ -7,6 +7,7 @@ import (
 	_ "github.com/sjawhar/envoy/envoybus"
 	_ "github.com/sjawhar/envoy/githubrateevents"
 	_ "github.com/sjawhar/envoy/internal/dispatch/brokertokens"
+	_ "github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	_ "github.com/sjawhar/envoy/internal/dispatch/config"
 	_ "github.com/sjawhar/envoy/internal/dispatch/deliveryaudit"
 	_ "github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"

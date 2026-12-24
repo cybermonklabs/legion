@@ -29,7 +29,7 @@ func (s *server) withinSeenTarget(route apiRoute, handler http.HandlerFunc) http
 			return
 		}
 		r = requestWithViewer(r, caller)
-		viewer, err := s.hiddenRowViewer(r, caller)
+		viewer, err := s.requestViewer(r.Context())
 		if err != nil {
 			s.writeAuthenticationError(w, r, viewerReadRefusal(err))
 			return

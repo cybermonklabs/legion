@@ -24,13 +24,13 @@ var walkStops = map[string]WalkStop{
 		"owner locks and events that record them", UnreadWrites: map[string]string{
 		"delivery.Attributor.HeadAttributedTo":                                "21bafedfcf069d76",
 		"delivery.Attributor.resolveAttributionCandidates":                    "100c926dfffb6262",
-		"delivery.upsertHeadRow":                                              "3d456f9a2d9f96f2",
+		"delivery.upsertHeadRow":                                              "cb10009921713122",
 		"delivery.upsertPullRequestHeadInTx":                                  "86d8950f8f07b601",
-		"events.Broker.QueueAppendWithLogins":                                 "ca8c1a5908990de8",
+		"events.Broker.QueueAppendWithLogins":                                 "672cb24eaa3d6606",
 		"events.lockEventOwner":                                               "1ab14c505aee1f65",
 		"store.QueueLockOwner":                                                "053033f591d7c935",
-		"store.WriteBatch.Send":                                               "435b3668b44eb24f",
-		"store.argumentReleaser.TraceRelease":                                 "06521e0a66d4ac5c",
+		"store.WriteBatch.Send":                                               "e1fbc8c3fdcdfc9a",
+		"store.argumentReleaser.TraceRelease":                                 "39b0e692fcc02cde",
 		"store.lockOwnersAt":                                                  "5df00ec6d75fad5d",
 		"the function literal #1 in delivery.writeHeadAttributionAndLinkRead": "a88250755cb1d56b",
 	}},
@@ -145,6 +145,9 @@ var siteStops = map[string]map[string]SiteStop{
 		"DELEGATION_ONLY_TOKEN": {Count: 1, Reason: hiddenScopeReason},
 	},
 	"api.server.readsDocumentProjectOf": {"api.viewerReads": {Count: 1, Reason: targetReason}},
+	"api.projectNamedPeople": {"api.viewerReads": {Count: 1, Reason: "its one call of viewerReads refuses nothing: where the viewer does not read the " +
+		"project it reads the people of no project instead (project = \"\"), whom projectNamedPeopleSQL names as the viewer's own person alone, the " +
+		"answer it gives for a project no row holds; it answers no refusal of its own"}},
 	"api.v2Decoder.readJSONBytes": {"DELEGATION_ONLY_TOKEN": {Count: 1, Reason: "the refusal of a delegated text answer's body that is no JSON text: " +
 		"a step's body is JSON, json.Marshal's encoding of its planned body (goingSteps, cliBindingSteps), which judgeStep reads without a content type"}},
 	"api.readDelegatedV1Body": {"DELEGATION_ONLY_TOKEN": {Count: 1, Reason: "the refusal of a delegated /api/v1 text answer's body that is no JSON text, " +
@@ -189,7 +192,7 @@ var siteStops = map[string]map[string]SiteStop{
 	},
 	"api.server.rewordAsk": {
 		"": {Count: 6, Reason: unreadOriginsReason},
-		"ASK_ID_INPUT": {Count: 1, Reason: "on PATCH /api/v2/asks/{id} the read check before it (requireReadAskV2's rowOfNoProjectReadable) answers an " +
+		"ASK_ID_INPUT": {Count: 1, Reason: "on PATCH /api/v2/asks/{id} the read check before it (requireReadAskV2's readSightRow) answers an " +
 			"id that is no uuid as an id no ask has, so this 400 is never that route's answer; judgeStep answers such an id TARGET_NOT_READABLE (heldV2)"},
 	},
 	"api.server.sendAgentMessage":          {"": {Count: 1, Reason: unreadOriginsReason}},
@@ -207,6 +210,11 @@ var siteStops = map[string]map[string]SiteStop{
 		Reason: "the settle's Query callback refuses a send another writer moved while the delete was written, which no read can judge"}},
 	"the function literal #2 in api.server.commentActionAs": {"ALREADY_ACTIONED": {Count: 1, Code: "438fcd34576d9f86", Reason: "the update's Exec callback " +
 		"answers a race over its affected-row count; the inline check of a decided suggestion before it is the stored-row rule"}},
+	"the function literal #1 in api.server.refreshResultPin": {"UNKNOWN_CHECK": {Count: 1, Code: "49ddd995b65f00f6", Reason: "the pinned retry reads " +
+		"the check's document again by the id resolveCheck found it under: on this route refreshResultPin runs only where the write found the check's " +
+		"index or newest version moved since that read (errStaleResolution, or CHECK_CONTENDED at every attempt, recordResultWithFreshWords), and the " +
+		"read finds no row only where the document was removed since (removeArtifact's delete from artifacts), so only another writer's change between " +
+		"the write's reads decides it, which no read can judge"}},
 	"the function literal #1 in api.queueRequestKeyRecovery": {"KEY_IN_FLIGHT": {Count: 1, Code: "74946726e456cafe", Reason: keyedReason}},
 	"the function literal #1 in api.queueStatusChangeStep":   {"KEY_IN_FLIGHT": {Count: 1, Code: "58b20f7355b446ad", Reason: keyedReason}},
 	"the function literal #1 in api.markRequestKeyCommitted": {"KEY_IN_FLIGHT": {Count: 1, Code: "34e99e6cef442360", Reason: "the commit hook refuses a " +
@@ -222,12 +230,12 @@ var siteStops = map[string]map[string]SiteStop{
 			"answer, which judgeStep answers TARGET_NOT_READABLE where closedOwnerRefusal finds the issue unreadable"},
 	},
 	"the function literal #1 in api.server.gateApproveOnlyAskAnswer": {
-		"NOT_FOUND": {Count: 1, Code: "4469d6470cce6e28", Reason: "an approve-only credential's ask it may not read is answered on /api/v1 as a missing " +
+		"NOT_FOUND": {Count: 1, Code: "9b9b84c9a6da7b2c", Reason: "an approve-only credential's ask it may not read is answered on /api/v1 as a missing " +
 			"one, pgx.ErrNoRows (hiddenRowRefusal): readStepTargets reads the ask through the same readSightRow and answers at-call TARGET_NOT_READABLE " +
 			"where it is missing or unreadable"},
-		"ASK_NOT_FOUND": {Count: 1, Code: "4469d6470cce6e28", Reason: "an approve-only token's answer for an ask its person may not read is what an id no " +
-			"ask has (askNotFoundV2); readStepTargets reads the ask through the same readSightRow and answers at-call TARGET_NOT_READABLE where it is " +
-			"missing or unreadable"},
+		"ASK_NOT_FOUND": {Count: 1, Code: "9b9b84c9a6da7b2c", Reason: "an approve-only token's answer for an ask its credential may not read is what an " +
+			"id no ask has (askNotFoundV2); readStepTargets reads the ask through the same readSightRow and answers at-call TARGET_NOT_READABLE where it " +
+			"is missing or unreadable"},
 	},
 	"the function literal #1 in api.server.readV2Body":   {"": {Count: 1, Code: "2ab4e288b41c0ff6", Reason: unreadOriginsReason}},
 	"the function literal #1 in api.server.readV2Upload": {"": {Count: 1, Code: "222a9c141d617c30", Reason: unreadOriginsReason}},
@@ -449,7 +457,11 @@ var rowIndependent = map[string]string{
 	"api.askEventBodyRefusal":         "it refuses a text of the body over the event body's bound by its length, the request's shape",
 	"api.answerPreconditions":         "it parses the body's expected_edited_at and expected_answer_at, the request's shape",
 	"api.approveOnlyRequest":          "it reads whether the request's credential is approve-only, the caller's class",
-	"api.answerPartiesOf":             "it reads the parties the answer's text names against the configured origins (text.ExtractAt), the request's shape",
+	"api.answerPartiesOf":             "it reads the parties the answer's text names against the configured origins (pmdoc.ReadBodyReferences, readBodyParties), and none for an approve-only credential, the request's shape and the caller's class",
+	"api.answerTextOf":                "it rewrites the body's answer text with line feeds alone and refuses one over the event body's bound (askEventBodyRefusal), the request's shape",
+	"api.editAskInput.lineFed":        "it rewrites the body's question with line feeds alone and each option's label and description through askLineFed, the request's shape",
+	"api.resolutionInput":             "it trims the body's resolution kind and rewrites its reason with line feeds alone, trimmed, the request's shape",
+	"api.declineNote":                 "it rewrites the body's decline note with line feeds alone, trimmed, or \"\" where it names none, the request's shape",
 	"api.answerTransition":            "it builds the transition's closures, which run inside the transition after its check, and runs nothing itself",
 	"api.resolutionInputRefusal":      "it refuses a resolution kind or reason by the body's text, the request's shape",
 	"api.editCommentRefusal":          "it refuses an empty or over-bound comment body, or blocks with no base_revision, by the body's text, the request's shape",
@@ -464,6 +476,15 @@ var rowIndependent = map[string]string{
 	"api.errorf":                      "it builds an apiError of the code and the text its caller hands it",
 	"api.server.refuseKeyed":          "it writes the refusal its caller hands it, through the route's keyed refuse or as an authentication error",
 	"api.server.writeKeyInFlight":     "it refuses 409 KEY_IN_FLIGHT a request whose key a first request still holds, read off the key's own record",
+	"api.allowedProjectLogin": "handAskOn calls it before the read check of PATCH /api/v2/asks/{id} and PUT /api/v1/asks/{id}/asked-of: for a caller " +
+		"that is no restricted member it is allowedLogin, which reads only people for the login the body names; for a restricted member it reads the " +
+		"path's ask's project (askProject, or none where ctx marks the ask hidden, hidesID) only through projectNamedPeople, which reads the people of " +
+		"no project wherever the caller's viewer, the read check's own, does not read that project (viewerReads), the answer it gives for an id no ask " +
+		"holds (askProject answers \"\" for one): an ask the caller may not read is answered as a missing one, the login allowed only where it is the " +
+		"caller's own person, so no row the read check guards decides its answer",
+	"api.askProjectUnlessHidden": "it builds the closure allowedProjectLogin reads the path's ask's project through, and reads nothing itself; the " +
+		"closure answers \"\" for an ask ctx marks hidden (hidesID) and askProject's project otherwise, which allowedProjectLogin reads only through " +
+		"projectNamedPeople, under viewerReads (api.allowedProjectLogin's entry)",
 	"api.heldRequestKey.answeredBeforeReadCheck": "the keyed layer's flag on a kept answer, true only where the answer was made before the route's read " +
 		"check passed: a refusal by the request's shape or its caller's class and scopes, which read no row; the flag is read off the key's row, " +
 		"not the route's",
@@ -542,8 +563,11 @@ var builtStops = map[string]map[string]string{
 	"access.RecordedViewer": {"0ae3e990f5b6c325": "its statement is access.Resolve's VisibleProjectsSQL: its FROM is one VALUES row cross " +
 		"joined to a lateral select whose WITH reads one viewer row from selects with no FROM, and whose select over viewer, left-joined to " +
 		"projects, groups by viewer's columns alone, so it answers one row"},
-	"api.server.openAsk": {"4fe49514c04fd936": "its select has no FROM: gen_random_uuid(), now() and refs.IssueSpec's scalar subselect, " +
+	"api.server.openAsk": {"25d67eaa4e64765e": "its select has no FROM: gen_random_uuid(), now() and refs.IssueSpec's scalar subselect, " +
 		"so it answers one row"},
+	"api.deferredCarryViewer": {"a2d13e596cd1efb7": "carryContributorsSQL selects two array(…) subselects, the limited authors among the carried " +
+		"version's and the projects each of them sees, with no FROM at its top, so it answers one row; the read before it, of the carried version's " +
+		"authors in artifact_versions, answers pgx.ErrNoRows as no authors (errors.Is), never as an error"},
 	"docs.rewriteApprovalAsk": {"53fb53365aa89394": "its select has no FROM: clock_timestamp() and refs.IssueSpec's scalar subselect, so it answers one row"},
 	"events.ThreadLogins":     {"8eddf5fdcba7d22a": "its select list is coalesce(array_agg(…), '{}') with no GROUP BY, an aggregate, which answers one row"},
 	"refs.IssueAncestors":     {"8263502b9f7c66dd": "its select has no FROM, only IssueAncestorsTerm's scalar subselect of the ancestors, so it answers one row"},

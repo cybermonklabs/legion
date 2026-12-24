@@ -214,7 +214,7 @@ func (s *server) judgeStep(ctx context.Context, q queryer, r *http.Request, call
 
 func (s *server) judgeSight(ctx context.Context, q queryer, caller ruleCaller, step *ruleStep, _ []byte) (layerJudgement, error) {
 	route := *step.route
-	if route.Sight != sightOwn && route.Sight != sightDeployment {
+	if !sightHoldsNoRow(route.Sight) {
 		ctx = withHeldViewer(ctx, caller.viewer)
 	}
 	if !holdsEveryCaller(route) && caller.project != "" {
@@ -224,7 +224,7 @@ func (s *server) judgeSight(ctx context.Context, q queryer, caller ruleCaller, s
 	if err := sightClassRefusal(route, caller.viewer); err != nil {
 		return layerJudgement{refusal: err}, nil
 	}
-	if route.Sight != sightPath && route.Sight != sightProjectSettings || s.heldByTheHiddenTargetCheck(route) {
+	if !sightReadsPathRow(route.Sight) || s.heldByTheHiddenTargetCheck(route) {
 		return layerJudgement{marked: ctx}, nil
 	}
 	if sightLeavesToTheHandler(route, caller.human) || sightServesUnread(route, caller.viewer,
@@ -232,11 +232,7 @@ func (s *server) judgeSight(ctx context.Context, q queryer, caller ruleCaller, s
 		route.AccessAccountsReach && s.accessAccountActor(caller.actor)) {
 		return layerJudgement{marked: ctx}, nil
 	}
-	viewer, err := caller.rowViewer(ctx, q)
-	if err != nil {
-		return layerJudgement{}, err
-	}
-	refusal, err := sightRowRefusal(ctx, q, route, step.path, viewer)
+	refusal, err := sightRowRefusal(ctx, q, route, step.path, caller.viewer)
 	return layerJudgement{marked: ctx, unreadable: refusal != nil}, err
 }
 
@@ -250,10 +246,6 @@ const (
 
 func (s *server) readStepTargets(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (stepTargetRead, error) {
 	route := step.route.Method + " " + step.route.Pattern
-	viewer, err := caller.rowViewer(ctx, q)
-	if err != nil {
-		return targetUnread, err
-	}
 	document := documentRowOf(*step.route)
 	segments := strings.Split(step.route.Pattern, "/")
 	for index := 1; index < len(segments); index++ {
@@ -262,7 +254,7 @@ func (s *server) readStepTargets(ctx context.Context, q queryer, caller ruleCall
 			continue
 		}
 		id := step.path.PathValue(strings.Trim(segments[index], "{}"))
-		found, sees, err := readSightRow(ctx, q, of, step.path, viewer)
+		found, sees, err := readSightRow(ctx, q, of, step.path, caller.viewer)
 		if err != nil {
 			return targetUnread, err
 		}
