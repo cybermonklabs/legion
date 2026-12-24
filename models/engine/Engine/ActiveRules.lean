@@ -1,14 +1,25 @@
 import Engine.RuleRunner
+import Engine.Proofs.R12b.RequestsOriginal
 
 namespace Engine.V7.RuleRunner
 
 /-- The selected relation uses the approved rules on the model branch. Each
     control branch selects one fault; the explicit original stays available
     as a reference for comparing the same history. -/
-def activeRules : Rules := {}
+def activeRules : Rules := { request := .removesRetryContract }
 
 abbrev ActiveStep := Step activeRules
 abbrev ActivePath := Path activeRules
 abbrev ActiveRun := Run activeRules
+
+namespace Control
+
+/-- The certified Original keeps Requests; the selected runner replays a refusal it already received. -/
+theorem counterexample : Contracts.r12_15_replayedRefusal :=
+  Proofs.R12b.RefusedRetryTrace.replayedRefusalOfRequests Proofs.R12b.certifiedRequests
+
+#print axioms counterexample
+
+end Control
 
 end Engine.V7.RuleRunner
