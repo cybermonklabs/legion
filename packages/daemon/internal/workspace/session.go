@@ -121,7 +121,6 @@ func KeyedCopy(issue Workspace, key string) (Workspace, error) {
 	return taskLocation(issue, keyedCopyBranch(issue, key))
 }
 
-// keyedCopyBranch names a task copy for the key, since a copy key need not be a task slug.
 func keyedCopyBranch(issue Workspace, key string) string {
 	sum := sha256.Sum256([]byte(key))
 	return claim.TaskBranch(strings.ToUpper(filepath.Base(issue.Dir)), "copy-"+hex.EncodeToString(sum[:16]))
