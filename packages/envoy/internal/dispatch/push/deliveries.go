@@ -169,7 +169,11 @@ func (s *Sender) sendOne(ctx context.Context, d delivery, person *waitingForPers
 	if err != nil || c == nil {
 		return err
 	}
-	bounded, cancel := context.WithTimeout(ctx, requestTimeout)
+	window := c.until.Add(requestTimeout - claimLapse).Sub(s.cfg.Clock.Now())
+	if window <= 0 {
+		return nil
+	}
+	bounded, cancel := context.WithTimeout(ctx, window)
 	status, _ := webpush.Send(bounded, s.cfg.Client, d.endpoint, c.body, c.authorization, c.topic)
 	cancel()
 	s.logDelivery(d, status)
@@ -178,6 +182,8 @@ func (s *Sender) sendOne(ctx context.Context, d delivery, person *waitingForPers
 
 type claimed struct {
 	until                time.Time
+	generation           int64
+	p256dh, auth         string
 	body                 []byte
 	authorization, topic string
 }
@@ -247,6 +253,7 @@ func (s *Sender) claim(ctx context.Context, d delivery, person *waitingForPerson
 		if err != nil {
 			return fmt.Errorf("claim the push delivery: %w", err)
 		}
+		prepared.generation, prepared.p256dh, prepared.auth = generation, p256dh, auth
 		c = prepared
 		return nil
 	})
@@ -283,9 +290,10 @@ func (s *Sender) record(ctx context.Context, d delivery, c *claimed, status int)
 	ctx, cancel := context.WithTimeout(ctx, recordTimeout)
 	defer cancel()
 	return s.inTx(ctx, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		var subscribed bool
+		var generation int64
+		var p256dh, auth string
 		var attempts int
-		err := tx.QueryRow(ctx, `select true from push_subscriptions where endpoint = $1 and login = $2 for no key update`, d.endpoint, d.login).Scan(&subscribed)
+		err := tx.QueryRow(ctx, `select session_generation, p256dh, auth from push_subscriptions where endpoint = $1 and login = $2 for no key update`, d.endpoint, d.login).Scan(&generation, &p256dh, &auth)
 		if err == nil {
 			err = tx.QueryRow(ctx, `
 				select attempts from push_deliveries
@@ -308,6 +316,9 @@ func (s *Sender) record(ctx context.Context, d delivery, c *claimed, status int)
 			_, err := tx.Exec(ctx, `update push_subscriptions set last_success_at = $3 where endpoint = $1 and login = $2`, d.endpoint, d.login, stamp)
 			return err
 		case http.StatusNotFound, http.StatusGone:
+			if generation != c.generation || p256dh != c.p256dh || auth != c.auth {
+				return nil
+			}
 			_, err := pushstore.Delete(ctx, tx, d.login, d.endpoint)
 			return err
 		default:

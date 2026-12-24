@@ -12,11 +12,13 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -967,6 +969,73 @@ func TestASenderThatWaitedOnAClaimLeavesItStanding(t *testing.T) {
 	f.requests(1)
 	if n := f.number(`select count(*) from push_deliveries where sent_at is not null`); n != 1 {
 		t.Fatalf("sent deliveries = %d, want the first sender's push recorded", n)
+	}
+}
+
+type lateClaimReply struct {
+	clock   *clocktest.Fake
+	by      time.Duration
+	claimed atomic.Bool
+}
+
+type lateClaimReplyKey struct{}
+
+func (l *lateClaimReply) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	switch {
+	case strings.Contains(data.SQL, "returning next_attempt_at"):
+		l.claimed.Store(true)
+	case strings.EqualFold(strings.TrimSpace(data.SQL), "commit") && l.claimed.CompareAndSwap(true, false):
+		return context.WithValue(ctx, lateClaimReplyKey{}, true)
+	}
+	return ctx
+}
+
+func (l *lateClaimReply) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if late, _ := ctx.Value(lateClaimReplyKey{}).(bool); late {
+		l.clock.Advance(l.by)
+	}
+}
+
+func TestAClaimWhoseCommitAnswersPastTheSendsWindowSendsNothing(t *testing.T) {
+	t.Parallel()
+	f := newSenderTest(t)
+	f.device(canonical, 0)
+	f.pass()
+	f.ask("Claimed too late to send?")
+	f.reconcile()
+	cfg := f.config()
+	cfg.DB = storetest.Traced(t, f.db, &lateClaimReply{clock: f.clock, by: requestTimeout + time.Second}, nil)
+	_, err := NewSender(cfg).sendDue(f.ctx, f.waiting)
+	checkTest(t, err)
+	f.requests(0)
+	if n := f.number(`select count(*) from push_deliveries where sent_at is null`); n != 1 {
+		t.Fatalf("unsent deliveries after the late claim = %d, want 1", n)
+	}
+	f.clock.Advance(claimLapse)
+	f.send()
+	f.requests(1)
+}
+
+func TestAGonePushLeavesASubscriptionRegisteredAgainDuringItsSend(t *testing.T) {
+	t.Parallel()
+	f := newSenderTest(t)
+	device := f.device(canonical, 0)
+	f.pass()
+	f.ask("Gone after the device registered again?")
+	f.reconcile()
+	cfg := f.config()
+	sending, release := blockedSends(&cfg)
+	sent, sendErr := f.sendDueIn(cfg, f.waiting, release)
+	testwait.Receive(t, "the push reached the push service", sending)
+	again := f.newSubscription(canonical, 0)
+	again.Endpoint, again.DeviceLabel = device.Endpoint, device.DeviceLabel
+	f.put(again)
+	f.service.SetStatus(http.StatusGone)
+	release()
+	testwait.Receive(t, "the sender's pass ended", sent)
+	checkTest(t, *sendErr)
+	if n := f.number(`select count(*) from push_subscriptions where endpoint = $1 and p256dh = $2`, again.Endpoint, again.P256dh); n != 1 {
+		t.Fatalf("subscriptions registered again after the gone push = %d, want the new registration kept", n)
 	}
 }
 
