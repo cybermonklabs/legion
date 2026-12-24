@@ -173,8 +173,8 @@ type Deps struct {
 	// holds nobody.
 	Hold *hold.Gate
 	// Admitted is what a test process runs when a request passes its last credential check: before
-	// a route with a hold step serves it, and when introspection has decided its answer. nil, which
-	// every deployment leaves it, runs nothing.
+	// a route with a hold step serves it, and when introspection answers a live token not held. nil,
+	// which every deployment leaves it, runs nothing.
 	Admitted func(*http.Request)
 	// Draining reports whether this process has begun stopping, which GET /healthz answers 503
 	// SHUTTING_DOWN for while every other route goes on being served; nil means it never does.

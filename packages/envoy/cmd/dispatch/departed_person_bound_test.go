@@ -38,11 +38,13 @@ import (
 //  3. at least one probe that starts after the bound completes and is refused;
 //  4. if any gap between consecutive probe starts after R exceeds 2 s, or no probe satisfies (3), the run reports INCONCLUSIVE with the gap: a distinct result (`t.Skip` is not acceptable; fail with a message beginning `INCONCLUSIVE:` and the gap, so CI shows it and nobody reads it as a pass).
 //
-// The first gap runs from the first slot to the first start. A probe admitted with no check the
-// server recorded fails the row, and so do a probe answered with neither 200 nor the credential's
-// MEMBERSHIP_HELD refusal and a probe that starts at or after the first refusal completed and is
-// admitted. A probe with no answer within its 8 seconds is neither admitted nor refused. Every run
-// logs each credential's jitter, largest gap and last recorded admission.
+// The first gap runs from the first slot to the first start. A recorded check is judged whether or
+// not its answer came: a probe with no answer within its 8 seconds whose check the server recorded
+// passing after the bound fails the row, and one with no recorded check is neither admitted nor
+// refused. A probe answered 200 with no check the server recorded fails the row, and so do a probe
+// answered with neither 200 nor the credential's MEMBERSHIP_HELD refusal and a probe that starts at
+// or after the first refusal completed and is admitted. Every run logs each credential's jitter,
+// largest gap and last recorded admission.
 func TestAHoldIsAppliedWithinTheBound(t *testing.T) {
 	for _, tc := range []struct {
 		name, email       string
@@ -785,7 +787,8 @@ func checkBoundSamples(t *testing.T, email, name string, start, deadline time.Ti
 				firstRefusal = sample.finished
 			}
 			refusedAfterBound = refusedAfterBound || sample.started.After(deadline)
-		case sample.recorded && sample.admitted.After(lastAdmission):
+		}
+		if sample.recorded && !(sample.err == nil && sample.held) && sample.admitted.After(lastAdmission) {
 			lastAdmission = sample.admitted
 		}
 	}
@@ -812,22 +815,27 @@ func checkBoundSamples(t *testing.T, email, name string, start, deadline time.Ti
 		t.Logf("%s's %s: the last credential check the server recorded passing was at second %.3f", email, name, second(lastAdmission))
 	}
 	for _, sample := range samples {
-		if sample.started.IsZero() || sample.err != nil || sample.held {
+		noAnswer := errors.Is(sample.err, errBoundNoAnswer)
+		if sample.started.IsZero() || (sample.err != nil && !noAnswer) || (sample.err == nil && sample.held) {
 			continue
 		}
-		if !sample.recorded {
+		if !noAnswer && !sample.recorded {
 			t.Errorf("%s's %s was admitted at second %.3f, and the server recorded no credential check for it",
 				email, name, second(sample.started))
 			failed = true
 			break
 		}
-		if sample.admitted.After(deadline) {
-			t.Errorf("%s's %s: a request that started at second %.3f passed its credential check at second %.3f, after the %s bound",
-				email, name, second(sample.started), second(sample.admitted), deadline.Sub(start))
+		if sample.recorded && sample.admitted.After(deadline) {
+			unanswered := ""
+			if noAnswer {
+				unanswered = ", and its answer did not come within 8 seconds"
+			}
+			t.Errorf("%s's %s: a request that started at second %.3f passed its credential check at second %.3f, after the %s bound%s",
+				email, name, second(sample.started), second(sample.admitted), deadline.Sub(start), unanswered)
 			failed = true
 			break
 		}
-		if !firstRefusal.IsZero() && !sample.started.Before(firstRefusal) {
+		if !noAnswer && !firstRefusal.IsZero() && !sample.started.Before(firstRefusal) {
 			t.Errorf("%s's %s is served at second %.3f, after its first refusal at second %.3f",
 				email, name, second(sample.started), second(firstRefusal))
 			failed = true
