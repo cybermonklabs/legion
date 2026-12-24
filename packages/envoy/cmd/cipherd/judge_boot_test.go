@@ -58,7 +58,7 @@ func judgeBootEnv(t *testing.T, model, dispatch *countingServer) []string {
 		"BROKER_JUDGE_MODEL=" + testJudgeModel,
 		"BROKER_JUDGE_MODEL_AUDIENCE=" + testJudgeAudience,
 		"BROKER_JUDGE_DISPATCH_URL=" + dispatch.URL,
-		"BROKER_JUDGE_DISPATCH_TOKEN_FILE=" + judgeTokenFile(t),
+		"BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE=" + judgeTokenFile(t),
 	}
 }
 

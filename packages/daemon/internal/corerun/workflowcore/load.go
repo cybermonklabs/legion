@@ -78,7 +78,8 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	s := workflow.State{Issue: issue.Key, Tree: issue.Tree, Generation: int64(issue.Generation), Owner: string(owner),
 		Lingers: lingers, MergerOwed: issue.MergerCompletionOwed, Attests: stored != nil && stored.TaskAttestations,
 		MovedAt: TimeOf(issue.MovedAt), Owed: owed, LastEffect: kept.Minted,
-		OutOfWorkflow: !record.InWorkflow(*issue), OwnArchitect: string(own), ChildrenWait: childrenWaitOf(issue.ChildrenWait)}
+		OutOfWorkflow: !record.InWorkflow(*issue), OwnArchitect: string(own), ChildrenWait: childrenWaitOf(issue.ChildrenWait),
+		AwaitingPerson: issue.Awaiting != nil, OwnState: string(issue.OwnState)}
 	if issue.ChildrenWaitedAt != nil {
 		s.ChildrenWaitedAt = TimeOf(*issue.ChildrenWaitedAt)
 	}
@@ -153,8 +154,12 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	case workflow.EventPullRequest:
 		err = c.subjectOf(ctx, tx, *issue, stored, e.PullRequest.Task, &s)
 	case workflow.EventSettle:
-		if task, ok := settleSubject(s.Tasks); ok {
+		if task, ok := settleSubject(s); ok {
 			err = c.subjectOf(ctx, tx, *issue, stored, task, &s)
+		}
+	case workflow.EventSignOff:
+		if refusal, accepted := workflow.SignOffJudgement(s, e.SignOffTask); refusal == nil {
+			err = c.subjectOf(ctx, tx, *issue, stored, accepted, &s)
 		}
 	case workflow.EventBackward:
 		if e.Backward.Role == workflow.Architect {
@@ -171,7 +176,64 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if err != nil {
 		return workflow.State{}, err
 	}
+	if s.Attests {
+		if err := loadMergedFailures(ctx, tx, &s); err != nil {
+			return workflow.State{}, err
+		}
+	}
 	return s, nil
+}
+
+func loadMergedFailures(ctx context.Context, tx pgx.Tx, s *workflow.State) error {
+	for i := range s.Rows {
+		row := &s.Rows[i]
+		if row.Completed == 0 || !slices.ContainsFunc(s.Tasks, func(t workflow.Task) bool {
+			return t.ID == row.Task && t.At == row.Place &&
+				(t.Wait == workflow.WaitAttestation || t.Wait == workflow.WaitVerifying)
+		}) {
+			continue
+		}
+		findings, err := completionFindings(ctx, tx, s.Issue, *row)
+		if err != nil {
+			return fmt.Errorf("load merged failure for %s task %s step %d: %w", s.Issue, row.Task, row.Place, err)
+		}
+		if len(findings) != 0 {
+			workflow.RestoreMergedFailure(s, row, findings)
+		}
+	}
+	return nil
+}
+
+func completionFindings(ctx context.Context, tx pgx.Tx, issue string, row workflow.Row) (map[int64][]string, error) {
+	rows, err := tx.Query(ctx, `select (ended.effect #>> '{Workflow,Step,Entry}')::bigint,
+			finding.effect #>> '{Workflow,Defect,Task}'
+		from core_events e
+		cross join lateral jsonb_array_elements(nullif(e.effects, 'null'::jsonb)) ended(effect)
+		cross join lateral jsonb_array_elements(nullif(e.effects, 'null'::jsonb)) finding(effect)
+		where e.core = $1 and e.subject = $2 and e.at = $8::bigint
+		and ended.effect->'Workflow' @> jsonb_build_object('Kind', 'end_step', 'Step', jsonb_build_object(
+			'Task', $3::text, 'Place', $4::bigint, 'Role', $5::text, 'Claim', $6::text,
+			'Record', $7::text, 'Result', 'failed', 'ReturnedTo', 0))
+		and finding.effect #>> '{Workflow,Kind}' = 'record_defect'
+		and finding.effect #>> '{Workflow,Defect,Role}' = $5::text`,
+		Name, issue, row.Task, row.Place, row.Role, row.Claim, row.Record, int64(row.Completed))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var findings map[int64][]string
+	for rows.Next() {
+		var entry int64
+		var task string
+		if err := rows.Scan(&entry, &task); err != nil {
+			return nil, err
+		}
+		if findings == nil {
+			findings = make(map[int64][]string)
+		}
+		findings[entry] = append(findings[entry], task)
+	}
+	return findings, rows.Err()
 }
 
 func mergeContract(tasks []workflow.Task) error {
@@ -192,12 +254,15 @@ func mergeContract(tasks []workflow.Task) error {
 	return nil
 }
 
-func settleSubject(tasks []workflow.Task) (string, bool) {
-	if i := slices.IndexFunc(tasks, workflow.WaitsAtMergeGate); i >= 0 {
-		return tasks[i].ID, true
+func settleSubject(s workflow.State) (string, bool) {
+	if i := slices.IndexFunc(s.Tasks, workflow.WaitsAtMergeGate); i >= 0 {
+		return s.Tasks[i].ID, true
 	}
-	if i := slices.IndexFunc(tasks, func(t workflow.Task) bool { return t.State == workflow.TaskHeldForChildren }); i >= 0 {
-		return tasks[i].ID, true
+	if i := slices.IndexFunc(s.Tasks, func(t workflow.Task) bool { return t.State == workflow.TaskHeldForChildren }); i >= 0 {
+		return s.Tasks[i].ID, true
+	}
+	if i := slices.IndexFunc(s.Tasks, func(t workflow.Task) bool { return workflow.SignedOff(s, t) }); i >= 0 {
+		return s.Tasks[i].ID, true
 	}
 	return "", false
 }
@@ -266,7 +331,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	}
 	if pr != nil {
 		t.PullState, t.PullHead, t.PullMergeForward = string(pr.State), pr.HeadSHA, mergeForwardOf(pr.MergeForward)
-		t.PullMergedIntoIssueBase, t.PullRepo, t.PullNumber = pr.MergedIntoIssueBase, pr.Repo, int64(pr.Number)
+		t.PullRepo, t.PullNumber = pr.Repo, int64(pr.Number)
 		t.Forward = forwardOf(pr.ForwardRead)
 	}
 	held := t.State == workflow.TaskHeldForChildren
@@ -644,7 +709,7 @@ func (c Core) runOf(issue record.Issue, lines []line, run record.Run) (workflow.
 	return workflow.Run{Task: l.task.Task, Place: l.place(record.TaskPlace{Kind: run.Ref.Kind(), Position: run.Ref.Position()}),
 		Role: string(run.Role), Claim: string(run.Claim), Entry: run.Entry.Entry, MovedBack: run.Entry.MovedBack, Given: run.Entry.Task != "",
 		Reviewed: c.flow.ProvenReview(run), Phase: workflow.Phase(ran), ReviewType: plan.Type(run.Kept.Type) == plan.TypeReview,
-		BeforeWait: issue.ChildrenWaitedAt != nil && TimeOf(run.StartedAt) < TimeOf(*issue.ChildrenWaitedAt)}, true
+		Ended: run.Mark == record.RunEnded, BeforeWait: issue.ChildrenWaitedAt != nil && TimeOf(run.StartedAt) < TimeOf(*issue.ChildrenWaitedAt)}, true
 }
 
 func (c Core) pullRequestRow(ctx context.Context, tx pgx.Tx, issue string, stored *record.StoredPlan, task string) (*record.PullRequest, error) {
@@ -664,7 +729,7 @@ func (c Core) pullRequestRow(ctx context.Context, tx pgx.Tx, issue string, store
 
 func (c Core) pullRequestOf(issue record.Issue, pr record.PullRequest) workflow.PullRequest {
 	read := workflow.PullRequest{State: string(pr.State), Head: pr.HeadSHA, Draft: pr.Draft, Repo: pr.Repo, Number: int64(pr.Number),
-		Task: pr.Task, Branch: pr.Branch, MergedIntoIssueBase: pr.MergedIntoIssueBase, WorkingCopy: c.flow.WorkingCopyArg(issue, pr.Branch),
+		Task: pr.Task, Branch: pr.Branch, WorkingCopy: c.flow.WorkingCopyArg(issue, pr.Branch),
 		MergeForward: mergeForwardOf(pr.MergeForward), MergeState: string(pr.MergeState), Mergeability: string(pr.Mergeability),
 		HeadChecks: string(pr.HeadChecks), Checks: c.flow.HeadChecks(pr), NullMergeableReads: int64(pr.NullMergeableReads),
 		NullMergeableSince: TimeOf(pr.NullMergeableSince), StateReadAt: TimeOf(pr.StateReadAt), EvidenceReadAt: TimeOf(pr.EvidenceReadAt),

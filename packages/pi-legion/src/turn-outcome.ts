@@ -19,6 +19,7 @@ export interface TurnOutcomeReporterDeps {
   readonly claim: (sessionID: string) => ClaimCapability | undefined;
   readonly log: TurnOutcomeLog;
   readonly cyberPolicyRefusal: (message: unknown) => Promise<boolean>;
+  readonly carried?: () => string | undefined;
 }
 
 export interface TurnOutcomeReporter {
@@ -86,6 +87,8 @@ export function createTurnOutcomeReporter(deps: TurnOutcomeReporterDeps): TurnOu
       passed = false;
       const goesOn = turnGoesOn(event);
       const unprompted = !prompted;
+      const taken = goesOn ? undefined : deps.carried?.();
+      const carried = unprompted ? taken : undefined;
       if (!goesOn) prompted = false;
       if (end === "republished" && lastRunReported) {
         deps.log.debug("legion: skipped a republished turn end", { issue: claim.issue });
@@ -134,6 +137,7 @@ export function createTurnOutcomeReporter(deps: TurnOutcomeReporterDeps): TurnOu
         ...(status === undefined ? {} : { httpStatus: status }),
         ...(unprompted ? { unprompted: true } : {}),
         ...(cyberPolicy ? { code: "cyber_policy" as const } : {}),
+        ...(carried === undefined ? {} : { carried }),
       };
       try {
         const outcome = await retryWhileDaemonRestarts("claims/turn-outcome", () =>
