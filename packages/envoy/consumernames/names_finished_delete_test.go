@@ -266,6 +266,30 @@ func TestADeleteStepZeroFinishedIsAnsweredBesideTheCallsLaterError(t *testing.T)
 			requireFinished(t, "Delete", &deleted, err, current)
 		})
 	})
+	t.Run("Delete whose next round finds a current another process created already gone and cannot clear it", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			h := newHarness()
+			current := openDelete(t, h)
+			const created = "session~C"
+			unwritten := errors.New("the write that clears the gone current failed")
+			clears := 0
+			h.store.beforeWrite = func(_ string, next Record) error {
+				if !clearing(next) {
+					return nil
+				}
+				if clears++; clears == 1 {
+					h.store.put("ses-1", Record{Current: created, Start: 18})
+					return ErrConflict
+				}
+				return unwritten
+			}
+			deleted, err := h.names("p2").Delete(context.Background(), "ses-1", nil)
+			if !errors.Is(err, unwritten) || h.server.holds(created) {
+				t.Fatalf("Delete = %+v, %v, %s held %t; want %v and %s gone", deleted, err, created, h.server.holds(created), unwritten, created)
+			}
+			requireFinished(t, "Delete", &deleted, err, current)
+		})
+	})
 }
 
 // No call answers a delete the server did not take: a current the server no longer held when Step
