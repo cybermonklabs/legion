@@ -1,0 +1,76 @@
+import { expect, test } from "bun:test";
+import { render, screen } from "@testing-library/react";
+import { TooltipsOff } from "../ui/TooltipsOff";
+import { Person } from "./Person";
+
+test("a person's full name is its profile link, not a panel button", () => {
+  const { container } = render(
+    <Person
+      value={{
+        kind: "person",
+        name: "Ada Kim-Williams",
+        href: "/people/ada",
+        avatarUrl: "/avatars/ada.png",
+      }}
+    />
+  );
+  const name = screen.getByRole("link", { name: "Ada Kim-Williams" });
+  expect(name.getAttribute("href")).toBe("/people/ada");
+  expect(screen.queryByRole("button")).toBeNull();
+  const photo = container.querySelector("img");
+  expect(photo?.getAttribute("src")).toBe("/avatars/ada.png");
+  expect(photo?.getAttribute("alt")).toBe("");
+  expect(screen.queryByRole("img")).toBeNull();
+});
+
+test("a text-only byline still links from the name and supplies its tooltip label", () => {
+  const { container } = render(
+    <TooltipsOff>
+      <Person
+        avatar={false}
+        value={{
+          kind: "person",
+          name: "Ada Kim",
+          href: "/people/ada",
+          avatarUrl: "/avatars/ada.png",
+          tooltip: "Ada Kim, runtime team",
+        }}
+      />
+    </TooltipsOff>
+  );
+  const name = screen.getByRole("link", { name: "Ada Kim, runtime team" });
+  expect(name.textContent).toBe("Ada Kim");
+  expect(name.getAttribute("href")).toBe("/people/ada");
+  expect(container.querySelector("img")).toBeNull();
+});
+
+test("an agent's named live mark precedes its byline and attribution", () => {
+  render(
+    <Person
+      avatar={false}
+      value={{
+        kind: "agent",
+        name: "Planner",
+        status: { domain: "agent", state: "running" },
+        attribution: { text: "for the runtime team" },
+      }}
+    />
+  );
+  const status = screen.getByRole("img", { name: "Running" });
+  const name = screen.getByText("Planner");
+  const attribution = screen.getByText("for the runtime team");
+  expect(status.compareDocumentPosition(name) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+    Node.DOCUMENT_POSITION_FOLLOWING
+  );
+  expect(name.compareDocumentPosition(attribution) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+    Node.DOCUMENT_POSITION_FOLLOWING
+  );
+  expect(screen.queryByRole("link")).toBeNull();
+});
+
+test("an unrecorded author is explicit and never links to a stale profile", () => {
+  render(<Person value={{ kind: "unknown", name: "Old name", href: "/people/old" }} />);
+  expect(screen.getByText("Author unknown")).toBeDefined();
+  expect(screen.queryByText("Old name")).toBeNull();
+  expect(screen.queryByRole("link")).toBeNull();
+});

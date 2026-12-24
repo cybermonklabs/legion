@@ -1,5 +1,3 @@
-// Package run selects each tool by the classes of a change's files, runs it on the base side and
-// the head side, and turns what it read into one row of the report.
 package run
 
 import (
@@ -18,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/gitx"
 )
 
-// Env is what every tool of one report reads.
 type Env struct {
 	Repo       string
 	HeadRoot   string
@@ -27,33 +24,24 @@ type Env struct {
 	Temp       string
 	Cache      string
 	Deadline   time.Duration
+	Deadlines  map[string]time.Duration
 
-	// Classes is the census class of each of paths at side ("base" or "head"), read for the whole
-	// batch in one git process; a path git cannot classify has no class (""). Every reader of a
-	// class asks it for a batch, so a change of n files costs a process per side, not n.
-	Classes func(side string, paths []string) (map[string]string, error)
-	// ConfigSource is the path of a copy of the configuration file name: the base's, else the
-	// head's, with headCopy true; err names a file neither side holds. Execute asks it for each
-	// of a tool's Configs before Plan, to fill Row.ConfigNew and to fail the row on err.
+	Classes      func(side string, paths []string) (map[string]string, error)
 	ConfigSource func(name string) (path string, headCopy bool, err error)
+	Narrow       func(ctx context.Context)
 }
 
-// Config is the path ConfigSource gives name. A tool asks it only for its own Configs, whose
-// error Execute has already turned into a FAILED row before the tool's Plan.
 func (e Env) Config(name string) (string, error) {
 	p, _, err := e.ConfigSource(name)
 	return p, err
 }
 
-// Side is one side of the change as a tool reads it. A tool uses Root as it is: as a docker
-// mount, or as the root that its tool's absolute paths are read against.
 type Side struct {
 	Name  string
 	Root  string
 	Files []string
 }
 
-// Plan is what both sides of a tool read.
 type Plan struct {
 	Pin    string
 	Units  []string
@@ -61,36 +49,30 @@ type Plan struct {
 	Unread []string
 }
 
-// Result is what a tool read and found on one side.
 type Result struct {
 	Version  string
-	Inputs   int // files, packages, programs or modules the tool read on this side
+	Inputs   int
 	Findings []diag.Finding
 	Unread   []string
 }
 
-// Unreadable is the error a tool's Run returns when the tool could not read its input.
 type Unreadable struct{ Reason string }
 
 func (u *Unreadable) Error() string { return u.Reason }
 
-// Tool is one linter of the report. Its Name is one of census.ToolNames, and
-// census.ClassesOf(Name()) are the classes whose changed files select it.
 type Tool interface {
 	Name() string
-	// Triggers lists base names (path.Match patterns) whose change selects the tool and sets Plan.Whole.
 	Triggers() []string
 	Configs() []string
 	Plan(ctx context.Context, env Env, base, head []string, whole bool) (Plan, error)
-	Run(ctx context.Context, env Env, side Side, plan Plan) (Result, error) // a side with no input is never called
+	Run(ctx context.Context, env Env, side Side, plan Plan) (Result, error)
 }
 
-// Row is one tool's line of the report.
 type Row struct {
 	Tool, Version string
 	Status        string
 	Reason        string
-	Inputs        [2]int // base, head
+	Inputs        [2]int
 	Delta         diag.Delta
 	Dropped       int
 	ConfigNew     []string
@@ -99,8 +81,6 @@ type Row struct {
 	Elapsed       time.Duration
 }
 
-// The statuses of a Row. PARTIAL is a tool that ran and read some of the change but not all of
-// it: its counts are what it read, Unread names the rest, and it is not clean.
 const (
 	StatusRan           = "ran"
 	StatusPartial       = "PARTIAL"
@@ -109,21 +89,12 @@ const (
 	StatusFailed        = "FAILED"
 )
 
-// abandonAfter is how long Execute waits, once a side's deadline has passed, for a Run that does
-// not return on its context, before it reports the side FAILED without it.
+const CleanupAfterContext = time.Minute
+
 var abandonAfter = 10 * time.Second
 
-// Execute runs one tool over a change, in order. (1) Select; with no file and no trigger, the row
-// is "not applicable" and names the classes and triggers that would select the tool. (2) Each of
-// the tool's Configs through env.ConfigSource, then Plan under env.Deadline, which names the pin.
-// (3) Run on each side that holds input (files, plan units or a whole-tree plan) under
-// env.Deadline: the head in env.HeadRoot, the base in env.BaseRoot or, where that is "" and the
-// tool reads only its files, in <env.Temp>/<tool>-base holding the base's copy of each. (4) Drop
-// each finding on a path whose class at its side is not one of the tool's, and count it. (5) Fill
-// each empty anchor from the side's file. (6) Compare the sides through the change's renames.
-// Each failure is a FAILED row with its reason, and Execute stops at the first. env.Deadline of 0
-// is DefaultDeadline; a side the deadline ends is FAILED "did not end within <deadline>", and one
-// that ctx ends is FAILED with ctx's cause (context.WithTimeoutCause names the report's deadline).
+var sideAbandonAfter = CleanupAfterContext + 15*time.Second
+
 func Execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 	start := time.Now()
 	row := execute(ctx, t, env, changes)
@@ -137,9 +108,15 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 		row.Status, row.Reason, row.Delta = StatusFailed, reason, diag.Delta{}
 		return row
 	}
+	cause := func(err error) error {
+		if ctx.Err() != nil {
+			return context.Cause(ctx)
+		}
+		return err
+	}
 	baseFiles, headFiles, whole, err := Select(t, env, changes)
 	if err != nil {
-		return failed(err.Error())
+		return failed(cause(err).Error())
 	}
 	if len(baseFiles) == 0 && len(headFiles) == 0 && !whole {
 		row.Status, row.Reason = StatusNotApplicable, notSelected(t)
@@ -149,13 +126,16 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 	for _, name := range t.Configs() {
 		_, headCopy, err := env.ConfigSource(name)
 		if err != nil {
-			return failed(err.Error())
+			return failed(cause(err).Error())
 		}
 		if headCopy {
 			row.ConfigNew = append(row.ConfigNew, name)
 		}
 	}
-	deadline := env.Deadline
+	deadline, ok := env.Deadlines[t.Name()]
+	if !ok {
+		deadline = env.Deadline
+	}
 	if deadline <= 0 {
 		deadline = DefaultDeadline
 	}
@@ -177,7 +157,7 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 			continue
 		}
 		if side.Root, err = root(ctx, env, t.Name(), side, plan, whole); err != nil {
-			return failed(side.Name + ": " + err.Error())
+			return failed(side.Name + ": " + cause(err).Error())
 		}
 		res, err := within(ctx, deadline, func(ctx context.Context) (Result, error) {
 			return t.Run(ctx, env, side, plan)
@@ -204,7 +184,7 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 		row.Inputs[i] = res.Inputs
 		kept, err := keep(env, t.Name(), side.Name, res.Findings)
 		if err != nil {
-			return failed(side.Name + ": " + err.Error())
+			return failed(side.Name + ": " + cause(err).Error())
 		}
 		row.Dropped += len(res.Findings) - len(kept)
 		if err := anchor(side.Root, kept); err != nil {
@@ -222,9 +202,6 @@ func execute(ctx context.Context, t Tool, env Env, changes []gitx.Change) Row {
 	return row
 }
 
-// within runs call under a deadline of its own. A call the deadline ends is the error "did not end
-// within <deadline>"; one the caller's context ends is that context's cause; and one that does not
-// return on its context is left behind abandonAfter after the context ended.
 func within[T any](ctx context.Context, deadline time.Duration, call func(context.Context) (T, error)) (T, error) {
 	callCtx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
@@ -237,25 +214,45 @@ func within[T any](ctx context.Context, deadline time.Duration, call func(contex
 		value, err := call(callCtx)
 		done <- answer{value, err}
 	}()
+	var a answer
 	select {
-	case a := <-done:
+	case a = <-done:
 		if a.err == nil || callCtx.Err() == nil {
 			return a.value, a.err
 		}
 	case <-callCtx.Done():
+		side := time.NewTimer(sideAbandonAfter)
+		defer side.Stop()
 		select {
-		case <-done:
-		case <-time.After(abandonAfter):
+		case a = <-done:
+		case <-side.C:
+		case <-ctx.Done():
+			caller := time.NewTimer(abandonAfter)
+			defer caller.Stop()
+			select {
+			case a = <-done:
+			case <-side.C:
+			case <-caller.C:
+			}
 		}
 	}
 	var zero T
+	var failure error
 	if ctx.Err() != nil {
-		return zero, context.Cause(ctx)
+		failure = context.Cause(ctx)
+	} else {
+		failure = fmt.Errorf("did not end within %v", deadline)
 	}
-	return zero, fmt.Errorf("did not end within %v", deadline)
+	if a.err == nil {
+		return zero, failure
+	}
+	said := reason(a.err)
+	if said == callCtx.Err().Error() || said == context.Cause(callCtx).Error() {
+		return zero, failure
+	}
+	return zero, fmt.Errorf("%w: %s", failure, said)
 }
 
-// reason is a failure's text for the row: an Unreadable's own reason, else the error's text.
 func reason(err error) string {
 	var u *Unreadable
 	if errors.As(err, &u) {
@@ -264,9 +261,6 @@ func reason(err error) string {
 	return err.Error()
 }
 
-// root is the directory a side reads: the head's work tree; the base worktree; or, with no base
-// worktree, for a tool that reads only its files, a directory of env.Temp holding the base's copy
-// of each.
 func root(ctx context.Context, env Env, tool string, side Side, plan Plan, whole bool) (string, error) {
 	switch {
 	case side.Name == "head":
@@ -308,7 +302,6 @@ func root(ctx context.Context, env Env, tool string, side Side, plan Plan, whole
 	return dir, nil
 }
 
-// keep is the findings whose path is a repository path whose class at side is one of the tool's.
 func keep(env Env, tool, side string, findings []diag.Finding) ([]diag.Finding, error) {
 	var paths []string
 	for _, f := range findings {
@@ -330,14 +323,10 @@ func keep(env Env, tool, side string, findings []diag.Finding) ([]diag.Finding, 
 	return kept, nil
 }
 
-// inRepo reports whether p is a clean, relative slash path inside the repository: one git
-// check-attr can classify, and the only kind a finding of the tool's classes can name.
 func inRepo(p string) bool {
 	return p != "." && path.Clean(p) == p && filepath.IsLocal(filepath.FromSlash(p))
 }
 
-// anchor fills the empty Anchor of each finding that names a line, from the side's copy of its
-// file, reading each file once.
 func anchor(root string, findings []diag.Finding) error {
 	files := make(map[string][]byte)
 	for i := range findings {
@@ -368,7 +357,6 @@ func renames(changes []gitx.Change) map[string]string {
 	return out
 }
 
-// deleted is the base files of the tool that the change deletes.
 func deleted(changes []gitx.Change, baseFiles []string) []string {
 	ofTool := make(map[string]bool, len(baseFiles))
 	for _, p := range baseFiles {
@@ -383,8 +371,6 @@ func deleted(changes []gitx.Change, baseFiles []string) []string {
 	return out
 }
 
-// notSelected is the reason of a "not applicable" row: the classes, and the triggers, that would
-// have selected the tool.
 func notSelected(t Tool) string {
 	classes := census.ClassesOf(t.Name())
 	noun := "classes"

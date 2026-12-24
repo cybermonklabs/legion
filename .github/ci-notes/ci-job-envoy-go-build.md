@@ -1,25 +1,22 @@
-# Notes for the envoy-go-build job's steps
+# Notes for envoy's build and check targets
 
-Derivations of `.github/workflows/ci-job-envoy-go-build.yaml`.
-The citations that point here name the sections below.
-The harness pool itself, its wait and its record, is `.github/ci-notes/ci.md#the-harness-pool`.
+The envoy-go-build job and its workflow are gone: each of its checks is a Bazel target, which a test
+leg of `.github/workflows/ci.yaml` runs wherever a change reaches it
+([graph selection](ci-job-targets.md#graph-selection-and-partitioning)). The comments of
+`packages/envoy/BUILD.bazel` that name this file mean the section below.
 
-## Which steps run in the pool, and in what order
+## The Bazel targets of three former steps
 
-envoy-go-build queues its fifteen independent check, build, vet and test steps through the harness
-pool, each multi-line script the body of an exported shell function, `pooled_<entry>`, that
-`bash -e -c` runs (`.github/scripts/ci_job_reads.py#pooled_script` says why). Each is queued as soon
-as what it needs has run, longest first. The build of the services and of listenerwire's four
-envoy client packages is queued right before the listenerwire tests, whose clients test runs
-`go list -deps -export` over those packages: it reads the export data the build has written to the
-Go build cache, which serves both commands at once, and compiles what the build has not written
-yet. The darwin vet needs a cache restore of its own,
-`go-envoy-darwin-vet`, which runs after the twelve commands that need only the `go-envoy` restore
-are queued: the pool admits in queue order, so none of the twelve waits for that restore, and the
-vet takes a slot once the twelve have theirs. The edited-migrations check and the pmdoc differential
-(`--minutes 3`) are queued after the plain step that runs .github/scripts/edited-migrations-base.sh
-and writes its `base` output. The setup, cache-restore and base steps stay plain steps: each pooled
-command takes the PATH and caches left before it, the base step is the job's one fetch with a depth,
-and a pooled command cannot write `GITHUB_OUTPUT`. The wait comes before the
-`legion-envoy-binaries-pr` and go test events uploads, since `Pack envoy binaries` and the gotestsum
-steps write those files in the pool.
+Three of the job's steps are a Bazel target each, as the step ran:
+
+- `//packages/envoy:pack_envoy_binaries` packs and lists the declared listener executables and their `THIRD_PARTY_NOTICES`, one archive per architecture in the `envoy` row of `.github/go-release-targets.json`. Bazel compiles the Linux executables before the test, with cgo enabled for amd64 and disabled for arm64. Packaging runs on x86_64 to match the release's license-discovery environment.
+- `//packages/envoy:gofmt` is "Check Go formatting": `gofmt -l` of packages/envoy, failing when it lists a file, with the SDK's gofmt (the `gofmt` tool, built from the source of the SDK go.work selects) in the tree of the module's declared Go files (`source_tree` over `:gofmt_files`, every `*.go` file of the module's tree, so an edit to another file leaves it cached), in the sandbox. That tree holds `packages/envoy/infra`, so it also holds the infra module's format, which `//packages/envoy/infra/scripts:gofmt` also checks alone.
+- `//packages/envoy/cmd/dispatch:openapi_check` is "Check the OpenAPI document is generated from the route table": the dispatch binary's `openapi --check`, run over the committed entries of both documents.
+
+These targets use declared runfiles in a sandbox, so Bazel can reuse results when their inputs do not change.
+
+## The infra import checks read sources, not compiled providers
+
+`//packages/envoy/infra/internal/textcheck:textcheck_test` runs host `go list -deps -f {{.ImportPath}}` for `./core` and `./gcp` from the infra module directory.
+`//packages/envoy/infra:tree` supplies their sources and module metadata through the infra package's `all_files` and the `core:all_files` and `gcp:all_files` filegroups.
+The target's `data` must not include the compiled `//packages/envoy/infra/core` or `//packages/envoy/infra/gcp` libraries: the tests do not read their archives, and those edges make Bazel compile cloud providers.

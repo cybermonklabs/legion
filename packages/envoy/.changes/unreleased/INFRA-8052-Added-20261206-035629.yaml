@@ -1,0 +1,21 @@
+kind: Added
+body: |-
+  Dispatch's three `/api/v1` lists that a page polls are conditional reads (dispatch://INFRA-8052):
+  `GET /api/v1/agents`, `GET /api/v1/inbox` (with or without `?project=`) and
+  `GET /api/v1/credential-requests` carry a strong `ETag` and `Cache-Control: private, no-cache`,
+  and answer `304` with no body to a read whose `If-None-Match` names that tag; their bodies are
+  the same bytes as before. Each route row says why its `/api/v1` mount is tagged
+  (`routeShape.TaggedAtV1`). `GET /api/v1/agents/states` (and `/api/v2/agents/states`) answers a
+  state row for each session an `id` names and for the holder of each role a `role` names, 1 to
+  100 values in all, ordered by session id: `session_id`, `title`, `dir`, `machine_id`, `host`,
+  `roles`, `capabilities`, `state` (`live` or `unresponsive`) and `last_seen`, null while the
+  session is live, so a heartbeat changes no answer. Three count reads, at `/api/v1` and
+  `/api/v2`, answer from the asks `GET /api/v1/inbox` lists to the caller by the web app's own
+  rules, held to them by the shared table `testdata/inbox-counts.json`:
+  `GET /me/asks/waiting-count` (`{"count": n}`, the asks waiting on the caller),
+  `GET /projects/{key}/asks/waiting-count` (the same for one project) and
+  `GET /me/asks/by-session` (each session's asks waiting on the caller, its asks whose turn is
+  the agent's, and the issue keys of its asks). Each of the new reads is tagged too.
+time: 2026-12-06T03:56:29Z
+custom:
+  Issue: INFRA-8052

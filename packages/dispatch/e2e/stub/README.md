@@ -16,9 +16,6 @@ reads a worker fixture is seen by neither the row map nor the replay (`e2e/tools
 
 `bun e2e/tools/row-map.ts` generates the row map and prints it. Git does not keep the map.
 `--write` writes it to `e2e/row-map.md`, which git ignores, so no commit keeps the file.
-`e2e/__tests__/row-map.test.ts` generates the map on each run and fails on each refusal of the
-tool. CI generates the map in each run of `dispatch-ui-harness`, the job of
-`.github/workflows/ci-job-dispatch-ui.yaml` that runs that test.
 
 Each spec file declares in its own header whether its rows run stubbed or on the real stack: a
 JSDoc tag that is the last part of the `/**` comment starting at the file's first byte.
@@ -31,9 +28,8 @@ stand before the tag:
  *  what it decided */
 ```
 
-The name still routes the file: a `*.stub.e2e.ts` file runs in the `stub` and `stub-phone`
-projects and declares `@stack stub`, and every other spec file, each `*.multiprocess.e2e.ts` file
-among them, declares `@stack real`. `e2e/stub/stack-declaration.ts` is the one reader of the tag.
+Files named `*.stub.e2e.ts` run in `stub` and `stub-phone` and declare `@stack stub`. All other specs declare `@stack real`.
+`e2e/stub/stack-declaration.ts` is the one reader of the tag.
 The row map's generation reads every spec file's declaration before it lists a row, and refuses a
 file with no declaration, a declaration with no text, two declarations, or a choice its name does
 not agree with, naming each file and its fault.

@@ -1,0 +1,33 @@
+{
+  "properties": {
+    "documents": {
+      "items": {
+        "$ref": "#/components/schemas/IssueReferenceSummaryDocument"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "key": {
+      "type": "string"
+    },
+    "project": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "project",
+    "title",
+    "status",
+    "documents"
+  ],
+  "type": "object"
+}

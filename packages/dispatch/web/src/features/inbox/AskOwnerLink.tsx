@@ -13,19 +13,12 @@ import { referenceTriggerProps } from "../refs/reference-trigger";
 import { askIssueKey } from "./ask-name";
 import { threadOwner } from "./list-row";
 
-// A zero width keeps the full label out of the grid's min-content width.
-// The percentage minimum fills the sized cell and overrides the link's 44 px touch floor.
 const stripTitleWidth = "w-0 min-w-full!";
 
-/** A strip label's floor: its first three characters and "…" ("INF…"). */
 function stripPrefix(label: string): string {
   return `${label.slice(0, stepCharacters(label, 0, 3))}…`;
 }
 
-/** Two invisible copies size the title's grid cell. The minimum, the floor's first character
- *  and "…" without wrapping, sets its min-content width; the floor, which may break anywhere,
- *  sets its max-content width. The real label fills the cell without sizing it, and the
- *  generated text adds nothing to the label or its accessible name. */
 function StripTitle({
   children,
   floor,
@@ -50,43 +43,26 @@ function StripTitle({
   );
 }
 
-/** The issue or project document an ask belongs to, as one truncating link: the issue's key and
- *  title, or the document's project and name. Its hover card is always the owner's. With `askId`
- *  the link opens that ask inside its owner (an Inbox row, whose own card is the ask); without it,
- *  the owner itself (an answers row, whose Open already goes to the ask). Outside the phone
- *  strip (`fitStrip`, below), the issue's key is never cut; the title, or the document's whole
- *  name, is what ends in an ellipsis. Neither carries a native title there: the link opens the
- *  owner's hover card (`referenceTriggerProps`), which shows the whole key and title or project
- *  and name, and a title would draw a second tooltip over that card.
- *
- *  `fitStrip` is the phone reading view's strip (`PhoneReadingView.tsx`), where the link shares
- *  one line with a question's urgency and four 44 px controls. The title wraps out of sight when
- *  it cannot show a letter and an ellipsis. The key shortens to three characters and an ellipsis
- *  ("INF…"), or stays whole if it has five characters or fewer. Where the strip still needs
- *  room, the key can shorten to one character and an ellipsis.
- *  There the link carries its whole text as a native title because a touch press opens no hover
- *  card. A mouse or keyboard reader of a window below 768 px gets the card and the title both. */
 export function AskOwnerLink({
   askId,
   className = "",
+  elementTiming,
   fitStrip = false,
   inboxOwner = false,
   owner,
   sizedByKey = false,
 }: {
   askId?: string;
-  /** Flex sizing from the host's line, e.g. `grow`. */
   className?: string;
-  /** The phone strip's form: the key may end in an ellipsis, and the link carries a title. */
+  elementTiming?: string | undefined;
   fitStrip?: boolean;
-  /** Marks the link an Inbox row's `o` binding follows; a group header's link is never one. */
   inboxOwner?: boolean;
   owner: OpenAskOwner;
-  /** In a wrapping line, only the issue key counts toward the link's preferred width. */
   sizedByKey?: boolean;
 }): ReactNode {
   const marker = inboxOwner ? "" : undefined;
   const minWidth = fitStrip ? stripTitleWidth : "min-w-0";
+  const timing = { elementtiming: elementTiming };
   const issue = owner.issue;
   if (issue !== undefined) {
     const { key, title } = issue;
@@ -102,24 +78,25 @@ export function AskOwnerLink({
       >
         {fitStrip ? (
           <span className={`${stripTextLine} min-w-0 grow gap-x-2`}>
-            <span className="max-w-full shrink-0 truncate font-semibold">{key}</span>
+            <span className="max-w-full shrink-0 truncate font-semibold" {...timing}>
+              {key}
+            </span>
             {title === "" ? null : <StripText>{title}</StripText>}
           </span>
         ) : (
           <>
-            <span className="shrink-0 font-semibold">{key}</span>
+            <span className="shrink-0 font-semibold" {...timing}>
+              {key}
+            </span>
             <TruncatedText className={sizedByKey ? "w-0 grow" : ""}>{title}</TruncatedText>
           </>
         )}
       </Link>
     );
-    // A key of five characters or fewer ("TSK-4") is its own floor: "TSK…" would free about
-    // 3 px and drop the number that names the item.
     const floor = key.length <= 5 ? key : stripPrefix(key);
     return fitStrip ? <StripTitle floor={floor}>{link}</StripTitle> : link;
   }
   const document = owner.document;
-  // An owner with neither arm names nothing to link to; the Inbox list draws no link for it.
   if (document === undefined) return null;
   const { name, project, slug } = document;
   const label = `${project} · ${name}`;
@@ -135,23 +112,23 @@ export function AskOwnerLink({
         slug,
       })}
       {...referenceTriggerProps({ kind: "document", project, slug })}
+      {...timing}
     >
-      <TruncatedText>{label}</TruncatedText>
+      <TruncatedText elementTiming={elementTiming}>{label}</TruncatedText>
     </Link>
   );
   return fitStrip ? <StripTitle floor={stripPrefix(label)}>{link}</StripTitle> : link;
 }
 
-/** An Inbox row's owner, which opens the row's ask. A row read without its issue object names
- *  the issue by key. A row with neither an issue nor a document has nothing to link.
- *  Only the phone strip sets `fitStrip` so the owner fits beside the mark. */
 export function InboxOwnerLink({
   ask,
+  elementTiming,
   fitStrip,
   rowOwner,
   sizedByKey = false,
 }: {
   ask: InboxRow;
+  elementTiming?: string | undefined;
   fitStrip?: boolean;
   rowOwner: boolean;
   sizedByKey?: boolean;
@@ -167,18 +144,25 @@ export function InboxOwnerLink({
     const label = "Document ask";
     return fitStrip ? (
       <StripTitle floor={stripPrefix(label)} weight="font-normal">
-        <TruncatedText className={`${stripTitleWidth} text-sm ${textMutedOnCanvas}`} title={label}>
+        <TruncatedText
+          className={`${stripTitleWidth} text-sm ${textMutedOnCanvas}`}
+          elementTiming={elementTiming}
+          title={label}
+        >
           {label}
         </TruncatedText>
       </StripTitle>
     ) : (
-      <p className={`truncate text-sm ${textMutedOnCanvas}`}>{label}</p>
+      <p className={`truncate text-sm ${textMutedOnCanvas}`} {...{ elementtiming: elementTiming }}>
+        {label}
+      </p>
     );
   }
   return (
     <AskOwnerLink
       askId={ask.id}
       className={fitStrip ? undefined : "grow"}
+      elementTiming={elementTiming}
       fitStrip={fitStrip}
       inboxOwner={rowOwner}
       owner={owner}
@@ -187,33 +171,32 @@ export function InboxOwnerLink({
   );
 }
 
-/** A thread row's owner, wherever one is drawn: the short row beside the reading pane, the
- *  card below its width, and the pane's own head. An Agent row belongs to no issue and no
- *  document, so it names the session that answered instead - by the title the session stamped,
- *  or by what every surface calls that kind of row. The three hosts weight and size that name
- *  differently, so each passes its own classes; the owner link takes the line's width either
- *  way. */
 export function ThreadOwnerLine({
   className,
+  elementTiming,
   sizedByKey = false,
   thread,
 }: {
-  /** The classes the host's line gives the session's name. */
   className: string;
+  elementTiming?: string | undefined;
   sizedByKey?: boolean;
   thread: MyReplyRow;
 }): ReactNode {
   const row = inboxThreadRow(thread);
   if (row.kind === "agent") {
-    // The host's classes may cut the name short, so its whole text rides in the title.
     return (
-      <span className={className} title={row.session.name}>
+      <span className={className} title={row.session.name} {...{ elementtiming: elementTiming }}>
         {row.session.name}
       </span>
     );
   }
   const owner = threadOwner(thread);
   return owner === null ? null : (
-    <AskOwnerLink className="grow" owner={owner} sizedByKey={sizedByKey} />
+    <AskOwnerLink
+      className="grow"
+      elementTiming={elementTiming}
+      owner={owner}
+      sizedByKey={sizedByKey}
+    />
   );
 }

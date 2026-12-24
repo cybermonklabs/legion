@@ -11,10 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The functions whose mode of priority_members_lock the catalog test reads by their names rather
-// than by what they call: priority_members_lock takes the lock exclusive; priority_members_lock_shared
-// takes it shared, and exclusive only in a transaction a twin marked; priority_members_trigger_lock
-// takes it in the mode its second argument names.
 const (
 	priorityMembersLockFunction        = "priority_members_lock"
 	priorityMembersLockSharedFunction  = "priority_members_lock_shared"
@@ -22,19 +18,10 @@ const (
 	priorityMembersMarkFunction        = "priority_members_mark_exclusive"
 )
 
-// exclusiveTriggerLockCall is a call of priority_members_trigger_lock that asks for the lock
-// exclusive: its second argument true.
 var exclusiveTriggerLockCall = regexp.MustCompile(`(?is)\b` + priorityMembersTriggerLockFunction + `\s*\([^;]*?,\s*true\s*\)`)
 
-// triggerWhen is the deparsed WHEN condition of a trigger's definition (pg_get_triggerdef).
 var triggerWhen = regexp.MustCompile(`(?s) WHEN (\(.*\)) EXECUTE (?:FUNCTION|PROCEDURE) `)
 
-// exclusiveLockFunctions names every function of source, a function's name to its text, that takes
-// priority_members_lock exclusive, itself or through a function it calls: priority_members_lock,
-// each function that calls priority_members_trigger_lock with true, and each function that calls one
-// of those, to every depth. priority_members_lock_shared and priority_members_trigger_lock call
-// priority_members_lock only in the mode their caller decides, so a call of them takes it exclusive
-// only as the rule above reads it.
 func exclusiveLockFunctions(source map[string]string) map[string]bool {
 	exclusive := map[string]bool{priorityMembersLockFunction: true}
 	byMode := map[string]bool{priorityMembersLockSharedFunction: true, priorityMembersTriggerLockFunction: true}
@@ -59,43 +46,23 @@ func exclusiveLockFunctions(source map[string]string) map[string]bool {
 	return exclusive
 }
 
-// catalogTrigger is one trigger of the schema as the catalog test reads it.
 type catalogTrigger struct {
 	name, table, function, columns, when string
 	timing                               int16
 	deferred                             bool
 }
 
-// writes is what a twin must share with the trigger it twins: the table, the timing and events
-// (tgtype), the columns of an update (tgattr) and the WHEN condition.
 func (c catalogTrigger) writes() string {
 	return fmt.Sprintf("%s tgtype=%d columns=[%s] when=%s", c.table, c.timing, c.columns, c.when)
 }
 
-// TestEveryTriggerThatTakesThePriorityMembersLockExclusiveHasAFlagTwin reads the functions and
-// triggers of a database with every migration applied. A deferred trigger whose function takes
-// priority_members_lock exclusive (exclusiveLockFunctions) must have an immediate twin, a trigger
-// that runs priority_members_mark_exclusive, on the same table, with the same timing and events, the
-// same columns and the same WHEN condition: the twin marks the transaction on the very writes that
-// queue the deferred trigger, so the transaction's first trigger at its commit takes the lock
-// exclusive and no later one asks to raise a shared hold (cmd/dispatch/README.md, "Database
-// migrations", the paragraphs of the lock of priority_members). Each twin must twin such a
-// trigger, so no write marks a transaction that queues no exclusive trigger. A trigger added later
-// whose function reaches the lock exclusive, through priority_members_recompute or another
-// function, fails here until its twin is created. It holds the analysis to what it must find: the
-// three deferred triggers of 20261203101732 and 20261203101733 and the four of issue_resolved
-// (20261205103100, 20261205103101), whose issue_resolved_recompute takes the lock exclusive, and
-// the three of 20261206010101 and events_session_title not.
-//
-// Negative control: 20261206010000 without priority_tuples_priority_members_exclusive, and the test
-// fails naming priority_tuples_priority_members as a trigger with no twin.
 func TestEveryTriggerThatTakesThePriorityMembersLockExclusiveHasAFlagTwin(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := openMigratedTestStore(t, latestVersion)
 
 	rows, err := db.Pool.Query(ctx, `
-		select p.proname, p.prosrc
+		select p.proname, p.prosrc || coalesce(pg_get_function_sqlbody(p.oid), '')
 		from pg_proc p
 		join pg_language l on l.oid = p.prolang
 		where p.pronamespace = current_schema()::regnamespace and l.lanname in ('plpgsql', 'sql')`)
@@ -168,7 +135,7 @@ func TestEveryTriggerThatTakesThePriorityMembersLockExclusiveHasAFlagTwin(t *tes
 			t.Errorf("the analysis does not read %s as a trigger that takes the lock exclusive; it reads these: %v", want, names(exclusiveTriggers))
 		}
 	}
-	for _, want := range []string{"issues_priority_members_fields", "issues_priority_members_pair", "issues_priority_members_delete", "events_session_title"} {
+	for _, want := range []string{"issues_priority_members_fields", "issues_priority_members_pair", "issues_priority_members_delete", "issues_priority_members_rank", "events_session_title"} {
 		if !slices.Contains(names(notExclusive), want) {
 			t.Errorf("the analysis does not read %s as a deferred trigger that takes the lock shared or not at all; it reads these as exclusive: %v", want, names(exclusiveTriggers))
 		}
@@ -191,7 +158,6 @@ func TestEveryTriggerThatTakesThePriorityMembersLockExclusiveHasAFlagTwin(t *tes
 	}
 }
 
-// describeTriggers names each trigger with the writes it fires on.
 func describeTriggers(triggers []catalogTrigger) string {
 	var described []string
 	for _, trigger := range triggers {
@@ -203,18 +169,6 @@ func describeTriggers(triggers []catalogTrigger) string {
 	return strings.Join(described, "; ")
 }
 
-// TestThePriorityMembersExclusiveFlagLastsItsTransactionAlone holds the setting a twin writes
-// (dispatch.priority_members_exclusive) to its transaction, on one connection of a database with
-// every migration applied. A transaction that makes an issue under another, which fires
-// issues_priority_members_insert_exclusive, reads the setting on and takes the lock exclusive
-// through priority_members_lock_shared; after its commit, and after the rollback of a second such
-// transaction, the connection reads the setting as nothing set, and a third transaction that
-// writes no twin's write takes the lock shared through the same function. So nothing of a marked
-// transaction stays on a pooled connection for the next transaction that runs on it.
-//
-// Negative control: priority_members_mark_exclusive calling set_config with is_local false, which
-// sets the setting for the session, and the test fails with `after the commit the connection reads
-// dispatch.priority_members_exclusive = "on", want nothing set`.
 func TestThePriorityMembersExclusiveFlagLastsItsTransactionAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -241,8 +195,6 @@ func TestThePriorityMembersExclusiveFlagLastsItsTransactionAlone(t *testing.T) {
 		}
 		return value
 	}
-	// lockMode takes the lock through priority_members_lock_shared in tx and answers the mode
-	// pg_locks shows the transaction holding it in.
 	lockMode := func(tx pgx.Tx) string {
 		t.Helper()
 		if _, err := tx.Exec(ctx, `select public.priority_members_lock_shared()`); err != nil {

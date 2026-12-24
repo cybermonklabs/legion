@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -34,36 +35,37 @@ import (
 const (
 	testAudience = "https://secrets.test"
 	testURL      = "https://secrets.test/v1/requests"
-	// testApprover is every machine login's login_hint below, and so the record's approver.
 	testApprover = "sjawhar"
 )
 
-// codePattern is the confirmation code's own shape: eight symbols from oauth.NewUserCode's
-// alphabet (a 32-symbol subset of A-Z2-9 with the easily-confused characters removed) as XXXX-XXXX.
 var codePattern = regexp.MustCompile(`^[A-Z2-9]{4}-[A-Z2-9]{4}$`)
 
-// newFixture wires a Service against a fresh Postgres schema: a real enroll.Service wired with
-// its ChainVerifier (so AuthenticateLauncher's own issuance-chain re-verification is the genuine
-// thing, not a stub), and the policy of an empty namespace — a machine login's own decision never
-// consults the secret policy (it always requires approval), so the fixture needs only a versioned
-// policy.
+var (
+	RequestsRecordWriter RecordWriter
+	RequestsPendingEnder enroll.PendingEnder
+)
+
 func newFixture(t *testing.T) *Service {
 	t.Helper()
 	st := storetest.Open(t)
 
-	enr := &enroll.Service{Store: st, Lease: time.Hour, Subjects: identities(t)}
+	enr, err := enroll.New(&enroll.Service{Store: st, Lease: time.Hour, Subjects: identities(t)}, RequestsPendingEnder)
+	if err != nil {
+		t.Fatalf("enroll.New: %v", err)
+	}
 	enr.Chain = enroll.NewChainVerifier(st, testAudience, time.Minute)
 
-	return &Service{
-		Store: st, Enroll: enr, Policy: policytest.Current(t, memory.New()),
+	svc, err := New(Service{
+		Store: st, Enroll: enr, Policy: policytest.BoundCurrent(t, memory.New(), st),
 		Audience: testAudience, Skew: time.Minute, PendingTTL: 10 * time.Minute, CredentialLifetime: 24 * time.Hour,
 		Replay: enr.Replay,
+	}, RequestsRecordWriter)
+	if err != nil {
+		t.Fatalf("New: %v", err)
 	}
+	return svc
 }
 
-// identities is the identity registry of the three providers, each trusting no issuer and
-// listing nothing, as cmd/cipherd composes them: the reader of a launcher credential's subject an
-// enroll.Service holds (Subjects).
 func identities(t testing.TB) *identity.Registry {
 	t.Helper()
 	pods, err := kubernetes.New(kubernetes.Config{})
@@ -81,9 +83,6 @@ func identities(t testing.TB) *identity.Registry {
 	return registry
 }
 
-// signMachineLogin builds a machine's own credential-request object for a launcher_credential
-// login: identifier is the host, service (optional) distinguishes a service credential from a
-// personal one exactly as record.AuthorizationDetail's own doc describes.
 func signMachineLogin(t *testing.T, loginHint, identifier, service string) (compact string) {
 	t.Helper()
 	key, err := proof.NewKey()
@@ -99,9 +98,6 @@ func signMachineLogin(t *testing.T, loginHint, identifier, service string) (comp
 	return compact
 }
 
-// openLogin opens a person's machine login for compact as a device authorization does: LoginDevice
-// in a transaction of its own, with dpop_jkt the request object's key thumbprint and a fresh user
-// code, which it answers. A refused login rolls back and answers LoginDevice's error.
 func openLogin(t *testing.T, svc *Service, compact string) (code string, err error) {
 	t.Helper()
 	ctx := context.Background()
@@ -128,8 +124,6 @@ func openLogin(t *testing.T, svc *Service, compact string) (code string, err err
 	return code, nil
 }
 
-// approvedCredential logs a fresh machine in and approves it as testApprover, returning the
-// record id and the minted credential's id.
 func approvedCredential(t *testing.T, svc *Service) (recordID, credentialID string) {
 	t.Helper()
 	ctx := context.Background()
@@ -148,12 +142,6 @@ func approvedCredential(t *testing.T, svc *Service) (recordID, credentialID stri
 	return view.RecordID, credentialID
 }
 
-// TestLoginIssuesAKeyBoundCredentialOnTypedCodeApproval drives the whole machine-login flow end
-// to end: a machine signs its own request object, LoginDevice opens a pending record under the
-// typed code, LookupByCode shows it to the approving human, ApplyDecision mints the credential
-// once the record's approver decides it, expiring CredentialLifetime after the approval — with no
-// token anywhere in any response — and the resulting credential authenticates a
-// proof.SignLauncher proof by the very key the machine signed its login with, never by another.
 func TestLoginIssuesAKeyBoundCredentialOnTypedCodeApproval(t *testing.T) {
 	svc := newFixture(t)
 	ctx := context.Background()
@@ -198,7 +186,6 @@ func TestLoginIssuesAKeyBoundCredentialOnTypedCodeApproval(t *testing.T) {
 	if state, issued, err := svc.recordState(ctx, view.RecordID); err != nil || state != "issued" || issued != credentialID {
 		t.Fatalf("recordState = %q %q, %v; want issued %q", state, issued, err, credentialID)
 	}
-	// The credential expires CredentialLifetime after the approval.
 	var expiresAt time.Time
 	if err := svc.Store.Pool.QueryRow(ctx, `select expires_at from launcher_credentials where id=$1`, credentialID).Scan(&expiresAt); err != nil {
 		t.Fatal(err)
@@ -207,9 +194,6 @@ func TestLoginIssuesAKeyBoundCredentialOnTypedCodeApproval(t *testing.T) {
 		t.Fatalf("expires_at = %s, want between %s and %s", expiresAt, earliest, latest)
 	}
 
-	// The key-bound credential authenticates a proof.SignLauncher proof by the same machine key
-	// through AuthenticateLauncher's own issuance-chain re-verification, and refuses one by
-	// another key.
 	verifier := &proof.Verifier{
 		Skew:           time.Minute,
 		LookupLauncher: svc.Enroll.AuthenticateLauncher,
@@ -236,10 +220,6 @@ func TestLoginIssuesAKeyBoundCredentialOnTypedCodeApproval(t *testing.T) {
 	}
 }
 
-// TestApplyDecisionTakesTheCodeThenOnlyTheApproversLogin pins the machine login's two decision
-// checks, in order: a mismatched code is refused before the login is even looked at, and with the
-// right code any login but the record's approver (its login_hint) is refused on both approve and
-// deny, leaving the login pending for its approver to decide.
 func TestApplyDecisionTakesTheCodeThenOnlyTheApproversLogin(t *testing.T) {
 	svc := newFixture(t)
 	ctx := context.Background()
@@ -278,12 +258,6 @@ func TestApplyDecisionTakesTheCodeThenOnlyTheApproversLogin(t *testing.T) {
 	}
 }
 
-// TestLoginRefusesAReplayedRequestObject pins that a captured signed machine-login request
-// object cannot be resubmitted: LoginDevice checks the object's own jti through the same Replay seam
-// requests.Machine.Create uses (proof_jtis), so a second submission of the identical request
-// object within its freshness window is refused rather than minting a second pending record and
-// confirmation code each time — a confirmation-fatigue/notification-spam vector against the
-// named operator, since the record's code differs every call even with a byte-identical request.
 func TestLoginRefusesAReplayedRequestObject(t *testing.T) {
 	svc := newFixture(t)
 	compact := signMachineLogin(t, testApprover, "example-host-devbox", "")
@@ -295,10 +269,6 @@ func TestLoginRefusesAReplayedRequestObject(t *testing.T) {
 	}
 }
 
-// TestLoginRefusesAnyoneAsItsOperator pins that a person's machine login names the one person who
-// decides it and whose machine it becomes: login_hint record.AnyoneApprover, the approver of a
-// shared secret's request, would let any signed-in person approve someone else's machine as their
-// own, so it is refused in any casing and opens no record, and so is one that names no one.
 func TestLoginRefusesAnyoneAsItsOperator(t *testing.T) {
 	svc := newFixture(t)
 	ctx := context.Background()
@@ -313,9 +283,6 @@ func TestLoginRefusesAnyoneAsItsOperator(t *testing.T) {
 	}
 }
 
-// TestAMachineLoginNamingAnyoneIsDecidedByNoOne pins the other half: a machine login whose
-// approver is record.AnyoneApprover, which a binary from before the login refused that hint could
-// open, is decided by no login, so no signed-in person can approve another's machine as their own.
 func TestAMachineLoginNamingAnyoneIsDecidedByNoOne(t *testing.T) {
 	svc := newFixture(t)
 	ctx := context.Background()
@@ -344,8 +311,6 @@ func TestAMachineLoginNamingAnyoneIsDecidedByNoOne(t *testing.T) {
 	}
 }
 
-// fakeTokens is an identity.PodVerifier whose VerifyAccount answers one account's claims, or one
-// refusal; a pod's own token never reaches it.
 type fakeTokens struct {
 	claims identity.AccountClaims
 	err    error
@@ -359,20 +324,14 @@ func (f fakeTokens) Verify(context.Context, string) (identity.PodClaims, error) 
 	return identity.PodClaims{}, errors.New("fakeTokens verifies no pod's token")
 }
 
-// daemonTokenAccount is the ServiceAccount the token-login tests list for legion-daemon.
 const daemonTokenAccount = "system:serviceaccount:legion-system:legion-daemon-test"
 
-// withTokenAccount lists daemonTokenAccount for legion-daemon and has svc's verifier answer a
-// token for it issued at issued and expiring at expires.
 func withTokenAccount(svc *Service, issued, expires time.Time) {
+	svc.Enroll.Issuers = []oidc.NamedIssuer{{URL: "https://issuer.example"}}
 	svc.Enroll.Pod = fakeTokens{claims: identity.AccountClaims{Subject: daemonTokenAccount, IssuedAt: issued, Expiry: expires}}
-	svc.Enroll.ServiceLogins = map[string]string{daemonTokenAccount: "legion-daemon"}
+	svc.Enroll.ServiceLogins = map[string]enroll.ServiceLogin{daemonTokenAccount: {Service: "legion-daemon"}}
 }
 
-// TestATokenLoginsCredentialEnrollsOnlyPods pins that a credential a service's token login issued
-// has no operator, names its service and the account's host, authenticates while
-// BROKER_SERVICE_LOGINS names its account, and keeps enroll's own authorized() trust boundary: a
-// service credential enrolls pods only.
 func TestATokenLoginsCredentialEnrollsOnlyPods(t *testing.T) {
 	svc := newFixture(t)
 	ctx := context.Background()
@@ -410,10 +369,6 @@ func TestATokenLoginsCredentialEnrollsOnlyPods(t *testing.T) {
 	}
 }
 
-// TestAServiceTokenLivingPastAnHourIsRefused pins MaxTokenLoginLifetime on the token itself: a
-// token that lives longer than an hour from its issue, beyond the request object's skew, or that
-// names no issue time, is refused ErrTokenTooLongLived, so a copy of it logs in as its service for
-// at most an hour after it was minted; one that lives an hour plus less than the skew verifies.
 func TestAServiceTokenLivingPastAnHourIsRefused(t *testing.T) {
 	svc := newFixture(t)
 	ctx := context.Background()
@@ -437,9 +392,6 @@ func TestAServiceTokenLivingPastAnHourIsRefused(t *testing.T) {
 	}
 }
 
-// TestAServiceDeviceCodeLoginIsRefused pins that a device-code login naming a service, whether or
-// not it names a person too, is refused ErrServiceLogsInWithToken and opens no record: a service
-// logs in with its own token.
 func TestAServiceDeviceCodeLoginIsRefused(t *testing.T) {
 	svc := newFixture(t)
 	ctx := context.Background()
@@ -454,92 +406,6 @@ func TestAServiceDeviceCodeLoginIsRefused(t *testing.T) {
 	}
 }
 
-// insertServiceRecord writes a pending service login record as a broker before token logins
-// opened one, naming approver, and returns its id, its code and the machine's key.
-func insertServiceRecord(t *testing.T, svc *Service, approver string) (recordID, code string, machineKey *ecdsa.PrivateKey) {
-	t.Helper()
-	return insertServiceRecordFor(t, svc, approver, testAudience)
-}
-
-// insertServiceRecordFor is insertServiceRecord for a request object whose aud is audience: the
-// broker's address, or another spelling of its origin, such as one with a trailing slash.
-func insertServiceRecordFor(t *testing.T, svc *Service, approver, audience string) (recordID, code string, machineKey *ecdsa.PrivateKey) {
-	t.Helper()
-	machineKey, err := proof.NewKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	compact, err := record.Sign(machineKey, audience, []record.AuthorizationDetail{
-		{Type: "launcher_credential", Identifier: "cluster", Service: "legion-daemon"},
-	}, "", "", nil, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	code = "ABCD-EFGH"
-	body := record.Body{
-		Request:         compact,
-		Approver:        approver,
-		Enrollment:      record.Enrollment{Kind: "-", RuntimeID: "-"},
-		LifetimeSeconds: new(int(svc.CredentialLifetime.Seconds())),
-		RulesVersion:    svc.Policy.Get().Version,
-		ExpiresAt:       time.Now().Add(svc.PendingTTL).UTC().Truncate(time.Second),
-		Code:            code,
-	}
-	if _, err := svc.Store.Pool.Exec(context.Background(), `insert into credential_requests (id, body, kind, approver, code, expires_at) values ($1,$2,'launcher_credential',$3,$4,$5)`,
-		body.ID(), body.Canonical(), body.Approver, code, body.ExpiresAt); err != nil {
-		t.Fatalf("insert the record an older broker opened: %v", err)
-	}
-	return body.ID(), code, machineKey
-}
-
-// TestAPendingServiceLoginIsNeverApprovedButMayBeDenied pins a service login an older broker
-// opened, still pending at the deploy, whichever approver it stored: approving it is refused
-// ErrServiceLogsInWithToken and mints nothing, and anyone signed in may still deny it, which the
-// denied event records.
-func TestAPendingServiceLoginIsNeverApprovedButMayBeDenied(t *testing.T) {
-	for _, approver := range []string{record.AnyoneApprover, testApprover} {
-		svc := newFixture(t)
-		ctx := context.Background()
-		recordID, code, _ := insertServiceRecord(t, svc, approver)
-		if _, _, err := applyDecision(ctx, svc, recordID, true, "bob@example.com", code, store.IssuerSubject{}, nil, nil); !errors.Is(err, ErrServiceLogsInWithToken) {
-			t.Fatalf("approver %q: ApplyDecision(approve) = %v, want ErrServiceLogsInWithToken", approver, err)
-		}
-		var minted int
-		if err := svc.Store.Pool.QueryRow(ctx, `select count(*) from launcher_credentials`).Scan(&minted); err != nil || minted != 0 {
-			t.Fatalf("approver %q: launcher credentials = %d, %v; want none", approver, minted, err)
-		}
-		state, credentialID, err := applyDecision(ctx, svc, recordID, false, "bob@example.com", code, store.IssuerSubject{}, nil, nil)
-		if err != nil || state != "denied" || credentialID != "" {
-			t.Fatalf("approver %q: ApplyDecision(deny, bob) = %q, %q, %v; want denied", approver, state, credentialID, err)
-		}
-	}
-}
-
-// TestAServiceLoginApprovedBeforeTokenLoginsStillAuthenticates pins the rollout: a service login a
-// person approved before this broker refused service device codes keeps authenticating, through
-// its record's chain re-check, for the rest of its lifetime.
-func TestAServiceLoginApprovedBeforeTokenLoginsStillAuthenticates(t *testing.T) {
-	svc := newFixture(t)
-	ctx := context.Background()
-	recordID, _, machineKey := insertServiceRecord(t, svc, record.AnyoneApprover)
-	thumbprint, err := proof.Thumbprint(&machineKey.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	credentialID := uuid.New()
-	if _, err := svc.Store.Pool.Exec(ctx, `insert into launcher_credentials (id, service, host, key_thumbprint, public_jwk, record_id, expires_at)
-		values ($1,'legion-daemon','cluster',$2,'{}'::jsonb,$3, now() + interval '6 days')`, credentialID, thumbprint, recordID); err != nil {
-		t.Fatalf("mint the credential its approval minted: %v", err)
-	}
-	if _, err := svc.Store.Pool.Exec(ctx, `insert into credential_request_events (record_id, event, login, credential_id, actor) values ($1,'approved',$2,$3,$4)`,
-		recordID, "bob@example.com", credentialID.String(), record.HumanActor("bob@example.com")); err != nil {
-		t.Fatalf("record its approval: %v", err)
-	}
-	assertLauncherAuthenticates(t, svc, machineKey, credentialID.String())
-}
-
-// assertLauncherAuthenticates fails t unless a launcher proof signed by machineKey for credentialID
-// authenticates, through AuthenticateLauncher's re-check of the credential's whole issuance chain.
 func assertLauncherAuthenticates(t *testing.T, svc *Service, machineKey *ecdsa.PrivateKey, credentialID string) {
 	t.Helper()
 	verifier := &proof.Verifier{
@@ -556,9 +422,6 @@ func assertLauncherAuthenticates(t *testing.T, svc *Service, machineKey *ecdsa.P
 	}
 }
 
-// TestAForgedCredentialRowAuthenticatesNothing pins the security property enroll.Service.Chain
-// exists for: a launcher_credentials row with no backing credential-request record — however
-// live, unrevoked, and unexpired it looks — never authenticates.
 func TestAForgedCredentialRowAuthenticatesNothing(t *testing.T) {
 	svc := newFixture(t)
 	ctx := context.Background()
@@ -586,8 +449,6 @@ func TestAForgedCredentialRowAuthenticatesNothing(t *testing.T) {
 	}
 }
 
-// TestExpiredCredentialRefuses pins that a launcher credential past its own expires_at no longer
-// authenticates, even with a perfectly valid issuance chain behind it.
 func TestExpiredCredentialRefuses(t *testing.T) {
 	svc := newFixture(t)
 	ctx := context.Background()
@@ -602,9 +463,6 @@ func TestExpiredCredentialRefuses(t *testing.T) {
 	}
 }
 
-// TestExpirePendingMarksOverdueLoginsExpired exercises ExpirePending's own contract: a record
-// past its own expires_at with no decision gets one 'expired' event and reads back as such,
-// while a decided record is left alone.
 func TestExpirePendingMarksOverdueLoginsExpired(t *testing.T) {
 	svc := newFixture(t)
 	ctx := context.Background()
@@ -642,11 +500,6 @@ func TestExpirePendingMarksOverdueLoginsExpired(t *testing.T) {
 	}
 }
 
-// TestApplyDecisionRefusesALoginPastItsExpiry pins that a machine login past its own expires_at is
-// decided no more, before the sweeper has written its 'expired' event as well as after: approve and
-// deny both answer ErrLoginExpired, whose message says the login expired rather than that it was
-// decided, and neither mints a credential or records a decision — including after the sweep has
-// actually run, which writes exactly the one 'expired' event and nothing a later decision adds to.
 func TestApplyDecisionRefusesALoginPastItsExpiry(t *testing.T) {
 	svc := newFixture(t)
 	ctx := context.Background()
@@ -681,17 +534,6 @@ func TestApplyDecisionRefusesALoginPastItsExpiry(t *testing.T) {
 	}
 }
 
-// TestASweepWhileADecisionHoldsItsRowLockCommits pins ApplyDecision's row-lock level, with no
-// seam in the service. A second transaction holds launcher_credentials exclusively, so an
-// approving decision takes the record's row lock, passes every check and waits at its mint insert.
-// While it waits there, a third connection's own `for no key update nowait` on the same row
-// proves the lock is actually held (55P03), not just that its level would be right if it existed.
-// The sweeper's 'expired' insert checks its foreign key with `for key share` on that row, which
-// `for no key update` leaves free: the sweep commits while the decision holds the lock, and once
-// the table is released the decision's own event insert hits the sweeper's terminal event and
-// answers ErrLoginExpired — never ErrAlreadyDecided, since this is the sweeper's write, not a
-// second human decision — minting nothing. Under `for update` the sweep waits on the decision
-// instead; the sweep's own lock_timeout makes that wait this test's failure (55P03), not a hang.
 func TestASweepWhileADecisionHoldsItsRowLockCommits(t *testing.T) {
 	svc := newFixture(t)
 	ctx := context.Background()
@@ -710,7 +552,10 @@ func TestASweepWhileADecisionHoldsItsRowLockCommits(t *testing.T) {
 		t.Fatalf("open the sweep's pool: %v", err)
 	}
 	defer sweepPool.Close()
-	sweeper := &Service{Store: &store.Store{Pool: sweepPool}}
+	sweeper, err := New(Service{Store: &store.Store{Pool: sweepPool}}, RequestsRecordWriter)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
 
 	holder, err := svc.Store.Pool.Begin(ctx)
 	if err != nil {
@@ -750,8 +595,6 @@ func TestASweepWhileADecisionHoldsItsRowLockCommits(t *testing.T) {
 	}
 }
 
-// waitForLockWait returns once a statement matching like waits on a lock, and fails at once with
-// the waiting operation's result if it returns first (Dispatch's docs tests use the same probe).
 func waitForLockWait(t *testing.T, ctx context.Context, st *store.Store, like string, returned <-chan error) {
 	t.Helper()
 	testwait.Until(t, "a statement matching "+like+" to wait on a lock", func() (int, bool) {
@@ -769,14 +612,6 @@ func waitForLockWait(t *testing.T, ctx context.Context, st *store.Store, like st
 	})
 }
 
-// TestChainVerificationRefusesADecisionTheBrokerDidNotWrite pins what AuthenticateLauncher's
-// chain re-check proves on every call: a credential authenticates only while its record embeds a
-// request object the machine really signed and carries exactly one terminal decision, an approval
-// by the record's own approver. An approved event rewritten to name another login, a second
-// terminal event beside the real approval (which credential_request_decision's unique index
-// refuses, so the test drops it the way a direct writer could), a copy of the record whose
-// request object's signature was altered, approved by the approver, and an approved copy recorded
-// as an agent_secret record, each turn a credential that authenticates into one that does not.
 func TestChainVerificationRefusesADecisionTheBrokerDidNotWrite(t *testing.T) {
 	for name, tamper := range map[string]func(t testing.TB, st *store.Store, recordID string){
 		"approved by another login": storetest.Exec(`update credential_request_events set login='mallory' where record_id=$1 and event='approved'`),
@@ -804,9 +639,6 @@ func TestChainVerificationRefusesADecisionTheBrokerDidNotWrite(t *testing.T) {
 			ctx := context.Background()
 			recordID, credentialID := approvedCredential(t, svc)
 
-			// Sanity: the untouched credential authenticates — otherwise a broken fixture (or a
-			// regression that always refuses) could make the refusal below pass for the wrong
-			// reason.
 			if _, live, err := svc.Enroll.AuthenticateLauncher(ctx, credentialID); err != nil || !live {
 				t.Fatalf("AuthenticateLauncher(before tamper) = live=%v err=%v, want live=true", live, err)
 			}

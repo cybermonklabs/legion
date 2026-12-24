@@ -1,30 +1,37 @@
 #!/usr/bin/env bash
-# Records the Legion section's two terminal casts, `state.cast` and `controller.cast` beside this
-# file, which the `legion-state` and `legion-controller` walkthroughs render. Both come from one
-# local Go daemon: this checkout's `legion`
-# on a scratch PostgreSQL 18, a NATS server and an Envoy listener of its own, and this checkout's two
-# plugins in an Oh My Pi profile under the run's own HOME. Every name on screen is example data: the
-# project is SHOP, its one running claim is the architect of SHOP-2, and the model the agents are
-# configured with is an example provider served by a local listener that accepts each request and
-# never answers, so no agent's turn ends, and none fails, on camera.
-#
-#   bash docs/site/media/walkthroughs/legion-operator/record-casts.sh [state] [controller]
-#
-# With no argument it records both, state first, then the controller registering with that same
-# daemon. Each cast is typed into a clean shell in tmux at 100x28, the size docs/site/media/README.md
-# names, and recorded with asciinema. Everything the run starts is its own and goes on any exit:
-# its scratch directory, its tmux servers and both containers. The daemon, listener and model logs
-# go to an evidence directory outside it, a fresh /tmp directory the run keeps and names on exit.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 set -euo pipefail
+
+
+
+# shellcheck source-path=SCRIPTDIR source=../../../../../scripts/e2e/lib/subreaper.sh
+. "$(dirname "$0")/../../../../../scripts/e2e/lib/subreaper.sh"
 unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE NATS_DAEMON_NKEY_SEED NATS_DAEMON_NKEY_SEED_FILE
 
 check=setup
 note() { echo "   $*"; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
 for tool in go docker jq curl python3 tmux bun mise jj asciinema; do command -v "$tool" >/dev/null || fail "$tool is required"; done
-# The real gh `legion controller start` hands its `legion gh` wrapper, resolved as the controller
-# resolves it (controllerRealGH): LEGION_GH_PATH when set, else the first gh on PATH, which must not
-# be a script. The operator's shell below starts from `env -i`, so it names it.
+
+
+
 real_gh() {
   local dir gh first
   if [ -n "${LEGION_GH_PATH:-}" ]; then
@@ -62,11 +69,13 @@ done
 work=$(mktemp -d /tmp/legion-docs-casts.XXXXXX)
 evidence=$(mktemp -d /tmp/legion-docs-casts-evidence.XXXXXX)
 mkdir -p "$evidence/logs" "$work/bin" "$work/xdg" "$work/tmux"
-# Every program the run execs from here on carries its mark, and the sweep in cleanup ends what
-# carries it and nothing else (marked_processes, scripts/e2e/lib/process-tree.sh); a fork of this
-# shell that execs nothing carries none and is stopped by its pid (run_marks' comment there). The
-# operator's shells and the daemon start under `env -i` (shell_env) and name the mark themselves; a
-# daemon pane carries the XDG_CONFIG_HOME the daemon moves under its state directory, $work/state.
+
+
+
+
+
+
+
 export LEGION_E2E_RUN=$work
 timeout_hook=
 pg_container=legion-docs-casts-pg-$$
@@ -82,9 +91,12 @@ model_port=
 . "$root/scripts/e2e/lib/rig.sh"
 # shellcheck source-path=SCRIPTDIR source=../../../../../scripts/e2e/lib/omp-home.sh
 . "$root/scripts/e2e/lib/omp-home.sh"
+# shellcheck source-path=SCRIPTDIR source=../../../../../packages/envoy/scripts/lib/nats-host.sh
+. "$root/packages/envoy/scripts/lib/nats-host.sh"
 
-# Unconditional: every run removes what it made, whatever it ended on, and keeps its evidence.
+
 cleanup() {
+  local status=$? swept=0
   set +e
   TMUX_TMPDIR=$work/tmux tmux -L cast kill-server >/dev/null 2>&1
   stop_pid "$daemon_pid"
@@ -92,10 +104,17 @@ cleanup() {
   stop_pid "$listener_pid"
   stop_pid "$model_pid"
   stop_pid "$daemon_keeper_pid"
-  stop_marked_processes "$work"
+
+
+  stop_marked_processes "$work" || {
+    swept=$?
+    echo "FAIL process-sweep: stop_marked_processes exited $swept, so a process of the run may still be running" >&2
+  }
   docker rm -f "$pg_container" "$nats_container" >/dev/null 2>&1
+  release_nats_host
   rm -rf "$work"
   echo "evidence: $evidence (logs/daemon.log, logs/listener.log, logs/model.log)"
+  [ "$swept" = 0 ] || exit "$((status == 0 ? 1 : status))"
   return 0
 }
 trap cleanup EXIT
@@ -111,33 +130,38 @@ mkdir -p "$operator"
 export XDG_STATE_HOME=$work/xdg TMUX_TMPDIR=$work/tmux
 pin=$(<"$root/.omp-pin")
 mise where "$pin" >/dev/null 2>&1 || mise install "$pin" >&2
-# The pinned Oh My Pi as the run's own `omp` (LEGION_OMP_PATH), so what `legion controller start`
-# prints of its invocation names the run's directory and nothing of the machine's tool layout.
+
+
 printf '#!/bin/sh\nexec %q "$@"\n' "$(mise where "$pin")/bin/omp" >"$work/bin/omp"
 chmod +x "$work/bin/omp"
 (cd "$root/packages/daemon" && nice -n 19 go build -o "$work/bin/legion" ./cmd/legion)
-(cd "$root/packages/envoy" && nice -n 19 go build -o "$work/envoy-listener" ./cmd/listener)
-# Every port is one the kernel chose, held from that choice until its process serves on it
-# (lib/rig.sh): the daemon's by a keeper, so legion.yaml and controller.yaml can name it before the
-# daemon starts; the listener's by the helper that becomes the listener; and the model stub binds
-# port 0 itself and prints the port it got.
+(cd "$root/packages/envoy" && nice -n 19 go build -o "$work/envoy-listener" ./cmd/listener &&
+  nice -n 19 go build -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
+
+
+
+
 keep_port daemon_keeper daemon_port
 
 check=services
-docker run -d --name "$pg_container" --cpus 0.5 --memory 2g --mount type=tmpfs,destination=/var/lib/postgresql \
+docker run -d --name "$pg_container" --cpus 0.5 --memory 2g --shm-size 1g --mount type=tmpfs,destination=/var/lib/postgresql \
   -e POSTGRES_USER=legion -e POSTGRES_PASSWORD=legion -e POSTGRES_DB=legion -p 127.0.0.1::5432 mirror.gcr.io/library/postgres@sha256:979bccfde35445db618c65107d27d08c6c21339d8dc3ad4c830c6633947be0e4 >/dev/null
 pg_port=$(docker port "$pg_container" 5432/tcp | head -1 | sed 's/.*://')
 until_true 60 "Postgres" docker exec "$pg_container" pg_isready -h 127.0.0.1 -U legion -d legion
 # shellcheck source-path=SCRIPTDIR source=../../../../../scripts/e2e/lib/nats-image.sh
 . "$root/scripts/e2e/lib/nats-image.sh"
-docker run -d --name "$nats_container" --cpus 0.5 --memory 512m -p 127.0.0.1::4222 "$nats_image" -js >/dev/null
+claim_nats_host "$work" || fail "no loopback address could be claimed for NATS (above)"
+docker run -d --name "$nats_container" --cpus 0.5 --memory 512m -p "$nats_host::4222" "$nats_image" -js >/dev/null
 until_true 90 "NATS" sh -c "docker logs '$nats_container' 2>&1 | grep -q 'Server is ready'"
-nats_url="nats://127.0.0.1:$(docker port "$nats_container" 4222/tcp | head -1 | sed 's/.*://')"
+nats_url="nats://$nats_host:$(docker port "$nats_container" 4222/tcp | head -1 | sed 's/.*://')"
+
+
+provision_fixture_buckets "$work/fixturebuckets" "$nats_url"
 (umask 077 && head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$operator/envoy-token")
 (umask 077 && head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$operator/operator-token")
 ENVOY_API_TOKEN="$(cat "$operator/envoy-token")" ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID=example-host-legion NATS_URLS=$nats_url \
   start_held listener envoy_port ENVOY_LISTEN_FD --env 'PORT={port}' -- "$work/envoy-listener"
-# The bearer reaches curl on standard input from printf, a shell builtin, so it is in no command line.
+
 envoy_up() {
   printf 'Authorization: Bearer %s' "$(cat "$operator/envoy-token")" |
     curl -fsS -H @- "http://127.0.0.1:$envoy_port/v1/sessions"
@@ -166,8 +190,8 @@ providers:
       - id: example-model
         name: example-model
 EOF
-# The run's profile is new, so Oh My Pi would open on its first-run setup and welcome screen; the
-# operator's own profile has both behind it.
+
+
 cat >"$agent_dir/config.yml" <<'EOF'
 modelRoles:
   default: example/example-model
@@ -195,6 +219,14 @@ nats_urls:
   - $nats_url
 envoy_token_file: ./envoy-token
 probe_interval_seconds: 5
+runtime:
+  tmux:
+    pane_env:
+      LEGION_E2E_RUN: "$work"
+      XDG_CONFIG_HOME: "$work/state/home/.config"
+      XDG_CACHE_HOME: "$work/state/home/.cache"
+      XDG_DATA_HOME: "$work/state/home/.local/share"
+      XDG_STATE_HOME: "$work/state/home/.local/state"
 EOF
 cat >"$operator/controller.yaml" <<EOF
 project: SHOP
@@ -206,20 +238,27 @@ nats_urls: [$nats_url]
 state_dir: ./controller-state
 EOF
 
-shell_env=(env -i "PATH=$work/bin:$PATH" "HOME=$omp_home" "OMP_PROFILE=$profile" "TERM=xterm-256color"
+
+
+
+
+
+run_env=("HOME=$omp_home" "OMP_PROFILE=$profile" "TERM=xterm-256color"
   "LANG=C.UTF-8" "XDG_STATE_HOME=$work/xdg" "TMUX_TMPDIR=$work/tmux" "XDG_CONFIG_HOME=$XDG_CONFIG_HOME"
   "MISE_DATA_DIR=$MISE_DATA_DIR" "JJ_CONFIG=$JJ_CONFIG" "LEGION_OMP_PATH=$work/bin/omp"
   "LEGION_GH_PATH=$legion_gh_path" "LEGION_E2E_RUN=$work")
+shell_env=(env -i "PATH=$work/bin:$PATH" "${run_env[@]}")
+daemon_env=(env -i "PATH=$(legion_path "$work/state" "$work/bin:$PATH")" "${run_env[@]}")
 legion() { (cd "$operator" && "${shell_env[@]}" "$work/bin/legion" "$@"); }
 
 check=daemon
-# The daemon runs in the operator's directory ($operator), whose legion.yaml names its files
-# relative to it, on a copy of the socket its keeper holds. `env -i` clears the descriptor's
-# variable the helper sets, so the daemon's environment names its own: the helper hands the socket
-# over as descriptor 3.
+
+
+
+
 start_kept daemon daemon_keeper LEGION_LISTEN_FD -- \
-  env -C "$operator" "${shell_env[@]}" LEGION_LISTEN_FD=3 "$work/bin/legion" start --config legion.yaml
-# until_true silences its command, so a daemon that exited says why on the script's own stderr.
+  env -C "$operator" "${daemon_env[@]}" LEGION_LISTEN_FD=3 "$work/bin/legion" start --config legion.yaml
+
 exec 3>&2
 daemon_up() {
   kill -0 "$daemon_pid" 2>/dev/null || fail "the daemon exited: $(tail -3 "$evidence/logs/daemon.log")" 2>&3
@@ -253,8 +292,8 @@ settle() {
   done
   fail "pane $pane never settled at its prompt"
 }
-# record NAME: records the tmux session NAME, attached at 100x28, into NAME.cast beside this file,
-# until the driver detaches it. asciinema runs in a pty of its own, inside tmux's outer server.
+
+
 record() {
   local name=$1
   rm -f "$work/$name.cast"

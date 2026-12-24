@@ -8,17 +8,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// An end a person or the controller asks for is written when they ask, whatever the window after
-// a refused claim write holds back for the daemon's own decisions (withheld, asksAnEnd). The
-// daemon reads the claim's row again after a refusal and paces its own writes at one probe
-// interval, so that a claim whose every write the store refuses starts no process; a request of a
-// person's cannot run hot, and holding it back costs what the window was never for: the asker is
-// told the claim's writes wait, the end is owed in memory alone, and a daemon that stops inside
-// the window loses it, leaving the row the claim as it was, with the session still listed in
-// Dispatch and no process behind it.
-
-// judgedRefusal is a statement the server answered and refused (an exception a trigger raises,
-// SQLSTATE P0001), which writeOwed owes nothing.
 func judgedRefusal() *pgconn.PgError {
 	return &pgconn.PgError{Code: "P0001", Message: "acceptance: the store refuses this row", Severity: "ERROR"}
 }
@@ -31,12 +20,9 @@ func (h *harness) refuseWrites(err error) {
 
 func (h *harness) takeWrites() { h.refuseWrites(nil) }
 
-// refusedEnd asks ask of h's claim while the store refuses every claim write with a judged
-// refusal, and leaves the store taking writes again. The refusal puts memory back to the row the
-// store holds and opens the window in which the daemon's own writes wait (RereadLine), which is
-// the state every row below starts from. It returns the refusal the store answered.
 func refusedEnd(t *testing.T, h *harness, ask Event, ended ClaimState) *pgconn.PgError {
 	t.Helper()
+	h.reportActivity()
 	refusal := judgedRefusal()
 	before := h.store.load(h.token).State
 	h.refuseWrites(refusal)
@@ -56,7 +42,6 @@ func refusedEnd(t *testing.T, h *harness, ask Event, ended ClaimState) *pgconn.P
 	return refusal
 }
 
-// wantRow fails the test unless the store holds state for the claim.
 func (h *harness) wantRow(state ClaimState, why string) {
 	h.t.Helper()
 	if stored := h.store.load(h.token); stored.State != state {
@@ -71,8 +56,6 @@ var (
 	controllerSuspend = RequestSuspend{Claim: testToken, By: SuspendedByController, Asked: true}
 )
 
-// newCountedRootHarness is newCountedHarness over the tree's root claim, the one claim an
-// operator's close reaches.
 func newCountedRootHarness(t *testing.T) (*harness, *countingStore) {
 	t.Helper()
 	h := newBareHarness(t)
@@ -87,10 +70,8 @@ func newCountedRootHarness(t *testing.T) (*harness, *countingStore) {
 	return h, counted
 }
 
-// The end the operator or the controller asks for in the window after a refused write is written
-// then, not a probe interval later: the store holds it when the request answers, and the request
-// answers no error.
 func TestAnEndAskedInTheWindowAfterARefusedWriteIsWrittenAtOnce(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		ask   Event
@@ -120,12 +101,8 @@ func TestAnEndAskedInTheWindowAfterARefusedWriteIsWrittenAtOnce(t *testing.T) {
 	}
 }
 
-// The window still paces the daemon's own decisions and the agent's, whatever source they name:
-// each is held back and reaches the store in no decision of the window. The boot's stop of a
-// controller an earlier boot launched names the operator and is the daemon's own, which is what
-// keeps RequestStop.Asked meaning something. What the window then owes, and when it makes that
-// write, is the rule this exception leaves alone (writefirst_test.go, rebuild_test.go).
 func TestTheWindowStillHoldsBackTheDaemonsOwnWrites(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		ev   Event
@@ -154,13 +131,8 @@ func TestTheWindowStillHoldsBackTheDaemonsOwnWrites(t *testing.T) {
 	}
 }
 
-// Every write path of an end is the asked request's own write, so each lands when the request is
-// made rather than a probe interval later: a suspension held for the agent's turn, which the
-// turn's end writes, and a stop whose claim holds an older daemon's ask of an update round,
-// which retirePending writes with the ask's delete (RetireDelivery). The turn's end is the
-// daemon's own decision and the window holds its write back; the request that follows is the
-// asker's and is not.
 func TestEveryWritePathOfAnEndIsWrittenWhenItsRequestIsAskedInTheWindow(t *testing.T) {
+	t.Parallel()
 	t.Run("a suspension held for the agent's own turn", func(t *testing.T) {
 		h, counted := newCountedHarness(t)
 		h.reach(StateIdle)
@@ -177,9 +149,6 @@ func TestEveryWritePathOfAnEndIsWrittenWhenItsRequestIsAskedInTheWindow(t *testi
 		}
 		h.wantRow(StateWorking, "the turn's end whose suspension write the server refused")
 		h.takeWrites()
-		// The refusal put memory back to the row, which holds the claim working with its turn
-		// running, so the suspension is held for that turn again. The turn's end is the daemon's
-		// own decision: the window holds its write back and the row stays working.
 		if err := h.handle(operatorSuspend); !errors.Is(err, ErrSuspendHeld) {
 			t.Fatalf("the operator's suspension over the turn the row holds answered %v, want it held again", err)
 		}
@@ -224,11 +193,8 @@ func TestEveryWritePathOfAnEndIsWrittenWhenItsRequestIsAskedInTheWindow(t *testi
 	})
 }
 
-// An operator's close of a tree's root in the window is written then, and the tree's cleanup,
-// which reads the root's row (pendingTreeClaims), no longer waits on a window. A close its own
-// row refuses writes nothing: the close is put to closeRefusal as it always was, and this
-// exception changes no row's authority, only when that row's write reaches the store.
 func TestAnOperatorsCloseAskedInTheWindowIsWrittenAndARefusedCloseIsNot(t *testing.T) {
+	t.Parallel()
 	closeRoot := RequestOperatorClose{Claim: rootToken}
 
 	t.Run("the close asked again", func(t *testing.T) {
@@ -267,11 +233,8 @@ func TestAnOperatorsCloseAskedInTheWindowIsWrittenAndARefusedCloseIsNot(t *testi
 	})
 }
 
-// A stop of a tree's root is refused by its own row, in the window as outside it: a root ends
-// only with its tree's close, which reserves the tree's cleanup too, and neither the controller,
-// which may not stop a root, nor the operator's stop may end one. The close asked after it is
-// written.
 func TestAStopOfARootInTheWindowWritesNothing(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		stop RequestStop
@@ -300,11 +263,8 @@ func TestAStopOfARootInTheWindowWritesNothing(t *testing.T) {
 	}
 }
 
-// A request its own row refuses writes nothing in the window either: the exception is about when
-// a write reaches the store, and every row's authority runs as it always did. Two requests that
-// are asked and still refused: a stop that names a source askedBy refuses, and an operator's
-// suspension carrying a pause's id, which suspendRequest refuses on any source but the release's.
 func TestARequestItsOwnRowRefusesWritesNothingInTheWindow(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		refused Event
@@ -334,11 +294,8 @@ func TestARequestItsOwnRowRefusesWritesNothingInTheWindow(t *testing.T) {
 	}
 }
 
-// A refusal that stands: the end is refused, refused again when it is asked in the window, and
-// taken when it is asked a third time with the store taking writes. The request that meets the
-// refusal must fail with it rather than answer from memory that the end was made, and must make
-// one write, not two: the refusal the decision has already met stands above the exception.
 func TestAnEndAskedInTheWindowUnderAStandingRefusalFailsWithIt(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		ask   Event
@@ -376,15 +333,8 @@ func TestAnEndAskedInTheWindowUnderAStandingRefusalFailsWithIt(t *testing.T) {
 	}
 }
 
-// A claim write through a pause's stop transaction (Deps.PauseStopped) is a claim write like any
-// other, so the window after a refused write holds one back. Here the store refuses the
-// operator's suspension, which opens the window; the project's pause then stops the claim, and
-// its transaction must not reach the store, leaving that stop owed; and the operator's
-// suspension, asked in that window, passes it. Its decision makes both writes the window held:
-// the repair of the pause's owed stop, through the stop transaction, and then its own takeover
-// (suspendedAgain), which leaves the row suspended by the operator. The exception is of the
-// decision, not of the end's own write, and this is where that shows.
 func TestAPausesStopWaitsOutTheWindowAndAnAskedSuspensionDoesNot(t *testing.T) {
+	t.Parallel()
 	h, flag, stops := pauseHarness(t, queuedClaim())
 	h.reach(StateIdle)
 	refusedEnd(t, h, operatorSuspend, StateSuspended)

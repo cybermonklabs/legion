@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
-	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -10,24 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Removing a document takes every lens on it to gone, and all that stands under each, in the
-// transaction that deletes the document's row (spec requirement r-proposed, c-settle): a lens on a
-// document that is no more would read live with nothing to stand on. On c-settle's rig
-// (settleRig), alice makes a document of the spec's issue by typing a title and writes nothing in
-// it, invokes a trade-off analysis LD on it with one finding FD, and the second agent invokes a
-// lens LH on FD, reserved for itself, which alice may not see. Her DELETE /api/v1/artifacts/{id}
-// answers 204, and the row of each of LD, FD and LH reads gone, written by the transaction that
-// deleted the document's row: the removal writes the document's node gone in that transaction
-// before the delete, so each of the four rows carries the same xmin, the id of the transaction
-// that last wrote it, which a cascade in a transaction of its own after the commit would not. Her
-// GET /api/v1/lenses?on= LD and GET /api/v1/references?to= LD, and the second agent's same two
-// reads of LH, each answer what the read of a lens nobody wrote answers, 404 NOT_FOUND, byte for
-// byte once the id is substituted. No lens stands on a block of the document: the route removes
-// only a document whose one version is empty, which holds no block.
-func TestRemovingADocumentTakesEveryLensOnItGone(t *testing.T) {
+func TestALensOnADeletedDocumentStaysLive(t *testing.T) {
 	t.Parallel()
 	settle := newSettleRig(t)
-	document := emptyDocument(t, settle.handler, settle.issue.Key, "Notes nobody wrote.md")
+	document := emptyDocument(t, settle.handler, settle.issue.Key, "Notes kept.md")
 	address := "dispatch://" + settle.issue.Key + "/artifact/" + document.Slug
 	ld := settle.invoke(t, "alice's trade-off analysis LD on the document", settle.asAlice, map[string]any{
 		"on": address, "kind": "trade-off", "findings": []string{"FD, the one finding of LD."},
@@ -36,36 +24,158 @@ func TestRemovingADocumentTakesEveryLensOnItGone(t *testing.T) {
 	lh := settle.invoke(t, "the second agent's lens LH on FD", settle.asSecond, map[string]any{
 		"on": fd.Address, "kind": "trade-off", "visibility": graphstore.VisibilityAuthor,
 	})
-
-	removedDocument(t, settle.handler, document.ID)
-	removal := rowWriter(t, settle.database, address)
-	for _, node := range []string{ld.Address, fd.Address, lh.Address} {
-		if state := storedNodeOf(t, settle.database, node).State; state != graphstore.StateGone {
-			t.Errorf("after DELETE /api/v1/artifacts/%s, %s reads %s, want gone with the document it stood on", document.ID, node, state)
+	stood := []string{ld.Address, fd.Address, lh.Address}
+	reads := func() map[string]deletedReadAnswer {
+		t.Helper()
+		answers := map[string]deletedReadAnswer{}
+		for _, reader := range []lensReader{{"alice", settle.asAlice, ld}, {"the second agent", settle.asSecond, lh}} {
+			for _, route := range []string{"/api/v1/lenses?on=", "/api/v1/references?to="} {
+				answers[reader.login+"'s GET "+route+reader.lens.Address] = deletedAnswerOf(reader.as(http.MethodGet, route+url.QueryEscape(reader.lens.Address), nil))
+			}
 		}
-		if writer := rowWriter(t, settle.database, node); writer != removal {
-			t.Errorf("after DELETE /api/v1/artifacts/%s, the row of %s was last written by transaction %s, and the document's node %s by %s: want both by the removal's one transaction",
-				document.ID, node, writer, address, removal)
+		return answers
+	}
+	before := reads()
+	for read, answer := range before {
+		if answer.status != http.StatusOK {
+			t.Fatalf("before the delete, %s answers %d %s, want 200", read, answer.status, answer.body)
 		}
 	}
-	requireReadsAsALensNobodyWrote(t, func(read, status, login string) string {
-		return fmt.Sprintf("after DELETE /api/v1/artifacts/%s, %s answers %s to %s, want 404 NOT_FOUND as for a lens nobody wrote",
-			document.ID, read, status, login)
-	}, lensReader{"alice", settle.asAlice, ld}, lensReader{"the second agent", settle.asSecond, lh})
+
+	markDeleted(t, settle.database, document.ID, 1)
+	for _, node := range stood {
+		if state := storedNodeOf(t, settle.database, node).State; state != graphstore.StateLive {
+			t.Errorf("once the document is marked deleted, %s reads %s, want live: the mark keeps the row the lens recorded", node, state)
+		}
+	}
+	for read, answer := range reads() {
+		was := before[read]
+		if answer.status != http.StatusOK {
+			t.Errorf("once the document is marked deleted, %s answers %d %s, want 200 as before", read, answer.status, answer.body)
+		}
+		for _, id := range was.ids {
+			if !slices.Contains(answer.ids, id) {
+				t.Errorf("once the document is marked deleted, %s no longer names %s, which it named before: %s", read, id, answer.body)
+			}
+		}
+	}
 }
 
-// rowWriter is the xmin of the row the store holds of the node address names, the id of the
-// transaction that last wrote it, failing where it holds none.
-func rowWriter(t *testing.T, database *store.Store, address string) string {
+func reasoningWrites(t *testing.T, database *store.Store) (nodes, tuples int64) {
 	t.Helper()
-	kind, id, ok := decodeNodeAddress(address)
-	if !ok {
-		t.Fatalf("decode the node address %s", address)
+	if err := database.Pool.QueryRow(context.Background(), `
+		select (select count(*) from graph_nodes
+		        where kind = any($1) or (kind = $2 and id like $3)),
+		       (select count(*) from graph_tuples
+		        where from_kind = any($1) or (from_kind = $2 and from_id like $3))
+	`, []string{graphstore.KindLens, graphstore.KindRisk}, refs.BlockNodeKind, graphstore.KindLens+"/%").Scan(&nodes, &tuples); err != nil {
+		t.Fatalf("count the lenses, findings and risks and the tuples out of them: %v", err)
 	}
-	var xmin string
-	if err := database.Pool.QueryRow(context.Background(), `select xmin::text from graph_nodes where kind = $1 and id = $2`,
-		refs.StoredKindOf(kind), id).Scan(&xmin); err != nil {
-		t.Fatalf("read the xmin of the row of %s: %v", address, err)
+	return nodes, tuples
+}
+
+// an ask on it is, and writes nothing (refuseDeletedDocumentParents). On reasoningRig's issue alice
+func TestANewLensFindingOrRiskUnderADeletedDocumentIsRefused(t *testing.T) {
+	t.Parallel()
+	rig := newReasoningRig(t)
+	d := uploadDocument(t, rig.handler, "/api/v1/issues/"+rig.issue, "notes-d.md", "# D\n\nThe one paragraph of D.\n").Artifact
+	address := "dispatch://" + rig.issue + "/artifact/" + d.Slug
+	ld := rig.invoke(address, graphstore.LensKindPreMortem, "alice", nil)
+	lb := rig.invoke(refs.BlockRef(address, firstBlockOf(t, rig.handler, d.ID)), "trade-off", "alice", nil)
+	writes := []struct {
+		name, path string
+		body       map[string]any
+	}{
+		{"a lens on D", "/lenses", map[string]any{"on": address, "kind": "trade-off"}},
+		{"a finding under LD", nodePath(ld.Address, "findings"), map[string]any{"text": "The import holds a lock."}},
+		{"a risk under LD", "/risks", map[string]any{
+			"lens": ld.Address, "heading": "The import stalls.", "early_warning": "Rows stop.", "prevention": "Batch it.",
+		}},
+		{"a finding under LB, on D's block", nodePath(lb.Address, "findings"), map[string]any{"text": "The paragraph says too little."}},
 	}
-	return xmin
+
+	markDeleted(t, rig.database, d.ID, 1)
+	for _, write := range writes {
+		nodes, tuples := reasoningWrites(t, rig.database)
+		requireDeletedAnswer(t, "while D is deleted, "+write.name, rig.post(write.path, write.body, "alice"))
+		if afterNodes, afterTuples := reasoningWrites(t, rig.database); afterNodes != nodes || afterTuples != tuples {
+			t.Errorf("while D is deleted, the refused %s moved the lenses, findings and risks from %d to %d and the tuples out of them from %d to %d",
+				write.name, nodes, afterNodes, tuples, afterTuples)
+		}
+	}
+	for _, lens := range []lensInvoked{ld, lb} {
+		if state := storedNodeOf(t, rig.database, lens.Address).State; state != graphstore.StateLive {
+			t.Errorf("while D is deleted, %s reads %s, want live: a lens invoked before the delete stays", lens.Address, state)
+		}
+	}
+
+	unmarkDeleted(t, rig.database, d.ID)
+	for _, write := range writes {
+		created(t, "once D is restored, "+write.name, rig.post(write.path, write.body, "alice"))
+	}
+}
+
+// (refuseDeletedStandingDocument). On reasoningRig's issue alice uploads a document D, invokes a
+func TestAWriteOnANodeThatStandsOnADeletedDocumentIsRefused(t *testing.T) {
+	t.Parallel()
+	rig := newReasoningRig(t)
+	d := uploadDocument(t, rig.handler, "/api/v1/issues/"+rig.issue, "notes-d.md", "# D\n\nThe one paragraph of D.\n").Artifact
+	awaitSettled(t, rig.database, d.ID)
+	address := "dispatch://" + rig.issue + "/artifact/" + d.Slug
+	ld := rig.invoke(address, "trade-off", "alice", nil)
+	nodes := []struct{ name, address string }{{"D's own node", address}, {"LD, invoked on D before its delete", ld.Address}}
+	for _, node := range nodes {
+		rig.writeState(node.address, graphstore.StateProposed)
+	}
+	tuplesOut := func(address string) int64 {
+		t.Helper()
+		kind, id, _ := decodeNodeAddress(address)
+		return countRows(t, rig.database, `select count(*) from graph_tuples where from_kind = $1 and from_id = $2`, refs.StoredKindOf(kind), id)
+	}
+	type write struct {
+		body   map[string]any
+		status int
+		code   string
+	}
+	routes := []struct {
+		route string
+		on    [2]write
+	}{
+		{"settle", [2]write{{map[string]any{}, http.StatusOK, ""}, {map[string]any{}, http.StatusOK, ""}}},
+		{"state", [2]write{
+			{map[string]any{"state": graphstore.StateOvertaken}, http.StatusOK, ""},
+			{map[string]any{"state": graphstore.StateOvertaken}, http.StatusOK, ""},
+		}},
+		{"pointers", [2]write{
+			{map[string]any{"kind": graphstore.TupleHasKind, "action": pointerAppend, "to": "botec"}, http.StatusBadRequest, "INVALID_POINTER"},
+			{map[string]any{"kind": graphstore.TupleHasKind, "action": pointerRetarget, "from": "trade-off", "to": "botec"}, http.StatusOK, ""},
+		}},
+	}
+
+	markDeleted(t, rig.database, d.ID, 1)
+	for _, route := range routes {
+		for index, node := range nodes {
+			what := "while D is deleted, POST .../nodes/{id}/" + route.route + " on " + node.name
+			before := tuplesOut(node.address)
+			requireDeletedAnswer(t, what, rig.post(nodePath(node.address, route.route), route.on[index].body, "alice"))
+			if after := tuplesOut(node.address); after != before {
+				t.Errorf("%s moved the tuples out of it from %d to %d", what, before, after)
+			}
+			if state := storedNodeOf(t, rig.database, node.address).State; state != graphstore.StateProposed {
+				t.Errorf("%s left it %s, want proposed", what, state)
+			}
+		}
+	}
+
+	unmarkDeleted(t, rig.database, d.ID)
+	for _, route := range routes {
+		for index, node := range nodes {
+			want := route.on[index]
+			response := rig.post(nodePath(node.address, route.route), want.body, "alice")
+			if response.Code != want.status || (want.code != "" && responseCode(t, response) != want.code) {
+				t.Errorf("once D is restored, POST .../nodes/{id}/%s on %s: status=%d body=%s, want %d %s",
+					route.route, node.name, response.Code, response.Body.String(), want.status, want.code)
+			}
+		}
+	}
 }

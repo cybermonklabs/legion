@@ -8,35 +8,21 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// checkWebFixture is the `--check` of pmdoc/gen, for the fixture Go writes rather than the ones
-// the browser's engine writes: with it the test compares the committed file with what this
-// build makes and fails where they differ, and without it the test writes the file. CI runs the
-// check, so a reading of a corpus text that changed and a fixture nobody regenerated is a red
-// check rather than a web test quietly asserting against a stale tree.
-//
-//	go test ./internal/dispatch/pmdoc/ -run TestWebDisplayFixture
-//	go test ./internal/dispatch/pmdoc/ -run TestWebDisplayFixture -args --check
 var checkWebFixture = flag.Bool("check", false, "fail when the committed web display fixture is stale instead of writing it")
 
-// pmdocSourceDir is this package's own folder, found from this file's own path rather than from
-// the process's working directory: a compiled test binary is run from wherever its caller
-// stands, and gen/differential.sh runs it from the repository root, where a path relative to the
-// process reaches nothing.
 func pmdocSourceDir(t *testing.T) string {
 	t.Helper()
 	_, file, _, ok := runtime.Caller(0)
 	if !ok {
 		t.Fatal("this test binary carries no path for web_fixtures_test.go")
 	}
-	return filepath.Dir(file)
+	return filepath.Dir(testcheckout.Runfile(file))
 }
 
-// webFixturePath is where the fixture lands: inside the web app, beside the tests that import
-// it, so a unit test of a view reads a tree this package made rather than one the browser's own
-// parser made of the same text. It is anchored to this package's folder (pmdocSourceDir), so the
-// binary writes and reads the one file wherever it is run from.
 func webFixturePath(t *testing.T) string {
 	t.Helper()
 	return filepath.Join(pmdocSourceDir(t),
@@ -45,45 +31,24 @@ func webFixturePath(t *testing.T) string {
 	)
 }
 
-// webSnippetSentinels are U+E000 and U+E001, the first sentinel pair ts_headline writes around
-// what a search matched (searchSentinelLateralSQL in internal/dispatch/api/search.go), which the
-// search hands to DisplaySnippetJSON where the hit's text holds neither. A case whose markdown
-// holds them gains a snippet tree with the highlight mark over those runs.
 const (
 	webSnippetStart = "\uE000"
 	webSnippetStop  = "\uE001"
 )
 
-// webMarkedCore1 is CORE-1 as ts_headline marks it for the query CORE-1, word by word:
-// `select ts_headline('english', 'Tracked as dispatch://CORE-1 since Monday.',
-// websearch_to_tsquery('english', 'CORE-1'))` answers `Tracked as dispatch://<b>CORE</b><b>-1</b>
-// since Monday.`, and the bare key `<b>CORE</b><b>-1</b>` (measured 2026-11-13). A
-// fixture marking the address whole is a shape the search never sends.
 const webMarkedCore1 = webSnippetStart + "CORE" + webSnippetStop + webSnippetStart + "-1" + webSnippetStop
 
-// webFixtureCase is one stored text the web app's unit tests draw: its markdown, so a view can
-// be handed the source its tree was read from, and the tree in each mode.
 type webFixtureCase struct {
-	Name     string          `json:"name"`
-	Markdown string          `json:"markdown"`
-	Latest   json.RawMessage `json:"latest"`
-	Version  json.RawMessage `json:"version"`
-	// Snippet is the tree of this text read as a search hit's snippet, with the words the
-	// sentinels name carrying DisplayHighlightMark; absent for a case holding no sentinel.
-	Snippet json.RawMessage `json:"snippet,omitempty"`
-	// BodySnippet is the same reading in DisplayBody, the mode search reads a comment's or a
-	// message's snippet in (texttrees.ModeOfKind); present for the texts of webFixtureBodies alone.
+	Name        string          `json:"name"`
+	Markdown    string          `json:"markdown"`
+	Latest      json.RawMessage `json:"latest"`
+	Version     json.RawMessage `json:"version"`
+	Snippet     json.RawMessage `json:"snippet,omitempty"`
 	BodySnippet json.RawMessage `json:"body_snippet,omitempty"`
 }
 
-// webFixtureText is one of the fixture's texts: the name a web test looks the tree up by, which
-// is as much part of the fixture as the markdown under it, and that markdown.
 type webFixtureText struct{ name, markdown string }
 
-// webFixtureTexts is the corpus the web app's view tests draw. It is built when the test runs
-// rather than when the package's variables are: one of its texts is read off disk
-// (markedSurfacesFixture), and a read that failed there would have taken down every test of the
-// binary, the differential's among them, rather than the one test that wants the file.
 func webFixtureTexts(t *testing.T) []webFixtureText {
 	t.Helper()
 	return []webFixtureText{
@@ -116,9 +81,6 @@ func webFixtureTexts(t *testing.T) []webFixtureText {
 			"a-marked-link",
 			"Read [the " + webSnippetStart + "design" + webSnippetStop + "](https://example.com/d) first.\n",
 		},
-		// A search for CORE-1 as Postgres answers it: ts_headline marks the address's own words
-		// one by one rather than the address whole (webMarkedCore1), so the reference stands in
-		// three text nodes of the snippet's tree.
 		{
 			"a-marked-reference",
 			"Tracked as dispatch://" + webMarkedCore1 + " since Monday.\n",
@@ -131,11 +93,6 @@ func webFixtureTexts(t *testing.T) []webFixtureText {
 			"a-marked-link-to-a-reference",
 			"See [the " + webSnippetStart + "design" + webSnippetStop + "](dispatch://CORE-1).\n",
 		},
-		// A search for CORE over the link a document stores for the autolink
-		// `<dispatch://CORE-1>`: ts_headline marks the key in the link's words and in its address
-		// alike, `[dispatch://<b>CORE</b>-1](dispatch://<b>CORE</b>-1)` once SearchSnippet has
-		// widened the cut back to the whole link (measured 2026-11-14), and the
-		// snippet's tree keeps the mark on the words and the address as it was stored.
 		{
 			"a-marked-autolink-to-a-reference",
 			"See [dispatch://" + webSnippetStart + "CORE" + webSnippetStop + "-1](dispatch://" +
@@ -163,10 +120,6 @@ func webFixtureTexts(t *testing.T) []webFixtureText {
 		{"a-headline-of-emoji", "a" + strings.Repeat("😀", 60) + "\n"},
 		{"a-tag-shaped-run", "Use Array<string> here\n"},
 		{"a-two-block-title", "**Stop** the deploy\n\n1. one\n2. two\n"},
-		// The one body every Markdown surface of the web app is tested with
-		// (`markdown-surfaces.test.tsx`), as a search hit: the corpus document `markdown-surfaces-
-		// fixture` itself, with two of its words matched, so a change of that document moves this
-		// snippet with it rather than leaving the web test comparing two different texts.
 		{"surfaces-fixture-marked", markedSurfacesFixture(t)},
 		{
 			"surfaces-picture-marked",
@@ -178,13 +131,8 @@ func webFixtureTexts(t *testing.T) []webFixtureText {
 	}
 }
 
-// webLegionFooter is the HTML comment an agent appends to every comment and message it writes.
 const webLegionFooter = `<!-- legion: {"session":"s1","phase":"retro"} -->`
 
-// webFixtureBodies is the comment and message texts the web app's reference picker draws as
-// search hits. Each is read as its snippet in DisplayBody alone (BodySnippet), since no body's hit
-// is read in DisplayLatest; each places an HTML comment, or a `<!--` in code, where the body
-// reading tells the two apart.
 var webFixtureBodies = []webFixtureText{
 	{"body-a-comment-mid-line", webSnippetStart + "zq" + webSnippetStop + " one <!-- gone --> two"},
 	{"body-an-unclosed-comment", webSnippetStart + "zq" + webSnippetStop + " unclosed <!-- gone to the end"},
@@ -208,18 +156,8 @@ var webFixtureBodies = []webFixtureText{
 	{"body-a-message-with-a-footer", "The " + webSnippetStart + "relay" + webSnippetStop + " is back\n\n" + webLegionFooter},
 }
 
-// webOpenerInACodeSpan opens no HTML comment: both its `<!--` and its `-->` stand in code spans.
 const webOpenerInACodeSpan = "Write `<!--` to open a " + webSnippetStart + "comment" + webSnippetStop + " and `-->` to close it"
 
-// markedSurfacesFixture is the corpus document `markdown-surfaces-fixture` with the two words
-// the web app's search row matches wrapped in the sentinels ts_headline writes, so the snippet
-// the row draws and the document its expectations are built from are one text. A corpus that no
-// longer holds that document or those words is a fixture nobody can write, and it fails the test
-// that asked for it: it ran while the package's variables were built before, where the same miss
-// panicked in init and took down every test of the binary.
-//
-// The corpus is read from this package's own folder (pmdocSourceDir) rather than through the
-// process's working directory, so the binary finds it wherever it is run from.
 func markedSurfacesFixture(t *testing.T) string {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(pmdocSourceDir(t), "testdata", "fixtures.json"))
@@ -250,15 +188,6 @@ func markedSurfacesFixture(t *testing.T) string {
 	return ""
 }
 
-// TestWebDisplayFixture writes, or under --check verifies, the display trees the web app's unit
-// tests draw. Every tree is this package's own reading of the markdown beside it, in both modes
-// (ReadForDisplay), encoded as a response carries it (toDisplayJSON), and a snippet's is the
-// reading a search hit gets, highlight marks and all (DisplaySnippetJSON), in DisplayBody for a
-// body (webFixtureBodies), so a view's test draws exactly the bytes the server would have sent it.
-//
-// The display read mints no block id (ReadForDisplay), so this writes the same file on every
-// run and --check answers a stale corpus rather than the clock. The readings go through
-// ReadForDisplay itself rather than DisplayJSON only to keep the kept encoding out of it.
 func TestWebDisplayFixture(t *testing.T) {
 	t.Parallel()
 	texts := webFixtureTexts(t)
@@ -310,13 +239,6 @@ func TestWebDisplayFixture(t *testing.T) {
 	t.Logf("wrote %d texts to %s", len(cases), path)
 }
 
-// TestTheWebFixtureFindsItsFilesFromAnyDirectory runs the two reads of this file with the
-// process standing somewhere else, which is how the compiled test binary is run: `go test` runs
-// a binary in the package's own folder, and gen/differential.sh runs the one it builds from the
-// repository root. Both paths are anchored to this source file (pmdocSourceDir), so neither
-// depends on where the process stands; before that the corpus read ran while the package's
-// variables were built and panicked in init, which failed every test of the binary rather than
-// this one.
 func TestTheWebFixtureFindsItsFilesFromAnyDirectory(t *testing.T) {
 	t.Chdir(t.TempDir())
 	if marked := markedSurfacesFixture(t); !strings.Contains(marked, webSnippetStart) {
@@ -327,7 +249,6 @@ func TestTheWebFixtureFindsItsFilesFromAnyDirectory(t *testing.T) {
 	}
 }
 
-// webDisplayJSON is the display tree of markdown as a response carries it.
 func webDisplayJSON(t *testing.T, markdown string, mode DisplayMode) json.RawMessage {
 	t.Helper()
 	encoded, err := json.Marshal(ReadForDisplay(markdown, mode).toDisplayJSON())
@@ -337,14 +258,10 @@ func webDisplayJSON(t *testing.T, markdown string, mode DisplayMode) json.RawMes
 	return encoded
 }
 
-// webSnippetJSON is the server's reading in mode of a search hit's snippet when ts_headline
-// answered the whole text, which is what each fixture text stands for: the snippet read out of its
-// source (SearchSnippet, the source being the text without the sentinels), then the read and the
-// highlight (DisplaySnippetJSON), all the server's own.
 func webSnippetJSON(t *testing.T, markdown string, mode DisplayMode) json.RawMessage {
 	t.Helper()
 	source := strings.NewReplacer(webSnippetStart, "", webSnippetStop, "").Replace(markdown)
-	snippet := SearchSnippet(markdown, source, webSnippetStart, webSnippetStop, mode)
+	snippet := SearchSnippet(markdown, source, webSnippetStart, webSnippetStop, mode).Markdown
 	tree := DisplaySnippetJSON(snippet, webSnippetStart, webSnippetStop, mode)
 	if tree == nil {
 		t.Fatalf("the snippet of %q read into no tree", markdown)

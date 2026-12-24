@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  The failed-target file a failed CI test leg writes for the merge bot and ci-ok
+  is version 2. A failure no member reaches lets a group land only where every
+  failed test ran in Bazel's sandbox with no network and no server the job's
+  tests share, and its inputs decide its result: a failed test tagged
+  no-sandbox, local, requires-network or external, one whose rule sets
+  local = True, or one tagged job-service=<service> keeps its target, so a
+  member whose change reaches it still leaves, but makes the file incomplete.
+  The reader reads a version-1 file as incomplete. The writer leaves
+  out a failed target whose files did not all read, and any target that did not
+  fail (a test a build failure stopped, or a pass with incomplete evidence),
+  which the reader also names no member from, so the bot can no longer remove
+  the wrong member alone; and it writes compact JSON within the reader's 32 MiB,
+  leaving out the largest entries past it, so the bot still reads a run with
+  many failures, as incomplete evidence no group lands on, instead of retrying a
+  file it cannot read.
+time: 2026-12-17T04:31:16Z
+custom:
+  Issue: pr10014

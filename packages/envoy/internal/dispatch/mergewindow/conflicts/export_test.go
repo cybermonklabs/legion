@@ -5,11 +5,11 @@ import (
 	"net/http"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// SetMaintainEvery makes each repository start a maintenance pass after every n fetches,
-// comparisons and forward-merge answers until t ends. A test that calls it stays serial:
-// maintainEvery is the package's.
 func SetMaintainEvery(t testing.TB, n int64) {
 	t.Helper()
 	old := maintainEvery
@@ -17,8 +17,6 @@ func SetMaintainEvery(t testing.TB, n int64) {
 	t.Cleanup(func() { maintainEvery = old })
 }
 
-// SetKeepFetchedRefs makes a maintenance pass keep n fetched refs until t ends. A test that calls
-// it stays serial: keepFetchedRefs is the package's.
 func SetKeepFetchedRefs(t testing.TB, n int) {
 	t.Helper()
 	old := keepFetchedRefs
@@ -26,9 +24,30 @@ func SetKeepFetchedRefs(t testing.TB, n int) {
 	t.Cleanup(func() { keepFetchedRefs = old })
 }
 
-// PauseRepack makes each maintenance pass stop just before its repack, where it holds no lock,
-// until release is called or t ends. A pass that stops sends on reached, when reached has room.
-// A test that calls it stays serial: the pause is the package's.
+func SetStoreBudget(t testing.TB, bytes int64) {
+	t.Helper()
+	old := storeBudget
+	storeBudget = bytes
+	t.Cleanup(func() { storeBudget = old })
+}
+
+func SetStoreCheckEvery(t testing.TB, n int64) {
+	t.Helper()
+	old := storeCheckEvery
+	storeCheckEvery = n
+	t.Cleanup(func() { storeCheckEvery = old })
+}
+
+func SetPackLimits(t testing.TB, store, clone int) {
+	t.Helper()
+	oldStore, oldClone := storePackLimit, clonePackLimit
+	storePackLimit, clonePackLimit = store, clone
+	t.Cleanup(func() { storePackLimit, clonePackLimit = oldStore, oldClone })
+}
+
+func StoreBudget() int64 { return storeBudget }
+
+func StoreCheckEvery() int64 { return storeCheckEvery }
 func PauseRepack(t testing.TB) (reached <-chan struct{}, release func()) {
 	t.Helper()
 	stopped := make(chan struct{}, 1)
@@ -50,9 +69,6 @@ func PauseRepack(t testing.TB) (reached <-chan struct{}, release func()) {
 	return stopped, release
 }
 
-// PauseBaseMove makes each enterBase about to move a repository's base to base stop there, where
-// it holds no lock, until release is called or t ends. A call that stops sends on reached, when
-// reached has room. A test that calls it stays serial: the pause is the package's.
 func PauseBaseMove(t testing.TB, base string) (reached <-chan struct{}, release func()) {
 	t.Helper()
 	stopped := make(chan struct{}, 1)
@@ -77,8 +93,58 @@ func PauseBaseMove(t testing.TB, base string) (reached <-chan struct{}, release 
 	return stopped, release
 }
 
-// EnterBase readies the base of the repository repo of h for a request at base, with ctx, as a
-// request does once the clone holds its commits (enterBase).
+func PauseRemerge(t testing.TB, merge string) (reached <-chan struct{}, release func()) {
+	t.Helper()
+	stopped := make(chan struct{}, 1)
+	gate := make(chan struct{})
+	var once sync.Once
+	release = func() { once.Do(func() { close(gate) }) }
+	old := remergePause
+	remergePause = func(at string) {
+		if at != merge {
+			return
+		}
+		select {
+		case stopped <- struct{}{}:
+		default:
+		}
+		<-gate
+	}
+	t.Cleanup(func() {
+		release()
+		select {
+		case <-stopped:
+		default:
+		}
+		remergePause = old
+	})
+	return stopped, release
+}
+
+func NewHandlerOn(gitDir, origin string, parallel int, c clock.Clock, observe func(k int, kept bool)) http.Handler {
+	h := newHandler(gitDir, origin, parallel, false)
+	h.clock, h.observePut = c, observe
+	return h
+}
+
+func SetGitWaitDelay(t testing.TB, delay time.Duration) {
+	t.Helper()
+	old := gitWaitDelay
+	gitWaitDelay = delay
+	t.Cleanup(func() { gitWaitDelay = old })
+}
+
+func WaitDeadlineWork(h http.Handler) {
+	h.(*handler).deadlineWork.Wait()
+}
+
+func ForwardAnswers(work context.Context, n int) (put func(k int, a ForwardMergeAnswer), take func(pairs []ForwardMergePair, deadline time.Time) []ForwardMergeAnswer) {
+	c := &deadlineAnswers[ForwardMergeAnswer]{work: work, answers: make([]ForwardMergeAnswer, n), answered: make([]bool, n)}
+	return c.put, func(pairs []ForwardMergePair, deadline time.Time) []ForwardMergeAnswer {
+		return c.take(deadline, "pair", func(k int, err error) ForwardMergeAnswer { return forwardErrorAnswer(pairs[k], err) })
+	}
+}
+
 func EnterBase(ctx context.Context, t testing.TB, h http.Handler, repo, base string) {
 	t.Helper()
 	r, err := heldRepository(h, repo)
@@ -88,8 +154,6 @@ func EnterBase(ctx context.Context, t testing.TB, h http.Handler, repo, base str
 	r.enterBase(ctx, base)
 }
 
-// RecordedBase answers the base whose results the repository repo of h keeps, "" before the
-// first.
 func RecordedBase(t testing.TB, h http.Handler, repo string) string {
 	t.Helper()
 	r, err := heldRepository(h, repo)
@@ -99,9 +163,6 @@ func RecordedBase(t testing.TB, h http.Handler, repo string) string {
 	return r.recordedBase()
 }
 
-// CollectTrashInPlace runs a maintenance pass's trash collection on the repository repo of h as
-// a pass that could make no trash directory runs it: with trash "", under the fetch lock
-// (collectTrash).
 func CollectTrashInPlace(t testing.TB, h http.Handler, repo string) error {
 	t.Helper()
 	r, err := heldRepository(h, repo)
@@ -113,26 +174,21 @@ func CollectTrashInPlace(t testing.TB, h http.Handler, repo string) error {
 	return r.collectTrash("")
 }
 
-// HoldObjectStore acquires the object-store read lock for repo on h (the same lock a running
-// comparison holds) and returns an idempotent release function, also registered with t.Cleanup.
-func HoldObjectStore(t testing.TB, h http.Handler, repo string) func() {
+func HoldFetch(t testing.TB, h http.Handler, repo string) func() {
 	t.Helper()
 	r, err := heldRepository(h, repo)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.objects.RLock()
+	r.fetch.Lock()
 	var once sync.Once
-	release := func() { once.Do(r.objects.RUnlock) }
+	release := func() { once.Do(r.fetch.Unlock) }
 	t.Cleanup(release)
 	return release
 }
 
-// RollCount exposes rollCount: how many of the lightest packs, of object counts sorted ascending,
-// a maintenance pass rolls into one.
 func RollCount(weights []int64) int { return rollCount(weights) }
 
-// sumRepos adds count over every repository h holds.
 func sumRepos(h http.Handler, count func(*repository) int64) int64 {
 	wh := h.(*handler)
 	wh.reposMu.Lock()
@@ -144,21 +200,14 @@ func sumRepos(h http.Handler, count func(*repository) int64) int64 {
 	return total
 }
 
-// LandingMisses returns how many landings h computed across all repositories (excluding hits
-// served from the per-repository kept-landing cache).
 func LandingMisses(h http.Handler) int64 {
 	return sumRepos(h, func(r *repository) int64 { return r.landings.misses.Load() })
 }
 
-// BeforeMisses returns how many step-2 base merges h computed across all repositories (excluding
-// hits served from the per-repository kept-before cache).
 func BeforeMisses(h http.Handler) int64 {
 	return sumRepos(h, func(r *repository) int64 { return r.befores.misses.Load() })
 }
 
-// KeptLandingChange answers the change commit of the landing of (base, below, head) that the
-// repository repo of h keeps, a loose object the landing wrote, and false where it keeps no such
-// landing or the landing names no commit. It counts no miss and moves no entry of the cache.
 func KeptLandingChange(t testing.TB, h http.Handler, repo, base, below, head string) (string, bool) {
 	t.Helper()
 	r, err := heldRepository(h, repo)
@@ -176,13 +225,10 @@ func KeptLandingChange(t testing.TB, h http.Handler, repo, base, below, head str
 	return l.change, l.change != ""
 }
 
-// ShortCircuitHits returns how many questions h answered via the exact disjoint-path
-// short-circuit across all repositories.
 func ShortCircuitHits(h http.Handler) int64 {
 	return sumRepos(h, func(r *repository) int64 { return r.shortCircuits.Load() })
 }
 
-// ParsedMergeResult exposes a parsed merge-tree --stdin record for unit tests.
 type ParsedMergeResult struct {
 	Tree       string
 	Conflicted bool
@@ -191,7 +237,6 @@ type ParsedMergeResult struct {
 	Stages     map[string][]string
 }
 
-// ParseMergeTreeFullStdin exposes parseMergeTreeFullStdin for unit tests.
 func ParseMergeTreeFullStdin(out []byte, n int) ([]ParsedMergeResult, bool) {
 	raw, ok := parseMergeTreeFullStdin(out, n)
 	if !ok {

@@ -3,46 +3,38 @@ import { type ReactNode, useCallback, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { api, isSubscriberNotFound, removedEvenIfGone } from "../../api/client";
+import { readWithinBound } from "../../api/read-bound";
 import type { Artifact } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { dangerText } from "../../theme/shell-classes";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactBlobView, ArtifactHeader } from "../artifacts/ArtifactHeader";
-import { ArtifactQueryStates } from "../artifacts/ArtifactQueryStates";
+import { ArtifactNotFound, ArtifactQueryStates } from "../artifacts/ArtifactQueryStates";
+import { DeletedDocumentRoute } from "../artifacts/DeletedDocument";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
-import { useAgentText } from "../refs/AgentName";
+import { KeptEditsNotFound } from "../kept-edits/KeptEdits";
+import { useCachedAgentText } from "../refs/AgentName";
 import { buildProjectPath, parseProjectPath } from "../refs/page-routes";
 import { ReferencedBy } from "../refs/ReferencedBy";
+import { usePageReadsPending } from "../refs/reference-reads-together";
 import { buildDispatchReference, documentRoute as documentReferenceRoute } from "../refs/routes";
 import { firstHighlightTerm } from "../search/search-model";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
+import { useSelectionBarKeys } from "../threads/quote-reply";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { useProjectArtifact } from "./useProjectArtifact";
 
-/**
- * The document's subscribed agents, with the unsubscribe the reader makes from that list and the
- * refusal and Retry of that unsubscribe. All of it is the document's alone, and the page stays
- * mounted as the reader moves to another document - by a link in its text, or by Referenced by -
- * so the page keys this by the document (`DocumentPage`): each document is drawn with an
- * unsubscribe of its own, never under another document's refusal with that document's
- * unsubscribe as its Retry.
- */
 function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): ReactNode {
   const queryClient = useQueryClient();
   const subscribers = useQuery({
     queryKey: ["subscribers", artifact.id],
     queryFn: () => api.getArtifactSubscribers(artifact.id),
   });
-  const agentText = useAgentText();
-  // The press carries the document it unsubscribes from, its id and its name: the route takes the
-  // id, and the sentence of a stopped unsubscribe the name, from the press rather than from the
-  // render the write runs under.
+  const agentText = useCachedAgentText();
   const unsubscribe = useKeyedWrite({
     label: ({ name, sessionId }: { artifactId: string; name: string; sessionId: string }) =>
       `${agentText.sessionText(sessionId, subscribers.data?.find((row) => row.session_id === sessionId)?.title)} unsubscribed from ${name}`,
-    // An unsubscribe made again after one that landed finds the session no longer subscribed
-    // (`404 SUBSCRIBER_NOT_FOUND`), which is the unsubscribe done (`removedEvenIfGone`).
     method: "DELETE",
     write: async ({ artifactId, sessionId }, bounds) => {
       await removedEvenIfGone(
@@ -50,8 +42,8 @@ function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): Rea
         isSubscriberNotFound
       );
     },
-    onSuccess: (_result, { artifactId }) =>
-      void queryClient.invalidateQueries({ queryKey: ["subscribers", artifactId] }),
+    reread: ({ artifactId }) =>
+      readWithinBound(queryClient.invalidateQueries({ queryKey: ["subscribers", artifactId] })),
   });
 
   return (
@@ -62,6 +54,7 @@ function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): Rea
         }
         ownerLabel={`${artifact.project}/${artifact.slug}`}
         subscribers={subscribers.isError ? [] : (subscribers.data ?? [])}
+        unsubscribing={unsubscribe.isPending ? unsubscribe.variables?.sessionId : undefined}
       />
       {subscribers.isError ? (
         <QueryError
@@ -102,11 +95,11 @@ export function DocumentPage(): ReactNode {
     }
   }, []);
   const artifact = useProjectArtifact(documentRoute);
+  usePageReadsPending(documentRoute !== undefined && artifact.isPending);
+  useSelectionBarKeys("document");
   const query = new URLSearchParams(location.search);
   const highlightTerm = firstHighlightTerm(query.get("q") ?? "");
   const project = documentRoute?.project;
-  // The title bar holds no markup, so a document's name goes in as the characters it is; the
-  // reading list's `document-page-title` (`DISPATCH_READING_SURFACES`) says why.
   useDocumentTitle(
     artifact.data === undefined || project === undefined
       ? "Document · Dispatch"
@@ -117,13 +110,34 @@ export function DocumentPage(): ReactNode {
     return null;
   }
   if (artifact.isPending || artifact.isError) {
+    const notFoundLinkText = `Back to ${documentRoute.project} documents`;
+    const notFoundTo = buildProjectPath({ kind: "documents", project: documentRoute.project });
+    const keptEdits = (
+      <KeptEditsNotFound owner={{ project: documentRoute.project }} slug={documentRoute.slug} />
+    );
     return (
       <ArtifactQueryStates
+        deleted={
+          <DeletedDocumentRoute
+            missing={
+              <ArtifactNotFound
+                label="Document not found"
+                linkText={notFoundLinkText}
+                to={notFoundTo}
+              >
+                {keptEdits}
+              </ArtifactNotFound>
+            }
+            owner={{ project: documentRoute.project }}
+            slug={documentRoute.slug}
+          />
+        }
         errorMessage="Could not load this document."
         loadingLabel="Loading document…"
+        notFoundBeside={keptEdits}
         notFoundLabel="Document not found"
-        notFoundLinkText={`Back to ${documentRoute.project} documents`}
-        notFoundTo={buildProjectPath({ kind: "documents", project: documentRoute.project })}
+        notFoundLinkText={notFoundLinkText}
+        notFoundTo={notFoundTo}
         query={artifact}
       />
     );

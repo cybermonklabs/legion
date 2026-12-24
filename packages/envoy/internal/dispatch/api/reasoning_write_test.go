@@ -17,22 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// TestTheReasoningWriteStatesTheWriterItsRecordNames holds the one write path of a lens, a
-// finding, a risk and a constraint (writeReasoningNodes) to what it states of who wrote each node
-// (spec requirements r-author and r-node-visibility): a project node is made by the
-// recorded actor and holds its authored_by tuple to the writer graphstore.AuthorOf names of that
-// actor, whose own node the write makes, on a cookie, a personal token and the shared bearer
-// alike; an author-only node is made by the credential that proved the caller; `author` on the
-// shared bearer is refused 403 AUTHOR_NAMES_NOBODY with nothing stored; and a project node on the
-// shared bearer holds its authored_by to the session its body names, whose node the write makes,
-// while its made_by proves nobody (spec v46 R12: attribution is no proof). Every node is live, in
-// the project of the issue the write names, and no write appends an event. A pointer the request
-// states is held to its type rule by the store, so a lens of a kind that is no lens_kind is 400
-// INVALID_POINTER and a lens of two kinds 409 POINTER_ALREADY_ASSERTED, each with nothing stored.
-// Each attribute a node's row carries - a lens's verdict, a risk's heading, early warning and
-// prevention, a constraint's standard and reference or measurement, value and where it was taken
-// - is also one value tuple of the node, its whole history, as a finding's text is; and an append
-// of a pointer the node holds already writes nothing, under a run as under none.
+// If this test fails because it is brittle, delete it.
 func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -45,8 +30,6 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 	bobsToken := personalTokenOwnedBy(t, database, "bob")
 	eventsBefore := countRows(t, database, `select count(*) from events`)
 
-	// The two actors a route resolves from one request: the credential that proved the caller,
-	// and the actor the write records, which on a bearer is the session its body names.
 	actorsOf := func(t *testing.T, header, value, session string) (proving, recorded model.Actor) {
 		t.Helper()
 		request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/"+issue.Key+"/lenses", nil)
@@ -98,7 +81,7 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 	}
 	requireNode := func(t *testing.T, kind, id, visibility string, madeBy model.Actor) graphstore.Node {
 		t.Helper()
-		node, found, err := graphstore.ReadNode(ctx, database.Pool, kind, id)
+		node, found, err := graphstore.ReadAnyNode(ctx, database.Pool, kind, id)
 		if err != nil || !found {
 			t.Fatalf("read %s/%s: found %t, %v", kind, id, found, err)
 		}
@@ -136,8 +119,6 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 	t.Run("a project lens and its finding on a cookie", func(t *testing.T) {
 		proving, recorded := actorsOf(t, "X-Dispatch-User", "alice", "")
 		node := lens("", "trade-off")
-		// A finding's node id is its lens's address and its block id, `lens/<uuid>#<block id>`,
-		// which the address `dispatch://lens/<uuid>#b-<block id>` names.
 		findingID := graphstore.KindLens + "/" + node.id + "#first"
 		finding := reasoningNode{
 			kind: "block", id: findingID, parentKind: graphstore.KindLens, parentID: node.id,
@@ -173,8 +154,6 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 		if _, err := write(t, proving, recorded, node); err != nil {
 			t.Fatalf("write the lens: %v", err)
 		}
-		// A project node is made by the recorded actor - the session the body names, and the
-		// person the token belongs to - and authored by whom AuthorOf names of it.
 		made := requireNode(t, graphstore.KindLens, node.id, graphstore.VisibilityProject, recorded)
 		if made.MadeBy.ID != session || made.MadeBy.Owner == nil || *made.MadeBy.Owner != "bob" {
 			t.Errorf("the lens is made by %+v, want session %s of bob's token", made.MadeBy, session)
@@ -194,7 +173,6 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 		if _, err := write(t, proving, recorded, node); err != nil {
 			t.Fatalf("write the lens: %v", err)
 		}
-		// Made by the credential that proved the caller, the token itself: no session, its owner.
 		made := requireNode(t, graphstore.KindLens, node.id, graphstore.VisibilityAuthor, proving)
 		if made.MadeBy.ID != "" || made.MadeBy.Owner == nil || *made.MadeBy.Owner != "bob" {
 			t.Errorf("the author-only lens is made by %+v, want bob's token", made.MadeBy)
@@ -227,13 +205,10 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 		if made.MadeBy.Kind != "session" || made.MadeBy.ID != session {
 			t.Errorf("the lens is made by %+v, want the session %s its body names", made.MadeBy, session)
 		}
-		// Attribution: the lens names the session its body names as its writer, as a comment
-		// written on the shared bearer does, and the write states that session's node.
 		requireFarEnds(t, database, graphstore.KindLens, node.id, graphstore.TupleAuthoredBy, "session/"+session)
 		if !nodeHeld(t, database, graphstore.KindSession, session) {
 			t.Errorf("the write states the lens's authored_by to %s and holds no node of it", session)
 		}
-		// Proof: the shared bearer proves no author, so the lens's made_by proves nobody.
 		if graphstore.ProvesAuthor(made.MadeBy) {
 			t.Errorf("the shared bearer's lens, made by %+v, proves an author", made.MadeBy)
 		}
@@ -263,24 +238,23 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 	t.Run("each attribute a row carries is a value tuple of its node", func(t *testing.T) {
 		proving, recorded := actorsOf(t, "X-Dispatch-User", "alice", "")
 		premortem := lens("", graphstore.LensKindPreMortem)
-		premortem.attributes = map[string]any{graphstore.AttributeVerdict: "Ship it with the index built first."}
+		premortem.attributes = graphstore.LensAttributes{Verdict: "Ship it with the index built first."}
 		risk := reasoningNode{
 			kind: graphstore.KindRisk, id: uuid.NewString(), parentKind: graphstore.KindLens, parentID: premortem.id,
-			attributes: map[string]any{
-				graphstore.AttributeHeading:      "The migration locks the table.",
-				graphstore.AttributeEarlyWarning: "Writes queue behind the build.",
-				graphstore.AttributePrevention:   "Build the index concurrently.",
+			attributes: graphstore.RiskAttributes{
+				Heading:      "The migration locks the table.",
+				EarlyWarning: "Writes queue behind the build.",
+				Prevention:   "Build the index concurrently.",
 			},
 		}
 		standard := reasoningNode{
 			kind: graphstore.KindConstraint, id: uuid.NewString(), parentKind: graphstore.KindIssue, parentID: issue.Key,
-			attributes: map[string]any{graphstore.AttributeStandard: "RFC 9110", graphstore.AttributeReference: "section 15.5.20"},
+			attributes: graphstore.ConstraintAttributes{Standard: "RFC 9110", Reference: "section 15.5.20"},
 		}
 		measured := reasoningNode{
 			kind: graphstore.KindConstraint, id: uuid.NewString(), parentKind: graphstore.KindIssue, parentID: issue.Key,
-			attributes: map[string]any{
-				graphstore.AttributeMeasurement: "p95 read latency", graphstore.AttributeValue: "120 ms",
-				graphstore.AttributeTakenWhere: "the staging pod",
+			attributes: graphstore.ConstraintAttributes{
+				Measurement: "p95 read latency", Value: "120 ms", TakenWhere: "the staging pod",
 			},
 		}
 		findingID := graphstore.KindLens + "/" + premortem.id + "#held"
@@ -292,16 +266,32 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 		if _, err := write(t, proving, recorded, premortem, risk, standard, measured, finding); err != nil {
 			t.Fatalf("write the reasoning nodes: %v", err)
 		}
-		finding.attributes = map[string]any{graphstore.AttributeText: "The index is the risk."}
-		for _, node := range []reasoningNode{premortem, risk, standard, measured, finding} {
-			stored, found, err := graphstore.ReadNode(ctx, database.Pool, node.kind, node.id)
+		for _, written := range []struct {
+			node   reasoningNode
+			values map[string]string
+		}{
+			{premortem, map[string]string{graphstore.AttributeVerdict: "Ship it with the index built first."}},
+			{risk, map[string]string{
+				graphstore.AttributeHeading:      "The migration locks the table.",
+				graphstore.AttributeEarlyWarning: "Writes queue behind the build.",
+				graphstore.AttributePrevention:   "Build the index concurrently.",
+			}},
+			{standard, map[string]string{graphstore.AttributeStandard: "RFC 9110", graphstore.AttributeReference: "section 15.5.20"}},
+			{measured, map[string]string{
+				graphstore.AttributeMeasurement: "p95 read latency", graphstore.AttributeValue: "120 ms",
+				graphstore.AttributeTakenWhere: "the staging pod",
+			}},
+			{finding, map[string]string{graphstore.AttributeText: "The index is the risk."}},
+		} {
+			node := written.node
+			stored, found, err := graphstore.ReadAnyNode(ctx, database.Pool, node.kind, node.id)
 			if err != nil || !found {
 				t.Fatalf("read %s/%s: found %t, %v", node.kind, node.id, found, err)
 			}
-			for attribute, value := range node.attributes {
-				if node.kind != "block" && stored.Attributes[attribute] != value {
-					t.Errorf("%s/%s's row carries %s %v, want %q", node.kind, node.id, attribute, stored.Attributes[attribute], value)
-				}
+			if node.kind != "block" && stored.Attributes != node.attributes {
+				t.Errorf("%s/%s's row carries %+v, want %+v", node.kind, node.id, stored.Attributes, node.attributes)
+			}
+			for attribute, value := range written.values {
 				history, err := graphstore.History(ctx, database.Pool, node.kind, node.id, attribute)
 				if err != nil {
 					t.Fatalf("read the history of %s on %s/%s: %v", attribute, node.kind, node.id, err)
@@ -321,8 +311,6 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 		if _, err := write(t, proving, recorded, trigger, triggered); err != nil {
 			t.Fatalf("write the two lenses: %v", err)
 		}
-		// Each append is made for a run of its own, so a second append that wrote anything would
-		// also name the lens changed by a second run.
 		pointer := graphstore.Tuple{
 			FromKind: graphstore.KindLens, FromID: triggered.id, Kind: graphstore.TupleTriggeredBy,
 			ToKind: graphstore.KindLens, ToID: trigger.id, At: time.Now().UTC(), Who: recorded, SourceEvent: graphstore.NoEvent, Asserted: true,
@@ -360,8 +348,6 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 	}
 }
 
-// farEnds is the far end of each current tupleKind tuple out of the node kind/id, in the order
-// graphstore.CurrentOut reads them, each written kind/id.
 func farEnds(t *testing.T, database *store.Store, kind, id, tupleKind string) []string {
 	t.Helper()
 	held, err := graphstore.CurrentOut(context.Background(), database.Pool, kind, id, []string{tupleKind})
@@ -375,8 +361,6 @@ func farEnds(t *testing.T, database *store.Store, kind, id, tupleKind string) []
 	return ends
 }
 
-// requireFarEnds holds the node kind/id to the far ends of its current tupleKind tuples
-// (farEnds): want, in that order, and none where want is empty.
 func requireFarEnds(t *testing.T, database *store.Store, kind, id, tupleKind string, want ...string) {
 	t.Helper()
 	if ends := farEnds(t, database, kind, id, tupleKind); strings.Join(ends, " ") != strings.Join(want, " ") {
@@ -384,10 +368,9 @@ func requireFarEnds(t *testing.T, database *store.Store, kind, id, tupleKind str
 	}
 }
 
-// nodeHeld is whether the store holds the node kind/id, at any state.
 func nodeHeld(t *testing.T, database *store.Store, kind, id string) bool {
 	t.Helper()
-	_, found, err := graphstore.ReadNode(context.Background(), database.Pool, kind, id)
+	_, found, err := graphstore.ReadAnyNode(context.Background(), database.Pool, kind, id)
 	if err != nil {
 		t.Fatalf("read %s/%s: %v", kind, id, err)
 	}

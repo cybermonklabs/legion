@@ -12,21 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
-// TestALensReadOnAKindNoLensStandsOnAnswersWhatANodeNobodyHoldsAnswers holds the lens read to
-// P9 of the plan: a lens stands only on a node of the kinds under an
-// issue, so `on` naming a node of any other kind answers the 404 an address nobody holds answers,
-// whatever the store holds. The store holds alice's person node, a session, a role and its page,
-// each project-visible, which the read once answered 200 with no lens and so told any caller, the
-// shared bearer among them, whether that person, session or role exists (D12b). Each of them, a
-// login nobody holds, a session and a role nobody holds, and a lens nobody holds answer bob and
-// the shared bearer one 404 NOT_FOUND, byte for byte once the address is substituted, and the
-// issue itself still answers its lenses.
 func TestALensReadOnAKindNoLensStandsOnAnswersWhatANodeNobodyHoldsAnswers(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
 	ctx := context.Background()
-	// Alice's lens writes her person node (writeReasoningNodes, graphstore.AuthorFacts), which the
-	// agents' write then finds there.
 	rig.invoke(rig.spec, "trade-off", "alice", nil)
 	const session, role = "ses_lens_read_kinds_01", "lens-read-kinds"
 	page := graphstore.RolePageID(role)
@@ -35,7 +24,7 @@ func TestALensReadOnAKindNoLensStandsOnAnswersWhatANodeNobodyHoldsAnswers(t *tes
 		{graphstore.KindPerson, "alice"}, {graphstore.KindSession, session},
 		{graphstore.KindRole, role}, {graphstore.KindPage, page},
 	} {
-		node, found, err := graphstore.ReadNode(ctx, rig.database.Pool, held.kind, held.id)
+		node, found, err := graphstore.ReadAnyNode(ctx, rig.database.Pool, held.kind, held.id)
 		if err != nil || !found || node.Visibility != graphstore.VisibilityProject || node.State != graphstore.StateLive {
 			t.Fatalf("the store holds %s %s as %+v (found %t, %v), want a live project-visible node: the test's premise",
 				held.kind, held.id, node, found, err)

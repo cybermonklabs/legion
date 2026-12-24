@@ -1,0 +1,231 @@
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_inner", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+
+go_library(
+    name = "api",
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),  # keep
+    importpath = "github.com/sjawhar/legion/daemon/internal/api",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/appauth",
+        "//packages/daemon/internal/backoff",
+        "//packages/daemon/internal/blockers",
+        "//packages/daemon/internal/capabilities",
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/config",
+        "//packages/daemon/internal/controller",
+        "//packages/daemon/internal/core/jjrevset",
+        "//packages/daemon/internal/core/workflow",
+        "//packages/daemon/internal/corerun/workflowcore",
+        "//packages/daemon/internal/credential",
+        "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/dispatch/blockref",
+        "//packages/daemon/internal/experiment",
+        "//packages/daemon/internal/fault",
+        "//packages/daemon/internal/ghbranch",
+        "//packages/daemon/internal/ghconfig",
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/githubrest",
+        "//packages/daemon/internal/intake",
+        "//packages/daemon/internal/issuelock",
+        "//packages/daemon/internal/omplaunch",
+        "//packages/daemon/internal/pause",
+        "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/plan",
+        "//packages/daemon/internal/platform/pg",
+        "//packages/daemon/internal/record",
+        "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/reviewround",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/stateevent",
+        "//packages/daemon/internal/store",
+        "//packages/daemon/internal/store/storetext",
+        "//packages/daemon/internal/supervise",
+        "//packages/daemon/internal/treelifecycle",
+        "//packages/daemon/internal/treelock",
+        "//packages/daemon/internal/wait",
+        "//packages/envoy/commitid",
+        "//packages/envoy/consumernames",
+        "//packages/envoy/dispatchbody",
+        "//packages/envoy/githubrate",
+        "//packages/envoy/natsurl",
+        "//packages/envoy/steprecord",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "api_test",
+    size = "medium",
+    srcs = glob(["*_test.go"]),  # keep
+    data = glob(["testdata/**"]) + [
+        "//packages/contracts:files_fixtures_daemon_api_all",  # keep
+        "//packages/contracts:files_fixtures_daemon_api_any",  # keep
+        "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
+        "//packages/contracts:files_fixtures_hash_gate_all",  # keep
+        "//packages/contracts:files_testdata_entry_fixture_examples_any",  # keep
+        "//packages/contracts:src/legion-api.ts",  # keep
+        "//packages/daemon/cmd/legion:main.go",  # keep
+        "//packages/daemon/cmd/legion:main_test.go",  # keep
+        "//packages/daemon/internal/projection:project.go",  # keep
+        "//packages/daemon/internal/projection:project_test.go",  # keep
+        "//packages/daemon/internal/supervise:files_any_go_but_all_any_test_go",  # keep
+    ],
+    deadline = 300,  # keep
+    embed = [":api"],
+    services = ["postgres"],
+    shards = 12,  # keep
+    tags = [
+        "x86_64",
+    ],  # keep
+    tools = ["jj"],  # keep
+    deps = [
+        "//packages/daemon/internal/admit",
+        "//packages/daemon/internal/apifixture",
+        "//packages/daemon/internal/appauth",
+        "//packages/daemon/internal/blockers",
+        "//packages/daemon/internal/capabilities",
+        "//packages/daemon/internal/cipher",
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/clock/clocktest",
+        "//packages/daemon/internal/config",
+        "//packages/daemon/internal/core/daemon",
+        "//packages/daemon/internal/core/workflow",
+        "//packages/daemon/internal/corerun",
+        "//packages/daemon/internal/corerun/workflowcore",
+        "//packages/daemon/internal/credential",
+        "//packages/daemon/internal/dispatch",
+        "//packages/daemon/internal/dispatch/dispatchtest",
+        "//packages/daemon/internal/fixtureenv",
+        "//packages/daemon/internal/fixturegit",
+        "//packages/daemon/internal/ghbranch",
+        "//packages/daemon/internal/ghconfig",
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/githubrest",
+        "//packages/daemon/internal/githubtest",
+        "//packages/daemon/internal/intake",
+        "//packages/daemon/internal/issuelock",
+        "//packages/daemon/internal/pause",
+        "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/plan",
+        "//packages/daemon/internal/platform/pg",
+        "//packages/daemon/internal/pods",
+        "//packages/daemon/internal/projection",
+        "//packages/daemon/internal/prompts",
+        "//packages/daemon/internal/record",
+        "//packages/daemon/internal/record/recordtest",
+        "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/reviewround",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/runtime/fake",
+        "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/store",
+        "//packages/daemon/internal/stream",
+        "//packages/daemon/internal/supervise",
+        "//packages/daemon/internal/testgolden",
+        "//packages/daemon/internal/testlog",
+        "//packages/daemon/internal/testpg",
+        "//packages/daemon/internal/testpg/pgplan",
+        "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testrank",
+        "//packages/daemon/internal/testwait",
+        "//packages/daemon/internal/treelifecycle",
+        "//packages/daemon/internal/treelock",
+        "//packages/daemon/internal/wakepace",
+        "//packages/daemon/internal/workflow",
+        "//packages/daemon/internal/workflow/workflowtest",
+        "//packages/envoy/consumernames",
+        "//packages/envoy/dispatchbody",
+        "//packages/envoy/githubrate",
+        "//packages/envoy/steprecord",
+        "//packages/envoy/testcheckout",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+go_tagged_inner(
+    name = "rig_binary",
+    of = "api_test",
+    data = [],
+    standalone = True,
+    tag = "e2e",
+    visibility = ["//packages/daemon:__pkg__"],
+)
+
+# keep
+go_test_part(
+    name = "api_merge_order_test",
+    size = "small",
+    timeout = "short",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestEveryAnswerAtEveryContractIsTheShapeItsRecordDescribes",
+        ]),
+    ],
+    deadline = 60,
+    services = [],
+    tags = ["x86_64"],
+    tools = ["jj"],
+    x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": "{STABLE_DAEMON_CONTRACT_ORDER}"},
+)
+
+# keep
+exports_files(
+    [
+        "state_golden_test.go",
+    ],
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+    ],
+)
+
+# keep
+go_srcs(
+    name = "test_go_srcs",
+    testonly = True,
+    visibility = ["//packages/pi-legion:__pkg__"],
+    deps = [":api_test"],
+)
+
+_CLI_CONTRACT_IDS = [
+    src.split("_")[1]
+    for src in glob(
+        ["contract_*_*.go"],
+        exclude = ["*_test.go"],
+    )
+    if len(src.split("_")[1]) == 14 and src.split("_")[1].isdigit()
+]
+
+_CLI_CONTRACT_STAMP = "v1:" + ",".join(sorted(_CLI_CONTRACT_IDS))
+
+# keep
+go_binary(
+    name = "legion_release_fixture",
+    testonly = True,
+    embed = ["//packages/daemon/cmd/legion:legion_lib"],
+    visibility = ["//packages/daemon/cmd/legion:__pkg__"],
+    x_defs = {
+        "github.com/sjawhar/legion/daemon/internal/api.contractOrder": _CLI_CONTRACT_STAMP,
+        "main.release": "v9.9.9",
+        "main.revision": "0123456789abcdef0123456789abcdef01234567",
+    },
+)
+
+# keep
+go_binary(
+    name = "legion_invalid_contract_fixture",
+    testonly = True,
+    embed = ["//packages/daemon/cmd/legion:legion_lib"],
+    visibility = ["//packages/daemon/cmd/legion:__pkg__"],
+    x_defs = {
+        "github.com/sjawhar/legion/daemon/internal/api.contractOrder": "v1:" + ",".join(sorted(_CLI_CONTRACT_IDS) + ["20990101000000"]),
+    },
+)

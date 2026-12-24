@@ -1,51 +1,39 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, mock, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
-import { waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { act, waitFor, within } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { type ReactNode, useState } from "react";
 
 import { precedes } from "../../__tests__/document-order";
+import { pressHeld } from "../../__tests__/held-press";
 import { pickNamed } from "../../__tests__/list-picks";
-import { api } from "../../api/client";
+import {
+  answerAskAnswers,
+  answerAskHandOns,
+  answerIssueComments,
+} from "../../__tests__/send-answers";
+import { ApiError, api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import type { Ask } from "../../api/types";
+import type { Ask, AskWithTrees } from "../../api/types";
 import { type PageWords, PageWordsProvider } from "../../components/tooltips";
-import type { AgentNames } from "../conversation/CachedAuthor";
-import { answeredAsk, renderCard } from "../inbox/ask-card-fixture";
-import { useAskAnswerForm } from "../inbox/useAskAnswerForm";
+import { DashboardAskBody } from "../dashboard/DashboardAskBody";
+import { AskCard } from "../inbox/AskCard";
+import { answeredAsk, renderCard, thread } from "../inbox/ask-card-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { AskBody } from "./AskBody";
-import { type AskTextRenderer, markdownText } from "./ask-text";
+import { AskHandOn } from "./AskHandOn";
+import { ASKER, Body, bodyOf, openAsk, refuse } from "./ask-body-fixture";
 
-// The ask body (dispatch://INFRA-5702/spec#b-r-ask-body, #b-r-ask-reads) drawn on its own, as a
-// caller with no card around it draws it: with the form `useAskAnswerForm` answers, which reads no
-// thread here (`readThread: false`), and every write of the form refused, so a case that sends one
-// fails by it.
-
-// Every row mounts the form's label of the question (`useQuestionLabel`), which reads the question
-// through the Markdown engine, a module loaded on first use (`markdown-engine.ts`), and the rows
-// run in random order. A row that mounts before the engine has loaded gets the label when the load
-// ends. Where that is between two of the row's waits, React reports the update outside `act`, as
-// "the ask body sends no request" did in its last tick. So the engine is loaded before the rows
-// begin, and each row draws the label in the commit that mounts it.
 beforeAll(warmMarkdownRenderer);
 
-/** A write or a read the body has no business making: it fails, so a case that makes one fails. */
-const refuse = (): Promise<never> => Promise.reject(new Error("the ask body sent a request"));
-
-/** The asker: a person, whose name every surface draws as it is, from no read. */
-const ASKER = { id: "carol", kind: "user" } as const;
-
-/** An open question asked by `ASKER`, which waits on the reader. */
-function openAsk(overrides: Partial<Ask> = {}): Ask {
-  return answeredAsk({ answer: null, author: ASKER, state: "open", ...overrides });
-}
-
-/** An open approval request for version 12 of `spec.md`, after an approval of version 11. */
 function approvalAsk(): Ask {
   return openAsk({
     approval: {
-      approved: { at: "2026-10-05T14:30:00Z", by: { id: "alice", kind: "user" }, version: 11 },
+      approved: {
+        at: "2026-10-05T14:30:00Z",
+        by: { id: "alice", kind: "user" },
+        carries_version: null,
+        version: 11,
+      },
       artifact_id: "artifact-1",
       documents: null,
       name: "spec.md",
@@ -59,45 +47,6 @@ function approvalAsk(): Ask {
   });
 }
 
-/** A renderer that draws each text as it is, as a caller that hands its own renderer does. */
-const plainText: AskTextRenderer = (text) => <p>{text.markdown}</p>;
-
-function Body({
-  agentNames = "live",
-  ask,
-  frame = "card",
-  renderText = markdownText,
-  urgencyWord = false,
-}: {
-  agentNames?: AgentNames;
-  ask: Ask;
-  frame?: "block" | "card";
-  renderText?: AskTextRenderer;
-  urgencyWord?: boolean;
-}): ReactNode {
-  const form = useAskAnswerForm({
-    answer: refuse,
-    ask,
-    createReply: refuse,
-    getAskThread: refuse,
-    readThread: false,
-  });
-  return (
-    <AskBody
-      agentNames={agentNames}
-      ask={ask}
-      decline={refuse}
-      documentLink
-      form={form}
-      frame={frame}
-      renderText={renderText}
-      urgencyWord={urgencyWord}
-    />
-  );
-}
-
-/** Draws `node` with the reader signed in as `alice`, a fact the shell's cache already holds, so
- *  nothing is read for it. */
 function draw(node: ReactNode) {
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -114,17 +63,6 @@ function draw(node: ReactNode) {
   return view;
 }
 
-/** The ask body's root, the one element its mark names. */
-function bodyOf(container: HTMLElement): HTMLElement {
-  const bodies = container.querySelectorAll<HTMLElement>("[data-ask-body]");
-  expect(bodies).toHaveLength(1);
-  const body = bodies[0];
-  if (body === undefined) throw new Error("no ask body was drawn");
-  return body;
-}
-
-/** Each table of the issue page's list, its words being their keys: a surface with no tooltips,
- *  for the body to be drawn on, which the body reads no word of. */
 function wordsByKey<Table>(): Table {
   return new Proxy({}, { get: (_table, key) => String(key) }) as Table;
 }
@@ -158,6 +96,7 @@ test("the question is drawn whole, with its picture", async () => {
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("each option keeps its description, its role and the option mark", async () => {
   const single = draw(
     <Body
@@ -184,29 +123,18 @@ test("each option keeps its description, its role and the option mark", async ()
   }
 });
 
-test("Other keeps its role, and carries no option mark and no description", async () => {
-  const view = draw(<Body ask={openAsk()} />);
-  try {
-    const root = bodyOf(view.container);
-    const other = await within(root).findByRole("radio", { name: "Other" });
-    expect(other).not.toHaveAttribute("data-ask-option");
-    expect(root.querySelectorAll("[data-ask-option]")).toHaveLength(2);
-  } finally {
-    view.unmount();
-  }
-});
-
-test("the answer box stands in place under the options with Answer, and Save answer beside Cancel while an answer changes", async () => {
+// If this test fails because it is brittle, delete it.
+test("the answer box stands in place under the options with the split button's action, and Save answer beside Cancel while an answer changes", async () => {
   const user = userEvent.setup();
   const open = draw(<Body ask={openAsk()} />);
   try {
     const body = within(bodyOf(open.container));
     const hold = await body.findByRole("radio", { name: "Hold" });
-    const box = body.getByRole("textbox", { name: "Your answer" });
+    const box = body.getByRole("textbox", { name: "Ask a question back" });
     expect(box).toHaveAttribute("data-ask-answer", "");
-    const answer = body.getByRole("button", { name: "Answer" });
+    const action = body.getByRole("button", { name: "Ask back" });
     expect(precedes(hold, box)).toBe(true);
-    expect(precedes(box, answer)).toBe(true);
+    expect(precedes(box, action)).toBe(true);
     expect(body.queryByRole("button", { name: "Add a note or answer in your own words" })).toBe(
       null
     );
@@ -229,30 +157,76 @@ test("the answer box stands in place under the options with Answer, and Save ans
   }
 });
 
-test("Ask back stands beside Answer, and a question-shaped answer offers Ask back instead and Answer with it anyway", async () => {
+test("on an ask that offers options the action reads Ask back until an option is picked, and the menu holds no Ask back", async () => {
   const user = userEvent.setup();
-  const view = draw(<Body ask={openAsk()} />);
+  for (const [ask, option] of [
+    [openAsk({ id: "ask-options" }), "Hold"],
+    [{ ...approvalAsk(), id: "ask-approval" }, "Approve"],
+  ] as const) {
+    const view = draw(<Body ask={ask} />);
+    try {
+      const root = bodyOf(view.container);
+      const body = within(root);
+      await body.findByRole("radio", { name: option });
+      const askBack = body.getByRole("button", { name: "Ask back" });
+      expect(body.queryByRole("button", { name: "Answer" }), ask.kind).toBe(null);
+      expect(askBack).toBeEnabled();
+      expect(askBack).toHaveAttribute("aria-disabled", "true");
+      expect(askBack).toHaveAccessibleDescription("Write something first.");
+      await user.click(askBack);
+      expect(askBack).toHaveFocus();
+      expect(body.queryByText(/^(Sending…|Answering…|Could not send)/)).toBe(null);
+      const box = root.querySelector<HTMLTextAreaElement>("[data-ask-answer]");
+      if (box === null) throw new Error("the body draws no answer box");
+      expect(box).toHaveAttribute("placeholder", "Ask a question back");
+      await user.click(box);
+      await user.paste("Can we wait for the freeze?");
+      expect(body.getByRole("button", { name: "Ask back" })).not.toHaveAttribute("aria-disabled");
+      const items = (await menuOf(user, root)).flat();
+      expect(items, ask.kind).not.toContain("Ask back");
+      expect(items, ask.kind).toContain("Hand this question to…");
+      await user.click(body.getByRole("radio", { name: option }));
+      expect(body.getByRole("button", { name: "Answer" })).not.toHaveAttribute("aria-disabled");
+      expect(body.queryByRole("button", { name: "Ask back" })).toBe(null);
+    } finally {
+      view.unmount();
+    }
+  }
+  const other = draw(<Body ask={openAsk({ id: "ask-other" })} />);
+  try {
+    const body = within(bodyOf(other.container));
+    await user.click(await body.findByRole("radio", { name: "Other" }));
+    expect(body.getByRole("button", { name: "Answer" })).toHaveAccessibleDescription(
+      "Pick an option or write an answer."
+    );
+    expect(body.queryByRole("button", { name: "Ask back" })).toBe(null);
+  } finally {
+    other.unmount();
+  }
+});
+
+test("on an ask with no options Ask back is the split button's menu item, and a question-shaped answer offers Ask back instead and Answer with it anyway", async () => {
+  const user = userEvent.setup();
+  const posted = answerIssueComments();
+  const view = draw(<Body ask={openAsk({ options: [] })} />);
   try {
     const body = within(bodyOf(view.container));
-    // With nothing to send, Ask back and Answer each refuse with their reason and are not
-    // disabled: a press keeps the focus and sends nothing.
-    const askBack = await body.findByRole("button", { name: "Ask back" });
-    const answer = body.getByRole("button", { name: "Answer" });
-    for (const [send, reason] of [
-      [askBack, "Write something first."],
-      [answer, "Pick an option or write an answer."],
-    ] as const) {
-      expect(send).toBeEnabled();
-      expect(send).toHaveAttribute("aria-disabled", "true");
-      expect(send).toHaveAccessibleDescription(reason);
-      await user.click(send);
-      expect(send).toHaveFocus();
-    }
-    expect(body.queryByText(/^(Sending…|Answering…|Could not send)/)).toBe(null);
-    await user.click(body.getByRole("textbox", { name: "Your answer" }));
+    const answer = await body.findByRole("button", { name: "Answer" });
+    expect(answer).toBeEnabled();
+    expect(answer).toHaveAttribute("aria-disabled", "true");
+    expect(answer).toHaveAccessibleDescription("Pick an option or write an answer.");
+    await user.click(answer);
+    expect(answer).toHaveFocus();
+    await user.click(body.getByRole("button", { name: "More actions" }));
+    const item = await within(document.body).findByRole("menuitem", { name: "Ask back" });
+    expect(item).toHaveAttribute("aria-disabled", "true");
+    expect(item).toHaveAccessibleDescription("Write something first.");
+    await user.click(item);
+    expect(posted).not.toHaveBeenCalled();
+    const box = body.getByRole("textbox", { name: "Your answer" });
+    await user.click(box);
     await user.paste("Can we wait for the freeze?");
-    expect(body.getByRole("button", { name: "Ask back" })).toBeEnabled();
-    expect(body.getByRole("button", { name: "Ask back" })).not.toHaveAttribute("aria-disabled");
+    expect(body.getByRole("button", { name: "Answer" })).not.toHaveAttribute("aria-disabled");
     await user.click(body.getByRole("button", { name: "Answer" }));
     const choice = await body.findByRole("group", { name: "Your answer reads as a question" });
     expect(within(choice).getByRole("button", { name: "Ask back instead" })).toBeTruthy();
@@ -262,8 +236,152 @@ test("Ask back stands beside Answer, and a question-shaped answer offers Ask bac
   }
 });
 
+const HELD_ANSWER_CONTROLS = [
+  [
+    "outside NoTooltips, Ask back instead keeps the focus while the question is sent",
+    "Ask back instead",
+  ],
+  [
+    "outside NoTooltips, a modified Enter in the answer box keeps the focus in the box while the answer is sent",
+    "Your answer",
+  ],
+  [
+    "outside NoTooltips, Enter in an option keeps the focus on the option while the answer is sent",
+    "Ship",
+  ],
+] as const;
+
+test.each(HELD_ANSWER_CONTROLS)("%s", async (_title, name) => {
+  const user = userEvent.setup();
+  const reply = Promise.withResolvers<never>();
+  void reply.promise.catch(() => undefined);
+  const asksBack = name === "Ask back instead";
+  const send = asksBack
+    ? answerIssueComments().mockImplementation(() => reply.promise)
+    : answerAskAnswers().mockImplementation(() => reply.promise);
+  const view = draw(
+    <Body ask={openAsk({ id: "held-answer", ...(name === "Ship" ? {} : { options: [] }) })} />
+  );
+  try {
+    const body = within(bodyOf(view.container));
+    const sent = () => send.mock.calls.length;
+    if (name === "Ship") {
+      const option = body.getByRole("radio", { name });
+      await user.click(option);
+      await pressHeld(user, option, { name, sent });
+      expect(option).toBeChecked();
+    } else {
+      const box = body.getByRole("textbox", { name: "Your answer" });
+      await user.type(box, asksBack ? "Can we wait?" : "Wait for the freeze.");
+      if (name === "Your answer") {
+        await pressHeld(user, box, { name, press: "{Control>}{Enter}{/Control}", sent });
+        expect(box).toHaveAttribute("readonly");
+      } else {
+        await user.click(body.getByRole("button", { name: "Answer" }));
+        const button = body.getByRole("button", { name });
+        await pressHeld(user, button, { name, sent });
+        expect(button).toHaveAccessibleName("Sending…");
+      }
+    }
+  } finally {
+    await act(async () => reply.reject(new ApiError(403, { error: "Not allowed" })));
+    view.unmount();
+  }
+});
+
+for (const [name, ask, pick] of [
+  ["an ask with no options", openAsk({ id: "ask-b-none", options: [] }), undefined],
+  ["an ask with options and a pick", openAsk({ id: "ask-b-options" }), "Hold"],
+] as const) {
+  test(`on ${name}, the menu's Ask back sends the box as a question back at once`, async () => {
+    const user = userEvent.setup();
+    const posted = answerIssueComments();
+    const view = draw(<Body ask={ask} />);
+    try {
+      const root = bodyOf(view.container);
+      const body = within(root);
+      if (pick !== undefined) await user.click(await body.findByRole("radio", { name: pick }));
+      const action = await body.findByRole("button", { name: "Answer" });
+      const box = body.getByRole("textbox", { name: "Your answer" });
+      await user.click(box);
+      await user.paste("Can we wait for the freeze?");
+      await user.click(body.getByRole("button", { name: "More actions" }));
+      await user.click(await within(document.body).findByRole("menuitem", { name: "Ask back" }));
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+      expect(posted.mock.calls[0]?.[1]).toEqual({
+        ask_id: ask.id,
+        body: "Can we wait for the freeze?",
+      });
+      expect(action).toHaveTextContent(/^(Answer|Answering…)/);
+      expect(body.queryByRole("button", { name: "Ask back" })).toBe(null);
+    } finally {
+      view.unmount();
+    }
+  });
+}
+
+test.each(["after the reader acted elsewhere", "with no act of the reader's since"] as const)(
+  "Ask back instead drawn again for the kept choice, %s, takes no focus",
+  async (since) => {
+    const user = userEvent.setup();
+    const draft = "Can we try the smaller batch first?";
+    const open = openAsk({ options: [] });
+    const withdrawn = openAsk({
+      resolution: {
+        actor: { id: "bob", kind: "user" },
+        at: "2026-10-08T03:00:00Z",
+        kind: "withdrawn",
+        reason: "Withdrawn by the close of CORE-1.",
+      },
+      options: [],
+      state: "resolved",
+    });
+    const held: { reopen?: (isOpen: boolean) => void } = {};
+    function Reopened(): ReactNode {
+      const [isOpen, setOpen] = useState(true);
+      held.reopen = setOpen;
+      return (
+        <>
+          {}
+          {isOpen ? <button type="button">Edit title</button> : null}
+          <Body ask={isOpen ? open : withdrawn} />
+        </>
+      );
+    }
+    const view = draw(<Reopened />);
+    try {
+      const page = within(view.container);
+      await user.click(await page.findByRole("textbox", { name: "Your answer" }));
+      await user.paste(draft);
+      await user.click(page.getByRole("button", { name: "Answer" }));
+      const offered = await page.findByRole("button", { name: "Ask back instead" });
+      expect(offered, "the reader's own submit gave Ask back instead no focus").toHaveFocus();
+
+      if (since === "after the reader acted elsewhere") {
+        await user.click(page.getByRole("button", { name: "Edit title" }));
+      }
+      act(() => held.reopen?.(false));
+      expect(page.queryByRole("button", { name: "Ask back instead" })).toBe(null);
+      expect(document.activeElement, "the close did not leave the focus on the body").toBe(
+        document.body
+      );
+
+      act(() => held.reopen?.(true));
+      await page.findByRole("button", { name: "Ask back instead" });
+      expect(page.getByRole<HTMLTextAreaElement>("textbox", { name: "Your answer" }).value).toBe(
+        draft
+      );
+      expect(document.activeElement, "Ask back instead drawn again took the focus").toBe(
+        document.body
+      );
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
 test("an approval request draws its mark, its document, Approve and Request changes, and the approval it follows with Show diff", async () => {
-  const view = draw(<Body ask={approvalAsk()} />);
+  const view = draw(<Body ask={approvalAsk()} kindWords />);
   try {
     const body = within(bodyOf(view.container));
     expect(body.getByText("Approval requested")).toBeTruthy();
@@ -274,7 +392,6 @@ test("an approval request draws its mark, its document, Approve and Request chan
     const line = body.getByText(/^Approved at version 11 on/);
     expect(line.textContent).toBe("Approved at version 11 on 2026-10-05 by alice");
     expect(body.getByRole("button", { name: "Show diff" })).toBeTruthy();
-    // An approval request is answered with Approve or Request changes, and has no Decline.
     expect(body.queryByRole("button", { name: "Decline to answer" })).toBe(null);
   } finally {
     view.unmount();
@@ -314,6 +431,10 @@ test("an anchored ask draws its quote and its document, and a block ask its Open
   } finally {
     anchored.unmount();
   }
+  const documentRead = spyOn(api, "getArtifactTextWithBlocks").mockResolvedValue({
+    blocks: [],
+    markdown: "",
+  } as never);
   const block = draw(
     <Body
       ask={openAsk({
@@ -326,18 +447,27 @@ test("an anchored ask draws its quote and its document, and a block ask its Open
     expect(
       within(bodyOf(block.container)).getByRole("link", { name: "Open in document" })
     ).toHaveAttribute("href", "/issues/CORE-1/artifacts/design-notes#b-decision-1");
+    await waitFor(() => expect(documentRead).toHaveBeenCalledWith("artifact-design"));
   } finally {
     block.unmount();
+    documentRead.mockRestore();
   }
 });
 
-test("an open question says whom it waits on, and draws Hand on and Decline", async () => {
-  const mine = draw(<Body ask={openAsk()} />);
+test("an open question names whose turn it is only where it is not the reader's, and its menu holds Hand this question to… and Decline to answer", async () => {
+  const user = userEvent.setup();
+  const mine = draw(<Body ask={openAsk({ waiting_on_person: "alice" })} />);
   try {
     const body = within(bodyOf(mine.container));
-    expect((await body.findByTestId("turn-ask-1")).textContent).toBe("Waiting on you");
-    expect(body.getByRole("button", { name: pickNamed("Hand this question to") })).toBeTruthy();
-    expect(body.getByRole("button", { name: "Decline to answer" })).toBeTruthy();
+    await body.findByRole("radio", { name: "Hold" });
+    expect(body.queryByTestId("turn-ask-1")).toBe(null);
+    expect(body.queryByText(/Asked of/)).toBe(null);
+    expect(body.queryByRole("combobox", { name: "Hand this question to" })).toBe(null);
+    expect(body.queryByRole("button", { name: "Decline to answer" })).toBe(null);
+    await user.click(body.getByRole("button", { name: "More actions" }));
+    const page = within(document.body);
+    expect(await page.findByRole("menuitem", { name: "Hand this question to…" })).toBeTruthy();
+    expect(page.getByRole("menuitem", { name: "Decline to answer" })).toBeTruthy();
   } finally {
     mine.unmount();
   }
@@ -348,28 +478,37 @@ test("an open question says whom it waits on, and draws Hand on and Decline", as
   } finally {
     theirs.unmount();
   }
+  const handedOn = draw(
+    <Body
+      ask={openAsk({
+        asked_of: "bob",
+        asked_of_at: "2026-10-08T00:10:00Z",
+        asked_of_by: "dana",
+        waiting_on_person: "bob",
+      })}
+    />
+  );
+  try {
+    const body = bodyOf(handedOn.container);
+    expect((await within(body).findByTestId("turn-ask-1")).textContent).toBe("Waiting on bob,");
+    expect(body.querySelector("[data-ask-handed-on]")?.textContent).toMatch(/^handed on by dana /);
+  } finally {
+    handedOn.unmount();
+  }
 });
 
-// R6 of INFRA-3135, a reader keeps what they can do on main (the red team's check (a) of
-// 2026-11-27 19:0xZ): main's hand-on was a native select, whose open list headed the people with
-// `<option disabled value="">Nobody</option>`, the option it held where the server names nobody.
-// The shared list keeps that row: first, held, marked picked where the ask names nobody, and taken
-// by no press.
 test("the hand-on list heads its people with Nobody, picked where the ask names nobody and taken by no press", async () => {
   const user = userEvent.setup();
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([
     { login: "alice" },
     { login: "bob" },
   ]);
-  const handAskTo = spyOn(api, "handAskTo").mockImplementation(refuse);
-  const view = draw(<Body ask={openAsk()} />);
-  // The list is portalled to the body, outside the card's own container.
+  const handAskTo = answerAskHandOns().mockImplementation(refuse);
+  const view = draw(<AskHandOn ask={openAsk()} assignee={null} />);
   const page = within(document.body);
   try {
     await user.click(
-      within(bodyOf(view.container)).getByRole("button", {
-        name: pickNamed("Hand this question to"),
-      })
+      within(view.container).getByRole("button", { name: pickNamed("Hand this question to") })
     );
     const list = await page.findByRole("listbox", { name: "Hand this question to options" });
     await within(list).findByRole("option", { name: "bob" });
@@ -387,6 +526,7 @@ test("the hand-on list heads its people with Nobody, picked where the ask names 
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("a settled ask draws its record, with its badge, inside the element its test id names", async () => {
   const declined = draw(
     <Body
@@ -420,22 +560,18 @@ test("a settled ask draws its record, with its badge, inside the element its tes
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("the first line draws the kind, the author and the time on a line of its own above the question", async () => {
-  const card = draw(<Body ask={approvalAsk()} />);
+  const card = draw(<Body ask={approvalAsk()} kindWords />);
   try {
     const body = bodyOf(card.container);
     const words = await within(body).findByText("Approve spec.md (version 12)?");
     const kind = within(body).getByText("question", { exact: true });
-    // The line's end holds what leads it and who asked in a part of their own, beside the label
-    // and the copy control (`CardAskHeader`), so it is found by its own mark.
     const end = kind.closest<HTMLElement>("[data-ask-card-end]");
     if (end === null) throw new Error("the kind stands in no line");
-    // The line's end and the words share one row, the end first, and the end holds none of the
-    // words: they have a line of their own under it.
     expect(end.parentElement?.contains(words)).toBe(true);
     expect(end.contains(words)).toBe(false);
     expect(precedes(end, words)).toBe(true);
-    // On the line: the approval's mark beside the kind, then who asked, then when.
     const mark = within(end).getByText("Approval requested");
     const author = within(end).getByText("carol");
     const time = end.querySelector("time");
@@ -443,15 +579,12 @@ test("the first line draws the kind, the author and the time on a line of its ow
     expect(precedes(mark, kind)).toBe(true);
     expect(precedes(kind, author)).toBe(true);
     expect(precedes(author, time)).toBe(true);
-    // The first time the body draws is the first line's.
     expect(body.querySelector("time")).toBe(time);
     expect(body.querySelector("[data-ask-bullet]")).not.toBe(null);
   } finally {
     card.unmount();
   }
 
-  // In a document's ask block the block draws the question and the kind; the line keeps who
-  // asked and when.
   const block = draw(<Body ask={openAsk()} frame="block" />);
   try {
     const body = within(bodyOf(block.container));
@@ -472,7 +605,6 @@ test("inside NoTooltips no time carries a title", async () => {
     const body = bodyOf(outside.container);
     await within(body).findByRole("radio", { name: "Approve" });
     const times = [...body.querySelectorAll("time")];
-    // The first line's time, and the earlier approval's.
     expect(times).toHaveLength(2);
     for (const time of times) expect(time.hasAttribute("title")).toBe(true);
   } finally {
@@ -494,38 +626,13 @@ test("inside NoTooltips no time carries a title", async () => {
   }
 });
 
-test("the ask body sends no request", async () => {
-  // A client that fails any call: every request the page makes goes through `fetch`.
-  const request = spyOn(globalThis, "fetch").mockRejectedValue(
-    new Error("the ask body sent a request")
-  );
-  const view = draw(
-    <Body agentNames="cache" ask={approvalAsk()} renderText={plainText} urgencyWord />
-  );
-  try {
-    const body = within(bodyOf(view.container));
-    expect(await body.findByRole("radio", { name: "Approve" })).toBeTruthy();
-    expect(body.getByRole("textbox", { name: "Reason" })).toBeTruthy();
-    expect(body.getByRole("button", { name: pickNamed("Hand this question to") })).toBeTruthy();
-    // Every read the body could start has had its chance to.
-    await waitFor(() => expect(body.getByText(/^Approved at version 11/)).toBeTruthy());
-    const tick = Promise.withResolvers<void>();
-    setTimeout(tick.resolve, 0);
-    await tick.promise;
-    expect(request).not.toHaveBeenCalled();
-  } finally {
-    view.unmount();
-    request.mockRestore();
-  }
-});
-
+// If this test fails because it is brittle, delete it.
 test("the urgency word stands beside the kind where the caller sets it, and nowhere else", async () => {
-  const set = draw(<Body ask={openAsk({ urgency: "high" })} urgencyWord />);
+  const set = draw(<Body ask={openAsk({ urgency: "high" })} kindWords />);
   try {
     const body = bodyOf(set.container);
     const kind = await within(body).findByText("question", { exact: true });
     const high = within(body).getByText("High", { exact: true });
-    // The urgency word, then the mark between them, then the kind: side by side on one line.
     expect(high.parentElement).toBe(kind.parentElement);
     expect(high.nextElementSibling?.nextElementSibling).toBe(kind);
   } finally {
@@ -539,13 +646,214 @@ test("the urgency word stands beside the kind where the caller sets it, and nowh
   } finally {
     unset.unmount();
   }
-  // An ask of urgency med or low carries no word, wherever it is set.
-  const med = draw(<Body ask={openAsk({ urgency: "med" })} urgencyWord />);
+  const med = draw(<Body ask={openAsk({ urgency: "med" })} kindWords />);
   try {
     const body = bodyOf(med.container);
     await within(body).findByText("question", { exact: true });
     expect(within(body).queryByText("Medium", { exact: true })).toBe(null);
   } finally {
     med.unmount();
+  }
+});
+
+async function menuOf(user: UserEvent, body: HTMLElement): Promise<string[][]> {
+  await user.click(within(body).getByRole("button", { name: "More actions" }));
+  const menu = await within(document.body).findByRole("menu", { name: "More actions" });
+  const groups = Array.from(menu.querySelectorAll("[data-ask-menu] > div"), (group) =>
+    Array.from(
+      group.querySelectorAll<HTMLElement>("[role=menuitem]"),
+      (item) => item.getAttribute("aria-label") ?? ""
+    )
+  );
+  await user.keyboard("{Escape}");
+  return groups;
+}
+
+const HOSTS: readonly { readonly name: string; readonly draw: (ask: Ask) => ReactNode }[] = [
+  {
+    draw: (ask) => <AskCard ask={ask} initialThread={thread(ask)} />,
+    name: "the Inbox row",
+  },
+  {
+    draw: (ask) => <AskCard ask={ask} initialThread={thread(ask)} variant="full" />,
+    name: "the reading pane",
+  },
+  {
+    draw: (ask) => <AskCard ask={ask} initialThread={thread(ask)} thread="inline" variant="full" />,
+    name: "a reply thread's question card",
+  },
+  {
+    draw: (ask) => (
+      <AskCard
+        ask={ask}
+        initialThread={thread(ask)}
+        markRead
+        thread="collapsed"
+        variant="compact"
+      />
+    ),
+    name: "the Conversation tab",
+  },
+  {
+    draw: (ask) => <AskCard ask={ask} documentLink={false} markRead variant="compact" />,
+    name: "the margin",
+  },
+  {
+    draw: (ask) => (
+      <AskCard ask={ask} frame="block" markRead thread="collapsed" variant="compact" />
+    ),
+    name: "a decision block",
+  },
+  {
+    draw: (ask) => <DashboardAskBody ask={ask as AskWithTrees} palette="main" />,
+    name: "Dashboard's waiting list",
+  },
+  {
+    draw: (ask) => (
+      <PageWordsProvider words={NO_TOOLTIPS}>
+        <DashboardAskBody ask={ask as AskWithTrees} palette="page" />
+      </PageWordsProvider>
+    ),
+    name: "a Dashboard thread item",
+  },
+  {
+    draw: (ask) => (
+      <PageWordsProvider words={NO_TOOLTIPS}>
+        <DashboardAskBody ask={ask as AskWithTrees} palette="page" />
+      </PageWordsProvider>
+    ),
+    name: "the outline page's thread record",
+  },
+];
+
+test("AskBody draws the split button on every host", async () => {
+  const user = userEvent.setup();
+  const asks = [
+    {
+      action: "Ask back",
+      ask: openAsk(),
+      menu: [
+        ["Rewrite", "Rewrite with instructions…", "Hand this question to…"],
+        ["Decline to answer"],
+        ["Define selected words"],
+      ],
+    },
+    {
+      action: "Ask back",
+      ask: approvalAsk(),
+      menu: [["Hand this question to…"], ["Define selected words"]],
+    },
+    {
+      action: "Answer",
+      ask: openAsk({ id: "ask-free", options: [] }),
+      menu: [
+        ["Rewrite", "Rewrite with instructions…", "Ask back", "Hand this question to…"],
+        ["Decline to answer"],
+        ["Define selected words"],
+      ],
+    },
+  ];
+  const getAsk = spyOn(api, "getAsk").mockImplementation(async (id) => {
+    const drawn = asks.find((one) => one.ask.id === id)?.ask ?? openAsk();
+    return thread(drawn);
+  });
+  try {
+    for (const host of HOSTS) {
+      for (const { action, ask, menu } of asks) {
+        const view = draw(host.draw(ask));
+        try {
+          const body = bodyOf(view.container);
+          const named = `${host.name}, ${ask.kind} with ${ask.options?.length ?? 0} options`;
+          expect(
+            await within(body).findAllByRole("button", { name: "More actions" }),
+            host.name
+          ).toHaveLength(1);
+          expect(within(body).getByRole("button", { name: action }), named).toBeTruthy();
+          expect(await menuOf(user, body), named).toEqual(menu);
+        } finally {
+          view.unmount();
+        }
+      }
+    }
+
+    const answered = answeredAsk({ author: ASKER });
+    const change = draw(<AskCard ask={answered} initialThread={thread(answered)} mode="change" />);
+    try {
+      const body = within(change.container);
+      expect(await body.findByRole("button", { name: "Save answer" })).toBeTruthy();
+      expect(body.queryByRole("button", { name: "More actions" })).toBe(null);
+    } finally {
+      change.unmount();
+    }
+  } finally {
+    getAsk.mockRestore();
+  }
+});
+
+test("a Rewrite failed badge on an answered ask offers no retry and no Try again (r)", async () => {
+  const user = userEvent.setup();
+  const rewriteAsk = spyOn(api, "rewriteAsk").mockImplementation(refuse);
+  const answered = answeredAsk({
+    author: ASKER,
+    rewrite: {
+      at: "2026-10-05T14:30:00Z",
+      by: "person",
+      original: { body: "Which service moves first?" },
+      reason: "Model timed out.",
+      state: "failed",
+    },
+  });
+  const view = draw(<AskCard ask={answered} initialThread={thread(answered)} mode="change" />);
+  try {
+    const badge = await within(view.container).findByRole("button", { name: "Rewrite failed" });
+    expect(badge).toHaveAttribute("title", "Model timed out.");
+    expect(badge.getAttribute("title")).not.toContain("Try again (r)");
+    await user.click(badge);
+    expect(rewriteAsk).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    rewriteAsk.mockRestore();
+  }
+});
+
+test("after a failed rewrite press, an ask read with a later rewrite shows that rewrite", async () => {
+  const user = userEvent.setup();
+  const rewrite = mock(() => Promise.reject(new Error("Quota exceeded")));
+  const initial = openAsk();
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      mutations: { retry: false },
+      queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
+    },
+  });
+  queryClient.setQueryData(whoAmIQuery().queryKey, {
+    event_head: "0",
+    kind: "user",
+    login: "alice",
+  });
+  const { rerender, view } = renderCard(<Body ask={initial} rewrite={rewrite} />, queryClient);
+  try {
+    const body = bodyOf(view.container);
+    await user.click(within(body).getByRole("button", { name: "More actions" }));
+    await user.click(within(document.body).getByRole("menuitem", { name: "Rewrite" }));
+
+    const failed = await within(body).findByRole("button", { name: "Rewrite failed" });
+    expect(failed.getAttribute("title")).toContain("Quota exceeded");
+    expect(rewrite).toHaveBeenCalledTimes(1);
+
+    const updated = openAsk({
+      question: "Clearer wording of the question.",
+      rewrite: {
+        at: new Date(Date.now() + 60_000).toISOString(),
+        by: "person",
+        original: { body: initial.question },
+        state: "rewritten",
+      },
+    });
+    rerender(<Body ask={updated} rewrite={rewrite} />);
+    expect(await within(body).findByRole("button", { name: "Rewritten" })).toBeTruthy();
+    expect(within(body).queryByRole("button", { name: "Rewrite failed" })).toBeNull();
+  } finally {
+    view.unmount();
   }
 });

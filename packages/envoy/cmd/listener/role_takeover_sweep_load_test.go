@@ -1,8 +1,5 @@
 package main
 
-// The load the kept-role sweep's takeover passes put on the stream's leader: what one pass reads,
-// read off the wire, and how long a record's passes keep running.
-
 import (
 	"encoding/json"
 	"fmt"
@@ -21,22 +18,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// takeoverWire reads, off the wire, the JetStream API requests sent in a row's account: a connection
-// of the row's own subscribes every API subject, and each stored-message read's body says what it
-// reads. A mark a listener's connection publishes after a pass reaches the same channel after every
-// request that connection sent before it, so a count read up to the mark holds the pass's whole.
 type takeoverWire struct {
 	t        *testing.T
 	messages chan *natsgo.Msg
 	mark     string
 }
 
-// takeoverReads counts JetStream API requests seen between two marks. previous counts next
-// reads on agent subjects and records counts newest reads on takeover subjects. walks counts
-// next reads of all kept copies, walkBounds their newest reads, and readBacks the reads that
-// validate the walk's start. heads counts newest reads of each role's kept lane and cursor.
-// consumers and consumerLists count INFO and LIST separately. claims counts leader reads on
-// the role bucket, and all includes every JetStream API request, even from other connections.
 type takeoverReads struct {
 	previous, records, walks, walkBounds, readBacks int
 	consumers, consumerLists, claims, all           int
@@ -59,7 +46,6 @@ func watchTakeoverWire(t *testing.T, url string) *takeoverWire {
 	return wire
 }
 
-// count is what the wire carried since the last count, read up to a mark client publishes now.
 func (w *takeoverWire) count(client *bus.Client) takeoverReads {
 	w.t.Helper()
 	return w.countAfter(func() error {
@@ -70,8 +56,6 @@ func (w *takeoverWire) count(client *bus.Client) takeoverReads {
 	})
 }
 
-// countAfter is what the wire carried since the last count, read up to the mark that publishMark
-// publishes, on the connection whose requests the count is of.
 func (w *takeoverWire) countAfter(publishMark func() error) takeoverReads {
 	w.t.Helper()
 	if err := publishMark(); err != nil {
@@ -129,24 +113,9 @@ func (w *takeoverWire) countAfter(publishMark func() error) takeoverReads {
 	}
 }
 
-// burstRecords writes n takeover records as production's sweeps find them: each of a role
-// prefix-<i mod roles>, taken from a session of its own whose agent subject holds one message to
-// that session alone, claimed age before the rig's clock, with Next one past that message, as the
-// pass that read to the subject's end leaves it. With pastNext, each previous holder's subject also
-// holds a forward of a role message of the record's role at Next, which a pass copies. It returns
-// the roles.
-//
-// The writes are pipelined (natsgo.JetStreamContext.PublishAsync) on one connection, the rig's lane,
-// so the stream stores them in the order they are written: first each previous holder's message
-// and, with pastNext, the forward after it, then, once the stream has acknowledged those, each
-// record, whose Next is one past its message's sequence. Each write stores what the bus.Client call
-// that writes the same thing one acknowledgement at a time stores - the subject, the body and the
-// Nats-Msg-Id header, or none: the forward as lateForward's PublishStoredAs stores it
-// (lateForwardOf), and the record as WriteTakeoverRecord stores a record of a takeover subject, its
-// body the record's JSON.
 func (rig *crashRig) burstRecords(prefix string, n, roles int, age time.Duration, pastNext bool) []string {
 	rig.t.Helper()
-	js, err := rig.lane.JetStream()
+	js, err := rig.lane.JetStream(testnats.MaxWait(rig.t))
 	if err != nil {
 		rig.t.Fatalf("open JetStream: %v", err)
 	}
@@ -202,19 +171,12 @@ func (rig *crashRig) burstRecords(prefix string, n, roles int, age time.Duration
 	return names
 }
 
-// lateForwardOf is what lateForward stores on subject, a previous holder's own subject, for the role
-// message item: item under the forward mark, and the forward's message id.
 func lateForwardOf(subject string, item contracts.Envelope) (contracts.Envelope, string) {
 	forward := item
 	forward.DedupeKey = roleForwardDedupePrefix + item.DedupeKey
 	return forward, bus.ForwardMsgID(item.EventID, subject)
 }
 
-// burstAcks waits until the stream has answered every publish js made, with the test binary's
-// deadline as its only bound (testwait.Receive), and returns the acknowledgement of each of
-// futures, in order, failing the row on a publish the stream refused. js closes the channel it
-// waits on only once every future has its answer, so each one has its acknowledgement or its error
-// by then.
 func burstAcks(t *testing.T, js natsgo.JetStreamContext, what string, futures []natsgo.PubAckFuture) []*natsgo.PubAck {
 	t.Helper()
 	testwait.Receive(t, what, js.PublishAsyncComplete())
@@ -232,8 +194,6 @@ func burstAcks(t *testing.T, js natsgo.JetStreamContext, what string, futures []
 	return acks
 }
 
-// takeoverAPIErrors is the count of JetStream API errors server has answered, read from its
-// monitor's /jsz with the test binary's deadline as the read's only bound (testwait.Context).
 func takeoverAPIErrors(t *testing.T, server *testnats.Server) uint64 {
 	t.Helper()
 	monitor := server.MonitorURL()
@@ -266,20 +226,6 @@ func takeoverAPIErrors(t *testing.T, server *testnats.Server) uint64 {
 	return *status.API.Errors
 }
 
-// The sweep's burst: each pass of each shared listener read every takeover record's previous holder
-// past Next, for the record's whole life, and each such read of a subject holding nothing new is a
-// 404 the stream's leader answers and counts as an API error. 600 records whose copy window ended,
-// as most of production's had, are ended by the first sweep with no read of a previous holder's
-// subject past Next and no JetStream API error the server counts (takeoverAPIErrors); the sweep
-// after it reads each finished record once, and the third reads none: a pass reads no previous
-// holder of a finished record, and the client reads a finished record again only when its
-// subject's message count moves, which no age-limit removal does within the row
-// (bus.Client.TakeoverRecords). A control read of an absent subject first shows that the server
-// counts such a 404.
-//
-// The control is 600 records inside their copy window, each previous holder's subject holding a role
-// message past Next: the pass reads each subject - the forward, then the end - and copies every
-// message to its role's kept lane, so the wire reading sees a pass's reads when it makes them.
 func TestASweepPassReadsNoPreviousHolderOfARecordPastItsLife(t *testing.T) {
 	t.Parallel()
 	const records, roles = 600, 60
@@ -391,8 +337,6 @@ func TestAFirstExpiredSweepCopiesTheLastForwardWithoutReadingPastIt(t *testing.T
 		t.Run(row.name, func(t *testing.T) {
 			_, url := testnats.Start(t)
 			rig := newCrashRigOn(t, url)
-			// A forward resolved before the claim was stored at claim+50m. The first sweep runs
-			// at claim+61m, when the record expired but the copy is still eligible.
 			names := rig.burstRecords("delayed", 1, 1, 50*time.Minute, true)
 			role, previous := names[0], "ses_delayed_0"
 			original := rig.onlyRecord(role, previous)
@@ -417,7 +361,6 @@ func TestAFirstExpiredSweepCopiesTheLastForwardWithoutReadingPastIt(t *testing.T
 			if finished := rig.onlyRecord(role, previous); !finished.Finished || finished.Next <= original.Next {
 				t.Errorf("the record did not finish past the forward at %d: %+v", original.Next, finished)
 			}
-			// The sweep can run another takeover pass if the copy's pass leaves the record open.
 			if got := writes.Load(); got != 1 {
 				t.Errorf("the sweep wrote the record %d times, want one terminal write in the pass that copied", got)
 			}
@@ -449,7 +392,6 @@ func TestAnExpiredTakeoverFinishesWhenItsLastForwardDisappears(t *testing.T) {
 	setTakeoverFaults(t, cfg, takeoverFaultSet{
 		beforeCopy: func(r, p string, seq uint64) error {
 			if r == role && p == previous && seq == firstSeq {
-				// The pass already read the tail. Its next read now finds no message.
 				return js.DeleteMsg(bus.Stream, lastSeq, natsgo.Context(ctx))
 			}
 			return nil
@@ -472,18 +414,10 @@ func TestAnExpiredTakeoverFinishesWhenItsLastForwardDisappears(t *testing.T) {
 	}
 }
 
-// A takeover record's passes ran for 71 hours, the stream's age limit less one, and every pass of
-// every shared listener read its previous holder past Next all that time. A record ends now within
-// its life, one hour, and one sweep interval, while two listeners' sweeps keep running every
-// interval; no pass writes it after it ended. A forward that resolved the previous holder before the
-// claim and is stored inside the fence (roles.ForwardFenceAge) is still copied to the new holder,
-// which is what the record's hour is for.
 func TestATakeoverRecordEndsWithinItsLifeWhilePassesKeepRunning(t *testing.T) {
 	t.Parallel()
 	rig := newCrashRig(t)
 	const a, b, role = "ses_life_a", "ses_life_b", "life"
-	// bound is the record's life and one sweep interval; lateAt, when the row stores its late
-	// forward, is inside the fence after the claim and before the record's hour ends.
 	const bound, lateAt = time.Hour + roleWakeInterval, 50 * time.Minute
 	rig.gone(a)
 	rig.claim(rig.away, a, role)

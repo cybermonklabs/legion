@@ -1,0 +1,30 @@
+kind: Fixed
+body: |-
+  Reference excerpt reconciliation now checks the text it read against the document version it listed, before it stores mention excerpts.
+  If the version does not hold the read text, the reconciliation leaves mentions and freshness unchanged.
+  It retries the document without another wake.
+  The check reads the listed version's row once, by its key, under the document owner's lock.
+  An unreadable document, or one with no stored state, stands for that version's stored text with no blocks.
+  That text holds no excerpt, so the mentions are stored with none, and the check only confirms that the version stores text.
+  Every other read, an empty one included, is checked against the version's text, since an empty document renders no text and no blocks.
+  With no settlement pending, the block index now indexes a document at its latest version only from a read of that version's text, compared as the reconciliation compares its read.
+  Any other read, an empty one included, writes nothing and leaves the document owed, and a later pass reads it again.
+  The block index's window pass writes the windows of the version's own stored rendering for an empty read too, where it took the version's text with no blocks.
+  Only an unreadable document, or one with no stored state, is indexed or windowed from the version's text with no blocks.
+  A retired document keeps its typing with no version, so no read of it need be its latest version's text: the block index's owed-document pass now leaves a retired document out of its owed listing and the backlog and writes nothing for it, rather than leaving it in the backlog for ever.
+  The block index's window pass windows a retired document that holds block rows or an indexed version, from its latest version, and settles the window marker of a retired document with neither, writing nothing else for it, so its listing no longer reads that marker on every pass.
+  It settles that marker under the document owner's lock with no read of the document's text, so no outcome of that read, newer content included, can keep the marker.
+  The reference forms drains settle a retired document's rows without owing it a block index.
+  The reference excerpt reconciliation now leaves a retired document out of its batches, its retry timer and its marking of stale excerpts at a process start, rather than reading its typing and deferring it for ever, and the reconciliation's record and the marking read the retirement again under the document owner's lock, so they write nothing for a document retired after they listed it.
+  The excerpt reconciliation, block-index owed listing and backlog readers use the shared keyed retirement predicate.
+  The decisions step now repairs a retired decisions document's block index during the restore.
+  It clears the retirement and indexes the document in the same transaction, before it reads block rows.
+  If settlement writes a version, that write indexes the document.
+  Otherwise, the restore indexes the latest version from the text that settlement read.
+  The block index still does not index retired documents.
+  The restore settles rollback edits with or without conversion.
+  Other documents that owe their block index still leave the issue for a later pass.
+  If the decisions document cannot be read, the restore fails and rolls back its changes.
+time: 2026-12-06T12:01:59Z
+custom:
+    Issue: INFRA-8239

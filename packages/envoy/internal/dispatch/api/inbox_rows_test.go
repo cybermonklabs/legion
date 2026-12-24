@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// assignIssue puts an issue on one person, or on nobody when login is empty.
 func assignIssue(t *testing.T, handler http.Handler, key, login string) {
 	t.Helper()
 	assignee := any(nil)
@@ -24,7 +23,6 @@ func assignIssue(t *testing.T, handler http.Handler, key, login string) {
 	}
 }
 
-// setIssuePriority gives an issue a coarse priority, which its rows carry.
 func setIssuePriority(t *testing.T, handler http.Handler, key string, priority int) {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"priority": priority}, "alice")
@@ -33,7 +31,6 @@ func setIssuePriority(t *testing.T, handler http.Handler, key string, priority i
 	}
 }
 
-// agentThread is one of the caller's one-off messages to s1, with one reply from s1 under it.
 func agentThread(t *testing.T, handler http.Handler, delivery, body, reply string) (root, answer model.Message) {
 	t.Helper()
 	created := postAgentMessage(t, handler, "s1", map[string]any{"body": body, "delivery": delivery}, "alice")
@@ -48,9 +45,6 @@ func agentThread(t *testing.T, handler http.Handler, delivery, body, reply strin
 	return root, decodeBody[model.Message](t, replied)
 }
 
-// A Reply row carries everything the Inbox draws beside the reply itself: the issue's priority,
-// the thread's project, the caller's read mark, how many writes they have not read, the document
-// mark an anchored root carries, and that the row is unread.
 func TestInboxRowsCarryThePriorityProjectReadMarkCountAndAnchor(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -83,7 +77,6 @@ func TestInboxRowsCarryThePriorityProjectReadMarkCountAndAnchor(t *testing.T) {
 		t.Fatalf("row = %#v, want no session and no reply ids on a Reply row", row)
 	}
 
-	// Reading through the first reply leaves one unread write, and the count follows the mark.
 	if marked := markThreadRead(t, handler, "alice", root.ID, second.CreatedAt.Add(-time.Microsecond)); marked.Code != http.StatusNoContent {
 		t.Fatalf("mark: status=%d body=%s", marked.Code, marked.Body.String())
 	}
@@ -92,8 +85,6 @@ func TestInboxRowsCarryThePriorityProjectReadMarkCountAndAnchor(t *testing.T) {
 	}
 }
 
-// A message thread's unread count reaches every reply, however deep: the walk follows in_reply_to
-// down, as the user_threads trigger walks it up.
 func TestInboxRowsCountEveryUnreadMessageInAThread(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -116,11 +107,7 @@ func TestInboxRowsCountEveryUnreadMessageInAThread(t *testing.T) {
 	}
 }
 
-// kind=agent lists the caller's one-off messages to a session that hold a reply: a BTW, a
-// broadcast's copy and a Send the session never took as a turn. A Send whose attempt the session
-// accepted as a user turn is a turn of its live conversation, so it is in no row - while its reply
-// still counts in the Agents page's New replies badge, which this change does not touch.
-func TestInboxRowsListOneOffAgentThreadsAndNotAnAcceptedSend(t *testing.T) {
+func TestInboxRowsListDirectAgentThreadsIncludingAcceptedSend(t *testing.T) {
 	t.Parallel()
 	handler, _, accepted, acceptedReply, _ := directConversationFrom(t, "alice")
 	if response := acceptDelivery(t, handler, accepted.ID, 1, "s1"); response.Code != http.StatusOK {
@@ -149,13 +136,10 @@ func TestInboxRowsListOneOffAgentThreadsAndNotAnAcceptedSend(t *testing.T) {
 	}
 
 	page := getMyReplies(t, handler, "alice", "?kind=agent")
-	if page.Total != 3 || len(page.Rows) != 3 {
-		t.Fatalf("page = %#v, want the BTW, the broadcast's copy and the unaccepted send", page)
+	if page.Total != 4 || len(page.Rows) != 4 {
+		t.Fatalf("page = %#v, want the BTW, broadcast, accepted send and unaccepted send", page)
 	}
-	if listsThread(page, accepted.ID) {
-		t.Fatalf("the accepted send %s is an Agent row: %#v", accepted.ID, page.Rows)
-	}
-	for _, want := range []string{btw.ID, send.ID, copied} {
+	for _, want := range []string{btw.ID, send.ID, copied, accepted.ID} {
 		if !listsThread(page, want) {
 			t.Fatalf("thread %s is not listed: %#v", want, page.Rows)
 		}
@@ -177,20 +161,15 @@ func TestInboxRowsListOneOffAgentThreadsAndNotAnAcceptedSend(t *testing.T) {
 		t.Fatalf("agent row's reply = %#v, want the session's reply", row.Reply)
 	}
 
-	// An Agent row has no issue and no document, so an owner-narrowed read holds none.
 	issue := createInteractionIssue(t, handler, "TEST", "Narrowed", "A spec")
 	if narrowed := getMyReplies(t, handler, "alice", "?kind=agent&issue="+issue.Key); narrowed.Total != 0 || len(narrowed.Rows) != 0 {
 		t.Fatalf("?issue= page = %#v, want no Agent row", narrowed)
 	}
 }
 
-// An Agent row's subject and its reply's first line are cut where no reference crosses the cut,
-// as a Reply row's are (refs.FirstLine): a key or an address the 160-rune bound falls inside is
-// left out whole, rather than shown as `CORE-12`, a working link to another issue.
 func TestInboxAgentRowCutsNoReferenceInHalf(t *testing.T) {
 	t.Parallel()
 	handler, _, _, _, _ := directConversationFrom(t, "alice")
-	// 152 runes, so a reference after it starts before the cut at 159 and ends after it.
 	lead := strings.Repeat("x", 151) + " "
 	root, _ := agentThread(t, handler, "btw", lead+"CORE-1234 ships tonight.\nMore.", lead+"dispatch://CORE-1/spec holds it.")
 
@@ -204,9 +183,6 @@ func TestInboxAgentRowCutsNoReferenceInHalf(t *testing.T) {
 	}
 }
 
-// The Agents page's New replies N badge counts an accepted Send's unread reply exactly as before:
-// the Inbox's narrowing is in its own query, not in unreadDirectRepliesCTE, which the badge and
-// the conversation window share.
 func TestAgentStateStillCountsAnAcceptedSendsUnreadReply(t *testing.T) {
 	t.Parallel()
 	handler, _, root, reply, _ := directConversationFrom(t, "alice")
@@ -219,12 +195,11 @@ func TestAgentStateStillCountsAnAcceptedSendsUnreadReply(t *testing.T) {
 	if got := unreadReplies(t, handler, "alice", "s1"); got.UnreadReplies != 1 {
 		t.Fatalf("unread_replies = %d, want 1: the badge still counts an accepted Send's reply", got.UnreadReplies)
 	}
-	if page := getMyReplies(t, handler, "alice", "?kind=agent"); page.Total != 0 || len(page.Rows) != 0 {
-		t.Fatalf("agent page = %#v, want no row for a Send the session took as a turn", page)
+	if page := getMyReplies(t, handler, "alice", "?kind=agent"); page.Total != 1 || len(page.Rows) != 1 || page.Rows[0].ThreadID != root.ID {
+		t.Fatalf("agent page = %#v, want the accepted Send's reply", page)
 	}
 }
 
-// kind=reply,agent is one list in one order, newest reply first, and total counts both kinds.
 func TestInboxRowsMergeReplyAndAgentRowsNewestFirst(t *testing.T) {
 	t.Parallel()
 	handler, _, _, _, _ := directConversationFrom(t, "alice")
@@ -240,7 +215,6 @@ func TestInboxRowsMergeReplyAndAgentRowsNewestFirst(t *testing.T) {
 	if page.Rows[0].ThreadID != newer.ID || page.Rows[0].Kind != "agent" || page.Rows[1].ThreadID != older.ID {
 		t.Fatalf("rows = %#v, want the newest reply first", page.Rows)
 	}
-	// Each kind on its own answers its own half, and a page of one still counts both.
 	if only := getMyReplies(t, handler, "alice", ""); only.Total != 1 || len(only.Rows) != 1 || only.Rows[0].ThreadID != older.ID {
 		t.Fatalf("default page = %#v, want the Reply row alone", only)
 	}
@@ -253,8 +227,6 @@ func TestInboxRowsMergeReplyAndAgentRowsNewestFirst(t *testing.T) {
 	}
 }
 
-// state=inbox lists a thread the caller has read, drawn as read, of either kind - a thread stays in
-// the Inbox until it is dismissed - while state=unread lists neither.
 func TestInboxRowsUnderStateInboxListReadThreads(t *testing.T) {
 	t.Parallel()
 	handler, _, _, _, _ := directConversationFrom(t, "alice")
@@ -286,26 +258,17 @@ func TestInboxRowsUnderStateInboxListReadThreads(t *testing.T) {
 		len(row.UnreadReplyIDs) != 0 || row.Reply.ID != agentReply.ID || row.DismissedAt != nil {
 		t.Fatalf("read Agent row = %#v, want it drawn as read and undismissed with its newest reply", row)
 	}
-	// state=all was this branch's own spelling of the Inbox read; it is no state now.
 	refused := dispatchRequest(t, handler, http.MethodGet, "/api/v1/me/replies?state=all", nil, "alice")
 	if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), `"code":"INVALID_QUERY"`) {
 		t.Fatalf("state=all: status=%d body=%s, want 400 INVALID_QUERY", refused.Code, refused.Body.String())
 	}
 }
 
-// The de-dupe is exactly the row the Inbox already shows in Waiting on you: an open ask that
-// waits on the caller, which is three steps resolved as it is read (askedOfPersonExpression) -
-// the person it was handed to, its issue's assignee, then its project's default assignee. An
-// open ask that waits on somebody else is nobody else's row of the caller's, so it is a Reply
-// row: one on another person's issue, and - since TEST defaults to bob below - one on an issue
-// nobody holds and one on a project document, which has no issue at all.
 func TestInboxRowsKeepAnOpenAskNobodyElsesInboxRowCovers(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
 	createInteractionIssue(t, handler, "TEST", "Asks", "A spec")
 	document := createProjectDocument(t, handler, "TEST", "Runbook", "# Runbook\n\nStep one.\n")
-	// Bob signs in, so he is a person an issue can be assigned to, and TEST's unowned work
-	// lands on him: the last step of the chain names him rather than alice, who created it.
 	getMyReplies(t, handler, "bob", "")
 	if moved := dispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/TEST/default-assignee",
 		map[string]any{"assignee": "bob"}, "alice"); moved.Code != http.StatusOK {
@@ -361,8 +324,6 @@ func TestInboxRowsKeepAnOpenAskNobodyElsesInboxRowCovers(t *testing.T) {
 	}
 }
 
-// as_of is the database time of the snapshot the rows were read in, so it is at or after every
-// row's newest reply and no row the answer holds was written after it.
 func TestInboxRowsAnswerWithTheSnapshotsOwnTime(t *testing.T) {
 	t.Parallel()
 	handler, database, _, _, _ := directConversationFrom(t, "alice")
@@ -386,8 +347,6 @@ func TestInboxRowsAnswerWithTheSnapshotsOwnTime(t *testing.T) {
 	}
 }
 
-// An absent limit answers every row, where the page read 50 before, and names that in total; a
-// limit the caller gives still pages.
 func TestInboxRowsWithNoLimitAnswerEveryThread(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -423,7 +382,6 @@ func TestInboxRowsWithNoLimitAnswerEveryThread(t *testing.T) {
 	}
 }
 
-// What the read refuses, each before it opens its transaction.
 func TestInboxRowsRefuseAKindStateOrPageTheyCannotRead(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -443,7 +401,6 @@ func TestInboxRowsRefuseAKindStateOrPageTheyCannotRead(t *testing.T) {
 			t.Fatalf("%s: status=%d body=%s, want 400 INVALID_QUERY", query, response.Code, response.Body.String())
 		}
 	}
-	// An empty kind or state is the default, not a refusal.
 	for _, query := range []string{"?kind=", "?state=", "?kind=reply&state=unread"} {
 		if page := getMyReplies(t, handler, "alice", query); page.Total != 0 {
 			t.Fatalf("%s: page = %#v, want the default read", query, page)

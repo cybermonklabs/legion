@@ -32,5 +32,7 @@
 -- config's classify), so its daemon does not start while the file names either: an operator who
 -- set one takes it out of `legion.yaml` before rolling back, with the daemon stopped and before the
 -- earlier image is pinned. The database needs nothing taken off.
+--
+-- It carries no way back: the database needs nothing taken off.
 alter table claims add column session_run jsonb not null default '{}';
 update claims set session_run = '{"turnFinished": true}' where session <> '';

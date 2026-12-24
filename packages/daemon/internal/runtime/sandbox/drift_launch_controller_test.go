@@ -15,33 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// Three facets moved out of movedInPod into driftedInPod for this issue — the secrets broker's
-// enrollment, a named role's overlays and the session store — so a launch no longer replaces a
-// live pod that holds one, and an update round replaces it instead. PodDrift answers nothing for
-// the project controller's pod, by design: that pod has no issue workspace and nothing to push,
-// and drift.go says it "is replaced by its next launch as it always was".
-//
-// It is not. The launch replaces a live pod only for movedInPod, which these three left, so the
-// controller's pod is replaced by neither: not by its launch, which keeps it, and not by a round,
-// which is never opened over it. The controller then runs for ever in a pod built before the
-// deployment changed — with no broker, so the token its `slack_post` is granted through
-// agent-secrets never reaches it; with none of the overlays `role_config_files.controller` names;
-// and writing its session to the store the old pod projects. Its observation is Alive and PodDrift
-// is empty, so nothing anywhere says so.
-//
-// On main each of these is movedInPod, read StaleAddress, and the controller's next launch
-// replaces its pod. A controller left behind by a configuration change must still be brought onto
-// it: either its launch replaces the pod, as before, or PodDrift names the drift so something
-// replaces it.
-//
-// The service account the session proxy impersonates is part of the session store too: the
-// controller's launcher was told it once, at its pod's creation, and signs in to Cloud SQL as that
-// identity for the pod's life. A deployment that comes to name one, under the same instance,
-// database and login, must not leave the controller signing in as the pod itself — and since no
-// round is opened over the controller's pod, that row holds its next launch to the replacement.
-// So does the writer audience the account is impersonated with, named or dropped: it changes the
-// credential the controller's launcher signs in with, and the form that launcher runs, the
-// roles-dir form with it and the single-role form without (controllerPod.launcherContainer).
 func TestTheControllersPodIsNotLeftBehindByAConfigurationItCannotCarry(t *testing.T) {
 	t.Parallel()
 	const overlay = "/etc/legion-operator-roles/controller.yml"
@@ -49,9 +22,6 @@ func TestTheControllersPodIsNotLeftBehindByAConfigurationItCannotCarry(t *testin
 		LocalObjectReference: corev1.LocalObjectReference{Name: "legion-operator-roles"},
 	}}}
 	for name, tc := range map[string]struct {
-		// built is the configuration the controller's pod is created under, testOptions when nil,
-		// and now the one the restarted daemon reads. replaces holds the launch to replacing the
-		// pod itself, rather than to either way of bringing the controller onto the change.
 		built, now func(*Options)
 		replaces   bool
 	}{
@@ -127,20 +97,12 @@ func TestTheControllersPodIsNotLeftBehindByAConfigurationItCannotCarry(t *testin
 	}
 }
 
-// The project controller's pod is the one pod no update round covers (roundCovers): PodDrift
-// answers nothing for it, so every facet of driftedInPod reaches it through movedInPod's rule
-// for an uncovered pod (addresses.go), and its next launch replaces it, as it always has. A
-// served owner its gh volume projects no directory for is such a facet: the controller acts as
-// the review App for every owner that App is installed on, and one its pod holds no directory
-// for is one its `gh` reaches as nobody. It has no issue workspace and nothing to push, so
-// nothing is lost by replacing the pod where it stands — and it is replaced at its next launch,
-// with no second registration anywhere.
 func TestAControllerPodWhoseGhVolumeLacksAServedOwnerIsReplacedByItsNextLaunch(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
 	spec := controllerSpec(t)
 	loc := g.spawn(spec)
-	ghVolumeName := roleVolume(ghVolume, claim.RoleController)
+	ghVolumeName := roleVolume(claim.SlotVolumeGH, claim.RoleController)
 	r2 := secondRuntime(t, g, servingAddedOwner)()
 	g.connectRunning(controllerToken, loc.Sandbox.Generation)
 	g.eventually("the controller's launcher to report its child to the restarted daemon", func() bool {
@@ -176,25 +138,6 @@ func TestAControllerPodWhoseGhVolumeLacksAServedOwnerIsReplacedByItsNextLaunch(t
 	}
 }
 
-// The controller of a project with no GitHub owner to mint for runs with gh acting as nobody and
-// its gh volume an empty directory rather than a projection of its Secret
-// (TestAControllerWithNoOwnerRunsWithAnEmptyGhDirectory, volumes: a projection with no items
-// would project every key of the Secret, the launcher token among them). That state is ordinary
-// and transient: a project whose Apps are installed on no owner yet, and a daemon whose read of an
-// installation GitHub did not answer, which leaves that owner out for now and reads it again.
-//
-// When the project then gains its first owner, that pod's /var/run/legion/gh holds no directory
-// of that owner's name: the refresher's Update reaches the Secret and never the projection, so
-// every `gh` call of the controller against that owner's repositories runs unauthenticated, and
-// only a new pod projects the owner's files.
-//
-// So movedGhDirs reads a gh volume that is an empty directory as holding no directory: a served
-// owner makes it a moved address, and because the controller's pod is the one pod no round
-// covers and holds no issue disk, its next launch replaces it. Were the empty directory read as
-// lacking nothing, driftedInPod would be empty, the observation Alive, and every launch would
-// keep the pod for the life of the deployment. A pod with no gh volume at all is no pod of this
-// runtime's making and stays unmoved, and the comparison stays one way: an owner the pod holds
-// that the daemon no longer serves is a stale directory and no reason to remake a pod.
 func TestAnOwnerlessControllerPodIsReplacedOnceItsProjectGainsAnOwner(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(func(o *Options) {
@@ -203,7 +146,7 @@ func TestAnOwnerlessControllerPodIsReplacedOnceItsProjectGainsAnOwner(t *testing
 	}))
 	spec := controllerSpec(t)
 	loc := g.spawn(spec)
-	ghVolumeName := roleVolume(ghVolume, claim.RoleController)
+	ghVolumeName := roleVolume(claim.SlotVolumeGH, claim.RoleController)
 	at := slices.IndexFunc(g.pod(loc.Sandbox.Name).Spec.Volumes, func(v corev1.Volume) bool { return v.Name == ghVolumeName })
 	if at < 0 || g.pod(loc.Sandbox.Name).Spec.Volumes[at].EmptyDir == nil {
 		t.Fatalf("the ownerless controller's %s volume is %+v, want the empty directory its launch makes", ghVolumeName, g.pod(loc.Sandbox.Name).Spec.Volumes)
@@ -247,10 +190,6 @@ func TestAnOwnerlessControllerPodIsReplacedOnceItsProjectGainsAnOwner(t *testing
 	}
 }
 
-// Reading an empty gh directory as the empty owner set costs nothing while the project it serves
-// has no owner either: the comparison asks whether a served owner is missing, and no owner is
-// served. Were it the other way round, every launch of such a deployment's controller would
-// replace the pod it just made, for ever, since the replacement's gh directory is empty too.
 func TestAnOwnerlessControllerIsKeptWhileItsProjectStaysOwnerless(t *testing.T) {
 	t.Parallel()
 	ownerless := func(o *Options) {
@@ -279,14 +218,10 @@ func TestAnOwnerlessControllerIsKeptWhileItsProjectStaysOwnerless(t *testing.T) 
 	}
 }
 
-// The two pods movedGhDirs must leave alone whatever the daemon serves. A pod with no gh volume
-// of the role at all is no pod of this runtime's making, and the runtime cannot say what it holds.
-// A pod projecting an owner the daemon no longer serves is ahead of the daemon, not behind it: a
-// stale directory costs nothing, and remaking the pod would delete the issue's disk for it.
 func TestMovedGhDirsLeavesAPodItCannotJudgeAndOneAheadOfTheDaemon(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
-	name := roleVolume(ghVolume, claim.RoleTester)
+	name := roleVolume(claim.SlotVolumeGH, claim.RoleTester)
 	for what, spec := range map[string]corev1.PodSpec{
 		"no gh volume of this role at all": {Volumes: []corev1.Volume{{Name: "another-volume"}}},
 		"an owner the daemon no longer serves": {Volumes: []corev1.Volume{{Name: name, VolumeSource: corev1.VolumeSource{
@@ -299,15 +234,6 @@ func TestMovedGhDirsLeavesAPodItCannotJudgeAndOneAheadOfTheDaemon(t *testing.T) 
 	}
 }
 
-// A repository the daemon comes to serve is no pod to replace; an owner it gains is. The
-// directories a pod created now would hold depend on the pod's own repository — the owner it
-// writes to holds one directory per other repository that owner serves — so movedGhDirs reads
-// that repository off the pod's workspace fetch (fetchRepository) rather than guessing it, and
-// asks for the owner-only set of a pod that fetches none, the controller's. It then compares
-// owner directories alone: a pod whose own owner has since gained a sibling repository keeps
-// running, reading that repository through its owner's directory until the issue's next pod
-// projects a directory of its own for it, where a pod lacking an owner's directory holds no token
-// of that owner at all.
 func TestMovedGhDirsComparesTheOwnerDirectoriesOfThePodsOwnRepository(t *testing.T) {
 	t.Parallel()
 	t.Run("a repository of an owner the pod already holds", func(t *testing.T) {

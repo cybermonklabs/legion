@@ -1,38 +1,106 @@
-import { type RefObject, useEffect } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 
 import { api } from "../../api/client";
 import { type FollowedBlocks, followEdit, spansFromBlocks, textareaValue } from "./block-spans";
 
-// Read the comment's blocks when the edit opens and whenever the comment changes, so Save can
-// carry their ids. A failed read or a comment not yet indexed leaves no ids to carry.
-export function useEditBlocks(
-  editId: string | undefined,
-  editBody: string | undefined,
-  followedBlocksRef: RefObject<FollowedBlocks | undefined>,
-  previousBody: RefObject<string>
-): void {
-  useEffect(() => {
-    followedBlocksRef.current = undefined;
-    if (editId === undefined || editBody === undefined) return;
+export interface EditSnapshot {
+  readonly body: string;
+  readonly etag: string;
+  readonly id: string;
+}
+
+export interface EditRead {
+  readonly snapshot: EditSnapshot | undefined;
+  readonly reading: boolean;
+  readonly failed: { readonly error: unknown } | undefined;
+  readonly newerRead: boolean;
+  readonly retry: () => void;
+}
+
+interface EditBlocksInput {
+  readonly changedSave: number | undefined;
+  readonly editBody: string | undefined;
+  readonly editId: string | undefined;
+  readonly followedBlocks: RefObject<FollowedBlocks | undefined>;
+  readonly newer: (id: string, body: string) => void;
+  readonly previousBody: RefObject<string>;
+}
+
+export function useEditBlocks({
+  changedSave,
+  editBody,
+  editId,
+  followedBlocks,
+  newer,
+  previousBody,
+}: EditBlocksInput): EditRead {
+  const [snapshot, setSnapshot] = useState<EditSnapshot>();
+  const held = useRef<EditSnapshot | undefined>(undefined);
+  const [outcome, setOutcome] = useState<{
+    readonly error?: unknown;
+    readonly reading: boolean;
+    readonly save: number | undefined;
+  }>();
+  const [retries, setRetries] = useState(0);
+  const latest = useRef({ changedSave, editBody, newer });
+  latest.current = { changedSave, editBody, newer };
+
+  const read = (id: string): (() => void) => {
     let current = true;
-    api.commentBlocks(editId).then(
-      (answer) => {
-        if (!current || !answer.indexed || answer.revision === undefined) return;
-        const opened = textareaValue(editBody);
-        const spans = spansFromBlocks(editBody, opened, answer.blocks ?? []);
-        if (spans === undefined) return;
-        // What the reader typed while the read was out, measured from the body it answered.
-        followedBlocksRef.current = followEdit(
-          { revision: answer.revision, spans, value: opened },
-          previousBody.current,
-          undefined,
-          undefined
-        );
+    const save = latest.current.changedSave;
+    setOutcome({ reading: true, save });
+    api.getCommentBody(id).then(
+      ({ answer, etag }) => {
+        if (!current) return;
+        const opened = latest.current.editBody ?? answer.body;
+        const value = textareaValue(answer.body);
+        const spans = answer.indexed
+          ? spansFromBlocks(answer.body, value, answer.blocks ?? [])
+          : undefined;
+        const blocks = spans === undefined ? undefined : { etag, spans, value };
+        followedBlocks.current =
+          answer.body === opened
+            ? followEdit(blocks, previousBody.current, undefined, undefined)
+            : blocks;
+        held.current = { body: answer.body, etag, id };
+        setSnapshot(held.current);
+        setOutcome({ reading: false, save });
+        if (answer.body !== opened) latest.current.newer(id, answer.body);
       },
-      () => {}
+      (error: unknown) => {
+        if (current) setOutcome({ error, reading: false, save });
+      }
     );
     return () => {
       current = false;
     };
-  }, [editBody, editId, followedBlocksRef, previousBody]);
+  };
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the edited comment and the body it opened on are the triggers; the reads and the field are read as they stand
+  useEffect(() => {
+    if (editId === undefined || editBody === undefined) return;
+    if (held.current?.id === editId && held.current.body === editBody) return;
+    followedBlocks.current = undefined;
+    return read(editId);
+  }, [editBody, editId]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a save that waits beside the comment and a Retry are the triggers; the comment is read as it stands
+  useEffect(() => {
+    if (editId === undefined || (changedSave === undefined && retries === 0)) return;
+    return read(editId);
+  }, [changedSave, retries]);
+
+  const shown = snapshot?.id === editId ? snapshot : undefined;
+  const failedNow =
+    outcome?.error !== undefined &&
+    (changedSave === undefined ? shown === undefined : outcome.save === changedSave);
+  return {
+    failed: failedNow ? { error: outcome?.error } : undefined,
+    newerRead:
+      changedSave === undefined ||
+      (outcome?.save === changedSave && !outcome.reading && outcome.error === undefined),
+    reading: editId !== undefined && shown === undefined && outcome?.error === undefined,
+    retry: () => setRetries((count) => count + 1),
+    snapshot: shown,
+  };
 }

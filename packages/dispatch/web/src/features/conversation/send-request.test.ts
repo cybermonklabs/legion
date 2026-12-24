@@ -1,17 +1,22 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, commentBodyRequest, isPreconditionFailed } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
-import { requestFor, type SentRequest, sendAttempt } from "./send-request";
+import { SendExpiredError, SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
+import {
+  readsAs,
+  requestFor,
+  type SentEdit,
+  type SentRequest,
+  sameAddressSendNote,
+  saveCommentEdit,
+  sendAttempt,
+} from "./send-request";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-/** A message to the Planner's session, as Send froze it, under key `send-1`. */
 const refused: SentRequest = {
   anchor: undefined,
   ask: { multiple: false, options: [], urgency: "med" },
@@ -25,7 +30,6 @@ const refused: SentRequest = {
   sendKey: "send-1",
 };
 
-/** The same send as the composer shows it now, with `draft` over its draft. */
 function shown(draft: Partial<SentRequest["draft"]> = {}): Omit<SentRequest, "sendKey"> {
   const { sendKey: _key, pickedDelivery: _picked, ...rest } = refused;
   return { ...rest, draft: { ...refused.draft, ...draft } };
@@ -33,18 +37,22 @@ function shown(draft: Partial<SentRequest["draft"]> = {}): Omit<SentRequest, "se
 
 const verdict = new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused it" });
 
-// A send that ended without Dispatch's verdict - the reader stopped it, or a reload interrupted it
-// too long ago - may have landed, so its unedited Retry is that request itself, key included, and
-// Dispatch answers it with what the first did.
+function heldTo(etag: string): SentEdit {
+  return {
+    base: "Alpha",
+    blocks: undefined,
+    id: "comment-1",
+    ifMatch: etag,
+    save: saveCommentEdit,
+  };
+}
+
 test("an unedited Retry after Stop trying or an interrupted reload is the refused request, key and all", () => {
   for (const refusal of [new SendStoppedError(), new SendInterruptedError()]) {
     expect(requestFor(refused, refusal, shown())).toBe(refused);
   }
 });
 
-// After Stop trying, an edit that leaves the message on the wire what it was - here a
-// suggestion's replacement, which a session message never carries - is still that one write,
-// under its key; an edit of the words is another message, under a key of its own.
 test("an edited Retry after Stop trying keeps the key only while the wire message is the same", () => {
   const stopped = new SendStoppedError();
   const sameWire = requestFor(refused, stopped, {
@@ -58,9 +66,6 @@ test("an edited Retry after Stop trying keeps the key only while the wire messag
   expect(otherWords.draft.body).toBe("Status please, now");
 });
 
-// Dispatch's refusal is its verdict on the key, which it would answer the same way for a day: a
-// Retry after it is a new action under a new key. An unedited message to one session still goes
-// as it was sent - its picked mode included - and an edited one as the composer shows it now.
 test("a Retry after Dispatch's refusal goes under a new key, unedited or not", () => {
   const unedited = requestFor(refused, verdict, shown());
   expect(unedited.sendKey).not.toBe("send-1");
@@ -71,8 +76,6 @@ test("a Retry after Dispatch's refusal goes under a new key, unedited or not", (
   expect(edited.pickedDelivery).toBeUndefined();
 });
 
-// A comment refused by Dispatch is sent again as the composer shows it now, in the modes its
-// mentioned sessions advertise now, under a key of its own.
 test("a comment's Retry after Dispatch's refusal is the request the composer shows now", () => {
   const comment: SentRequest = {
     ...refused,
@@ -86,9 +89,120 @@ test("a comment's Retry after Dispatch's refusal is the request the composer sho
   expect(requestFor(undefined, undefined, next).sendKey).not.toBe("send-1");
 });
 
-// The issue page's box anchors a comment on a statement by the document and the statement's whole
-// words alone: the server finds the words and anchors the comment to the block that holds them,
-// so the request names no occurrence and no mark.
+test("an earlier Compose send says what sending it again does in its kind's words: a comment posted, a message delivered", () => {
+  const comment: SentRequest = { ...refused, owner: { issueKey: "CORE-1", kind: "issue" } };
+  const stopped = new SendStoppedError();
+  const expired = new SendExpiredError();
+  expect({
+    comment: sameAddressSendNote(comment, stopped),
+    expiredComment: sameAddressSendNote(comment, expired),
+    expiredMessage: sameAddressSendNote(refused, expired),
+    message: sameAddressSendNote(refused, stopped),
+  }).toEqual({
+    comment:
+      "Send this exact text here within 24 hours of the first attempt to reuse the original key. " +
+      "After that, sending it again makes a new comment. If the first comment was posted, the same " +
+      "text can be posted twice. If you close this dialog without discarding, find this send in " +
+      "Pending changes.",
+    expiredComment:
+      "Its key has already expired (24 hours old or more). Sending this text again makes a new " +
+      "comment. If the first comment was posted, the same text can be posted twice. If you close " +
+      "this dialog without discarding, find this send in Pending changes.",
+    expiredMessage:
+      "Its key has already expired (24 hours old or more). Sending this text again makes a new " +
+      "message. If the first message arrived, the same text can be delivered twice. If you close " +
+      "this dialog without discarding, find this send in the recipient's session.",
+    message:
+      "Send this exact text here within 24 hours of the first attempt to reuse the original key. " +
+      "After that, sending it again makes a new message. If the first message arrived, the same " +
+      "text can be delivered twice. If you close this dialog without discarding, find this send in " +
+      "the recipient's session.",
+  });
+});
+
+test("a save of an edit is a PUT held to its If-Match, and a stale If-Match reads the comment to tell a lost answer from another save", async () => {
+  const stale = new ApiError(409, { code: "PRECONDITION_FAILED", error: "stale If-Match" });
+  const answer = (body: string) => ({
+    answer: { blocks: [], body, id: "comment-1", indexed: false },
+    etag: '"5"',
+  });
+  const saveCommentBody = spyOn(api, "saveCommentBody");
+  const getCommentBody = spyOn(api, "getCommentBody");
+  const sent: SentRequest = {
+    ...refused,
+    draft: { body: " Beta ", replacement: "" },
+    edit: {
+      base: "Alpha",
+      blocks: [{ from: 0, id: "b1" }],
+      id: "comment-1",
+      ifMatch: '"4"',
+      save: saveCommentEdit,
+    },
+    owner: { issueKey: "CORE-1", kind: "issue" },
+    pickedDelivery: undefined,
+  };
+  const ended = (pending: Promise<unknown>) =>
+    pending.then(
+      (value) => ({ made: value }),
+      (error: unknown) => ({
+        refused: isPreconditionFailed(error),
+        stopped: error instanceof SendStoppedError,
+      })
+    );
+  try {
+    saveCommentBody.mockResolvedValueOnce({ saved: true });
+    const landed = await ended(sendAttempt(sent)({ key: sent.sendKey }));
+    saveCommentBody.mockRejectedValueOnce(stale);
+    getCommentBody.mockResolvedValueOnce(answer(" Beta "));
+    const lostAnswer = await ended(sendAttempt(sent)({ key: sent.sendKey }));
+    saveCommentBody.mockRejectedValueOnce(stale);
+    getCommentBody.mockResolvedValueOnce(answer("Gamma"));
+    const otherSave = await ended(sendAttempt(sent)({ key: sent.sendKey }));
+    saveCommentBody.mockRejectedValueOnce(stale);
+    getCommentBody.mockRejectedValueOnce(new Error("down"));
+    const readFailed = await ended(sendAttempt(sent)({ key: sent.sendKey }));
+    const request = commentBodyRequest(
+      "comment-1",
+      { blocks: [{ from: 0, id: "b1" }], body: " Beta " },
+      '"4"'
+    );
+    expect({
+      landed,
+      lostAnswer,
+      otherSave,
+      readFailed,
+      reads: getCommentBody.mock.calls.length,
+      saves: saveCommentBody.mock.calls.map(([made]) => made),
+    }).toEqual({
+      landed: { made: { saved: true } },
+      lostAnswer: { made: answer(" Beta ").answer },
+      otherSave: { refused: true, stopped: false },
+      readFailed: { refused: false, stopped: true },
+      reads: 3,
+      saves: [request, request, request, request],
+    });
+  } finally {
+    getCommentBody.mockRestore();
+    saveCommentBody.mockRestore();
+  }
+});
+
+test("an edit's unedited Retry after Stop trying keeps the If-Match its press read", () => {
+  const stopped: SentRequest = {
+    ...refused,
+    draft: { body: "Beta", replacement: "" },
+    edit: heldTo('"4"'),
+    owner: { issueKey: "CORE-1", kind: "issue" },
+    pickedDelivery: undefined,
+  };
+  const { sendKey: _key, ...shownEdit } = stopped;
+  const readSince: Omit<SentRequest, "sendKey"> = {
+    ...shownEdit,
+    edit: heldTo('"5"'),
+  };
+  expect(requestFor(stopped, new SendStoppedError(), readSince)).toBe(stopped);
+});
+
 test("a comment on a statement is sent with its quote and no occurrence", async () => {
   const createComment = spyOn(api, "createComment").mockResolvedValue(undefined as never);
   try {
@@ -129,9 +243,6 @@ test("an explicit comment mode leaves a delivery command in the body", async () 
   }
 });
 
-// A reply under an ask is a comment that names the ask by `ask_id`, the field Dispatch reads for
-// it, and carries no `reply_to`, which Dispatch reads as a comment's id alone. A reply to a
-// comment still names that comment by `reply_to`.
 test("a reply under an ask names the ask by ask_id and no reply_to, and a reply to a comment names reply_to", async () => {
   const createComment = spyOn(api, "createComment").mockResolvedValue(undefined as never);
   try {
@@ -155,4 +266,37 @@ test("a reply under an ask names the ask by ask_id and no reply_to, and a reply 
   } finally {
     createComment.mockRestore();
   }
+});
+
+const CODE = "\n    code\n1) b  \n";
+const LIST = "   - a\n   - b";
+
+test("an ask's question goes as written", async () => {
+  const createAsk = spyOn(api, "createAsk").mockResolvedValue(undefined as never);
+  try {
+    for (const body of [CODE, LIST]) {
+      await sendAttempt({
+        ...refused,
+        draft: { body, replacement: "" },
+        kind: "ask",
+        owner: { issueKey: "CORE-1", kind: "issue" },
+        pickedDelivery: undefined,
+      })({ key: "send-ask" });
+    }
+    expect(createAsk.mock.calls.map(([issueKey, input]) => [issueKey, input.question])).toEqual([
+      ["CORE-1", CODE],
+      ["CORE-1", LIST],
+    ]);
+  } finally {
+    createAsk.mockRestore();
+  }
+});
+
+test("a comment reads as an edit only where the two are the same text with line feeds alone", () => {
+  expect({
+    asWritten: readsAs(CODE, CODE),
+    crlf: readsAs("Alpha\r\n\r\nBeta", "Alpha\n\nBeta"),
+    indented: readsAs("new", "    new"),
+    lineFeedAtEnd: readsAs("new", "new\n"),
+  }).toEqual({ asWritten: true, crlf: true, indented: false, lineFeedAtEnd: false });
 });

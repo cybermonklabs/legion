@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A take-over of one of Dispatch's intakes by another process now keeps the durable where
+  `takeOverStart`, `takeOver` and `keptConfig` allow it, moved to a fresh deliver subject with its
+  acknowledgements, rather than always creating it again, which could deliver to the new holder
+  again messages the old holder had acknowledged. A network split still repeats every message
+  above the ack floor: while the server still holds the cut-off holder's subscription, the
+  take-over creates the durable again. A stop that handed nothing back now also releases its hold
+  only once a flush of its NATS connection answers or that connection has closed
+  (`handBacksReached`).
+time: 2026-11-29T12:07:05Z
+custom:
+  Issue: INFRA-6328

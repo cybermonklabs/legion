@@ -1,24 +1,7 @@
 # shellcheck shell=bash disable=SC2154,SC2034 # root, work and evidence are the caller's (lib/rig.sh); the arrays are the caller's to read
-# Dispatch's own identity at the Envoy listener, for a stage proof that runs both, as a deployment
-# gives Dispatch one: a send for a `role:` route carries its role mark, which the listener takes from
-# Dispatch's verified identity alone, and a Dispatch with no identity refuses every such send. It runs
-# packages/envoy/cmd/dev-oidc-issuer, the local stand-in for a cluster's ServiceAccount token issuer,
-# which writes Dispatch's token into a file and rewrites it before it lapses, as a kubelet rewrites
-# a projected token.
-#
-# Sourced after lib/rig.sh, never run. dispatch_identity_start builds the issuer into $work/bin,
-# starts it as the service dispatch_identity_issuer, waits for its URL, and sets two arrays the
-# caller adds to its `env -i` command lines:
-#   dispatch_identity_listener_env  ENVOY_OIDC_ISSUER, ENVOY_OIDC_AUDIENCE and ENVOY_DISPATCH_PRINCIPAL,
-#                                   for each listener Dispatch calls
-#   dispatch_identity_dispatch_env  ENVOY_ACCOUNT_TOKEN_FILE, for Dispatch
-# The listeners these proofs run take the shared token as well (ENVOY_API_TOKEN), so a verifier
-# beside it changes nothing for their sessions. The issuer's key lives in its memory alone, so a
-# listener verifies its tokens only while it runs; the rig stops it with every process of $work.
 
 dispatch_identity_audience=envoy-listener-e2e
 dispatch_identity_principal=system:serviceaccount:e2e:dispatch
-# Empty until dispatch_identity_start fills them, so a proof that runs no Dispatch adds nothing.
 dispatch_identity_listener_env=()
 dispatch_identity_dispatch_env=()
 dispatch_identity_issuer_pid=

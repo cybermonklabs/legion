@@ -10,82 +10,42 @@ import (
 	"github.com/yuin/goldmark/parser"
 )
 
-// The renderer's escape rules. Paragraph text is written so the parser reads it back as the same
-// text: a character is escaped when, unescaped, it would open a block, close a mark, form a link
-// or an autolink, or otherwise change what comes back - and never otherwise, because every byte a
-// rule changes in stored markdown mints a new version of every document that carries it.
-//
-// Most rules read the text alone (needsInlineEscape). The block forms a line's first character can
-// begin - a thematic break or setext underline, a fence, a directive, an HTML block, a table
-// delimiter row, indented code, a rule a list marker completes - depend on the whole line as
-// written, markers and hard break included, and a setext underline or delimiter row on the line
-// before as well. Those are left to the parser once the line is written (lineReadsAsText), and an
-// HTML block the browser editor's engine opens where the parser reads a paragraph to the engine's
-// start conditions (htmlBlockStart).
-
 type escapeContext struct {
-	scan *forwardScan
-	// footnoteLabels is every footnote label the document defines (footnoteLabelSet).
-	footnoteLabels footnoteLabelSet
-	// textLineStart is where the character's line of text begins inside this node, or -1 when it
-	// began in an earlier one: the writer's long-standing list, heading, quote and ordered-list
-	// escapes are judged here, in headings, cells and inside marks as well, so that the markdown
-	// they have always produced is produced still.
-	textLineStart int
-	// tableCell reports whether pipes are cell syntax here.
-	tableCell bool
-	// schemeColons, wwwDots and ats report whether the colon after each `http` or `https`, in any
-	// case, the dot after each `www`, in any case, and each `@` are escaped in text outside a link,
-	// because the run does not read back with them as written (inlineWithEscapes): an address only
-	// the tokenizer reads - a URL whose host has no dot, such as `http://localhost`, an email after a
-	// letter outside ASCII - or one an escape the rules write makes, as `a@b.test\_` ends its domain
-	// before the `\`, then reads as text to both readers. The tokenizer reads a domain an underscore
-	// in its last two parts spoils (`www.a.b_;x`) as no address, but its domain ends at the
-	// backslash the rules write before that underscore (`www.a.b\_;x`), which leaves a correct one:
-	// with its `www\.` escaped, the tokenizer reads no www URL, and the transform, which reads the
-	// decoded text, finds the same spoiled domain.
-	schemeColons, wwwDots, ats bool
-	// label is the verdict on the brackets of the link label the text belongs to.
-	label labelBrackets
-	// followed reports whether something follows the text in its block, so that a trailing
-	// backslash would escape that instead of standing for itself: the marker closing a mark, a
-	// link's `]`, a hard break's backslash, the next node's first character. A block-final
-	// backslash reads back as itself and is left as written.
-	followed bool
-	// beforeLabel reports whether a `[` is written right after the text, a link's or a footnote
-	// reference's, which a `!` ending the text would open an image with.
-	beforeLabel bool
-	// delimiters is which of the text's delimiter characters are escaped beyond the rules, because
-	// the run they are in does not read back with them as written (inlineWithEscapes).
-	delimiters delimiterEscapes
-	// heading reports whether the text is a heading's.
-	heading bool
-	// marked reports whether the text is written inside a mark's syntax, where the parser keeps
-	// whitespace at its edges.
-	marked bool
-	// afterMarker reports whether a mark's marker is written on the character's line before it,
-	// so that the character does not begin the line's text as the parser trims it.
-	afterMarker bool
-	// opener and closer are the delimiter character (`*` or `~`) of the mark written right
-	// before the text and of the one written right after it, or 0 when that is no delimiter.
-	opener, closer byte
-	// flankFirst and flankLast report whether the text's first and last character are written as
-	// character references, for the delimiter run beside each to open or close (runSpelling).
-	flankFirst, flankLast bool
-	// pairBackslash reports whether a literal backslash right before a flanking character
-	// reference is written `\\`, and tildeBackslash whether an escaped tilde is written `\~`
-	// (runSpelling).
+	scan                          *forwardScan
+	footnoteLabels                footnoteLabelSet
+	textLineStart                 int
+	tableCell                     bool
+	schemeColons, wwwDots, ats    bool
+	label                         labelBrackets
+	followed                      bool
+	beforeLabel                   bool
+	delimiters                    delimiterEscapes
+	heading                       bool
+	paragraph                     bool
+	marked                        bool
+	afterMarker                   bool
+	opener, closer                byte
+	flankFirst, flankLast         bool
 	pairBackslash, tildeBackslash bool
+	cuts                          []runCut
+	segment                       int
 }
 
-// needsInlineEscape decides one character from the text alone.
+func (c *escapeContext) spell(spelling runSpelling, hasLink, bareURL bool) {
+	c.schemeColons = spelling.schemeColons && !hasLink || bareURL
+	c.wwwDots = spelling.wwwDots && !hasLink
+	c.ats = spelling.ats && !hasLink
+	c.delimiters = spelling.escapes
+	c.pairBackslash = spelling.pairBackslash
+	c.tildeBackslash = spelling.tildeBackslash
+}
+
 func needsInlineEscape(value string, offset int, char rune, context escapeContext) bool {
 	textLineStart := context.textLineStart
 	switch char {
 	case '\\':
-		// Before whitespace written as a reference, a backslash would escape its `&`; before a
-		// line ending it would be a hard break.
 		return offset+1 < len(value) && isASCIIPunctuation(value[offset+1]) ||
+			offset+1 < len(value) && value[offset+1] == '\r' ||
 			offset+1 < len(value) && value[offset+1] == '\n' ||
 			offset+1 == len(value) && context.followed ||
 			offset+1 < len(value) && (value[offset+1] == ' ' || value[offset+1] == '\t') &&
@@ -103,8 +63,6 @@ func needsInlineEscape(value string, offset int, char rune, context escapeContex
 	case '!':
 		return offset+1 == len(value) && context.beforeLabel
 	case '[':
-		// A label whose brackets cannot pair as written escapes them all: a stray `]` closes it
-		// early, and a `[` left raw would then pair with its own closer.
 		return context.label == labelBracketsEscaped ||
 			context.label != labelBracketsWritten && (linkOpener(value, offset, context.scan) || footnoteReferenceText(value, offset, context.footnoteLabels, context.scan))
 	case '(':
@@ -128,12 +86,9 @@ func needsInlineEscape(value string, offset int, char rune, context escapeContex
 		return context.schemeColons && urlSchemeColon(value, offset)
 	case '@':
 		return context.ats
+	case '\r':
+		return true
 	case ' ', '\t':
-		// The parser trims whitespace that begins a line of a textblock's text, ends one before a
-		// line ending (where two spaces are a hard break) or ends the textblock, and a delimiter
-		// beside whitespace opens or closes no mark, so the first of a leading run and the last of
-		// a trailing one are written as the references it keeps, which the delimiter rule does not
-		// read as whitespace.
 		return offset == textLineStart && !context.afterMarker && !context.marked ||
 			offset+1 == len(value) && !context.followed ||
 			offset+1 < len(value) && value[offset+1] == '\n' ||
@@ -146,28 +101,21 @@ func needsInlineEscape(value string, offset int, char rune, context escapeContex
 	}
 }
 
-// escaped is how an escaped character is written: `&` as the `&amp;` reference; whitespace, which
-// takes no backslash, as the numeric reference the parser decodes back to it, which it neither
-// trims nor reads as the indentation that opens indented code; and anything else behind a
-// backslash.
 func escaped(char rune) string {
 	switch char {
 	case '&':
 		return "&amp;"
-	case ' ', '\t':
+	case ' ', '\t', '\r':
 		return numericEntity(char)
 	default:
 		return "\\" + string(char)
 	}
 }
 
-// textEscape is how the text writer spells an escaped character: a tilde as its numeric reference,
-// and anything else as escaped spells it - except a tilde in a spelling that writes it `\~`
-// (tildeBackslash, lastResorts). Both delimiter rules read a `~` run after the reference as they
-// read one after any punctuation, where a run right after `\~` may open or close by the browser
-// editor's rules and is text by goldmark's, and the writer takes first a spelling both read back
-// (inlineWithEscapes). The writer has also always written the reference, and writing anything
-// else would change the bytes of every stored document that holds an escaped tilde.
+func loneCRAt(value string, index int) bool {
+	return value[index] == '\r' && (index+1 == len(value) || value[index+1] != '\n')
+}
+
 func textEscape(char rune, tildeBackslash bool) string {
 	if char == '~' && !tildeBackslash {
 		return numericEntity(char)
@@ -175,23 +123,14 @@ func textEscape(char rune, tildeBackslash bool) string {
 	return escaped(char)
 }
 
-// delimiterEscapes is which delimiter characters in text the writer escapes beyond its rules.
 type delimiterEscapes int
 
 const (
-	// delimitersAsRuled: only where the rules escape them.
 	delimitersAsRuled delimiterEscapes = iota
-	// delimitersTildes: every tilde as well.
 	delimitersTildes
-	// delimitersAll: every tilde, asterisk and underscore.
 	delimitersAll
 )
 
-// delimitersInText is the first escape a run's text could need: delimitersTildes when a text node
-// outside a code span holds a tilde; delimitersAll when asterisks or underscores could pair - two
-// free runs of one of them, or one free run of asterisks beside bold or italic text, whose markers
-// are asterisks too; and delimitersAsRuled otherwise, when nothing is read back. held counts the
-// text alone; lastHeld counts a bold or italic code span as such text too.
 func delimitersInText(nodes []*Node) (held, lastHeld delimiterEscapes) {
 	stars, codeStars, underscores := 0, 0, 0
 	for _, node := range nodes {
@@ -224,9 +163,6 @@ func delimitersPairing(stars, underscores int) delimiterEscapes {
 	return delimitersAsRuled
 }
 
-// freeDelimiterRuns counts the runs of delimiter in text that the rules leave unescaped and that
-// could still open or close emphasis: no letter or digit beside them, which the rules escape,
-// and not whitespace on both sides, which can do neither. A text's edge may be anything.
 func freeDelimiterRuns(text string, delimiter byte) int {
 	runs := 0
 	for start := 0; start < len(text); start++ {
@@ -288,24 +224,22 @@ func inlineSignature(nodes []*Node) []string {
 type lineStartVerdict int
 
 const (
-	// lineStartUndecided: the character is indentation the parser skips, and a later one decides.
 	lineStartUndecided lineStartVerdict = iota
-	// lineStartAsIs: the line's text begins with a character no line-wide block form begins with,
-	// or one the rules that read the text alone already escape.
 	lineStartAsIs
-	// lineStartEscaped: whitespace that would open indented code, which the rules that read the
-	// text alone already escape where the parser would trim it.
 	lineStartEscaped
-	// lineStartHeld: a character only the whole line decides, held until the line is written.
 	lineStartHeld
 )
 
-func lineStartOf(value string, lineStart, offset int, char rune, escape bool) lineStartVerdict {
+func lineStartOf(value string, lineStart, offset int, char rune, escape, paragraph bool) lineStartVerdict {
 	switch {
 	case offset == lineStart && (char == ' ' || char == '\t') && indentedCodeRun(value, offset):
 		if escape {
 			return lineStartEscaped
 		}
+		return lineStartHeld
+	case paragraph && char != '\n' && jsWhitespace(char):
+		return lineStartUndecided
+	case paragraph && char == ':' && !escape:
 		return lineStartHeld
 	case char != ' ' && char != '\t' && blockStart(value, lineStart, offset):
 		if !escape && lineStartMarker(value, offset, char) {
@@ -318,9 +252,6 @@ func lineStartOf(value string, lineStart, offset int, char rune, escape bool) li
 	return lineStartUndecided
 }
 
-// lineStartMarker reports whether char, first in a line's text, can begin a form that only the
-// whole line decides: a block form, or, for `[`, the task checkbox a list item's text would open
-// with `[ ]` or `[x]`.
 func lineStartMarker(value string, offset int, char rune) bool {
 	if char == '[' {
 		return taskCheckboxText(value, offset)
@@ -328,41 +259,21 @@ func lineStartMarker(value string, offset int, char rune) bool {
 	return strings.ContainsRune("-*_=~:<|", char)
 }
 
-// taskCheckboxText reports whether the text at offset is `[ ]`, `[x]` or `[X]` followed by a
-// space, a tab, a line ending or its end.
 func taskCheckboxText(value string, offset int) bool {
 	rest := value[offset:]
 	return len(rest) >= 3 && rest[0] == '[' && strings.ContainsRune(" xX", rune(rest[1])) && rest[2] == ']' &&
 		(len(rest) == 3 || strings.IndexByte(" \t\n", rest[3]) >= 0)
 }
 
-// closesTypedBlock reports whether line, written at prefix within the reach of the typed block
-// around it (typedFenceReach), is the lone `:::` that closes the block, which the line read on its
-// own cannot show.
 func closesTypedBlock(line, prefix string) bool {
-	return strings.TrimSpace(strings.TrimPrefix(line, prefix)) == ":::"
+	return fenceColons(strings.TrimPrefix(line, prefix)) == 3
 }
 
-// typedFenceReach reports whether a line written at prefix starts less than four columns past a
-// typed block's lines, written at typed, with no quote marker between, where both parsers read a
-// fence as closing the typed block whatever block inside it the line would otherwise continue.
 func typedFenceReach(typed, prefix string) bool {
 	rest, ok := strings.CutPrefix(prefix, typed)
 	return ok && len(rest) < 4 && strings.Trim(rest, " ") == ""
 }
 
-// lineReadsAsText reports whether a written line reads the same with its text's first character
-// escaped as without it, so that the character needs no escape. before is the line before when
-// the line continues the same textblock, where a setext underline or a table delimiter row reads
-// differently, and empty otherwise: a line of another block, read without the lines above it, can
-// make a block of its own - a previous list item's `---` or `<br>` - that is no reason to escape
-// anything here. The lines are read as the content of the blockquotes their prefix opens, without
-// the list indentation they share up to the indentation of that prefix, so a deeply nested item
-// is not read as indented code while text that is itself indented still is. footnote is the
-// label, as written, of the footnote definition the read begins with, or empty: its opener stands
-// in the columns its later lines are indented, so the lines are read as its content with the
-// opener written as those columns' spaces, and a quote opening its first line is read as the one
-// its later lines carry.
 func lineReadsAsText(before, line, rewrittenLine, prefix, footnote string) bool {
 	if footnote != "" {
 		opener := "[^" + footnote + "]: "
@@ -391,9 +302,6 @@ func splitPrefix(prefix string) (quote string, indentation int) {
 	return quote, len(prefix) - len(strings.TrimLeft(prefix, " "))
 }
 
-// unquote drops quote from the start of each line that carries it, or its trimmed form from a
-// blank quoted line. A container's first line carries it with list markers where its later lines
-// write spaces (`- > ` over `  > `), and drops the same columns.
 func unquote(lines, quote string) string {
 	if quote == "" {
 		return lines
@@ -424,13 +332,22 @@ func quotedBy(line, quote string) bool {
 
 func blockKinds(markdown string) []ast.NodeKind {
 	source := []byte(markdown)
+	if !loneCRsAsLineFeeds(source) {
+		return sourceBlockKinds(source)
+	}
+	if kinds := sourceBlockKinds(source); kinds != nil {
+		return kinds
+	}
+	return sourceBlockKinds([]byte(markdown))
+}
+
+func sourceBlockKinds(source []byte) []ast.NodeKind {
 	root, err := blockReader.parse(source, false, readBackBudget(), fromStart)
 	if err != nil {
 		return nil
 	}
 	var kinds []ast.NodeKind
 	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
-		// A task checkbox is inline, but it is the list item's syntax, not its text.
 		if entering && (node.Type() == ast.TypeBlock || node.Kind() == extensionast.KindTaskCheckBox) {
 			kinds = append(kinds, node.Kind())
 		}
@@ -484,18 +401,11 @@ func markerTerminator(value string, offset int) bool {
 	return offset >= len(value) || value[offset] == ' ' || value[offset] == '\t' || value[offset] == '\n'
 }
 
-// atxHeadingRun reports whether value opens an ATX heading marker at offset: one to six hashes
-// ending the line or followed by a space or a tab. Escaping the first hash is enough to keep the
-// whole run text, and without it a `## ` a replacement wrote into a paragraph reads back as a
-// heading — or, inside a list item, as markdown the Proof schema refuses to import at all.
 func atxHeadingRun(value string, offset int) bool {
 	hashes := markerRun(value, offset)
 	return hashes <= 6 && markerTerminator(value, offset+hashes)
 }
 
-// closingSequence reports whether offset starts a heading's closing sequence: a run of `#` at the
-// start of the heading's text or after a space or a tab, with nothing after it but spaces and
-// tabs. The parser drops it from the heading's text; escaping its first `#` keeps it as text.
 func closingSequence(value string, offset int) bool {
 	if offset > 0 && value[offset-1] != ' ' && value[offset-1] != '\t' {
 		return false
@@ -512,10 +422,6 @@ func markerRun(value string, offset int) int {
 	return end - offset
 }
 
-// indentedCodeRun reports whether a line opens with the four spaces, or the tab, that make it an
-// indented code block. Only a block's own first line can open one: a later line of the same
-// paragraph is a continuation, which no indentation turns into a block. Shorter runs are left
-// alone - the parser strips them, which loses no block.
 func indentedCodeRun(value string, offset int) bool {
 	spaces := 0
 	for index := offset; index < len(value); index++ {
@@ -534,14 +440,10 @@ func indentedCodeRun(value string, offset int) bool {
 	return false
 }
 
-// numericEntity writes a character as the numeric character reference the parser decodes back to
-// it, for the one case where a backslash escape is not available.
 func numericEntity(char rune) string {
 	return fmt.Sprintf("&#%d;", char)
 }
 
-// besideDelimiter reports whether the run of delimiter holding offset touches a mark's run of the
-// same character, which it would join.
 func besideDelimiter(value string, offset int, delimiter byte, context escapeContext) bool {
 	start, end := context.scan.delimiterBounds(offset, delimiter)
 	return start == 0 && context.opener == delimiter || end == len(value) && context.closer == delimiter
@@ -554,8 +456,6 @@ func emphasisDelimiter(value string, offset int, delimiter byte, scan *forwardSc
 	return (delimiter != '_' || !before || !after) && (before || after)
 }
 
-// footnoteReferenceText reports whether the text at offset, a `[`, is shaped like a reference to
-// one of labels, the document's defined footnote labels (footnoteLabelSet.refersTo): `[^label]`.
 func footnoteReferenceText(value string, offset int, labels footnoteLabelSet, scan *forwardScan) bool {
 	if offset+1 >= len(value) || value[offset+1] != '^' || len(labels.keys) == 0 {
 		return false
@@ -579,15 +479,9 @@ func linkOpener(value string, offset int, scan *forwardScan) bool {
 	return linkCloser(value, closing)
 }
 
-// forwardScan answers where a byte next occurs at or after an offset of one text, remembering
-// the last answer and the bounds of delimiter runs. writeInlineText asks in offset order, so a
-// text of many `[`, `<`, `&`, `*`, or `_` costs one pass over each run, not one per character
-// (LEGION-465).
 type forwardScan struct {
-	value string
-	// closer is the last answer for `]` and `>`, which are the only closers this renderer scans.
-	closer [2]scanSlot
-	// delimiter is the current `*` or `_` run, which the delimiter rules inspect together.
+	value     string
+	closer    [2]scanSlot
 	delimiter [2]delimiterRun
 }
 
@@ -605,7 +499,6 @@ func newForwardScan(value string) *forwardScan {
 	return &forwardScan{value: value}
 }
 
-// indexFrom is the index of the first b at or after offset, or -1 when there is none.
 func (s *forwardScan) indexFrom(offset int, b byte) int {
 	var slot *scanSlot
 	switch b {
@@ -662,19 +555,11 @@ type labelBrackets int
 
 const (
 	labelBracketsNone labelBrackets = iota
-	// labelBracketsWritten: they balance and nest as written, so none is escaped - not even a `[`
-	// the paragraph rule would take, whose escape would leave its partner closing the label early.
-	// Nothing inside such a label forms another construct: a `(` after a `]` is escaped by the
-	// paragraph rule, and `[x]:` cannot open a reference definition behind the label's own `[`,
-	// since a definition's label holds no bracket.
 	labelBracketsWritten
 	labelBracketsParagraph
 	labelBracketsEscaped
 )
 
-// linkLabelBrackets decides a label's brackets from its text, given as linkLabel builds it. The
-// order keeps stored markdown stable: a label that balances as written, or as the paragraph rule
-// writes it, reads back and is written with the same bytes again.
 func linkLabelBrackets(label string) labelBrackets {
 	if bracketsBalance(label, false) {
 		return labelBracketsWritten
@@ -705,13 +590,8 @@ func bracketsBalance(value string, paragraphRule bool) bool {
 	return depth == 0
 }
 
-// paragraphEscapedBracket stands, in a label's joined text, for a `[` the paragraph rule would
-// escape (linkOpener, judged inside its own node as the writer judges it).
 const paragraphEscapedBracket = '\x00'
 
-// linkLabel is the text of the label a link opens at index: every text node from there that keeps
-// the same link, less its code spans, which bind tighter than the label's brackets and whose text
-// is never escaped anyway.
 func linkLabel(nodes []*Node, index int, link Mark) string {
 	var label strings.Builder
 	for _, node := range nodes[index:] {
@@ -737,16 +617,10 @@ func linkLabel(nodes []*Node, index int, link Mark) string {
 	return label.String()
 }
 
-// opensAngleConstruct reports whether char, the byte written right after a `<`, is one an
-// autolink or inline raw HTML can begin with: an ASCII letter or digit, `/`, `!` or `?`.
-// angleConstruct asks it of one node's text, rawHTMLScan.opensAt of the markdown a run wrote.
 func opensAngleConstruct(char byte) bool {
 	return isASCIIAlphaNumeric(char) || char == '/' || char == '!' || char == '?'
 }
 
-// angleConstruct reports whether the `<` at offset opens an autolink or HTML with a `>` later in
-// its own text; one a later node's markdown closes is judged once the run is written
-// (writeInlineRun).
 func angleConstruct(value string, offset int, scan *forwardScan) bool {
 	if offset+1 >= len(value) || !opensAngleConstruct(value[offset+1]) {
 		return false
@@ -754,8 +628,6 @@ func angleConstruct(value string, offset int, scan *forwardScan) bool {
 	return scan.indexFrom(offset+1, '>') >= 0
 }
 
-// entityReference reports whether the `&` at offset opens `&name;` or `&#digits;`: letters, digits
-// and `#` up to a `;`. It reads that run alone, so a text of many `&` and no `;` costs one pass.
 func entityReference(value string, offset int) bool {
 	end := offset + 1
 	for end < len(value) && (isASCIIAlphaNumeric(value[end]) || value[end] == '#') {
@@ -792,39 +664,22 @@ func orderedListMarkerPunctuation(value string, offset int, lineStart int) bool 
 	return start < offset && blockStart(value, lineStart, start)
 }
 
-// imageAlt is how an image's alt text is written. The parser reads it as the plain text of the
-// label, so a bracket, a backslash, emphasis, a code span, a reference or a tag in it changes the
-// text or ends the image, and a line ending ends a table row or starts a line that can open a
-// block. The alt text is written with its `]` escaped, as it always was, where that reads back,
-// and otherwise with every ASCII punctuation character escaped as the text writer escapes it and
-// each line feed written as a character reference, which both parsers read back as the
-// character. That is kept only if it reads back, so an alt that fails for another
-// reason keeps the bytes it had, as inlineWithEscapes does.
-//
-// An alt holding no ASCII punctuation, no line feed and no carriage return is written as it
-// stands, without reading it back at all: it holds no `]` and no `|`, so the written form is the
-// alt itself, and the escaped form below is the alt itself as well, since that loop writes a
-// character reference only for a line feed and an escape only for ASCII punctuation. The two
-// forms being the same string, they read back to the same depth, and the writer keeps the written
-// form whatever that depth is - so the two reads back it costs to find that out are two parses of
-// a document whose answer is known, about 30 microseconds of the writer's work per alt. A
-// carriage return is held out of the fast path with the line feed: a lone one is a line ending to
-// the parser as well, and an alt holding one is left to the reads back rather than reasoned about
-// here (plainAlt).
 func imageAlt(alt string, context inlineContext) string {
 	if plainAlt(alt) {
-		return alt
+		return strings.ReplaceAll(alt, "\r", "&#13;")
 	}
-	written := escapeTablePipes(strings.ReplaceAll(alt, "]", "\\]"), context.tableCell)
-	writtenDepth := altReadsBackFn(written, alt, context)
+	written := escapeTablePipes(strings.ReplaceAll(strings.ReplaceAll(alt, "]", "\\]"), "\r", "&#13;"), context.tableCell)
+	writtenDepth := altReadsBack(written, alt, context)
 	if writtenDepth == 2 {
 		return written
 	}
 	var out strings.Builder
-	for index := 0; index < len(alt); index++ {
+	for index := range len(alt) {
 		switch {
 		case alt[index] == '\n':
 			out.WriteString("&#10;")
+		case alt[index] == '\r':
+			out.WriteString("&#13;")
 		case isASCIIPunctuation(alt[index]) && (alt[index] != '|' || !context.tableCell):
 			out.WriteString(escaped(rune(alt[index])))
 		default:
@@ -832,7 +687,7 @@ func imageAlt(alt string, context inlineContext) string {
 		}
 	}
 	fallback := escapeTablePipes(out.String(), context.tableCell)
-	if altReadsBackFn(fallback, alt, context) > writtenDepth {
+	if altReadsBack(fallback, alt, context) > writtenDepth {
 		return fallback
 	}
 	return written
@@ -840,26 +695,13 @@ func imageAlt(alt string, context inlineContext) string {
 
 func plainAlt(alt string) bool {
 	for index := range len(alt) {
-		if isASCIIPunctuation(alt[index]) || alt[index] == '\n' || alt[index] == '\r' {
+		if isASCIIPunctuation(alt[index]) || alt[index] == '\n' {
 			return false
 		}
 	}
 	return true
 }
 
-// altReadsBackFn is the test seam imageAlt reads an alt back through: a test swaps it for a
-// counting wrapper to hold the writer to how many times it reads one back.
-var altReadsBackFn = altReadsBack
-
-// altReadsBack is how far an image label written as written reads back as the alt text alt: 0
-// where Parse does not read it so, 1 where Parse does, and 2 where storedMarkdown does as well.
-// Parse reads it in the block it is written in: a table cell, where the cell takes its escaped
-// pipes first and a line ending ends the row; a heading, which a line ending ends; or a paragraph,
-// where a line of the label can open a block. storedMarkdown reads the image alone, as inline
-// markdown: once Parse reads the block as one holding only the image, the block is the same block
-// under storedRules, which change only how delimiter runs pair, and the cell's pipes come out as
-// inline markdown reads their escapes. `![\~b\~\~](u)`, written while Dispatch read by
-// storedRules, stays as it was, where `![~b~~](u)` reads back only under Parse.
 func altReadsBack(written, alt string, context inlineContext) int {
 	image := "![" + written + "](u)"
 	var markdown string
@@ -899,10 +741,6 @@ func isAlt(nodes []*Node, alt string) bool {
 	return got == alt
 }
 
-// escapedByBackslashes reports whether the character at index stands after an odd run of
-// backslashes. The browser editor's parser pairs backslashes before a pipe, so in a table row a
-// `|` after an odd run is the cell's text and one after an even run, none included, ends the cell;
-// goldmark takes any backslash right before a pipe as escaping it.
 func escapedByBackslashes[T string | []byte](value T, index int) bool {
 	run := 0
 	for run < index && value[index-1-run] == '\\' {

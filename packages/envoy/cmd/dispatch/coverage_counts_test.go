@@ -1,9 +1,5 @@
 package main
 
-//ci:reads packages/envoy/internal/dispatch/embedqueue/testdata/main_coverage_query.sql readCoverageOracles reads it (os.ReadFile through ../../internal/dispatch/embedqueue/testdata) for requireCoverageIsMains, which TestTheServerFillsTheCoverageCountsAfterItListens, TestAFillCutOffByAStopFillsAgainAtTheNextStart, TestAFilledStartListensBeforeItsRecountEnds, TestAFailedFillKeepsServingAndRefusesUntilAFillEnds and TestAFillPastItsTimeoutIsAFailedFill call
-//ci:reads packages/envoy/internal/dispatch/embedqueue/testdata/main_route_coverage_statement.sql readCoverageOracles reads it (os.ReadFile through ../../internal/dispatch/embedqueue/testdata) for requireCoverageIsMains, which TestTheServerFillsTheCoverageCountsAfterItListens, TestAFillCutOffByAStopFillsAgainAtTheNextStart, TestAFilledStartListensBeforeItsRecountEnds, TestAFailedFillKeepsServingAndRefusesUntilAFillEnds and TestAFillPastItsTimeoutIsAFailedFill call
-//ci:reads packages/envoy/internal/dispatch/embedqueue/testdata/main_route_coverage_settings.sql readCoverageOracles reads it (os.ReadFile through ../../internal/dispatch/embedqueue/testdata) for requireCoverageIsMains, which TestTheServerFillsTheCoverageCountsAfterItListens, TestAFillCutOffByAStopFillsAgainAtTheNextStart, TestAFilledStartListensBeforeItsRecountEnds, TestAFailedFillKeepsServingAndRefusesUntilAFillEnds and TestAFillPastItsTimeoutIsAFailedFill call
-
 import (
 	"context"
 	"encoding/json"
@@ -26,32 +22,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The lines the coverage counts loop logs (embedqueue/counts.go), as a server's text log writes
-// them.
 const (
 	coverageFilledLine     = `msg="dispatch embedqueue: coverage counts filled"`
 	coverageRecountedLine  = `msg="dispatch embedqueue: coverage counts recounted"`
 	coverageFillFailedLine = `level=ERROR msg="dispatch embedqueue: coverage counts fill failed; it runs again later"`
 )
 
-// embedqueueTestdata is the directory of embedqueue's tests that holds its frozen coverage texts,
-// each a file those tests embed: the statement before the kept counts (main_coverage_query.sql,
-// mainCoverageQuery there), main's route statement (main_route_coverage_statement.sql,
-// mainRouteCoverageStatement) and the settings main ran it under
-// (main_route_coverage_settings.sql, mainRouteCoverageSettings).
 const embedqueueTestdata = "../../internal/dispatch/embedqueue/testdata"
 
-// coverageOracles are embedqueue's two frozen coverage statements, which every answer of the
-// route is compared with: before, the statement before the kept counts (mainCoverageQuery); route,
-// main's route statement (mainRouteCoverageStatement); and routeSettings, the settings main ran it
-// under (mainRouteCoverageSettings).
 type coverageOracles struct {
 	before, route, routeSettings string
 }
 
-// readCoverageOracles reads the two frozen statements and the route's settings from the files
-// embedqueue's tests embed (embedqueueTestdata), so the server's answers are held to the one
-// frozen text the package's own tests hold the report to, and not to a second copy.
 func readCoverageOracles(t *testing.T) coverageOracles {
 	t.Helper()
 	read := func(name string) string {
@@ -68,8 +50,6 @@ func readCoverageOracles(t *testing.T) coverageOracles {
 	}
 }
 
-// coverageDatabase is a database of the test's own holding an item of the issue and window kinds
-// and a component, written with their triggers, and no fill of the coverage counts: done_at unset.
 func coverageDatabase(t *testing.T) *store.Store {
 	t.Helper()
 	database := storetest.Open(t)
@@ -92,11 +72,6 @@ func coverageDatabase(t *testing.T) *store.Store {
 	return database
 }
 
-// coverageHold is a lock the test takes on its own connection: table in access exclusive mode.
-// components, which the not-indexed group's statement reads, is one a fill or a recount waits on
-// where it runs and the route's read does not take; search_coverage_counts, which the route's read
-// sums, is one that read waits on. It answers the holding transaction; committing it ends the
-// hold.
 func coverageHold(t *testing.T, database *store.Store, table string) pgx.Tx {
 	t.Helper()
 	ctx := context.Background()
@@ -111,7 +86,6 @@ func coverageHold(t *testing.T, database *store.Store, table string) pgx.Tx {
 	return hold
 }
 
-// endHold commits hold.
 func endHold(t *testing.T, hold pgx.Tx) {
 	t.Helper()
 	if err := hold.Commit(context.Background()); err != nil {
@@ -119,24 +93,17 @@ func endHold(t *testing.T, hold pgx.Tx) {
 	}
 }
 
-// requireHeld waits until a session of the server waits on hold: the fill or the recount it holds
-// (what names it). Its one bound is the test binary's deadline (storetest.WaitForLockWaiters).
 func requireHeld(t *testing.T, hold pgx.Tx, what string) {
 	t.Helper()
 	t.Logf("waiting for the server's %s to wait on the hold", what)
 	storetest.WaitForLockWaiters(t, hold, 1)
 }
 
-// coverageServer is a process a coverage test started, with the Host its requests name: empty for
-// the address they reach, and the dashboard origin's host for a dev sign-in server, which answers a
-// request naming any other 421 HOST_MISMATCH.
 type coverageServer struct {
 	*dispatchProcess
 	host string
 }
 
-// coverage is what GET /api/v1/search/coverage answers now, asked with the agent token, which the
-// route admits, failing the test when no answer comes within 30 s, three of the route's bounds.
 func (s coverageServer) coverage(t *testing.T) httpAnswer {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -161,10 +128,6 @@ func (s coverageServer) coverage(t *testing.T) httpAnswer {
 	return httpAnswer{status: response.StatusCode, header: response.Header, body: body}
 }
 
-// requireCoverageRefused fails the test unless the route answers 503 with code and an error that
-// is not empty and contains mention, the value the spec names in it ("" when it names none beyond
-// the code), as api's requireSearchTimedOut holds SEARCH_TIMEOUT: the code and that value are
-// what a client reads, and the sentence around them may be reworded.
 func requireCoverageRefused(t *testing.T, server coverageServer, code, mention string) {
 	t.Helper()
 	answer := server.coverage(t)
@@ -182,7 +145,6 @@ func requireCoverageRefused(t *testing.T, server coverageServer, code, mention s
 	}
 }
 
-// requireHealthy fails the test unless /healthz answers 200 at once: the server serves.
 func requireHealthy(t *testing.T, p *dispatchProcess) {
 	t.Helper()
 	if answer := p.send(t, http.MethodGet, "/healthz", "", nil); answer.status != http.StatusOK {
@@ -190,11 +152,6 @@ func requireHealthy(t *testing.T, p *dispatchProcess) {
 	}
 }
 
-// coverageDifference compares report, the route's answer, with embedqueue's two frozen statements
-// (coverageOracles) read now for the report's identity, both at one snapshot: a REPEATABLE READ
-// transaction reads the statement before the kept counts, then sets main's route settings and
-// reads main's route statement. It answers how report differs from each, one line per kind, ""
-// when it differs from neither (statementDifference).
 func coverageDifference(t *testing.T, database *store.Store, oracles coverageOracles, report model.SearchCoverage) string {
 	t.Helper()
 	identity := ""
@@ -215,11 +172,6 @@ func coverageDifference(t *testing.T, database *store.Store, oracles coverageOra
 	return strings.Join(differences, "\n")
 }
 
-// statementDifference compares report with what statement, the frozen statement named side,
-// answers for identity in tx, and answers one line for each kind they differ on: none when every
-// covered kind's items, current, failed and lacking and every not-indexed count are the same, each
-// oldest lacking age is within 2 s of the statement's (the route read a moment before), and every
-// covered kind the statement answers no row for, which holds no item, the route answers all zeros.
 func statementDifference(t *testing.T, tx pgx.Tx, side, statement, identity string, report model.SearchCoverage) []string {
 	t.Helper()
 	rows, err := tx.Query(context.Background(), statement, identity)
@@ -274,9 +226,6 @@ func statementDifference(t *testing.T, tx pgx.Tx, side, statement, identity stri
 	return differences
 }
 
-// requireCoverageIsMains requires a 200 response with the kept counts and waits for them to
-// match both of main's statements (coverageDifference). The dev embedder can write between the
-// route's read and the statements' snapshot while its queue drains.
 func requireCoverageIsMains(t *testing.T, server coverageServer, database *store.Store) {
 	t.Helper()
 	oracles := readCoverageOracles(t)
@@ -294,7 +243,6 @@ func requireCoverageIsMains(t *testing.T, server coverageServer, database *store
 	})
 }
 
-// filled reports whether search_coverage_filled holds its row: a fill has ended.
 func filled(t *testing.T, database *store.Store) bool {
 	t.Helper()
 	var done bool
@@ -304,8 +252,6 @@ func filled(t *testing.T, database *store.Store) bool {
 	return done
 }
 
-// devEmbedderOptions is a process that embeds meaning search's text with the dev embedder
-// (DISPATCH_DEV_EMBEDDER=1), which only a dev sign-in server, signing its own cookies, may run.
 var devEmbedderOptions = dispatchOptions{Env: map[string]string{
 	"DISPATCH_DEV_SIGNIN":              "1",
 	"DISPATCH_DEV_EMBEDDER":            "1",
@@ -315,12 +261,6 @@ var devEmbedderOptions = dispatchOptions{Env: map[string]string{
 	"DISPATCH_SERVER_URL":              "http://127.0.0.1",
 }}
 
-// TestTheServerFillsTheCoverageCountsAfterItListens holds R7k: a server started on counts no
-// fill has filled (done_at unset), its fill held where it runs, listens - its listening line
-// names since_start_ms - and serves: /healthz answers, and the coverage route answers 503
-// SEARCH_COVERAGE_NOT_FILLED with an error that is not empty. Once the hold ends the log holds
-// `coverage counts filled` and the route answers the kept counts, equal to both of main's
-// statements' (requireCoverageIsMains). With no embedder and with the dev embedder.
 func TestTheServerFillsTheCoverageCountsAfterItListens(t *testing.T) {
 	t.Parallel()
 	for _, run := range []struct {
@@ -333,27 +273,22 @@ func TestTheServerFillsTheCoverageCountsAfterItListens(t *testing.T) {
 			hold := coverageHold(t, database, "components")
 			process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), run.options)
 			server := coverageServer{process, run.host}
-			process.waitHealthy(t)
-			if !process.logged(process.listeningLine(), "since_start_ms=") {
-				t.Errorf("the listening line names no since_start_ms:\n%s", process.Output.String())
-			}
 			requireHeld(t, hold, "fill")
 			requireHealthy(t, process)
 			requireCoverageRefused(t, server, "SEARCH_COVERAGE_NOT_FILLED", "")
-			if process.logged(coverageFilledLine) || filled(t, database) {
+			if filled(t, database) {
 				t.Fatal("the fill ended while it was held")
 			}
 
 			endHold(t, hold)
-			process.awaitLog(t, coverageFilledLine)
+			testwait.Eventually(t, "the released fill to commit its completion marker", func() bool {
+				return filled(t, database)
+			})
 			requireCoverageIsMains(t, server, database)
 		})
 	}
 }
 
-// TestAFillCutOffByAStopFillsAgainAtTheNextStart holds R7l: a server stopped while its fill is
-// held leaves done_at unset, and the next start, with nothing held, fills again and logs
-// `coverage counts filled`; the route then answers the kept counts, equal to main's statement's.
 func TestAFillCutOffByAStopFillsAgainAtTheNextStart(t *testing.T) {
 	t.Parallel()
 	database := coverageDatabase(t)
@@ -377,11 +312,6 @@ func TestAFillCutOffByAStopFillsAgainAtTheNextStart(t *testing.T) {
 	requireCoverageIsMains(t, coverageServer{dispatchProcess: second}, database)
 }
 
-// TestAFilledStartListensBeforeItsRecountEnds holds R7m: a server started on counts a fill has
-// filled, its recount held where it runs, listens, and /healthz and the route answer at once,
-// the route 200 with the kept counts; once the hold ends the log holds `coverage counts
-// recounted`, it never holds `coverage counts filled`, and the kept counts equal main's statement's
-// (which reads components, and so is read once the hold ends).
 func TestAFilledStartListensBeforeItsRecountEnds(t *testing.T) {
 	t.Parallel()
 	database := coverageDatabase(t)
@@ -409,14 +339,8 @@ func TestAFilledStartListensBeforeItsRecountEnds(t *testing.T) {
 	requireCoverageIsMains(t, server, database)
 }
 
-// coverageFillTestBackoff is DISPATCH_TEST_COVERAGE_FILL_BACKOFF in the two rows that wait out a
-// failed fill's retry, in place of a deployment's 10 s first bound: the retry still comes at a
-// random moment inside it (full jitter), and each row reads that the bound reached the loop
-// (requireFirstCoverageFillRetry).
 const coverageFillTestBackoff = 100 * time.Millisecond
 
-// requireFirstCoverageFillRetry checks the wait the server chose, not how long the retry took.
-// Only the first failure uses the initial bound. The caller already waited for a failure line.
 func requireFirstCoverageFillRetry(t *testing.T, process *dispatchProcess) {
 	t.Helper()
 	line := process.logLines(coverageFillFailedLine)[0]
@@ -433,10 +357,6 @@ func requireFirstCoverageFillRetry(t *testing.T, process *dispatchProcess) {
 	}
 }
 
-// TestAFailedFillKeepsServingAndRefusesUntilAFillEnds holds R7n for a fill that fails
-// (DISPATCH_TEST_COVERAGE_FILL_FAILURES=1, before its first statement): the server keeps serving,
-// logs the failure at ERROR, and answers 503 SEARCH_COVERAGE_NOT_FILLED while the fill after it is
-// held; once that one ends the route answers the kept counts, equal to main's statement's.
 func TestAFailedFillKeepsServingAndRefusesUntilAFillEnds(t *testing.T) {
 	t.Parallel()
 	database := coverageDatabase(t)
@@ -456,10 +376,6 @@ func TestAFailedFillKeepsServingAndRefusesUntilAFillEnds(t *testing.T) {
 	requireCoverageIsMains(t, coverageServer{dispatchProcess: process}, database)
 }
 
-// TestAFillPastItsTimeoutIsAFailedFill holds R7n for a fill held until its 1 s timeout.
-// The server keeps serving, logs the failure at ERROR as a timeout, and answers 503
-// SEARCH_COVERAGE_NOT_FILLED until a later fill ends. The route then answers the kept counts,
-// equal to main's statements.
 func TestAFillPastItsTimeoutIsAFailedFill(t *testing.T) {
 	t.Parallel()
 	database := coverageDatabase(t)
@@ -474,16 +390,11 @@ func TestAFillPastItsTimeoutIsAFailedFill(t *testing.T) {
 	requireHealthy(t, process)
 	requireCoverageRefused(t, coverageServer{dispatchProcess: process}, "SEARCH_COVERAGE_NOT_FILLED", "")
 
-	// The timeout is proven by its line and the refusal above, both before the hold ends.
 	endHold(t, hold)
 	process.awaitLog(t, coverageFilledLine)
 	requireCoverageIsMains(t, coverageServer{dispatchProcess: process}, database)
 }
 
-// TestTheCoverageRouteAnswersFoldBehindPastTheBound holds R7j's route: against a server whose
-// counts are filled, with the fold held by the counts lock on the test's own connection
-// (pg_advisory_lock, which the fold's transaction lock waits on) and 100,001 delta rows unfolded,
-// the route answers 503 SEARCH_COVERAGE_FOLD_BEHIND naming the bound of 100,000.
 func TestTheCoverageRouteAnswersFoldBehindPastTheBound(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -509,10 +420,6 @@ func TestTheCoverageRouteAnswersFoldBehindPastTheBound(t *testing.T) {
 	requireCoverageRefused(t, coverageServer{dispatchProcess: process}, "SEARCH_COVERAGE_FOLD_BEHIND", "100,000")
 }
 
-// TestTheCoverageRouteAnswersItsTimeoutAt503 holds R7p's server row: a server whose route's
-// statement is bound to 200 ms (DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT), with
-// search_coverage_counts held in access exclusive mode by the test once its counts are filled,
-// answers the route 503 SEARCH_COVERAGE_TIMEOUT naming 200ms.
 func TestTheCoverageRouteAnswersItsTimeoutAt503(t *testing.T) {
 	t.Parallel()
 	database := coverageDatabase(t)

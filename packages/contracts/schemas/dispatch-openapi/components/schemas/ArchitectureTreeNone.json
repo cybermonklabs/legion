@@ -1,0 +1,30 @@
+{
+  "properties": {
+    "inherited_from": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "key": {
+      "type": "string"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "title",
+    "status",
+    "reason",
+    "inherited_from"
+  ],
+  "type": "object"
+}

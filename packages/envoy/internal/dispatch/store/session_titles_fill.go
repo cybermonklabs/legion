@@ -7,6 +7,7 @@ import (
 	"log/slog"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const SessionTitlesFillBatch = 1000
@@ -75,9 +76,10 @@ const fillSessionTitlesBatchQuery = `
 
 // FillSessionTitles fills 20261117100008's session_titles for the sessions whose titled events
 // were stored before 20261117100015's trigger went live, and answers how many rows it wrote.
-// The boot runs it after the migrations and before the server serves (cmd/dispatch/startup_database.go):
-// delivery.ResolveSessionTitles reads session_titles alone, so a process serving with the table
-// unfilled would name those sessions by their ids.
+// The release pass in cmd/dispatch/release_passes.go runs it after migrations, in migrate or
+// step-off boot. Step-on startup waits for its completion without running it.
+// delivery.ResolveSessionTitles reads session_titles alone, so serving with the table unfilled
+// would name those sessions by their ids.
 //
 // A pass already finished costs one read of an empty table: its last batch deleted the row
 // 20261117100016 creates. Otherwise it loops, each iteration one short transaction that takes
@@ -107,7 +109,7 @@ func (s *Store) FillSessionTitles(ctx context.Context) (int64, error) {
 func (s *Store) fillSessionTitlesBatch(ctx context.Context) (int64, bool, error) {
 	// A batch is a transaction like any other, so it is marked like any other: nothing it runs
 	// may take a second pooled connection while it is open.
-	ctx = WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return 0, false, fmt.Errorf("begin a session_titles fill batch: %w", err)

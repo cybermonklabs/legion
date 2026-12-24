@@ -76,7 +76,7 @@ message is the daemon's `basisOpenedMessage` (`packages/daemon/internal/workflow
 and its first spec reference is the root's own, so the census reads the ancestor from that line.
 
 ```bash
-bun scripts/dispatch/cross-project-basis-census.ts \
+bun run census:cross-project-basis \
   --project LEGION \
   --project ACME \
   --from 2026-11-07T00:00:00Z \
@@ -129,27 +129,17 @@ ancestor's spec held.
 
 `--json` prints `{asks, openings, pairs}` as one JSON object on stdout and nothing else.
 
-`__tests__/cross-project-basis-census.test.ts` runs the census on
-`__fixtures__/cross-project-basis-census.json`, the whole event log of a scratch Dispatch built from
-this repository. The log holds an ask under an approved issue of another project, which is listed;
-an ask under an approved issue of the same project, one under an issue of another project that no
-person approved, and one under an issue a person approved at an older version than its latest,
-none of which is listed; and a message in `basisOpenedMessage`'s format whose ancestor is of
-another project, which is listed, beside one whose ancestor is of the same project, which is not.
-That Dispatch refused a parent of another project, so the fixture's links across projects were
-written in its database and reach the log in the `issue.updated` of a label write.
-
 ## Display read census
 
 `display-read-census.ts` reads every stored text of a Dispatch deployment through its API and
 asks, text by text, whether Go's display read (`pmdoc.ReadForDisplay`) says what the browser's own
-engine says. It is the measurement INFRA-635 rests on, and the recipe is INFRA-172's
-(`docs/solutions/envoy/a-change-to-how-dispatch-reads-stored-markdown-censuses-every-stored-version-and-rewrites-the-hits-before-the-merge-INFRA-172.md`).
+engine says. The recipe it follows is in
+`docs/solutions/envoy/a-change-to-how-dispatch-reads-stored-markdown-censuses-every-stored-version-and-rewrites-the-hits-before-the-merge-INFRA-172.md`.
 
 ```bash
-bun scripts/dispatch/display-read-census.ts --fetch-only   # hours: read production
-bun scripts/dispatch/display-read-census.ts --no-fetch      # minutes: class what was read
-bun scripts/dispatch/display-read-census.ts --no-fetch --json
+bun run census:display-read --fetch-only   # hours: read production
+bun run census:display-read --no-fetch      # minutes: class what was read
+bun run census:display-read --no-fetch --json
 ```
 
 It reads comments, the messages on issues, each ask's question, option labels and descriptions,
@@ -167,8 +157,16 @@ thousand issues takes between one and a half and two hours.
 The corpus is written under `$TMPDIR` (`--work`, `--corpus`) and **is never committed**: it is
 production's prose. It doubles as the resume file. Each unit of work - one list, one version - is
 appended as one JSONL line as it lands, and a pass started again skips every unit already in it,
-so an outage an hour in costs the hour and not the pass. INFRA-172's first pass lost 689 requests
-to an outage and was discarded.
+so an outage an hour in costs the hour and not the pass.
+
+The census never decodes as JSON a version the route answers as an attachment (a stored file's
+bytes), whatever the bytes spell: it records the version with no text and `"served":"file"`. A
+version read as JSON records `"served":"markdown"`, and a version whose read failed records
+neither, with its error and no text. A version unit with a text and no `served` may hold a stored
+file's bytes as its text, which nothing in the text tells apart. The next run that fetches reads
+each such unit again and keeps every other unit, an empty version and a failed read among them.
+No run reads the texts of a corpus that still holds one (`--no-fetch`, the classing after a
+fetch, `--check-no-stored-text`): it stops and names how many there are.
 
 Both readings come from the readers themselves, through the pmdoc differential's harnesses
 (`packages/envoy/internal/dispatch/pmdoc/gen/differential.ts` and that package's
@@ -195,17 +193,6 @@ group, every group's total, the requests the pass made and how long it took.
 It refuses a file that holds, run together with its whitespace collapsed, the first 64 characters
 of any paragraph of any text the census read, and names the text it came from; it exits 1 on a hit
 and 0 on none. It reads the corpus and nothing else, so it needs a pass to have been run.
-
-`__tests__/display-read-census.test.ts` holds the classing to
-`__fixtures__/display-read-census.json`: ten texts written for the purpose, eight of them with the
-trees this repository's own two readers made of them, and the two pairs no text produced written
-by hand, plus the stored texts and files the guard is tested on.
-
-The fixture is generated, not written by hand: `/legion/scratch/tmp/drc-probe/fixture.ts` on the
-pod that ran the census holds the texts and calls `classifyCorpus` and `classifyBatch`, then
-writes the JSON; `bun fixture.ts` followed by `bunx biome check --write scripts/dispatch` gives
-back the committed file byte for byte. It stays scratch and out of the tree; its whole input is
-the fixture's own `markdown` and `why` fields, so it can be written again from them.
 
 ## Comment delivery
 
@@ -336,9 +323,16 @@ A pair is judged from its status in `receipts.tsv`:
      `mention`, joined with `+`.
   3. `mention-failed:<error>`: the newest attempt of a mention to the pair failed. The error is
      `session-not-live`, `receipt-timeout` or `other`.
-  4. `mention-queued`: the newest attempt of a mention to the pair is `queued`. The Envoy
-     listener took the mention and stored it for the session, which it knows and which was not
-     running; the session reads it when it runs again, within the 72 hours the stream keeps it.
+  4. `mention-queued`: the newest attempt of a mention to the pair is `queued`, and the pair is a
+     session or that attempt names one (`mention_attempt_session_id`). The Envoy listener took the
+     mention and stored it for the session, which it knows and which was not running; the session
+     reads it when it runs again, within the 72 hours the stream keeps it. `mention-kept`: the
+     newest attempt of a mention to the pair is `queued` and names no session, and the pair is a
+     role. Dispatch published the mention for the role's first holder, and the listener keeps it
+     on the role's kept lane for the first session that holds the role live, within one hour; when
+     no session takes it, Dispatch records the attempt `failed`, and a person can retry it. The
+     session that the mention resolved to when the comment was created (`mention_session_id`)
+     does not decide either: a later attempt can name another session, or none.
   5. `not-running`: the comment's `published_at` is not between the session's
      `target_started_at` and `target_ended_at`. These are the transcript store's recorded start
      and end of the session's transcript file, not the times that the session's process was up.

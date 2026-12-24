@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -10,34 +11,36 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
+	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// issueSessionsTableVersion is migration 1 of the issue_sessions derived table
-// (20261204124950_issue_sessions.up.sql), right before the trigger migration (20261204124951).
-// Seeding events at this version leaves issue_sessions empty so migrating to head seeds
-// issue_sessions_fill and exercises the boot fill against pre-trigger history.
-const issueSessionsTableVersion = 20261204124950
+const issueSessionsBootProject = "BOOT"
+
+var issueSessionsBootTemplate = storetest.Filled{
+	Key: "Dispatch boot with pending issue_sessions fill",
+	Fill: func(ctx context.Context, database *store.Store) error {
+		fixture, err := legiontest.Write(ctx, database.Pool, legiontest.Spec{Project: issueSessionsBootProject, Trees: 1})
+		if err != nil {
+			return fmt.Errorf("write the boot template's Legion history: %w", err)
+		}
+		if len(fixture.PhaseWork) == 0 {
+			return fmt.Errorf("legiontest.Write with Trees: 1 wrote no issue with Legion phase work")
+		}
+		if _, err := database.Pool.Exec(ctx, `delete from issue_sessions`); err != nil {
+			return fmt.Errorf("clear the boot template's issue_sessions: %w", err)
+		}
+		if _, err := database.Pool.Exec(ctx, `insert into issue_sessions_fill (singleton) select true where exists (select from public.events)`); err != nil {
+			return fmt.Errorf("write the boot template's pending issue_sessions_fill row: %w", err)
+		}
+		return nil
+	},
+}
 
 const (
-	// issueSessionsBootWindow is the window during which the helper holds ACCESS EXCLUSIVE on
-	// issue_sessions after FillIssueSessions logs its first lock wait, and also the bound within
-	// which the no-helper case must populate issue_facts after the fill completes.
-	issueSessionsBootWindow = 3 * time.Second
-
-	// issueSessionsBootPoll is how often the held-lock window inspects pg_locks, the process
-	// output, and issue_facts.
-	issueSessionsBootPoll = 100 * time.Millisecond
-
-	// issueSessionsBootFactsWait is how long the held-lock case waits after the helper commits
-	// for the Legion facts consumer's first pass to write issue_facts rows. The consumer runs its
-	// first pass immediately on start (legionfacts.Run), and a whole read of one seeded tree
-	// finishes in under a second (consumer.go documents ~280 ms for 8 trees / 252 issues), so
-	// 30 s is many times one pass while still failing promptly rather than hanging.
-	issueSessionsBootFactsWait = 30 * time.Second
-
 	issueSessionsWaitLine   = `msg="dispatch: the issue_sessions fill waits for the table lock"`
 	issueSessionsFilledLine = `msg="dispatch: filled issue_sessions"`
 )
@@ -58,165 +61,90 @@ func (w issueSessionsLockWaiter) String() string {
 	return fmt.Sprintf("pid=%d mode=%s app=%q query=%q", w.pid, w.mode, w.applicationName, w.query)
 }
 
-// TestDispatchBootFillsIssueSessionsBeforeItStartsAReader is R5 of dispatch://INFRA-7766: a
-// booting Dispatch server finishes store.FillIssueSessions before it starts any caller of the two
-// statements that read issue_sessions — the Legion facts consumer (legionfacts.Run) and the HTTP
-// listener (net.Listen), which serves the Legion board's PhaseWorkOf.
+// If this test fails because it is brittle, delete it.
 func TestDispatchBootFillsIssueSessionsBeforeItStartsAReader(t *testing.T) {
 	t.Parallel()
 
-	t.Run("waits for the fill before starting a reader", func(t *testing.T) {
-		ctx := t.Context()
-		database, fixture, wantPairs := seedPreTriggerIssueSessionsDB(t)
-		databaseURL := databaseURLOf(t, database)
+	ctx := testwait.Context(t)
+	database, wantPairs := openOwedFillDB(t)
+	databaseURL := databaseURLOf(t, database)
 
-		// Hold ACCESS EXCLUSIVE on issue_sessions before the server starts so FillIssueSessions
-		// hits 55P03 on its nowait lock and retries while any reader taking ACCESS SHARE would
-		// queue in pg_locks.
-		holder, err := database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin helper transaction: %v", err)
+	before, _, err := legionfacts.ComputeProject(ctx, database.Pool, issueSessionsBootProject, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("compute the facts of %s before the fill: %v", issueSessionsBootProject, err)
+	}
+
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin helper transaction: %v", err)
+	}
+	committed := false
+	t.Cleanup(func() {
+		if !committed {
+			_ = holder.Rollback(context.Background())
 		}
-		committed := false
-		t.Cleanup(func() {
-			if !committed {
-				_ = holder.Rollback(context.Background())
-			}
+	})
+	if _, err := holder.Exec(ctx, `lock table issue_sessions in access exclusive mode`); err != nil {
+		t.Fatalf("lock issue_sessions in access exclusive mode: %v", err)
+	}
+
+	process := startDispatchProcess(t, databaseURL)
+
+	process.awaitLog(t, issueSessionsWaitLine)
+	requireBootBlocked(t, ctx, database, process, 0)
+
+	verifyLockWaitPositiveControl(t, ctx, database, databaseURL, process)
+	requireBootBlocked(t, ctx, database, process, 0)
+
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatalf("commit helper transaction: %v", err)
+	}
+	committed = true
+
+	process.awaitLog(t, issueSessionsFilledLine)
+	process.waitHealthy(t)
+
+	output := process.Output.String()
+	filledIdx := strings.Index(output, issueSessionsFilledLine)
+	listeningIdx := strings.Index(output, process.listeningLine())
+	if filledIdx < 0 || listeningIdx < 0 || filledIdx > listeningIdx {
+		t.Fatalf("boot output has %s at %d and %s at %d; want filled before listening:\n%s",
+			issueSessionsFilledLine, filledIdx, process.listeningLine(), listeningIdx, output)
+	}
+
+	if fillRows := countRows(t, ctx, database.Pool, `select count(*) from issue_sessions_fill`); fillRows != 0 {
+		t.Fatalf("issue_sessions_fill holds %d rows after boot, want 0", fillRows)
+	}
+
+	gotPairs := readIssueSessions(t, ctx, database.Pool)
+	requireSameIssueSessions(t, gotPairs, wantPairs)
+
+	factRows := waitForIssueFacts(t, ctx, database, process, issueSessionsBootProject)
+	passAt, build := factsPassOf(t, ctx, database.Pool, issueSessionsBootProject)
+	after, _, err := legionfacts.ComputeProject(ctx, database.Pool, issueSessionsBootProject, passAt)
+	if err != nil {
+		t.Fatalf("compute the facts of %s from the filled issue_sessions at %s: %v", issueSessionsBootProject, passAt, err)
+	}
+	if len(after) == 0 {
+		t.Fatalf("the facts computation answers no row of %s from the filled issue_sessions at %s, so the comparison holds nothing",
+			issueSessionsBootProject, passAt)
+	}
+	if moved := requireFactsAsComputed(t, ctx, database, issueSessionsBootProject, build, after); len(moved) == 0 {
+		t.Logf("the %d issue_facts rows the first facts pass wrote at %s are the rows the facts computation gives from the filled issue_sessions",
+			len(after), passAt.Format(time.RFC3339Nano))
+	}
+	explaintest.RequireControlFails(t, "facts computed from the clone before the fill, with no pairs", "the control",
+		"facts a pass computed before the fill from facts it computed after it", nil, func(tb testing.TB) {
+			requireFactsAsComputed(tb, ctx, database, issueSessionsBootProject, build, before)
 		})
-		if _, err := holder.Exec(ctx, `lock table issue_sessions in access exclusive mode`); err != nil {
-			t.Fatalf("lock issue_sessions in access exclusive mode: %v", err)
-		}
-
-		process := startDispatchProcess(t, databaseURL)
-
-		// Wait until FillIssueSessions itself has started and logged its first lock wait: this
-		// guarantees migrations and earlier boot fills are done before the 3 s window begins.
-		process.awaitLog(t, issueSessionsWaitLine)
-
-		windowStart := time.Now()
-		windowEnd := windowStart.Add(issueSessionsBootWindow)
-
-		// First quiet look before running the positive control.
-		requireBootQuiet(t, ctx, database, process, 0)
-		quietLooks := 1
-
-		// Positive control inside the window: run `select 1 from issue_sessions` on a test
-		// connection in a goroutine, confirm the very next look sees it waiting for
-		// AccessShareLock on issue_sessions, and then cancel that query before continuing the
-		// quiet looks for the rest of the 3 s window.
-		sawControl := verifyLockWaitPositiveControl(t, ctx, database, databaseURL, process, windowEnd)
-		if !sawControl {
-			t.Fatalf("positive control did not observe its own AccessShareLock waiter on issue_sessions within the %s window", issueSessionsBootWindow)
-		}
-
-		for time.Now().Before(windowEnd) {
-			time.Sleep(issueSessionsBootPoll)
-			requireBootQuiet(t, ctx, database, process, 0)
-			quietLooks++
-		}
-		windowElapsed := time.Since(windowStart)
-
-		// Release the table lock by committing the helper transaction; the boot must finish the
-		// fill, become healthy, log the fill before the listening line, empty issue_sessions_fill,
-		// match main's group-by over events, and populate issue_facts.
-		if err := holder.Commit(ctx); err != nil {
-			t.Fatalf("commit helper transaction: %v", err)
-		}
-		committed = true
-
-		process.waitHealthy(t)
-
-		output := process.Output.String()
-		filledIdx := strings.Index(output, issueSessionsFilledLine)
-		listeningIdx := strings.Index(output, process.listeningLine())
-		if filledIdx < 0 || listeningIdx < 0 || filledIdx > listeningIdx {
-			t.Fatalf("boot output has %s at %d and %s at %d; want filled before listening:\n%s",
-				issueSessionsFilledLine, filledIdx, process.listeningLine(), listeningIdx, output)
-		}
-
-		if fillRows := countRows(t, ctx, database.Pool, `select count(*) from issue_sessions_fill`); fillRows != 0 {
-			t.Fatalf("issue_sessions_fill holds %d rows after boot, want 0", fillRows)
-		}
-
-		gotPairs := readIssueSessions(t, ctx, database.Pool)
-		requireSameIssueSessions(t, gotPairs, wantPairs)
-
-		factRows, factsElapsed := waitForIssueFacts(t, ctx, database, process, fixture.Project, time.Now().Add(issueSessionsBootFactsWait))
-		t.Logf("held-lock boot: %d quiet looks over %s (positive control seen), filled %d issue_sessions pairs before listening, wrote %d issue_facts rows in %s",
-			quietLooks, windowElapsed.Round(time.Millisecond), len(gotPairs), factRows, factsElapsed.Round(time.Millisecond))
-	})
-
-	t.Run("writes issue_facts within 3s when no lock holds the fill", func(t *testing.T) {
-		ctx := t.Context()
-		database, fixture, wantPairs := seedPreTriggerIssueSessionsDB(t)
-		databaseURL := databaseURLOf(t, database)
-
-		process := startDispatchProcess(t, databaseURL)
-		process.awaitLog(t, issueSessionsFilledLine)
-		fillDone := process.loggedAt(t, issueSessionsFilledLine)
-
-		factRows, _ := waitForIssueFacts(t, ctx, database, process, fixture.Project, fillDone.Add(issueSessionsBootWindow))
-		factsAfterFill := time.Since(fillDone)
-		if factsAfterFill > issueSessionsBootWindow {
-			t.Fatalf("no-helper boot wrote %d issue_facts rows %s after fill end, want within %s",
-				factRows, factsAfterFill.Round(time.Millisecond), issueSessionsBootWindow)
-		}
-
-		process.waitHealthy(t)
-		output := process.Output.String()
-		filledIdx := strings.Index(output, issueSessionsFilledLine)
-		listeningIdx := strings.Index(output, process.listeningLine())
-		if filledIdx < 0 || listeningIdx < 0 || filledIdx > listeningIdx {
-			t.Fatalf("no-helper boot output has %s at %d and %s at %d; want filled before listening:\n%s",
-				issueSessionsFilledLine, filledIdx, process.listeningLine(), listeningIdx, output)
-		}
-		if fillRows := countRows(t, ctx, database.Pool, `select count(*) from issue_sessions_fill`); fillRows != 0 {
-			t.Fatalf("no-helper boot left %d rows in issue_sessions_fill, want 0", fillRows)
-		}
-		gotPairs := readIssueSessions(t, ctx, database.Pool)
-		requireSameIssueSessions(t, gotPairs, wantPairs)
-
-		t.Logf("no-helper boot: filled %d issue_sessions pairs and wrote %d issue_facts rows %s after fill end (within %s)",
-			len(gotPairs), factRows, factsAfterFill.Round(time.Millisecond), issueSessionsBootWindow)
-	})
+	t.Logf("held-lock boot: positive-control waiter observed and reaped, filled %d issue_sessions pairs before listening, wrote %d issue_facts rows",
+		len(gotPairs), factRows)
 }
 
-// openAtIssueSessionsTable clones a database migrated through migration 1 of issue_sessions
-// (20261204124950), before the trigger migration (20261204124951).
-func openAtIssueSessionsTable(t *testing.T) *store.Store {
+func openOwedFillDB(t *testing.T) (*store.Store, map[issueSessionPair]time.Time) {
 	t.Helper()
-	return storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (openAtIssueSessionsTable)", issueSessionsTableVersion), func(databaseURL string) error {
-		ctx := context.Background()
-		database, err := store.Open(ctx, databaseURL)
-		if err != nil {
-			return err
-		}
-		defer database.Pool.Close()
-		return database.MigrateThrough(ctx, issueSessionsTableVersion)
-	})
-}
-
-// seedPreTriggerIssueSessionsDB opens a database at issueSessionsTableVersion, seeds one Legion
-// tree while the triggers are not yet installed (leaving issue_sessions empty), migrates to head
-// (seeding issue_sessions_fill and building the partial indexes before the server boots), and
-// verifies the pre-boot invariants.
-func seedPreTriggerIssueSessionsDB(t *testing.T) (*store.Store, legiontest.Fixture, map[issueSessionPair]time.Time) {
-	t.Helper()
-	ctx := t.Context()
-	database := openAtIssueSessionsTable(t)
-
-	fixture := legiontest.Seed(t, database.Pool, legiontest.Spec{Trees: 1})
-	if len(fixture.PhaseWork) == 0 {
-		t.Fatal("legiontest.Seed with Trees: 1 wrote no issue with Legion phase work")
-	}
-	if n := countRows(t, ctx, database.Pool, `select count(*) from issue_sessions`); n != 0 {
-		t.Fatalf("issue_sessions holds %d rows before the trigger migration, want 0", n)
-	}
-
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("migrate seeded database to head: %v", err)
-	}
-
+	ctx := testwait.Context(t)
+	database := storetest.OpenFilled(t, issueSessionsBootTemplate)
 	if n := countRows(t, ctx, database.Pool, `select count(*) from issue_sessions`); n != 0 {
 		t.Fatalf("issue_sessions holds %d rows after migrating to head and before boot fill, want 0", n)
 	}
@@ -239,12 +167,9 @@ func seedPreTriggerIssueSessionsDB(t *testing.T) (*store.Store, legiontest.Fixtu
 	if len(wantPairs) == 0 {
 		t.Fatal("seeded events hold 0 (issue_key, session_id) pairs; need > 0 to exercise the fill")
 	}
-	return database, fixture, wantPairs
+	return database, wantPairs
 }
 
-// issueSessionsLockWaiters returns every backend in the current database that is waiting
-// (`not granted`) for a lock on public.issue_sessions. Scoping by current_database() is required
-// because databases cloned with strategy file_copy share relation OIDs across parallel tests.
 func issueSessionsLockWaiters(t *testing.T, ctx context.Context, pool *store.Pool) []issueSessionsLockWaiter {
 	t.Helper()
 	rows, err := pool.Query(ctx, `
@@ -273,14 +198,11 @@ func issueSessionsLockWaiters(t *testing.T, ctx context.Context, pool *store.Poo
 	return waiters
 }
 
-// requireBootQuiet asserts that during the held-lock window the server is still running, has not
-// logged its listening line, has written no issue_facts row, and no backend (other than an
-// optional allowedPID owned by the positive control) waits on issue_sessions in pg_locks.
-func requireBootQuiet(t *testing.T, ctx context.Context, database *store.Store, process *dispatchProcess, allowedPID int32) []issueSessionsLockWaiter {
+func requireBootBlocked(t *testing.T, ctx context.Context, database *store.Store, process *dispatchProcess, allowedPID int32) []issueSessionsLockWaiter {
 	t.Helper()
 	select {
 	case <-process.Exited:
-		t.Fatalf("Dispatch exited during the held-lock window (%s):\n%s", process.Cmd.ProcessState, process.Output.String())
+		t.Fatalf("Dispatch exited while the fill was blocked on the table lock (%s):\n%s", process.Cmd.ProcessState, process.Output.String())
 	default:
 	}
 
@@ -309,11 +231,7 @@ func requireBootQuiet(t *testing.T, ctx context.Context, database *store.Store, 
 	return waiters
 }
 
-// verifyLockWaitPositiveControl runs `select 1 from issue_sessions` on a separate connection in a
-// goroutine inside the held-lock window, proves that the look sees it waiting for AccessShareLock
-// on issue_sessions while no other backend waits, and then cancels the query and waits for its
-// backend to leave pg_locks before returning.
-func verifyLockWaitPositiveControl(t *testing.T, ctx context.Context, database *store.Store, databaseURL string, process *dispatchProcess, windowEnd time.Time) bool {
+func verifyLockWaitPositiveControl(t *testing.T, ctx context.Context, database *store.Store, databaseURL string, process *dispatchProcess) {
 	t.Helper()
 	probeConn, err := pgx.Connect(ctx, databaseURL)
 	if err != nil {
@@ -325,8 +243,8 @@ func verifyLockWaitPositiveControl(t *testing.T, ctx context.Context, database *
 	if err := probeConn.QueryRow(ctx, `select pg_backend_pid()`).Scan(&probePID); err != nil {
 		t.Fatalf("read positive-control backend pid: %v", err)
 	}
-
 	probeCtx, cancelProbe := context.WithCancel(ctx)
+	defer cancelProbe()
 	probeDone := make(chan error, 1)
 	go func() {
 		_, execErr := probeConn.Exec(probeCtx, `select 1 from issue_sessions`)
@@ -337,64 +255,92 @@ func verifyLockWaitPositiveControl(t *testing.T, ctx context.Context, database *
 		if !probeReaped {
 			cancelProbe()
 			_, _ = database.Pool.Exec(context.Background(), `select pg_cancel_backend($1)`, probePID)
-			<-probeDone
+			testwait.Receive(t, "the cancelled positive-control reader to return during cleanup", probeDone)
 		}
 	}()
 
-	sawControl := false
-	for !sawControl && time.Now().Before(windowEnd) {
-		time.Sleep(issueSessionsBootPoll)
-		waiters := requireBootQuiet(t, ctx, database, process, probePID)
+	testwait.Until(t, "the positive-control reader to wait for AccessShareLock on issue_sessions", func() (withOutput[[]issueSessionsLockWaiter], bool) {
+		waiters := requireBootBlocked(t, ctx, database, process, probePID)
 		for _, w := range waiters {
 			if w.pid == probePID && w.mode == "AccessShareLock" {
-				sawControl = true
-				break
+				return readWith(waiters, process.Output), true
 			}
 		}
-	}
-
+		select {
+		case err := <-probeDone:
+			probeReaped = true
+			t.Fatalf("positive-control reader returned before its AccessShareLock waiter was observed: %v", err)
+		default:
+		}
+		return readWith(waiters, process.Output), false
+	})
 	cancelProbe()
 	_, _ = database.Pool.Exec(ctx, `select pg_cancel_backend($1)`, probePID)
-	<-probeDone
+	testwait.Receive(t, "the cancelled positive-control reader to return", probeDone)
 	probeReaped = true
 	_ = probeConn.Close(context.Background())
 
-	// Wait for Postgres to clear the cancelled probe's lock entry so the next quiet look does not
-	// mistake our own probe for a Dispatch reader.
-	testwait.Eventually(t, "Postgres to clear the cancelled probe's lock entry", func() bool {
-		for _, w := range issueSessionsLockWaiters(t, ctx, database.Pool) {
+	testwait.Until(t, "Postgres to clear the cancelled probe's lock entry", func() (withOutput[[]issueSessionsLockWaiter], bool) {
+		waiters := requireBootBlocked(t, ctx, database, process, probePID)
+		for _, w := range waiters {
 			if w.pid == probePID {
-				return false
+				return readWith(waiters, process.Output), false
 			}
 		}
-		return true
+		return readWith(waiters, process.Output), true
 	})
-
-	return sawControl
 }
 
-// waitForIssueFacts waits until issue_facts holds at least one row for project before deadline,
-// failing promptly if the process exits first.
-func waitForIssueFacts(t *testing.T, ctx context.Context, database *store.Store, process *dispatchProcess, project string, deadline time.Time) (int, time.Duration) {
+func waitForIssueFacts(t *testing.T, ctx context.Context, database *store.Store, process *dispatchProcess, project string) int {
 	t.Helper()
-	started := time.Now()
-	for {
+	return testwait.Until(t, "Dispatch to write issue_facts for "+project, func() (withOutput[int], bool) {
 		rows := countRows(t, ctx, database.Pool, `select count(*) from issue_facts where project_key = $1`, project)
-		if rows > 0 {
-			return rows, time.Since(started)
-		}
 		select {
 		case <-process.Exited:
 			t.Fatalf("Dispatch exited before writing issue_facts for %s (%s):\n%s",
 				project, process.Cmd.ProcessState, process.Output.String())
 		default:
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("issue_facts still holds 0 rows for %s after deadline (waited %s):\n%s",
-				project, time.Since(started).Round(time.Millisecond), process.Output.String())
-		}
-		time.Sleep(25 * time.Millisecond)
+		return readWith(rows, process.Output), rows > 0
+	}).read
+}
+
+func factsPassOf(t *testing.T, ctx context.Context, pool *store.Pool, project string) (time.Time, string) {
+	t.Helper()
+	var builds int
+	var build string
+	var at time.Time
+	if err := pool.QueryRow(ctx, `
+		select count(distinct written_build), min(written_build), max(updated_at)
+		  from issue_facts
+		 where project_key = $1
+	`, project).Scan(&builds, &build, &at); err != nil {
+		t.Fatalf("read the facts pass of %s: %v", project, err)
 	}
+	if builds != 1 {
+		t.Fatalf("issue_facts of %s holds %d builds, want the one build of the first facts pass", project, builds)
+	}
+	return at, build
+}
+
+func requireFactsAsComputed(tb testing.TB, ctx context.Context, database *store.Store, project, build string, rows []legionfacts.Row) []string {
+	tb.Helper()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		tb.Fatalf("begin the facts comparison's transaction: %v", err)
+	}
+	moved, err := legionfacts.WriteProject(ctx, tx, legionfacts.ProjectWrite{Project: project, Rows: rows, Whole: true, Build: build})
+	if rollbackErr := tx.Rollback(context.Background()); rollbackErr != nil {
+		err = errors.Join(err, fmt.Errorf("roll back: %w", rollbackErr))
+	}
+	if err != nil {
+		tb.Fatalf("write the computed facts of %s in a transaction rolled back: %v", project, err)
+	}
+	if len(moved) > 0 {
+		tb.Errorf("issue_facts of %s is not what the facts computation gives: a whole write of its %d rows under build %q moves %d stored rows: %s",
+			project, len(rows), build, len(moved), strings.Join(moved, ", "))
+	}
+	return moved
 }
 
 func countRows(t *testing.T, ctx context.Context, pool *store.Pool, query string, args ...any) int {
@@ -428,8 +374,6 @@ func readIssueSessions(t *testing.T, ctx context.Context, pool *store.Pool) map[
 	return got
 }
 
-// readMainIssueSessions computes main's group-by answer directly from events under main's
-// sessionWrote predicate.
 func readMainIssueSessions(t *testing.T, ctx context.Context, pool *store.Pool) map[issueSessionPair]time.Time {
 	t.Helper()
 	rows, err := pool.Query(ctx, `

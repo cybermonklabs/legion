@@ -1,26 +1,5 @@
 import { TMUX_LAYOUT_MAX } from "@legion/contracts/dispatch-api-constants";
 
-/**
- * tmux's `window_layout` string, read into the boxes it names.
- *
- * The form, measured from tmux 3.5a: four hex digits of checksum, a comma, then the root cell as
- * `<width>x<height>,<x>,<y>`. A cell followed by `[` is split top to bottom and one followed by
- * `{` is split left to right, each holding its children as a comma-separated list inside the
- * bracket; a cell with no bracket is a pane, and the number after it is the pane's id without its
- * leading `%`.
- *
- * Every number is in terminal cells, as tmux states them. tmux spends one cell on the divider
- * between two panes and gives it to neither, so two panes beside each other in an 80-cell window
- * are 40 and 39 wide, and a drawing adds that cell back itself: this parser reports what tmux
- * wrote and invents no gap.
- *
- * The checksum is read for its shape and never recomputed. tmux's own checksum guards a layout a
- * person hands to `select-layout`; here the string came from tmux through a session's
- * registration, so a mismatch would say nothing a reader could act on, while a re-implementation
- * of it that was wrong in any corner would hide windows that draw perfectly well.
- */
-
-/** A box in terminal cells, as the layout string states it. */
 export interface TmuxBox {
   readonly width: number;
   readonly height: number;
@@ -28,12 +7,6 @@ export interface TmuxBox {
   readonly y: number;
 }
 
-/**
- * One pane of the window. `paneId` carries the leading `%` that the layout string drops (`,5` is
- * `%5`), because every other side of the hop writes it that way — `TmuxPlace.pane_id`, the pane's
- * own `$TMUX_PANE`, `tmux list-panes` — so a reader matching a session to a pane never has to
- * know which side stripped it.
- */
 export interface TmuxLayoutPane extends TmuxBox {
   readonly kind: "pane";
   readonly paneId: string;
@@ -41,11 +14,6 @@ export interface TmuxLayoutPane extends TmuxBox {
 
 export interface TmuxLayoutSplit extends TmuxBox {
   readonly kind: "split";
-  /**
-   * `rows` for `[`, whose children sit one above the next; `columns` for `{`, whose children sit
-   * side by side. tmux's own words for these ("vertical", "horizontal") name opposite things in
-   * `split-window` and in its documentation of the layout, so neither is used here.
-   */
   readonly into: "rows" | "columns";
   readonly children: readonly TmuxLayoutCell[];
 }
@@ -54,11 +22,9 @@ export type TmuxLayoutCell = TmuxLayoutPane | TmuxLayoutSplit;
 
 export interface TmuxLayout {
   readonly root: TmuxLayoutCell;
-  /** Every pane in the window, in the order the layout string names them. */
   readonly panes: readonly TmuxLayoutPane[];
 }
 
-/** Where the read has reached in the string; the only mutable state of the parse. */
 interface Cursor {
   readonly text: string;
   at: number;
@@ -66,8 +32,11 @@ interface Cursor {
 
 const CHECKSUM = /^[0-9a-f]{4},/;
 
+const JSON_FORM_VERSION = 2;
+
+const PANE_ID = /^%\d+$/;
+
 function isDigit(code: number): boolean {
-  // `charCodeAt` past the end is NaN, which fails both bounds, so this also ends the string.
   return code >= 48 && code <= 57;
 }
 
@@ -88,7 +57,7 @@ function readLiteral(cursor: Cursor, literal: string): boolean {
 }
 
 function readChildren(cursor: Cursor, closer: "]" | "}"): TmuxLayoutCell[] | undefined {
-  cursor.at += 1; // the opening bracket, which the caller has already read
+  cursor.at += 1;
   const children: TmuxLayoutCell[] = [];
   for (;;) {
     const child = readCell(cursor);
@@ -122,8 +91,6 @@ function readCell(cursor: Cursor): TmuxLayoutCell | undefined {
   if (y === undefined) {
     return undefined;
   }
-  // What follows the box says what the cell is: a bracket opens a split, a comma introduces the
-  // pane id, and a cell that is neither is a cell tmux did not write.
   const opener = cursor.text[cursor.at];
   if (opener === "[" || opener === "{") {
     const children = readChildren(cursor, opener === "[" ? "]" : "}");
@@ -148,6 +115,73 @@ function readCell(cursor: Cursor): TmuxLayoutCell | undefined {
     : { height, kind: "pane", paneId: `%${paneNumber}`, width, x, y };
 }
 
+function readChecksumLayout(layout: string): TmuxLayoutCell | undefined {
+  if (!CHECKSUM.test(layout)) {
+    return undefined;
+  }
+  const cursor: Cursor = { at: 5, text: layout };
+  const root = readCell(cursor);
+  return cursor.at === layout.length ? root : undefined;
+}
+
+function isCellCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function readJsonCell(value: unknown): TmuxLayoutCell | undefined {
+  if (typeof value !== "object" || value === null || "z" in value) {
+    return undefined;
+  }
+  const {
+    t: type,
+    w: width,
+    h: height,
+    x,
+    y,
+    c: children,
+    I: paneId,
+  } = value as Record<string, unknown>;
+  if (!isCellCount(width) || !isCellCount(height) || !isCellCount(x) || !isCellCount(y)) {
+    return undefined;
+  }
+  if (type === "p") {
+    return children === undefined && typeof paneId === "string" && PANE_ID.test(paneId)
+      ? { height, kind: "pane", paneId, width, x, y }
+      : undefined;
+  }
+  if ((type !== "h" && type !== "v") || !Array.isArray(children) || children.length === 0) {
+    return undefined;
+  }
+  const cells: TmuxLayoutCell[] = [];
+  for (const child of children) {
+    const cell = readJsonCell(child);
+    if (cell === undefined) {
+      return undefined;
+    }
+    cells.push(cell);
+  }
+  return {
+    children: cells,
+    height,
+    into: type === "v" ? "rows" : "columns",
+    kind: "split",
+    width,
+    x,
+    y,
+  };
+}
+
+function readJsonLayout(layout: string): TmuxLayoutCell | undefined {
+  let document: unknown;
+  try {
+    document = JSON.parse(layout);
+  } catch {
+    return undefined;
+  }
+  const { V: version, L: root } = document as Record<string, unknown>;
+  return version === JSON_FORM_VERSION ? readJsonCell(root) : undefined;
+}
+
 function collectPanes(cell: TmuxLayoutCell, into: TmuxLayoutPane[]): void {
   if (cell.kind === "pane") {
     into.push(cell);
@@ -158,26 +192,12 @@ function collectPanes(cell: TmuxLayoutCell, into: TmuxLayoutPane[]): void {
   }
 }
 
-/**
- * Reads a `window_layout` string into its root cell and its panes, or answers undefined for a
- * string this grammar does not cover whole — a truncated or unbalanced one, a cell that is
- * neither a pane nor a split, anything after the root cell — and for one longer than
- * `TMUX_LAYOUT_MAX`, whatever it holds. A caller then has a window it cannot draw rather than
- * one it would draw wrongly.
- */
 export function parseTmuxLayout(layout: string): TmuxLayout | undefined {
-  // The cap is read here and not taken on trust from the sender. A session's client drops a
-  // longer layout before it registers one, but the listener stores whatever a session sends and
-  // Dispatch answers it unchanged, so a client with a session bearer could register a string
-  // nested about one level per eight characters - and `readCell`/`readChildren` recurse once per
-  // level, which would overflow the stack of every reader of that machine's page. A refused
-  // layout costs that window its drawing and nothing else: it falls back to its list of panes.
-  if (layout.length > TMUX_LAYOUT_MAX || !CHECKSUM.test(layout)) {
+  if (layout.length > TMUX_LAYOUT_MAX) {
     return undefined;
   }
-  const cursor: Cursor = { at: 5, text: layout };
-  const root = readCell(cursor);
-  if (root === undefined || cursor.at !== layout.length) {
+  const root = layout.startsWith("{") ? readJsonLayout(layout) : readChecksumLayout(layout);
+  if (root === undefined) {
     return undefined;
   }
   const panes: TmuxLayoutPane[] = [];

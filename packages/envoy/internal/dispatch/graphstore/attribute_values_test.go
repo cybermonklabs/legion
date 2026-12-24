@@ -15,13 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestTheStoreRefusesAStateOrVisibilityOutsideItsValues holds every write of the store to the
-// values the node state and the node visibility take (spec requirement r-state-closed).
-// A node, a value tuple its writer states and a claim at any other value are refused with
-// ErrInvalidAttributeValue, as an InvalidAttributeValueError naming the attribute and the value,
-// before the write's first statement: the transaction the refused write ran in still commits, and
-// holds no node row and no tuple of that node, nor any tuple carrying the refused value. Each of
-// the five states is written, and reads back from the row and from the log alike.
 func TestTheStoreRefusesAStateOrVisibilityOutsideItsValues(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -118,8 +111,6 @@ func TestTheStoreRefusesAStateOrVisibilityOutsideItsValues(t *testing.T) {
 			defer tx.Rollback(ctx)
 			err = refused.write(ctx, tx, node)
 			requireValueRefused(t, err, refused.attribute, refused.value)
-			// A statement that failed would have aborted the transaction, and one that ran would
-			// have stored what it wrote: the commit and the reads below see neither.
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatalf("the transaction of the refused write does not commit, so the write sent a statement: %v", err)
 			}
@@ -149,7 +140,7 @@ func TestTheStoreRefusesAStateOrVisibilityOutsideItsValues(t *testing.T) {
 			node := IssueNode("STATE-"+state, "CORE", who, at)
 			node.State = state
 			writeNode(t, ctx, database, node)
-			held, found, err := ReadNode(ctx, database.Pool, node.Kind, node.ID)
+			held, found, err := ReadNode[NoAttributes](ctx, database.Pool, node.Kind, node.ID)
 			if err != nil || !found || held.State != state {
 				t.Errorf("the row of a node written %s reads %q (found %t, %v)", state, held.State, found, err)
 			}
@@ -161,9 +152,6 @@ func TestTheStoreRefusesAStateOrVisibilityOutsideItsValues(t *testing.T) {
 	}
 }
 
-// requireValueRefused fails unless err is the store's refusal of value for attribute: the sentinel
-// a route answers 400 INVALID_ATTRIBUTE_VALUE for, and the typed refusal naming both, whose words
-// name both and every value the attribute takes (graphstoretest.NamesAsAWord).
 func requireValueRefused(t *testing.T, err error, attribute, value string) {
 	t.Helper()
 	if !errors.Is(err, ErrInvalidAttributeValue) {
@@ -181,7 +169,6 @@ func requireValueRefused(t *testing.T, err error, attribute, value string) {
 	}
 }
 
-// requireNoNode fails unless the store holds no row of the node and no tuple out of it or into it.
 func requireNoNode(t *testing.T, ctx context.Context, database *store.Store, kind, id string) {
 	t.Helper()
 	var rows, tuples int

@@ -9,6 +9,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -17,16 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// The role the keep-handover rows route an event to, and the session that claims it while the
-// keep is in flight.
 const keepHandoverRole, keepHandoverHolder = "keep-handover-held", "ses_keep_handover_held"
 
-// keepHandoverRow is two processes on one database, each with a NATS client of its own: held, whose
-// client reaches the server through proxy and whose scan batch's handover behind a keep is held
-// at gate, and working, which reaches the server directly. recorder is the default logger both
-// write to, and keeps the publisher held publishes through, which counts its kept publishes.
 type keepHandoverRow struct {
 	proxy    *testnats.Proxy
 	recorder *logtest.Recorder
@@ -38,28 +34,6 @@ type keepHandoverRow struct {
 	probes   *probeClock
 }
 
-// startKeepHandoverRow installs the row's recorder as the default logger, starts the row's two
-// processes, held, named name, first, so it takes the publisher hold, writes kept events routed to
-// keepHandoverRole on T-2, and brings the batch of held's that reads them to the first keep's
-// handover's read of the role's kept lane, where the gate holds it.
-//
-// The events are committed in one transaction (routedEvents), so the batch that reads one reads
-// them all: one owner, one destination, so one chain, whose keeps go one after another, each once
-// the one before it answered (sendChains). Nobody holds the role when that batch resolves it, so
-// it keeps each copy; keepHandoverHolder claims the role while the first keep is in flight
-// (claimedUnderTheKeep, wrapping held's own publisher, which counts its sends), so once the stream
-// acknowledged that keep the handover behind it (handOverKept) resolves a live holder, reads the
-// role's drain cursor and then the lane (keptCopyLeadsTheLane). held reads the role and session
-// buckets and the kept lanes through its own client, as cmd/dispatch wires them, so what the proxy
-// does reaches each of those reads, and New puts its bound (boundedKeptLanes) in front of the gate.
-//
-// The gate holds the first read of the role's kept subject after it is armed, which is armed before
-// the events are written, and that read is the first keep's handover's: the handover runs only
-// once the keep's stored publish was acknowledged (roleForward.keep), and the expiry pass reads a
-// kept subject only for an expiry notice, of which none is stored. The row shows it when the gate
-// is reached: the claim was made, the lane holds the first keep's one copy, held has made that one
-// kept publish and no other - a second keep behind it on the chain waits for the first's answer -
-// and the stream holds no notice.
 func startKeepHandoverRow(t *testing.T, name string, kept int) *keepHandoverRow {
 	t.Helper()
 	row := &keepHandoverRow{recorder: &logtest.Recorder{}, gate: newPassGate(t)}
@@ -67,8 +41,9 @@ func startKeepHandoverRow(t *testing.T, name string, kept int) *keepHandoverRow 
 	row.probes = &probeClock{Clock: fake, fake: fake}
 	logtest.SetDefault(t, row.recorder)
 	_, url := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	row.proxy = testnats.StartProxy(t, url)
-	direct, err := bus.ConnectOwningStream([]string{url})
+	direct, err := bus.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect the row's own NATS client: %v", err)
 	}
@@ -79,7 +54,6 @@ func startKeepHandoverRow(t *testing.T, name string, kept int) *keepHandoverRow 
 	claimed := make(chan error, 1)
 	row.held = startProcessWith(t, name, rig.database, row.proxy.URL(), counter, func(client *bus.Client, deps *Deps) {
 		row.client = client
-		// The rig dates its registrations on roleRigNow, so held judges them on that clock too.
 		holders := roles.NewBuckets(client, roles.Windows{Now: roleRigNow})
 		deps.RoleClaims, deps.Sessions = holders, holders
 		deps.KeptLanes = gatedLanes{KeptLaneReader: client, subject: bus.KeptRoleSubject(keepHandoverRole), gate: row.gate}
@@ -115,14 +89,7 @@ func startKeepHandoverRow(t *testing.T, name string, kept int) *keepHandoverRow 
 	return row
 }
 
-// A holder whose NATS connection is cut, or goes silent - still connected, nothing answering -
-// while a scan batch's handover behind a keep reads the role's kept lane gives the publisher hold
-// up for NATS lost. The kept-lane read has probeTimeout to finish. If the pinned window has
-// heard of a cut, the probe refuses it at once; otherwise it can wait for its flush deadline,
-// as it does for a silence. Neither path can send a second keep while the first handover fails.
-// The process whose NATS still works takes over and publishes what was written after the loss.
-//
-// Not parallel: it swaps the default logger (logtest.SetDefault).
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAnOutboxThatLosesNATSInAKeepsHandoverGivesThePublisherToTheOther(t *testing.T) {
 	t.Run("cut", func(t *testing.T) {
 		row := startKeepHandoverRow(t, "cut", 1)
@@ -142,14 +109,10 @@ func TestAnOutboxThatLosesNATSInAKeepsHandoverGivesThePublisherToTheOther(t *tes
 	})
 }
 
-// finishCutProbe waits for either result of probing the pinned window. Connected can report the
-// cut before the window's life ends. In that order the probe enters a flush on the reconnecting
-// connection, so the test must also drive that flush's deadline.
 func (r *keepHandoverRow) finishCutProbe(t *testing.T, readEnd time.Time) {
 	t.Helper()
 	fake := r.probes.fake
 	probeEnd := readEnd.Add(probeTimeout)
-	// The cut read can return as soon as its gate opens, one tick before readEnd, or at readEnd.
 	earlyProbeEnd := probeEnd.Add(-time.Nanosecond)
 	var flushEnd time.Time
 	testwait.Until(t, "the cut handover releasing the hold or arming its probe flush", func() ([]time.Time, bool) {
@@ -167,8 +130,6 @@ func (r *keepHandoverRow) finishCutProbe(t *testing.T, readEnd time.Time) {
 	}
 }
 
-// silenced drives the kept-lane read and the follow-up probe, then checks that only the
-// working process publishes and that the silent process does not take back the free hold.
 func (r *keepHandoverRow) silenced(t *testing.T) {
 	t.Helper()
 	r.proxy.Freeze()
@@ -180,8 +141,6 @@ func (r *keepHandoverRow) silenced(t *testing.T) {
 	requireNoTakeBackWhileSilent(t, r.recorder, r.held, r.working, r.probes)
 }
 
-// endKeptLaneRead shows the bound is armed while the gate still holds the read, then
-// opens the gate and moves just far enough for the read's own deadline to end it.
 func (r *keepHandoverRow) endKeptLaneRead(t *testing.T) time.Time {
 	t.Helper()
 	fake := r.probes.fake
@@ -204,8 +163,6 @@ func (r *keepHandoverRow) requireStillHeld(t *testing.T, wait string) {
 	}
 }
 
-// Write the event once the held process lets the hold go, so its scan cannot try to send
-// the event down the dead connection and make the test measure that batch instead.
 func (r *keepHandoverRow) publishedAfter(t *testing.T, what string) model.Event {
 	t.Helper()
 	waitFor(t, "the held process giving the publisher hold up", func() bool {

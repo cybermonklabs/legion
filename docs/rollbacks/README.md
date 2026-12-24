@@ -1,27 +1,37 @@
 # Rollback files
 
-The way back of store migration `20261111225552_phase_entry` in [`docs/kubernetes.md`](../kubernetes.md) is followed by a list of the migrations recorded above it, each with what the phase entry's block does to it.
-That list ends on a line that names its last guide entry.
-Each migration recorded after that one has its entry in a file of its own in this directory instead, so two changes that each add a migration change no line in common.
-Sorted by name, these files are the rest of the list, in version order.
+Each store migration carries its own way back, the last paragraph of its file's header, and [The ways back a rollback runs](../kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs) says how an operator prints and runs the ways back a rollback needs.
+A file here holds only instructions that no migration file holds: a step that is not SQL, such as one to take before the rollback or a key to take out of `legion.yaml`, or instructions to run a non-migration SQL procedure from its executable artifact in `packages/daemon/internal/store`.
+It copies no way back and lists no migration.
 
-A file is named for its migration as the guide writes the name, the migration's file name without `.up.sql`: `docs/rollbacks/<migration>.md`, such as `docs/rollbacks/20261202010000_example.md`.
+A procedure with no migration page of its own stays under `docs/rollbacks/sections/`.
+Several migration pages can link to one procedure.
 
-A file opens with its migration's entry.
-The first line opens on the migration's name and says, as an entry of the guide does, what the migration adds or changes and what the phase entry's block does to it.
-The entry may run on for more lines, up to the first blank line.
+Before pinning an earlier image for a release that names a `blocked_by` cycle, follow the [rollback procedure for queued cycle notices](sections/rolling-back-the-release-that-names-a-blocked-by-cycle.md).
+Before pinning an earlier image for a release that lists overdue merges, follow the [rollback procedure for queued overdue-merge notices](sections/rolling-back-the-release-that-lists-overdue-merges.md).
 
-Where the migration's release has a rollback section, the section follows the entry in the file of the release's first migration, under its one heading `Rolling back …` or `Rolling out and rolling back …`, at any level.
-That file's first line links the section by its anchor alone, `[Rolling back …](#<anchor>)`.
-The first line of each other migration of the release links it in that file, `[Rolling back …](<migration>.md#<anchor>)`, where `<migration>` is the release's first migration.
-An anchor is the heading in lower case, each space a hyphen, and every character but a letter, a digit, a hyphen and an underscore dropped.
+## What a new migration adds
 
-Every migration name the entry carries is that of a migration recorded above the phase entry, as in an entry of the guide's list.
-The rollback section after the entry may name any migration, the phase entry and the migrations below it among them, as a section of the guide may.
-A name inside an HTML comment counts for nothing.
+A change that adds a store migration adds these files; it edits no shared list of migrations or tests, except as the paragraph after this list says:
 
-The entries of the migrations up to the guide list's last guide entry, and their releases' rollback sections, stay in `docs/kubernetes.md`.
+- its `.up.sql` in `packages/daemon/internal/store/migrations`, named `<version>_<slug>.up.sql`, whose version is the UTC moment its author created it, `date -u +%Y%m%d%H%M%S`;
 
-A migration that adds an outbox kind inserts one row into `outbox_kinds`, `insert into outbox_kinds (kind) values ('<kind>') on conflict do nothing`, and rewrites no list of kinds.
+- in that file's header, as the header's last paragraph, its way back: the SQL an operator runs at a rollback, each line behind `--` and one space, its last line ending with `;`, or, where it needs none, a paragraph that says the migration "carries no way back", and why (`TestEachMigrationCarriesItsWayBackOrSaysItCarriesNone` in `internal/store/migrations` refuses a header that does neither);
 
-The tests in `packages/daemon/internal/textcheck` read the guide's list and these files as one list and hold both to the migrations the daemon embeds.
+- its own tests;
+
+- a changelog fragment, as `CONTRIBUTING.md` says;
+
+- a file here, `docs/rollbacks/<migration>.md`, with `<migration>` the migration's file name without `.up.sql`, only where its release asks of a rollback a step that no migration file holds.
+
+From the repository root, run `bazel run //:gazelle` and include any `BUILD.bazel` changes it writes, as `AGENTS.md` requires.
+The migration SQL and store test sources use Gazelle-preserved globs, so a new migration and its tests need no shared list edit.
+A new Go package needs no other edit either: its own `BUILD.bazel` puts it in the tree aggregates above it (`bazel/go/defs.bzl`, `all_files`).
+
+One kind of migration does edit tests: one that changes what an earlier migration's way back drops or writes again, such as a check on a column that way back drops and its roll forward adds back.
+`20261215102522_plan_run_generation_bounds` is one: it replaces the check `20261207052831_step_runs` writes on `step_starts.generation`.
+A test that runs the earlier way back without the new one leaves the new migration recorded while that way back drops what it changed, so the roll forward never applies it again and the test runs on the earlier schema.
+Add the new migration's way back before the earlier one in every test that selects ways back by hand, and count it in that test's roll forward; `git grep` the earlier migration's version and the name of its file to find them.
+Add it too wherever a test builds a database of a release that never ran the earlier migration by leaving migrations out (`notOnMainVersions` in `internal/store`, and the helpers in `internal/daemon` that list what the release before lacks).
+
+A new outbox kind takes its constant of `record.OutboxKind` in `packages/daemon/internal/record/outbox.go`, beside its lane and its decode there, and no migration: the store holds no list of the kinds.

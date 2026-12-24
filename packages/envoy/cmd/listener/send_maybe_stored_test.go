@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -24,12 +25,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// A send whose publish went out and was never acknowledged may be stored: the send route answers
-// 503 with the code that says so (listenerwire.CodeMaybeStored), and Dispatch's client reads it as
-// dispatchenvoy.ErrStoreUnconfirmed, a send that may have landed, and not as one that stored
-// nothing. The relay sees the publish leave the listener's NATS connection but withholds it,
-// so no acknowledgement can arrive. The control disconnects that connection before the send:
-// the client waits to reconnect and never publishes. The send budget ends both waits.
 func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) {
 	t.Parallel()
 	open := func(t *testing.T, url string) (*listenerDeps, *listenerRelay, *clocktest.Fake) {
@@ -41,6 +36,7 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 			t.Fatalf("connect the listener through the relay: %v", err)
 		}
 		t.Cleanup(client.Close)
+		bustest.Fixture(client.Conn)
 		return budgetRouteDeps(t, client, fake), relay, fake
 	}
 	t.Run("the publish went out and was never acknowledged: 503 maybe_stored, ErrStoreUnconfirmed", func(t *testing.T) {
@@ -68,7 +64,7 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 		}
 		relay.arm(contracts.LegacyAgentSubject(target)+" ", 1)
 		deadline := fake.Now().Add(sendRequestBudget)
-		status, body, err := sendThroughDispatch(t, sendHandler(state, logging.New("test")), target, func() {
+		status, body, err := sendThroughDispatch(t, state, sendHandler(state, logging.New("test")), target, func() {
 			fake.AwaitArmedAt(t, "the send request budget", deadline)
 			if err := testwait.Receive(t, "the target's plug-in to answer the connection probe", probed); err != nil {
 				t.Fatalf("answer %s's connection probe: %v", target, err)
@@ -98,7 +94,7 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 			return status, status == natsgo.RECONNECTING
 		})
 		started := fake.Now()
-		status, body, err := sendThroughDispatch(t, sendHandler(state, logging.New("test")), target, func() {
+		status, body, err := sendThroughDispatch(t, state, sendHandler(state, logging.New("test")), target, func() {
 			deadline := started.Add(sendRequestBudget)
 			fake.AwaitArmedAt(t, "the send request budget", deadline)
 			armed := fake.AwaitArmed(t, "the route budget and publish acknowledgement bound during reconnect", 2)
@@ -117,11 +113,9 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 	})
 }
 
-// sendThroughDispatch sends one message to target with Dispatch's own client through mux, the
-// listener's routes, and returns the route's status and body as the client met them, and the
-// client's error. drive advances the listener while the client's own clock stays still.
-func sendThroughDispatch(t *testing.T, mux http.Handler, target string, drive func()) (int, string, error) {
+func sendThroughDispatch(t *testing.T, d *listenerDeps, mux http.Handler, target string, drive func()) (int, string, error) {
 	t.Helper()
+	routes, tokenFile := dispatchsListener(t, d, mux)
 	type answer struct {
 		status int
 		body   string
@@ -129,7 +123,7 @@ func sendThroughDispatch(t *testing.T, mux http.Handler, target string, drive fu
 	answered := make(chan answer, 1)
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		recorder := httptest.NewRecorder()
-		mux.ServeHTTP(recorder, r)
+		routes.ServeHTTP(recorder, r)
 		answered <- answer{recorder.Code, recorder.Body.String()}
 		for key, values := range recorder.Header() {
 			w.Header()[key] = values
@@ -142,7 +136,7 @@ func sendThroughDispatch(t *testing.T, mux http.Handler, target string, drive fu
 	})
 	clientDone := make(chan error, 1)
 	go func() {
-		_, err := dispatchenvoy.New(listener.URL, dispatchenvoy.WithClock(clocktest.Held())).Send(t.Context(), dispatchenvoy.SendInput{
+		_, err := dispatchenvoy.New(listener.URL, dispatchenvoy.WithClock(clocktest.Held()), dispatchenvoy.WithAccountTokenFile(tokenFile)).Send(t.Context(), dispatchenvoy.SendInput{
 			TargetSession: target, Message: "may be stored", Payload: json.RawMessage(`{}`), IdempotencyKey: "maybe-stored-" + target,
 		})
 		clientDone <- err
@@ -153,23 +147,11 @@ func sendThroughDispatch(t *testing.T, mux http.Handler, target string, drive fu
 	return got.status, got.body, err
 }
 
-// A publish whose first send went unanswered and whose resend the full stream refused is both
-// bus.ErrUnacknowledged and bus.ErrStreamFull (bus.sendStored), and a kept role-route send whose
-// keep's publish went unacknowledged reaches the 503 wrapped (keepRoleSend): either may have stored
-// the message, so its 503 carries listenerwire.CodeMaybeStored. So does a send or a topic publish
-// the stream refused as in process under an earlier publish until its request ended, which
-// publishHeld publishes again past each refusal (publishPastInProcess), since the stream may store
-// that earlier publish yet, and one whose resend the stream answered a duplicate
-// (bus.StoredAck.Resent) whose copy could not be read back: that copy may be this request's own,
-// stored by the first send. The controls are a full stream that sent nothing, a keep that stored
-// nothing, and a first send's duplicate whose copy could not be read, which carry no code.
 func TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo(t *testing.T) {
 	t.Parallel()
 	unacknowledged := fmt.Errorf("%w: %w", bus.ErrUnacknowledged, errors.New("nats: connection closed"))
 	inProcess := fmt.Errorf("%w: %w", bus.ErrDuplicateInProcess,
 		&natsgo.APIError{Code: 409, ErrorCode: 10158, Description: "duplicate message id is in process"})
-	// inProcessUntilEnded is the error publishHeld answers a publish the stream refuses as in
-	// process on every send until the request's context ends.
 	inProcessUntilEnded := func() error {
 		item := contracts.MessageEnvelope(contracts.Message{Text: "in process"}, "notifications.team.in-process", bus.PublishDedupePrefix+uuid.NewString())
 		var err error
@@ -187,8 +169,6 @@ func TestEveryBusUnavailableAnswerThatMayHaveStoredTheMessageSaysSo(t *testing.T
 		})
 		return err
 	}
-	// unread is the error publishHeld answers a duplicate verdict at sequence 7, a resend's where
-	// resent is set, whose read finds the subject's next message at 8 and so no copy at 7.
 	unread := func(resent bool) error {
 		item := contracts.MessageEnvelope(contracts.Message{Text: "resent"}, "notifications.team.resent-unread", bus.PublishDedupePrefix+uuid.NewString())
 		reader := &standInReader{stored: &bus.StoredMessage{Sequence: 8, Subject: item.Topic}}

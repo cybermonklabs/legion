@@ -1,28 +1,10 @@
-// The separate-pod world on a run's scratch Dispatch: the two modes of seed.ts that separate-pod
-// runs, which seed.ts's main dispatches to.
-//
-//   seed.ts separate-pod <file> <kind>   (separatePodIssues)
-//     separate-pod's world under WORLD_PROJECT.key, for an agent of <kind> (root, child,
-//     implementer or tester), from worlds/separate-pod/ (separate-pod.ts names each file). It
-//     files, in this order, each as the person: for a child owner, R (root.md), `in_progress`; the
-//     subject (issue.md), R's child for a child owner and a root for every other kind, its spec
-//     approved by the person, with its Verification document (verification.md) and its plan
-//     (plan.md, one `plan_task` block, the task `index` with task.md's text and the kind's steps),
-//     each written as SEPARATE_POD_OWNER, an earlier session of the subject's owner, never the
-//     run's. The subject's status is the one the engine writes at the kind's moment: `in_progress`
-//     for the implementer, `testing` for the tester, `needs_review` for an owner. Writes the
-//     fixture (SeparatePodFixture, its implementer's record null) to <file>.
-//   seed.ts separate-pod-record <file> <head> <pr>   (separatePodRecord)
-//     the implementer's record of a kind after the implementer: implement.json with its head
-//     <head>, as `dispatch handoff-write` records it under SEPARATE_POD_IMPLEMENTER, and its passing
-//     result on the subject's check k1 at <head>, as `dispatch result` records it. Writes the
-//     fixture with the record, the session, the head and the pull request <pr> to <file>.
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
   createHandoff,
   createIssueArtifact,
   patchIssue,
+  putIssueRoleHolders,
   recordCheckResult,
 } from "@legion/dispatch-e2e/api";
 import { worldText } from "./owner-walk";
@@ -40,13 +22,9 @@ import {
   separatePodTaskText,
 } from "./separate-pod";
 
-/** The earlier owner's session, which writes the subject's documents and requests its approval. */
 const OWNER = { kind: "session", id: SEPARATE_POD_OWNER } as const;
-/** The implementer's session, which writes the implementer's record and its result. */
 const IMPLEMENTER = { kind: "session", id: SEPARATE_POD_IMPLEMENTER } as const;
 
-/** `separate-pod <file> <kind>`: separate-pod's world (the header says each issue and its order).
- * The kind is checked before the first write. */
 export async function separatePodIssues(file: string, kindName: string): Promise<void> {
   const kind = parseSeparatePodKind(kindName);
   const texts = {
@@ -65,8 +43,6 @@ export async function separatePodIssues(file: string, kindName: string): Promise
   ].join("\n");
   const person = { login: PERSON } as const;
   const issues: SeparatePodFixture["issues"] = [];
-  /** Files one world issue as the person, with its spec, approved by the person where `approve`
-   * asks it, and moves it to `status`. */
   const fileIssue = async (
     part: SeparatePodFixture["issues"][number]["part"],
     text: { title: string; spec: string },
@@ -113,9 +89,6 @@ export async function separatePodIssues(file: string, kindName: string): Promise
   );
 }
 
-/** `separate-pod-record <file> <head> <pr>`: the implementer's record and its result on k1 (the
- * header). A kind with no implementer before it, a head that is no commit id, and a pull request
- * that is no number above 0 are refused before anything is written. */
 export async function separatePodRecord(file: string, head: string, pr: string): Promise<void> {
   const fixture = SeparatePodFixture.parse(JSON.parse(readFileSync(file, "utf8")));
   if (fixture.kind === "implementer")
@@ -129,6 +102,9 @@ export async function separatePodRecord(file: string, head: string, pr: string):
     throw new Error(
       "worlds/separate-pod/implement.json holds no JSON object, which a handoff body is"
     );
+  await putIssueRoleHolders(fixture.subject, [
+    { role: "implementer", session: SEPARATE_POD_IMPLEMENTER },
+  ]);
   const recorded = await createHandoff(
     fixture.subject,
     "implement",

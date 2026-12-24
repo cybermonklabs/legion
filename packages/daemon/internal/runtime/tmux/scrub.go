@@ -3,45 +3,27 @@ package tmux
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 )
 
-// tmuxOwnGlobals are the variables tmux itself writes into a server's global table when it starts
-// (PWD from its cwd, SHLVL=0), whatever its client carried: present on a server this daemon forked,
-// so never "left by an earlier daemon" (runtime-tmux.ts:36-39).
 var tmuxOwnGlobals = map[string]bool{"PWD": true, "SHLVL": true}
 
-// ScrubServerEnvironment removes, from the private server's two environment tables, every
-// variable the pane environment does not carry, and returns the removed names sorted
-// (runtime-tmux.ts:772-834). The server outlives the daemon, and each table reaches every pane
-// opened afterwards beneath its -e pairs: the global table holds whatever environment the server
-// was forked with — an earlier daemon's, or an operator's — and the session table whatever tmux's
-// default `update-environment` copied from each attaching client (SSH_AUTH_SOCK, DISPLAY, …).
-//
-// The session's `update-environment` is emptied before its table is read, so an attach landing in
-// between cannot slip a copy in behind the read. Names come from `show-environment -s` read whole
-// (parseShellEnvironment), so a multi-line value is never mistaken for names. After the removals
-// each table is read again and two invariants hold or this refuses, naming names only: every
-// allow-listed name that was present is still present, and no removed name remains — the guard on
-// the unset side's argv tokenizing (a name ending in `;` travels as `\;`).
-//
-// A server with no daemon session still has its global table scrubbed; no server at all is
-// nothing to scrub. Panes already open keep their environment. Boot runs this once, before any
-// pane opens.
 func (r *Runtime) ScrubServerEnvironment(ctx context.Context) ([]string, error) {
 	r.launchMu.Lock()
 	defer r.launchMu.Unlock()
 
 	removed := map[string]bool{}
-	globals, present, err := r.environmentNames(ctx, globalTable)
+	globals, present, err := r.environmentTable(ctx, globalTable)
 	if err != nil {
 		return nil, err
 	}
 	if !present {
 		return []string{}, nil
 	}
-	if err := r.scrubTable(ctx, globalTable, globals, removed); err != nil {
+	if err := r.settleGlobalTable(ctx, globals, removed); err != nil {
 		return nil, err
 	}
 	session := sessionTable(r.socket)
@@ -51,12 +33,12 @@ func (r *Runtime) ScrubServerEnvironment(ctx context.Context) ([]string, error) 
 	}
 	switch {
 	case res.exitCode == 0:
-		names, present, err := r.environmentNames(ctx, session)
+		contents, present, err := r.environmentTable(ctx, session)
 		if err != nil {
 			return nil, err
 		}
 		if present {
-			if err := r.scrubTable(ctx, session, names, removed); err != nil {
+			if err := r.settleSessionTable(ctx, session, contents, removed); err != nil {
 				return nil, err
 			}
 		}
@@ -71,76 +53,151 @@ func (r *Runtime) ScrubServerEnvironment(ctx context.Context) ([]string, error) 
 	return out, nil
 }
 
-// scrubTable removes every name of table outside the pane environment and tmux's own globals, then
-// re-reads the table and checks both invariants.
-func (r *Runtime) scrubTable(ctx context.Context, table envTable, names []string, removed map[string]bool) error {
-	var kept, dropped []string
-	for _, name := range names {
-		if _, ok := r.paneEnv[name]; ok || tmuxOwnGlobals[name] {
-			kept = append(kept, name)
+func (r *Runtime) settleGlobalTable(ctx context.Context, contents envTableContents, removed map[string]bool) error {
+	held := make(map[string]string, len(contents.entries))
+	var dropped []string
+	for _, entry := range contents.entries {
+		if _, carried := r.paneEnv[entry.name]; !carried && !tmuxOwnGlobals[entry.name] {
+			if err := r.unsetEnvironment(ctx, globalTable, entry.name); err != nil {
+				return err
+			}
+			dropped = append(dropped, entry.name)
+			removed[entry.name] = true
 			continue
 		}
-		res, err := r.run(ctx, unsetEnvironmentArgv(r.socket, table, name))
-		if err != nil {
+		held[entry.name] = entry.value
+	}
+	changed := len(dropped)
+	for _, name := range slices.Sorted(maps.Keys(r.paneEnv)) {
+		if value, there := held[name]; there && value == r.paneEnv[name] {
+			continue
+		}
+		if err := r.setEnvironment(ctx, globalTable, name, r.paneEnv[name]); err != nil {
 			return err
 		}
-		if res.exitCode != 0 {
-			return fmt.Errorf("tmux set-environment %s -u %s%s",
-				strings.Join(table.flags(), " "), name, failed(res))
-		}
-		dropped = append(dropped, name)
-		removed[name] = true
+		changed++
 	}
-	if len(dropped) == 0 {
+	if changed == 0 {
 		return nil
 	}
-	after, _, err := r.environmentNames(ctx, table)
+	return r.checkTable(ctx, globalTable, dropped)
+}
+
+func (r *Runtime) settleSessionTable(ctx context.Context, table envTable, contents envTableContents, removed map[string]bool) error {
+	var dropped []string
+	for _, entry := range contents.entries {
+		want, carried := r.paneEnv[entry.name]
+		outside := !carried && !tmuxOwnGlobals[entry.name]
+		stale := carried && entry.value != want
+		if !outside && !stale {
+			continue
+		}
+		if err := r.unsetEnvironment(ctx, table, entry.name); err != nil {
+			return err
+		}
+		if outside {
+			removed[entry.name] = true
+		}
+		dropped = append(dropped, entry.name)
+	}
+	cleared := 0
+	for _, name := range contents.markers {
+		if _, carried := r.paneEnv[name]; !carried {
+			continue
+		}
+		if err := r.unsetEnvironment(ctx, table, name); err != nil {
+			return err
+		}
+		cleared++
+	}
+	if len(dropped)+cleared == 0 {
+		return nil
+	}
+	return r.checkTable(ctx, table, dropped)
+}
+
+func (r *Runtime) checkTable(ctx context.Context, table envTable, dropped []string) error {
+	after, _, err := r.environmentTable(ctx, table)
 	if err != nil {
 		return err
 	}
-	present := map[string]bool{}
-	for _, name := range after {
-		present[name] = true
+	held := make(map[string]string, len(after.entries))
+	for _, entry := range after.entries {
+		held[entry.name] = entry.value
 	}
-	var missing, lingering []string
-	for _, name := range kept {
-		if !present[name] {
+	var missing, differing, lingering, marked []string
+	for _, name := range slices.Sorted(maps.Keys(r.paneEnv)) {
+		value, there := held[name]
+		switch {
+		case !there && table == globalTable:
 			missing = append(missing, name)
+		case there && value != r.paneEnv[name]:
+			differing = append(differing, name)
+		}
+	}
+	for _, name := range after.markers {
+		if _, carried := r.paneEnv[name]; carried {
+			marked = append(marked, name)
 		}
 	}
 	for _, name := range dropped {
-		if present[name] {
+		if _, there := held[name]; there {
 			lingering = append(lingering, name)
 		}
 	}
-	if len(missing) == 0 && len(lingering) == 0 {
+	if len(missing) == 0 && len(differing) == 0 && len(lingering) == 0 && len(marked) == 0 {
 		return nil
 	}
 	message := fmt.Sprintf("tmux %s environment scrub did not land as intended", table)
 	if len(missing) > 0 {
-		message += "; allow-listed name(s) now missing: " + strings.Join(missing, ", ")
+		message += "; pane-environment name(s) now missing: " + strings.Join(missing, ", ")
+	}
+	if len(differing) > 0 {
+		message += "; name(s) holding a value that is not the daemon's: " + strings.Join(differing, ", ")
 	}
 	if len(lingering) > 0 {
 		message += "; removed name(s) still present: " + strings.Join(lingering, ", ")
 	}
+	if len(marked) > 0 {
+		message += "; pane-environment name(s) still marked unset for new panes: " + strings.Join(marked, ", ")
+	}
 	return fmt.Errorf("%s", message)
 }
 
-// environmentNames is the names in one table — present=false when there is nothing to read: no
-// server on the socket, or no such session. Names only; the values are never kept, and a failure
-// carries tmux's stderr, never its stdout, which is the value dump (tmux.ts:122-140).
-func (r *Runtime) environmentNames(ctx context.Context, table envTable) (names []string, present bool, err error) {
+func (r *Runtime) setEnvironment(ctx context.Context, table envTable, name, value string) error {
+	res, err := r.run(ctx, setEnvironmentArgv(r.socket, table, name, value))
+	if err != nil {
+		return err
+	}
+	if res.exitCode != 0 {
+		return fmt.Errorf("tmux set-environment %s %s%s", strings.Join(table.flags(), " "), name, failed(res))
+	}
+	return nil
+}
+
+func (r *Runtime) unsetEnvironment(ctx context.Context, table envTable, name string) error {
+	res, err := r.run(ctx, unsetEnvironmentArgv(r.socket, table, name))
+	if err != nil {
+		return err
+	}
+	if res.exitCode != 0 {
+		return fmt.Errorf("tmux set-environment %s -u %s%s", strings.Join(table.flags(), " "), name, failed(res))
+	}
+	return nil
+}
+
+func (r *Runtime) environmentTable(ctx context.Context, table envTable) (contents envTableContents, present bool, err error) {
 	res, err := r.run(ctx, showEnvironmentArgv(r.socket, table))
 	if err != nil {
-		return nil, false, err
+		return envTableContents{}, false, err
 	}
 	if res.exitCode != 0 {
 		if targetAbsent(res) {
-			return nil, false, nil
+			return envTableContents{}, false, nil
 		}
-		return nil, false, fmt.Errorf("tmux show-environment -s %s%s",
+		return envTableContents{}, false, fmt.Errorf("tmux show-environment -s %s%s",
 			strings.Join(table.flags(), " "), failed(res))
 	}
-	names, err = parseShellEnvironment(res.stdout, table)
-	return names, true, err
+	contents, err = parseShellEnvironment(res.stdout, table)
+	return contents, true, err
 }

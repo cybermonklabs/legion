@@ -1,7 +1,5 @@
 package tables
 
-//ci:reads .dispatch/architecture/** TestEachModuleOfTheOrderHasOneNote reads the architecture notes under -dispatch-root, their front matter's keys among them.
-
 import (
 	"maps"
 	"os"
@@ -14,8 +12,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// The 24 module notes of the module order, and the existing notes that the modules took under them,
-// each with the module note that is its parent.
 var (
 	moduleNoteIDs = []string{
 		"dispatch-agents", "dispatch-api", "dispatch-app", "dispatch-architecture", "dispatch-asks", "dispatch-checks",
@@ -28,13 +24,14 @@ var (
 		"dispatch-auth": "dispatch-identity", "dispatch-delivery": "dispatch-deploys", "dispatch-docs": "dispatch-documents",
 		"dispatch-duty": "dispatch-platform", "dispatch-embedqueue": "dispatch-search", "dispatch-events": "dispatch-platform",
 		"dispatch-outbox": "dispatch-platform", "dispatch-pmdoc": "dispatch-lib", "dispatch-redeliver": "dispatch-platform",
-		"dispatch-refs": "dispatch-graph", "dispatch-store": "dispatch-platform", "dispatch-text": "dispatch-lib",
-		"dispatch-textversions": "dispatch-search",
+		"dispatch-refs": "dispatch-graph", "dispatch-store": "dispatch-platform", "dispatch-telemetry": "dispatch-platform",
+		"dispatch-text": "dispatch-lib", "dispatch-textversions": "dispatch-search",
 	}
 )
 
 func TestEachModuleOfTheOrderHasOneNote(t *testing.T) {
-	repo := os.DirFS(*dispatchRoot)
+	root := repositoryRoot(t)
+	repo := os.DirFS(root)
 	model, err := readArchitectureNotes(repo)
 	if err != nil {
 		t.Fatal(err)
@@ -51,7 +48,7 @@ func TestEachModuleOfTheOrderHasOneNote(t *testing.T) {
 		case note.Parent != "dispatch-server":
 			problems = append(problems, id+".md has the parent "+note.Parent+", not dispatch-server")
 		default:
-			data, err := os.ReadFile(filepath.Join(*dispatchRoot, ArchitectureDir, id+".md"))
+			data, err := os.ReadFile(filepath.Join(root, ArchitectureDir, id+".md"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -59,9 +56,6 @@ func TestEachModuleOfTheOrderHasOneNote(t *testing.T) {
 				if !slices.Contains([]string{"title", "parent", "depends_on", "paths"}, key) {
 					problems = append(problems, id+".md sets the key "+key+"; a module note uses only title, parent, depends_on and paths")
 				}
-			}
-			if strings.TrimSpace(note.Prose) != "" {
-				problems = append(problems, id+".md has a body; a module note has front matter only")
 			}
 		}
 	}
@@ -83,8 +77,22 @@ func TestEachModuleOfTheOrderHasOneNote(t *testing.T) {
 	}
 }
 
-// frontMatterKeys returns the keys that a note's front matter sets, as written, so a key set to
-// its zero value (external: false) is named too.
+func TestEveryNoteHoldsOnlyItsFrontMatter(t *testing.T) {
+	model, err := readArchitectureNotes(os.DirFS(repositoryRoot(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var problems []string
+	for _, note := range model.Components {
+		if strings.TrimSpace(note.Prose) != "" {
+			problems = append(problems, note.ID+".md has a body; a note has front matter only")
+		}
+	}
+	if len(problems) > 0 {
+		t.Errorf("%d problems:\n%s", len(problems), strings.Join(problems, "\n"))
+	}
+}
+
 func frontMatterKeys(t *testing.T, id string, data []byte) []string {
 	t.Helper()
 	opener, rest, _ := strings.Cut(string(data), "\n")
@@ -241,9 +249,6 @@ func TestTheOrderNamesEachRefusedNoteSet(t *testing.T) {
 	})
 }
 
-// claimRulesOfTheOrder holds the rows of TestTheMostSpecificClaimWins of the module order: the
-// claim rule of a package against a file claim, globs and literal claims, and the claims that
-// OrderProblems refuses.
 func claimRulesOfTheOrder(t *testing.T) {
 	api := dispatchDir + "/api"
 	noteFiles := func(apiClaims []string, gammaClaims ...string) map[string]string {
@@ -352,7 +357,6 @@ func claimRulesOfTheOrder(t *testing.T) {
 	})
 }
 
-// noteText is a note's file with its parent, depends_on and claims.
 func noteText(parent string, dependsOn []string, claims ...string) string {
 	text := "---\nparent: " + parent + "\n"
 	if len(dependsOn) > 0 {
@@ -365,7 +369,6 @@ func noteText(parent string, dependsOn []string, claims ...string) string {
 	return text + "---\nA note.\n"
 }
 
-// writeTree writes a fixture repository under a directory of the test's and returns its root.
 func writeTree(t *testing.T, files map[string]string) string {
 	t.Helper()
 	root := t.TempDir()
@@ -381,7 +384,6 @@ func writeTree(t *testing.T, files map[string]string) string {
 	return root
 }
 
-// loadFixture reads the notes of a fixture repository and fails on a load error.
 func loadFixture(t *testing.T, files map[string]string) *Set {
 	t.Helper()
 	set, err := ReadModules(os.DirFS(writeTree(t, files)))
@@ -391,7 +393,6 @@ func loadFixture(t *testing.T, files map[string]string) *Set {
 	return set
 }
 
-// hasProblem says whether a problem names path (any path, where path is "") and holds phrase.
 func hasProblem(problems []Problem, path, phrase string) bool {
 	return slices.ContainsFunc(problems, func(p Problem) bool {
 		return (path == "" || p.Path == path) && strings.Contains(p.Message, phrase)

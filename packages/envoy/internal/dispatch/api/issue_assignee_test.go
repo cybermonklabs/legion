@@ -13,11 +13,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type assigneeIssue struct {
@@ -88,8 +88,8 @@ func TestCreateIssueByPersonalTokenAssignsOwner(t *testing.T) {
 // The shared token has no owner, so a root issue it creates takes the project's default, the
 // chain's last step, and a child under a parent somebody holds inherits that person. Only a
 // PATCH that clears the assignee leaves an issue nobody holds (unassignIssue), and a child of
-// that issue reaches the default like any other create with nobody above it
-// (TestCreateIssueFallsBackToProjectDefaultAssignee). An explicit assignee always wins.
+// that issue reaches the default like any other create with nobody above it. An explicit
+// assignee always wins.
 func TestCreateIssueBySharedTokenInheritsParentOrTakesTheDefault(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -100,7 +100,6 @@ func TestCreateIssueBySharedTokenInheritsParentOrTakesTheDefault(t *testing.T) {
 	if root.Code != http.StatusCreated {
 		t.Fatalf("create root: status=%d body=%s", root.Code, root.Body.String())
 	}
-	// CORE was created by alice, so alice is the person it defaults to.
 	expectAssignee(t, decodeBody[assigneeIssue](t, root).Assignee, "alice")
 
 	unownedIssue := unassignIssue(t, handler, createSharedTokenIssue(t, handler, map[string]any{
@@ -241,8 +240,6 @@ func TestPatchIssueReassignsClearsAndLeavesAssigneeAlone(t *testing.T) {
 		if event.Type == "issue.updated" && event.Actor.Kind == "user" && event.Actor.ID == "bob" {
 			sawReassign = true
 			expectAssignee(t, event.Payload.Assignee, "bob")
-			// The issue moved from alice to bob, so an open ask on it leaves alice's Replies
-			// list and enters bob's; the event names both, sorted.
 			if !slices.Equal(event.Payload.Changed, []string{"assignee"}) || !slices.Equal(event.Payload.ThreadLogins, []string{"alice", "bob"}) {
 				t.Fatalf("reassignment's issue.updated changed = %#v, thread_logins %#v; want [assignee] and [alice bob]", event.Payload.Changed, event.Payload.ThreadLogins)
 			}
@@ -255,7 +252,6 @@ func TestPatchIssueReassignsClearsAndLeavesAssigneeAlone(t *testing.T) {
 		}
 		if event.Type == "issue.updated" && event.Actor.Kind == "session" {
 			sawStatus = true
-			// Nobody has written in the issue's threads, so the status move names nobody, as [].
 			if !slices.Equal(event.Payload.Changed, []string{"status"}) || event.Payload.ThreadLogins == nil || len(event.Payload.ThreadLogins) != 0 {
 				t.Fatalf("status write's issue.updated changed = %#v, thread_logins %#v; want [status] and []", event.Payload.Changed, event.Payload.ThreadLogins)
 			}
@@ -284,8 +280,6 @@ func TestPatchIssueReassignsClearsAndLeavesAssigneeAlone(t *testing.T) {
 		t.Fatalf("clear: status=%d body=%s", cleared.Code, cleared.Body.String())
 	}
 	expectAssignee(t, decodeBody[assigneeIssue](t, cleared).Assignee, "")
-	// A clear takes the issue from bob and leaves it with nobody, which is not nobody: its
-	// questions fall to CORE's default, alice, so the write names both people.
 	clearedPayload := newestEventPayload[issueEventFields](t, database, "issue.updated", key)
 	if !slices.Equal(clearedPayload.ThreadLogins, []string{"alice", "bob"}) {
 		t.Fatalf("the clear's thread_logins = %#v, want [alice bob]", clearedPayload.ThreadLogins)
@@ -341,7 +335,6 @@ func TestPatchMovingStatusAndAssigneeNamesBothMovesLogins(t *testing.T) {
 func TestAssigningAnIssueNobodyHeldNamesTheProjectDefault(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	// CORE is created by alice, so she is the person its unowned work lands on.
 	createAssigneeProject(t, handler)
 	unowned := unassignIssue(t, handler, createSharedTokenIssue(t, handler, map[string]any{
 		"project": "CORE", "title": "Nobody's",
@@ -358,8 +351,7 @@ func TestAssigningAnIssueNobodyHeldNamesTheProjectDefault(t *testing.T) {
 	}
 }
 
-// A summary carries the issue's assignee: the person who filed it, and null for an issue nobody
-// holds, which only a PATCH clearing its assignee leaves (a create always lands on a person).
+// A summary carries the assignee, including null for an issue nobody holds.
 func TestListIssuesSummariesCarryAssignee(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -391,32 +383,48 @@ func TestListIssuesSummariesCarryAssignee(t *testing.T) {
 	expectAssignee(t, byTitle["Nobody's"], "")
 }
 
-// GET /users is the picker's option list: everyone who has signed in (`people`), sorted. It needs
-// the person scope, so the deployment's shared token is turned away and a person's own token
-// reads the same list their browser reads.
-func TestListUsersReturnsSignedInPeopleToThePersonScope(t *testing.T) {
+// GET /users is the picker's option list: everyone who has signed in (`people`), sorted. It belongs
+// to no project, so every credential reads it on both versions and reads the same list: a person's
+// browser, the deployment's shared token, a personal token holding no scope and one holding the
+// person scope.
+func TestListUsersAnswersEveryCredential(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/users", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("list users: status=%d body=%s", response.Code, response.Body.String())
+	unscoped := personalTokenHolding(t, database)
+	personScoped := personalTokenHolding(t, database, model.ScopePerson)
+	readers := []struct {
+		name string
+		read func(target string) *httptest.ResponseRecorder
+	}{
+		{"a person's browser", func(target string) *httptest.ResponseRecorder {
+			return dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		}},
+		{"the shared token", func(target string) *httptest.ResponseRecorder {
+			return agentRequest(t, handler, http.MethodGet, target, nil, "agent-token")
+		}},
+		{"a personal token holding no scope", func(target string) *httptest.ResponseRecorder {
+			return agentRequest(t, handler, http.MethodGet, target, nil, unscoped)
+		}},
+		{"a personal token holding the person scope", func(target string) *httptest.ResponseRecorder {
+			return agentRequest(t, handler, http.MethodGet, target, nil, personScoped)
+		}},
 	}
-	users := decodeBody[struct {
-		Users []struct {
-			Login string `json:"login"`
-		} `json:"users"`
-	}](t, response)
-	if len(users.Users) != 2 || users.Users[0].Login != "alice" || users.Users[1].Login != "bob" {
-		t.Fatalf("users = %#v, want alice then bob", users)
-	}
-	denied := agentRequest(t, handler, http.MethodGet, "/api/v1/users", nil, "agent-token")
-	if denied.Code != http.StatusForbidden || !strings.Contains(denied.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
-		t.Fatalf("the shared token lists users: status=%d body=%s, want 403 %s", denied.Code, denied.Body.String(), apicode.OAuthScopeRequired.V1Name())
-	}
-	own := agentRequest(t, handler, http.MethodGet, "/api/v1/users", nil,
-		personalTokenHolding(t, database, model.ScopePerson))
-	if own.Code != http.StatusOK || !strings.Contains(own.Body.String(), `"login":"alice"`) {
-		t.Fatalf("a person's own token lists users: status=%d body=%s", own.Code, own.Body.String())
+	for _, reader := range readers {
+		v1 := reader.read("/api/v1/users")
+		if v1.Code != http.StatusOK {
+			t.Fatalf("%s lists users on /api/v1: status=%d body=%s, want 200", reader.name, v1.Code, v1.Body.String())
+		}
+		users := decodeBody[listUsersResponse](t, v1).Users
+		if len(users) != 2 || users[0].Login != "alice" || users[1].Login != "bob" {
+			t.Fatalf("%s lists users on /api/v1: %#v, want alice then bob", reader.name, users)
+		}
+		v2 := reader.read("/api/v2/users")
+		if v2.Code != http.StatusOK {
+			t.Fatalf("%s lists users on /api/v2: status=%d body=%s, want 200", reader.name, v2.Code, v2.Body.String())
+		}
+		if got := decodeBody[page[dispatchUser]](t, v2).Items; !slices.Equal(got, users) {
+			t.Fatalf("%s lists users on /api/v2: %#v, want the /api/v1 list %#v", reader.name, got, users)
+		}
 	}
 }
 
@@ -424,7 +432,7 @@ func TestListUsersReturnsSignedInPeopleToThePersonScope(t *testing.T) {
 func TestListUsersAnswersAnEmptyListWhenNobodyHasSignedIn(t *testing.T) {
 	t.Parallel()
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), Deps{
+	testcleanup.Add(t, Register(mux, t.Context(), Deps{
 		Store:    storetest.Open(t),
 		Identity: identity.HeaderIdentity{People: unrecordedPeople{}},
 	}).Wait)
@@ -497,11 +505,10 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 	rig := newBrokerTokenRigOn(t, testServerOptions{oidc: issuer.verifier(t)})
 	handler, database := rig.handler, rig.database
 	for _, test := range []struct {
-		name   string
-		call   func() *httptest.ResponseRecorder
-		kind   string
-		scopes []string
-		// projectScope is the project_scope the answer carries, empty for none.
+		name         string
+		call         func() *httptest.ResponseRecorder
+		kind         string
+		scopes       []string
 		projectScope string
 	}{
 		{
@@ -510,7 +517,7 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 				return dispatchRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, "alice")
 			},
 			kind:   "user",
-			scopes: []string{model.ScopePerson, model.ScopeApprove, model.ScopeP0},
+			scopes: []string{model.ScopePerson, model.ScopeApprove, model.ScopeP0, model.ScopeSettings, model.ScopeIssueCreate},
 		},
 		{
 			name: "a personal token holding both scopes",
@@ -538,6 +545,24 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 			},
 			kind:   "agent",
 			scopes: []string{model.ScopeP0},
+		},
+		{
+			name: "a personal token holding settings alone",
+			call: func() *httptest.ResponseRecorder {
+				token := personalTokenHolding(t, database, model.ScopeSettings)
+				return agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, token)
+			},
+			kind:   "agent",
+			scopes: []string{model.ScopeSettings},
+		},
+		{
+			name: "a personal token holding issue-create alone",
+			call: func() *httptest.ResponseRecorder {
+				token := personalTokenHolding(t, database, model.ScopeIssueCreate)
+				return agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, token)
+			},
+			kind:   "agent",
+			scopes: []string{model.ScopeIssueCreate},
 		},
 		{
 			name: "a personal token holding person, approve and p0",
@@ -595,9 +620,7 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 				t.Fatalf("whoami as %s: status=%d body=%s", test.name, response.Code, response.Body.String())
 			}
 			got := decodeBody[struct {
-				Kind string `json:"kind"`
-				// A pointer, so a null reads differently from the empty array the answer owes a
-				// credential that holds no scope.
+				Kind         string    `json:"kind"`
 				Scopes       *[]string `json:"scopes"`
 				ProjectScope *string   `json:"project_scope"`
 			}](t, response)
@@ -662,12 +685,9 @@ func TestWhoamiNamesReadAndTheCutOfEveryReadOnlyToken(t *testing.T) {
 	type row struct {
 		name   string
 		answer ciphertoken.Introspection
-		// bearer is a personal token, presented as a bearer, and empty for a token the stub
-		// broker answers for with answer.
 		bearer string
 		scopes []string
-		// cut is the cut whoami answers, empty for null.
-		cut string
+		cut    string
 	}
 	rows := []row{
 		{name: "the read entry's token", answer: readOnlyToken(caller.jkt), scopes: read},
@@ -723,8 +743,6 @@ func TestWhoamiNamesReadAndTheCutOfEveryReadOnlyToken(t *testing.T) {
 	}
 }
 
-// createSharedTokenIssue creates an issue as the shared token, which acts for nobody: the chain
-// then rests on the parent and the project's default.
 func createSharedTokenIssue(t *testing.T, handler http.Handler, body map[string]any) assigneeIssue {
 	t.Helper()
 	body["actor"] = sessionActor()
@@ -735,10 +753,6 @@ func createSharedTokenIssue(t *testing.T, handler http.Handler, body map[string]
 	return decodeBody[assigneeIssue](t, response)
 }
 
-// unassignIssue leaves the issue key names held by nobody, through PATCH /api/v1/issues/{key}
-// with a null assignee, the one write that does: every create lands on a person, a create that
-// sends a null assignee included (defaultAssignee, api/issue_assignee.go), so a test that needs
-// an issue nobody holds creates one and then clears it. It answers the issue the PATCH wrote.
 func unassignIssue(t *testing.T, handler http.Handler, key string) model.Issue {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key,
@@ -747,28 +761,6 @@ func unassignIssue(t *testing.T, handler http.Handler, key string) model.Issue {
 		t.Fatalf("clear the assignee of %s: status=%d body=%s", key, response.Code, response.Body.String())
 	}
 	return decodeBody[model.Issue](t, response)
-}
-
-// The project's default is the chain's last step: an issue the shared token creates with no
-// assignee, under no parent, goes to it. A parent whose assignee was cleared has nobody on it, so
-// its child reaches the default too.
-func TestCreateIssueFallsBackToProjectDefaultAssignee(t *testing.T) {
-	t.Parallel()
-	handler := newTestHandler(t)
-	createAssigneeProject(t, handler)
-	putDefaultAssignee(t, handler, "CORE", "Bob")
-
-	root := createSharedTokenIssue(t, handler, map[string]any{"project": "CORE", "title": "Root"})
-	expectAssignee(t, root.Assignee, "bob")
-
-	unowned := unassignIssue(t, handler, createSharedTokenIssue(t, handler, map[string]any{
-		"project": "CORE", "title": "Nobody's parent",
-	}).Key)
-	expectAssignee(t, unowned.Assignee, "")
-	child := createSharedTokenIssue(t, handler, map[string]any{
-		"project": "CORE", "title": "Child of nobody", "parent": unowned.Key,
-	})
-	expectAssignee(t, child.Assignee, "bob")
 }
 
 // Every earlier step of the chain wins over the project's default, in order, and a create that

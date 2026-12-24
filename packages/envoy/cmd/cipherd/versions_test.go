@@ -1,24 +1,17 @@
 package main
 
 import (
-	"context"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// `broker versions` is the check an operator runs before an image with another set of migrations
-// rolls out, where the broker's settings reach its database (operate.md, "Running a subcommand"):
-// it reads those settings, signs in as a broker pod does, and
-// says what this image's next boot would do with each recorded migration, writing nothing. The
-// control is a database this image migrated, which reads ok, exit 0; a row recording another file
-// under a version reads REFUSED, exit 1, and stays as it was; an unmigrated database reads as
-// nothing checked, exit 1, and gains no table; and an argument is a usage error, exit 2.
 func TestTheBinaryVersionsJudgesTheRecordedMigrationsAndWritesNothing(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	binary := buildBroker(t)
 
 	unmigrated := storetest.DatabaseURL(t)
@@ -39,18 +32,15 @@ func TestTheBinaryVersionsJudgesTheRecordedMigrationsAndWritesNothing(t *testing
 		t.Errorf("the subcommand left %d tables behind, want a database it never migrated", tables)
 	}
 
-	migrated := storetest.DatabaseURL(t)
+	migrated := storetest.URL(t)
 	m, err := store.Open(ctx, migrated)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer m.Close()
-	if err := m.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
 	out = runBrokerCommand(t, binary, migrated, "http://127.0.0.1:9", 0, versionsCommand)
 	if !strings.HasSuffix(strings.TrimSpace(out), "versions: ok") {
-		t.Errorf("control, a database this image migrated, does not read ok:\n%s", out)
+		t.Errorf("control, a database with the expected migrations, does not read ok:\n%s", out)
 	}
 
 	if _, err := m.Pool.Exec(ctx, "update broker_schema_migrations set name = '0001_another_branch.up.sql' where version = 1"); err != nil {

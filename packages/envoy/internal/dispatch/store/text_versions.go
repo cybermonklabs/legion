@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // textVersionsTimeLayout is how a time is written into the relation's SQL and into
@@ -114,7 +116,7 @@ func (p TextVersionParts) Whole() string {
 // statement that joins it cannot stand in for them.
 func (v TextVersions) SQL() string {
 	cut := "'" + textVersionsTime(v.Cut) + "'::timestamptz"
-	whole := TextVersionPartsOf("v.search", `(select a.search from public.artifact_versions a
+	whole := TextVersionPartsOf("v.search", `(select `+versions.SearchOf("a")+` from public.artifact_versions a
                                             where a.artifact_id = v.spec_artifact_id and a.number = v.spec_version)`).Whole()
 	return `(select v.kind, v.id, v.issue_key, v.project_key, v.event_id, v.event_seq, v.started_at, v.body,
         v.spec_artifact_id, v.spec_version,
@@ -248,7 +250,7 @@ func (s *Store) TextVersionsReach(ctx context.Context) (reach time.Time, reached
 // usesysid null too is no client (only client backends, WAL senders and background workers record
 // a user, and a client of another role shows its role), so it counts in neither answer.
 //
-// The second answer is the census's test (pgmigrate.Census's long transactions): a backend in a
+// The second answer reads a hidden transaction start: a backend in a
 // transaction locks its virtual transaction id, so one that shows no xact_start yet holds that lock
 // and is not idle is in a transaction whose start this role cannot read; an idle one that holds it
 // began its transaction after pg_stat_activity was read, which is later than the T0 read before.

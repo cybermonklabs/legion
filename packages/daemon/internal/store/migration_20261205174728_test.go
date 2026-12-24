@@ -11,47 +11,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// releaseHoldsVersion is the version of the migration this file tests.
 const releaseHoldsVersion = 20261205174728
 
-// runTheReleaseHoldsWayBack runs this migration's way back, which deletes its version row alone,
-// on conn: a test that walks the ways back of every migration above an older one down to that one
-// runs it after the three of runTheClaimTokenWaysBack, whose releases reached main later, then
-// 20261207001429_production_check_of_each_merge and 20261205212853_claim_launch_failure_times, before the way back of
-// 20261205154717_claim_starting_since and the older ones, since a rollback runs the ways back
-// newest release first.
-func runTheReleaseHoldsWayBack(t *testing.T, conn *wayBackConn) {
-	t.Helper()
-	const release = "the release that holds claims for OpenAI's cyber-policy refusal"
-	if _, err := conn.run(t, wayBackOf(t, releaseHoldsVersion, release), ""); err != nil {
-		t.Fatalf("run the way back of %s: %v", release, err)
-	}
-}
-
-// heldFailure is the sentence the release before wrote for a claim it failed and held on OpenAI's
-// cyber-policy refusal.
 const heldFailure = "a provider error that cannot clear ended a turn this claim's agent ran with no prompt of the daemon's: OpenAI's cyber_policy refusal of this session's content"
 
-// 20261205174728 releases every claim the release before held for OpenAI's cyber-policy refusal
-// and takes the outbox key `decided` off every supervise row (dispatch://LINUX-2309). The
-// database is one the release before wrote, migrated through every version below this one, with
-// its rows written by plain SQL as that release's claim store and outbox wrote them: a failed
-// claim it held (failure_cause `provider_error` beside held_for `cyber_policy`, with its session
-// and its sentence), a held claim an operator stopped after it failed, and the control, a claim
-// failed under `provider_error` that it never held; a start someone decided, carrying `decided`
-// beside `resendEntry`, a start without it, and a notice carrying a `decided` of its own at the
-// top and under `catch_up`.
-//
-// Before the migration this release's decoder refuses the decided start (DisallowUnknownFields),
-// which is why the migration takes the key off. After it, held_for is empty on every claim and
-// every other column stands, and the claim store reads each held claim back as a claim failed (or
-// retired) under `provider_error`, with its session and its sentence: a claim every start of the
-// daemon's own retries, resuming that session (the daemon's
-// TestAHeldClaimAndADecidedStartTheReleaseBeforeWroteRunOnceTheMigrationRuns runs one over a
-// store this migration released, and supervise's
-// TestEveryRetryResumesAClaimAnEarlierDaemonHeldForCyberPolicy runs each retry). The decided start
-// decodes as the start it was, `resendEntry` kept; the start without the key is unchanged, and so
-// is the notice, both its keys kept. A second run of the file changes nothing.
 func TestTheReleaseOfTheCyberPolicyHoldsLeavesFailedClaimsAndStartsThatDecode(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -114,7 +77,7 @@ func TestTheReleaseOfTheCyberPolicyHoldsLeavesFailedClaimsAndStartsThatDecode(t 
 		}; !reflect.DeepEqual(got, wantRows) {
 			t.Fatalf("run %d: the claims (token, state, failure, failure_cause, pending_cause, held_for, session) = %v, want %v", run+1, got, wantRows)
 		}
-		read, err := store.Claims(ctx)
+		read, err := everyStoredClaim(ctx, store)
 		if err != nil {
 			t.Fatalf("run %d: read the claims: %v", run+1, err)
 		}
@@ -143,9 +106,10 @@ func TestTheReleaseOfTheCyberPolicyHoldsLeavesFailedClaimsAndStartsThatDecode(t 
 		}
 	}
 
-	// The way back deletes the version row alone and changes no row, so the roll-forward runs the
-	// file again over a hold the release before wrote meanwhile.
-	runTheReleaseHoldsWayBack(t, openWayBackConn(t, store))
+	const release = "the release that holds claims for OpenAI's cyber-policy refusal"
+	if _, err := openWayBackConn(t, store).run(t, wayBackOf(t, releaseHoldsVersion, release), ""); err != nil {
+		t.Fatalf("run the way back of %s: %v", release, err)
+	}
 	const version = `select count(*)::text from schema_version where version = $1`
 	if got := rowsAsText(t, store, version, releaseHoldsVersion); !reflect.DeepEqual(got, []string{"0"}) {
 		t.Fatalf("the version rows of %d after the way back = %v, want none", releaseHoldsVersion, got)
@@ -161,7 +125,6 @@ func TestTheReleaseOfTheCyberPolicyHoldsLeavesFailedClaimsAndStartsThatDecode(t 
 	}
 }
 
-// migrationNamed is the SQL of the embedded migration of that file name.
 func migrationNamed(t *testing.T, name string) string {
 	t.Helper()
 	all, err := migrations.All()

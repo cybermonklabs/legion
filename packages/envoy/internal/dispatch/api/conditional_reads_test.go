@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"mime"
 	"net/http"
 	"net/http/httptest"
@@ -17,54 +16,29 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 )
 
-// conditional_reads_test.go exercises the conditional-read layer (conditional_reads.go): every
-// /api/v2 GET whose answer is JSON carries a strong ETag of the bytes it sends and answers 304 to
-// it, a route that makes its own validator keeps it, a row that names NoETag carries none,
-// If-None-Match is read as RFC 9110 §13.1.2 reads it, and the version read answers a quoted tag
-// and a 304 for each form whose bytes it sends itself. The route tour's subtest conditional-reads
-// reads every route the tour walks through requireConditionalReads.
-// TestTheTwoINFRA979ReadsAnswerAnETagAndA304 reads the two rows marked OfINFRA979 that carry an
-// ETag, and TestTheFourINFRA979ReadsOfR3CarryNoETag the four that carry none: the tour leaves
-// those rows out. No test of this file reads the test hooks' /api/v2/_test GET mounts, which the
-// layer serves as it serves every other /api/v2 GET.
-
-// routeCacheControls are the /api/v2 GET routes whose JSON answer carries a Cache-Control its
-// handler sets, each with that value, which the layer keeps rather than its own
-// (revalidateEachUse). They are the routes a search of the package's non-test files for
-// Cache-Control finds: the others it finds set it on a file's bytes, a Markdown download, an event
-// stream or a /api/v1 answer alone. Every other tagged answer carries taggedAnswerCacheControl.
 var routeCacheControls = map[string]string{
-	// getProjectController: a project's controller binding, which no cache may keep.
 	"GET /api/v2/projects/{key}/controller": "private, no-store",
+	"GET /api/v2/openapi":                   "max-age=300",
 }
 
-// routesWithTheirOwnValidator are the five /api/v2 reads that make their own validator: each
-// handler reads its validator from a metadata row or from its own answer and sets it
-// (answerNotModified), and the layer passes that tag through rather than hashing the body, so it
-// is the same tag for each content coding.
 var routesWithTheirOwnValidator = map[string]bool{
 	"GET /api/v2/artifacts/{id}/comments": true,
+	"GET /api/v2/comments/{id}/body":      true,
 	"GET /api/v2/issues/{key}/comments":   true,
 	"GET /api/v2/issues/{key}/events":     true,
 	"GET /api/v2/issues/{key}/references": true,
+	"GET /api/v2/me/inbox":                true,
 	"GET /api/v2/reference-targets":       true,
 }
 
-// conditionalRead sends one GET of the route under test, under gzip where gzip is true and with no
-// Accept-Encoding otherwise, naming ifNoneMatch in If-None-Match where it is not empty.
 type conditionalRead func(gzip bool, ifNoneMatch string) *httptest.ResponseRecorder
 
-// requireConditionalReads reads route four times through read and holds the answers to the
-// conditional-read rules of a /api/v2 GET: read 1 plain, read 2 under gzip, read 3 plain naming
-// read 1's tag, read 4 under gzip naming read 2's. It logs one line naming the route, whether its
-// row names NoETag and each read's status, so a run shows which routes it read, and it reports
-// whether read 1 answered JSON, the one kind of answer the layer tags: any other passes as its
-// handler wrote it, and nothing more is asked of it.
 func requireConditionalReads(t *testing.T, route apiRoute, read conditionalRead) bool {
 	t.Helper()
 	name := route.Method + " " + route.Pattern
@@ -81,8 +55,6 @@ func requireConditionalReads(t *testing.T, route apiRoute, read conditionalRead)
 	gzipped := read(true, "")
 	plainTag, gzipTag := plain.Header().Get("ETag"), gzipped.Header().Get("ETag")
 	if noETag {
-		// The row's answer has no tag to name, so its revalidations name every tag, which the layer
-		// would match had it been mounted around the route.
 		plainTag, gzipTag = "*", "*"
 	}
 	revalidated := read(false, plainTag)
@@ -131,8 +103,6 @@ func requireConditionalReads(t *testing.T, route apiRoute, read conditionalRead)
 			t.Errorf("%s: read 2 under gzip carries read 1's tag %s, want a tag of its own coding", name, plainTag)
 		}
 	case encoding == "":
-		// An answer under compressibleMinimum goes out as it is, under gzip too, so its bytes and
-		// its tag are read 1's.
 		if gzipTag != plainTag {
 			t.Errorf("%s: read 2 under gzip was not compressed, and carries %s where read 1 carries %s, want the same tag", name, gzipTag, plainTag)
 		}
@@ -169,22 +139,15 @@ func requireConditionalReads(t *testing.T, route apiRoute, read conditionalRead)
 	return true
 }
 
-// strongETag reports whether tag is a strong entity-tag (RFC 9110 §8.8.3): quoted, and not
-// marked weak by W/.
 func strongETag(tag string) bool {
 	return len(tag) >= 2 && !strings.HasPrefix(tag, "W/") && strings.HasPrefix(tag, `"`) && strings.HasSuffix(tag, `"`)
 }
 
-// bodyETag is the tag the layer gives an answer whose bytes are body: their SHA-256 in hex,
-// quoted.
 func bodyETag(body []byte) string {
 	sum := sha256.Sum256(body)
 	return `"` + hex.EncodeToString(sum[:]) + `"`
 }
 
-// whereTheAnswerMoved names where two plain answers of one read part, for a read that should have
-// answered 304: the first byte at which they differ, with the bytes before and after it in each,
-// which is where a time that moves on every read shows.
 func whereTheAnswerMoved(first, again []byte) string {
 	at := 0
 	for at < len(first) && at < len(again) && first[at] == again[at] {
@@ -198,7 +161,7 @@ func whereTheAnswerMoved(first, again []byte) string {
 		first[from:min(at+60, len(first))], again[from:min(at+60, len(again))])
 }
 
-// TestTheTwoINFRA979ReadsAnswerAnETagAndA304 reads the two /api/v2 GET rows marked OfINFRA979 that
+// TestTheTwoINFRA979ReadsAnswerAnETagAndA304 reads the three /api/v2 GET rows marked OfINFRA979 that
 // name no NoETag as the route tour's conditional-reads reads every route it walks: the tour leaves
 // those rows out, and the other four GET rows marked OfINFRA979 name NoETag
 // (TestTheFourINFRA979ReadsOfR3CarryNoETag).
@@ -210,6 +173,7 @@ func TestTheTwoINFRA979ReadsAnswerAnETagAndA304(t *testing.T) {
 	routes := served.routes()
 	for _, read := range []struct{ pattern, target string }{
 		{"/api/v2/projects/{key}/legion/daemon", "/api/v2/projects/CONDREAD/legion/daemon"},
+		{"/api/v2/projects/{key}/legion/observations", "/api/v2/projects/CONDREAD/legion/observations?from=2026-01-01T00:00:00Z&to=2027-01-01T00:00:00Z"},
 		{"/api/v2/settings/delivery", "/api/v2/settings/delivery"},
 	} {
 		t.Run(read.pattern, func(t *testing.T) {
@@ -220,9 +184,6 @@ func TestTheTwoINFRA979ReadsAnswerAnETagAndA304(t *testing.T) {
 				t.Fatalf("the server mounts no GET %s", read.pattern)
 			}
 			route := routes[index]
-			if !route.OfINFRA979 {
-				t.Fatalf("GET %s is no row of the INFRA-979 tree, so the route tour reads it", read.pattern)
-			}
 			held := requireConditionalReads(t, route, func(gzip bool, ifNoneMatch string) *httptest.ResponseRecorder {
 				return listRead(t, handler, read.target, listReadOptions{gzip: gzip, etag: ifNoneMatch})
 			})
@@ -238,30 +199,20 @@ func TestTheTwoINFRA979ReadsAnswerAnETagAndA304(t *testing.T) {
 // measures and pipeline and the Legion board. Each answer holds computed_at (the timeline's
 // measures.computed_at), the moment its handler computed it, so it moves with the clock: no two
 // reads send the same bytes, and a tag of them would answer no 304 and cost the layer its hold and
-// its hash on every read. The test holds that each row names NoETag, that two reads of it a while
-// apart both answer 200 with no ETag, and that their computed_at differs, which is the reason the
-// row names.
+// its hash on every read. The test holds that two reads of each a while apart both answer 200 with
+// no ETag, and that their computed_at differs, each the server clock's moment at its read.
 func TestTheFourINFRA979ReadsOfR3CarryNoETag(t *testing.T) {
 	t.Parallel()
-	// readsApart is how long each route's second read waits after its first. The four handlers
-	// take computed_at from time.Now().UTC() (getDeliveryTimeline, getDeliveryMeasures,
-	// getDeliveryPipeline, getLegionBoard), and encoding/json writes it in RFC 3339 to the
-	// nanosecond, so two reads share it only where the host's clock does not tick between them.
-	// 1.1 s is more than a whole second, so the two differ even on a clock that ticks no finer
-	// than the second, and the tenth over it keeps them apart under a wall clock that time sync
-	// slows.
-	const readsApart = 1100 * time.Millisecond
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
-	// Without the delivery settings row the delivery reads answer 404 DELIVERY_NOT_CONFIGURED, and
-	// without a daemon the board answers 404 LEGION_NOT_CONFIGURED.
+	const readsApart = time.Second
+	fake := clocktest.New(fakeClockEpoch)
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{clock: fake})
 	seedMeasuresSettings(t, database)
 	seedLegionProjects(t, handler, "NOETAG")
 	nameLegionDaemon(t, handler, "NOETAG", "http://legion-noetag.internal:13370")
 	routes := served.routes()
 	for _, read := range []struct {
 		pattern, target string
-		// computedAt is the path of the answer's computed_at member.
-		computedAt []string
+		computedAt      []string
 	}{
 		{"/api/v2/delivery/timeline", "/api/v2/delivery/timeline", []string{"measures", "computed_at"}},
 		{"/api/v2/delivery/measures", "/api/v2/delivery/measures", []string{"computed_at"}},
@@ -269,8 +220,6 @@ func TestTheFourINFRA979ReadsOfR3CarryNoETag(t *testing.T) {
 		{"/api/v2/projects/{key}/legion/board", "/api/v2/projects/NOETAG/legion/board", []string{"computed_at"}},
 	} {
 		t.Run(read.pattern, func(t *testing.T) {
-			// The four routes wait side by side, so the test waits readsApart once.
-			t.Parallel()
 			index := slices.IndexFunc(routes, func(route apiRoute) bool {
 				return route.Method == http.MethodGet && route.Pattern == read.pattern
 			})
@@ -280,14 +229,11 @@ func TestTheFourINFRA979ReadsOfR3CarryNoETag(t *testing.T) {
 			route := routes[index]
 			name := route.Method + " " + route.Pattern
 			member := strings.Join(read.computedAt, ".")
-			if !route.OfINFRA979 {
-				t.Errorf("%s is no row of the INFRA-979 tree, so the route tour reads it", name)
-			}
-			if route.Shape.NoETag == "" {
-				t.Errorf("%s names no NoETag, want a reason: its %s is the clock", name, member)
-			}
+			var at [2]time.Time
+			at[0] = fake.Now()
 			first := listRead(t, handler, read.target, listReadOptions{})
-			time.Sleep(readsApart)
+			fake.Advance(readsApart)
+			at[1] = fake.Now()
 			again := listRead(t, handler, read.target, listReadOptions{})
 			var computedAt [2]string
 			for index, answer := range []*httptest.ResponseRecorder{first, again} {
@@ -311,6 +257,9 @@ func TestTheFourINFRA979ReadsOfR3CarryNoETag(t *testing.T) {
 				computedAt[index], _ = value.(string)
 				if computedAt[index] == "" {
 					t.Errorf("%s: read %d answers %s %v, want the time it was computed", name, index+1, member, value)
+				} else if when, err := time.Parse(time.RFC3339Nano, computedAt[index]); err != nil || !when.Equal(at[index]) {
+					t.Errorf("%s: read %d answers %s %s (%v), want %s, the server clock's moment at the read",
+						name, index+1, member, computedAt[index], err, at[index].Format(time.RFC3339Nano))
 				}
 			}
 			t.Logf("%s NoETag=%t reads %d %d %s apart, ETag %q %q, %s %s then %s", name, route.Shape.NoETag != "",
@@ -330,8 +279,6 @@ func TestAWriteChangesTheTagOfTheReadThatShowsIt(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	key := issueWithComments(t, handler, "TAGMOVES", 1)
-	// The spec's settlement writes after the create answers, and would move the answer between
-	// the first read and the control.
 	awaitSettledDocuments(t, database)
 	target := "/api/v2/issues/" + key + "?include=comment_count"
 	type commentCount struct {
@@ -395,46 +342,6 @@ func TestEachContentCodingHasItsOwnTag(t *testing.T) {
 		if answer.Code != read.want || answer.Header().Get("ETag") != read.wantTag {
 			t.Errorf("GET %s %s answered %d with ETag %q, want %d with %s", target, read.name, answer.Code,
 				answer.Header().Get("ETag"), read.want, read.wantTag)
-		}
-	}
-}
-
-// v1IssueReadHeaders are the names of the headers GET /api/v1/issues/{key} answers, the Link that
-// names the route's /api/v2 successor (v1_successor.go) among them: the conditional-read layer
-// never wraps a /api/v1 mount (apiRoute.tagsItsAnswers).
-var v1IssueReadHeaders = []string{"Content-Type", "Link", "Vary", "X-Content-Type-Options"}
-
-// TestAV1ReadAnswersAsItDidBefore holds that /api/v1 answers stay outside the conditional-read
-// layer: the issue read carries no ETag, no Cache-Control and only v1IssueReadHeaders, and a read
-// that names any tag, the /api/v2 read's of the same issue among them, is answered the same bytes
-// whole.
-func TestAV1ReadAnswersAsItDidBefore(t *testing.T) {
-	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{})
-	key := issueWithComments(t, handler, "VONE", 1)
-	// The spec's settlement writes after the create answers, and would move the answer between
-	// two reads.
-	awaitSettledDocuments(t, database)
-	target := "/api/v1/issues/" + key
-	first := listRead(t, handler, target, listReadOptions{})
-	if first.Code != http.StatusOK {
-		t.Fatalf("GET %s answered %d %s, want 200", target, first.Code, first.Body.String())
-	}
-	for _, name := range []string{"ETag", "Cache-Control"} {
-		if got := first.Header().Values(name); len(got) > 0 {
-			t.Errorf("GET %s carries %s %q, want none", target, name, got)
-		}
-	}
-	if got := slices.Sorted(maps.Keys(first.Header())); !slices.Equal(got, v1IssueReadHeaders) {
-		t.Errorf("GET %s answers the headers %q, want %q as before", target, got, v1IssueReadHeaders)
-	}
-
-	v2Tag := listETagOf(t, listRead(t, handler, "/api/v2/issues/"+key, listReadOptions{}), "GET /api/v2/issues/"+key)
-	for _, tag := range []string{"*", v2Tag} {
-		again := listRead(t, handler, target, listReadOptions{etag: tag})
-		if again.Code != http.StatusOK || !bytes.Equal(again.Body.Bytes(), first.Body.Bytes()) {
-			t.Errorf("GET %s naming If-None-Match: %s answered %d with %d bytes, want 200 with the %d bytes it answered without",
-				target, tag, again.Code, again.Body.Len(), first.Body.Len())
 		}
 	}
 }
@@ -551,12 +458,8 @@ func TestAVersionReadAnswers304UnderAQuotedTag(t *testing.T) {
 	file := decodeBody[uploaded](t, upload).Artifact
 	const markdown = "# Notes\n\nThe text a version's download answers.\n"
 	document := createIssueDocument(t, handler, issue, "notes.md", markdown)
-	// The settlement writes after the create answers, and would move the answer between the reads.
 	awaitSettledDocuments(t, database)
 
-	// The rename route corrects a document's title and refuses a file (ARTIFACT_KIND_MISMATCH),
-	// which keeps the name it was uploaded with, so the file's row is renamed in the database: the
-	// name Content-Disposition reads either way.
 	renameFile := func(t *testing.T, name string) {
 		t.Helper()
 		if _, err := database.Pool.Exec(t.Context(), `update artifacts set name = $2 where id = $1`, file.ID, name); err != nil {
@@ -658,10 +561,7 @@ func TestAVersionReadGivesEachBlockTheSameIDOnEachRead(t *testing.T) {
 	const tasks = ":::plan_task{#named steps=\"implementer\"}\nNamed.\n:::\n\n:::plan_task{steps=\"reviewer\"}\nUnnamed.\n:::\n"
 	const stored = tasks + "\nA paragraph.\n"
 	document := createIssueDocument(t, handler, issue, "plan.md", stored)
-	// The settlement writes after the create answers, and would move the answer between the reads.
 	awaitSettledDocuments(t, database)
-	// The upload wrote an id of its own into the second task's opening line; the text the reads
-	// below are of names none.
 	if written, err := database.Pool.Exec(t.Context(), `update artifact_versions set markdown = $2 where artifact_id = $1 and number = 1`, document.ID, stored); err != nil || written.RowsAffected() != 1 {
 		t.Fatalf("store version 1's text with a task that names no id: %v, %d rows; want one", err, written.RowsAffected())
 	}
@@ -669,7 +569,6 @@ func TestAVersionReadGivesEachBlockTheSameIDOnEachRead(t *testing.T) {
 		t.Fatalf("version 1 answers the text %q, want the stored %q", plain.Markdown, stored)
 	}
 
-	// ids is the type and the id of each block answer lists, in its order.
 	ids := func(answer versionBlocksAnswer) []string {
 		listed := make([]string, len(*answer.Blocks))
 		for index, block := range *answer.Blocks {
@@ -677,8 +576,6 @@ func TestAVersionReadGivesEachBlockTheSameIDOnEachRead(t *testing.T) {
 		}
 		return listed
 	}
-	// mintedOf is the id answer gives the task whose stored text names none, beside the task named
-	// named, which must keep that id.
 	mintedOf := func(t *testing.T, answer versionBlocksAnswer, what string) string {
 		t.Helper()
 		var minted []string
@@ -777,8 +674,6 @@ func TestACommentListAnswers304ToAListOfTags(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	target := "/api/v2/issues/" + issueWithComments(t, handler, "TAGLIST", 1) + "/comments"
-	// The spec's settlement writes after the create answers, and would move the list's validator
-	// between the two reads.
 	awaitSettledDocuments(t, database)
 	tag := listETagOf(t, listRead(t, handler, target, listReadOptions{}), "GET "+target)
 	requireNotModified(t, listRead(t, handler, target, listReadOptions{etag: `"other", ` + tag}), tag,

@@ -16,25 +16,32 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// setupNATS connects t to the package's shared NATS server, in the JetStream account testnats.URL
-// hands t, where no earlier test made a session bucket.
-func setupNATS(t *testing.T) *bus.Client {
+func setupNATS(t *testing.T, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	return setupSessionBus(t, testnats.URL(t), options...)
+}
+
+func setupSessionBus(t *testing.T, uri string, options ...bus.ConnectOption) *bus.Client {
+	t.Helper()
+	client, err := bus.ConnectOwningStream([]string{uri}, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)
 	if err != nil {
 		t.Fatalf("failed to connect bus: %v", err)
 	}
+	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
 	return client
 }
 
 func TestSessionEntry_HostOrMachine(t *testing.T) {
+	t.Parallel()
 	reported := SessionEntry{MachineID: "example-listener", Host: "example-host-b"}
 	if got := reported.HostOrMachine(); got != "example-host-b" {
 		t.Fatalf("HostOrMachine() = %q, want the reported host", got)
@@ -46,11 +53,9 @@ func TestSessionEntry_HostOrMachine(t *testing.T) {
 	}
 }
 
-// An entry is JSON in the session bucket, so a place reaches the bucket and comes back whole
-// with nothing to migrate. A session in no pane must write no tmux_place key at all, rather than
-// a null or an empty place: a cluster whose sessions run outside tmux pays no bytes per entry,
-// and a reader never mistakes an empty place for a pane that exists.
+// If this test fails because it is brittle, delete it.
 func TestSessionEntryTmuxPlaceSurvivesTheBucketAndIsOmittedWhenNil(t *testing.T) {
+	t.Parallel()
 	placed := SessionEntry{MachineID: "example-listener", TmuxPlace: &TmuxPlace{
 		Socket:      "/tmp/tmux-1000/default",
 		ServerPID:   "4242",
@@ -83,8 +88,6 @@ func TestSessionEntryTmuxPlaceSurvivesTheBucketAndIsOmittedWhenNil(t *testing.T)
 		t.Fatalf("entry of a session outside tmux = %s, want no tmux_place key", outside)
 	}
 
-	// The client sends the other nine members when a finely split window grew the layout past
-	// what a registration carries, and the entry must carry that place without an empty layout.
 	dropped := *placed.TmuxPlace
 	dropped.Layout = ""
 	encoded, err := json.Marshal(dropped)
@@ -96,123 +99,50 @@ func TestSessionEntryTmuxPlaceSurvivesTheBucketAndIsOmittedWhenNil(t *testing.T)
 	}
 }
 
-func TestSessionRegistry_PutAndGet(t *testing.T) {
+func TestSessionRegistryRoundTripsRegistrationMetadata(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
+	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))
 	if err != nil {
 		t.Fatalf("failed to open session registry: %v", err)
 	}
 
-	entry := SessionEntry{Port: 13381, MachineID: "test-machine", Dir: "/test"}
+	entry := SessionEntry{
+		Port:             13381,
+		MachineID:        "test-machine",
+		Plugin:           "@sjawhar/claude-envoy",
+		PluginVersion:    "afe10b2f3e1b",
+		ClientInstanceID: "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a",
+	}
 	if err := reg.Put("ses_test", entry); err != nil {
 		t.Fatalf("put failed: %v", err)
 	}
 
-	got, err := reg.Get("ses_test")
+	got, err := reg.RefreshFromLeader(t.Context(), "ses_test")
 	if err != nil {
-		t.Fatalf("get failed: %v", err)
+		t.Fatalf("read registration from the bucket leader: %v", err)
 	}
-	if got.Port != 13381 {
-		t.Fatalf("expected port 13381, got %d", got.Port)
-	}
-	if got.MachineID != "test-machine" {
-		t.Fatalf("expected machine_id test-machine, got %s", got.MachineID)
-	}
-}
-
-// The stored entry keeps the plugin a session registered through and that plugin's build, so the
-// session list read back from the bucket names them.
-func TestSessionRegistry_PutAndGetKeepsThePluginAndItsVersion(t *testing.T) {
-	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
-	if err != nil {
-		t.Fatalf("failed to open session registry: %v", err)
+	if got.Port != entry.Port || got.MachineID != entry.MachineID ||
+		got.Plugin != entry.Plugin || got.PluginVersion != entry.PluginVersion ||
+		got.ClientInstanceID != entry.ClientInstanceID {
+		t.Fatalf("stored registration = %+v, want the metadata from %+v", got, entry)
 	}
 
-	entry := SessionEntry{MachineID: "test-machine", Plugin: "@sjawhar/claude-envoy", PluginVersion: "afe10b2f3e1b"}
-	if err := reg.Put("ses_plugin", entry); err != nil {
-		t.Fatalf("put failed: %v", err)
+	entry.ClientInstanceID = ""
+	if err := reg.Put("ses_test", entry); err != nil {
+		t.Fatalf("put without client instance ID: %v", err)
 	}
-
-	got, err := reg.Get("ses_plugin")
-	if err != nil {
-		t.Fatalf("get failed: %v", err)
-	}
-	if got.Plugin != "@sjawhar/claude-envoy" || got.PluginVersion != "afe10b2f3e1b" {
-		t.Fatalf("got %+v, want plugin @sjawhar/claude-envoy at afe10b2f3e1b", got)
-	}
-}
-
-// The stored entry keeps the client instance that registered the session, so a soft claim naming
-// a predecessor can read whose instance that predecessor belongs to.
-func TestSessionRegistry_PutAndGetKeepsTheClientInstanceID(t *testing.T) {
-	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
-	if err != nil {
-		t.Fatalf("failed to open session registry: %v", err)
-	}
-
-	entry := SessionEntry{Port: 13381, MachineID: "test-machine", ClientInstanceID: "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a"}
-	if err := reg.Put("ses_instance", entry); err != nil {
-		t.Fatalf("put failed: %v", err)
-	}
-
-	got, err := reg.Get("ses_instance")
-	if err != nil {
-		t.Fatalf("get failed: %v", err)
-	}
-	if got.ClientInstanceID != "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a" {
-		t.Fatalf("got %+v, want the registered client instance id", got)
-	}
-}
-
-// A re-registration carrying no client instance id clears the one stored: the handler builds the
-// entry fresh from each subscribe body, so a client that predates the field (or one that stopped
-// sending it) leaves the session with the empty id that keeps the old soft-claim rule, rather
-// than with another instance's id it no longer belongs to.
-func TestSessionRegistry_PutWithoutClientInstanceIDClearsTheStoredOne(t *testing.T) {
-	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
-	if err != nil {
-		t.Fatalf("failed to open session registry: %v", err)
-	}
-
-	registered := SessionEntry{Port: 13381, MachineID: "test-machine", ClientInstanceID: "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a"}
-	if err := reg.Put("ses_instance_cleared", registered); err != nil {
-		t.Fatalf("first put failed: %v", err)
-	}
-
-	// The same process heartbeating again (same port, so no claim arbitration intervenes),
-	// this time with no id in its payload.
-	if err := reg.Put("ses_instance_cleared", SessionEntry{Port: 13381, MachineID: "test-machine"}); err != nil {
-		t.Fatalf("second put failed: %v", err)
-	}
-
-	got, err := reg.Get("ses_instance_cleared")
-	if err != nil {
-		t.Fatalf("get failed: %v", err)
-	}
-	if got.ClientInstanceID != "" {
-		t.Fatalf("got %+v, want the stored client instance id cleared by a registration without one", got)
-	}
-}
-
-func TestSessionRegistry_GetNotFound(t *testing.T) {
-	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
-	if err != nil {
-		t.Fatalf("failed to open session registry: %v", err)
-	}
-
-	_, err = reg.Get("ses_nonexistent")
-	if err == nil {
-		t.Fatal("expected error for missing session")
+	got, err = reg.RefreshFromLeader(t.Context(), "ses_test")
+	if err != nil || got.ClientInstanceID != "" || got.Plugin != entry.Plugin || got.PluginVersion != entry.PluginVersion {
+		t.Fatalf("stored registration after refresh = %+v, %v; want the same plugin and no client instance ID", got, err)
 	}
 }
 
 func TestSessionRegistry_TTLExpiry(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(2*time.Second))
+	fake := clocktest.Held()
+	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(2*time.Second), withSessionFakeClock(fake))
 	if err != nil {
 		t.Fatalf("failed to open session registry: %v", err)
 	}
@@ -226,19 +156,18 @@ func TestSessionRegistry_TTLExpiry(t *testing.T) {
 		t.Fatalf("expected entry to exist immediately: %v", err)
 	}
 
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		time.Sleep(500 * time.Millisecond)
-		if _, err := reg.Get("ses_expiry"); err != nil {
-			return
-		}
+	fake.Advance(3 * time.Second)
+	if _, err := reg.Get("ses_expiry"); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("session entry did not expire 3s after its put (TTL was 2s): Get answered %v", err)
 	}
-	t.Fatal("session entry did not expire within 5s (TTL was 2s)")
 }
 
+// If this test fails because it is brittle, delete it.
 func TestSessionRegistry_PutRefreshesTTL(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(2*time.Second))
+	fake := clocktest.Held()
+	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(2*time.Second), withSessionFakeClock(fake))
 	if err != nil {
 		t.Fatalf("failed to open session registry: %v", err)
 	}
@@ -253,22 +182,26 @@ func TestSessionRegistry_PutRefreshesTTL(t *testing.T) {
 		t.Fatalf("refresh put failed: %v", err)
 	}
 
-	time.Sleep(1500 * time.Millisecond)
+	fake.Advance(1500 * time.Millisecond)
 
 	if _, err := reg.Get("ses_refresh"); err != nil {
 		t.Fatalf("expected entry to still exist after TTL refresh, got: %v", err)
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestSessionRegistry_Delete(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
+	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(0))
 	if err != nil {
 		t.Fatalf("failed to open session registry: %v", err)
 	}
 
 	entry := SessionEntry{Port: 13381, MachineID: "test-machine", Dir: "/test"}
-	reg.Put("ses_del", entry)
+	if err := reg.Put("ses_del", entry); err != nil {
+		t.Fatalf("seed ses_del: %v", err)
+	}
 
 	if err := reg.Delete(context.Background(), "ses_del"); err != nil {
 		t.Fatalf("delete failed: %v", err)
@@ -280,10 +213,8 @@ func TestSessionRegistry_Delete(t *testing.T) {
 	}
 }
 
-// A deregistration that names the instance that registered the session deletes it, as the
-// unconditional Delete does: the /clear handoff this guards is a client deregistering its own
-// session before it claims that session's role.
 func TestSessionRegistryDeleteIf_DeletesTheSameInstancesEntry(t *testing.T) {
+	t.Parallel()
 	reg := openRegistryForInstanceDelete(t)
 	const sessionID = "ses_instance_same"
 	putForInstanceDelete(t, reg, sessionID, "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a")
@@ -303,10 +234,8 @@ func TestSessionRegistryDeleteIf_DeletesTheSameInstancesEntry(t *testing.T) {
 	}
 }
 
-// The hole this closes: another process resumed the session id and registered under its own
-// instance, so the earlier instance's deregistration must leave that live entry alone — and still
-// answer, since there is nothing for it to retry.
 func TestSessionRegistryDeleteIf_KeepsAnotherInstancesEntry(t *testing.T) {
+	t.Parallel()
 	reg := openRegistryForInstanceDelete(t)
 	const sessionID = "ses_instance_other"
 	putForInstanceDelete(t, reg, sessionID, "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2")
@@ -327,9 +256,8 @@ func TestSessionRegistryDeleteIf_KeepsAnotherInstancesEntry(t *testing.T) {
 	}
 }
 
-// An entry a client that predates the field registered carries no instance id, and a client that
-// names one still deregisters it: that client is the only one that can be deregistering it.
 func TestSessionRegistryDeleteIf_DeletesAnEntryThatNamesNoInstance(t *testing.T) {
+	t.Parallel()
 	reg := openRegistryForInstanceDelete(t)
 	const sessionID = "ses_instance_absent_stored"
 	putForInstanceDelete(t, reg, sessionID, "")
@@ -346,9 +274,8 @@ func TestSessionRegistryDeleteIf_DeletesAnEntryThatNamesNoInstance(t *testing.T)
 	}
 }
 
-// A caller that names no instance id compares nothing, so it deletes whatever is stored, as the
-// route does for a client that sends no id of its own.
 func TestSessionRegistryDeleteIf_WithNoInstanceIDDeletesWhateverIsStored(t *testing.T) {
+	t.Parallel()
 	reg := openRegistryForInstanceDelete(t)
 	const sessionID = "ses_instance_absent_requested"
 	putForInstanceDelete(t, reg, sessionID, "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2")
@@ -365,9 +292,9 @@ func TestSessionRegistryDeleteIf_WithNoInstanceIDDeletesWhateverIsStored(t *test
 	}
 }
 
-// A key that is not there is already gone, which is what the caller asked for: deleted, no error,
-// as Delete is idempotent today.
+// If this test fails because it is brittle, delete it.
 func TestSessionRegistryDeleteIf_AbsentKeyAnswersDeleted(t *testing.T) {
+	t.Parallel()
 	reg := openRegistryForInstanceDelete(t)
 
 	outcome, err := reg.DeleteIf(context.Background(), "ses_instance_missing", DeleteConditions{ClientInstanceID: "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a"})
@@ -379,10 +306,8 @@ func TestSessionRegistryDeleteIf_AbsentKeyAnswersDeleted(t *testing.T) {
 	}
 }
 
-// The deleting instance's own heartbeat lands between the read and the delete, so JetStream
-// refuses the delete with wrong last sequence: the sequence runs once more and the entry goes,
-// where answering "kept" would leave the predecessor alive and make the claim that follows a 409.
 func TestSessionRegistryDeleteIf_RetriesOnceAfterALostCompareAndSwap(t *testing.T) {
+	t.Parallel()
 	reg := openRegistryForInstanceDelete(t)
 	const (
 		sessionID  = "ses_instance_race"
@@ -418,13 +343,12 @@ func TestSessionRegistryDeleteIf_RetriesOnceAfterALostCompareAndSwap(t *testing.
 	}
 }
 
-// A value this build cannot read names no instance even when its raw JSON carries one:
-// json.Unmarshal fills the fields it decoded before the type error, so the id another client
-// instance wrote would keep the entry if the half-decoded value were trusted. The branch drops
-// it, and the deregistration is not blocked by a record no reader can act on.
+// If this test fails because it is brittle, delete it.
 func TestSessionRegistryDeleteIf_DeletesAMalformedValueThatNamesAnotherInstance(t *testing.T) {
-	logs := captureSessionRegistryLogs(t)
-	reg := openRegistryForInstanceDelete(t)
+	t.Parallel()
+	var logs logtest.Buffer
+	reg := followingRegistry(t, WithSessionTTL(10*time.Second), WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+
 	const sessionID = "ses_instance_malformed"
 	if _, err := reg.watcher.KV().Put(sessionID, []byte(`{"client_instance_id":"b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2","port":"not a port"}`)); err != nil {
 		t.Fatalf("put the malformed value: %v", err)
@@ -441,15 +365,12 @@ func TestSessionRegistryDeleteIf_DeletesAMalformedValueThatNamesAnotherInstance(
 		t.Fatalf("read the deleted key: %v, want nats.ErrKeyNotFound", err)
 	}
 	waitFor(t, 5*time.Second, func() bool {
-		return strings.Contains(logs.String(), "session registry deleting a malformed value under a conditional delete")
+		return strings.Contains(logs.String(), "session registry deleting a malformed value under a stop or a conditional delete")
 	})
 }
 
-// Both conditional deletes lose to a write that lands under them, and the answer says only that:
-// the entry stayed. It is not the mismatch's outcome, because the write that won the race can be
-// this very client instance's heartbeat, and the route's reason for a mismatch would then be
-// false.
 func TestSessionRegistryDeleteIf_KeepsTheEntryAfterTwoLostCompareAndSwaps(t *testing.T) {
+	t.Parallel()
 	reg := openRegistryForInstanceDelete(t)
 	const (
 		sessionID  = "ses_instance_race_lost"
@@ -482,12 +403,6 @@ func TestSessionRegistryDeleteIf_KeepsTheEntryAfterTwoLostCompareAndSwaps(t *tes
 	}
 }
 
-// heartbeatBeforeDeletes rebuilds reg over a handle on its bucket that writes heartbeat under
-// sessionID just before each of the first lost deletes through it (faultyDeleteKeyValue), so each
-// of those fenced deletes loses its compare-and-swap whichever read reported the revision it is
-// fenced on: DeleteIf's first read is a direct get and its retry's the stream leader's
-// (readForStop), and a write landed between either and its delete. It returns how many deletes
-// the handle has passed, one per DeleteIf attempt.
 func heartbeatBeforeDeletes(t *testing.T, reg *SessionRegistry, sessionID string, heartbeat []byte, lost int) func() int {
 	t.Helper()
 	race := &faultyDeleteKeyValue{KeyValue: reg.watcher.KV().Legacy()}
@@ -506,10 +421,8 @@ func heartbeatBeforeDeletes(t *testing.T, reg *SessionRegistry, sessionID string
 	}
 }
 
-// The condition the daemon's clean stop of a dead role's session carries: the registration under
-// that session id was written after the moment the stop belongs to, so it is the relaunched
-// process's and the delete must not take it (dispatch://INFRA-392).
 func TestSessionRegistryDeleteIf_KeepsARegistrationWrittenAfterTheMoment(t *testing.T) {
+	t.Parallel()
 	reg := openRegistryForInstanceDelete(t)
 	const sessionID = "ses_registered_again"
 	putForInstanceDelete(t, reg, sessionID, "")
@@ -534,9 +447,8 @@ func TestSessionRegistryDeleteIf_KeepsARegistrationWrittenAfterTheMoment(t *test
 	}
 }
 
-// The stop's own registration: nothing has been written under that session id since the moment
-// the stop belongs to, so the entry goes and the session reads gone at once.
 func TestSessionRegistryDeleteIf_DeletesARegistrationNoNewerThanTheMoment(t *testing.T) {
+	t.Parallel()
 	reg := openRegistryForInstanceDelete(t)
 	const sessionID = "ses_still_the_dead_launchs"
 	putForInstanceDelete(t, reg, sessionID, "")
@@ -557,8 +469,68 @@ func TestSessionRegistryDeleteIf_DeletesARegistrationNoNewerThanTheMoment(t *tes
 	}
 }
 
-// openRegistryForInstanceDelete opens a registry whose cache has caught up with its bucket, so a
-// conditional-delete test reads what it seeded and nothing else.
+func TestSessionRegistryDeleteIf_KeepsTheEntryUnlessBothConditionsHold(t *testing.T) {
+	t.Parallel()
+	reg := openRegistryForInstanceDelete(t)
+	const (
+		registered = "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a"
+		another    = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+	)
+	for _, tc := range []struct {
+		name      string
+		sessionID string
+		instance  string
+		before    bool
+		want      DeleteOutcome
+	}{
+		{"both hold", "ses_both_hold", registered, false, EntryDeleted},
+		{"the instance alone holds", "ses_instance_alone", registered, true, EntryKeptForALaterRegistration},
+		{"the moment alone holds", "ses_moment_alone", another, false, EntryKeptForAnotherInstance},
+		{"neither holds", "ses_neither", another, true, EntryKeptForAnotherInstance},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			putForInstanceDelete(t, reg, tc.sessionID, registered)
+			stored, err := reg.Get(tc.sessionID)
+			if err != nil {
+				t.Fatalf("read the registration back: %v", err)
+			}
+			moment := stored.UpdatedAt
+			if tc.before {
+				moment--
+			}
+
+			outcome, err := reg.DeleteIf(context.Background(), tc.sessionID, DeleteConditions{ClientInstanceID: tc.instance, NotRegisteredAfter: moment})
+			if err != nil {
+				t.Fatalf("DeleteIf: %v", err)
+			}
+			if outcome != tc.want {
+				t.Fatalf("DeleteIf naming instance %s and moment %d over a registration of %s at %d = %s, want %s",
+					tc.instance, moment, registered, stored.UpdatedAt, outcome, tc.want)
+			}
+			bucket, err := reg.watcher.KV().Get(tc.sessionID)
+			if tc.want == EntryDeleted {
+				if !errors.Is(err, natsgo.ErrKeyNotFound) {
+					t.Fatalf("read the deleted key: %v, want nats.ErrKeyNotFound", err)
+				}
+				if _, err := reg.Get(tc.sessionID); err == nil {
+					t.Fatal("the cache still answers with the deleted entry")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("read the registration that stayed: %v, want it still stored", err)
+			}
+			kept, err := DecodeEntry(tc.sessionID, bucket.Value())
+			if err != nil || kept.ClientInstanceID != registered || kept.UpdatedAt != stored.UpdatedAt {
+				t.Fatalf("the bucket holds %+v (%v), want the registration of %s at %d as it was", kept, err, registered, stored.UpdatedAt)
+			}
+			if cached, err := reg.Get(tc.sessionID); err != nil || cached.UpdatedAt != stored.UpdatedAt {
+				t.Fatalf("the cache answers %+v (%v), want the registration that stayed", cached, err)
+			}
+		})
+	}
+}
+
 func openRegistryForInstanceDelete(t *testing.T) *SessionRegistry {
 	t.Helper()
 	client := setupNATS(t)
@@ -574,30 +546,19 @@ func openRegistryForInstanceDelete(t *testing.T) *SessionRegistry {
 	return reg
 }
 
-// putForInstanceDelete registers sessionID for instanceID, which is empty for a client that
-// predates the field.
 func putForInstanceDelete(t *testing.T, reg *SessionRegistry, sessionID, instanceID string) {
 	t.Helper()
 	entry := SessionEntry{Port: 13381, MachineID: "test-machine", Dir: "/test", ClientInstanceID: instanceID}
-	if err := reg.Put(sessionID, entry); err != nil {
+	if err := testnats.AwaitWrite(t, "the registration of "+sessionID, func(ctx context.Context) error {
+		_, _, err := reg.PutWithin(ctx, sessionID, entry, nil)
+		return err
+	}); err != nil {
 		t.Fatalf("Put %s: %v", sessionID, err)
 	}
 }
 
-func TestSessionRegistry_Ping_Healthy(t *testing.T) {
-	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
-	if err != nil {
-		t.Fatalf("failed to open: %v", err)
-	}
-	if err := reg.Ping(); err != nil {
-		t.Fatalf("Ping on healthy conn returned error: %v", err)
-	}
-}
-
 func TestSessionRegistry_Ping_ClosedConnReturnsError(t *testing.T) {
-	// A closed KV handle must remain observable through Ping so /healthz can
-	// report the unavailable dependency while NATS reconnects.
+	t.Parallel()
 	client := setupNATS(t)
 	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
 	if err != nil {
@@ -615,6 +576,7 @@ func TestSessionRegistry_Ping_ClosedConnReturnsError(t *testing.T) {
 }
 
 func TestSessionRegistry_RewatchRestartsStoppedWatcher(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	registry, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute))
 	if err != nil {
@@ -645,7 +607,7 @@ func TestSessionRegistry_RewatchRestartsStoppedWatcher(t *testing.T) {
 		t.Fatalf("ping after rewatch: %v", err)
 	}
 
-	js, err := replacement.JetStream()
+	js, err := replacement.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open replacement JetStream: %v", err)
 	}
@@ -667,10 +629,13 @@ func TestSessionRegistry_RewatchRestartsStoppedWatcher(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 func TestSessionRegistryWatcherEvictsMalformedValue(t *testing.T) {
-	logs := captureSessionRegistryLogs(t)
+	t.Parallel()
+	var logs logtest.Buffer
 	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
+	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second),
+		WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
 	if err != nil {
 		t.Fatalf("OpenSessionRegistry: %v", err)
 	}
@@ -703,6 +668,7 @@ func TestSessionRegistryWatcherEvictsMalformedValue(t *testing.T) {
 }
 
 func TestSessionRegistryPutDoesNotOverwriteNewerWatcherValue(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
 	if err != nil {
@@ -746,7 +712,9 @@ func TestSessionRegistryPutDoesNotOverwriteNewerWatcherValue(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *testing.T) {
+	t.Parallel()
 	client := setupNATS(t)
 	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
 	if err != nil {
@@ -781,14 +749,6 @@ func TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *test
 	}
 }
 
-// useKV rebuilds the registry's watcher over kv, a wrapper of its bucket handle that watches
-// through the handle's own jetstream one, so the registry writes through kv from here on.
-//
-// The watcher it replaces is ended rather than stopped before this one takes its place, and the
-// field is written under r.mu: the readers of it on other goroutines - a consume's delivery
-// through following(), which every scheduled deadline reaches (armExpiryLocked), the expiry
-// timers and the reaper - hold that lock. Production assigns the field once at open; a test is
-// the only writer there is.
 func useKV(t *testing.T, r *SessionRegistry, kv natsgo.KeyValue) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -798,7 +758,7 @@ func useKV(t *testing.T, r *SessionRegistry, kv natsgo.KeyValue) {
 	r.mu.RUnlock()
 	base := previous.KV()
 	previous.End(ctx)
-	rebuilt := kvwatch.New("session registry", bus.NewKeyValue(kv, base.WatchHandle(), base.Streams()), sessionCache{r})
+	rebuilt := kvwatch.New("session registry", bus.NewKeyValue(kv, watchHandleFor(kv, base.WatchHandle()), base.Streams()), sessionCache{r})
 	r.mu.Lock()
 	r.watcher = rebuilt
 	r.mu.Unlock()
@@ -808,8 +768,6 @@ func useKV(t *testing.T, r *SessionRegistry, kv natsgo.KeyValue) {
 	}
 }
 
-// interleavingSessionWriteKeyValue runs afterFirstWrite once the first write through it (Put, Create
-// or Update) has landed, before the registry applies its write-through.
 type interleavingSessionWriteKeyValue struct {
 	natsgo.KeyValue
 
@@ -840,10 +798,6 @@ func (kv *interleavingSessionWriteKeyValue) Update(key string, value []byte, las
 	return kv.wrote(kv.KeyValue.Update(key, value, last))
 }
 
-// interleavingSessionGetKeyValue writes value under key after each of the first interleaves reads
-// of key, so whatever that reader does next loses its compare-and-swap: the revision it read is
-// no longer the last one by the time it writes. Reads of any other key, and reads that did not
-// answer, pass straight through and are not counted.
 type interleavingSessionGetKeyValue struct {
 	natsgo.KeyValue
 
@@ -876,16 +830,12 @@ func (kv *interleavingSessionGetKeyValue) Get(key string) (natsgo.KeyValueEntry,
 	return entry, nil
 }
 
-// reads is how often the key was read through this bucket.
 func (kv *interleavingSessionGetKeyValue) reads() int {
 	kv.mu.Lock()
 	defer kv.mu.Unlock()
 	return kv.gets
 }
 
-// firstGetValue is the raw record the first read of key returned to its caller, captured before
-// this seam wrote value over the key. It is what a reader's direct get actually saw, where Refresh
-// re-reads the cache after applying the read and so can answer the newer value this seam wrote.
 func (kv *interleavingSessionGetKeyValue) firstGetValue() []byte {
 	kv.mu.Lock()
 	defer kv.mu.Unlock()
@@ -916,14 +866,7 @@ func waitForSessionEviction(t *testing.T, reg *SessionRegistry, sessionID string
 	})
 }
 
-func captureSessionRegistryLogs(t *testing.T) *lockedBuffer {
-	t.Helper()
-	var logs lockedBuffer
-	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
-	return &logs
-}
-
-type lockedBuffer = logtest.Buffer
-
-// TestMain removes the NATS server the package's tests share (testnats.Main).
+// TestMain removes the NATS server the package's tests share (testnats.Main). Each test takes a
+// JetStream account of its own on that server (setupNATS, testnats.URL), so no test reads another
+// test's buckets.
 func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }

@@ -7,7 +7,7 @@
 # required check with no row never passes.
 #
 # The start is a body edit, the cheapest event the workflow takes: an `edited` event runs that
-# workflow, pr-title.yaml and large-pr-label.yaml (whose job skips), three check suites, and not
+# workflow and pr-title.yaml, not
 # ci.yaml, so no suite runs again and no pull request leaves the queue. Each edit changes the body
 # exactly once: it appends MARKER, an HTML comment a reader of the rendered page does not see, after
 # a blank line, or removes it where the body already ends with it, so a second sweep of a pull

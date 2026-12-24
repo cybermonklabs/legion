@@ -14,24 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The census holds the author of each reasoning node to a node of the store (D12a of
-// the plan): the person and session row sides take, beside the authors the
-// projected tables name, the author graphstore.AuthorOf names of the made_by of each lens, finding,
-// risk and constraint that holds an asserted authored_by tuple (reasoningAuthored), so an author
-// who wrote no comment is no difference, and a session a body named, on the shared bearer or
-// beside a pod's workload, is on both sides.
-//
-// Each node is written as the reasoning write (api's writeReasoningNodes) writes it: the node, its
-// part_of, and the writer AuthorOf names of its made_by, that writer's node and facts through
-// graphstore.AuthorFacts in the same graphstore.Write, whatever the credential proved (spec v46
-// R12). alice writes a pre-mortem on a cookie; a session a broker-issued token proved carol's
-// writes a risk under it, which makes the session's node and carol's; dave's personal token writes
-// an author-only finding of it, made by the token itself; the shared bearer writes a constraint
-// whose made_by names the session its body named, which proves nobody and is its writer all the
-// same; and a pod writes a second constraint on a session its body names beside its workload. No
-// comment, delivery or ask names any of them, so before this census read the authors of these
-// kinds, each of the six author nodes was a node with no row. The census reads zero differences,
-// three people and three sessions on both sides.
 func TestTheCensusHoldsEachReasoningNodesAuthorToANode(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -82,10 +64,6 @@ func TestTheCensusHoldsEachReasoningNodesAuthorToANode(t *testing.T) {
 			t.Fatalf("state the author of %s/%s: %v", written.kind, written.id, err)
 		}
 		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-			// A finding reserved for its author is a node of a kind the store takes no such node
-			// of until its registry entry is flagged (graphstore.ErrVisibilityNotAdmitted), so its
-			// row and its base attributes are seeded as the reasoning write would store them, and
-			// the rest of what that write states goes through the store's writer.
 			if written.visibility == graphstore.VisibilityAuthor {
 				if err := graphseedtest.SeedAuthorOnly(ctx, tx, node); err != nil {
 					return err
@@ -98,7 +76,7 @@ func TestTheCensusHoldsEachReasoningNodesAuthorToANode(t *testing.T) {
 		}
 	}
 	for _, session := range []string{claimed, podSession} {
-		if _, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindSession, session); err != nil || !held {
+		if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindSession, session); err != nil || !held {
 			t.Fatalf("the write that names the session %s as its writer made no node of it (held %t, %v)", session, held, err)
 		}
 	}

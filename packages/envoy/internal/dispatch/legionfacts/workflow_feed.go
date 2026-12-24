@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
@@ -17,7 +18,7 @@ import (
 // runs a write signalled since the last pass took them, and whether the next pass owes the compare
 // of every stored row's plan_tuples and run_tuples with the counts of its plans' and its runs'
 // tuples now. A plan is an input of a row, since the computation orders an issue's phases by its
-// plans (metrics' Issue.phaseLine), and so is a run of a step of a role the deployment defines,
+// plans (metrics' Issue.phaseLine), and so is a run of a step of a role the issue's plan defines,
 // which starts that step and can send the issue back (metrics' Issue.Runs). Neither write
 // (workflowstore.PutPlan, workflowstore.PutStep) appends an event, so none of the three cursor
 // feeds names it. Each write signals its issue's key at its commit, a plan's on
@@ -116,6 +117,18 @@ func (w *WorkflowSignals) take() workflowWork {
 	return work
 }
 
+// pending is whether the feed holds a key or owes the compare, which the next pass that takes it
+// computes: a pass that would take something is never idle (idlePass). A key a write signals after
+// this answer wakes the loop again (signal), and the pass that wake earns takes it.
+func (w *WorkflowSignals) pending() bool {
+	if w == nil {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.keys) > 0 || w.compare
+}
+
 // restore gives the feed back what a page took and wrote nothing for, a page that failed or met a
 // reset of the logs, so the next pass computes those issues and makes that compare.
 func (w *WorkflowSignals) restore(work workflowWork) {
@@ -136,7 +149,7 @@ func (w *WorkflowSignals) restore(work workflowWork) {
 // or run_tuples differs from its count now (workflowMoved). A project the page reads whole
 // computes every row already, both counts included, so it is not compared. A key that names no
 // issue names nothing.
-func workflowIssues(ctx context.Context, q Querier, work workflowWork, projects map[string]projectStanding) ([]touch, error) {
+func workflowIssues(ctx context.Context, q store.Queryer, work workflowWork, projects map[string]projectStanding) ([]touch, error) {
 	touches := []touch{}
 	if len(work.keys) > 0 {
 		rows, err := q.Query(ctx, `select project_key, key from issues where key = any($1)`, work.keys)
@@ -176,7 +189,7 @@ func workflowIssues(ctx context.Context, q Querier, work workflowWork, projects 
 // the tuples of each row's plans and runs through the indexes of workflowstore.PlanTuplesOf and
 // workflowstore.RunTuplesOf, and a pass makes it at the consumer's start and after each connection
 // of its listener alone.
-func workflowMoved(ctx context.Context, q Querier, project string) ([]string, error) {
+func workflowMoved(ctx context.Context, q store.Queryer, project string) ([]string, error) {
 	rows, err := q.Query(ctx, workflowMovedQuery, project)
 	if err != nil {
 		return nil, fmt.Errorf("compare the plans and runs of %s's stored rows: %w", project, err)

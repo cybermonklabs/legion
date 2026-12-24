@@ -4,6 +4,8 @@ import (
 	"context"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // resolveSessionTitlesQuery answers, for each id it is given, that session's stored title: one
@@ -15,7 +17,7 @@ import (
 // events_session_actor_created_at_idx, which has no measurement at that size, still read events
 // on each one. The table is written where the title is stamped instead (20261117100015's
 // trigger). The plan test of this package holds the read there (session_titles_plan_test.go).
-const resolveSessionTitlesQuery = `select session_id, title from session_titles where session_id = any($1)`
+const ResolveSessionTitlesQuery = `select session_id, title from session_titles where session_id = any($1)`
 
 // ResolveSessionTitles answers the newest title each session stamped, which the Delivery page
 // shows a session by (LEGION-567): a subagent's own commit trailer carries no parent-session
@@ -25,7 +27,7 @@ const resolveSessionTitlesQuery = `select session_id, title from session_titles 
 // Every write stamps a model.Actor (including its ActorOrigin.SessionTitle) as JSONB onto the row
 // it wrote and onto the matching events row, and the trigger on events (migration
 // 20261117100015) records the title of each such event in session_titles, in the event's own
-// transaction, with the boot's fill (store.FillSessionTitles) covering the events stored before
+// transaction, with the release fill (store.FillSessionTitles) covering the events stored before
 // it; this reads that table by primary key. The name is the newest title the session stamped,
 // not the title on its newest event: a later write carrying none -- a delivery reply stamps no
 // origin at all (postDeliveryReply) -- does not take the name away (INFRA-1368). It is durable --
@@ -33,14 +35,12 @@ const resolveSessionTitlesQuery = `select session_id, title from session_titles 
 // session that ever claimed an issue, posted a message/comment/ask, or wrote a document under a
 // title. A session that never stamped one is simply absent from the returned map, and nothing
 // here backfills a name for it; SessionTitle falls back to its bare id.
-func ResolveSessionTitles(ctx context.Context, q Querier, sessionIDs []string) (map[string]string, error) {
+func ResolveSessionTitles(ctx context.Context, q store.Queryer, sessionIDs []string) (map[string]string, error) {
 	titles := make(map[string]string, len(sessionIDs))
 	if len(sessionIDs) == 0 {
 		return titles, nil
 	}
-	// One statement for every id of the read, over the primary key, rather than one query per id:
-	// a Delivery timeline page can name hundreds of distinct sessions across its window.
-	rows, err := q.Query(ctx, resolveSessionTitlesQuery, sessionIDs)
+	rows, err := q.Query(ctx, ResolveSessionTitlesQuery, sessionIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -55,7 +55,7 @@ func QueueSessionTitles(batch *pgx.Batch, sessionIDs []string) map[string]string
 		return nil
 	}
 	titles := make(map[string]string, len(sessionIDs))
-	batch.Queue(resolveSessionTitlesQuery, sessionIDs).Query(func(rows pgx.Rows) error {
+	batch.Queue(ResolveSessionTitlesQuery, sessionIDs).Query(func(rows pgx.Rows) error {
 		_, err := scanSessionTitles(rows, titles)
 		return err
 	})
@@ -80,7 +80,7 @@ func SessionTitle(titles map[string]string, session string) string {
 	return session
 }
 
-func ListPopulationSessionIDs(ctx context.Context, q Querier) ([]string, error) {
+func ListPopulationSessionIDs(ctx context.Context, q store.Queryer) ([]string, error) {
 	rows, err := q.Query(ctx, `select distinct unnest(sessions) from delivery_pull_requests order by 1`)
 	if err != nil {
 		return nil, err

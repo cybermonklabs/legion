@@ -1,6 +1,5 @@
 import type { DispatchWriting } from "@legion/contracts/dispatch-writing-boxes";
 import type { MutationKey } from "@tanstack/react-query";
-import type { Agent } from "../../api/types";
 import {
   calloutInfoBg,
   calloutInfoBorder,
@@ -22,11 +21,15 @@ import {
 } from "../../theme/shell-classes";
 import type { ComposerKind, ComposerOwner, ReplyTarget } from "./composer-model";
 import { composerNameOf } from "./composer-names";
-import { COMPOSER_WORDS, type ComposerWords } from "./composer-words";
+import {
+  COMPOSER_WORDS,
+  type ComposerWords,
+  EDIT_READING,
+  KEPT_EDIT_WORDS,
+} from "./composer-words";
 import type { HeldSend } from "./held-sends";
 import type { OfferedDraft } from "./useKeptDrafts";
 
-/** The body's field and label, and the composer's muted lines, by the host's palette. */
 export const TONES = {
   main: { field: undefined, foot: textMutedOnSurfaceMuted, label: undefined },
   page: {
@@ -40,7 +43,6 @@ export function isRefusedKind(closed: boolean, kind: ComposerKind): boolean {
   return closed && kind !== "comment";
 }
 
-/** A closed or finishing composer stays visible while it has a send, refusal or offered draft. */
 export function isComposerDormant(
   refusedKind: boolean,
   finishing: boolean,
@@ -51,32 +53,24 @@ export function isComposerDormant(
   return (refusedKind || finishing) && !sending && refusal === undefined && offered === undefined;
 }
 
-/** This composer's send by name, which is what the margin looks it up by, and the name the
- *  reader's unsent drafts are kept under (`useKeptDrafts`): none where the host keeps the draft
- *  itself (`hostDraft`). */
 export function composerNamesOf(mutationKey: MutationKey | undefined, hosted: boolean) {
   const composerName = mutationKey === undefined ? undefined : composerNameOf(mutationKey);
   return { composerName, keptName: hosted ? undefined : composerName };
 }
 
-/** Whether the composer reads the agents itself: not where its host hands them, nor in a
- *  session's own thread, whose one party needs no list. */
 export function composerReadsAgents(
-  suppliedAgents: readonly Agent[] | undefined,
+  suppliedAgents: readonly unknown[] | undefined,
   owner: ComposerOwner
 ): boolean {
   return suppliedAgents === undefined && owner.kind !== "session";
 }
 
-/** The draft the pills under it read: none in a compact box - an inline reply, an edit - or on
- *  the issue page's line, which show no pills and ask nothing for them. */
 export function composerPillsDraft(compact: boolean, outlined: boolean, body: string): string {
   return compact || outlined ? "" : body;
 }
 
 type DeliveryWords = Pick<ComposerWords["delivery"], "plain" | "unsupported">;
 
-/** Why Send refuses and what it would deliver, in the host's words if supplied. */
 export function composerWords(
   answers:
     | { readonly refusals: ComposerWords["refusals"]; readonly delivery: DeliveryWords }
@@ -96,7 +90,6 @@ export function composerOwnLabel(editing: boolean, inline: boolean, kind: Compos
   return "Comment";
 }
 
-/** The issue page supplies its own labels for a comment, an edit and a question. */
 export function composerBodyLabel(
   ownLabel: string,
   editing: boolean,
@@ -113,7 +106,6 @@ export function composerTitle(editing: boolean, kind: ComposerKind): string {
   return kind === "ask" ? "Ask" : "Send";
 }
 
-/** The write that selects the field's row in the writing list. */
 export function composerWrites(
   editing: boolean,
   kind: ComposerKind,
@@ -126,7 +118,6 @@ export function composerWrites(
   return replyTo?.parentKind === "message" ? "message-reply" : "comment";
 }
 
-/** An issue picker offers its people and stopped roles. A project document has no issue. */
 export function composerPickerScope(owner: ComposerOwner) {
   return {
     pickerIssue: owner.kind === "issue" ? owner.issueKey : undefined,
@@ -147,14 +138,15 @@ export function composerTones(palette: keyof typeof TONES, outlined: boolean) {
 export function composerSendBusy(
   sending: boolean,
   pendingUploads: number,
-  outlineWords: { readonly sending: string; readonly uploading: string } | undefined
+  outlineWords: { readonly sending: string; readonly uploading: string } | undefined,
+  reading: boolean
 ): string | undefined {
   if (sending) return outlineWords?.sending ?? "Sending…";
   if (pendingUploads > 0) return outlineWords?.uploading ?? "Uploading file…";
+  if (reading) return EDIT_READING;
   return undefined;
 }
 
-/** The standard form is a compact box, docked at the screen's foot, or a callout. */
 export function composerFormClass(compact: boolean, docked: boolean, pickerOpen: boolean): string {
   if (compact) return "space-y-2";
   if (docked) {
@@ -174,7 +166,6 @@ export function composerFormPresentation(
   onStop: () => void,
   quietTone: string
 ) {
-  // A late send is still the server's: it offers Stop trying, not Retry, which could send twice.
   return {
     ariaLabel: outline?.names?.form ?? "Comment composer",
     className:
@@ -182,7 +173,10 @@ export function composerFormPresentation(
     late:
       held?.status === "late"
         ? {
-            message: outline?.answers?.late ?? COMPOSER_WORDS.late,
+            message:
+              held.request.edit?.olderBuild === true
+                ? KEPT_EDIT_WORDS.checking
+                : (outline?.answers?.late ?? COMPOSER_WORDS.late),
             onStop,
             quietTone,
             stopping: held.stopping,

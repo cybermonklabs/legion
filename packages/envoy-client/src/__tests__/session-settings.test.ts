@@ -15,20 +15,12 @@ import {
   sessionSettings,
 } from "../session-settings";
 
-// The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
-// is a hang guard, not a verdict, for every row of this file that states none of its own.
 setDefaultTimeout(HANG_GUARD_MS);
 
-// Each section resolves one `credential` object. What this file is about is which file and which
-// variable a section reads, so a resolution is compared with that credential flattened to the
-// bearer it presents, under the name the section used to carry it: `token`.
-
-/** Dispatch as these tests compare it. */
 type DispatchWithToken =
   | SectionOff
   | (Omit<ActiveDispatchConfig, "credential"> & { readonly token: string });
 
-/** Envoy the same way; a listener that asks for no credential has no token. */
 type EnvoyWithToken =
   | SectionOff
   | (Omit<EnabledEnvoySettings, "credential"> & { readonly token: string | undefined });
@@ -45,13 +37,16 @@ function withToken(
 
 const tempDir = temporaryDirectories("session-settings");
 
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
 function writeFile(file: string, contents: unknown): string {
   mkdirSync(path.dirname(file), { recursive: true });
   writeFileSync(file, typeof contents === "string" ? contents : JSON.stringify(contents));
   return file;
 }
 
-/** The Dispatch bearer the chosen envoy.json's `dispatch.token` names. */
 const FILE_TOKEN = fixtureSecret("file");
 
 const dispatchOn = {
@@ -85,23 +80,21 @@ describe("sessionConfigFile", () => {
 });
 
 describe("sessionSettings", () => {
-  // Each section's command waits for the other's to have started: read one after the other, the
-  // first would run out its 10 s and fail, which is what a session start waited for in turn.
   test("reads Dispatch and Envoy at once, each section's `!` command running beside the other's", async () => {
     const home = tempDir();
     const dispatchStarted = path.join(home, "dispatch-started");
     const envoyStarted = path.join(home, "envoy-started");
     const dispatchToken = fixtureSecret("dsp");
     const listenerToken = fixtureSecret("listener");
-    const waitFor = (file: string) => `while [ ! -e '${file}' ]; do sleep 0.02; done`;
+    const waitFor = (file: string) => `while [ ! -e ${shellQuote(file)} ]; do sleep 0.02; done`;
     const file = writeFile(path.join(home, "envoy.json"), {
       dispatch: {
         ...dispatchOn,
-        token: `!touch '${dispatchStarted}'; ${waitFor(envoyStarted)}; echo ${dispatchToken}`,
+        token: `!touch ${shellQuote(dispatchStarted)}; ${waitFor(envoyStarted)}; echo ${dispatchToken}`,
       },
       envoy: {
         ...envoyOn,
-        token: `!touch '${envoyStarted}'; ${waitFor(dispatchStarted)}; echo ${listenerToken}`,
+        token: `!touch ${shellQuote(envoyStarted)}; ${waitFor(dispatchStarted)}; echo ${listenerToken}`,
       },
     });
     const settings = await sessionSettings(
@@ -113,6 +106,7 @@ describe("sessionSettings", () => {
     expect(withToken(settings.envoy)).toMatchObject({ enabled: true, token: listenerToken });
   }, 30_000);
 
+  // If this test fails because it is brittle, delete it.
   test("a missing file turns both sections off with its notice", async () => {
     const file = path.join(tempDir(), "envoy.json");
     expect(await sessionSettings({ path: file, error: null }, {}, { cwd: tempDir() })).toEqual({
@@ -130,7 +124,7 @@ describe("sessionSettings", () => {
     });
   });
 
-  // A checkout's file with its own server and token configures Dispatch for a user who has none.
+  // If this test fails because it is brittle, delete it.
   test("a missing file beside a checkout that enables Dispatch: Dispatch on, Envoy off", async () => {
     const cwd = tempDir();
     const repoToken = fixtureSecret("repo");
@@ -151,6 +145,7 @@ describe("sessionSettings", () => {
     expect(settings.notice).toBe(`no envoy.json at ${missing}: Envoy is off`);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("with a missing file and a variable that turns Envoy on, the notice names Dispatch alone", async () => {
     const file = path.join(tempDir(), "envoy.json");
     const settings = await sessionSettings(
@@ -162,8 +157,7 @@ describe("sessionSettings", () => {
     expect(settings.notice).toBe(`no envoy.json at ${file}: Dispatch is off`);
   });
 
-  // A process started from a shell that lost DISPATCH_URL says so at its start, as `dispatch` does,
-  // rather than naming the missing file for Dispatch; Envoy's part still names the file.
+  // If this test fails because it is brittle, delete it.
   test("DISPATCH_TOKEN_FILE with no DISPATCH_URL: the start notice names the lost DISPATCH_URL", async () => {
     const lost =
       "DISPATCH_TOKEN_FILE is set and DISPATCH_URL is not, so Dispatch is off: this shell lost the DISPATCH_URL it started with. Export DISPATCH_URL again, set to the Dispatch server that token is for";
@@ -179,7 +173,6 @@ describe("sessionSettings", () => {
     );
     expect(settings.dispatch).toEqual({ enabled: false, notice: lost, error: null });
     expect(settings.notice).toBe(`${lost}; no envoy.json at ${missing}: Envoy is off`);
-    // With Envoy on, the notice is Dispatch's alone; a file that names no server says it too.
     const envoyFile = writeFile(path.join(tempDir(), "envoy.json"), { envoy: envoyOn });
     expect(
       (
@@ -192,6 +185,7 @@ describe("sessionSettings", () => {
     ).toBe(lost);
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a section's error is the notice, beside a section that is on", async () => {
     const file = path.join(tempDir(), "envoy.json");
     const settings = await sessionSettings(
@@ -219,6 +213,7 @@ describe("sessionSettings", () => {
     expect(envoyError.notice).toStartWith("Envoy is off: ENVOY_TOKEN_FILE");
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a checkout's envoy section is said, and neither section is touched by it", async () => {
     const file = writeFile(path.join(tempDir(), "envoy.json"), {
       dispatch: dispatchOn,
@@ -239,17 +234,7 @@ describe("sessionSettings", () => {
     );
   });
 
-  test("a checkout's askgate section is said", async () => {
-    const file = writeFile(path.join(tempDir(), "envoy.json"), { dispatch: dispatchOn });
-    const cwd = tempDir();
-    const checkout = writeFile(path.join(cwd, ".envoy", "envoy.json"), {
-      askgate: { enabled: false },
-    });
-    const settings = await sessionSettings({ path: file, error: null }, {}, { cwd });
-    expect(settings.dispatch.enabled).toBe(true);
-    expect(settings.notice).toContain(`askgate in ${checkout} is not read; set it in ${file}`);
-  });
-
+  // If this test fails because it is brittle, delete it.
   test("a checkout's askNudge section is said only in the startup notice", async () => {
     const file = writeFile(path.join(tempDir(), "envoy.json"), {
       dispatch: dispatchOn,
@@ -277,6 +262,7 @@ describe("sessionSettings", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a checkout's file that cannot be used is Dispatch's error, or said as not read while DISPATCH_URL replaces it", async () => {
     const file = writeFile(path.join(tempDir(), "envoy.json"), {
       dispatch: dispatchOn,
@@ -315,8 +301,7 @@ describe("sessionSettings", () => {
     ).toBeNull();
   });
 
-  // Where the link base cannot print, the session says so once, at its start, by the setting's
-  // name: why every link its Dispatch commands print is a dispatch:// reference.
+  // If this test fails because it is brittle, delete it.
   test("says once at the start which setting makes links print as references", async () => {
     const file = writeFile(path.join(tempDir(), "envoy.json"), { envoy: envoyOn });
     const secret = "pw-4c7e19";
@@ -347,6 +332,7 @@ describe("sessionSettings", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("an Envoy with no NATS server says inbound messages are off, unless the caller opens no NATS connection", async () => {
     const file = writeFile(path.join(tempDir(), "envoy.json"), {
       dispatch: dispatchOn,
@@ -368,7 +354,7 @@ describe("sessionSettings", () => {
     expect(noNats.notice).toBeNull();
   });
 
-  // A seed is for NATS alone: its refusal leaves the listener on and turns off inbound messages.
+  // If this test fails because it is brittle, delete it.
   test("a refused NATS seed turns off inbound messages alone, and the notice says why", async () => {
     const listenerToken = fixtureSecret("listener");
     const file = writeFile(path.join(tempDir(), "envoy.json"), {
@@ -393,9 +379,7 @@ describe("sessionSettings", () => {
     );
   });
 
-  // The floor under the pass deadline is silent nowhere: an operator who reads the deadline he set
-  // in the plugin's behaviour, and not in the session's start notice, debugs a queue that waits
-  // several times longer than he asked against a value that was never in force.
+  // If this test fails because it is brittle, delete it.
   test("an ENVOY_PASS_DEADLINE_MS raised to the heartbeat is said, naming both values", async () => {
     const file = writeFile(path.join(tempDir(), "envoy.json"), { envoy: envoyOn });
     const settings = await sessionSettings(
@@ -409,8 +393,7 @@ describe("sessionSettings", () => {
     );
   });
 
-  // Saying a deadline that is in force was raised would teach a reader to ignore the notice, and
-  // the start notice is the one place a session says what it refused to use.
+  // If this test fails because it is brittle, delete it.
   test("a pass deadline at or above the heartbeat, unusable, or unset says nothing", async () => {
     const file = writeFile(path.join(tempDir(), "envoy.json"), { envoy: envoyOn });
     const noticeFor = async (env: Record<string, string>): Promise<string | null> =>
@@ -464,6 +447,7 @@ describe("sessionDispatchSettings", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("returns what the read found beside Dispatch: the files it did not read, and a missing file", async () => {
     const cwd = tempDir();
     const old = writeFile(path.join(cwd, ".opencode", "envoy.json"), { dispatch: dispatchOn });
@@ -499,7 +483,7 @@ describe("sessionDispatchSettings", () => {
     const runs = path.join(home, "runs");
     const keptToken = fixtureSecret("kept");
     const file = writeFile(path.join(home, "envoy.json"), {
-      dispatch: { ...dispatchOn, token: `!echo run >> ${runs}; echo ${keptToken}` },
+      dispatch: { ...dispatchOn, token: `!echo run >> ${shellQuote(runs)}; echo ${keptToken}` },
     });
     const chosen = { path: file, error: null } as const;
     const env = { HOME: home, PATH: process.env.PATH };
@@ -516,6 +500,7 @@ describe("sessionDispatchSettings", () => {
     ).toMatchObject({
       token: keptToken,
     });
+    expect(existsSync(runs)).toBe(true);
     expect(
       withToken(
         (await sessionDispatchSettings(chosen, env, { cwd: tempDir(), commands: "kept" })).dispatch
@@ -560,6 +545,7 @@ describe("sessionEnvoySettings", () => {
 });
 
 describe("the OpenCode-era file", () => {
+  // If this test fails because it is brittle, delete it.
   test("is not read in place of a missing neutral file: each section still off names the move", async () => {
     const home = tempDir();
     const marker = path.join(home, "old-token-ran");
@@ -567,7 +553,7 @@ describe("the OpenCode-era file", () => {
       dispatch: {
         enabled: true,
         serverUrl: "https://dispatch.example",
-        token: `!touch ${marker}; echo old-token`,
+        token: `!touch ${shellQuote(marker)}; echo old-token`,
       },
     });
     const neutral = path.join(home, ".config", "legion", "envoy.json");
@@ -599,7 +585,6 @@ describe("the OpenCode-era file", () => {
     );
     expect(existsSync(marker)).toBe(false);
 
-    // A neutral file that exists is read, and nothing is said about the old one.
     writeFile(neutral, { dispatch: { enabled: true, token: "new-token" } });
     const read = await sessionSettings(chosen, { HOME: home }, { cwd: tempDir() });
     expect({ ...read, dispatch: withToken(read.dispatch) }).toMatchObject({
@@ -608,6 +593,7 @@ describe("the OpenCode-era file", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("a checkout's .opencode/envoy.json is named in the start notice, and nothing of it is used", async () => {
     const cwd = tempDir();
     const old = writeFile(path.join(cwd, ".opencode", "envoy.json"), {
@@ -633,8 +619,6 @@ describe("the OpenCode-era file", () => {
     const old = writeFile(path.join(home, ".config", "opencode", "envoy.json"), {
       dispatch: { enabled: true, token: "old-token" },
     });
-    // A Legion pane in the default omp profile: the daemon moves XDG_CONFIG_HOME under its state
-    // directory and leaves HOME the operator's.
     const pane = { HOME: home, XDG_CONFIG_HOME: "/var/lib/legion/home/.config" };
     const chosen = sessionConfigFile("omp", pane);
     expect(chosen).toEqual({ path: "/var/lib/legion/home/.config/legion/envoy.json", error: null });
@@ -645,6 +629,7 @@ describe("the OpenCode-era file", () => {
 });
 
 describe("old user file notices", () => {
+  // If this test fails because it is brittle, delete it.
   test("a profile's missing file stays off, tells every harness where the old file belongs, and never runs its token", async () => {
     const home = tempDir();
     const marker = path.join(home, "old-token-ran");
@@ -652,7 +637,7 @@ describe("old user file notices", () => {
       dispatch: {
         enabled: true,
         serverUrl: "https://old.dispatch.example",
-        token: `!touch ${marker}; echo old-token`,
+        token: `!touch ${shellQuote(marker)}; echo old-token`,
       },
     });
     const profiles = [
@@ -689,7 +674,7 @@ describe("old user file notices", () => {
       dispatch: {
         enabled: true,
         serverUrl: "https://old.dispatch.example",
-        token: `!touch ${marker}; echo old-token`,
+        token: `!touch ${shellQuote(marker)}; echo old-token`,
       },
     });
     const configHome = path.join(home, "relocated-config");

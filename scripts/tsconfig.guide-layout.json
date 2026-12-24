@@ -12,7 +12,7 @@
   "include": [
     "semantic-line-breaks.ts",
     "semantic-line-breaks.*.ts",
-    "kubernetes-guide-*.ts",
-    "kubernetes-rollback-layout*.ts"
+    "markdown-tree.ts",
+    "e2e-guide-links.test.ts"
   ]
 }

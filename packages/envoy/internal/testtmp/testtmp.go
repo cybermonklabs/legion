@@ -1,110 +1,184 @@
-// Package testtmp is a temporary directory for a test that binds a unix socket under it, short
-// enough that the socket's path fits what Linux holds. It is an ordinary package rather than a
-// _test.go file because a command is package main and can import no other package's test helpers,
-// the reason packages/envoy/internal/cmdtest gives for itself; the tests of cmd/cipher and
-// cmd/cipher-helper bind sockets too.
-//
-// The daemon module keeps the same file at packages/daemon/internal/testtmp/testtmp.go. The two
-// are copies, not one package imported twice, because Go's internal rule reads a path prefix:
-// nothing outside packages/envoy may import github.com/sjawhar/envoy/internal/..., and nothing
-// outside packages/daemon may import github.com/sjawhar/legion/daemon/internal/..., so neither
-// module can reach the other's copy. Change one and change the other, except the paragraph of
-// Dir's comment naming the sites that keep a directory of their own, which each module writes
-// for itself.
 package testtmp
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 )
 
-// MaxSocketPath is the longest unix socket path Linux takes. Its sun_path holds 108 bytes with the
-// terminating zero, so Go answers anything longer with `invalid argument` at bind, listen or dial,
-// and a tmux server socket with `Filename too long` (docs/testing.md).
-const MaxSocketPath = 107
-
-// prefix names every directory this package makes. It is two bytes because each byte it spends is
-// one the caller's own path under the directory cannot have, and nothing has to recognise the
-// directory later: the helper removes it itself when the test ends.
-const prefix = "lg"
-
-// fallbackBase is the shortest base a Linux machine has, where Dir makes its directory when the
-// machine's own temporary directory is too long for the caller's path or holds no directory at
-// all.
-const fallbackBase = "/tmp"
-
-// Dir is a fresh directory of the test's own, removed when the test ends, with room under it for
-// longest: the longest path the test or the code under test makes inside it, written relative to
-// the directory, such as "g9/.s.PGSQL.5432". A test that binds a unix socket under a temporary
-// directory takes it from here rather than from t.TempDir(), whose path spells the whole of the
-// test's name under TMPDIR and so passes the socket bound on a machine whose temporary directory
-// is itself long (docs/testing.md).
-//
-// Dir measures the directory it made rather than predicting one, so a caller gets one of four
-// answers:
-//
-//   - a TMPDIR that fits and takes a directory gives a directory under TMPDIR;
-//   - a TMPDIR that fits but takes none, being unwritable, gives one under /tmp;
-//   - a TMPDIR too long for longest gives one under /tmp;
-//   - neither base usable fails the test here, naming both bases and what each answered, where
-//     code that predicted its base instead returns a path that fails later at bind with
-//     `invalid argument`.
-//
-// One kind of site keeps a directory of its own on purpose and does not come here: the
-// once-per-binary directories a package's TestMain owns, the sign-in secret directory of
-// packages/envoy/internal/cipher/config/config_test.go, the overlay directory of the exec rows'
-// hooked agent-secrets build in packages/envoy/cmd/cipher/exec_wait_test.go, the certificate
-// directory of packages/envoy/infra/seed/main_test.go, the counted build directory of
-// packages/envoy/internal/dispatch/pmdoc/heavy_bodies_test.go and the untouched initdb data
-// directory of packages/envoy/internal/cipher/store/storetest/main_test.go. They bind no socket,
-// so they need no byte budget, and no *testing.T outlives them, so they keep os.MkdirTemp("", …)
-// and a removal of their own. The daemon copy of this file names that module's sites.
-func Dir(t testing.TB, longest string) string {
-	t.Helper()
-	base := os.TempDir()
-	dir, size, err := attempt(t, base, longest)
-	if err == nil && size <= MaxSocketPath {
-		return dir
+func maxSocketPath(goos string) int {
+	if goos == "linux" {
+		return 107
 	}
-	if err != nil {
-		t.Logf("testtmp: %s holds no directory of this test's own (%v); falling back to %s", base, err, fallbackBase)
-	} else {
-		_ = os.RemoveAll(dir)
-		t.Logf("testtmp: %q under %s is %d bytes, past the %d a unix socket path holds; falling back to %s",
-			longest, base, size, MaxSocketPath, fallbackBase)
-	}
-	fallbackDir, fallbackSize, fallbackErr := attempt(t, fallbackBase, longest)
-	if fallbackErr != nil || fallbackSize > MaxSocketPath {
-		t.Fatalf("testtmp: no base leaves room for %q within the %d bytes a unix socket path holds: %s; %s",
-			longest, MaxSocketPath, outcome(base, size, err), outcome(fallbackBase, fallbackSize, fallbackErr))
-	}
-	return fallbackDir
+	return 103
 }
 
-// Socket is the path of a socket named name in a directory of the test's own, for a caller that
-// wants the socket path rather than the directory holding it: Dir of room for name, with name
-// under it.
+var MaxSocketPath = maxSocketPath(runtime.GOOS)
+
+const prefix = "lg"
+
+const fallbackBase = "/tmp"
+
+func Dir(t testing.TB, longest string) string {
+	t.Helper()
+	placed, err := Place(longest)
+	if placed.Fallback != "" {
+		t.Log(placed.Fallback)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := placed.Dir
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
 func Socket(t testing.TB, name string) string {
 	t.Helper()
 	return filepath.Join(Dir(t, name), name)
 }
 
-// attempt makes a fresh directory under base, removed when the test ends, and answers it with the
-// length of longest's path under it. A base that holds no such directory gives the error instead.
-func attempt(t testing.TB, base, longest string) (string, int, error) {
+type Placement struct {
+	Dir      string
+	Fallback string
+}
+
+func Place(longest string) (Placement, error) {
+	return place(os.TempDir(), fallbackBase, longest)
+}
+
+func place(first, fallback, longest string) (Placement, error) {
+	dir, size, err := attempt(first, longest)
+	if err == nil && size <= MaxSocketPath {
+		return Placement{Dir: dir}, nil
+	}
+	var placed Placement
+	if err == nil {
+		if removeErr := reject(dir, longest); removeErr != nil {
+			return Placement{}, removeErr
+		}
+		placed.Fallback = fmt.Sprintf("testtmp: %q under %s is %d bytes, past the %d a unix socket path holds; falling back to %s",
+			longest, first, size, MaxSocketPath, fallback)
+	} else {
+		placed.Fallback = fmt.Sprintf("testtmp: %s holds no directory of this test's own (%v); falling back to %s",
+			first, err, fallback)
+	}
+	fallbackDir, fallbackSize, fallbackErr := attempt(fallback, longest)
+	if fallbackErr == nil && fallbackSize <= MaxSocketPath {
+		placed.Dir = fallbackDir
+		return placed, nil
+	}
+	failure := fmt.Errorf("testtmp: no base leaves room for %q within the %d bytes a unix socket path holds: %s; %s",
+		longest, MaxSocketPath, outcome(first, size, err), outcome(fallback, fallbackSize, fallbackErr))
+	if fallbackErr == nil {
+		if removeErr := reject(fallbackDir, longest); removeErr != nil {
+			failure = errors.Join(failure, removeErr)
+		}
+	}
+	return placed, failure
+}
+
+func Without(t testing.TB, longest, chars string) string {
 	t.Helper()
+	return WithoutAccepting(t, longest, chars, nil)
+}
+
+func WithoutAccepting(t testing.TB, longest, chars string, accept func(dir string) error) string {
+	t.Helper()
+	bases, noted := []string{os.TempDir()}, []string(nil)
+	if ancestor := cleanAncestor(os.TempDir(), chars); ancestor != "" {
+		bases = append(bases, ancestor)
+	}
+	if scratch, err := moduleScratch(); err == nil {
+		bases = append(bases, scratch)
+	} else {
+		noted = append(noted, "the module's .cache/testtmp is unknown ("+err.Error()+")")
+	}
+	return without(t, longest, chars, accept, noted, append(bases, fallbackBase)...)
+}
+
+func cleanAncestor(dir, chars string) string {
+	if !strings.ContainsAny(dir, chars) {
+		return ""
+	}
+	for parent := filepath.Dir(dir); parent != filepath.Dir(parent); parent = filepath.Dir(parent) {
+		if !strings.ContainsAny(parent, chars) {
+			return parent
+		}
+	}
+	return ""
+}
+
+func without(t testing.TB, longest, chars string, accept func(string) error, noted []string, bases ...string) string {
+	t.Helper()
+	limit := maxSocketPath(runtime.GOOS)
+	answers := noted
+	for _, base := range bases {
+		if strings.ContainsAny(base, chars) {
+			answers = append(answers, fmt.Sprintf("%s holds one of %q", base, chars))
+			continue
+		}
+		if err := os.MkdirAll(base, 0o700); err != nil {
+			answers = append(answers, outcome(base, 0, err))
+			continue
+		}
+		dir, size, err := attempt(base, longest)
+		if err != nil || (longest != "" && size > limit) {
+			if err == nil {
+				_ = os.RemoveAll(dir)
+			}
+			answers = append(answers, outcome(base, size, err))
+			continue
+		}
+		if accept != nil {
+			if err := accept(dir); err != nil {
+				_ = os.RemoveAll(dir)
+				answers = append(answers, fmt.Sprintf("%s made a directory that will not do (%v)", base, err))
+				continue
+			}
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(dir) })
+		return dir
+	}
+	t.Fatalf("testtmp: no base gives a directory whose path holds none of %q with room for %q within the %d bytes a unix socket path holds: %s",
+		chars, longest, limit, strings.Join(answers, "; "))
+	return ""
+}
+
+func moduleScratch() (string, error) {
+	start, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	for dir := start; ; dir = filepath.Dir(dir) {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return filepath.Join(dir, ".cache", "testtmp"), nil
+		}
+		if filepath.Dir(dir) == dir {
+			return "", fmt.Errorf("no go.mod above %s", start)
+		}
+	}
+}
+
+func attempt(base, longest string) (string, int, error) {
 	dir, err := os.MkdirTemp(base, prefix)
 	if err != nil {
 		return "", 0, err
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	return dir, len(filepath.Join(dir, longest)), nil
 }
 
-// outcome is what a base answered, for the failure a person reads: the length of the caller's path
-// under the directory it made, or why it made none.
+func reject(dir, longest string) error {
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("testtmp: remove %s, too long for %q: %w", dir, longest, err)
+	}
+	return nil
+}
+
 func outcome(base string, size int, err error) string {
 	if err != nil {
 		return fmt.Sprintf("%s made no directory (%v)", base, err)

@@ -1,0 +1,22 @@
+kind: Fixed
+body: |-
+  A bucket call made through a bucket's jetstream handle under a context with no deadline now waits
+  the bus client's request wait, 10 s (`bus.RequestTimeout`), as every store's comment says and as
+  a call through the legacy handle does in production, instead of the jetstream package's own
+  default of 5 s: the bus opens that handle with the request wait as its default timeout. A store
+  write a hub answers between 5 s and 10 s after it was sent, such as the session reaper's delete
+  or a maintenance loop's write, is now stored instead of failing with `context deadline exceeded`.
+
+  Two callers that hold something while they wait keep a shorter bound of their own. A broker
+  token's spent-proof create, which runs before any route budget, waits at most the listener's
+  route budget, 3.5 s, below the 5 s the client gives each attempt; a create the bucket does not
+  answer by then is answered `503`, `Retry-After: 1`, `this access token could not be checked; try
+  again in a minute`, logged as `listener: broker token rejected` with the reason `check_failed`,
+  and the client sends the request again with a fresh proof. Each write Dispatch's CI verify loop
+  makes holding its `ci-verify` lease, the delete of a verify or read request and each
+  compare-and-swap of a record outside the batched writes (`MarkHeld`, `RetireVerify`), waits at
+  most `cistore.RecordWait`, 4 s, as the CI writer's other writes do: a write the bus does not
+  answer fails at 4 s, the pass logs it and goes on, and the lease goes when the pass ends.
+time: 2026-12-16T18:55:33Z
+custom:
+  Issue: INFRA-9205

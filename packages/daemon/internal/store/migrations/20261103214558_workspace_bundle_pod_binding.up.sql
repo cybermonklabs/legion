@@ -24,7 +24,7 @@
 -- issue — an eviction's, an update round's, a park and unpark's — took it and ran
 -- `jj bookmark set --allow-backwards` and `jj edit` over the branch that newer work was pushed to.
 -- The bytes stay for a person to recover (store.WorkspaceBundleSize, the operator's procedure in
--- docs/kubernetes.md) and the row goes on holding the issue's pod
+-- docs/rollbacks/20261123050533_idle_release_keeps_no_workspace.md) and the row goes on holding the issue's pod
 -- (workflow.IdleHoldBundleUnrestored) until the issue's work is over.
 --
 -- A row written before these columns names no source pod, so its released pod could spend the
@@ -32,6 +32,10 @@
 -- the table holds one row per issue only between a release and the restore of the pod that
 -- replaces it, the issue's next release saves again, and the pods of this change's own
 -- deployments are the only ones that could hold such a row.
+--
+-- It carries no way back: the idle release it came with changes no table the earlier release
+-- reads, beyond the check 20261101201850_claim_suspended_by_released widens, so the database needs
+-- no restore to roll that release back.
 delete from workspace_bundles;
 alter table workspace_bundles
   add column source_pod_uid  text not null check (source_pod_uid <> ''),

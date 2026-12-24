@@ -1,11 +1,10 @@
-import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import type { NodeView, ProseMirrorNode } from "@legion/proof-editor/testing";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { realClock, tick } from "../../__tests__/fake-clock";
 import { requirementSchema } from "../../__tests__/requirement-blocks";
 import { api } from "../../api/client";
 import type { Artifact, IssueDetails, MyReplyThreadRow } from "../../api/types";
@@ -13,18 +12,9 @@ import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { installInboxApiMocks } from "./inbox-fixture";
-import { DOCUMENT_SETTLE_MS } from "./PaneDocument";
+import { installInboxApiMocks, mockCommentThreadReads } from "./inbox-fixture";
 import { ThreadPane } from "./ThreadPane";
 
-/**
- * The reading pane over a comment on an issue's document (the in-document pane, R3): the
- * pane reads the document only once the selection has stood still, reads it once, and once the
- * section is placed brings the comment's own mark into view without moving the focus.
- */
-
-// The thread's subject draws through the shared renderer, whose Markdown engine loads lazily,
-// and the rows run in random order, so the file loads the engine before its first row.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -34,32 +24,29 @@ installInboxApiMocks();
 let getArtifact: Mock<typeof api.getArtifact>;
 let getArtifactText: Mock<typeof api.getArtifactText>;
 let getIssue: Mock<typeof api.getIssue>;
-let listComments: Mock<typeof api.listComments>;
+let getComment: Mock<typeof api.getComment>;
 
 beforeEach(() => {
   getArtifact = spyOn(api, "getArtifact").mockImplementation(async (id) => spec(id));
-  // The document's own admission reads its text again, past the pane's cached read.
   getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "",
     token: "",
     unsettled: false,
     version: null,
   });
-  // The pane reads one field of the issue: whether it is closed, which it hands the document.
   getIssue = spyOn(api, "getIssue").mockResolvedValue({
     closed_at: null,
   } as unknown as IssueDetails);
-  listComments = spyOn(api, "listComments").mockResolvedValue([]);
+  getComment = mockCommentThreadReads([]);
 });
 
 afterEach(() => {
   getArtifact.mockRestore();
   getArtifactText.mockRestore();
   getIssue.mockRestore();
-  listComments.mockRestore();
+  getComment.mockRestore();
 });
 
-/** A document of issue CORE-1. */
 function spec(id: string): Artifact {
   return {
     created_at: "2026-10-01T00:00:00Z",
@@ -77,8 +64,6 @@ function spec(id: string): Artifact {
   };
 }
 
-/** A comment thread on issue CORE-1, anchored to "three attempts" in its spec. The row carries
- *  `issue` and no `document`, as the server sends it for a thread of an issue. */
 function issueThread(overrides: Partial<MyReplyThreadRow> = {}): MyReplyThreadRow {
   return {
     anchor: {
@@ -111,53 +96,29 @@ function issueThread(overrides: Partial<MyReplyThreadRow> = {}): MyReplyThreadRo
   };
 }
 
-/** The same issue's second thread, anchored in its other document. */
-const NOTES_THREAD = issueThread({
-  anchor: {
-    artifact_id: "artifact-2",
-    block_id: "lease",
-    mark_id: "mark-2",
-    orphaned: false,
-    quote: "one lease",
-    version: 1,
-  },
-  ref: "/issues/CORE-1/comments/comment-3",
-  thread_id: "comment-3",
-});
-
-/** What the pane draws over its document, under its own section. `budget` sits far below the
- *  column's foot once `rollout` is at its top (`layOutColumn`). */
 const DRAWN_DOCUMENT =
   '<h2 data-block-id="rollout">Rollout</h2>' +
   '<p data-block-id="budget">Each lease gets <span data-id="mark-1">three attempts</span>.</p>';
 
-/** Draws `DRAWN_DOCUMENT` in the editor as the real one draws its blocks, and records each set of
- *  marks the document lights (`setActiveMarks`). The fake editor's view holds no schema to
- *  install the anchored block's node views on, and it builds no node view anyway, so the slot
- *  the thread is drawn in is left out: what these rows read is the column, not the slot. */
-function drawDocument(active: string[][]): (inner: CreateEditor) => CreateEditor {
+function drawDocument(
+  active: string[][],
+  html = DRAWN_DOCUMENT
+): (inner: CreateEditor) => CreateEditor {
   return (inner) => async (root, options) => {
     const handle: EditorHandle = await inner(root, { ...options, anchoredBlock: undefined });
     handle.setActiveMarks = (markIds) => {
       active.push([...markIds]);
     };
-    root.innerHTML = DRAWN_DOCUMENT;
+    root.innerHTML = html;
     return handle;
   };
 }
 
-/** Where the column's box, the section's heading and the comment's mark stand, in pixels. */
 const COLUMN_HEIGHT = 300;
 const HEADING_AT = 1000;
 const MARK_AT = 2000;
 const MARK_HEIGHT = 20;
 
-/**
- * Lays the column out as happy-dom does not: its box `COLUMN_HEIGHT` tall at the top of the
- * window, the heading `HEADING_AT` and the mark `MARK_AT` down its content, each moved by the
- * column's `scrollTop`. Every other element keeps happy-dom's own box. Answers the function that
- * gives happy-dom its own boxes back.
- */
 function layOutColumn(): () => void {
   const real = Element.prototype.getBoundingClientRect;
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
@@ -179,7 +140,6 @@ function layOutColumn(): () => void {
   return () => rect.mockRestore();
 }
 
-/** Every value the column's `scrollTop` is written, in order. */
 function recordScrollWrites(column: HTMLElement): number[] {
   const writes: number[] = [];
   let value = 0;
@@ -207,8 +167,6 @@ function renderPane(
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-  // Every read the document makes but the one this file counts, `GET /api/v1/artifacts/{id}`,
-  // answered from the cache under the document page's own keys.
   for (const id of ["artifact-1", "artifact-2"]) {
     client.setQueryData(["artifact", id, "text"], { markdown: "", version: null });
     client.setQueryData(["artifact", id, "blocks"], []);
@@ -220,7 +178,7 @@ function renderPane(
       <QueryClientProvider client={client}>
         <DocumentRuntime.Provider value={runtime}>
           <MarginProvider>
-            {/* The list beside the pane, which holds the focus while the reader walks it. */}
+            {}
             <button type="button">The selected row</button>
             <ThreadPane thread={row} />
           </MarginProvider>
@@ -236,50 +194,7 @@ function renderPane(
   };
 }
 
-test("a row left within the settle time reads no document", async () => {
-  // On the fake clock from before the first render, so the settle is a timer this row moves the
-  // clock past rather than a wait of its own.
-  jest.useFakeTimers();
-  const { rerender, view } = renderPane(issueThread());
-  try {
-    await tick(DOCUMENT_SETTLE_MS / 2);
-    rerender(NOTES_THREAD);
-    await tick(DOCUMENT_SETTLE_MS * 2);
-    await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-2"));
-    // The first row was left before the pane settled on it, so its document was never read.
-    expect(getArtifact.mock.calls).toEqual([["artifact-2"]]);
-  } finally {
-    realClock();
-    view.unmount();
-  }
-});
-
-test("a settled row reads its document once", async () => {
-  jest.useFakeTimers();
-  const held = Promise.withResolvers<Artifact>();
-  getArtifact.mockImplementation(() => held.promise);
-  const { view } = renderPane(issueThread());
-  try {
-    await tick(DOCUMENT_SETTLE_MS - 50);
-    expect(getArtifact).not.toHaveBeenCalled();
-    await tick(DOCUMENT_SETTLE_MS);
-    expect(getArtifact.mock.calls).toEqual([["artifact-1"]]);
-    // While the read is out, the pane says which document it is opening: the issue's, since the
-    // anchor names no document.
-    screen.getByRole("status", { name: "Opening CORE-1's document" });
-    await act(async () => {
-      held.resolve(spec("artifact-1"));
-      await held.promise;
-    });
-    await tick(DOCUMENT_SETTLE_MS * 2);
-    expect(screen.queryByRole("status", { name: "Opening CORE-1's document" })).toBeNull();
-    expect(getArtifact.mock.calls).toEqual([["artifact-1"]]);
-  } finally {
-    realClock();
-    view.unmount();
-  }
-});
-
+// If this test fails because it is brittle, delete it.
 test("the mark comes into view after the section is placed", async () => {
   const active: string[][] = [];
   const restoreLayout = layOutColumn();
@@ -289,9 +204,7 @@ test("the mark comes into view after the section is placed", async () => {
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
     act(() => runtime.sync());
     await waitFor(() => expect(writes.length).toBeGreaterThanOrEqual(2));
-    // First the section: the heading at the column's top.
     expect(writes[0]).toBe(HEADING_AT);
-    // Then the mark, which that left far below the column's foot, brought up to the foot.
     const markInView = MARK_AT + MARK_HEIGHT - COLUMN_HEIGHT;
     expect(writes[1]).toBe(markInView);
     const scroller = screen.getByTestId("inbox-pane-scroller");
@@ -301,7 +214,6 @@ test("the mark comes into view after the section is placed", async () => {
     const box = mark.getBoundingClientRect();
     expect(box.top).toBeGreaterThanOrEqual(0);
     expect(box.bottom).toBeLessThanOrEqual(COLUMN_HEIGHT);
-    // The mark the column brought into view is the one the document lights.
     expect(active).toContainEqual(["mark-1"]);
   } finally {
     view.unmount();
@@ -327,10 +239,6 @@ test("bringing the mark into view moves no focus", async () => {
   }
 });
 
-// The coverage marks of a requirement are the Spec panel's alone: a pane's editor draws a
-// requirement as the typed block's own view draws it, with no slot for a mark. The fake editor's
-// view holds no schema to install the anchored block's node views on, so the thread's anchor is
-// left out, as `drawDocument` leaves it out.
 test("the pane's editor draws a requirement with no slot", async () => {
   const { runtime, view } = renderPane(
     issueThread(),

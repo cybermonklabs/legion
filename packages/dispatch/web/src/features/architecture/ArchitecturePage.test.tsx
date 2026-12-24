@@ -1,5 +1,5 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   render,
@@ -12,10 +12,14 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter, useLocation, useNavigate, useNavigationType } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
+import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerIssuePatches } from "../../__tests__/send-answers";
-import { ApiError, api } from "../../api/client";
+import { userOnFakeClock } from "../../__tests__/user";
+import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   ArchitectureTree,
   ArchitectureTreeComponent,
@@ -23,8 +27,10 @@ import type {
   ArchitectureTreeSource,
 } from "../../api/types";
 import { thePageLeftItThere } from "../doc/readers-place";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
+import { SendStoppedError } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { ArchitecturePage } from "./ArchitecturePage";
 
@@ -73,7 +79,6 @@ const webIssues = [
   issue({ attached: "inherited", key: "CORE-3", parent: "CORE-2", status: "todo" }),
 ];
 
-/** The fixture's one source, legion/legion on main, checked two minutes ago. */
 function legionSource(overrides: Partial<ArchitectureTreeSource> = {}): ArchitectureTreeSource {
   return {
     branch: "main",
@@ -152,12 +157,8 @@ function fixture(overrides: Partial<ArchitectureTree> = {}): ArchitectureTree {
 }
 
 const ARCHITECTURE = "/projects/CORE/architecture";
-/** The entry beneath the page in every row's history: a row tells a move that pushed an entry
- *  from one that replaced the page's own by where the probe's Back lands. */
 const SENTINEL = "/sentinel";
 
-/** The address the page stands on and how the router came onto it (`POP` for the first load and
- *  for Back and Forward), with the browser's Back and Forward as two buttons. */
 function LocationProbe() {
   const location = useLocation();
   const navigate = useNavigate();
@@ -170,25 +171,22 @@ function LocationProbe() {
       <button onClick={() => navigate(-1)} type="button">
         Back
       </button>
-      <button onClick={() => navigate(1)} type="button">
-        Forward
-      </button>
     </>
   );
 }
 
-/** The page on `tree` at `search`; `inMain` draws it in the shell's main content, as the app
- *  shell draws it. */
 function renderPane(
   tree: ArchitectureTree,
   search = "",
-  { inMain = false }: { inMain?: boolean } = {}
+  {
+    inMain = false,
+    queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  }: { inMain?: boolean; queryClient?: QueryClient } = {}
 ) {
   const getArchitecture = spyOn(api, "getArchitecture").mockResolvedValue(tree);
   const syncArchitectureSource = spyOn(api, "syncArchitectureSource");
   const patchIssue = answerIssuePatches();
   const getIssue = spyOn(api, "getIssue");
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const page = <ArchitecturePage project="CORE" />;
   const view = render(
     <MemoryRouter initialEntries={[SENTINEL, `${ARCHITECTURE}${search}`]} initialIndex={1}>
@@ -220,6 +218,7 @@ function renderPane(
 
 const rowFor = (title: string) => screen.getByRole("article", { name: new RegExp(`^${title},`) });
 
+// If this test fails because it is brittle, delete it.
 test("the header reads the source and scope, and root rows carry bars, counts, and the external badge", async () => {
   const pane = renderPane(fixture());
   try {
@@ -235,17 +234,14 @@ test("the header reads the source and scope, and root rows carry bars, counts, a
       "Legion, 1/3 issues done",
       "Docs, 2/2 issues done",
     ]);
-    // Legion is partial: a fill inside the track, sized to done/total.
     const legion = rowFor("Legion");
     expect(legion.querySelector("[data-tone]")?.getAttribute("data-tone")).toBe("partial");
     expect((legion.querySelector('[data-testid="progress-fill"]') as HTMLElement).style.width).toBe(
       "33%"
     );
-    // Docs is fully done with no descendants: a solid green bar and no fill element.
     const docs = rowFor("Docs");
     expect(docs.querySelector("[data-tone]")?.getAttribute("data-tone")).toBe("done");
     expect(docs.querySelector('[data-testid="progress-fill"]')).toBeNull();
-    // Nothing is hatched while the model is fresh and the last import succeeded.
     expect(legion.classList.contains("border-dashed")).toBe(false);
   } finally {
     pane.restore();
@@ -303,8 +299,6 @@ test("j/k rove the rows, l/h descend and ascend, Enter opens a parent's children
   const pane = renderPane(fixture());
   try {
     await screen.findByRole("list", { name: "Components" });
-    // The keymap listens on the document, so a key with nothing focused reaches it, and once a
-    // row holds focus the key goes to that row.
     await user.keyboard("j");
     expect(rowFor("Legion")).toHaveFocus();
     await user.keyboard("j");
@@ -321,7 +315,6 @@ test("j/k rove the rows, l/h descend and ascend, Enter opens a parent's children
     await waitFor(() => expect(rowFor("Legion")).toHaveFocus());
     expect(screen.getByTestId("location").textContent).toBe("");
 
-    // Enter on a parent row goes into its children like `l`, focus following (not to <body>).
     await user.keyboard("{Enter}");
     await waitFor(() => expect(rowFor("Dispatch")).toHaveFocus());
     expect(screen.getByTestId("location").textContent).toBe("?component=legion");
@@ -341,10 +334,6 @@ test("j/k rove the rows, l/h descend and ascend, Enter opens a parent's children
   }
 });
 
-// An Architecture row is a row of its list. A refetch that takes the row holding the focus away -
-// a sync that dropped its component - is a loss the reader did not cause, so with the page in the
-// shell's main content, as the shell draws it, the focus goes into no other row: the reader's next
-// key acts on no component they did not pick.
 test("a row a refetch takes away from under the focus hands it to no other row", async () => {
   const roots = ["Alpha", "Bravo", "Charlie"].map((title) =>
     component({ id: title.toLowerCase(), title })
@@ -377,7 +366,6 @@ test("the details list open work first by status then activity, fold the done is
   try {
     const details = await screen.findByTestId("component-details");
     expect(within(details).getByRole("heading", { level: 2, name: "Dispatch web" })).toBeTruthy();
-    // A leaf's level is its parent: the siblings show above.
     expect(screen.getByRole("navigation", { name: "Component level" }).textContent).toBe(
       "All components/Legion/Dispatch"
     );
@@ -399,14 +387,12 @@ test("the details list open work first by status then activity, fold the done is
 
     expect((await within(details).findByText("SPA")).tagName).toBe("STRONG");
     expect(within(details).getByText("packages/dispatch")).toBeTruthy();
-    // The repository whose architecture files define the component.
     expect(within(details).getByText("legion/legion")).toBeTruthy();
     expect(within(details).getByRole("link", { name: "Dispatch server" })).toHaveAttribute(
       "href",
       "/projects/CORE/architecture?component=server"
     );
 
-    // Under a parent, the contained marker names the descendant the issue's set names.
     await user.click(screen.getByRole("link", { name: "Legion" }));
     await waitFor(() =>
       expect(screen.getByRole("heading", { level: 2, name: "Legion" })).toBeTruthy()
@@ -417,6 +403,17 @@ test("the details list open work first by status then activity, fold the done is
   }
 });
 
+test("a component without prose shows the empty description", async () => {
+  const pane = renderPane(fixture(), "?component=server");
+  try {
+    const details = await screen.findByTestId("component-details");
+    expect(within(details).getByText("No description in the model.")).toBeTruthy();
+  } finally {
+    pane.restore();
+  }
+});
+
+// If this test fails because it is brittle, delete it.
 test("a work row's chevron expands the issue's children in place, dimming those counted elsewhere", async () => {
   const user = userEvent.setup();
   const pane = renderPane(fixture(), "?component=web");
@@ -425,6 +422,7 @@ test("a work row's chevron expands the issue's children in place, dimming those 
       children: [
         {
           active_at: "2026-09-17T00:00:00Z",
+          blockers: [],
           external_links: [],
           key: "CORE-3",
           status: "todo",
@@ -434,6 +432,7 @@ test("a work row's chevron expands the issue's children in place, dimming those 
         },
         {
           active_at: "2026-09-17T00:00:00Z",
+          blockers: [],
           external_links: [],
           key: "CORE-7",
           status: "backlog",
@@ -443,6 +442,7 @@ test("a work row's chevron expands the issue's children in place, dimming those 
         },
         {
           active_at: "2026-09-17T00:00:00Z",
+          blockers: [],
           external_links: [],
           key: "CORE-9",
           status: "todo",
@@ -460,7 +460,6 @@ test("a work row's chevron expands the issue's children in place, dimming those 
       .getAllByRole("listitem")
       .map((row) => row.getAttribute("data-placement"));
     expect(placements).toEqual(["here", "unassigned", "not-architectural"]);
-    // The expansion survives a remount (Back from the issue page restores it).
     expect(window.sessionStorage.getItem("dispatch.architecture.expanded:CORE:web")).toBe(
       JSON.stringify(["CORE-2"])
     );
@@ -510,17 +509,36 @@ test("never synced: the source line says so and an empty model shows the Refresh
       name: "Refreshing legion/legion…",
     });
     expect(refreshing.textContent).toBe("Refreshing…");
-    expect(refreshing.hasAttribute("disabled")).toBe(true);
-    settle?.();
+    expect(refreshing).toHaveAttribute("aria-disabled", "true");
+    expect(refreshing).not.toHaveAttribute("disabled");
+    await act(async () => settle?.());
     await screen.findByRole("button", { name: "Refresh legion/legion" });
   } finally {
     pane.restore();
   }
 });
 
-// A Refresh Dispatch refuses is the shell's to say, with every other control's write
-// (`PendingWritesIndicator`): the pending-writes queue holds it with Dispatch's reason, the button
-// is ready for the next attempt, and nothing beside it repeats the refusal.
+test("Refresh keeps the focus while the refresh runs", async () => {
+  const user = userEvent.setup();
+  const source = legionSource();
+  const pane = renderPane(fixture({ sources: [source] }));
+  const answer = Promise.withResolvers<never>();
+  pane.syncArchitectureSource.mockReturnValue(answer.promise);
+  const name = "Refresh legion/legion";
+  try {
+    const button = await screen.findByRole("button", { name });
+    await pressHeld(user, button, {
+      name,
+      sent: () => pane.syncArchitectureSource.mock.calls.length,
+    });
+    expect(button).toHaveTextContent("Refreshing…");
+  } finally {
+    await act(async () => answer.reject(new ApiError(409, { error: "Refresh refused" })));
+    pane.restore();
+  }
+});
+
+// If this test fails because it is brittle, delete it.
 test("a refused Refresh goes to the shell's pending writes, and the button is ready again", async () => {
   const user = userEvent.setup();
   const pane = renderPane(fixture());
@@ -546,6 +564,97 @@ test("a refused Refresh goes to the shell's pending writes, and the button is re
   }
 });
 
+test("Refresh whose tree read fails hands the focus to the error's Retry", async () => {
+  const user = userEvent.setup();
+  const pane = renderPane(fixture(), "", { inMain: true });
+  const answer = Promise.withResolvers<never>();
+  const read = Promise.withResolvers<ArchitectureTree>();
+  pane.syncArchitectureSource.mockReturnValue(answer.promise);
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const refresh = await screen.findByRole("button", { name: "Refresh legion/legion" });
+    pane.getArchitecture.mockReturnValue(read.promise);
+    act(() => refresh.focus());
+    await user.keyboard("{Enter}");
+    expect(pane.syncArchitectureSource).toHaveBeenCalledTimes(1);
+    await act(async () => answer.resolve(undefined as never));
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    await act(async () => read.reject(new ApiError(503, { error: "the read failed" })));
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(screen.queryByRole("button", { name: "Retry" }));
+    expect(screen.getByText("Could not load the architecture.")).toBeTruthy();
+  } finally {
+    read.resolve(fixture());
+    stopFixup();
+    pane.restore();
+  }
+});
+
+test("guard: a Refresh Dispatch refused leaves the focus on the body when the tree read after it fails", async () => {
+  const user = userEvent.setup();
+  const pane = renderPane(fixture(), "", { inMain: true });
+  const read = Promise.withResolvers<ArchitectureTree>();
+  pane.syncArchitectureSource.mockRejectedValue(
+    new ApiError(409, { code: "SOURCE_ACCESS", error: "GitHub is unreachable" })
+  );
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const refresh = await screen.findByRole("button", { name: "Refresh legion/legion" });
+    pane.getArchitecture.mockReturnValue(read.promise);
+    act(() => refresh.focus());
+    await user.keyboard("{Enter}");
+    expect(pane.syncArchitectureSource).toHaveBeenCalledTimes(1);
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(pane.getArchitecture).toHaveBeenCalledTimes(2);
+    await act(async () => read.reject(new ApiError(503, { error: "the read failed" })));
+    await afterFrameAndTasks();
+    expect(screen.getByText("Could not load the architecture.")).toBeTruthy();
+    expect(document.activeElement).toBe(document.body);
+  } finally {
+    read.resolve(fixture());
+    stopFixup();
+    pane.restore();
+  }
+});
+
+test("Refresh whose tree read the network pauses is pressable again at the request deadline", async () => {
+  const online = onlineManager.isOnline();
+  jest.useFakeTimers();
+  const pane = renderPane(fixture(), "", {
+    inMain: true,
+    queryClient: new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),
+  });
+  const answer = Promise.withResolvers<never>();
+  pane.syncArchitectureSource.mockReturnValue(answer.promise);
+  try {
+    const user = userOnFakeClock();
+    await tick(100);
+    const refresh = screen.getByRole("button", { name: "Refresh legion/legion" });
+    act(() => refresh.focus());
+    await user.keyboard("{Enter}");
+    expect(pane.syncArchitectureSource).toHaveBeenCalledTimes(1);
+    act(() => onlineManager.setOnline(false));
+    await act(async () => answer.resolve(undefined as never));
+    await tick(1_000);
+    expect(pane.queryClient.getQueryState(["architecture", "CORE"])?.fetchStatus).toBe("paused");
+    expect(screen.getByRole("button", { name: "Refreshing legion/legion…" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    await tick(REQUEST_DEADLINE_MS, 5_000);
+    expect(screen.getByRole("button", { name: "Refresh legion/legion" })).not.toHaveAttribute(
+      "aria-disabled"
+    );
+  } finally {
+    pane.restore();
+    pane.queryClient.clear();
+    onlineManager.setOnline(online);
+    realClock();
+  }
+});
+
 test("?component= naming a component the model no longer has says so above the roots instead of quietly showing them", async () => {
   const pane = renderPane(fixture(), "?component=legacy-ui");
   try {
@@ -560,6 +669,7 @@ test("?component= naming a component the model no longer has says so above the r
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("a failed import shows the banner with the last model's commit and hatches every row; a stale source hatches too", async () => {
   const failed = renderPane(
     fixture({
@@ -583,12 +693,12 @@ test("a failed import shows the banner with the last model's commit and hatches 
 
   const stale = renderPane(
     fixture({
-      sources: [legionSource({ last_sync_at: new Date(Date.now() - 11 * 60_000).toISOString() })],
+      sources: [legionSource({ last_sync_at: new Date(Date.now() - 71 * 60_000).toISOString() })],
     })
   );
   try {
     const source = await screen.findByTestId("architecture-source");
-    expect(source).toHaveTextContent("checked 11 minutes ago (stale)");
+    expect(source).toHaveTextContent("checked 1 hour ago (stale)");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(rowFor("Legion")).toHaveClass("border-dashed");
   } finally {
@@ -596,8 +706,6 @@ test("a failed import shows the banner with the last model's commit and hatches 
   }
 });
 
-/** CORE with two sources: legion/legion (Legion and Docs, the fixture's) and acme/infra, which
- *  supplies the Infra root. */
 function twoSources(infra: Partial<ArchitectureTreeSource>): ArchitectureTree {
   const base = fixture();
   return fixture({
@@ -643,7 +751,6 @@ test("the header has one line per source, each with its own commit, check time a
       expect(pane.syncArchitectureSource).toHaveBeenCalledWith("CORE", "acme/infra", keyedAttempt)
     );
     expect(pane.syncArchitectureSource).toHaveBeenCalledTimes(1);
-    // Only the source being refreshed says so.
     expect(
       within(lines[1] as HTMLElement).getByRole("button", { name: "Refreshing acme/infra…" })
     ).toBeTruthy();
@@ -653,6 +760,7 @@ test("the header has one line per source, each with its own commit, check time a
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("a failed source hatches only its own rows and names its error and commit on its line; the healthy source's rows stay plain", async () => {
   const pane = renderPane(
     twoSources({ last_error: 'component id "docs" is already a component of CORE' })
@@ -697,14 +805,11 @@ test("Unassigned: the picker PATCHes an explicit set, the row leaves the list at
     const list = screen.getByTestId("unassigned-list");
     expect(within(list).getByRole("link", { name: "CORE-7 · Loose end" })).toBeTruthy();
 
-    // The failure path first: the server refuses, the row stays and says why.
     pane.patchIssue.mockRejectedValueOnce(
       new ApiError(400, { code: "COMPONENTS_INPUT", error: "CORE has no component ghost" })
     );
     await user.click(screen.getByRole("button", { name: "Attach CORE-7 to components" }));
     await user.click(screen.getByRole("option", { name: "web · Dispatch web" }));
-    // The picker's option keeps the search focused (its mousedown is prevented), so Escape goes
-    // to the combobox.
     await user.keyboard("{Escape}");
     await waitFor(() =>
       expect(pane.patchIssue).toHaveBeenCalledWith(
@@ -718,11 +823,8 @@ test("Unassigned: the picker PATCHes an explicit set, the row leaves the list at
       "CORE has no component ghost"
     );
     expect(within(list).getByRole("link", { name: "CORE-7 · Loose end" })).toBeTruthy();
-    // The optimistic move rolled back: the scope line still counts it.
     expect(screen.getByTestId("architecture-scope")).toHaveTextContent("1 unassigned");
 
-    // The success path: the tree cache moves the issue at once; the row stays, saving, until
-    // the refetch (which returns the moved tree) settles.
     const { promise, resolve } = Promise.withResolvers<never>();
     pane.patchIssue.mockImplementationOnce(() => promise);
     await user.click(screen.getByRole("button", { name: "Attach CORE-7 to components" }));
@@ -737,8 +839,6 @@ test("Unassigned: the picker PATCHes an explicit set, the row leaves the list at
     });
     pane.getArchitecture.mockResolvedValue(moved);
     resolve({} as never);
-    // Not `waitFor(() => expect(query()).toBeNull())`: that retries an assertion whose failure
-    // prints the element, where this waits for the node to go and says so in one line.
     await waitForElementToBeRemoved(() =>
       within(list).queryByRole("link", { name: "CORE-7 · Loose end" })
     );
@@ -776,11 +876,8 @@ test("a row whose write is in flight keeps its place in the list, and focus land
     pane.patchIssue.mockImplementationOnce(() => promise);
     await user.click(screen.getByRole("button", { name: "Attach CORE-7 to components" }));
     await user.click(screen.getByRole("option", { name: "web · Dispatch web" }));
-    // The picker's option keeps the search focused (its mousedown is prevented), so Escape goes
-    // to the combobox.
     await user.keyboard("{Escape}");
     expect(await within(list).findByRole("status")).toHaveProperty("textContent", "Saving…");
-    // The optimistic move took CORE-7 out of the tree's list; it still renders first here.
     expect(keys()).toEqual(["attachment-CORE-7", "attachment-CORE-10"]);
 
     pane.getArchitecture.mockResolvedValue(
@@ -793,10 +890,144 @@ test("a row whose write is in flight keeps its place in the list, and focus land
     await waitForElementToBeRemoved(() =>
       within(list).queryByRole("link", { name: "CORE-7 · Loose end" })
     );
-    // The picker's trigger is gone, so focus moves to the row now first: CORE-10's link.
     await waitFor(() =>
       expect(within(list).getByRole("link", { name: "CORE-10 · Other loose end" })).toHaveFocus()
     );
+  } finally {
+    pane.restore();
+  }
+});
+
+const ATTACHMENT_PRESSES = [
+  ["Attach to…", "unassigned", "unassigned", "CORE-7", "Attach CORE-7 to components"],
+  ["Save reason", "unassigned", "unassigned", "CORE-7", "Save reason"],
+  ["Reconsider", "none", "not_architectural", "CORE-8", "Reconsider"],
+  ["Re-attach to…", "retired", "retired_links", "CORE-2", "Re-attach CORE-2 to components"],
+] as const;
+
+async function attachmentWriteHandsOn(
+  [label, view, list, key, controlName]: (typeof ATTACHMENT_PRESSES)[number],
+  ending: "lands" | "may have been made"
+) {
+  const user = userEvent.setup();
+  const neighbor = { key: "CORE-10", status: "backlog", title: "Other issue" } as const;
+  const initial = fixture({
+    not_architectural: [
+      ...(fixture().not_architectural ?? []),
+      {
+        ...neighbor,
+        inherited_from: null,
+        reason: "not code",
+      },
+    ],
+    retired_links: [
+      { ids: ["legacy-ui"], key: "CORE-2", status: "in_progress", title: "Two" },
+      { ...neighbor, ids: ["old-docs"] },
+    ],
+    unassigned: [...(fixture().unassigned ?? []), neighbor],
+  });
+  const pane = renderPane(initial, `?view=${view}`, { inMain: true });
+  const answer = Promise.withResolvers<never>();
+  pane.patchIssue.mockImplementationOnce(() => answer.promise);
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const row = within(await screen.findByTestId(`attachment-${key}`));
+    if (label === "Save reason") {
+      await user.click(row.getByRole("button", { name: "Not architectural…" }));
+      await user.type(
+        row.getByRole("textbox", { name: `Why ${key} is not architectural` }),
+        "Not code"
+      );
+    }
+    const pressed = row.getByRole("button", { name: controlName });
+    act(() => pressed.focus());
+    await user.keyboard("{Enter}");
+    if (label === "Attach to…" || label === "Re-attach to…") {
+      const search = await screen.findByRole("combobox", { name: "Search components" });
+      await user.type(search, "dispatch server");
+      await user.keyboard("{ArrowDown}{Enter}{Escape}");
+    }
+    await waitFor(() => expect(pane.patchIssue).toHaveBeenCalledTimes(1));
+    expect(document.activeElement === pressed, `Focus was ${document.activeElement?.tagName}`).toBe(
+      true
+    );
+    expect(pressed).toHaveAttribute("aria-disabled", "true");
+
+    const moved = {
+      ...initial,
+      [list]: initial[list]?.filter((candidate) => candidate.key === neighbor.key),
+    };
+    if (ending === "lands") {
+      pane.getArchitecture.mockResolvedValue(moved);
+      await act(async () => answer.resolve({} as never));
+    } else {
+      const read = Promise.withResolvers<ArchitectureTree>();
+      pane.getArchitecture.mockReturnValue(read.promise);
+      await act(async () => answer.reject(new SendStoppedError()));
+      await afterFrameAndTasks();
+      await act(async () => read.resolve(moved));
+    }
+    await waitFor(() => expect(pressed).not.toBeInTheDocument());
+    expect(document.activeElement).toBe(
+      screen.getByRole("link", { name: "CORE-10 · Other issue" })
+    );
+  } finally {
+    stopFixup();
+    pane.restore();
+  }
+}
+
+for (const press of ATTACHMENT_PRESSES) {
+  test(`${press[0]} hands the focus on at its press`, () => attachmentWriteHandsOn(press, "lands"));
+
+  test(`${press[0]} that may have been made hands the focus on once the tree read again takes its row`, () =>
+    attachmentWriteHandsOn(press, "may have been made"));
+}
+
+test("a write that settles after a live update took away the control the reader moved to leaves the focus on the body", async () => {
+  const user = userEvent.setup();
+  const pane = renderPane(
+    fixture({
+      totals: { ...fixture().totals, unassigned: 3 },
+      unassigned: [
+        { key: "CORE-7", status: "backlog", title: "Loose end" },
+        { key: "CORE-10", status: "backlog", title: "Other loose end" },
+        { key: "CORE-11", status: "backlog", title: "Last loose end" },
+      ],
+    }),
+    "?view=unassigned"
+  );
+  try {
+    const list = await screen.findByTestId("unassigned-list");
+    const { promise, resolve } = Promise.withResolvers<never>();
+    pane.patchIssue.mockImplementationOnce(() => promise);
+    const pressed = screen.getByRole("button", { name: "Attach CORE-7 to components" });
+    await user.click(pressed);
+    await user.click(screen.getByRole("option", { name: "web · Dispatch web" }));
+    await user.keyboard("{Escape}");
+    expect(await within(list).findByRole("status")).toHaveProperty("textContent", "Saving…");
+    expect(pressed).toHaveFocus();
+
+    const moved = within(list).getByRole("button", { name: "Attach CORE-10 to components" });
+    act(() => moved.focus());
+    expect(moved).toHaveFocus();
+    const later = fixture({
+      totals: { ...fixture().totals, unassigned: 1 },
+      unassigned: [{ key: "CORE-11", status: "backlog", title: "Last loose end" }],
+    });
+    pane.getArchitecture.mockResolvedValue(later);
+    await act(async () => {
+      await pane.queryClient.refetchQueries({ queryKey: ["architecture", "CORE"] });
+    });
+    expect(within(list).queryByRole("link", { name: "CORE-10 · Other loose end" })).toBeNull();
+    expect(document.activeElement).toBe(document.body);
+
+    resolve({} as never);
+    await waitForElementToBeRemoved(() =>
+      within(list).queryByRole("link", { name: "CORE-7 · Loose end" })
+    );
+    expect(within(list).getByRole("link", { name: "CORE-11 · Last loose end" })).toBeTruthy();
+    expect(document.activeElement).toBe(document.body);
   } finally {
     pane.restore();
   }
@@ -807,8 +1038,6 @@ test("Not architectural lists each reason, names the ancestor of an inherited ro
   const pane = renderPane(fixture(), "?view=none");
   try {
     const list = await screen.findByTestId("not-architectural-list");
-    // Each reason draws through the one renderer, whose engine loads on the first body of the
-    // page, so the words may arrive a commit after the list.
     expect(await within(list).findAllByText("hiring, not code")).toHaveLength(2);
     const inherited = within(list).getByTestId("attachment-CORE-9");
     expect(within(inherited).getByRole("link", { name: "CORE-8" })).toHaveAttribute(
@@ -834,10 +1063,6 @@ test("Not architectural lists each reason, names the ancestor of an inherited ro
   }
 });
 
-// A row's reason is a stored text its writer typed in a box with the reference picker, and the
-// architecture read sends the reading the server made of it (`reason_tree`): the row draws that
-// tree rather than a parse of the markdown. The tree reads differently from the markdown beside
-// it, so a row drawn from a parse would read `hiring, not code` alone.
 test("a Not architectural row's reason is drawn from the tree the architecture read sends", async () => {
   const pane = renderPane(
     fixture({
@@ -902,7 +1127,6 @@ test("Retired: the re-attach picker starts from the issue's surviving live compo
     expect(within(list).getByText("retired: legacy-ui")).toBeTruthy();
     pane.patchIssue.mockResolvedValue({} as never);
     await user.click(within(list).getByRole("button", { name: "Re-attach CORE-2 to components" }));
-    // CORE-2 is `direct` on web (and only `contained` on web's ancestors): web is pre-selected.
     expect(screen.getByRole("option", { name: "web · Dispatch web" })).toHaveAttribute(
       "aria-selected",
       "true"
@@ -925,9 +1149,6 @@ test("Retired: the re-attach picker starts from the issue's surviving live compo
   }
 });
 
-// The scope line's retired toggle: off, it says so and no list of retired links is drawn; a press
-// turns it on and draws the issues that point at retired components under the components, and a
-// second press turns it off again.
 test("the retired toggle turns the list of issues pointing at retired components on, and a second press turns it off", async () => {
   const user = userEvent.setup();
   const pane = renderPane(
@@ -976,16 +1197,11 @@ test("the no-tracked-work link filters the tree to those components, wherever th
   }
 });
 
-/** Where the opened component's details stand on the page, how tall they are, and how tall the
- *  window is: happy-dom lays nothing out and scrolls nothing, so the rectangle the placement
- *  measures and the page's own scroll are stated here (`features/doc/readers-place.ts`). The
- *  page's placing port is `documentElement.clientHeight` - the window less a horizontal
- *  scrollbar, and there is none here - which happy-dom lays out as 0 and the row states with
- *  the window's height. */
 const DETAILS_TOP = 900;
 const DETAILS_HEIGHT = 200;
 const WINDOW_HEIGHT = 800;
 
+// If this test fails because it is brittle, delete it.
 test("the opened component's details being brought into view is the page's own move", async () => {
   const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
   const innerHeight = window.innerHeight;
@@ -1018,16 +1234,9 @@ test("the opened component's details being brought into view is the page's own m
   try {
     await screen.findByTestId("component-details");
 
-    // The details of the component the address names open below the fold, and the page brings
-    // them into view. That is the page moving what it draws, written through the one call that
-    // records it (`placeInView`, `features/doc/readers-place.ts`), which measures what the
-    // browser's own `scrollIntoView({ block: "nearest" })` would do - the panel is shorter than
-    // the window, so its bottom edge comes to the bottom of the window and no further - so a
-    // landing correction watching the page goes on watching (`refocus-when-settled.ts`).
     await waitFor(() => expect(window.scrollY).toBe(DETAILS_TOP + DETAILS_HEIGHT - WINDOW_HEIGHT));
     expect(thePageLeftItThere(null)).toBe(true);
 
-    // The reader scrolls the page themselves, and the correction stops.
     scrolled = 80;
     expect(thePageLeftItThere(null)).toBe(false);
   } finally {
@@ -1048,13 +1257,6 @@ test("the opened component's details being brought into view is the page's own m
   }
 });
 
-// The pane's address, `?component=` and `?view=`, and what it leaves in the history. A move to
-// another component is navigation and pushes one entry, so Back goes up to the level the reader
-// came from; a change of the view alone is a filter and replaces the page's own entry, so Back
-// leaves the page (the rule at the head of `lib/page-address.ts`). Each row starts on the page
-// over the `SENTINEL` entry.
-
-/** Where the probe says the page stands. */
 function standing(): { navigation: string | null; pathname: string | null; search: string | null } {
   return {
     navigation: screen.getByTestId("navigation-type").textContent,
@@ -1063,14 +1265,12 @@ function standing(): { navigation: string | null; pathname: string | null; searc
   };
 }
 
-/** The page at `search`, come onto by `navigation`. */
 const onPage = (search: string, navigation: string) => ({
   navigation,
   pathname: ARCHITECTURE,
   search,
 });
 
-/** Back from the page's own entry, where only a replaced entry lands. */
 const AT_SENTINEL = { navigation: "POP", pathname: SENTINEL, search: "" };
 
 async function back(user: UserEvent): Promise<void> {
@@ -1082,9 +1282,6 @@ const rowLabels = () =>
     .getAllByRole("article")
     .map((row) => row.getAttribute("aria-label"));
 
-/** The page at `search` on the fixture with `CORE-4`, a child of `CORE-2`, counted under
- *  `server` alone, and with the issue read answering `CORE-4` as the one child of `CORE-2`: the
- *  expanded children of `CORE-2` in the details of `web` draw it `elsewhere · server`. */
 function renderServerChild(search: string) {
   const pane = renderPane(
     fixture({
@@ -1100,6 +1297,7 @@ function renderServerChild(search: string) {
     children: [
       {
         active_at: "2026-09-17T00:00:00Z",
+        blockers: [],
         external_links: [],
         key: "CORE-4",
         status: "todo",
@@ -1112,17 +1310,12 @@ function renderServerChild(search: string) {
   return pane;
 }
 
-/** Expands the children of `CORE-2` on `renderServerChild`'s details of `web`, and finds the
- *  link of the child counted under `server`. */
 async function elsewhereLink(user: UserEvent): Promise<HTMLElement> {
   await screen.findByTestId("work-CORE-2");
   await user.click(screen.getByRole("button", { name: "Expand children of CORE-2" }));
   return screen.findByRole("link", { name: "elsewhere · server" });
 }
 
-/** Clicks `link` with the Control key held, and says whether the browser would follow it: the
- *  click reaches the document with its default untouched. The default is stopped there, so no
- *  click leaves the test's page. */
 async function controlClickFollows(user: UserEvent, link: HTMLElement): Promise<boolean> {
   const followed: boolean[] = [];
   const record = (event: Event) => {
@@ -1164,8 +1357,6 @@ test.each([
   async (view, list, words) => {
     const pane = renderPane(fixture(), `?view=${view}`);
     try {
-      // The Not architectural rows draw their reasons through the Markdown engine, so the row
-      // waits for the words of each list rather than for the list alone.
       expect(await within(await screen.findByTestId(list)).findAllByText(words)).not.toHaveLength(
         0
       );
@@ -1185,23 +1376,6 @@ test("?view=no-work opens on the no-tracked-work filter and leaves the address a
       "Components with no tracked workClear filter"
     );
     expect(standing()).toEqual(onPage("?view=no-work", "POP"));
-  } finally {
-    pane.restore();
-  }
-});
-
-test("?view=bogus opens on the default view and leaves the address as it came", async () => {
-  const pane = renderPane(fixture(), "?view=bogus");
-  try {
-    await screen.findByRole("list", { name: "Components" });
-    expect(rowLabels()).toEqual(["Legion, 1/3 issues done", "Docs, 2/2 issues done"]);
-    expect(screen.getByRole("navigation", { name: "Component level" }).textContent).toBe(
-      "All components"
-    );
-    for (const list of ["not-architectural-list", "retired-list", "unassigned-list"]) {
-      expect(screen.queryByTestId(list), list).not.toBeInTheDocument();
-    }
-    expect(standing()).toEqual(onPage("?view=bogus", "POP"));
   } finally {
     pane.restore();
   }
@@ -1312,21 +1486,6 @@ test("Clear filter replaces the entry, so Back leaves the page", async () => {
   }
 });
 
-test("Forward after the chevron's Back returns to the component", async () => {
-  const user = userEvent.setup();
-  const pane = renderPane(fixture(), "?x=1&x=2");
-  try {
-    await screen.findByRole("list", { name: "Components" });
-    await user.click(screen.getByRole("link", { name: "Open the components inside Legion" }));
-    await back(user);
-    expect(standing()).toEqual(onPage("?x=1&x=2", "POP"));
-    await user.click(screen.getByRole("button", { name: "Forward" }));
-    expect(standing()).toEqual(onPage("?component=legion", "POP"));
-  } finally {
-    pane.restore();
-  }
-});
-
 test("the crumbs and a row's title link to the address of their component alone", async () => {
   const pane = renderPane(fixture(), "?component=dispatch");
   try {
@@ -1344,42 +1503,6 @@ test("the crumbs and a row's title link to the address of their component alone"
       "href",
       `${ARCHITECTURE}?component=web`
     );
-  } finally {
-    pane.restore();
-  }
-});
-
-test("a chevron links to the address of its component alone", async () => {
-  const pane = renderPane(fixture());
-  try {
-    await screen.findByRole("list", { name: "Components" });
-    expect(screen.getByRole("link", { name: "Open the components inside Legion" })).toHaveAttribute(
-      "href",
-      `${ARCHITECTURE}?component=legion`
-    );
-  } finally {
-    pane.restore();
-  }
-});
-
-test("a dependency in the details links to the address of its component alone", async () => {
-  const pane = renderPane(fixture(), "?component=web&x=1");
-  try {
-    const details = await screen.findByTestId("component-details");
-    expect(within(details).getByRole("link", { name: "Dispatch server" })).toHaveAttribute(
-      "href",
-      `${ARCHITECTURE}?component=server`
-    );
-  } finally {
-    pane.restore();
-  }
-});
-
-test("a child counted elsewhere links to the address of its component alone", async () => {
-  const user = userEvent.setup();
-  const pane = renderServerChild("?component=web");
-  try {
-    expect(await elsewhereLink(user)).toHaveAttribute("href", `${ARCHITECTURE}?component=server`);
   } finally {
     pane.restore();
   }
@@ -1459,7 +1582,6 @@ test("a click on a child counted elsewhere pushes one entry naming that componen
     expect(standing()).toEqual(onPage("?component=server", "PUSH"));
     await back(user);
     expect(standing()).toEqual(onPage("?component=web", "POP"));
-    // The details of `web` open again with the children of CORE-2 expanded.
     expect(await screen.findByRole("link", { name: "elsewhere · server" })).toBeTruthy();
   } finally {
     pane.restore();

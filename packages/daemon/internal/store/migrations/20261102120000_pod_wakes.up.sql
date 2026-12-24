@@ -1,6 +1,10 @@
 -- 20261102120000_pod_wakes.up.sql — what a wake of a released issue pod needs to act once and to
 -- act at all: the wakes already taken, the backstop a release arms, and the Envoy listener's own
 -- sign that it is alive and reporting.
+--
+-- It carries no way back: the idle release it came with changes no table the earlier release
+-- reads, beyond the check 20261101201850_claim_suspended_by_released widens, so the database needs
+-- no restore to roll that release back.
 
 -- One row per wake taken, so a wake that can be reported more than once wakes a pod once: a head
 -- settles again as each of its checks finishes, and each settlement of that head is one key here.

@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // graphWriter is who the node and tuple store records as the writer of what a batch delivered.
@@ -236,8 +237,8 @@ func resolvedHolder(forward *roleForward) (string, bool) {
 
 // addressedRoles are the roles an event addresses by its payload, whether or not the batch routes
 // it to them: the route an issue event records the issue under (model.IssueEventPayload), the
-// target of a message event (model.MessageEventPayload), the target of each mention a new
-// comment names (model.CommentEventPayload), and each role an answer's text names
+// target of a message event (model.MessageEventPayload), the target of each mention a comment's
+// create or edit names (model.CommentEventPayload), and each role an answer's text names
 // (model.AskAnsweredEventPayload.NamedTargets). graphcensus's addressedRoles reads the same fields
 // of the same events as a role's row side, so the census holds a role to a node exactly where
 // this writes one.
@@ -253,7 +254,7 @@ func addressedRoles(event model.Event) []string {
 		add(payloadString(event.Payload, "route"))
 	case "message.created", "message.answered":
 		add(payloadString(event.Payload, "target"))
-	case "comment.created":
+	case "comment.created", "comment.edited":
 		values, _ := event.Payload.(map[string]any)
 		mentions, _ := values["mentions"].([]any)
 		for _, mention := range mentions {
@@ -373,7 +374,7 @@ func sessionsInARole(ctx context.Context, deps Deps, events []*batchEvent) (map[
 
 // claimedARole reports whether the store holds session in a role now: a role's held_by into it,
 // or its part_of a role.
-func claimedARole(ctx context.Context, q graphstore.Queryer, session string) (bool, error) {
+func claimedARole(ctx context.Context, q store.Queryer, session string) (bool, error) {
 	held, err := graphstore.CurrentIn(ctx, q, graphstore.KindSession, session, []string{graphstore.TupleHeldBy})
 	if err != nil {
 		return false, err

@@ -9,60 +9,33 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-// browserWrites is every route the server mounts beside the API's table that serves a write, and
-// why it takes no Idempotency-Key: each is the browser's, and no agent client calls it.
 var browserWrites = map[string]string{
-	"POST /auth/logout":        "the sign-out resolves its caller and refuses one it cannot, and a second run revokes nothing more",
-	"POST /api/csp-reports":    "a browser's CSP violation report writes nothing as anyone, only a log line and a count",
-	"POST /api/v2/rum/forward": "the browser posts RUM batches to a fixed intake; it changes no Dispatch state",
-	githubapi.Prefix:           "the GitHub proxy answers every method but GET 405 and writes nothing",
-	"/":                        "the dashboard's files are read and never written",
+	"POST /auth/logout":          "the sign-out resolves its caller and refuses one it cannot, and a second run revokes nothing more",
+	"POST /auth/github/start":    "the GitHub link start refuses a machine credential, sets the browser's signed flow cookie and records a pending flow under a fresh nonce; a repeat starts another flow and replaces none",
+	"POST /auth/github/complete": "the GitHub link completion refuses a machine credential and takes its flow's pending row once, so a repeat of the same POST finds it taken and links nothing",
+	"POST /api/csp-reports":      "a browser's CSP violation report writes nothing as anyone, only a log line and a count",
+	"POST /api/v2/rum/forward":   "the browser posts RUM batches to a fixed intake; it changes no Dispatch state",
+	githubapi.Prefix:             "the GitHub proxy answers every method but GET 405 and writes nothing",
+	"/":                          "the dashboard's files are read and never written",
 }
 
-// recordingMux is the ServeMux the census hands the real mounting code (mount), keeping the
-// pattern of each route mounted on it.
-type recordingMux struct {
-	http.ServeMux
-	patterns []string
-}
-
-var _ api.RouteMux = (*recordingMux)(nil)
-
-func (m *recordingMux) Handle(pattern string, handler http.Handler) {
-	m.ServeMux.Handle(pattern, handler)
-	m.patterns = append(m.patterns, pattern)
-}
-
-func (m *recordingMux) HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request)) {
-	m.Handle(pattern, http.HandlerFunc(handler))
-}
-
-// mounted is a recordingMux the server's own mounting code (mount) filled.
-func mounted(t *testing.T) *recordingMux {
+func mounted(t *testing.T, devSignIn bool) *routing.RecordingMux {
 	t.Helper()
-	mux := &recordingMux{}
-	_, background := mount(newKeyedCensusContext(t), mux)
+	mux := &routing.RecordingMux{}
+	_, background := mount(newKeyedCensusContext(t, devSignIn), mux)
 	cleanupRouterBackground(t, background)
 	return mux
 }
 
-// Every route the server serves is mounted by one function (mount), the API's table among them,
-// so the census reads the routes from that mounting rather than from a list kept beside it. Each
-// that serves a write - a POST or PATCH pattern, a PUT or DELETE one under /api/v2,
-// or one that names
-// no method and so serves every method - is a row of the API's table, which the API wraps in its
-// keyed layer where keyedMethod keys it and walks row by row (the api package's
-// TestAKeyedWriteNeverRunsUnkeyed), or one of browserWrites. A write mounted later beside them
-// fails here, as the control's does.
 func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 	t.Parallel()
 	t.Run("control", func(t *testing.T) {
-		mux := mounted(t)
+		mux := mounted(t, false)
 		const planted = "POST /api/v1/planted-outside-the-table"
 		mux.HandleFunc(planted, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 		want := append(slices.Collect(maps.Keys(browserWrites)), planted)
@@ -72,7 +45,7 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 		}
 	})
 
-	mux := mounted(t)
+	mux := mounted(t, false)
 	if outside, want := writesBesideTheTable(t, mux), slices.Sorted(maps.Keys(browserWrites)); !slices.Equal(outside, want) {
 		t.Fatalf("the server mounts these writes beside the API's table: %q, want exactly the browser's %q", outside, want)
 	}
@@ -85,19 +58,22 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 	}
 }
 
-// newKeyedCensusContext is a router's context with header identity, no sign-in and the test hooks
-// on, as newTestRouter builds one: the hooks mount nine more write rows, so the census covers
-// every row any server mounts.
-func newKeyedCensusContext(t *testing.T) *AppContext {
+func newKeyedCensusContext(t *testing.T, devSignIn bool) *AppContext {
 	t.Helper()
 	people := newMemoryPeople()
-	ctx, err := BuildAppContext(withDocuments(t, AppContextOptions{
+	options := AppContextOptions{
 		SigningKey:       testSigningKey,
 		People:           people,
 		Identity:         identity.HeaderIdentity{People: people},
 		Lifetime:         t.Context(),
 		TestHooksEnabled: true,
-	}))
+	}
+	if devSignIn {
+		options.Sessions = &memorySessionStore{}
+		options.ServerURL = devSignInOrigin
+		options.DevSignIn = true
+	}
+	ctx, err := BuildAppContext(withDocuments(t, options))
 	if err != nil {
 		t.Fatalf("build context: %v", err)
 	}
@@ -105,9 +81,7 @@ func newKeyedCensusContext(t *testing.T) *AppContext {
 	return ctx
 }
 
-// writesBesideTheTable is every pattern of mux that serves a write and is no row of the API's
-// table, which GET /api/v1 and GET /api/v2 list between them, sorted.
-func writesBesideTheTable(t *testing.T, mux *recordingMux) []string {
+func servedRoutePatterns(t *testing.T, mux *routing.RecordingMux) map[string]bool {
 	t.Helper()
 	type indexEntry struct {
 		Method string `json:"method"`
@@ -143,8 +117,15 @@ func writesBesideTheTable(t *testing.T, mux *recordingMux) []string {
 			table[route.Method+" "+route.Path] = true
 		}
 	}
+	return table
+}
+
+func writesBesideTheTable(t *testing.T, mux *routing.RecordingMux) []string {
+	t.Helper()
+	table := servedRoutePatterns(t, mux)
 	var outside []string
-	for _, pattern := range mux.patterns {
+	for _, mount := range mux.Mounts {
+		pattern := mount.Pattern
 		method, path, named := strings.Cut(pattern, " ")
 		write := method == http.MethodPost || method == http.MethodPatch ||
 			((method == http.MethodPut || method == http.MethodDelete) && strings.HasPrefix(path, "/api/v2/"))

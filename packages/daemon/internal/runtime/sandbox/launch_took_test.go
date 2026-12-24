@@ -1,22 +1,9 @@
 package sandbox
 
-// R7 of #5285 (spec v20, verification v15's c-forced-replacement-told), the launch's
-// side: a launch that replaces an issue pod on its own account takes a disk that may hold work no
-// role pushed, so it has the pod's launcher read the workspace first where a process in the pod can
-// make the read, and once the suspension that takes the pod is written it hands the daemon what it
-// took (Options.LaunchTook, runtime.TakenPod), which tells the issue's architect once (the daemon's
-// tellLaunchTook, internal/daemon's launch_took_test.go). One test each for a moved facet
-// (movedInPod), a superseded disk shape, a kept pod whose stored template cannot be read and a pod
-// one of whose launchers is not bound to it, each with another role running in the pod and a
-// workspace that holds one commit origin does not hold: the pod is replaced and the daemon is
-// handed the commit. A pod that is not live, a pod whose launchers are not bound and none of which
-// reads a workspace, and a kept volume a launch deletes with no pod of its Sandbox: the disk is
-// taken, no read is sent, and the daemon is handed why no read could be made. Each fails with the
-// hand-off taken out.
-
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -35,14 +22,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// tookCommit is the one commit origin does not hold that the workspace of each pod here holds, and
-// oneCommitRead the launcher's answer that names it.
 const tookCommit = "f2f134541b30dfa5160a5d1ce5e17b76c967c661"
 
 var oneCommitRead = shimwire.WorkspaceWorkResult{OK: true, Head: "9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d", Count: 1, Commits: []string{tookCommit}}
 
-// tookLaunches is a LaunchTook that keeps every TakenPod the runtime hands it, as the daemon's
-// tellLaunchTook takes them.
 type tookLaunches struct {
 	mu    sync.Mutex
 	taken []runtime.TakenPod
@@ -60,21 +43,22 @@ func (l *tookLaunches) all() []runtime.TakenPod {
 	return slices.Clone(l.taken)
 }
 
-// want holds the runtime to having handed the daemon exactly one replacement, want, under an
-// operation of its own and with why it was made: every other field as want names it, the act's
-// Takes and Target among them, why's words in its Why, and, where no read could be made, because's
-// words in its Err ("" for a read that was made).
 func (l *tookLaunches) want(t *testing.T, want runtime.TakenPod, why, because string) {
+	t.Helper()
+	l.wantRead(t, want, why, fmt.Sprintf("why no read could be made naming %q (\"\" for a read made)", because), func(err error) bool {
+		return (err == nil) == (because == "") && (err == nil || strings.Contains(err.Error(), because))
+	})
+}
+
+func (l *tookLaunches) wantRead(t *testing.T, want runtime.TakenPod, why, read string, accepts func(error) bool) {
 	t.Helper()
 	taken := l.all()
 	if len(taken) != 1 {
 		t.Fatalf("the daemon was handed %d replacements %+v, want the one this launch made", len(taken), taken)
 	}
 	got := taken[0]
-	if got.Operation == "" || got.Why == "" || !strings.Contains(got.Why, why) ||
-		(got.Err == nil) != (because == "") || (got.Err != nil && !strings.Contains(got.Err.Error(), because)) {
-		t.Fatalf("the daemon was handed %+v, want an operation of its own, why it was made (naming %q), and why no read could be made naming %q (\"\" for a read made)",
-			got, why, because)
+	if got.Operation == "" || got.Why == "" || !strings.Contains(got.Why, why) || !accepts(got.Err) {
+		t.Fatalf("the daemon was handed %+v, want an operation of its own, why it was made (naming %q), and %s", got, why, read)
 	}
 	got.Operation, got.Why, got.Err = "", "", nil
 	if !reflect.DeepEqual(got, want) {
@@ -82,14 +66,11 @@ func (l *tookLaunches) want(t *testing.T, want runtime.TakenPod, why, because st
 	}
 }
 
-// readTaken is the replacement of pod that claim's launch made, which takes act, over the read
-// through the pod's launcher that found tookCommit (oneCommitRead).
 func readTaken(claim claim.Token, pod string, act runtime.RecordedAct, repo string) runtime.TakenPod {
 	return runtime.TakenPod{Claim: claim, Issue: testTree, PodUID: pod, Act: act, Repository: repo,
 		Work: runtime.WorkspaceWork{Head: oneCommitRead.Head, Commits: []string{tookCommit}, Count: 1, PodUID: pod}}
 }
 
-// noReadSent holds every launcher of tokens to having been sent no workspace read.
 func noReadSent(t *testing.T, g *rig, tokens ...claim.Token) {
 	t.Helper()
 	for _, token := range tokens {
@@ -101,10 +82,6 @@ func noReadSent(t *testing.T, g *rig, tokens ...claim.Token) {
 	}
 }
 
-// The launch replaces a pod whose launchers dial a stream this daemon does not serve (movedInPod):
-// no worker in it can be asked to push its work first. The reviewer runs in the pod beside the
-// tester's own process. The pod's launcher reads the workspace before the replacement, and the
-// daemon is handed the commit it found.
 func TestALaunchThatReplacesAPodWhoseStreamMovedSaysWhatItTook(t *testing.T) {
 	t.Parallel()
 	var took tookLaunches
@@ -122,9 +99,6 @@ func TestALaunchThatReplacesAPodWhoseStreamMovedSaysWhatItTook(t *testing.T) {
 	took.want(t, readTaken(workerToken, loc.Sandbox.PodUID, runtime.PodAct(loc.Sandbox.PodUID), workerSpec(t).Repository.String()), "", "")
 }
 
-// The launch replaces an issue Sandbox of the disk shape before the pod-owned disk, Sandbox and pod
-// together (supersededDisk), with the reviewer running in that pod. The pod's launcher reads the
-// workspace first, and the daemon is handed the commit it found.
 func TestALaunchThatReplacesASandboxOfTheSupersededDiskShapeSaysWhatItTook(t *testing.T) {
 	t.Parallel()
 	var took tookLaunches
@@ -134,15 +108,11 @@ func TestALaunchThatReplacesASandboxOfTheSupersededDiskShapeSaysWhatItTook(t *te
 	if loc.Sandbox.PodUID == "uid-pod-old" {
 		t.Fatalf("the launch kept the pod uid-pod-old of the superseded disk shape, want a pod of the Sandbox it created")
 	}
-	// The launch takes the Sandbox's live pod with its volume (WithPod).
 	want := readTaken(workerToken, "uid-pod-old", runtime.VolumeAct("uid-sandbox-superseded"), "")
 	want.WithPod = true
 	took.want(t, want, "disk shape", "")
 }
 
-// The launch replaces a drifted pod whose stored template says nothing this daemon can read of what
-// the pod carries (keptBy), with the reviewer running in it. The pod's launcher reads the workspace
-// first, and the daemon is handed the commit it found.
 func TestALaunchThatCannotReadAKeptPodsTemplateSaysWhatItTook(t *testing.T) {
 	t.Parallel()
 	var took tookLaunches
@@ -164,11 +134,6 @@ func TestALaunchThatCannotReadAKeptPodsTemplateSaysWhatItTook(t *testing.T) {
 	took.want(t, readTaken(workerToken, loc.Sandbox.PodUID, runtime.PodAct(loc.Sandbox.PodUID), workerSpec(t).Repository.String()), "stored template", "")
 }
 
-// The reviewer's start replaces the pod the tester runs in, because the reviewer's launcher Secret
-// binds another pod (launcherBound). The tester's launcher, connected and authenticated for that
-// pod, can still read its workspace, so it does, and the daemon is handed the commit it found: one
-// launcher bound wrongly is no word that no process of the pod can read (GPT-6.1 Sol's point 4 on
-// #5285 at 0259f8af, the Legion reviewer's point 4).
 func TestALaunchIntoAPodWithUnboundLaunchersReadsThroughALauncherThatCan(t *testing.T) {
 	t.Parallel()
 	var took tookLaunches
@@ -184,9 +149,6 @@ func TestALaunchIntoAPodWithUnboundLaunchersReadsThroughALauncherThatCan(t *test
 	took.want(t, readTaken(otherToken, testerLoc.Sandbox.PodUID, runtime.PodAct(testerLoc.Sandbox.PodUID), workerSpec(t).Repository.String()), "not bound", "")
 }
 
-// The control: the same replacement where no launcher of the pod says it reads a workspace. No
-// read is sent, and the daemon is handed that no read could be made, because no launcher of the
-// pod can make it.
 func TestALaunchIntoAPodWithUnboundLaunchersAndNoReaderSaysNoReadCouldBeMade(t *testing.T) {
 	t.Parallel()
 	var took tookLaunches
@@ -200,19 +162,15 @@ func TestALaunchIntoAPodWithUnboundLaunchersAndNoReaderSaysNoReadCouldBeMade(t *
 		t.Fatalf("the reviewer's start kept the pod %s, whose reviewer launcher binds another pod", testerLoc.Sandbox.PodUID)
 	}
 	pod := testerLoc.Sandbox.PodUID
-	took.want(t, runtime.TakenPod{Claim: otherToken, Issue: testTree, PodUID: pod, Act: runtime.PodAct(pod),
+	took.wantRead(t, runtime.TakenPod{Claim: otherToken, Issue: testTree, PodUID: pod, Act: runtime.PodAct(pod),
 		Repository: workerSpec(t).Repository.String(), Work: runtime.WorkspaceWork{PodUID: pod}},
-		"not bound", "no launcher")
+		"not bound", "a read that no reader of pod "+pod+" can make", func(err error) bool {
+			var noReader *runtime.NoWorkspaceReaderError
+			return errors.Is(err, runtime.ErrNoWorkspaceReader) && errors.As(err, &noReader) && noReader.Issue == testTree && noReader.PodUID == pod
+		})
 	noReadSent(t, g, workerToken, otherToken)
 }
 
-// The read a launch's own replacement makes through the pod's launcher (launchTaken)
-// sends the merged heads the launch's spec carries (runtime.SpawnSpec.MergedHeads), which the
-// daemon reads from the issue's record, so the launcher leaves each and its ancestors out and the
-// daemon is not told that the replacement took a merged pull request's final head. A spec that
-// carries more heads than the frame's bound (shimwire.MaxWorkspaceWorkMergedHeads) still replaces
-// the pod, and the daemon is handed the read's error, the frame's own refusal, with no read sent.
-// The replacement is the one of TestALaunchIntoAPodWithUnboundLaunchersReadsThroughALauncherThatCan.
 func TestALaunchsOwnReplacementReadsWithTheMergedHeadsItsSpecCarries(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -254,10 +212,6 @@ func TestALaunchsOwnReplacementReadsWithTheMergedHeadsItsSpecCarries(t *testing.
 	}
 }
 
-// suspendedKept is a rig whose issue Sandbox keeps a volume, Suspended by a round's ReplacePod over
-// the pod that loc records, with that pod gone. failInit has that pod show a failed workspace-init
-// first, past its restart grace (initRestartGrace), so the suspension writes the reset mark
-// (volumeFault).
 func suspendedKept(t *testing.T, failInit bool, options ...rigOption) (*rig, runtime.Locator) {
 	t.Helper()
 	g := newRig(t, nil, append([]rigOption{withOptions(keptVolumes(SandboxMicroVM))}, options...)...)
@@ -280,7 +234,6 @@ func suspendedKept(t *testing.T, failInit bool, options ...rigOption) (*rig, run
 	return g, loc
 }
 
-// relaunchKept is the tester's Resume from loc through r, as the death path's relaunch makes it.
 func relaunchKept(g *rig, r *Runtime, loc runtime.Locator) (runtime.Locator, error) {
 	spec := workerSpec(g.t)
 	spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-tester-g2", resumeSession
@@ -288,24 +241,10 @@ func relaunchKept(g *rig, r *Runtime, loc runtime.Locator) (runtime.Locator, err
 	return r.Resume(g.ctx, &loc, spec)
 }
 
-// volumeTaken is the launch's replacement that deletes the issue's Sandbox of uid sandbox and the
-// kept volume it owns (runtime.VolumeAct), naming no pod, since the Sandbox ran none of its own
-// (the Legion reviewer's minor point 4), with no read made.
 func volumeTaken(sandbox types.UID) runtime.TakenPod {
 	return runtime.TakenPod{Claim: workerToken, Issue: testTree, Act: runtime.VolumeAct(string(sandbox))}
 }
 
-// A launch that deletes a kept volume its issue's Sandbox holds with no pod of its own (GPT-6.1
-// Sol's point 3 on #5285 at 0259f8af, the Legion reviewer's point 5): the round's ReplacePod left
-// the Sandbox Suspended with its volume, and the next launch replaces the Sandbox, and the volume
-// with it, because the launch renders another disk shape or because the volume carries the reset
-// mark. No process runs to read the volume, so the daemon is handed that no read could be made, and
-// an act that takes the volume, whose target is the Sandbox's uid (GPT-6.1 Sol's point 4 on #5285
-// at fa9deb04). It names no pod: the Sandbox's record of a displaced pod may be of a pod of the
-// Sandbox it replaced, which never used this volume (the Legion reviewer's minor point 4). Each
-// launch is held to completing, and the Sandbox to being a new one (the Legion reviewer's minor
-// point 6, GPT-6.1 Sol's non-blocking point on fa9deb04). The control is a launch that keeps the
-// volume: it completes in the same Sandbox, deletes no disk and is handed nothing.
 func TestALaunchThatDeletesAKeptVolumeWithNoPodSaysWhatItTook(t *testing.T) {
 	t.Parallel()
 	newSandbox := func(t *testing.T, g *rig, loc runtime.Locator, old types.UID, err error) {
@@ -355,19 +294,10 @@ func TestALaunchThatDeletesAKeptVolumeWithNoPodSaysWhatItTook(t *testing.T) {
 	})
 }
 
-// GPT-6.1 Sol's point 4 on #5285 at fa9deb04 (the Legion reviewer's point B): an act that takes a
-// kept volume (runtime.TakesVolume) is made only once the Sandbox of its target uid is gone. The
-// launch above that resets the volume records its act (Options.LaunchTakes) before it deletes the
-// Sandbox. Where it stops before the delete, as a daemon that stops there, and where the API server
-// refuses the delete, the Sandbox stands Suspended with its volume, and the act reads uncertain: the
-// suspension proves only that the pod was taken. Once the launch deletes the Sandbox, the act reads
-// made.
 func TestARecordedVolumeDeleteIsMadeOnlyOnceItsSandboxIsGone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// stopAtRecord stops the launch at its record's hook (Options.LaunchTakes), as a daemon
-		// that stops there; refuseDelete has the API server refuse the Sandbox's delete.
+		name         string
 		stopAtRecord bool
 		refuseDelete bool
 		want         runtime.ActState
@@ -409,8 +339,6 @@ func TestARecordedVolumeDeleteIsMadeOnlyOnceItsSandboxIsGone(t *testing.T) {
 	}
 }
 
-// The death path's Resume over a Failed issue pod its Sandbox still runs: the pod is not live, so
-// no process in it can read the workspace, and the daemon is handed that no read could be made.
 func TestALaunchOverAPodThatIsNotLiveSaysNoReadCouldBeMade(t *testing.T) {
 	t.Parallel()
 	var took tookLaunches

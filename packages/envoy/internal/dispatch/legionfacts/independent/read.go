@@ -10,13 +10,15 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // read.go is everything this reading takes out of the database, and the shape it keeps it in.
 // Three tables hold what R1's words are written over: `events` is what Dispatch recorded of an
 // issue, `handoffs` is each phase handed on, and `legion_observations` is what the daemon's
 // sampler saw. Two more hold the plan each run of an issue ran, which orders the issue's phases
-// before the sampler saw it, and the runs of the steps of the roles a deployment defines, which
+// before the sampler saw it, and the runs of the steps of the roles the issues' plans define, which
 // move them: `workflow_nodes` and `workflow_tuples`. The reading reads them itself, with
 // statements of its own, so a fault in another reader's statements cannot reach it.
 
@@ -42,7 +44,7 @@ type plan struct {
 	line       []string
 }
 
-// stepRun is one run of a step of a role the deployment defines: the run's id, its role, the
+// stepRun is one run of a step of a role the issue's plan defines: the run's id, its role, the
 // moment it started, the moment it ended (nil while it runs at the window's end), and whether it
 // failed and returned its task to an earlier step.
 type stepRun struct {
@@ -60,7 +62,7 @@ type issue struct {
 	closed *time.Time
 
 	// firstRoleEvent is the first event each Legion role wrote on this issue, by role, a role the
-	// deployment defines among them: an event of a session titled `Legion <role> · <this issue's
+	// issue's plan defines among them: an event of a session titled `Legion <role> · <this issue's
 	// key>` (parseSessionTitle). It and handoffs are the Legion phase work of R1's "every issue
 	// for which the project has Legion phase work".
 	firstRoleEvent map[string]time.Time
@@ -76,7 +78,7 @@ type issue struct {
 	// plans is every version of the plan of every run of the issue made by the window's end, in
 	// the order the rule walks them (lineAt).
 	plans []plan
-	// runs is every run of a step of a role the deployment defines of the issue that started by
+	// runs is every run of a step of a role the issue's plan defines of the issue that started by
 	// the window's end, in the order the runs started (readRuns).
 	runs []stepRun
 
@@ -114,8 +116,8 @@ type population struct {
 	asks []askTurn
 }
 
-// txBeginner is a Querier that can open a read-only repeatable-read transaction (a pool or a
-// connection) so every read in readPopulation reads one snapshot. A caller that already passes a
+// txBeginner lets a pool or connection open a read-only repeatable-read transaction
+// so every read in readPopulation sees one snapshot. A caller that already passes a
 // pgx.Tx does not implement BeginTx and runs every read inside its own transaction.
 type txBeginner interface {
 	BeginTx(ctx context.Context, txOptions pgx.TxOptions) (pgx.Tx, error)
@@ -123,7 +125,7 @@ type txBeginner interface {
 
 // readPopulation reads the scope's issues and everything the rules below measure them with, as of
 // window.To, in one repeatable-read snapshot when db can begin a transaction.
-func readPopulation(ctx context.Context, db Querier, scope Scope, window Window) (*population, error) {
+func readPopulation(ctx context.Context, db store.Queryer, scope Scope, window Window) (*population, error) {
 	q := db
 	var tx pgx.Tx
 	if beginner, ok := db.(txBeginner); ok {
@@ -166,7 +168,7 @@ func readPopulation(ctx context.Context, db Querier, scope Scope, window Window)
 // close as its current row holds them (Window): the row's parent_key, whenever it was set, and
 // the row's closed_at where that is by window.To. An issue closed after window.To stands open, and
 // so does one closed by window.To and opened again after it, whose row no longer holds that close.
-func (p *population) readIssues(ctx context.Context, db Querier) error {
+func (p *population) readIssues(ctx context.Context, db store.Queryer) error {
 	rows, err := db.Query(ctx, `
 		select key, coalesce(parent_key, ''),
 			case when closed_at is not null and closed_at <= $2 then closed_at else null end
@@ -207,7 +209,7 @@ type eventRow struct {
 // One read rather than three, because one pass over an issue's events answers all three, and the
 // three are read in one order: by the moment of the event, and by the row's own id where two
 // events share a moment.
-func (p *population) readEvents(ctx context.Context, db Querier) error {
+func (p *population) readEvents(ctx context.Context, db store.Queryer) error {
 	rows, err := db.Query(ctx, `
 		select e.issue_key, e.created_at, e.type, coalesce(e.actor->>'kind', ''),
 			coalesce(e.actor->>'id', ''), coalesce(e.payload->>'status', ''),
@@ -254,7 +256,7 @@ func (p *population) readEvents(ctx context.Context, db Querier) error {
 // session stamped on anything it wrote by window.To, whatever issue it wrote it on. When two
 // titled events share a created_at, the lower id (first inserted) wins, matching session_titles'
 // trigger and backfill (store/session_titles_fill.go). A session that stamped none has none.
-func (p *population) readTitles(ctx context.Context, db Querier, sessions map[string]bool) (map[string]string, error) {
+func (p *population) readTitles(ctx context.Context, db store.Queryer, sessions map[string]bool) (map[string]string, error) {
 	named := make([]string, 0, len(sessions))
 	for session := range sessions {
 		named = append(named, session)
@@ -375,7 +377,7 @@ func (p *population) takeAskTurns(read []eventRow, titles map[string]string) {
 
 // readHandoffs reads every phase handed on, oldest first. A handoff is Legion phase work of its
 // own: an issue whose only Legion record is a handoff is still an issue the project worked.
-func (p *population) readHandoffs(ctx context.Context, db Querier) error {
+func (p *population) readHandoffs(ctx context.Context, db store.Queryer) error {
 	rows, err := db.Query(ctx, `
 		select h.issue_key, h.phase, h.created_at
 		from handoffs h
@@ -410,7 +412,7 @@ func (p *population) readHandoffs(ctx context.Context, db Querier) error {
 // workflow_tuples, and each version of its tasks as a `tasks` value tuple of that node, stamped
 // with the moment of the write. A node whose tasks no tuple holds is read from its own row, made
 // when the node was.
-func (p *population) readPlans(ctx context.Context, db Querier) error {
+func (p *population) readPlans(ctx context.Context, db store.Queryer) error {
 	rows, err := db.Query(ctx, `
 		select t.to_id, n.id, coalesce((n.attributes->>'generation')::bigint, 0),
 			coalesce(v.to_id, n.attributes->>'tasks', '[]'), coalesce(v.at, n.made_at)
@@ -465,7 +467,7 @@ const (
 	runFailed   = "failed"
 )
 
-// readRuns reads every run of a step of a role the deployment defines of the project's issues, as
+// readRuns reads every run of a step of a role the issue's plan defines of the project's issues, as
 // of window.To, each issue's in the order the runs started, the run's id breaking a tie. The
 // daemon writes a run as one node of kind `step` in workflow_nodes, part of its issue by a
 // `part_of` tuple in workflow_tuples, and each fact of it as a `value` tuple of that node, stamped
@@ -474,8 +476,8 @@ const (
 // its task to with the write that ends it. So a run is read from the tuples written by window.To:
 // a run they give no start had not started then, and one they give no end still ran. A retro, a
 // merge and a run of a step of one of Legion's own roles are no run of a step of a role the
-// deployment defines (legionRole): their phases come from their roles' own events.
-func (p *population) readRuns(ctx context.Context, db Querier) error {
+// issue's plan defines (legionRole): their phases come from their roles' own events.
+func (p *population) readRuns(ctx context.Context, db store.Queryer) error {
 	rows, err := db.Query(ctx, `
 		select t.to_id, n.id,
 			coalesce(max(v.to_id) filter (where v.kind = 'kind'), ''),
@@ -545,7 +547,7 @@ func (p *population) readRuns(ctx context.Context, db Querier) error {
 // base reads it since 2eed8f979e): an issue one of whose fields still holds a value at its newest
 // row, or that has a `phase` row at all. An issue that left the daemon's state has every field
 // written `null`, so it keeps being reported only through a phase Dispatch once observed.
-func (p *population) readObservations(ctx context.Context, db Querier) error {
+func (p *population) readObservations(ctx context.Context, db store.Queryer) error {
 	rows, err := db.Query(ctx, `
 		select issue_key, field, value::text, observed_at
 		from legion_observations
@@ -615,8 +617,8 @@ type sessionTitle struct {
 }
 
 // isIssueRole is whether role is a role a session can work an issue as: one of Legion's own, or
-// a role the deployment defines, whose name is "a word of `a-z`, `0-9` and `-` that starts with a
-// letter, at most 32 characters" (the deployment guide's "Roles the deployment defines"). Legion's
+// a role an issue's plan defines, whose name is "a word of `a-z`, `0-9` and `-` that starts with a
+// letter, at most 32 characters" (the deployment guide's "Roles beyond Legion's own"). Legion's
 // own names are words of that shape too, the owner's `acceptance` among them, so the shape alone
 // is the rule, but for `controller`: a controller's title names a project and no issue, so that
 // word is no role of an issue. It is written out here, byte by byte, rather than taken from the
@@ -634,7 +636,7 @@ func isIssueRole(role string) bool {
 }
 
 // parseSessionTitle reads a session's title as Legion writes it: `Legion <role> · <KEY>` for a
-// role working an issue, a role the deployment defines among them, and `Legion controller ·
+// role working an issue, a role the issue's plan defines among them, and `Legion controller ·
 // <PROJECT>` for a project's controller. A title of another shape, or one naming no role of an
 // issue (isIssueRole), is no Legion session. So the first event of a deployment's checker on an
 // issue is a first worker event of it, as an implementer's is: "the issue's first worker event"

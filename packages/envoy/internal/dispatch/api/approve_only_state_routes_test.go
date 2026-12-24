@@ -1,8 +1,3 @@
-// approve_only_state_routes_test.go holds what the approve-only token does on the approve list's
-// routes that take several operations by state, and on the routes beside the review and the
-// answer that settle what a person settles: it keeps a decision's block and decides a credential
-// request as its person on /api/v1 and on /api/v2, and it is held to the states the list sends a
-// /api/v2 route, so the dismissal of a credential request stays closed to it as it is on /api/v1.
 package api
 
 import (
@@ -11,12 +6,11 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// decisionAtBlock is the decision of the view at block, or a failure naming the blocks the view
-// holds.
-func decisionAtBlock(t *testing.T, view issueDecisions, block string) model.Decision {
+func decisionAtBlock(t *testing.T, view issueDecisions, block string) displaymodel.Decision {
 	t.Helper()
 	blocks := make([]string, 0, len(view.Decisions))
 	for _, decision := range view.Decisions {
@@ -26,15 +20,9 @@ func decisionAtBlock(t *testing.T, view issueDecisions, block string) model.Deci
 		blocks = append(blocks, decision.BlockID)
 	}
 	t.Fatalf("no decision at block %q; the view holds %v", block, blocks)
-	return model.Decision{}
+	return displaymodel.Decision{}
 }
 
-// TestAnApproveOnlyTokenKeepsADecisionOnBothVersions: the token's keep of a decision's block is
-// recorded as its person's on POST /api/v1/artifacts/{id}/blocks/{block_id}/keep and on PUT
-// /api/v2/issues/{key}/decisions/{block_id}/state, and the decision stops waiting for review. The
-// /api/v2 route takes a keep alone, which the list names, so the token needs no
-// other state of it. Each decision is a `decision` block an agent wrote in a document of the
-// issue, which waits for a person's review until one keeps it.
 func TestAnApproveOnlyTokenKeepsADecisionOnBothVersions(t *testing.T) {
 	t.Parallel()
 	rig := newApproveOnlyRig(t, testServerOptions{})
@@ -82,12 +70,6 @@ func TestAnApproveOnlyTokenKeepsADecisionOnBothVersions(t *testing.T) {
 	}
 }
 
-// TestAnApproveOnlyTokenDecidesACredentialRequestAndDismissesNone: the token's approve and deny of
-// a credential request reach the secrets broker as its person on POST
-// /api/v1/credential-requests/{id}/approve and /deny and on PUT /api/v2/credential-requests/{id}/state
-// with state approved or denied, and its dismissal is refused 403
-// APPROVE_ONLY_TOKEN on both versions before the broker is asked anything: on /api/v2 the route
-// takes the dismissal as a state, which the state check holds the token out of.
 func TestAnApproveOnlyTokenDecidesACredentialRequestAndDismissesNone(t *testing.T) {
 	t.Parallel()
 	broker := newFakeBrokerRig(t)
@@ -111,8 +93,6 @@ func TestAnApproveOnlyTokenDecidesACredentialRequestAndDismissesNone(t *testing.
 				if broker.calls == before {
 					t.Errorf("the approve-only token's %s of a credential request asked the broker nothing: %d %s", state, response.Code, response.Body.String())
 				}
-				// /api/v1 relays the decision; /api/v2 reads the record the decision left (a lookup
-				// by the code) after it, so its last request to the broker is that read.
 				if version.prefix == approveV1.prefix && !strings.Contains(broker.lastBody, `"approver":"`+brokerTestPerson+`"`) {
 					t.Errorf("the broker's last request after the %s = %s; want the token's person %s as the approver", state, broker.lastBody, brokerTestPerson)
 				}

@@ -19,17 +19,21 @@ func ParseWork() uint64 { return parseWork.Load() }
 // counts the calls to strings.IndexByte, not the bytes it reads.
 func RenderWork() uint64 { return renderWork.Load() }
 
-// UpdateWork returns the items the process's writes reach in the fragment. It counts the children
-// listed, the items walked over to an edit's index, and the children or text removed or inserted.
-// A text index or deletion length uses Yjs's UTF-16 units, and a text insertion counts the bytes
-// passed to Yjs. Coverage counts ygo's statements but does not separate these items from its work.
+// UpdateWork returns the items the process's writes reach in the fragment through pmdoc's own
+// calls: the children each Children call lists, and the children or text removed or inserted. A
+// text deletion length uses Yjs's UTF-16 units, and a text insertion counts the bytes passed to Yjs.
+// It leaves out ygo's search for the index each edit is given: ygo finds it from the type's nearest
+// search marker (crdt/search_marker.go and crdt/yxml.go findXMLChildMarker, in the pinned fork), a
+// walk no call of pmdoc's sees. Coverage counts that walk's statements in ygo, and does not separate
+// the items counted here from ygo's work.
 func UpdateWork() uint64 { return updateWork.Load() }
 
 // ScanWork returns the bytes that scans read apart from ParseWork and RenderWork.
 // The tab scan in readSource counts through the first tab or to the end of the source.
 // tildeParser counts the run of tildes read by Goldmark's delimiter scan, even if the run is too long
 // to become a delimiter. withoutHTMLComments and htmlCommentEnd count each search for an HTML
-// comment opener or closer through its match or to the end if there is none. Coverage does not
+// comment opener or closer through its match or to the end if there is none, and so does
+// headlineTagReader's search for the `-->` that ends a comment (commentCloser). Coverage does not
 // count the bytes of these scans.
 func ScanWork() uint64 { return scanWork.Load() }
 

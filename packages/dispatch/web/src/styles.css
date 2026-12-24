@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "@legion/design/theme.css";
 @plugin "@tailwindcss/typography";
 
 /* A screen too narrow or too short for a wide sticky panel: a phone in either orientation, or a
@@ -50,6 +51,13 @@
   initial-value: 0px;
 }
 
+/* A float's inset must not invalidate its descendants when an obstacle moves. */
+@property --foot-layer-inset {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
 /* The spacer at the end of the content of a scroller marked `after`. A pseudo-element inherits
    from its own element, and a property registered as not inherited reaches it only by an explicit
    `inherit`: without it the spacer reads the initial 0px, whatever room its scroller holds. */
@@ -82,6 +90,7 @@
   --color-ink-muted: var(--color-slate-500);
   --color-ink-muted-strong: var(--color-slate-600);
   --color-ink-disabled: var(--color-slate-400);
+  --color-split-action-refused-ink: var(--color-slate-400);
   --color-status-pill-ink: var(--color-slate-800);
   --color-line: var(--color-slate-200);
   --color-line-strong: var(--color-slate-300);
@@ -100,6 +109,9 @@
   --color-badge-info: var(--color-sky-100);
   --color-badge-info-ink: var(--color-sky-800);
   --color-badge-info-raised: var(--color-sky-100);
+  --color-badge-info-hover: var(--color-sky-200);
+  --color-badge-info-outline: var(--color-sky-300);
+  --color-badge-info-edge: var(--color-sky-200);
   --color-danger: var(--color-rose-700);
   --color-danger-hover: var(--color-rose-900);
   --color-danger-hover-line: var(--color-rose-300);
@@ -108,6 +120,7 @@
   --color-badge-danger: var(--color-rose-100);
   --color-badge-danger-ink: var(--color-rose-800);
   --color-badge-danger-raised: var(--color-rose-100);
+  --color-badge-danger-hover: var(--color-rose-200);
   --color-diff-removed-ink: var(--color-rose-950);
   --color-dot-danger: var(--color-rose-500);
   --color-code-error: var(--color-white);
@@ -130,8 +143,6 @@
   --color-diff-added: var(--color-emerald-100);
   --color-diff-added-ink: var(--color-emerald-950);
   --color-dot-success: var(--color-emerald-500);
-  --color-chart-empty: var(--color-slate-300);
-  --color-chart-target: var(--color-slate-500);
 
   /* The roles that are the same in both schemes: the text on an accent, the primary button, the
      quote and reference rules, the backdrop, the navigation rail and the status scale. */
@@ -153,6 +164,9 @@
   --color-rail-danger: var(--color-rose-300);
   --color-rail-badge: var(--color-sky-500);
   --color-rail-needs-you: var(--color-amber-500);
+  --color-selection-bar: var(--color-neutral-900);
+  --color-selection-bar-ink: var(--color-neutral-100);
+  --color-selection-bar-key-ink: var(--color-neutral-300);
   --color-status-triage: var(--color-sky-100);
   --color-status-icebox: var(--color-sky-200);
   --color-status-backlog: var(--color-sky-300);
@@ -164,12 +178,13 @@
   --color-status-done: var(--color-sky-950);
   --color-status-ink: var(--color-sky-950);
 
-  /* The translucent shadows and the details scrim, the same in both schemes. */
   --color-header-shadow: rgb(28 25 23 / 0.06); /* page-ink at 6% alpha */
   --color-composer-shadow: rgb(28 25 23 / 0.07); /* page-ink at 7% alpha */
   --color-margin-shadow: rgb(28 25 23 / 0.14); /* page-ink at 14% alpha */
   --color-menu-shadow: rgb(28 25 23 / 0.18); /* page-ink at 18% alpha */
   --color-details-scrim: rgb(28 25 23 / 0.25); /* page-ink at 25% alpha */
+  --color-split-button-rule: rgb(255 255 255 / 0.35); /* pure-white at 35% alpha */
+  --color-selection-bar-tint: rgb(255 255 255 / 0.12); /* pure-white at 12% alpha */
   --color-contents-shadow: rgb(0 0 0 / 0.2); /* pure-black at 20% alpha */
   --color-sheet-shadow: rgb(15 23 42 / 0.08); /* slate-900-v3 at 8% alpha */
 
@@ -260,6 +275,7 @@
     --color-ink-muted: var(--color-slate-400);
     --color-ink-muted-strong: var(--color-slate-400);
     --color-ink-disabled: var(--color-slate-600);
+    --color-split-action-refused-ink: var(--color-slate-500);
     --color-status-pill-ink: var(--color-slate-200);
     --color-line: var(--color-slate-800);
     --color-line-strong: var(--color-slate-700);
@@ -278,6 +294,9 @@
     --color-badge-info: var(--color-sky-950);
     --color-badge-info-ink: var(--color-sky-300);
     --color-badge-info-raised: var(--color-sky-900);
+    --color-badge-info-hover: var(--color-sky-900);
+    --color-badge-info-outline: var(--color-sky-800);
+    --color-badge-info-edge: var(--color-sky-800);
     --color-danger: var(--color-rose-400);
     --color-danger-hover: var(--color-rose-300);
     --color-danger-hover-line: var(--color-rose-800);
@@ -287,6 +306,7 @@
     --color-badge-danger: var(--color-rose-950);
     --color-badge-danger-ink: var(--color-rose-300);
     --color-badge-danger-raised: var(--color-rose-900);
+    --color-badge-danger-hover: var(--color-rose-900);
     --color-diff-removed-ink: var(--color-rose-100);
     --color-dot-danger: var(--color-rose-400);
     --color-code-error: var(--color-rose-950);
@@ -310,8 +330,6 @@
     --color-diff-added-ink: var(--color-emerald-100);
     --color-status-connected: var(--color-emerald-950);
     --color-dot-success: var(--color-emerald-400);
-    --color-chart-empty: var(--color-slate-600);
-    --color-chart-target: var(--color-slate-300);
 
     --color-chart-axis: #334155; /* slate-700-v3 */
     --color-chart-label: #94a3b8; /* slate-400-v3 */
@@ -600,15 +618,19 @@ a {
   }
 }
 
-/* The new issue page's one stack. `[data-issue-page]` is the attribute that page's outermost
-   element carries, so the rule matches only while the page is in the document, and the whole
-   document then draws in the stack: the selector is on `html` and not on that element, because a
-   menu or a dialog attached to `body` is outside it, and so that the shell's words beside the
-   page share its typeface. It sets `--font-sans` too, which Tailwind's `font-sans` reads. Its
-   specificity, (0,1,1), outranks the (0,1,0) of the root's rule above. No other page matches,
-   so none names `Dispatch Inter` and none requests its file: the root's font and the
-   `font-sans` Tailwind ships stay what they are there. */
-html:has([data-issue-page]) {
+/* The new issue page's one stack. `[data-issue-page-drawn]` is the attribute the document element
+   carries while that page is drawn (`features/issue-page/issue-page-drawn.ts`, set in the commit
+   that draws the page and taken away in the one that removes it), so the rule matches only while
+   the page is in the document, and the whole document then draws in the stack: the selector is on
+   `html` and not on the page's own element, because a menu or a dialog attached to `body` is
+   outside it, and so that the shell's words beside the page share its typeface. It sets
+   `--font-sans` too, which Tailwind's `font-sans` reads. Its specificity, (0,1,1), outranks the
+   (0,1,0) of the root's rule above. No other page matches, so none names `Dispatch Inter` and none
+   requests its file: the root's font and the `font-sans` Tailwind ships stay what they are there.
+   It is an attribute rather than a `:has([data-issue-page])` search from `html`: under one, each
+   change under the document, a keystroke in a writing box among them, has the browser search the
+   whole document for the page's element again. */
+html[data-issue-page-drawn] {
   --font-sans:
     "Dispatch Inter", "Inter fallback", "Inter fallback DejaVu", ui-sans-serif, system-ui,
     sans-serif;
@@ -624,7 +646,7 @@ html:has([data-issue-page]) {
    page that draws no header too. At 760 px and below, on a page with a header, both name the
    same row, so the padding is the larger of the two rather than their sum: at every width, it is
    the height of what stays. */
-html:has([data-issue-page]) {
+html[data-issue-page-drawn] {
   scroll-padding-top: max(var(--issue-identity-height, 0px), var(--issue-view-row-height, 0px));
 }
 
@@ -711,7 +733,7 @@ html:has([data-issue-page]) {
      the screen. The new issue page has no such sheet: its panel is Details, which opens over the
      page (R14), so nothing covers the foot there, and a landing centred on
      a passage is centred on the screen rather than 80 px above it. */
-  html:has([data-issue-page]) {
+  html[data-issue-page-drawn] {
     scroll-padding-bottom: 0;
   }
 }
@@ -972,7 +994,7 @@ html:has([data-issue-page]) {
    `inline-flex`, in no layer, would outrank: a kind's chip is hidden at 760 px and below until
    the box holds the caret (`pageComposer.chip`). A menu or a dialog the box opens, and the
    reference picker's list, keep the floor, as every box's do. */
-html:has([data-issue-page])
+html[data-issue-page-drawn]
   [data-issue-composer]
   button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *) {
   min-width: 24px;
@@ -980,13 +1002,13 @@ html:has([data-issue-page])
 }
 
 @media (width < 80rem) and (any-pointer: coarse) {
-  html:has([data-issue-page])
+  html[data-issue-page-drawn]
     [data-issue-composer]
     button:not([role="menu"] *):not([role="dialog"] *):not([role="listbox"] *) {
     display: revert-layer;
   }
 
-  html:has([data-issue-page]) [data-issue-composer] textarea:not([role="dialog"] *) {
+  html[data-issue-page-drawn] [data-issue-composer] textarea:not([role="dialog"] *) {
     min-width: revert-layer;
     min-height: revert-layer;
   }
@@ -1039,23 +1061,55 @@ html:has([data-issue-page])
   background-color: var(--color-editor-table-head-bg);
 }
 
-/* The paragraph sets the column's minimum width, up to the editor's 24em reference cap.
-   Break long words inside that box, not while the browser is choosing column widths. */
+/* A column is never narrower than the widest one-line width of its cells, up to 24em, and is as
+   wide as that one line where the frame has room: automatic table layout gives a table's room
+   above its columns' narrowest widths to each column by how far its one-line width is above its
+   narrowest, so a column whose words fit on one line keeps that width, and only a column whose
+   words wrap grows past 24em. CSS has no width that is "the one-line width, up to 24em" and
+   leaves the column free to grow past it, so each cell's one-line width is read off the page
+   (`@legion/proof-editor`'s `cell-line-widths.ts`): on a body's cell as `--proof-cell-line`,
+   which its paragraph inherits, and in the editor as the `width` attribute of the `<svg>` in the
+   hidden box at the end of each cell, since nothing in the editor's DOM carries a style
+   attribute. A long word breaks inside its column rather than widen it. */
 :is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td) > p {
   margin: 0;
-  width: max-content;
-  min-width: 1em;
-  max-width: 24em;
+  min-width: max(1em, min(var(--proof-cell-line, 0px), 24em));
   overflow-wrap: anywhere;
 }
 
-/* A short paragraph still follows the column's alignment when another cell makes it wider. */
-:is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td)[data-proof-text-align="center"] > p {
-  margin-inline: auto;
+/* The hidden box at the end of a cell that a cell's copies are read in: no height, out of sight
+   and out of reach of a press or a selection, and the containing block of each copy, so no copy
+   widens a scroll box while it is read. */
+:is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td) > .proof-cell-line {
+  display: block;
+  position: relative;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+  user-select: none;
 }
 
-:is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td)[data-proof-text-align="right"] > p {
-  margin-left: auto;
+/* The editor's one-line width: its box is as wide as this `<svg>` while the table is sized, up to
+   24em. */
+:is(.dispatch-doc .milkdown, .dispatch-markdown) :is(th, td) > .proof-cell-line > svg {
+  display: block;
+  height: 0;
+  max-width: 24em;
+}
+
+/* A copy of a cell's block while it is read: its words on one line, whatever the cell's width. */
+:is(.dispatch-doc .milkdown, .dispatch-markdown)
+  :is(th, td)
+  > .proof-cell-line
+  > .proof-cell-line-copy {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: max-content;
+  min-width: 0;
+  max-width: none;
+  margin: 0;
 }
 
 /* The library mounts the editor with Tailwind Typography's `prose`, whose 65ch cap left the
@@ -1071,6 +1125,64 @@ html:has([data-issue-page])
    description cannot lower it; this rule (0,4,0) outranks the one above (0,3,0). */
 .dispatch-doc.dispatch-description .milkdown .editor {
   min-height: 6rem;
+}
+
+/* A level of a document nested deeper than its column leaves room for stops indenting
+   (`nesting-room.css` in `@legion/proof-editor`, which gates the library's own list and quote
+   indents). The room is twenty zeros of the widest font a text block inside the level is drawn
+   in, the blocks of the levels it holds included, which the library's `nesting-room.ts` gives the
+   level as `--proof-nesting-room` where it is not twenty characters of the level's own font
+   (`20ch`). In a document a list item also takes Tailwind Typography's own indent (`prose`'s
+   `ul > li` and `ol > li`, `padding-inline-start: 0.375em`), so its text starts 1.875em past the
+   content of the level that holds it: the list's 1.5em (`.milkdown ul, .milkdown ol` in the
+   library's `lib.css`) and the item's 0.375em. This gate counts the item's indent too, and takes
+   it away with the list's where the item's text would have less than that room, so such an item
+   starts its text where the level that holds it starts its text. The item's percentages are of
+   its list's content box, whose width the gate does not change. Where the item has the room, both
+   values are the ones the item had without this rule. (0,3,2) outranks the library's gate
+   (0,2,2). */
+.dispatch-doc .milkdown .editor :is(ul, ol) > li:not(:where(.not-prose, .not-prose *)) {
+  margin-left: clamp(-1.5em, calc((100% - 0.375em - var(--proof-nesting-room, 20ch)) * 1000), 0px);
+  padding-left: clamp(
+    0px,
+    calc((100% - 0.375em - var(--proof-nesting-room, 20ch)) * 1000),
+    0.375em
+  );
+}
+
+/* A decision block's frame takes its content in by its borders and padding (`border border-l-4
+   px-4`, `askBlockShell` in `features/doc/typed-block-drawing.ts`): 4px and 1rem at its left,
+   1rem and 1px at its right. Where the box that holds the frame leaves less than those and the
+   room of its text (`--proof-nesting-room`, as above), the frame steps back over its left border
+   and padding as the library's quote does, so its content starts where the content of the level
+   that holds it starts, and its accent lies over that level's own indent. It also gives up its
+   right padding and lets its 1px right border stand past the holder's edge, so its content takes
+   the holder's whole width, which the levels above leave at that room or more. The percentages
+   are of the holder's content box. The rule is unlayered, so it outranks the frame's utilities. */
+.dispatch-doc .milkdown .editor .proof-typed-block-ask:not(:where(.not-prose, .not-prose *)) {
+  margin-left: clamp(
+    calc(-4px - 1rem),
+    calc((100% - 5px - 2rem - var(--proof-nesting-room, 20ch)) * 1000),
+    0px
+  );
+  margin-right: clamp(
+    -1px,
+    calc((100% - 5px - 2rem - var(--proof-nesting-room, 20ch)) * 1000),
+    0px
+  );
+  padding-right: clamp(
+    0px,
+    calc(1rem + (100% - 5px - 2rem - var(--proof-nesting-room, 20ch)) * 1000),
+    1rem
+  );
+}
+
+/* A link preview (`@legion/proof-editor`'s link-previews.ts, a GitHub line link's snippet) is a
+   widget the editor places just after its paragraph, outside it, so a paragraph hidden through the
+   standard `hidden` attribute, an outline fold's `hidden="until-found"` among them, hides its
+   preview too, and the preview shows again once the paragraph does. */
+.milkdown [hidden] + [data-link-preview] {
+  display: none;
 }
 
 /* A document's own headings are content, not the page's identity. `@legion/proof-editor` sizes
@@ -1172,13 +1284,22 @@ html:has([data-issue-page])
   margin-bottom: 0.5rem;
 }
 
+:is(.dispatch-doc, .dispatch-markdown)
+  [data-proof-block-summary]:has(> [data-proof-block-attributes]) {
+  min-height: 17px;
+}
+
+/* The block's type, in sentence case at the scale's smallest size: `typed-block-drawing.ts`
+   writes the type's name in lower case with `_` as a space, so its first letter alone is raised. */
 :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-name] {
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 600;
   line-height: 1rem;
-  letter-spacing: 0.025em;
-  text-transform: uppercase;
   color: var(--color-block-meta-ink);
+}
+
+:is(.dispatch-doc, .dispatch-markdown) [data-proof-block-name]::first-letter {
+  text-transform: uppercase;
 }
 
 :is(.dispatch-doc, .dispatch-markdown) [data-proof-block-badge] {
@@ -1269,8 +1390,9 @@ html:has([data-issue-page])
    this build's schema is out of date for. The box's `:has()` is cheap: its subject is the one
    editor box the page draws, not `html`, so a change of what it matches recalculates the style of
    that box and what it holds alone, where an `html:has()` ancestor recalculated the whole
-   document's; and what it looks for, one class and one attribute of the article, changes only as
-   the issue closes or the document's admission does. */
+   document's; what it looks for, one class and one attribute of the article, changes only as the
+   issue closes or the document's admission does; and `:has(:focus)` matches only while a
+   descendant (the editor) holds the focus, not when the box itself takes it via `tabIndex={-1}`. */
 @media (hover: hover) {
   [data-issue-page] [data-node-row][data-editable]:hover,
   [data-issue-page] .dispatch-edit-cue:has(.dispatch-doc[data-read-only="false"]):hover {
@@ -1283,7 +1405,7 @@ html:has([data-issue-page])
   }
 }
 
-[data-issue-page] .dispatch-edit-cue:has(.dispatch-doc[data-read-only="false"]):focus-within {
+[data-issue-page] .dispatch-edit-cue:has(.dispatch-doc[data-read-only="false"]):has(:focus) {
   outline: 1px solid var(--color-page-ink);
   outline-offset: -1px;
 }
@@ -1383,6 +1505,13 @@ html:has([data-issue-page])
   display: block;
 }
 
+/* A rewritten decision whose card shows the agent's original wording (`AskBody`, the badge or
+   `w`): the card draws that wording in place of the document's text, so the content hole hides
+   while the card marks the frame `data-ask-original`. The document still holds the rewrite. */
+.proof-typed-block-ask[data-ask-original] > [data-proof-block-content] {
+  display: none;
+}
+
 /* A malformed decision shows its source list, the only place its options show. A blank item in
    that list (`-` alone: an empty item, an empty paragraph, or the editor's trailing break) is no
    option, so it shows no bullet where nothing is edited: in a body (`.dispatch-markdown`, a reply
@@ -1414,9 +1543,15 @@ html:has([data-issue-page])
    `features/margin/MarginSheet.tsx`). The sheet is a modal dialog, so it is no element of the
    foot's layers (`hooks/useFootInset.ts`) and publishes its own height for this one reader.
    `!important` beats the inline `top` and `left` the library writes beside a selection; the
-   docked styling is the library's own, for the bar that is already docked. */
+   docked styling is the library's own, for the bar that is already docked.
+
+   The sheet says it is expanded on the document element (`data-margin-sheet-expanded`,
+   `MarginSheet.tsx`), and the rule takes no `:has()` search for it: under
+   `body:has([data-testid="margin-sheet"][data-expanded="true"])` every element the page adds
+   would have the browser search the whole document for the sheet again, below 80rem, which on
+   the largest issue's Conversation would cost seconds of style recalculation. */
 @media (width < 80rem) {
-  body:has([data-testid="margin-sheet"][data-expanded="true"]) .dispatch-action-bar {
+  html[data-margin-sheet-expanded] .dispatch-action-bar {
     /* biome-ignore lint/complexity/noImportantStyles: the library writes `top` inline beside a selection, and only this beats it. */
     top: auto !important;
     bottom: calc(var(--margin-sheet-height, 0px) + 12px);
@@ -1432,8 +1567,7 @@ html:has([data-issue-page])
    element, so the rule matches each element inside `.dispatch-doc` itself. It is scoped under
    `.dispatch-doc` rather than written bare (`::highlight(...)`, which is `*::highlight(...)`), so
    no element outside `.dispatch-doc` matches a universal selector and recalculates its style for
-   it under `html:has([data-issue-page])` (`e2e/issue-page-d.e2e.ts`, "adding one row to a page
-   of many rows"). */
+   it (`e2e/issue-page-d.e2e.ts`, "adding one row to a page of many rows"). */
 .dispatch-doc ::highlight(dispatch-search) {
   background-color: var(--color-search-highlight);
   color: var(--color-root-ink);
@@ -1598,8 +1732,8 @@ html:has([data-issue-page])
 
 /* A `MarkdownPreview` sits inside a control (a link, a search option, a card's toggle), so its
    links are inert spans (`data-markdown-link`) rather than nested `<a>`s; they keep Typography's
-   own `a` look so a reference still reads as one. */
-.dispatch-markdown [data-markdown-link] {
+   own `a` look unless the surrounding control is the only action. */
+.dispatch-markdown [data-markdown-link]:not([data-link-look="text"]) {
   color: var(--tw-prose-links);
   font-weight: 500;
   text-decoration: underline;

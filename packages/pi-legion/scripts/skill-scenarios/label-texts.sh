@@ -1,36 +1,4 @@
 #!/usr/bin/env bash
-# label-texts.sh: the one entry the skill-scenario rig calls for a label's own texts. Every Legion
-# text an agent of the rig gets comes from the label's own code, built in the label's own tree:
-# three tests of the label's daemon module, each of which reads a request and writes an answer.
-# This script lives in the label's checkout and runs that checkout's tests. Its request and answer
-# files are the shapes of scored-runs-contracts.ts (C2).
-#
-#   label-texts.sh build
-#       Compiles the three test binaries with `go test -c`, once for each state of the label's tree
-#       (its commit, and the digest of its changes when it has any), into
-#       $RIG_TEXTS_BIN/<commit>[-<digest>]/, then runs each test's own case, with no request.
-#       It prints the three `--- PASS:` lines.
-#   label-texts.sh world <request> <answer>        runs TestRigWorld      (internal/workflow)
-#   label-texts.sh launch <request> <answer>       runs TestRigLaunch     (internal/daemon)
-#   label-texts.sh plan-check <request> <answer>   runs TestRigPlanCheck  (internal/api)
-#       Each runs the built binary of its test with -test.run '^<test>$' and -test.v, with the
-#       request's and the answer's absolute paths in RIG_TEXTS_REQUEST and RIG_TEXTS_ANSWER. A test
-#       binary exits 0 when -test.run selects no test, so the run passes only with the test's own
-#       `--- PASS: <test>` line and an answer file the run wrote. Each test refuses a request field
-#       it does not handle, naming the field.
-#
-# RIG_TEXTS_BIN, which every verb needs, is the directory the binaries are built in: an absolute
-# path outside the label's checkout, so that the build leaves the checkout as it was (git lists
-# nothing new, and jj snapshots nothing). The rig gives each checkout a directory of its own under
-# its work directory (rig.sh load_label), as it builds every other output there, so the labels of
-# one checkout share its builds.
-#
-# Exit codes:
-#   0  the verb did what it says.
-#   1  a run failed: the compile, a test that failed, a binary that printed no `--- PASS: <test>`
-#      line, a run that wrote no answer file, or a binary that build has not made.
-#   2  a usage error, a label that lacks one of the three test files (each is named), or a
-#      RIG_TEXTS_BIN that is unset, not absolute, or inside the label's checkout.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -38,18 +6,18 @@ label=$(cd "$here/../../../.." && pwd)
 daemon="$label/packages/daemon"
 
 usage() {
-  echo "usage: label-texts.sh build | world|launch|plan-check <request> <answer>" >&2
+  echo "usage: label-texts.sh build [--compile] | world|launch|plan-check <request> <answer> | key <checkout> | daemon <request> <ready> <status> <record>" >&2
   exit 2
 }
 
-# Each test of the label: its package under packages/daemon/internal, its file and its name.
 tests=(
   "workflow rig_world_test.go TestRigWorld"
   "daemon rig_launch_test.go TestRigLaunch"
   "api rig_plan_test.go TestRigPlanCheck"
+  "daemon rig_daemon_test.go TestRigDaemon"
+  "daemon rig_daemon_live_test.go TestRigDaemonLive"
 )
 
-# require_tests exits 2 naming each test file the label lacks.
 require_tests() {
   local entry pkg file name missing=0
   for entry in "${tests[@]}"; do
@@ -62,8 +30,6 @@ require_tests() {
   [ "$missing" -eq 0 ] || exit 2
 }
 
-# require_bin sets bin_root to RIG_TEXTS_BIN, and exits 2 unless it names an absolute path outside
-# the label's checkout.
 require_bin() {
   local given=${RIG_TEXTS_BIN:-} real top
   if [ -z "$given" ]; then
@@ -88,56 +54,90 @@ require_bin() {
   bin_root=$real
 }
 
-# tree_key prints the state of the label's tree that its binaries are built from: its commit, and
-# when the tree has changes (a control's label tree has), a digest of them, untracked files
-# included.
 tree_key() {
-  local commit changes
+  local commit changes digest
   if ! commit=$(git -C "$label" rev-parse --verify -q HEAD); then
     echo "label-texts: $label is not a git checkout with a commit" >&2
     exit 1
   fi
-  changes=$(git -C "$label" status --porcelain --untracked-files=all)
+  if ! changes=$(git -C "$label" status --porcelain --untracked-files=all); then
+    echo "label-texts: git status of $label failed, so its tree has no key" >&2
+    exit 1
+  fi
   if [ -z "$changes" ]; then
     echo "$commit"
     return
   fi
-  local digest
-  digest=$(
-    cd "$label"
-    git diff HEAD --binary
-    git ls-files -z --others --exclude-standard | xargs -0 -r sha256sum --
-  )
-  digest=$(printf '%s' "$digest" | sha256sum)
+  if ! digest=$(
+    cd "$label" || exit 1
+    git diff HEAD --binary || exit 1
+    git ls-files -z --others --exclude-standard | xargs -0 -r sha256sum -- || exit 1
+  ) || ! digest=$(printf '%s' "$digest" | sha256sum); then
+    echo "label-texts: the digest of $label's changes failed, so its tree has no key" >&2
+    exit 1
+  fi
   echo "$commit-${digest:0:12}"
 }
 
-# run_test <package> <test> [<request> <answer>] runs one built binary in its package's directory,
-# as go test runs a test binary, and exits 1 unless the test ran and passed.
-run_test() {
-  local pkg=$1 name=$2 request=${3:-} answer=${4:-}
-  local binary="$out/$pkg.test" output status=0
+use_prebuilt() {
+  [ -n "${RIG_TEXTS_PREBUILT_CHECKOUT:-}" ] &&
+    [ -n "${RIG_TEXTS_PREBUILT_DIR:-}" ] &&
+    [ -n "${RIG_TEXTS_PREBUILT_KEY:-}" ] &&
+    [ "$key" = "$RIG_TEXTS_PREBUILT_KEY" ] &&
+    [ "$(cd "$label" && pwd -P)" = "$(cd "$RIG_TEXTS_PREBUILT_CHECKOUT" && pwd -P)" ]
+}
+
+require_binary() {
+  local binary="$out/$1.test"
+  if use_prebuilt; then binary="$RIG_TEXTS_PREBUILT_DIR/$1.test"; fi
   if [ ! -x "$binary" ]; then
     echo "label-texts: there is no $binary for this label's tree: run label-texts.sh build first" >&2
     exit 1
   fi
+  echo "$binary"
+}
+
+require_pass() {
+  local name=$1 binary=$2
+  if ! grep -qE "^--- PASS: $name \("; then
+    echo "label-texts: $binary printed no '--- PASS: $name' line, so it ran no $name" >&2
+    exit 1
+  fi
+}
+
+test_binary_env() {
+  local name
+  test_env=(env)
+  for name in $(compgen -e); do
+    case $name in
+      TEST_TIMEOUT | TEST_SRCDIR | TEST_WORKSPACE | TEST_TARGET | TESTBRIDGE_*) test_env+=(-u "$name") ;;
+    esac
+  done
+  for name; do test_env+=(-u "$name"); done
+  test_env+=(GO_TEST_WRAP=0)
+}
+
+run_test() {
+  local pkg=$1 name=$2 request=${3:-} answer=${4:-}
+  local binary output status=0
+  local -a test_env
+  binary=$(require_binary "$pkg")
   if [ -n "$request" ]; then
     rm -f -- "$answer"
+    test_binary_env
     output=$(cd "$daemon/internal/$pkg" &&
-      RIG_TEXTS_REQUEST=$request RIG_TEXTS_ANSWER=$answer "$binary" -test.run "^$name\$" -test.v 2>&1) || status=$?
+      "${test_env[@]}" RIG_TEXTS_REQUEST=$request RIG_TEXTS_ANSWER=$answer "$binary" -test.run "^$name\$" -test.v 2>&1) || status=$?
   else
+    test_binary_env RIG_TEXTS_REQUEST RIG_TEXTS_ANSWER
     output=$(cd "$daemon/internal/$pkg" &&
-      env -u RIG_TEXTS_REQUEST -u RIG_TEXTS_ANSWER "$binary" -test.run "^$name\$" -test.v 2>&1) || status=$?
+      "${test_env[@]}" "$binary" -test.run "^$name\$" -test.v 2>&1) || status=$?
   fi
   printf '%s\n' "$output" >&2
   if [ "$status" -ne 0 ]; then
     echo "label-texts: $name failed: $binary exited $status" >&2
     exit 1
   fi
-  if ! grep -qE "^--- PASS: $name \(" <<<"$output"; then
-    echo "label-texts: $binary printed no '--- PASS: $name' line, so it ran no $name" >&2
-    exit 1
-  fi
+  require_pass "$name" "$binary" <<<"$output"
   if [ -n "$answer" ] && [ ! -s "$answer" ]; then
     echo "label-texts: $name passed and wrote no answer file $answer" >&2
     exit 1
@@ -145,22 +145,92 @@ run_test() {
   grep -E "^--- PASS: $name \(" <<<"$output"
 }
 
-# compile <dir> compiles the three test binaries into <dir>, in the label's daemon module. The go
-# command stands alone on its line because the label-texts.sh row of .github/ci-gates/pi-legion.py
-# names it. CI's filter check fails that row when the script no longer holds its text; when the
-# line holding it holds more than the text alone, or continues, the check reads every Go file of
-# the repository for the row (ci_filter_coverage.py, check_table). It reads no go command a script
-# runs that no row names.
+run_daemon() {
+  local request=$1 ready=$2 status_file=$3 record=$4
+  local binary entry name server log stream tee_pid pid status=0
+  binary=$(require_binary daemon)
+  for entry in "RIG_TEXTS_NATS_URL NATS" "RIG_TEXTS_POSTGRES_URL Postgres"; do
+    read -r name server <<<"$entry"
+    if [ -z "${!name:-}" ]; then
+      echo "label-texts: $name is unset: the daemon verb takes the run's $server URL there, and the request names none" >&2
+      exit 2
+    fi
+  done
+  rm -f -- "$ready" "$status_file" "$record"
+  log=$(mktemp "$(dirname -- "$status_file")/.daemon-output.XXXXXXXX")
+  trap 'rm -f -- "$log"' EXIT
+  exec {stream}> >(trap '' TERM INT; exec tee "$log" >&2)
+  tee_pid=$!
+  local -a test_env
+  test_binary_env
+  (exec {stream}>&-
+    cd "$daemon/internal/daemon" &&
+    exec "${test_env[@]}" RIG_TEXTS_REQUEST=$request RIG_TEXTS_READY=$ready RIG_TEXTS_STATUS=$status_file \
+      RIG_TEXTS_RECORD=$record LEGION_TEST_PG_DSN=$RIG_TEXTS_POSTGRES_URL "$binary" -test.run '^TestRigDaemonLive$' -test.v) >&"$stream" 2>&1 &
+  pid=$!
+  exec {stream}>&-
+  trap 'kill -TERM "$pid" 2>/dev/null || true' TERM INT
+  while kill -0 "$pid" 2>/dev/null; do
+    wait "$pid" || true
+  done
+  wait "$pid" || status=$?
+  trap - TERM INT
+  wait "$tee_pid" || true
+  if [ "$status" -ne 0 ]; then
+    echo "label-texts: TestRigDaemonLive failed: $binary exited $status" >&2
+    exit 1
+  fi
+  require_pass TestRigDaemonLive "$binary" <"$log"
+  local kind file
+  for kind in ready status record; do
+    case $kind in
+      ready) file=$ready ;;
+      status) file=$status_file ;;
+      record) file=$record ;;
+    esac
+    if [ ! -s "$file" ]; then
+      echo "label-texts: TestRigDaemonLive passed and wrote no $kind file $file" >&2
+      exit 1
+    fi
+  done
+  grep -E "^--- PASS: TestRigDaemonLive \(" "$log" || status=$?
+  rm -f -- "$log"
+  trap - EXIT
+  return "$status"
+}
+
 compile() {
   local bin=$1
   cd "$daemon" || return 1
-  go test -c -o "$bin/" ./internal/workflow ./internal/daemon ./internal/api
+  go test -c -tags e2e -o "$bin/" ./internal/workflow ./internal/daemon ./internal/api
 }
 
 build() {
+  local key
+  key=$(tree_key) || exit 1
+  local only_compile=$1
   mkdir -p "$bin_root"
-  out="$bin_root/$(tree_key)"
-  if [ ! -f "$out/built" ]; then
+  out="$bin_root/$key"
+  if [ "${RIG_TEXTS_REQUIRE_PREBUILT:-}" = 1 ]; then
+    [ -n "${RIG_TEXTS_PREBUILT_CHECKOUT:-}" ] || {
+      echo "label-texts: RIG_TEXTS_PREBUILT_CHECKOUT is missing" >&2
+      exit 1
+    }
+    if [ "$(cd "$label" && pwd -P)" = "$(cd "$RIG_TEXTS_PREBUILT_CHECKOUT" && pwd -P)" ]; then
+      [ "$key" = "${RIG_TEXTS_PREBUILT_KEY:-}" ] || {
+        echo "label-texts: current tree differs from RIG_TEXTS_PREBUILT_KEY" >&2
+        exit 1
+      }
+      [ -n "${RIG_TEXTS_PREBUILT_DIR:-}" ] || {
+        echo "label-texts: RIG_TEXTS_PREBUILT_DIR is missing for the current tree" >&2
+        exit 1
+      }
+    fi
+  fi
+  if use_prebuilt; then
+    local pkg
+    for pkg in workflow daemon api; do require_binary "$pkg" >/dev/null; done
+  elif [ ! -f "$out/built" ]; then
     local bin
     bin=$(mktemp -d "$bin_root/build.XXXXXX")
     if ! (compile "$bin"); then
@@ -169,14 +239,28 @@ build() {
       exit 1
     fi
     touch "$bin/built"
-    # Two builds of one tree at one time: the first to finish keeps its directory.
     mv -T -- "$bin" "$out" 2>/dev/null || rm -rf -- "$bin"
   fi
+  [ "$only_compile" = no ] || return 0
   local entry pkg name
   for entry in "${tests[@]}"; do
     read -r pkg _ name <<<"$entry"
-    run_test "$pkg" "$name"
+    [ "$name" = TestRigDaemonLive ] || [ "$name" = TestRigDaemon ] || run_test "$pkg" "$name"
   done
+}
+
+require_request() {
+  if [ ! -f "$1" ]; then
+    echo "label-texts: no request file $1" >&2
+    exit 2
+  fi
+}
+
+existing_parent() {
+  if [ ! -d "$(dirname -- "$1")" ]; then
+    echo "label-texts: no directory for the $2 file $1" >&2
+    exit 2
+  fi
 }
 
 [ "$#" -ge 1 ] || usage
@@ -184,31 +268,51 @@ verb=$1
 shift
 case $verb in
   build)
-    [ "$#" -eq 0 ] || usage
+    case "$#:${1:-}" in
+      0:) only_compile=no ;;
+      1:--compile) only_compile=yes ;;
+      *) usage ;;
+    esac
     require_tests
     require_bin
-    build
+    build "$only_compile"
     ;;
   world | launch | plan-check)
     [ "$#" -eq 2 ] || usage
     require_tests
     require_bin
-    if [ ! -f "$1" ]; then
-      echo "label-texts: no request file $1" >&2
-      exit 2
-    fi
-    if [ ! -d "$(dirname -- "$2")" ]; then
-      echo "label-texts: no directory for the answer file $2" >&2
-      exit 2
-    fi
+    require_request "$1"
+    existing_parent "$2" answer
     request=$(realpath -- "$1")
     answer=$(realpath -m -- "$2")
-    out="$bin_root/$(tree_key)"
+    key=$(tree_key) || exit 1
+    out="$bin_root/$key"
     case $verb in
       world) run_test workflow TestRigWorld "$request" "$answer" ;;
       launch) run_test daemon TestRigLaunch "$request" "$answer" ;;
       plan-check) run_test api TestRigPlanCheck "$request" "$answer" ;;
     esac
+    ;;
+  key)
+    [ "$#" -eq 1 ] || usage
+    if [ ! -d "$1" ]; then
+      echo "label-texts: no checkout $1" >&2
+      exit 2
+    fi
+    label=$(cd -- "$1" && pwd)
+    tree_key
+    ;;
+  daemon)
+    [ "$#" -eq 4 ] || usage
+    require_tests
+    require_bin
+    require_request "$1"
+    existing_parent "$2" ready
+    existing_parent "$3" status
+    existing_parent "$4" record
+    key=$(tree_key) || exit 1
+    out="$bin_root/$key"
+    run_daemon "$(realpath -- "$1")" "$(realpath -m -- "$2")" "$(realpath -m -- "$3")" "$(realpath -m -- "$4")"
     ;;
   *) usage ;;
 esac

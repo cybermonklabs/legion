@@ -19,11 +19,12 @@
     "DeliveryLiveItemChanges",
     "DeliveryLiveDelta",
     "LiveEventsStart",
-    "LiveEventFrame",
     "LiveEnded",
     "LiveError",
     "LiveHeartbeat"
   ],
+  "patches": ["diffs/replay.diff"],
+  "patches_base": "6ca8f1c4c98f4547a9dddac43fe78d7b6ea19865",
   "aliases": true,
   "reads": ["packages/envoy/internal/dispatch/api"],
   "writes": ["packages/envoy/internal/dispatch/api", "packages/envoy/dispatchwire/live"]

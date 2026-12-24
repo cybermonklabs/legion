@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// TestACreatedDocumentsEventNamesItAndCausesItsNodeAndBlocks checks R1 of dispatch://INFRA-6225:
-// a project document's creation event records its first version and causes its graph writes.
-// A seed that needs no settlement leaves none pending.
 func TestACreatedDocumentsEventNamesItAndCausesItsNodeAndBlocks(t *testing.T) {
 	t.Parallel()
 	f := newCreatedDocuments(t)
@@ -38,8 +35,6 @@ func TestACreatedDocumentsEventNamesItAndCausesItsNodeAndBlocks(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		// A project's own document owns its event. Queue the append after the
-		// artifact insert so the append can read that owner.
 		if err := ledgerFrom(ctx).Queue(func(b *store.WriteBatch) error {
 			return f.service.events.QueueAppend(b, model.Event{
 				ArtifactID: &artifact.ID, Type: "artifact.created", Actor: row.CreatedBy,
@@ -69,7 +64,7 @@ func TestACreatedDocumentsEventNamesItAndCausesItsNodeAndBlocks(t *testing.T) {
 		t.Errorf("event %d names document %q version %d, want %q version 1", eventID, namedID, namedVersion, artifact.ID)
 	}
 
-	node, found, err := graphstore.ReadNode(ctx, pool, graphstore.KindArtifact, artifact.RefKey)
+	node, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, pool, graphstore.KindArtifact, artifact.RefKey)
 	if err != nil {
 		t.Fatalf("read the document's node: %v", err)
 	}

@@ -1,9 +1,7 @@
-// Package refuse is how legion-carry stops: a refusal before anything is written, a failure after
-// writing began, and the one printer of both, so every package returns the same error types and
-// the command prints them in one format.
 package refuse
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -13,11 +11,8 @@ import (
 	"unicode/utf8"
 )
 
-// Path returns path as an ASCII-only Go string literal for diagnostics. It is never for a Git or
-// Jujutsu argument: callers keep the original path there.
 func Path(path string) string { return strconv.QuoteToASCII(path) }
 
-// Paths returns paths as comma-separated ASCII-only Go string literals for diagnostics.
 func Paths(paths []string) string {
 	var listed strings.Builder
 	for i, path := range paths {
@@ -29,10 +24,6 @@ func Paths(paths []string) string {
 	return listed.String()
 }
 
-// Refusal is a checkout, a history or a tree the carry will not touch, found before anything is
-// written: Kind names the case (dirty-tree, multiple-merge-bases, occupied-destination, ...),
-// Subject is Path-formatted where it is a repository path, or names a symbol or commit; Reason
-// says why, and Next the exact command or edit that lets the author go on.
 type Refusal struct {
 	Kind, Subject, Reason, Next string
 }
@@ -45,8 +36,6 @@ func (r *Refusal) Error() string {
 	return fmt.Sprintf("REFUSED [%s]: %s: %s", r.Kind, subject, r.Reason)
 }
 
-// Failure is an error after writing began: What was being done, the cause, and Next, the
-// commands that undo what was written.
 type Failure struct {
 	What string
 	Err  error
@@ -57,10 +46,19 @@ func (f *Failure) Error() string { return f.What + ": " + f.Err.Error() }
 
 func (f *Failure) Unwrap() error { return f.Err }
 
-// Print writes err as legion-carry reports it and returns the exit code it stands for: 0 for nil;
-// 1 for a refusal, in the form "legion-carry: REFUSED [<kind>]: <subject>: <reason>"; 3 for a
-// Failure; and 1 for any other error, which the carry returns only before its first write. Each
-// report ends with a "Next: " line.
+type retryKey struct{}
+
+func WithRetry(ctx context.Context, command string) context.Context {
+	return context.WithValue(ctx, retryKey{}, command)
+}
+
+func Retry(ctx context.Context) string {
+	if command, ok := ctx.Value(retryKey{}).(string); ok {
+		return "run `" + command + "` again"
+	}
+	return "run legion-carry again"
+}
+
 func Print(w io.Writer, err error) int {
 	if err == nil {
 		return 0

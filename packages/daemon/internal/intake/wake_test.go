@@ -8,16 +8,6 @@ import (
 	"time"
 )
 
-// The Envoy listener's wake report arrives on one subject of its own, which the daemon's fourth
-// durable consumer filters on whole. Its payload names the kind, the role token or the session,
-// the topic for a followed report, and the listener's own clock in epoch milliseconds, the shape
-// Envelope.KeptAt has. The stream's store time is the NATS server's clock, and the daemon
-// measures a wake against its own.
-//
-// A report of a kind this build has no wake for, one that names neither a role nor a session,
-// and one with no time are no fact rather than poison: a listener of a later release can report
-// what this daemon cannot act on, and acknowledging it loses nothing. An envelope from another
-// source on that subject, and a payload that is not an object, are poison.
 func TestDecodeTheListenerWakeReport(t *testing.T) {
 	t.Parallel()
 	const role = "legion-capture-capture-208-implementer"
@@ -145,7 +135,7 @@ func TestDecodeTheListenerWakeReport(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			decoded, err := decodeMessage(legionWakeSubject, "CAPTURE", capturedRepositories, envelopeJSON(t, "wake-1", tc.source, tc.payload), nil)
+			decoded, err := decodeMessage(legionWakeSubject, "CAPTURE", capturedRepositories, nil, envelopeJSON(t, "wake-1", tc.source, tc.payload), nil)
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("decode = %v, want poison naming %q", err, tc.wantErr)
@@ -165,36 +155,26 @@ func TestDecodeTheListenerWakeReport(t *testing.T) {
 	}
 }
 
-// The wake subject is a new leaf under notifications.legion.>, which the stream already carries,
-// and the fourth durable's name is the project's own, beside the other three.
 func TestTheWakeConsumerNamesItsProjectOnItsOwnSubject(t *testing.T) {
 	t.Parallel()
 	if legionWakeSubject != "notifications.legion.wake" {
 		t.Fatalf("the wake subject is %q, want notifications.legion.wake", legionWakeSubject)
 	}
-	if got := wakeConsumerName("CAPTURE"); got != "legion-go-CAPTURE-wake" {
+	if got := WakeConsumerName("CAPTURE"); got != "legion-go-CAPTURE-wake" {
 		t.Fatalf("the wake durable is %q, want legion-go-CAPTURE-wake", got)
 	}
 	for _, other := range []string{dispatchConsumerName("CAPTURE"), githubConsumerName("CAPTURE")} {
-		if other == wakeConsumerName("CAPTURE") {
+		if other == WakeConsumerName("CAPTURE") {
 			t.Fatalf("the wake durable shares the name %q with another consumer", other)
 		}
 	}
 }
 
-// Security[untrusted-input]: the report's clock is the payload's, and the payload is whatever
-// reached the subject. The listener refuses a client publish on its own wake subject
-// (packages/envoy/cmd/listener/api.go), but a publisher that reaches the stream another way
-// chooses every field of the envelope and the payload, the envelope's source among them, so the
-// daemon bounds the time it reads to its own: a `listener_ready` dated in the year 9999 would
-// otherwise hold R7's release gate open for ever, since the stamp keeps the greatest time it is
-// given (store.PodRecords.RecordListenerReady), and released pods would then miss every role
-// and agent message while the listener itself said nothing.
 func TestAListenerReportDatedInTheFutureIsReadAsNow(t *testing.T) {
 	t.Parallel()
 	const year9999 = 253370764800000
 	before := time.Now().UTC()
-	decoded, err := decodeMessage(legionWakeSubject, "CAPTURE", capturedRepositories,
+	decoded, err := decodeMessage(legionWakeSubject, "CAPTURE", capturedRepositories, nil,
 		envelopeJSON(t, "wake-forged", "envoy", `{"kind":"listener_ready","at":`+strconv.FormatInt(year9999, 10)+`}`), nil)
 	if err != nil {
 		t.Fatalf("decode the forged report: %v", err)

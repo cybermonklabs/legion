@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"crypto/rsa"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -19,7 +20,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -41,7 +41,10 @@ const (
 // fakeRun is one run of the fake's workflow. An empty Event is merge_group. ReadStatus, where set,
 // is the status the run's read by ID answers while the listings still name Status, as GitHub's
 // listing can lag a run that has just been cancelled. ListedFrom, where set, is the fake moment
-// before which no listing names the run.
+// before which no listing names the run, and before which no workflow_run delivery of it has
+// reached Dispatch (rig.deliverWebhooks). WebhooksLost is a run none of whose workflow_run
+// deliveries reached Dispatch. Path, where set, is the workflow file GitHub's answers name for the
+// run in place of testdata's, ci.yaml's.
 type fakeRun struct {
 	ID                  int64
 	Event               string
@@ -51,6 +54,8 @@ type fakeRun struct {
 	DisplayTitle, Actor string
 	ReadStatus          string
 	ListedFrom          time.Time
+	WebhooksLost        bool
+	Path                string
 }
 
 func (run *fakeRun) event() string {
@@ -100,6 +105,8 @@ type fakeGitHub struct {
 	mu sync.Mutex
 	// runs are the workflow's runs.
 	runs []*fakeRun
+	// webhooksLost is every workflow_run delivery of every run failing to reach Dispatch.
+	webhooksLost bool
 	// grant is the installation's grant.
 	grant map[string]string
 	// refs answers a branch's ref read at a fake moment: its commit, "" for a branch that is gone
@@ -264,9 +271,13 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	f.setRateHeaders(w)
 	switch {
 	case answer > 0:
-		w.WriteHeader(answer)
-		fmt.Fprintf(w, `{"message":"fault %d"}`, answer)
 		f.setStatus(req, answer)
+		w.WriteHeader(answer)
+		// net/http refuses a body after a 304 (http.ErrBodyNotAllowed) and sends the 304 with its
+		// headers alone, as GitHub does; any other failed write fails the test.
+		if _, err := fmt.Fprintf(w, `{"message":"fault %d"}`, answer); err != nil && (answer != http.StatusNotModified || !errors.Is(err, http.ErrBodyNotAllowed)) {
+			f.t.Errorf("write fault %d's answer to %s: %v", answer, req, err)
+		}
 		return
 	case req.Kind == "installation" || req.Kind == "grant":
 		f.mu.Lock()
@@ -289,8 +300,8 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		f.forceCancel(w, req)
 	default:
-		githubtest.Unexpected(f.t, w, r)
 		f.setStatus(req, http.StatusNotFound)
+		githubtest.Unexpected(f.t, w, r)
 	}
 }
 
@@ -333,7 +344,7 @@ func (f *fakeGitHub) authLocked(r *http.Request) string {
 	case !ok:
 		return "none"
 	case strings.Count(bearer, ".") == 2:
-		issuer, verified := githubapptest.JWTIssuer(bearer, f.public)
+		issuer, verified := githubtest.JWTIssuer(bearer, f.public)
 		switch {
 		case !verified:
 			return "a JWT the cancel App's key did not sign"
@@ -380,11 +391,11 @@ func (f *fakeGitHub) setRateHeaders(w http.ResponseWriter) {
 }
 
 func (f *fakeGitHub) write(w http.ResponseWriter, req *request, status int, body any) {
+	f.setStatus(req, status)
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(body); err != nil {
 		f.t.Errorf("encode the answer to %s: %v", req, err)
 	}
-	f.setStatus(req, status)
 }
 
 // mint answers a token mint: a token of one repository, acme/widgets, named for the worker, its
@@ -498,6 +509,9 @@ func (f *fakeGitHub) shape(template map[string]any, run *fakeRun, status string)
 		"url":      "https://api.github.com/repos/acme/widgets/actions/runs/" + strconv.FormatInt(run.ID, 10),
 		"html_url": "https://github.com/acme/widgets/actions/runs/" + strconv.FormatInt(run.ID, 10),
 	})
+	if run.Path != "" {
+		shaped["path"] = run.Path
+	}
 	shaped["actor"].(map[string]any)["login"] = actor
 	shaped["head_commit"].(map[string]any)["id"] = run.HeadSHA
 	return shaped
@@ -535,13 +549,15 @@ func (f *fakeGitHub) readRef(w http.ResponseWriter, req *request) {
 	switch {
 	case strings.HasPrefix(sha, "!"):
 		status, _ := strconv.Atoi(sha[1:])
-		w.WriteHeader(status)
-		fmt.Fprint(w, `{"message":"Server Error"}`)
 		f.setStatus(req, status)
+		w.WriteHeader(status)
+		if _, err := fmt.Fprint(w, `{"message":"Server Error"}`); err != nil {
+			f.t.Errorf("write the %d answer to %s: %v", status, req, err)
+		}
 	case sha == "":
+		f.setStatus(req, http.StatusNotFound)
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write(f.missing)
-		f.setStatus(req, http.StatusNotFound)
 	default:
 		var shaped map[string]any
 		data, _ := json.Marshal(f.ref)
@@ -594,8 +610,8 @@ func (f *fakeGitHub) forceCancel(w http.ResponseWriter, req *request) {
 	f.mu.Unlock()
 	switch status {
 	case http.StatusAccepted:
-		w.WriteHeader(status)
 		f.setStatus(req, status)
+		w.WriteHeader(status)
 	case http.StatusConflict:
 		f.write(w, req, status, map[string]any{"message": "Cannot cancel a workflow run that is completed."})
 	default:

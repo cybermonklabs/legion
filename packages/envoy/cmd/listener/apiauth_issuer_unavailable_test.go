@@ -6,25 +6,20 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// An identity token the listener reaches no verdict on, because its issuer's key set cannot be
-// read, is answered 503 with Retry-After: 1, and not 401: a 401 is the listener's refusal of
-// Dispatch's identity, which Dispatch's client meets by a second try and then, for a call that
-// carries no role mark, by the shared token, and a send for a role it refused twice fails for good
-// rather than go out unmarked. The real Dispatch client, holding its account token and the shared
-// token, sends a marked message to the role's old holder A after B took the role. With the keys
-// unavailable the send fails as unavailable, to be retried, after one call, and the stream holds
-// no copy for A, for B or on the role's kept lane, the one place a later copy for B comes from.
-// The control is the same send with the keys served: kept for the role, marked, and B receives it
-// once. Each row has its own issuer, listener, sessions and role, so the two run in parallel.
 func TestAnIdentityTokenTheListenerCouldNotCheckIsNoRefusal(t *testing.T) {
 	t.Parallel()
 	warm, cold, sessionClock := stillRouteListeners(t)
@@ -45,6 +40,7 @@ func TestAnIdentityTokenTheListenerCouldNotCheckIsNoRefusal(t *testing.T) {
 			if !keysServed {
 				issuer.issuer.FailKeys(http.StatusServiceUnavailable)
 			}
+			var statusesMu sync.Mutex
 			var statuses []int
 			listener := apiAuth(listenerAPIAuth{
 				token: rigSharedToken, verifier: issuer.verifier,
@@ -55,7 +51,9 @@ func TestAnIdentityTokenTheListenerCouldNotCheckIsNoRefusal(t *testing.T) {
 				recorder := httptest.NewRecorder()
 				listener.ServeHTTP(recorder, r)
 				if r.URL.Path == "/v1/messages/send" {
+					statusesMu.Lock()
 					statuses = append(statuses, recorder.Code)
+					statusesMu.Unlock()
 				}
 				for key, values := range recorder.Header() {
 					w.Header()[key] = values
@@ -64,9 +62,12 @@ func TestAnIdentityTokenTheListenerCouldNotCheckIsNoRefusal(t *testing.T) {
 				_, _ = w.Write(recorder.Body.Bytes())
 			}))
 			t.Cleanup(server.Close)
+			tries := clocktest.New(time.Now())
+			tries.MoveAtEachArm(t)
 			client := dispatchenvoy.New(server.URL,
-				dispatchenvoy.WithAccountTokenFile(rig.accountTokenFile(t, issuer.token(t, rigDispatchPrincipal))),
-				dispatchenvoy.WithToken(rigSharedToken))
+				dispatchenvoy.WithAccountTokenFile(accountTokenFile(t, issuer.token(t, rigDispatchPrincipal))),
+				dispatchenvoy.WithToken(rigSharedToken),
+				dispatchenvoy.WithClock(tries), dispatchenvoy.WithCallDeadline(clock.DeadlineAt(time.Time{}, false)))
 
 			a := rig.register(t, "ses_issuer_a_"+tag, "A")
 			rig.claim(t, a.id, role)
@@ -91,13 +92,12 @@ func TestAnIdentityTokenTheListenerCouldNotCheckIsNoRefusal(t *testing.T) {
 			if !errors.Is(err, dispatchenvoy.ErrUnavailable) {
 				t.Fatalf("the send while the key set cannot be read = %+v, %v; want unavailable, to be retried", result, err)
 			}
-			if len(statuses) != 1 || statuses[0] != http.StatusServiceUnavailable {
-				t.Fatalf("the listener answered the sends %v; want one 503 and no retry on the shared token", statuses)
+			statusesMu.Lock()
+			answers := slices.Clone(statuses)
+			statusesMu.Unlock()
+			if len(answers) < 2 || slices.ContainsFunc(answers, func(status int) bool { return status != http.StatusServiceUnavailable }) {
+				t.Fatalf("the listener answered the sends %v; want at least two, each a 503", answers)
 			}
-			// A copy reaches a session's stand-in only from the stream's agent subject of that
-			// session, the one subject register has its consumer follow, and a copy for the role's
-			// next holder only from the role's kept lane. The listener refused the one request at
-			// apiAuth, before any route ran, and the send has returned: none of the three holds a copy.
 			for _, subject := range []string{contracts.LegacyAgentSubject(a.id), contracts.LegacyAgentSubject(b.id), bus.KeptRoleSubject(role)} {
 				if stored := rig.storedWith(t, subject, text); stored != 0 {
 					t.Fatalf("the stream holds %d copies of a send the listener could not check on %s, want none", stored, subject)

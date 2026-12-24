@@ -4,32 +4,14 @@ import (
 	"context"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Queryer is the query surface ViewBacklinkCounts reads through: a pool's or a transaction's.
-type Queryer interface {
-	Query(context.Context, string, ...any) (pgx.Rows, error)
-}
-
-// viewBacklinkCount is the first arm of the count a release before refs.BacklinkCounts read
-// graph_edges arm by arm ran over the whole view, the reading the arms of that count must add up
-// to: the view, filtered and grouped. It is held as a literal, copied from that release rather
-// than built from refs' helpers, on purpose - built from the helpers, a change to the count's own
-// builders would move this statement and the count together and the comparison would pass
-// whatever either said. The view it reads is its one argument, graph_edges where that release
-// read it (ViewBacklinkCountSQL). $1 is the target kind, $2 the ids, $3 the node kinds the
-// counting build reads; $4, when the statement carries viewBacklinkCountExcluded, is the excluded
-// edge kinds.
 func viewBacklinkCount(view string) string {
 	return `select g.to_id from ` + view + ` g
 where g.to_kind = $1 and g.to_id = any($2)`
 }
 
-// viewBacklinkCountAtItsBlocks is the statement's second arm for each item kind over view: an
-// edge at one of the item's current blocks, counted as the item's own, since the item's own read
-// lists it. The block kind and the item's tables are written out per kind for the reason the
-// first arm is.
 var viewBacklinkCountAtItsBlocks = map[string]func(view string) string{
 	"comment": func(view string) string {
 		return `select part.comment_id::text from ` + view + ` g
@@ -48,9 +30,6 @@ var viewBacklinkCountAtItsBlocks = map[string]func(view string) string{
 	},
 }
 
-// viewBacklinkCountNarrow is what each arm of the statement carries: the source-kind filter and
-// the probe that keeps an item's own mention out of the count where one of its blocks holds a
-// link of any kind to the same target, written out as the rest of the statement is.
 const viewBacklinkCountNarrow = `
   and g.from_kind = any($3)
   and not (g.kind = 'mentions' and (
@@ -59,20 +38,9 @@ const viewBacklinkCountNarrow = `
     or (g.from_kind = 'message' and exists (select 1 from message_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id and b.message_id::text = g.from_id))
     or (g.from_kind = 'ask' and exists (select 1 from ask_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id and b.ask_id::text = g.from_id))))`
 
-// viewBacklinkCountExcluded is the statement's exclusion predicate, the one part of it a caller's
-// exclusions add.
 const viewBacklinkCountExcluded = `
   and not (g.kind = any($4))`
 
-// ViewBacklinkCountSQL is that release's whole statement for toKind, read over view: the view's
-// own arm, the arm over the item's current blocks where the kind has one, and the group. Over
-// graph_edges it is what refs.BacklinkCounts must answer arm for arm
-// (refs.TestBacklinkCountsReadArmByArmAgreeWithTheView). The release before this one held its
-// count to it over its own graph_edges in the same test, so over that release's view it is what
-// that release's count answers over the same rows (docs.TestGraphEdgesLosesEveryArmOverAMovedKind).
-// excluded says whether the caller binds excluded edge kinds as $4. refs' timing harness measures
-// this text as the before side of the backlink pair, so it is built in one place rather than
-// assembled for each caller.
 func ViewBacklinkCountSQL(view, toKind string, excluded bool) string {
 	narrow := viewBacklinkCountNarrow
 	if excluded {
@@ -85,11 +53,7 @@ func ViewBacklinkCountSQL(view, toKind string, excluded bool) string {
 	return `select id, count(*)::int from (` + arms + `) e (id) group by id`
 }
 
-// ViewBacklinkCounts counts the inbound edges of ids of toKind over view with
-// ViewBacklinkCountSQL, binding nodeKinds as the node kinds an edge may come from and, when there
-// are any, excludeKinds as the edge kinds left out. A node with no inbound edge is absent from the
-// answer, as it is from refs.BacklinkCounts'.
-func ViewBacklinkCounts(t testing.TB, q Queryer, view, toKind string, ids, nodeKinds, excludeKinds []string) map[string]int {
+func ViewBacklinkCounts(t testing.TB, q store.Queryer, view, toKind string, ids, nodeKinds, excludeKinds []string) map[string]int {
 	t.Helper()
 	args := []any{toKind, ids, nodeKinds}
 	if len(excludeKinds) > 0 {

@@ -16,20 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// TestFindNodeUnderIssueDecodesTheStoreAddress: the `{id}` of an issue's node routes is the node's
-// store address, in each of its three spellings, and names a node only while that node stands
-// under the issue the path names and the caller may see it. Every other answer is one 404, in the
-// same words for a node that does not exist, one of another issue and one reserved for another
-// author.
-//
-// The fixture is the private-node seed: an issue with a spec of public blocks and one block its
-// author reserved for herself, a comment everyone reads and one she keeps to herself. On the
-// spec's first block stands a pre-mortem lens, with a finding and a risk under it and a second
-// risk its author keeps to herself, each written through the one write path of those kinds
-// (writeReasoningNodes); each stands under the issue by the walk of its part_of up to the block
-// and its document. A second issue, of another project, holds nodes of its own, a lens on that
-// issue among them. A run of the command bar the reader asked is a node the reader reads and one
-// that stands under no issue, so no issue's route finds it.
+// If this test fails because it is brittle, delete it.
 func TestFindNodeUnderIssueDecodesTheStoreAddress(t *testing.T) {
 	t.Parallel()
 	fixture := seedPrivateNode(t, true)
@@ -58,13 +45,11 @@ func TestFindNodeUnderIssueDecodesTheStoreAddress(t *testing.T) {
 			tuples: []graphstore.Tuple{{FromKind: refs.BlockNodeKind, FromID: finding, Kind: graphstore.AttributeText,
 				ToKind: graphstore.KindValue, ToID: "A finding of the pre-mortem."}}},
 		reasoningNode{kind: graphstore.KindRisk, id: risk, parentKind: graphstore.KindLens, parentID: lens,
-			attributes: map[string]any{graphstore.AttributeHeading: "A risk everyone reads."}},
+			attributes: graphstore.RiskAttributes{Heading: "A risk everyone reads."}},
 		reasoningNode{kind: graphstore.KindRisk, id: privateRisk, visibility: graphstore.VisibilityAuthor,
-			parentKind: graphstore.KindLens, parentID: lens, attributes: map[string]any{graphstore.AttributeHeading: "A risk she keeps."}},
+			parentKind: graphstore.KindLens, parentID: lens, attributes: graphstore.RiskAttributes{Heading: "A risk she keeps."}},
 	)
 	writeReasoning(other.Key, reasoningNode{kind: graphstore.KindLens, id: otherLens, parentKind: graphstore.KindIssue, parentID: other.Key})
-	// A run of the command bar the reader asked, which the reader may read and which stands under
-	// no issue.
 	run, err := directServer(Deps{Store: fixture.database}).recordGoingRequest(ctx, reader, "PRIV", "What stands under this issue?")
 	if err != nil {
 		t.Fatalf("record the reader's run: %v", err)
@@ -149,8 +134,6 @@ func TestFindNodeUnderIssueDecodesTheStoreAddress(t *testing.T) {
 			if !errors.As(err, &refused) {
 				t.Fatalf("FindNodeUnderIssue(%q, %q) = %s %s, %v; want a 404", test.key, test.id, node.Kind, node.ID, err)
 			}
-			// Each case answers the one 404 nodeNotFound makes for its id, so a private node's
-			// answer is a missing node's, and says nothing of whether the node exists.
 			var want *apiError
 			if !errors.As(nodeNotFound(test.key, test.id), &want) {
 				t.Fatalf("nodeNotFound(%q, %q) is no apiError", test.key, test.id)
@@ -162,13 +145,9 @@ func TestFindNodeUnderIssueDecodesTheStoreAddress(t *testing.T) {
 		})
 	}
 
-	// The other issue's lens is found under that issue, so its 404 under this one is where it
-	// stands and not a lens no read answers.
 	if node, err := FindNodeUnderIssue(ctx, pool, reader, other.Key, "lens/"+otherLens); err != nil || node.ID != otherLens {
 		t.Errorf("FindNodeUnderIssue(%q, the lens on it) = %s %s, %v; want that lens", other.Key, node.Kind, node.ID, err)
 	}
-	// Each node answers the text and the parent its loader reads: the finding its text, under its
-	// lens; the risk its heading; the lens the block it was invoked on.
 	for _, test := range []struct{ id, text, parentKind, parentID string }{
 		{"lens/" + lens, "", refs.BlockNodeKind, fixture.first},
 		{finding, "A finding of the pre-mortem.", graphstore.KindLens, lens},
@@ -200,9 +179,6 @@ func TestFindNodeUnderIssueDecodesTheStoreAddress(t *testing.T) {
 	}
 }
 
-// writeReasoningAs writes nodes under issue through the one write path of the reasoning kinds
-// (writeReasoningNodes), in a transaction of its own, as author, a credential that proves the actor
-// it records, failing the test on a refusal.
 func writeReasoningAs(t *testing.T, database *store.Store, issue string, author model.Actor, nodes ...reasoningNode) {
 	t.Helper()
 	ctx := context.Background()

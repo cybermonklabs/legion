@@ -1,17 +1,15 @@
 import { afterEach, beforeEach, jest, type Mock, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { type RenderResult, render } from "@testing-library/react";
+import { type RenderResult, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
-import type { Ask, AskAnswer, AskRead } from "../../api/types";
+import type { Ask, AskAnswer, AskRead, TextRewrite } from "../../api/types";
+import { KeymapProvider } from "../shell/KeymapProvider";
+import { AskCard } from "./AskCard";
 
-// The card `AskCard.test.tsx` and `AskCard.stopped-writes.test.tsx` both render, and the reads
-// every render of it answers.
-
-/** Installs the mocks both files' cards read through: call once at module scope. */
 export function installAskCardApiMocks() {
   let whoAmI: Mock<typeof api.whoAmI>;
   let getReferences: Mock<typeof api.getReferences>;
@@ -27,8 +25,6 @@ export function installAskCardApiMocks() {
       edges: [],
       node: graphNode({ id: "ask-1", kind: "ask" }),
     });
-    // Every card with an issue names who the ask reaches, which reads the issue's subscribers;
-    // nobody is subscribed here, so the card lists its followers alone.
     getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   });
 
@@ -73,6 +69,40 @@ export function answeredAsk(overrides: Partial<Ask> = {}): Ask {
   };
 }
 
+export function openAsk(overrides: Partial<Ask> = {}): Ask {
+  return answeredAsk({
+    answer: null,
+    options: [
+      { description: "Go out today.", label: "Ship" },
+      { description: "Wait a week.", label: "Hold" },
+    ],
+    question: "Ship the release today, or hold it a week for the migration?",
+    state: "open",
+    urgency: "blocking",
+    waiting_on_person: "alice",
+    ...overrides,
+  });
+}
+
+export const rewrittenAt = "2026-10-08T00:05:00Z";
+
+export const agentWording: TextRewrite["original"] = {
+  body: "R3 flip audit: go with B per the train?",
+  options: [{ description: "Per the train.", label: "Ship" }, { label: "Hold" }],
+};
+
+export function keyedCard(ask: Ask) {
+  return (
+    <KeymapProvider>
+      <AskCard ask={ask} initialThread={thread(ask)} />
+    </KeymapProvider>
+  );
+}
+
+export function card(id = "ask-1") {
+  return within(screen.getByTestId(`ask-${id}`));
+}
+
 export function thread(
   ask: Ask,
   answers: AskAnswer[] = ask.answer === null ? [] : [ask.answer]
@@ -91,8 +121,6 @@ export function thread(
   };
 }
 
-/** A card `renderCard` drew: its view, the query client it reads through, and the way to draw
- *  the next ask in its place. */
 export interface DrawnCard {
   readonly queryClient: QueryClient;
   readonly rerender: (next: ReactNode) => void;
@@ -113,8 +141,6 @@ export function renderCard(
   const view = render(drawn(node));
   return {
     queryClient,
-    /** Draws `next` where the card was, as a host that draws one card for one ask after another
-     *  does: the same card, with its state, rendered for the next ask. */
     rerender: (next: ReactNode) => view.rerender(drawn(next)),
     view,
   };

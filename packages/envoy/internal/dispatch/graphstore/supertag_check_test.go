@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// seedSupertags writes a supertag node for each of names, the type a test's own kind of node
-// carries: a node write takes a node only of a type the store holds (queueSupertagCheck), and no
-// migration seeds a type for a kind that only this package's tests write.
 func seedSupertags(t *testing.T, ctx context.Context, database *store.Store, names ...string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(ctx, `
@@ -29,20 +26,18 @@ func seedSupertags(t *testing.T, ctx context.Context, database *store.Store, nam
 	}
 }
 
-// TestAWriteTakesANodeOnlyOfATypeTheStoreHolds holds every node write to the types the store
-// holds (spec requirement r-lens-catalogue): a node whose supertag has no `supertag`
-// row, or one that is gone, refuses the whole write with ErrSupertagNotHeld, a
-// SupertagNotHeldError naming each such type, with no statement of the write failing, and once its
-// caller abandons the refused write's transaction the store holds nothing of it, the node of a
-// held type written beside it included, through Write and through PlanUncaused with QueueNodes
-// alike. Once the type's row is written, the same write is taken, with nothing restarted and
-// nothing read again but the row: the store holds no copy of its types.
+const unheldTestType = "graphstore_type_unheld"
+
+type unheldTestAttributes struct{}
+
+func (unheldTestAttributes) HasSupertag(name string) bool { return name == unheldTestType }
+
 func TestAWriteTakesANodeOnlyOfATypeTheStoreHolds(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	at := time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)
 	who := model.Actor{Kind: "user", ID: "alice"}
-	const unheld, alsoUnheld = "graphstore_type_unheld", "graphstore_type_also_unheld"
+	const unheld, alsoUnheld = unheldTestType, "graphstore_type_also_unheld"
 	node := func(supertag, id string) Node {
 		return Node{
 			Kind: supertag, ID: id, Supertag: supertag, Visibility: VisibilityProject, State: StateLive,
@@ -92,11 +87,10 @@ func TestAWriteTakesANodeOnlyOfATypeTheStoreHolds(t *testing.T) {
 	seedSupertags(t, ctx, database, unheld)
 	refused(t, []Node{held, typed, other}, alsoUnheld)
 	writeNode(t, ctx, database, typed)
-	if stored, found, err := ReadNode(ctx, database.Pool, typed.Kind, typed.ID); err != nil || !found || stored.Supertag != unheld {
+	if stored, found, err := ReadNode[unheldTestAttributes](ctx, database.Pool, typed.Kind, typed.ID); err != nil || !found || stored.Supertag != unheld {
 		t.Fatalf("the node of the type now held reads %+v (found %t, %v), want it written", stored, found, err)
 	}
 
-	// A type the store holds gone is no type it holds.
 	if _, err := database.Pool.Exec(ctx, `update graph_nodes set state = $2 where kind = 'supertag' and id = $1`, unheld, StateGone); err != nil {
 		t.Fatalf("mark the type gone: %v", err)
 	}
@@ -108,9 +102,6 @@ func TestAWriteTakesANodeOnlyOfATypeTheStoreHolds(t *testing.T) {
 	writeNode(t, ctx, database, again)
 }
 
-// requireSupertagNotHeld fails unless err is the store's refusal of a write of nodes of types it
-// does not hold: the sentinel a route answers 409 SUPERTAG_NOT_HELD for, and the typed refusal
-// naming exactly want, in words.
 func requireSupertagNotHeld(t *testing.T, err error, want ...string) {
 	t.Helper()
 	if !errors.Is(err, ErrSupertagNotHeld) {

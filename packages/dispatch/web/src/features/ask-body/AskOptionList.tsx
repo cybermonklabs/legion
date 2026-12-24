@@ -15,18 +15,10 @@ export function AskOptionList({
   source,
 }: {
   options: AskOptionWithTrees[];
-  /** The palette each row draws in (`AskRecordRow`): `main`'s, unless the ask body's host hands
-   *  the page's. */
   palette?: AskPalette;
-  /** The renderer of each option's label and description (`AskTextRenderer`): `MarkdownBody`,
-   *  as every surface of today's pages draws them, unless the ask body it stands in hands
-   *  another. */
   renderText?: AskTextRenderer;
-  /** Extra classes for each unchosen row, e.g. a surface fill on a tinted host. */
   rowClassName?: string;
   selected: readonly string[];
-  /** The ask these options belong to (`TextSource`); none where they are a document block's
-   *  own attributes, which no ask row stands behind. */
   source?: TextSource;
 }): ReactNode {
   if (options.length === 0) {

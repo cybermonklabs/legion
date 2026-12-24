@@ -1,14 +1,17 @@
 /** @stack real
  * Dispatch stores the document blocks seeded from Markdown, saves and reloads priority and
  * issue-page edits, and serves the stored reference inserted by the document picker. */
+import { writeFile } from "node:fs/promises";
+
 import { createIssue, createPriority, createProject, getArtifact, getArtifactText } from "./api";
+import { hostedCard } from "./ask-blocks-rows";
 import { documentEditor, openSpec, placeCaret, placeCaretAtEnd, selectEditorQuote } from "./editor";
 import { gotoIssue } from "./issue-page";
 import { blockNode, expectOpeningLanded, focusRow } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { type Item, listItems, openListSpec, selectionInEditor } from "./list-items";
 import { refPicker } from "./ref-picker";
-import { expect, type Locator, test } from "./test";
+import { expect, type Locator, type Page, type Request, test } from "./test";
 
 const keys = ["Tab", "Shift+Tab"] as const;
 const bullets = "- First item\n- **Second item**\n- Third item\n- Fourth item\n";
@@ -323,8 +326,6 @@ test("Shift+Tab outdents a selection across a continuation paragraph", async ({ 
   await expect(editor).toBeFocused();
 });
 
-// A selection can run from an item into an item of another depth: a parent and its children, or
-// a nested item and the next top-level item. Each selected item moves one level, where it can.
 for (const [label, key, spec, quote, expected] of [
   [
     "Tab from a top-level item into a child of the next",
@@ -385,9 +386,6 @@ for (const [label, key, spec, quote, expected] of [
   });
 }
 
-// ControlOrMeta+A selects the whole editor, which ProseMirror holds as an AllSelection rather than
-// a text selection. In an editor that holds one list, every item is selected, and each one moves
-// one level where it can.
 for (const surface of ["document", "priority description"] as const) {
   test(`select all and Shift+Tab outdent each nested item: ${surface}`, async ({ page }) => {
     const markdown = "- Alpha\n  - Bravo\n- Charlie\n";
@@ -420,8 +418,6 @@ for (const surface of ["document", "priority description"] as const) {
   });
 }
 
-// A new item made with Enter is empty, so a selection that starts or ends in it holds none of its
-// text. It is still a selected item, and Tab moves it with the other selected item.
 for (const [edge, expected] of [
   [
     "start",
@@ -527,7 +523,6 @@ test("plain blocks move focus and list boundaries keep focus", async ({ page }) 
       await expect.soft(editor, key).not.toBeFocused();
     }
 
-    // Both selected items are the first and only items in their lists.
     await selectEditorQuote(page, "Fourth itemPlain paragraphOrdered item");
     await page.keyboard.press(key);
     expect.soft(await listItems(editor), key).toEqual([
@@ -559,22 +554,205 @@ test("Tab indents an eligible item in a text selection across lists", async ({ p
   await expect(editor).toBeFocused();
 });
 
+const ASKS_READ = /\/api\/v1\/issues\/[^/]+\/asks(\?|$)/;
+
+const READ_MS = 2000;
+
+function within<T>(read: Promise<T>): Promise<T> {
+  const late = Promise.withResolvers<never>();
+  const timer = setTimeout(
+    () => late.reject(new Error(`still running after ${READ_MS} ms`)),
+    READ_MS
+  );
+  return Promise.race([read, late.promise]).finally(() => clearTimeout(timer));
+}
+
+interface AsksRead {
+  url: string;
+  sentAt: number;
+  seenAt?: number;
+  status?: number;
+  bytes?: number;
+  requestStartedAt?: number;
+  responseEndedAt?: number;
+  failure?: string;
+  pending?: "response" | "body";
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function followAsksRead(request: Request, read: AsksRead, since: number) {
+  try {
+    const response = await request.response();
+    read.seenAt = Date.now() - since;
+    if (response === null) {
+      read.failure = request.failure()?.errorText ?? "no response";
+      return;
+    }
+    read.status = response.status();
+    read.pending = "body";
+    read.bytes = (await response.body()).length;
+    const { responseEnd, startTime } = request.timing();
+    read.requestStartedAt = startTime < 0 ? -1 : startTime - since;
+    read.responseEndedAt = startTime < 0 || responseEnd < 0 ? -1 : startTime + responseEnd - since;
+  } catch (error) {
+    read.failure = errorText(error);
+  } finally {
+    read.pending = undefined;
+  }
+}
+
+function watchAsksReads(page: Page, since: number): () => Promise<AsksRead[]> {
+  const reads: AsksRead[] = [];
+  const followed: Promise<void>[] = [];
+  page.on("request", (request) => {
+    if (request.method() !== "GET" || !ASKS_READ.test(request.url())) return;
+    const read: AsksRead = { pending: "response", sentAt: Date.now() - since, url: request.url() };
+    reads.push(read);
+    followed.push(followAsksRead(request, read, since));
+  });
+  return async () => {
+    await within(Promise.all(followed)).catch(() => undefined);
+    return reads.map((read) => ({ ...read }));
+  };
+}
+
+async function decisionInstant(page: Page, since: number) {
+  const at = Date.now() - since;
+  if (page.isClosed()) return { at, pageClosed: true };
+  const editors = documentEditor(page);
+  const decision = editors.locator('[data-proof-block-type="ask"]');
+  const unavailable: Record<string, string> = {};
+  const settle = <T>(name: string, read: Promise<T>) =>
+    within(read).catch((error: unknown) => {
+      unavailable[name] = errorText(error);
+      return null;
+    });
+  const [editorCount, hostedCards, askRecords, frames, focus] = await Promise.all([
+    settle("editors", editors.count()),
+    settle("hostedCards", hostedCard(decision).count()),
+    settle("askRecords", decision.locator("[data-dispatch-ask-record]").count()),
+    settle(
+      "frames",
+      decision.evaluateAll((elements) =>
+        elements.map((frame) => ({
+          content: frame.querySelector(":scope > [data-proof-block-content]")?.outerHTML ?? null,
+          footer: frame.querySelector(":scope > [data-dispatch-ask-footer]")?.outerHTML ?? null,
+        }))
+      )
+    ),
+    settle(
+      "focus",
+      page.evaluate(() => {
+        const selection = window.getSelection();
+        const active = document.activeElement;
+        return {
+          focused: active && {
+            label: active.getAttribute("aria-label"),
+            role: active.getAttribute("role"),
+            tag: active.tagName,
+          },
+          selection: selection && {
+            anchor: {
+              node: selection.anchorNode?.nodeName ?? null,
+              offset: selection.anchorOffset,
+              text: selection.anchorNode?.textContent ?? null,
+            },
+            focus: {
+              node: selection.focusNode?.nodeName ?? null,
+              offset: selection.focusOffset,
+              text: selection.focusNode?.textContent ?? null,
+            },
+            text: selection.toString(),
+          },
+        };
+      })
+    ),
+  ]);
+  return {
+    askRecords,
+    at,
+    decisions: frames?.length ?? null,
+    editors: editorCount,
+    frames,
+    hostedCards,
+    focused: focus?.focused ?? null,
+    selection: focus?.selection ?? null,
+    ...(Object.keys(unavailable).length > 0 && { unavailable }),
+  };
+}
+
+interface DecisionRow {
+  page: Page;
+  since: number;
+  asksReads: () => Promise<AsksRead[]>;
+  instants: Record<
+    "beforeKey" | "afterKey" | "onFailure",
+    Awaited<ReturnType<typeof decisionInstant>> | null
+  >;
+}
+
+const decisionRows = new Map<string, DecisionRow>();
+
+// biome-ignore lint/correctness/noEmptyPattern: the hook needs `testInfo` and no fixture.
+test.afterEach(async ({}, testInfo) => {
+  const row = decisionRows.get(testInfo.testId);
+  if (row === undefined) return;
+  try {
+    if (testInfo.status !== testInfo.expectedStatus && row.instants.onFailure === null) {
+      row.instants.onFailure = await decisionInstant(row.page, row.since);
+    }
+    const reads = await row.asksReads();
+    const observations = {
+      ...row.instants,
+      asksReads: reads,
+      noAsksResponse: reads.every((read) => read.status === undefined),
+    };
+    const path = testInfo.outputPath("decision-observations.json");
+    await writeFile(path, `${JSON.stringify(observations, null, 2)}\n`);
+    await testInfo.attach("decision-observations", { contentType: "application/json", path });
+  } finally {
+    decisionRows.delete(testInfo.testId);
+  }
+});
+
 for (const [key, option] of [
   ["Tab", "Second option"],
   ["Shift+Tab", "First option"],
 ] as const) {
-  test(`decision options stay options: ${key}`, async ({ page }) => {
-    const spec = ":::ask{#release}\nRelease path?\n\n- First option\n- Second option\n:::\n";
-    const editor = await openListSpec(page, spec, option);
-    const decision = editor.locator('[data-proof-block-type="ask"]');
-    await placeCaret(page, "after", option);
-    await page.keyboard.press(key);
-    expect.soft(await listItems(decision)).toEqual([
-      ["First option", null],
-      ["Second option", null],
-    ]);
-    await expect.soft(decision.locator("li li")).toHaveCount(0);
-    await expect(editor).not.toBeFocused();
+  // SLOW(>=2s): the row seeds a spec on the real stack and opens it, waiting for its editor to
+  test(`decision options stay options: ${key}`, async ({ page }, testInfo) => {
+    const since = Date.now();
+    const instants: DecisionRow["instants"] = { afterKey: null, beforeKey: null, onFailure: null };
+    decisionRows.set(testInfo.testId, {
+      asksReads: watchAsksReads(page, since),
+      instants,
+      page,
+      since,
+    });
+    let finished = false;
+    try {
+      const spec = ":::ask{#release}\nRelease path?\n\n- First option\n- Second option\n:::\n";
+      const editor = await openListSpec(page, spec, option);
+      const decision = editor.locator('[data-proof-block-type="ask"]');
+      await placeCaret(page, "after", option);
+      instants.beforeKey = await decisionInstant(page, since);
+      await page.keyboard.press(key);
+      instants.afterKey = await decisionInstant(page, since);
+      expect.soft(await listItems(decision)).toEqual([
+        ["First option", null],
+        ["Second option", null],
+      ]);
+      await expect.soft(decision.locator("li li")).toHaveCount(0);
+      await expect(editor).not.toBeFocused();
+      finished = true;
+    } finally {
+      if (!finished || testInfo.errors.length > 0) {
+        instants.onFailure = await decisionInstant(page, since);
+      }
+    }
   });
 }
 
@@ -585,7 +763,6 @@ test("Tab reads the new caret before indenting", async ({ page }) => {
     const third = root.querySelectorAll(":scope > ul > li > p")[2]?.firstChild;
     const selection = window.getSelection();
     if (!third || !selection) throw new Error("Missing third item or browser selection");
-    // Keep the caret move and Tab in one browser task, before the native selectionchange.
     selection.collapse(third, third.textContent?.length ?? 0);
     root.dispatchEvent(
       new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Tab" })

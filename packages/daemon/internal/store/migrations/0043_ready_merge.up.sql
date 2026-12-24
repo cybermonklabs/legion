@@ -1,6 +1,8 @@
 -- 0043_ready_merge.up.sql — the outbox kind that submits an accepted READY's merge at the head it
 -- named (ready_merge), beside every kind 0039 admits. The check is rewritten whole, naming every
 -- kind: this sets the list after every migration that adds a kind.
+--
+-- It carries no way back.
 alter table outbox drop constraint outbox_kind_check;
 alter table outbox add constraint outbox_kind_check check (kind in (
   'dispatch_status', 'dispatch_message', 'notice', 'controller_notice', 'supervise', 'gate_seed',

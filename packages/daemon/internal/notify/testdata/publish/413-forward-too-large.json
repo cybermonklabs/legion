@@ -1,8 +1,8 @@
 {
   "answer": "413-forward-too-large",
-  "listener": "1917c68c619e8ead89046ff83011df4e392d5810",
-  "base": "95e48ddff441eeea57a7b7a548e34144768351e1",
-  "command": "capture.sh 1917c68c619e8ead89046ff83011df4e392d5810",
+  "listener": "69d535656cbbd4b0138e0e5fd0f265ccd727a8bf",
+  "base": "4d8c4c68189d957672fbe8c80f2a6ea643ecbb8e",
+  "command": "capture.sh 69d535656cbbd4b0138e0e5fd0f265ccd727a8bf 413-forward-too-large 413-forward-relay-room",
   "run": "job/<capture-job>",
   "request": {
     "method": "POST",
@@ -18,9 +18,9 @@
   "response": {
     "status": 413,
     "headers": {
-      "Content-Length": "119",
+      "Content-Length": "140",
       "Content-Type": "application/json"
     },
-    "body": "{\"error\":\"too large to publish whole: an envelope of 1573391 bytes against the server's max payload of 1048576 bytes\"}\n"
+    "body": "{\"error\":\"too large to publish whole: a message of 1573372 bytes, its headers included, against the server's max payload of 1048576 bytes\"}\n"
   }
 }

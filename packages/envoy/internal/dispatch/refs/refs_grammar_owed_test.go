@@ -15,8 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// owedRows is every row of the re-index queue as "kind id", in kind then id order.
-func owedRows(t *testing.T, q Queryer) []string {
+func owedRows(t *testing.T, q store.Queryer) []string {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
 		select kind || ' ' || id::text from refs_grammar_owed order by kind, id
@@ -31,7 +30,6 @@ func owedRows(t *testing.T, q Queryer) []string {
 	return owed
 }
 
-// seedRefsGrammarIssue creates project CORE and its issue CORE-1 on the pool.
 func seedRefsGrammarIssue(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -43,9 +41,6 @@ func seedRefsGrammarIssue(t *testing.T, database *store.Store) {
 	}
 }
 
-// A write this build makes owes the drain nothing: the row's own trigger enqueues it and the
-// write's index of its text, in the same transaction, settles it. Only a write of a build without
-// the whole grammar is left owed.
 func TestAWriteLeavesNothingOwed(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -78,9 +73,6 @@ func TestAWriteLeavesNothingOwed(t *testing.T) {
 	}
 }
 
-// A document version's write settles what the document owes and leaves its scope owed: the
-// version's own text is indexed by the write, while the `#id`s written around the document resolve
-// against the question blocks this version declares, which only a re-read of those texts stores.
 func TestADocumentVersionLeavesItsScopeOwed(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -104,7 +96,6 @@ func TestADocumentVersionLeavesItsScopeOwed(t *testing.T) {
 		t.Fatalf("the version's write owes %v, want %v", owed, wantOwed)
 	}
 
-	// The version records no author, so its writer is nobody, as the version's own write reads it.
 	reader := NewReader(ctx, tx, model.Actor{}, "artifact", document, testOrigins)
 	replacement, err := PlanReplace(ctx, tx, "artifact", document,
 		text.Refs(reader.Mentions("Blocked on CORE-1.")), &versionAt)
@@ -124,9 +115,6 @@ func TestADocumentVersionLeavesItsScopeOwed(t *testing.T) {
 	}
 }
 
-// A drain settles a row only while it still holds the enqueued_at it listed: a write that lands
-// between the listing and the re-index moves that time, and the source is left owed, with nothing
-// written from the text the drain read, for the next pass to read its newer text.
 func TestAMovedOwedRowStaysOwedAndIsNotIndexed(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -173,7 +161,6 @@ func TestAMovedOwedRowStaysOwedAndIsNotIndexed(t *testing.T) {
 		t.Fatalf("the drain wrote %d edges from text it left owed, want none", edges)
 	}
 
-	// The next pass lists the time the write left and re-indexes the comment.
 	listed, err = ListOwed(ctx, database.Pool, RefsGrammarOwed, 10)
 	if err != nil {
 		t.Fatalf("list what is owed again: %v", err)
@@ -194,12 +181,6 @@ func TestAMovedOwedRowStaysOwedAndIsNotIndexed(t *testing.T) {
 	}
 }
 
-// The scope drain reads a source before it locks one. Every markdown version enqueues a `scope`
-// row, and draining it walks every source whose text belongs to that document - for a spec, every
-// message, ask and comment of its issue - where a text that writes no `#id` has nothing the
-// re-index would move. So the text is read with no lock first and only a text that holds a
-// candidate takes its owner's lock, the lock an edit of that text holds: a source whose owner an
-// edit holds is passed over at once rather than waited for.
 func TestTheScopeDrainReadsASourceBeforeItLocksIt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -227,9 +208,6 @@ func TestTheScopeDrainReadsASourceBeforeItLocksIt(t *testing.T) {
 		t.Fatalf("hold the comment's owner lock as an edit does: %v", err)
 	}
 
-	// The drain runs off the test's goroutine, so the test sees whether it waits on the owner lock
-	// the edit holds: a drain that reads the text before it locks the source answers before any
-	// backend waits on that lock, and one that locks first is seen waiting, and fails then.
 	drained := scopeDrainInBackground(ctx, database, quiet)
 	answer, early, _ := storetest.AwaitOwnerLockWaiter(t, database, "the scope drain of a comment an edit holds", drained)
 	if !early {
@@ -238,9 +216,6 @@ func TestTheScopeDrainReadsASourceBeforeItLocksIt(t *testing.T) {
 	if answer.err != nil || answer.indexed {
 		t.Fatalf("the scope drain of a comment an edit holds = %v (%v), want it passed over without waiting", answer.indexed, answer.err)
 	}
-	// A text that writes a `#id` is still read under its owner's lock and re-indexed from what
-	// that read answers: the unlocked read decides only whether to open the transaction. The edit
-	// is let go first, since this drain waits for it (TestTheScopeDrainReadsACitingSourceAgainUnderItsOwnerLock).
 	if err := edit.Rollback(ctx); err != nil {
 		t.Fatalf("release the owner lock: %v", err)
 	}
@@ -249,12 +224,6 @@ func TestTheScopeDrainReadsASourceBeforeItLocksIt(t *testing.T) {
 	}
 }
 
-// A text worth a re-index is read again under its source's owner lock, the lock an edit of that
-// text holds from before its first read to its commit (readSourceUnderOwner), so the scope drain
-// re-indexes the text the edit wrote rather than the one it read before the lock. The test holds
-// the owner lock as the edit does, lets the drain queue behind it, and commits an edit that drops
-// the comment's `#id`: under the lock the drain reads the edited text, finds nothing to move and
-// writes nothing; read before the lock it would index the text the edit replaced.
 func TestTheScopeDrainReadsACitingSourceAgainUnderItsOwnerLock(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -296,8 +265,6 @@ func TestTheScopeDrainReadsACitingSourceAgainUnderItsOwnerLock(t *testing.T) {
 	}
 }
 
-// scopeDrainInBackground runs the scope drain of the comment id off the test's goroutine, and
-// answers the channel its answer arrives on.
 func scopeDrainInBackground(ctx context.Context, database *store.Store, id string) <-chan drainAnswer {
 	drained := make(chan drainAnswer, 1)
 	go func() {
@@ -307,14 +274,6 @@ func scopeDrainInBackground(ctx context.Context, database *store.Store, id strin
 	return drained
 }
 
-// Both queues are drained by one statement (OwedQueue.listQuery), and it orders each by its own
-// table's columns: an unqualified `id` names the selected `id::text` instead, so the planner
-// sorts a text it casts per row, and on the whole grammar's queue it cannot read the index that
-// carries all three order columns in order at all. A uuid's canonical text sorts as its bytes
-// do, so no row order can tell the two spellings apart; the plan can, and this reads it. The
-// whole grammar's queue reads its index in order and sorts nothing, which is what its index is
-// for; the block grammar's index carries enqueued_at alone, so that queue sorts the tie group,
-// by the table's uuid rather than by a text cast per row.
 func TestTheDrainSortsEachQueueByItsTablesID(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

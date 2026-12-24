@@ -9,6 +9,7 @@ import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { architectureTree } from "../../__tests__/search-fixture";
+import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import type { Agent, Ask, AskRead, Comment, CreateCommentInput } from "../../api/types";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
@@ -16,9 +17,6 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskCard } from "./AskCard";
 import { AskReplyComposer } from "./AskThread";
 import { EMPTY_DRAFT_REFUSAL } from "./draft-store";
-
-/** The ask's shared answer area stores a picked session as a reference in the text
- * that Ask back, Reply and Answer send. */
 
 const planner: Agent = {
   capabilities: ["steer"],
@@ -60,8 +58,6 @@ beforeEach(() => {
   });
   listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
   getArchitecture = spyOn(api, "getArchitecture").mockResolvedValue(architectureTree());
-  // The shared picker reads the issue's people, stopped roles and architecture components, and
-  // everyone who has signed in.
   getIssueCollaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue({
     agents: [],
     issue_key: "CORE-1",
@@ -155,7 +151,6 @@ function renderWithClient(node: ReactNode) {
   );
 }
 
-/** Opens the shared picker at the end of the draft and picks Planner's session. */
 async function pickPlanner(view: RenderResult, field: HTMLTextAreaElement, prefix: string) {
   const user = userEvent.setup();
   await user.click(field);
@@ -165,8 +160,6 @@ async function pickPlanner(view: RenderResult, field: HTMLTextAreaElement, prefi
   await waitFor(() => expect(field.value).toBe(`${prefix}${PLANNER_MENTION}`));
 }
 
-/** The line on screen that a refused button is described by, or null where its description is
- *  drawn by nothing (the hidden one of the button's own, `RefusableButton`). */
 function shownReason(button: HTMLElement): string | null {
   const id = (button.getAttribute("aria-describedby") ?? "").split(" ")[0];
   const line = id === undefined || id === "" ? null : document.getElementById(id);
@@ -177,31 +170,27 @@ test("Ask back posts the picked session as a mention, and Answer sends a draft t
   const input = ask();
   const posted: CreateCommentInput[] = [];
   const answered: unknown[] = [];
-  const view = renderWithClient(
-    <AskCard
-      answerAsk={async (_id, answerInput) => {
-        answered.push(answerInput);
-        return input;
-      }}
-      ask={input}
-      createReply={async (_issueKey, commentInput) => {
-        posted.push(commentInput);
-        return comment({ body: commentInput.body });
-      }}
-      getAskThread={async () => thread(input)}
-    />
-  );
+  answerAskAnswers().mockImplementation(async (_id, answerInput) => {
+    answered.push(answerInput);
+    return input;
+  });
+  answerIssueComments().mockImplementation(async (_issueKey, commentInput) => {
+    posted.push(commentInput);
+    return comment({ body: commentInput.body });
+  });
+  const view = renderWithClient(<AskCard ask={input} getAskThread={async () => thread(input)} />);
 
   try {
+    const user = userEvent.setup();
     const field = (await view.findByLabelText("Your answer")) as HTMLTextAreaElement;
     await pickPlanner(view, field, "Ask ");
-    await userEvent.setup().click(view.getByRole("button", { name: "Ask back" }));
+    await user.click(view.getByRole("button", { name: "More actions" }));
+    await user.click(await within(document.body).findByRole("menuitem", { name: "Ask back" }));
     await waitFor(() => expect(posted).toHaveLength(1));
     expect(posted[0]).toEqual({ ask_id: "ask-1", body: `Ask ${PLANNER_MENTION}` });
 
-    // The answer keeps the picked session as the reference in its text.
     await pickPlanner(view, field, "Over to ");
-    await userEvent.setup().click(view.getByRole("button", { name: "Answer" }));
+    await user.click(view.getByRole("button", { name: "Answer" }));
     await waitFor(() =>
       expect(answered).toEqual([
         { expected_edited_at: null, selected: [], text: `Over to ${PLANNER_MENTION}` },
@@ -212,7 +201,6 @@ test("Ask back posts the picked session as a mention, and Answer sends a draft t
   }
 });
 
-// The picker must read again when it opens, even if the last registry poll is still fresh.
 test("opening the ask's @ picker reads the registry again, so a session started since the last poll is offered", async () => {
   const builder: Agent = { ...planner, session_id: "B", title: "Builder" };
   listAgents.mockResolvedValue([planner, builder]);
@@ -220,8 +208,6 @@ test("opening the ask's @ picker reads the registry again, so a session started 
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
-  // What the last poll left: the registry as it was before Builder started. It is inside the
-  // query's `staleTime`, so nothing but the picker's own read goes looking for a newer one.
   queryClient.setQueryData(["agents"], [planner]);
   const view = render(
     <MemoryRouter>
@@ -248,16 +234,11 @@ test("opening the ask's @ picker reads the registry again, so a session started 
 test("a draft whose box closes and opens again still posts its picked mention", async () => {
   const input = ask();
   const posted: CreateCommentInput[] = [];
-  const card = (
-    <AskCard
-      ask={input}
-      createReply={async (_issueKey, commentInput) => {
-        posted.push(commentInput);
-        return comment({ body: commentInput.body });
-      }}
-      getAskThread={async () => thread(input)}
-    />
-  );
+  answerIssueComments().mockImplementation(async (_issueKey, commentInput) => {
+    posted.push(commentInput);
+    return comment({ body: commentInput.body });
+  });
+  const card = <AskCard ask={input} getAskThread={async () => thread(input)} />;
   const first = renderWithClient(card);
   const field = (await first.findByLabelText("Your answer")) as HTMLTextAreaElement;
   await pickPlanner(first, field, "Ask ");
@@ -265,9 +246,11 @@ test("a draft whose box closes and opens again still posts its picked mention", 
 
   const second = renderWithClient(card);
   try {
+    const user = userEvent.setup();
     const reopened = (await second.findByLabelText("Your answer")) as HTMLTextAreaElement;
     expect(reopened.value).toBe(`Ask ${PLANNER_MENTION}`);
-    await userEvent.setup().click(second.getByRole("button", { name: "Ask back" }));
+    await user.click(second.getByRole("button", { name: "More actions" }));
+    await user.click(await within(document.body).findByRole("menuitem", { name: "Ask back" }));
     await waitFor(() =>
       expect(posted).toEqual([{ ask_id: "ask-1", body: `Ask ${PLANNER_MENTION}` }])
     );
@@ -282,28 +265,20 @@ test("the reply box under an answered ask posts the picked session as a mention"
     state: "answered",
   });
   const posted: CreateCommentInput[] = [];
-  const view = renderWithClient(
-    <AskReplyComposer
-      ask={input}
-      createReply={async (_issueKey, commentInput) => {
-        posted.push(commentInput);
-        return comment({ body: commentInput.body });
-      }}
-    />
-  );
+  answerIssueComments().mockImplementation(async (_issueKey, commentInput) => {
+    posted.push(commentInput);
+    return comment({ body: commentInput.body });
+  });
+  const view = renderWithClient(<AskReplyComposer ask={input} />);
 
   try {
     const field = view.getByLabelText("Reply") as HTMLTextAreaElement;
     const send = view.getByRole("button", { name: "Reply" });
-    // An empty box refuses, keeps its place in the tab order, and carries why as its description
-    // from the start. The line under the box says it only once the reader presses Reply, or its
-    // Ctrl/Cmd+Enter.
     expect(send.getAttribute("aria-disabled")).toBe("true");
     expect(send.hasAttribute("disabled")).toBe(false);
     expect(send.getAttribute("title")).toBe(EMPTY_DRAFT_REFUSAL);
     expect(send).toHaveAccessibleDescription(EMPTY_DRAFT_REFUSAL);
     expect(shownReason(send)).toBe(null);
-    // A press on a refused Send and the Ctrl+Enter that bypasses the button, both of which
     // user-event will not perform on a control it reads as unpressable.
     fireEvent.keyDown(field, { ctrlKey: true, key: "Enter" });
     await waitFor(() => expect(shownReason(send)).toBe(EMPTY_DRAFT_REFUSAL));
@@ -328,84 +303,71 @@ test("an empty answer area refuses Answer and Ask back, sends nothing, and keeps
   const input = ask();
   const answered: unknown[] = [];
   const posted: unknown[] = [];
-  const view = renderWithClient(
-    <AskCard
-      answerAsk={async (_id, answerInput) => {
-        answered.push(answerInput);
-        return input;
-      }}
-      ask={input}
-      createReply={async (_issueKey, commentInput) => {
-        posted.push(commentInput);
-        return comment({ body: commentInput.body });
-      }}
-      getAskThread={async () => thread(input)}
-    />
-  );
+  answerAskAnswers().mockImplementation(async (_id, answerInput) => {
+    answered.push(answerInput);
+    return input;
+  });
+  answerIssueComments().mockImplementation(async (_issueKey, commentInput) => {
+    posted.push(commentInput);
+    return comment({ body: commentInput.body });
+  });
+  const view = renderWithClient(<AskCard ask={input} getAskThread={async () => thread(input)} />);
 
   try {
     await view.findByLabelText("Your answer");
+    const field = view.getByLabelText("Your answer") as HTMLTextAreaElement;
     const answer = view.getByRole("button", { name: "Answer" });
-    const askBack = view.getByRole("button", { name: "Ask back" });
-    // Each carries its reason as its description from the start, and the line under the box
-    // says it once its own button is pressed, and for Answer once its Ctrl/Cmd+Enter is.
     expect(answer.getAttribute("title")).toBe(ASK_FORM_WORDS.refused.answer);
     expect(answer).toHaveAccessibleDescription(ASK_FORM_WORDS.refused.answer);
-    expect(askBack.getAttribute("title")).toBe(EMPTY_DRAFT_REFUSAL);
-    expect(askBack).toHaveAccessibleDescription(EMPTY_DRAFT_REFUSAL);
     expect(view.queryByText(ASK_FORM_WORDS.refused.answer, { ignore: ".sr-only" })).toBe(null);
-    expect(view.queryByText(EMPTY_DRAFT_REFUSAL, { ignore: ".sr-only" })).toBe(null);
-    const field = view.getByLabelText("Your answer") as HTMLTextAreaElement;
     await user.click(field);
     await user.keyboard("{Control>}{Enter}{/Control}");
     await waitFor(() => expect(shownReason(answer)).toBe(ASK_FORM_WORDS.refused.answer));
-    expect(shownReason(askBack)).toBe(null);
-    for (const [button, reason] of [
-      [answer, ASK_FORM_WORDS.refused.answer],
-      [askBack, EMPTY_DRAFT_REFUSAL],
-    ] as const) {
-      // The move blurs the box the Ctrl+Enter above was pressed in, which its blur handler reads.
-      act(() => button.focus());
-      // A press on a control the refusal already holds, with the focus the loop just set.
-      fireEvent.click(button);
-      expect(document.activeElement).toBe(button);
-      expect(shownReason(button)).toBe(reason);
-      expect(button).toHaveAccessibleDescription(reason);
-    }
+    act(() => answer.focus());
+    // A press on a control the refusal already holds, which user-event will not perform.
+    fireEvent.click(answer);
+    expect(document.activeElement).toBe(answer);
+    expect(shownReason(answer)).toBe(ASK_FORM_WORDS.refused.answer);
+    expect(answer).toHaveAccessibleDescription(ASK_FORM_WORDS.refused.answer);
     expect(answered).toEqual([]);
-    expect(posted).toEqual([]);
-    // A change of the draft takes the lines away: emptied again, the box carries each reason as
     // its description, and the line waits for a press of its own.
     fireEvent.change(field, { target: { value: "Ship" } });
     await waitFor(() => expect(answer.hasAttribute("aria-disabled")).toBe(false));
     fireEvent.change(field, { target: { value: "" } });
     await waitFor(() => expect(answer.getAttribute("aria-disabled")).toBe("true"));
     expect(shownReason(answer)).toBe(null);
-    expect(shownReason(askBack)).toBe(null);
     expect(answer).toHaveAccessibleDescription(ASK_FORM_WORDS.refused.answer);
+
+    // nothing.
+    await user.click(view.getByRole("button", { name: "More actions" }));
+    const askBack = await within(document.body).findByRole("menuitem", { name: "Ask back" });
+    expect(askBack.getAttribute("aria-disabled")).toBe("true");
     expect(askBack).toHaveAccessibleDescription(EMPTY_DRAFT_REFUSAL);
+    fireEvent.click(askBack);
+    expect(posted).toEqual([]);
+    await user.keyboard("{Escape}");
+    // Answer's own line is still the one the draft's change takes away.
+    fireEvent.change(field, { target: { value: "Ship" } });
+    await waitFor(() => expect(answer.hasAttribute("aria-disabled")).toBe(false));
+    fireEvent.change(field, { target: { value: "" } });
+    await waitFor(() => expect(answer.getAttribute("aria-disabled")).toBe("true"));
+    expect(shownReason(answer)).toBe(null);
+    expect(answer).toHaveAccessibleDescription(ASK_FORM_WORDS.refused.answer);
   } finally {
     view.unmount();
   }
 });
 
-// The draft belongs to the ask, not to the card showing it, so a mention picked in one card
-// stands in the other's draft - the one way "Answer with it anyway" is offered over a draft that
-// holds a mention, since picking one in the card that offered the choice takes the choice away.
-// The choice sends that draft, the reference in its text.
 test("Answer with it anyway sends a draft another card put a mention in", async () => {
   const input = ask();
   const answered: unknown[] = [];
+  answerAskAnswers().mockImplementation(async (_id, answerInput) => {
+    answered.push(answerInput);
+    return input;
+  });
   const view = renderWithClient(
     <>
-      <AskCard
-        answerAsk={async (_id, answerInput) => {
-          answered.push(answerInput);
-          return input;
-        }}
-        ask={input}
-        getAskThread={async () => thread(input)}
-      />
+      <AskCard ask={input} getAskThread={async () => thread(input)} />
       <AskCard ask={input} getAskThread={async () => thread(input)} />
     </>
   );

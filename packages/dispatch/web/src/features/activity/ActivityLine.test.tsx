@@ -2,23 +2,18 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-
 import { api } from "../../api/client";
 import type { Artifact, DispatchEvent, IssueDetails } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { ActivityLine } from "./ActivityLine";
 import { activityDescription } from "./activity-model";
 import type { SentencePart } from "./SentenceParts";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-// This document is carried by an `artifact.created` frame below as well as read as a route's
-// answer, and a frame's payload states the kinds Dispatch writes where the route states a plain
-// string. It is written as the literal it is, so both readings take it.
 const uploaded = {
   created_at: "2026-09-15T00:00:00Z",
   created_by: { id: "session-1", kind: "session" } as const,
@@ -78,6 +73,7 @@ const issue: IssueDetails = {
   progress: { tasks: null, children: null },
   parent: null,
   blocked_by: [],
+  needs: [],
   plan_artifact_id: "",
   decisions_artifact_id: "",
   primary_artifact_id: "artifact-1",
@@ -103,7 +99,6 @@ const base = {
   notify: false,
 } as const;
 
-/** Draws `ActivityLine`, with `oneLine` where the row stands for the Activity tab's line. */
 function renderLine(
   event: DispatchEvent,
   description: readonly SentencePart[],
@@ -129,8 +124,6 @@ function renderLine(
   };
 }
 
-// The description comes from `activityDescription` itself, so each row holds the model and the
-// line to the same contract.
 test("an added artifact's name links to the artifact", () => {
   const event: DispatchEvent = {
     ...base,
@@ -147,6 +140,36 @@ test("an added artifact's name links to the artifact", () => {
     expect(screen.getByText(/^added/).textContent).toBe("added cu-update-2026-09-15.md");
   } finally {
     cleanup();
+  }
+});
+
+test("a restored document's line says restored and links its name to the document", () => {
+  const restored: DispatchEvent = {
+    ...base,
+    id: 6,
+    payload: { artifact: uploaded },
+    seq: 6,
+    type: "artifact.restored",
+  };
+  expect(activityDescription(restored)).toEqual(["restored cu-update-2026-09-15.md"]);
+  const { cleanup } = renderLine(restored, ["restored cu-update-2026-09-15.md"]);
+
+  try {
+    const link = screen.getByRole("link", { name: "cu-update-2026-09-15.md" });
+    expect(link.getAttribute("href")).toBe("/issues/OPS-52/artifacts/cu-update-2026-09-15-md");
+    expect(screen.getByText(/^restored/).textContent).toBe("restored cu-update-2026-09-15.md");
+  } finally {
+    cleanup();
+  }
+  const removed: DispatchEvent = { ...restored, id: 5, seq: 5, type: "artifact.removed" };
+  expect(activityDescription(removed)).toEqual(["removed cu-update-2026-09-15.md"]);
+  const deleted = renderLine(removed, ["removed cu-update-2026-09-15.md"]);
+
+  try {
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.getByText(/^removed/).textContent).toBe("removed cu-update-2026-09-15.md");
+  } finally {
+    deleted.cleanup();
   }
 });
 
@@ -179,9 +202,6 @@ test("a saved version's name links to that version once the issue's artifacts ar
   }
 });
 
-// A correction's line names the document twice - `renamed <old> to <new>` - and the link is
-// the last reading of the name in the line's own words, the new title, which is the one that has
-// the page: an old title that holds the new one stays words.
 test("a renamed artifact's link lands on its new title, not on the old title that holds it", () => {
   const event: DispatchEvent = {
     ...base,
@@ -207,10 +227,6 @@ test("a renamed artifact's link lands on its new title, not on the old title tha
   }
 });
 
-// The quote beside the artifact names it too, and the first occurrence of the name is the quoted
-// one. The quote is a text of the record (`ProsePart`), which the link is never looked for in, so
-// the link lands on the artifact the line's own words name and the quoted name stays words. The
-// line is the Activity tab's, so the quote is the one-line preview.
 test("an artifact's link lands on the artifact though the quote beside it names it too", async () => {
   const event: DispatchEvent = {
     ...base,
@@ -226,6 +242,7 @@ test("an artifact's link lands on the artifact though the quote beside it names 
       {
         prose: "Does **cu-update-2026-09-15.md** replace the plan?",
         source: undefined,
+        taskComments: WHOLE_TEXT,
         tree: undefined,
       },
       "” and added cu-update-2026-09-15.md",
@@ -240,7 +257,6 @@ test("an artifact's link lands on the artifact though the quote beside it names 
     const links = screen.getAllByRole("link");
     expect(links).toHaveLength(1);
     expect(links[0]?.getAttribute("href")).toBe("/issues/OPS-52/artifacts/cu-update-2026-09-15-md");
-    // The one link is in the sentence's own words, never the name the quote repeats before it.
     expect(links[0]?.closest("[data-markdown-preview]")).toBeNull();
     expect(view.container.textContent).toBe(
       "replied to “Does cu-update-2026-09-15.md replace the plan?” and added cu-update-2026-09-15.md"
@@ -250,9 +266,6 @@ test("an artifact's link lands on the artifact though the quote beside it names 
   }
 });
 
-// The quoted question is a part of its own (`ProsePart`), so the Activity tab's line draws it
-// through `MarkdownPreview` at one line: the reader sees bold words, never the `**` their author
-// typed.
 test("a quoted question is drawn as Markdown rather than as its source", async () => {
   const event = {
     ...base,
@@ -327,8 +340,42 @@ test("a comment activity keeps its view link", () => {
   }
 });
 
-// An agent the line names stays an agent until it is drawn: the claim it took names the
-// earlier holder through `AgentName`, a link to that session's live conversation.
+test("a comment activity's view link reads as a word of its own after the line", () => {
+  for (const [description, line] of [
+    ["commented", "commented view"],
+    ["commented on spec.md: “Step one.”", "commented on spec.md: “Step one.” view"],
+  ] as const) {
+    const event = {
+      ...base,
+      id: 8,
+      payload: {
+        anchor: null,
+        artifact_name: "",
+        ask_id: null,
+        author: { id: "alice", kind: "user" },
+        body: "On the issue itself.",
+        created_at: "2026-09-15T00:00:00Z",
+        edited_at: null,
+        id: "comment-2",
+        issue_key: "OPS-52",
+        reply_to: null,
+        resolved: false,
+        resolved_at: null,
+        resolved_by: null,
+        suggestion: null,
+      },
+      seq: 8,
+      type: "comment.created",
+    } as DispatchEvent;
+    const { cleanup, view } = renderLine(event, [description]);
+    try {
+      expect(view.container.textContent).toBe(line);
+    } finally {
+      cleanup();
+    }
+  }
+});
+
 test("an agent the line names links to its live conversation", () => {
   const holder = {
     id: "session-one",

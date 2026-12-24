@@ -17,13 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// linkWindow is the merge window of S (#401, crediting high, P1, by its title) and T (#402,
-// crediting other, P2), whose changes conflict, both approved and settled, judged once (S free, T
-// held by S), with a third issue low (P3) of the same project, and the server whose PATCH links
-// them, which runs its merge window for the harness's repository.
 type linkWindow struct {
 	h                *mergewindowtest.Harness
 	handler          http.Handler
@@ -32,7 +29,6 @@ type linkWindow struct {
 	w                *windowWrites
 }
 
-// newLinkWindow builds a linkWindow, its server's statements traced by tracer where one is given.
 func newLinkWindow(t *testing.T, tracer pgx.QueryTracer) *linkWindow {
 	t.Helper()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
@@ -43,17 +39,17 @@ func newLinkWindow(t *testing.T, tracer pgx.QueryTracer) *linkWindow {
 		t.Fatalf("create project WIN: status=%d body=%s", response.Code, response.Body.String())
 	}
 	setDefaultRepository(t, handler, "WIN", mergewindowtest.Repo)
-	issue := func(title string, priority int) string {
+	issue := func(title string) string {
 		t.Helper()
 		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
-			map[string]any{"project": "WIN", "title": title, "priority": priority, "force": true}, "alice")
+			map[string]any{"project": "WIN", "title": title, "force": true}, "alice")
 		if response.Code != http.StatusCreated {
 			t.Fatalf("create %q: status=%d body=%s", title, response.Code, response.Body.String())
 		}
 		return decodeBody[model.Issue](t, response).Key
 	}
 	x := &linkWindow{h: h, handler: handler, w: &windowWrites{h: h}}
-	x.low, x.high, x.other = issue("S's first issue", 3), issue("S's second issue", 1), issue("T's work", 2)
+	x.high, x.other, x.low = issue("S's second issue"), issue("T's work"), issue("S's first issue")
 	base := h.Origin.SHA("main")
 	x.s = h.Commit(base, "s edits s", map[string]string{"s.txt": "s\n"})
 	x.tt = h.Commit(base, "t edits s", map[string]string{"s.txt": "t\n"})
@@ -69,19 +65,16 @@ func newLinkWindow(t *testing.T, tracer pgx.QueryTracer) *linkWindow {
 	return x
 }
 
-// linkURL is the URL of pull request n of the harness's repository.
 func linkURL(n int) string {
 	return fmt.Sprintf("https://github.com/%s/pull/%d", mergewindowtest.Repo, n)
 }
 
-// linkRequest is the PATCH that makes issue link pull request n, and nothing else.
 func linkRequest(t *testing.T, issue string, n int) *http.Request {
 	t.Helper()
 	return newDispatchRequest(t, http.MethodPatch, "/api/v1/issues/"+issue,
 		map[string]any{"external_links": []map[string]string{{"url": linkURL(n)}}}, "alice")
 }
 
-// linkedFrom is the issue that links url, "" for none, as another connection reads it.
 func linkedFrom(t *testing.T, h *mergewindowtest.Harness, url string) string {
 	t.Helper()
 	var issue string
@@ -92,8 +85,6 @@ func linkedFrom(t *testing.T, h *mergewindowtest.Harness, url string) string {
 	return issue
 }
 
-// windowLinkReadOwed is whether the window, as it reads Repo (delivery.ReadWindow), takes pull
-// request n's issue as one a link change has made unread.
 func windowLinkReadOwed(t *testing.T, h *mergewindowtest.Harness, n int) bool {
 	t.Helper()
 	read, err := delivery.ReadWindow(t.Context(), h.Store.Pool, mergewindowtest.Repo)
@@ -109,7 +100,6 @@ func windowLinkReadOwed(t *testing.T, h *mergewindowtest.Harness, n int) bool {
 	return false
 }
 
-// headIssueOf is pull request n's head row as "<issue>, read" or "<issue>, unread".
 func headIssueOf(t *testing.T, h *mergewindowtest.Harness, n int) string {
 	t.Helper()
 	var issue *string
@@ -128,9 +118,6 @@ func headIssueOf(t *testing.T, h *mergewindowtest.Harness, n int) string {
 	return issued + ", " + read
 }
 
-// failingStatement is a pgx tracer (storetest.Traced) that runs each statement whose text holds
-// marker on a context already cancelled, so the statement does not run, as one the process did
-// not live to send does not, and counts them.
 type failingStatement struct {
 	marker string
 	failed atomic.Int32
@@ -148,23 +135,8 @@ func (f *failingStatement) TraceQueryStart(ctx context.Context, _ *pgx.Conn, dat
 
 func (*failingStatement) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// postCommitHeadMark is the text of the statement an issue write sends after its commit to leave
-// the head rows of the pull requests whose links it changed unread
-// (delivery.Attributor.LeaveLinkedHeadsUnread).
 const postCommitHeadMark = "update pull_request_heads h set checked_at = null"
 
-// The merge window's read of a pull request whose issue link changed is owed by the issue write's
-// own commit, not by anything the server does after it: a process that commits the link and dies
-// before its next statement leaves that read owed all the same. The control stops every statement
-// the write sends after its commit to mark the pull request's head row, as a process that died
-// there would not send it. The link is stored; the window, with no notification and no event
-// after the commit, judges S's rank as not read (each head that rank decides is Not judged, and
-// nothing new succeeds); and the window's scheduled complete pass, woken by nothing, reads S once,
-// applies the link, and the verdicts follow it: S held by T, T free.
-//
-// Negative control: a write that owes the read only from its post-commit statement leaves the
-// window owing nothing once that statement is lost, so the window keeps S's P1 issue as read and
-// the step that wants the two Not judged heads fails.
 func TestAnIssueLinkWhosePostCommitStepNeverRanIsStillReadByTheWindow(t *testing.T) {
 	t.Parallel()
 	lost := &failingStatement{marker: postCommitHeadMark}
@@ -190,7 +162,7 @@ func TestAnIssueLinkWhosePostCommitStepNeverRanIsStillReadByTheWindow(t *testing
 		}
 	}
 	x.w.require(t, "the committed link, before any read",
-		windowCreate(x.s, "failure", "Not judged: the Dispatch issue of #401"), windowCreate(x.tt, "failure", "Not judged: the Dispatch issue of #401"))
+		windowCreate(x.s, "failure", "Not judged: the Dispatch issue of #401"), windowPatch(x.tt, "Not judged: the Dispatch issue of #401"))
 	if reads := x.h.GitHub.PullReads(); len(reads) != 0 {
 		t.Fatalf("REST reads before the window's pass = %+v, want none", reads)
 	}
@@ -203,23 +175,13 @@ func TestAnIssueLinkWhosePostCommitStepNeverRanIsStillReadByTheWindow(t *testing
 		t.Fatal("#401 still owes the window a read after the window's scheduled pass read it")
 	}
 	x.h.Pass()
-	x.w.require(t, "the scheduled pass that applies the link", windowCreate(x.s, "failure", "Held by #402"), windowCreate(x.tt, "success", windowFree(402)))
+	x.w.require(t, "the scheduled pass that applies the link", windowPatch(x.s, "Held by #402"), windowCreate(x.tt, "success", windowFree(402)))
 	reads := x.h.GitHub.PullReads()
 	if len(reads) != 1 || reads[0].Path != "/repos/"+mergewindowtest.Repo+"/pulls/401" || !x.h.GitHub.Minted(reads[0].Token) {
 		t.Fatalf("REST reads of pull requests = %+v, want one of #401 with an installation token the App minted, and none of #402", reads)
 	}
 }
 
-// An issue write takes no lock on a pull request's head row in its transaction, so a head write
-// that holds the row (as UpsertPullRequestHead's read of the row's issue does, `for no key update`)
-// cannot hold the issue write's transaction, or its owner lock, behind it: the link commits, and
-// the window owes its read of the pull request, while the head write still holds the row. The
-// write answers once the head write lets the row go, and the window's next complete pass reads the
-// pull request once.
-//
-// Negative control: a write that owes the read only in a statement on the head row after its
-// commit commits the link but owes the window nothing until the head write ends, and the bounded
-// wait fails naming both.
 func TestAnIssueLinkCommitsWhileAHeadWriteHoldsThePullRequestsRow(t *testing.T) {
 	t.Parallel()
 	x := newLinkWindow(t, nil)
@@ -235,7 +197,7 @@ func TestAnIssueLinkCommitsWhileAHeadWriteHoldsThePullRequestsRow(t *testing.T) 
 			_ = headWrite.Rollback(context.Background())
 		}
 	}
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	if _, err := headWrite.Exec(ctx, `select from pull_request_heads where repo = $1 and number = 401 for no key update`, mergewindowtest.Repo); err != nil {
 		t.Fatalf("hold #401's head row as a head write does: %v", err)
 	}

@@ -1,15 +1,13 @@
 package textcheck
 
-//ci:reads packages/envoy/**/*.go !**/*_test.go TestTheAgentSecretsClientEnvironmentReadsAreListed parses the non-test Go files of the module packages that go list -deps ./cmd/cipher names
-//ci:reads packages/pi-legion/scripts/skill-scenarios/testdata/agent-secrets-env-reads.txt TestTheAgentSecretsClientEnvironmentReadsAreListed compares exactly the names listed in this fixture
-
 import (
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testgo"
 )
 
 const (
@@ -104,6 +102,35 @@ func probe() string { return os.Getenv(keys.Name) }
 			files:  map[string]string{"internal/envkeys/key.go": "package envkeys\nconst Name = \"IMPORTED_\" + \"NAME\"\n"},
 			deps:   []string{"internal/envkeys"},
 			listed: []string{"IMPORTED_NAME"},
+		},
+		{
+			name: "a file that only a build with a tag of its own compiles is no read of agent-secrets",
+			source: `package main
+import "os"
+func probe() string { return os.Getenv("PLAIN_NAME") }
+`,
+			files: map[string]string{"cmd/cipher/hook.go": `//go:build cipher_test_hook
+
+package main
+import "os"
+func hook() string { return os.Getenv("HOOK_NAME") }
+`},
+			listed: []string{"PLAIN_NAME"},
+		},
+		{
+			name: "the control: a file that one platform's plain build compiles is a read",
+			source: `package main
+import "os"
+func probe() string { return os.Getenv("PLAIN_NAME") }
+`,
+			files: map[string]string{"cmd/cipher/darwin.go": `//go:build darwin && !cgo
+
+package main
+import "os"
+func darwinOnly() string { return os.Getenv("DARWIN_NAME") }
+`},
+			listed: []string{"PLAIN_NAME"},
+			want:   []string{`add ["DARWIN_NAME"]`},
 		},
 		{
 			name: "forwarded names propagate through multiple levels and a variadic range",
@@ -462,12 +489,8 @@ func probe() {
 		form := `{{with .Module}}{{if and .Main (eq .Path "` + agentSecretsModule + `")}}{{$.ImportPath}}{{end}}{{end}}`
 		list := exec.CommandContext(t.Context(), "go", "list", "-deps", "-f", form, "./cmd/cipher")
 		list.Dir = root
-		out, err := list.Output()
+		out, err := testgo.Output(list)
 		if err != nil {
-			var exit *exec.ExitError
-			if errors.As(err, &exit) {
-				t.Fatalf("go list -deps ./cmd/cipher: %v\n%s", err, exit.Stderr)
-			}
 			t.Fatalf("go list -deps ./cmd/cipher: %v", err)
 		}
 		inventory := "../../../pi-legion/scripts/skill-scenarios/testdata/agent-secrets-env-reads.txt"

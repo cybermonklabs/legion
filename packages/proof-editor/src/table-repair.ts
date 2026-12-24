@@ -3,12 +3,12 @@ import { Plugin, PluginKey, type Transaction } from "@milkdown/kit/prose/state";
 import { Mapping } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
+import { ySyncPluginKey, yUndoPluginKey } from "y-prosemirror";
+import * as Y from "yjs";
 import { isTheDocumentsOwn } from "./progressive-build";
 import { promotedHeader } from "./table-commands";
 import { eachChangedTable, isADocumentLoad } from "./table-editing";
 
-/** Let the live Yjs reader construct an incomplete table instead of deleting its Yjs element.
- *  Leave the content match, used by local editing commands, unchanged. */
 export function relaxTableContentCheck(schema: Schema): void {
   const { table, table_header_row, table_row } = schema.nodes;
   if (!table) return;
@@ -36,8 +36,6 @@ function changedTables(
     });
   };
   if (transactions.some(isTheDocumentsOwn)) {
-    // y-prosemirror replaces the entire document even when the peer changed one cell, so the step
-    // maps would cover every table; `eachChangedTable` reads only the tables the change changed.
     eachChangedTable(before, doc, (table, pos) => {
       tables.set(pos, table);
       return true;
@@ -55,20 +53,62 @@ function changedTables(
   return tables;
 }
 
+type StackItem = Y.UndoManager["undoStack"][number];
+
+type UndoStep = { release?: () => void };
+
+function foldIntoStackItem(manager: Y.UndoManager, stackItem: StackItem): () => void {
+  const fold = (transaction: Y.Transaction) => {
+    if (transaction.origin !== ySyncPluginKey || transaction.meta.get("addToHistory") !== false) {
+      return;
+    }
+    const insertions = Y.createDeleteSet();
+    transaction.afterState.forEach((end, client) => {
+      const start = transaction.beforeState.get(client) ?? 0;
+      if (end > start) insertions.clients.set(client, [{ clock: start, len: end - start }]);
+    });
+    if (insertions.clients.size === 0 && transaction.deleteSet.clients.size === 0) return;
+    if (!(manager.undoStack.includes(stackItem) || manager.redoStack.includes(stackItem))) return;
+    stackItem.insertions = Y.mergeDeleteSets([stackItem.insertions, insertions]);
+    stackItem.deletions = Y.mergeDeleteSets([stackItem.deletions, transaction.deleteSet]);
+    Y.iterateDeletedStructs(transaction, transaction.deleteSet, (item) => {
+      if (
+        item instanceof Y.Item &&
+        manager.scope.some(
+          (type) =>
+            type === transaction.doc || (type instanceof Y.AbstractType && Y.isParentOf(type, item))
+        )
+      ) {
+        let kept: Y.Item | null = item;
+        while (kept && !kept.keep) {
+          kept.keep = true;
+          kept = kept.parent instanceof Y.AbstractType ? kept.parent._item : null;
+        }
+      }
+    });
+  };
+  manager.doc.on("afterTransaction", fold);
+  return () => manager.doc.off("afterTransaction", fold);
+}
+
 const repairKey = new PluginKey<boolean>("dispatch-table-repair");
 
 export const tableRepairPlugin = $prose(() => {
   let view: EditorView | undefined;
   let queued = false;
+  let undoStep: UndoStep | undefined;
+  const endUndoStep = () => {
+    undoStep?.release?.();
+    undoStep = undefined;
+  };
   const flush = () => {
     if (queued || !view?.editable || !repairKey.getState(view.state)) return;
     queued = true;
     queueMicrotask(() => {
       queued = false;
       if (!view || view.isDestroyed || !view.editable || !repairKey.getState(view.state)) return;
-      // The remote dispatch has left the y-prosemirror mutex. This update gives its
-      // sync view a chance to write the already-repaired document back to Yjs.
       view.dispatch(view.state.tr.setMeta(repairKey, false).setMeta("addToHistory", false));
+      endUndoStep();
     });
   };
   return new Plugin<boolean>({
@@ -76,6 +116,9 @@ export const tableRepairPlugin = $prose(() => {
     state: {
       init: () => false,
       apply(tr, pending) {
+        if (tr.docChanged && !tr.getMeta("appendedTransaction") && undoStep?.release) {
+          endUndoStep();
+        }
         return tr.getMeta(repairKey) ?? pending;
       },
     },
@@ -86,13 +129,12 @@ export const tableRepairPlugin = $prose(() => {
         update: flush,
         destroy() {
           view = undefined;
+          endUndoStep();
         },
       };
     },
     appendTransaction(transactions, oldState, state) {
       if (!view?.editable || oldState.doc === state.doc) return;
-      // A load is not an edit: a table it brings, such as a header row alone, waits for the
-      // reader's first edit of it to be repaired, as ./table-editing.ts's repair waits.
       if (transactions.some(isADocumentLoad)) return;
       const remote = transactions.some((tr) =>
         isTheDocumentsOwn(tr.getMeta("appendedTransaction") ?? tr)
@@ -109,8 +151,6 @@ export const tableRepairPlugin = $prose(() => {
           if ($at.parent.canReplace(index, index + 1)) repair.delete(at, at + table.nodeSize);
           else repair.replaceWith(at, at + table.nodeSize, paragraph.create());
         } else if (first.type === table_header_row) {
-          // A zero-column table is GFM's tableEditing's to remove, which it does in this same
-          // batch for a table the batch changed.
           if (table.childCount > 1 || first.childCount === 0) continue;
           const empty = paragraph.create();
           const cells = first.children.map((cell) =>
@@ -131,6 +171,17 @@ export const tableRepairPlugin = $prose(() => {
         remote &&
         (repair !== undefined ||
           transactions.some((tr) => tr.docChanged && !isTheDocumentsOwn(tr)));
+      if (peerRepair && !undoStep) {
+        const manager: Y.UndoManager | undefined = yUndoPluginKey.getState(state)?.undoManager;
+        if (manager && (manager.undoing || manager.redoing)) {
+          const step: UndoStep = {};
+          undoStep = step;
+          manager.once("stack-item-added", ({ stackItem, origin }) => {
+            if (origin !== manager || undoStep !== step) return;
+            step.release = foldIntoStackItem(manager, stackItem);
+          });
+        }
+      }
       if (peerRepair && !repairKey.getState(state)) {
         repair ??= state.tr;
         repair.setMeta(repairKey, true);

@@ -24,15 +24,7 @@ type DeliveryLiveView struct {
 	Query   *string             `json:"query,omitempty"`
 	At      *string             `json:"at,omitempty"`
 	Project *string             `json:"project,omitempty"`
-	// Issue is the one issue a legion_issue view names, the key GET /api/v1/issues/{key}/legion
-	// reads, held as the frame's raw JSON. The socket's decode is a plain json.Unmarshal (the
-	// server's decodeSocketClientFrame, in internal/dispatch/api), which type-checks every member
-	// its struct declares, so a typed field would refuse a frame whose issue is a number or an
-	// object on any kind, a frame every kind before this one subscribed. Raw, the decode accepts an
-	// `issue` member of any JSON type on every kind; only legion_issue's parse reads it, as a
-	// string, and refuses what is not one (the server's parseLegionIssueLiveView), and every other
-	// kind ignores it whatever its type.
-	Issue json.RawMessage `json:"issue,omitempty"`
+	Issue   json.RawMessage     `json:"issue,omitempty"`
 }
 
 // DeliveryLiveRevs is what a page holds, as revisions (the server's deliveryLiveRevision, in

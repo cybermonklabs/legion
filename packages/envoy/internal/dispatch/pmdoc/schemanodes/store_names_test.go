@@ -9,17 +9,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestNoAttributeNodeStoresItsValuesUnderABaseAttribute holds every live attribute node of a
-// migrated store to a store name that is no base attribute. An attribute's value is a tuple
-// whose kind is that store name (R1), and a value tuple of kind `state` or `visibility` out of a
-// node is that node's own state or visibility: an ask block whose answer state was stored under
-// `state` would read as a block that is `answered` rather than live. A node that carries no
-// store name fails too, since every writer of an attribute value reads its tuple kind there.
-// The base attributes are graphstore's own set (graphstore.IsBaseAttribute), so one added there is
-// held here with no change to this test.
 func TestNoAttributeNodeStoresItsValuesUnderABaseAttribute(t *testing.T) {
 	database := storetest.Open(t)
-	nodes, err := graphstore.NodesOfKind(context.Background(), database.Pool, KindAttribute)
+	nodes, err := graphstore.NodesOfKind[AttributeAttributes](context.Background(), database.Pool, KindAttribute)
 	if err != nil {
 		t.Fatalf("read the attribute nodes: %v", err)
 	}
@@ -29,7 +21,7 @@ func TestNoAttributeNodeStoresItsValuesUnderABaseAttribute(t *testing.T) {
 			continue
 		}
 		checked++
-		stored, _ := node.Attributes["store_name"].(string)
+		stored := node.Attributes.(AttributeAttributes).StoreName
 		switch {
 		case stored == "":
 			t.Errorf("attribute node %s carries no store name, want the name its values are stored under (StoreName)", node.ID)
@@ -44,10 +36,6 @@ func TestNoAttributeNodeStoresItsValuesUnderABaseAttribute(t *testing.T) {
 	t.Logf("checked the store names of %d live attribute nodes against the base attributes %v", checked, graphstoretest.BaseAttributes())
 }
 
-// TestEveryStoreNameStaysOffTheBaseAttributes holds StoreName to its rule in the
-// general case: an attribute named for any base attribute, of any type, is stored under a name
-// that is no base attribute, ask's `state` is stored as `answer_state`, and every other name is
-// stored as itself.
 func TestEveryStoreNameStaysOffTheBaseAttributes(t *testing.T) {
 	for _, base := range graphstoretest.BaseAttributes() {
 		for _, typeName := range []string{"ask", "callout", "claim"} {

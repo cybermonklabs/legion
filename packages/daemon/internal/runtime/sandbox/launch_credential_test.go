@@ -26,8 +26,8 @@ const (
 )
 
 func namedAppBundle(lease string) appauth.RoleCredential {
-	return func(_ context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-		app, err := appauth.AppRoleFor(role, nil)
+	return func(_ context.Context, _ string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+		app, err := appauth.AppRoleFor(role, appauth.Planned{})
 		if err != nil {
 			return ghconfig.Bundle{}, err
 		}
@@ -52,8 +52,6 @@ func checkCredentialStart(t *testing.T, g *rig, name string, token claim.Token, 
 	}
 }
 
-// A same-role launch into the kept pod updates the slot before it sends the start. A start with
-// the same token and role does not rewrite the Secret or log a second wait.
 func TestALaunchIntoAKeptPodWritesItsSlotsCredentialAtOnce(t *testing.T) {
 	t.Parallel()
 	logs := &lockedLog{}
@@ -111,9 +109,6 @@ func TestALaunchIntoAKeptPodWritesItsSlotsCredentialAtOnce(t *testing.T) {
 	}
 }
 
-// A launch into a kept pod writes the review App's credential to the implementer slot when that
-// agent runs a tester step. A second start keeps the credential, and a first start still names
-// the digest if a refresh wrote the credential before it.
 func TestALaunchOfAReroledClaimWritesItsSlotsCredentialAtOnce(t *testing.T) {
 	t.Parallel()
 	logs := &lockedLog{}
@@ -208,8 +203,6 @@ func TestALaunchIntoAKeptPodNamesNoCredentialToALauncherThatDoesNotWait(t *testi
 	}
 }
 
-// A refresh cannot overwrite the token the launcher is waiting for, even if its read of the
-// Secret preceded a launch that found its token already stored and therefore wrote nothing.
 func TestARefreshLeavesTheSlotOfAKeptPodsLaunchOnTheStartsToken(t *testing.T) {
 	t.Parallel()
 	for _, early := range []bool{false, true} {
@@ -239,13 +232,13 @@ func TestARefreshLeavesTheSlotOfAKeptPodsLaunchOnTheStartsToken(t *testing.T) {
 				})
 			}
 			g = newRig(t, nil, withOptions(func(o *Options) {
-				o.GitHubBundles = appauth.BundlesOf(func(ctx context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+				o.GitHubBundles = appauth.BundlesOf(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 					if earlyLaunch && role == spec.Role {
 						earlyLaunch = false
 						launch()
 						lease = "next"
 					}
-					return namedAppBundle(lease)(ctx, role, repo)
+					return namedAppBundle(lease)(ctx, issue, role, repo)
 				})
 			}))
 			t.Cleanup(release)

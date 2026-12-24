@@ -14,18 +14,15 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/mod/modfile"
+
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
-	"github.com/sjawhar/legion/tools/moves/internal/tsbridge"
 )
 
 func init() { Register(manifest.FileRename, renameTree) }
 
-// renamePair is one source of a file_rename and where it goes. A source that is no file of the
-// tree is a directory prefix. oldImport and newImport are its Go import paths where both ends sit
-// in a module the tree holds; oldName and newName are its package's clause where the move changes
-// the directory's last element and the package was named after it.
 type renamePair struct {
 	source, destination  string
 	file                 bool
@@ -33,32 +30,13 @@ type renamePair struct {
 	oldName, newName     string
 }
 
-// textNeedle is one string a file_rename rewrites in its non_go_targets. A tree path is followed
-// by '.' in a sibling file's name (asks.go beside asks/), which is no reference to it.
 type textNeedle struct {
-	old, new string
-	treePath bool
+	old, new   string
+	treePath   bool
+	importPath bool
+	symbol     bool
 }
 
-// renameTree moves every tracked path under each source to its destination, rewrites Go imports
-// of a moved package and of the packages below it, renames a moved package's clause and keeps its
-// importers' qualified names with an import name where the directory's last element changes,
-// rewrites the relative TypeScript and JavaScript specifiers of the files reads selects and of the
-// moved files (specPass), and rewrites the map's non_go_targets outside those specifiers. The
-// rewrites of the files outside the pass come first, and the moved tree the pass resolves in holds
-// the content they write. A path the move would put where the tree already holds other content is
-// refused (occupied-destination) at one of two moments: before the pass, in one refusal, each
-// moved path that a directory needs or that lies under a file, and each path on which entries
-// outside the pass land with another mode or other bytes once the move rewrote them, since the
-// pass changes none of their bytes, so the clash is certain whatever it gives (for a .json file,
-// whose content a skeleton holds, the pass would also resolve through the file already there);
-// and after the pass, a path on which a file of the pass lands with another mode or other bytes
-// once the move rewrote it. Entries that land on one path with one mode and the same bytes are the
-// move already made. A tree on which a moved path lands at or under a source is refused
-// (moved-under-source), as are a specifier whose targets the move cannot tell
-// (ambiguous-specifier) and a file the pass refuses
-// (unscanned-module). The specifier pass runs in the bridge tsbridge.Acquire gives ctx, which needs
-// Bun on PATH where the pass has a file.
 func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manifest) (string, error) {
 	treeOID, err := r.Tree(ctx, tree)
 	if err != nil {
@@ -89,7 +67,7 @@ func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manif
 		}
 		pairs[i] = p
 	}
-	if err := refuseMovedUnderSource(m, moved); err != nil {
+	if err := refuseMovedUnderSource(ctx, m, moved); err != nil {
 		return "", err
 	}
 	for i := range pairs {
@@ -99,10 +77,13 @@ func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manif
 			}
 		}
 	}
+	var scope *symbolScope
+	if m.SymbolsScope == manifest.ScopeModule {
+		if scope, err = newSymbolScope(ctx, r, m, entries, byPath); err != nil {
+			return "", err
+		}
+	}
 
-	// The files whose content may change: Go files naming an old import path, the Go files of a
-	// renamed package's directory, the non_go_targets naming any needle, and the files of the
-	// specifier pass.
 	var imports, needles []string
 	var text []textNeedle
 	for _, p := range pairs {
@@ -115,7 +96,7 @@ func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manif
 		}
 	}
 	for old, new := range m.Symbols {
-		text = append(text, textNeedle{old: old, new: new})
+		text = append(text, textNeedle{old: old, new: new, symbol: true})
 		needles = append(needles, old)
 	}
 	slices.SortFunc(text, func(a, b textNeedle) int { return len(b.old) - len(a.old) })
@@ -142,12 +123,20 @@ func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manif
 		if err != nil {
 			return "", err
 		}
-		for _, hit := range hits {
+		hits = slices.DeleteFunc(hits, func(hit string) bool {
 			e := byPath[hit]
-			if e.Mode == "120000" || e.Type != "blob" {
-				continue
-			}
-			if manifest.MatchAny(m.NonGoTargets, newPath(moved, hit)) {
+			return e.Mode == "120000" || e.Type != "blob"
+		})
+		paths := make([]string, len(hits))
+		for i, hit := range hits {
+			paths[i] = newPath(moved, hit)
+		}
+		selected, err := manifest.Select(ctx, r, m.NonGoTargets, paths)
+		if err != nil {
+			return "", err
+		}
+		for _, hit := range hits {
+			if selected[newPath(moved, hit)] {
 				textFiles = append(textFiles, hit)
 			}
 		}
@@ -161,7 +150,10 @@ func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manif
 	for p := range clauseFiles {
 		changing[p] = true
 	}
-	pass := newSpecPass(m, entries, moved)
+	pass, err := newSpecPass(ctx, r, m, entries, moved)
+	if err != nil {
+		return "", err
+	}
 	inPass := make(map[string]bool, len(pass.files))
 	for _, f := range pass.files {
 		inPass[f.Path] = true
@@ -180,8 +172,6 @@ func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manif
 		return "", err
 	}
 
-	// A renamed package keeps its importers' qualified names only where the moved package really
-	// was named after its directory.
 	for i := range pairs {
 		p := &pairs[i]
 		for file, owner := range clauseFiles {
@@ -194,7 +184,6 @@ func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manif
 
 	treePaths := func(p string) bool { _, ok := byPath[p]; return ok }
 	newOID := map[string]string{}
-	// hash writes each content of written as a blob, and gives its path that blob in newOID.
 	hash := func(written map[string][]byte) error {
 		paths := make([]string, 0, len(written))
 		data := make([][]byte, 0, len(written))
@@ -218,9 +207,6 @@ func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manif
 		return e.OID
 	}
 
-	// The rewrites of the files outside the pass do not depend on it: their Go imports and package
-	// clauses, and their non_go_targets text, in which the pass keeps no specifier. written holds
-	// each file they change, by its old path, with the content the move writes.
 	written := map[string][]byte{}
 	for p := range changing {
 		if inPass[p] {
@@ -236,7 +222,11 @@ func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manif
 			content = rewriteGo(content, pairs, clause)
 		}
 		if slices.Contains(textFiles, p) {
-			content = rewriteText(content, text, treePaths, nil)
+			var inScope func(int) bool
+			if scope != nil {
+				inScope = scope.at(p, content)
+			}
+			content = rewriteText(content, text, treePaths, nil, inScope)
 		}
 		if !bytes.Equal(content, original) {
 			written[p] = content
@@ -245,19 +235,14 @@ func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manif
 	if err := hash(written); err != nil {
 		return "", err
 	}
-	// Before the pass, one refusal names each path that clashes whatever the pass gives: a moved
-	// path that a directory needs, or that lies under a file, which the moved skeleton the pass
-	// resolves in cannot hold; and a path on which entries outside the pass land with another mode
-	// or other bytes, each with the blob the move gives it, of which that skeleton holds only one.
-	// A path on which a file of the pass lands is judged after the pass, on the bytes it gives.
 	outside := slices.DeleteFunc(slices.Clone(entries), func(e gitx.Entry) bool { return inPass[e.Path] })
 	_, clashes := placements(outside, moved, blob)
 	if clashes = append(clashes, nestedPaths(entries, moved)...); len(clashes) > 0 {
-		return "", occupiedDestination(m, clashes)
+		return "", occupiedDestination(ctx, m, clashes)
 	}
 	var passed map[string]specified
 	if len(pass.files) > 0 {
-		b, release, err := tsbridge.Acquire(ctx)
+		b, release, err := acquireSpecBridge(ctx)
 		if err != nil {
 			return "", err
 		}
@@ -269,14 +254,16 @@ func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manif
 			return "", err
 		}
 	}
-	// Each file of the pass takes the content the pass gives it, with its non_go_targets text
-	// rewritten outside the specifiers the pass keeps.
 	rewrites := map[string][]byte{}
 	for _, f := range pass.files {
 		out := passed[f.Path]
 		content := out.content
 		if slices.Contains(textFiles, f.Path) {
-			content = rewriteText(content, text, treePaths, out.keep)
+			var inScope func(int) bool
+			if scope != nil {
+				inScope = scope.at(f.Path, content)
+			}
+			content = rewriteText(content, text, treePaths, out.keep, inScope)
 		}
 		if !bytes.Equal(content, contents[f.OID]) {
 			rewrites[f.Path] = content
@@ -286,11 +273,9 @@ func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manif
 		return "", err
 	}
 
-	// The tree the move gives, path by path, refusing a path on which entries land with another
-	// mode or other bytes once the move rewrote them.
 	final, same := placements(entries, moved, blob)
 	if len(same) > 0 {
-		return "", occupiedDestination(m, same)
+		return "", occupiedDestination(ctx, m, same)
 	}
 	var edits []gitx.Edit
 	for _, e := range entries {
@@ -310,14 +295,8 @@ func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manif
 	return r.EditTree(ctx, treeOID, edits)
 }
 
-// placed is what the tree the move gives holds at a path: the entry that lands there, by its old
-// path, with its mode and its blob.
 type placed struct{ from, mode, oid string }
 
-// placements is the tree the move gives, path by path, where blob gives each entry's blob: each
-// new path holds the first entry in the tree's order that lands there. same are the new paths a
-// later entry lands on with another mode or other bytes; one with the same mode and bytes is the
-// move already made.
 func placements(entries []gitx.Entry, moved map[string]string, blob func(gitx.Entry) string) (final map[string]placed, same []string) {
 	final = make(map[string]placed, len(entries))
 	for _, e := range entries {
@@ -333,9 +312,6 @@ func placements(entries []gitx.Entry, moved map[string]string, blob func(gitx.En
 	return final, same
 }
 
-// nestedPaths are the new paths of moved entries that a directory of the tree the move gives
-// needs, and each file of that tree such a new path lies under. They clash on their paths alone,
-// whatever content the move gives.
 func nestedPaths(entries []gitx.Entry, moved map[string]string) []string {
 	files := make(map[string]bool, len(entries))
 	dirs := map[string]bool{}
@@ -360,10 +336,7 @@ func nestedPaths(entries []gitx.Entry, moved map[string]string) []string {
 	return nested
 }
 
-// occupiedDestination is the occupied-destination refusal of a tree on which map m puts a path at
-// each of clashes, where the tree already holds other content. clashes may name a path twice, a
-// nested path that entries also land on with other bytes; the refusal names each once, in order.
-func occupiedDestination(m manifest.Manifest, clashes []string) error {
+func occupiedDestination(ctx context.Context, m manifest.Manifest, clashes []string) error {
 	slices.Sort(clashes)
 	clashes = slices.Compact(clashes)
 	first := refuse.Path(clashes[0])
@@ -375,7 +348,7 @@ func occupiedDestination(m manifest.Manifest, clashes []string) error {
 		Subject: first,
 		Reason: fmt.Sprintf("map %s moves a path here, and the tree already holds other content at %s (%d such paths: %s)",
 			m.ID, first, len(clashes), strings.Join(clashes, ", ")),
-		Next: fmt.Sprintf("move or remove %s in your branch, commit, and run legion-carry again: map %s puts the moved files there", strings.Join(clashes, ", "), m.ID),
+		Next: fmt.Sprintf("move or remove %s in your branch, commit, and %s: map %s puts the moved files there", strings.Join(clashes, ", "), refuse.Retry(ctx), m.ID),
 	}
 }
 
@@ -386,13 +359,7 @@ func newPath(moved map[string]string, p string) string {
 	return p
 }
 
-// refuseMovedUnderSource refuses a tree on which a path the move moves lands at or under a
-// source of m, where a second application of m would move it again. It names the first such path
-// by new place, then old path, and the first source in m's order that the new place is at or
-// under, so one tree always names the same path. It fires on the map's own apply, whose author
-// can still split the map, and on a carry, where a branch added the path under a merged map or
-// the merge base holds a path the target branch deleted before the map merged.
-func refuseMovedUnderSource(m manifest.Manifest, moved map[string]string) error {
+func refuseMovedUnderSource(ctx context.Context, m manifest.Manifest, moved map[string]string) error {
 	var old, place, source string
 	for o, p := range moved {
 		if source != "" && cmp.Or(strings.Compare(p, place), strings.Compare(o, old)) > 0 {
@@ -405,19 +372,17 @@ func refuseMovedUnderSource(m manifest.Manifest, moved map[string]string) error 
 	if source == "" {
 		return nil
 	}
+	retry := refuse.Retry(ctx)
 	return &refuse.Refusal{
 		Kind:    "moved-under-source",
 		Subject: refuse.Path(place),
 		Reason: fmt.Sprintf("map %s moves %s to %s, which is at or under its source %s, so a second application of the map would move it again",
 			m.ID, refuse.Path(old), refuse.Path(place), refuse.Path(source)),
-		Next: fmt.Sprintf("before map %s merges, make this move as two moves, each map in a commit of its own, so that no path a map moves lands at or under a source of the same map: first a map that takes %s out of the way, then a map that moves %s to %s; once it has merged, move or rename %s in your branch so that the map no longer puts it at or under %s, commit, and run legion-carry again; if %s is already gone on the target branch, first run `legion-carry <commit>` with the target branch's commit just before map %s, which merges that commit into your branch and carries the branch across any map before it, then run legion-carry again",
-			m.ID, refuse.Path(source), refuse.Path(old), refuse.Path(place), refuse.Path(old), refuse.Path(source), refuse.Path(old), m.ID),
+		Next: fmt.Sprintf("before map %s merges, make this move as two moves, each map in a commit of its own, so that no path a map moves lands at or under a source of the same map: first a map that takes %s out of the way, then a map that moves %s to %s; once it has merged, move or rename %s in your branch so that the map no longer puts it at or under %s, commit, and %s; if %s is already gone on the target branch, first run `legion-carry <commit>` with the target branch's commit just before map %s, which merges that commit into your branch and carries the branch across any map before it, then %s",
+			m.ID, refuse.Path(source), refuse.Path(old), refuse.Path(place), refuse.Path(old), refuse.Path(source), retry, refuse.Path(old), m.ID, retry),
 	}
 }
 
-// importPaths is the Go import path of source and of destination, from the module the tree
-// holds above each, or "" for both where either sits in no module or source is a module's root,
-// whose go.mod moves with it.
 func importPaths(ctx context.Context, r *gitx.Repo, byPath map[string]gitx.Entry, source, destination string) (string, string, error) {
 	oldImport, srcRoot, err := importPath(ctx, r, byPath, source)
 	if err != nil || oldImport == "" || srcRoot == source {
@@ -431,46 +396,194 @@ func importPaths(ctx context.Context, r *gitx.Repo, byPath map[string]gitx.Entry
 }
 
 func importPath(ctx context.Context, r *gitx.Repo, byPath map[string]gitx.Entry, dir string) (string, string, error) {
-	for d := dir; ; d = path.Dir(d) {
-		modFile := path.Join(d, "go.mod")
-		if e, ok := byPath[modFile]; ok {
-			data, err := r.Blob(ctx, e.OID)
-			if err != nil {
-				return "", "", err
-			}
-			module := modulePath(data)
-			if module == "" {
-				return "", "", nil
-			}
-			if d == "." {
-				return module + "/" + dir, d, nil
-			}
-			if d == dir {
-				return module, d, nil
-			}
-			return module + "/" + strings.TrimPrefix(dir, d+"/"), d, nil
+	d, ok := moduleRoot(byPath, dir)
+	if !ok {
+		return "", "", nil
+	}
+	data, err := r.Blob(ctx, byPath[path.Join(d, "go.mod")].OID)
+	if err != nil {
+		return "", "", err
+	}
+	module := modfile.ModulePath(data)
+	if module == "" {
+		return "", "", nil
+	}
+	if d == "." {
+		return module + "/" + dir, d, nil
+	}
+	if d == dir {
+		return module, d, nil
+	}
+	return module + "/" + strings.TrimPrefix(dir, d+"/"), d, nil
+}
+
+func moduleRoot(byPath map[string]gitx.Entry, p string) (string, bool) {
+	for d := p; ; d = path.Dir(d) {
+		if _, ok := byPath[path.Join(d, "go.mod")]; ok {
+			return d, true
 		}
 		if d == "." {
-			return "", "", nil
+			return "", false
 		}
 	}
 }
 
-// modulePath is the path a go.mod's module directive names.
-func modulePath(goMod []byte) string {
-	for line := range strings.Lines(string(goMod)) {
-		fields := strings.Fields(line)
-		if len(fields) >= 2 && fields[0] == "module" {
-			if unquoted, err := strconv.Unquote(fields[1]); err == nil {
-				return unquoted
+type symbolScope struct {
+	module string
+	dirs   []string
+	paths  map[string]string
+}
+
+func newSymbolScope(ctx context.Context, r *gitx.Repo, m manifest.Manifest, entries []gitx.Entry, byPath map[string]gitx.Entry) (*symbolScope, error) {
+	var outside, roots, rootModules, placed, modules []string
+	for _, source := range m.Sources {
+		root, ok := moduleRoot(byPath, source)
+		switch {
+		case !ok:
+			outside = append(outside, source)
+		case root == source || source == path.Join(root, "go.mod"):
+			roots = append(roots, source)
+			if !slices.Contains(rootModules, root) {
+				rootModules = append(rootModules, root)
 			}
-			return fields[1]
+		default:
+			placed = append(placed, refuse.Path(source)+" in "+refuse.Path(root))
+			if !slices.Contains(modules, root) {
+				modules = append(modules, root)
+			}
 		}
 	}
-	return ""
+	refusal := func(reason, next string) error {
+		return &refuse.Refusal{
+			Kind:    "symbols-scope",
+			Subject: m.ID,
+			Reason:  fmt.Sprintf("map %s scopes its symbols to the module of its sources (symbols_scope \"module\"), and %s", m.ID, reason),
+			Next:    next,
+		}
+	}
+	switch {
+	case len(outside) > 0:
+		return nil, refusal(
+			fmt.Sprintf("no directory at or above %s holds a go.mod, so no module holds the source", refuse.Paths(outside)),
+			fmt.Sprintf("before map %s merges, drop symbols_scope from it or move only sources that sit under one go.mod; on a carry, keep the go.mod at or above %s that the map's own tree has, commit, and run legion-carry again", m.ID, refuse.Paths(outside)))
+	case len(roots) > 0:
+		return nil, refusal(
+			fmt.Sprintf("moving %s moves the go.mod of its module, so a second application of the map would find the source in another module or in none", refuse.Paths(roots)),
+			fmt.Sprintf("before map %s merges, drop symbols_scope from it or move the packages under %s rather than the module's root or its go.mod; on a carry, move the go.mod at %s in your branch to a path the map does not move, commit, and run legion-carry again", m.ID, refuse.Paths(rootModules), refuse.Paths(rootModules)))
+	case len(modules) > 1:
+		return nil, refusal(
+			fmt.Sprintf("its sources sit in %d modules: %s", len(modules), strings.Join(placed, ", ")),
+			fmt.Sprintf("before map %s merges, make it one map per module, each with its symbols written relative to its own module; on a carry, move the go.mod your branch added between a source and its module out of the way, commit, and run legion-carry again", m.ID))
+	}
+	s := &symbolScope{module: modules[0], paths: map[string]string{}}
+	var oids []string
+	for _, e := range entries {
+		if path.Base(e.Path) != "go.mod" {
+			continue
+		}
+		s.dirs = append(s.dirs, path.Dir(e.Path))
+		if e.Type == "blob" && !slices.Contains(oids, e.OID) {
+			oids = append(oids, e.OID)
+		}
+	}
+	goMods, err := r.Blobs(ctx, oids)
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range s.dirs {
+		if e := byPath[path.Join(d, "go.mod")]; e.Type == "blob" {
+			s.paths[d] = modfile.ModulePath(goMods[e.OID])
+		}
+	}
+	return s, nil
 }
 
-// packageName is a Go file's package clause, or "" where it does not parse.
+func (s *symbolScope) at(name string, content []byte) func(i int) bool {
+	var sections [][2]int
+	keyed := false
+	if strings.HasSuffix(name, ".yaml") || strings.HasSuffix(name, ".yml") {
+		sections, keyed = s.sections(content)
+	}
+	return func(i int) bool {
+		if keyed {
+			in := false
+			for _, r := range sections {
+				if r[0] <= i && i < r[1] {
+					in = true
+					break
+				}
+			}
+			if !in {
+				return false
+			}
+		}
+		d := s.owner(content, i)
+		return d == "" || d == s.module
+	}
+}
+
+func (s *symbolScope) sections(content []byte) (sections [][2]int, keyed bool) {
+	open, start := -1, 0
+	for line := range bytes.Lines(content) {
+		switch line[0] {
+		case ' ', '\t', '#', '\n', '\r':
+		default:
+			if open >= 0 {
+				sections = append(sections, [2]int{open, start})
+				open = -1
+			}
+			if colon := bytes.IndexByte(line, ':'); colon >= 0 {
+				key := bytes.Trim(line[:colon], " ")
+				if len(key) >= 2 && (key[0] == '"' || key[0] == '\'') && key[len(key)-1] == key[0] {
+					key = key[1 : len(key)-1]
+				}
+				for _, d := range s.dirs {
+					keyed = keyed || string(key) == d
+				}
+				if string(key) == s.module {
+					open = start
+				}
+			}
+		}
+		start += len(line)
+	}
+	if open >= 0 {
+		sections = append(sections, [2]int{open, len(content)})
+	}
+	return sections, keyed
+}
+
+func (s *symbolScope) owner(content []byte, i int) string {
+	start := i
+	for start > 0 && (nameByte(content[start-1]) || content[start-1] == '/' || content[start-1] == '.') {
+		start--
+	}
+	if start == i || content[i-1] != '/' {
+		return ""
+	}
+	run := content[start : i-1]
+	owner, longest := "", 0
+	for _, d := range s.dirs {
+		if d != "." && len(d) > longest && holdsSegments(run, d) {
+			owner, longest = d, len(d)
+		}
+		if p := s.paths[d]; len(p) > longest && holdsSegments(run, p) {
+			owner, longest = d, len(p)
+		}
+	}
+	return owner
+}
+
+func holdsSegments(run []byte, text string) bool {
+	for k := 0; k+len(text) <= len(run); k++ {
+		end := k + len(text)
+		if (k == 0 || run[k-1] == '/') && (end == len(run) || run[end] == '/') && string(run[k:end]) == text {
+			return true
+		}
+	}
+	return false
+}
+
 func packageName(src []byte) string {
 	f, err := parser.ParseFile(token.NewFileSet(), "", src, parser.PackageClauseOnly)
 	if err != nil {
@@ -479,11 +592,6 @@ func packageName(src []byte) string {
 	return f.Name.Name
 }
 
-// rewriteGo rewrites the import specs of src that name a moved package or one below it, and,
-// where clause is set, the file's package clause from the old name to the new one; an import of
-// a renamed package with no name of its own takes the old name, so the file's qualified
-// references still compile. A file gofmt left clean is formatted again, which sorts its imports;
-// a file that does not parse has its quoted import paths replaced as text.
 func rewriteGo(src []byte, pairs []renamePair, clause *renamePair) []byte {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, "", src, parser.ImportsOnly)
@@ -515,25 +623,15 @@ func rewriteGo(src []byte, pairs []renamePair, clause *renamePair) []byte {
 		if err != nil {
 			continue
 		}
-		for _, p := range pairs {
-			if p.oldImport == "" {
-				continue
-			}
-			var text string
-			switch {
-			case imported == p.oldImport:
-				text = strconv.Quote(p.newImport)
-				if p.oldName != "" && spec.Name == nil {
-					text = p.oldName + " " + text
-				}
-			case strings.HasPrefix(imported, p.oldImport+"/"):
-				text = strconv.Quote(p.newImport + strings.TrimPrefix(imported, p.oldImport))
-			default:
-				continue
-			}
-			replacements = append(replacements, replacement{fset.Position(spec.Path.Pos()).Offset, fset.Position(spec.Path.End()).Offset, text})
-			break
+		rewritten, p := rewriteImportPath(imported, pairs)
+		if p == nil {
+			continue
 		}
+		text := strconv.Quote(rewritten)
+		if imported == p.oldImport && p.oldName != "" && spec.Name == nil {
+			text = p.oldName + " " + text
+		}
+		replacements = append(replacements, replacement{fset.Position(spec.Path.Pos()).Offset, fset.Position(spec.Path.End()).Offset, text})
 	}
 	if len(replacements) == 0 {
 		return src
@@ -551,19 +649,21 @@ func rewriteGo(src []byte, pairs []renamePair, clause *renamePair) []byte {
 	return out
 }
 
-// nameByte is a byte that continues a path element; a needle matches only where the bytes on
-// both sides of it end the path.
+func rewriteImportPath(imported string, pairs []renamePair) (string, *renamePair) {
+	for i := range pairs {
+		p := &pairs[i]
+		if p.oldImport != "" && (imported == p.oldImport || strings.HasPrefix(imported, p.oldImport+"/")) {
+			return p.newImport + strings.TrimPrefix(imported, p.oldImport), p
+		}
+	}
+	return imported, nil
+}
+
 func nameByte(b byte) bool {
 	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_' || b == '-'
 }
 
-// rewriteText replaces each needle in content where it starts and ends at a path boundary: the
-// byte before it continues no name ('/' does not), and the byte after continues no name either,
-// or is '.' that does not begin a sibling file's suffix the tree holds. Text that already reads
-// the new form is left alone, so a second application changes nothing. The ranges keep, in
-// order, are the relative specifiers of a TypeScript or JavaScript file, which only the specifier
-// pass rewrites: they are copied as they are, and no needle reaches into one.
-func rewriteText(content []byte, needles []textNeedle, treeHas func(string) bool, keep []span) []byte {
+func rewriteText(content []byte, needles []textNeedle, treeHas func(string) bool, keep []span, inScope func(int) bool) []byte {
 	var out bytes.Buffer
 	for i := 0; i < len(content); {
 		if len(keep) > 0 && i == keep[0].start {
@@ -589,6 +689,9 @@ func rewriteText(content []byte, needles []textNeedle, treeHas func(string) bool
 			if end < len(content) && nameByte(content[end]) {
 				continue
 			}
+			if n.importPath && dotless(n.old) && !importpathValue(content, i, end) {
+				continue
+			}
 			if end < len(content) && content[end] == '.' && n.treePath {
 				suffix := end + 1
 				for suffix < len(content) && (nameByte(content[suffix]) || content[suffix] == '.') {
@@ -599,6 +702,9 @@ func rewriteText(content []byte, needles []textNeedle, treeHas func(string) bool
 				}
 			}
 			if k := strings.Index(n.new, n.old); k >= 0 && i >= k && bytes.HasPrefix(content[i-k:], []byte(n.new)) {
+				continue
+			}
+			if n.symbol && inScope != nil && !inScope(i) {
 				continue
 			}
 			out.WriteString(n.new)
@@ -612,4 +718,34 @@ func rewriteText(content []byte, needles []textNeedle, treeHas func(string) bool
 		}
 	}
 	return out.Bytes()
+}
+
+func dotless(p string) bool {
+	first, _, _ := strings.Cut(p, "/")
+	return !strings.Contains(first, ".")
+}
+
+func importpathValue(content []byte, start, end int) bool {
+	if start == 0 || end >= len(content) {
+		return false
+	}
+	quote := content[start-1]
+	if quote != '"' && quote != '\'' || content[end] != '/' && content[end] != quote {
+		return false
+	}
+	j := skipBlanks(content, start-1)
+	if j == 0 || content[j-1] != '=' {
+		return false
+	}
+	j = skipBlanks(content, j-1)
+	const key = "importpath"
+	k := j - len(key)
+	return k >= 0 && string(content[k:j]) == key && (k == 0 || !nameByte(content[k-1]))
+}
+
+func skipBlanks(content []byte, j int) int {
+	for j > 0 && (content[j-1] == ' ' || content[j-1] == '\t') {
+		j--
+	}
+	return j
 }

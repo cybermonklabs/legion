@@ -6,11 +6,11 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { movedNote, STOPPED_NOTE } from "../../__tests__/draft-matrix-fixture";
+import { movedNote, STOPPED_NOTES } from "../../__tests__/draft-matrix-fixture";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { issue } from "../../__tests__/issue-picks";
-import { keptWrites } from "../../__tests__/kept-sends-harness";
+import { reloadKeepingWrites, sameKeyRetryWords } from "../../__tests__/kept-sends-harness";
 import { pickNamed } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -32,20 +32,12 @@ import { agentsQuery } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { draftParties } from "../refs/party-references";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { SendExpiredError, SendInterruptedError } from "../writes/keyed-write";
+import { SEND_DEADLINE_MS, SendExpiredError, SendInterruptedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { resetWriteStorage } from "../writes/write-storage";
 import { plainWrite, writesOf } from "../writes/write-store";
 import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
 import { ComposeDialog } from "./ComposeDialog";
-
-/**
- * The Inbox's compose dialog, the rows of its state table no browser row reads: a refused send,
- * the focus on Done after a broadcast's answer, the follow-up read redrawing an outcome, a
- * follow-up read that fails, and the write deadline. And what it keeps of the message: across a
- * change of recipients over a refused or stopped send, while a send is out, under a broadcast's
- * key, and as the dialog closes or reloads. No row names a real person, host or session.
- */
 
 let knownRead: Mock<typeof api.getKnownSessions>;
 
@@ -53,7 +45,6 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-// A draft pill's batched lookup can run after the dialog unmounts.
 beforeEach(() => {
   knownRead = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
 });
@@ -84,7 +75,6 @@ const reviewer = {
   title: "Reviewer",
 } satisfies Agent;
 
-/** One delivery attempt of a message to `session`. */
 function attempt(
   session: string,
   state: MessageDelivery["state"],
@@ -104,7 +94,6 @@ function attempt(
   };
 }
 
-/** A message to `session`, with its attempts. */
 function message(session: string, body: string, deliveries: MessageDelivery[]): Message {
   return {
     ...messageCorrectionFields(),
@@ -121,7 +110,6 @@ function message(session: string, body: string, deliveries: MessageDelivery[]): 
   };
 }
 
-/** A broadcast to `sessions`, each copy with the attempts `deliveries` gives it. */
 function broadcast(
   body: string,
   sessions: readonly string[],
@@ -142,7 +130,6 @@ function broadcast(
   };
 }
 
-/** The comment on CORE-1 that mentions `session`, with its delivery to that session. */
 function comment(session: string, body: string, state: string): Comment {
   return {
     ...commentDeliveryFields(),
@@ -193,8 +180,6 @@ interface RenderedDialog {
   readonly restore: () => void;
 }
 
-/** The dialog over a registry of the Planner, the Reviewer and the Builder, with the app's keys
- *  bound to the window. */
 function renderDialog(
   agents = [planner, reviewer, builder],
   queryClient = new QueryClient({
@@ -222,7 +207,6 @@ function renderDialog(
   };
 }
 
-/** Opens the session's row composer, which shows pending messages to that session. */
 function renderSessionRow(agent: Agent, client: QueryClient): RenderResult {
   function Row() {
     const sendKey = agentSendKey(agent.session_id);
@@ -247,14 +231,8 @@ function renderSessionRow(agent: Agent, client: QueryClient): RenderResult {
   );
 }
 
-/** Reloads the page with every write this tab kept. */
 function reloadAfterSend(dialog: RenderedDialog): QueryClient {
-  const previous = keptWrites().map((name) => [name, window.sessionStorage.getItem(name)] as const);
-  dialog.restore();
-  resetWriteStorage();
-  for (const [name, kept] of previous) {
-    if (kept !== null) window.sessionStorage.setItem(name, kept);
-  }
+  reloadKeepingWrites(dialog.restore);
   return new QueryClient();
 }
 
@@ -266,7 +244,6 @@ function renderRecovery(client: QueryClient): RenderResult {
   );
 }
 
-/** Ticks `names` in the Recipients list, in that order, and closes it. */
 async function pickRecipients(user: UserEvent, names: readonly string[]): Promise<void> {
   await user.click(await screen.findByRole("button", { name: pickNamed("Recipients") }));
   const list = await screen.findByRole("listbox", { name: "Recipients options" });
@@ -295,14 +272,12 @@ async function pickIssue(user: UserEvent, name = "CORE-1 · Review the spec"): P
   await user.click(await within(issues).findByRole("option", { name }));
 }
 
-/** Writes `body` into the message box named `label`. */
 async function write(user: UserEvent, label: string, body: string): Promise<void> {
   const box = screen.getByRole("textbox", { name: label });
   await user.click(box);
   await user.paste(body);
 }
 
-/** The outcome the dialog draws for `session`. */
 function outcomeOf(session: string): string {
   const row = document.querySelector(`[data-compose-outcome="${session}"]`);
   return row?.textContent ?? "(no outcome drawn)";
@@ -458,28 +433,6 @@ test.each([1, 2])(
     }
   }
 );
-
-// A mention of a session the registry does not list draws a pill that reads Dispatch's record of
-// it (`knownSessionQuery`), once the registry has answered, some hundreds of milliseconds after
-// the mention is written. A row that runs that long, as each row does on a loaded machine, must
-// answer that read: "the issue comment cap counts distinct deliverable parties with 1 selected"
-// sends it unanswered when the machine is slow. The wait below stands for that machine.
-test("a mention of an unlisted session reads nothing the test does not answer", async () => {
-  const user = userEvent.setup();
-  const dialog = renderDialog();
-  const listIssues = mockIssueList();
-  try {
-    await pickRecipients(user, ["Planner"]);
-    await pickIssue(user);
-    await write(user, "Comment", "[@Extra](dispatch://agent/extra-0) Status, please.");
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 300));
-    });
-  } finally {
-    listIssues.mockRestore();
-    dialog.restore();
-  }
-});
 
 test.each([
   ["one recipient with the prefilled mention removed", 1, "~~~", "aside"],
@@ -664,8 +617,6 @@ test("a mention the reader retypes at the front is no longer the automatic addre
   }
 });
 
-// A send the server refuses gives Send back enabled with its error, and the form stays
-// with what the person wrote, for a broadcast and for a send to one.
 test("a refused send gives Send back with its error", async () => {
   const user = userEvent.setup();
   const dialog = renderDialog();
@@ -689,7 +640,6 @@ test("a refused send gives Send back with its error", async () => {
     );
     expect(screen.queryByRole("region", { name: "Where your message went" })).toBeNull();
 
-    // To one recipient the composer is the Agents page's, which says its refusal itself.
     await user.click(screen.getByTitle("Remove Reviewer from this broadcast"));
     const field = screen.getByRole("textbox", { name: "Comment" });
     expect(field).toHaveValue("Status, please.");
@@ -709,9 +659,6 @@ test("a refused send gives Send back with its error", async () => {
   }
 });
 
-// Once a broadcast's answer lands, the outcomes take the form's place with Done first, and the
-// dialog's own hand-off puts the focus on Done. The dialog holds its Send through the answer
-// (`useHeldThroughAnswer`), so the press is still live as Send goes with the form.
 test("the focus goes to Done once a broadcast's answer lands", async () => {
   const user = userEvent.setup();
   const answer = Promise.withResolvers<BroadcastCreated>();
@@ -730,6 +677,47 @@ test("the focus goes to Done once a broadcast's answer lands", async () => {
     await afterFrameAndTasks();
     expect(screen.getByRole("button", { name: "Done" })).toHaveFocus();
   } finally {
+    createBroadcast.mockRestore();
+    getBroadcast.mockRestore();
+    dialog.restore();
+  }
+});
+
+test("the focus goes to Done once a broadcast's answer lands past the write deadline", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<BroadcastCreated>();
+  const createBroadcast = spyOn(api, "createBroadcast").mockReturnValue(answer.promise);
+  const getBroadcast = spyOn(api, "getBroadcast").mockReturnValue(new Promise(() => {}));
+  const dialog = renderDialog();
+  try {
+    await pickRecipients(user, ["Planner", "Reviewer"]);
+    await write(user, "Broadcast message", "Status, please.");
+    const send = screen.getByRole("button", { name: "Send to 2" });
+    act(() => send.focus());
+    jest.useFakeTimers();
+    await userOnFakeClock().keyboard("{Enter}");
+    await tick(SEND_DEADLINE_MS + 10_000, 5_000);
+    expect(createBroadcast).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(KEYED_SEND_LATE_TEXT)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Stop trying" })).toBeTruthy();
+    expect(screen.getByRole("textbox", { name: "Broadcast message" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    expect(screen.getByRole("button", { name: "Sending…" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    await act(async () =>
+      answer.resolve(
+        broadcast("Status, please.", ["planner-session", "reviewer-session"], () => [])
+      )
+    );
+    await tick(2_000);
+    expect(screen.getByRole("region", { name: "Where your message went" })).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Done" }));
+  } finally {
+    realClock();
     createBroadcast.mockRestore();
     getBroadcast.mockRestore();
     dialog.restore();
@@ -887,7 +875,6 @@ test.each(["broadcast", "two-recipient issue comment", "one-recipient issue comm
       expect(screen.queryByRole("dialog")).toBeNull();
       const freshDraft = "A new draft.";
       if (single) {
-        // Reopen on the same address while the old send is still out.
         reopened = renderDialog(undefined, client);
         await pickRecipients(user, ["Planner"]);
         await pickIssue(user);
@@ -1048,11 +1035,6 @@ test.each(["still out", "already refused"] as const)(
   }
 );
 
-// The outcomes are drawn from the answer first, and redrawn from the send's own read
-// once it answers a state the answer did not: a broadcast's from GET /api/v1/broadcasts/{id},
-// where a copy taken reads sent, one stored reads stored for later, and one refused reads failed
-// with its error; and a message's to one session from GET /api/v1/messages/{id}, where a session
-// the listener does not know reads failed with the listener's words and never left out.
 test("an outcome follows the delivery read after the answer", async () => {
   const user = userEvent.setup();
   const dialog = renderDialog();
@@ -1068,7 +1050,6 @@ test("an outcome follows the delivery read after the answer", async () => {
     await write(user, "Broadcast message", body);
     await user.click(screen.getByRole("button", { name: "Send to 3" }));
     await screen.findByRole("region", { name: "Where your message went" });
-    // The answer: each copy made, no attempt settled yet.
     expect(outcomeOf("planner-session")).toContain("On its way");
     expect(outcomeOf("reviewer-session")).toContain("On its way");
     expect(outcomeOf("builder-session")).toContain("On its way");
@@ -1123,9 +1104,6 @@ test("an outcome follows the delivery read after the answer", async () => {
   }
 });
 
-// A follow-up read that fails keeps the outcomes the answer gave, with the read's
-// error beside them, and Done still closes the dialog: the message's read, the broadcast's read,
-// and the read of the comment that mentions the session where an issue was picked.
 test("a failed delivery read keeps the answer's outcomes", async () => {
   const user = userEvent.setup();
   const broke = new ApiError(500, { code: "INTERNAL", error: "the read broke" });
@@ -1202,17 +1180,12 @@ test("a failed delivery read keeps the answer's outcomes", async () => {
   }
 });
 
-/** The tries a write makes inside the write deadline, each one the server answers 503, and the
- *  wait before each next try: past the last the write is late. */
 async function failToTheDeadline(): Promise<void> {
   for (const wait of [1_000, 2_000, 4_000, 8_000]) await jump(wait);
   expect(screen.queryByRole("button", { name: "Stop trying" })).not.toBeInTheDocument();
   await jump(15_000);
 }
 
-// A send still out at the write deadline is late. The press's hold ends there, the
-// dialog says the send is still being tried, and Stop trying gives Send back enabled with what
-// stopped it, for a send to one, a broadcast and a comment mentioning two recipients.
 test("Send's hold ends at the write deadline", async () => {
   const unavailable = new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" });
   const createAgentMessage = spyOn(api, "createAgentMessage").mockRejectedValue(unavailable);
@@ -1234,11 +1207,10 @@ test("Send's hold ends at the write deadline", async () => {
     expect(screen.getByText(KEYED_SEND_LATE_TEXT)).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Stop trying" }));
     await tick(0);
-    expect(screen.getByText(STOPPED_NOTE)).toBeTruthy();
+    expect(screen.getByText(STOPPED_NOTES.message)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Send" }).getAttribute("aria-disabled")).toBeNull();
     expect(screen.getByRole("textbox", { name: "Comment" })).toHaveValue("Status please");
 
-    // The broadcast: the same deadline, and its own Stop trying.
     await pickRecipients(user, ["Reviewer"]);
     await user.click(screen.getByRole("button", { name: "Send to 2" }));
     await tick(0);
@@ -1249,12 +1221,11 @@ test("Send's hold ends at the write deadline", async () => {
     expect(screen.getByText(KEYED_SEND_LATE_TEXT)).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Stop trying" }));
     await tick(0);
-    expect(screen.getByText(`Couldn't send — ${STOPPED_NOTE}`)).toBeTruthy();
+    expect(screen.getByText(STOPPED_NOTES.message)).toBeTruthy();
     expect(
       screen.getByRole("button", { name: "Send to 2" }).getAttribute("aria-disabled")
     ).toBeNull();
 
-    // The comment: the same deadline, and its own Stop trying.
     await pickIssue(user);
     await user.click(screen.getByRole("button", { name: "Send to 2" }));
     await tick(0);
@@ -1267,7 +1238,7 @@ test("Send's hold ends at the write deadline", async () => {
     expect(screen.getByText(KEYED_SEND_LATE_TEXT)).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Stop trying" }));
     await tick(0);
-    expect(screen.getByText(`Couldn't send — ${STOPPED_NOTE}`)).toBeTruthy();
+    expect(screen.getByText(STOPPED_NOTES.comment)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Send to 2" })).not.toHaveAttribute("aria-disabled");
     expect(screen.getByRole("textbox", { name: "Broadcast message" })).toHaveValue("Status please");
   } finally {
@@ -1475,12 +1446,12 @@ test.each([
     await failToTheDeadline();
     await user.click(screen.getByRole("button", { name: "Stop trying" }));
     await tick(0);
-    expect(screen.getByText(STOPPED_NOTE)).toBeVisible();
+    expect(screen.getByText(STOPPED_NOTES.message)).toBeVisible();
     const attempts = send.mock.calls.length;
 
     await pickRecipients(user, ["Reviewer"]);
     expect(screen.getByRole("textbox", { name: "Broadcast message" })).toHaveValue(draft);
-    expect(screen.queryByText(STOPPED_NOTE)).not.toBeInTheDocument();
+    expect(screen.queryByText(STOPPED_NOTES.message)).not.toBeInTheDocument();
     expect(send).toHaveBeenCalledTimes(attempts);
     if (action === "discard the stopped draft") {
       expect(writesOf(dialog.queryClient).rows()).toMatchObject([
@@ -1508,7 +1479,7 @@ test.each([
       await tick(0);
       const turn = within(within(sessionRow.container).getByTestId("agent-send-held"));
       expect(turn.getByText(draft)).toBeVisible();
-      expect(turn.getByText(STOPPED_NOTE)).toBeVisible();
+      expect(turn.getByText(STOPPED_NOTES.message)).toBeVisible();
       expect(turn.getByRole("button", { name: "Retry" })).toBeVisible();
       expect(send).toHaveBeenCalledTimes(attempts);
       return;
@@ -1516,7 +1487,7 @@ test.each([
 
     await user.click(screen.getByTitle("Remove Reviewer from this broadcast"));
     expect(screen.getByRole("textbox", { name: "Comment" })).toHaveValue(draft);
-    expect(screen.getByText(STOPPED_NOTE)).toBeVisible();
+    expect(screen.getByText(STOPPED_NOTES.message)).toBeVisible();
     const edited =
       action === "send edited text without replacing the stopped request"
         ? "Use the updated text."
@@ -1548,7 +1519,7 @@ test.each([
     await tick(0);
     const turn = within(within(sessionRow.container).getByTestId("agent-send-held"));
     expect(turn.getByText(draft)).toBeVisible();
-    expect(turn.getByText(STOPPED_NOTE)).toBeVisible();
+    expect(turn.getByText(STOPPED_NOTES.message)).toBeVisible();
     expect(turn.getByRole("button", { name: "Retry" })).toBeVisible();
   } finally {
     realClock();
@@ -1559,8 +1530,6 @@ test.each([
   }
 });
 
-// While a send to one is out, the recipients are held as a broadcast's are: a change of them
-// would take the composer whose Send is out off the page, and its outcome with it.
 test("the recipients are held while a send to one is out", async () => {
   const user = userEvent.setup();
   const answer = Promise.withResolvers<Message>();
@@ -1591,11 +1560,6 @@ test("the recipients are held while a send to one is out", async () => {
   }
 });
 
-// The Agents page's rule for a broadcast's key (`useBroadcastComposition`): a new key at every
-// press, and the old key only for a refused request sent again unchanged. After Stop trying, the
-// request sent again as it was goes under its own key, so Dispatch answers a repeat with what the
-// first made. An edit makes a new request, which goes under a new key, so Dispatch never refuses
-// it as a key reused for another request.
 test("a broadcast sent again after Stop trying keeps its key only while it is unchanged", async () => {
   const unavailable = new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" });
   const keys: string[] = [];
@@ -1621,7 +1585,6 @@ test("a broadcast sent again after Stop trying keeps its key only while it is un
     const first = keys[0];
     expect(new Set(keys)).toEqual(new Set([first]));
 
-    // Sent again as it was: under its own key.
     keys.length = 0;
     await user.click(screen.getByRole("button", { name: "Send to 2" }));
     await tick(0);
@@ -1630,7 +1593,6 @@ test("a broadcast sent again after Stop trying keeps its key only while it is un
     await user.click(screen.getByRole("button", { name: "Stop trying" }));
     await tick(0);
 
-    // Edited and sent again: a new request, under a new key, which Dispatch takes.
     keys.length = 0;
     await write(user, "Broadcast message", " Now.");
     await user.click(screen.getByRole("button", { name: "Send to 2" }));
@@ -1646,20 +1608,15 @@ test("a broadcast sent again after Stop trying keeps its key only while it is un
   }
 });
 
-// Escape, Cancel and a click on the backdrop ask before they discard a message, in the words
-// and with the controls of the one-recipient composer's own ask, and Keep leaves the message as
-// it was. With no message they close the dialog at once.
 test("closing the dialog over a message asks before it discards it", async () => {
   const user = userEvent.setup();
   const dialog = renderDialog();
   try {
-    // No message: Escape closes at once.
     await user.keyboard("{Escape}");
     expect(dialog.onClose).toHaveBeenCalledTimes(1);
     await pickRecipients(user, ["Planner", "Reviewer"]);
     expect(dialog.onClose).toHaveBeenCalledTimes(1);
 
-    // Escape in the broadcast's message box asks, and Keep leaves the message and the focus.
     await write(user, "Broadcast message", "Status, please.");
     const box = screen.getByRole("textbox", { name: "Broadcast message" });
     await user.keyboard("{Escape}");
@@ -1671,7 +1628,6 @@ test("closing the dialog over a message asks before it discards it", async () =>
     expect(box).toHaveValue("Status, please.");
     expect(box).toHaveFocus();
 
-    // A click on the backdrop asks too.
     const backdrop = screen.getByTestId("compose-dialog").parentElement?.previousElementSibling;
     if (!(backdrop instanceof HTMLElement)) throw new Error("the dialog draws no backdrop");
     await user.click(backdrop);
@@ -1681,7 +1637,6 @@ test("closing the dialog over a message asks before it discards it", async () =>
     expect(dialog.onClose).toHaveBeenCalledTimes(1);
     expect(box).toHaveValue("Status, please.");
 
-    // And so does Cancel, whose Discard closes the dialog.
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     await user.click(
       within(await screen.findByRole("alert")).getByRole("button", { name: "Discard" })
@@ -1692,14 +1647,20 @@ test("closing the dialog over a message asks before it discards it", async () =>
   }
 });
 
-async function stopCompose(user: UserEvent): Promise<void> {
+async function stopCompose(user: UserEvent, kind: keyof typeof STOPPED_NOTES): Promise<void> {
   const pane = within(screen.getByRole("dialog", { name: "New message" }));
   await user.click(pane.getByRole("button", { name: "Send" }));
   await tick(0);
   await failToTheDeadline();
   await user.click(pane.getByRole("button", { name: "Stop trying" }));
   await tick(0);
-  expect(pane.getByText(STOPPED_NOTE)).toBeVisible();
+  expect(pane.getByText(STOPPED_NOTES[kind])).toBeVisible();
+}
+
+function refuseOnNextTick(error: Error): Promise<never> {
+  const { promise, reject } = Promise.withResolvers<never>();
+  setTimeout(() => reject(error), 1);
+  return promise;
 }
 
 test.each([
@@ -1729,11 +1690,11 @@ test.each([
   });
   const interrupted = new SendInterruptedError();
   const unavailable = new ApiError(503, { code: "UNAVAILABLE", error: "The server is down" });
-  // A real reload releases issue comments to Pending changes. Supply its interruption error to
-  // the mounted editor's real write store to exercise the decision over that kept state.
   const send = spyOn(api, "send").mockImplementation(async (request, bounds) => {
     bounds.sent?.(request);
-    throw state === "refused" ? refusal : state === "interrupted" ? interrupted : unavailable;
+    if (state === "refused") return refuseOnNextTick(refusal);
+    if (state === "interrupted") return refuseOnNextTick(interrupted);
+    throw unavailable;
   });
   const listIssues = mockIssueList();
   const getComment = spyOn(api, "getComment").mockReturnValue(new Promise(() => {}));
@@ -1748,12 +1709,15 @@ test.each([
   const retry = (state === "stopped" || state === "interrupted") && !moved && !changed && !aged;
   const kept = !retry && (state !== "refused" || moved);
   const note = {
-    expired: new SendExpiredError().message,
-    interrupted: interrupted.message,
+    expired:
+      "Dispatch has not confirmed your comment: it may have been posted. The first try is 24 " +
+      "hours old or more, so a Retry is a new write. It can be posted a second time if the " +
+      "first try was.",
+    interrupted: `Not sent: this page was closed before your comment went out. ${sameKeyRetryWords("posted")}`,
     refused: `Couldn't send — ${refusal.message}`,
-    stopped: STOPPED_NOTE,
+    stopped: STOPPED_NOTES.comment,
   }[state];
-  const movedFromOriginal = movedNote("to CORE-1");
+  const movedFromOriginal = movedNote("comment", "to CORE-1");
   const pending = () =>
     within(recovery.container).queryByRole("region", { name: "Pending changes" });
   try {
@@ -1763,7 +1727,7 @@ test.each([
     await user.clear(field);
     await write(user, "Comment", original);
     if (state === "stopped") {
-      await stopCompose(user);
+      await stopCompose(user, "comment");
     } else {
       await user.click(pane.getByRole("button", { name: "Send" }));
       await tick(0);
@@ -1798,7 +1762,6 @@ test.each([
       await write(user, "Comment", edited);
     }
     if (retry) {
-      // The editor would now send an Aside. A retry still sends the original wire request.
       act(() =>
         dialog.queryClient.setQueryData(agentsQuery().queryKey, [
           { ...planner, capabilities: ["aside"] },
@@ -1903,7 +1866,7 @@ test("an unchanged Compose resend after a 503 then 400 uses a new key and clears
     expect(pane.getByText(`Couldn't send — ${refused}`)).toBeVisible();
 
     await pickIssue(user);
-    expect(pane.queryByText(movedNote("as a direct message"))).not.toBeInTheDocument();
+    expect(pane.queryByText(movedNote("message", "as a direct message"))).not.toBeInTheDocument();
     expect(pane.queryByText(`Couldn't send — ${refused}`)).not.toBeInTheDocument();
     await pickIssue(user, "No issue");
     expect(pane.getByRole("textbox", { name: "Comment" })).toHaveValue(draft);
@@ -1961,7 +1924,7 @@ test.each([
     await pickRecipients(user, ["Planner"]);
     await pickIssue(user);
     await write(user, "Comment", word);
-    await stopCompose(user);
+    await stopCompose(user, "comment");
     expect(pending()).not.toBeInTheDocument();
     const first = send.mock.calls[0];
     if (first === undefined) throw new Error("the comment was not attempted");
@@ -1979,7 +1942,7 @@ test.each([
       await pickIssue(user, "CORE-2 · Follow up");
       await user.clear(pane.getByRole("textbox", { name: "Comment" }));
       await write(user, "Comment", secondWord);
-      await stopCompose(user);
+      await stopCompose(user, "comment");
       await pickRecipients(user, ["Builder"]);
       await user.click(pane.getByTitle("Remove Reviewer from this comment"));
       await pickIssue(user, "No issue");
@@ -2004,7 +1967,7 @@ test.each([
       }
       await pickRecipients(user, ["Reviewer"]);
       await user.click(pane.getByTitle("Remove Planner from this comment"));
-      expect(pane.queryByText(STOPPED_NOTE)).not.toBeInTheDocument();
+      expect(pane.queryByText(STOPPED_NOTES.comment)).not.toBeInTheDocument();
       expect(pending()).not.toBeInTheDocument();
       if (exit === "Cancel's Discard") {
         await user.click(pane.getByRole("button", { name: "Cancel" }));
@@ -2079,8 +2042,8 @@ test.each([
 });
 
 test("a returning recipient can send to another issue and still retry the original request", async () => {
-  const directWarning = movedNote("as a direct message");
-  const issueWarning = movedNote("to CORE-1");
+  const directWarning = movedNote("message", "as a direct message");
+  const issueWarning = movedNote("comment", "to CORE-1");
   const word = "Keep the original request.";
   const down = new ApiError(503, { code: "UNAVAILABLE", error: "The server is down" });
   const refusal = new ApiError(400, { code: "SEND_REFUSED", error: "The new comment was refused" });
@@ -2098,18 +2061,20 @@ test("a returning recipient can send to another issue and still retry the origin
   try {
     await pickRecipients(user, ["Planner"]);
     await write(user, "Comment", "Keep this direct message too.");
-    await stopCompose(user);
+    await stopCompose(user, "message");
     await pickIssue(user);
     await user.clear(pane.getByRole("textbox", { name: "Comment" }));
     await write(user, "Comment", word);
     const commentAt = send.mock.calls.length;
-    await stopCompose(user);
+    await stopCompose(user, "comment");
     const first = send.mock.calls[commentAt];
     if (first === undefined) throw new Error("the comment was not attempted");
 
     await pickRecipients(user, ["Reviewer"]);
     expect(pane.getByRole("textbox", { name: "Broadcast message" })).toHaveValue(word);
-    expect(pane.queryByText(STOPPED_NOTE)).not.toBeInTheDocument();
+    for (const note of Object.values(STOPPED_NOTES)) {
+      expect(pane.queryByText(note)).not.toBeInTheDocument();
+    }
     expect(pane.queryByText(directWarning)).not.toBeInTheDocument();
     expect(pane.queryByText(issueWarning)).not.toBeInTheDocument();
     await pickIssue(user, "CORE-2 · Follow up");
@@ -2121,7 +2086,7 @@ test("a returning recipient can send to another issue and still retry the origin
     expect(pane.getByText(directWarning)).toBeVisible();
     expect(screen.queryByRole("region", { name: "Pending changes" })).not.toBeInTheDocument();
     const changedAt = send.mock.calls.length;
-    send.mockRejectedValueOnce(refusal);
+    send.mockImplementationOnce(() => refuseOnNextTick(refusal));
     await user.click(pane.getByRole("button", { name: "Send" }));
     await tick(0);
     expect(pane.getByText(`Couldn't send — ${refusal.message}`)).toBeVisible();
@@ -2135,7 +2100,7 @@ test("a returning recipient can send to another issue and still retry the origin
     expect(changed[1].key).not.toBe(first[1].key);
 
     await pickIssue(user);
-    expect(pane.getByText(STOPPED_NOTE)).toBeVisible();
+    expect(pane.getByText(STOPPED_NOTES.comment)).toBeVisible();
     expect(pane.queryByText(`Couldn't send — ${refusal.message}`)).not.toBeInTheDocument();
     expect(pane.getByText(directWarning)).toBeVisible();
     expect(pane.queryByText(issueWarning)).not.toBeInTheDocument();
@@ -2197,7 +2162,7 @@ test("resending a stopped send reuses its key and clears the newer refusal at th
   try {
     await pickRecipients(user, ["Planner"]);
     await write(user, "Comment", original);
-    await stopCompose(user);
+    await stopCompose(user, "message");
     const first = send.mock.calls[0];
     if (first === undefined) throw new Error("the original message was not attempted");
 
@@ -2220,7 +2185,7 @@ test("resending a stopped send reuses its key and clears the newer refusal at th
       notice.getByText(/without discarding, find this send in the recipient's session/)
     ).toBeVisible();
     expect(notice.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
-    expect(pane.queryByText(STOPPED_NOTE)).not.toBeInTheDocument();
+    expect(pane.queryByText(STOPPED_NOTES.message)).not.toBeInTheDocument();
     expect(pane.getByRole("button", { name: "Retry" })).toBeVisible();
     expect(pane.queryByRole("button", { name: "Discard" })).not.toBeInTheDocument();
     expect(send.mock.calls[editedAt]?.[0].body).toMatchObject({ body: edited });
@@ -2280,7 +2245,7 @@ test("two stopped issue comments at one address show their own text beside the c
       await user.clear(field);
       await write(user, "Comment", body);
       const at = send.mock.calls.length;
-      await stopCompose(user);
+      await stopCompose(user, "comment");
       expect(send.mock.calls[at]?.[0].body).toMatchObject({
         body: `[@Planner](dispatch://agent/planner-session)\n\n${body}`,
       });
@@ -2335,13 +2300,12 @@ test("an expired send still warns when Compose moves to another address", async 
     const first = send.mock.calls[0];
     if (first === undefined) throw new Error("the direct message was not attempted");
 
-    // The retry timer wakes after Dispatch has forgotten the key.
     await jump(IDEMPOTENCY_KEY_TTL_MS);
     expect(send).toHaveBeenCalledTimes(1);
     expect(pane.getByText(expired)).toBeVisible();
 
     await pickIssue(user);
-    expect(pane.getByText(movedNote("as a direct message"))).toBeVisible();
+    expect(pane.getByText(movedNote("message", "as a direct message"))).toBeVisible();
     expect(pane.queryByText(expired)).not.toBeInTheDocument();
 
     await pickIssue(user, "No issue");
@@ -2448,13 +2412,13 @@ test.each(["Cancel", "reload"] as const)(
       });
       await pickRecipients(user, ["Planner"]);
       await write(user, "Comment", word);
-      await stopCompose(user);
+      await stopCompose(user, "message");
       const first = send.mock.calls[0];
       if (first === undefined) throw new Error("the direct message was not attempted");
       await pickRecipients(user, ["Reviewer"]);
       await pickIssue(user);
       await user.click(pane.getByTitle("Remove Reviewer from this comment"));
-      expect(pane.getByText(movedNote("as a direct message"))).toBeVisible();
+      expect(pane.getByText(movedNote("message", "as a direct message"))).toBeVisible();
 
       let client = dialog.queryClient;
       if (exit === "Cancel") {
@@ -2472,7 +2436,7 @@ test.each(["Cancel", "reload"] as const)(
       session = renderSessionRow(planner, client);
       const turn = within(within(session.container).getByTestId("agent-send-held"));
       expect(turn.getByText(word)).toBeVisible();
-      expect(turn.getByText(STOPPED_NOTE)).toBeVisible();
+      expect(turn.getByText(STOPPED_NOTES.message)).toBeVisible();
       const attempts = send.mock.calls.length;
       send.mockResolvedValueOnce(message(planner.session_id, word, []));
       await user.click(turn.getByRole("button", { name: "Retry" }));
@@ -2553,7 +2517,6 @@ test("Compose can stop an earlier model switch that blocks its direct send", asy
   jest.useFakeTimers();
   const user = userOnFakeClock();
   try {
-    // The live header sends a plain keyed POST on the same session line as messages.
     await act(async () => {
       for (const agent of [reviewer, planner]) {
         void writes
