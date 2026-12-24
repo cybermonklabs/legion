@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { agentSubject, issueReloadHints } from "@legion/contracts";
+import { agentSubject, issueReloadHints, SUBJECT_MAX_BYTES } from "@legion/contracts";
 import {
+  CATCHUP_LIMITS,
   CATCHUP_RECOVERY_METADATA_PREFIX,
   type CatchupContextHead,
   type CatchupRegisterRequest,
@@ -128,6 +129,10 @@ const LARGE_TOKEN: TokenAnswer = {
   ...TOKEN,
   projects: Array.from({ length: 45_000 }, (_, i) => `P${String(i).padStart(9, "0")}`),
 };
+const LARGE_TOPICS = Array.from({ length: CATCHUP_LIMITS.topics }, (_, i) => {
+  const prefix = `notifications.${String(i).padStart(3, "0")}.`;
+  return prefix + '"'.repeat(SUBJECT_MAX_BYTES - prefix.length);
+});
 const SIBLING_TOKEN: TokenAnswer = { ...TOKEN, projects: ["INFRA", "OPS"] };
 
 const START = sessionUser("sess-rbr-start");
@@ -878,7 +883,7 @@ interface BeginOptions {
     test("(7, codecs creation record) a registration in parts over a missing head writes the creation record and asks contextIsNew over its manifest's challenge; a later registration in parts a retirement lands under between its first part and its manifest is reported, then sent again with acknowledges", async () => {
       const { ctx } = PARTS;
       const directory = hostDirectory();
-      const first = await begin(PARTS, { token: LARGE_TOKEN, directory });
+      const first = await begin(PARTS, { token: LARGE_TOKEN, follows: LARGE_TOPICS, directory });
       await until("registered", () => commits(PARTS).length === 1);
       expect(steps(first.host, "context", "answered")).toEqual([
         expect.objectContaining({ outcome: "new" }),
@@ -899,6 +904,7 @@ interface BeginOptions {
       gate.hold("register", { which: (body) => body[0] !== ENVOY_CONTEXT_CHANGE_VERSION });
       const restarted = await begin(PARTS, {
         token: LARGE_TOKEN,
+        follows: LARGE_TOPICS,
         directory,
         connect: gate.connect,
       });
@@ -1123,6 +1129,7 @@ interface BeginOptions {
       });
       const earlier = await begin(CREATED, {
         token: LARGE_TOKEN,
+        follows: LARGE_TOPICS,
         directory,
         connect: gate.connect,
       });
@@ -1135,7 +1142,7 @@ interface BeginOptions {
       expect(commits(CREATED)).toEqual([]);
       expect(sha256((await readHead(harness, CREATED)).bytes)).toBe(sha256(creation));
 
-      const later = await begin(CREATED, { token: LARGE_TOKEN, directory });
+      const later = await begin(CREATED, { token: LARGE_TOKEN, follows: LARGE_TOPICS, directory });
       await until("registered", () => commits(CREATED).length === 1);
       expect(steps(later.host, "context", "answered").map((event) => event.outcome)).toEqual([
         "new",
@@ -1502,7 +1509,7 @@ interface BeginOptions {
     ] as const) {
       test(`(7, ${kind}) a registration in parts without acknowledges whose manifest meets a ${kind} between its part requests and step 2 is answered an unknown challenge, commits nothing, reports context_unknown and commits only with acknowledges`, async () => {
         const directory = hostDirectory();
-        const first = await begin(user, { token: LARGE_TOKEN, directory });
+        const first = await begin(user, { token: LARGE_TOKEN, follows: LARGE_TOPICS, directory });
         await until("registered", () => commits(user).length === 1);
         forget(first.session);
         await first.session.close();
@@ -1514,6 +1521,7 @@ interface BeginOptions {
         gate.hold("register", { which: (body) => body[0] !== ENVOY_CONTEXT_CHANGE_VERSION });
         const restarted = await begin(user, {
           token: LARGE_TOKEN,
+          follows: LARGE_TOPICS,
           directory,
           connect: gate.connect,
         });
