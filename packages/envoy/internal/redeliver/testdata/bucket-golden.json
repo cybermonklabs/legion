@@ -11,17 +11,17 @@
   },
   "backlog.listing": {
     "at": "2026-01-15T10:06:40Z",
-    "judged": 3844000000000003604,
+    "judged": 3844000000000003638,
     "older_first": true,
     "owed": [
       {
         "bound": "2026-01-15T10:02:40Z",
-        "judged": 3844000000000001887,
-        "next": "https://api.github.com/app/hook/deliveries?cursor=v1_3844000000000001904&per_page=100&status=failure"
+        "judged": 3844000000000001921,
+        "next": "https://api.github.com/app/hook/deliveries?cursor=v1_3844000000000001938&per_page=100&status=failure"
       },
       {
         "bound": "2026-01-12T10:04:40Z",
-        "next": "https://api.github.com/app/hook/deliveries?cursor=v1_3844000000000000187&per_page=100&status=failure"
+        "next": "https://api.github.com/app/hook/deliveries?cursor=v1_3844000000000000221&per_page=100&status=failure"
       }
     ]
   },
@@ -30,7 +30,7 @@
     "indexed": true,
     "judged": {
       "delivered_at": "2026-01-15T10:00:45Z",
-      "id": 3844000000000000153
+      "id": 3844000000000000187
     },
     "measured": true
   },
@@ -72,7 +72,7 @@
     "next_attempt_at": "2026-01-15T10:02:28Z",
     "pending": "pending.20260115.10.02.20000000-0000-4000-8000-000000000002",
     "refusals": 0,
-    "seen": 3844000000000000102
+    "seen": 3844000000000000136
   },
   "guid.30000000-0000-4000-8000-000000000003": {
     "attempts": 0,
@@ -82,7 +82,7 @@
       "delivered_at": "2026-01-15T10:00:45Z",
       "event": "pull_request_review",
       "guid": "30000000-0000-4000-8000-000000000003",
-      "id": 3844000000000000153,
+      "id": 3844000000000000187,
       "redelivery": false,
       "repository_id": 7,
       "status": "Invalid HTTP Response: 503",
@@ -92,7 +92,7 @@
     "in_flight": true,
     "pending": "pending.20260115.10.01.30000000-0000-4000-8000-000000000003",
     "refusals": 0,
-    "seen": 3844000000000000153
+    "seen": 3844000000000000187
   },
   "guid.40000000-0000-4000-8000-000000000004": {
     "attempts": 1,
@@ -144,7 +144,7 @@
       "delivered_at": "2026-01-15T10:02:35Z",
       "event": "pull_request_review",
       "guid": "60000000-0000-4000-8000-000000000006",
-      "id": 3844000000000000170,
+      "id": 3844000000000000204,
       "redelivery": false,
       "repository_id": 7,
       "status": "Invalid HTTP Response: 503",
@@ -153,7 +153,7 @@
     "first_delivered_at": "2026-01-15T10:02:35Z",
     "pending": "pending.20260115.10.03.60000000-0000-4000-8000-000000000006",
     "refusals": 0,
-    "seen": 3844000000000000170
+    "seen": 3844000000000000204
   },
   "guid.70000000-0000-4000-8000-000000000007": {
     "attempts": 1,
@@ -177,6 +177,28 @@
     "seen": 3844000000000000034,
     "unanswered": "2026-01-15T10:01:40Z"
   },
+  "guid.80000000-0000-4000-8000-000000000008": {
+    "attempts": 1,
+    "awaiting": "2026-01-15T10:00:40Z",
+    "delivered": true,
+    "delivery": {
+      "action": "submitted",
+      "delivered_at": "2026-01-15T09:59:40Z",
+      "event": "pull_request_review",
+      "guid": "80000000-0000-4000-8000-000000000008",
+      "id": 3844000000000000102,
+      "redelivery": false,
+      "repository_id": 7,
+      "status": "Invalid HTTP Response: 503",
+      "status_code": 503
+    },
+    "first_delivered_at": "2026-01-15T09:59:40Z",
+    "last_attempt_at": "2026-01-15T10:00:40Z",
+    "next_attempt_at": "2026-01-15T10:02:28Z",
+    "refusals": 0,
+    "seen": 3844000000000000102,
+    "settled_by": "event"
+  },
   "hold": {
     "strikes": 2,
     "struck_at": "2026-01-15T10:02:40Z",
@@ -185,9 +207,13 @@
   "index": {
     "at": "2026-01-15T10:00:30Z"
   },
+  "lease": {
+    "holder": "golden-holder",
+    "until": "2026-01-15T10:11:40Z"
+  },
   "listing": {
     "at": "2026-01-15T10:02:40Z",
-    "judged": 3844000000000000170
+    "judged": 3844000000000000204
   },
   "pending.20260115.10.01.30000000-0000-4000-8000-000000000003": "",
   "pending.20260115.10.02.10000000-0000-4000-8000-000000000001": "",
