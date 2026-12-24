@@ -14,17 +14,18 @@ import (
 )
 
 const (
-	repository    = "cybermonklabs/legion"
-	packagesFile  = "release.yaml"
-	listenerFile  = "release-envoy-listener.yaml"
-	infraFile     = "release-envoy-infra.yaml"
-	providerFile  = "aws-provider.yaml"
-	treeGateFile  = "release-tree-tested.yaml"
-	candidateFile = "image-candidate.yaml"
-	workerFile    = "worker-image.yaml"
-	ciFile        = "ci.yaml"
-	finalSHA      = "901d96f93991b9c6999a43aac54a545979cc5ac3"
-	overlapHead   = "62547fb3c5fee32fccfc7d3eb6a1ab15b167b798"
+	repository      = "cybermonklabs/legion"
+	packagesFile    = "release.yaml"
+	listenerFile    = "release-envoy-listener.yaml"
+	infraFile       = "release-envoy-infra.yaml"
+	providerFile    = "aws-provider.yaml"
+	providerRelease = "release-aws-provider.yaml"
+	treeGateFile    = "release-tree-tested.yaml"
+	candidateFile   = "image-candidate.yaml"
+	workerFile      = "worker-image.yaml"
+	ciFile          = "ci.yaml"
+	finalSHA        = "901d96f93991b9c6999a43aac54a545979cc5ac3"
+	overlapHead     = "62547fb3c5fee32fccfc7d3eb6a1ab15b167b798"
 )
 
 type recordedRun struct {
@@ -176,6 +177,15 @@ func (w workflows) doc(t *testing.T, file string) workflow {
 	}
 	t.Fatalf("unmodelled reusable workflow %s", file)
 	return workflow{}
+}
+
+func (w workflows) workflowFile(t *testing.T, file string) workflow {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(w.root, ".github", "workflows", file))
+	must(t, err)
+	var doc workflow
+	must(t, yaml.Unmarshal(data, &doc))
+	return doc
 }
 
 func (w workflows) context(t *testing.T, run recordedRun, file string, source *recordedRun) object {
