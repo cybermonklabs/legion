@@ -37,7 +37,6 @@ go_test(
     # on each run: its result is reused until the migrations or the store change.
     services = ["postgres"],  # keep
     deps = [
-        "//packages/envoy/clock",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",

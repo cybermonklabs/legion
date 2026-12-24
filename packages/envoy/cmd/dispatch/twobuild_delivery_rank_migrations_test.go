@@ -14,7 +14,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -64,7 +63,7 @@ func migrateAllButDeliveryRank(t *testing.T, url string) error {
 		return err
 	}
 	defer database.Pool.Close()
-	database.SetLockingDeadlineForTest(clock.DeadlineAt(testwait.MainGiveUpAt()))
+	storetest.WithBuildDeadline(database)
 	return database.MigrateSet(ctx, set)
 }
 

@@ -236,7 +236,9 @@ func migrateTemplate(ctx context.Context, server *url.URL, build string) error {
 		return fmt.Errorf("open the template build: %w", err)
 	}
 	defer st.Close()
-	st.SetLockingDeadlineForTest(clock.DeadlineAt(testwait.MainGiveUpAt()))
+	if end, bounded := testwait.MainGiveUpAt(); bounded {
+		st.SetLockingDeadlineForTest(clock.DeadlineAt(end, true))
+	}
 	if err := st.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate the template build: %w", err)
 	}

@@ -1505,7 +1505,9 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	if err != nil {
 		t.Fatalf("open template database %s: %v", rung.name, err)
 	}
-	database.SetLockingDeadlineForTest(clock.DeadlineAt(testwait.MainGiveUpAt()))
+	if end, bounded := testwait.MainGiveUpAt(); bounded {
+		database.SetLockingDeadlineForTest(clock.DeadlineAt(end, true))
+	}
 	// A migration that fails ends the test here; the deferred close still lets the pool go, so a
 	// failed build leaves no connections behind for the tests after it. Close is idempotent.
 	defer database.Pool.Close()
@@ -1622,10 +1624,10 @@ const storeTestParallelism = 8
 // budget (testdb.MainSlots), then runs its tests. It drops every template the package's ladder
 // built by testdb.TeardownDeadline counted from the tests' start, failing the run on a drop error.
 func TestMain(m *testing.M) {
-	pgmigrate.PanicOnZeroDeadlineCutsForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(storeTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
+	pgmigrate.PanicOnZeroDeadlineCutsForTest(testwait.MainGiveUpAt())
 	if _, ok := testdb.MainSlots(os.Getenv("DISPATCH_TEST_DATABASE_URL"), 0, 0); !ok {
 		os.Exit(1)
 	}

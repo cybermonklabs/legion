@@ -1047,30 +1047,41 @@ func withStopDecided(decided func()) watchOption {
 
 const zeroDeadlineCut = "pgmigrate: a lock watch armed to cut has a zero Deadline and no stated reason, so each cutting reading would end at production's deadlineCancelTimeout: give the test's Locking (a store's through its SetLockingDeadlineForTest), or its startWatch, the test's give-up, clock.DeadlineAt(testwait.GiveUpAt(t)), or, in pgmigrate's own tests, state the reason for another bound with withCuttingBound"
 
-var zeroDeadlineCutsPanic bool
-
 const guardAndDefault = "pgmigrate: PanicOnZeroDeadlineCutsForTest and DefaultDeadlineForTest exclude each other in one binary, since the default fills every zero Deadline the guard looks for"
 
-// PanicOnZeroDeadlineCutsForTest is for a test binary's TestMain, before any test runs: startWatch
-// reads the switch without a lock, and production never sets it, so a deploy's zero Deadline keeps
-// its one-second cutting readings.
-func PanicOnZeroDeadlineCutsForTest() {
-	if !defaultDeadline.IsZero() {
+// The switches are set in a test binary's TestMain before any test runs, so startWatch reads them
+// without a lock; production never sets them, so a deploy's zero Deadline keeps production's bounds.
+var (
+	guardCalled, defaultCalled bool
+	zeroDeadlineCutsPanic      bool
+	defaultDeadline            clock.Deadline
+)
+
+// PanicOnZeroDeadlineCutsForTest takes testwait.MainGiveUpAt's answer. Where the binary has a
+// deadline, startWatch then panics at a watch armed to cut with a zero Deadline and no stated
+// reason. Where it has none (bounded false, as under -timeout 0), no store has a give-up to take,
+// so the guard stays off.
+func PanicOnZeroDeadlineCutsForTest(_ time.Time, bounded bool) {
+	if defaultCalled {
 		panic(guardAndDefault)
 	}
-	zeroDeadlineCutsPanic = true
+	guardCalled = true
+	zeroDeadlineCutsPanic = bounded
 }
 
-var defaultDeadline clock.Deadline
-
-// DefaultDeadlineForTest gives each Locking whose Deadline is zero d in its place, for a test
-// binary whose code under test builds a Locking the test cannot reach, as a command's run does. Its
-// TestMain calls it before any test runs; production never calls it.
-func DefaultDeadlineForTest(d clock.Deadline) {
-	if zeroDeadlineCutsPanic {
+// DefaultDeadlineForTest takes testwait.MainGiveUpAt's answer and gives each Locking whose Deadline
+// is zero that end, for a test binary whose code under test builds a Locking the test cannot reach,
+// as a command's run does. Where the binary has no deadline (bounded false, as under -timeout 0 or
+// in a test binary run as a server), it leaves Deadline zero, so production's bounds hold rather
+// than none.
+func DefaultDeadlineForTest(end time.Time, bounded bool) {
+	if guardCalled {
 		panic(guardAndDefault)
 	}
-	defaultDeadline = d
+	defaultCalled = true
+	if bounded {
+		defaultDeadline = clock.DeadlineAt(end, true)
+	}
 }
 
 func (l Locking) deadline() clock.Deadline {

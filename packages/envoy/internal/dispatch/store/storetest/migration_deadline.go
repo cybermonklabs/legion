@@ -14,8 +14,11 @@ func WithTestDeadline(t testing.TB, database *store.Store) *store.Store {
 	return database
 }
 
-// WithBuildDeadline bounds database's migrations by the binary's give-up: for a template its tests share.
+// WithBuildDeadline bounds database's migrations by the binary's give-up: for a template its tests
+// share. A binary with no deadline leaves database's Deadline zero, so production's bounds hold.
 func WithBuildDeadline(database *store.Store) *store.Store {
-	database.SetLockingDeadlineForTest(clock.DeadlineAt(testwait.MainGiveUpAt()))
+	if end, bounded := testwait.MainGiveUpAt(); bounded {
+		database.SetLockingDeadlineForTest(clock.DeadlineAt(end, true))
+	}
 	return database
 }

@@ -13,7 +13,6 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -31,9 +30,9 @@ const databaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 // other. It also makes the directory of the source builds the embedded set's proofs share
 // (embeddedSources), which outlives each test, and removes it after the last. The stores the
 // command's own code opens (cut.go's replay, prove.go's proof.migrate), which no test can reach,
-// take the binary's give-up as their default migration deadline.
+// take the binary's give-up, where it has one, as their default migration deadline.
 func TestMain(m *testing.M) {
-	pgmigrate.DefaultDeadlineForTest(clock.DeadlineAt(testwait.MainGiveUpAt()))
+	pgmigrate.DefaultDeadlineForTest(testwait.MainGiveUpAt())
 	for _, variable := range os.Environ() {
 		if name, _, _ := strings.Cut(variable, "="); strings.HasPrefix(name, "GIT_") {
 			_ = os.Unsetenv(name)

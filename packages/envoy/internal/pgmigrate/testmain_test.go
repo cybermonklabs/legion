@@ -11,7 +11,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	PanicOnZeroDeadlineCutsForTest()
+	PanicOnZeroDeadlineCutsForTest(testwait.MainGiveUpAt())
 	if _, err := pgparser.ParseToJSON("select 1"); err != nil {
 		panic("parse a statement with libpg_query before the tests: " + err.Error())
 	}

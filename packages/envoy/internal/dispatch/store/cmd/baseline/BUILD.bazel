@@ -64,7 +64,6 @@ go_test(
         "postgresql",
     ],  # keep
     deps = [
-        "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/pgmigrate",

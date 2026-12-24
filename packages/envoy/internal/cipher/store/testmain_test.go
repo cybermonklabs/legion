@@ -9,6 +9,6 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	pgmigrate.PanicOnZeroDeadlineCutsForTest()
+	pgmigrate.PanicOnZeroDeadlineCutsForTest(testwait.MainGiveUpAt())
 	os.Exit(testwait.Run(m))
 }
