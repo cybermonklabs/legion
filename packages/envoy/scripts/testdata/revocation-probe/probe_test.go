@@ -151,6 +151,7 @@ func TestTheExhaustedRowPassesOnlyOnARanOutAnswerThatCarriedValidity(t *testing.
 	}{
 		{"a ran-out refusal of each request after an answer that carried valid_for", []flight{carried}, []error{ranOut, ranOut, ranOut, ranOut}, true},
 		{"an answer with no valid_for, refused for another cause", []flight{bare}, []error{otherCause, otherCause, otherCause, otherCause}, false},
+		{"an answer with no valid_for, each request refused as run out", []flight{bare}, []error{ranOut, ranOut, ranOut, ranOut}, false},
 		{"an answer that carried valid_for, refused for another cause", []flight{carried}, []error{otherCause, otherCause, otherCause, otherCause}, false},
 		{"three ran-out refusals of four", []flight{carried}, []error{ranOut, ranOut, ranOut, nil}, false},
 	} {
