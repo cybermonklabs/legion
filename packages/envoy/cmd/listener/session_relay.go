@@ -276,10 +276,12 @@ type sessionRelays struct {
 	lines                          inflight
 	runStarts                      uint64
 
-	gaps                gapNotices
-	beforeReconnectWait func(sessionID string)
-	beforeProbe         func(sessionID string)
-	afterProbeLost      func(sessionID string, why relayCancelReason)
+	gaps                 gapNotices
+	beforeReconnectWait  func(sessionID string)
+	beforeProbe          func(sessionID string)
+	afterProbeLost       func(sessionID string, why relayCancelReason)
+	probeIncarnationRead func(ctx context.Context, run *relayRun, frame *relayFrame) (*jetstream.ConsumerInfo, *nats.RawStreamMsg, probeIncarnation)
+	wantedRead           func(sessionID string) (bool, relayCancelReason, uint64)
 }
 
 type relayRefusal struct {
@@ -710,6 +712,8 @@ type relayFrame struct {
 	sentMark       uint64
 	delivered      uint64
 	answered       bool
+	replyAnswered  bool
+	noticeAnswered bool
 	proofReply     string
 	proofEpoch     string
 	summaryHeard   bool
@@ -1136,6 +1140,9 @@ func (m *sessionRelays) takeOwnershipState() (lost, owned bool, evidence *bindEv
 func (m *sessionRelays) wanted(sessionID string) (bool, relayCancelReason, uint64) {
 	if !m.owned.Load() {
 		return false, relayCancelBindingLost, 0
+	}
+	if m.wantedRead != nil {
+		return m.wantedRead(sessionID)
 	}
 	entry, revision, err := m.sessions.GetRevision(sessionID)
 	if err != nil {
@@ -1896,6 +1903,9 @@ func (m *sessionRelays) probeIncarnationMatches(ctx context.Context, run *relayR
 	if run.consumerCreated.IsZero() {
 		return nil, nil, probeMismatch
 	}
+	if m.probeIncarnationRead != nil {
+		return m.probeIncarnationRead(ctx, run, frame)
+	}
 	unread := func(read string, err error) (*jetstream.ConsumerInfo, *nats.RawStreamMsg, probeIncarnation) {
 		m.logger.Warn("session relay could not read whether the delivery of the frame it paused on still stands",
 			slog.String("session_id", run.sessionID), slog.String("read", read), slog.String("error", err.Error()))
@@ -2109,34 +2119,9 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 		m.forget(run, relayForgetPause)
 		return relayEnded, why
 	}
-	owed := m.owedRepositoryGap(run.sessionID)
-	m.framesMu.Lock()
-	if frame.answered {
-		m.framesMu.Unlock()
-		return rewind(relayRewindReply)
-	}
-	notice := owed != "" && owed != frame.gapMark
-	if owed != "" {
-		if !frame.gap {
-			frame.gap, frame.gapReason = true, bus.RelayGapRepositoryWithheld
-		}
-		frame.gapMark = owed
-	}
-	frame.sentAt, frame.sentMark, frame.again = m.clk().Now(), m.delivery.mark(), true
-	run.pausedOn = frame.sentMark
-	deadline := frame.sentAt.Add(m.receiptWait)
-	m.framesMu.Unlock()
-	m.endGiveBacks(run.sessionID, verdict)
-	msg.Data = verdict.data(msg.Data)
-	if err := m.sendFrame(callCtx, run, msg, frame); err != nil {
-		return rewind(relayRewindSendFailed)
-	}
-	if notice {
-		m.gaps.frameSent(run.sessionID, true)
-	}
-	m.framePublished(frame)
-	if owed != "" {
-		m.repositoryGapSent(ctx, run.sessionID, owed)
+	deadline, cause, sent := m.sendProbe(ctx, callCtx, run, frame, msg, verdict)
+	if !sent {
+		return rewind(cause)
 	}
 	unlock()
 	unlock = func() {}
@@ -2153,6 +2138,39 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 		}
 		return relayPaused, relayCancelUnknown
 	}
+}
+
+func (m *sessionRelays) sendProbe(ctx, callCtx context.Context, run *relayRun, frame *relayFrame, msg bus.SessionMessage, verdict frameVerdict) (time.Time, relayRewindCause, bool) {
+	owed := m.owedRepositoryGap(run.sessionID)
+	m.framesMu.Lock()
+	if frame.answered {
+		m.framesMu.Unlock()
+		return time.Time{}, relayRewindReply, false
+	}
+	notice := owed != "" && owed != frame.gapMark
+	if owed != "" {
+		if !frame.gap {
+			frame.gap, frame.gapReason = true, bus.RelayGapRepositoryWithheld
+		}
+		frame.gapMark = owed
+	}
+	frame.sentAt, frame.sentMark, frame.again = m.clk().Now(), m.delivery.mark(), true
+	run.pausedOn = frame.sentMark
+	deadline := frame.sentAt.Add(m.receiptWait)
+	m.framesMu.Unlock()
+	m.endGiveBacks(run.sessionID, verdict)
+	msg.Data = verdict.data(msg.Data)
+	if err := m.sendFrame(callCtx, run, msg, frame); err != nil {
+		return time.Time{}, relayRewindSendFailed, false
+	}
+	if notice {
+		m.gaps.frameSent(run.sessionID, true)
+	}
+	m.framePublished(frame)
+	if owed != "" {
+		m.repositoryGapSent(ctx, run.sessionID, owed)
+	}
+	return deadline, 0, true
 }
 
 func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutcome {
@@ -2534,7 +2552,7 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 		Header:  header,
 		Data:    msg.Data,
 	}
-	err := m.delivery.consumers.Publish(ctx, out)
+	err := m.delivery.publishRelayFrame(ctx, out)
 	var tooLarge *bus.MessageTooLargeError
 	if !errors.As(err, &tooLarge) {
 		return err
@@ -2542,7 +2560,7 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 	if frame.proofReply != "" {
 		header.Del(relayHeaderFirstHandling)
 		header.Del(relayHeaderFirstHandlingReply)
-		if err := m.delivery.consumers.Publish(ctx, out); !errors.As(err, &tooLarge) {
+		if err := m.delivery.publishRelayFrame(ctx, out); !errors.As(err, &tooLarge) {
 			return err
 		}
 	}
@@ -2764,11 +2782,6 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		}
 		return
 	}
-	if receipt.dropped {
-		m.droppedNoticeAnsweredLocked(receipt.identity, token, reply)
-		m.framesMu.Unlock()
-		return
-	}
 	if isClass || isSummary {
 		if !live {
 			m.framesMu.Unlock()
@@ -2796,8 +2809,11 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		return
 	}
 	first := !receipt.answered
-	if live {
-		first = !frame.answered
+	switch {
+	case live && notice:
+		first = !frame.noticeAnswered
+	case live:
+		first = !frame.replyAnswered
 	}
 	if !live && reply == bus.RelayReplyNak {
 		if receipt.naked {
@@ -2819,6 +2835,11 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		m.settleProofLocked(sessionID, replyLastToken(frame.proofReply))
 	}
 	frame.answered = true
+	if notice {
+		frame.noticeAnswered = true
+	} else {
+		frame.replyAnswered = true
+	}
 	var (
 		takenLine    bool
 		takenKey     relayRefusal
@@ -2846,9 +2867,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	}
 	if reply == bus.RelayReplyDone || reply == bus.RelayReplyNak {
 		m.dropTokensLocked(awaited, frame)
-		if !notice {
-			m.noticeDroppedLocked(frame)
-		}
+		m.retiredLocked(awaited, frame, notice)
 		delete(frame.run.outstanding, awaited)
 	}
 	frame.run.answered.Store(true)

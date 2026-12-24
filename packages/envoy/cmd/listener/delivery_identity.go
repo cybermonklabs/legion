@@ -582,20 +582,43 @@ func (m *sessionRelays) forgetFrameLocked(token string, frame *relayFrame) {
 }
 
 func (m *sessionRelays) forgottenLocked(token string, frame *relayFrame) {
-	identity := frame.identity
-	if frame.unsent || frame.relay == nil || frame.relay.ended || identity == nil || identity.settled && !m.heldLocked(frame.relay, identity) {
+	if !m.forgetsLocked(frame) {
 		return
 	}
+	m.keepForgottenLocked(token, frame, false)
+	if notice := frame.noticeToken(); notice != "" {
+		m.keepForgottenLocked(notice, frame, true)
+	}
+	m.boundForgottenLocked(frame.identity)
+}
+
+func (m *sessionRelays) retiredLocked(token string, frame *relayFrame, notice bool) {
+	other := frame.noticeToken()
+	if notice {
+		other = token
+	}
+	if other == "" || !m.forgetsLocked(frame) {
+		return
+	}
+	m.keepForgottenLocked(other, frame, !notice)
+	m.boundForgottenLocked(frame.identity)
+}
+
+func (m *sessionRelays) forgetsLocked(frame *relayFrame) bool {
+	identity := frame.identity
+	return !frame.unsent && frame.relay != nil && !frame.relay.ended && identity != nil && (!identity.settled || m.heldLocked(frame.relay, identity))
+}
+
+func (m *sessionRelays) keepForgottenLocked(token string, frame *relayFrame, notice bool) {
 	if m.forgotten == nil {
 		m.forgotten = map[string]relayReceipt{}
 	}
-	m.forgotten[token] = relayReceipt{sessionID: frame.run.sessionID, relay: frame.relay, identity: identity, answered: frame.answered}
-	identity.forgotten = append(identity.forgotten, token)
-	if notice := frame.noticeToken(); notice != "" {
-		m.forgotten[notice] = relayReceipt{sessionID: frame.run.sessionID, relay: frame.relay, identity: identity, notice: true, answered: frame.answered}
-		identity.forgotten = append(identity.forgotten, notice)
+	answered := frame.replyAnswered
+	if notice {
+		answered = frame.noticeAnswered
 	}
-	m.boundForgottenLocked(identity)
+	m.forgotten[token] = relayReceipt{sessionID: frame.run.sessionID, relay: frame.relay, identity: frame.identity, notice: notice, answered: answered}
+	frame.identity.forgotten = append(frame.identity.forgotten, token)
 }
 
 func (m *sessionRelays) boundForgottenLocked(identity *relayIdentity) {

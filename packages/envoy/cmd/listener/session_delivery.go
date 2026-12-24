@@ -110,6 +110,7 @@ type sessionDelivery struct {
 	beforeDeleteRepair     func(sessionID string)
 	afterDeleteRepairFence func(sessionID string)
 	afterLand              func(sessionID string)
+	relayPublish           func(ctx context.Context, msg *nats.Msg) error
 	registrationCallBudget time.Duration
 	registrationLocks      sessionLocks
 	// locks keeps the consumer calls made for one session one at a time: a registration's create or
@@ -548,6 +549,13 @@ func (m *sessionDelivery) registeredTarget(ctx context.Context, d *listenerDeps,
 }
 
 func (m *sessionDelivery) mark() uint64 { return m.marks.Add(1) }
+
+func (m *sessionDelivery) publishRelayFrame(ctx context.Context, msg *nats.Msg) error {
+	if m.relayPublish != nil {
+		return m.relayPublish(ctx, msg)
+	}
+	return m.consumers.Publish(ctx, msg)
+}
 
 func (m *sessionDelivery) drain(ctx context.Context) {
 	if m == nil || m.consumers == nil {
