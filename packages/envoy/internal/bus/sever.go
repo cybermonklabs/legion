@@ -21,7 +21,7 @@ type severableDialer struct {
 
 	mu        sync.Mutex
 	open      []weak.Pointer[severableConn]
-	newest    *severableConn
+	newest    weak.Pointer[severableConn]
 	severed   bool
 	marks     uint64
 	unwritten int
@@ -58,8 +58,9 @@ func (d *severableDialer) Dial(network, address string) (net.Conn, error) {
 			live = append(live, ref)
 		}
 	}
-	d.open = append(live, weak.Make(kept))
-	d.newest = kept
+	ref := weak.Make(kept)
+	d.open = append(live, ref)
+	d.newest = ref
 	return kept, nil
 }
 

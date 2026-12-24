@@ -65,9 +65,10 @@ func (c *Cluster) awaitInitial(t testing.TB) {
 
 type FileStoreLimit int64
 
-// LargeFileStoreLimit is a limit nats-server takes as given, above the declared stores' reservation
-// on each member.
-const LargeFileStoreLimit FileStoreLimit = 2 << 40
+// LargeFileStoreLimit is a limit nats-server takes as given, above twice the declared stores'
+// reservation on each member: a hub cleared and filled again still holds the cleared stores'
+// reservation in its meta leader's view of each member until that member's next STATSZ.
+const LargeFileStoreLimit FileStoreLimit = 4 << 40
 
 const noFileStoreLimit FileStoreLimit = 0
 
