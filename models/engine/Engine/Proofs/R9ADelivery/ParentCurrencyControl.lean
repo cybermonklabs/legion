@@ -1,5 +1,6 @@
 import Engine.Proofs.R9ADelivery.LegacyOwnerControl
 import Engine.Proofs.R9.DrainConclusionFrame
+import Engine.Proofs.R9.TerminalMarkerAge
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
@@ -610,9 +611,13 @@ private theorem parentCarryFour (merge : OpaqueMerge.State) :
 
 private theorem parentCarrySeven (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (parentFirstCarry merge) .dispatch (.dutyDrain 0 0 (.work 7) ⟨workDebt, .carry⟩)
-      (parentBothCarries merge) :=
-  carryParentPrefixWorkEdge _ 7 rfl (by intro bad; cases bad) rfl rfl rfl rfl
-    (bootedWorkSnapshots merge 7 (Or.inr rfl)) rfl (parentPrefixWorkStillEligible merge 7 (Or.inr rfl))
+      (parentBothCarries merge) := by
+  have frozen : (parentFirstCarry merge).native.dutyDrain.snapshots (0, 0, .work 7) = some workDebt := by
+    simpa only [parentFirstCarry, proposeParentPrefixWork, NativeDutyDrain.State.record] using
+      bootedWorkSnapshots merge 7 (Or.inr rfl)
+  have eligible : NativeDutyDrain.eligible (parentFirstCarry merge).fleet 0 (.work 7) = some workDebt := by
+    simpa only [parentFirstCarry, proposeParentPrefixWork] using parentPrefixWorkStillEligible merge 7 (Or.inr rfl)
+  exact carryParentPrefixWorkEdge _ 7 rfl (by intro bad; cases bad) rfl rfl rfl rfl frozen rfl eligible
 
 private theorem parentPrefixCarryEdges (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (parentEffectsDone merge) .dispatch (.dutyDrain 0 0 (.work 4) ⟨workDebt, .carry⟩)
@@ -690,14 +695,16 @@ private theorem parentNoCommittedWorker (merge : OpaqueMerge.State) :
   change worker ∈ ([] : List NativeDrain.CommittedWorker) at held
   cases held
 
-private theorem parentCarriedKeepsOrdinaryRows (merge : OpaqueMerge.State) :
-    (parentBothCarries merge).native.drain.ledger (parentBothCarries merge).fleet 0 =
-      (parentEffectsDone merge).native.drain.ledger (parentEffectsDone merge).fleet 0 := rfl
+private theorem proposalKeepsOrdinaryLedger (s : RuleRunner.State) (id : Nat) :
+    (proposeParentPrefixWork s id).native.drain.ledger (proposeParentPrefixWork s id).fleet 0 =
+      s.native.drain.ledger s.fleet 0 := rfl
 
 private theorem bootedParentOrdinaryCoverage (merge : OpaqueMerge.State) (generation : Nat) :
     (parentBothCarries merge).native.drain.coveredAtSwitch (parentBothCarries merge).fleet 0 generation := by
   apply NativeDrain.State.coveredAtSwitchOfNoneHeld
-  · rw [parentCarriedKeepsOrdinaryRows]
+  · rw [show parentBothCarries merge = proposeParentPrefixWork (parentFirstCarry merge) 7 from rfl,
+      proposalKeepsOrdinaryLedger, show parentFirstCarry merge = proposeParentPrefixWork (parentEffectsDone merge) 4 from rfl,
+      proposalKeepsOrdinaryLedger]
     exact (completeBootedParentOrdinaryEffects merge).2
   · rintro id ⟨res, held, exactId, _, _, _, pending, _⟩
     have same := List.mem_singleton.mp held
@@ -1226,7 +1233,7 @@ private theorem parentA1NoRead (merge : OpaqueMerge.State) (b : Boundary) (k id 
     · obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le (show 36 ≤ j by omega)
       rw [parentA1StateAfter]
       rfl
-  exact Option.noConfusion ((empty (k + 1)).symm.trans seen)
+  cases (empty (k + 1)).symm.trans seen
 
 private theorem parentA1RetainsDebtAndReader (merge : OpaqueMerge.State) (k : Nat) (later : 28 ≤ k) :
     (world ((parentA1Run merge).state k)).currentArchitect parentKey 3 ∧
@@ -1305,7 +1312,7 @@ theorem bootedParentA1ContinuationFailsOldObservation (merge : OpaqueMerge.State
       subst fence
       have exactOld : old = 0 := actual.2.1.symm
       subst old
-      exact Option.noConfusion ((noBootedParentSnapshot merge).symm.trans captured)
+      cases (noBootedParentSnapshot merge).symm.trans captured
 
 #print axioms bootedParentA1ContinuationFailsOldObservation
 
