@@ -1468,6 +1468,8 @@ func TestTheFirstLockTakesTheTablesADropIndexAndADropTableLockWithoutNamingThem(
 			"drop index if;", []string{"things"}},
 		{"an alter index of an index named if", `create table things (id integer, words tsvector); create index "if" on things using gin (words)`,
 			"alter index if set (fastupdate = off);", []string{"things"}},
+		{"a drop index if exists of a name the reader cannot read beside an index named if", `create table things (id integer, kind text); create index "if" on things (kind)`,
+			`drop index if exists U&"absent";`, []string{}},
 		{"an alter index set (fastupdate = off) on a GIN index", "create table things (id integer, words tsvector); create index things_words on things using gin (words)",
 			"alter index things_words set (fastupdate = off);", []string{"things"}},
 		{"a drop table", "create table parents (id integer primary key); create table children (id integer, parent integer references parents)",

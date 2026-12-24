@@ -227,8 +227,8 @@ func indexMatches(code string) []string {
 func indexName(r headReader, drop bool) string {
 	at := r.at
 	if drop && r.keyword("concurrently") {
-		if name := indexNameAfterIfExists(r); name != "" {
-			return name
+		if next := r; next.at < len(next.tokens) && !next.punctuation(";") {
+			return indexNameAfterIfExists(r)
 		}
 		r.at = at
 	}
@@ -237,12 +237,12 @@ func indexName(r headReader, drop bool) string {
 
 func indexNameAfterIfExists(r headReader) string {
 	at := r.at
-	if r.keyword("if") && r.keyword("exists") {
-		if name := readLockName(&r); name != "" {
-			return name
+	if r.keyword("if") {
+		if r.keyword("exists") {
+			return readLockName(&r)
 		}
+		r.at = at
 	}
-	r.at = at
 	return readLockName(&r)
 }
 
