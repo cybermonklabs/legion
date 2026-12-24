@@ -30,6 +30,8 @@ jobs:
     timeout-minutes: 45
     steps: &affected-checks
       - name: Free disk space
+        id: free-disk
+        background: true
         run: |
           df -h /
           sudo rm -rf -- \
@@ -46,6 +48,8 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+
+      - wait: free-disk
 
       - name: Find the comparison base
         env:
@@ -234,6 +238,9 @@ jobs:
             exit 1
           fi
           printf '%s\n' "$settings" >> "$GITHUB_ENV"
+
+      - name: Report free space before build
+        run: df -h /
 
       - name: Build and test
         # Leave time in the job to upload the Build Event Protocol even when this step times out.
