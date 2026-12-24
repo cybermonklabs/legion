@@ -29,14 +29,11 @@ func TestExpiredIntentSettlesWithoutSendingOnBothOutboxPaths(t *testing.T) {
 	t.Parallel()
 	for _, path := range []string{"event batch", "intent pass"} {
 		for _, prior := range []struct {
-			name      string
-			tried     bool
-			lastError any
-			// committed is how many hours before the relay the intent was committed and, where
-			// tried, first tried; opened, where not zero, how many hours before it its attempt was.
+			name              string
+			tried             bool
+			lastError         any
 			committed, opened int
-			// hours is the bound the failure names, zero where it is the recorded failure.
-			hours int
+			hours             int
 		}{
 			{name: "never tried", committed: 73, hours: 72},
 			{name: "tried without a recorded answer", tried: true, committed: 73, hours: 24},
@@ -140,7 +137,6 @@ func TestIntentRechecksExpiryAfterWaitingForItsTurn(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
-		// held is how far the clock moves while the turn is held, zero for no move.
 		held time.Duration
 	}{
 		{name: "inside its first day"},
@@ -269,11 +265,8 @@ func TestExpiredPreviouslyTriedMessageSettlesWithoutAnotherSend(t *testing.T) {
 	}
 }
 
-// boundHoursPattern finds the hours a relay's give-up reason names.
 var boundHoursPattern = regexp.MustCompile(`\b(\d+) hours\b`)
 
-// boundHours is the number of hours failure names, the bound the intent passed; named is false
-// where it names none.
 func boundHours(failure string) (hours int, named bool) {
 	match := boundHoursPattern.FindStringSubmatch(failure)
 	if match == nil {

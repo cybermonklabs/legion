@@ -2420,8 +2420,6 @@ func TestTheNoRouteAnswerClosesItsConnection(t *testing.T) {
 	server := httptest.NewServer(handler)
 	defer testwait.Returns(t, "the no-route test server to close", server.Close)
 	client := server.Client()
-	// send answers the response to method path, its body, and whether it went on a connection an
-	// earlier request opened.
 	send := func(method, path string) (*http.Response, string, bool) {
 		t.Helper()
 		var connection httptrace.GotConnInfo
@@ -2448,8 +2446,6 @@ func TestTheNoRouteAnswerClosesItsConnection(t *testing.T) {
 		{http.MethodGet, "/api/v2/does-not-exist", "NO_ROUTE", v2Hint},
 		{http.MethodPost, "/api/v1/delivery/runs/7", "NOT_FOUND", v1Hint},
 	}
-	// A later build serves a session's answer to a post sent it at this path, which this one serves
-	// under no method.
 	const post = "5a660655-04ad-4ce0-8a9b-93dd03c412b7"
 	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
 		cases = append(cases,
@@ -2463,8 +2459,6 @@ func TestTheNoRouteAnswerClosesItsConnection(t *testing.T) {
 		if response.StatusCode != http.StatusNotFound || json.Unmarshal([]byte(body), &answer) != nil || !reflect.DeepEqual(answer, want) {
 			t.Errorf("%s %s: status %d, body %s; want 404 %v", test.method, test.path, response.StatusCode, body, want)
 		}
-		// The client's transport takes Connection: close off the header it hands back, and reports
-		// it in Close.
 		if !response.Close {
 			t.Errorf("%s %s: the answer carried no Connection: close (header %v)", test.method, test.path, response.Header)
 		}
@@ -2715,7 +2709,7 @@ func TestIAPAuthenticatedUnsafeRequestsRequireSameOrigin(t *testing.T) {
 		People:     people,
 		Sessions:   &memorySessionStore{generations: map[string]int64{}},
 		Identity: identity.IAPIdentity{
-			Verifier: oidc.NewIAPVerifierOn(audience, oidc.NewKeysAt(keys.URL()+"/keys"), fake),
+			Verifier: oidc.NewIAPVerifierOn(audience, oidc.NewKeysAt(keys.URL()+"/keys", oidc.WithWaitArm(testwait.BoundArm(t))), fake),
 			Rule:     identity.DomainRule{Domain: "d.example"},
 			People:   people,
 		},

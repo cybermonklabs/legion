@@ -154,10 +154,6 @@ func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 	}
 }
 
-// laterDirectPosts writes count direct posts to s1 as the later release writes them: each a
-// comment with no issue and no document, its mention, its attempt pending, opened ago, with no
-// claim on every other post and one as old as the attempt, lapsed, on the rest, and its intent of
-// the same claim. It answers the posts' ids.
 func (rig sweepRig) laterDirectPosts(count int, ago string) []string {
 	rig.t.Helper()
 	rows, err := rig.database.Pool.Query(context.Background(), `
@@ -192,10 +188,6 @@ func (rig sweepRig) laterDirectPosts(count int, ago string) []string {
 	return ids
 }
 
-// laterCarriedPost writes a post the later release carried from messages into comments on issue,
-// to s1: the comment and the message of one id, with no comment.created, its mention, and the
-// message's two attempts with their copies on the comment side - the first pending under a claim
-// that lapsed, opened ago, the second sent a minute later. It answers the post's id.
 func (rig sweepRig) laterCarriedPost(issue, ago string) string {
 	rig.t.Helper()
 	var post string
@@ -225,10 +217,6 @@ func (rig sweepRig) laterCarriedPost(issue, ago string) string {
 	return post
 }
 
-// laterMirroredMessage writes a message of this build to s1 on issue, its attempt pending under its
-// intent's claim, opened ago, and the later release's mirror of it: the comment of the same id,
-// whose mention is gone, the comment side's copy of the attempt, and a comment.created of the copy.
-// It answers the message's id.
 func (rig sweepRig) laterMirroredMessage(issue, ago string) string {
 	rig.t.Helper()
 	var message string
@@ -264,17 +252,9 @@ func (rig sweepRig) laterMirroredMessage(issue, ago string) string {
 	return message
 }
 
-// mirroredRetryAttemptsRead reads, for LaterReleaseRows, the comment attempt 2 of each post $1
-// names: the later release's mirror of a reply's Retry of this build (mirrorMessageAttempt).
 const mirroredRetryAttemptsRead = `select 'mirrored attempts', coalesce(string_agg(to_jsonb(r)::text, E'\n' order by r.comment_id), '')
 	from comment_deliveries r where r.comment_id = any($1::uuid[]) and r.attempt = 2`
 
-// laterRetriedCarriedPost writes a post the later release carried from messages into comments on
-// issue, to s1, whose Retry that release took up in mode: the comment and the message of one id,
-// with no comment.created, its mention in steer, the Retry's attempt 1 on the comment side,
-// pinned to s1 and pending under a claim that lapsed, opened ago, with its comment intent, and
-// that release's copy of the attempt on the message side, so every pending attempt of the post is
-// that release's. It answers the post's id.
 func (rig sweepRig) laterRetriedCarriedPost(issue, ago, mode string) string {
 	rig.t.Helper()
 	var post string
@@ -308,10 +288,6 @@ func (rig sweepRig) laterRetriedCarriedPost(issue, ago, mode string) string {
 	return post
 }
 
-// laterMirroredReply writes the later release's reply to s1 in thread, a thread on issue: the
-// comment and the message of one id, its mention in steer, its comment.created, and its attempt 1
-// on the comment side, opened ago, pending under the claim of its comment intent, which is due. It
-// answers the reply's id.
 func (rig sweepRig) laterMirroredReply(issue, thread, ago string) string {
 	rig.t.Helper()
 	var reply string
@@ -350,9 +326,6 @@ func (rig sweepRig) laterMirroredReply(issue, thread, ago string) string {
 	return reply
 }
 
-// mirrorCommentAttempt writes the later release's mirror of the comment attempt of post on the
-// message side, every column as the comment side holds it, as that release's mirror copies each
-// write of an attempt in the writer's own transaction.
 func (rig sweepRig) mirrorCommentAttempt(post string, attempt int) {
 	rig.t.Helper()
 	rig.exec(`
@@ -363,8 +336,6 @@ func (rig sweepRig) mirrorCommentAttempt(post string, attempt int) {
 	`, post, attempt)
 }
 
-// lapseAttemptClaims moves the claim of attempt of post ten minutes back on both sides and on the
-// pending intent that names it, as a claim whose holder stopped renewing it.
 func (rig sweepRig) lapseAttemptClaims(post string, attempt int) {
 	rig.t.Helper()
 	rig.exec(`
@@ -380,9 +351,6 @@ func (rig sweepRig) lapseAttemptClaims(post string, attempt int) {
 	`, post, attempt)
 }
 
-// mirrorMessageAttempt writes the later release's mirror of the message attempt of post on the
-// comment side, to s1, every column as the message side holds it, as that release's mirror copies
-// each write of an attempt in the writer's own transaction.
 func (rig sweepRig) mirrorMessageAttempt(post string, attempt int) {
 	rig.t.Helper()
 	rig.exec(`

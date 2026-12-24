@@ -17,10 +17,9 @@ import (
 // renewPendingIntentClaims renews claimed_at on every pending delivery_intent whose claim is due
 // for renewal (older than intentClaimRenewEvery) and on its matching comment_deliveries or
 // message_deliveries row, to the exact same now() value, in one statement fenced by the
-// publisher hold (Decision 1, plan v9 W4). An intent a later release relays
-// (model.LaterReleaseIntentSQL) keeps the claim it has, and so does its attempt. Its caller marks
-// it for the relay's own pool (keepIntentClaimsRenewed, store.OnRelayPool), where the relay
-// writes, so it takes no connection of the outbox's two and waits behind no request.
+// publisher hold (Decision 1, plan v9 W4). Its caller marks it for the relay's own pool
+// (keepIntentClaimsRenewed, store.OnRelayPool), where the relay writes, so it takes no connection
+// of the outbox's two and waits behind no request.
 func (o *Outbox) renewPendingIntentClaims(ctx context.Context, holder uuid.UUID) error {
 	var mine bool
 	err := o.deps.intentStore().Pool.QueryRow(ctx, `

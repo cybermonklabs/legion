@@ -607,10 +607,7 @@ const (
 	// words it.
 	answersModeRefused = "mode refused"
 	// answersOutage is 503 "service starting", a listener that is not up: a transport failure.
-	answersOutage = "outage"
-	// answersMaybeStored is 503 coded maybe_stored (listenerwire.CodeMaybeStored), a listener that
-	// published the message and had no acknowledgement of it from the stream: a transport failure
-	// the relay retries under its key. The stand-in stores nothing.
+	answersOutage      = "outage"
 	answersMaybeStored = "maybe stored"
 )
 

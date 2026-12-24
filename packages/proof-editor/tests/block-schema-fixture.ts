@@ -10,8 +10,6 @@ export const serverBlockSchema: BlockSchema = JSON.parse(
   )
 );
 
-/** The sha256 of a reading's JSON with every block id taken out, which no two readings mint
- *  alike. */
 export function readingDigest(doc: ProseMirrorNode): string {
   const json = JSON.stringify(doc.toJSON(), (key, value) =>
     key === BLOCK_ID_ATTR ? undefined : value

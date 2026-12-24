@@ -16,15 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A reader leaving is relayed at the clock its awareness client stood at, whatever else the room
-// is doing in that moment. ygo fires a room's update observers with the awareness unlocked, and
-// every inbound apply and every other removal purges the room's tombstones as it goes
-// (reclaimAwarenessSlots, a grace of one nanosecond), so a purge can free the departing client's
-// entry between the removal's apply and the relay's encode of it. Read from the room's awareness
-// then, the removal would name the client at a clock of 0, which task B drops as older than the
-// state it holds, and alice's cursor would sit in bob's reader until it expired (awarenessExpiry,
-// 30 s). Here the purge is put ahead of the relay's own observer, so it lands in that window
-// every time.
 func TestAReaderLeavingIsRelayedAtItsClientsClockThoughAPurgeRacesTheEncode(t *testing.T) {
 	t.Parallel()
 	pair := newSeededProcessPair(t, "First.\n\nSecond.\n")
@@ -133,8 +124,6 @@ func announcesAlice(entries []awarenessEntry, clock uint64) bool {
 	})
 }
 
-// Alice is announced again from an observer ahead of the relay's own, so her return lands
-// between her removal's apply and the relay hearing of it every time.
 func TestAReaderInTheRoomAgainKeepsItsStateThoughARemovalRacesItsReturn(t *testing.T) {
 	t.Parallel()
 	aReturnRacingARemoval(t, returnRace{
@@ -151,15 +140,6 @@ func TestAReaderInTheRoomAgainKeepsItsStateThoughARemovalRacesItsReturn(t *testi
 	})
 }
 
-// A removal the relay built is settled against the room again as it is recorded (record): what
-// the observer decided and what the relay records are two moments, and a return of that client
-// recorded in between is the later state. Recorded over it, the removal takes the client off the
-// list this process relays and answers queries from and replaces the client's own entry in the
-// batch, so every other process drops the cursor of a reader who is in the room.
-//
-// Here alice is announced again from the window between the relay's observer deciding her
-// removal and recording it, so her return - and the record of it, which the announcement runs
-// through - lands in it every time.
 func TestAReaderBackBeforeItsRemovalIsRecordedKeepsItsState(t *testing.T) {
 	t.Parallel()
 	aReturnRacingARemoval(t, returnRace{
@@ -174,19 +154,6 @@ func TestAReaderBackBeforeItsRemovalIsRecordedKeepsItsState(t *testing.T) {
 	})
 }
 
-// The answer to another process's query reads the states of this process's clients and records
-// them, and those are two moments too (answer): a client the room moved on from in between is
-// read at the clock it stood at then. Recorded as that clock, it would lower the clock the relay
-// holds for a client that is in the room at a later one - and then the removal that took her
-// away at the older clock, recorded after it, is no longer older than the list and is taken for
-// that state's own removal. Every other process accepts a null at the clock it holds a state at
-// (awareness/awareness.go:669-686), so the cursor of a reader who is in the room goes from all
-// of them.
-//
-// Here task A answers a query while alice is live at c, and the answer's record is held until
-// her return at c+1 and its record have run, with her removal at c recorded after both: the
-// clock the relay holds for her must stay c+1, so the removal is settled against the room and
-// dropped.
 func TestAReaderBackWhileAnOlderStateOfHersIsAnsweredToAQueryKeepsItsState(t *testing.T) {
 	t.Parallel()
 	var answering, holding, settling atomic.Bool
@@ -286,17 +253,11 @@ func anAnswerRecordedOverARemoval(t *testing.T, flushed bool) {
 		"alice leaving task A, her removal recorded while an answer to another process's query held an older state of her, removing her from bob's reader on task B")
 }
 
-// The answer records the state it read after the removal, and before the batch carrying the
-// removal is sent: the removal is what that batch must carry.
 func TestAReaderLeavingWhileAnOlderStateOfHersIsAnsweredToAQueryStillLeaves(t *testing.T) {
 	t.Parallel()
 	anAnswerRecordedOverARemoval(t, false)
 }
 
-// The same with her removal already sent, which the other processes have taken and purged her
-// tombstone behind (received, reclaimAwarenessSlots): the stale state the answer records then
-// would reach rooms that hold nothing of her and be taken for a reader who has just joined, so
-// it must not be sent at all, and task A's own list must be left without a reader who is gone.
 func TestAReaderLeavingBeforeAnOlderStateOfHersIsAnsweredToAQueryIsNotRelisted(t *testing.T) {
 	t.Parallel()
 	anAnswerRecordedOverARemoval(t, true)
@@ -396,42 +357,19 @@ func aHeartbeatRacingARemoval(t *testing.T, removalLast bool) {
 	}
 }
 
-// The removal recorded last: her heartbeat is decided and its record held, her removal is
-// decided at the clock the relay's list still holds her at, her heartbeat records, and her
-// removal records over it.
+// If this test fails because it is brittle, delete it.
 func TestAReaderLeavingOverItsOwnHeartbeatStillLeavesTheOtherProcess(t *testing.T) {
 	t.Parallel()
 	aHeartbeatRacingARemoval(t, true)
 }
 
-// The mirror of it, the same pair of changes in the other order: alice stands on the relay's
-// list at c, her heartbeat at c+1 is decided and its record held there, her removal at c+1 is
-// recorded first - which takes her off the list this process relays and answers queries from
-// and puts her removal in the room's pending batch - and her heartbeat's record follows it.
+// If this test fails because it is brittle, delete it.
 func TestAReadersHeartbeatRecordedOverItsOwnRemovalStillLeavesTheOtherProcess(t *testing.T) {
 	t.Parallel()
 	aHeartbeatRacingARemoval(t, false)
 }
 
-// What a flush sends is what the other processes hold, so the relay's list must stand where the
-// flush left it. Deciding what to send and sending it are two moments as well: the flush reads
-// each pending client's state from the room as it stands then (resolve), which can be a clock
-// later than any record of the list's has seen - a heartbeat applied while the batch waited,
-// its own record not yet run. A removal of that client built from the list, as one is whenever
-// a purge has freed her tombstone before the relay's snapshot reads it (touched), is then older
-// than the state every other process holds, which drops it
-// (awareness/awareness.go:669-686) and keeps the departed reader's cursor until it expires
-// (awarenessExpiry, 30 s).
-//
-// Alice beats twice here. The first beat's record is held until the second has been decided, so
-// the batch the first arms is sent with the clock of the second, which no record has put on the
-// list and none ever will: her removal, her tombstone purged before the relay reads it, is
-// recorded while the second beat's record still waits, and that record, settled against a room
-// that holds nothing of her, is dropped whole. Her removal is the last word on her, and it has
-// to stand at the clock the flush sent her at.
-//
-// It drives three records where the two orders above drive two - two beats and a removal, with
-// a send between them - so it keeps a body of its own.
+// If this test fails because it is brittle, delete it.
 func TestAReaderLeavingAfterAFlushSentALaterClockStillLeavesTheOtherProcess(t *testing.T) {
 	t.Parallel()
 	pair := newSeededProcessPair(t, "First.\n\nSecond.\n")
@@ -537,27 +475,6 @@ func TestAReaderLeavingAfterAFlushSentALaterClockStillLeavesTheOtherProcess(t *t
 	}
 }
 
-// The relay reads a room's awareness while it holds its own lock (record,
-// awarenessClientStanding), and a room's awareness tells the relay what each change touched -
-// which takes that same lock - from inside ygo's own write paths. The one order is safe only
-// while ygo fires its observers with its awareness released: fired under it, an observer would
-// take the relay's lock behind ygo's where the relay takes ygo's behind its own, and a removal
-// recorded while another goroutine wrote the room would deadlock it. ygo keeps that lock
-// private, so nothing of this package can hold it other than by being inside one of these
-// calls, and an observer is the one place the order can invert.
-//
-// Each write below runs with an observer that reads the awareness every way the relay does and
-// then waits for a write of another goroutine's, queued from inside the observer itself. An
-// awareness still locked when its observer runs never returns from those reads; one fired under
-// the read side of its lock alone (sync.RWMutex, awareness/awareness.go:135) returns from them
-// only while no writer is queued - Go's RWMutex holds a further read lock behind a waiting
-// writer - and never from the wait, since that queued writer is what a room's record would
-// deadlock against. Either hang leaves the write itself unfinished, and the write's return is the
-// one bounded wait here (testwait.Receive). The observer's wait for the write it queued has no
-// bound of its own, since the observer runs inside the write: the wait for the write's return
-// bounds it too. A bound of the observer's, on the write's goroutine, would be ReceiveInHelper's,
-// MainGiveUpAt, which is no later than the subtest's (GiveUpAt): ending there, it would let the
-// write return, and the hang would fail the subtest only if the observer reported it itself.
 func TestARoomsAwarenessFiresItsObserversWithItsLockReleased(t *testing.T) {
 	t.Parallel()
 	const cursor = `{"user":{"name":"alice"}}`

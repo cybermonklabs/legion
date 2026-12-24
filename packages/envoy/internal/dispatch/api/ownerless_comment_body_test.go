@@ -17,22 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// requireBodyPolicy sends each write of walk that no decoder reads, an /api/v1 route file's, on a
-// comment on an issue with a body its route cannot take, and fails where the answer is not the one
-// the route's body policy gives (drainBeforeAnswer), whichever layer reads the body:
-//   - a JSON body of exactly one byte past the route's limit answers the route's 413;
-//   - over a connection, a body that ends before its declared length, its sender's side then
-//     closed, answers 400 INVALID_JSON where the route reads its body;
-//   - over a connection, a body announced with Expect: 100-continue and never sent gets the
-//     route's final answer first, with no 100 Continue, where the route reads no body;
-//   - on PATCH /api/v1/comments/{id}, an unsent Expect: 100-continue body under an invalid key and
-//     under a key in flight gets the key's refusal first;
-//   - on PATCH /api/v1/comments/{id}, over a connection, the whole body at its declared length,
-//     its sender's side then closed, answers 200 under a key of its own, which the keyed layer
-//     spools and runs. A different body under an in-flight key answers 422 KEY_REUSED without
-//     changing the key or comment: a digest-read failure's fallback 409 must not satisfy the row.
-//     The keyed layer runs on past a client gone after its body, so the ownership read after
-//     that body must be independent of the client's close.
 func requireBodyPolicy(t *testing.T, tour *routeTour, walk []ownerlessWalkStep) {
 	t.Helper()
 	unread := map[string]bool{}
@@ -44,10 +28,6 @@ func requireBodyPolicy(t *testing.T, tour *routeTour, walk []ownerlessWalkStep) 
 	}
 	served := httptest.NewServer(tour.handler)
 	defer served.Close()
-	// overTheWire sends sending's method, target and headers over a connection of its own with
-	// Content-Length declared, then sent, closing the sending side after sent where closed holds,
-	// and answers the first answer the server writes, an interim 1xx included. It closes the
-	// connection once it has the answer, so a server still waiting on the body sees it end.
 	overTheWire := func(sending *http.Request, declared int, sent string, closed bool) (*http.Response, []byte) {
 		t.Helper()
 		wire := sendPartOfBody(t, served.Listener.Addr().String(), sending.Method, sending.URL.RequestURI(), sending.Header, declared, []byte(sent))
@@ -59,7 +39,6 @@ func requireBodyPolicy(t *testing.T, tour *routeTour, walk []ownerlessWalkStep) 
 		}
 		return wire.answer()
 	}
-	// A string that never closes, so a route that decodes the body reads on to its limit.
 	const opening = `{"body":"`
 	for _, step := range walk {
 		if step.route.columns || step.route.Method == http.MethodGet {

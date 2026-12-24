@@ -148,8 +148,7 @@ type placeReader struct {
 	listed            map[string][]string
 	from, size, start int
 	places            []columnPlace
-	// unplaced names the first column of a table whose written expression no position matched.
-	unplaced string
+	unplaced          string
 }
 
 func (r *placeReader) visit(m protoreflect.Message) {
@@ -260,8 +259,6 @@ func (r *placeReader) add(table, column string, expressions ...*pg_query.Node) {
 	for _, expression := range expressions {
 		start, calls := expressionFacts(expression)
 		offset := r.from + start
-		// The parser gives a location to every expression it reads; the statement's start keeps
-		// one that has none, or one outside the statement's text, on the statement's line.
 		if start < 0 || start >= r.size {
 			offset = r.start
 		}
@@ -275,11 +272,6 @@ func (r *placeReader) unplace(table, column string) {
 	}
 }
 
-// selectExpressions answers the expression at position at of each row selected writes: of each
-// VALUES row, or of the targets, in each branch of a set operation. A negative at answers every
-// expression of each row. ok is false where a row holds no expression at that position, or its
-// targets hold a *, whose columns the parse tree does not count. A nil selected, as an INSERT …
-// DEFAULT VALUES holds, writes no expression.
 func selectExpressions(selected *pg_query.SelectStmt, at int) (expressions []*pg_query.Node, ok bool) {
 	if selected == nil {
 		return nil, true
@@ -324,9 +316,6 @@ func expandsStar(target *pg_query.Node) bool {
 	return len(fields) > 0 && fields[len(fields)-1].GetAStar() != nil
 }
 
-// expressionFacts answers where expression starts, the least location of any node under it, -1
-// where none has one, and the names of the functions it calls, once each, by their locations. A
-// node's own location can stand after its start, as an operator's or a cast's does.
 func expressionFacts(expression *pg_query.Node) (start int, calls []string) {
 	type call struct {
 		at   int32
@@ -358,8 +347,6 @@ func expressionFacts(expression *pg_query.Node) (start int, calls []string) {
 	return start, calls
 }
 
-// sqlValueFunctionName is the keyword a SQLValueFunction of op is written as. The op's names are
-// Postgres's SVFOP_ constants, one for each keyword, with _N on the form that takes a precision.
 func sqlValueFunctionName(op pg_query.SQLValueFunctionOp) string {
 	return strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(op.String(), "SVFOP_"), "_N"))
 }

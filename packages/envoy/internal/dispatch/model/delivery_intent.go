@@ -60,9 +60,9 @@ type DeliveryIntent struct {
 	ClaimedAt *time.Time
 	// FirstTriedAt is when the relay first tried the intent, written by the try that finds it
 	// null and never again, and nil while no try has run. The listener take-over window is
-	// counted from it, which an intent held behind an earlier event of its owner reaches long
-	// after its creation, and it decides whether the intent's bound is its first day
-	// (RetryDeadline).
+	// counted from it (dispatch://INFRA-7343, plan v9's outcome table: "counted from the intent's
+	// first try"), which an intent held behind an earlier event of its owner reaches long after
+	// its creation.
 	FirstTriedAt *time.Time
 	// LastError is the text of the relay's last failed try, nil while none failed.
 	LastError *string
@@ -70,8 +70,7 @@ type DeliveryIntent struct {
 	CreatedAt time.Time
 	SettledAt *time.Time
 	// PastBound is no column of delivery_intents: the outbox reads it from the database's clock
-	// when it selects an intent (RetryDeadline), and the relay checks the clock again before
-	// sending.
+	// when it selects an intent, and the relay checks the clock again before sending.
 	PastBound bool
 }
 

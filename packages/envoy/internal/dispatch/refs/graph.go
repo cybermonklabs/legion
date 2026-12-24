@@ -1631,8 +1631,7 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 // anchored version, else the document that owns it, at the version current when it was written
 // (written_version). A comment written on no document belongs to its issue. A reply shares its
 // head's owner, and so the owner its reference, and the reference of the block it names, are
-// written under. A comment with neither an issue nor a document resolves to no node
-// (ItemKind.andOwned).
+// written under.
 //
 // A comment a project document owns carries that document's name beside its node
 // (projectDocumentName), read from the row that gives its reference the document's slug.

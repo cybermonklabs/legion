@@ -119,16 +119,6 @@ func TestADeleteSettlesOnlyThisBuildsPendingAttempts(t *testing.T) {
 	})
 }
 
-// mirroredPendingPair writes a message of alice's on issue to s1 and the later release's mirror of
-// it, with a pending pair of attempts on each side. Message attempt 1, in steer, is this build's,
-// pending under its message intent's claim, and the mirror - the comment of the same id, under a
-// comment.created of its own, with its mention of s1 in steer - holds that release's copy of it as
-// comment attempt 1. That release then took up a Retry in aside on the comment side, comment
-// attempt 2, pending under its comment intent's claim, which this build relays as its own for a
-// comment with a comment.created, and copied it to the message side as message attempt 2. So on
-// each side the attempt the other side's intent names is the later release's
-// (model.LaterReleaseCommentAttemptSQL, model.LaterReleaseMessageAttemptSQL), and the other one
-// this build's. It answers the post's id.
 func (rig sweepRig) mirroredPendingPair(issue string) string {
 	rig.t.Helper()
 	var post string
@@ -175,9 +165,6 @@ func (rig sweepRig) mirroredPendingPair(issue string) string {
 	return post
 }
 
-// deleteBesideTheLaterRelease sends DELETE route+post as alice, fails t unless it answers 200 and
-// each of laterRows, a read of the later release's rows of post that storetest.LaterReleaseRows
-// takes, reads after it as it read before it, and answers what the delete answered.
 func deleteBesideTheLaterRelease[T any](
 	t *testing.T, handler http.Handler, database *store.Store, route, post string, laterRows ...string,
 ) T {
@@ -194,8 +181,6 @@ func deleteBesideTheLaterRelease[T any](
 	return decodeBody[T](t, deleted)
 }
 
-// onlyDeliveryReceipt fails t unless the delivery receipts of post are one event of eventType, and
-// decodes that event's payload into payload.
 func onlyDeliveryReceipt(t *testing.T, database *store.Store, post, eventType string, payload any) {
 	t.Helper()
 	receipts := deliveryReceipts(t, database, post)
@@ -207,7 +192,6 @@ func onlyDeliveryReceipt(t *testing.T, database *store.Store, post, eventType st
 	}
 }
 
-// deliveryReceipts is the comment.delivery and message.delivery events of post, oldest first.
 func deliveryReceipts(t *testing.T, database *store.Store, post string) []struct{ Type, Payload string } {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -226,8 +210,6 @@ func deliveryReceipts(t *testing.T, database *store.Store, post string) []struct
 	return receipts
 }
 
-// attemptsJSON is attempts as JSON with each attempt's created_at left out: that is when the
-// fixture wrote the attempt, which decides nothing a delete does.
 func attemptsJSON(t *testing.T, attempts any) string {
 	t.Helper()
 	var rows []map[string]json.RawMessage

@@ -16,8 +16,8 @@ import (
 )
 
 // What one pass of the holder's intent pass costs, and when it runs again. Each statement is
-// named by a fragment of its own SQL, read off the pool the pass runs on
-// (storetest.StatementArgsRecorder, Deps.IntentStore).
+// named by a fragment of its own SQL, read off the pool the pass runs on (statementTracer,
+// Deps.IntentStore).
 const (
 	// adoptionRead is readOwedAttempts, the adoption's read of the attempts an older build left:
 	// its union of both attempt tables, ordered by the created_at the union selects eleventh.
@@ -92,8 +92,7 @@ func TestAnOrdinaryPassRunsNoAdoptionRead(t *testing.T) {
 func TestAPassThatCanSettleNothingWaitsRatherThanRunningAgainAtOnce(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// committed is how long before the pass the intent was committed.
+		name      string
 		committed time.Duration
 	}{
 		{name: "an intent committed now"},
@@ -113,9 +112,6 @@ func TestAPassThatCanSettleNothingWaitsRatherThanRunningAgainAtOnce(t *testing.T
 				t.Fatalf("encode the message's author: %v", err)
 			}
 
-			// The message's attempt is held by another sender: the claim on the attempt row is live
-			// and is not the one its intent carries, so the relay leaves the attempt where it is,
-			// sends nothing and counts no try.
 			message := uuid.NewString()
 			if _, err := rig.database.Pool.Exec(ctx, `
 				insert into messages (id, issue_key, author, body, target) values ($1, $2, $3, $4, $5)
@@ -146,7 +142,6 @@ func TestAPassThatCanSettleNothingWaitsRatherThanRunningAgainAtOnce(t *testing.T
 				defer armsMu.Unlock()
 				return append([]time.Duration(nil), arms...)
 			}
-			// The outbox is built here rather than through the rig, so the seam is set before Run starts.
 			outbox := New(rig.deps(t))
 			outbox.clock = clocktest.New(time.Time{})
 			outbox.afterIntentPassArmed = func(wait time.Duration) {
@@ -170,9 +165,6 @@ func TestAPassThatCanSettleNothingWaitsRatherThanRunningAgainAtOnce(t *testing.T
 						"has just read and settled nothing at", index+1, len(waits), wait, waits, retry.BaseDelay)
 				}
 			}
-			// Each wake of the pass arms once - the hold's first turn, the LISTEN connection, the
-			// intent's own insert, each batch the seeded issue's events made - and a pass that ran
-			// again at once would have armed thousands of times by now, its clock never having moved.
 			if len(waits) > 12 {
 				t.Fatalf("the intent pass armed its timer %d times while its clock stood still, want the few its own wakes "+
 					"cause: it is running again at once with nothing changed", len(waits))

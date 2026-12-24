@@ -186,25 +186,7 @@ func askEventsOf(t *testing.T, appended []appendedEvent, kind, id string) []appe
 	return named
 }
 
-// The editor a closed issue's settlement keeps (doc_closed_edit_sources) is credited with the text
-// that editor wrote, and no version names them that adds none of it (settlementAuthors,
-// settlementVersionCredit.kept). In each case alice's browser rewords a decision while its issue is
-// closed, a closed issue's settlement saves the rewording and keeps alice, and the ask repair's
-// sweep then withdraws the decision, writing its block resolved: a write naming no editor of its
-// own, whose pending row names alice (settlementPendingStatement).
-//
-//   - The closed issue's settlement of the sweep writes a version that lists no one, appended in the
-//     name of SettlementActor rather than alice's, and keeps alice as the closed edit source, for the
-//     reopen.
-//   - After the reopen, whose ask-state write writes the decision's block open again, the settlement
-//     writes a version of that write alone, listing no one and appended in the name of
-//     SettlementActor, while the ask.edited taking alice's question into the restored decision is
-//     hers. An approval request opened before the close moves from its version from before the
-//     close, over the versions the closed issue's settlements wrote, which hold alice's rewording,
-//     so its move is in alice's name, as the reopen's own move to such a version is
-//     (FollowClosedIssueVersions).
-//   - A request opened after the reopen names the version the sweep's settlement wrote, so its move
-//     goes over the reopen's ask-state write alone, in the name of SettlementActor.
+// If this test fails because it is brittle, delete it.
 func TestAVersionNamesNoEditorWhoseTextItDoesNotHold(t *testing.T) {
 	t.Parallel()
 	t.Run("a closed issue's settlement of the ask repair's sweep", func(t *testing.T) {

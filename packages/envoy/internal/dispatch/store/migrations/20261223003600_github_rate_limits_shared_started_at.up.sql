@@ -1,0 +1,27 @@
+-- 20261223003600_github_rate_limits_shared_started_at.up.sql
+--
+-- A row of github_rate_limits holds two holds (migration 20261222194400): until, which a REST call
+-- waits for, and shared_until, the part that holds every transport, which a GraphQL query waits
+-- for. A REST call's primary limit moves until alone, so until can end after shared_until; the row
+-- then holds a REST-only hold and, inside it, the hold of every transport, which only a secondary
+-- limit sets on such a row (internal/dispatch/githubapp/ratelimit). cause, set_by and started_at
+-- (migration 20261222194900) are the REST hold's.
+--
+--   shared_started_at  the start of the hold of every transport while until ends after
+--                      shared_until. A github_rate message names a hold by its scope and its start
+--                      (githubrate.HoldID), and one continuous hold keeps one id, so that hold
+--                      needs a start of its own. Every other row leaves it null: its one hold is
+--                      the row's, which started_at starts.
+--
+-- A release before this migration never writes the column. A release before 20261222194400 makes
+-- shared_until until through that migration's trigger, so the row holds one hold and the column is
+-- not read. A hold of every transport that a release between the two starts inside a REST-only
+-- hold has no start in the column, and the next write of this build starts it as a new hold. One
+-- that such a release starts after an earlier one ended, whose start the column still holds, reads
+-- that start: nothing in the row tells the two apart. A rollback is an image rollback alone; the
+-- column left behind is read by nothing.
+--
+-- The nullable add rewrites no row. It holds github_rate_limits (one row per scope, a handful per
+-- deployment) ACCESS EXCLUSIVE for milliseconds; each statement on the table is one short row read
+-- or upsert.
+alter table github_rate_limits add column shared_started_at timestamptz;

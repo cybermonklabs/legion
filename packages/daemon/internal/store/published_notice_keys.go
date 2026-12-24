@@ -9,13 +9,6 @@ import (
 
 const publishedNoticeKeySource = "outbox-notice-published"
 
-// KeepPublishedNoticeKey records key, the dedupe key the outbox publishes an architect's notice
-// under, in a transaction of its own before each publish, so a listener's report of that publish
-// always finds it, a report a daemon reads after its restart too. A key kept already, an earlier
-// attempt's or the key of the row a copy copies, is kept from this attempt on: a row can retry for
-// most of the retention before a publish of it is forwarded, and the report of that forward can
-// come a whole retention after it. The same transaction deletes the keys kept longer than
-// PublishedControllerNoticeRetention, both read on Postgres's clock (processed_at).
 func KeepPublishedNoticeKey(ctx context.Context, pool TxPool, key string) error {
 	return Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `delete from processed_events where source = $1 and processed_at < now() - make_interval(secs => $2)`,
@@ -31,8 +24,6 @@ func KeepPublishedNoticeKey(ctx context.Context, pool TxPool, key string) error 
 	})
 }
 
-// PublishedNoticeKeyKept is whether the outbox published an architect's notice under key within the
-// retention (KeepPublishedNoticeKey).
 func PublishedNoticeKeyKept(ctx context.Context, pool TxPool, key string) (bool, error) {
 	return ReadOnly(ctx, pool, "read a published notice key", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		var kept bool

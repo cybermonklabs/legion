@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The sessions of TestTheOutboxLeavesARelease1PostAlone, one for each lane a row of it is on.
 const (
 	laterDirect  = "s-direct"
 	laterPast    = "s-past"
@@ -43,16 +42,10 @@ const (
 	laterNamed   = "s-named"
 )
 
-// laterAuthor writes every post of the test.
 var laterAuthor = model.Actor{Kind: "user", ID: "alice"}
 
-// laterPassRead names the intent pass's read of the due intents (loadDuePassIntents) among the
-// statements the outbox ran: each pass runs it once, before any relay of the pass.
 var laterPassRead = []string{"from delivery_intents newer", "union all"}
 
-// laterPlanSizes are the row counts of comments, messages and events at which the test reads the
-// outbox's plans: the backlogs at which TestTheClaimSkipsPendingCommandsAndBackedOffRows reads
-// the plan of the event claim.
 var laterPlanSizes = []int{1000, 16000}
 
 // TestTheOutboxLeavesARelease1PostAlone: while this build serves one database beside a later
@@ -249,7 +242,6 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	outbox.clock = timers
 	outbox.afterIntentPassArmed = func(time.Duration) { arms.Add(1) }
 	atRest := restReading(t, outbox)
-	// A pass that took a carried post's owner lock would wait on this one.
 	ownerLock, err := db.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the transaction that holds %s's owner lock: %v", laterOwnedIssue, err)
@@ -510,8 +502,6 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	}
 }
 
-// laterAwaitSettled waits until the relay has settled each of intents, naming each one's state in
-// the reading a give-up prints.
 func laterAwaitSettled(t *testing.T, db *store.Store, what string, intents map[string]model.DeliveryIntent) {
 	t.Helper()
 	testwait.Until(t, what, func() (string, bool) {
@@ -526,9 +516,6 @@ func laterAwaitSettled(t *testing.T, db *store.Store, what string, intents map[s
 	})
 }
 
-// requireLaterRoleExpiriesPassed fails t unless the expiry pass recorded the end of each copy whose
-// notice it read, and no other, and settled the attempt of each post of this build behind the later
-// release's carried posts: failed with its envelope cleared, and one receipt of it.
 func requireLaterRoleExpiriesPassed(t *testing.T, db *store.Store, expiries laterRoleExpiries) {
 	t.Helper()
 	ends := keptDeliveryEnds(t, db)
@@ -544,9 +531,6 @@ func requireLaterRoleExpiriesPassed(t *testing.T, db *store.Store, expiries late
 	}
 }
 
-// requireCarriedEndsOutliveThePrune moves every recorded end of a kept delivery past its 73 hours,
-// prunes them as holder's expiry pass does (store.PruneKeptDeliveryExpiries), and fails t unless the
-// prune kept the ends of the later release's carried posts and deleted the rest.
 func requireCarriedEndsOutliveThePrune(t *testing.T, db *store.Store, holder uuid.UUID, expiries laterRoleExpiries) {
 	t.Helper()
 	laterExec(t, db, "the 74 hours since each end was recorded",
@@ -562,19 +546,12 @@ func requireCarriedEndsOutliveThePrune(t *testing.T, db *store.Store, holder uui
 	}
 }
 
-// laterRelay is one relay the outbox made of an intent: the intent pass it ran in, counted by the
-// due reads the outbox had run as it began (laterPassRead), whether the outbox read the intent past
-// its bound, and how many sends the stand-in took under the intent's key while it ran.
 type laterRelay struct {
 	pass      int
 	pastBound bool
 	sends     int
 }
 
-// laterRelays records each relay the outbox makes, by intent (wrap). The outbox relays one intent
-// once at a time, so the sends under its key while a relay of it runs are that relay's. After each
-// relay of an intent of the post parked that ends in a retry, it holds the intent's next try an
-// hour out, so no try of it falls between the test's steps until the test makes it due.
 type laterRelays struct {
 	t          *testing.T
 	listener   *standInListener
@@ -586,7 +563,6 @@ type laterRelays struct {
 	made map[string][]laterRelay
 }
 
-// wrap is relay, each of its calls recorded.
 func (r *laterRelays) wrap(relay model.RelayFunc) model.RelayFunc {
 	return func(ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence) (model.IntentOutcome, error) {
 		made := laterRelay{pass: len(r.statements.Matching(laterPassRead...)), pastBound: intent.GivesUp()}
@@ -607,14 +583,12 @@ func (r *laterRelays) wrap(relay model.RelayFunc) model.RelayFunc {
 	}
 }
 
-// of is every relay of the intent id so far, in the order each ended.
 func (r *laterRelays) of(id string) []laterRelay {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.made[id])
 }
 
-// passesOf is the pass of every relay of the intent id so far.
 func (r *laterRelays) passesOf(id string) []int {
 	var passes []int
 	for _, relay := range r.of(id) {
@@ -623,10 +597,6 @@ func (r *laterRelays) passesOf(id string) []int {
 	return passes
 }
 
-// laterRowReads are the reads of every row of a post the later release wrote, by table, and
-// laterMirroredReads those of the comment attempt 2 it mirrored of each Retry of this build as a
-// message, the reply's and the mirrored replies'. Each answers its rows as JSON in a fixed order,
-// or a count, with $1 the posts' ids.
 var (
 	laterRowReads = slices.Concat(storetest.PostCommentSideReads, []string{storetest.PostFallbackCopiesRead},
 		storetest.PostMessageSideReads)
@@ -640,10 +610,6 @@ var (
 	}
 )
 
-// laterPlan is the plan of ran, the read name, as the planner plans it over the rows the database
-// holds: the caller brings comments, messages and events to a plan test's size first
-// (laterPostsAtSize), since over a handful of rows a scan is the cheapest read of each, however the
-// statement is written.
 func laterPlan(t *testing.T, db *store.Store, name string, ran storetest.RecordedStatement) json.RawMessage {
 	t.Helper()
 	var raw []byte

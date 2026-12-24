@@ -86,9 +86,7 @@ func (a owedAttempt) intent() (model.DeliveryIntent, error) {
 // own. An attempt that sweep would settle rather than send is left to the settle passes that
 // stayed with it (settleOwedDeliveries in internal/dispatch/api): a mention its comment no
 // longer holds, one whose document is gone, and one a later attempt superseded, which is no
-// longer the attempt that stands. An attempt a later release writes is left to that release
-// (model.LaterReleaseCommentAttemptSQL, model.LaterReleaseMessageAttemptSQL), its claim lapsed or
-// not: this build adopts none of it.
+// longer the attempt that stands.
 //
 // Each adoption is one statement, fenced by the publisher hold as every write of this pass is:
 // it claims the attempt row and writes the intent under that same claim, so an older build's
@@ -306,9 +304,7 @@ var adoptableAtSQL = `greatest(d.created_at, coalesce(d.claimed_at, d.created_at
 // intent of its own becomes one the adoption can take (adoptableAtSQL). An attempt with no
 // intent is the one shape a build before the delivery intents leaves, since every writer of this
 // build commits an attempt and its intent in the one transaction (Decision 1), so this is a read
-// of what an older build left and of nothing else; an attempt a later release writes is no part
-// of it (model.LaterReleaseCommentAttemptSQL, model.LaterReleaseMessageAttemptSQL), since the
-// adoption takes none.
+// of what an older build left and of nothing else.
 //
 // It is the pass's own timer and no part of what the adoption judges: the adoption reads the
 // full rule when it runs (readOwedAttempts), so an attempt this read names that the rule passes

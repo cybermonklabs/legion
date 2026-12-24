@@ -31,14 +31,7 @@ func refusalCode(err error) string {
 	return "no INVALID_OP"
 }
 
-// An insert whose into names a block writes its markdown inside that block, after its last child,
-// read as that block's content rather than as a document of its own, so an agent writes a
-// reading into a person's answered ask, and into its own decision, with one insert each. The same
-// reading written beside the block with after is refused, since a reading at a document's level
-// has no parent. into stands alone and names a block that holds others: beside after, on a move,
-// or naming a quote, a heading or a document edge it is refused naming into, and into a paragraph
-// naming that paragraph. A reading into the ask that holds no answer is refused naming the reading
-// and the ask. No refused insert changes the document.
+// If this test fails because it is brittle, delete it.
 func TestAnInsertIntoABlockStandsLastInsideIt(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

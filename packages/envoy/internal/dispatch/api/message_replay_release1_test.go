@@ -13,11 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// release1Tables are the tables a keyed write on a message route writes into, in either build.
 var release1Tables = []string{"messages", "message_deliveries", "comments", "delivery_intents", "events"}
 
-// The texts of the message and the broadcast the test seeds, which no request of it sends, so a
-// replay that answers them is told from an answer that echoes the request.
 const (
 	heldMessageBody       = "A message this build holds."
 	release1BroadcastBody = "A broadcast of a later build."
@@ -45,8 +42,6 @@ func TestAMessageReplayWithNoMessageAsksAgain(t *testing.T) {
 	issueBody := map[string]any{"body": "A post on the issue."}
 	broadcastBody := map[string]any{"body": "Status?", "delivery": "btw", "session_ids": []string{"s1", "s2"}}
 
-	// The answers a row wants: the later build's write refused for a repeat under its key, the
-	// write replayed, or any answer but that refusal.
 	const (
 		unread = iota
 		replays
@@ -62,8 +57,7 @@ func TestAMessageReplayWithNoMessageAsksAgain(t *testing.T) {
 		body     map[string]any
 		recovery any
 		want     int
-		// answer is the message or broadcast a row that replays answers.
-		answer resource
+		answer   resource
 	}
 	agent := func(version, name, key string, recovery any) row {
 		return row{name: version + " " + name, key: version + "-" + key, pattern: "/api/" + version + "/agents/{session_id}/messages",
@@ -83,8 +77,6 @@ func TestAMessageReplayWithNoMessageAsksAgain(t *testing.T) {
 		r.want, r.answer = replays, resource{id: id, body: body}
 		return r
 	}
-	// send holds each row's key as the first write left it, then repeats each row's request under
-	// its key.
 	send := func(rows []row) {
 		for _, row := range rows {
 			holdRequestKey(t, database, heldKey{
@@ -105,8 +97,6 @@ func TestAMessageReplayWithNoMessageAsksAgain(t *testing.T) {
 				if header := repeat.Header().Get(contracts.IdempotencyReplayedHeader); header != "" {
 					t.Errorf("%s: answered %s %q, though it replays nothing", row.name, contracts.IdempotencyReplayedHeader, header)
 				}
-				// The key keeps no answer of the refusal: the caller's next repeat under it, which every
-				// client sends for a 5xx (retriesUnderKey), is judged afresh.
 				if again := keyedRequest(t, handler, http.MethodPost, row.target, row.body, "alice", row.key); again.Code != repeat.Code ||
 					!strings.Contains(again.Body.String(), `"code":"RECOVERY_UNREADABLE"`) {
 					t.Errorf("%s: a second repeat answered status=%d body=%s, want 503 RECOVERY_UNREADABLE again", row.name, again.Code, again.Body.String())
@@ -184,9 +174,6 @@ func TestAMessageReplayWithNoMessageAsksAgain(t *testing.T) {
 	send(append(rows, neither))
 }
 
-// seedRelease1Comment writes the comment a later build stores for a post written through a
-// message route: on issue where it is set, else on no issue and no document, and a copy of
-// broadcast where it is set. Its id is the one the key's recovery point names.
 func seedRelease1Comment(t *testing.T, database *store.Store, issue, broadcast *string) string {
 	t.Helper()
 	id := uuid.NewString()
@@ -197,7 +184,6 @@ func seedRelease1Comment(t *testing.T, database *store.Store, issue, broadcast *
 	return id
 }
 
-// seedRelease1Broadcast writes a broadcast with no message copy, as a later build leaves one.
 func seedRelease1Broadcast(t *testing.T, database *store.Store) string {
 	t.Helper()
 	var id string
@@ -210,7 +196,6 @@ func seedRelease1Broadcast(t *testing.T, database *store.Store) string {
 	return id
 }
 
-// seedHeldMessage writes a message this build holds, from alice to s1, on issue where it is set.
 func seedHeldMessage(t *testing.T, database *store.Store, issue *string) string {
 	t.Helper()
 	var id string
@@ -223,7 +208,6 @@ func seedHeldMessage(t *testing.T, database *store.Store, issue *string) string 
 	return id
 }
 
-// release1Fingerprint is databaseFingerprint's digest of each table of release1Tables.
 func release1Fingerprint(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
 	all := databaseFingerprint(t, database)

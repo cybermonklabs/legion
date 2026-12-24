@@ -69,12 +69,6 @@ func (kind ItemKind) postMarkColumns(alias string) string {
 	return alias + `.edited_at, ` + alias + `.deleted_at, ` + alias + `.deleted_by`
 }
 
-// andOwned is the clause that leaves out alias, a row of a comment's items table, where it has no
-// issue and no document, and "" for every other kind its callers give it, an ask, which always has
-// an owner (asks_one_owner). A read of the graph resolves nothing of such a comment: not its node,
-// its blocks, their texts or its id written short. A later build writes a post to one session as
-// such a comment, into the database this build serves beside it, and this build holds no rule of
-// who reads one.
 func (kind ItemKind) andOwned(alias string) string {
 	if kind != ItemComment {
 		return ""
