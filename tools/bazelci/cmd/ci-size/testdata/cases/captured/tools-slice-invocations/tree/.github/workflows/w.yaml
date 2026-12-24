@@ -1,9 +1,0 @@
-on: pull_request
-jobs:
-  a:
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Select each leg's tests from the graph
-        run: bazel run //tools/bazelci/cmd/ci-executed -- --workspace "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/ci-executed.json"
-      - name: Lint the workflows
-        run: bazel run //bazel/tools:actionlint -- -color
