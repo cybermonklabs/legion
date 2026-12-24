@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/escalation"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -241,7 +242,7 @@ func (r *outbox) deliverParentEscalation(ctx context.Context, row record.OutboxR
 		return fmt.Errorf("read the parent architect of %s: %w", row.Issue, parent.Err)
 	}
 	if parent.Claim == "" || payload.Claim != "" && parent.Claim != payload.Claim {
-		return wait.Errorf("Dispatch no longer shows the addressed parent of %s", row.Issue)
+		return r.reportChangedEscalationParent(ctx, row, payload.Claim, parent)
 	}
 	if err := r.wakeForDelivery(ctx, parent.Claim, "a parent escalation from "+row.Issue, row.HeldByPause); err != nil {
 		return err
@@ -262,6 +263,45 @@ func (r *outbox) deliverParentEscalation(ctx context.Context, row record.OutboxR
 		return wait.Errorf("parent escalation from %s waits for %s: %w", row.Issue, parent.Claim, err)
 	}
 	return r.noticeAnswered(ctx, row, payload, treeSnapshot{}, parent.Claim, err)
+}
+
+func (r *outbox) reportChangedEscalationParent(ctx context.Context, row record.OutboxRow, oldParent claim.Token, current intake.EscalationCustody) error {
+	source, err := claim.NewToken(r.project, row.Issue, claim.RoleArchitect)
+	if err != nil {
+		return err
+	}
+	var reason string
+	if current.NoParent {
+		reason = "Dispatch shows the issue no longer has a parent"
+	} else if key, ok := current.Claim.IssueKey(); ok {
+		reason = "Dispatch now names " + key + " as its parent"
+	} else {
+		reason = "Dispatch no longer shows an eligible parent architect"
+	}
+	oldKey, _ := oldParent.IssueKey()
+	outcome := "was not delivered"
+	if row.FirstPublish != nil {
+		outcome = "was not confirmed and will not be sent again"
+	}
+	body := fmt.Sprintf("Your escalation from %s to the architect of %s %s: %s. Read the issue in Dispatch before escalating again.",
+		row.Issue, oldKey, outcome, reason)
+	payload := record.RoleMessage{Role: string(source), Body: body}
+	report, err := record.NewOutboxRow(row.Issue, payload, r.now().UTC())
+	if err != nil {
+		return err
+	}
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		fresh, err := r.records.MarkProcessed(ctx, tx, "parent-escalation-undelivered", fmt.Sprint(row.ID))
+		if err != nil || !fresh {
+			return err
+		}
+		return r.records.Enqueue(ctx, tx, report)
+	}); err != nil {
+		return err
+	}
+	r.log.Info("parent escalation ended after custody changed", "row", row.ID, "issue", row.Issue, "parent", oldKey, "reason", reason)
+	r.wake(row.Issue, record.OutboxKindRoleMessage)
+	return nil
 }
 
 func holdsRole(held supervise.ClaimView) bool {

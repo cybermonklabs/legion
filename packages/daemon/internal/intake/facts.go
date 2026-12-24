@@ -1023,29 +1023,32 @@ const (
 
 type EscalationTarget string
 
-const (
-	EscalationParent EscalationTarget = "parent"
-	EscalationPerson EscalationTarget = "person"
-)
+const EscalationParent EscalationTarget = "parent"
 
 func (t EscalationTarget) Valid() bool {
-	return t == EscalationParent || t == EscalationPerson
+	return t == EscalationParent
 }
 
 func InvalidEscalationTarget() *Refusal {
-	return &Refusal{Status: 400, Code: "INVALID_ESCALATION_TARGET", Message: "to must be parent or person"}
+	return &Refusal{Status: 400, Code: "INVALID_ESCALATION_TARGET", Message: "to must be parent; for a decision only a person can make, open a Dispatch ask"}
+}
+
+func InvalidEscalationRequestID() *Refusal {
+	return &Refusal{Status: 400, Code: "INVALID_REQUEST_ID", Message: "requestId must be a UUID for an escalation"}
 }
 
 type EscalationCustody struct {
-	Claim   claim.Token
-	Session string
-	Err     error
+	Claim    claim.Token
+	Session  string
+	NoParent bool
+	Err      error
 }
 
 type RetryOrEscalate struct {
 	Issue      string
 	Decision   RetryOrEscalateDecision
 	To         EscalationTarget
+	RequestID  string
 	Parent     EscalationCustody
 	Reason     string
 	By         claim.Token

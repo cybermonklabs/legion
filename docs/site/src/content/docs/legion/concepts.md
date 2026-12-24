@@ -1502,15 +1502,19 @@ On a held task, the architect can use `retry_or_escalate`: give `decision: "retr
 Both escalation operations take one destination:
 
 - `parent` notifies the architect of the immediate parent issue in Dispatch when that architect can take the requested action.
-- `person` opens a Dispatch ask on the issue when a person must act.
+For a decision only a person can make, the architect opens a Dispatch ask directly.
 
-Neither route sends a copy to the controller.
-If Dispatch shows no eligible immediate parent, the daemon refuses the parent route.
+The daemon sends no copy to the controller.
+If Dispatch shows no immediate parent, the daemon returns `NO_PARENT`.
 If the parent has no architect session yet, the escalation waits for that parent rather than going to an ancestor.
-Escalating the same hold again does not repeat the delivery.
+If Dispatch changes or removes the parent before delivery, the daemon ends the old delivery and tells the escalating architect why.
+HTTP 202 and the tool's `recorded` answer confirm the daemon recorded the request, not that its recipient received it.
+Retrying the same request sends nothing again.
+A new escalation of the same hold is a separate request.
 
 The daemon retries an eligible failed root architect on its existing session.
 If the architect is still stalled, the daemon logs the failure and whether a start is queued.
+A root architect's watchdog records a stopped recovery in its transcript and log without sending an alert.
 A child's architect that fails holds nothing.
 The architect above it receives the child's notices, and the daemon starts the child's architect again with fresh budgets at its next phase start.
 

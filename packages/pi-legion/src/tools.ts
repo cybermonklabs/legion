@@ -641,7 +641,11 @@ function escalationDestination(value: unknown, operation: string) {
   const destination = LegionEscalateRequest.shape.to;
   const parsed = destination.safeParse(value);
   if (!parsed.success) {
-    throw new Error(`${operation} requires to: ${destination.options.join(", ")}`);
+    throw new Error(
+      value === "person"
+        ? `${operation}: for a decision only a person can make, open a Dispatch ask`
+        : `${operation} requires to: parent`
+    );
   }
   return parsed.data;
 }
@@ -851,11 +855,11 @@ export function createLegionTool(deps: {
         "(TASK_REQUIRED). For decision retry, omit to. The daemon restores the task's previous phase and starts its worker. " +
         "An optional reason goes to the worker and the daemon's log. For decision escalate, give to. The task stays held. " +
         "The destination gets the hold and an optional reason. The issue stays held only when none of its tasks run. " +
-        "Use escalate (to, reason) for an escalation on your own issue without changing its phase. " +
-        "Give the requested action and evidence in reason. " +
-        "For both operations, use to=parent for a remedy the parent issue's architect owns. " +
-        "Use to=person for a decision that only a person can make. The daemon opens a Dispatch ask on the issue. " +
-        "Dispatch identifies the immediate parent; the daemon refuses parent when Dispatch has no eligible parent. " +
+        "Use escalate (to, reason) on your own issue without changing its phase. " +
+        "Use to=parent when the immediate parent issue's architect must decide. Say what you need decided and what you will do with each answer. " +
+        "For a decision only a person can make, open a Dispatch ask instead. " +
+        "Use the same destination for an escalating retry_or_escalate. Dispatch names the parent; NO_PARENT means it records no parent. " +
+        "Once the tool says recorded, no further send is needed. The notice waits if the parent architect has no session. " +
         "register_plan (issue, artifactId, version) gives Legion the plan of an issue you own: a document on that issue, by its id, slug " +
         "or filename as a dispatch command's --artifact takes it, at a version Dispatch has. Each `plan_task` block is a task. " +
         "Its `steps` lists the roles in execution order: built-in step roles, roles its `plan_role` blocks define, or roles a file " +
@@ -1516,20 +1520,33 @@ export function createLegionTool(deps: {
             if (decision === "retry" && parameters.to !== undefined) {
               throw new Error("retry_or_escalate with decision retry does not accept to");
             }
-            const destination =
-              decision === "escalate"
-                ? { to: escalationDestination(parameters.to, operation) }
-                : {};
-            const grantId = await mintClaimGrant(client, active);
-            await client.phaseRetry({
-              grantId,
-              issue,
-              decision,
-              ...reason,
-              ...task,
-              ...destination,
-            });
-            return jsonSuccess({});
+            if (decision === "retry") {
+              await client.phaseRetry({
+                grantId: await mintClaimGrant(client, active),
+                issue,
+                decision,
+                ...reason,
+                ...task,
+              });
+              return jsonSuccess({});
+            }
+            const to = escalationDestination(parameters.to, operation);
+            const requestId = crypto.randomUUID();
+            await retryWhileDaemonRestarts(
+              operation,
+              async () =>
+                client.phaseRetry({
+                  grantId: await mintClaimGrant(client, active),
+                  issue,
+                  decision,
+                  to,
+                  requestId,
+                  ...reason,
+                  ...task,
+                }),
+              restart
+            );
+            return jsonSuccess({ escalation: "recorded" });
           }
           case "escalate": {
             const reason = requiredString(parameters, operation, "reason");
@@ -1546,7 +1563,7 @@ export function createLegionTool(deps: {
                 }),
               restart
             );
-            return jsonSuccess({});
+            return jsonSuccess({ escalation: "recorded" });
           }
           case "sign_off": {
             const issue = requiredString(parameters, operation, "issue");

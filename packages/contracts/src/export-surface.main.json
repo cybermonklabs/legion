@@ -823,7 +823,6 @@
     "LegionSessionActivity": "schema:strict",
     "LegionSessionActivityBody": "type",
     "LegionSignOffRequest": "schema:strict",
-    "LegionStallStoppedRequest": "schema:strict",
     "LegionState": "type",
     "LegionStateResponse": "schema:tolerant",
     "LegionWaveReleaseRequest": "schema:strict",

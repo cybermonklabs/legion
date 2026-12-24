@@ -492,7 +492,7 @@ func TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce(t *testing
 	}
 }
 
-func TestAStaleApprovalOpensNoAsk(t *testing.T) {
+func TestAStaleApprovalDoesNotReopenAParkedRoot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name        string
@@ -519,10 +519,6 @@ func TestAStaleApprovalOpensNoAsk(t *testing.T) {
 			fact.StatusChangedSeq = tc.laterStatus
 			applyMirrored(t, pool, engine, "approval", fact)
 			applyMirrored(t, pool, engine, "approval-replay", fact)
-			questions := outboxStrings(t, pool, `select payload->>'question' from outbox where issue = $1 and kind = 'person_ask'`, key)
-			if len(questions) != 0 {
-				t.Fatalf("stale approval opened person asks %q; want none", questions)
-			}
 			if root := recordedRoot(t, pool); root.Status != "icebox" || root.Phase != phase.Done {
 				t.Fatalf("root after approval = %s at %s, want icebox at done", root.Status, root.Phase)
 			}

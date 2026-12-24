@@ -62,7 +62,6 @@ import {
   LegionReviewSubmitResponse,
   LegionRootCloseRequest,
   LegionSignOffRequest,
-  LegionStallStoppedRequest,
   type LegionState,
   LegionStateResponse,
   LegionTaskStopRequest,
@@ -228,9 +227,6 @@ export interface LegionDaemonClient {
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
   readonly escalate: (
     input: z.input<typeof LegionEscalateRequest>
-  ) => Promise<z.output<typeof LegionEmptyResponse>>;
-  readonly stallStopped: (
-    input: z.input<typeof LegionStallStoppedRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
   readonly signOff: (
     input: z.input<typeof LegionSignOffRequest>
@@ -905,8 +901,6 @@ export function createLegionDaemonClient(
       post("/legion/v1/phase/retry", LegionPhaseRetryRequest, LegionEmptyResponse, input),
     escalate: (input) =>
       post("/legion/v1/escalations", LegionEscalateRequest, LegionEmptyResponse, input),
-    stallStopped: (input) =>
-      post("/legion/v1/stall/stopped", LegionStallStoppedRequest, LegionEmptyResponse, input),
     signOff: (input) =>
       post("/legion/v1/signoff", LegionSignOffRequest, LegionEmptyResponse, input),
     reportDefect: (input) =>

@@ -591,10 +591,10 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
   });
 });
 
-test("the legion tool sends each escalation destination without changing retry or backward move", async () => {
+test("a child sends the parent escalation without changing retry or backward move", async () => {
   const { posted, daemon } = goldenDaemon({
     "/legion/v1/grants": "grant.json",
-    "/legion/v1/escalations": { status: 200, body: {} },
+    "/legion/v1/escalations": { status: 202, body: {} },
     "/legion/v1/phase/retry": "phase-retry.json",
     "/legion/v1/phase/backward": "phase-backward.json",
   });
@@ -614,16 +614,19 @@ test("the legion tool sends each escalation destination without changing retry o
   const cases = [
     { op: "retry_or_escalate", issue, decision: "retry" },
     { op: "request_backward_move", issue, to: "implementing", reason },
-    ...["parent", "person"].flatMap((to) => [
-      { op: "escalate", reason, to },
-      { op: "retry_or_escalate", issue, decision: "escalate", to, task: "b", reason },
-    ]),
+    { op: "escalate", reason, to: "parent" },
+    { op: "retry_or_escalate", issue, decision: "escalate", to: "parent", task: "b", reason },
   ];
   for (const { op, ...args } of cases) {
     expect((tool.parameters as z.ZodType).safeParse({ op, ...args }).success).toBeTrue();
+    const receipt =
+      op === "escalate" || args.decision === "escalate" ? { escalation: "recorded" } : {};
     await expect(
       tool.execute("", { op, ...args }, undefined, undefined, context())
-    ).resolves.toEqual({ content: [{ type: "text", text: "{}" }], details: {} });
+    ).resolves.toEqual({
+      content: [{ type: "text", text: JSON.stringify(receipt) }],
+      details: receipt,
+    });
     if (op === "escalate") {
       expect(posted.at(-1)).toEqual([
         "/legion/v1/escalations",
@@ -632,7 +635,11 @@ test("the legion tool sends each escalation destination without changing retry o
     } else {
       expect(posted.at(-1)).toEqual([
         op === "request_backward_move" ? "/legion/v1/phase/backward" : "/legion/v1/phase/retry",
-        { grantId, ...args },
+        {
+          grantId,
+          ...args,
+          ...(args.decision === "escalate" ? { requestId: expect.any(String) } : {}),
+        },
       ]);
     }
   }
@@ -668,6 +675,14 @@ test("the legion tool refuses a missing, wrong, or unnecessary escalation destin
       content: [{ type: "text", text: expect.stringMatching(/\bto\b/) }],
     });
   }
+  for (const args of [direct, held]) {
+    await expect(
+      tool.execute("", { ...args, to: "person" }, undefined, undefined, context())
+    ).resolves.toMatchObject({
+      isError: true,
+      content: [{ type: "text", text: expect.stringContaining("open a Dispatch ask") }],
+    });
+  }
   expect(posted).toEqual([]);
 });
 
@@ -675,9 +690,12 @@ for (const mode of ["direct", "held"]) {
   test(`the legion tool lets the daemon resolve a ${mode} escalation's parent despite the local tree`, async () => {
     const { posted, daemon } = goldenDaemon({
       "/legion/v1/grants": "grant.json",
-      "/legion/v1/escalations": { status: 200, body: {} },
-      "/legion/v1/phase/retry": "phase-retry.json",
+      "/legion/v1/escalations": { status: 202, body: {} },
+      "/legion/v1/phase/retry": { status: 202, body: {} },
     });
+    const actor = claimSession("architect", "LEGION-208");
+    if (actor.kind !== "architect") throw new Error("fixture is not an architect");
+    expect(actor.tree).toBe(actor.issue);
     const tool = createLegionTool({
       pi,
       daemon,
@@ -686,7 +704,7 @@ for (const mode of ["direct", "held"]) {
       handoffReport: noHandoffReport,
       branchHead: noBranchHead,
       dispatch: noDispatch,
-      session: () => claimSession("architect"),
+      session: () => actor,
     });
     const reason = "The current parent owns the dependency";
     const to = "parent";
@@ -694,8 +712,8 @@ for (const mode of ["direct", "held"]) {
     const parameters =
       mode === "direct" ? { op: "escalate", to, reason } : { op: "retry_or_escalate", ...held };
     await expect(tool.execute("", parameters, undefined, undefined, context())).resolves.toEqual({
-      content: [{ type: "text", text: "{}" }],
-      details: {},
+      content: [{ type: "text", text: JSON.stringify({ escalation: "recorded" }) }],
+      details: { escalation: "recorded" },
     });
     const grantId = "grant-for-one-command";
     if (mode === "direct") {
@@ -704,7 +722,10 @@ for (const mode of ["direct", "held"]) {
         { grantId, requestId: expect.any(String), to, reason },
       ]);
     } else {
-      expect(posted.at(-1)).toEqual(["/legion/v1/phase/retry", { grantId, ...held }]);
+      expect(posted.at(-1)).toEqual([
+        "/legion/v1/phase/retry",
+        { grantId, ...held, requestId: expect.any(String) },
+      ]);
     }
   });
 }
@@ -742,11 +763,17 @@ test("retry_or_escalate takes a reason", async () => {
   ]);
 
   await expect(
-    run({ op: "retry_or_escalate", issue: "LEGION-208", decision: "escalate", to: "person" })
-  ).resolves.toMatchObject({ details: {} });
+    run({ op: "retry_or_escalate", issue: "LEGION-208", decision: "escalate", to: "parent" })
+  ).resolves.toMatchObject({ details: { escalation: "recorded" } });
   expect(calls.at(-1)).toEqual([
     "phaseRetry",
-    { grantId: "grant-208", issue: "LEGION-208", decision: "escalate", to: "person" },
+    {
+      grantId: "grant-208",
+      issue: "LEGION-208",
+      decision: "escalate",
+      to: "parent",
+      requestId: expect.any(String),
+    },
   ]);
 
   const before = calls.length;
@@ -819,7 +846,7 @@ test("sign_off, retry_or_escalate and request_backward_move send the task they n
         op: "retry_or_escalate",
         issue: "LEGION-208",
         decision: "escalate",
-        to: "person",
+        to: "parent",
         task: "",
       },
       "retry_or_escalate requires task",

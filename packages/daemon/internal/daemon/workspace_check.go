@@ -475,8 +475,7 @@ func noReaderArchitectSteps(issue, pod string, shows noReaderCase) string {
 		steps = []string{
 			"Ask no person whether the pod may go.",
 			fmt.Sprintf("Tell a role of %s in this pod, other than the reviewer, to push that work to legion/%s.", issue, issue),
-			"If no such role runs, ask a person who can resume one.",
-			"Use the `legion` tool's `escalate` with `to: person`.",
+			"If no such role runs, open a Dispatch ask for a person who can resume one.",
 			fmt.Sprintf("Name issue %s and pod %s in the reason.", issue, pod),
 			"Ask a person only after a later read finds that work gone.",
 			noReaderCarryWork,
@@ -484,8 +483,7 @@ func noReaderArchitectSteps(issue, pod string, shows noReaderCase) string {
 	case noReaderUnasked:
 		steps = []string{
 			"Ask no person whether the pod may go.",
-			fmt.Sprintf("If no role of %s other than the reviewer runs in this pod, ask a person who can resume one.", issue),
-			"Use the `legion` tool's `escalate` with `to: person`.",
+			fmt.Sprintf("If no role of %s other than the reviewer runs in this pod, open a Dispatch ask for a person who can resume one.", issue),
 			fmt.Sprintf("Name issue %s and pod %s in the reason.", issue, pod),
 			"The shim of that role then reads the workspace.",
 		}
@@ -502,8 +500,7 @@ func noReaderArchitectSteps(issue, pod string, shows noReaderCase) string {
 			"Ask no person whether the pod may go.",
 			"A confirmation does not let the idle release, an update round or a launch take this pod.",
 			fmt.Sprintf("Tell a role of %s in this pod, other than the reviewer, to push that work to legion/%s.", issue, issue),
-			"If no such role runs, ask a person who can resume one.",
-			"Use the `legion` tool's `escalate` with `to: person`.",
+			"If no such role runs, open a Dispatch ask for a person who can resume one.",
 			fmt.Sprintf("Name issue %s and pod %s in the reason.", issue, pod),
 			noReaderCarryWork,
 			noReaderPauseRules,

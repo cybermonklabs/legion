@@ -79,35 +79,6 @@ func (o controllerInboundObserver) await(t *testing.T, match func(controllerInbo
 	return found
 }
 
-func controllerInboundFeedText(card string) string {
-	inPayload := false
-	for line := range strings.SplitSeq(card, "\n") {
-		if line == "    payload:" {
-			inPayload = true
-			continue
-		}
-		if !inPayload {
-			continue
-		}
-		if !strings.HasPrefix(line, "      ") {
-			break
-		}
-		value, ok := strings.CutPrefix(line, "      text: ")
-		if !ok {
-			continue
-		}
-		if !strings.HasPrefix(value, `"`) {
-			return value
-		}
-		var decoded string
-		if err := json.Unmarshal([]byte(value), &decoded); err == nil {
-			return decoded
-		}
-		break
-	}
-	return ""
-}
-
 func readControllerInboundTranscript(body []byte, session, model string) ([]controllerInboundInput, error) {
 	type node struct {
 		parent    string

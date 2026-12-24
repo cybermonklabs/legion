@@ -2058,7 +2058,7 @@ export const LegionPhaseBackwardRequest = z.strictObject({
   task: nonEmptyString.optional(),
 });
 
-const escalationDestination = z.enum(["parent", "person"]);
+const escalationDestination = z.enum(["parent"]);
 export const LegionPhaseRetryRequest = z
   .strictObject({
     grantId: nonEmptyString,
@@ -2067,14 +2067,23 @@ export const LegionPhaseRetryRequest = z
     reason: nonEmptyString.optional(),
     task: nonEmptyString.optional(),
     to: escalationDestination.optional(),
+    requestId: z.uuid().optional(),
   })
   .refine(({ decision, to }) => decision !== "escalate" || to !== undefined, {
     path: ["to"],
     error: "Escalation requires to.",
   })
+  .refine(({ decision, requestId }) => decision !== "escalate" || requestId !== undefined, {
+    path: ["requestId"],
+    error: "Escalation requires requestId.",
+  })
   .refine(({ decision, to }) => decision !== "retry" || to === undefined, {
     path: ["to"],
     error: "Retry does not accept to.",
+  })
+  .refine(({ decision, requestId }) => decision !== "retry" || requestId === undefined, {
+    path: ["requestId"],
+    error: "Retry does not accept requestId.",
   });
 
 export const LegionEscalateRequest = z.strictObject({
@@ -2082,19 +2091,6 @@ export const LegionEscalateRequest = z.strictObject({
   requestId: z.uuid(),
   reason: nonEmptyString,
   to: escalationDestination,
-});
-
-export const LegionStallStoppedRequest = z.strictObject({
-  grantId: nonEmptyString,
-  toolCallId: z.string().regex(/^[A-Za-z0-9_.:|-]{1,128}$/),
-  tool: z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/),
-  stop: z.enum([
-    "evidence-unwritten",
-    "exit-count-unreadable",
-    "exit-count-unwritable",
-    "exit-cap",
-  ]),
-  exits: z.number().int().positive().optional(),
 });
 
 export const LegionSignOffRequest = z.strictObject({

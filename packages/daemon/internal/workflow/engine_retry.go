@@ -129,8 +129,15 @@ func (e *Engine) retryOrEscalate(ctx context.Context, tx pgx.Tx, fact intake.Ret
 	}
 	if !standsHeld(s) {
 		if fact.Decision == intake.EscalateDecision {
+			recorded, err := escalation.Recorded(ctx, tx, e.store, issue.Key, fact.By, fact.RequestID)
+			if err != nil || recorded {
+				return intake.Result{}, err
+			}
 			refusal := escalation.ParentRefusal(fact.To, fact.Parent)
-			return intake.Result{Refusal: refusal, Unspent: refusal != nil}, nil
+			if refusal == nil {
+				refusal = &intake.Refusal{Status: 409, Code: "TASK_NOT_HELD", Message: "the task is not held; use escalate to send a request to the parent architect"}
+			}
+			return intake.Result{Refusal: refusal, Unspent: true}, nil
 		}
 		return intake.Result{}, nil
 	}

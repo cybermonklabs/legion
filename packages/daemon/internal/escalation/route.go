@@ -2,11 +2,9 @@ package escalation
 
 import (
 	"context"
-	"crypto/rand"
 	"fmt"
 	"net/http"
 	"time"
-	"unicode/utf16"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -34,58 +32,40 @@ func Route(ctx context.Context, tx pgx.Tx, records record.Store, a Request, now 
 	if !a.To.Valid() {
 		return false, intake.InvalidEscalationTarget(), nil
 	}
-	var key string
-	if a.RequestID != "" {
-		key = string(a.By) + ":" + a.RequestID
-		if spent, err := records.Processed(ctx, tx, escalationSource, key); err != nil || spent {
-			return false, nil, err
-		}
+	if a.RequestID == "" {
+		return false, intake.InvalidEscalationRequestID(), nil
 	}
-	if a.RequestID == "" && a.Hold != nil && a.Hold.Reason == record.HoldEscalated {
-		return false, nil, nil
+	architectIssue := a.architectIssue()
+	key := requestKey(architectIssue, a.By, a.RequestID)
+	if spent, err := records.Processed(ctx, tx, escalationSource, key); err != nil || spent {
+		return false, nil, err
 	}
 	if refusal := ParentRefusal(a.To, a.Parent); refusal != nil {
 		return false, refusal, nil
 	}
-	architectIssue := a.architectIssue()
-
+	if fresh, err := records.MarkProcessed(ctx, tx, escalationSource, key); err != nil || !fresh {
+		return false, nil, err
+	}
 	at, text := a.evidence(architectIssue)
-	question := ""
-	if a.To == intake.EscalationPerson {
-		question = text + "\n\nWhat should Legion do?"
-		const askWordingUnits = 32000
-		units := 0
-		for _, r := range question {
-			units += utf16.RuneLen(r)
-			if units > askWordingUnits {
-				return false, &intake.Refusal{Status: 400, Code: "INVALID_ESCALATION_REASON",
-					Message: "reason is too long for a Dispatch ask. Use a shorter reason."}, nil
-			}
-		}
+	evidence := record.Notice{Kind: record.ParentEscalationNotice, Role: claim.RoleArchitect, Claim: a.Parent.Claim,
+		Phase: at, Summary: a.Task, Reason: text}
+	row, err := record.NewOutboxRow(architectIssue, evidence, now)
+	if err != nil {
+		return false, nil, err
 	}
-	if key != "" {
-		if fresh, err := records.MarkProcessed(ctx, tx, escalationSource, key); err != nil || !fresh {
-			return false, nil, err
-		}
+	err = records.Enqueue(ctx, tx, row)
+	return err == nil, nil, err
+}
+
+func Recorded(ctx context.Context, tx pgx.Tx, records record.Store, issue string, by claim.Token, id string) (bool, error) {
+	if key, ok := by.IssueKey(); ok {
+		issue = key
 	}
-	switch a.To {
-	case intake.EscalationParent:
-		evidence := record.Notice{Kind: record.ParentEscalationNotice, Role: claim.RoleArchitect, Claim: a.Parent.Claim,
-			Phase: at, Summary: a.Task, Reason: text}
-		row, err := record.NewOutboxRow(architectIssue, evidence, now)
-		if err != nil {
-			return false, nil, err
-		}
-		err = records.Enqueue(ctx, tx, row)
-		return err == nil, nil, err
-	case intake.EscalationPerson:
-		if key == "" {
-			key = "hold:" + a.Issue.Key + ":" + rand.Text()
-		}
-		err := record.EnqueuePersonAsk(ctx, records, tx, a.Issue.Key, record.PersonAsk{Question: question, Episode: key}, now)
-		return err == nil, nil, err
-	}
-	return false, nil, nil
+	return records.Processed(ctx, tx, escalationSource, requestKey(issue, by, id))
+}
+
+func requestKey(issue string, by claim.Token, id string) string {
+	return issue + ":" + string(by) + ":" + id
 }
 
 func (a Request) architectIssue() string {
@@ -103,8 +83,12 @@ func ParentRefusal(to intake.EscalationTarget, p intake.EscalationCustody) *inta
 		return &intake.Refusal{Status: http.StatusBadGateway, Code: "DISPATCH_UNAVAILABLE",
 			Message: fmt.Sprintf("could not read the parent architect from Dispatch: %v. Retry the escalation.", p.Err)}
 	}
+	if p.NoParent {
+		return &intake.Refusal{Status: http.StatusBadRequest, Code: "NO_PARENT",
+			Message: "to cannot be parent: Dispatch records no immediate parent. For a decision only a person can make, open a Dispatch ask."}
+	}
 	return &intake.Refusal{Status: http.StatusBadRequest, Code: "INVALID_ESCALATION_TARGET",
-		Message: "to cannot be parent: Dispatch records no eligible immediate parent. Use person."}
+		Message: "to cannot be parent: Dispatch records no eligible immediate parent. For a decision only a person can make, open a Dispatch ask."}
 }
 
 type custodyReader interface {
@@ -121,7 +105,13 @@ func ResolveParent(ctx context.Context, board dispatch.Client, project, issue st
 	if err != nil {
 		return intake.EscalationCustody{Err: err}
 	}
-	if child.Project != project || child.Parent == nil || *child.Parent == issue || !claim.IsIssueKey(*child.Parent) || !claim.KeyOfProject(project, *child.Parent) {
+	if child.Project != project {
+		return intake.EscalationCustody{}
+	}
+	if child.Parent == nil {
+		return intake.EscalationCustody{NoParent: true}
+	}
+	if *child.Parent == issue || !claim.IsIssueKey(*child.Parent) || !claim.KeyOfProject(project, *child.Parent) {
 		return intake.EscalationCustody{}
 	}
 	parent, err := custody.CustodyIssue(ctx, *child.Parent)
