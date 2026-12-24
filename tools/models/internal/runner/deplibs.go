@@ -19,31 +19,34 @@ const (
 )
 
 func linkableCgo(source, dest string) error {
+	if filepath.Clean(source) == filepath.Clean(dest) {
+		return errors.New("the Go tree's cgo directory is Lake's own")
+	}
 	entries, err := os.ReadDir(source)
 	if err != nil {
 		return err
 	}
-	inPlace := filepath.Clean(source) == filepath.Clean(dest)
-	if !inPlace {
-		if err := os.MkdirAll(dest, 0o755); err != nil {
-			return err
-		}
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		return err
 	}
 	copies := 0
 	for _, entry := range entries {
 		from, to := filepath.Join(source, entry.Name()), filepath.Join(dest, entry.Name())
-		if entry.Type().IsRegular() && strings.HasSuffix(entry.Name(), ".a") {
+		if info, err := os.Stat(from); err == nil && info.Mode().IsRegular() && strings.HasSuffix(entry.Name(), ".a") {
 			data, err := os.ReadFile(from)
 			if err != nil {
 				return err
 			}
 			var linkable []byte
 			if bytes.HasPrefix(data, []byte(arMagic)) {
-				linkable, _, err = withoutDependentLibraries(data)
+				var n int
+				if n, err = retypeArchive(data); n > 0 {
+					linkable = data
+				}
 			} else {
-				linkable, err = scriptWithoutDependentLibraries(data, func(archive []byte) (string, error) {
+				linkable, err = scriptWithoutDependentLibraries(data, func(original string, archive []byte) (string, error) {
 					copies++
-					path := filepath.Join(dest, linkableArchives, fmt.Sprintf("%d.a", copies))
+					path := filepath.Join(dest, linkableArchives, fmt.Sprintf("%d-%s", copies, filepath.Base(original)))
 					if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 						return "", err
 					}
@@ -54,27 +57,20 @@ func linkableCgo(source, dest string) error {
 				return fmt.Errorf("%s: %w", from, err)
 			}
 			if linkable != nil {
-				if inPlace {
-					if err := os.Remove(to); err != nil {
-						return err
-					}
-				}
 				if err := os.WriteFile(to, linkable, 0o644); err != nil {
 					return err
 				}
 				continue
 			}
 		}
-		if !inPlace {
-			if err := os.Symlink(from, to); err != nil {
-				return err
-			}
+		if err := os.Symlink(from, to); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-func scriptWithoutDependentLibraries(script []byte, keep func([]byte) (string, error)) ([]byte, error) {
+func scriptWithoutDependentLibraries(script []byte, keep func(string, []byte) (string, error)) ([]byte, error) {
 	var out bytes.Buffer
 	changed := false
 	for len(script) > 0 {
@@ -101,15 +97,15 @@ func scriptWithoutDependentLibraries(script []byte, keep func([]byte) (string, e
 			out.WriteString(token)
 			continue
 		}
-		linkable, _, err := withoutDependentLibraries(data)
+		n, err := retypeArchive(data)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
-		if linkable == nil {
+		if n == 0 {
 			out.WriteString(token)
 			continue
 		}
-		kept, err := keep(linkable)
+		kept, err := keep(path, data)
 		if err != nil {
 			return nil, err
 		}
@@ -129,40 +125,36 @@ func scriptSeparator(r rune) bool {
 	return r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == '(' || r == ')' || r == ','
 }
 
-func withoutDependentLibraries(archive []byte) ([]byte, int, error) {
-	out := bytes.Clone(archive)
+func retypeArchive(archive []byte) (int, error) {
 	retyped := 0
-	for at := len(arMagic); at < len(out); {
-		if out[at] == '\n' {
+	for at := len(arMagic); at < len(archive); {
+		if archive[at] == '\n' {
 			at++
 			continue
 		}
-		if len(out)-at < 60 || string(out[at+58:at+60]) != "`\n" {
-			return nil, 0, fmt.Errorf("archive member header at byte %d is malformed", at)
+		if len(archive)-at < 60 || string(archive[at+58:at+60]) != "`\n" {
+			return 0, fmt.Errorf("archive member header at byte %d is malformed", at)
 		}
-		size, err := strconv.Atoi(strings.TrimSpace(string(out[at+48 : at+58])))
-		if err != nil || size < 0 || size > len(out)-at-60 {
-			return nil, 0, fmt.Errorf("archive member at byte %d has a bad size", at)
+		size, err := strconv.Atoi(strings.TrimSpace(string(archive[at+48 : at+58])))
+		if err != nil || size < 0 || size > len(archive)-at-60 {
+			return 0, fmt.Errorf("archive member at byte %d has a bad size", at)
 		}
-		body := out[at+60 : at+60+size]
-		if name := strings.TrimSpace(string(out[at : at+16])); strings.HasPrefix(name, "#1/") {
+		body := archive[at+60 : at+60+size]
+		if name := strings.TrimSpace(string(archive[at : at+16])); strings.HasPrefix(name, "#1/") {
 			skip, err := strconv.Atoi(name[3:])
 			if err != nil || skip < 0 || skip > len(body) {
-				return nil, 0, fmt.Errorf("archive member at byte %d has a bad name length", at)
+				return 0, fmt.Errorf("archive member at byte %d has a bad name length", at)
 			}
 			body = body[skip:]
 		}
 		n, err := retypeDependentLibraries(body)
 		if err != nil {
-			return nil, 0, fmt.Errorf("archive member at byte %d: %w", at, err)
+			return 0, fmt.Errorf("archive member at byte %d: %w", at, err)
 		}
 		retyped += n
 		at += 60 + size
 	}
-	if retyped == 0 {
-		return nil, 0, nil
-	}
-	return out, retyped, nil
+	return retyped, nil
 }
 
 func retypeDependentLibraries(object []byte) (int, error) {
