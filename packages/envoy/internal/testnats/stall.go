@@ -47,22 +47,15 @@ type StallRelay struct {
 	accepted int
 }
 
-// stallConn is one connection the relay relays, with the state of its stall.
 type stallConn struct {
 	client, server net.Conn
-	// gate is nil while the relay reads the client, and open from Stall or Freeze until Move.
-	gate chan struct{}
-	// stalled is set by Stall and Freeze and never cleared; dropServer is set by Stall alone: the
-	// server's bytes are dropped from then on, where a frozen connection holds them until Move.
-	stalled    bool
-	dropServer bool
-	// parked is closed once the reader has stopped at the gate Stall set, so it reads nothing more.
-	parked    chan struct{}
-	parkOnce  *sync.Once
-	readSince bytes.Buffer
-	// ended is closed once the client's side has ended and the server has closed its side after it,
-	// so the server has read and handled every byte the relay forwarded.
-	ended chan struct{}
+	gate           chan struct{}
+	stalled        bool
+	dropServer     bool
+	parked         chan struct{}
+	parkOnce       *sync.Once
+	readSince      bytes.Buffer
+	ended          chan struct{}
 }
 
 // StartStallRelay relays to the NATS server at target, a client URL such as URL returns, on a
@@ -76,7 +69,6 @@ func StartStallRelay(t testing.TB, target string) *StallRelay {
 	config := net.ListenConfig{Control: func(_, _ string, raw syscall.RawConn) error {
 		var set error
 		if err := raw.Control(func(fd uintptr) {
-			// The kernel raises 1 to its minimum, and the sockets the listener accepts take it.
 			set = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, 1)
 		}); err != nil {
 			return err
@@ -169,7 +161,6 @@ func (r *StallRelay) ReadByRelay(t testing.TB) []byte {
 		}); err != nil {
 			t.Fatalf("peek a stalled connection's socket: %v", err)
 		}
-		// A socket its client reset answers ECONNRESET once its queue is empty.
 		if peekErr != nil && !errors.Is(peekErr, syscall.EAGAIN) && !errors.Is(peekErr, syscall.ECONNRESET) {
 			t.Fatalf("peek a stalled connection's socket: %v", peekErr)
 		}
@@ -229,6 +220,10 @@ func (r *StallRelay) serve() {
 		if err != nil {
 			return
 		}
+		if err := client.(*net.TCPConn).SetReadBuffer(1); err != nil {
+			_ = client.Close()
+			continue
+		}
 		server, err := net.Dial("tcp", r.target)
 		if err != nil {
 			_ = client.Close()
@@ -244,20 +239,9 @@ func (r *StallRelay) serve() {
 	}
 }
 
-// stallReadBuffer is the most one read of a client takes, so a reader waiting inside a read as a
-// stall begins takes little of what the client sends after it.
 const stallReadBuffer = 512
 
-// toServer forwards what the client sends, stopping at the gate before each read while stalled, until
-// the client's side ends; then it ends the relay's writes to the server, which closes its side once
-// it has handled them. It forwards whole operations only (wholeOperations), and keeps what it read
-// of an operation whose end has not come until a later read brings that end. A stall can come after
-// any read, and had the relay forwarded the start of an operation, the relay of a server this
-// package runs would wait part-way through it, holding a Reload of that server and every client the
-// Reload holds (relay.hold), until Move or until the server closed the stalled connection as stale.
 func (r *StallRelay) toServer(c *stallConn) {
-	// read is the client's stream as far as the relay has read it, and kept what the relay read of
-	// it and has not forwarded: the part of an operation whose end has not come.
 	var read protocolStream
 	var kept []byte
 	for {
@@ -289,23 +273,9 @@ func (r *StallRelay) toServer(c *stallConn) {
 			break
 		}
 	}
-	// What kept holds now is dropped: part of an operation the client's side ended inside, since
-	// each operation is forwarded once it is whole, or, when a write to the server failed, what that
-	// write carried, which the server never reads. nats-server acts on an operation only once it has
-	// read it to its end, and drops the part of one a stream ends inside, so the server handles the
-	// same operations either way, and the relay in front of it reads the stream's end between two
-	// operations.
 	_ = c.server.(*net.TCPConn).CloseWrite()
 }
 
-// wholeOperations reads kept[from:], the bytes the relay has just read of a client, into stream,
-// the client's stream as far as the relay had read it, and returns how many bytes of kept run to
-// the end of the last operation that ends in them: those the relay forwards. The rest is the part of
-// an operation whose end has not come, as kept[:from] is, when it is not empty. A stream the relay
-// cannot read as NATS protocol (broken) is forwarded as it comes, all of kept at each read: no end
-// of an operation can be found in it, so kept bytes would never go out, and the relay of a server
-// this package runs refuses a hold on such a stream at once (relay.hold) rather than wait on it, so
-// what is forwarded of it holds no Reload.
 func wholeOperations(stream *protocolStream, kept []byte, from int) int {
 	whole := 0
 	for at := from; at < len(kept) && stream.broken == nil; {
@@ -327,13 +297,12 @@ func wholeOperations(stream *protocolStream, kept []byte, from int) int {
 	return whole
 }
 
-// toClient forwards what the server sends until the server closes its side. After Stall it reads and
-// drops it; while frozen (Freeze) it reads nothing until Move, so the server's bytes wait in its
-// socket and reach the client once the link moves.
 func (r *StallRelay) toClient(c *stallConn) {
 	defer close(c.ended)
-	defer c.client.Close()
-	defer c.server.Close()
+	defer func() {
+		_ = c.server.Close()
+		_ = c.client.Close()
+	}()
 	buffer := make([]byte, 32<<10)
 	alive := true
 	for {
@@ -358,7 +327,6 @@ func (r *StallRelay) toClient(c *stallConn) {
 	}
 }
 
-// close stops listening, ends every stall and closes every connection.
 func (r *StallRelay) close() {
 	_ = r.listener.Close()
 	r.Move()

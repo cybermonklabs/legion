@@ -36,6 +36,7 @@ go_library(
 
 go_test(
     name = "answer_test",
+    size = "medium",  # keep
     srcs = [
         "bounds_test.go",
         "command_test.go",
@@ -47,19 +48,17 @@ go_test(
         "rig_test.go",
         "tools_test.go",
     ],
-    deadline = 900,  # keep
+    args = ["-test.parallel=5"],  # keep
     embed = [":answer"],
-    # The pinned Oh My Pi its real-binary tests run (testbin.OMP): the path names the bytes, and
-    # its release's only Linux build is linux-x64 (x86_64).
     env_inherit = ["LEGION_TEST_OMP"],  # keep
-    # End and Close reach the engine's map of running answers from the daemon's other goroutines,
-    # and an answer's tool calls run on goroutines of their own.
     race = "on",  # keep
-    # Its tests use a Postgres server of the target's own (services) and reach no server a job runs.
-    # The pinned Oh My Pi opens the session database with Bun's SQL client, which refuses the
-    # postgres service's one-iteration SCRAM verifier, so the server is postgres_bun's.
     services = ["postgres_bun"],
-    tags = ["x86_64"],  # keep
+    shards = 2,  # keep
+    tags = [
+        "cpu:4",
+        "resources:memory:2100",
+        "x86_64",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",

@@ -36,7 +36,7 @@ var healthProbeSHA = strings.Repeat("0", 64)
 // the credentials here and the client fetches a token on the first request. opts let tests point
 // the HTTP client at a loopback bucket (filestest.ServeGCS); a deployment passes none.
 func NewGCS(ctx context.Context, bucket string, opts ...option.ClientOption) (*GCS, error) {
-	if err := validGCSBucket(bucket); err != nil {
+	if err := CheckGCSBucket(bucket); err != nil {
 		return nil, err
 	}
 	// Set up the authenticated transport with the JSON API's endpoints and Dispatch's scope.

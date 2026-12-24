@@ -8,17 +8,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// declineNow is the moment every row below decides at, and declineChecked the moment of the
-// decline's one read, two hours before it: past DeclineUnreadRetry, so a row whose decline still
-// stands does not stand on its retry.
 var (
 	declineNow     = time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 	declineChecked = declineNow.Add(-2 * DeclineUnreadRetry)
 )
 
-// noReaderView is the view of an issue's pod pod-a, read with one live, idle architect whose
-// newest start row is 4 and whose newest turn started an hour before the decline's read, and a
-// decline of that pod no path can read, taken at start row 4, with no confirmation.
 func noReaderView() IdleView {
 	return IdleView{
 		Issue: "LEGION-208", PodUID: "pod-a",
@@ -28,20 +22,10 @@ func noReaderView() IdleView {
 	}
 }
 
-// confirmedAtTheRead is a confirmation of pod-a taken at the fence the view's claims stand on.
 func confirmedAtTheRead() ReleaseConfirmation {
 	return ReleaseConfirmation{ID: 7, PodUID: "pod-a", StartedRow: 4, TurnStart: declineChecked.Add(-time.Hour)}
 }
 
-// A decline of a pod no path can read (DeclineWorkspaceNoReader) is ended by no time: the same read
-// of the same pod gets the same answer, so a timer would read it again every hour for ever. It ends
-// as every decline does, at a start, a live turn after its read or another pod, and at a person's
-// confirmation that holds: one of the pod the read named and the runtime holds, given with no start
-// or turn of a claim since. A confirmation of another pod, one a start or a turn has passed, and
-// one over a pod the runtime cannot name end nothing, and neither does one of a decline that keeps
-// the work an earlier read of the same pod found: that decline holds the pod for that work until a
-// start or a turn, as a decline of unpushed work does. No retry is due for it. The control is a
-// decline of an ordinary failed read, which ends at its retry.
 func TestADeclineOfAPodNoPathCanReadEndsByNoTime(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

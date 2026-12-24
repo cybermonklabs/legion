@@ -1,0 +1,5 @@
+# Real-clock sleeps that stay in this package's Go tests, paths relative to this directory: packages/envoy/internal/lint/testsleep/testsleep.go says the form.
+github_connection_refresh_test.go 1 pending
+rank_revisions_test.go 1 pending
+request_time_test.go 1 pending
+search_indexes_test.go 1 pending

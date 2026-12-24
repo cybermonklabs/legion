@@ -22,11 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// registryListener stands in for the Envoy listener as the daemon's Legion agent registry writes
-// reach it: every PUT of one entry (/v1/legion/agents/sessions/<id>), every entry of a batch
-// (/v1/legion/agents) and every heartbeat (/v1/legion/projects/<project>), each answered as the
-// listener answers a write it stored. Every other call is answered the listener's 404 of a role no
-// session holds, which the daemon reads as no holder.
 type registryListener struct {
 	*httptest.Server
 	mu      sync.Mutex
@@ -79,7 +74,6 @@ func newRegistryListener(t *testing.T) *registryListener {
 	return l
 }
 
-// entryOf is the last entry the registry took for session, and whether it took one.
 func (l *registryListener) entryOf(session string) (listenerwire.LegionAgentEntry, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -91,7 +85,6 @@ func (l *registryListener) entryOf(session string) (listenerwire.LegionAgentEntr
 	return listenerwire.LegionAgentEntry{}, false
 }
 
-// answering is what the registry's last heartbeat said, and whether it took one.
 func (l *registryListener) answering() (bool, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -101,12 +94,6 @@ func (l *registryListener) answering() (bool, bool) {
 	return *l.beats[len(l.beats)-1].Answering, true
 }
 
-// The daemon writes every registration it persists to the Envoy listener's Legion agent registry,
-// whether or not its answer loop runs, so the registry names the agent a session is after the
-// session stops: Dispatch holds a send to a stopped session by its id to the reach of the agent the
-// registry names. The project's controller is such an agent, of no issue: once its agent registers,
-// the registry has its entry under the token legion-<project>-controller. The daemon's heartbeat
-// says its answer loop does not run, so the listener hands nothing to it.
 func TestTheDaemonWritesItsControllersRegistrationToTheAgentRegistry(t *testing.T) {
 	t.Parallel()
 	listener := newRegistryListener(t)
@@ -147,11 +134,6 @@ func TestTheDaemonWritesItsControllersRegistrationToTheAgentRegistry(t *testing.
 	}
 }
 
-// The operator's controller (`controller: operator`, the default) holds no claim and no machine
-// runs it: its agent registers with the capability `legion controller start` bought, and the
-// daemon records the session in its controllers row alone. The registry still names it the
-// project's controller once it registers, under the token legion-<project>-controller on no issue,
-// as it names a launched controller (TestTheDaemonWritesItsControllersRegistrationToTheAgentRegistry).
 func TestTheDaemonWritesTheOperatorsControllerRegistrationToTheAgentRegistry(t *testing.T) {
 	t.Parallel()
 	listener := newRegistryListener(t)
@@ -187,9 +169,6 @@ func TestTheDaemonWritesTheOperatorsControllerRegistrationToTheAgentRegistry(t *
 	}
 }
 
-// The session the operator's controller registered before the daemon recorded registrations is
-// in the project's controllers row: at boot the daemon writes it to the registry as the project's
-// controller, before any agent registers.
 func TestTheDaemonWritesItsControllersRecordedSessionToTheAgentRegistryAtBoot(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -227,11 +206,6 @@ func TestTheDaemonWritesItsControllersRecordedSessionToTheAgentRegistryAtBoot(t 
 	}
 }
 
-// A claim that stopped before the daemon recorded registrations is still the daemon's record of
-// whose agent each of its sessions was: at boot the daemon writes to the registry the session a
-// retired claim records, the one it last abandoned, and an earlier one claim_sessions holds for it,
-// each under the claim's role token, before any agent registers. The control is a name held for no
-// claim, which the same boot batch leaves out.
 func TestTheDaemonWritesAStoppedClaimsSessionsToTheAgentRegistryAtBoot(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

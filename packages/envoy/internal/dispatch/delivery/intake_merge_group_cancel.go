@@ -14,27 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 )
 
-// errMergeGroupNotRecorded is a merge group event of a repository of the merge-group cancel's that
-// recordMergeGroupCancel could not record, which deliver hands back to NATS for redelivery.
 var errMergeGroupNotRecorded = errors.New("the merge group event was not recorded for the merge-group cancel")
 
-// recordMergeGroupCancel records a merge group event of a repository the merge-group cancel's
-// entries name (cancels, DISPATCH_MERGE_GROUP_CANCELS), once for each workflow they name for it
-// (cancel.RecordEvent), under the envelope's dedupe key and with its source_event_id, GitHub's
-// delivery GUID; never under its event_id, which each publish generates anew, so a repeated
-// delivery of the same webhook finds the event the first recorded. It records only the two actions
-// the cancel acts on, checks_requested and destroyed, of a group whose head_ref is a merge queue
-// branch (cancel.QueueRefPrefix) and whose head it names, and ignores any other merge group event
-// of such a repository with one log line; a repository the entries do not name it ignores with
-// none, since such a merge group reaches the intake for the merge window alone. It makes no GitHub
-// request and waits on no timer: the cancel worker reads GitHub, woken by the record's
-// notification (cancel.Channel).
-//
-// A record that fails is errMergeGroupNotRecorded, which deliver hands back for redelivery as it
-// hands back a head row that was not stored, since nothing else records the event: acknowledged,
-// the envelope would lose its group's cancel. An envelope that carries no dedupe key or no
-// delivery GUID is refused with another error, which deliver logs and acknowledges, since a
-// redelivery carries the same envelope.
 func (in *Intake) recordMergeGroupCancel(ctx context.Context, envelope *contracts.Envelope, payload map[string]string) error {
 	repo := payload["repo"]
 	listed := func(entry cancel.Entry) bool { return strings.EqualFold(entry.Repo, repo) }

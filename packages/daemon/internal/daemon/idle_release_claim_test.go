@@ -183,8 +183,8 @@ func TestTheSameWorkspaceWorkIsNewsToAnotherClaimOfTheSameRole(t *testing.T) {
 	other := mustClaimToken(t, rig.issue.Key, claim.RoleTester)
 	work := runtime.WorkspaceWork{Head: "unchanged-head", Count: 1}
 	for i, token := range []claim.Token{rig.token, other, other} {
-		decline, _, _, err := rig.runner.roleDecline(rig.issue.Key,
-			record.IssueWorkspaceCheck{Role: claim.RoleImplementer, Claim: token}, time.Now(), work, nil)
+		check := record.IssueWorkspaceCheck{Role: claim.RoleImplementer, Claim: token}
+		decline, _, _, err := rig.runner.roleDecline(rig.issue.Key, check, rig.runner.checkRead(rig.issue.Key, check, time.Now(), work, nil))
 		if err != nil {
 			t.Fatal(err)
 		}

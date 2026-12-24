@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/dispatch/api/issue_create.go
 +++ b/packages/envoy/internal/dispatch/api/issue_create.go
-@@ -88,6 +88,15 @@
+@@ -84,6 +84,15 @@
  		s.writeHandlerError(w, r, err)
  		return
  	}
@@ -9,19 +9,19 @@
 +		s.writeAuthenticationError(w, r, err)
 +		return
 +	}
-+	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, strings.TrimSpace(input.Project)); err != nil {
++	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, strings.TrimSpace(input.Project), false, false); err != nil {
 +		s.writeHandlerError(w, r, err)
 +		return
 +	}
  	s.createIssueFrom(w, r, input, nil)
  }
  
-@@ -115,8 +124,2 @@
- 	input.Project = strings.TrimSpace(input.Project)
--	if outage == nil {
--		if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, input.Project); err != nil {
--			s.writeHandlerError(w, r, err)
--			return
--		}
--	}
- 	if outage != nil && !s.callerIsProjectDaemon(r, input.Project) {
+@@ -113,7 +122,7 @@
+ 		writeError(w, r, apicode.RoleHolderForbidden, "only the proven project daemon can create an outage")
+ 		return
+ 	}
+-	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, input.Project,
++	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope && outage != nil, caller, input.Project,
+ 		outage != nil, outage != nil && s.outageIssueGranted(input.Project)); err != nil {
+ 		s.writeHandlerError(w, r, err)
+ 		return

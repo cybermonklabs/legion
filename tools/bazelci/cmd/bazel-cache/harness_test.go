@@ -51,7 +51,6 @@ type jobArtifacts struct {
 func newJob(t *testing.T, token string, attempt int) jobArtifacts {
 	t.Helper()
 	j := jobArtifacts{results: t.TempDir(), token: token, attempt: attempt}
-	// Historical artifacts can hold a request record beside their invocation directories.
 	if err := os.WriteFile(filepath.Join(j.results, "s3-requests.jsonl"), []byte("{\"method\":\"GET\",\"status\":404}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}

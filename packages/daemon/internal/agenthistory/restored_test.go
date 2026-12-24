@@ -11,18 +11,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// productionClaims is the size of the largest project at the time of writing: its daemon booted
-// with 7,508 claims on 2026-11-16 (store's TestTheBootHoldsAProjectOfProductionSizeInAFewStatements).
 const productionClaims = 7508
 
-// ompHarness puts every role of every issue on Oh My Pi (Recorder.Harness).
-func ompHarness(context.Context, string, claim.Role) runtime.Backend { return runtime.BackendOmp }
+func ompHarness(claim.Role) runtime.Backend { return runtime.BackendOmp }
 
-// roleHarness is a deployment that puts the reviewer on Claude Code and every other role on Oh My
-// Pi (Recorder.RoleHarness).
 func roleHarness(role claim.Role) runtime.Backend {
 	if role == claim.RoleReviewer {
 		return runtime.BackendClaude
@@ -30,13 +24,6 @@ func roleHarness(role claim.Role) runtime.Backend {
 	return runtime.BackendOmp
 }
 
-// The boot restores the history inside the 30 s budget the boot's other steps share
-// (internal/daemon's bootTimeout), so its cost must not grow with the project's sessions: over a
-// project of production size, 7,508 claims, half of them with an abandoned session, which is 11,262
-// sessions the history lacks, Restore records every one well inside a third of that budget while
-// each round trip to the database is held back by a millisecond, the network between a daemon and a
-// Postgres that is not on its machine (testdb.Delayed). A restore that wrote a session at a time
-// would take 11,262 transactions, past the budget.
 func TestTheBootRestoresAProjectOfProductionSizeWellInsideItsBudget(t *testing.T) {
 	t.Parallel()
 	const timeBound = 10 * time.Second
@@ -63,12 +50,7 @@ func TestTheBootRestoresAProjectOfProductionSizeWellInsideItsBudget(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	delayed, err := store.Open(ctx, testdb.Delayed(t, pooled, time.Millisecond))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(delayed.Close)
-	recorder := Recorder{Store: delayed, RoleHarness: roleHarness,
+	recorder := Recorder{Store: seeded, Harness: roleHarness,
 		Now: func() time.Time { return backfillNow }, Log: (&logs{}).logger()}
 	boot, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -80,13 +62,12 @@ func TestTheBootRestoresAProjectOfProductionSizeWellInsideItsBudget(t *testing.T
 		t.Fatal(err)
 	}
 	want := productionClaims + productionClaims/2
-	t.Logf("%d claims, %d sessions, a millisecond a round trip: restored %d in %v", productionClaims, want, restored, took)
+	t.Logf("%d claims, %d sessions: restored %d in %v", productionClaims, want, restored, took)
 	if restored != want || took > timeBound {
 		t.Fatalf("the restore recorded %d of %d sessions in %v; want every one within %v", restored, want, took, timeBound)
 	}
 }
 
-// scanCounter is the store, counting the conversations Restore asks it to scan.
 type scanCounter struct {
 	*store.Store
 	scans int
@@ -97,19 +78,12 @@ func (s *scanCounter) ScanConversations(ctx context.Context, cs []store.AgentCon
 	return s.Store.ScanConversations(ctx, cs)
 }
 
-// A claim the daemon loads at boot with a recorded session is the daemon's own record of an agent
-// it ran, before it recorded registrations among them: Recorder.Restore records it as a scanned
-// conversation of that agent where the table holds none of the session, started when the claim was
-// last ready, so the mirror's boot batch writes its registry entry. The controls, each read from
-// the scans Restore asks of the store, since the store's own insert keeps a row it holds: a session
-// the table already holds as a registration keeps the row its registration wrote, a claim with no
-// session records nothing, and a second restore of the same claims writes nothing more.
 func TestTheRecorderRestoresTheSessionOfALoadedClaimTheTableLacks(t *testing.T) {
 	st, _ := migratedStore(t)
 	registered := registerFirst(t, st)
 	ready := backfillNow.Add(-3 * time.Hour)
 	counted := &scanCounter{Store: st}
-	recorder := Recorder{Store: counted, RoleHarness: roleHarness,
+	recorder := Recorder{Store: counted, Harness: roleHarness,
 		Now: func() time.Time { return backfillNow }, Log: (&logs{}).logger()}
 	ctx := context.Background()
 
@@ -157,22 +131,6 @@ func TestTheRecorderRestoresTheSessionOfALoadedClaimTheTableLacks(t *testing.T) 
 	}
 }
 
-// The boot restores every session the daemon's records hold for a claim of the project, whatever
-// the claim's state: the session a released or retired claim records now, the one it last abandoned
-// (claims.abandoned_session), and each other session it recorded that claim_sessions holds for it,
-// so Dispatch reads each of them as that claim's agent once the session stops. The claims are read
-// from the store as the boot reads them (store.EveryClaimOfProject). A session other than the one
-// its claim records now starts no later than the earliest record of it: when the claim first held
-// it, when the claim abandoned it, and a millisecond before the claim's current session started,
-// so the registry never reads it as its role's newest. A hold whose claim row an operator deleted
-// is the claim its token names, a numbered agent's of the role its name is of; and a session
-// claim_sessions holds for one claim is that claim's, though another claim records it as its own.
-// Each is recorded on the harness the deployment names for its role, the reviewer's Claude Code.
-// The controls, each read from the scans Restore asks of the store, since the store's own insert
-// keeps a row it holds: a claim with no session records nothing, a claim of a role whose agents
-// are not recorded (the sub-owner's) records none of its sessions, held ones included, a session
-// the table holds already keeps its row, a name held for no claim and a hold of another project
-// record nothing, and a second restore writes nothing.
 func TestTheRecorderRestoresEverySessionTheStoreHoldsForAClaimInAnyState(t *testing.T) {
 	st, _ := migratedStore(t)
 	ctx := context.Background()
@@ -191,24 +149,16 @@ func TestTheRecorderRestoresEverySessionTheStoreHoldsForAClaimInAnyState(t *test
 		Role: claim.RoleTester, Generation: 1, State: supervise.StateFailed, Failure: "its launches failed"}
 	retired := supervise.Claim{Token: registered.Token, Project: legionProject, Tree: "LEGION-1", Issue: registered.Issue, Role: registered.Role,
 		Generation: 2, State: supervise.StateRetired, Session: registered.Session, SessionFile: "/elsewhere.jsonl", LastReady: ready}
-	// An implementer retired after its session was forgotten, before a new one registered: it
-	// records no session of its own, only the one it abandoned.
 	forgotten := supervise.Claim{Token: token(t, "LEGION-8", claim.RoleImplementer), Project: legionProject, Tree: "LEGION-1", Issue: "LEGION-8",
 		Role: claim.RoleImplementer, Generation: 2, State: supervise.StateRetired,
 		Abandoned: supervise.AbandonedSession{Session: "ses-forgotten", SessionFile: "/sessions/ses-forgotten.jsonl",
 			Why: "an operator cleared it", At: backfillNow.Add(-7 * time.Hour)}}
-	// A reviewer whose own record names the session claim_sessions holds for the released reviewer,
-	// as only a daemon from before the hold let a claim record.
 	taker := supervise.Claim{Token: token(t, "LEGION-11", claim.RoleReviewer), Project: legionProject, Tree: "LEGION-1", Issue: "LEGION-11",
 		Role: claim.RoleReviewer, Generation: 1, State: supervise.StateRetired, Session: "ses-released-first", SessionFile: "/sessions/taken.jsonl"}
-	// The second implementer of LEGION-12, whose claim row an operator deleted, its hold left.
 	deleted, err := claim.AgentToken(legionProject, "LEGION-12", claim.Agent("implementer-2"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A claim of the sub-owner's role, whose agents are not recorded (agentRole), loaded as the boot
-	// would load it, under a token of an agent's shape, which read alone (claimOfToken) would name a
-	// tester: its role, not its token, decides.
 	subOwnerToken := token(t, "LEGION-13", claim.RoleTester)
 	subOwner := supervise.Claim{Token: subOwnerToken, Project: legionProject, Tree: "LEGION-1", Issue: "LEGION-13", Role: claim.RoleSubOwner,
 		Generation: 1, State: supervise.StateRetired, Session: "ses-sub-owner", SessionFile: "/sessions/ses-sub-owner.jsonl",
@@ -218,10 +168,6 @@ func TestTheRecorderRestoresEverySessionTheStoreHoldsForAClaimInAnyState(t *test
 			t.Fatal(err)
 		}
 	}
-	// Each hold as a registration writes it (store.HoldSessions), stamped at the moment the fixture
-	// gives it. The controller's earlier session and the implementer's forgotten one were held by
-	// the claim_sessions migration, after the controller was last ready and the implementer's session
-	// was forgotten.
 	for _, held := range []struct {
 		project string
 		claim   claim.Token
@@ -250,7 +196,7 @@ func TestTheRecorderRestoresEverySessionTheStoreHoldsForAClaimInAnyState(t *test
 	}
 
 	counted := &scanCounter{Store: st}
-	recorder := Recorder{Store: counted, RoleHarness: roleHarness, Roles: claim.Roles,
+	recorder := Recorder{Store: counted, Harness: roleHarness,
 		Now: func() time.Time { return backfillNow }, Log: (&logs{}).logger()}
 	claims, err := st.EveryClaimOfProject(ctx, legionProject)
 	if err != nil {

@@ -9,9 +9,6 @@ import (
 
 func init() { addTourSteps("legion-outages", legionOutagesTourSteps) }
 
-// legionOutagesTourSteps are the route tour's step of the dedicated outage route: a project's own
-// proven daemon opens the project's one outage issue with a join. The daemon credential is a broker
-// token proving session legion-daemon:<key>, naming the project, holding legion-status.
 func legionOutagesTourSteps() []tourStep {
 	return []tourStep{
 		{
@@ -28,13 +25,12 @@ func legionOutagesTourSteps() []tourStep {
 	}
 }
 
-// outageByItsDaemon is a request to key's outage route as key's own proven daemon.
 func outageByItsDaemon(t *testing.T, tour *routeTour, key string, body map[string]any) tourRequest {
 	t.Helper()
 	caller := newBrokerCaller(t)
 	token := "a-tour-outage-daemon-token-" + key
 	answer := liveDaemonTokenOf(caller.jkt, key)
-	tour.brokerTokens.Says(token, answer)
+	tour.brokerSays(token, answer)
 	return tourRequest{
 		Path: map[string]string{"key": key},
 		Body: body,

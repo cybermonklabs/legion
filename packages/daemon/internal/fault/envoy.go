@@ -19,6 +19,7 @@ const (
 	EnvoyPublish            Op = "envoy_publish"
 	EnvoyPublishKept        Op = "envoy_publish_kept"
 	EnvoyStatePublish       Op = "envoy_state_publish"
+	EnvoyWorkerPublish      Op = "envoy_worker_publish"
 	EnvoyRegistrationGet    Op = "envoy_registration_get"
 	EnvoyRegistrationDelete Op = "envoy_registration_delete"
 	EnvoyRoleLookup         Op = "envoy_role_lookup"
@@ -27,9 +28,6 @@ const (
 	EnvoyMessageSend        Op = "envoy_message_send"
 )
 
-// EnvoyAnswer distinguishes successful answers that require different body
-// reads, a probe redirect, and EnvoyRoleRefusal, a 404 whose body must be read.
-// Zero means none of these.
 type EnvoyAnswer uint8
 
 const (
@@ -40,11 +38,7 @@ const (
 	EnvoyRoleRefusal
 )
 
-// EnvoyStatus sorts the status of the listener's answer before a caller reads
-// its body. In a role lookup a 404 selects the role-refusal body, which
-// EnvoyRoleRefusalBody reads. EnvoyPublishFailure reads a publish's refusal.
 func EnvoyStatus(op Op, status int) (EnvoyAnswer, Error) {
-	// A 200 needs a body for every operation; only a kept publish accepts 202.
 	if status == http.StatusOK {
 		return EnvoyWithBody, Error{Boundary: EnvoyBoundary, Op: op}
 	}
@@ -67,9 +61,6 @@ func EnvoyStatus(op Op, status int) (EnvoyAnswer, Error) {
 	return answer, classifyRuleValue(EnvoyBoundary, op, nil, r, status)
 }
 
-// EnvoyRoleRefusalBody reads a role lookup's 404. A complete JSON object with
-// a non-empty error is a readable refusal, even if an older listener omits the
-// reason. Any other body tells neither caller whether the role has a holder.
 func EnvoyRoleRefusalBody(op Op, body []byte, cut bool, readErr error) (listenerwire.RoleRefusal, Error) {
 	if readErr != nil || cut {
 		return listenerwire.RoleRefusal{}, *Unknown(EnvoyBoundary, op, readErr)
@@ -81,8 +72,6 @@ func EnvoyRoleRefusalBody(op Op, body []byte, cut bool, readErr error) (listener
 	return refusal, Error{Boundary: EnvoyBoundary, Op: op}
 }
 
-// EnvoyBootLookup sorts the status of the boot's failed role lookup, an outage's or a
-// refusal's. It answers nil where the status shows the listener took the credential.
 func EnvoyBootLookup(status int) *Error {
 	return classifyRules(EnvoyBoundary, EnvoyBootRoleLookup, nil, envoyStatusRows[:], status)
 }
@@ -97,17 +86,11 @@ const (
 	envoyHolderCapability   = "holder_capability"
 )
 
-// EnvoyDelivery carries the fields the listener returned about a failed role
-// delivery. Class and Code distinguish the cases the caller acts on.
 type EnvoyDelivery struct {
 	Error
 	Holder, EventID, Message string
 }
 
-// EnvoyPublishFailure sorts the listener's own refusals. A proxy's 404, 403,
-// 400, 413 or 504 without the listener's expected body is a plain failure.
-// Capability takes precedence over a grant denial on the same 403. An op with
-// no row of envoyPublishRows is Unknown.
 func EnvoyPublishFailure(op Op, status int, body []byte, err error) EnvoyDelivery {
 	input := parseEnvoyPublishInput(status, body)
 	r := matchRule(op, envoyPublishRows[:], input)
@@ -140,8 +123,6 @@ func parseEnvoyPublishInput(status int, body []byte) envoyPublishInput {
 		input.sendFailure = decodeEnvoyPublishAnswer[listenerwire.RoleSendFailure](body)
 	case http.StatusForbidden:
 		input.capability = decodeEnvoyPublishAnswer[listenerwire.CapabilityRefusal](body)
-		// The decodes are independent: a malformed capability field need not
-		// invalidate an APIError, and a valid capability refusal wins.
 		if !envoyCapabilityRefused(input) {
 			input.apiError = decodeEnvoyPublishAnswer[listenerwire.APIError](body)
 		}
@@ -163,15 +144,12 @@ func envoyCapabilityRefused(input envoyPublishInput) bool {
 	return input.capability != nil && input.capability.Reason == "capability"
 }
 
-// EnvoyPublishDenied is the listener's own NATS grant denial, not a refusal
-// of the caller's bearer or of the holder's delivery capability.
 type EnvoyPublishDenied struct{ Message string }
 
 func (e EnvoyPublishDenied) Error() string {
 	return fmt.Sprintf("the listener's NATS grant denied the forward (%s)", e.Message)
 }
 
-// EnvoyMessageRefused is a message, subject or size the listener will not take.
 type EnvoyMessageRefused struct {
 	Status  int
 	Message string
@@ -181,12 +159,12 @@ func (e EnvoyMessageRefused) Error() string {
 	return fmt.Sprintf("the listener refused the message itself (%d: %s)", e.Status, e.Message)
 }
 
-// EnvoyStatePublishFailure reads the typed refusals of a publish. State
-// events are published in sequence, so a row that can never be stored cannot
-// hold the rest of that project's events. Retry everything else, including
-// a bad bearer and a listener, bus or stream that is down or full.
 func EnvoyStatePublishFailure(err error) Error {
 	return classifyErrorValue(EnvoyBoundary, EnvoyStatePublish, err, envoyStateRows[:], err)
+}
+
+func EnvoyWorkerPublishFailure(err error) Error {
+	return classifyErrorValue(EnvoyBoundary, EnvoyWorkerPublish, err, envoyStateRows[:], err)
 }
 
 var envoyPublishRefusals = []rule[envoyPublishInput]{
@@ -213,17 +191,20 @@ var envoyPublishRows = [...]ruleRow[envoyPublishInput]{
 	{EnvoyPublishKept, Architect, envoyPublishRefusals},
 }
 
-var envoyStateRows = [...]ruleRow[error]{
-	{EnvoyStatePublish, Controller, []rule[error]{
-		{input: EnvoyPublishDeniedCode, class: Permanent, matches: func(err error) bool {
-			var denied EnvoyPublishDenied
-			return errors.As(err, &denied)
-		}},
-		{input: EnvoyMessageRefusedCode, class: Permanent, matches: func(err error) bool {
-			var refused EnvoyMessageRefused
-			return errors.As(err, &refused)
-		}},
+var envoyLaneRefusals = []rule[error]{
+	{input: EnvoyPublishDeniedCode, class: Permanent, matches: func(err error) bool {
+		var denied EnvoyPublishDenied
+		return errors.As(err, &denied)
 	}},
+	{input: EnvoyMessageRefusedCode, class: Permanent, matches: func(err error) bool {
+		var refused EnvoyMessageRefused
+		return errors.As(err, &refused)
+	}},
+}
+
+var envoyStateRows = [...]ruleRow[error]{
+	{EnvoyStatePublish, Controller, envoyLaneRefusals},
+	{EnvoyWorkerPublish, Controller, envoyLaneRefusals},
 }
 
 const (
@@ -234,7 +215,6 @@ const (
 
 var envoyRegistrationGone = rule[int]{input: "404", class: Gone, matches: envoyStatusIs(http.StatusNotFound)}
 
-// The caller must read the body: a lapsed holder may be stalled rather than gone.
 var envoyRoleRefusalStatus = rule[int]{
 	input: envoyRoleRefusalRule, class: Transient, code: "404", matches: envoyStatusIs(http.StatusNotFound),
 }
@@ -247,14 +227,9 @@ var envoyStatusRows = [...]ruleRow[int]{
 	}},
 	{EnvoyRoleLookup, Architect, []rule[int]{
 		envoyRoleRefusalStatus,
-		// A claim record the listener cannot decode is a lasting refusal, not an outage.
 		{input: "listener outage", class: Transient, matches: listenerwire.Outage, codeFrom: strconv.Itoa},
 		{input: "other refusal", class: Permanent, codeFrom: strconv.Itoa},
 	}},
-	// The boot asks one lookup only to learn whether the listener takes the daemon's credential.
-	// FaultStatus is the listener's own lasting fault, which it answers only once that check
-	// passed. Of the outages, only the listener's own and a gateway's or a limiter's can clear
-	// while the boot waits; the rest come from something in front of the listener that is not it.
 	{EnvoyBootRoleLookup, Log, []rule[int]{
 		{input: "500, the listener's own fault after its credential check", matches: envoyStatusIs(listenerwire.FaultStatus)},
 		{input: "429, 502, 503 or 504", class: Transient, matches: func(status int) bool {
@@ -269,14 +244,10 @@ var envoyStatusRows = [...]ruleRow[int]{
 	}},
 	{EnvoyControllerProbe, Controller, []rule[int]{
 		envoyRoleRefusalStatus,
-		// The liveness client follows no redirects and does not treat them as a death verdict.
 		{input: envoyRedirectRule, class: Transient, matches: func(status int) bool {
 			return status >= 300 && status < 400
 		}, codeFrom: strconv.Itoa},
 	}},
-	// A direct message (notify's HTTPPublisher.Send). An outage (listenerwire.Outage, a 408 and a
-	// 429 among them) may clear for a later send; any other 4xx, such as the listener's 404, refuses
-	// that send again. An answer of neither kind is read as one a later send may outlast.
 	{EnvoyMessageSend, Architect, []rule[int]{
 		{input: "listener outage", class: Transient, matches: listenerwire.Outage, codeFrom: strconv.Itoa},
 		{input: "other 4xx refusal", class: Permanent, matches: func(status int) bool {

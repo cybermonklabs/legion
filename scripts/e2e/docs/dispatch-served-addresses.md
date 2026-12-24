@@ -39,7 +39,7 @@ Each item below names an input and its default, then what it means.
 - `BASE_COMMIT` — the merge base of `main` and the checkout's commit
 
   the commit that build is built from when `BASE_BIN` is unset, which must be in this checkout's history.
-  Unset, it is the `main` commit the branch's latest merge of `main` took: the script reads the merge base of `main` and the checkout's commit from `origin` with [`lib/merge-base.sh`](./lib/merge-base.md#libmerge-basesh) and fetches that commit where the checkout lacks it, as [`dispatch-openapi-document.sh`](./dispatch-openapi-document.md) does.
+  Unset, it is the `main` commit the branch's latest merge of `main` took: the script reads the merge base of `main` and the checkout's commit from `origin` with [`lib/merge-base.sh`](./lib/merge-base.md#libmerge-basesh) and fetches that commit where the checkout lacks it.
   A fixed commit would fall behind `main`: once `main` edits a migration that commit's build applied as another text, that build refuses the database this build migrates.
   A checkout whose commit is not on `origin`, such as an unpushed head, or that is its own merge base with `main`, is refused: set `BASE_COMMIT` or `BASE_BIN` there
 
@@ -169,7 +169,7 @@ The test of `auth.ForwardedAddress` for a peer outside every range that fails wi
 ```sh
 base=$(mktemp -d "$TMPDIR/served-addresses-base.XXXXXX")
 git -C <the checkout> archive d871b84a1739ae79852f93b22ccc839883846d89 | tar -x -C "$base"
-go -C "$base/packages/envoy" build -o "$base/envoy-dispatch" ./cmd/dispatch
+go -C "$base/packages/envoy" build -tags testhooks -o "$base/envoy-dispatch" ./cmd/dispatch
 (cd "$base" && bun install --frozen-lockfile --ignore-scripts)
 LEGION_TEST_PG_DSN=… DISPATCH_BIN="$base/envoy-dispatch" BASE_BIN="$base/envoy-dispatch" \
   bash scripts/e2e/dispatch-served-addresses.sh

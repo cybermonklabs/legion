@@ -1,11 +1,3 @@
-/**
- * The run's memory of the Dispatch replay stand-in's answered writes (replay-writes.ts), and the
- * reads served from it (`RunMemory`): what the run's writes hold of each issue and document over
- * the case's capture; the lookups of what the run and the capture hold, through which each write
- * route reads what it writes over and stores what it wrote; and the answers the run gives a read
- * of what it wrote (`read`) and of the blocks of a document the case captured and the run has not
- * written (`capturedBlocks`), which dispatch-replay.ts asks with no write. It answers no write.
- */
 import { randomUUID } from "node:crypto";
 import { issueProject } from "@legion/contracts";
 import type { MetPaths } from "./approval-paths";
@@ -44,50 +36,30 @@ import { hex, isJson, type Json, text, tokenOf } from "./replay-values";
 import { jsonRead, type ServedRead } from "./stand-in-answers";
 import { NotCaptured } from "./write-route";
 
-/** What a case gives its answered writes beside its capture. */
 export type AnsweredWorld = {
-  /** The case's cut: the made-up times run on from it. */
   readonly at: string;
-  /** The keys the real turn's filings got, in order. */
   readonly filed?: readonly string[];
-  /** Keys no issue holds, for each filing past `filed`. */
   readonly spareKeys?: readonly string[];
 };
 
-/** A version of a document the run holds. */
 type HeldVersion = {
   readonly number: number;
-  /** The version as a read of its document lists it (model.Version): for a captured version the
-   *  capture's own entry of it, each member kept (`named`, `size`, `mime`, `sha256` and `token`
-   *  among them); for one the run wrote, the members Dispatch gives a version it writes
-   *  (`writeVersion`). */
   readonly listed: Json;
-  /** The text of a version the run wrote as a text, which a read of the version answers. */
   readonly markdown?: string;
-  /** The bytes and the type of a version the run wrote as a file's. */
   readonly bytes?: Uint8Array;
   readonly mime?: string;
 };
 
-/** A document the run uploaded, edited or asked approval of: its artifact as the capture or the
- *  upload made it, every version, and a document's live text with the case's parser's reading of
- *  it. */
 export type HeldDocument = {
   readonly artifact: Json;
   readonly issueKey: string;
   versions: HeldVersion[];
-  /** The live text; undefined for a file, or a captured document whose text the capture lacks. */
   markdown: string | undefined;
-  /** The live text as the case's parser reads it (dispatch-blocks.ts): its block ids and blocks,
-   *  or the parser's refusal of a captured text; undefined where `markdown` is. */
   text: ParsedText | ParserRefusal | undefined;
-  /** The live document token; undefined where the capture names none. */
   token: string | undefined;
   approval: Json | undefined;
 };
 
-/** What the run wrote of one issue: the issue a filing made, the fields its writes set over the
- *  captured issue, its documents, comments, messages and asks. */
 type IssueState = {
   filed: Json | undefined;
   patch: Json;
@@ -98,9 +70,6 @@ type IssueState = {
   writes: number;
 };
 
-/** The run's memory, for one run of a staged case, under the case's block schema, which its reads
- *  hold (block-schema.ts stagedBlockSchema), each read of blocks answered by `build`, the case's
- *  parser's build under that schema (dispatch-blocks.ts). */
 export class RunMemory {
   readonly #byPath: ReadonlyMap<string, CapturedRead>;
   readonly #capturedApprovalAsks: readonly Json[];
@@ -137,14 +106,10 @@ export class RunMemory {
     });
   }
 
-  /** The case's parser under its block schema, shared with the write routes. */
   parser(): DispatchParser {
     return this.#parser;
   }
 
-  /** A replay-built approval at `latest`, with a carry version only where the served model
-   *  declares it: the held value, else null because the run records no carry. Captured answers
-   *  served without rebuilding keep their own keys. */
   answeredApproval(approval: Json | undefined, latest: number): Json {
     const { carries_version: carriesVersion, ...held } = approval ?? {};
     return {
@@ -156,7 +121,6 @@ export class RunMemory {
     };
   }
 
-  /** A made-up time: the case's cut plus the time the run has taken. */
   now(): string {
     return new Date(this.#at + (performance.now() - this.#started)).toISOString();
   }
@@ -167,13 +131,10 @@ export class RunMemory {
     return parsedJson(read.body);
   }
 
-  /** The id of each approval ask the run opened (approval-request.ts), which a read that holds one
-   *  is marked for (approval-paths.ts readPaths). */
   openedAsks(): Set<unknown> {
     return new Set([...this.#issues.values()].flatMap((state) => state.asks.map((ask) => ask.id)));
   }
 
-  /** Whether the run or a captured read holds an open approval request naming a document. */
   hasOpenApprovalRequest(documents: readonly HeldDocument[]): boolean {
     const ids = documents.map((doc) => doc.artifact.id);
     return (
@@ -202,7 +163,6 @@ export class RunMemory {
     return state;
   }
 
-  /** The run's asks of key, read without creating any issue state. */
   asks(key: string): readonly Json[] {
     return this.#issues.get(key)?.asks ?? [];
   }
@@ -215,7 +175,6 @@ export class RunMemory {
     Object.assign(this.#state(key).patch, fields);
   }
 
-  /** Counts one accepted write; each route calls it once, storing methods never do. */
   countWrite(key: string): void {
     this.#state(key).writes++;
   }
@@ -235,8 +194,6 @@ export class RunMemory {
     else asks[index] = ask;
   }
 
-  /** The issue as the capture and the run's writes leave it (IssueDetails), or undefined where
-   *  neither holds it. */
   #issue(key: string): Json | undefined {
     const state = this.#issues.get(key);
     const base = state?.filed ?? this.#captured(`/api/v1/issues/${key}`);
@@ -264,8 +221,6 @@ export class RunMemory {
     };
   }
 
-  /** `listed`, an issue's documents as a read lists them, with each document the run holds of
-   *  issue `key` as it holds it, those it made last. */
   #withHeld(key: string, listed: readonly Json[]): Json[] {
     const held = (this.#issues.get(key)?.documents ?? [])
       .map((id) => this.#documents.get(id))
@@ -281,7 +236,6 @@ export class RunMemory {
     ];
   }
 
-  /** Each issue the run filed under `key`, as an issue read lists its children. */
   #children(key: string): Json[] {
     return [...this.#issues.values()]
       .filter((state) => state.filed !== undefined)
@@ -289,6 +243,7 @@ export class RunMemory {
       .filter((issue) => issue.parent === key)
       .map((issue) => ({
         active_at: issue.updated_at,
+        blockers: [],
         external_links: issue.external_links,
         key: issue.key,
         status: issue.status,
@@ -298,8 +253,6 @@ export class RunMemory {
       }));
   }
 
-  /** Whether Legion runs `key`: it, or an issue above it of its own project, carries the label
-   *  `legion` in any case (the rule `legion_managed_status` answers by). */
   legionManaged(key: string): boolean {
     const seen = new Set<string>();
     let at = key;
@@ -321,7 +274,6 @@ export class RunMemory {
     return false;
   }
 
-  /** A write's `advice` on an issue (WriteAdvice), or nothing for an issue no read holds. */
   advice(key: string, decisionBlocks = 0): Json {
     const issue = this.#issue(key);
     if (issue === undefined) return {};
@@ -339,9 +291,6 @@ export class RunMemory {
     };
   }
 
-  /** The issue a write of it answers (model.Issue): every member, null where the issue holds
-   *  none, but a member Dispatch leaves out when it holds none (OMITTED_ISSUE_MEMBERS), which a
-   *  captured read of a Dispatch older than the member lacks. */
   issueAnswer(key: string): Json {
     const issue = this.#issue(key) ?? {};
     return Object.fromEntries(
@@ -351,8 +300,6 @@ export class RunMemory {
     );
   }
 
-  /** An artifact row with its versions, without the approval only reads hydrate. The v1 upload
-   *  answers this shape (api/artifacts.go findArtifactByNameOrSlug, answerUploadV1). */
   artifactRow(doc: HeldDocument): Json {
     return {
       ...doc.artifact,
@@ -364,8 +311,6 @@ export class RunMemory {
     };
   }
 
-  /** An artifact read, with its approval derived from the latest version (`answeredApproval`).
-   *  Only reads answer it. */
   #artifact(doc: HeldDocument): Json {
     const latest = doc.versions.at(-1);
     return {
@@ -378,7 +323,6 @@ export class RunMemory {
     };
   }
 
-  /** The captured artifact match takes, with its issue (captured-lookups.ts). */
   capturedArtifact(
     match: (artifact: Json) => boolean,
     key?: string
@@ -386,9 +330,6 @@ export class RunMemory {
     return capturedArtifact(this.#byPath.keys(), (path) => this.#captured(path), match, key);
   }
 
-  /** The document `id` as the run holds it, else as the capture holds it, built afresh at each
-   *  call and stored by none (`#capturedDocument`): a write over it stores it at its storing step
-   *  (`store`). */
   document(id: string): HeldDocument | undefined {
     const held = this.#documents.get(id);
     if (held !== undefined) return held;
@@ -398,17 +339,10 @@ export class RunMemory {
       : this.#capturedDocument(captured.artifact, captured.issueKey);
   }
 
-  /** The capture's cached document text (replay-document-reads.ts). */
   capturedParsed(id: string): CapturedParse {
     return this.#documentReads.capturedParsed(id);
   }
 
-  /** The captured document `artifact` of issue `issueKey`, built afresh and stored nowhere (a write
-   *  over it stores it at its storing step, `store`): its artifact as the capture lists it, each
-   *  version as the capture lists it, its live text as the case's parser reads it, and its token
-   *  as the capture's read of its text holds it (`capturedParsed`), else as the entry of its
-   *  latest version does (a file's). Each call builds another object, so a write builds it once
-   *  and reads each part of it, its token and its blocks among them, from that one object. */
   #capturedDocument(artifact: Json, issueKey: string): HeldDocument {
     const id = modelString(
       artifact,
@@ -417,8 +351,6 @@ export class RunMemory {
       "model.Artifact"
     );
     const captured = this.capturedParsed(id);
-    // A document with no version yet, which Dispatch can hold (it refuses an approval request of
-    // one 409 NO_VERSION), lists none; each version it lists names its number (model.Version).
     const versions = (Array.isArray(artifact.versions) ? artifact.versions : []).filter(isJson).map(
       (version): HeldVersion => ({
         number: modelInteger(
@@ -442,19 +374,6 @@ export class RunMemory {
     };
   }
 
-  /**
-   * Stores `doc`, the document a write wrote: among the documents the run holds and its issue's,
-   * so each later read of it is answered from the run's memory rather than the capture. It is the
-   * storing step of each write that writes a document: `hold` for a new one, and the end of
-   * `#upload` and `#edit` (replay-writes.ts) and of `requestApproval` (approval-request.ts) for one
-   * the run holds or the capture does.
-   *
-   * No undo backs it: every refusal a write makes (a refusal Dispatch makes, NotAnswered,
-   * NotCaptured) comes before its first change of the run's memory, whether this store, an issue
-   * state (`#state`), a version (`writeVersion`) or a key taken (`takeKey`), so a write refused,
-   * answered as not captured or not answered leaves the run's memory as it found it, and each later
-   * read answers as though the write never came. Each write keeps that order.
-   */
   store(doc: HeldDocument): void {
     const id = String(doc.artifact.id);
     this.#documents.set(id, doc);
@@ -462,7 +381,6 @@ export class RunMemory {
     if (!state.documents.includes(id)) state.documents.push(id);
   }
 
-  /** The document of issue `key` the run holds that `named` takes, if any. */
   heldNamed(key: string, named: (artifact: Json) => boolean): HeldDocument | undefined {
     for (const id of this.#issues.get(key)?.documents ?? []) {
       const doc = this.#documents.get(id);
@@ -471,8 +389,6 @@ export class RunMemory {
     return undefined;
   }
 
-  /** The document the literal name or slug names, with an exact slug ahead of any name
-   *  (api/artifacts.go artifactByNameOrSlugSQL), held or captured and stored by none here. */
   documentNamed(key: string, name: string): HeldDocument | undefined {
     for (const member of ["slug", "name"] as const) {
       const named = (artifact: Json) => artifact[member] === name;
@@ -484,8 +400,6 @@ export class RunMemory {
     return undefined;
   }
 
-  /** Whether an artifact of issue `key` is the document a block pointer names `document`: the
-   *  issue's primary document for `spec`, else the one of that slug. */
   #pointedNamed(key: string, document: string): (artifact: Json) => boolean {
     const primary = document === "spec" ? this.#issue(key)?.primary_artifact_id : undefined;
     return (artifact) =>
@@ -494,11 +408,6 @@ export class RunMemory {
         : artifact.slug === document;
   }
 
-  /** `doc` as a reference to one of its blocks names it before its `#b-`, as Legion's daemon reads
-   *  a plan's `parent` against it (dispatch.DocumentRef, the `document` of plan.FromBlocks):
-   *  `dispatch://<issue>/spec` for its issue's primary document (#pointedNamed), else
-   *  `dispatch://<issue>/artifact/<slug>`; null for a document that is not the primary and names
-   *  no slug. */
   reference(doc: HeldDocument): string | null {
     const key = doc.issueKey;
     if (this.#pointedNamed(key, "spec")(doc.artifact)) return `dispatch://${key}/spec`;
@@ -506,11 +415,6 @@ export class RunMemory {
     return typeof slug === "string" && slug !== "" ? `dispatch://${key}/artifact/${slug}` : null;
   }
 
-  /** The document a block pointer names, `document` of issue `key` (#pointedNamed): its artifact
-   *  id, and its live text as the case's parser reads it, as the run holds it, else as the capture
-   *  holds it (`capturedParsed`), undefined where neither holds it or the parser refuses it (an
-   *  unknown text, block-pointers.ts PointerLookups); undefined where neither the run nor a
-   *  captured read of the issue lists it. It takes no captured document into the run's memory. */
   #pointedDocument(
     key: string,
     document: string
@@ -525,9 +429,6 @@ export class RunMemory {
     return { id, text: read === undefined || isRefusal(read) ? undefined : read };
   }
 
-  /** The issues above `key`, `issue`, `parent` upward, as the capture and the run's writes hold
-   *  each (`#issue`), the run's filings and their parents among them; undefined where an issue on
-   *  the way up is neither captured nor filed, so what stands above it is unknown. */
   #above(key: string, issue: Json | undefined): string[] | undefined {
     const above: string[] = [];
     for (let at = issue; at !== undefined; ) {
@@ -539,16 +440,6 @@ export class RunMemory {
     return undefined;
   }
 
-  /** The block pointers `after`, `doc`'s text after a 2xx write, introduces over `prior`, its text
-   *  before the write as the case's parser reads it (undefined for a document the write makes, and
-   *  for one whose text the parser refuses, which holds no pointer: block-pointers.ts
-   *  WritingDocument), that Dispatch's `pmdoc.CheckBlockPointers` would refuse, as far as the
-   *  run's memory, the capture and the case's schema tell (block-pointers.ts brokenPointers): it
-   *  looks a named document up with `#pointedDocument`, `doc` among them, and the issues above
-   *  `doc`'s with `#above`, from `filed` for the issue a filing makes. A write asks it before it
-   *  holds anything of what it writes, so a call of the parser that fails here (ParserFailed,
-   *  `write`) leaves the write unheld: `doc` may be a document the write makes and `filed` the
-   *  issue it files, neither held yet. */
   brokenPointers(
     doc: HeldDocument,
     after: ParsedText,
@@ -569,8 +460,6 @@ export class RunMemory {
     );
   }
 
-  /** A new document on issue `key`, with no version yet (`writeVersion` writes its first), which
-   *  the run holds once `hold` takes it. */
   newDocument(
     key: string,
     project: string,
@@ -606,27 +495,12 @@ export class RunMemory {
     };
   }
 
-  /** Holds `doc`, a new document or file (`newDocument`), one an upload converted into its role's
-   *  document (replay-writes.ts convertedRole) or one whose role an upload repaired, among its
-   *  issue's documents (`store`), named as the issue's document of the role it plays: its role,
-   *  else the role its slug names, as Dispatch's issue read names it whatever its kind
-   *  (api/issue_queries.go, documentRolePredicate: a role, or none and an issue's slug of the
-   *  role's), at every commit Dispatch served a case. */
   hold(doc: HeldDocument): void {
     this.store(doc);
     const member = ROLE_MEMBERS[rolePlayed(doc.artifact)];
     if (member !== undefined) this.#state(doc.issueKey).patch[member] = String(doc.artifact.id);
   }
 
-  /** The document's next version, of `content`, a text as the case's parser stores it or a file's
-   *  bytes, with `summary`, the one Dispatch stores with it or null where it stores none, listed as
-   *  Dispatch lists a version it writes (model.Version; docs/mutation.go versionInsert,
-   *  api/artifacts.go queueFileVersion): `named` where it stores a summary, its `size`, the bytes
-   *  it stores (a text's markdown, a file's bytes), and a file's type and sha256, and its token
-   *  (model.FileVersionToken) only where the served `model.Version` declares one
-   *  (`this.#parser.build.declares.fileVersionTokens`). A document's version carries no token, as
-   *  Dispatch gives none (model.StateFileTokens): a document's token is its live text's, which
-   *  `doc.token` holds. */
   writeVersion(
     doc: HeldDocument,
     actor: Json,
@@ -668,11 +542,6 @@ export class RunMemory {
       doc.markdown = content.markdown;
       doc.text = content;
     }
-    // The document's approval: an approved one goes stale, and one awaiting a request goes back to
-    // the agent. A known difference: Dispatch also moves the open approval ask that names the
-    // document to this version (docs.MoveApprovalAsk: that document's `version` in the ask's
-    // documents, and its question reworded, edited_at stamped); the stand-in leaves the ask it
-    // wrote naming the version it asked about, and a later request renames it (`requestApproval`).
     if (this.hasOpenApprovalRequest([doc])) met.add("version-under-request");
     if (doc.approval?.state === "approved") doc.approval = { ...doc.approval, state: "stale" };
     else if (doc.approval?.state === "awaiting")
@@ -680,8 +549,6 @@ export class RunMemory {
     return version;
   }
 
-  /** The next key of `project` the case names: of `world.filed` in order, then of
-   *  `world.spareKeys`; a filing takes it from them (`takeKey`) once it files. */
   nextKey(project: string): string | undefined {
     for (const keys of [this.#filed, this.#spares]) {
       const key = keys.find((each) => issueProject(each) === project);
@@ -690,7 +557,6 @@ export class RunMemory {
     return undefined;
   }
 
-  /** Takes `key`, the key `nextKey` gave a filing, from the keys a later filing can get. */
   takeKey(key: string): void {
     for (const keys of [this.#filed, this.#spares]) {
       const at = keys.indexOf(key);
@@ -701,11 +567,6 @@ export class RunMemory {
     }
   }
 
-  /** The issue `key` as a write of it reads it, its captured read or the run's filing of it, each
-   *  of which names its project (model.Issue, filed-issue.ts); or not captured where neither holds
-   *  it: the capture cannot tell such an issue from one Dispatch held at the cut, and the write is
-   *  answered as a read the capture holds no answer of (NotCaptured), whatever status Dispatch
-   *  would give it. */
   known(key: string, what: string): Json {
     const issue = this.#issue(key);
     if (issue === undefined)
@@ -716,7 +577,6 @@ export class RunMemory {
     return issue;
   }
 
-  /** The document a write names, or the shared not-captured refusal where none is held. */
   knownDocument(id: string): HeldDocument {
     const doc = this.document(id);
     if (doc === undefined)
@@ -724,13 +584,11 @@ export class RunMemory {
     return doc;
   }
 
-  /** Whether the run or a captured read holds comment id of key (captured-lookups.ts). */
   commentKnown(key: string, id: string): boolean {
     if (this.#issues.get(key)?.comments.some((comment) => comment.id === id)) return true;
     return capturedCommentKnown(this.#byPath.keys(), (path) => this.#captured(path), key, id);
   }
 
-  /** Whether the run or a captured read holds an issue-level ask (captured-lookups.ts). */
   askKnown(key: string, id: string): boolean {
     const held = (asks: unknown) =>
       Array.isArray(asks) && asks.some((ask) => isJson(ask) && ask.id === id);
@@ -741,7 +599,6 @@ export class RunMemory {
     );
   }
 
-  /** The slugs the captured read of issue `key` lists. */
   #capturedIssueSlugs(key: string): string[] | undefined {
     const issue = this.#captured(`/api/v1/issues/${key}`);
     if (!isJson(issue) || !Array.isArray(issue.artifacts)) return undefined;
@@ -752,8 +609,6 @@ export class RunMemory {
       );
   }
 
-  /** The slugs of issue `key`'s documents a new document's slug must not take: each the run holds
-   *  of it, and each the captured read of the issue lists (`#capturedIssueSlugs`). */
   takenSlugs(key: string): ReadonlySet<unknown> {
     return new Set(
       [
@@ -765,19 +620,6 @@ export class RunMemory {
     );
   }
 
-  /**
-   * The answer the run's writes give a read of `pathname` with `query` (no `as_of`), or undefined
-   * where they hold nothing of it: an issue the run filed (its read, its comments, its documents
-   * list, and each list of it the writes hold nothing in, empty), the read of an issue whose
-   * documents, comments, fields, claim or children the run wrote, laid over its capture, an
-   * issue's asks once the run wrote to them (issue-asks.ts `issueAsksRead`), and each read of a
-   * document the run uploaded or edited (its artifact, text, blocks and versions) or of a comment
-   * it wrote, with the position its anchor's block has in the live text (`#anchorPosition`). A
-   * read whose query names a key its route reads that the run's memory cannot answer as Dispatch
-   * does is undefined too, so it falls to the capture, and to not captured: an issue's comments or
-   * messages under any query (a filter, a page of threads), a text or a version under any key but
-   * the ones each answers below.
-   */
   read(pathname: string, query: URLSearchParams): ServedRead | undefined {
     const segments = goPathSegments(pathname);
     if (segments === undefined) return undefined;
@@ -837,8 +679,6 @@ export class RunMemory {
         return jsonRead(state.messages.map((message) => ({ message, replies: [] })));
       }
       if (sub === "events") {
-        // A filed issue's events list holds nothing here, so each query its route reads lists
-        // nothing either; one the route refuses is answered with its refusal, by its own read.
         const refused = query.size === 0 ? undefined : this.#parser.eventQuery(query.toString());
         return refused === undefined ? jsonRead([]) : jsonRead(refused.body, refused.status);
       }
@@ -871,13 +711,6 @@ export class RunMemory {
     return undefined;
   }
 
-  /** The position GET /api/v1/comments/{id} gives the block of `comment`'s anchor in its
-   *  document's live text, computed at the read from the text the stand-in holds now, as
-   *  Dispatch's anchorBlock computes it from the live document (dispatch-blocks.ts `position`):
-   *  `anchor_block`, `anchor_block_error`, or neither. Nothing for a comment with no anchor, and
-   *  nothing where the stand-in holds no text of the document the case's parser reads, where the
-   *  comment's anchor names no block either (comment-routes.ts `postComment`), which Dispatch
-   *  answers with nothing too. */
   #anchorPosition(comment: Json): AnchorPosition {
     if (!isJson(comment.anchor)) return {};
     const id = String(comment.anchor.artifact_id);
@@ -885,25 +718,14 @@ export class RunMemory {
     return live === undefined || isRefusal(live) ? {} : this.#parser.position(live, comment.anchor);
   }
 
-  /** Captured ask text rendered by the served parser (replay-document-reads.ts). */
   capturedText(pathname: string, query: URLSearchParams): ServedRead | undefined {
     return this.#documentReads.capturedText(pathname, query);
   }
 
-  /** Captured blocks rendered by the served parser (replay-document-reads.ts). */
   capturedBlocks(pathname: string, query: URLSearchParams): ServedRead | undefined {
     return this.#documentReads.capturedBlocks(pathname, query);
   }
 
-  /** One version of a document as GET /api/v1/artifacts/{id}/versions/{number} answers it with
-   *  `query`, of which that route reads `download` and `blocks`, each only as `true`
-   *  (api/artifacts.go getArtifactVersion, serveArtifactVersion): a file's bytes, or a text's
-   *  markdown with that markdown's sha256; for `blocks=true`, the version's own rendering, with its
-   *  sha256 and its size, and its typed blocks, as the case's parser's build of that route reads
-   *  them (dispatch-blocks.ts versionBlocks), or that read's refusal, and the text as without it
-   *  where the build's route reads no `blocks`. Undefined for a version whose text or bytes the
-   *  run's memory does not hold (a captured one), for `download=true`, whose answer carries headers
-   *  a ServedRead does not, and for a query naming any other key. */
   #version(version: HeldVersion, query: URLSearchParams): ServedRead | undefined {
     if ([...query.keys()].some((key) => key !== "blocks" && key !== "download")) return undefined;
     if (query.get("download") === "true") return undefined;

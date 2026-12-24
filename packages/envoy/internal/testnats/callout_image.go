@@ -9,7 +9,7 @@ import "testing"
 // client URL once it admits the service's own user (awaitSeed).
 func StartImageWithCallout(t testing.TB, keys CalloutKeys, static ...StaticUser) (url string) {
 	t.Helper()
-	_, url = startImage(t, HubImage, CalloutConfig(keys, static...), []string{"-js"})
+	url = startImage(t, HubImage, CalloutConfig(keys, static...), []string{"-js"})
 	awaitSeed(t, url, keys.ServiceSeed)
 	return url
 }

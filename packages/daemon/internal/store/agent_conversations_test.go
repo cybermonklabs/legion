@@ -22,7 +22,6 @@ func testerConversation(session string, started time.Time) AgentConversation {
 	}
 }
 
-// sameConversation compares two rows field by field, with the times compared as instants.
 func sameConversation(t *testing.T, got, want AgentConversation) {
 	t.Helper()
 	if !got.StartedAt.Equal(want.StartedAt) || !got.RecordedAt.Equal(want.RecordedAt) {
@@ -34,9 +33,6 @@ func sameConversation(t *testing.T, got, want AgentConversation) {
 	}
 }
 
-// A registration records its conversation; the session registering again rewrites where it lives
-// and keeps the first registration's start; a close that forgets the claim's session and a
-// suspension that keeps it leave the row as it was.
 func TestARegistrationRecordsItsConversationAndNothingAClaimDoesDeletesIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -84,10 +80,6 @@ func TestARegistrationRecordsItsConversationAndNothingAClaimDoesDeletesIt(t *tes
 	}
 }
 
-// A scan records a session no row holds and never rewrites one: a registered row stays as the
-// registration wrote it, a scanned one as the first scan did, and of two conversations of one
-// session in one scan the first is recorded. A registration of a scanned session makes it a
-// registered one, started at the registration.
 func TestAScanNeverRewritesARowAndARegistrationOutranksAScan(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -134,10 +126,6 @@ func TestAScanNeverRewritesARowAndARegistrationOutranksAScan(t *testing.T) {
 	sameConversation(t, got, resumed)
 }
 
-// A role's conversations read newest first, every registered one before every scanned one, so a
-// conversation found by its title never reads as the role's newest over a registered one; another
-// role's and another project's are not among them, and the project's whole list reads oldest
-// first.
 func TestRoleConversationsAreNewestFirstWithRegisteredBeforeScanned(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -176,10 +164,6 @@ func TestRoleConversationsAreNewestFirstWithRegisteredBeforeScanned(t *testing.T
 	}
 }
 
-// The boot's restore records every session the history lacks in one scan (agenthistory's
-// Recorder.Restore), so a scan of a project of production size, 7,508 claims and half as many
-// abandoned sessions again, is one transaction holding one insert whatever its size, and records
-// every one. The transaction's own statements (begin, the read of its id, commit) are not inserts.
 func TestAScanOfAProjectOfProductionSizeIsOneStatement(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

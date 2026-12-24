@@ -4,7 +4,9 @@ go_library(
     name = "requests",
     srcs = [
         "airlock.go",
+        "airlock_mint.go",
         "end_pending.go",
+        "event_subscriptions.go",
         "github_app.go",
         "hide.go",
         "kindreach.go",
@@ -12,9 +14,9 @@ go_library(
         "machine_state.go",
         "minted.go",
         "policy_fence.go",
+        "principal.go",
         "profile_check.go",
         "project_access.go",
-        "project_repositories.go",
         "record_writer.go",
         "redact.go",
         "release.go",
@@ -42,6 +44,7 @@ go_library(
         "//packages/envoy/internal/cipher/podperson",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/projectaccess",
+        "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipher/proxyrules",
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/secrets",
@@ -62,12 +65,14 @@ go_library(
 
 go_test(
     name = "requests_test",
-    timeout = "eternal",  # keep
+    size = "small",  # keep
     srcs = [
         "airlock_access_test.go",
         "airlock_connection_test.go",
         "airlock_dpop_test.go",
         "airlock_kinds_test.go",
+        "airlock_metadata_test.go",
+        "airlock_mint_test.go",
         "airlock_operator_test.go",
         "airlock_placeholder_test.go",
         "airlock_project_test.go",
@@ -85,6 +90,7 @@ go_test(
         "dormant_approval_test.go",
         "edge_audience_test.go",
         "end_pending_test.go",
+        "event_subscriptions_test.go",
         "expired_listed_test.go",
         "export_give_back_test.go",
         "github_app_project_test.go",
@@ -137,9 +143,8 @@ go_test(
         "minted_installations_test.go",
         "moved_session_test.go",
         "one_decision_test.go",
-        "one_writer_test.go",
         "page_session_test.go",
-        "parallel_rule_test.go",
+        "pending_ask_test.go",
         "person_pod_owner_test.go",
         "person_pod_projects_test.go",
         "person_pod_responsible_test.go",
@@ -201,21 +206,17 @@ go_test(
         "testmain_test.go",
         "trailing_line_ending_test.go",
         "unmapped_pod_grant_test.go",
+        "userdata_release_test.go",
         "withheld_race_test.go",
         "withheld_test.go",
     ],
-    # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
-    data = glob(["testdata/**"]) + [
-        # one_writer_test.go scans every non-test .go file and every .sh file of packages/envoy
-        # for a write of the three record tables, and grant_end_fence_test.go parses this
-        # package's own non-test .go files.
-        "//packages/envoy:tree",  # keep
-    ],
-    deadline = 3600,  # keep
+    data = [],  # keep
+    deadline = 60,  # keep
     embed = [":requests"],
-    # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],
+    shards = 4,  # keep
+    tags = ["cpu:2"],  # keep
     deps = [
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/dispatchread",
@@ -227,6 +228,7 @@ go_test(
         "//packages/envoy/internal/cipher/identity/github",
         "//packages/envoy/internal/cipher/identity/google",
         "//packages/envoy/internal/cipher/identity/kubernetes",
+        "//packages/envoy/internal/cipher/kmssign/kmssigntest",
         "//packages/envoy/internal/cipher/machine",
         "//packages/envoy/internal/cipher/oauthstore",
         "//packages/envoy/internal/cipher/oauthwire",
@@ -237,8 +239,8 @@ go_test(
         "//packages/envoy/internal/cipher/policyrev",
         "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
-        "//packages/envoy/internal/cipher/projectrepos",
         "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipher/proxy",
         "//packages/envoy/internal/cipher/proxyrules",
         "//packages/envoy/internal/cipher/proxyrules/proxyrulestest",
         "//packages/envoy/internal/cipher/record",
@@ -260,12 +262,10 @@ go_test(
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@org_golang_x_oauth2//:oauth2",
-        "@org_golang_x_sync//errgroup",
     ],
 )

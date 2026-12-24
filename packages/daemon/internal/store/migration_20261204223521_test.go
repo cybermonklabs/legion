@@ -7,15 +7,8 @@ import (
 	"testing"
 )
 
-// planAddedVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const planAddedVersion = 20261204223521
 
-// 20261204223521 adds issue_plans.added: each version a database of the release before holds,
-// written in that release's columns, reads none after the upgrade, since that release recorded
-// nothing of what a version added, and a version written after it keeps the tasks its write names.
-// The way back the header gives drops the column and deletes its version row, so the roll-forward
-// runs the migration again, and every version then reads none.
 func TestMigrationPlanAddedReadsNoneForEachVersionAndItsWayBackDropsTheColumn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

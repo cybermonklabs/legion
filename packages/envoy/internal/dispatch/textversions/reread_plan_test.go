@@ -10,17 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// rereadIndexMigration is the migration that builds events_post_text_changes, the index the
-// re-read's read of the log goes through.
 const rereadIndexMigration = "../store/migrations/20261121160853_events_post_text_changes.up.sql"
 
-// TestTheReReadsLogReadUsesItsIndex holds the re-read's read of the log (rereadEventsQuery) to
-// the partial index built for it, events_post_text_changes. Its type list (rereadLogTypes) is the
-// types a re-read reads for every rules version below this build's (changeTypes), and the index's
-// predicate in its migration is that list, word for word. On a log of four events of each of
-// eight types, four of them the re-read's, with the statistics of a log of 30,000 events of the
-// other four types and 200 of the re-read's stated (rereadLogStatistics), the generic plan a
-// cached statement settles on, sequential scans left on, reads events through that index alone.
 func TestTheReReadsLogReadUsesItsIndex(t *testing.T) {
 	t.Parallel()
 	for stored := range RulesVersion {
@@ -83,14 +74,6 @@ func TestTheReReadsLogReadUsesItsIndex(t *testing.T) {
 	}
 }
 
-// rereadLogStatistics states the statistics the plan of TestTheReReadsLogReadUsesItsIndex rests
-// on, those ANALYZE leaves on a log of 30,200 events, 200 of them of the re-read's four types, 50
-// of each, and 7,500 of each of four other types. The planner reads a relation's rows as its
-// reltuples over its relpages times the pages it holds on disk
-// (table_block_relation_estimate_size), so each relation's relpages is stated as the pages the
-// test's few events take, and its reltuples as the log's: 30,200 rows of events, and 200 of
-// events_post_text_changes. The most common values of events.type are the eight types, at those
-// frequencies (7,500 and 50 of 30,200), as ANALYZE keeps every value of a column of so few.
 var rereadLogStatistics = []string{`
 	select pg_restore_relation_stats('schemaname', 'public', 'relname', 'events',
 	       'relpages', greatest(pg_relation_size('public.events') / current_setting('block_size')::bigint, 1)::integer,

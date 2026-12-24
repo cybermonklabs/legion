@@ -1,8 +1,5 @@
 package main
 
-// A record's write lands only over the body its pass read (bus.Client.WriteTakeoverRecordAt), so a
-// pass that comes late writes nothing over another pass's newer body or over the record's removal.
-
 import (
 	"context"
 	"errors"
@@ -17,18 +14,11 @@ import (
 )
 
 const (
-	// termRole is the role a row's takeover took, termPrevious the session it was taken from and
-	// termTaker the session that took it.
 	termRole     = "term-role"
 	termPrevious = "ses_term_previous"
 	termTaker    = "ses_term_taker"
 )
 
-// startTermTakeover stores one role message of termRole on termPrevious's own subject, has
-// termTaker claim the role, and writes the takeover record a claim's try writes for termPrevious,
-// with its floor already missed, so the record's next pass reads termPrevious's subject from
-// maxRoleKeepWindow (three hours) before the claim and copies that message. It returns the message's event id and the record
-// as the stream holds it.
 func startTermTakeover(t *testing.T, harness listenerDeliveryHarness) (string, bus.StoredTakeoverRecord) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -37,7 +27,7 @@ func startTermTakeover(t *testing.T, harness listenerDeliveryHarness) (string, b
 	if _, err := harness.client.JS().Publish(contracts.LegacyAgentSubject(termPrevious), marshalListenerEnvelope(t, item)); err != nil {
 		t.Fatalf("store a role message of %s on %s's subject: %v", termRole, termPrevious, err)
 	}
-	if _, err := harness.registry.SetRole(termTaker, "test-machine", termRole, false); err != nil {
+	if _, _, err := harness.registry.SetRole(termTaker, "test-machine", termRole, false); err != nil {
 		t.Fatalf("%s claims %s: %v", termTaker, termRole, err)
 	}
 	record := bus.TakeoverRecord{Role: termRole, Previous: termPrevious, ClaimedAt: time.Now().UnixMilli(), FloorMissed: true}
@@ -51,7 +41,6 @@ func startTermTakeover(t *testing.T, harness listenerDeliveryHarness) (string, b
 	return item.EventID, records[0]
 }
 
-// termRecords is every takeover record of termRole the stream holds.
 func termRecords(t *testing.T, harness listenerDeliveryHarness) []bus.StoredTakeoverRecord {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -63,18 +52,12 @@ func termRecords(t *testing.T, harness listenerDeliveryHarness) []bus.StoredTake
 	return records
 }
 
-// A pass's write of a takeover record lands only over the body that pass read: one another pass
-// wrote over, and one the stream removed, between the pass's read and its write, refuse it
-// (bus.ErrTakeoverRecordMoved), and the stream holds the newer body, or no record, as that left
-// it. The control is the pass with nothing between, whose write lands.
 func TestALateTakeoverRecordWriteIsRefusedOverAWriteOrARemovalMadeAfterItsRead(t *testing.T) {
 	t.Parallel()
 	newer := bus.TakeoverRecord{Role: termRole, Previous: termPrevious, ClaimedAt: 1, Next: 7}
 	for _, tc := range []struct {
 		name string
-		// late is what another writer does between the pass's read and its write.
 		late func(t *testing.T, harness listenerDeliveryHarness, stored bus.StoredTakeoverRecord)
-		// want is the record the stream holds after the pass, nil for none.
 		want *bus.TakeoverRecord
 	}{
 		{

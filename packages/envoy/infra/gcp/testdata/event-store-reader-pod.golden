@@ -1,0 +1,139 @@
+{
+  "metadata": {
+    "annotations": {
+      "checksum/event-store-reader": "event-store-reader-resource-version",
+      "envoy-infra.sjawhar.dev/reader-config": "SHA-256 of eventstore.ReaderConfig()"
+    },
+    "labels": {
+      "app.kubernetes.io/component": "event-store-reader",
+      "app.kubernetes.io/instance": "event-store",
+      "app.kubernetes.io/name": "redpanda-connect"
+    }
+  },
+  "spec": {
+    "automountServiceAccountToken": false,
+    "containers": [
+      {
+        "args": [
+          "run",
+          "/etc/legion/reader/redpanda-connect.yaml"
+        ],
+        "env": [
+          {
+            "name": "LEGION_READER_NATS_URLS",
+            "value": "nats://envoy-nats.envoy.svc.cluster.local:4222"
+          },
+          {
+            "name": "LEGION_READER_NATS_NKEY_FILE",
+            "value": "/var/run/secrets/envoy/nats-seed"
+          },
+          {
+            "name": "LEGION_READER_CLICKHOUSE_ADDRESS",
+            "value": "event-store.event-store.svc.cluster.local:9000"
+          },
+          {
+            "name": "LEGION_READER_CLICKHOUSE_USER",
+            "value": "legion_connect"
+          },
+          {
+            "name": "LEGION_READER_CLICKHOUSE_PASSWORD",
+            "valueFrom": {
+              "secretKeyRef": {
+                "key": "clickhouse-password",
+                "name": "event-store-reader"
+              }
+            }
+          }
+        ],
+        "image": "example.invalid/connect@sha256:4444444444444444444444444444444444444444444444444444444444444444",
+        "livenessProbe": {
+          "failureThreshold": 6,
+          "httpGet": {
+            "path": "/ping",
+            "port": 4195
+          },
+          "periodSeconds": 10,
+          "timeoutSeconds": 5
+        },
+        "name": "reader",
+        "ports": [
+          {
+            "containerPort": 4195,
+            "name": "http"
+          }
+        ],
+        "readinessProbe": {
+          "failureThreshold": 3,
+          "httpGet": {
+            "path": "/ping",
+            "port": 4195
+          },
+          "periodSeconds": 10,
+          "timeoutSeconds": 5
+        },
+        "resources": {
+          "limits": {
+            "cpu": "250m",
+            "memory": "512Mi"
+          },
+          "requests": {
+            "cpu": "250m",
+            "memory": "512Mi"
+          }
+        },
+        "securityContext": {
+          "allowPrivilegeEscalation": false,
+          "capabilities": {
+            "drop": [
+              "ALL"
+            ]
+          }
+        },
+        "volumeMounts": [
+          {
+            "mountPath": "/etc/legion/reader",
+            "name": "config",
+            "readOnly": true
+          },
+          {
+            "mountPath": "/var/run/secrets/envoy",
+            "name": "nats-seed",
+            "readOnly": true
+          }
+        ]
+      }
+    ],
+    "enableServiceLinks": false,
+    "securityContext": {
+      "fsGroup": 10001,
+      "runAsGroup": 10001,
+      "runAsNonRoot": true,
+      "runAsUser": 10001,
+      "seccompProfile": {
+        "type": "RuntimeDefault"
+      }
+    },
+    "terminationGracePeriodSeconds": 40,
+    "volumes": [
+      {
+        "configMap": {
+          "name": "event-store-reader"
+        },
+        "name": "config"
+      },
+      {
+        "name": "nats-seed",
+        "secret": {
+          "defaultMode": 288,
+          "items": [
+            {
+              "key": "seed",
+              "path": "nats-seed"
+            }
+          ],
+          "secretName": "event-store-reader-seed"
+        }
+      }
+    ]
+  }
+}
