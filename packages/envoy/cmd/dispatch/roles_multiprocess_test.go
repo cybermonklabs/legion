@@ -568,7 +568,11 @@ func TestEachRoleServesOnlyItsRoutes(t *testing.T) {
 				if path == "/api/github/rest/" {
 					path += "user"
 				}
+				began := time.Now()
 				answer := roleRouteRequest(t, p, route.Method, path, "{", session)
+				if took := time.Since(began); took > time.Second {
+					t.Logf("SLOW %s %s %s took %s: %s", set, route.Method, path, took, answer)
+				}
 				if hasAPI {
 					wantedLogs = append(wantedLogs, fmt.Sprintf(" method=%s route=%s path=%s ", route.Method, route.Path, path))
 				} else if answer.status != http.StatusNotFound || string(answer.body) != "404 page not found\n" {
