@@ -123,8 +123,12 @@ func writeCopy(t *testing.T) copyFiles {
 	point := func(gauge string, minute int, pod string, value float64) any {
 		return gaugeRow{Gauge: gauge, Time: at(time.Duration(minute)*time.Minute + 15*time.Second), Value: value, Namespace: "ns", Pod: pod}
 	}
-	sessions := func(minute int, pod string, value float64) any { return point("envoy_active_sessions", minute, pod, value) }
-	interests := func(minute int, pod string, value float64) any { return point("envoy_active_interests", minute, pod, value) }
+	sessions := func(minute int, pod string, value float64) any {
+		return point("envoy_active_sessions", minute, pod, value)
+	}
+	interests := func(minute int, pod string, value float64) any {
+		return point("envoy_active_interests", minute, pod, value)
+	}
 	writeLines(t, filepath.Join(files.gauge, "gauge-envoy_active_sessions-2026-12-23T00-00-00Z.jsonl"),
 		sessions(0, pod1, 5), sessions(0, pod2, 6), sessions(1, pod1, 7), sessions(2, pod1, 2), sessions(2, pod2, 3),
 		sessions(3, pod1, 6), sessions(4, pod1, 6), sessions(5, pod1, 6), sessions(5, pod3, 1), sessions(6, pod1, 6),

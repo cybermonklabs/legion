@@ -18,8 +18,9 @@ window_bounds AS (
 ),
 
 lines AS (
-    SELECT timestamp AS ts, session_id
-    FROM read_json(getvariable('lines'), format = 'newline_delimited', columns = {timestamp: 'TIMESTAMPTZ', session_id: 'VARCHAR', epoch: 'BIGINT'})
+    SELECT timestamp AS ts
+    FROM read_json(getvariable('lines'), format = 'newline_delimited', columns = {timestamp: 'TIMESTAMPTZ', session_id: 'VARCHAR', kind: 'VARCHAR'})
+    WHERE kind = 'subscribe'
 )
 
 SELECT

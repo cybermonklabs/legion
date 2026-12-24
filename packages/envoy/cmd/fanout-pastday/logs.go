@@ -81,9 +81,9 @@ type logCopy struct {
 	// pagePace is the least time one entries.list page may take: a call that read n entries made
 	// n/1000+1 pages, and is held to that many paces, so the read keeps under Logging's 60 calls a
 	// minute for a project.
-	pagePace time.Duration
-	dryRun         bool
-	countHour      time.Time
+	pagePace  time.Duration
+	dryRun    bool
+	countHour time.Time
 }
 
 func runLogs(ctx context.Context, args []string, stderr io.Writer) int {
