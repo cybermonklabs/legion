@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
@@ -111,7 +113,7 @@ func (s *Postgres) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx,
 	}
 	writtenHigh := issue.StartsNow()
 	raiseGatewaySeq := before.existed && before.high != writtenHigh
-	args = append(args, raiseGatewaySeq)
+	args = append(args, raiseGatewaySeq, issue.Engine.RunEpoch, issue.Engine.Mode, issue.Engine.ModeEpoch)
 	var due time.Time
 	after, err := scanObservedIssue(tx.QueryRow(ctx, string(putIssueSQL), args...), &due)
 	if err != nil {
@@ -181,6 +183,20 @@ func (s *Postgres) MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at
 	}
 	noteRowsWritten(ctx, tag)
 	return nil
+}
+
+func (s *Postgres) PutIssueEngine(ctx context.Context, tx pgx.Tx, key string, state dispatch.EngineState) (bool, error) {
+	if !state.Known() {
+		return false, nil
+	}
+	tag, err := tx.Exec(ctx, `update issues set run_epoch = $2, mode = $3, mode_epoch = $4
+		where key = $1 and ((run_epoch, mode_epoch) < ($2, $4) or (run_epoch, mode_epoch) = ($2, $4) and mode <> $3)`,
+		key, state.RunEpoch, state.Mode, state.ModeEpoch)
+	if err != nil {
+		return false, fmt.Errorf("record the run epoch, mode and mode epoch of %s: %w", key, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return tag.RowsAffected() == 1, nil
 }
 
 func (s *Postgres) MarkHoldBegan(ctx context.Context, tx pgx.Tx, key string, at time.Time) error {

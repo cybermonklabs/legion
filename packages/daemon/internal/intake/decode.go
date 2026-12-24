@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/cicase"
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -456,6 +457,7 @@ var dispatchFactTypes = slices.Concat(issueEventTypes, []string{
 	"issue.claimed", "issue.released",
 	"check.state_changed",
 	"result.recorded", "result.retracted", "issue.pull_request_attribution_changed", "deploy.recorded",
+	engineevent.EventWorkSessionRequested, engineevent.EventWorkObligationOpened, engineevent.EventPullRequestFinalized,
 })
 
 func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
@@ -481,6 +483,9 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			Claim            json.RawMessage            `json:"claim"`
 			ExternalLinks    json.RawMessage            `json:"external_links"`
 			WriteID          string                     `json:"write_id"`
+			RunEpoch         *int64                     `json:"run_epoch"`
+			Mode             *string                    `json:"mode"`
+			ModeEpoch        *int64                     `json:"mode_epoch"`
 		}
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
 			return nil, fmt.Errorf("decode Dispatch issue payload: %w", err)
@@ -519,7 +524,8 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
 			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),
 			ResolvedRepoMissing: missing, Blockers: issue.BlockedBy, ClaimedBy: claimedBy, ClaimKnown: claimKnown, Links: links, LinksKnown: linksKnown,
-			WriteID: issue.WriteID, WriteSeq: writeSeq, StatusChanged: statusChanged(event.Type, issue.Changed)}, nil
+			WriteID: issue.WriteID, WriteSeq: writeSeq, StatusChanged: statusChanged(event.Type, issue.Changed),
+			Engine: dispatch.EngineStateOf(issue.RunEpoch, issue.Mode, issue.ModeEpoch)}, nil
 	}
 	switch event.Type {
 	case "artifact.approved", "artifact.changes_requested":
@@ -727,6 +733,29 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		return DispatchResultChanged{Key: event.IssueKey, Seq: event.Seq}, nil
 	case "deploy.recorded":
 		return DispatchResultChanged{Key: event.IssueKey, Seq: event.Seq}, nil
+	case engineevent.EventWorkSessionRequested:
+		var request engineevent.WorkSessionRequestedPayload
+		if err := json.Unmarshal(event.Payload, &request); err != nil {
+			return nil, fmt.Errorf("decode Dispatch %s payload: %w", event.Type, err)
+		}
+		if request.RequestID == "" || request.RuntimeHandle == "" || request.Role == "" || request.RunEpoch < 1 || request.ModeEpoch < 1 {
+			return nil, fmt.Errorf("Dispatch %s payload names no request, runtime handle, role, run epoch or mode epoch", event.Type)
+		}
+		return SessionRequested{Issue: event.IssueKey, Seq: event.Seq, Request: request}, nil
+	case engineevent.EventWorkObligationOpened:
+		var opened engineevent.WorkObligationOpenedPayload
+		if err := json.Unmarshal(event.Payload, &opened); err != nil {
+			return nil, fmt.Errorf("decode Dispatch %s payload: %w", event.Type, err)
+		}
+		return EngineNews{Issue: event.IssueKey, Seq: event.Seq, Type: event.Type, ID: opened.ObligationID,
+			Engine: dispatch.EngineState{RunEpoch: opened.RunEpoch, Mode: opened.Mode, ModeEpoch: opened.ModeEpoch}}, nil
+	case engineevent.EventPullRequestFinalized:
+		var finalized engineevent.PullRequestFinalizedPayload
+		if err := json.Unmarshal(event.Payload, &finalized); err != nil {
+			return nil, fmt.Errorf("decode Dispatch %s payload: %w", event.Type, err)
+		}
+		return EngineNews{Issue: event.IssueKey, Seq: event.Seq, Type: event.Type, ID: finalized.Repo + "#" + strconv.FormatInt(finalized.Number, 10),
+			Engine: dispatch.EngineState{RunEpoch: finalized.RunEpoch, Mode: finalized.Mode, ModeEpoch: finalized.ModeEpoch}}, nil
 	default:
 		return nil, nil
 	}

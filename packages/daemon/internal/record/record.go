@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -70,7 +71,10 @@ type Issue struct {
 	ObservedStepRole      claim.Role
 	ClaimLeft             *ClaimLeft
 	MergeReadWaits        bool
+	Engine                dispatch.EngineState
 }
+
+func (i Issue) A2() bool { return i.Engine.A2() }
 
 type IssueState string
 

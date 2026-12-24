@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -205,6 +206,47 @@ type Claim struct {
 	ActivityBackgroundSince      time.Time
 	ActivityKinds                []string
 	ActivityNextReminderAt       time.Time
+	Request                      SessionRequest
+}
+
+type SessionRequest struct {
+	ID        string
+	RunEpoch  int64
+	ModeEpoch int64
+}
+
+func (r SessionRequest) Named() bool { return r.ID != "" }
+
+const (
+	AttemptWanted   = "wanted"
+	AttemptStarting = "starting"
+	AttemptRunning  = "running"
+	AttemptFailed   = "failed"
+)
+
+func AttemptState(state ClaimState) string {
+	switch {
+	case state == StateFailed:
+		return AttemptFailed
+	case SaidReady(state):
+		return AttemptRunning
+	case state == StateQueued:
+		return AttemptWanted
+	case IsStarting(state):
+		return AttemptStarting
+	}
+	return ""
+}
+
+func AttemptKey(token claim.Token, generation uint64) string {
+	return string(token) + ":" + strconv.FormatUint(generation, 10)
+}
+
+func (c Claim) Attempt() string {
+	if !c.Request.Named() || c.Generation == 0 || c.State == StateQueued {
+		return ""
+	}
+	return AttemptKey(c.Token, c.Generation)
 }
 
 type EntryHandshake struct {

@@ -523,6 +523,7 @@ func (k Known) Validate() error {
 }
 
 type SpawnSpec struct {
+	Session           SessionStart
 	Claim             claim.Token
 	Project           string
 	Tree              string

@@ -32,6 +32,14 @@ func roleHolder(state supervise.ClaimState, by supervise.SuspendSource, session 
 	return session
 }
 
+func holderOf(request supervise.SessionRequest, state supervise.ClaimState, by supervise.SuspendSource, session string) string {
+	held := roleHolder(state, by, session)
+	if !request.Named() || held == "" {
+		return held
+	}
+	return held + "\x00" + supervise.AttemptState(state)
+}
+
 func EnqueueRoleHolders(ctx context.Context, tx pgx.Tx, project, issue string, nextAt time.Time) (bool, error) {
 	if !claim.KeyOfProject(project, issue) {
 		return false, nil

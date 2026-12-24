@@ -16,6 +16,11 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if err != nil {
 		return intake.Result{}, err
 	}
+	if issue != nil {
+		if _, err := e.store.PutIssueEngine(ctx, tx, fact.Key, fact.Engine); err != nil {
+			return intake.Result{}, err
+		}
+	}
 	if err := e.retireSupersededSetBacks(ctx, tx, fact); err != nil {
 		return intake.Result{}, err
 	}

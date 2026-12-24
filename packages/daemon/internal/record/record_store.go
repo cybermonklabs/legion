@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -54,6 +55,8 @@ type Store interface {
 	ClearSlotOwed(ctx context.Context, tx pgx.Tx, issue string) error
 
 	MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at time.Time) error
+
+	PutIssueEngine(ctx context.Context, tx pgx.Tx, key string, state dispatch.EngineState) (bool, error)
 
 	MarkHoldBegan(ctx context.Context, tx pgx.Tx, key string, at time.Time) error
 

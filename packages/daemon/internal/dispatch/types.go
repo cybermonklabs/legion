@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/httpoutage"
 )
 
@@ -51,6 +52,7 @@ type Client interface {
 	PutGatedSteps(ctx context.Context, project string, steps []string) error
 	PutDesignGates(ctx context.Context, key string, gates []DesignGateDocument, open *bool) error
 	PutRoleHolders(ctx context.Context, key string, holders []RoleHolder) error
+	RuntimeHandle(ctx context.Context, handle string) (engineevent.EngineRuntimeHandle, error)
 	PutStep(ctx context.Context, key, id string, write StepWrite) error
 	PutStepRating(ctx context.Context, key, id string, write StepWrite, rating PlanRating) error
 	PutStepExperiment(ctx context.Context, key, id string, write StepWrite, experiment StepExperiment) error
@@ -73,6 +75,9 @@ type RoleHolder struct {
 	Session   string `json:"session"`
 	Claim     string `json:"claim,omitempty"`
 	WorksStep bool   `json:"works_step,omitempty"`
+	RequestID string `json:"request_id,omitempty"`
+	Attempt   string `json:"attempt,omitempty"`
+	State     string `json:"state,omitempty"`
 }
 
 type StepWrite struct {
@@ -201,6 +206,29 @@ type IssueSummary struct {
 	BlockedBy         []string
 	ClaimedBy         string
 	ClaimUnread       bool
+	Engine            EngineState
+}
+
+type EngineState struct {
+	RunEpoch  int64
+	Mode      string
+	ModeEpoch int64
+}
+
+const (
+	ModeA1 = "a1"
+	ModeA2 = "a2"
+)
+
+func (s EngineState) Known() bool { return s.Mode != "" }
+
+func (s EngineState) A2() bool { return s.Mode == ModeA2 }
+
+func EngineStateOf(runEpoch *int64, mode *string, modeEpoch *int64) EngineState {
+	if runEpoch == nil || mode == nil || modeEpoch == nil || *runEpoch < 1 || *modeEpoch < 1 || (*mode != ModeA1 && *mode != ModeA2) {
+		return EngineState{}
+	}
+	return EngineState{RunEpoch: *runEpoch, Mode: *mode, ModeEpoch: *modeEpoch}
 }
 
 func (s IssueSummary) Issue() Issue {
@@ -209,7 +237,8 @@ func (s IssueSummary) Issue() Issue {
 		claim = &Claim{Kind: kind, ID: id}
 	}
 	return Issue{Key: s.Key, CreatedAt: s.CreatedAt, Title: s.Title, Status: s.Status, Parent: s.Parent, Rank: s.Rank, Priority: s.Priority, Resolved: s.Resolved, Labels: s.Labels, HandedOver: s.HandedOver,
-		PrimaryArtifactID: s.PrimaryArtifactID, LastSeq: s.LastSeq, RankRevision: s.RankRevision, ResolvedRepo: s.ResolvedRepo, BlockedBy: s.BlockedBy, Claim: claim, ClaimUnread: s.ClaimUnread}
+		PrimaryArtifactID: s.PrimaryArtifactID, LastSeq: s.LastSeq, RankRevision: s.RankRevision, ResolvedRepo: s.ResolvedRepo, BlockedBy: s.BlockedBy, Claim: claim, ClaimUnread: s.ClaimUnread,
+		Engine: s.Engine}
 }
 
 type Issue struct {
@@ -234,6 +263,7 @@ type Issue struct {
 	ClaimUnread            bool
 	Links                  []IssueLink
 	LinksKnown             bool
+	Engine                 EngineState
 }
 
 type IssueChild struct {

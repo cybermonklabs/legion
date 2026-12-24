@@ -1017,6 +1017,7 @@ func (a *Admission) putNewRoot(ctx context.Context, tx pgx.Tx, observation intak
 		Repo:            resolution.Repo,
 		DefaultBranch:   resolution.DefaultBranch,
 		GitHubRepo:      resolution.GitHubRepo,
+		Engine:          observation.Engine,
 	}
 	if issue.Ancestry, err = a.engine.Ancestry(ctx, tx, issue, observation.Ancestry); err != nil {
 		return fmt.Errorf("read whether %s ran as a tree of its own: %w", observation.Key, err)
@@ -1120,6 +1121,9 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 			return nil
 		}
 		return a.putNewRoot(ctx, tx, summary, false)
+	}
+	if _, err := a.store.PutIssueEngine(ctx, tx, summary.Key, summary.Engine); err != nil {
+		return err
 	}
 	if stored.Outdates(record.ReadSeq, summary.Seq) {
 		return nil

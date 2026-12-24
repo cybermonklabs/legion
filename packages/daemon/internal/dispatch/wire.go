@@ -25,6 +25,9 @@ type issueSummaryResponse struct {
 	BlockedBy         []string          `json:"blocked_by"`
 	Claim             *claimResponse    `json:"claim"`
 	PrimaryArtifactID string            `json:"primary_artifact_id"`
+	RunEpoch          *int64            `json:"run_epoch"`
+	Mode              *string           `json:"mode"`
+	ModeEpoch         *int64            `json:"mode_epoch"`
 }
 
 func (r issueSummaryResponse) summary() IssueSummary {
@@ -46,6 +49,7 @@ func (r issueSummaryResponse) summary() IssueSummary {
 		BlockedBy:         r.BlockedBy,
 		ClaimedBy:         r.Claim.holder(),
 		ClaimUnread:       r.Claim.unread(),
+		Engine:            EngineStateOf(r.RunEpoch, r.Mode, r.ModeEpoch),
 	}
 }
 
@@ -69,6 +73,9 @@ type issueResponse struct {
 	BlockedBy              []string          `json:"blocked_by"`
 	Claim                  *claimResponse    `json:"claim"`
 	ExternalLinks          []IssueLink       `json:"external_links"`
+	RunEpoch               *int64            `json:"run_epoch"`
+	Mode                   *string           `json:"mode"`
+	ModeEpoch              *int64            `json:"mode_epoch"`
 }
 
 func (r issueResponse) issue() Issue {
@@ -94,6 +101,7 @@ func (r issueResponse) issue() Issue {
 		ClaimUnread:            r.Claim.unread(),
 		Links:                  r.ExternalLinks,
 		LinksKnown:             r.ExternalLinks != nil,
+		Engine:                 EngineStateOf(r.RunEpoch, r.Mode, r.ModeEpoch),
 	}
 }
 

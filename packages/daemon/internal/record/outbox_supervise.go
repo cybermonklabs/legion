@@ -62,6 +62,14 @@ type SuperviseRequest struct {
 	ExitWake             bool           `json:"exitWake,omitempty"`
 	AfterSignOff         bool           `json:"afterSignOff,omitempty"`
 	FirstMessage         bool           `json:"firstMessage,omitempty"`
+	Request              *SessionStart  `json:"request,omitempty"`
+}
+
+type SessionStart struct {
+	ID            string `json:"id"`
+	RuntimeHandle string `json:"runtimeHandle"`
+	RunEpoch      int64  `json:"runEpoch"`
+	ModeEpoch     int64  `json:"modeEpoch"`
 }
 
 func (r SuperviseRequest) validateObligation() error {

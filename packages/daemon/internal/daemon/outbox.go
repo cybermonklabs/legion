@@ -1674,7 +1674,8 @@ func (r *outbox) publishRoleHolders(ctx context.Context, payload record.RoleHold
 	}
 	holders := make([]dispatch.RoleHolder, len(held))
 	for i, holder := range held {
-		holders[i] = dispatch.RoleHolder{Role: string(holder.Role), Session: holder.Session, Claim: string(holder.Claim), WorksStep: holder.WorksStep}
+		holders[i] = dispatch.RoleHolder{Role: string(holder.Role), Session: holder.Session, Claim: string(holder.Claim), WorksStep: holder.WorksStep,
+			RequestID: holder.RequestID, Attempt: holder.Attempt, State: holder.State}
 	}
 	if err := r.dispatch.PutRoleHolders(ctx, payload.Issue, holders); err != nil {
 		return fmt.Errorf("publish the role holders of %s: %w", payload.Issue, err)
@@ -2823,6 +2824,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	issue, err := r.issue(ctx, row.Issue)
 	if err != nil {
 		return err
+	}
+	if payload.Op == "start" && payload.Request != nil {
+		return r.startRequested(ctx, row, issue, payload)
 	}
 	var check *record.ProductionCheck
 	var whyLookEnded string

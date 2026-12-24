@@ -333,14 +333,20 @@ type RoleHolder struct {
 	Session   string
 	Claim     claim.Token
 	WorksStep bool
+	RequestID string
+	Attempt   string
+	State     string
 }
 
 func (s *Postgres) RoleHolders(ctx context.Context, tx pgx.Tx, issue string) ([]RoleHolder, error) {
 	type candidate struct {
 		token, project, file string
+		state                supervise.ClaimState
+		generation           int64
 		holder               RoleHolder
 	}
-	rows, err := tx.Query(ctx, `select c.token, c.project, c.role, c.session, c.session_file from claims c
+	rows, err := tx.Query(ctx, `select c.token, c.project, c.role, c.session, c.session_file, c.state, c.generation,
+			coalesce(c.request_id::text, '') from claims c
 		where c.issue = $1 and c.session <> ''
 			and (c.state, c.suspended_by) in (select * from unnest($2::text[], $3::text[]))
 		order by c.role`, issue, roleHoldingStates, roleHoldingSources)
@@ -349,7 +355,7 @@ func (s *Postgres) RoleHolders(ctx context.Context, tx pgx.Tx, issue string) ([]
 	}
 	candidates, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (candidate, error) {
 		var c candidate
-		err := row.Scan(&c.token, &c.project, &c.holder.Role, &c.holder.Session, &c.file)
+		err := row.Scan(&c.token, &c.project, &c.holder.Role, &c.holder.Session, &c.file, &c.state, &c.generation, &c.holder.RequestID)
 		return c, err
 	})
 	if err != nil {
@@ -404,6 +410,11 @@ func (s *Postgres) RoleHolders(ctx context.Context, tx pgx.Tx, issue string) ([]
 		}
 		c.holder.Claim = claim.Token(c.token)
 		c.holder.WorksStep = ClaimWorksStep(runs, issue, c.project, c.holder.Role, c.holder.Claim)
+		if state := supervise.AttemptState(c.state); c.holder.RequestID != "" && c.generation > 0 && state != "" {
+			c.holder.Attempt, c.holder.State = supervise.AttemptKey(c.holder.Claim, uint64(c.generation)), state
+		} else {
+			c.holder.RequestID = ""
+		}
 		holders = append(holders, c.holder)
 	}
 	return holders, nil

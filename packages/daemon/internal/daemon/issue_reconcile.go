@@ -118,7 +118,8 @@ func issueStale(recorded record.Issue, summary dispatch.IssueSummary) bool {
 		return false
 	}
 	return summary.Status != recorded.DispatchStatus || summary.HandedOver != recorded.HandedOver ||
-		storetext.Text(intake.ParentKey(summary.Parent)) != intake.ParentKey(recorded.Parent) || recorded.Status != recorded.DispatchStatus
+		storetext.Text(intake.ParentKey(summary.Parent)) != intake.ParentKey(recorded.Parent) || recorded.Status != recorded.DispatchStatus ||
+		summary.Engine.Known() && summary.Engine != recorded.Engine
 }
 
 type issueChange struct {
@@ -142,14 +143,21 @@ func issueChanges(before, after *record.Issue) []issueChange {
 	if was, now := intake.ParentKey(before.Parent), intake.ParentKey(after.Parent); was != now {
 		changed = append(changed, issueChange{field: "parent", before: was, after: now})
 	}
+	if before.Engine != after.Engine {
+		changed = append(changed, issueChange{field: "engine", before: engineWords(before.Engine), after: engineWords(after.Engine)})
+	}
 	return changed
+}
+
+func engineWords(state dispatch.EngineState) string {
+	return fmt.Sprintf("run %d, %s at mode epoch %d", state.RunEpoch, state.Mode, state.ModeEpoch)
 }
 
 func summaryOf(issue dispatch.Issue) dispatch.IssueSummary {
 	return dispatch.IssueSummary{Key: issue.Key, CreatedAt: issue.CreatedAt, Title: issue.Title, Status: issue.Status, Parent: issue.Parent, Rank: issue.Rank,
 		HandedOver: issue.HandedOver, Priority: issue.Priority, Resolved: issue.Resolved, Labels: issue.Labels,
 		PrimaryArtifactID: issue.PrimaryArtifactID, LastSeq: issue.LastSeq, RankRevision: issue.RankRevision, ResolvedRepo: issue.ResolvedRepo,
-		BlockedBy: issue.BlockedBy, ClaimedBy: issue.Claim.Holder(), ClaimUnread: issue.ClaimUnread}
+		BlockedBy: issue.BlockedBy, ClaimedBy: issue.Claim.Holder(), ClaimUnread: issue.ClaimUnread, Engine: issue.Engine}
 }
 
 func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, keys []string) issueReconcileOwed {
