@@ -32,6 +32,7 @@ import { type CodexAgentStream, startCodexAgentStream } from "../src/codex/codex
 import { createCodexDelivery } from "../src/codex/codex-delivery"
 import { codexInboxDirectory, inboxDeliveries } from "../src/codex/codex-inbox"
 import { dispatchMessageId, withoutDispatchMarker } from "../src/codex/codex-message-id"
+import { processStarted } from "../src/codex/codex-process-reads"
 import { CODEX_ENVOY_USER_AGENT, codexDispatchClient } from "../src/codex/codex-server"
 import {
   type CodexTranscriptEvent,
@@ -40,7 +41,7 @@ import {
 } from "../src/codex/codex-transcript"
 import { createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import { type ChannelDeliveryPath, createChannelDelivery } from "../src/envoy-channel-server"
-import { processStarted, SessionIdentity } from "../src/session-identity"
+import { SessionIdentity } from "../src/session-identity"
 import type { UserTurnRouter } from "../src/user-turn-router"
 import {
   readUserTurnState,

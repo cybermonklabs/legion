@@ -3,9 +3,9 @@ import { createHash } from "node:crypto"
 import { chmodSync, mkdirSync, readdirSync, readFileSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
 import { z } from "zod"
-import { processStarted } from "../session-identity"
 import type { NativeConfigLayer, NativeHook } from "./codex-cli"
 import { messageIdsOf } from "./codex-message-id"
+import { processStarted } from "./codex-process-reads"
 import {
   codexArguments,
   codexExecutable,

@@ -51,10 +51,10 @@ import {
   hookMessageIds,
   messageIdsOf,
 } from "../src/codex/codex-message-id"
+import { processStarted } from "../src/codex/codex-process-reads"
 import * as codexSession from "../src/codex/codex-session-record"
 import { createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import * as sessionIdentity from "../src/session-identity"
-import { processStarted } from "../src/session-identity"
 import { readUserTurnState, userTurnState, userTurnStateFile } from "../src/user-turn-state"
 import { settled, waitFor } from "./channel-session-harness"
 import { codexHostExecutable } from "./codex-server-process"

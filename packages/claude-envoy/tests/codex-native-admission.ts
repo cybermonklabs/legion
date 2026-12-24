@@ -27,6 +27,7 @@ import {
 } from "../src/codex/codex-admission"
 import { listNativeHooks, queueMessage, readNativeConfigLayers } from "../src/codex/codex-cli"
 import { dispatchPrompt } from "../src/codex/codex-message-id"
+import { processStarted } from "../src/codex/codex-process-reads"
 import {
   codexArguments,
   codexSessionRecordFile,
@@ -34,7 +35,6 @@ import {
   resumedSessionRecord,
 } from "../src/codex/codex-session-record"
 import { CODEX_ADMISSION_REFUSAL, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
-import { processStarted } from "../src/session-identity"
 import { readUserTurnState, userTurnState, userTurnStateFile } from "../src/user-turn-state"
 import { admissionDecisions, completedTurns, userCopies } from "./codex-rollout-rows"
 

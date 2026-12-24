@@ -35,7 +35,7 @@ func newClaudeBridgeCommand(stdout, stderr io.Writer) *cobra.Command {
 func runClaudeBridge(ctx context.Context, cmd *cobra.Command, args []string, stdout, stderr io.Writer) int {
 	defer podLogs(stderr)()
 	if err := becomeNotDumpable(os.Getenv); err != nil {
-		printRefusal(stderr, "legion claude-bridge", err)
+		redact.PrintRefusal(stderr, "legion claude-bridge", err)
 		return 1
 	}
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGHUP)
@@ -51,7 +51,7 @@ func runClaudeBridge(ctx context.Context, cmd *cobra.Command, args []string, std
 		return 2
 	}
 	if err := keepJournalInSessionTable(&cfg); err != nil {
-		printRefusal(stderr, "legion claude-bridge", err)
+		redact.PrintRefusal(stderr, "legion claude-bridge", err)
 		return 1
 	}
 	frames, release, err := ownDescriptor(stdout)
