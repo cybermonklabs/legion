@@ -45,7 +45,15 @@ function missingWords(tree: DocumentJSON, wanted: readonly string[]): string[] {
 }
 
 export async function runStackControl(
-  { browser, testInfo }: { readonly browser: Browser; readonly testInfo: TestInfo },
+  {
+    browser,
+    sourceCommit,
+    testInfo,
+  }: {
+    readonly browser: Browser;
+    readonly sourceCommit: string;
+    readonly testInfo: TestInfo;
+  },
   control: RealStackControl,
   processes: 1 | 2
 ): Promise<void> {
@@ -60,6 +68,7 @@ export async function runStackControl(
   let apiAnswered = false;
   let apiFailure: string | undefined;
   const observations: Record<string, unknown> = {
+    commits: { source: sourceCommit },
     control: control.id,
     processes,
     seed: control.seed,
@@ -89,7 +98,10 @@ export async function runStackControl(
           probes.every(
             (probe) => probe.synced() || probe.failure() !== undefined || probe.closes.length > 0
           ),
-        { message: "every raw observer authenticated and synchronized", timeout: within() }
+        {
+          message: "every raw observer authenticated and synchronized",
+          timeout: within(),
+        }
       )
       .toBe(true);
     for (const probe of probes) {
@@ -133,7 +145,10 @@ export async function runStackControl(
           previous = state;
           return same;
         },
-        { message: "the opened seed stopped changing in storage", timeout: within() }
+        {
+          message: "the opened seed stopped changing in storage",
+          timeout: within(),
+        }
       )
       .toBe(true);
     const seed = await readStored(artifactId);
@@ -194,7 +209,10 @@ export async function runStackControl(
         apiAnswered,
         appendsWaiting: await roomAppendsWaiting(artifactId),
         received,
-        rooms: probes.map((probe) => ({ process: probe.process, tree: probe.tree() })),
+        rooms: probes.map((probe) => ({
+          process: probe.process,
+          tree: probe.tree(),
+        })),
         stored: storedForRecord(locked),
         storedAtSeed,
       };
@@ -231,7 +249,10 @@ export async function runStackControl(
           stored.doc.destroy();
           return missing;
         },
-        { message: "every editor word and API word reached storage", timeout: within() }
+        {
+          message: "every editor word and API word reached storage",
+          timeout: within(),
+        }
       )
       .toEqual([]);
     for (const target of targets) {
@@ -281,7 +302,10 @@ export async function runStackControl(
         errors.push(error instanceof Error ? error.message : String(error));
         return null;
       });
-      (observations.readers as unknown[]).push({ process: reader.process, tree });
+      (observations.readers as unknown[]).push({
+        process: reader.process,
+        tree,
+      });
     }
     observations.errors = errors;
     observations.endedAt = Date.now();

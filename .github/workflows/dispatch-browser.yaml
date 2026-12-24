@@ -325,16 +325,17 @@ jobs:
         timeout-minutes: 21 # 1,079 s x 1.15, up to the next whole minute.
         run: >-
           bazel test --config=ci --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
+          --test_env=DISPATCH_E2E_WITNESS_SOURCE_COMMIT="$GITHUB_SHA"
           --test_env=LC_ALL --test_env=LANG //packages/dispatch:e2e_multiprocess_witness
-      - name: Find the target's test outputs
+      - name: Find the witness phase outputs
         id: outputs
         if: failure()
-        run: echo "dir=$(bazel info --config=ci bazel-testlogs)/packages/dispatch/e2e_multiprocess_witness/test.outputs" >> "$GITHUB_OUTPUT"
+        run: echo "dir=$(bazel info --config=ci bazel-testlogs)/packages/dispatch" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: failure()
         with:
           name: ${{ inputs.job }}-multiprocess-witness-test-results-${{ github.run_attempt }}
-          path: ${{ steps.outputs.outputs.dir }}
+          path: ${{ steps.outputs.outputs.dir }}/e2e_multiprocess_witness_*/test.outputs
 
   embedder:
     runs-on: ubuntu-24.04

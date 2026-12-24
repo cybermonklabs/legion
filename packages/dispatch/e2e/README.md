@@ -926,12 +926,15 @@ Browser resource timing is not server time; a one-stack run writes the server's 
 
 ## The concurrent-edit witness
 
-`e2e/concurrent-witness.multiprocess.e2e.ts` runs two signed-in editors on separate Dispatch processes while a PostgreSQL document lock prevents their changes from reaching storage. Each process's room sees its own editor's change before release, as shown by its waiting append; neither observer receives it while it is unstored. Release the lock within the 10-second hold. Both edits and the held API write must then reach both rooms, storage and a fresh reader of each process.
+`e2e/concurrent-witness.multiprocess.e2e.ts` runs two signed-in editors on separate Dispatch processes while a PostgreSQL document lock holds their writes. The store-gate phase checks that a room append on each process is waiting, that neither raw observer has received an unstored edit, and that the API write has not answered. After release, both edits and the held API write must reach both rooms, storage, and a fresh reader on each process.
+
+The separate revision phase checks each process's reported dashboard entry against the declared web build, recording any commit each server reports separately from the source revision supplied to the test.
 
 From the repository root, run:
 
 ```bash
-bazel test --config=ci //packages/dispatch:e2e_multiprocess_witness
+bazel test --config=ci --test_env=DISPATCH_E2E_WITNESS_SOURCE_COMMIT="$(git rev-parse HEAD)" \
+  //packages/dispatch:e2e_multiprocess_witness
 ```
 
 ## The task-comment drawing rows

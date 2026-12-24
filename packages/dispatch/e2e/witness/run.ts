@@ -4,10 +4,6 @@
  *
  */
 
-import { execFile } from "node:child_process";
-import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
-
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import { Y } from "@legion/proof-editor/sync-wire";
 
@@ -34,6 +30,7 @@ import {
   type WitnessRecord,
   writeWitnessRecord,
 } from "./record";
+import { witnessSourceCommit } from "./revision";
 import { openRoomProbe, type RoomProbe } from "./room-probe";
 import { orderHow, type PreparedStep, type WitnessRun, writerLogins } from "./run-plan";
 import { note, remaining, type Settling, settle } from "./settle";
@@ -75,8 +72,6 @@ import {
   servingBuild,
 } from "./surfaces";
 
-const execFileAsync = promisify(execFile);
-
 export class WitnessError extends Error {
   constructor(readonly record: WitnessRecord) {
     super(
@@ -90,18 +85,6 @@ const witnessActor: Actor = { id: "e2e-witness", kind: "session" };
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-async function sourceCommit(): Promise<string | null> {
-  const named = process.env.DISPATCH_E2E_WITNESS_SOURCE_COMMIT;
-  if (named) return named;
-  try {
-    const repository = fileURLToPath(new URL("../../../../", import.meta.url));
-    const { stdout } = await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: repository });
-    return stdout.trim() || null;
-  } catch {
-    return null;
-  }
 }
 
 interface Driving extends Settling {
@@ -134,7 +117,11 @@ async function appended(
   updates: readonly Uint8Array[],
   wire: DocWire | undefined,
   who: string
-): Promise<{ readonly stored: boolean; readonly head: number; readonly closed?: unknown }> {
+): Promise<{
+  readonly stored: boolean;
+  readonly head: number;
+  readonly closed?: unknown;
+}> {
   let head = 0;
   let stored = false;
   await expect
@@ -292,7 +279,9 @@ async function bothLocal(driving: Driving): Promise<void> {
     throw new Error("the both-local schedule was not exercised: the store moved past the seed");
   }
   await gate.commit();
-  note(driving, "committed the lock holder's transaction", { gate: gate.events });
+  note(driving, "committed the lock holder's transaction", {
+    gate: gate.events,
+  });
   note(driving, "both appends", {
     A: await appended(driving, a, driving.pages.get("A")?.wire, "A"),
     B: await appended(driving, b, driving.pages.get("B")?.wire, "B"),
@@ -314,11 +303,17 @@ async function pageBeforeApi(driving: Driving): Promise<void> {
   const api = processOf(driving, "api");
   const prepared = stepOf(driving, "api");
   await armAppendPause(driving.artifactId, api);
-  note(driving, "armed the API process's after-first-append pause", { process: api });
+  note(driving, "armed the API process's after-first-append pause", {
+    process: api,
+  });
   let paused = true;
   try {
     const write = prepared
-      .run({ artifactId: driving.artifactId, issueKey: driving.issueKey, process: api })
+      .run({
+        artifactId: driving.artifactId,
+        issueKey: driving.issueKey,
+        process: api,
+      })
       .then(
         () => undefined,
         (error: unknown) => error
@@ -377,7 +372,9 @@ async function pageBeforeApi(driving: Driving): Promise<void> {
   } finally {
     if (paused) {
       const parked = await releaseAppendPause(driving.artifactId, api).catch(describe);
-      note(driving, "released the API process's pause after the order failed", { parked });
+      note(driving, "released the API process's pause after the order failed", {
+        parked,
+      });
     }
   }
 }
@@ -394,7 +391,13 @@ async function readPage(
     const tree = readable ? await pageTree(page.page) : null;
     return { access, admission, process: page.process, tree };
   } catch (error) {
-    return { access, admission, error: describe(error), process: page.process, tree: null };
+    return {
+      access,
+      admission,
+      error: describe(error),
+      process: page.process,
+      tree: null,
+    };
   }
 }
 
@@ -416,7 +419,12 @@ async function verdictNow(driving: Driving): Promise<VerdictRead> {
     const text = await readText(driving.artifactId, target);
     const counters = await roomCounters(driving.artifactId, target);
     const reader = await freshReader(driving, target);
-    processes[target] = { counters, reader: reader.admission, readerAccess: reader.access, text };
+    processes[target] = {
+      counters,
+      reader: reader.admission,
+      readerAccess: reader.access,
+      text,
+    };
   }
   const pages: VerdictRead["pages"] = {};
   for (const [writer, page] of driving.pages) pages[writer] = await pageAccess(page.page);
@@ -441,7 +449,11 @@ async function markdownSurface(
   refusal: string
 ): Promise<SurfaceRead> {
   if (markdown === undefined) return { name, process: target, refused: refusal };
-  return { name, process: target, tree: await markdownTree(markdown, remaining(driving, 60_000)) };
+  return {
+    name,
+    process: target,
+    tree: await markdownTree(markdown, remaining(driving, 60_000)),
+  };
 }
 
 async function prepare(driving: Driving): Promise<void> {
@@ -472,7 +484,11 @@ async function prepare(driving: Driving): Promise<void> {
     }
     builds[target] = { entry, webDist };
   }
-  record.topology = { builds, processes: run.topology.processes, writers: run.topology.writers };
+  record.topology = {
+    builds,
+    processes: run.topology.processes,
+    writers: run.topology.writers,
+  };
   for (const prepared of run.steps) {
     record.producer[prepared.step.writer] = {
       does: prepared.step.does,
@@ -482,18 +498,19 @@ async function prepare(driving: Driving): Promise<void> {
       ...(prepared.trials === undefined ? {} : { trials: prepared.trials }),
     };
   }
-  const source = await sourceCommit();
+  const source = witnessSourceCommit();
   const serving: WitnessRecord["commits"]["processes"] = {};
-  for (const target of driving.processes) serving[target] = await servingBuild(target);
+  for (const target of driving.processes) {
+    const { commit, dashboardEntry } = await servingBuild(target);
+    serving[target] = { commit, dashboardEntry };
+  }
   record.commits = {
     harness: process.env.DISPATCH_E2E_WITNESS_HARNESS_COMMIT || source,
     processes: serving,
     source,
   };
   if (source === null) {
-    record.errors.push(
-      "no source commit: set DISPATCH_E2E_WITNESS_SOURCE_COMMIT or run from a git checkout"
-    );
+    record.errors.push("DISPATCH_E2E_WITNESS_SOURCE_COMMIT must name the built source commit");
   }
 }
 
@@ -511,7 +528,10 @@ async function seedAndOpen(driving: Driving): Promise<void> {
   );
   driving.artifactId = issue.primary_artifact_id;
   driving.issueKey = issue.key;
-  note(driving, "seeded the fixture as an agent", { issue: issue.key, seed: run.case.seed });
+  note(driving, "seeded the fixture as an agent", {
+    issue: issue.key,
+    seed: run.case.seed,
+  });
 
   for (const target of driving.processes) {
     driving.probes.set(target, await openRoomProbe(browser, target, driving.artifactId, "alice"));
@@ -697,7 +717,11 @@ async function observe(driving: Driving): Promise<void> {
     surfaces.push(
       closed === undefined
         ? { name, process: target, tree: probe.tree() }
-        : { name, process: target, refused: `the room closed its observer: ${how}` }
+        : {
+            name,
+            process: target,
+            refused: `the room closed its observer: ${how}`,
+          }
     );
   }
   surfaces.push({ name: "stored", tree: final.tree });
@@ -756,7 +780,9 @@ async function drive(driving: Driving): Promise<void> {
       source,
       rules.map(({ rule }) => rule)
     );
-    note(driving, "read the cell schema without attempting any producer step", { rules });
+    note(driving, "read the cell schema without attempting any producer step", {
+      rules,
+    });
     return;
   }
   if (driving.seed === undefined) throw new Error("no seed was stored");

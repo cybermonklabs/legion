@@ -15,6 +15,7 @@ import {
   harnessProcessCount,
   pinnedTo,
   processPinCookie,
+  responseAttributionHeader,
 } from "../harness-processes";
 import { settledValue } from "../settled";
 import { type Browser, type BrowserContext, expect, type Page } from "../test";
@@ -160,7 +161,11 @@ export async function schemaRechecks(process: DispatchProcess): Promise<SchemaRe
       `process ${process} answered its schema re-check counts ${answer.status} ${JSON.stringify(answer.body)}`
     );
   }
-  return { closed: body.closed, live_window_ms: body.live_window_ms, passes: body.passes };
+  return {
+    closed: body.closed,
+    live_window_ms: body.live_window_ms,
+    passes: body.passes,
+  };
 }
 
 export interface TextRead {
@@ -201,11 +206,21 @@ export interface VersionRead {
   readonly markdown?: string;
 }
 
-async function agentGet(path: string, process: DispatchProcess): Promise<Answer> {
+async function agentGet(
+  path: string,
+  process: DispatchProcess
+): Promise<Answer & { readonly upstream: unknown }> {
   const response = await fetch(new URL(path, baseUrl), {
     headers: { Authorization: `Bearer ${e2eAgentToken}`, ...pinnedTo(process) },
   });
-  return { body: parsed(await response.text()), status: response.status };
+  const attribution = parsed(response.headers.get(responseAttributionHeader) ?? "") as {
+    process?: unknown;
+  } | null;
+  return {
+    body: parsed(await response.text()),
+    status: response.status,
+    upstream: attribution?.process,
+  };
 }
 
 export async function newestVersion(
@@ -226,9 +241,7 @@ export async function newestVersion(
   };
 }
 
-export async function servingBuild(
-  process: DispatchProcess
-): Promise<{ readonly commit: string | null; readonly dashboardEntry: string | null }> {
+export async function servingBuild(process: DispatchProcess) {
   const health = await agentGet("/healthz", process);
   const builds = await agentGet("/api/v1/dashboard/builds", process);
   const commit = (health.body as { commit?: unknown } | null)?.commit;
@@ -236,6 +249,10 @@ export async function servingBuild(
   return {
     commit: typeof commit === "string" ? commit : null,
     dashboardEntry: typeof serving === "string" ? serving : null,
+    dashboardStatus: builds.status,
+    dashboardUpstream: builds.upstream,
+    healthStatus: health.status,
+    healthUpstream: health.upstream,
   };
 }
 
@@ -265,7 +282,11 @@ function headlessReader(): HeadlessReader {
     errors += chunk;
   });
   createInterface({ input: child.stdout }).on("line", (line) => {
-    const answer = JSON.parse(line) as { id: number; tree?: DocumentJSON; error?: string };
+    const answer = JSON.parse(line) as {
+      id: number;
+      tree?: DocumentJSON;
+      error?: string;
+    };
     const owed = started.owed.get(answer.id);
     started.owed.delete(answer.id);
     if (answer.tree === undefined)
@@ -336,7 +357,13 @@ export async function openDocumentPage(
     const wire = await installDocWire(page, options.label);
     wire.expectNavigation();
     await page.goto(`/issues/${options.issueKey}/spec`);
-    return { context, label: options.label, page, process: options.process, wire };
+    return {
+      context,
+      label: options.label,
+      page,
+      process: options.process,
+      wire,
+    };
   } catch (error) {
     await context.close().catch(() => undefined);
     throw error;
@@ -347,7 +374,11 @@ export interface Admission {
   readonly connection: string | undefined;
   readonly scope?: string;
   readonly synced: boolean;
-  readonly closed?: { readonly code?: number; readonly reason?: string; readonly means?: string };
+  readonly closed?: {
+    readonly code?: number;
+    readonly reason?: string;
+    readonly means?: string;
+  };
 }
 
 export function admissionOf(wire: DocWire): Admission {
@@ -371,7 +402,13 @@ export function admissionOf(wire: DocWire): Admission {
     ...(scope === undefined ? {} : { scope }),
     ...(close === undefined
       ? {}
-      : { closed: { code: close.code, means: close.means, reason: close.reason } }),
+      : {
+          closed: {
+            code: close.code,
+            means: close.means,
+            reason: close.reason,
+          },
+        }),
   };
 }
 
