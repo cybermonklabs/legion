@@ -479,25 +479,25 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 		for i, at := range refine {
 			nodes[i] = reads[at].node
 		}
-		var before uint64
-		b.layer(nodes, func(n int, build func(i int)) {
-			if n == 0 {
-				return
+		b.layer(nodes)
+		// The tests of one layer run next to each other, so only the layers of the tests in flight
+		// are alive at once; each test's result stays at its own index.
+		order := slices.Clone(refine)
+		slices.SortStableFunc(order, func(x, y int) int {
+			lx, ly := b.testLayer[reads[x].node], b.testLayer[reads[y].node]
+			switch {
+			case lx == ly:
+				return 0
+			case lx == nil:
+				return -1
+			case ly == nil:
+				return 1
 			}
-			before = liveHeap()
-			parallel(n, r.activity("layering", unit, n), func() struct{} { return struct{}{} }, func(_, i int, _ struct{}) { build(i) })
+			return strings.Compare(lx.name, ly.name)
 		})
-		if len(b.layers) > 0 {
-			bodies := 0
-			for _, l := range b.layers {
-				bodies += len(l.state.order)
-			}
-			r.progress("binary %s: %s holding %s, for %d of its %s; live heap %s, %s before them", name, count(len(b.layers), "layer", "layers"),
-				count(bodies, "body", "bodies"), len(b.testLayer), count(len(refine), "per-test fixpoint", "per-test fixpoints"), bytesOf(liveHeap()), bytesOf(before))
-		}
-		activity := r.activity("refinement", unit, len(refine))
-		parallel(len(refine), activity, func() struct{} { return struct{}{} }, func(worker, i int, _ struct{}) {
-			t := &reads[refine[i]]
+		activity := r.activity("refinement", unit, len(order))
+		parallel(len(order), activity, func() struct{} { return struct{}{} }, func(worker, i int, _ struct{}) {
+			t := &reads[order[i]]
 			began := time.Now()
 			r.progress("per-test fixpoint start worker=%d binary=%s test=%s", worker, name, t.key.name)
 			found := b.testFixpoint(t.node)
@@ -505,6 +505,10 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 			t.groups = t.entry.evidence(t.info, found)
 			r.progress("per-test fixpoint end worker=%d binary=%s test=%s elapsed=%s", worker, name, t.key.name, seconds(time.Since(began)))
 		})
+		if len(b.layers) > 0 {
+			r.progress("binary %s: %s built holding %s, at most %d alive at once, for %d of its %s", name, count(len(b.layers), "layer", "layers"),
+				count(int(b.layered.Load()), "body", "bodies"), b.mostAlive.Load(), len(b.testLayer), count(len(refine), "per-test fixpoint", "per-test fixpoints"))
+		}
 		fixpoints = time.Since(started)
 	}
 	var entries []testEntry
@@ -538,16 +542,6 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 	}
 	return entries
 }
-
-// liveHeap is the heap the program's objects hold right after a collection.
-func liveHeap() uint64 {
-	runtime.GC()
-	var m runtime.MemStats
-	runtime.ReadMemStats(&m)
-	return m.HeapAlloc
-}
-
-func bytesOf(n uint64) string { return fmt.Sprintf("%.1f GiB", float64(n)/(1<<30)) }
 
 // parallel runs work on each of 0 to n-1 in up to GOMAXPROCS workers, each with its own scratch,
 // advances activity as each ends, and ends it; the first runner defect a worker meets stops no

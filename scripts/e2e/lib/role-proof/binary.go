@@ -45,6 +45,9 @@ type binary struct {
 	seedReads   map[*funcNode]baseRead
 	layers      []*layer
 	testLayer   map[*funcNode]*layer
+	layered     atomic.Int64
+	alive       atomic.Int64
+	mostAlive   atomic.Int64
 	reused      atomic.Int64
 	reread      atomic.Int64
 }
@@ -88,9 +91,13 @@ func (br baseRead) stands(s *state) bool {
 // all of the layer's, and the test's own state on the layer settles to the same fixpoint as on the
 // seed.
 type layer struct {
-	name  string
-	state *state
-	reads map[*funcNode]baseRead
+	name   string
+	helper *funcNode
+	built  sync.Once
+	state  *state
+	reads  map[*funcNode]baseRead
+	failed any
+	left   atomic.Int64
 }
 
 type bubbleSig struct {
@@ -226,8 +233,14 @@ func (b *binary) walk(test *funcNode, marks []bool) (reached, []*funcNode) {
 
 func (b *binary) testFixpoint(test *funcNode) reached {
 	base, memos := b.seed(), []map[*funcNode]baseRead{b.seedReads}
-	if l := b.testLayer[test]; l != nil {
+	l := b.testLayer[test]
+	if l != nil {
+		l.built.Do(func() { b.build(l) })
+		if l.failed != nil {
+			panic(l.failed)
+		}
 		base, memos = l.state, []map[*funcNode]baseRead{l.reads, b.seedReads}
+		defer b.release(l)
 	}
 	s := newState(b, base)
 	s.candidates = true
@@ -274,9 +287,9 @@ func (b *binary) readsOn(base *state, bodies []*funcNode) map[*funcNode]baseRead
 // layer gives each of tests the layer of one function it calls in its own body that another of
 // tests calls too: of those, the one whose closure in the binary's call graph, past the seed's
 // bodies, holds the most bodies, ties broken by its name. Only a function that two or more tests
-// take gets a layer, so no layer is built that one test alone would read. each runs its function on
-// 0 to n-1, at once where it may; the layers are built through it.
-func (b *binary) layer(tests []*funcNode, each func(n int, build func(i int))) {
+// take gets a layer, so no layer is built that one test alone would read. A layer is built when
+// the first test that takes it starts and dropped when the last ends.
+func (b *binary) layer(tests []*funcNode) {
 	seed := b.seed()
 	callers := map[*funcNode]int{}
 	calls := make([][]*funcNode, len(tests))
@@ -325,16 +338,17 @@ func (b *binary) layer(tests []*funcNode, each func(n int, build func(i int))) {
 		}
 	}
 	slices.SortFunc(helpers, func(x, y *funcNode) int { return strings.Compare(holderName(x), holderName(y)) })
-	built := make([]*layer, len(helpers))
-	each(len(helpers), func(i int) { built[i] = b.layerOf(helpers[i]) })
 	byHelper := make(map[*funcNode]*layer, len(helpers))
-	for i, h := range helpers {
-		byHelper[h] = built[i]
+	b.layers, b.testLayer = nil, map[*funcNode]*layer{}
+	for _, h := range helpers {
+		l := &layer{name: holderName(h), helper: h}
+		byHelper[h] = l
+		b.layers = append(b.layers, l)
 	}
-	b.layers, b.testLayer = built, map[*funcNode]*layer{}
 	for i, test := range tests {
 		if l := byHelper[picks[i]]; l != nil {
 			b.testLayer[test] = l
+			l.left.Add(1)
 		}
 	}
 }
@@ -359,11 +373,19 @@ func (b *binary) calledIn(test *funcNode, seed *state) []*funcNode {
 	return out
 }
 
-func (b *binary) layerOf(h *funcNode) *layer {
+// build makes l's state and reads, once, when the first test that takes it starts; what stops it
+// stops each test that takes the layer, as it would have stopped each of them on its own.
+func (b *binary) build(l *layer) {
+	defer func() {
+		if r := recover(); r != nil {
+			l.failed = r
+			panic(r)
+		}
+	}()
 	seed := b.seed()
 	s := newState(b, seed)
 	s.candidates = true
-	s.activate(h)
+	s.activate(l.helper)
 	s.solve()
 	reads := b.readsOn(s, s.order)
 	var stale []*funcNode
@@ -373,7 +395,19 @@ func (b *binary) layerOf(h *funcNode) *layer {
 		}
 	}
 	maps.Copy(reads, b.readsOn(s, stale))
-	return &layer{name: holderName(h), state: s, reads: reads}
+	l.state, l.reads = s, reads
+	b.layered.Add(int64(len(s.order)))
+	alive := b.alive.Add(1)
+	for most := b.mostAlive.Load(); alive > most && !b.mostAlive.CompareAndSwap(most, alive); most = b.mostAlive.Load() {
+	}
+}
+
+// release drops l once the last test that takes it has ended, so a layer lives while its tests run.
+func (b *binary) release(l *layer) {
+	if l.left.Add(-1) == 0 {
+		l.state, l.reads = nil, nil
+		b.alive.Add(-1)
+	}
 }
 
 func (b *binary) seedHiddenBubble(site *callSite) string {
