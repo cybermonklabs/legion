@@ -22,6 +22,7 @@ go_test(
         "//:.github/workflows/ci.yaml",
         "//:.github/workflows/image-candidate.yaml",
         "//:.github/workflows/release.yaml",
+        "//:.github/workflows/release-aws-provider.yaml",
         "//:.github/workflows/release-envoy-infra.yaml",
         "//:.github/workflows/release-envoy-listener.yaml",
         "//:.github/workflows/release-tree-tested.yaml",
