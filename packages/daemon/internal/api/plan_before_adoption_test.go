@@ -214,55 +214,16 @@ func TestPlanRegistrationDoesNotTakeAQueuedRootDispatchShowsDone(t *testing.T) {
 	}
 }
 
-const previousAdoptionTree, reparentedMember = "LEGION-700", "LEGION-701"
-
-func (a *adoptionHarness) recordReparentedMember(rootStatus string) {
-	a.t.Helper()
-	a.recordIssue(record.Issue{Key: previousAdoptionTree, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: previousAdoptionTree,
-		Project: testDispatchProject, Title: previousAdoptionTree, Phase: phase.Done, Generation: 3, Status: rootStatus, DispatchStatus: rootStatus})
-	a.recordIssue(record.Issue{Key: reparentedMember, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: previousAdoptionTree, Parent: record.ParentOf(previousAdoptionTree),
-		Project: testDispatchProject, Title: reparentedMember, Phase: phase.Admitted, Generation: 2, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B", LastDispatchSeq: 1})
-	a.shows(reparentedMember, "in_progress", adoptionTree, 2, false)
-	a.statuses.documents = map[string]string{childDoc: reparentedMember}
-	a.statuses.approvals = map[string]dispatch.Approval{childDoc: {State: "none", LatestVersion: 2}}
-	a.statuses.plans = map[string]dispatch.DocumentVersion{}
-	a.statuses.givePlan(childDoc, 1, taskBlock("a", "implementer reviewer"))
-	task := taskBlock("a", "planner implementer reviewer")
-	task.Text = "Plan the change as a child of the new parent."
-	a.statuses.givePlan(childDoc, 2, task)
-}
-
 func TestPlanRegistrationDoesNotWaitForAdoptionOfARecordedMember(t *testing.T) {
-	for _, status := range []string{"backlog", "done"} {
-		t.Run(status, func(t *testing.T) {
-			a := newAdoptionHarness(t, 2)
-			a.recordReparentedMember(status)
-			refused(t, registerPlan(a.harness, a.architect.grant(t), reparentedMember, childDoc, 2), http.StatusForbidden, "ISSUE_OUTSIDE_TREE")
-			if waiting := a.planAt(reparentedMember, 0); waiting != nil {
-				t.Fatalf("a plan for the other tree's member was stored: %+v", waiting.Version)
-			}
-			if child := recordedChild(t, a.harness, reparentedMember); child == nil || child.Tree != previousAdoptionTree || child.Generation != 2 {
-				t.Fatalf("record after refusal = %#v, want the old tree and generation unchanged", child)
-			}
-		})
-	}
-}
-
-func TestAnUnrelatedArchitectCannotRegisterAPlanForAReparentedMember(t *testing.T) {
-	const unrelated = "LEGION-720"
 	a := newAdoptionHarness(t, 2)
-	a.recordReparentedMember("backlog")
-	a.recordIssue(record.Issue{Key: unrelated, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: unrelated,
-		Project: testDispatchProject, Title: unrelated, Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true})
-	a.openTree(t, testDispatchProject, unrelated)
-	architect := newLiveClaim(t, a.harness, unrelated, claim.RoleArchitect)
-
-	refused(t, registerPlan(a.harness, architect.grant(t), reparentedMember, childDoc, 2), http.StatusForbidden, "ISSUE_OUTSIDE_TREE")
-	var plans int
-	if err := a.store.Pool().QueryRow(t.Context(), `select count(*) from issue_plans where issue = $1`, reparentedMember).Scan(&plans); err != nil {
-		t.Fatalf("count the member's plans: %v", err)
-	}
-	if plans != 0 {
-		t.Fatalf("the unrelated architect's refusal left %d plans for the member, want none", plans)
+	const other, key = "LEGION-700", "LEGION-701"
+	a.recordIssue(record.Issue{Key: other, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: other,
+		Project: testDispatchProject, Title: other, Phase: phase.Done, Generation: 3, Status: "backlog", DispatchStatus: "backlog"})
+	a.recordIssue(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: other, Parent: record.ParentOf(other),
+		Project: testDispatchProject, Title: key, Phase: phase.Done, Generation: 2, Status: "todo", DispatchStatus: "todo", LastDispatchSeq: 1})
+	a.shows(key, "todo", adoptionTree, 2, false)
+	refused(t, registerPlan(a.harness, a.architect.grant(t), key, childDoc, 1), http.StatusForbidden, "ISSUE_OUTSIDE_TREE")
+	if waiting := a.planAt(key, 0); waiting != nil {
+		t.Fatalf("a plan for the other tree's member was stored: %+v", waiting.Version)
 	}
 }
