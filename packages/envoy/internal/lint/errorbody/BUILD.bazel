@@ -21,6 +21,7 @@ go_library(
 
 go_analysis_test(
     name = "errorbody_test",
+    size = "small",
     srcs = ["errorbody_test.go"],
     data = glob(["testdata/**"]),
     deps = [

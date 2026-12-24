@@ -20,6 +20,7 @@ go_library(
 
 go_test(
     name = "apirefusal_test",
+    size = "small",
     srcs = [
         "apirefusal_test.go",
         "callersite_test.go",

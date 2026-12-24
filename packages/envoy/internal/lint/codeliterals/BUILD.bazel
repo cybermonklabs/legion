@@ -17,6 +17,7 @@ go_library(
 
 go_analysis_test(
     name = "codeliterals_test",
+    size = "small",
     srcs = ["codeliterals_test.go"],
     data = glob(["testdata/**"]),
     embed = [":codeliterals"],
