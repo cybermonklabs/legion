@@ -108,9 +108,7 @@ func TestEngineRetirementKeepsDeliveryAndTeardownWithoutRelistingStaleStarts(t *
 			}
 			queue := func(tx pgx.Tx, kind OutboxKind, body string, epoch int64) int64 {
 				t.Helper()
-				var id int64
-				err := tx.QueryRow(ctx, `insert into outbox (issue, kind, payload, attempts, next_at, last_error, created_at)
-					values ($1, $2, $3, 0, $4, '', $4) returning id`, issue, kind, body, now).Scan(&id)
+				id, err := records.EnqueueID(ctx, tx, OutboxRow{Issue: issue, Kind: kind, Payload: []byte(body), NextAt: now, CreatedAt: now})
 				if err != nil {
 					t.Fatal(err)
 				}
