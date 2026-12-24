@@ -25,6 +25,7 @@
 # TYPE envoy_known_session_reap_writes_total counter
 # TYPE envoy_known_session_refreshes_total counter
 # TYPE envoy_kv_buckets_missing gauge
+# TYPE envoy_lane_messages_refused_total counter
 # TYPE envoy_listener_direct_refusals_total counter
 # TYPE envoy_listener_durable_outcomes_total counter
 # TYPE envoy_listener_full_registration_writes_total counter
