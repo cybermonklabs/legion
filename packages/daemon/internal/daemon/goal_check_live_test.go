@@ -2013,9 +2013,12 @@ func TestGoalLiveRereadRuleOnRecordedRuns(t *testing.T) {
 				t.Fatalf("decision check: %v, want error containing %q", err, test.wantError)
 			}
 			basis.rootRead = false
-			if err := goalLiveCheckDecision(tail, basis); err == nil || !strings.Contains(err.Error(), "no fresh plan version read for "+test.root) &&
-				!strings.Contains(err.Error(), test.wantError) {
-				t.Fatalf("decision check without the earlier root read: %v", err)
+			wantWithoutRoot := test.wantError
+			if wantWithoutRoot == "" {
+				wantWithoutRoot = "no fresh plan version read for " + test.root
+			}
+			if err := goalLiveCheckDecision(tail, basis); err == nil || !strings.Contains(err.Error(), wantWithoutRoot) {
+				t.Fatalf("decision check without the earlier root read: %v, want error containing %q", err, wantWithoutRoot)
 			}
 		})
 	}

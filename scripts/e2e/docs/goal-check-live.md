@@ -39,7 +39,8 @@ The first root starts with a faulty plan.
 During the council, the driver approves the next spec version, which replaces CSV export with newline-delimited JSON.
 The faulty fixture's approved spec permits removing `retry-test.log` as part of replacing the failed retry test.
 The document header must name a spec version the council read, and a decision spec version, if recorded, must match the approval in force.
-After the last council reply, the trace must show a fresh approval line and the selected version of every issue's plan.
+After the last council reply, the trace must show a fresh read of the spec's approval line and of the selected version of each child's plan.
+It can show the root's plan read at any point in the goal check.
 It must show new text only for a version the council did not read.
 Any plan registration must follow those reads.
 A fresh reader compares that approval with the exact plan versions Legion ran before and after the check.
