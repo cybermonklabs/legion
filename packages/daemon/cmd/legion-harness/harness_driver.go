@@ -79,7 +79,7 @@ func (f *driverFlags) register(cmd *cobra.Command) {
 	cmd.Flags().DurationVar(&f.renew, "renew", driver.DefaultRenew, "how often the driver renews each lease it holds")
 	cmd.Flags().DurationVar(&f.stop, "stop", driver.DefaultStop, "how long without a renewal the driver keeps a session before it gives the lease up")
 	cmd.Flags().DurationVar(&f.executorCallTimeout, "executor-call-timeout", driver.DefaultExecutorCallTimeout, "the maximum time for one HTTP request to an executor, including its response")
-	cmd.Flags().StringArrayVar(&f.toolEnv, "tool-env", []string{"PATH=/usr/local/bin:/usr/bin:/bin"}, "KEY=VALUE in every tool process's environment; repeatable, and nothing else of this process's environment reaches a tool")
+	cmd.Flags().StringArrayVar(&f.toolEnv, "tool-env", []string{"PATH=/usr/local/bin:/usr/bin:/bin"}, "KEY=VALUE in every tool process's environment; not for credentials: use --tool-secret-env")
 	cmd.Flags().StringArrayVar(&f.toolSecretEnv, "tool-secret-env", nil, "name of a credential in the driver's environment to inject into workspace tools and mask in their output; repeatable")
 	cmd.Flags().IntVar(&f.compactAt, "compact-at", driver.CompactAtWindow, "the request size, in estimated tokens, above which the driver compacts before a model call; -1 is 85% of the serving model's context_window, 0 compacts only when a client asks or a reply is cut by the context window")
 	cmd.Flags().IntVar(&f.outputTokens, "output-tokens", driver.DefaultOutputTokens, "the default answer token allowance when a model's catalog entry does not set output_tokens")
@@ -128,6 +128,9 @@ func (f driverFlags) config(log sessionlog.Log, cached, current executorLookup, 
 	for _, name := range f.toolSecretEnv {
 		if !toolEnvName.MatchString(name) {
 			return driver.Config{}, errors.New("--tool-secret-env requires an environment variable name, not a value")
+		}
+		if _, exists := env[name]; exists {
+			return driver.Config{}, fmt.Errorf("%s is set by both --tool-env and --tool-secret-env; use only --tool-secret-env for credentials", name)
 		}
 		value := os.Getenv(name)
 		if len(value) < toolwrap.MinSecretBytes {
@@ -525,11 +528,7 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if err := ex.Shutdown(); err != nil {
-			logger.Warn("executor shutdown could not confirm tool cleanup", "error", err)
-		}
-	}()
+	defer ex.Close()
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	token := rand.Text()
@@ -739,11 +738,7 @@ func runHarnessExecutor(ctx context.Context, dsnFile, id, listen, tokenFile, url
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if err := ex.Shutdown(); err != nil {
-			logger.Warn("executor shutdown could not confirm tool cleanup", "error", err)
-		}
-	}()
+	defer ex.Close()
 	registration, err := serveExecutor(ctx, log, ex, id, addr, token, url, logger)
 	if err != nil {
 		return err

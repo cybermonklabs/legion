@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -155,6 +156,15 @@ func TestRetainedNamespaceServerFixture(t *testing.T) {
 }
 
 func TestRetainedServerSurvivesTurnCancelUntilSessionClose(t *testing.T) {
+	testRetainedNamespaceLifecycle(t, false)
+}
+
+func TestExecutorRestartTransfersRunningAndRetainedCalls(t *testing.T) {
+	testRetainedNamespaceLifecycle(t, true)
+}
+
+func testRetainedNamespaceLifecycle(t *testing.T, restart bool) {
+	t.Helper()
 	ctx := testwait.Context(t)
 	self, err := os.Executable()
 	if err != nil {
@@ -267,6 +277,53 @@ func TestRetainedServerSurvivesTurnCancelUntilSessionClose(t *testing.T) {
 	runningAddr, running := start("running", false)
 	if err := errors.Join(replies(retainedAddr), replies(runningAddr)); err != nil {
 		t.Fatalf("both namespaces must answer before the cancel: %v", err)
+	}
+	if restart {
+		if err := r.e.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(replies(retainedAddr), replies(runningAddr)); err != nil {
+			t.Fatalf("executor shutdown stopped a tool boundary: %v", err)
+		}
+		r.e = r.open()
+		got, err := r.e.Reconcile(ctx, Reconcile{Session: r.sid, Epoch: r.epoch, Calls: []string{"running", "server"}})
+		if err != nil || !slices.Equal(got.Live, []string{"running"}) || !slices.Equal(got.Exited, []string{"server"}) {
+			t.Fatalf("restart did not recover both records: %+v, %v", got, err)
+		}
+		if err := errors.Join(replies(retainedAddr), replies(runningAddr)); err != nil {
+			t.Fatalf("an open session lost a namespace on restart: %v", err)
+		}
+		if err := r.e.Close(); err != nil {
+			t.Fatal(err)
+		}
+		write(event.KindCancelApplied, event.AuthorDriver, event.CancelApplied{
+			Turn: 1, Killed: []string{"running"}, Code: event.CodeCancelled,
+		})
+		write(event.KindToolResult, event.AuthorDriver, event.ToolResult{
+			CallID: "running", Status: event.StatusMayHaveRun, Result: event.TextResult("executor unavailable", true),
+		})
+		write(event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: 1, Code: event.CodeCancelled})
+		write(event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeClosed})
+		if err := errors.Join(replies(retainedAddr), replies(runningAddr)); err != nil {
+			t.Fatalf("the witness lost a namespace before the closed session was recovered: %v", err)
+		}
+		r.e = r.open()
+		for _, poll := range [][]unix.PollFd{retained, running} {
+			if ready, err := unix.Poll(poll, 2000); err != nil || ready != 1 {
+				t.Fatalf("restart left a closed session's namespace alive: %d, %v", ready, err)
+			}
+		}
+		return
+	}
+	// The executor has not observed a command from the new holder yet.
+	oldEpoch := r.epoch
+	r.epoch++
+	r.log.lease(t, r.sid, r.epoch)
+	if err := r.e.Kill(ctx, Kill{Session: r.sid, Epoch: oldEpoch, All: true}); !errors.Is(err, ErrStale) {
+		t.Fatalf("the old driver obtained a session-wide stop after losing its lease: %v", err)
+	}
+	if err := errors.Join(replies(retainedAddr), replies(runningAddr)); err != nil {
+		t.Fatalf("a rejected stale stop changed a namespace: %v", err)
 	}
 	write(event.KindCancelApplied, event.AuthorDriver, event.CancelApplied{
 		Turn: 1, Killed: []string{"running"}, Code: event.CodeCancelled,

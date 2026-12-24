@@ -2697,6 +2697,39 @@ func (l fenceDriverWrite) Write(ctx context.Context, sid uuid.UUID, epoch int64,
 	return seqs, err
 }
 
+type fencedSessionClose struct {
+	fenceDriverWrite
+	executorID string
+}
+
+func (l fencedSessionClose) ToolExecutors(context.Context, uuid.UUID) ([]string, error) {
+	return []string{l.executorID}, nil
+}
+
+func TestARefusedSessionEndDoesNotSendAStop(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	r.agent("coder", "You code.")
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Workspace: r.ws})
+	taken := make(chan int64, 1)
+	calls := &failedKill{Commander: r.exec}
+	r.start("driver", func(c *Config) {
+		c.Log = fencedSessionClose{
+			fenceDriverWrite: fenceDriverWrite{Log: r.log, t: t, kind: event.KindSessionEnded, taken: taken},
+			executorID: r.ws.ExecutorID,
+		}
+		c.CurrentExecutor = func(context.Context, string) (executor.Commander, error) { return calls, nil }
+	})
+	ctx := testwait.Context(t)
+	close := mustEvent(t, event.KindCloseRequested, event.AuthorGateway, event.CloseRequested{DeliveryID: "fenced-close"})
+	if _, _, err := r.log.AppendInput(ctx, sid, testOwner, close, sessionlog.AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "Postgres to refuse the old driver's session end", taken)
+	if got := calls.calls.Load(); got != 0 {
+		t.Fatalf("a refused session end sent %d executor stops; want none", got)
+	}
+}
+
 // A new driver stops a turn whose recorded spend reached the limit before a lease was lost.
 // It writes the missing cancel_applied once (or retains the one already committed), starts no
 // tool or model call for the old turn, and leaves a joined input that no reply saw for the next

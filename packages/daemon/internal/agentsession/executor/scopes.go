@@ -15,44 +15,33 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 )
 
-// Shutdown stops tools instead of detaching from them as Close does. A Run
-// already holding the read lock must release its gate or abort it first.
-func (e *Executor) Shutdown() error {
-	e.lifetime.Lock()
-	defer e.lifetime.Unlock()
-	e.mu.Lock()
-	e.cancel()
-	e.mu.Unlock()
-	var failures error
+// logLiveBoundaries reports what a graceful stop leaves for its successor.
+// It never signals processes and does not acquire a session command slot.
+func (e *Executor) logLiveBoundaries() {
+	running, retained := 0, 0
 	err := visitSessionFiles(e.cfg.Dir, func(sid uuid.UUID, name string) error {
 		call, ok := strings.CutSuffix(name, ".json")
 		if !ok || validCall(call) != nil {
 			return nil
 		}
-		s := e.session(sid)
-		defer s.unlock()
-		path := recordPath(e.cfg.Dir, sid, call)
-		rec, err := toolwrap.ReadRecord(path)
-		if err == nil && rec != nil {
-			if rec.Namespace {
-				err = e.stopNamespaceRecord(path, rec)
-			} else if rec.State != toolwrap.StateExited || len(rec.GroupRemaining) != 0 {
-				err = e.stopRecordedGroup(rec)
-			}
+		rec, err := toolwrap.ReadRecord(recordPath(e.cfg.Dir, sid, call))
+		if err != nil || rec == nil {
+			return err
 		}
-		failures = errors.Join(failures, err)
+		supervisor := toolwrap.Alive(rec.Supervisor, rec.SupervisorStart)
+		switch {
+		case rec.State == toolwrap.StateExited && rec.Namespace && supervisor:
+			retained++
+		case rec.State != toolwrap.StateExited && (supervisor || toolwrap.Alive(rec.PID, rec.Start)):
+			running++
+		}
 		return nil
 	})
-	e.mu.Lock()
-	active := make([]toolwrap.Record, 0, len(e.activeNamespaces))
-	for _, rec := range e.activeNamespaces {
-		active = append(active, rec)
+	if err != nil {
+		e.cfg.Logf("executor: cannot count live tool boundaries at shutdown: %v", err)
+		return
 	}
-	e.mu.Unlock()
-	for i := range active {
-		failures = errors.Join(failures, e.stopNamespaceProcess(&active[i]))
-	}
-	return errors.Join(failures, err, e.Close())
+	e.cfg.Logf("executor: leaving %d running calls and %d retained namespaces at shutdown", running, retained)
 }
 
 // stopScopes is called with the session command slot held. A normally exited

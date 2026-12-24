@@ -43,8 +43,8 @@ go_test(
         "mask_test.go",
     ],
     args = [
-        "-test.run=^$",
-        "-test.fuzz=^FuzzMaskAcrossChunks$",
+        "-test.run=^$$",
+        "-test.fuzz=^FuzzMaskAcrossChunks$$",
         "-test.fuzztime=5s",
         "-test.parallel=2",
     ],

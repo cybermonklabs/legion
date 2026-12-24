@@ -57,10 +57,10 @@ func (s *session) do(eff core.Effect) error {
 		return s.write(event.KindCompactionFailed, event.CompactionFailed{Order: []event.Method{}, Attempts: []event.Attempt{},
 			Reason: e.Reason})
 	case core.EndSession:
-		if err := s.stopToolScopes(); err != nil {
+		if err := s.write(event.KindSessionEnded, s.sessionEnded(e.Code)); err != nil {
 			return err
 		}
-		if err := s.write(event.KindSessionEnded, s.sessionEnded(e.Code)); err != nil {
+		if err := s.stopToolScopes(); err != nil {
 			return err
 		}
 		return s.closeChildren()

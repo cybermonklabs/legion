@@ -70,7 +70,7 @@ type Log interface {
 	Load(ctx context.Context, sid uuid.UUID) (Snapshot, error)
 	// Range reads the events with from <= seq <= to, in order.
 	Range(ctx context.Context, sid uuid.UUID, from, to int64) ([]event.Event, error)
-	// ToolExecutors names every executor that started a tool in the session.
+	// ToolExecutors names every executor that started a namespaced tool in the session.
 	ToolExecutors(ctx context.Context, sid uuid.UUID) ([]string, error)
 	// Chunks reads the exact bytes of call's output chunks from <= n < to, in order.
 	Chunks(ctx context.Context, sid uuid.UUID, callID string, from, to int) ([]byte, error)

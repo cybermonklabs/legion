@@ -61,6 +61,7 @@ type Log interface {
 	Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error)
 	AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.Event) ([]int64, error)
 	Head(ctx context.Context, sid uuid.UUID) (sessionlog.Head, error)
+	CanStopToolSession(ctx context.Context, sid uuid.UUID, epoch int64) (bool, error)
 }
 
 // Program runs a call: exactly one of Argv (looked up on the session's PATH) and File
@@ -193,7 +194,6 @@ type Executor struct {
 	cancel          context.CancelFunc
 	wg              sync.WaitGroup
 	incarnation     string // set before publishing the executor; required by Postgres for every start
-	lifetime        sync.RWMutex
 	namespaced      bool
 	namespaceNotice string
 	noticeOnce      sync.Once
@@ -392,28 +392,50 @@ func supervisorPresent(path string) error {
 	return nil
 }
 
-// Close stops following calls and frees the directory. It kills nothing: toolwrap keeps each
-// running tool, and the next executor of the directory reports it.
+// Close stops following calls and frees the directory without stopping any tool.
+// The next executor reattaches to the live boundaries in the saved records.
 func (e *Executor) Close() error {
 	// Under e.mu, so no follow can pass its check of e.ctx and add to e.wg after the wait.
 	e.mu.Lock()
+	graceful := e.ctx.Err() == nil
 	e.cancel()
 	e.mu.Unlock()
 	e.wg.Wait()
+	if graceful {
+		e.logLiveBoundaries()
+	}
 	return closeLocks(e.locks)
 }
 
 func (e *Executor) resume() error {
+	checked := make(map[uuid.UUID]bool)
 	if err := visitSessionFiles(e.cfg.Dir, func(sid uuid.UUID, name string) error {
 		call, ok := strings.CutSuffix(name, ".json")
 		if !ok || validCall(call) != nil {
 			return nil
 		}
+		if !checked[sid] {
+			checked[sid] = true
+			head, err := e.cfg.Log.Head(e.ctx, sid)
+			if err != nil && !errors.Is(err, sessionlog.ErrNoSession) {
+				e.cfg.Logf("executor: could not check session state while recovering %s: %v", sid, err)
+			}
+			if head.QuarantineReason != "" || head.State == sessionlog.StateEnded {
+				s := e.session(sid)
+				err := e.stopScopes(sid)
+				s.unlock()
+				if err != nil {
+					e.cfg.Logf("executor: could not confirm cleanup on recovery of %s: %v", sid, err)
+				}
+			}
+		}
 		path := recordPath(e.cfg.Dir, sid, call)
 		rec, err := toolwrap.ReadRecord(path)
 		switch {
-		case err != nil || rec == nil:
+		case err != nil:
 			e.cfg.Logf("executor: resume %s: %v", path, err)
+		case rec == nil:
+			// A terminal session's recovery may already have removed this record.
 		case rec.State == toolwrap.StateStarting && !toolwrap.Alive(rec.Supervisor, rec.SupervisorStart):
 			e.dropStarting(rec)
 		default:
@@ -510,9 +532,10 @@ var ErrNotStarted = errors.New("executor: the tool did not start")
 // the record goes. Run returns once the tool runs; its output and result reach the log as it
 // goes.
 func (e *Executor) Run(ctx context.Context, r Run) error {
-	e.lifetime.RLock()
-	defer e.lifetime.RUnlock()
 	if err := e.ctx.Err(); err != nil {
+		if cause := e.Err(); cause != nil {
+			return cause
+		}
 		return err
 	}
 	if e.cfg.Activity != nil {
@@ -814,6 +837,17 @@ func (e *Executor) Kill(ctx context.Context, k Kill) error {
 	if k.Call != "" {
 		if err := validCall(k.Call); err != nil {
 			return err
+		}
+	}
+	if k.All {
+		// The local watermark may not have seen the new holder. Check the
+		// database before authorizing a session-wide stop or moving it.
+		ok, err := e.cfg.Log.CanStopToolSession(ctx, k.Session, k.Epoch)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("%w: epoch %d cannot stop the session", ErrStale, k.Epoch)
 		}
 	}
 	if err := e.observe(s, k.Session, k.Epoch); err != nil {
