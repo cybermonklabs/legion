@@ -79,7 +79,7 @@ private theorem takesStop (merge : OpaqueMerge.State) (rules : Rules)
   have native : TimedFleet.Step s.fleet .dispatch stopEvent f :=
     .base s.fleet .dispatch (.admission (.stopWaiting 0)) f.fleet
       (.admission s.fleet.fleet .dispatch (.stopWaiting 0) _
-        (.stopWaiting _ 0 waiting .controller rfl rfl trivial) trivial trivial) trivial trivial
+        (.stopWaiting _ 0 waiting .controller rfl rfl trivial) trivial) trivial trivial
   have drain : rules.permitsDrainFleet s stopEvent f := by
     refine ⟨?_, ?_, ?_⟩
     · intro i row found
@@ -113,7 +113,7 @@ theorem stoppedSlotReleaseWitness (merge : OpaqueMerge.State) :
     .base held.fleet .daemon (.admission (.release 3)) f.fleet
       (.admission before .daemon (.release 3) _
         (.release before.admission reservation (List.mem_cons_self ..)
-          (Or.inr ⟨stopped, rfl, Or.inl (by decide)⟩)) trivial trivial)
+          (Or.inr ⟨stopped, rfl, Or.inl (by decide)⟩)) trivial)
       trivial trivial
   have drain : ({} : Rules).permitsDrainFleet held (releaseEvent 3) f := by
     refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩

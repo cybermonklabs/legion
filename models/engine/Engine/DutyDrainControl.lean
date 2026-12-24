@@ -387,7 +387,7 @@ private theorem stops (merge : OpaqueMerge.State) :
   let s := recorded merge
   have move : TimedFleet.Step s.fleet .dispatch parentStop (stopped merge).fleet :=
     .base _ _ _ _ (.admission _ _ _ _ (.stopWaiting _ 1 waitingParent (.person 0) rfl rfl rfl)
-      trivial trivial) trivial trivial
+      trivial) trivial trivial
   refine .fleet s (.native move) (State.keepsModeAtOfKeepsMode (by intro _ absent; cases absent))
     rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ ⟨?_, ?_, ?_⟩
   · intro i x before

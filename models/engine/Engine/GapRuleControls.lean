@@ -402,9 +402,9 @@ private def newViewed := admitted.reconcile
 private theorem readmission (v : Variant) : Path v start newViewed := by
   have released : TimedFleet.Step resumedFleet .daemon (.base (.admission (.release 3))) freeFleet :=
     .base _ _ _ _ (.admission _ _ _ _ (.release _ ⟨3, root, issue.row.basis, .alreadyWorking⟩
-      (List.mem_cons_self ..) (Or.inr ⟨resumedRow, rfl, Or.inl (by decide)⟩)) trivial trivial) trivial trivial
+      (List.mem_cons_self ..) (Or.inr ⟨resumedRow, rfl, Or.inl (by decide)⟩)) trivial) trivial trivial
   have verdict : TimedFleet.Step freeFleet .dispatch (.base (.admission (.eligibility 0))) eligibleFleet :=
-    .base _ _ _ _ (.admission _ _ _ _ (.eligibility _ 0 resumedRow true rfl) trivial trivial) trivial trivial
+    .base _ _ _ _ (.admission _ _ _ _ (.eligibility _ 0 resumedRow true rfl) trivial) trivial trivial
   have first : ∀ j x route, eligibleFleet.fleet.admission.candidate j x route →
       eligibleFleet.fleet.admission.precedesOrTies 0 .needsGrant j route := by
     intro j x route candidate
@@ -420,9 +420,9 @@ private theorem readmission (v : Variant) : Path v start newViewed := by
     · simp [eq] at found
   have reserve : TimedFleet.Step eligibleFleet .daemon (.base (.admission (.reserve 4))) reservedFleet :=
     .base _ _ _ _ (.admission _ _ _ _ (.reserve _ 0 4 resumedRow .needsGrant
-      ⟨⟨rfl, rfl, rfl⟩, rfl, fun _ h => by cases h⟩ (by decide) rfl first) trivial ⟨0, rfl⟩) trivial trivial
+      ⟨⟨rfl, rfl, rfl⟩, rfl, fun _ h => by cases h⟩ (by decide) rfl first) trivial) trivial trivial
   have grant : TimedFleet.Step reservedFleet .dispatch (.base (.admission (.reply 4))) admittedFleet :=
-    .base _ _ _ _ (.admission _ _ _ _ (.answer _ 4 nextGrant rfl rfl rfl) trivial trivial) trivial trivial
+    .base _ _ _ _ (.admission _ _ _ _ (.answer _ 4 nextGrant rfl rfl rfl) trivial) trivial trivial
   exact .next (.next (.next (.next (.next (.next (beforeReconnect _) (.reconnect resumed (Or.inl rfl)))
     (.native resumed.reconcile released (Or.inr rfl) (Or.inl trivial)))
     (.native free verdict (Or.inl (by decide)) (Or.inl trivial)))

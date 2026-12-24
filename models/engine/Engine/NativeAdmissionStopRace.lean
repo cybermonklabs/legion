@@ -89,7 +89,7 @@ private theorem takesStop (merge : OpaqueMerge.State) (faulty : Bool) :
   have actual : TimedFleet.Step s.fleet .dispatch stopLabel t :=
     .base s.fleet .dispatch (.admission (.stopWaiting 0)) t.fleet
       (.admission s.fleet.fleet .dispatch (.stopWaiting 0) _
-        (.stopWaiting _ 0 waiting .controller rfl rfl trivial) trivial trivial) trivial trivial
+        (.stopWaiting _ 0 waiting .controller rfl rfl trivial) trivial) trivial trivial
   have drain : s.native.drain.permitsFleet s.fleet stopLabel t .original := by
     refine ⟨?_, ?_, ?_⟩
     · intro i x found
@@ -127,7 +127,7 @@ private theorem publishesCurrent (merge : OpaqueMerge.State) (faulty : Bool) :
   have actual : TimedFleet.Step s.fleet .dispatch verdict.event t :=
     .base s.fleet .dispatch (.admission (.eligibility 0)) t.fleet
       (.admission s.fleet.fleet .dispatch (.eligibility 0) _
-        (.eligibility _ 0 resumed true rfl) trivial trivial) trivial trivial
+        (.eligibility _ 0 resumed true rfl) trivial) trivial trivial
   have drain : s.native.drain.permitsFleet s.fleet verdict.event t .original := by
     refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
     · rintro _ ⟨kind, _⟩ _ queued; cases kind <;> cases queued
@@ -181,7 +181,7 @@ private theorem takesReply (merge : OpaqueMerge.State) (faulty : Bool) :
   let s := ready merge
   cases faulty
   · have original : TimedFleet.Step s.fleet .dispatch replyLabel (answeredFleet merge false) :=
-      .base _ _ _ _ (.admission _ _ _ _ (.answer _ 3 reservation rfl rfl rfl) trivial trivial) trivial trivial
+      .base _ _ _ _ (.admission _ _ _ _ (.answer _ 3 reservation rfl rfl rfl) trivial) trivial trivial
     exact .fleet s (.native original) (noAttachments rfl _) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ (replyDrain merge false)
   · exact .admission s (.commitsStoppedGrant s.fleet 3 reservation resumed stop rfl rfl rfl
       (List.mem_cons_self ..) rfl rfl rfl rfl rfl (by decide))

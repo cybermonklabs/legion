@@ -80,13 +80,13 @@ def State.hasAdmittedSlot (s : State) (key : EscalationKey) : Prop :=
   ∃ r ∈ s.occupied, r.key = key ∧
     (r.route = .alreadyWorking ∨ ∃ grant, s.grantReplies r.id = some (.committed grant))
 
+/-- R64: "Only `active` pauses starts for that project." A start is the
+architect or worker intent and its send; an active release blocks only those.
+Accepting the ready frame of an already-sent start and reserving a slot are
+not starts. -/
 def State.engineGate (s : State) : V7.Action → Prop
   | .retryArchitect key _ | .workerIntent key _ => s.startsOpen ∧ s.hasAdmittedSlot key
-  | .engine (.sendStart _) | .engine (.receiveRunning _) => s.startsOpen
-  | _ => True
-
-def State.admissionGate (s : State) : Admission.Action → Prop
-  | .reserve _ => s.startsOpen
+  | .engine (.sendStart _) => s.startsOpen
   | _ => True
 
 -- The world and session tables are stored once, in `engine`. The three
@@ -97,7 +97,7 @@ inductive Step : State → Part → Action → State → Prop where
       (move : V7.Step s.engine p e next) (allowed : allowCore e) (gate : s.engineGate e) :
       Step s p (.engine e) { s with engine := next }
   | admission (s : State) (p : Part) (e : Admission.Action) (next : Admission.State)
-      (move : Admission.Step s.admission p e next) (allowed : allowAdmission e) (gate : s.admissionGate e) :
+      (move : Admission.Step s.admission p e next) (allowed : allowAdmission e) :
       Step s p (.admission e) (s.applyAdmission next)
   | work (s : State) (p : Part) (e : WorkAction) (next : WorkState)
       (move : WorkStep s.work p e next) (allowed : allowWork e) :
@@ -171,7 +171,7 @@ theorem stepProjectsAdmission {s t : State} {p : Part} {e : Action} (step : Step
   cases step with
   | engine _ _ next move _ _ =>
     exact projectsExternalAdmission s next p (engineCapacity move) (v7PreservesOtherOwners move).1
-  | admission _ _ next move _ _ =>
+  | admission _ _ next move _ =>
     have same : (s.applyAdmission next).admission = next := by
       have capacity := admissionCapacityStable move
       cases next
@@ -300,7 +300,7 @@ theorem slotsAgreePreserved {s t : State} {p : Part} {e : Action} (step : Step s
     (before : s.slotsAgree) : t.slotsAgree := by
   cases step with
   | engine _ _ _ move ok _ => exact (coreSlotsStable move ok).trans before
-  | admission _ _ _ move ok _ => exact admissionSlotsAgree move ok before
+  | admission _ _ _ move ok => exact admissionSlotsAgree move ok before
   | work _ _ _ move ok => exact (workSlotsStable move ok).trans before
   | terminal _ _ _ move ok => exact (terminalSlotsStable move ok).trans before
   | releaseBegan | releaseFinished | clock => exact before
@@ -334,7 +334,7 @@ theorem admissionFairnessProjects (run : Run) (fair : run.dispatchAvailable) :
   intro id n enabled
   obtain ⟨m, later, fired⟩ := fair (.admission (.reply id)) n (fun m later => by
     obtain ⟨t, move⟩ := enabled m later
-    exact ⟨_, .admission _ _ _ t move trivial trivial⟩)
+    exact ⟨_, .admission _ _ _ t move trivial⟩)
   exact ⟨m, later, by simp [Run.admission, fired, Action.admissionView]⟩
 
 theorem workFairnessProjects (run : Run) (fair : run.dispatchAvailable) : run.work.dispatchAvailable := by

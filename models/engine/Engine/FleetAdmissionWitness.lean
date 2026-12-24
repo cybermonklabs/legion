@@ -25,7 +25,7 @@ theorem createStep : Step empty .dispatch (.engine (.engine (.create 0))) create
   .engine _ _ _ _ (.engine _ _ _ _ (.create _ 0 none todo.row rfl rfl) rfl) trivial trivial
 
 theorem eligibilityStep : Step created .dispatch (.admission (.eligibility 0)) eligible :=
-  .admission _ _ _ _ (.eligibility _ 0 todo true rfl) trivial trivial
+  .admission _ _ _ _ (.eligibility _ 0 todo true rfl) trivial
 
 private theorem rankIsFirst : ∀ j x route, eligible.admission.candidate j x route →
     eligible.admission.precedesOrTies 0 .needsGrant j route := by
@@ -46,10 +46,10 @@ private theorem rankIsFirst : ∀ j x route, eligible.admission.candidate j x ro
 theorem reserveStep : Step eligible .daemon (.admission (.reserve 3)) reserved :=
   .admission _ _ _ _ (.reserve _ 0 3 todo .needsGrant
     ⟨⟨rfl, rfl, rfl⟩, rfl, by simp [eligible, created, empty, State.admission]⟩
-    (by decide) rfl rankIsFirst) trivial ⟨0, rfl⟩
+    (by decide) rfl rankIsFirst) trivial
 
 theorem grantStep : Step reserved .dispatch (.admission (.reply 3)) granted :=
-  .admission _ _ _ _ (.answer _ 3 slot rfl rfl rfl) trivial trivial
+  .admission _ _ _ _ (.answer _ 3 slot rfl rfl rfl) trivial
 
 theorem grantWanted : granted.admission.wanted ⟨0, 0⟩ := by
   refine ⟨{ todo with row := todo.row.edit .in_progress false }, slot, ?_, rfl, rfl, rfl, Or.inl rfl,
