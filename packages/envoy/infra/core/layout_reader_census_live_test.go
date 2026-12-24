@@ -48,6 +48,10 @@ func readerLayout(t *testing.T) (*rigHub, natslayout.Layout) {
 	return h, h.layout(t, &in)
 }
 
+// readerAccounts are the containment cut's reader accounts, one for each of its ten store accounts.
+var readerAccounts = []string{"READER_JETSTREAM", "READER_MAILBOXES", "READER_LEGACY", "READER_ROLECLAIMS", "READER_CISTATE",
+	"READER_ROLELEASES", "READER_ROLESUCCESSION", "READER_PRESENCE", "READER_REDELIVERY", "READER_STORE"}
+
 func requireNoReaderSystemAPIRoute(t *testing.T, c *rigCluster, l natslayout.Layout) {
 	t.Helper()
 	census, err := service(t, c.servers[0].url, natsgrant.KindOperator, natscred.HoldCensusUser, natsgrant.HoldCensusInbox)
