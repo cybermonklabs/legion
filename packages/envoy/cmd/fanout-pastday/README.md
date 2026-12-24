@@ -105,13 +105,16 @@ It keeps each pod's lines in each minute, the 60 seconds that end at the point's
 ## The queries
 
 ```sh
-<bin>/fanout-pastday prepare -stream <stream> -logs <logs> -out <prepared>
+<bin>/fanout-pastday prepare -stream <stream> -logs <logs> -gauge <gauge> -out <prepared>
 <bin>/fanout-pastday query -stream <stream> -logs <logs> -gauge <gauge> -prepared <prepared> -duckdb <duckdb> [-live-window <duration>]
 ```
 
-`prepare` gives each session its topics, the union of all its subscribe lines in the log read (`store.Merge`), which an unsubscribe does not narrow, and a session with a refusal line and no subscribe line the day's most recipient-heavy topic set.
-For each session that can be a candidate in the day, it builds the filter the listener builds (`bus.SessionTopicFilter`, then `bus.SessionConsumerReduction`), keeping each controller notice lane named, since no copy holds role claims, and matches it to each subject of the day's stream copy with nats-server's own subject list.
-It keeps each subscribe, refusal and reaper line from 72 hours before the day on, and each session's newest older ones, which the queries read candidacy from: a session is a candidate at a time when its newest subscribe or refusal line is at or after S, the earliest start of the pods then running, and no reaper line after it has come.
+`prepare` gives each session its topics, the union of all its subscribe lines in the log read (`store.Merge`), which an unsubscribe does not narrow, and a session with a refusal line and no subscribe line the most recipient-heavy topic set of the sessions with a subscribe line in the day or no reaper line after their newest one before it.
+It keeps each subscribe, refusal and reaper line from 72 hours before the day on, and each session's newest older ones, which the queries read candidacy from: a session is a candidate at a time when its newest subscribe or refusal line is at or after S, the earliest start of the pods then running, or a kept line follows it, and no reaper line after it has come.
+So a session can be a candidate in the day only when its line that is newest at a time of the day is at or after the least S of the day's minutes, or a kept line follows it.
+`prepare` reads S as `pastday_fanout.sql` does, from the start lines, the pods' first lines and the minutes the gauge and entries reads in `-gauge` show each pod ran, and a minute with no S bounds nothing.
+For each session that can be a candidate in the day, it builds the filter the listener builds (`bus.SessionTopicFilter`, then `bus.SessionConsumerReduction`), keeping each controller notice lane named, since no copy holds role claims, and matches it to each subject of the day's stream copy with nats-server's own subject list, each distinct filter once for every session that carries it.
+It writes each file as it goes, so it holds no line and no match in memory.
 
 `query` runs `docs/queries/pastday_fanout.sql` (κ_f and β_f), `pastday_absent.sql` (A and its diagnostic, the mask, the candidates against the live count, the share the proven window proves live, the role-claim shortfall, the relay's stops, the spacing of the pod starts behind S, and the pods' starts) and `pastday_registrations.sql`, and prints, for each, its SQL, its variables, among them each input's files, its rows (the `inputs` part counts each input's rows) and what it cannot see.
 A subscribe or refusal line proves its session live for `proven_window` seconds: the `live_window` the listener's start lines before the day's end name (5m0s on 2026-12-23), less 4.75 s, the most a line can lag its record's stamp (the registration's 3.5 s budget, the record's 1 s write and the bucket's 250 ms read).

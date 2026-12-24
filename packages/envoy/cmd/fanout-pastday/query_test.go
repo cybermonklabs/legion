@@ -197,7 +197,7 @@ func runPastday(t *testing.T, files copyFiles, filterOf func(string, []string) [
 		duckdb = filepath.Join(cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR")), filepath.FromSlash(duckdb))
 	}
 	prepared := t.TempDir()
-	if err := prepare(prepareRun{stream: files.stream, logs: files.logs, out: prepared, from: dayStart, to: dayEnd, filterOf: filterOf}, io.Discard); err != nil {
+	if err := prepare(prepareRun{stream: files.stream, logs: files.logs, gauge: files.gauge, out: prepared, from: dayStart, to: dayEnd, filterOf: filterOf}, io.Discard); err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
 	run := queryRun{duckdb: duckdb, stream: files.stream, logs: files.logs, gauge: files.gauge, prepared: prepared, from: dayStart, to: dayEnd}
@@ -465,7 +465,7 @@ func TestPrepareKeepsTheNewestLinesWhateverTheSpansOfTheReads(t *testing.T) {
 	writeLines(t, filepath.Join(logs, "reaped-2026-11-24T00-00-00Z.jsonl"), row("2026-12-15T00:00:00Z", "ses_z"))
 	writeLines(t, filepath.Join(logs, "subscribe-2026-12-10T00-00-00Z.jsonl"),
 		row("2026-12-10T00:10:00Z", "ses_z", "notifications.team.alpha"), row("2026-12-10T00:20:00Z", "ses_y", "notifications.team.beta"))
-	if err := prepare(prepareRun{stream: t.TempDir(), logs: logs, out: prepared, from: dayStart, to: dayStart.Add(24 * time.Hour), filterOf: listenerFilter}, io.Discard); err != nil {
+	if err := prepare(prepareRun{stream: t.TempDir(), logs: logs, gauge: t.TempDir(), out: prepared, from: dayStart, to: dayStart.Add(24 * time.Hour), filterOf: listenerFilter}, io.Discard); err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
 	var epochs []string
@@ -501,5 +501,59 @@ func TestPrepareKeepsTheNewestLinesWhateverTheSpansOfTheReads(t *testing.T) {
 	}
 	if !slices.Equal(kept, []string{"refusal 2026-12-18T00:00:00Z"}) {
 		t.Errorf("lines.jsonl holds ses_y's %q, want its newest line before the 72 hours, the refusal at 12-18", kept)
+	}
+}
+
+// Prepare makes no epoch of a session that no minute of the day can make a candidate: one whose
+// newest subscribe or refusal line is older than every S of the day, with no kept line after it.
+// Pod 1, started two hours before the day, is the one pod that ran, so its start is S at each
+// minute it bounds: ses_old and the refused ses_gone registered before it, and so did ses_kept,
+// whose record the reaper kept; ses_new and ses_day registered after it. Where pod 1 ran only
+// from minute 5, minutes 0 to 4 have no S, which bounds nothing.
+func TestPrepareMakesNoEpochOfASessionOlderThanEverySOfTheDay(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		ranSince int
+		want     []string
+	}{
+		{"pod 1 ran each minute of the day", 0, []string{"ses_day", "ses_kept", "ses_new"}},
+		{"no pod ran before minute 5", 5, []string{"ses_day", "ses_gone", "ses_kept", "ses_new", "ses_old"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			logs, gauge, prepared := t.TempDir(), t.TempDir(), t.TempDir()
+			const span = "2026-12-19T00-00-00Z.jsonl"
+			writeLines(t, filepath.Join(logs, "subscribe-"+span),
+				sessionRow(-4*time.Hour, podOld, "ses_kept", "notifications.team.beta"),
+				sessionRow(-3*time.Hour, podOld, "ses_old", "notifications.team.alpha"),
+				sessionRow(-90*time.Minute, pod1, "ses_new", "notifications.team.gamma"),
+				sessionRow(3*time.Minute, pod1, "ses_day", "notifications.team.delta"))
+			writeLines(t, filepath.Join(logs, "refused-store-"+span), sessionRow(-3*time.Hour, podOld, "ses_gone"))
+			writeLines(t, filepath.Join(logs, "kept-"+span), sessionRow(-210*time.Minute, podOld, "ses_kept"))
+			writeLines(t, filepath.Join(logs, "lifetime-"+span),
+				map[string]any{"timestamp": at(-2 * time.Hour), "namespace": "ns", "pod": pod1, "container": "listener", "live_window": "5m0s"})
+			var entries []any
+			for minute := c.ranSince; minute < 10; minute++ {
+				entries = append(entries, entryRow{Minute: at(time.Duration(minute) * time.Minute), Namespace: "ns", Container: "listener", Pod: pod1, Lines: 10})
+			}
+			writeLines(t, filepath.Join(gauge, "entries-2026-12-23T00-00-00Z.jsonl"), entries...)
+			if err := prepare(prepareRun{stream: t.TempDir(), logs: logs, gauge: gauge, out: prepared, from: dayStart, to: dayEnd, filterOf: listenerFilter}, io.Discard); err != nil {
+				t.Fatalf("prepare: %v", err)
+			}
+			var sessions []string
+			if err := eachLine(filepath.Join(prepared, "epochs.jsonl"), func(data []byte) error {
+				var e epoch
+				if err := json.Unmarshal(data, &e); err != nil {
+					return err
+				}
+				sessions = append(sessions, e.SessionID)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			slices.Sort(sessions)
+			if !slices.Equal(sessions, c.want) {
+				t.Errorf("prepare made epochs of %q, want %q", sessions, c.want)
+			}
+		})
 	}
 }

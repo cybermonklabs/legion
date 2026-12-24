@@ -2,14 +2,15 @@ package main
 
 import (
 	"bufio"
-	"bytes"
-	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -24,10 +25,12 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 )
 
-// prepareRun is the prepare command's inputs: the stream copy, the log read and the measured day.
+// prepareRun is the prepare command's inputs: the stream copy, the log read, the gauge read and
+// the measured day.
 type prepareRun struct {
 	stream   string
 	logs     string
+	gauge    string
 	out      string
 	from, to time.Time
 	// filterOf is the session's consumer filter of topics; the listener's in every run but a
@@ -52,6 +55,7 @@ func runPrepare(_ context.Context, args []string, stderr io.Writer) int {
 	var from, to string
 	flags.StringVar(&run.stream, "stream", "", "the stream copy's directory (required)")
 	flags.StringVar(&run.logs, "logs", "", "the log read's directory (required)")
+	flags.StringVar(&run.gauge, "gauge", "", "the directory of the gauge and entries reads (required)")
 	flags.StringVar(&run.out, "out", "", "the directory the prepared files go in (required)")
 	flags.StringVar(&from, "from", "2026-12-23T00:00:00Z", "the start of the day, RFC 3339")
 	flags.StringVar(&to, "to", "2026-12-24T00:00:00Z", "the end of the day, RFC 3339, not included")
@@ -65,8 +69,8 @@ func runPrepare(_ context.Context, args []string, stderr io.Writer) int {
 	if run.from, run.to, ok = parseBounds("prepare", from, to, stderr); !ok {
 		return 2
 	}
-	if run.stream == "" || run.logs == "" || run.out == "" || !run.from.Before(run.to) {
-		fmt.Fprintln(stderr, "fanout-pastday prepare: -stream, -logs and -out are required, and -from must be before -to")
+	if run.stream == "" || run.logs == "" || run.gauge == "" || run.out == "" || !run.from.Before(run.to) {
+		fmt.Fprintln(stderr, "fanout-pastday prepare: -stream, -logs, -gauge and -out are required, and -from must be before -to")
 		flags.Usage()
 		return 2
 	}
@@ -128,14 +132,8 @@ const (
 	byTopic
 )
 
-// match is one epoch's filters matching one subject, by the classes of the filters that match.
-type match struct {
-	epoch int
-	class filterClass
-}
-
 // sessionRead is what prepare keeps of one session while it reads the log: its topics' union, its
-// newest subscribe or refusal line and newest reaper line before the cutoff, and what decides
+// newest subscribe or refusal line, kept line and reaper line before the cutoff, and what decides
 // whether it can be a candidate in the day.
 type sessionRead struct {
 	topics        []string
@@ -145,8 +143,50 @@ type sessionRead struct {
 	reapedBefore  *sessionLine
 	lastBeforeDay time.Time
 	reapBeforeDay time.Time
-	lineInDay     bool
+	firstInDay    time.Time
+	lastInDay     time.Time
+	lastKept      time.Time
 }
+
+func (s *sessionRead) unreaped() bool {
+	return !s.firstInDay.IsZero() || (!s.lastBeforeDay.IsZero() && !s.reapBeforeDay.After(s.lastBeforeDay))
+}
+
+func (s *sessionRead) candidate(least int64) bool {
+	keptAfter := func(at time.Time) bool {
+		return !s.lastKept.IsZero() && s.lastKept.UnixMicro() > at.UnixMicro()
+	}
+	if !s.firstInDay.IsZero() && (s.lastInDay.UnixMicro() >= least || keptAfter(s.firstInDay)) {
+		return true
+	}
+	return !s.lastBeforeDay.IsZero() && !s.reapBeforeDay.After(s.lastBeforeDay) &&
+		(s.lastBeforeDay.UnixMicro() >= least || keptAfter(s.lastBeforeDay))
+}
+
+type (
+	lineRow struct {
+		Kind      string    `json:"kind"`
+		Pod       string    `json:"pod"`
+		SessionID string    `json:"session_id"`
+		Timestamp time.Time `json:"timestamp"`
+	}
+	podRow struct {
+		FirstMark time.Time `json:"first_mark"`
+		Pod       string    `json:"pod"`
+	}
+	subjectRow struct {
+		Family  string `json:"family"`
+		Subject string `json:"subject"`
+	}
+	matchRow struct {
+		Epoch     int    `json:"epoch"`
+		Lane      bool   `json:"lane"`
+		Own       bool   `json:"own"`
+		SessionID string `json:"session_id"`
+		Subject   string `json:"subject"`
+		Topic     bool   `json:"topic"`
+	}
+)
 
 // prepare writes, from the copies:
 //
@@ -156,185 +196,324 @@ type sessionRead struct {
 //   - pods.jsonl: each pod's first subscribe or refusal line in the log read, which shows from when
 //     it took registrations;
 //   - epochs.jsonl: each session that can be a candidate in the day, its topics and the filter the
-//     listener builds for them;
+//     listener builds for them: a session with a subscribe or refusal line in the day, or with no
+//     reaper line after its newest one before the day, whose line that is its newest at a time of
+//     the day is at or after the least S of the day's minutes or has a kept line after it. S is
+//     read as pastday_fanout.sql reads it, from the start lines, pods.jsonl and the minutes the
+//     gauge and entries reads show each pod ran, to the microsecond as DuckDB reads a time; a
+//     minute of the day with no S bounds nothing;
 //   - subjects.jsonl: each subject the day's stream copy holds, with its family;
 //   - matches.jsonl: for each such subject, each epoch whose filter matches it, matched by
 //     nats-server's own subject list (gsl), and the classes of the filters that do.
+//
+// It writes each row as it makes it, and matches each distinct filter once for every epoch that
+// carries it.
 func prepare(run prepareRun, stderr io.Writer) error {
 	if err := os.MkdirAll(run.out, 0o755); err != nil {
 		return err
 	}
+	files := map[string]*rowFile{}
+	for _, name := range []string{"lines.jsonl", "pods.jsonl", "epochs.jsonl", "subjects.jsonl", "matches.jsonl"} {
+		file, err := createRows(filepath.Join(run.out, name))
+		if err != nil {
+			return err
+		}
+		defer file.discard()
+		files[name] = file
+	}
 	cutoff := run.from.Add(-72 * time.Hour)
 	sessions := map[string]*sessionRead{}
-	var lines []any
 	firstMarks := map[string]time.Time{}
 	read := 0
-	keep := func(line sessionLine) {
-		lines = append(lines, map[string]any{"timestamp": line.at, "session_id": line.session, "pod": line.pod, "kind": kindNames[line.kind]})
+	keep := func(line sessionLine) error {
+		return files["lines.jsonl"].write(lineRow{Kind: kindNames[line.kind], Pod: line.pod, SessionID: line.session, Timestamp: line.at})
 	}
-	err := eachSpan(run.logs, func(span []sessionLine) {
-		for _, line := range span {
-			read++
-			s := sessions[line.session]
-			if s == nil {
-				s = &sessionRead{}
-				sessions[line.session] = s
-			}
-			if line.kind == subscribeKind {
-				s.subscribed = true
-				s.topics = store.Merge(store.Interest{Topics: s.topics}, line.topics).Topics
-			}
-			marks := line.kind == subscribeKind || line.kind == refusalKind
-			if first, seen := firstMarks[line.pod]; marks && line.pod != "" && (!seen || line.at.Before(first)) {
-				firstMarks[line.pod] = line.at
-			}
-			switch {
-			case !line.at.Before(run.from) && line.at.Before(run.to):
-				s.lineInDay = s.lineInDay || marks
-			case line.at.Before(run.from) && line.kind == reapedKind && line.at.After(s.reapBeforeDay):
-				s.reapBeforeDay = line.at
-			case line.at.Before(run.from) && marks && line.at.After(s.lastBeforeDay):
-				s.lastBeforeDay = line.at
-			}
-			if !line.at.Before(cutoff) {
-				keep(line)
-				continue
-			}
-			newest := &s.newestBefore
-			switch line.kind {
-			case reapedKind:
-				newest = &s.reapedBefore
-			case keptKind:
-				newest = &s.keptBefore
-			}
-			if *newest == nil || line.at.After((*newest).at) || line.at.Equal((*newest).at) && line.kind >= (*newest).kind {
-				copied := line
-				*newest = &copied
-			}
+	err := eachSpan(run.logs, func(line sessionLine) error {
+		read++
+		s := sessions[line.session]
+		if s == nil {
+			s = &sessionRead{}
+			sessions[line.session] = s
 		}
+		if line.kind == subscribeKind {
+			s.subscribed = true
+			s.topics = store.Merge(store.Interest{Topics: s.topics}, line.topics).Topics
+		}
+		marks := line.kind == subscribeKind || line.kind == refusalKind
+		if first, seen := firstMarks[line.pod]; marks && line.pod != "" && (!seen || line.at.Before(first)) {
+			firstMarks[line.pod] = line.at
+		}
+		switch {
+		case !line.at.Before(run.from) && line.at.Before(run.to):
+			if marks && (s.firstInDay.IsZero() || line.at.Before(s.firstInDay)) {
+				s.firstInDay = line.at
+			}
+			if marks && line.at.After(s.lastInDay) {
+				s.lastInDay = line.at
+			}
+		case line.at.Before(run.from) && line.kind == reapedKind && line.at.After(s.reapBeforeDay):
+			s.reapBeforeDay = line.at
+		case line.at.Before(run.from) && marks && line.at.After(s.lastBeforeDay):
+			s.lastBeforeDay = line.at
+		}
+		if line.kind == keptKind && line.at.After(s.lastKept) {
+			s.lastKept = line.at
+		}
+		if !line.at.Before(cutoff) {
+			return keep(line)
+		}
+		newest := &s.newestBefore
+		switch line.kind {
+		case reapedKind:
+			newest = &s.reapedBefore
+		case keptKind:
+			newest = &s.keptBefore
+		}
+		if *newest == nil || line.at.After((*newest).at) || line.at.Equal((*newest).at) && line.kind >= (*newest).kind {
+			copied := line
+			copied.topics = nil
+			*newest = &copied
+		}
+		return nil
 	})
 	if err != nil {
 		return err
 	}
-	ids := slices.Sorted(func(yield func(string) bool) {
-		for id := range sessions {
-			if !yield(id) {
-				return
-			}
-		}
-	})
+	ids := slices.Sorted(maps.Keys(sessions))
 	for _, id := range ids {
 		s := sessions[id]
 		for _, line := range []*sessionLine{s.newestBefore, s.keptBefore, s.reapedBefore} {
 			if line != nil {
-				keep(*line)
+				if err := keep(*line); err != nil {
+					return err
+				}
 			}
 		}
 	}
+	for _, pod := range slices.Sorted(maps.Keys(firstMarks)) {
+		if err := files["pods.jsonl"].write(podRow{FirstMark: firstMarks[pod], Pod: pod}); err != nil {
+			return err
+		}
+	}
 
+	least, bounded, err := leastBound(run, firstMarks)
+	if err != nil {
+		return err
+	}
+	lowest := int64(math.MinInt64)
+	if bounded {
+		lowest = least.UnixMicro()
+	}
 	subjects, err := daySubjects(run.stream, run.from, run.to)
 	if err != nil {
 		return err
 	}
+	filters := newFilterSet()
+	sets := map[string]*topicSet{}
 	var epochs []*epoch
 	var refusalOnly []string
+	unreaped := 0
 	for _, id := range ids {
 		s := sessions[id]
-		inDay := s.lineInDay || (!s.lastBeforeDay.IsZero() && !s.reapBeforeDay.After(s.lastBeforeDay))
-		switch {
-		case !inDay:
-		case s.subscribed:
-			topics := slices.Clone(s.topics)
-			slices.Sort(topics)
-			epochs = append(epochs, newEpoch(len(epochs), id, topics, false))
-		default:
-			refusalOnly = append(refusalOnly, id)
+		if !s.unreaped() {
+			continue
+		}
+		unreaped++
+		if !s.subscribed {
+			if s.candidate(lowest) {
+				refusalOnly = append(refusalOnly, id)
+			}
+			continue
+		}
+		topics := slices.Clone(s.topics)
+		slices.Sort(topics)
+		lanes := laneTopics(id, topics)
+		var e *epoch
+		if s.candidate(lowest) {
+			e = newEpoch(len(epochs), id, topics, false)
+			epochs = append(epochs, e)
+			topics = e.Topics
+		}
+		key := strings.Join(topics, " ")
+		for _, filter := range classedFilters(run, id, topics, lanes) {
+			fid, ok := filters.add(filter.subject)
+			if !ok {
+				continue
+			}
+			if e != nil {
+				filters.carry(fid, e, filter)
+			}
+			if filter.class&(byTopic|byLane) != 0 {
+				set := sets[key]
+				if set == nil {
+					set = &topicSet{topics: topics}
+					sets[key] = set
+				}
+				set.filters = append(set.filters, fid)
+			}
 		}
 	}
-	classes := matchEpochs(run, epochs, subjects)
-	heavy := heaviest(epochs, classes, subjects)
+	heavy := heaviest(filters, sets, subjects)
 	for _, e := range epochs {
 		e.Heavy = heavy != nil && slices.Equal(e.Topics, heavy)
 	}
-	first := len(epochs)
 	for _, id := range refusalOnly {
 		e := newEpoch(len(epochs), id, slices.Clone(heavy), true)
 		e.Heavy = heavy != nil
 		epochs = append(epochs, e)
-	}
-	for subject, more := range matchEpochs(run, epochs[first:], subjects) {
-		maps := classes[subject]
-		if maps == nil {
-			maps = map[int]filterClass{}
-			classes[subject] = maps
-		}
-		for id, class := range more {
-			maps[id] = class
-		}
-	}
-
-	var subjectRows, matchRows []any
-	for _, subject := range slices.Sorted(func(yield func(string) bool) {
-		for subject := range subjects {
-			if !yield(subject) {
-				return
+		for _, filter := range classedFilters(run, id, e.Topics, e.LaneTopics) {
+			if fid, ok := filters.add(filter.subject); ok {
+				filters.carry(fid, e, filter)
 			}
 		}
-	}) {
-		subjectRows = append(subjectRows, map[string]any{"subject": subject, "family": eventline.SubjectFamily(subject)})
-		matched := classes[subject]
-		for _, id := range slices.Sorted(func(yield func(int) bool) {
-			for id := range matched {
-				if !yield(id) {
-					return
-				}
-			}
-		}) {
-			class := matched[id]
-			matchRows = append(matchRows, map[string]any{
-				"subject": subject, "epoch": id, "session_id": epochs[id].SessionID,
-				"own": class&byOwnAgent != 0, "lane": class&byLane != 0, "topic": class&byTopic != 0,
-			})
-		}
 	}
-	epochRows := make([]any, len(epochs))
-	for i, e := range epochs {
-		epochRows[i] = e
-	}
-	var podRows []any
-	for _, pod := range slices.Sorted(func(yield func(string) bool) {
-		for pod := range firstMarks {
-			if !yield(pod) {
-				return
-			}
-		}
-	}) {
-		podRows = append(podRows, map[string]any{"pod": pod, "first_mark": firstMarks[pod]})
-	}
-	for name, rows := range map[string][]any{
-		"lines.jsonl": lines, "pods.jsonl": podRows, "epochs.jsonl": epochRows, "subjects.jsonl": subjectRows, "matches.jsonl": matchRows,
-	} {
-		if err := writeRows(filepath.Join(run.out, name), rows); err != nil {
+	for _, e := range epochs {
+		if err := files["epochs.jsonl"].write(e); err != nil {
 			return err
 		}
 	}
-	fmt.Fprintf(stderr, "fanout-pastday prepare: %d session lines, %d sessions, %d epochs (%d refusal only), %d subjects, %d matches\n",
-		read, len(sessions), len(epochs), len(refusalOnly), len(subjects), len(matchRows))
+
+	matched := 0
+	stamps := make([]int, len(epochs))
+	classes := make([]filterClass, len(epochs))
+	var touched []int
+	for i, subject := range slices.Sorted(maps.Keys(subjects)) {
+		if err := files["subjects.jsonl"].write(subjectRow{Family: eventline.SubjectFamily(subject), Subject: subject}); err != nil {
+			return err
+		}
+		touched = touched[:0]
+		filters.list.Match(subject, func(fid int32) {
+			for _, c := range filters.carriers[fid] {
+				if stamps[c.epoch] != i+1 {
+					stamps[c.epoch], classes[c.epoch] = i+1, 0
+					touched = append(touched, c.epoch)
+				}
+				classes[c.epoch] |= c.class
+			}
+		})
+		slices.Sort(touched)
+		for _, id := range touched {
+			class := classes[id]
+			row := matchRow{
+				Epoch: id, Lane: class&byLane != 0, Own: class&byOwnAgent != 0, SessionID: epochs[id].SessionID,
+				Subject: subject, Topic: class&byTopic != 0,
+			}
+			if err := files["matches.jsonl"].write(row); err != nil {
+				return err
+			}
+		}
+		matched += len(touched)
+	}
+	for _, name := range []string{"lines.jsonl", "pods.jsonl", "epochs.jsonl", "subjects.jsonl", "matches.jsonl"} {
+		if err := files[name].commit(); err != nil {
+			return err
+		}
+	}
+	bound := "a minute of the day has no S"
+	if bounded {
+		bound = "the least S of the day is " + least.Format(time.RFC3339Nano)
+	}
+	fmt.Fprintf(stderr, "fanout-pastday prepare: %d session lines, %d sessions (%d unreaped), %d epochs (%d refusal only), %d subjects, %d matches; %s\n",
+		read, len(sessions), unreaped, len(epochs), len(refusalOnly), len(subjects), matched, bound)
 	return nil
 }
 
-func newEpoch(id int, session string, topics []string, refusalOnly bool) *epoch {
-	e := &epoch{ID: id, SessionID: session, Topics: topics, LaneTopics: []string{}, Filters: []string{}, LeftOut: []string{}, RefusalOnly: refusalOnly}
-	if e.Topics == nil {
-		e.Topics = []string{}
-	}
-	for _, topic := range e.Topics {
-		// Read with no role claims, the private rule (store.LaneHolders.Keeps) holds each
-		// controller notice lane the session named as private to its holder.
-		if bus.ReachesPrivateStreamSubject(session, topic, nil) {
-			e.LaneTopics = append(e.LaneTopics, topic)
+func leastBound(run prepareRun, firstMarks map[string]time.Time) (least time.Time, bounded bool, err error) {
+	starts := map[string]int64{}
+	err = eachRow(filepath.Join(run.logs, "lifetime-*.jsonl"), func(data []byte) error {
+		var row struct {
+			Timestamp time.Time `json:"timestamp"`
+			Pod       string    `json:"pod"`
 		}
+		if err := json.Unmarshal(data, &row); err != nil {
+			return err
+		}
+		if started, ok := starts[row.Pod]; !ok || row.Timestamp.UnixMicro() < started {
+			starts[row.Pod] = row.Timestamp.UnixMicro()
+		}
+		return nil
+	})
+	if err != nil {
+		return time.Time{}, false, err
 	}
+	ran := map[int64]map[string]bool{}
+	ranIn := func(minute time.Time, pod string) {
+		if minute.IsZero() {
+			return
+		}
+		if ran[minute.UnixMicro()] == nil {
+			ran[minute.UnixMicro()] = map[string]bool{}
+		}
+		ran[minute.UnixMicro()][pod] = true
+	}
+	err = eachRow(filepath.Join(run.gauge, "gauge-*.jsonl"), func(data []byte) error {
+		var row struct {
+			Time time.Time `json:"time"`
+			Pod  string    `json:"pod"`
+		}
+		if err := json.Unmarshal(data, &row); err != nil {
+			return err
+		}
+		ranIn(row.Time.Truncate(time.Minute), row.Pod)
+		return nil
+	})
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	err = eachRow(filepath.Join(run.gauge, "entries-*.jsonl"), func(data []byte) error {
+		var row struct {
+			Minute time.Time `json:"minute"`
+			Pod    string    `json:"pod"`
+			Lines  float64   `json:"lines"`
+		}
+		if err := json.Unmarshal(data, &row); err != nil {
+			return err
+		}
+		if row.Lines > 0 {
+			ranIn(row.Minute, row.Pod)
+		}
+		return nil
+	})
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	minutes := slices.Sorted(maps.Keys(ran))
+	lowest := int64(math.MaxInt64)
+	for m := run.from.Truncate(time.Minute); m.Before(run.to); m = m.Add(time.Minute) {
+		k, found := slices.BinarySearch(minutes, m.UnixMicro())
+		if !found {
+			k--
+		}
+		if k < 0 {
+			return time.Time{}, false, nil
+		}
+		end := m.Add(time.Minute)
+		since, counted := int64(math.MaxInt64), false
+		for _, minute := range minutes[max(0, k-60) : k+1] {
+			for pod := range ran[minute] {
+				if first, ok := firstMarks[pod]; !ok || !first.Before(end) {
+					continue
+				}
+				started, ok := starts[pod]
+				if !ok {
+					return time.Time{}, false, nil
+				}
+				since, counted = min(since, started), true
+			}
+		}
+		if !counted {
+			return time.Time{}, false, nil
+		}
+		lowest = min(lowest, since)
+	}
+	return time.UnixMicro(lowest).UTC(), true, nil
+}
+
+func newEpoch(id int, session string, topics []string, refusalOnly bool) *epoch {
+	if topics == nil {
+		topics = []string{}
+	}
+	e := &epoch{ID: id, SessionID: session, Topics: topics, LaneTopics: laneTopics(session, topics), Filters: []string{}, LeftOut: []string{}, RefusalOnly: refusalOnly}
 	_, leftOut := bus.SessionTopicFilter(session, e.Topics)
 	for _, left := range leftOut {
 		e.LeftOut = append(e.LeftOut, left.Topic)
@@ -342,86 +521,180 @@ func newEpoch(id int, session string, topics []string, refusalOnly bool) *epoch 
 	return e
 }
 
-// matchEpochs matches each subject to each of epochs' filters and returns, by subject and epoch,
-// the classes of the filters that match.
-func matchEpochs(run prepareRun, epochs []*epoch, subjects map[string]subjectLoad) map[string]map[int]filterClass {
-	list := gsl.NewSublist[match]()
-	for _, e := range epochs {
-		own := contracts.LegacyAgentSubject(e.SessionID)
-		for _, reduced := range bus.SessionConsumerReduction(run.filterOf(e.SessionID, e.Topics)) {
-			var class filterClass
-			for _, fed := range reduced.Fed {
-				switch {
-				case fed == own:
-					class |= byOwnAgent
-				case slices.Contains(e.LaneTopics, fed):
-					class |= byLane
-				default:
-					class |= byTopic
-				}
-			}
-			if list.Insert(reduced.Subject, match{epoch: e.ID, class: class}) == nil {
-				e.Filters = append(e.Filters, reduced.Subject)
+func laneTopics(session string, topics []string) []string {
+	lanes := []string{}
+	for _, topic := range topics {
+		// Read with no role claims, the private rule (store.LaneHolders.Keeps) holds each
+		// controller notice lane the session named as private to its holder.
+		if bus.ReachesPrivateStreamSubject(session, topic, nil) {
+			lanes = append(lanes, topic)
+		}
+	}
+	return lanes
+}
+
+type classedFilter struct {
+	subject string
+	class   filterClass
+}
+
+func classedFilters(run prepareRun, session string, topics, lanes []string) []classedFilter {
+	own := contracts.LegacyAgentSubject(session)
+	reduction := bus.SessionConsumerReduction(run.filterOf(session, topics))
+	filters := make([]classedFilter, len(reduction))
+	for i, reduced := range reduction {
+		filters[i].subject = reduced.Subject
+		for _, fed := range reduced.Fed {
+			switch {
+			case fed == own:
+				filters[i].class |= byOwnAgent
+			case slices.Contains(lanes, fed):
+				filters[i].class |= byLane
+			default:
+				filters[i].class |= byTopic
 			}
 		}
 	}
-	classes := map[string]map[int]filterClass{}
-	for subject := range subjects {
-		list.Match(subject, func(m match) {
-			if classes[subject] == nil {
-				classes[subject] = map[int]filterClass{}
+	return filters
+}
+
+type filterSet struct {
+	list     *gsl.GenericSublist[int32]
+	ids      map[string]int32
+	carriers map[int32][]carrier
+}
+
+type carrier struct {
+	epoch int
+	class filterClass
+}
+
+func newFilterSet() *filterSet {
+	return &filterSet{list: gsl.NewSublist[int32](), ids: map[string]int32{}, carriers: map[int32][]carrier{}}
+}
+
+func (f *filterSet) add(subject string) (int32, bool) {
+	if id, ok := f.ids[subject]; ok {
+		return id, id >= 0
+	}
+	id := int32(len(f.ids))
+	if f.list.Insert(subject, id) != nil {
+		id = -1
+	}
+	f.ids[subject] = id
+	return id, id >= 0
+}
+
+func (f *filterSet) carry(id int32, e *epoch, filter classedFilter) {
+	e.Filters = append(e.Filters, filter.subject)
+	f.carriers[id] = append(f.carriers[id], carrier{epoch: e.ID, class: filter.class})
+}
+
+type topicSet struct {
+	topics  []string
+	filters []int32
+}
+
+// heaviest is the topic set of the unreaped sessions whose filters, leaving out the session's own
+// agent subject, match the most of the day's messages, then the most bytes; nil where none matches
+// one. Topic sets whose filters are the same match the same subjects, so each such group is
+// matched once.
+func heaviest(filters *filterSet, sets map[string]*topicSet, subjects map[string]subjectLoad) []string {
+	type group struct {
+		key     string
+		topics  []string
+		load    subjectLoad
+		matched bool
+	}
+	var groups []*group
+	bySignature := map[string]*group{}
+	carriers := map[int32][]int{}
+	for key, set := range sets {
+		slices.Sort(set.filters)
+		set.filters = slices.Compact(set.filters)
+		signature := fmt.Sprint(set.filters)
+		if g := bySignature[signature]; g != nil {
+			if key < g.key {
+				g.key, g.topics = key, set.topics
 			}
-			classes[subject][m.epoch] |= m.class
+			continue
+		}
+		bySignature[signature] = &group{key: key, topics: set.topics}
+		for _, id := range set.filters {
+			carriers[id] = append(carriers[id], len(groups))
+		}
+		groups = append(groups, bySignature[signature])
+	}
+	stamps := make([]int, len(groups))
+	stamp := 0
+	for subject, load := range subjects {
+		stamp++
+		filters.list.Match(subject, func(id int32) {
+			for _, g := range carriers[id] {
+				if stamps[g] == stamp {
+					continue
+				}
+				stamps[g] = stamp
+				groups[g].load.messages += load.messages
+				groups[g].load.bytes += load.bytes
+				groups[g].matched = true
+			}
 		})
 	}
-	return classes
-}
-
-// heaviest is the topic set of epochs whose filters, leaving out the session's own agent subject,
-// match the most of the day's messages, then the most bytes; nil where no epoch matches one.
-func heaviest(epochs []*epoch, classes map[string]map[int]filterClass, subjects map[string]subjectLoad) []string {
-	loads := map[string]subjectLoad{}
-	sets := map[string][]string{}
-	for subject, matched := range classes {
-		seen := map[string]bool{}
-		for id, class := range matched {
-			if class&(byTopic|byLane) == 0 {
-				continue
-			}
-			key := strings.Join(epochs[id].Topics, " ")
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			sets[key] = epochs[id].Topics
-			load := loads[key]
-			load.messages += subjects[subject].messages
-			load.bytes += subjects[subject].bytes
-			loads[key] = load
+	var best *group
+	for _, g := range groups {
+		if !g.matched {
+			continue
+		}
+		if best == nil || g.load.messages > best.load.messages ||
+			(g.load.messages == best.load.messages && (g.load.bytes > best.load.bytes || (g.load.bytes == best.load.bytes && g.key < best.key))) {
+			best = g
 		}
 	}
-	var best string
-	found := false
-	for key, load := range loads {
-		top := loads[best]
-		if !found || load.messages > top.messages || (load.messages == top.messages && (load.bytes > top.bytes || (load.bytes == top.bytes && key < best))) {
-			best, found = key, true
-		}
-	}
-	if !found {
+	if best == nil {
 		return nil
 	}
-	return sets[best]
+	return best.topics
 }
 
-func writeRows(path string, rows []any) error {
-	var data bytes.Buffer
-	for _, row := range rows {
-		if err := appendLine(&data, row); err != nil {
-			return err
-		}
+type rowFile struct {
+	path    string
+	file    *os.File
+	buffer  *bufio.Writer
+	encoder *json.Encoder
+}
+
+func createRows(path string) (*rowFile, error) {
+	file, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return nil, err
 	}
-	return writeAtomic(path, data.Bytes())
+	buffer := bufio.NewWriterSize(file, 1<<20)
+	encoder := json.NewEncoder(buffer)
+	encoder.SetEscapeHTML(false)
+	return &rowFile{path: path, file: file, buffer: buffer, encoder: encoder}, nil
+}
+
+func (f *rowFile) write(row any) error {
+	return f.encoder.Encode(row)
+}
+
+func (f *rowFile) commit() error {
+	if err := f.buffer.Flush(); err != nil {
+		return err
+	}
+	if err := f.file.Sync(); err != nil {
+		return err
+	}
+	if err := f.file.Close(); err != nil {
+		return err
+	}
+	return os.Rename(f.file.Name(), f.path)
+}
+
+func (f *rowFile) discard() {
+	_ = f.file.Close()
+	_ = os.Remove(f.file.Name())
 }
 
 // eachRow calls each with every line of every file the pattern names, in name order.
@@ -458,11 +731,17 @@ func eachLine(path string, each func(line []byte) error) error {
 	return nil
 }
 
-// eachSpan hands each span of the log read to each, in name order: the span's subscribe, refusal
-// and reaper lines in order of time and kind, each line once however often the read repeated it.
-// The reads can be made with different -split, so one span of a read can hold lines of many spans
-// of another, and the spans are in no order of time with each other.
-func eachSpan(logs string, each func([]sessionLine)) error {
+type spanLine struct {
+	kind int
+	sum  [sha256.Size]byte
+}
+
+// eachSpan hands each subscribe, refusal, kept and reaper line of the log read to each as it reads
+// it, span by span in name order and a span's files in name order, each line once however often
+// the read repeated it in its span. The reads can be made with different -split, so one span of a
+// read can hold lines of many spans of another, and the spans are in no order of time with each
+// other.
+func eachSpan(logs string, each func(sessionLine) error) error {
 	files := map[string]map[string]int{}
 	for name, kind := range kindReads {
 		paths, err := filepath.Glob(filepath.Join(logs, name+"-*.jsonl"))
@@ -477,22 +756,9 @@ func eachSpan(logs string, each func([]sessionLine)) error {
 			files[span][path] = kind
 		}
 	}
-	for _, span := range slices.Sorted(func(yield func(string) bool) {
-		for span := range files {
-			if !yield(span) {
-				return
-			}
-		}
-	}) {
-		seen := map[string]bool{}
-		var lines []sessionLine
-		for _, path := range slices.Sorted(func(yield func(string) bool) {
-			for path := range files[span] {
-				if !yield(path) {
-					return
-				}
-			}
-		}) {
+	for _, span := range slices.Sorted(maps.Keys(files)) {
+		seen := map[spanLine]bool{}
+		for _, path := range slices.Sorted(maps.Keys(files[span])) {
 			kind := files[span][path]
 			err := eachLine(path, func(data []byte) error {
 				var row struct {
@@ -504,20 +770,17 @@ func eachSpan(logs string, each func([]sessionLine)) error {
 				if err := json.Unmarshal(data, &row); err != nil {
 					return err
 				}
-				key := fmt.Sprint(kind) + string(data)
+				key := spanLine{kind: kind, sum: sha256.Sum256(data)}
 				if seen[key] {
 					return nil
 				}
 				seen[key] = true
-				lines = append(lines, sessionLine{at: row.Timestamp, kind: kind, session: row.SessionID, pod: row.Pod, topics: row.Topics})
-				return nil
+				return each(sessionLine{at: row.Timestamp, kind: kind, session: row.SessionID, pod: row.Pod, topics: row.Topics})
 			})
 			if err != nil {
 				return err
 			}
 		}
-		slices.SortStableFunc(lines, func(a, b sessionLine) int { return cmp.Or(a.at.Compare(b.at), cmp.Compare(a.kind, b.kind)) })
-		each(lines)
 	}
 	return nil
 }
