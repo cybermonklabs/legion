@@ -314,7 +314,7 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/delivery/ci_event_intake_gaps.go": {
 		"ciPositionReadForUpdate": {{"from ci_event_positions where durable = $1 and worker = 0 for update", rowLockReadsItsAnswer}},
 		"readCIPosition":          {{"from ci_event_positions where durable = $1 and worker = 0 for update", rowLockReadsItsAnswer}},
-		"storeCIGaps":             {{"select id from ci_event_gaps where stream_epoch = $1 and closed_at is null order by id desc limit 1 for update", lockInsideALargerStatement}}},
+		"storeCIGaps":             {{"order by id desc limit 1 for update ), extended as ( update ci_event_gaps", lockInsideALargerStatement}}},
 	"internal/dispatch/delivery/deploys.go": {
 		"RecordProductionDeploys": {{"from delivery_settings where singleton for share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/delivery/pull_request_heads.go": {
@@ -393,7 +393,7 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/mergebot/mergebotstore/staging.go": {
 		"StartStaging": {
 			{"select id from merge_bot_stagings where repo=$1 and ended_at is null for update", rowLockReadsItsAnswer},
-			{"join merge_bot_judgements j on j.repo=d.repo where d.repo=$1 for share of d,p,j", rowLockReadsItsAnswer}},
+			{"where d.repo=$1 for share of d,p,j", rowLockReadsItsAnswer}},
 		"transition": {{"select ended_at from merge_bot_stagings where repo=$1 and id=$2 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/mergebot/mergebotstore/staging_half_facts.go": {
 		"RetireStagingHalf": {
