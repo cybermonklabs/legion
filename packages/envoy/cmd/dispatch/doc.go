@@ -665,8 +665,8 @@
 //     base, which a base move's mark holds to its commit (lockWindowBase). In mergebotstore: a
 //     repository's staging starts (lockStagingStarts) and a staging half's pull requests
 //     (lockStagingPullRequests). In prioritystore: the priority order's rank allocation. In
-//     pushstore: the push waits' lock, which the sender's comparison and an enrollment take
-//     (LockWaits), and a subscription write's lock on its person's row (lockPerson). In
+//     pushstore: the push waits' lock, which the sender's comparison and a subscription write take
+//     (LockWaits), and the subscription write's lock on its person's row (lockPerson). In
 //     peoplestore: a person's people row, which a sign-in, a confirmation, an end of a sign-in and
 //     a boot's retirement of a refresh token stored in plain text take (lockPersonRow), and which
 //     a request's record of its person takes where its last request is an hour old or more
