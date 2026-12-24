@@ -77,16 +77,15 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 	// after saving the new wait, but before the rejoin takes its held approval from the row.
 	for _, old := range was.Tasks {
 		if now, ok := taskIn(next.Tasks, old.ID); ok && old.Wait == workflow.WaitVerifying && now.Wait != workflow.WaitVerifying {
-			if err := c.flow.RecountAfterAttestation(ctx, tx, *issue, old.ID); err != nil {
+			if err := c.flow.RecountAfterAttestation(ctx, tx, *issue, old.ID, false); err != nil {
 				return err
 			}
 		}
 	}
 	for _, task := range next.Tasks {
 		before, found := taskIn(was.Tasks, task.ID)
-		// A rejoin advances both numbers; requeuing a carried join advances only
-		// the attempt. The latter keeps the current round and its votes.
-		if found && task.Wait == workflow.WaitJoin && task.Pass > before.Pass && task.JoinAttempt > before.JoinAttempt &&
+		// A rejoin advances both numbers and starts the task's step directly.
+		if found && task.Pass > before.Pass && task.JoinAttempt > before.JoinAttempt &&
 			task.At > 0 && task.At <= int64(len(task.Line)) && task.Line[task.At-1].Role == workflow.Reviewer {
 			if err := c.flow.StartReviewRound(ctx, tx, *issue, task.ID, true); err != nil {
 				return err
@@ -94,8 +93,14 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 		}
 	}
 	for _, old := range was.Tasks {
-		if now, ok := taskIn(next.Tasks, old.ID); ok && old.Wait == workflow.WaitAttestation && now.Wait != workflow.WaitAttestation {
-			if err := c.flow.RecountAfterAttestation(ctx, tx, *issue, old.ID); err != nil {
+		now, ok := taskIn(next.Tasks, old.ID)
+		if !ok {
+			continue
+		}
+		recoveredJoin := old.Wait == workflow.WaitJoin && now.Wait == "" &&
+			now.State == workflow.TaskRunning && now.At > 0 && now.At == old.At
+		if recoveredJoin || (old.Wait == workflow.WaitAttestation && now.Wait != workflow.WaitAttestation) {
+			if err := c.flow.RecountAfterAttestation(ctx, tx, *issue, old.ID, recoveredJoin); err != nil {
 				return err
 			}
 		}
@@ -208,8 +213,11 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		if task.At != before.At || task.State != before.State || starts {
 			var err error
 			switch {
+			case before.Wait == workflow.WaitJoin && task.At == 0 && task.State == workflow.TaskRunning:
+				err = c.store.ParkLegacyJoin(ctx, tx, l.task.ID)
+				waitEnded = true
 			case (task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying) && task.At != before.At &&
-				(task.Wait == "" || task.Wait == workflow.WaitAgent) &&
+				(task.Wait == "" || task.Wait == workflow.WaitAgent) && task.JoinAttempt == before.JoinAttempt &&
 				deferMove(ctx, issue.Key, l, before.At, task.At, task.State):
 				returnDeferred = returnDeferred || task.State == workflow.TaskRunning && passedSteps(before.State)
 			default:
@@ -251,6 +259,16 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 				return "", false, err
 			}
 		}
+		if task.JoinAttempt != before.JoinAttempt {
+			attempt, err := c.store.AdvanceJoinAttempt(ctx, tx, issue.Key, issue.Generation, task.ID)
+			if err != nil {
+				return "", false, err
+			}
+			if int64(attempt) != task.JoinAttempt {
+				return "", false, fmt.Errorf("restart task %s of %s at attempt %d: the record advanced to %d",
+					task.ID, issue.Key, task.JoinAttempt, attempt)
+			}
+		}
 		if task.JoinedHead != before.JoinedHead || !slices.Equal(task.JoinedInputs, before.JoinedInputs) {
 			if err := c.store.SetJoinedHeads(ctx, tx, issue.Key, issue.Generation, task.ID, task.JoinedHead, headsOf(task.JoinedInputs)); err != nil {
 				return "", false, err
@@ -277,17 +295,6 @@ func passedSteps(state workflow.TaskState) bool {
 }
 
 func (c Core) saveWait(ctx context.Context, tx pgx.Tx, issue record.Issue, task workflow.Task, at time.Time) error {
-	if task.Wait == workflow.WaitJoin {
-		attempt, err := c.store.WaitForJoin(ctx, tx, issue.Key, issue.Generation, task.ID, at)
-		if err != nil {
-			return err
-		}
-		if int64(attempt) != task.JoinAttempt {
-			return fmt.Errorf("write the join of task %s of %s: the core waits for attempt %d, and the record raised attempt %d",
-				task.ID, issue.Key, task.JoinAttempt, attempt)
-		}
-		return nil
-	}
 	var since *time.Time
 	if task.Wait != "" {
 		since = &at
@@ -315,10 +322,6 @@ func decisionTo(d workflow.ReviewDecision) *record.ReviewDecision {
 	}
 	written := &record.ReviewDecision{State: d.State, Head: d.Head, Body: d.Body, Person: d.Person, Refused: d.Refused,
 		ToldStuckHead: d.ToldHead, ToldStuckState: record.MergeState(d.ToldState)}
-	if d.Deferred != (workflow.DeferredStuck{}) {
-		written.DeferredStuck = &record.DeferredReviewStuck{Repo: d.Deferred.Repo, Number: int(d.Deferred.Number), Head: d.Deferred.Head,
-			HandoffRecord: d.Deferred.Record, HandoffVersion: int(d.Deferred.Version)}
-	}
 	for _, told := range d.Told {
 		written.ToldStuck = append(written.ToldStuck, record.StuckTold{State: record.MergeState(told.State), Hold: record.StuckHold(told.Hold)})
 	}

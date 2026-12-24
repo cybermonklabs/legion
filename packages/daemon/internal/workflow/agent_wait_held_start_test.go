@@ -176,7 +176,7 @@ func TestATaskThatWaitsForItsAgentIsLoadedWithItsOwnHeldStart(t *testing.T) {
 		seedKeyedRows(t, pool, root.Key, root.Generation,
 			keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
 			keyedTask{id: "y", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
-			keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
+			keyedTask{id: "z", steps: []string{"implementer", "reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
 		// Use the old wait write before migrating. The current writer also sets the round clock.
 		execSQL(t, pool, `update plan_tasks set step_wait = 'agent', step_wait_since = $3
 			where issue = $1 and generation = $2 and task = 'y'`, root.Key, int64(root.Generation), stepClock)

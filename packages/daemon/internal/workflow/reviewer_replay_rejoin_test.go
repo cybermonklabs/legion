@@ -26,7 +26,7 @@ func replayVotesRejoin(t *testing.T) {
 			t.Run(when, func(t *testing.T) {
 				labels := []string{"submit-4", "dismiss-4"}
 				replayOrders(t, labels, func(t *testing.T, order []int) {
-					r := rejoinedAtItsReviewer(t, "head-a", "head-c")
+					r := rejoinedAtItsReviewer(t, "head-c", "head-c")
 					prepareReplayHeldApproval(t, r)
 					other := r.review(4, "head-c", "approved", "Also fine.")
 					other.Author = "another-maintainer"
@@ -97,7 +97,7 @@ func replayVotesRejoin(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				labels := []string{fmt.Sprintf("submit-%d", tc.id), fmt.Sprintf("dismiss-%d", tc.id)}
 				replayOrders(t, labels, func(t *testing.T, order []int) {
-					r := rejoinedAtItsReviewer(t, "head-a", "head-c")
+					r := rejoinedAtItsReviewer(t, "head-c", "head-c")
 					prepareReplayHeldApproval(t, r)
 					startReplayHeldRejoin(t, r)
 					setReplayRejoinClock(r, stepClock.Add(12*time.Minute))
@@ -189,7 +189,6 @@ func finishReplayHeldRejoin(t *testing.T, r rejoinedReviewer, pass bool) {
 	t.Helper()
 	f, key := r.f, r.f.issue.Key
 	setReplayRejoinClock(r, stepClock.Add(13*time.Minute))
-	joinEnds(t, f.pool, f.engine, key, "c")
 	assertWaits(t, tasksOf(t, f.pool, f.engine, key), "c", stepPlace(1), record.StepWaitNone)
 	deliverStart(t, f.pool, key, "c", claim.RoleReviewer)
 	done := completedBy(t, key, claim.RoleReviewer, "rev-c", "c", "")
@@ -224,13 +223,16 @@ func replayRejoinWithLinkedPull(t *testing.T) (rejoinedReviewer, record.PullRequ
 	report.Entry = taskRoleRun(t, f.pool, f.engine, key, "c", claim.RoleReviewer).Entry.Entry
 	mustTake(t, "C reports", r.apply("c-review", report))
 	deliverStart(t, f.pool, key, "a", claim.RoleImplementer)
+	pullA := f.pulls["a"]
+	mustTake(t, "A's push of head-c", r.apply("a-push", intake.PullRequestSynchronized{
+		Repo: pullA.Repo, Number: pullA.Number, Branch: pullA.Branch, Before: pullA.HeadSHA, HeadSHA: "head-c"}))
 	done := completedBy(t, key, claim.RoleImplementer, "impl-a", "a", "")
 	done.Entry = taskRoleRun(t, f.pool, f.engine, key, "a", claim.RoleImplementer).Entry.Entry
-	done.HandoffRecord = "a-again"
+	done.Commit, done.HandoffRecord = "head-c", "a-again"
 	mustTake(t, "A passes again", r.apply("a-again", done))
 	r.before = tasksOf(t, f.pool, f.engine, key)["c"]
-	if r.before.StepWait != record.StepWaitJoin {
-		t.Fatalf("C waits %q after A passes, want a rejoin", r.before.StepWait)
+	if r.before.StepWait != record.StepWaitNone || r.before.Counts.Pass != 1 {
+		t.Fatalf("C waits %q at pass %d after A passes, want a direct rejoin", r.before.StepWait, r.before.Counts.Pass)
 	}
 	linked := seedDismissalLink(t, f.pool, f.issue.Repo)
 	linked.HeadSHA = "head-c"
@@ -325,7 +327,7 @@ func TestRT6RetainedDismissedRequestHidesTheSameAuthorsNewerApproval(t *testing.
 func replayNewerApprovalDuringAttestation(t *testing.T) {
 	labels := []string{"approve-3", "dismiss-2"}
 	replayOrders(t, labels, func(t *testing.T, order []int) {
-		r := rejoinedAtItsReviewer(t, "head-a", "head-c")
+		r := rejoinedAtItsReviewer(t, "head-c", "head-c")
 		request := r.review(2, "head-c", "changes_requested", "Again.")
 		mustTake(t, "request 2 returns A", r.apply("review-2", request))
 		f := r.f
@@ -346,7 +348,7 @@ func TestRT6VerifyingReleaseCountsStoredReview(t *testing.T) {
 }
 
 func replayVerifyingReleaseCountsStoredReview(t *testing.T) {
-	r := rejoinedAtItsReviewer(t, "head-a", "head-c")
+	r := rejoinedAtItsReviewer(t, "head-c", "head-c")
 	f, key := r.f, r.f.issue.Key
 	mustTake(t, "request 2 returns A", r.apply("review-2", r.review(2, "head-c", "changes_requested", "Again.")))
 	assertWaits(t, tasksOf(t, f.pool, f.engine, key), "c", stepPlace(1), record.StepWaitAttestation)
@@ -365,7 +367,7 @@ func replayVerifyingReleaseCountsStoredReview(t *testing.T) {
 	})
 	deliverStart(t, f.pool, key, "a", claim.RoleImplementer)
 	report := completedBy(t, key, claim.RoleImplementer, "impl-a", "a", "")
-	report.Commit, report.HandoffRecord = "head-a", "a-third"
+	report.Commit, report.HandoffRecord = "head-c", "a-third"
 	report.Entry = taskRoleRun(t, f.pool, f.engine, key, "a", claim.RoleImplementer).Entry.Entry
 	mustTake(t, "A's repair passes", r.apply("a-third", report))
 	assertWaits(t, tasksOf(t, f.pool, f.engine, key), "c", stepPlace(1), record.StepWaitVerifying)
@@ -378,7 +380,7 @@ func replayVerifyingReleaseCountsStoredReview(t *testing.T) {
 		}
 		return f.engine.coreEvents.Settle(ctx, tx, key, "verification-completed")
 	})
-	assertWaits(t, tasksOf(t, f.pool, f.engine, key), "c", stepPlace(1), record.StepWaitJoin)
+	assertWaits(t, tasksOf(t, f.pool, f.engine, key), "c", stepPlace(1), record.StepWaitNone)
 	assertReplayOwnDecision(t, r, "approved/3@head-c", "maintainer")
 	finishReplayHeldRejoin(t, r, true)
 }

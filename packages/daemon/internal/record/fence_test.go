@@ -208,6 +208,15 @@ func TestReviewFactFencesReturnAfterADeepRollback(t *testing.T) {
 	if _, err := st.Pool().Exec(ctx, fenceSeed+"; "+reviewFactRow(1)); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
+	for _, version := range []int{20261224031758, 20261224031636} {
+		later, err := migrations.WayBack(version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.Pool().Exec(ctx, later); err != nil {
+			t.Fatalf("roll back migration %d, which drops a table the tree fences name: %v", version, err)
+		}
+	}
 	reviewWayBack, err := migrations.WayBack(migrations.PullRequestReviews)
 	if err != nil {
 		t.Fatal(err)
@@ -234,8 +243,8 @@ func TestReviewFactFencesReturnAfterADeepRollback(t *testing.T) {
 		t.Fatalf("after rollback: review table present=%t, migration stamps=%d, saved review=%d; want no table or stamps and review 17",
 			tableExists, versions, seen)
 	}
-	if applied, err := st.Migrate(ctx); err != nil || applied != 2 {
-		t.Fatalf("roll forward tree fences and review facts = %d migrations, %v; want two", applied, err)
+	if applied, err := st.Migrate(ctx); err != nil || applied != 4 {
+		t.Fatalf("roll forward tree fences, review facts and the two later migrations = %d migrations, %v; want four", applied, err)
 	}
 	if _, err := st.Pool().Exec(ctx, reviewFactRow(1)); err != nil {
 		t.Fatalf("seed the recreated review table: %v", err)

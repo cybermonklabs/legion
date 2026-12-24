@@ -189,8 +189,6 @@ func TestALateEventOfAMergedPullRequestChangesNothing(t *testing.T) {
 	}
 }
 
-// A review older than the same author's approval is recorded but cannot change the decision,
-// whether the approval reached the daemon by webhook or by its read of the reviews.
 func TestALateReviewOlderThanTheNewestKeepsTheDecision(t *testing.T) {
 	t.Parallel()
 	submitted := lateApplied

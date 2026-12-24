@@ -42,8 +42,12 @@ func replayWaitDecision(t *testing.T, d *record.ReviewDecision, want, author str
 
 func replayWaitRoundStart(t *testing.T, task record.PlanTask, want time.Time) {
 	t.Helper()
-	if task.ReviewRoundStartedAt == nil || !task.ReviewRoundStartedAt.Equal(want) {
-		t.Fatalf("%s's review round began at %v, want %v", task.Task, task.ReviewRoundStartedAt, want)
+	started := task.ReviewRoundStartedAt
+	if started == nil && (task.StepWait == record.StepWaitJoin || task.StepWait == record.StepWaitAgent) {
+		started = task.StepWaitSince // a wait an older release began has no round clock yet
+	}
+	if started == nil || !started.Equal(want) {
+		t.Fatalf("%s's review round began at %v, want %v", task.Task, started, want)
 	}
 }
 
@@ -213,9 +217,9 @@ func replayRequeueJoin(t *testing.T, r rejoinedReviewer, at time.Time) record.Pl
 	})
 	joinFactSpent(t, "stale join result", r.apply("requeue-join", stale))
 	tasks := tasksOf(t, f.pool, f.engine, key)
-	assertWaits(t, tasks, "c", stepPlace(1), record.StepWaitJoin)
-	if c := tasks["c"]; c.JoinAttempt != r.before.JoinAttempt+1 || c.StepWaitSince == nil || !c.StepWaitSince.Equal(at) {
-		t.Fatalf("requeued join: attempt = %d, wait since %v; want attempt %d at %v", c.JoinAttempt, c.StepWaitSince, r.before.JoinAttempt+1, at)
+	assertWaits(t, tasks, "c", stepPlace(1), record.StepWaitNone)
+	if c := tasks["c"]; c.JoinAttempt != r.before.JoinAttempt || c.StepWaitSince != nil {
+		t.Fatalf("obsolete join result: attempt = %d, wait since %v; want attempt %d and no wait", c.JoinAttempt, c.StepWaitSince, r.before.JoinAttempt)
 	}
 	return tasks["c"]
 }
@@ -252,10 +256,10 @@ func replayJoinClock(t *testing.T) {
 						var advance func()
 						var own record.PullRequest
 						before, after := stepClock.Add(7*time.Minute), stepClock.Add(10*time.Minute)
-						wantWait := record.StepWaitJoin
+						wantWait, waitBefore := record.StepWaitNone, record.StepWaitNone
 						roundStart := stepClock
 						if mode == "requeue join" {
-							r := rejoinedAtItsReviewer(t, "head-a", "head-c")
+							r := rejoinedAtItsReviewer(t, "head-c", "head-c")
 							roundStart = rejoinedFixtureStart
 							pool, engine, key, task = r.f.pool, r.f.engine, r.f.issue.Key, "c"
 							own, apply = r.f.pulls[task], r.apply
@@ -267,12 +271,12 @@ func replayJoinClock(t *testing.T) {
 							apply = applyFactsRaw(t, pool, engine)
 							advance = func() {
 								clockReads(engine, after)
-								joinFactSpent(t, "join ends", apply("task-joined:1", joinedFact(key, root.Generation)))
+								settleOnce(t, pool, engine, key)
 							}
-							wantWait = record.StepWaitAgent
+							wantWait, waitBefore = record.StepWaitAgent, record.StepWaitJoin
 						}
 						tasks := tasksOf(t, pool, engine, key)
-						assertWaits(t, tasks, task, stepPlace(1), record.StepWaitJoin)
+						assertWaits(t, tasks, task, stepPlace(1), waitBefore)
 						replayWaitRoundStart(t, tasks[task], roundStart)
 						a := replayWaitReview(own, 5, "first-writer", "approved", stepClock.Add(5*time.Minute))
 						b := replayWaitReview(own, 6, "second-writer", "approved", stepClock.Add(6*time.Minute))
@@ -284,7 +288,7 @@ func replayJoinClock(t *testing.T) {
 						advance()
 						tasks = tasksOf(t, pool, engine, key)
 						assertWaits(t, tasks, task, stepPlace(1), wantWait)
-						if at := tasks[task].StepWaitSince; at == nil || !at.After(b.SubmittedAt) {
+						if at := tasks[task].StepWaitSince; wantWait != record.StepWaitNone && (at == nil || !at.After(b.SubmittedAt)) {
 							t.Fatalf("new wait began at %v, want it later than both reviews", at)
 						}
 						replayWaitRoundStart(t, tasks[task], roundStart)
@@ -366,7 +370,7 @@ func replayAttestationDismissals(t *testing.T) {
 				labels = append(labels, "dismissal")
 			}
 			replayOrders(t, labels, func(t *testing.T, order []int) {
-				r := rejoinedAtItsReviewer(t, "head-a", "head-c")
+				r := rejoinedAtItsReviewer(t, "head-c", "head-c")
 				f, key := r.f, r.f.issue.Key
 				decision := func() *record.ReviewDecision { return reviewerRowOf(t, f.pool, key, "c").Decision }
 				clockReads(f.engine, stepClock.Add(3*time.Minute))
@@ -423,11 +427,10 @@ func replayAttestationDismissals(t *testing.T) {
 				clockReads(f.engine, stepClock.Add(20*time.Minute))
 				deliverStart(t, f.pool, key, "a", claim.RoleImplementer)
 				repair := completedBy(t, key, claim.RoleImplementer, "impl-a", "a", "")
-				repair.Commit, repair.HandoffRecord = "head-a", "a-fourth"
+				repair.Commit, repair.HandoffRecord = "head-c", "a-fourth"
 				repair.Entry = taskRoleRun(t, f.pool, f.engine, key, "a", claim.RoleImplementer).Entry.Entry
 				mustTake(t, "A passes again", r.apply("a-fourth", repair))
-				assertWaits(t, tasksOf(t, f.pool, f.engine, key), "c", stepPlace(1), record.StepWaitJoin)
-				joinEnds(t, f.pool, f.engine, key, "c")
+				assertWaits(t, tasksOf(t, f.pool, f.engine, key), "c", stepPlace(1), record.StepWaitNone)
 				deliverStart(t, f.pool, key, "c", claim.RoleReviewer)
 				report := completedBy(t, key, claim.RoleReviewer, "rev-c", "c", "")
 				report.Commit, report.HandoffRecord = "head-c", "c-review-current-join"
@@ -458,7 +461,7 @@ func replayCarryClock(t *testing.T) {
 		{name: "approval after retry without carry", cut: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := rejoinedAtItsReviewer(t, "head-a", "head-c")
+			r := rejoinedAtItsReviewer(t, "head-c", "head-c")
 			f, key := r.f, r.f.issue.Key
 			approval := r.review(5, "head-c", "approved", "Fine by me.")
 			approval.Author = "carry-writer"
@@ -491,11 +494,8 @@ func replayCarryClock(t *testing.T) {
 				}
 			}
 			tasks := tasksOf(t, f.pool, f.engine, key)
-			assertWaits(t, tasks, "c", stepPlace(1), record.StepWaitJoin)
+			assertWaits(t, tasks, "c", stepPlace(1), record.StepWaitNone)
 			replayWaitRoundStart(t, tasks["c"], rejoinedFixtureStart)
-			if at := tasks["c"].StepWaitSince; at == nil || !at.Equal(retry) {
-				t.Fatalf("join wait began at %v, want it to keep the retry time %v", at, retry)
-			}
 			if tc.cut == 2 {
 				send()
 			}

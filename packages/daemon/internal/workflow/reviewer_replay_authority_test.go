@@ -33,7 +33,7 @@ func replayAuthorityAppAdmission(t *testing.T) {
 			f, key := r.f, r.f.issue.Key
 			run := taskRoleRun(t, f.pool, f.engine, key, "c", claim.RoleReviewer)
 			app := r.review(7, headOne, "changes_requested", "The earlier reviewer asks for changes.")
-			replayAuthorityPostApp(t, f.pool, key, &app, run.Claim, run.Entry.Entry, headOne)
+			replayAuthorityPostApp(t, f.pool, key, &app, run.Claim, run.Entry.Entry-1, headOne)
 			person := r.review(8, headOne, "approved", "The maintainer approves this head.")
 			publish := streamPublisherWith(t, f.pool, f.engine, nil, intake.ConsumerSpec{
 				Project: f.issue.Project, Repositories: []ghrepo.Repository{ghrepo.MustParse(person.Repo)},
@@ -55,7 +55,7 @@ func replayAuthorityAppAdmission(t *testing.T) {
 					want = "approved/8@" + headOne
 				}
 				replayAuthorityDecision(t, "reviewer's row during the join", reviewerRowOf(t, f.pool, key, "c").Decision, want)
-				assertWaits(t, tasksOf(t, f.pool, f.engine, key), "c", stepPlace(1), record.StepWaitJoin)
+				assertWaits(t, tasksOf(t, f.pool, f.engine, key), "c", stepPlace(1), record.StepWaitNone)
 			}
 		})
 	})
@@ -204,7 +204,6 @@ func replayAuthorityHeldApprovalIsOwnOnly(t *testing.T) {
 	replayAuthorityDecision(t, "linked decision after rejoin", replayAuthorityPull(t, f.pool, linked.Repo, linked.Number).ReviewDecision, "none")
 	mustTake(t, "linked pull request is ready", r.apply("linked-ready", intake.PullRequestDraft{Repo: linked.Repo, Number: linked.Number,
 		Draft: false, UpdatedAt: stepClock.Add(11 * time.Minute)}))
-	joinEnds(t, f.pool, f.engine, key, "c")
 	assertWaits(t, tasksOf(t, f.pool, f.engine, key), "c", stepPlace(1), record.StepWaitNone)
 	deliverStart(t, f.pool, key, "c", claim.RoleReviewer)
 	mustTake(t, "report on the new join", f.complete("c", claim.RoleReviewer, "rev-c", "", "new-join-report"))
@@ -223,8 +222,8 @@ func replayAuthorityHeldApprovalIsOwnOnly(t *testing.T) {
 			return err
 		}
 		pass, ok := evidenceOf(evidence, "a", "c", 1)
-		if !ok || pass.Verdict != "pass" || pass.SourceHead != "head-a" || pass.ReadHead != "head-c" {
-			t.Errorf("after the linked approval, input attestation = %+v (found %t); want C's pass of head-a read at head-c", pass, ok)
+		if !ok || pass.Verdict != "pass" || pass.SourceHead != "head-c" || pass.ReadHead != "head-c" {
+			t.Errorf("after the linked approval, input attestation = %+v (found %t); want C's pass of head-c read at head-c", pass, ok)
 		}
 		return nil
 	})

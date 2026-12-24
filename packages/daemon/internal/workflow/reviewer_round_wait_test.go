@@ -27,7 +27,7 @@ func TestRedTeam2AHeldApprovalKeepsItsVoteAcrossARejoin(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := rejoinedAtItsReviewer(t, "head-a", "head-c")
+			r := rejoinedAtItsReviewer(t, "head-c", "head-c")
 			f, apply, key := r.f, r.apply, r.f.issue.Key
 			mustTake(t, "maintainer requests changes", apply("review-2", r.review(2, "head-c", "changes_requested", "Again.")))
 			if mid := tasksOf(t, f.pool, f.engine, key); mid["a"].State != record.TaskRunning || mid["c"].StepWait != record.StepWaitAttestation {
@@ -112,29 +112,29 @@ func rejoinReviewerAfterInputPasses(t *testing.T, r rejoinedReviewer) {
 	f, key := r.f, r.f.issue.Key
 	deliverStart(t, f.pool, key, "a", claim.RoleImplementer)
 	done := completedBy(t, key, claim.RoleImplementer, "impl-a", "a", "")
-	done.Commit, done.HandoffRecord = "head-a", "a-third"
+	done.Commit, done.HandoffRecord = "head-c", "a-third"
 	done.Entry = taskRoleRun(t, f.pool, f.engine, key, "a", claim.RoleImplementer).Entry.Entry
 	mustTake(t, "A passes again", r.apply("a-third", done))
 	c := tasksOf(t, f.pool, f.engine, key)["c"]
-	if c.StepWait != record.StepWaitJoin || c.JoinAttempt <= r.before.JoinAttempt {
-		t.Fatalf("after A passed, C waits %q at attempt %d; want a rejoin after attempt %d", c.StepWait, c.JoinAttempt, r.before.JoinAttempt)
+	if c.StepWait != record.StepWaitNone || c.JoinAttempt <= r.before.JoinAttempt {
+		t.Fatalf("after A passed, C waits %q at attempt %d; want a direct rejoin after attempt %d", c.StepWait, c.JoinAttempt, r.before.JoinAttempt)
 	}
 }
 
 func TestAnEarlierReviewDecidesNothingDuringAJoin(t *testing.T) {
 	t.Parallel()
-	r := rejoinedAtItsReviewer(t, "head-a", "head-c")
+	r := rejoinedAtItsReviewer(t, "head-c", "head-c")
 	f, key := r.f, r.f.issue.Key
 	mustTake(t, "a request sends A back", r.apply("review-2", r.review(2, "head-c", "changes_requested", "Again.")))
 	mustTake(t, "maintainer approves", r.apply("review-3", r.review(3, "head-c", "approved", "Fixed now.")))
 	f.engine.cfg.Clock = func() time.Time { return stepClock.Add(10 * time.Minute) }
+	entry := taskRoleRun(t, f.pool, f.engine, key, "c", claim.RoleReviewer)
 	rejoinReviewerAfterInputPasses(t, r)
 	c := tasksOf(t, f.pool, f.engine, key)["c"]
 	slow := r.review(4, "head-c", "changes_requested", "Still needs work.")
 	slow.Author = "slow-reviewer"
-	entry := taskRoleRun(t, f.pool, f.engine, key, "c", claim.RoleReviewer)
-	if c.StepWaitSince == nil || !slow.SubmittedAt.Before(c.StepWaitSince.Add(-answerSkew)) || slow.SubmittedAt.Before(entry.StartedAt) {
-		t.Fatalf("setup: review at %v must be after the old entry at %v but before the join wait at %v", slow.SubmittedAt, entry.StartedAt, c.StepWaitSince)
+	if c.ReviewRoundStartedAt == nil || !slow.SubmittedAt.Before(c.ReviewRoundStartedAt.Add(-answerSkew)) || slow.SubmittedAt.Before(entry.StartedAt) {
+		t.Fatalf("setup: review at %v must be after the old entry at %v but before the rejoined round at %v", slow.SubmittedAt, entry.StartedAt, c.ReviewRoundStartedAt)
 	}
 	mustTake(t, "earlier request arrives in the current join wait", r.apply("slow-before-join", slow))
 	if got := decisionWords(reviewerRowOf(t, f.pool, key, "c").Decision); got != "approved/3@head-c" {

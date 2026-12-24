@@ -53,7 +53,7 @@ func TestRedTeam3AKeptApprovalYieldsToItsAuthorsNewerRequest(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := rejoinedAtItsReviewer(t, "head-a", "head-c")
+			r := rejoinedAtItsReviewer(t, "head-c", "head-c")
 			f, key := r.f, r.f.issue.Key
 			mustTake(t, "maintainer requests changes", r.apply("review-2", r.review(2, "head-c", "changes_requested", "Again.")))
 			mustTake(t, "maintainer approves", r.apply("review-3", r.review(3, "head-c", "approved", "Fixed now.")))
@@ -110,7 +110,7 @@ func TestRedTeam3AReviewInTheJoinWaitCountsAfterTheAgentWaitBegins(t *testing.T)
 				mustTake(t, "the approval in the join wait", apply("approval", approval))
 			}
 			engine.cfg.Clock = func() time.Time { return stepClock.Add(2 * time.Minute) }
-			joinFactSpent(t, "the end of d's join", apply("task-joined:1", joinedFact(root.Key, root.Generation)))
+			settleOnce(t, pool, engine, root.Key)
 			d := tasksOf(t, pool, engine, root.Key)["d"]
 			if d.StepWait != record.StepWaitAgent || d.StepWaitSince == nil || !d.StepWaitSince.After(approval.SubmittedAt) {
 				t.Fatalf("setup: after the join d waits %q since %v; want an agent wait begun after %v", d.StepWait, d.StepWaitSince, approval.SubmittedAt)
@@ -139,7 +139,7 @@ func TestRedTeam3AReviewInTheJoinWaitCountsAfterTheJoinIsRequeued(t *testing.T) 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := rejoinedAtItsReviewer(t, "head-a", "head-c")
+			r := rejoinedAtItsReviewer(t, "head-c", "head-c")
 			f, key := r.f, r.f.issue.Key
 			approval := r.review(5, "head-c", "approved", "Fine by me.")
 			approval.Author = "x-person"
@@ -167,9 +167,9 @@ func TestRedTeam3AReviewInTheJoinWaitCountsAfterTheJoinIsRequeued(t *testing.T) 
 			})
 			joinFactSpent(t, "the end of a join whose inputs moved", r.apply("c-join-stale", stale))
 			c := tasksOf(t, f.pool, f.engine, key)["c"]
-			if c.StepWait != record.StepWaitJoin || c.JoinAttempt != r.before.JoinAttempt+1 || c.StepWaitSince == nil || !c.StepWaitSince.After(approval.SubmittedAt) {
-				t.Fatalf("setup: after the requeue C waits %q at attempt %d (was %d) since %v; want the join queued again after %v",
-					c.StepWait, c.JoinAttempt, r.before.JoinAttempt, c.StepWaitSince, approval.SubmittedAt)
+			if c.StepWait != record.StepWaitNone || c.JoinAttempt != r.before.JoinAttempt || c.ReviewRoundStartedAt == nil || !c.ReviewRoundStartedAt.Equal(rejoinedFixtureStart) {
+				t.Fatalf("setup: after the obsolete join result C waits %q at attempt %d (was %d) with its round from %v; want the rejoined round from %v unchanged",
+					c.StepWait, c.JoinAttempt, r.before.JoinAttempt, c.ReviewRoundStartedAt, rejoinedFixtureStart)
 			}
 			if tc.late {
 				mustTake(t, "the approval after the requeue", r.apply("review-5", approval))
@@ -235,10 +235,10 @@ func TestRedTeam3AReviewAppReviewDecidesNothingDuringAJoinWait(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := rejoinedAtItsReviewer(t, "head-a", "head-c")
+			r := rejoinedAtItsReviewer(t, "head-c", "head-c")
 			f, key := r.f, r.f.issue.Key
-			if c := tasksOf(t, f.pool, f.engine, key)["c"]; c.StepWait != record.StepWaitJoin {
-				t.Fatalf("setup: C waits %q; want its join", c.StepWait)
+			if c := tasksOf(t, f.pool, f.engine, key)["c"]; c.StepWait != record.StepWaitNone {
+				t.Fatalf("setup: C waits %q; want its direct rejoin", c.StepWait)
 			}
 			var review intake.PullRequestReview
 			if tc.byApp {
@@ -270,7 +270,7 @@ func TestRedTeam3AReviewOfAnEndedRoundInTheAttestationWaitOfARejoinedRound(t *te
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := rejoinedAtItsReviewer(t, "head-a", "head-c")
+			r := rejoinedAtItsReviewer(t, "head-c", "head-c")
 			f, key := r.f, r.f.issue.Key
 			mustTake(t, "maintainer requests changes", r.apply("review-2", r.review(2, "head-c", "changes_requested", "Again.")))
 			mustTake(t, "maintainer approves", r.apply("review-3", r.review(3, "head-c", "approved", "Fixed now.")))
@@ -345,7 +345,7 @@ func TestR4ACarriedRunKeepsItsReviewRoundClock(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := rejoinedAtItsReviewer(t, "head-a", "head-c")
+			r := rejoinedAtItsReviewer(t, "head-c", "head-c")
 			f, key := r.f, r.f.issue.Key
 			approval := r.review(5, "head-c", "approved", "Fine by me.")
 			approval.Author = "x-person"
@@ -368,9 +368,9 @@ func TestR4ACarriedRunKeepsItsReviewRoundClock(t *testing.T) {
 			})
 			joinFactSpent(t, "the end of a join whose inputs moved", r.apply("c-join-stale", stale))
 			c := tasksOf(t, f.pool, f.engine, key)["c"]
-			if c.StepWait != record.StepWaitJoin || c.JoinAttempt != r.before.JoinAttempt+1 || c.StepWaitSince == nil || !c.StepWaitSince.After(approval.SubmittedAt) {
-				t.Fatalf("setup: C waits %q at attempt %d (was %d) since %v; want the join requeued after %v",
-					c.StepWait, c.JoinAttempt, r.before.JoinAttempt, c.StepWaitSince, approval.SubmittedAt)
+			if c.StepWait != record.StepWaitNone || c.JoinAttempt != r.before.JoinAttempt || c.ReviewRoundStartedAt == nil || !c.ReviewRoundStartedAt.Equal(rejoinedFixtureStart) {
+				t.Fatalf("setup: after the obsolete join result C waits %q at attempt %d (was %d) with its round from %v; want the rejoined round from %v unchanged",
+					c.StepWait, c.JoinAttempt, r.before.JoinAttempt, c.ReviewRoundStartedAt, rejoinedFixtureStart)
 			}
 			if tc.carry {
 				seedRecord(t, f.pool, func(tx pgx.Tx) error {
@@ -381,8 +381,8 @@ func TestR4ACarriedRunKeepsItsReviewRoundClock(t *testing.T) {
 					return err
 				})
 				carried := tasksOf(t, f.pool, f.engine, key)["c"]
-				if carried.StepWait != record.StepWaitJoin || carried.Place != c.Place {
-					t.Fatalf("setup: the carry left C at %+v waiting %q; want it where it stood, waiting for its join", carried.Place, carried.StepWait)
+				if carried.StepWait != record.StepWaitNone || carried.Place != c.Place {
+					t.Fatalf("setup: the carry left C at %+v waiting %q; want it where it stood", carried.Place, carried.StepWait)
 				}
 				if c.ReviewRoundStartedAt == nil || carried.ReviewRoundStartedAt == nil || !carried.ReviewRoundStartedAt.Equal(*c.ReviewRoundStartedAt) {
 					t.Fatalf("carried round start = %v, want the original start %v, not the wait start %v",
@@ -411,7 +411,7 @@ func TestR4KeptApprovalAndItsAuthorsNewerApproval(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := rejoinedAtItsReviewer(t, "head-a", "head-c")
+			r := rejoinedAtItsReviewer(t, "head-c", "head-c")
 			f, key := r.f, r.f.issue.Key
 			mustTake(t, "maintainer requests changes", r.apply("review-2", r.review(2, "head-c", "changes_requested", "Again.")))
 			mustTake(t, "maintainer approves", r.apply("review-3", r.review(3, "head-c", "approved", "Fixed now.")))

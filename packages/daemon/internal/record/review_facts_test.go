@@ -244,7 +244,7 @@ func TestReviewRoundClockUsesAgentOrJoinWaitsButNotAttestationWaits(t *testing.T
 			t.Fatalf("attestation wait set round start %v; want none", task.ReviewRoundStartedAt)
 		}
 		join := at.Add(time.Hour)
-		_, err := records.WaitForJoin(ctx, tx, issue.Key, issue.Generation, "a", join)
+		_, err := recordtest.SeedLegacyJoinWait(ctx, tx, issue.Key, issue.Generation, "a", join)
 		must(t, err)
 		agent := join.Add(time.Minute)
 		must(t, records.SetStepWait(ctx, tx, issue.Key, issue.Generation, "a", StepWaitAgent, &agent))

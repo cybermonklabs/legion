@@ -50,17 +50,12 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 			return fmt.Errorf("%s: encode the head run: %w", describe, err)
 		}
 	}
-	// No first conflicting read, ask to merge forward, forward read, conflict notice or review
-	// decision are null, as no head run is.
-	var conflictRead, mergeForward, forwardRead, conflictNotice, reviewDecision []byte
+	// No first conflicting read, forward read, conflict notice or review decision are null,
+	// as no head run is.
+	var conflictRead, forwardRead, conflictNotice, reviewDecision []byte
 	if pr.ConflictRead != nil {
 		if conflictRead, err = json.Marshal(pr.ConflictRead); err != nil {
 			return fmt.Errorf("%s: encode the first conflicting read: %w", describe, err)
-		}
-	}
-	if pr.MergeForward != nil {
-		if mergeForward, err = json.Marshal(pr.MergeForward); err != nil {
-			return fmt.Errorf("%s: encode the ask to merge forward: %w", describe, err)
 		}
 	}
 	if pr.ForwardRead != nil {
@@ -87,10 +82,10 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		failing, cancelled, check_runs, generation, snapshot, statuses, pushes, head_moves,
 		head_run, state, checked_head, mergeability, merge_state, reviews_requested, head_checks,
 		null_mergeable_reads, null_mergeable_since, evidence_read_at, state_read_at, conflicting_head, merge_sha, conflict_read,
-		merge_forward, forward_read, conflict_notice, merged_at, merged_as_own,
+		forward_read, conflict_notice, merged_at, merged_as_own,
 		review_decision, fix_attempts, blocked_attempts, head_counted)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
-		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, 0, 0, '')
+		$27, $28, $29, $30, $31, $32, $33, $34, $35, 0, 0, '')
 		on conflict ((lower(repo)), number) do update set repo = excluded.repo, branch = excluded.branch,
 		base = excluded.base, base_moved = excluded.base_moved,
 		head_sha = excluded.head_sha, head_updated_at = excluded.head_updated_at,
@@ -103,7 +98,7 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		null_mergeable_since = excluded.null_mergeable_since, evidence_read_at = excluded.evidence_read_at,
 		state_read_at = excluded.state_read_at,
 		conflicting_head = excluded.conflicting_head, merge_sha = excluded.merge_sha,
-		conflict_read = excluded.conflict_read, merge_forward = excluded.merge_forward, forward_read = excluded.forward_read,
+		conflict_read = excluded.conflict_read, forward_read = excluded.forward_read,
 		conflict_notice = excluded.conflict_notice,
 		merged_at = excluded.merged_at,
 		merged_as_own = excluded.merged_as_own,
@@ -116,7 +111,7 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		pr.State, pr.CheckedHead,
 		pr.Mergeability, pr.MergeState, pr.ReviewsRequested, pr.HeadChecks, pr.NullMergeableReads, pr.NullMergeableSince, pr.EvidenceReadAt,
 		pr.StateReadAt,
-		pr.ConflictingHead, pr.MergeSHA, conflictRead, mergeForward, forwardRead, conflictNotice, mergedAt, pr.MergedAsOwn, reviewDecision,
+		pr.ConflictingHead, pr.MergeSHA, conflictRead, forwardRead, conflictNotice, mergedAt, pr.MergedAsOwn, reviewDecision,
 	).Scan(&issue)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -263,8 +258,6 @@ func (s *Postgres) MarkPullRequestEndedWhileLeft(ctx context.Context, tx pgx.Tx,
 	return nil
 }
 
-// Reopening and invalidating the open merge answers in one transaction preserves the reads
-// that a repository return queues in memory, even if a restart stops them.
 func (s *Postgres) ReopenPullRequestsEndedWhileLeft(ctx context.Context, tx pgx.Tx, issue, repo string) (reopened, open []int, err error) {
 	describe := fmt.Sprintf("set open again the pull requests of %s on %s that ended while it worked on another repository", issue, repo)
 	rows, err := tx.Query(ctx, `update pull_requests set state = $3, merge_sha = '', merged_at = null, ended_while_left = false

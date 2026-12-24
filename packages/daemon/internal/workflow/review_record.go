@@ -131,12 +131,13 @@ func countReviews(s reviewCountScope, target *record.PullRequest, own bool, prio
 	if standingHead != "" && classify.CodeOnItsWay(*target) {
 		standingHead = ""
 	}
+	cleanFrom, pendingFrom := target.ReviewForward()
 	for _, f := range newest {
 		if !s.votes(f, own) {
 			continue
 		}
 		head, app := s.reviewedHead(f), s.isApp(f)
-		if app && f.State == "approved" && head != target.HeadSHA {
+		if app && f.State == "approved" && head != target.HeadSHA && (head == "" || head != cleanFrom && head != pendingFrom) {
 			refusal = reviewHeadRefusal(head, target.HeadSHA)
 			continue
 		}
