@@ -15,6 +15,47 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
+prof=$work/prof
+mkdir -p "$prof/bin"
+: > "$prof/log"
+echo start > "$prof/case"
+declare -A real=()
+for tool in python3 git tar sha256sum jq curl; do
+  real[$tool]=$(command -v "$tool") || continue
+  cat > "$prof/bin/$tool" <<SHIM
+#!/bin/bash
+s=\$EPOCHREALTIME
+"${real[$tool]}" "\$@"; rc=\$?
+e=\$EPOCHREALTIME
+printf '%s\t%s\t%s\t%s\n' "\$(<"$prof/case")" "$tool" "\$s" "\$e" >> "$prof/log"
+exit \$rc
+SHIM
+  chmod +x "$prof/bin/$tool"
+done
+export PATH="$prof/bin:$PATH"
+echo() {
+  if [ "$#" -eq 1 ] && [[ $1 == "case: "* ]]; then
+    printf '%s\n' "${1#case: }" > "$prof/case"
+    printf '%s\tCASE\t%s\t-\n' "${1#case: }" "$EPOCHREALTIME" >> "$prof/log"
+  fi
+  builtin echo "$@"
+}
+cost() {
+  local s e i
+  s=$EPOCHREALTIME
+  for i in 1 2 3 4 5; do "$@" > /dev/null 2>&1 || true; done
+  e=$EPOCHREALTIME
+  builtin echo "PROF spawn $(( (${e/./} - ${s/./}) / 5000 )) ms each: $*"
+}
+builtin echo "PROF nproc $(nproc) arch $(uname -m)"
+cost bash -c :
+cost "${real[python3]}" -c pass
+cost "${real[python3]}" -c 'import yaml'
+cost "${real[git]}" --version
+cost "${real[sha256sum]}" /dev/null
+cost "$prof/bin/sha256sum" /dev/null
+t0=$EPOCHREALTIME
+
 git_fixture() {
   GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c user.name='CI test' \
     -c user.email=ci-test@example.com "$@"
@@ -334,4 +375,13 @@ check "and asked gh twice, each time with the base's root" "$(is "$(grep -c -- '
 check "and refuses nothing" "$(is "$(contains "$out" '::error::\|^unexpected')" false)"
 check "and the stand-in gh was asked no call it refuses" "$(is "$(grep -c '^unexpected:' <<<"$gh_calls" || true)" 0)"
 
+printf 'end\tCASE\t%s\t-\n' "$EPOCHREALTIME" >> "$prof/log"
+builtin echo "PROF total $(( (${EPOCHREALTIME/./} - ${t0/./}) / 1000 )) ms"
+awk -F'\t' '
+  $2 == "CASE" { if (prev != "") printf "PROF case %6.0f ms  %s\n", ($3 - pt) * 1000, prev; prev = $1; pt = $3; next }
+  { d = ($4 - $3) * 1000; n[$1 SUBSEP $2]++; t[$1 SUBSEP $2] += d; N[$2]++; T[$2] += d }
+  END {
+    for (k in N) printf "PROF tool %-10s %5d calls %8.0f ms\n", k, N[k], T[k]
+    for (k in n) { split(k, p, SUBSEP); printf "PROF casetool %-10s %4d calls %7.0f ms  %s\n", p[2], n[k], t[k], p[1] }
+  }' "$prof/log" | sort
 summary "jj-pin-attestation.sh reads nothing for an unchanged jj pin, passes an attestation its release workflow made on its ref, verifies a replaced archive of the same release, holds every attestation to the base's trusted root and not a root the change commits, and fails apart on one that does not verify, on another workflow or ref, on a row that names neither, on a row whose value holds a line break or a tab, on an archive with no bundle committed and on a base with no trusted root, quoting gh's words on its own line"

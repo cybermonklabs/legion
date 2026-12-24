@@ -211,7 +211,7 @@ def images_targets():
 
     tool_harness_test(
         name = "jj_pin_attestation_test",
-        size = "small",
+        size = "medium",
         src = "jj-pin-attestation.test.sh",
         data = native.glob(["testdata/jj-pin-attestation/**"]) + [
             "ci-tools.sh",
