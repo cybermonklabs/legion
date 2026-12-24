@@ -1,13 +1,14 @@
 import { afterAll, expect, test } from "bun:test"
 import { generateKeyPairSync } from "node:crypto"
 import { mkdirSync, writeFileSync } from "node:fs"
-import { dirname, join, resolve } from "node:path"
+import { join, resolve } from "node:path"
 import { signedIn, stubIssuer, writeSignIn } from "@legion/cipher-client/test/sign-ins"
 import { SignInEndedError, TradeUnansweredError } from "@legion/cipher-client/token-errors"
 import { LISTENER_CALL_TIMEOUT_MS, MESSAGE_NOT_SENT_PREFIX } from "@legion/contracts"
 import type { RequestCredential } from "@legion/envoy-client/bearer"
 import { brokerCredential } from "@legion/envoy-client/broker-credential"
 import { EnvoySendUnconfirmedError, type KeyTakenResult } from "@legion/envoy-client/transport"
+import { runningBunFirst } from "@legion/test-fixtures/bun-child-environment"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { holdDeadlines } from "@legion/test-fixtures/held-deadlines"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
@@ -346,7 +347,7 @@ function envoyConfig(token: string): string {
   return file
 }
 
-const bunFirstPath = `${dirname(process.execPath)}:${process.env["PATH"] ?? ""}`
+const bunFirstPath = runningBunFirst()
 
 async function runEnvoySend(
   args: readonly string[],

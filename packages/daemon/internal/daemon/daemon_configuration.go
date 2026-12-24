@@ -165,6 +165,7 @@ type plan struct {
 	taskConfirmed           func(context.Context, supervise.Claim)
 	launchStarted           func(c supervise.Claim) bool
 	workerEvent             func(context.Context, workerevent.Event) error
+	workerEventsWith        func(context.Context, []workerevent.Event, func(context.Context) error) error
 	workerPrompt            func(context.Context, workerevent.Event, supervise.Delivery, string) error
 	workerRelease           string
 	sessionLost             func(c supervise.Claim, cause supervise.SessionLoss, detail string)
@@ -249,7 +250,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	if o.paneUser != nil {
 		host = *o.paneUser
 	}
-	reads, err := readBoot(cfg, o.environment(), getenv, hostOMP, host, log)
+	reads, err := readBoot(cfg, o.environment(), getenv, hostOMP, host, o.paneLegion, log)
 	if err != nil {
 		return plan{}, err
 	}

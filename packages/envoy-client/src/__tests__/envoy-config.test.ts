@@ -15,6 +15,7 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
+import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
@@ -24,6 +25,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { processEnded, processRunning } from "@legion/test-fixtures/process-end";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { settled } from "@legion/test-fixtures/wait";
 import {
   type ActiveDispatchConfig,
   type DispatchConfigResolution,
@@ -1168,6 +1170,67 @@ describe("a ! command in envoy.json", () => {
     expect(readFileSync(runs, "utf-8")).toBe("run\n");
   });
 
+  test.each(["run", "dynamic-kept"] as const)(
+    "reuses a command completed during a second reader's output allocation (%s)",
+    async (mode) => {
+      const home = tempDir();
+      const env = commandEnvironment(home);
+      const runs = path.join(home, "runs");
+      const file = writeFile(path.join(home, "envoy.json"), {
+        dispatch: {
+          ...dispatchOn,
+          token: `!echo run >> ${shellQuote(runs)}; echo token-$(wc -l < ${shellQuote(runs)} | tr -d ' ')`,
+        },
+      });
+      const config = await readEnvoyConfig(file, env, { cwd: home });
+      const firstAllocation = Promise.withResolvers<void>();
+      const firstEntered = Promise.withResolvers<void>();
+      const secondAllocation = Promise.withResolvers<void>();
+      const secondEntered = Promise.withResolvers<void>();
+      const mkdtemp = fs.mkdtemp;
+      let allocations = 0;
+      const allocation = spyOn(fs, "mkdtemp").mockImplementation((async (
+        ...args: Parameters<typeof fs.mkdtemp>
+      ) => {
+        if (String(args[0]).includes("envoy-command-")) {
+          allocations += 1;
+          if (allocations === 1) {
+            firstEntered.resolve();
+            await firstAllocation.promise;
+          } else if (allocations === 2) {
+            secondEntered.resolve();
+            await secondAllocation.promise;
+          }
+        }
+        return mkdtemp(...args);
+      }) as typeof fs.mkdtemp);
+      const first = dispatchSettings(env, config);
+      let second: Promise<DispatchWithToken> | undefined;
+      try {
+        await settled("the first reader's output allocation", firstEntered.promise);
+        second = dispatchSettings(env, config, {
+          commands: mode === "run" ? "run" : () => "kept",
+        });
+        await settled("the second reader's output allocation", secondEntered.promise);
+        firstAllocation.resolve();
+        expect(await settled("the first reader's completed command", first)).toMatchObject({
+          enabled: true,
+          token: "token-1",
+        });
+        secondAllocation.resolve();
+        expect(await settled("the reader released after completion", second)).toMatchObject({
+          enabled: true,
+          token: "token-1",
+        });
+        expect(readFileSync(runs, "utf8")).toBe("run\n");
+      } finally {
+        firstAllocation.resolve();
+        secondAllocation.resolve();
+        await Promise.allSettled([first, second]);
+        allocation.mockRestore();
+      }
+    }
+  );
   test("a run that failed to start leaves nothing behind: the next read runs the command", async () => {
     const home = tempDir();
     const env = commandEnvironment(home);
@@ -1218,7 +1281,7 @@ describe("a ! command in envoy.json", () => {
     const file = writeFile(path.join(home, "envoy.json"), {
       dispatch: { ...dispatchOn, token: `!echo run >> ${shellQuote(runs)}; exit 3` },
     });
-    const resolve = async (commands?: "kept") =>
+    const resolve = async (commands?: "kept" | (() => "kept")) =>
       dispatchSettings(env, await readEnvoyConfig(file, env, { cwd: tempDir() }), { commands });
     const failed: DispatchConfigResolution = {
       enabled: false,
@@ -1231,6 +1294,7 @@ describe("a ! command in envoy.json", () => {
       expect(await resolve()).toEqual(failed);
       setSystemTime(new Date(start + 61_000));
       expect(await resolve("kept")).toEqual(failed);
+      expect(await resolve(() => "kept")).toEqual(failed);
       expect(readFileSync(runs, "utf-8")).toBe("run\n");
     } finally {
       setSystemTime();

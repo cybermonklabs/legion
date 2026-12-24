@@ -45,20 +45,21 @@ type relayFrameRec struct {
 }
 
 type relaySessions struct {
-	epochs  []string
-	mu      sync.Mutex
-	answers []string
-	streams []string
-	written []uint64
-	seen    []map[uint64]struct{}
-	frames  *collector[relayFrameRec]
+	noResume bool
+	epochs   []string
+	mu       sync.Mutex
+	answers  []string
+	streams  []string
+	written  []uint64
+	seen     []map[uint64]struct{}
+	frames   *collector[relayFrameRec]
 
 	modeChanges, frameCount, duplicates, redelivered, gaps, undecodable atomic.Int64
 	replyErrors                                                         atomic.Int64
 }
 
-func newRelaySessions(sessions, conns int) *relaySessions {
-	r := &relaySessions{epochs: make([]string, conns), answers: make([]string, sessions),
+func newRelaySessions(sessions, conns int, noResume bool) *relaySessions {
+	r := &relaySessions{noResume: noResume, epochs: make([]string, conns), answers: make([]string, sessions),
 		streams: make([]string, sessions), written: make([]uint64, sessions),
 		seen: make([]map[uint64]struct{}, sessions), frames: newCollector[relayFrameRec](1 << 16)}
 	for i := range r.epochs {
@@ -100,7 +101,7 @@ func (r *relaySessions) wrote(session int, streamID string, seq uint64) {
 
 func (r *relaySessions) delivery(session int) *listenerwire.SubscribeDelivery {
 	d := &listenerwire.SubscribeDelivery{Consumer: true, Epoch: r.epochs[session%len(r.epochs)]}
-	if os.Getenv("LOADTEST_NO_RESUME") == "1" {
+	if r.noResume {
 		return d
 	}
 	r.mu.Lock()

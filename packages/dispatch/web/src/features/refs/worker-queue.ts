@@ -24,6 +24,7 @@ export interface WorkerQueuePolicy<Job extends WorkerJob, Answered, Answer> {
   createWorker(first: Job): Worker;
   post(worker: Worker, id: number, job: Job): void;
   answerOf(job: Job, reply: { id: number } & Answered): Answer;
+  observeReply?(job: Job, reply: { id: number } & Answered): void;
   withoutTheWorker(job: Job): Answer;
   withoutAWorker(job: Job): Answer;
   noWorkerFrom(error: unknown): void;
@@ -183,6 +184,7 @@ export class WorkerQueue<Job extends WorkerJob, Answered, Answer> {
     window.clearTimeout(this.timer);
     this.timer = undefined;
     this.inFlight = undefined;
+    this.policy.observeReply?.(held.job, reply);
     this.postNext();
     if (held.waiters.length > 0) {
       this.settle(held, this.policy.answerOf(held.job, reply));

@@ -141,7 +141,7 @@ func TestEveryCloseAndMootNamesAnEpisodeItOpened(t *testing.T) {
 
 func allSequences() []sequence {
 	var all []sequence
-	for _, table := range [][]sequence{sequences(), heldSequences(), mergerSequences(), techreadSequences(), treeSequences(),
+	for _, table := range [][]sequence{sequences(), heldSequences(), mergerSequences(), treeSequences(),
 		reviewSequences(), attestSequences(), settleSequences(), signOffSequences(), awaitAgentSequences(), noDeadEndSequences()} {
 		all = append(all, table...)
 	}

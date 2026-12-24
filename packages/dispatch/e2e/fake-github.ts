@@ -115,7 +115,7 @@ interface FakeWorkflowRun {
   readonly check_suite_id: number;
   readonly event: string;
   readonly id: number;
-  readonly name: string;
+  readonly path: string;
 }
 
 function pageOf<T>(items: readonly T[], url: URL): T[] {

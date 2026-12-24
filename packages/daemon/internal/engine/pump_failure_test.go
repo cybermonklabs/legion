@@ -3,6 +3,7 @@ package engine_test
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -13,7 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A failed backoff write must delay another delivery even if another commit wakes the pump.
+// A failed backoff write must delay another delivery even if another commit wakes the pump: the
+// handler runs again no sooner than PumpRetryFirst after it failed, though a wake came between.
 func TestFailedBackoffStillWaitsBeforeRetrying(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, `create function refuse_message_backoff() returns trigger language plpgsql as $$ begin raise exception 'refused'; end $$;
@@ -22,16 +24,22 @@ func TestFailedBackoffStillWaitsBeforeRetrying(t *testing.T) {
 		t.Fatal(err)
 	}
 	var calls atomic.Int32
-	e := newEngine(t, engine.Config{Pool: st.PG(), Project: "p", Messages: []engine.MessageHandler{{Kind: pingKind, Owner: "test",
+	ran := make(chan time.Time, 2)
+	failures := make(roundFailures, 1)
+	e := newEngine(t, engine.Config{Pool: st.PG(), Project: "p", Log: slog.New(failures), Messages: []engine.MessageHandler{{Kind: pingKind, Owner: "test",
 		Handle: func(context.Context, pg.Tx, engine.Key, []byte) error {
-			calls.Add(1)
+			if calls.Add(1) <= 2 {
+				ran <- time.Now()
+			}
 			return errors.New("failed handler")
 		},
 	}}})
 	stop := pump(t, e)
-	testwait.Eventually(t, "the failing handler runs", func() bool { return calls.Load() == 1 })
-	// Allow the backoff update to hit the rejecting trigger, then wake the pump with another kind.
-	time.Sleep(150 * time.Millisecond)
+	failed := testwait.Receive(t, "the failing handler runs", ran)
+	if failure := testwait.Receive(t, "the pump round whose backoff write the trigger refuses", failures); !strings.Contains(failure, "write message backoff") {
+		t.Fatalf("the pump round failed with %q, want its backoff write refused", failure)
+	}
+	// The pump now waits after its failed round; wake it with another kind.
 	_, err := e.Submit(context.Background(), engine.Task{Name: "wake", Keys: []engine.Key{engine.Tree("A")}, Root: engine.NoTree(),
 		Open: engine.Write(st.PG(), func(ctx context.Context, tx pg.Tx, _ engine.Turn) (engine.Outcome, error) {
 			return engine.Outcome{}, engine.Send(ctx, tx, engine.Tree("C"), "unhandled", []byte(`{}`))
@@ -39,10 +47,10 @@ func TestFailedBackoffStillWaitsBeforeRetrying(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(400 * time.Millisecond)
+	again := testwait.Receive(t, "the handler runs again", ran)
 	stop()
-	if got := calls.Load(); got != 1 {
-		t.Fatalf("handler ran %d times within the first retry interval after a failed backoff write; want 1", got)
+	if waited := again.Sub(failed); waited < engine.PumpRetryFirst {
+		t.Fatalf("the handler ran again %s after its delivery failed, within the first retry interval (%s) after a failed backoff write", waited, engine.PumpRetryFirst)
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 type Notice struct {
 	Kind             NoticeKind      `json:"kind"`
 	Role             claim.Role      `json:"role,omitempty"`
+	TreeGeneration   uint64          `json:"treeGeneration,omitempty"`
 	Claim            claim.Token     `json:"claim,omitempty"`
 	Phase            phase.Phase     `json:"phase,omitempty"`
 	Summary          string          `json:"summary,omitempty"`

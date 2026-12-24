@@ -14,13 +14,15 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// DispatchCIDurable is the stream's durable pull consumer Dispatch's CI intake reads
-// (internal/dispatch/delivery, ci_event_intake.go): the GitHub lane's CI copies of the kinds its CI
-// record reads, and Dispatch's own repair messages (contracts.DispatchCIFilterSubjects). Dispatch
-// owns it: the intake creates it under its hold when the stream has none of its name
-// (CreateCIDurable), and binds one the hub holds as it is, naming at WARN each setting that differs
-// from this build's declaration (CIDurableDifferences).
+// DispatchCIDurable is the provisioned durable on the dedicated copy stream. The combined
+// notification-stream fixture uses the same broker durable name on its own stream.
 const DispatchCIDurable = "dispatch-ci"
+
+// DispatchCICopiesPosition is the dedicated copy intake's database position key and hold suffix.
+// It differs from the combined intake's key so both versions can run during a rollout.
+const DispatchCICopiesPosition = "dispatch-ci-copies"
+
+const DispatchCINotificationsDurable = "dispatch-ci-notifications"
 
 // DispatchCIDurableConfig is Dispatch's CI durable as this build declares it: a pull consumer over
 // contracts.DispatchCIFilterSubjects, with explicit acknowledgements, replayed at once, with no

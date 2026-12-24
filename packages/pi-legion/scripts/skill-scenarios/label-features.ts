@@ -154,16 +154,20 @@ function command(label: string, argv: string[], env: Environment) {
 
 const LABEL_FEATURES_GO = path.join(import.meta.dir, "label-features.go");
 
-export function labelFeaturesCommand(): string[] {
+export function labelFeaturesCommand():
+  | { readonly kind: "built"; readonly program: string }
+  | { readonly kind: "go"; readonly args: readonly string[] } {
   const built = prebuiltProgram("SKILL_SCENARIOS_LABEL_FEATURES_PROGRAM");
-  return built === undefined ? ["go", "run", LABEL_FEATURES_GO] : [built];
+  return built === undefined
+    ? { kind: "go", args: ["run", LABEL_FEATURES_GO] }
+    : { kind: "built", program: built };
 }
 
 function runLabelFeatures(label: string, args: string[], env: Environment): string {
-  const argv = [...labelFeaturesCommand(), ...args];
-  return argv[0] === "go"
-    ? goOutputSync(argv.slice(1), { cwd: label, env })
-    : command(label, argv, env);
+  const run = labelFeaturesCommand();
+  return run.kind === "go"
+    ? goOutputSync([...run.args, ...args], { cwd: label, env })
+    : command(label, [run.program, ...args], env);
 }
 
 export function labelTree(label: string, env: Environment = process.env): string {

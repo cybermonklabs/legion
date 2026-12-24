@@ -53,7 +53,6 @@ type rig struct {
 	pool  *pgxpool.Pool
 	facts *store.Pool
 	clock *clocktest.Fake
-	reads chan engine.PullRequestKey
 	log   *slog.Logger
 }
 
@@ -62,7 +61,7 @@ func newRig(t *testing.T, at phase.Phase) *rig {
 	pool := testpg.ClonePool(t, "legion_workflowcore_test")
 	recordtest.Seed(t, pool, record.Issue{Key: issueKey, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: issueKey, Project: "LEGION", Title: "root", Phase: at, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, at)
-	return &rig{t: t, pool: pool, facts: testpg.ForProject(pool).(*store.Pool), clock: clocktest.New(epoch), reads: make(chan engine.PullRequestKey, 16)}
+	return &rig{t: t, pool: pool, facts: testpg.ForProject(pool).(*store.Pool), clock: clocktest.New(epoch)}
 }
 
 func (r *rig) seedEntry(role claim.Role, entry record.RunEntry) {
@@ -110,7 +109,6 @@ func (r *rig) adapter() workflowcore.Core {
 		log = slog.New(slog.DiscardHandler)
 	}
 	return workflowcore.New(records, engine.New(records, engine.Config{Project: "LEGION", Clock: func() time.Time { return epoch },
-		ReadMergeState: func(pr engine.PullRequestKey) { r.reads <- pr },
 		Hooks: []engine.Hook{{Name: "back", On: engine.HookEventWorkBack, Every: 1, Roles: []claim.Role{claim.RoleImplementer},
 			Prompt: "Read the failing check first."}}}, log, workflowtest.Core))
 }

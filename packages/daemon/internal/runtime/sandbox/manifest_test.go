@@ -2000,6 +2000,10 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 				carry(podOf(t, r, reviewer), workerOf(t, r, reviewer))
 				probe := r.probeManifest("legion-probe", ImageProbe{Contract: 5}, time.Time{}).Spec.PodTemplate.Spec
 				carry(probe, containerNamed(t, probe, probeContainer))
+				// A warm pod carries the pool's own volumes, its pool token and its store token,
+				// which no issue's own pod does.
+				guest := r.guestManifest(warmRepo, poolSandboxName(r.project, warmRepo, 0)).Spec.PodTemplate.Spec
+				carry(guest, containerNamed(t, guest, issuePod{}.container()))
 			}
 			mounts[TestPGLogFile] = true
 			exchange := agentSecrets.ExchangeAudience != ""

@@ -41,7 +41,6 @@ func WithGitIdentity(ctx context.Context) context.Context {
 	return gitx.WithCommandEnv(ctx, gitIdentity...)
 }
 
-// Env replaces Git and Jujutsu variables in a fixture child's environment.
 func Env(base []string) []string {
 	return append(slices.DeleteFunc(base, func(entry string) bool {
 		return strings.HasPrefix(entry, "GIT_") || strings.HasPrefix(entry, "JJ_")
@@ -70,7 +69,7 @@ func require(t testing.TB, program, fail, skip string) {
 	if _, err := exec.LookPath(program); err == nil {
 		return
 	}
-	if os.Getenv("GITHUB_ACTIONS") == "true" {
+	if os.Getenv("LEGION_MOVES_TYPESCRIPT_KEY") != "" || os.Getenv("GITHUB_ACTIONS") == "true" {
 		t.Fatal(fail)
 	}
 	t.Skip(skip)

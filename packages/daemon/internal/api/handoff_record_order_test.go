@@ -30,6 +30,7 @@ import (
 )
 
 func TestARefusedReturnWritesNoHandoffRecord(t *testing.T) {
+	t.Parallel()
 	const root = "LEGION-208"
 	h, tester := lateFailOffItsLine(t)
 	written := tester.report("test", 1)
@@ -53,6 +54,7 @@ func TestARefusedReturnWritesNoHandoffRecord(t *testing.T) {
 }
 
 func TestAStaleEntrysRefusalWritesNoHandoffRecord(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	h, engine, implementer, tester := testingEntered(t)
 	enterTestingAgain(t, h, engine, implementer)
@@ -84,6 +86,7 @@ func TestAStaleEntrysRefusalWritesNoHandoffRecord(t *testing.T) {
 }
 
 func TestATakenCompletionWritesOneRecordItsRowNames(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	h, _, _ := newEntryHarness(t)
 	implementsWithPullRequest(t, h)
@@ -101,6 +104,7 @@ func TestATakenCompletionWritesOneRecordItsRowNames(t *testing.T) {
 }
 
 func TestARetryOfARefusalItsKeySpentWritesNoRecord(t *testing.T) {
+	t.Parallel()
 	const root = "LEGION-208"
 	h, tester := lateFailOffItsLine(t)
 	fail := func() HandoffCompleteRequest {
@@ -115,6 +119,7 @@ func TestARetryOfARefusalItsKeySpentWritesNoRecord(t *testing.T) {
 }
 
 func TestAChangedRetryOfARefusalItsKeySpentIsAnsweredAlreadyRecorded(t *testing.T) {
+	t.Parallel()
 	const root = "LEGION-208"
 	h, tester := lateFailOffItsLine(t)
 	fail := func(report string) HandoffCompleteRequest {
@@ -129,6 +134,7 @@ func TestAChangedRetryOfARefusalItsKeySpentIsAnsweredAlreadyRecorded(t *testing.
 }
 
 func TestAChangedRetryOfAnUnspentRefusalIsJudgedAgain(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	h, engine, implementer, tester := testingEntered(t)
 	enterTestingAgain(t, h, engine, implementer)
@@ -143,6 +149,7 @@ func TestAChangedRetryOfAnUnspentRefusalIsJudgedAgain(t *testing.T) {
 }
 
 func TestAChangedCopyRacingItsFirstIsRefusedRetryChanged(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	h := newHarness(t)
 	h.handoffs = &statusRecorder{}
@@ -221,6 +228,7 @@ func TestAChangedCopyRacingItsFirstIsRefusedRetryChanged(t *testing.T) {
 }
 
 func TestARefusalAfterTheRecordNamesTheRecordAndLogsIt(t *testing.T) {
+	t.Parallel()
 	const key = "LEGION-208"
 	h, engine, implementer, tester := testingEntered(t)
 

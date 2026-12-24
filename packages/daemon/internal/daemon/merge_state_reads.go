@@ -252,7 +252,7 @@ func (w *workflowRuntime) readMergeState(ctx context.Context, read pullRead) (re
 		return record.MergeStateUnread, false, nil, nil
 	}
 	pr := followed(current, pull)
-	fact, err := w.applyMergeabilityAnswer(ctx, github, current, pull, readAt, w.mergeabilityEventID(current, answeredAt))
+	fact, err := w.applyMergeabilityAnswer(ctx, current, pull, readAt, w.mergeabilityEventID(current, answeredAt))
 	if err != nil {
 		return fact.MergeState, answerIncomplete(fact), &pr, fmt.Errorf("%w: %w", errUnapplied, err)
 	}

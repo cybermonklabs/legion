@@ -68,7 +68,7 @@ func (r *outbox) conflictConfirm(ctx context.Context, row record.OutboxRow, payl
 			}
 			return nil
 		}
-		applied, err := r.applyMergeabilityAnswer(ctx, github, *pr, pull, answerAt, fmt.Sprintf("conflict-confirm:%s:%d:%d", row.Issue, row.ID, attempt))
+		applied, err := r.applyMergeabilityAnswer(ctx, *pr, pull, answerAt, fmt.Sprintf("conflict-confirm:%s:%d:%d", row.Issue, row.ID, attempt))
 		if err != nil {
 			return fmt.Errorf("apply the second read of %s's pull request #%d: %w", row.Issue, payload.Number, err)
 		}

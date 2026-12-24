@@ -26,52 +26,23 @@ type ConflictDelivery struct {
 }
 
 type PhaseEnded struct {
-	Role         claim.Role           `json:"role"`
-	Claim        claim.Token          `json:"claim,omitempty"`
-	From         phase.Phase          `json:"from"`
-	To           phase.Phase          `json:"to"`
-	Reason       string               `json:"reason"`
-	MergeForward *DroppedMergeForward `json:"mergeForward,omitempty"`
-}
-
-type DroppedMergeForward struct {
-	Head string     `json:"head"`
-	Base string     `json:"base"`
-	Role claim.Role `json:"role"`
-}
-
-const childrenFinished = "The daemon gives the issue its next task once its children are finished."
-
-func (d DroppedMergeForward) RoleMessageBody(issue string) string {
-	return fmt.Sprintf("%s: the issue moved into %s, where it waits on its open Dispatch children. %s %s",
-		issue, phase.AwaitingChildren, d.told(issue), childrenFinished)
-}
-
-func (d DroppedMergeForward) told(issue string) string {
-	return fmt.Sprintf("The daemon dropped the merge forward of %[2]s onto head %[3]s that it asked of you for %[1]s:"+
-		" if you have begun that merge, finish it, push it and do nothing more; if you have not begun it, begin none."+
-		" The daemon does not ask for that merge forward again: in a later task of the issue, merge %[2]s forward only once GitHub reads its pull request CONFLICTING.",
-		issue, d.Base, d.Head)
+	Role   claim.Role  `json:"role"`
+	Claim  claim.Token `json:"claim,omitempty"`
+	From   phase.Phase `json:"from"`
+	To     phase.Phase `json:"to"`
+	Reason string      `json:"reason"`
 }
 
 func (PhaseEnded) OutboxKind() OutboxKind { return OutboxKindPhaseEnded }
 
 func (p PhaseEnded) Message(issue string) string {
-	work := fmt.Sprintf("Commit and push what you have to the issue's branch, and do no more work on %s.", p.From)
-	if dropped := p.MergeForward; dropped != nil {
-		if p.Role == dropped.Role {
-			work += " " + dropped.told(issue)
-		} else {
-			work = fmt.Sprintf("Write and push nothing more, because the %s may be merging in the workspace you share:"+
-				" put what you found on the Dispatch issue, and do no more work on %s.", dropped.Role, p.From)
-		}
-	}
 	return fmt.Sprintf("%s: the daemon ended your %s phase, and the issue is in %s now: it waits on its open Dispatch children, and no task of yours follows."+
 		" A completion of %s is refused (HANDOFF_NOT_CURRENT_PHASE)."+
-		" %s %s"+
+		" Commit and push what you have to the issue's branch, and do no more work on %s."+
+		" The daemon gives the issue its next task once its children are finished."+
 		" Nothing of yours is stopped: your turn, your jobs, your process and your session run on."+
 		" Reason: %s.",
-		issue, p.From, p.To, p.From, work, childrenFinished, p.Reason)
+		issue, p.From, p.To, p.From, p.From, p.Reason)
 }
 
 type HookPrompt struct {

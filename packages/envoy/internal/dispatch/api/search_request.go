@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -129,12 +130,44 @@ type searchReading struct {
 
 func readSearchQuery(q string) searchReading {
 	var reading searchReading
-	for _, token := range strings.Fields(q) {
-		if strings.EqualFold(token, "or") || strings.HasPrefix(token, "-") {
-			continue
+	isBreak := func(r rune) bool { return unicode.IsSpace(r) || strings.ContainsRune(`!&|()<`, r) }
+	dashes := 0
+	readTerm := func(term string) {
+		switch {
+		case strings.EqualFold(term, "or"):
+			dashes = 0
+		case !searchHasWordRune(term):
+			dashes += strings.Count(term, "-")
+		default:
+			word := strings.TrimLeft(term, "-")
+			dashes += len(term) - len(word)
+			if dashes%2 == 0 {
+				reading.words = append(reading.words, strings.TrimRight(word, "-"))
+			}
+			dashes = 0
 		}
-		if word := strings.Trim(token, `"`); searchHasWordRune(word) {
-			reading.words = append(reading.words, word)
+	}
+	for rest := q; rest != ""; {
+		end := strings.IndexFunc(rest, func(r rune) bool { return r == '"' || isBreak(r) })
+		switch {
+		case end < 0:
+			readTerm(rest)
+			rest = ""
+		case rest[end] != '"':
+			readTerm(rest[:end])
+			rest = strings.TrimLeftFunc(rest[end:], isBreak)
+		default:
+			readTerm(rest[:end])
+			var body string
+			body, rest, _ = strings.Cut(rest[end+1:], `"`)
+			if dashes%2 == 0 {
+				for _, piece := range strings.FieldsFunc(body, isBreak) {
+					if piece = strings.Trim(piece, "-"); searchHasWordRune(piece) {
+						reading.words = append(reading.words, piece)
+					}
+				}
+			}
+			dashes = 0
 		}
 	}
 	return reading
@@ -155,14 +188,17 @@ var (
 	searchIssueKeyPattern        = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9]{1,9})[-\s]+([0-9]{1,9})$`)
 	searchCompactIssueKeyPattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]{2,18}$`)
 	searchIssueNumberPattern     = regexp.MustCompile(`^([0-9]{1,9})$`)
+	searchIssueKeyInWordPattern  = regexp.MustCompile(`([A-Za-z][A-Za-z0-9]{1,9})-([0-9]{1,9})`)
 	searchAuthorPattern          = regexp.MustCompile(`^\S+$`)
 )
 
 func searchKeyForms(q string) (keys []string, number int) {
 	text := strings.TrimSpace(q)
 	if match := searchIssueKeyPattern.FindStringSubmatch(text); match != nil {
-		parsed, _ := strconv.Atoi(match[2])
-		return []string{fmt.Sprintf("%s-%d", strings.ToUpper(match[1]), parsed)}, 0
+		if parsed, _ := strconv.Atoi(match[2]); parsed > 0 {
+			return []string{fmt.Sprintf("%s-%d", strings.ToUpper(match[1]), parsed)}, 0
+		}
+		return nil, 0
 	}
 	if match := searchIssueNumberPattern.FindStringSubmatch(text); match != nil {
 		parsed, _ := strconv.Atoi(match[1])
@@ -173,13 +209,42 @@ func searchKeyForms(q string) (keys []string, number int) {
 			if text[split] < '0' || text[split] > '9' {
 				break
 			}
-			if split <= 10 {
-				parsed, _ := strconv.Atoi(text[split:])
+			if parsed, _ := strconv.Atoi(text[split:]); split <= 10 && parsed > 0 {
 				keys = append(keys, fmt.Sprintf("%s-%d", strings.ToUpper(text[:split]), parsed))
 			}
 		}
 	}
 	return keys, 0
+}
+
+func searchKeysIn(words []string) []string {
+	var keys []string
+	continues := func(r rune) bool {
+		return unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r) || unicode.Is(unicode.Pc, r)
+	}
+	for _, word := range words {
+		for _, at := range searchIssueKeyInWordPattern.FindAllStringSubmatchIndex(word, -1) {
+			before, _ := utf8.DecodeLastRuneInString(word[:at[0]])
+			rest := word[at[1]:]
+			after, _ := utf8.DecodeRuneInString(rest)
+			version := len(rest) > 1 && rest[0] == '.' && rest[1] >= '0' && rest[1] <= '9'
+			if at[0] > 0 && continues(before) || rest != "" && continues(after) || version {
+				continue
+			}
+			number, _ := strconv.Atoi(word[at[4]:at[5]])
+			if number == 0 {
+				continue
+			}
+			key := fmt.Sprintf("%s-%d", strings.ToUpper(word[at[2]:at[3]]), number)
+			if slices.Contains(keys, key) {
+				continue
+			}
+			if keys = append(keys, key); len(keys) == contracts.SearchKindDepth {
+				return keys
+			}
+		}
+	}
+	return keys
 }
 
 func (s *server) searchOwnIssueKeys(ctx context.Context, q, scope string) ([]string, error) {

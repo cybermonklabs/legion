@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func TestTheOwedAnswerOfOneTaskAtStepReadsTheHoldOfThatTasksPullRequestAlone(t *testing.T) {
+func TestTheOwedAnswerAtStepReadsEachClaimsOwnTask(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
 	ctx, records := context.Background(), record.NewStore()
@@ -67,13 +67,15 @@ func TestTheOwedAnswerOfOneTaskAtStepReadsTheHoldOfThatTasksPullRequestAlone(t *
 			}
 		}
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets", Number: 45,
-			Branch: branch, Base: "main", HeadSHA: "head-b", Failing: []string{},
-			MergeForward: &record.MergeForward{Head: "head-b", Base: "main", Phase: phase.Step, Role: claim.RoleImplementer, Why: record.ConflictCheckNotGreen}}); err != nil {
+			Branch: branch, Base: "main", HeadSHA: "head-b", Failing: []string{}}); err != nil {
 			return err
 		}
-		_, err := recordtest.SeedAt(ctx, tx, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key,
-			Project: testProject, Title: key, Generation: 1, Status: "in_progress"}, phase.Step)
-		return err
+		if _, err := recordtest.SeedAt(ctx, tx, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key,
+			Project: testProject, Title: key, Generation: 1, Status: "in_progress"}, phase.Step); err != nil {
+			return err
+		}
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: "critic", StepTask: "b", StepPlace: 2,
+			HandoffCommit: "head-b"})
 	}); err != nil {
 		t.Fatalf("seed the plan and b's pull request of %s: %v", key, err)
 	}
@@ -93,21 +95,21 @@ func TestTheOwedAnswerOfOneTaskAtStepReadsTheHoldOfThatTasksPullRequestAlone(t *
 	stepOwed := OwedResponse{Owes: true, Work: "the step phase of " + key}
 
 	critic, position := owedOf("critic")
-	if position.pullRequest == nil || position.pullRequest.Number != 45 {
-		t.Fatalf("the critic's position reads the pull request %+v, want b's #45: the case's premise", position.pullRequest)
+	if position.task != "b" || position.at != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) ||
+		position.pullRequest == nil || position.pullRequest.Number != 45 {
+		t.Fatalf("the critic's position reads task %q at %+v with pull request %+v, want b at step 2 with #45",
+			position.task, position.at, position.pullRequest)
 	}
 	if got := owedBy(critic, position, ""); got != (OwedResponse{}) {
-		t.Errorf("b's critic held at its step by the ask on b's #45 owes %+v, want nothing", got)
-	}
-	landed := *position.pullRequest.MergeForward
-	landed.Landed = "head-b2"
-	position.pullRequest.MergeForward = &landed
-	if got := owedBy(critic, position, ""); got != stepOwed {
-		t.Errorf("b's critic once the ask on b's #45 landed owes %+v, want %+v", got, stepOwed)
+		t.Errorf("b's critic owes %+v, want nothing: its completion is recorded", got)
 	}
 
 	checker, position := owedOf("checker")
+	if position.task != "a" || position.at != (record.TaskPlace{Kind: record.PlaceStep, Position: 2}) || position.pullRequest != nil {
+		t.Fatalf("the checker's position reads task %q at %+v with pull request %+v, want a at step 2 with no pull request",
+			position.task, position.at, position.pullRequest)
+	}
 	if got := owedBy(checker, position, ""); got != stepOwed {
-		t.Errorf("a's checker beside the ask on b's #45 owes %+v, want %+v: no ask of a's holds it", got, stepOwed)
+		t.Errorf("a's checker owes %+v, want %+v: its step is still open", got, stepOwed)
 	}
 }

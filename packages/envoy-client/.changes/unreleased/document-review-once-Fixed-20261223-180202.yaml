@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  `dispatch plan-approve` now distinguishes a stale approval record from a need to call
+  reviewers again. It points Legion planners to `legion-plan-review` for that decision.
+time: 2026-12-23T18:02:02Z
+custom:
+    Issue: VLX-5003

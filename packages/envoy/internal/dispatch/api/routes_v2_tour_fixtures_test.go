@@ -109,6 +109,7 @@ func newRouteTour(t *testing.T) *routeTour {
 		admins:                   []string{"alice"},
 		tracer:                   statements,
 		ciStamps:                 stampedCIStamps{},
+		pushPublicKey:            pushTestPublicKey,
 	})
 	principals.header = headerIdentity(database)
 	routes := map[string]apiRoute{}

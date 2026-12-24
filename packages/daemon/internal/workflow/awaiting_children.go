@@ -103,42 +103,14 @@ func (e *Engine) holdChildrenWait(ctx context.Context, tx pgx.Tx, s TaskScope, f
 		}
 	}
 	owned := s.pullRequestTask()
-	cleared, err := e.clearMergeForwardWhere(ctx, tx, issue.Key, func(pr record.PullRequest) bool { return waits || pr.Task == owned })
-	if err != nil {
+	if err := e.clearForwardReads(ctx, tx, issue.Key, func(pr record.PullRequest) bool { return waits || pr.Task == owned }); err != nil {
 		return err
-	}
-	var dropped *record.DroppedMergeForward
-	before, err := e.ownAmong(ctx, tx, s, cleared)
-	if err != nil {
-		return err
-	}
-	if before != nil {
-		if asked, open := record.OpenMergeForward(*before); open && !asked.Withdrawn {
-			dropped = &record.DroppedMergeForward{Head: asked.Head, Base: asked.Base, Role: asked.Asked()}
-		}
 	}
 	e.logOnCommit(ctx, parentWaitsLine, "issue", issue.Key, "tree", issue.Tree,
 		"from", from, "holds", hold.Start, "children", openChildNames(hold.Open))
 	if tells {
 		if err := e.notice(ctx, tx, issue.Key, awaitingChildrenNotice(issue.Key, from, hold, w.childrenReturn(hold.Start))); err != nil {
 			return err
-		}
-	}
-	oneAgent := false
-	if dropped != nil && hold.Ended != dropped.Role {
-		to := roleRecipient{issue: issue.Key, role: dropped.Role, row: issue.Key}
-		if to.worker, err = e.mergeForwardAskedWorkerOf(ctx, tx, s, dropped.Role); err != nil {
-			return err
-		}
-		addressed, err := e.addressRoles(ctx, tx, issue.Project, []roleRecipient{to}, nil, nil)
-		if err != nil {
-			return err
-		}
-		for _, to := range addressed {
-			if err := e.enqueue(ctx, tx, to.issue, record.RoleMessage{Role: string(to.token), Body: dropped.RoleMessageBody(issue.Key)}); err != nil {
-				return err
-			}
-			oneAgent = oneAgent || (hold.EndedClaim != "" && to.token == hold.EndedClaim)
 		}
 	}
 	if hold.Ended == "" {
@@ -152,10 +124,7 @@ func (e *Engine) holdChildrenWait(ctx context.Context, tx pgx.Tx, s TaskScope, f
 	if err != nil {
 		return err
 	}
-	ended := record.PhaseEnded{Role: hold.Ended, Claim: named, From: from, To: phase.AwaitingChildren, Reason: reason, MergeForward: dropped}
-	if oneAgent {
-		ended.MergeForward = nil
-	}
+	ended := record.PhaseEnded{Role: hold.Ended, Claim: named, From: from, To: phase.AwaitingChildren, Reason: reason}
 	return e.enqueue(ctx, tx, issue.Key, ended)
 }
 

@@ -415,7 +415,7 @@ func TestOnlyTheMigrationFormTheTakeAndTheClaimIndexBuildWriteWithoutTheGate(t *
 		"internal/daemon run calls store.OpenGated":                            1,
 		"internal/store Open calls store.OpenGated":                            1,
 		"internal/store OpenGated calls pg.Open":                               1,
-		"cmd/legion openMergeHistoryStore calls store.OpenGated":               1,
+		"internal/app/admincmd openMergeHistoryStore calls store.OpenGated":    1,
 		mergeHistoryReader + " calls store.TransactWith READ ONLY":             1,
 	})
 }
@@ -423,8 +423,8 @@ func TestOnlyTheMigrationFormTheTakeAndTheClaimIndexBuildWriteWithoutTheGate(t *
 var ungatedWrites = map[string]bool{"(*Session).Migrate": true, "(*Pool).TakeEpoch": true, "(*Conn).Exec": true, "(*Pool).Acquire": true}
 
 const (
-	mergeHistoryReader = "cmd/legion runMergeHistoryReport"
-	mergeHistoryCensus = "cmd/legion readMergeCandidates"
+	mergeHistoryReader = "internal/app/admincmd runMergeHistoryReport"
+	mergeHistoryCensus = "internal/app/admincmd readMergeCandidates"
 )
 
 func wantUngatedWriters(t *testing.T, want map[string]int) {

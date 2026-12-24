@@ -62,14 +62,55 @@ func TestTheCacheKeepsNoValueLargerThanItself(t *testing.T) {
 }
 
 func TestPuttingAKeyTwiceCountsItOnce(t *testing.T) {
-	cache := New[string, []byte](64)
-	cache.Put("same", make([]byte, 32))
-	cache.Put("same", make([]byte, 32))
-	if cache.Held() != 32 {
-		t.Errorf("the cache counts %d bytes for one key put twice, want 32", cache.Held())
+	t.Parallel()
+	cache := New[string, string](6)
+	cache.Put("same", "aa")
+	cache.Put("other", "bb")
+	cache.Put("same", "not")
+	if got := cache.Held(); got != 4 {
+		t.Fatalf("Held after reusing a key = %d; want 4", got)
 	}
-	if cache.order.Len() != 1 {
-		t.Errorf("one key put twice left %d entries", cache.order.Len())
+	if cache.order.Len() != 2 {
+		t.Errorf("two keys with one duplicate left %d entries", cache.order.Len())
+	}
+	cache.Put("new", "cccc")
+	if got, ok := cache.Get("same"); !ok || got != "aa" {
+		t.Errorf("Get(same) = %q, %t; want the original value", got, ok)
+	}
+	if _, ok := cache.Get("other"); ok {
+		t.Error("the duplicate did not refresh the first key's place in the cache")
+	}
+}
+
+func TestUnequalChargesEvictOnlyWhatMustGo(t *testing.T) {
+	t.Parallel()
+	cache := New[string, string](12)
+	cache.PutSize("first", "a", 5)
+	cache.PutSize("second", "b", 4)
+	if got := cache.Held(); got != 9 {
+		t.Fatalf("Held for charges 5 and 4 = %d; want 9", got)
+	}
+	cache.PutSize("third", "c", 8)
+	if got := cache.Held(); got != 12 {
+		t.Errorf("Held after eviction = %d; want 12", got)
+	}
+	if _, ok := cache.Get("first"); ok {
+		t.Error("the charge of the third key should have evicted the first")
+	}
+	if got, ok := cache.Get("second"); !ok || got != "b" {
+		t.Errorf("Get(second) = %q, %t; want b, true", got, ok)
+	}
+	if got, ok := cache.Get("third"); !ok || got != "c" {
+		t.Errorf("Get(third) = %q, %t; want c, true", got, ok)
+	}
+	cache.Put("full", "abcdefghijkl")
+	for _, key := range []string{"second", "third"} {
+		if _, ok := cache.Get(key); ok {
+			t.Errorf("Get(%q) succeeded after a value filled the whole cache", key)
+		}
+	}
+	if got, ok := cache.Get("full"); !ok || got != "abcdefghijkl" || cache.Held() != 12 {
+		t.Errorf("Get(full) = %q, %t; Held = %d; want the 12-byte value alone", got, ok, cache.Held())
 	}
 }
 

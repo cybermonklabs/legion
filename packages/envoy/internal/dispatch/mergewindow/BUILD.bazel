@@ -69,6 +69,7 @@ go_test(
         "codeowners_test.go",
         "cold_passes_test.go",
         "conflict_test.go",
+        "decisions_test.go",
         "display_repair_test.go",
         "evaluation_hook_test.go",
         "evaluator_neverread_giveway_test.go",

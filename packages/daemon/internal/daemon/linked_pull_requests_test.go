@@ -480,7 +480,7 @@ func TestTheDaemonReadsEachPullRequestInItsOwnRepository(t *testing.T) {
 		}
 	})
 
-	t.Run("the conflict's second read and its base's rules", func(t *testing.T) {
+	t.Run("the conflict's second read", func(t *testing.T) {
 		t.Parallel()
 		conflicting := pulls()
 		conflicting[1].conflicting = true
@@ -496,8 +496,8 @@ func TestTheDaemonReadsEachPullRequestInItsOwnRepository(t *testing.T) {
 		if err := rig.outbox().conflictConfirm(context.Background(), row, record.ConflictConfirm{Repo: linkedDeploy, Number: 86, Head: "linked-head", FirstReadAt: first}); err != nil {
 			t.Fatalf("the second read of the linked pull request: %v", err)
 		}
-		if rules := github.askedAbout("/repos/acme/deploy/rules/branches/main"); len(rules) == 0 {
-			t.Errorf("GitHub was asked %q, want the rules of acme/deploy's main among them", github.asked())
+		if got := github.asked(); !slices.Equal(got, []string{"GET /repos/acme/deploy/pulls/86"}) {
+			t.Errorf("GitHub requests = %q, want only the linked pull request read", got)
 		}
 		notInWidgets(t, github, "the second read")
 	})

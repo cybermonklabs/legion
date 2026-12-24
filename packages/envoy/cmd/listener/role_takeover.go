@@ -280,33 +280,38 @@ func runTakenRoleDrain(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 	}
 	ctx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHandoverWindow)
 	defer cancel()
-	guard := &keptRoleGuard{take: func(ctx context.Context) (func(), bool) { return cfg.roleKeepDrains.hold(ctx, role) }}
-	if !guard.retake(ctx) {
-		return
-	}
-	defer guard.letGo()
-	reportKeptRoleDrain(cfg, role, handOverTakenRole(ctx, cfg, role, guard))
+	reportKeptRoleDrain(cfg, role, handOverTakenRole(ctx, cfg, role))
 }
 
-func handOverTakenRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, guard *keptRoleGuard) error {
-	locked := bus.WithLockHeld(ctx)
+func handOverTakenRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) error {
+	if err := runTakenRolePasses(ctx, cfg, role); err != nil {
+		return err
+	}
+	guard := &keptRoleGuard{take: func(ctx context.Context) (func(), bool) { return cfg.roleKeepDrains.hold(ctx, role) }}
+	if !guard.retake(ctx) {
+		return ctx.Err()
+	}
+	defer guard.letGo()
+	return handOverKeptRole(ctx, cfg, role, cfg.now, guard)
+}
+
+func runTakenRolePasses(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) error {
 	for {
-		records, err := passRecords(locked, cfg, role)
+		records, err := passRecords(ctx, cfg, role)
 		if lostConnection(err) == nil {
 			if err != nil {
 				cfg.logger.Warn("listener takeover copy could not read the role's takeover records",
 					slog.String("role", role),
 					slog.String("error", err.Error()))
 			}
-			if _, err = runTakeoverPasses(locked, cfg, records); err == nil {
-				break
+			if _, err = runTakeoverPasses(ctx, cfg, records); err == nil {
+				return nil
 			}
 		}
-		if !guard.awaitReconnect(ctx, cfg, err) {
+		if !bus.Reconnected(ctx, err) {
 			return err
 		}
 	}
-	return handOverKeptRole(ctx, cfg, role, cfg.now, guard)
 }
 
 func passRecords(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) ([]bus.StoredTakeoverRecord, error) {

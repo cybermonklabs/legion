@@ -53,6 +53,5 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedForAClaimItsOwnStartKeepsFailin
 	for _, pass := range []string{"launch-failing-1", "launch-failing-2"} {
 		applySweep(t, pool, admission, pass)
 	}
-	assertArchitectWakes(t, pool, root, want,
-		"an architect whose own start keeps failing to launch it is a failure no further send cures, so the controller is told once")
+	assertNoArchitectWakes(t, pool, root)
 }

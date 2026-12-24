@@ -121,7 +121,6 @@
 #            `pi_legion_version=`, which the caller appends to $GITHUB_OUTPUT,
 #            on exit 0, and nothing otherwise: a released version that is not
 #            X.Y.Z is `pair-version`'s ::error:: and exit 1.
-# why: .github/ci-notes/release.md#what-the-plugin-pair-check-decides
 # release:   make the GitHub release of <tag>, in $GITHUB_REPOSITORY, carry
 #            this run's <asset>s and be published. A release that does not
 #            exist is created (`--verify-tag`, with generated notes, or the
@@ -296,15 +295,6 @@
 #            merged), or of the commit the branch pins while the branch's head
 #            is that later release's own pin commit (a re-run after a later
 #            release moved the branch). Any other head is replaced.
-# pin-commit: print the commit push-pin pushes for the release <tag> names,
-#            written as push-pin writes it (pin_commit_for): its author is
-#            github-actions[bot], both its dates the release commit's, and its
-#            message names the release, with a type that bumps no version. It
-#            needs no key and no GITHUB_SHA, and pushes nothing, so whoever opens
-#            or updates the release-pin pull request compares the branch's head
-#            with it (.github/ci-notes/release-envoy-listener.md). A tag this
-#            clone lacks, and a file with no single PREVIOUS_RELEASE_COMMIT line,
-#            are each an ::error::.
 # check-built: check <tar>, a build of the Claude Envoy plugin, for what
 #            extract-built and the plugin's release accept, holding no
 #            credential and writing nothing.
@@ -369,7 +359,6 @@
 #            <version> that is not X.Y.Z is refused before the checkout moves.
 #            The Codex plugin has no tag of its own: its step passes
 #            claude-envoy-v, and the steps after it read only name and stem.
-# why: .github/ci-notes/release.md#what-the-envoy-plugins-hand-over-check-refuses
 # legion-targets: print the targets .github/go-release-targets.json lists for
 #            legion, one <os>/<arch> a line in the list's order, and nothing
 #            else. Every script and workflow step of this repository that
@@ -408,7 +397,6 @@
 #            refused before the checkout moves; a list `legion-targets`
 #            refuses, and archives `handed` refuses, are their ::error:: and
 #            exit 1, with no SHA256SUMS written.
-# why: .github/ci-notes/release.md#what-legions-hand-over-check-refuses-and-where-sha256sums-is-written
 # no-credential: the tripwire a build job runs last: fail when a credential is
 #            reachable from the job. It prints presence and names, never a
 #            value: git configuration matching credential, insteadOf,
@@ -1075,9 +1063,6 @@ run_commit_sha() {
   printf '%s\n' "$sha"
 }
 
-# The branch push-pin moves to each release: one branch, so no release leaves a branch nobody
-# merges, and INFRA's controller opens or updates the one pull request from it (INFRA-7803's spec,
-# "Who moves the pins"; .github/ci-notes/release-envoy-listener.md).
 readonly pin_branch=release-pin
 readonly pins_file=packages/envoy/scripts/dispatch-build-pins.txt
 readonly pin_tag_prefix=legion-envoy-v

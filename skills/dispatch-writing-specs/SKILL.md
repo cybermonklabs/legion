@@ -83,7 +83,9 @@ Read `skill://asking-well` before asking a person.
    Answer each comment in its thread.
    Never narrate an edit.
 
-2. Before a version goes to the person, give the whole spec to a fresh subagent to find its gaps and check its facts.
+2. Before sending the spec to the person, follow your role's review procedure.
+   Where it gives none, have a fresh subagent find gaps and check facts in the whole first draft.
+   On repeats, give it the diff since its last review and the open findings.
    Read its answer with `wait`.
 
 3. Name each version with `dispatch doc-edit --summary`.

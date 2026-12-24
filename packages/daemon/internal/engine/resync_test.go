@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -44,16 +45,18 @@ func rows(t *testing.T, st *store.Store, table string) map[string]string {
 }
 
 // The same Live and Reconcile functions drive both arms. The control drops one live key and must
-// copy the other two but never that key; the treatment copies all three after a lost event.
+// copy the other two but never that key, also in a whole round after it copied them; the treatment
+// copies all three after a lost event.
 //
 //nolint:paralleltest // The one-second resync bound can be missed under parallel test load.
 func TestALostEventIsDecidedAtTheNextResync(t *testing.T) {
 	treatment, control := resyncRig(t), resyncRig(t)
-	makeResync := func(st *store.Store, e *engine.Engine, omit string) engine.Resync {
+	makeResync := func(st *store.Store, e *engine.Engine, omit string, rounds *atomic.Int32) engine.Resync {
 		names := map[engine.Key]string{}
 		return engine.Resync{
 			Name: "copy", Every: 100 * time.Millisecond,
 			Live: func(ctx context.Context) ([]engine.Key, error) {
+				rounds.Add(1)
 				rows, err := st.Pool().Query(ctx, `select key from wanted order by key`)
 				if err != nil {
 					return nil, err
@@ -83,19 +86,24 @@ func TestALostEventIsDecidedAtTheNextResync(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
+	var controlRounds atomic.Int32
 	for _, arm := range []struct {
-		st   *store.Store
-		omit string
-	}{{treatment, ""}, {control, "C/x"}} {
+		st     *store.Store
+		omit   string
+		rounds *atomic.Int32
+	}{{treatment, "", new(atomic.Int32)}, {control, "C/x", &controlRounds}} {
 		e := newEngine(t, engine.Config{Pool: arm.st.PG()})
 		wg.Add(1)
-		go func() { defer wg.Done(); e.Resync(ctx, makeResync(arm.st, e, arm.omit)) }()
+		go func() { defer wg.Done(); e.Resync(ctx, makeResync(arm.st, e, arm.omit, arm.rounds)) }()
 	}
 	t.Cleanup(func() { cancel(); wg.Wait() })
 	want := rows(t, treatment, "wanted")
 	testwait.WithinPolling(t, time.Second, 20*time.Millisecond, "resync copies all wanted values", func() bool { return maps.Equal(rows(t, treatment, "done"), want) })
 	testwait.WithinPolling(t, time.Second, 20*time.Millisecond, "the control copies its two live keys", func() bool { return len(rows(t, control, "done")) == 2 })
-	time.Sleep(time.Second)
+	// Rounds run one at a time and each begins with Live: once Live has begun two more, a whole
+	// round began and ended after the control held its two keys.
+	seen := controlRounds.Load()
+	testwait.Eventually(t, "the control's resync runs a whole round more", func() bool { return controlRounds.Load() >= seen+2 })
 	if got := rows(t, control, "done"); len(got) != 2 || got["A"] != "a1" || got["B"] != "b1" || got["C/x"] != "" {
 		t.Fatalf("the control copied %v, want A and B only", got)
 	}

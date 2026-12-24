@@ -147,10 +147,6 @@ func pullRequestNotes(at phase.Phase, pr *record.PullRequest) string {
 	if at == phase.Retro && record.IssueMerged(pr) {
 		text += openMergedFindingsClause
 	}
-	if at == phase.Merging && mergedForwardHead(*pr) {
-		text += fmt.Sprintf(" Head %s is a merge of %s forward, and it restarts no phase.", pr.HeadSHA, pr.MergeForward.Base) +
-			record.MergedHeadApproval("head "+pr.HeadSHA)
-	}
 	return text
 }
 

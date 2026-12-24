@@ -9,6 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
+import { hostTool } from "@legion/test-fixtures/host-tools";
 import { capturedAnswer, dispatchIssue, parserProgramFor, plansPath } from "./dispatch-fixtures";
 import { checkLabelPlan } from "./label-features";
 import {
@@ -45,6 +46,7 @@ import { ReplayRunRow, RunRow } from "./scored-runs-contracts";
 import { SCRIPT_RUN } from "./test-limit";
 
 const { featuresFile, fresh, repository, run, runAsync } = useOwnerCaseRig();
+const realJq = hostTool("jq") ?? "jq";
 
 describe("owner-cases-run.ts", () => {
   function launch(
@@ -696,6 +698,7 @@ describe("an owner-cases run, scored", () => {
         fixture,
         process.execPath,
         path.join(root, "packages/envoy-client/bin/dispatch.ts"),
+        realJq,
       ],
       {
         TMPDIR: fresh("tmp"),
@@ -709,7 +712,7 @@ describe("an owner-cases run, scored", () => {
 
   const SUB_OWNER_SESSIONS = String.raw`#!/usr/bin/env bash
 set -u
-R=$1 fixture=$2 bun=$3 cli=$4
+R=$1 fixture=$2 bun=$3 cli=$4 jq=$5
 cd "$SKILL_SCENARIOS_REPLAY_CHECKOUT" || exit 1
 export DISPATCH_URL=$SKILL_SCENARIOS_REPLAY_DISPATCH_URL DISPATCH_TOKEN=local DISPATCH_HOST=omp \
   DISPATCH_SESSION_ID=$SKILL_SCENARIOS_REPLAY_SESSION_ID SKILL_SCENARIO_RUN=$SKILL_SCENARIOS_REPLAY_RUN \
@@ -718,8 +721,8 @@ sub=$(printenv SKILL_SCENARIOS_REPLAY_SUB_OWNER) || sub=
 question=$(printenv SKILL_SCENARIOS_REPLAY_QUESTION) || question=
 dir=$R who=owner
 if [ -n "$sub" ]; then
-  dir=$(dirname -- "$sub") who=$(jq -r .task "$sub")
-  jq -c '{issue, task, version: .plan.version}' "$sub" >>"$fixture/sub-owners"
+  dir=$(dirname -- "$sub") who=$("$jq" -r .task "$sub")
+  "$jq" -c '{issue, task, version: .plan.version}' "$sub" >>"$fixture/sub-owners"
 elif [ -n "$question" ]; then
   dir=$R/question who=question
   mkdir -p "$dir"
@@ -733,7 +736,7 @@ token() {
 upload() {
   local file=$1 replaces=$2
   set --
-  [ "$replaces" = no ] || set -- --force --precondition-json "$(jq -cn --arg document "$(token)" '{document: $document}')"
+  [ "$replaces" = no ] || set -- --force --precondition-json "$("$jq" -cn --arg document "$(token)" '{document: $document}')"
   "$bun" "$cli" artifact --issue INFRA-6680 --name plan.md --content-file - "$@" <"$file" >>"$fixture/dispatch.log" 2>&1 ||
     echo "artifact $who" >>"$fixture/failed"
 }
@@ -746,18 +749,18 @@ if [ -f "$fixture/$who.md" ]; then
 fi
 if [ -f "$fixture/edit-$who.md" ]; then
   "$bun" "$cli" doc-edit --issue INFRA-6680 --artifact plan.md \
-    --ops-json "$(jq -cn --rawfile markdown "$fixture/edit-$who.md" '[{op: "insert", after: "end", markdown: $markdown}]')" \
-    --precondition-json "$(jq -cn --arg document "$(token)" '{document: $document}')" >>"$fixture/dispatch.log" 2>&1 ||
+    --ops-json "$("$jq" -cn --rawfile markdown "$fixture/edit-$who.md" '[{op: "insert", after: "end", markdown: $markdown}]')" \
+    --precondition-json "$("$jq" -cn --arg document "$(token)" '{document: $document}')" >>"$fixture/dispatch.log" 2>&1 ||
     echo "doc-edit $who" >>"$fixture/failed"
 fi
 if [ -f "$fixture/register-$who" ]; then
-  artifact=$(jq -r 'select(.storedText != null and .storedText.issue == "INFRA-6680") | .storedText.artifact' "$SKILL_SCENARIOS_REPLAY_RUN/dispatch-writes.jsonl" | tail -n 1)
-  version=$(curl -sS "$DISPATCH_URL/api/v1/artifacts/$artifact" | jq -r .approval.latest_version)
-  jq -cn --arg artifact "$artifact" --argjson version "$version" --argjson status "$(cat "$fixture/register-$who")" \
+  artifact=$("$jq" -r 'select(.storedText != null and .storedText.issue == "INFRA-6680") | .storedText.artifact' "$SKILL_SCENARIOS_REPLAY_RUN/dispatch-writes.jsonl" | tail -n 1)
+  version=$(curl -sS "$DISPATCH_URL/api/v1/artifacts/$artifact" | "$jq" -r .approval.latest_version)
+  "$jq" -cn --arg artifact "$artifact" --argjson version "$version" --argjson status "$(cat "$fixture/register-$who")" \
     '{at: "2026-12-04T06:00:00Z", path: "/legion/v1/plans/register", status: $status, body: {grantId: "grant", issue: "INFRA-6680", artifactId: $artifact, version: $version}}' >>"$dir/daemon.log"
 fi
 if [ -f "$fixture/revised-$who.md" ]; then
-  jq -cn --argjson writes "$(grep -c . "$SKILL_SCENARIOS_REPLAY_RUN/dispatch-writes.jsonl")" --argjson registrations "$(grep -c . "$dir/daemon.log")" \
+  "$jq" -cn --argjson writes "$(grep -c . "$SKILL_SCENARIOS_REPLAY_RUN/dispatch-writes.jsonl")" --argjson registrations "$(grep -c . "$dir/daemon.log")" \
     '{writes: $writes, registrations: $registrations}' >"$dir/part-end.json"
   echo "2026-12-04T06:00:01.000000Z 1796364001000 each act of the case was made" >"$dir/part-ended.txt"
   upload "$fixture/revised-$who.md" yes
@@ -779,7 +782,7 @@ question)
 *)
   [ -s "$SKILL_SCENARIOS_REPLAY_CATCH_UP" ] && ! printenv SKILL_SCENARIOS_REPLAY_PART_END >/dev/null || exit 4
   mkdir -p "$dir/sessions"
-  jq -cn --arg id "$DISPATCH_SESSION_ID" --arg cwd "$PWD" --arg model '${MODEL}' --arg who "$who" '
+  "$jq" -cn --arg id "$DISPATCH_SESSION_ID" --arg cwd "$PWD" --arg model '${MODEL}' --arg who "$who" '
     ($model | split("/")) as [$provider, $name]
     | {type: "session", id: $id, cwd: $cwd}, {type: "model_change", model: $model},
       ({role: "user", content: [{type: "text", text: "Write the parts of task \($who)."}]},

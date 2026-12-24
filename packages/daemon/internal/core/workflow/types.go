@@ -116,12 +116,13 @@ type PullRequest struct {
 	Head  string
 	Draft bool
 
-	Repo         string
-	Number       int64
-	Task         string
-	Branch       string
-	WorkingCopy  string
-	MergeForward MergeForward
+	Repo              string
+	Number            int64
+	Task              string
+	Branch            string
+	WorkingCopy       string
+	CleanReviewFrom   string
+	PendingReviewFrom string
 
 	Pushes             []Push
 	MergeState         string
@@ -141,23 +142,22 @@ type PullRequest struct {
 }
 
 type Task struct {
-	ID               string
-	Line             []LineStep
-	At               int64
-	State            TaskState
-	Pass             int64
-	OwnersRetro      bool
-	Needs            []string
-	PassedHead       string
-	JoinedHead       string
-	JoinedInputs     []Input
-	JoinAttempt      int64
-	Wait             string
-	JoinBlocked      bool
-	JoinUnqueued     bool
-	PullState        string
-	PullHead         string
-	PullMergeForward MergeForward
+	ID           string
+	Line         []LineStep
+	At           int64
+	State        TaskState
+	Pass         int64
+	OwnersRetro  bool
+	Needs        []string
+	PassedHead   string
+	JoinedHead   string
+	JoinedInputs []Input
+	JoinAttempt  int64
+	Wait         string
+	JoinBlocked  bool
+	JoinUnqueued bool
+	PullState    string
+	PullHead     string
 
 	AgentHeldByChildren bool
 
@@ -460,8 +460,6 @@ const EffectJudgeClose EffectKind = "judge_close"
 
 const EffectRound EffectKind = "round"
 
-const EffectReadMergeState EffectKind = "read_merge_state"
-
 const EffectTakeMerge EffectKind = "take_merge"
 
 const EffectCarryDefects EffectKind = "carry_defects"
@@ -493,7 +491,6 @@ type Effect struct {
 	Close     core.Close
 	Moot      core.Moot
 	Step      StepRecord
-	Read      PullRequestKey
 	Merge     PullRequestKey
 	Tell      Tell
 	Late      LateReview

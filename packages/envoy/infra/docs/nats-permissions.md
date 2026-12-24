@@ -113,6 +113,13 @@ It publishes to:
   included. So the bucket trusts all listener users of the fleet, as their shared `_INBOX.>`
   subscription already trusts them with every reply.
   An edge listener's grant (`EdgePermissions`, below) never holds the bucket;
+- for the refusal-history bucket `envoy_refusals`, stream info, create and update on
+  `KV_envoy_refusals`, and two calls for this machine's keys only (`natsgrant.Refusals`):
+  `$JS.API.DIRECT.GET.KV_envoy_refusals.$KV.envoy_refusals.refusal.<u>.*.*` and
+  `$KV.envoy_refusals.refusal.<u>.*.*`. The durable `<u>` is encoded as for `envoy_listener`;
+  the two tokens after it are the message digest and the session token. There is no stored-message
+  get, watch or stream purge grant. As with `envoy_listener`, the key subjects do not restrict
+  stream configuration, rollup headers or replies on shared inboxes;
 - for the bucket `envoy_last_seen` (for every session's last-seen record), the five subjects that
   the calls of a listener that opens the bucket send, and no wider one (`natsgrant.LastSeen`),
   the same for every machine.
@@ -174,8 +181,9 @@ So every session on a host can write another session's record in any of the eigh
 buckets from `envoy_interests` to `envoy_dpop_proofs`, its session entry in `envoy_sessions` and
 its known-session record in `envoy_known_sessions` among them, and any session's last-seen record
 in `envoy_last_seen`.
-In `envoy_listener` it can write, by a key write, the keys of the machine its host user names,
-and no other machine's.
+In `envoy_listener` and `envoy_refusals`, the host user can read by direct get and write only
+its own machine's keys. It can inspect the refusal-history stream but cannot create or update it.
+Sessions sharing that user can write the same machine's refusal records.
 The auth service's per-session credentials, which give each session a NATS user of its own, are what narrow
 that reach; nothing here can, since one user serves every session on the host.
 
@@ -463,8 +471,8 @@ no other, its publish deny included: it denies Dispatch's lane, GitHub's lane an
 every set built on the listener grant does, since an edge listener publishes none of them. Its
 publish list names none of them, so the deny refuses nothing that list admits today; it keeps each
 lane refused if the list grows.
-It holds none of the subjects of the listener state bucket `envoy_listener` or of the last-seen
-bucket `envoy_last_seen`, which `ListenerPermissions` holds, and not the merge-state bucket's
+It holds none of the subjects of the listener state, refusal-history or last-seen buckets
+(`envoy_listener`, `envoy_refusals`, `envoy_last_seen`), and not the merge-state bucket's
 purge, since an edge listener mounts no GitHub webhook route and so retires no merge-state record.
 It refuses a machine id that holds a wildcard, white space, a control character or
 `%`, and a project list that is empty or not project keys, sorted, each once. It takes a dotted
@@ -478,12 +486,13 @@ for each project (the receipt its relay sends a Legion daemon of that project on
 answered a frame done); `notifications.envoy.deliver.*`
 (a relay frame); `notifications.envoy.relayreply.>` (every edge machine's relay receipts, since the
 listener serving a session's relay socket answers on the family of the machine holding the
-session's consumer); `notifications.envoy.resume.>` (where a deleted session consumer stopped); and
+session's consumer); `notifications.envoy.resume.>` (where a deleted session consumer stopped);
 `notifications.envoy.exceptions.notifications.agent.>` and
 `notifications.envoy.exceptions.notifications.role.<KEY>.>` for each project (a failed delivery's
-report, and an unheld role's refusal). So a direct publish of the edge's reaches no Dispatch,
-GitHub, Slack or team event, no Legion subject but its own projects' report subjects, no other
-project's role lane and no role lane in the form
+report, and an unheld role's refusal); and `notifications.envoy.refused_message_end.*` (a
+refused-message end event with exactly one session token after the prefix).
+So a direct publish of the edge's reaches no Dispatch, GitHub, Slack or team event, no Legion
+subject but its own projects' report subjects, no other project's role lane and no role lane in the form
 that names no project, nothing on the kept role lane `notifications.envoy.kept.>` and no other
 exception lane. A message on a role lane of its own project that names a role of another project
 is the shared listeners' role lane to refuse, which it does with the edge mode of #4810
@@ -827,13 +836,12 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   the session consumers' records, their bucket's create, snapshot and restore; each copied bucket's
   create, update, delete, snapshot and restore with its chunks, and its barrier key
   `$KV.<bucket>.hold.barrier.*`; the create and update of `ENVOY_NOTIFICATIONS` and every other
-  bucket; every stream's and consumer's delete; the stored-message get and the purge of
-  `ENVOY_NOTIFICATIONS`, which `envoy-dispatch ci-purge` sends after it records each range
-  `dispatch-ci` may still need as a gap
-  ([Purging the notification stream](nats-hub.md#purging-the-notification-stream)); and the
-  snapshot and restore of every other protected stream. Every snapshot, and so every backup of a
-  copied bucket (`envoy-infra buckets backup`), and every purge of the notification stream is taken
-  under a hold.
+  bucket; every stream's and consumer's delete; a stored-message get on
+  `ENVOY_NOTIFICATIONS` for the storage scrub; and the stored-message get and purge of
+  `ENVOY_CI_COPIES`, which `envoy-dispatch ci-purge` uses to inspect and then record each range
+  `dispatch-ci` may still need before purging ([Purging the CI copy stream](nats-hub.md#purging-the-ci-copy-stream));
+  and the snapshot and restore of every other protected stream. Back up copied buckets
+  (`envoy-infra buckets backup`) and purge CI copies only under a hold.
 
 No phase names a `$SYS` subject or the retired hold bucket `KV_envoy_maintenance`.
 `natsgrant.HoldProbe()` is the hold probe's grant: publish and subscribe `_ENVOY_HOLD_PROBE.none`,

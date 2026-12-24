@@ -55,7 +55,7 @@ Other errors fail with the upstream diagnostic.
 No upstream build-system or regression-test changes are imported.
 
 The checked-in [installer](../../.github/actions/install-strace/install.sh) verifies the archive before extraction, applies each listed patch with zero fuzz, builds without debug info so the binary does not depend on its build directory, and publishes the complete installation by a same-parent staging rename.
-The identity records the source manifest, installer SHA-256, combined inputs hash, platform and resulting binary SHA-256; [the cache notes](../../.github/ci-notes/ci-caches.md#the-prepush-strace-recorder) list the platform's fields.
+The identity records the source manifest, installer SHA-256, combined inputs hash, platform and resulting binary SHA-256 (`platform_fields` and `identity` in [the installer](../../.github/actions/install-strace/install.sh)).
 Version `6.8` alone never identifies the corrected binary.
 
 Bazel builds `//bazel/tools:prepush_strace` with pinned Make and Zig on both x86-64 and Arm64.

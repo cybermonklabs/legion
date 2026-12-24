@@ -107,6 +107,11 @@ two_tree_build() {
   go -C "$source/packages/daemon" build -buildvcs=false \
     -ldflags "-X main.revision=$commit -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$stamp" \
     -o "$dest/legion" ./cmd/legion || return 1
+  if [ -d "$source/packages/daemon/cmd/legiond" ]; then
+    go -C "$source/packages/daemon" build -buildvcs=false \
+      -ldflags "-X github.com/sjawhar/legion/daemon/internal/app.revision=$commit -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$stamp" \
+      -o "$dest/legiond" ./cmd/legiond || return 1
+  fi
   "$dest/legion" version >"$dest/version.txt" || return 1
   "$dest/legion" version --contracts >"$dest/entries.txt" || return 1
   contract=$(jq -Rrs 'split("\n")[0] | capture("^contract (?<number>[0-9]+)$").number | tonumber' "$dest/entries.txt") || return 1

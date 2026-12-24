@@ -1,0 +1,5 @@
+kind: Fixed
+body: A short gap in reading another pull request no longer replaces the published merge-window check or discards a completed staging. A previous verdict does not grant admission or authorize a merge while the facts are missing.
+time: 2026-12-23T16:07:05Z
+custom:
+    Issue: INFRA-7964

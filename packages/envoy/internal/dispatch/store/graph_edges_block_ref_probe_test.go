@@ -14,10 +14,13 @@ const blockRefProbeKindTest = "projected.kind = edge.stated and "
 func TestTheBlockRefProbeRestatementAnswersWhatTheRestatementBeforeItAnswered(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openTestStore(t)
-	probe := readMigrationText(t, lastRestatement+".up.sql")
+	store := openEmptyTestStore(t)
+	if err := store.migrate(ctx, migrationsWithout(t, kindsRestatement)); err != nil {
+		t.Fatalf("migrate without %s: %v", kindsRestatement, err)
+	}
+	probe := readMigrationText(t, probeRestatement+".up.sql")
 	if count := strings.Count(probe, blockRefProbeKindTest); count != 1 {
-		t.Fatalf("%s holds %q %d times, not once", lastRestatement, blockRefProbeKindTest, count)
+		t.Fatalf("%s holds %q %d times, not once", probeRestatement, blockRefProbeKindTest, count)
 	}
 	withoutKind := strings.Replace(probe, blockRefProbeKindTest, "", 1)
 	before := readMigrationText(t, storeClassLastRestatement+".up.sql")
@@ -61,8 +64,11 @@ func TestTheBlockRefProbeRestatementAnswersWhatTheRestatementBeforeItAnswered(t 
 func TestTheBlockRefProbeRollbackStatesTheViewBeforeIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openTestStore(t)
-	down := readMigrationText(t, lastRestatement+".down.sql")
+	store := openEmptyTestStore(t)
+	if err := store.migrate(ctx, migrationsWithout(t, kindsRestatement)); err != nil {
+		t.Fatalf("migrate without %s: %v", kindsRestatement, err)
+	}
+	down := readMigrationText(t, probeRestatement+".down.sql")
 	before := readMigrationText(t, storeClassLastRestatement+".up.sql")
 	tx, err := store.Pool.Begin(ctx)
 	if err != nil {
@@ -71,7 +77,7 @@ func TestTheBlockRefProbeRollbackStatesTheViewBeforeIt(t *testing.T) {
 	defer tx.Rollback(ctx)
 	migrated := graphEdgesDefinition(t, tx)
 	if _, err := tx.Exec(ctx, down); err != nil {
-		t.Fatalf("run %s.down.sql: %v", lastRestatement, err)
+		t.Fatalf("run %s.down.sql: %v", probeRestatement, err)
 	}
 	rolledBack := graphEdgesDefinition(t, tx)
 	if _, err := tx.Exec(ctx, before); err != nil {
@@ -80,10 +86,10 @@ func TestTheBlockRefProbeRollbackStatesTheViewBeforeIt(t *testing.T) {
 	restated := graphEdgesDefinition(t, tx)
 	if rolledBack != restated {
 		t.Errorf("%s.down.sql states graph_edges other than %s does\nthe rollback:\n%s\n%s:\n%s",
-			lastRestatement, storeClassLastRestatement, rolledBack, storeClassLastRestatement, restated)
+			probeRestatement, storeClassLastRestatement, rolledBack, storeClassLastRestatement, restated)
 	}
 	if rolledBack == migrated {
-		t.Errorf("%s.down.sql leaves graph_edges as the database migrated it:\n%s", lastRestatement, migrated)
+		t.Errorf("%s.down.sql leaves graph_edges as the database migrated it:\n%s", probeRestatement, migrated)
 	}
 }
 
