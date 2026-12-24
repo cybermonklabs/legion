@@ -21,6 +21,7 @@ const singleNodeFunctions = scriptFunctions(
   path.join(import.meta.dir, "..", "single-node-acceptance.sh")
 );
 const rigAssignment = scriptAssignments(rigServices);
+const untilTrue = scriptFunctions(path.join(import.meta.dir, "rig.sh"))("until_true");
 
 type Ran = { code: number | null; seconds: number; stderr: string; lines: string[] };
 
@@ -130,6 +131,16 @@ for (const [chose, backend] of [
   });
 }
 
+// A stderr line that names the call and its bound, in whatever words.
+const namesCallAndBound = (stderr: string, call: string, bound: string) =>
+  stderr
+    .split("\n")
+    .some(
+      (line) =>
+        line.includes(call) &&
+        new RegExp(`(^|[^0-9.])${bound.replace(".", "\\.")}([^0-9]|$)`).test(line)
+    );
+
 test("rig_docker ends a call the daemon does not answer at its bound, and says so", () => {
   const dir = scene("exec sleep 600");
   const ran = run(
@@ -139,7 +150,7 @@ test("rig_docker ends a call the daemon does not answer at its bound, and says s
   expect({
     lines: ran.lines,
     withinBound: ran.seconds < 3,
-    saysSo: /docker ps did not end within 0\.5 s/.test(ran.stderr),
+    saysSo: namesCallAndBound(ran.stderr, "docker ps", "0.5"),
   }).toEqual({ lines: ["docker ps", "status 137"], withinBound: true, saysSo: true });
 });
 
@@ -179,7 +190,7 @@ test.skipIf(skipWithout("docker"))(
       expect({
         call: call.lines,
         callWithinBound: call.seconds < 3,
-        saysSo: call.stderr.includes("did not end within 1 s"),
+        saysSo: namesCallAndBound(call.stderr, "docker version", "1"),
         probe: probe.lines,
         probeWithinBound: probe.seconds < 3,
       }).toEqual({
@@ -241,7 +252,8 @@ start_nats
 echo '-- silent' >>"$LOG"; touch "$STATE/silent"
 db_value 'select 1' >/dev/null || echo 'db_value failed' >>"$LOG"
 rig_psql -i legion -X <<<'select 1' >/dev/null || echo 'rig_psql failed' >>"$LOG"
-stop_rig_services`
+stop_rig_services`,
+      "0.2"
     )
   );
   const execs = ran.lines.filter((line) => line.startsWith("docker exec"));
@@ -300,31 +312,63 @@ db_value 'select 1'`
   }).toEqual({ code: 1, servicesCalled: [], namesTheChoice: true });
 });
 
+// until_true (lib/rig.sh) silences each poll, so a Docker call its bound ends must stop the wait
+// itself: the next poll would wait on the same daemon, up to rig_service_wait.
+for (const [what, start, silentCall] of [
+  ["Postgres's readiness", "start_postgres", "exec"],
+  ["NATS's readiness", "start_nats", "logs"],
+] as const) {
+  test(`the wait for ${what} stops at the first docker ${silentCall} its bound ends, naming it`, () => {
+    const dir = scene(`case $1 in
+  ${silentCall}) exec sleep 600 ;;
+  run) echo cid ;;
+  port) echo 127.0.0.1:5432 ;;
+esac`);
+    const ran = run(dir, rigScript(dir, `rig_backend=docker\n${untilTrue}\n${start}`));
+    const failed = ran.lines.filter((line) => line.startsWith("fail:")).join("\n");
+    expect({
+      code: ran.code,
+      withinBound: ran.seconds < 3,
+      polls: calls(ran.lines).filter((call) => call === `docker ${silentCall}`).length,
+      namesIt: namesCallAndBound(failed, `docker ${silentCall}`, "0.5"),
+    }).toEqual({ code: 1, withinBound: true, polls: 1, namesIt: true });
+  });
+}
+
 const leftovers = path.join(import.meta.dir, "leftovers.sh");
 
 // A leftover listing: the fake daemon lists one container of an earlier run whose driver is gone
-// (a pid no process has), then answers its inspect as `inspect` says.
+// (a pid no process has), then answers its inspect as `inspect` says. The rigs run
+// refuse_leftovers bare under `set -euo pipefail`, so the harness does too.
 function leftoverRun(
   backend: string | undefined,
   listing: "silent" | "none" | "one",
-  inspect: "created" | "silent" | "gone"
+  inspect: "created" | "silent" | "gone" | "warns"
 ) {
+  const inspected = {
+    created: "echo 2020-01-01T00:00:00Z",
+    silent: "exec sleep 600",
+    gone: "echo 'Error: No such object: legion-e2etest-pg-4194304' >&2; exit 1",
+    warns:
+      "echo 'WARNING: Error parsing config file (/home/x/.docker/config.json)' >&2; echo 2020-01-01T00:00:00Z",
+  }[inspect];
   const dir = scene(`case $1 in
   ps) ${listing === "silent" ? "exec sleep 600" : listing === "one" ? "echo legion-e2etest-pg-4194304" : "exit 0"} ;;
-  inspect) ${inspect === "silent" ? "exec sleep 600" : inspect === "gone" ? "echo 'Error: No such object: legion-e2etest-pg-4194304' >&2; exit 1" : "echo 2020-01-01T00:00:00Z"} ;;
+  inspect) ${inspected} ;;
 esac`);
   mkdirSync(path.join(dir, "proc/1"), { recursive: true });
   return run(
     dir,
-    `${rigAssignment("rig_docker_wait")}
+    `set -euo pipefail
+${rigAssignment("rig_docker_wait")}
 rig_docker_wait=0.5
 ${backend === undefined ? "rig_backend=" : `rig_backend=${backend}`}
 proc_root=${shellQuote(path.join(dir, "proc"))}
 fail() { printf 'fail: %s\\n' "$*" >>"$LOG"; }
 ${rigFunctions("rig_docker")}
 . ${shellQuote(leftovers)}
-refuse_leftovers legion-e2etest
-echo "refuse_leftovers $?" >>"$LOG"`,
+trap 'echo "refuse_leftovers $?" >>"$LOG"' EXIT
+refuse_leftovers legion-e2etest`,
     { TMPDIR: dir }
   );
 }
@@ -383,6 +427,16 @@ test("refuse_leftovers names a listed container of an earlier run whose driver i
       (line) => line.startsWith("fail:") && line.includes("legion-e2etest-pg-4194304")
     ),
   }).toEqual({ namesIt: true });
+});
+
+test("refuse_leftovers reads the inspect's answer, not its warnings, when docker warns and answers", () => {
+  const ran = leftoverRun("docker", "one", "warns");
+  expect({
+    namesIt: ran.lines.some(
+      (line) => line.startsWith("fail:") && line.includes("legion-e2etest-pg-4194304")
+    ),
+    last: ran.lines.at(-1),
+  }).toEqual({ namesIt: true, last: "refuse_leftovers 0" });
 });
 
 test("refuse_leftovers passes a daemon that lists no container", () => {

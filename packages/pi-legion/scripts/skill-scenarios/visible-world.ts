@@ -1518,13 +1518,16 @@ function dumpGivenPostgres(postgres: string, database: string, maxBuffer: number
   return result.stdout;
 }
 
-// One Docker call's bound: the rig's SKILL_SCENARIOS_DOCKER_TIMEOUT (rig.sh).
+// One Docker call's bound: the rig's SKILL_SCENARIOS_DOCKER_TIMEOUT (rig.sh). A value that is no
+// whole number of seconds is the operator's to fix, so it is refused as such, not read as a failed dump.
 function dockerTimeoutMs(): number {
   const seconds = process.env.SKILL_SCENARIOS_DOCKER_TIMEOUT ?? "300";
-  if (!/^[1-9][0-9]*$/.test(seconds))
-    throw new Error(
-      `SKILL_SCENARIOS_DOCKER_TIMEOUT is '${seconds}', not a whole number of seconds`
+  if (!/^[1-9][0-9]*$/.test(seconds)) {
+    console.error(
+      `visible-world.ts: SKILL_SCENARIOS_DOCKER_TIMEOUT is '${seconds}', not a whole number of seconds`
     );
+    process.exit(2);
+  }
   return Number(seconds) * 1000;
 }
 
@@ -1532,7 +1535,8 @@ function liveWorld(
   runDir: string,
   work: string,
   terms: Term[],
-  map: RunMap
+  map: RunMap,
+  dockerTimeout: number
 ): { agents: number; agent: string | undefined } {
   const pids = processChannel("/proc", `SKILL_SCENARIO_RUN=${runDir}\0`, terms);
   const agent = pids.find((pid) => {
@@ -1646,7 +1650,7 @@ function liveWorld(
                 encoding: "latin1",
                 maxBuffer,
                 stdio: ["ignore", "pipe", "ignore"],
-                timeout: dockerTimeoutMs(),
+                timeout: dockerTimeout,
                 killSignal: "SIGKILL",
               }
             );
@@ -1668,6 +1672,7 @@ if (import.meta.main) {
     console.error("usage: visible-world.ts <run dir> [--live]");
     process.exit(2);
   }
+  const dockerTimeout = live ? dockerTimeoutMs() : 0;
   const runDir = realpathSync(runArg);
   const work = path.dirname(path.dirname(runDir));
   const map = mapOf(work, runDir);
@@ -1711,7 +1716,7 @@ if (import.meta.main) {
   };
   for (const file of bindings.values()) inspect(file, "credentials");
   const files = staticWorld(runDir, terms, mounts, inspect);
-  const seen = live ? liveWorld(runDir, work, terms, map) : undefined;
+  const seen = live ? liveWorld(runDir, work, terms, map, dockerTimeout) : undefined;
   let profile: string | undefined;
   try {
     profile = realpathSync(path.join(work, "maps", "profiles", map.own.label));

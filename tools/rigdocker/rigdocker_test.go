@@ -6,7 +6,8 @@
 // parses every shell file the rigs source, with the parser shfmt uses, and fails on each docker
 // word it cannot place in one of the allowed forms, so a call that bypasses the choke point fails
 // here before review. It over-reports on purpose: a docker word anywhere else, a sourced rig file
-// it cannot read or name, a file it cannot parse, and a rig closure it found empty all fail.
+// it cannot read or name, a file it cannot parse, a root it was asked to judge and could not read,
+// an entry rig it did not find, and a closure with no docker word all fail.
 package rigdocker
 
 import (
@@ -27,6 +28,15 @@ const (
 	rigServices = "scripts/e2e/lib/rig-services.sh"
 	skillRig    = "packages/pi-legion/scripts/skill-scenarios/rig.sh"
 )
+
+// The entry scripts that source rig-services.sh: each must be among the rigs judged, so a rig that
+// moves out of the judged trees or stops sourcing rig-services.sh does not drop out unseen.
+var entryRigs = []string{
+	"scripts/e2e/claude-backend-tmux.sh",
+	"scripts/e2e/multi-task-release.sh",
+	"scripts/e2e/single-node-acceptance.sh",
+	"scripts/e2e/workflow-production.sh",
+}
 
 // The trees whose shell files the test reads and judges.
 var judged = []string{"scripts/e2e/", "packages/pi-legion/scripts/skill-scenarios/"}
@@ -78,6 +88,7 @@ type checker struct {
 	trees      map[string]*syntax.File
 	sources    map[string][]source
 	unresolved map[string][]finding
+	vars       map[string]bool
 	verdict    verdict
 }
 
@@ -91,7 +102,7 @@ func literal(w *syntax.Word) (string, bool) {
 	for _, part := range w.Parts {
 		switch p := part.(type) {
 		case *syntax.Lit:
-			b.WriteString(p.Value)
+			b.WriteString(unescaped(p.Value))
 		case *syntax.SglQuoted:
 			b.WriteString(p.Value)
 		case *syntax.DblQuoted:
@@ -100,13 +111,58 @@ func literal(w *syntax.Word) (string, bool) {
 				if !ok {
 					return "", false
 				}
-				b.WriteString(lit.Value)
+				b.WriteString(unescaped(lit.Value))
 			}
 		default:
 			return "", false
 		}
 	}
 	return b.String(), true
+}
+
+// unescaped drops the backslash of each escape, so \docker reads as docker.
+func unescaped(s string) string {
+	if !strings.Contains(s, `\`) {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			i++
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+// dockerValued says whether a word names docker as a program: the word itself (any path), a
+// variable some assignment of the judged closure gives a docker value, or a parameter expansion
+// whose default or alternative is docker (${DOCKER:-docker}).
+func dockerValued(w *syntax.Word, vars map[string]bool) bool {
+	if v, ok := literal(w); ok {
+		return dockerWord.MatchString(v)
+	}
+	parts := w.Parts
+	if len(parts) == 1 {
+		if q, ok := parts[0].(*syntax.DblQuoted); ok {
+			parts = q.Parts
+		}
+	}
+	if len(parts) != 1 {
+		return false
+	}
+	pe, ok := parts[0].(*syntax.ParamExp)
+	if !ok || pe.Param == nil {
+		return false
+	}
+	if vars[pe.Param.Value] {
+		return true
+	}
+	if pe.Exp != nil && pe.Exp.Word != nil {
+		v, ok := literal(pe.Exp.Word)
+		return ok && dockerWord.MatchString(v)
+	}
+	return false
 }
 
 // rendered is a word's text with each expansion written as mark, to parse a nested shell string or
@@ -284,8 +340,13 @@ func (c *checker) reaches(file, goal string, seen map[string]bool) bool {
 // judge reads every call of one tree. offset is the number of lines before the tree's first line
 // in the file (a nested string's tree starts on its string's line); fn is the function the tree's
 // calls run in; within is the kind of string a nested tree came from, or "".
+// A variable counts wherever the closure assigns it: an assignment at a file's top level, or in a
+// file it sources, reaches the functions that run it.
 func (c *checker) judge(file string, node syntax.Node, offset uint, fn, within string) {
 	vars := dockerVariables(node)
+	for name := range c.vars {
+		vars[name] = true
+	}
 	syntax.Walk(node, func(n syntax.Node) bool {
 		switch x := n.(type) {
 		case *syntax.FuncDecl:
@@ -301,6 +362,20 @@ func (c *checker) judge(file string, node syntax.Node, offset uint, fn, within s
 					if r.Hdoc != nil {
 						c.nested(file, rendered(r.Hdoc, "X"), offset+r.Hdoc.Pos().Line()-1, fn, "heredoc")
 					}
+				}
+			}
+			return true
+		case *syntax.BinaryCmd:
+			// A string piped into a shell runs there: `echo 'docker ps' | bash`.
+			y, ok := x.Y.Cmd.(*syntax.CallExpr)
+			left, leftOK := x.X.Cmd.(*syntax.CallExpr)
+			if (x.Op == syntax.Pipe || x.Op == syntax.PipeAll) && ok && leftOK && readsScript(y) && len(left.Args) > 1 {
+				var words []string
+				for _, a := range left.Args[1:] {
+					words = append(words, rendered(a, "X"))
+				}
+				if text := strings.Join(words, " "); strings.Contains(text, "docker") {
+					c.nested(file, text, offset+left.Pos().Line()-1, fn, "piped shell")
 				}
 			}
 			return true
@@ -347,17 +422,14 @@ func (c *checker) call(file string, call *syntax.CallExpr, vars map[string]bool,
 		}
 		c.nested(file, strings.Join(words, " "), offset+args[0].Pos().Line()-1, fn, "eval")
 	}
-	asCommand := dockerWord.MatchString(name)
-	if !asCommand && len(args[0].Parts) > 0 {
-		parts := args[0].Parts
-		if q, ok := parts[0].(*syntax.DblQuoted); ok && len(parts) == 1 {
-			parts = q.Parts
-		}
-		if pe, ok := parts[0].(*syntax.ParamExp); ok && len(parts) == 1 && vars[pe.Param.Value] {
-			asCommand = true
+	// A trap's string runs when its signal comes.
+	if name == "trap" && len(args) > 1 {
+		if text := rendered(args[1], "X"); strings.Contains(text, "docker") {
+			c.nested(file, text, offset+args[1].Pos().Line()-1, fn, "trap")
 		}
 	}
-	asArgument := slices.ContainsFunc(args[1:], func(a *syntax.Word) bool { v, _ := literal(a); return dockerWord.MatchString(v) })
+	asCommand := dockerValued(args[0], vars)
+	asArgument := slices.ContainsFunc(args[1:], func(a *syntax.Word) bool { return dockerValued(a, vars) })
 	if !asCommand && !asArgument {
 		return
 	}
@@ -389,8 +461,16 @@ func (c *checker) call(file string, call *syntax.CallExpr, vars map[string]bool,
 	c.verdict.violations = append(c.verdict.violations, finding{file, offset + call.Pos().Line(), why, text})
 }
 
+// readsScript says whether a call is a shell that runs the script on its stdin: sh or bash with no -c.
+func readsScript(call *syntax.CallExpr) bool {
+	if name := commandName(call); name != "sh" && name != "bash" {
+		return false
+	}
+	return !slices.ContainsFunc(call.Args[1:], func(a *syntax.Word) bool { v, _ := literal(a); return v == "-c" })
+}
+
 func judgeRigs(files map[string]string, roots ...string) verdict {
-	c := &checker{files: files, trees: map[string]*syntax.File{}, sources: map[string][]source{}, unresolved: map[string][]finding{}}
+	c := &checker{files: files, trees: map[string]*syntax.File{}, sources: map[string][]source{}, unresolved: map[string][]finding{}, vars: map[string]bool{}}
 	for file := range files {
 		if file != rigServices && c.reaches(file, rigServices, map[string]bool{}) {
 			c.verdict.rigs = append(c.verdict.rigs, file)
@@ -402,6 +482,8 @@ func judgeRigs(files map[string]string, roots ...string) verdict {
 	for _, r := range roots {
 		if _, ok := files[r]; ok {
 			pending = append(pending, r)
+		} else {
+			c.verdict.violations = append(c.verdict.violations, finding{r, 0, "this test judges this file and cannot read it", ""})
 		}
 	}
 	for len(pending) > 0 {
@@ -429,6 +511,13 @@ func judgeRigs(files map[string]string, roots ...string) verdict {
 		}
 	}
 	slices.Sort(c.verdict.judged)
+	for _, file := range c.verdict.judged {
+		if t := c.tree(file); t != nil {
+			for name := range dockerVariables(t) {
+				c.vars[name] = true
+			}
+		}
+	}
 	for _, file := range c.verdict.judged {
 		c.verdict.violations = append(c.verdict.violations, c.unresolved[file]...)
 		if t := c.tree(file); t != nil {
@@ -479,15 +568,27 @@ func shellFiles(t *testing.T) map[string]string {
 	return files
 }
 
+// unknown names what the verdict could not see: an entry rig that is not among the rigs it judged,
+// or no docker word or rig_docker call at all. An instrument that read nothing has not passed.
+func unknown(v verdict, entries []string) []string {
+	var out []string
+	for _, e := range entries {
+		if !slices.Contains(v.rigs, e) {
+			out = append(out, e+" is not among the rigs judged: it is gone, or it no longer sources "+rigServices)
+		}
+	}
+	if v.dockerWords == 0 || v.chokePointCalls == 0 {
+		out = append(out, fmt.Sprintf("judged %d docker words and %d rig_docker calls", v.dockerWords, v.chokePointCalls))
+	}
+	return out
+}
+
 func TestEveryRigDockerCallGoesThroughTheChokePoint(t *testing.T) {
 	v := judgeRigs(shellFiles(t), skillRig)
-	t.Logf("judged %d files of %d rigs (%s) and %s: %d docker words, %d rig_docker calls",
-		len(v.judged), len(v.rigs), strings.Join(v.rigs, ", "), skillRig, v.dockerWords, v.chokePointCalls)
-	// An instrument that read nothing has not passed: fewer rigs than the four entry scripts that
-	// source rig-services.sh (claude-backend-tmux, multi-task-release, single-node-acceptance,
-	// workflow-production), or no call at all, is UNKNOWN.
-	if len(v.rigs) < 4 || v.dockerWords == 0 || v.chokePointCalls == 0 {
-		t.Errorf("UNKNOWN: judged %d rigs, %d docker words, %d rig_docker calls", len(v.rigs), v.dockerWords, v.chokePointCalls)
+	t.Logf("judged %d files (%s); rigs %s; %d docker words, %d rig_docker calls",
+		len(v.judged), strings.Join(v.judged, ", "), strings.Join(v.rigs, ", "), v.dockerWords, v.chokePointCalls)
+	for _, u := range unknown(v, entryRigs) {
+		t.Errorf("UNKNOWN: %s", u)
 	}
 	for _, f := range v.violations {
 		t.Errorf("%s: %s", f, f.text)
@@ -498,6 +599,7 @@ func TestEveryRigDockerCallGoesThroughTheChokePoint(t *testing.T) {
 // are none.
 const fixtureServices = `docker_daemon() { timeout 1 docker version; }
 rig_docker() { timeout 1 docker "$@"; }
+svc_docker=docker
 `
 
 const fixtureRig = `# shellcheck source-path=SCRIPTDIR source=lib/rig-services.sh
@@ -519,6 +621,13 @@ bash <<'SH'
 docker ps
 SH
 fail "docker could not start the container"
+probe() { "$d" ps; }
+cross() { "$svc_docker" volume ls; }
+trap 'docker rm -f x' EXIT
+\docker ps
+"${DOCKER:-docker}" ps
+echo 'docker ps' | bash
+timeout 5 "$d" ps
 `
 
 func sortedFindings(fs []finding) []string {
@@ -543,6 +652,13 @@ func TestTheCheckerReportsEachBypassShape(t *testing.T) {
 		"scripts/e2e/fixture-rig.sh:14: docker is an argument of env",
 		"scripts/e2e/fixture-rig.sh:15: docker is an argument of xargs",
 		"scripts/e2e/fixture-rig.sh:17: docker inside a heredoc string",
+		"scripts/e2e/fixture-rig.sh:20: runs docker outside the choke point",
+		"scripts/e2e/fixture-rig.sh:21: runs docker outside the choke point",
+		"scripts/e2e/fixture-rig.sh:22: docker inside a trap string",
+		"scripts/e2e/fixture-rig.sh:23: runs docker outside the choke point",
+		"scripts/e2e/fixture-rig.sh:24: runs docker outside the choke point",
+		"scripts/e2e/fixture-rig.sh:25: docker inside a piped shell string",
+		"scripts/e2e/fixture-rig.sh:26: docker is an argument of timeout",
 		"scripts/e2e/fixture-rig.sh:8: runs docker outside the choke point",
 		"scripts/e2e/fixture-rig.sh:9: docker is an argument of timeout",
 		"scripts/e2e/lib/extra.sh:1: runs docker outside the choke point",
@@ -570,6 +686,39 @@ func TestTheCheckerFailsClosedOnARigFileItCannotReadOrName(t *testing.T) {
 	}
 	if got := sortedFindings(v.violations); !slices.Equal(got, want) {
 		t.Errorf("findings:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestTheCheckerFailsOnARootItCannotRead(t *testing.T) {
+	v := judgeRigs(map[string]string{
+		rigServices:                  fixtureServices,
+		"scripts/e2e/fixture-rig.sh": ". \"$(dirname \"$0\")/lib/rig-services.sh\"\n",
+	}, skillRig)
+	want := []string{skillRig + ":0: this test judges this file and cannot read it"}
+	if got := sortedFindings(v.violations); !slices.Equal(got, want) || slices.Contains(v.judged, skillRig) {
+		t.Errorf("judged %v, findings:\n%s\nwant:\n%s", v.judged, strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// An entry rig that moved out of the judged trees, or no longer sources rig-services.sh, is UNKNOWN
+// even though the lib file that still sources it keeps the count of rigs up.
+func TestTheCheckerNamesAnEntryRigItDidNotJudge(t *testing.T) {
+	const sourcesServices = ". \"$(dirname \"$0\")/lib/rig-services.sh\"\nrig_docker ps\n"
+	files := map[string]string{
+		rigServices:                          fixtureServices,
+		"scripts/e2e/lib/tmux-deployment.sh": ". \"$(dirname \"${BASH_SOURCE[0]}\")/rig-services.sh\"\n",
+	}
+	for _, e := range entryRigs {
+		files[e] = sourcesServices
+	}
+	if got := unknown(judgeRigs(files), entryRigs); len(got) != 0 {
+		t.Errorf("with every entry rig: %v; want none", got)
+	}
+	delete(files, "scripts/e2e/single-node-acceptance.sh")
+	files["scripts/single-node-acceptance.sh"] = sourcesServices
+	want := []string{"scripts/e2e/single-node-acceptance.sh is not among the rigs judged: it is gone, or it no longer sources " + rigServices}
+	if got := unknown(judgeRigs(files), entryRigs); !slices.Equal(got, want) {
+		t.Errorf("with single-node-acceptance.sh moved: %v; want %v", got, want)
 	}
 }
 

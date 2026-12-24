@@ -49,6 +49,7 @@ const fn = scriptFunctions(
   path.join(import.meta.dir, "owner-cases.sh")
 );
 const assignment = scriptAssignments(path.join(import.meta.dir, "rig.sh"));
+const e2eLib = scriptFunctions(path.join(root, "scripts/e2e/lib/rig.sh"));
 
 function viewOf(text: string) {
   const others: string[] = [];
@@ -680,6 +681,32 @@ describe("a batch's own containers", () => {
       seen: ["docker rm -fv fixture-nats fixture-pg", "released", "services_down 0"],
     });
   });
+
+  // until_true (scripts/e2e/lib/rig.sh) silences each poll, so a call its bound ends must stop the
+  // wait itself, not leave it to poll on to SKILL_SCENARIOS_TIMEOUT.
+  for (const [what, poll, call] of [
+    [
+      "Postgres to accept TCP connections",
+      "services_docker exec fixture-pg pg_isready",
+      "docker exec fixture-pg pg_isready",
+    ],
+    ["NATS to be ready", "container_nats_ready", "docker logs fixture-nats"],
+  ]) {
+    test(`the wait for ${what} stops at the first call its bound ends, naming the bound`, () => {
+      const { result, seen, seconds } = batch(
+        "exec sleep 600",
+        "1",
+        `${e2eLib("until_true")}\n${fn("container_nats_ready")}\nnote() { :; }\nevidence=$S timeout_hook=\n` +
+          `until_true 4 ${JSON.stringify(what)} ${poll}`
+      );
+      expect({
+        code: result.code,
+        withinBound: seconds < 3,
+        namesTheBound: result.stderr.includes("SKILL_SCENARIOS_DOCKER_TIMEOUT"),
+        seen,
+      }).toEqual({ code: 1, withinBound: true, namesTheBound: true, seen: [call] });
+    });
+  }
 });
 
 describe.skipIf(withoutPython || withoutLibpq)("services_up", () => {

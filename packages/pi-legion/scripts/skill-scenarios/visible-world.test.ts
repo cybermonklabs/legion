@@ -1120,6 +1120,7 @@ function searchGivenDispatch(
   {
     fail = false,
     silent = false,
+    dockerTimeout = undefined as string | undefined,
     dump = pgDump(copyBlock("public.issues", "1\tablate-head")),
     runs = RUNS,
   } = {}
@@ -1157,7 +1158,7 @@ fi
         DUMP_FILE: dumpFile,
         DUMP_FAIL: fail ? "1" : "0",
         DUMP_SILENT: silent ? "1" : "0",
-        SKILL_SCENARIOS_DOCKER_TIMEOUT: silent ? "1" : undefined,
+        SKILL_SCENARIOS_DOCKER_TIMEOUT: dockerTimeout ?? (silent ? "1" : undefined),
       },
     }
   );
@@ -1165,7 +1166,7 @@ fi
     code: result.exitCode,
     out: result.stdout.toString(),
     err: result.stderr.toString(),
-    record: readFileSync(record, "utf8").trimEnd().split("\n"),
+    record: existsSync(record) ? readFileSync(record, "utf8").trimEnd().split("\n") : [],
   };
 }
 
@@ -1254,6 +1255,22 @@ test("a Docker Dispatch dump the daemon never answers is UNKNOWN at its bound", 
     code,
     unknown: out.split("\n").filter((line) => line.startsWith("UNKNOWN dispatch:")),
   }).toEqual({ code: 3, unknown: [`UNKNOWN dispatch: pg_dump of ${database} failed`] });
+});
+
+test("a SKILL_SCENARIOS_DOCKER_TIMEOUT that is no whole number of seconds is refused as such, before any dump", () => {
+  const { code, out, err, record } = searchGivenDispatch(
+    "bad-timeout-Docker",
+    "synthetic-postgres",
+    "",
+    {
+      dockerTimeout: "soon",
+    }
+  );
+  expect({
+    code,
+    namesIt: err.includes("SKILL_SCENARIOS_DOCKER_TIMEOUT"),
+    dumped: record.length > 0 || out.includes("pg_dump of"),
+  }).toEqual({ code: 2, namesIt: true, dumped: false });
 });
 
 test.each(["table", "sequence"] as const)(

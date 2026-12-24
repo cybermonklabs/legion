@@ -36,11 +36,11 @@ start_postgres() {
   rig_postgres="legion-testpg's cluster in $testpg_dir as ${deployment_tag//-/_}"
 }
 
-# The NATS container logs that it is ready on stderr; matched in a variable, since a grep -q that
-# closes the pipe early would fail docker logs under pipefail.
+# The NATS container logs that it is ready on stderr. rig_docker runs in this shell, not in a
+# command substitution, so a call its bound ends stops the poll (until_true_stop); the log goes
+# through a file, since a grep -q that closes a pipe early would fail docker logs under pipefail.
 rig_nats_ready() {
-  local logs
-  logs=$(rig_docker logs "$nats_container" 2>&1) && [[ $logs == *'Server is ready'* ]]
+  rig_docker logs "$nats_container" >"$work/nats-ready.log" 2>&1 && [[ $(<"$work/nats-ready.log") == *'Server is ready'* ]]
 }
 
 start_nats() {

@@ -333,7 +333,9 @@
 #                             and each call that starts, reads or removes a batch's containers
 #                             (services_docker); a judge's or a pull's call past it ends the judge,
 #                             or the pull, at once with a refusal that names the call, with no
-#                             further call and no further pull (cmd_judge_omp, cmd_judge_image).
+#                             further call and no further pull (cmd_judge_omp, cmd_judge_image),
+#                             and a batch's call past it fails the batch's wait for its
+#                             containers at once, naming the call, with no further poll.
 #                             The first call of judge-omp and of services_up, `docker version`,
 #                             asks whether a daemon answers: one that does not answer within this
 #                             bound leaves the judge to Bubblewrap and refuses a batch with no
@@ -1692,19 +1694,26 @@ claim_rig_nats_host() {
   fi
 }
 
-# The batch's own containers' calls: each ends at SKILL_SCENARIOS_DOCKER_TIMEOUT, and says so when
-# that bound ends it.
+# The batch's own containers' calls: each ends at SKILL_SCENARIOS_DOCKER_TIMEOUT. A call that bound
+# ends fails with a line saying so and stops the until_true poll it runs under (until_true_stop,
+# scripts/e2e/lib/rig.sh). It returns rather than exits: until_true silences its polls, so a
+# refusal here would end the batch without a word, and services_down must go on past one failed
+# call. Every other caller refuses on its failure.
 services_docker() {
   local docker_timeout=${SKILL_SCENARIOS_DOCKER_TIMEOUT:-300} late='' code=0
   bounded_call "$docker_timeout" --foreground docker "$@" || code=$?
-  [ -z "$late" ] || echo "skill-scenarios: docker $1 did not end within its bound of $docker_timeout s (SKILL_SCENARIOS_DOCKER_TIMEOUT)" >&2
+  if [ -n "$late" ]; then
+    until_true_stop="docker $1 did not end within its bound of $docker_timeout s (SKILL_SCENARIOS_DOCKER_TIMEOUT)"
+    echo "skill-scenarios: $until_true_stop" >&2
+  fi
   return "$code"
 }
 
+# NATS logs on stderr. services_docker runs in this shell, not in a command substitution, so a call
+# its bound ends stops the poll; services_up reads the client port from the same file.
 # shellcheck disable=SC2329 # until_true in services_up runs it
 container_nats_ready() {
-  local logs
-  logs=$(services_docker logs "$tag-nats" 2>&1) && [[ $logs == *'Server is ready'* ]]
+  services_docker logs "$tag-nats" >"$S/nats.log" 2>&1 && [[ $(<"$S/nats.log") == *'Server is ready'* ]]
 }
 
 services_up() {
@@ -1776,7 +1785,7 @@ services_up() {
     services_docker run -d --name "$tag-nats" "${owner[@]}" --network host --cpus 1 --memory 512m "$nats_image" -js -a "$nats_host" -p -1 >>"$S/containers"
     until_true "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Postgres to accept TCP connections" services_docker exec "$tag-pg" pg_isready -h 127.0.0.1 -p 5432 -U postgres
     until_true "${SKILL_SCENARIOS_TIMEOUT:-1500}" "NATS to be ready" container_nats_ready
-    nats_port=$(services_docker logs "$tag-nats" 2>&1 | sed -n "s/.*Listening for client connections on ${nats_host//./\\.}:\([0-9][0-9]*\)\$/\1/p" | head -1)
+    nats_port=$(sed -n "s/.*Listening for client connections on ${nats_host//./\\.}:\([0-9][0-9]*\)\$/\1/p" "$S/nats.log" | head -1)
     [ -n "$nats_port" ] || fail "NATS logged no client port on $nats_host; see docker logs $tag-nats"
     nats_url=nats://$nats_host:$nats_port nats_at=$nats_host:$nats_port
     postgres=$pg_socket

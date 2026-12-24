@@ -47,15 +47,19 @@ pinned_bun() {
   printf '%s\n' "$path"
 }
 
+# A poll that knows waiting cannot help sets until_true_stop to why (rig_docker does when its bound
+# ends a call: the next poll would wait on the same daemon); until_true then fails at once, naming it.
 until_true() {
   local limit=$1 what=$2 polls=0 began=$SECONDS beat=$SECONDS
   shift 2
+  until_true_stop=
   if [ -n "${until_true_deadline:-}" ]; then limit=$((until_true_deadline - SECONDS)); fi
   note "waiting up to ${limit}s for $what"
   while ((SECONDS - began < limit)); do
     [ ! -s "$evidence/pane-endpoint-violation.txt" ] || fail "ABORT: $(cat "$evidence/pane-endpoint-violation.txt")"
     polls=$((polls + 1))
     if "$@" >/dev/null 2>&1; then return 0; fi
+    [ -z "$until_true_stop" ] || fail "stopped waiting for $what after $polls polls: $until_true_stop"
     if ((SECONDS - beat >= 60)); then
       beat=$SECONDS
       note "still waiting for $what: poll $polls, $((SECONDS - began))s of ${limit}s"
@@ -64,6 +68,7 @@ until_true() {
   done
   polls=$((polls + 1))
   if "$@" >/dev/null 2>&1; then return 0; fi
+  [ -z "$until_true_stop" ] || fail "stopped waiting for $what after $polls polls: $until_true_stop"
   if [ -n "$timeout_hook" ]; then "$timeout_hook" || true; fi
   fail "timed out after ${limit}s ($polls polls) waiting for $what"
 }

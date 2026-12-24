@@ -26,7 +26,8 @@ rig_on_docker() {
 }
 
 # Every Docker call of a rig: only on the backend the run chose, and always under a bound, so a
-# daemon that stops answering ends the call, not the run.
+# daemon that stops answering ends the call, not the run. A call its bound ends also stops the
+# until_true poll it runs under (lib/rig.sh): the next poll would wait on the same daemon.
 rig_docker() {
   local seconds=$rig_docker_wait started status=0 whole fraction
   if [ "${1:-}" = --within ]; then
@@ -43,8 +44,10 @@ rig_docker() {
     whole=${seconds%.*} fraction=${seconds#"${seconds%.*}"}
     fraction=${fraction#.}000000
     # A client something else killed before the bound did not time out.
-    ((${EPOCHREALTIME/./} - started < 10#$whole * 1000000 + 10#${fraction:0:6})) ||
-      printf 'rig_docker: docker %s did not end within %s s\n' "$1" "$seconds" >&2
+    if ((${EPOCHREALTIME/./} - started >= 10#$whole * 1000000 + 10#${fraction:0:6})); then
+      until_true_stop="docker $1 did not end within $seconds s"
+      printf 'rig_docker: %s\n' "$until_true_stop" >&2
+    fi
   fi
   return "$status"
 }
