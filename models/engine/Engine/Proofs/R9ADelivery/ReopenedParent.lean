@@ -43,7 +43,8 @@ theorem parentOpenAfterModeReflection {f : TimedFleet.State} {issue : IssueId} {
       (some { row with stepless := decide (mode = .a2), modeEpoch := epoch }) i = some new at visible
     by_cases same : i = issue
     · subst i
-      simp only [put, if_pos rfl] at visible
+      simp only [put, ite_eq_left rfl] at visible
+      have same := Option.some.inj visible
       subst new
       exact ⟨row, found, rfl, id⟩
     · exact ⟨new, by simpa only [put, same, ite_false] using visible, rfl, id⟩
@@ -66,8 +67,10 @@ private theorem attachedReflectionIsNativeReflection (f : TimedFleet.State) (iss
   let issues := (NativeDuties.world f).dispatch.issues
   change withIssues (put issues issue ((issues issue).map fun x =>
     {x with modeEpoch := mode.epoch, stepless := RuleRunner.modeIsA2 mode})) =
-    withIssues (put issues issue (some {row with modeEpoch := mode.epoch,
-      stepless := decide ((if RuleRunner.modeIsA2 mode then OpaqueModeDrain.Mode.a2 else .a1) = .a2)}))
+    withIssues (put issues issue (some {
+      row with
+      modeEpoch := mode.epoch
+      stepless := decide ((if RuleRunner.modeIsA2 mode then OpaqueModeDrain.Mode.a2 else .a1) = .a2) }))
   have atIssue : issues issue = some row := found
   rw [atIssue]
   cases RuleRunner.modeIsA2 mode <;> rfl
