@@ -107,21 +107,6 @@ func (s *relaunchUnanswered) CheckLaunch(ctx context.Context, c supervise.Claim)
 	return s.Store.CheckLaunch(ctx, c)
 }
 
-// The boot releases a planner's unfinished launch to queued, and its fact passes the claim over,
-// since the boot's own relaunch takes the launch up
-// (TestABootWritesNoStartForALaunchItsOwnRelaunchTakesUp). That relaunch (launchUnfinished's
-// spawn) then meets a database that does not answer its admission, or the tree lifecycle check
-// after it. The supervisor logs a failed decision and drops its event (decisionFailed), and no
-// start row covers the claim, so the relaunch is the machine's to make again: the claim waits
-// launching with no process, which the boot's start of the queued owners still reads as taken up
-// by the boot's relaunch (supervise.Machine.BootRelaunchOwed), and the machine launches it at the
-// probe interval once the database answers. No start row is written for it at any point, also
-// where the boot's fact applies only after the relaunch failed, while its retry waits.
-//
-// The negative control is the relaunch arming nothing where the database did not answer: the
-// claim then stays queued with no process, nothing reads it taken up, nothing launches it before
-// its role's next start or the next boot, and a boot's fact applied after the failure writes a
-// start row for it.
 func TestABootRelaunchTheDatabaseDidNotAnswerIsMadeAgainAtTheProbeInterval(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

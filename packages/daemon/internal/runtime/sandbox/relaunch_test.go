@@ -2219,8 +2219,6 @@ type supervisedSandboxStore struct {
 	supervisetest.Holds
 }
 
-// AdmitClaim writes c and answers it with the message mark its row holds after the write, as the
-// store does (store.AdmitClaim).
 func (s *supervisedSandboxStore) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
 	if _, err := s.PutClaim(ctx, c); err != nil {
 		return supervise.Claim{}, err

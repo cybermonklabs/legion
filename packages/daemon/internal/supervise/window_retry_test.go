@@ -12,17 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// A retry asked in the window after a refused claim write is admitted once, at the window's end,
-// and its budget stays one attempt short of the limit. Where the lifecycle check after that
-// admission goes unanswered, the admitted retry waits as an unfinished launch: the store records it
-// launching for agent-b at every step — a second unanswered check, an unanswered read of the
-// start's work, a later claim write — no second admission writes the failed state back over it,
-// and a restart reads it as a launch to make. The launch is made once the store answers.
-//
-// The negative controls are the window's revive made again whole after its admission landed,
-// under which the store holds the retry failed after the first unanswered check, and a second
-// admission planted in the launch's retry, which leaves the row launching and fails the count of
-// admissions at the second unanswered check.
 func TestWindowRetryKeepsOneAttemptAfterAnAdmittedLifecycleFailure(t *testing.T) {
 	t.Parallel()
 	c := queuedClaim()
@@ -94,13 +83,6 @@ func TestWindowRetryKeepsOneAttemptAfterAnAdmittedLifecycleFailure(t *testing.T)
 	}
 }
 
-// A start asked in the window after a refused claim write is admitted at the window's end, and
-// where the lifecycle check after that admission goes unanswered, its launch waits with no process.
-// The issue then leaves the start's work. Where the wait ends, the launch is judged as every launch
-// that waited is (startLeftWhileParked): a claim holding a newer task of work its issue still holds,
-// which the outbox delivered to the launching claim, launches for that task; a claim holding no task
-// starts no process, ends its session and is left queued with its start cleared, in memory and in
-// the store alike.
 func TestWindowStartLeftAfterAdmissionIsJudgedAsAWaitingLaunch(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -165,17 +147,6 @@ func TestWindowStartLeftAfterAdmissionIsJudgedAsAWaitingLaunch(t *testing.T) {
 	}
 }
 
-// A launch admitted at the window's end whose lifecycle check the store did not answer waits as an
-// unfinished launch, its check made again at each probe interval. Where the tree's lifecycle then
-// refuses that launch — the tree reopened at a later epoch, or its lifecycle closed — the claim's
-// session ends and the claim is left queued, in memory and in the store, with no process and no
-// retry waiting, as a reserved cleanup leaves a refused relaunch (relaunchRefused): a claim bound to
-// an epoch that is no longer open never launches, and the role's next start admits it again at the
-// open epoch. No process starts, however many probe intervals pass.
-//
-// The negative control is the refusal of a claim with no process tried again like a store that did
-// not answer (relaunchRefused's tree refusal narrowed to a reserved cleanup), under which the claim
-// waits launching with its retry armed at every probe interval.
 func TestWindowAdmittedLaunchTheTreeRefusesEndsItsSession(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -222,7 +193,6 @@ func TestWindowAdmittedLaunchTheTreeRefusesEndsItsSession(t *testing.T) {
 	}
 }
 
-// A boot launch whose work left is not revived by an unanswered final look read.
 func TestWindowBootStartLeftSurvivesAFailedFinalLookRead(t *testing.T) {
 	t.Parallel()
 	holds := true
@@ -266,7 +236,6 @@ func TestWindowBootStartLeftSurvivesAFailedFinalLookRead(t *testing.T) {
 	h.wantStarts(testToken, 0)
 }
 
-// A retirement repair before admission must not persist a launch for the previous session's agent.
 func TestWindowRetirementRepairDoesNotPersistAnUnadmittedLaunch(t *testing.T) {
 	t.Parallel()
 	lookHolds := true
@@ -310,7 +279,6 @@ func TestWindowRetirementRepairDoesNotPersistAnUnadmittedLaunch(t *testing.T) {
 	h.wantStarts(testToken, 0)
 }
 
-// Retiring a task while a deferred admission waits keeps the live launch and its timer.
 func TestWindowRetirementKeepsTheDeferredLaunch(t *testing.T) {
 	t.Parallel()
 	for _, boot := range []bool{false, true} {
