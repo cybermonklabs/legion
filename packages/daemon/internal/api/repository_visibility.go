@@ -39,7 +39,6 @@ func (s *server) repositoryVisibility(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusBadRequest, "invalid repository")
 		return
 	}
-	// The daemon's App can see repositories a caller's App cannot.
 	if !s.served(repo) {
 		s.refuse(w, r, http.StatusServiceUnavailable, "repository visibility is unavailable")
 		return

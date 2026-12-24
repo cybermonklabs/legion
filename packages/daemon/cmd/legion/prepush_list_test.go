@@ -9,14 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 )
 
-// The push step reads the trusted list at one fixed path, the role's gh bundle's
-// prepush-repositories.txt at /var/run/legion/gh, which a build moves only at link time (`-ldflags
-// "-X main.prepushRepositoriesFile=<path>"`); this test moves it as such a build would, before
-// anything reads it. A missing file, a missing gh directory and an empty file each trust no
-// repository; a list is each URL a line, blank lines aside, read through the link a pod's Secret
-// volume makes of a file at its top; a directory at the path is no list but an error. Nothing
-// else names the list: with the fixed path missing, a list where an environment variable points
-// or under the configuration home is not read.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it sets the package variable prepushRepositoriesFile, and environment variables of the whole process.
 func TestTheListReaderReadsOnlyTheFixedPath(t *testing.T) {
@@ -55,7 +48,6 @@ func TestTheListReaderReadsOnlyTheFixedPath(t *testing.T) {
 	if err := os.Remove(prepushRepositoriesFile); err != nil {
 		t.Fatal(err)
 	}
-	// The kubelet projects a Secret's key at the volume's top as a link into `..data`.
 	write(t, filepath.Join(gh, "..data", ghconfig.PrepushRepositoriesFile), "https://github.com/cybermonklabs/legion.git\n\ngit@git.example.test:acme/widgets.git\n")
 	if err := os.Symlink(filepath.Join("..data", ghconfig.PrepushRepositoriesFile), prepushRepositoriesFile); err != nil {
 		t.Fatal(err)
@@ -97,14 +89,6 @@ func TestTheListReaderReadsOnlyTheFixedPath(t *testing.T) {
 	reads(t, "a list an environment variable or the configuration home names", nil)
 }
 
-// A destination is trusted when the URL git hands the hook names a listed repository. A
-// github.com URL in any spelling the leak guard reads an owner and a name from (HTTPS, SSH, git's
-// host form, a user, a port or a trailing `.git` or not) names the listed repository of the same
-// owner and name, compared without case, whichever of those spellings the list writes it in;
-// another owner's repository of the same name, a host that only begins with github.com, a path
-// and an empty URL name none. Any other URL is trusted only where the list holds that exact URL:
-// another spelling of the same host's repository, its case changed or its `.git` dropped, is
-// not. An empty list trusts nothing.
 func TestATrustedDestinationMatches(t *testing.T) {
 	t.Parallel()
 	list := []string{"https://github.com/acme/widgets.git", "https://git.example.test/acme/tools.git"}

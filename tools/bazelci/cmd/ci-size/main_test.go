@@ -60,7 +60,6 @@ func binary() (string, func() error, error) {
 	return out, func() error { return os.RemoveAll(dir) }, nil
 }
 
-// TestCases runs each case of testdata/cases/<group>/<case> as a subtest of its group.
 func TestCases(t *testing.T) {
 	for _, group := range []string{"conditions", "jobs", "invocations", "captured", "report", "graph"} {
 		t.Run(group, func(t *testing.T) {
