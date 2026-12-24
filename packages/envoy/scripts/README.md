@@ -3153,7 +3153,8 @@ The route reads the kept counts and never `main`'s coverage statement, so the te
 It runs `TestCoverageStatementScale` (`internal/dispatch/embedqueue`), which builds a synthetic corpus in a database of its own at each scale:
 `testdata/coverage_corpus.sql`, production's counts and proportions of 2026-11-17 times the scale
 (11,151 issues, 216,414 document versions and 984,012 window rows at scale 1),
-with texts cut from this repository's `docs/` and `skills/` and each issue's spec of a size sampled from real specs.
+with texts cut from the frozen `internal/dispatch/embedqueue/testdata/coverage_prose.txt.gz` fixture
+and each issue's spec of a size sampled from real specs.
 The load runs with its tables' triggers off, so no count holds anything of the corpus, as at the first deploy of the counts.
 Autovacuum is off on `embeddings`, so nothing but the test sets its visibility map or its statistics.
 Once the corpus is loaded and the record step has run, it drops the two window indexes, `embeddings_window_embedded_since` and `embeddings_window_unembedded_since`, and builds each again with its migration's own statement, read from its file under `internal/dispatch/store/migrations` and run outside a transaction as the migration runner runs it,

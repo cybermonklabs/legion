@@ -40,8 +40,28 @@ go_test(
 go_test(
     name = "compare_test",
     srcs = ["compare_test.go"],
-    data = glob(["testdata/**"]),
+    data = glob([
+        "testdata/native/*/bazel-bep-*/ordinary/bep.json",
+        "testdata/native/*/bazel-bep-*/ordinary/test-results.jsonl",
+        "testdata/native/*/ci-targets/selection.json",
+    ]) + [
+        "testdata/native/50503770135/ci.yaml",
+        "testdata/native/50503770135/jobs.json",
+        "testdata/native/50503770135/run.json",
+        "testdata/native/50554931514/ci.yaml",
+        "testdata/native/50554931514/jobs.json",
+        "testdata/native/50554931514/run.json",
+        "testdata/native/50559890508/ci.yaml",
+        "testdata/native/50559890508/jobs.json",
+        "testdata/native/50559890508/run.json",
+        "testdata/native/50559890508/untouched-verdict.txt",
+        "testdata/native/50944622511/bazel-bep/bep.json",
+        "testdata/native/50944622511/ci.yaml",
+        "testdata/native/50944622511/jobs.json",
+        "testdata/native/50944622511/run.json",
+    ],
     embed = [":runner"],
+    package_test_files = False,
 )
 
 # The workflow expression and route tests read the captured one-job workflow.
@@ -57,6 +77,6 @@ exports_files(
 go_test(
     name = "runner_test",
     srcs = ["events_test.go"],
-    data = glob(["testdata/**"]),
     embed = [":runner"],
+    package_test_files = False,  # keep
 )

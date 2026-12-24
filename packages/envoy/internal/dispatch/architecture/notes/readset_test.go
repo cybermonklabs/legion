@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes/notestest"
 	"github.com/sjawhar/envoy/internal/runnerlog"
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 func TestReadSetOverTestdata(t *testing.T) {
@@ -67,7 +66,7 @@ func TestReadSetOverTestdata(t *testing.T) {
 	})
 	t.Run("entries that are not notes", func(t *testing.T) {
 		t.Parallel()
-		dir := notestest.MixedSet(t, testdataDir(t, "mixed"))
+		dir := notestest.MixedSet(t, filepath.Join("testdata", "mixed"))
 		set, err := ReadSet(os.DirFS(dir), dir, IsNote)
 		if err != nil {
 			t.Fatalf("ReadSet(%s): %v", dir, err)
@@ -288,7 +287,23 @@ func parseProblems(err error) []error {
 
 func testdataDir(t *testing.T, name string) string {
 	t.Helper()
-	return testcheckout.In(t, filepath.Join("testdata", name))
+	from := filepath.Join("testdata", name)
+	dir := t.TempDir()
+	// The runfiles tree itself can use symlinks for ordinary fixture files.
+	entries, err := os.ReadDir(from)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		content, err := os.ReadFile(filepath.Join(from, entry.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, entry.Name()), content, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
 }
 
 func names(files map[string][]byte) []string {

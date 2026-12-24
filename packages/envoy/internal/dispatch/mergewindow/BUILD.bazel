@@ -112,8 +112,8 @@ go_test(
         "version_repair_test.go",
         "window_caller_test.go",
         "window_checks_outside_selection_test.go",
-        "window_ci_events_test.go",
         "window_churn_test.go",
+        "window_ci_events_test.go",
         "window_lease_test.go",
         "window_test.go",
     ],
@@ -173,6 +173,7 @@ go_test_part(
         anchored(CHECK_STATES_TESTS),
     ],
     data = glob(["testdata/**"]) + ["//packages/contracts:check_state_contract"],
+    shared = True,
     tools = ["git"],
 )
 

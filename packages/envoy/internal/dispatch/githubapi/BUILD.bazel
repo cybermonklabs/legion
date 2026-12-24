@@ -1,3 +1,5 @@
+load("@aspect_bazel_lib//lib:write_source_files.bzl", "write_source_files")  # keep
+load("@bazel_skylib//rules:diff_test.bzl", "diff_test")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
@@ -32,10 +34,9 @@ go_test(
         "sha256_commits_test.go",
     ],
     check = "//packages/envoy/scripts:database_skips_check",
-    data = glob(["testdata/**"]) + [
-        "//packages/envoy/internal/dispatch/refs:testdata/github-repository-names.json",  # keep
-    ],
+    data = ["//packages/envoy/internal/dispatch/refs:testdata/github-repository-names.json"],  # keep
     embed = [":githubapi"],
+    package_test_files = False,  # keep
     services = ["postgres"],
     deps = [
         "//packages/envoy/githubrate",
@@ -51,6 +52,32 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testwait",
     ],
+)
+
+# keep
+genrule(
+    name = "generate_proxy_contract",
+    testonly = True,
+    outs = ["proxy-contract.generated.json"],
+    cmd = "$(execpath :githubapi_test_inner) -write-proxy-contract $@",
+    tools = [":githubapi_test_inner"],
+)
+
+# keep
+write_source_files(
+    name = "write_proxy_contract",
+    testonly = True,
+    diff_test = False,
+    files = {"testdata/proxy-contract.json": ":proxy-contract.generated.json"},
+)
+
+# keep
+diff_test(
+    name = "proxy_contract_test",
+    size = "small",
+    failure_message = "Run bazel run //packages/envoy/internal/dispatch/githubapi:write_proxy_contract",
+    file1 = "testdata/proxy-contract.json",
+    file2 = ":proxy-contract.generated.json",
 )
 
 # keep

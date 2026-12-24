@@ -4,15 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"flag"
-	"os"
 	"reflect"
 	"strings"
-	"testing"
 )
 
-var updateContract = flag.Bool("update", false, "rewrite testdata/proxy-contract.json from the proxy's declarations")
-
-const contractPath = "testdata/proxy-contract.json"
+var contractOutput = flag.String("write-proxy-contract", "", "write the proxy's declarations as JSON to this path")
 
 var contractQueries = []string{
 	"head_sha=" + strings.Repeat("a", 40),
@@ -111,20 +107,4 @@ func renderContract() []byte {
 		panic(err)
 	}
 	return rendered.Bytes()
-}
-
-func TestProxyContractFile(t *testing.T) {
-	rendered := renderContract()
-	if *updateContract {
-		if err := os.WriteFile(contractPath, rendered, 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	committed, err := os.ReadFile(contractPath)
-	if err != nil {
-		t.Fatalf("read %s: %v; write it with go test ./internal/dispatch/githubapi/ -run TestProxyContractFile -update", contractPath, err)
-	}
-	if !bytes.Equal(committed, rendered) {
-		t.Fatalf("%s differs from the proxy's declarations; rewrite it with go test ./internal/dispatch/githubapi/ -run TestProxyContractFile -update\nrendered:\n%s", contractPath, rendered)
-	}
 }

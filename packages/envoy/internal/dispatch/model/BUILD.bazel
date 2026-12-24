@@ -48,14 +48,16 @@ go_test(
         "-test.skip",
         anchored(CHECK_STATES_TESTS),
     ],  # keep
-    data = [
+    embed = [":model"],
+    package_test_files = False,  # keep
+    runtime_data = [
         "testdata/cases/ask-answer-lines.json",
         "//packages/contracts:fixtures/dispatch-event-body.json",  # keep
         "//packages/contracts:fixtures/dispatch-events/check-state-changed.json",  # keep
         "//packages/contracts:src/dispatch-api-issues.ts",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",  # keep
     ],
-    embed = [":model"],
+    shared_inner = True,  # keep
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/model/answercases",
@@ -88,4 +90,5 @@ go_test_part(
         anchored(CHECK_STATES_TESTS),
     ],
     data = ["//packages/contracts:check_state_contract"],
+    shared = True,
 )

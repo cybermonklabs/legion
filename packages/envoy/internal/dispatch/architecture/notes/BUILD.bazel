@@ -22,15 +22,17 @@ go_test(
         "parse_test.go",
         "readset_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(
+        ["testdata/**"],
+        exclude = ["testdata/mixed/link.md"],
+    ),
     deadline = 600,  # keep
     embed = [":notes"],
+    package_test_files = False,  # keep
     tags = ["x86_64"],
-    tools = ["source_tree"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/architecture/notes/notestest",
         "//packages/envoy/internal/runnerlog",
-        "//packages/envoy/testcheckout",
     ],
 )
 

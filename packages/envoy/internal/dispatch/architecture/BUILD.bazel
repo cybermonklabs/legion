@@ -59,6 +59,7 @@ go_test(
     ],
     embed = [":architecture"],
     services = ["postgres"],
+    shared_inner = True,  # keep
     deps = [
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus",
@@ -99,6 +100,7 @@ go_test_part(
         "-test.parallel=1",
     ],
     deadline = 600,
+    shared = True,
     tags = [
         "cpu:16",
         "exclusive-if-local",

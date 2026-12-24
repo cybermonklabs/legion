@@ -54,6 +54,7 @@ go_test(
     ],  # keep
     embed = [":duty"],
     services = ["postgres"],
+    shared_inner = True,  # keep
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
@@ -80,6 +81,7 @@ go_test_part(
         "-test.parallel=1",
     ],
     deadline = 600,
+    shared = True,
     tags = [
         "cpu:16",
         "exclusive-if-local",

@@ -2,11 +2,12 @@ package embedqueue
 
 import (
 	"cmp"
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
-	"io/fs"
+	"io"
 	"math"
 	"net/url"
 	"os"
@@ -17,7 +18,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -269,7 +269,7 @@ type coverageScalePoint struct {
 //
 // Each scale gets a database of its own, migrated by the store's own path (store.Migrate), with
 // autovacuum off on embeddings, so that nothing but the test sets its visibility map or its
-// statistics; the corpus loaded (testdata/coverage_corpus.sql over this repository's prose) with
+// statistics; the corpus loaded (testdata/coverage_corpus.sql over the frozen prose fixture) with
 // its tables' triggers off, so no count holds anything of it, as at the first deploy of the counts;
 // the record step run to completion (recordSources) as the boot pass leaves a database; and the two
 // window indexes dropped and built again by their migrations' own statements, each build timed.
@@ -314,7 +314,7 @@ func TestCoverageStatementScale(t *testing.T) {
 	scales := coverageScales(t)
 	serve := os.Getenv(coverageScaleServeEnv) == "1"
 	largest := slices.MaxFunc(scales, func(a, b coverageScale) int { return cmp.Compare(a.value, b.value) })
-	prose := repositoryProse(t)
+	prose := coverageProse(t)
 	script, err := os.ReadFile(filepath.Join("testdata", "coverage_corpus.sql"))
 	if err != nil {
 		t.Fatalf("read the corpus script: %v", err)
@@ -357,52 +357,31 @@ func coverageScales(t *testing.T) []coverageScale {
 	return scales
 }
 
-// repositoryProse is the English prose the corpus's texts are cut from: every markdown file
-// under this repository's docs/ and skills/ (the module root is three directories up from this
-// package, the repository's two above that), in the order a directory walk reads them, one row
-// (n, line) a line, with no empty line. Real prose is what makes the texts compress and hash
-// as Dispatch's do. A line that is no valid UTF-8, or that holds a NUL, which Postgres text
-// cannot, is left out.
-func repositoryProse(t *testing.T) [][]any {
+func coverageProse(t *testing.T) [][]any {
 	t.Helper()
-	moduleRoot := filepath.Join("..", "..", "..")
-	repository := filepath.Join(moduleRoot, "..", "..")
+	const path = "testdata/coverage_prose.txt.gz"
+	file, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	reader, err := gzip.NewReader(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	prose, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var rows [][]any
-	for _, dir := range []string{"docs", "skills"} {
-		root := filepath.Join(repository, dir)
-		err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if entry.IsDir() {
-				if path != root && (entry.Name() == "node_modules" || strings.HasPrefix(entry.Name(), ".")) {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if !strings.HasSuffix(entry.Name(), ".md") {
-				return nil
-			}
-			data, err := os.ReadFile(path)
-			if err != nil {
-				return err
-			}
-			for line := range strings.SplitSeq(string(data), "\n") {
-				line = strings.TrimSuffix(line, "\r")
-				if strings.TrimSpace(line) == "" || !utf8.ValidString(line) || strings.ContainsRune(line, 0) {
-					continue
-				}
-				rows = append(rows, []any{int64(len(rows) + 1), line})
-			}
-			return nil
-		})
-		if err != nil {
-			t.Fatalf("read the prose under %s: %v", root, err)
+	for line := range strings.SplitSeq(string(prose), "\n") {
+		if line != "" {
+			rows = append(rows, []any{int64(len(rows) + 1), line})
 		}
 	}
-	// The corpus script cuts specs of up to 100 KB, each from a start of its own.
 	if len(rows) < 10000 {
-		t.Fatalf("found %d lines of prose under docs/ and skills/ of %s; the corpus needs at least 10,000", len(rows), repository)
+		t.Fatalf("%s holds %d lines; the corpus needs at least 10,000", path, len(rows))
 	}
 	return rows
 }
@@ -694,7 +673,7 @@ func openSmallCoverageCorpus(t *testing.T) *store.Store {
 			return fmt.Errorf("open the corpus's template: %w", err)
 		}
 		defer database.Pool.Close()
-		loadCoverageCorpus(t, databaseURL, coverageScale{value: 0.005, text: "0.005"}, repositoryProse(t), string(script))
+		loadCoverageCorpus(t, databaseURL, coverageScale{value: 0.005, text: "0.005"}, coverageProse(t), string(script))
 		testwait.Until(t, "every row of embeddings frozen in the corpus's template (the rows counted unfrozen last)", func() (int64, bool) {
 			mustExec(t, database.Pool, `vacuum (freeze) embeddings`)
 			var unfrozen int64

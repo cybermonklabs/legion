@@ -61,6 +61,7 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]),
     embed = [":specform"],
+    shared_inner = True,  # keep
     deps = [
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/text",
@@ -81,8 +82,9 @@ go_test_part(
         "-test.run",
         anchored(COUNTED),
     ],
-    data = glob(["testdata/**"]) + [":specform_counted_binary"],
+    data = [":specform_counted_binary"],
     env = {"SPECFORM_COUNTED_BINARY": "$(rlocationpath :specform_counted_binary)"},
+    shared = True,
 )
 
 # keep

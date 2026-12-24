@@ -1,4 +1,5 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("@bazel_skylib//rules:diff_test.bzl", "diff_test")  # keep
+load("//bazel/go:defs.bzl", "go_binary", "go_library")
 
 go_library(
     name = "genviews_lib",
@@ -16,12 +17,21 @@ go_binary(
     visibility = ["//packages/envoy:__subpackages__"],
 )
 
-go_test(
+# keep
+genrule(
+    name = "generate_block_views",
+    srcs = ["//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json"],
+    outs = ["block_views.generated"],
+    cmd = "$(execpath :genviews) $(execpath //packages/envoy/internal/dispatch/pmdoc:schema/blocks.json) $@",
+    tools = [":genviews"],
+    visibility = ["//packages/envoy/internal/dispatch/pmdoc:__pkg__"],
+)
+
+# keep
+diff_test(
     name = "genviews_test",
-    srcs = ["genviews_test.go"],
-    data = [
-        "//packages/envoy/internal/dispatch/pmdoc:block_views_generated.go",  # keep
-        "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",  # keep
-    ],
-    embed = [":genviews_lib"],
+    size = "medium",
+    failure_message = "Run bazel run //packages/envoy/internal/dispatch/pmdoc:write_block_views",
+    file1 = "//packages/envoy/internal/dispatch/pmdoc:block_views_generated.go",
+    file2 = ":block_views.generated",
 )

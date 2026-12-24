@@ -39,9 +39,12 @@ go_test(
         "shadows_test.go",
         "undated_writes_test.go",
     ],
-    data = glob(["testdata/**"]) + [
+    data = glob(["testdata/payloads/*.json"]) + [
+        "testdata/absent-fields.json",  # keep
+        "testdata/payload_shapes.tsv",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
+    package_test_files = False,  # keep
     services = ["postgres"],
     deps = [
         ":asof",

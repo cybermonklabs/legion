@@ -12,9 +12,8 @@
 --     embedder identity the corpus is embedded by) and coverage_corpus.foreign_identity (the
 --     identity of the few rows another embedder left), set with set_config or SET;
 --   - a temporary table coverage_corpus_prose (n bigint, line text) of English prose, one line a
---     row in reading order by n, with no empty line: the test fills it with this repository's
---     own docs/ and skills/ markdown through COPY FROM STDIN, so the texts compress and hash as
---     Dispatch's do.
+--     row in reading order by n, with no empty line. The test loads its frozen Markdown fixture
+--     through COPY FROM STDIN, so the texts compress and hash like Dispatch's.
 --
 -- It runs on a migrated database that holds no issue and no embeddings row, and commits once.
 --

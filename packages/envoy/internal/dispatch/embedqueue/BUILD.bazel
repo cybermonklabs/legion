@@ -75,12 +75,7 @@ go_test(
         "-test.skip",
         anchored(ALONE + MEASUREMENTS),
     ],  # keep
-    data = glob(["testdata/**"]) + [
-        "//:files_docs_all",  # keep
-        "//docs/site:all_files",  # keep
-        "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
-        "//skills:tree",  # keep
-    ],
+    data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],  # keep
     embed = [":embedqueue"],
     embedsrcs = [
         "testdata/main_coverage_query.sql",
@@ -88,8 +83,13 @@ go_test(
         "testdata/main_route_coverage_statement.sql",
     ],
     package_test_files = False,  # keep
+    runtime_data = [
+        "testdata/coverage_corpus.sql",
+        "testdata/coverage_prose.txt.gz",
+    ],  # keep
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
+    shared_inner = True,  # keep
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
@@ -123,33 +123,12 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
-    data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],
     deadline = 600,
-    package_test_files = False,
+    shared = True,
     # Its own tags, cpu:16 and exclusive-if-local alone; it starts the Postgres server embedqueue_test's services name.
     tags = [
         "cpu:16",
         "exclusive-if-local",
-    ],
-)
-
-# MEASUREMENTS, by hand only: tagged manual, so no CI selection names it.
-# keep
-go_test_part(
-    name = "embedqueue_measurements_test",
-    of = "embedqueue_test",
-    args = [
-        "-test.run",
-        anchored(MEASUREMENTS),
-    ],
-    env_inherit = [
-        "COVERAGE_SCALE_SERVE",
-        "DISPATCH_COVERAGE_SCALES",
-        "DISPATCH_COVERAGE_SCALE_URL",
-    ],
-    tags = [
-        "ci-excluded",
-        "manual",
     ],
 )
 

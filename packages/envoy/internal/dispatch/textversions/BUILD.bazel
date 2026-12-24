@@ -63,12 +63,13 @@ go_test(
         "-test.skip",
         anchored(ALONE),
     ],  # keep
-    data = glob(["testdata/**"]) + [
-        "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
-    ],
+    data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],  # keep
     embed = [":textversions"],
+    package_test_files = False,  # keep
+    runtime_data = glob(["testdata/payloads/*.json"]) + ["testdata/production_event_types.txt"],  # keep
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
+    shared_inner = True,  # keep
     deps = [
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
@@ -108,6 +109,7 @@ go_test_part(
         "-test.parallel=1",
     ],
     deadline = 600,
+    shared = True,
     # Its own tags, cpu:16 and exclusive-if-local alone; it starts the Postgres server textversions_test's services name.
     tags = [
         "cpu:16",

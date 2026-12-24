@@ -315,7 +315,7 @@ def _with_package_test_files(data):
 
 _PANIC_ON_EXIT0 = ["-test.paniconexit0"]
 
-def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = None, tools = [], cacheable = False, services = [], images = [], shared_inner = False, shards = None, race_memory_limit_kb = None, package_test_files = True, **kwargs):
+def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = None, tools = [], cacheable = False, services = [], images = [], shared_inner = False, shards = None, race_memory_limit_kb = None, package_test_files = True, runtime_data = [], **kwargs):
     """A Go test. Set package_test_files = False when data lists its runtime fixtures.
 
     A deadline, a check, a tag, tools, images or shards gives it one public shell test and one
@@ -323,7 +323,9 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
     inner with args, env and env_inherit, and carries the class and execution tags. Every Go test
     binary takes -test.paniconexit0 first, as go test passes it. shared_inner leaves the args off the
     inner, on the public test alone, so a go_test_part with shared runs the same binary with its own
-    args (bazel/test-inventory.sh holds an inner's args to every test that runs it). images, with
+    args (bazel/test-inventory.sh holds an inner's args to every test that runs it).
+    runtime_data goes only to the public test and its shards, not to the binary or any parts.
+    Parts that read different files can then reuse the compile. images, with
     the tag requires-docker, are the oci_load targets (bazel/images) of the containers the test
     starts, loaded into its Docker before it runs (bazel/sh/defs.bzl says what the tag gives a
     test). race_memory_limit_kb, a memory cap in kB, wraps it too (the module docstring).
@@ -353,6 +355,7 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
         race_memory_limit_kb = race_memory_limit_kb,
         attrs = kwargs,
         keep_inner_args = not shared_inner,
+        runtime_data = runtime_data,
         shards = shards,
     )
 
@@ -380,7 +383,7 @@ def _test_service_env(name, tags, services, images, cacheable, env, env_inherit,
         env_inherit = list(env_inherit) + ["PATH"]
     return env, env_inherit
 
-def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cacheable, attrs, services = [], images = [], inherited = [], keep_inner_args = True, shards = None, race_memory_limit_kb = None):
+def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cacheable, attrs, services = [], images = [], inherited = [], keep_inner_args = True, shards = None, race_memory_limit_kb = None, runtime_data = []):
     """Declare one public test, or with shards one a shard; its inner Go test is never independently selected."""
     if shards != None and (type(shards) != "int" or shards < 2):
         fail("%s: shards is the count of the test's shards, a whole number of 2 or more, not %r" % (name, shards))
@@ -399,10 +402,8 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
     )
     attrs["env"] = env
     attrs["env_inherit"] = env_inherit
-    if deadline == None and check == None and tagged == None and not tools and not services and not images and not shards and race_memory_limit_kb == None:
-        if not keep_inner_args:
-            fail("%s: shared_inner keeps the args off a wrapper's inner, and this go_test has no wrapper: give it a deadline" % name)
-        _go_test(name = name, data = data, tags = test_tags(tags, cacheable = cacheable), **attrs)
+    if deadline == None and check == None and tagged == None and not tools and not services and not images and not shards and race_memory_limit_kb == None and keep_inner_args:
+        _go_test(name = name, data = merge_data(data, runtime_data) if runtime_data else data, tags = test_tags(tags, cacheable = cacheable), **attrs)
         return
     if services:
         data = service_data(services, data)
@@ -422,6 +423,8 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
 
     keep_inner_args = keep_inner_args and not shards
     _go_test_binary(name = inner, data = data, tags = ["ci-inner"], testonly = True, **(attrs if keep_inner_args else {key: value for key, value in attrs.items() if key != "args"}))
+    if runtime_data:
+        data = merge_data(data, runtime_data)
 
     public_tests(name, inner, list(attrs.get("args", [])), data, tags, deadline, check, tagged, shards, tools, images, services, cacheable, public, attrs.get("target_compatible_with"), race_memory_limit_kb)
     if shards:
@@ -565,37 +568,29 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
 
 _SHARED_PART_ATTRS = ["env", "env_inherit", "size", "timeout", "tags", "flaky", "visibility"]
 
-def shared_deadline_refusal(of, public, deadline):
-    """Why a shared part of the go_test of, whose public test is public (its native.existing_rule),
-    may not run with deadline, the part's own (None where it names none), or "" where it may.
-
-    A shared part is a test run of its own, bounded by a deadline: its own, else of's (deadline_of).
-    So a deadline of 0 is refused, and so is none where of's public test carries none, as a base
-    whose wrapper runs only tools or a check does."""
+def shared_deadline_refusal(deadline):
+    """A shared wrapper may use Bazel's timeout alone, but cannot be a bare rig binary."""
     if deadline == 0:
-        return "shared is a test run of its own, which takes a deadline"
-    if deadline == None and deadline_of(public) == None:
-        return "shared runs under %s's deadline where it names none, and %s has none: give it a deadline" % (of, of)
+        return "shared runs through a test wrapper; deadline = 0 asks for a bare rig binary"
     return ""
 
 def _shared_part(name, of, public, build, args, data, deadline, check, tools, cacheable, services, images, attrs):
     """go_test_part's shared: a public test, as _go_test_or_wrapper writes of's (public_tests),
     that runs of's inner Go test with this part's args, check and tools, so of and its shared parts
-    take one compile and link of the package. of is a go_test with a deadline and shared_inner (or
-    shards), whose inner keeps no args: an inner's args must be each of its wrappers' too
-    (bazel/test-inventory.sh), and the part's args differ. The part takes of's data, env,
-    env_inherit, size, timeout, tags and target_compatible_with unless it gives its own, its data in
-    addition to of's inner's, and of's services and images unless it names its own.
+    take one compile and link of the package. of is a wrapped go_test with shared_inner or
+    shards, whose inner keeps no args because the wrappers pass different args.
+    Part data adds to the inner's data, not the base wrapper's runtime_data. Other run
+    attributes, services and images inherit from of unless the part supplies its own.
     Its check and tools are its own: public_tests uses wrapper.sh for the check and
     with-tools.sh to set up tools and load images, after starting any services."""
     if build["name"] == public["name"] or public["kind"] not in ["sh_test", "service_test", "timed_service_test"]:
-        fail("%s: shared runs the inner Go test of a go_test with a deadline, and %s is none" % (name, of))
+        fail("%s: shared runs the inner Go test of a wrapped go_test, and %s is not wrapped" % (name, of))
     if build.get("args"):
         fail("%s: %s keeps %s's args, which the part's args contradict on the same binary: give %s shared_inner = True" % (name, build["name"], of, of))
     given = sorted([attr for attr in attrs if attr not in _SHARED_PART_ATTRS])
     if given:
         fail("%s: shared runs %s's binary as built, so it takes no %s: give it a part of its own" % (name, of, ", ".join(given)))
-    refusal = shared_deadline_refusal(of, public, deadline)
+    refusal = shared_deadline_refusal(deadline)
     if refusal:
         fail("%s: %s" % (name, refusal))
     inherited = [attr for attr in ["env", "env_inherit"] if attr not in attrs]

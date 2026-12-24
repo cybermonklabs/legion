@@ -257,6 +257,7 @@ go_test_part(
         "-test.parallel=1",
     ],
     deadline = 600,
+    shared = True,
     # Its own tags, cpu:16 and exclusive-if-local alone; it starts the Postgres server outbox_test's services name.
     tags = [
         "cpu:16",
