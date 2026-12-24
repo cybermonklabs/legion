@@ -7,10 +7,6 @@ import (
 	"testing"
 )
 
-// WaitsOnAFlock is whether the process pid waits for a flock, as the kernel lists it: a line of
-// /proc/locks whose lock is marked `->`, a request blocked behind another's. A row that asks it
-// calls testkernel.RequireFlockList first, so a kernel with no such list skips the row outside CI
-// rather than failing it here.
 func WaitsOnAFlock(t testing.TB, pid int) bool {
 	t.Helper()
 	locks, err := os.ReadFile("/proc/locks")

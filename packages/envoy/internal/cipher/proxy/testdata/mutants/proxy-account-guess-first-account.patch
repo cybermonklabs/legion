@@ -1,0 +1,14 @@
+# Guess the first installation instead of reading node IDs when there is no other name.
+# must fail: TestNodeIDOnlyMutationGoesToTheNodesInstallation
+# must fail: TestLegacyNodeIDIsRefusedNamingTheRepository
+--- a/packages/envoy/internal/cipher/proxy/github_account.go
++++ b/packages/envoy/internal/cipher/proxy/github_account.go
+@@ -226,3 +226,8 @@
+ 	// call that names one account and carries another's object is refused as two accounts.
+ 	nodes := nodeIDNames(graphql)
++	if len(names) == 0 {
++		if held := app.installations(); len(held) > 0 {
++			nodes = []githubName{{account: held[0].account, source: sourceNodeID}}
++		}
++	}
+ 	if len(nodes) > maxNodeRepositories {

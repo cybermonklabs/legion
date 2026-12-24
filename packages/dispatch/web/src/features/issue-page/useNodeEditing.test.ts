@@ -7,12 +7,6 @@ import type { DocumentAdmissions } from "./document-admission";
 import { documentOfNode } from "./issue-artifacts";
 import { nodeEditable } from "./useNodeEditing";
 
-// Which rows of the outline take typing, and so draw the cue that they do: Enter's own rule, a
-// block of one of the issue's documents (`documentOfNode`), on an issue that is open, unless that
-// document's room admitted the page read-only. A decision is a `decision` block of one of those
-// documents - the spec's `## Decisions` part, or the plan - and no decisions document stands
-// beside them.
-
 const ARTIFACTS: ReadonlyMap<string, Artifact> = new Map(
   ["spec", "verification", "plan"].map((slug) => [
     slug,
@@ -23,8 +17,6 @@ const ARTIFACTS: ReadonlyMap<string, Artifact> = new Map(
 const OPEN = false;
 const CLOSED = true;
 
-/** Whether the row of `nodeId` takes typing (`nodeEditable`), where `admissions` is what each
- *  document's room admitted the page to: by default no room has answered. */
 function editable(
   nodeId: string,
   isClosed: boolean,

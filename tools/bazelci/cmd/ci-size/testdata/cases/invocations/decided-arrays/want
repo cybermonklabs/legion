@@ -1,0 +1,3 @@
+exit 0
+not-followed	go test	.github/workflows/w.yaml#live / Live tests	mod		go test -json -count=1 -timeout 25m -tags live -run '${pattern[$pkg]}' ./core	1 test files in 1 packages	run by mod/scripts/live.sh
+not-followed	go test	.github/workflows/w.yaml#live / Live tests	mod		go test -json -count=1 -timeout 25m -tags live -run '${pattern[$pkg]}' ./seed	1 test files in 1 packages	run by mod/scripts/live.sh

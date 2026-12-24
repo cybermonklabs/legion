@@ -8,15 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestOnlyASessionTheServerProvedEarnsAnAlias holds AuthorFacts to R14's rule on what ties a
-// session to a person: "a session the server itself proved theirs" does, and "a session an actor
-// merely claims proves nothing". A person's act names a session two ways. A broker-issued token
-// proves the session it is bound to (api.actingPerson copies it onto the act), and that session is
-// an alias of the person. A personal token proves none, and the session its act names is the one
-// its caller claimed in `?session=` or a body actor (api.actingPerson, api.actSessionFromBody):
-// that session earns no alias, so a delivery to it reaches nobody's page. A session author the
-// broker proved a person's is the other way round: the session wrote the thing, the alias ties it
-// to its owner, and the owner is a node of the store from that write on.
 func TestOnlyASessionTheServerProvedEarnsAnAlias(t *testing.T) {
 	at := time.Date(2026, 11, 15, 0, 0, 0, 0, time.UTC)
 	owner := "Carol"
@@ -45,6 +36,36 @@ func TestOnlyASessionTheServerProvedEarnsAnAlias(t *testing.T) {
 				Act: &model.ActorAct{Session: "s-own", Scopes: model.Scopes}},
 			aliases: []string{"s-own>carol"},
 			nodes:   []string{"session/s-own", "person/carol"},
+		},
+		{
+			name: "a proven delegated subject keeps its own owner alias",
+			actor: model.Actor{Kind: "session", ID: "s-delegated", Proven: true, Owner: &owner,
+				Act: &model.ActorAct{Session: "legion-daemon:ACME", SessionProven: true}},
+			aliases: []string{"s-delegated>carol"},
+			nodes:   []string{"session/s-delegated", "person/carol"},
+		},
+		{
+			name:  "a proven owned session without an act keeps no owner alias",
+			actor: model.Actor{Kind: "session", ID: "s-no-act", Proven: true, Owner: &owner},
+			nodes: []string{"session/s-no-act"},
+		},
+		{
+			name: "a proven owned session with an unproven foreign act earns no owner alias",
+			actor: model.Actor{Kind: "session", ID: "s-unproven-act", Proven: true, Owner: &owner,
+				Act: &model.ActorAct{Session: "legion-daemon:ACME"}},
+			nodes: []string{"session/s-unproven-act"},
+		},
+		{
+			name: "a body-named subject with a foreign act proves no owner",
+			actor: model.Actor{Kind: "session", ID: "s-unproven", Owner: &owner,
+				Act: &model.ActorAct{Session: "legion-daemon:ACME", SessionProven: true}},
+			nodes: []string{"session/s-unproven"},
+		},
+		{
+			name: "a proven service subject invents no owner",
+			actor: model.Actor{Kind: "session", ID: "s-service", Proven: true,
+				Act: &model.ActorAct{Session: "legion-daemon:ACME", SessionProven: true}},
+			nodes: []string{"session/s-service"},
 		},
 		{
 			name:  "a session a body named, on a token that names its owner",

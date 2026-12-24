@@ -10,14 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
-// TestAPodTokenThroughAnUnreadableKeySetIsUnavailableNotAMismatch: a pod's token whose check
-// reached no verdict, because the issuer's key set could not be read, is no token for another pod:
-// Create of a pod and Renew with a pod token answer an error matching oidc.ErrIssuerUnavailable
-// and not ErrPodIdentity, carrying the key set's wait (oidc.RetryAfter), and enrol or renew
-// nothing. Create's set fails before its first read; Renew's has been read by the pod's
-// enrollment, so its token is signed by a key the issuer starts publishing after that read, as a
-// rotation does, and the set fails from then on. "refused": with the set readable, a token signed
-// by a key the issuer never published is ErrPodIdentity, as today.
 func TestAPodTokenThroughAnUnreadableKeySetIsUnavailableNotAMismatch(t *testing.T) {
 	ctx := context.Background()
 	t.Run("Create unreadable", func(t *testing.T) {
@@ -62,9 +54,6 @@ func TestAPodTokenThroughAnUnreadableKeySetIsUnavailableNotAMismatch(t *testing.
 	})
 }
 
-// unavailableNotMismatch fails t unless err, what answered, matches oidc.ErrIssuerUnavailable and
-// not ErrPodIdentity, and carries the key set's wait, the default FailureSpacing withPodVerifier's
-// key set keeps.
 func unavailableNotMismatch(t *testing.T, what string, err error) {
 	t.Helper()
 	if !errors.Is(err, oidc.ErrIssuerUnavailable) || errors.Is(err, ErrPodIdentity) {

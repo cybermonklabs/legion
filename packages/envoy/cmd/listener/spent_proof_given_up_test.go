@@ -16,25 +16,14 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A spent-proof create its request gave up on writes nothing after the request has answered, so
-// the proof presented again is not refused as a replay. A create sent through the handle given no
-// context goes on after its request gave up: with the bucket's stream moved off its keys the check
-// gives up, and once the stream takes its keys again the create the request left running lands,
-// and the same proof reads as spent. A 503 is what such a check answers (refuseBrokerToken's
-// check_failed), and the client and the balancer in front of an edge both send the request again
-// with the same proof.
-//
-// Here no clock decides: the create's first send is held at a gate once it has started, the
-// request's context ends while it is held, the check answers, and only then does the send go on.
-// Sent under the request's context (bus.KeyValue.CreateWithin) it sends nothing, so the
-// proof presented again is unspent.
 func TestASpentProofCreateItsRequestGaveUpOnWritesNothingLater(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
-	js, err := client.Conn.JetStream()
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream: %v", err)
 	}
@@ -65,20 +54,10 @@ func TestASpentProofCreateItsRequestGaveUpOnWritesNothingLater(t *testing.T) {
 	}
 }
 
-// A presentation whose spent-proof create the bucket does not answer is answered at the route
-// budget (spentProofCreateBound, 3.5 s in production), below the 5 s the client gives each attempt,
-// with the 503 a check that could not run gets: Retry-After: 1, "this access token could not be
-// checked; try again in a minute", logged under check_failed. The client then sends the request
-// again with a fresh proof, which is judged afresh. The create is held at a gate once its send has
-// started, the bound is timed on a fake clock the row moves, and the gate opens only after the
-// answer, so no span decides the row.
-//
-// The control is CheckAndSetDPoPProofUsed with no bound of its own: nothing is armed on the fake
-// for the bound, and the row fails at its wait for that timer.
 func TestASpentProofCreateTheBucketDoesNotAnswerIsAnswered503AtTheRouteBudget(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
-	js, err := client.Conn.JetStream()
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream: %v", err)
 	}
@@ -126,9 +105,6 @@ func TestASpentProofCreateTheBucketDoesNotAnswerIsAnswered503AtTheRouteBudget(t 
 	assertBrokerRejectionLog(t, logged.String(), brokerTokenCheckFailed, token, request.Header.Get("DPoP"))
 }
 
-// proofCreateGate holds the first create a spent-proof bucket handle sends, through its legacy
-// handle or its jetstream handle alike: it closes entered, waits for release, sends, and puts the
-// send's answer on returned.
 type proofCreateGate struct {
 	once     sync.Once
 	entered  chan struct{}
@@ -149,7 +125,6 @@ func (g *proofCreateGate) hold(send func() (uint64, error)) (uint64, error) {
 	return revision, err
 }
 
-// gatedProofLegacy is a spent-proof bucket's legacy handle whose first create is held at gate.
 type gatedProofLegacy struct {
 	nats.KeyValue
 	gate *proofCreateGate
@@ -159,9 +134,6 @@ func (k gatedProofLegacy) Create(key string, value []byte) (uint64, error) {
 	return k.gate.hold(func() (uint64, error) { return k.KeyValue.Create(key, value) })
 }
 
-// gatedProofJS is gatedProofLegacy's jetstream twin: the create a write under its caller's context
-// sends (bus.KeyValue.CreateWithin) is held at the same gate, a Create and the Update a
-// stream-message-reads handle sends in its place alike.
 type gatedProofJS struct {
 	jetstream.KeyValue
 	gate *proofCreateGate

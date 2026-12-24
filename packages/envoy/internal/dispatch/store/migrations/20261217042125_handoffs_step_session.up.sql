@@ -1,3 +1,4 @@
+-- replaces: 20261217042125_handoffs_step_session.up.sql sha256:e5b8b6d6d5eaf862839a0e09d53c5ab8f581873b67a422eaf777a2814ce69b57
 -- 20261217042125_handoffs_step_session.up.sql
 --
 -- Gives a handoff the session of the step it reports. The Legion daemon of an issue's own project
@@ -9,9 +10,9 @@
 --
 -- A nullable column with no default, so the alter writes no row, and the release before this one,
 -- which neither reads nor writes it, keeps inserting handoffs beside this one unchanged
--- (cmd/dispatch/README.md, "Database migrations"). The column and its check are two statements:
--- an inline check is validated at once, which reads every row of the table under the alter's
--- ACCESS EXCLUSIVE lock, while a check added `not valid` writes the catalog alone and still
+-- (internal/dispatch/store/README.md, "Rolling releases"). The column and its check are two
+-- statements: an inline check is validated at once, which reads every row of the table under the
+-- alter's ACCESS EXCLUSIVE lock, while a check added `not valid` writes the catalog alone and still
 -- refuses every row written or updated after it. No stored row breaks it, since every one holds
 -- null.
 --
