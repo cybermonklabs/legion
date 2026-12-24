@@ -528,6 +528,9 @@ Actions they never skip. `bun run test:omp` runs them in one process, under the 
 The short test resumes a 52,606-step transcript, sends through 2 s after the turn, and watches
 the event loop for 2 s after the stopped turn ends. It sends at least 20 messages.
 `bun run test:omp-long` keeps the full acceptance windows: 90 s after the turn and 10 s after Stop.
+It is a plain script (`test/live-stop-long-session-full.ts`), not a test file: it runs the same case
+and checks, and exits 0 on a pass, 1 on a failure, 124 past its internal deadline of 266 s and 2
+when either variable is unset.
 
 ```sh
 LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> LEGION_TEST_TMUX=<tmux> bun run test:omp
@@ -560,9 +563,10 @@ pane that still loads the pre-split package beside the new ones.
 
 The tarball is self-contained: it ships `dist/envoy.js` — bundling every dependency except the OMP
 host packages (`@legion/pi-shared`, `@legion/contracts` and `@legion/envoy-client` are inlined) —
-`dist/THIRD_PARTY_NOTICES`, and eleven skills staged from the repository's `skills/` at `dist/skills`.
+`dist/THIRD_PARTY_NOTICES`, and twelve skills staged from the repository's `skills/` at `dist/skills`.
 `using-dispatch` explains the work record, `asking-well` covers questions for a person, and
 `dispatch-writing-specs` covers specs and plans.
+`dispatch-decision-support` finds linked earlier answers and repository principles for the caller's ask, without choosing for the person.
 The injected `dispatch-first` routes sessions to those skills.
 `envoy`, `agent-secrets`, `asd-ste100` and `plain-words` cover messaging, credentials and writing.
 `spec-statement-review` is read only by a reviewer of a change request of The Spec, before its
