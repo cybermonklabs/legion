@@ -48,9 +48,15 @@ func (p *Provider) EndActorBinding(ctx context.Context, registrar string, b oaut
 	return p.store.EndActorBinding(ctx, b)
 }
 
-func (p *Provider) isPilotExchange(principal, tokenType string) bool {
+// isActorPilot reports whether principal is the configured pilot's. The pilot's credential comes
+// only from its live actor binding (actorBootstrap), so the pane paths, which ask for none, refuse it.
+func (p *Provider) isActorPilot(principal string) bool {
 	pilot := p.exchange.ActorPilot
-	return pilot != nil && tokenType == oauthwire.SubjectTokenTypeGoogle && principal == pilot.Principal()
+	return pilot != nil && principal == pilot.Principal()
+}
+
+func (p *Provider) isPilotExchange(principal, tokenType string) bool {
+	return tokenType == oauthwire.SubjectTokenTypeGoogle && p.isActorPilot(principal)
 }
 
 func (p *Provider) actorBootstrap(ctx context.Context, tokenType string, session *oauthstore.ExchangeSession, decided oauthwire.Claims) (oauthstore.ActorBinding, error) {

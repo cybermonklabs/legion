@@ -5,10 +5,13 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -22,12 +25,68 @@ const (
 
 func pilotFixture(t *testing.T) *signInFixture {
 	t.Helper()
+	return pilotFixtureWith(t, func(*oauth.Config) {}, nil)
+}
+
+func pilotFixtureWith(t *testing.T, adjust func(*oauth.Config), accounts []kubernetes.AccountEntry) *signInFixture {
+	t.Helper()
 	return newSignInFixtureWith(t, func(c *oauth.Config) {
 		c.Exchange.ActorPilot = &exchange.ActorPilot{Account: signInMachine, Subject: "110" + signInMachine, ActorUID: pilotUID,
 			Registrar: registrar, Owner: pilotOwner, Session: pilotSession, Person: person, Project: project}
-	}, listing(nil, nil, google.GoogleEntry{
+		adjust(c)
+	}, listing(accounts, nil, google.GoogleEntry{
 		Account: signInMachine, Service: signInFleet, Project: project, Person: person, Session: pilotSession,
 	}))
+}
+
+// pilotPaneFixture lists the pilot as a pane registrar beside an ordinary daemon, as a
+// misconfigured broker would, so only the pilot fences stand between the pilot and a pane trade.
+func pilotPaneFixture(t *testing.T) *signInFixture {
+	t.Helper()
+	return pilotFixtureWith(t, func(c *oauth.Config) {
+		c.Exchange.PaneRegistrars = []identity.Account{
+			{Kind: google.Kind, Address: signInMachine},
+			{Kind: c.Exchange.Registry.Pods().Kind(), Address: daemonAccount},
+		}
+	}, []kubernetes.AccountEntry{{Account: daemonAccount, Project: project, Person: person, Session: daemonSession}})
+}
+
+func TestPilotRegistersNoPaneSession(t *testing.T) {
+	t.Parallel()
+	f := pilotPaneFixture(t)
+	jkt := thumbprint(t, newKey(t))
+	pilot := google.Principal(signInMachine)
+	stored, err := f.provider.RegisterPaneSession(t.Context(), pilot, "pilot-pane", jkt, 1)
+	if !errors.Is(err, oauth.ErrMachineRefused) || !strings.Contains(err.Error(), pilot) {
+		t.Fatalf("the pilot's pane registration = %+v, %v; want oauth.ErrMachineRefused naming %s", stored, err, pilot)
+	}
+	stored, err = f.provider.RegisterPaneSession(t.Context(), kubernetes.Principal(daemonAccount), "daemon-pane", jkt, 1)
+	if err != nil || !stored.Applied {
+		t.Fatalf("the ordinary registrar's pane registration = %+v, %v; want it applied", stored, err)
+	}
+}
+
+// TestPilotPaneRowTradesNothing writes the registration rows to the store directly, as a row left
+// from before the pilot was configured would be, so the trade's own fence is the one tested.
+func TestPilotPaneRowTradesNothing(t *testing.T) {
+	t.Parallel()
+	f := pilotPaneFixture(t)
+	for _, row := range []struct {
+		name, machine, session string
+		trades                 bool
+	}{
+		{"pilot", google.Principal(signInMachine), "pilot-pane", false},
+		{"ordinary registrar", kubernetes.Principal(daemonAccount), "daemon-pane", true},
+	} {
+		key := newKey(t)
+		if _, err := f.store.RegisterPaneSession(t.Context(), row.machine, row.session, thumbprint(t, key), 1); err != nil {
+			t.Fatalf("%s: write the pane registration row: %v", row.name, err)
+		}
+		status, body := f.exchange(t, exchangeForm(row.machine, oauthwire.SubjectTokenTypePaneSession, row.session), key)
+		if issued := body["access_token"] != nil; issued != row.trades || (status == http.StatusOK) != row.trades {
+			t.Fatalf("%s's pane trade: status=%d, access token issued=%t; want issued=%t", row.name, status, issued, row.trades)
+		}
+	}
 }
 
 func registerPilot(t *testing.T, f *signInFixture, key *ecdsa.PrivateKey, gen int64) oauthstore.ActorBinding {
