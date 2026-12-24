@@ -492,16 +492,17 @@ func holdForFullMembers(message string, viewerOf func(*http.Request) (*http.Requ
 }
 
 func (s *server) documentSocketViewer(r *http.Request) (*http.Request, model.Viewer, bool, error) {
-	reader, judged := r.Context().Value(documentSocketReaderKey{}).(model.Actor)
+	reader, judged := r.Context().Value(documentSocketReaderKey{}).(documentSocketReader)
 	if !judged || s.deps.Store == nil {
 		return r, model.Viewer{}, false, nil
 	}
-	r = requestWithViewer(r, reader)
+	epoch := s.socketAccess.Epoch()
+	r = requestWithViewer(r, reader.actor)
 	viewer, err := s.requestViewer(r.Context())
 	if err != nil {
 		return r, model.Viewer{}, false, err
 	}
-	return r, viewer, true, nil
+	return r.WithContext(context.WithValue(r.Context(), liveSocketReadKey{}, liveSocketRead{epoch, &viewer})), viewer, true, nil
 }
 
 type sightResolver func(ctx context.Context, q queryer, r *http.Request, viewer model.Viewer) (found, sees bool, err error)

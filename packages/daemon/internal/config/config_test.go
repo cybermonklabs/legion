@@ -493,14 +493,14 @@ func TestDispatchTokenBrokerNeedsThePodIdentity(t *testing.T) {
 	}
 }
 
-func TestATmuxDaemonTakesTheBrokerBesideThePanesBearer(t *testing.T) {
+func TestATmuxDaemonTakesTheBrokerBesideTheClaudeCodePanesBearer(t *testing.T) {
 	withFile := minimalFile + brokerOn
 	cfg, err := Load(writeConfigFile(t, withFile), noEnv)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
 	if !cfg.DispatchTokenBroker || cfg.DispatchTokenFile != "/var/run/legion/DISPATCH_TOKEN" || cfg.Runtime.Name != "tmux" {
-		t.Fatalf("DispatchTokenBroker = %t, DispatchTokenFile = %q, runtime %q; want the setting on beside the panes' bearer under tmux",
+		t.Fatalf("DispatchTokenBroker = %t, DispatchTokenFile = %q, runtime %q; want the setting on beside the Claude Code panes' bearer under tmux",
 			cfg.DispatchTokenBroker, cfg.DispatchTokenFile, cfg.Runtime.Name)
 	}
 	withoutFile := strings.Replace(withFile, "dispatch_token_file: /var/run/legion/DISPATCH_TOKEN\n", "", 1)
@@ -512,7 +512,7 @@ func TestATmuxDaemonTakesTheBrokerBesideThePanesBearer(t *testing.T) {
 		t.Fatal("minimalFile names no dispatch_url to take out")
 	}
 	for name, tc := range map[string]struct{ body, want string }{
-		"without dispatch_token_file": {withoutFile, "dispatch_token_broker needs dispatch_token_file when runtime is tmux: the file holds the bearer every pane presents to Dispatch, since a pane has no identity of its own to trade; the daemon's own calls present its traded token"},
+		"without dispatch_token_file": {withoutFile, "dispatch_token_broker needs dispatch_token_file when runtime is tmux: the file holds the bearer each Claude Code pane presents to Dispatch, where each Oh My Pi pane trades a session of its own at the secrets broker; the daemon's own calls present its traded token"},
 		"without dispatch_url":        {withoutURL, "dispatch_token_broker is set but dispatch_url is not"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -2299,8 +2299,8 @@ func TestLoadRefuses(t *testing.T) {
 		},
 		{
 			name: "a hook naming a move the daemon does not count",
-			body: aHook("{name: stuck, on: work_back, every: 1, moves: [reviewing-implementing, testing-testing], roles: [tester], prompt: Words.}"),
-			want: `hooks[0].moves entry 2 is no move the daemon counts: a move is written "<from>-<to>", two workflow phases, which differ but in step-step`,
+			body: aHook("{name: stuck, on: work_back, every: 1, moves: [reviewing-implementing, planning-planning], roles: [tester], prompt: Words.}"),
+			want: `hooks[0].moves entry 2 is no move the daemon counts: a move is written "<from>-<to>", two workflow phases, which differ but in a step that runs again at its own place: step-step, implementing-implementing, testing-testing or reviewing-reviewing`,
 		},
 		{
 			name: "a hook with both prompt and prompt_file",

@@ -834,7 +834,7 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	}
 	if err := publisher.Publish(contracts.Envelope{
 		EventID: "shutdown-pr-7", Source: "github", SourceEventID: "shutdown-pr-7", TraceID: "shutdown-pr-7",
-		Topic: contracts.GithubResourceSubject("acme", "widgets", "pr", "7"), Payload: string(payload), IssuedAt: time.Now().Unix(),
+		Topic: contracts.GithubResourceSubject("acme", "widgets", "pr", "7"), Payload: string(payload), IssuedAt: time.Now().UnixMilli(),
 	}); err != nil {
 		t.Fatalf("publish the merged pull request: %v", err)
 	}
@@ -1600,6 +1600,9 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 			_, js := streamCheckBus(t, options.NATSURL)
 			if err := bustest.ProvisionPrivateProjects(js, 1); err != nil {
 				t.Fatalf("provision private-projects bucket: %v", err)
+			}
+			if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
+				t.Fatalf("provision CI evidence streams: %v", err)
 			}
 		}
 	}

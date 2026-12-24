@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -75,6 +76,28 @@ const brokerPendingRequestLimit = "(PENDING_REQUEST_LIMIT)"
 
 const exitRefused = 1
 
+const exitDenied = 77
+
+const exitUsage = 2
+
+var brokerFinalRefusals = []string{"(PROFILE_REFUSED)", "(UNKNOWN_SECRET)", "(SERVED_ONLY_AS_PROFILES)"}
+
+var brokerRateLimit = regexp.MustCompile(`a rate limit; retry after (\d+)s`)
+
+const brokerRateLimitLongest = time.Hour
+
+func brokerRateLimitWait(message string) time.Duration {
+	if match := brokerRateLimit.FindStringSubmatch(message); match != nil {
+		if seconds, err := strconv.ParseInt(match[1], 10, 64); err == nil {
+			return time.Duration(min(seconds, int64(brokerRateLimitLongest/time.Second))) * time.Second
+		}
+	}
+	if strings.Contains(message, "a rate limit") {
+		return time.Minute
+	}
+	return 0
+}
+
 var ErrCommandPending = errors.New("token_command is still running")
 
 var ErrApprovalPending = errors.New("the secrets broker's request waits on a person's approval")
@@ -84,6 +107,20 @@ type approvalPending struct{ err error }
 func (e approvalPending) Error() string        { return e.err.Error() }
 func (e approvalPending) Unwrap() error        { return e.err }
 func (e approvalPending) Is(target error) bool { return target == ErrApprovalPending }
+
+type commandFailed struct {
+	err          error
+	retryAfter   time.Duration
+	ownerRefusal string
+}
+
+func (e *commandFailed) Error() string { return e.err.Error() }
+func (e *commandFailed) Unwrap() error { return e.err }
+
+type brokerRefused struct{ err error }
+
+func (e *brokerRefused) Error() string { return e.err.Error() }
+func (e *brokerRefused) Unwrap() error { return e.err }
 
 func Pending(err error) bool {
 	return errors.Is(err, ErrCommandPending) || errors.Is(err, ErrApprovalPending)
@@ -217,7 +254,23 @@ func (m *Manager) execTokenCommand(ctx context.Context, app config.GitHubApp, re
 			(strings.Contains(message, brokerRequestPending) || strings.Contains(message, brokerPendingRequestLimit))) {
 			return nil, &TransientError{Err: approvalPending{err: failed}}
 		}
-		return nil, failed
+		if end.ExitedWith(exitDenied) || end.ExitedWith(exitUsage) {
+			return nil, failed
+		}
+		if !end.ExitedWith(exitRefused) {
+			return nil, &commandFailed{err: failed}
+		}
+		if slices.ContainsFunc(brokerFinalRefusals, func(code string) bool { return strings.Contains(message, code) }) {
+			return nil, &brokerRefused{err: failed}
+		}
+		outcome := &commandFailed{err: failed, retryAfter: brokerRateLimitWait(message)}
+		for _, marker := range [...]string{brokerNoInstallation, brokerNarrowingRefused, brokerTargetRefused} {
+			if strings.Contains(message, marker) {
+				outcome.ownerRefusal = marker
+				break
+			}
+		}
+		return nil, outcome
 	}
 	read := m.now()
 	installations, err := parseRelease(stdout.buf.Bytes(), field, read)
@@ -347,24 +400,24 @@ func (m *Manager) mintFromCommand(ctx context.Context, app config.GitHubApp, req
 	notInstalled := fmt.Errorf("%w: the %s App's %s released no installation on %s", ErrNotInstalled, role, m.tokenCommandField(role), owner)
 	installations, err := m.runTokenCommand(ctx, app, request)
 	if err != nil {
-		var transient *TransientError
-		switch {
-		case errors.As(err, &transient):
+		var failed *commandFailed
+		if !errors.As(err, &failed) {
 			return Lease{}, err
-		case strings.Contains(err.Error(), brokerNoInstallation):
+		}
+		switch failed.ownerRefusal {
+		case brokerNoInstallation:
 			return Lease{}, fmt.Errorf("%w: %w", notInstalled, err)
-		case strings.Contains(err.Error(), brokerNarrowingRefused):
+		case brokerNarrowingRefused:
 			return Lease{}, fmt.Errorf("%w: the %s App's %s released no token for %s: %w",
 				ErrNarrowingRefused, role, m.tokenCommandField(role), owner, err)
-		}
-		m.mu.Lock()
-		known, recorded := m.installations[m.entryRole(role)]
-		_, listed := known[strings.ToLower(owner)]
-		m.mu.Unlock()
-		if recorded && !listed {
-			return Lease{}, fmt.Errorf("%w: %w", notInstalled, err)
-		}
-		if strings.Contains(err.Error(), brokerTargetRefused) {
+		case brokerTargetRefused:
+			m.mu.Lock()
+			known, recorded := m.installations[m.entryRole(role)]
+			_, listed := known[strings.ToLower(owner)]
+			m.mu.Unlock()
+			if recorded && !listed {
+				return Lease{}, fmt.Errorf("%w: %w", notInstalled, err)
+			}
 			return Lease{}, fmt.Errorf("%w: the %s App's %s released no token for %s: %w",
 				ErrNarrowingRefused, role, m.tokenCommandField(role), owner, err)
 		}
@@ -480,8 +533,13 @@ func (m *Manager) viewerLogin(ctx context.Context, role AppRole, token string) (
 				Login string `json:"login"`
 			} `json:"viewer"`
 		} `json:"data"`
+		Errors githubrest.GraphQLErrors `json:"errors"`
 	}
-	if json.Unmarshal(body, &answer) != nil || answer.Data.Viewer.Login == "" {
+	decoded := json.Unmarshal(body, &answer)
+	if limited := githubrest.GraphQLRateLimit(answer.Errors, response.Header, githubrest.PathUnder(m.baseURL, response.Request.URL)); decoded == nil && limited != nil {
+		return "", &TransientError{Err: &AnswerError{Err: fmt.Errorf("read %s: GitHub answered its rate limit: %s", what, limited.Body), Answer: limited}}
+	}
+	if decoded != nil || answer.Data.Viewer.Login == "" {
 		return "", fmt.Errorf("read %s: GitHub answered no login", what)
 	}
 	return answer.Data.Viewer.Login, nil
