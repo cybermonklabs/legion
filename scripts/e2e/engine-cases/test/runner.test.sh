@@ -33,3 +33,17 @@ check 3 'UNKNOWN: legion engine view' a2-mode-probe --source "$work/old-legion" 
 ENGINE_FIXTURE_MODE=a1 check 1 'FAIL: RIG-1' a2-mode-probe --source "$work/new-legion" --issue RIG-1
 ENGINE_FIXTURE_MODE=a2 check 0 'PASS: RIG-1' a2-mode-probe --source "$work/new-legion" --issue RIG-1
 bash "$runner" --list | grep -qxF a2-mode-probe
+bash "$runner" --list | grep -qxF backlog-freeze
+
+# shellcheck source=scripts/e2e/lib/backlog-freeze.sh
+. "$root/scripts/e2e/lib/backlog-freeze.sh"
+run_dir=$work
+freeze_stop_ms=1700000000000
+printf '%s\n' 1699999998000 1699999999000 1700000000000 >"$work/detached-before.log"
+cp "$work/detached-before.log" "$work/detached-after.log"
+printf '%s\n' 1700000010000 >>"$work/detached-after.log"
+[[ $(freeze_late detached) == 0 ]]
+printf '%s\n' 1700000010001 >>"$work/detached-after.log"
+[[ $(freeze_late detached) == 1 ]]
+: >"$work/detached-after.log"
+if freeze_late detached; then echo 'an empty witness was treated as stopped' >&2; exit 1; fi

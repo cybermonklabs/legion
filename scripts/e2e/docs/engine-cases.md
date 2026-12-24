@@ -19,3 +19,7 @@ Use the last printed event's `event_seq` to read the next page.
 The command prints one event per line and exits non-zero without printing the page if an event cannot be decoded.
 
 Use `scripts/e2e/engine-cases.sh engine-events --source <checkout>` with Go and the [single-node rig inputs](single-node-acceptance.md). The command uses the rig daemon's broker identity, not the driver's. The evidence directory retains the command's JSON Lines and the NATS control: the daemon's NATS user and the monitor receive the same event ID, while the equivalent daemon user without the engine subscription grant gets a permission error.
+
+| Case | Inputs and evidence |
+| --- | --- |
+| `backlog-freeze --source CHECKOUT [--no-freeze]` | Run with the single-node model and App inputs and `SINGLE_NODE_REPOSITORY=OWNER/REPO` naming the test repository. The candidate must contain the run-epoch stop. The test needs an empty native queue on `main`, a required `gate` check, and a singleton merge wait of at least two minutes. It checks that there are no other open pull requests to `main` before enqueueing; it removes only its own fixture entry. It records the person CLI move, the Dispatch commit time, both writers and claim reads, the saved-work store and the native queue entry. `--no-freeze` builds the same source with only the pane writer drain removed; its expected exit is 1 with late detached writes and all other checks holding. Exit 3 means the fixture could not establish the observation, for example another entry joined the queue or the fixture merged. |

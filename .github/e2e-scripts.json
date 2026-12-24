@@ -1041,7 +1041,7 @@
   "elsewhere": [
     {
       "script": "engine-cases.sh",
-      "needs": "Go and a single-node rig with the operator session, services and test repository for live daemon cases; for the Dispatch tier, Go, Git, Bun, awk and Python 3, loopback PostgreSQL with the Dispatch extensions, and either network access for the pinned listener and grants or LIVE_RIG_PREBUILT"
+      "needs": "Go and a single-node rig with the operator session, services and test repository for live daemon cases; backlog-freeze needs a test repository with a native merge queue on main, an empty queue and no other open pull requests to main; for the Dispatch tier, Go, Git, Bun, awk and Python 3, loopback PostgreSQL with the Dispatch extensions, and either network access for the pinned listener and grants or LIVE_RIG_PREBUILT"
     },
     {
       "script": "owner-steps-client.sh",

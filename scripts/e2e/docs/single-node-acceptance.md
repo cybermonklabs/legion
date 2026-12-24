@@ -59,6 +59,8 @@ No process the run starts inherits an App credential: the two broker secrets and
   Run it with `bash scripts/e2e/engine-cases.sh architect-a2 --source CHECKOUT`.
   A2 is supported only on the rig until E16; do not set it on a production project.
 
+- [`backlog-freeze`](engine-cases.md) measures the two live writers, one staying in a turn and one detached, on a stopped A2 issue whose pull request is waiting in a native queue. The kit is from the same candidate in both arms. The control rebuilds its Legion binary without the pane writer drain.
+
 For `two-merges`, the plan is the issue's document `plan-md`, version 1, and the deployment's `instructions` tell the architect to register it unchanged and to stop on a refusal.
 The design gate is off for every scenario, so `two-merges` needs no human answer to the architect's `register_gate`.
 A run fails at once when the daemon gives up the architect's claim before it answers, and when the relay has ended before a runner call or ends while the runner waits, with the relay's last line.
