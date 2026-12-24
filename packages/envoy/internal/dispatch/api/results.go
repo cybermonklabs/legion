@@ -344,7 +344,7 @@ func (s *server) recordResultUnderOwnerLocks(
 	}
 	defer tx.Rollback(ctx)
 
-	if _, err := lockIssueOwners(ctx, tx, issueKey, check.IssueKey); err != nil {
+	if err := lockResultDefectOwners(ctx, tx, issueKey, check.IssueKey, input.Verdict); err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
 	}
 	recordingOpen, checkOpen, err := issuesOpenForResult(ctx, tx, issueKey, check.IssueKey)
@@ -399,7 +399,7 @@ func (s *server) recordResultUnderOwnerLocks(
 	if err := insertCheckResult(ctx, tx, &result); err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
 	}
-	refreshed, err := s.captureCloseBasis(ctx, tx, check.IssueKey, actor)
+	refreshed, err := s.captureResultCloseBasis(ctx, tx, result, actor, checkOpen)
 	if err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
 	}

@@ -6,7 +6,7 @@ package toolspec
 import "encoding/json"
 
 var tool_dispatch_work_close = dispatchToolEntry{
-	next: &tool_dispatch_project,
+	next: &tool_dispatch_defect_report,
 	tool: DispatchTool{
 		Name:        "dispatch_work_close",
 		Description: "Request a verified close after the delivery and checks hold. A managing parent can cancel a child with a reason.",

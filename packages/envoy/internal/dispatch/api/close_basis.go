@@ -24,6 +24,11 @@ func (b *engineCloseBasis) miss(condition, ref string) {
 
 type closeMerge struct{ repo, commit, branch string }
 
+type closeDeliverySet struct {
+	engineevent.EngineWorkDeliverySet
+	documentCheck string
+}
+
 func (s *server) currentEngineCloseBasis(ctx context.Context, tx pgx.Tx, issue engineIssue, recordRevision int64) (engineCloseBasis, error) {
 	return s.engineCloseBasisWithPlacement(ctx, tx, issue, recordRevision, nil)
 }
@@ -93,8 +98,11 @@ func (s *server) engineCloseBasisForChildren(ctx context.Context, tx pgx.Tx, iss
 			basis.miss("delivery", fmt.Sprintf("%s#%d", member.Repo, member.Number))
 		}
 	}
+	if err := readOpenCloseDefects(ctx, tx, issue.Key, &basis); err != nil {
+		return basis, err
+	}
 	rows, err := tx.Query(ctx, `select request_id::text, state from work_session_requests
-		where issue_key=$1 and run_epoch=$2 and mode_epoch=$3 order by request_id`, issue.Key, issue.RunEpoch, issue.ModeEpoch)
+		where issue_key=$1 and run_epoch=$2 and mode_epoch=$3 and post_plan_role is distinct from 'retro' order by request_id`, issue.Key, issue.RunEpoch, issue.ModeEpoch)
 	if err != nil {
 		return basis, err
 	}
@@ -132,12 +140,15 @@ func openChildItems(children []parentStatusConflictIssue, visible func(parentSta
 	return items
 }
 
-func readCloseDeliverySet(ctx context.Context, q queryer, key string) (set engineevent.EngineWorkDeliverySet, invalidated, present bool, err error) {
+func readCloseDeliverySet(ctx context.Context, q queryer, key string) (set closeDeliverySet, invalidated, present bool, err error) {
 	err = q.QueryRow(ctx, `select record_revision,verification_version,delivers,pull_requests,invalidated_at_revision is not null
 		from work_delivery_sets where issue_key=$1`, key).
 		Scan(&set.RecordRevision, &set.VerificationVersion, &set.Delivers, &set.PullRequests, &invalidated)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return set, false, false, nil
+	}
+	if err == nil && set.Delivers == "no_repository_change" {
+		err = q.QueryRow(ctx, `select coalesce(delivery_check,'') from work_delivery_sets where issue_key=$1`, key).Scan(&set.documentCheck)
 	}
 	return set, invalidated, err == nil, err
 }
@@ -155,4 +166,20 @@ func readCloseMerges(ctx context.Context, q queryer, key string, members []engin
 		}
 	}
 	return merges, nil
+}
+
+func readOpenCloseDefects(ctx context.Context, q queryer, key string, basis *engineCloseBasis) error {
+	rows, err := q.Query(ctx, `select defect_id::text from issue_defects where issue_key=$1 and state='open' order by defect_id`, key)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		basis.miss("defect", id)
+	}
+	return rows.Err()
 }

@@ -1,0 +1,50 @@
+{
+  "properties": {
+    "authority_epoch": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "check_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "evidence_link": {
+      "type": "string"
+    },
+    "expected_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "mode_epoch": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "run_epoch": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "session_request_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "summary": {
+      "type": "string"
+    },
+    "task_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "type": "object"
+}

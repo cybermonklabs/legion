@@ -279,7 +279,7 @@ func readWorkTasks(ctx context.Context, tx pgx.Tx, record *engineevent.EngineWor
 func readWorkRequests(ctx context.Context, tx pgx.Tx, record *engineevent.EngineWorkRecord) error {
 	rows, err := tx.Query(ctx, `select r.request_id::text, r.task_id, r.role, r.state, r.current_attempt::text, r.session_id,
 		r.runtime_handle,r.agent_key,r.run_epoch,r.mode_epoch,r.sub_owner_issue,r.task_issue_key,
-		r.run_epoch=i.run_epoch and r.mode_epoch=i.mode_epoch
+		r.run_epoch=i.run_epoch and r.mode_epoch=i.mode_epoch, r.post_plan_role is not null
 		from work_session_requests r join issues i on i.key=r.issue_key
 		where r.issue_key=$1 or r.owning_issue=$1 order by r.request_id`, record.IssueKey)
 	if err != nil {
@@ -308,9 +308,9 @@ func readWorkRequests(ctx context.Context, tx pgx.Tx, record *engineevent.Engine
 	for rows.Next() {
 		var item engineevent.EngineWorkSessionRequest
 		var child *string
-		var current bool
+		var current, postPlan bool
 		if err := rows.Scan(&item.RequestID, &item.TaskID, &item.Role, &item.State, &item.CurrentAttempt,
-			&item.SessionID, &item.RuntimeHandle, &item.AgentKey, &item.RunEpoch, &item.ModeEpoch, &child, &item.TaskIssueKey, &current); err != nil {
+			&item.SessionID, &item.RuntimeHandle, &item.AgentKey, &item.RunEpoch, &item.ModeEpoch, &child, &item.TaskIssueKey, &current, &postPlan); err != nil {
 			return err
 		}
 		item.State = workRequestState(item.State, current)
@@ -331,6 +331,14 @@ func readWorkRequests(ctx context.Context, tx pgx.Tx, record *engineevent.Engine
 			}
 			continue
 		}
+		if item.State == "open" {
+			task.OpenRequests = append(task.OpenRequests, engineevent.EngineWorkOpenRequest{
+				RequestID: item.RequestID, Role: item.Role, State: item.State, CurrentAttempt: item.CurrentAttempt, SessionID: item.SessionID,
+			})
+		}
+		if postPlan {
+			continue
+		}
 		step := engineevent.EngineWorkStep{Role: item.Role, AgentKey: item.AgentKey, RequestID: item.RequestID, RequestState: item.State, CurrentAttempt: item.CurrentAttempt}
 		attempt := attemptKey{request: item.RequestID}
 		if item.CurrentAttempt != nil {
@@ -341,11 +349,6 @@ func readWorkRequests(ctx context.Context, tx pgx.Tx, record *engineevent.Engine
 			step.LastReport = &engineevent.EngineWorkLastReport{ReportID: report.ReportID, Outcome: report.Outcome, Late: report.Late, RecordedAt: report.RecordedAt}
 		}
 		task.Steps = append(task.Steps, step)
-		if item.State == "open" {
-			task.OpenRequests = append(task.OpenRequests, engineevent.EngineWorkOpenRequest{
-				RequestID: item.RequestID, Role: item.Role, State: item.State, CurrentAttempt: item.CurrentAttempt, SessionID: item.SessionID,
-			})
-		}
 	}
 	return rows.Err()
 }

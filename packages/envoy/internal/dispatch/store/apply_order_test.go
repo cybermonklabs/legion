@@ -734,7 +734,11 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"handoffs.phase":         {meets: "handoffs_phase_check", literal: "'implement'"},
 	"independent_pass.state": {meets: "independent_pass_state_check", literal: "'unknown'"},
 	"issue_components.mode":  {meets: "issue_components_mode_check and issue_components_check", literal: "'explicit'"},
-	"issue_filings.class":    {meets: "issue_filings_class_check", literal: "'in_tree_at_design'"},
+	"issue_defects": {
+		meets: "issue_defects_issue_key_fkey requires an existing issue",
+		rows:  []map[string]string{{"issue_key": "(select min(key) from issues)"}},
+	},
+	"issue_filings.class": {meets: "issue_filings_class_check", literal: "'in_tree_at_design'"},
 	"issue_links": {
 		meets: "issue_links_check, an issue blocked by another",
 		rows: []map[string]string{

@@ -374,6 +374,7 @@ func Quiet(e model.Event) bool {
 		engineevent.EngineEventWorkObligationOpened, engineevent.EngineEventWorkObligationDecided, engineevent.EngineEventWorkObligationCancelled,
 		engineevent.EngineEventWorkSessionRequested, engineevent.EngineEventWorkTaskTerminal,
 		engineevent.EngineEventWorkReportRecorded, engineevent.EngineEventSessionFactRecorded,
+		engineevent.EngineEventDefectRecorded, engineevent.EngineEventDefectWithdrawn,
 		engineevent.EngineEventIssueCloseBasis:
 		return true
 	case "references.published":
