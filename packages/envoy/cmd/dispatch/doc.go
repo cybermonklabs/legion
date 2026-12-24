@@ -397,9 +397,10 @@
 // log), too_large (only the first 64 MiB read) or unread. Each result's series starts at zero. For
 // each class of GitHub rate refusal a log holds, the reader writes one JSON line on stderr,
 // msg github_job_log_refusal, with repo, job_id, run_id, run_attempt, class (primary, secondary,
-// graphql or git), credential and lines; a log it could not read whole writes
+// graphql or git_transport), credential and lines; a log it could not read whole writes
 // github_job_log_unread with result and error. Its GitHub calls count under caller kind
-// ci_job_log, one a log: storage's answer to the redirect is not a GitHub call.
+// ci_job_log, one a log: storage's answer to the redirect is not a GitHub call. A read a rate limit
+// keeps from being sent is given back and tried again at the limit's end.
 //
 // envoy_dispatch_http_request_duration_seconds{method, route, code} is the server's time for each
 // request a route's line is written for (accesslog.Observer): from the route taking the request to

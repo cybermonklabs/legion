@@ -253,3 +253,6 @@ jobs:
             fi
           done
           exit "$status"
+      - name: github-rate-refusal
+        if: ${{ always() && env.GITHUB_RATE_REFUSAL != '' }}
+        run: echo 'A step of this job met a GitHub rate refusal and carried on; the line github-rate-refusal above names it.'

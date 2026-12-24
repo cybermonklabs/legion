@@ -366,6 +366,9 @@ jobs:
           if [ -n "$section" ]; then
             printf '%s\n' "$section" | "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release-section "$TAG" '## AWS provider' -
           fi
+      - name: github-rate-refusal
+        if: ${{ always() && env.GITHUB_RATE_REFUSAL != '' }}
+        run: echo 'A step of this job met a GitHub rate refusal and carried on; the line github-rate-refusal above names it.'
 
   # What the AWS provider's release does with the version pins.json names: build, finish the release
   # of a tag on this commit, or nothing; any other state fails here, before a build.
@@ -403,6 +406,9 @@ jobs:
             "pulumi-resource-aws-v$VERSION-build.json" "${files[@]}" >> "$GITHUB_OUTPUT"
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
+      - name: github-rate-refusal
+        if: ${{ always() && env.GITHUB_RATE_REFUSAL != '' }}
+        run: echo 'A step of this job met a GitHub rate refusal and carried on; the line github-rate-refusal above names it.'
 
   # Builds and checks the plugin where aws-provider found a release to build or finish.
   aws-provider-build:
@@ -499,6 +505,9 @@ jobs:
             notes="The corrected Pulumi AWS provider plugin pulumi-resource-aws $VERSION, built from packages/envoy/infra/aws-provider at this tag's commit, source identity $IDENTITY. pulumi-resource-aws-v$VERSION-source.tar.gz is its corresponding source, and packages/envoy/infra/README.md says how to verify and select it."
             "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release --notes "$notes" "$TAG" "pulumi-resource-aws $VERSION" "${assets[@]}"
           fi
+      - name: github-rate-refusal
+        if: ${{ always() && env.GITHUB_RATE_REFUSAL != '' }}
+        run: echo 'A step of this job met a GitHub rate refusal and carried on; the line github-rate-refusal above names it.'
 
   # Builds the nats-hub image for linux/amd64 and linux/arm64 at the release commit and runs its
   # test, and hands nats_hub_publish the image index as an OCI archive and its digest. It runs Bazel

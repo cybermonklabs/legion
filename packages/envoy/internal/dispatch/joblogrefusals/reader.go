@@ -34,7 +34,7 @@ const Caller = "ci_job_log"
 // scanned, and its read is counted too_large.
 const LogLimit = 64 << 20
 
-// Keep is how long an owed row stays in ci_job_logs_owed, so a later delivery of the same job's
+// Keep is how long a read row stays in ci_job_logs_owed, so a later delivery of the same job's
 // completion owes no second read.
 const Keep = 7 * 24 * time.Hour
 
@@ -42,7 +42,8 @@ const Keep = 7 * 24 * time.Hour
 // read in one pass.
 const PassGap = 10 * time.Second
 
-const claimBatch = 20
+// LimitRetry is the least wait after a rate limit stopped a read, for a limit that names none.
+const LimitRetry = time.Minute
 
 // The results Reader counts each owed log under (envoy_dispatch_job_log_reads_total{result}).
 const (
@@ -55,7 +56,7 @@ const (
 
 // DB is what Reader asks of Dispatch's database.
 type DB interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
@@ -65,9 +66,10 @@ type GitHub interface {
 	JobLog(ctx context.Context, token, owner, repo string, jobID, limit int64, visit func(io.Reader) error) ([]byte, int, http.Header, error)
 }
 
-// Reader reads the logs ci_job_logs_owed owes: each pass takes the unread rows, oldest first, and
-// reads each log once. A row is marked read in the statement that takes it, before its log is asked
-// for, so a read a stop cuts short is not made again: each log is read at most once, by one process.
+// Reader reads the logs ci_job_logs_owed owes, one row at a time, oldest first. A row is marked read
+// in the statement that takes it, before its log is asked for, so a read a stop cuts short is not
+// made again: each log is read at most once, by one process. A row a rate limit kept from being
+// read is given back unread (Pass).
 type Reader struct {
 	DB     DB
 	GitHub GitHub
@@ -91,46 +93,55 @@ type owed struct {
 	repo                  string
 }
 
-// Pass deletes the rows owed more than Keep ago, then reads every unread row's log, and returns
-// the zero time: only a new owed row, which notifies cievents.JobLogOwedChannel, needs another pass.
+// Pass deletes the rows read and owed more than Keep ago, then reads the unread rows' logs one at a
+// time, oldest first. A read that a GitHub rate limit stops, or that a limit Dispatch holds keeps
+// from being sent, gives its row back unread and ends the pass; Pass then returns the limit's end,
+// when the loop runs again. It returns the zero time once no row is left: only a new owed row, which
+// notifies cievents.JobLogOwedChannel, then needs another pass.
 func (r *Reader) Pass(ctx context.Context) time.Time {
-	if _, err := r.DB.Exec(ctx, `delete from ci_job_logs_owed where owed_at < now() - make_interval(secs => $1)`, Keep.Seconds()); err != nil {
+	if _, err := r.DB.Exec(ctx, `delete from ci_job_logs_owed where read_at is not null and owed_at < now() - make_interval(secs => $1)`,
+		Keep.Seconds()); err != nil {
 		r.log().Error("dispatch job logs: delete the rows past their keep", "error", err)
 	}
 	for ctx.Err() == nil {
-		batch, err := r.claim(ctx)
+		job, found, err := r.claim(ctx)
 		if err != nil {
-			r.log().Error("dispatch job logs: take the owed rows", "error", err)
+			r.log().Error("dispatch job logs: take an owed row", "error", err)
 			return time.Time{}
 		}
-		for _, job := range batch {
-			r.read(ctx, job)
+		if !found {
+			return time.Time{}
 		}
-		if len(batch) < claimBatch {
-			break
+		wait, limited := r.read(ctx, job)
+		if !limited {
+			continue
 		}
+		if _, err := r.DB.Exec(context.WithoutCancel(ctx), `update ci_job_logs_owed set read_at = null where job_id = $1`, job.jobID); err != nil {
+			r.log().Error("dispatch job logs: give back a row a rate limit kept unread", "job_id", job.jobID, "error", err)
+		}
+		return time.Now().Add(max(wait, LimitRetry))
 	}
 	return time.Time{}
 }
 
-func (r *Reader) claim(ctx context.Context) ([]owed, error) {
-	rows, err := r.DB.Query(ctx, `update ci_job_logs_owed set read_at = now()
-		where job_id in (select job_id from ci_job_logs_owed where read_at is null
-			order by owed_at, job_id limit $1 for update skip locked)
-		returning job_id, repo, run_id, run_attempt`, claimBatch)
-	if err != nil {
-		return nil, err
+func (r *Reader) claim(ctx context.Context) (owed, bool, error) {
+	var o owed
+	err := r.DB.QueryRow(ctx, `update ci_job_logs_owed set read_at = now()
+		where job_id = (select job_id from ci_job_logs_owed where read_at is null
+			order by owed_at, job_id limit 1 for update skip locked)
+		returning job_id, repo, run_id, run_attempt`).Scan(&o.jobID, &o.repo, &o.runID, &o.attempt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return owed{}, false, nil
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (owed, error) {
-		var o owed
-		err := row.Scan(&o.jobID, &o.repo, &o.runID, &o.attempt)
-		return o, err
-	})
+	return o, err == nil, err
 }
 
-func (r *Reader) read(ctx context.Context, job owed) {
-	fields := []any{"repo", job.repo, "job_id", job.jobID, "run_id", job.runID, "run_attempt", job.attempt}
+func (r *Reader) read(ctx context.Context, job owed) (time.Duration, bool) {
 	findings, result, err := r.scan(ctx, job)
+	if limited, ok := githubapp.AsRateLimit(err); ok {
+		return limited.Wait, true
+	}
+	fields := []any{"repo", job.repo, "job_id", job.jobID, "run_id", job.runID, "run_attempt", job.attempt}
 	for _, f := range findings {
 		r.log().Warn(RefusalMsg, append(fields, "class", f.Class, "credential", f.Credential, "lines", f.Lines)...)
 	}
@@ -140,6 +151,7 @@ func (r *Reader) read(ctx context.Context, job owed) {
 	if r.Reads != nil {
 		r.Reads.Inc([2]string{"result", result})
 	}
+	return 0, false
 }
 
 func (r *Reader) scan(ctx context.Context, job owed) ([]Finding, string, error) {

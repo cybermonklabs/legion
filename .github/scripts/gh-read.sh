@@ -137,6 +137,18 @@ GH_WAIT_MARGIN=30
 # may change directory after sourcing it by a relative path.
 _GH_READ_SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
 
+# _gh_read_mark <kind>: marks a refusal gh_wait_reset met, before it waits it out or gives up, for
+# Dispatch's job-log reader, which reads a passing job's log only where the job's last step,
+# github-rate-refusal, ran: the line the reader counts on stderr, and GITHUB_RATE_REFUSAL in the
+# job's environment, on which that step runs. A job its time limit cancels during the wait is read
+# where the step runs too. The token is the caller's, which this file does not know.
+_gh_read_mark() {
+  local class=primary
+  case $1 in secondary*) class=secondary ;; esac
+  printf 'github-rate-refusal class=%s credential=unknown\n' "$class" >&2
+  if [ -n "${GITHUB_ENV:-}" ]; then printf 'GITHUB_RATE_REFUSAL=1\n' >> "$GITHUB_ENV"; fi
+}
+
 # Every status is taken with `|| status=$?` and every test sits in an `if`, so a caller under
 # `set -e` (and inherit_errexit) reaches the decision below rather than leaving at the first
 # refused run.
@@ -152,6 +164,7 @@ gh_wait_reset() {
   _gh_read_note "$dir" || :
   kind=$(_gh_read_refusal "$status" "$dir")
   if [ -n "$kind" ]; then
+    _gh_read_mark "$kind"
     case $kind in
       budget)
         if ! reset=$(_gh_read_reset 2> "$dir/probe"); then

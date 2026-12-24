@@ -26,6 +26,8 @@ echo "case: a spent GraphQL budget is waited out within the job's limit, and ref
 # Here the budget is back 3 s after the refusal, inside a one-minute job.
 clean_pr
 echo "1 3" > "$work/graphql-rate-limited"
+export GITHUB_ENV="$work/github-env"
+rm -f "$GITHUB_ENV"
 run_pr_text_in_job 1
 check "a clean pull request whose first read meets a spent budget passes" "$(is "$status" 0)"
 check "says it waits for the reset, within the job's limit" \
@@ -34,6 +36,11 @@ check "reads the reset off the rate_limit route once" "$(is "$(grep -c '^api rat
 check "asks the same read again after the wait" \
   "$(is "$(grep -c '^graphql PrText {"full":true,' "$work/calls")" 2)"
 check "after the reset" "$(is "$([ "$seconds" -ge 3 ] && echo true || echo false)" true)"
+check "marks the refusal it waited out, for the job-log reader" \
+  "$(contains "$out" '^github-rate-refusal class=primary credential=unknown$')"
+check "and sets the flag the job's github-rate-refusal step runs on" \
+  "$(is "$(cat "$GITHUB_ENV" 2> /dev/null)" GITHUB_RATE_REFUSAL=1)"
+rm -f "$GITHUB_ENV"
 
 # GitHub's words for it are "API rate limit already exceeded"; neither the words nor the error's
 # type decide, since the rate_limit route does.
@@ -65,6 +72,14 @@ check "names the reset and the job's limit" \
 check "names the read it could not make, with gh's words" \
   "$(contains "$out" "^::error::GitHub's GraphQL API did not answer the PrText read of #7 (gh: API rate limit already exceeded for installation ID 1.)")"
 check "asks that read once" "$(is "$(grep -c '^graphql PrText ' "$work/calls")" 1)"
+check "marks the refusal it could not wait for" \
+  "$(contains "$out" '^github-rate-refusal class=primary credential=unknown$')"
+rm -f "$GITHUB_ENV"
+clean_pr
+run_pr_text_in_job 1
+check "a read GitHub answers leaves no refusal mark" \
+  "$(is "$(contains "$out" 'github-rate-refusal')|$([ -e "$GITHUB_ENV" ] && echo set || echo unset)" 'false|unset')"
+unset GITHUB_ENV
 
 echo "case: a comment list the script cannot read whole"
 clean_pr

@@ -4,18 +4,25 @@
 // mints, reaches no Dispatch reading of GitHub's headers: the job's log is the one place it is
 // written.
 //
-// The classes are the refusals a done check of GitHub's budgets counts: a primary refusal
-// ("API rate limit exceeded for ..."), a secondary one ("exceeded a secondary rate limit",
-// "triggered an abuse detection mechanism"), a GraphQL one (RATE_LIMITED, "API rate limit already
-// exceeded for ..."), and a refusal of git's or curl's HTTP transport ("returned error: 429").
-// A script that met a refusal and carried on writes a line of its own, "github-rate-refusal
-// class=<class> credential=<credential>", which counts as a refusal of that class, and runs the
-// step cievents.RefusalMarkStep, so its passing job is read too.
+// A line counts only in the shape a client prints GitHub's answer, after the time GitHub writes
+// before it and any "##[error]" or "##[warning]": it starts with "gh: ", "GraphQL: ",
+// "HttpError: ", "GitHub API: ", "error: ", "fatal: " or "warning: ". A test or a fixture that
+// names the same words in another shape counts nothing. The classes are those of the done check
+// of GitHub's budgets: primary ("API rate limit exceeded for ..."), secondary ("exceeded a
+// secondary rate limit", "triggered an abuse detection mechanism", "SecondaryRateLimit"), graphql
+// (a "GraphQL: " line naming the rate limit or RATE_LIMITED, or "API rate limit already exceeded
+// for ..."), and git_transport (git's own words for an HTTP 429 from github.com, as
+// githubrate.GitTransportRefusalIn reads them). A script that met a refusal and carried on writes
+// a whole line of its own, "github-rate-refusal class=<class> credential=<credential>", which
+// counts as a refusal of that class, and runs the step cievents.RefusalMarkStep, so its passing
+// job is read too.
 //
-// The header GitHub prints before a run step's output, a group that opens "##[group]Run ", holds
-// the step's script and ends with its "shell: " line and "##[endgroup]". Its lines are skipped: a
-// script that looks for these words names them without meeting a refusal. A group of a script's
-// own output that opens "##[group]Run " holds no "shell: " line, and its lines count.
+// Two kinds of section are skipped. The header GitHub prints before a run step's output, a group
+// that opens "##[group]Run ", holds the step's script and ends with its "shell: " line and
+// "##[endgroup]": a script that looks for these words names them without meeting a refusal. A
+// group of a script's own output that opens "##[group]Run " holds no "shell: " line, and its lines
+// count. Bazel's output of a failed test, from "==================== Test output for " to the
+// line of 80 "=" that ends it, holds what the test printed, fixtures among it.
 package joblogrefusals
 
 import (
@@ -23,16 +30,18 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"net/url"
 	"regexp"
 	"slices"
+	"strings"
 )
 
 // The classes of a refusal.
 const (
-	Primary   = "primary"
-	Secondary = "secondary"
-	GraphQL   = "graphql"
-	Git       = "git"
+	Primary      = "primary"
+	Secondary    = "secondary"
+	GraphQL      = "graphql"
+	GitTransport = "git_transport"
 )
 
 // UnknownCredential is the credential of a refusal whose line names none.
@@ -48,47 +57,81 @@ type Finding struct {
 }
 
 var (
-	markLine       = regexp.MustCompile(`github-rate-refusal class=(primary|secondary|graphql|git)(?: credential=(\S+))?`)
-	graphQLLimited = regexp.MustCompile(`\bRATE_LIMITED\b`)
-	credentialID   = regexp.MustCompile(`for (installation|user) ID (\d+)`)
+	markLine     = regexp.MustCompile(`^github-rate-refusal class=(primary|secondary|graphql|git_transport)(?: credential=(\S+))?$`)
+	credentialID = regexp.MustCompile(`for (installation|user) ID (\d+)`)
 
+	gitRefusalMessage = regexp.MustCompile(`The requested URL returned error: 429\b|RPC failed; HTTP 429\b|rate limited, waiting \d+ seconds before retry|rate limited by '[^']*', please try again`)
+	gitRefusedURL     = regexp.MustCompile(`(?:unable to access|rate limited by) '([^']*)'`)
+
+	answerPrefixes   = [][]byte{[]byte("gh: "), []byte("HttpError: "), []byte("GitHub API: ")}
+	gitPrefixes      = [][]byte{[]byte("error: "), []byte("fatal: "), []byte("warning: ")}
+	graphQLPrefix    = []byte("GraphQL: ")
+	annotations      = [][]byte{[]byte("##[error]"), []byte("##[warning]")}
 	secondaryPhrases = [][]byte{[]byte("exceeded a secondary rate limit"), []byte("triggered an abuse detection mechanism"), []byte("SecondaryRateLimit")}
 	graphQLPhrase    = []byte("API rate limit already exceeded for ")
 	primaryPhrase    = []byte("API rate limit exceeded for ")
-	gitPhrase        = []byte("returned error: 429")
+	graphQLWords     = [][]byte{[]byte("API rate limit"), []byte("RATE_LIMITED")}
 	bareInstallation = []byte("for installation.")
 
 	byteOrderMark = []byte("\uFEFF")
 	runGroup      = []byte("##[group]Run ")
 	endGroup      = []byte("##[endgroup]")
 	shellLine     = []byte("shell: ")
-	classOrder    = []string{Primary, Secondary, GraphQL, Git}
+	testOutput    = []byte("==================== Test output for ")
+	testOutputEnd = bytes.Repeat([]byte("="), 80)
+	classOrder    = []string{Primary, Secondary, GraphQL, GitTransport}
 	headerLines   = 20_000
 )
 
-// Classify answers the class of the refusal line holds, and the credential it names, or false where
-// it holds none.
+// Classify answers the class of the refusal a log line holds, and the credential it names, or
+// false where it holds none. The line may carry the time GitHub writes before each line of a log.
 func Classify(line []byte) (class, credential string, ok bool) {
-	if mark := markLine.FindSubmatch(line); mark != nil {
+	text := afterStamp(line)
+	if mark := markLine.FindSubmatch(text); mark != nil {
 		credential = UnknownCredential
 		if len(mark[2]) > 0 {
 			credential = string(mark[2])
 		}
 		return string(mark[1]), credential, true
 	}
+	for _, annotation := range annotations {
+		text = bytes.TrimPrefix(text, annotation)
+	}
+	has := func(phrases [][]byte) bool {
+		return slices.ContainsFunc(phrases, func(phrase []byte) bool { return bytes.Contains(text, phrase) })
+	}
+	starts := func(prefixes [][]byte) bool {
+		return slices.ContainsFunc(prefixes, func(prefix []byte) bool { return bytes.HasPrefix(text, prefix) })
+	}
 	switch {
-	case slices.ContainsFunc(secondaryPhrases, func(phrase []byte) bool { return bytes.Contains(line, phrase) }):
+	case bytes.HasPrefix(text, graphQLPrefix) && has(secondaryPhrases):
 		class = Secondary
-	case bytes.Contains(line, graphQLPhrase) || graphQLLimited.Match(line):
+	case bytes.HasPrefix(text, graphQLPrefix) && has(graphQLWords):
 		class = GraphQL
-	case bytes.Contains(line, primaryPhrase):
+	case starts(answerPrefixes) && has(secondaryPhrases):
+		class = Secondary
+	case starts(answerPrefixes) && bytes.Contains(text, graphQLPhrase):
+		class = GraphQL
+	case starts(answerPrefixes) && bytes.Contains(text, primaryPhrase):
 		class = Primary
-	case bytes.Contains(line, gitPhrase):
-		class = Git
+	case starts(gitPrefixes) && gitTransportRefusal(text):
+		class = GitTransport
 	default:
 		return "", "", false
 	}
-	return class, credentialOf(line), true
+	return class, credentialOf(text), true
+}
+
+func gitTransportRefusal(message []byte) bool {
+	if !gitRefusalMessage.Match(message) {
+		return false
+	}
+	named := gitRefusedURL.FindSubmatch(message)
+	if named == nil {
+		return true
+	}
+	parsed, err := url.Parse(string(named[1]))
+	return err == nil && strings.EqualFold(parsed.Hostname(), "github.com")
 }
 
 func credentialOf(line []byte) string {
@@ -112,10 +155,7 @@ func afterStamp(line []byte) []byte {
 	return line
 }
 
-const (
-	scanBuffer    = 64 << 10
-	phraseOverlap = 256
-)
+const scanBuffer = 64 << 10
 
 type hit struct{ class, credential string }
 
@@ -134,14 +174,13 @@ func (t tally) add(h hit) {
 }
 
 // Scan reads log to its end and answers its findings, one a class, in the order of Primary,
-// Secondary, GraphQL and Git. It answers the findings of what it read with any error of the read.
+// Secondary, GraphQL and GitTransport. A line longer than 64 KiB is judged by its first 64 KiB. It
+// answers the findings of what it read with any error of the read.
 func Scan(log io.Reader) ([]Finding, error) {
 	found := tally{}
 	var header []hit
-	inHeader, headerShell, headerRead := false, false, 0
+	inHeader, headerShell, headerRead, inTestOutput := false, false, 0, false
 	read := bufio.NewReaderSize(log, scanBuffer)
-	var carried, lineStart []byte
-	var line hit
 	var err error
 	for {
 		var part []byte
@@ -150,36 +189,34 @@ func Scan(log io.Reader) ([]Finding, error) {
 		if err != nil {
 			break
 		}
-		continued := carried != nil
-		if continued {
-			part = append(carried, part...)
-		} else {
-			lineStart = append(lineStart[:0], part[:min(len(part), 64)]...)
-			text := afterStamp(lineStart)
-			switch {
-			case bytes.HasPrefix(text, runGroup):
+		text := afterStamp(part)
+		var line hit
+		switch {
+		case inTestOutput:
+			inTestOutput = !bytes.Equal(bytes.TrimRight(text, " \t"), testOutputEnd)
+		case bytes.HasPrefix(text, testOutput):
+			inTestOutput = true
+		default:
+			if bytes.HasPrefix(text, runGroup) {
 				inHeader, headerShell, headerRead, header = true, false, 0, header[:0]
-			case inHeader && bytes.HasPrefix(text, shellLine):
+			} else if inHeader && bytes.HasPrefix(text, shellLine) {
 				headerShell = true
 			}
-		}
-		if line.class == "" {
 			if class, credential, ok := Classify(part); ok {
 				line = hit{class, credential}
 			}
 		}
-		if more {
-			carried = append(make([]byte, 0, phraseOverlap), part[max(0, len(part)-phraseOverlap):]...)
-			continue
+		ended := inHeader && bytes.HasPrefix(text, endGroup)
+		for more && err == nil {
+			_, more, err = read.ReadLine()
 		}
-		carried = nil
-		ended := inHeader && bytes.HasPrefix(afterStamp(lineStart), endGroup)
-		if inHeader && line.class != "" {
+		switch {
+		case line.class == "":
+		case inHeader:
 			header = append(header, line)
-		} else if line.class != "" {
+		default:
 			found.add(line)
 		}
-		line = hit{}
 		if inHeader {
 			headerRead++
 		}
@@ -190,6 +227,9 @@ func Scan(log io.Reader) ([]Finding, error) {
 				}
 			}
 			inHeader, header = false, header[:0]
+		}
+		if err != nil {
+			break
 		}
 	}
 	if inHeader && !headerShell {

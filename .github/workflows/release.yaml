@@ -1089,6 +1089,9 @@ jobs:
         run: |
           echo "::error::claude_envoy_names' Codex scan did not pass, so codex-envoy was not published"
           exit 1
+      - name: github-rate-refusal
+        if: ${{ always() && env.GITHUB_RATE_REFUSAL != '' }}
+        run: echo 'A step of this job met a GitHub rate refusal and carried on; the line github-rate-refusal above names it.'
 
   worker_image:
     needs: [legion_build, tree_tested]
@@ -1212,6 +1215,9 @@ jobs:
           # shellcheck disable=SC2016 # literal Markdown backticks, no expansion wanted
           printf '`%s`\n' "$REF" |
             "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release-section "${after[@]}" "$RELEASE_TAG" '## Worker image' -
+      - name: github-rate-refusal
+        if: ${{ always() && env.GITHUB_RATE_REFUSAL != '' }}
+        run: echo 'A step of this job met a GitHub rate refusal and carried on; the line github-rate-refusal above names it.'
 
   finished:
     name: Release graph finished

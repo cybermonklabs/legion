@@ -243,6 +243,9 @@ jobs:
             echo
             echo "Pin \`runtime.kubernetes.image\` to the digest reference above; the daemon refuses a tag."
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: github-rate-refusal
+        if: ${{ always() && env.GITHUB_RATE_REFUSAL != '' }}
+        run: echo 'A step of this job met a GitHub rate refusal and carried on; the line github-rate-refusal above names it.'
 
   attest:
     needs: build

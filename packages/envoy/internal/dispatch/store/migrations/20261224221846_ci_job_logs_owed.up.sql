@@ -6,10 +6,11 @@
 --
 -- One row a job, keyed by its id, so a second delivery of the same completion owes nothing more.
 -- read_at is set in the transaction that takes the row, before the log is asked for, so a read cut
--- short by a stop is not asked again: a job's log is read at most once. The reader deletes rows a
--- week after they were owed (joblogrefusals.Reader).
+-- short by a stop is not asked again: a job's log is read at most once. A rate limit that kept the
+-- read from being sent gives the row back unread. The reader deletes read rows a week after they
+-- were owed (joblogrefusals.Reader).
 --
--- It creates one table and its index and takes no existing table's lock.
+-- It creates one table and its two indexes and takes no existing table's lock.
 create table ci_job_logs_owed (
   job_id bigint primary key,
   repo text not null,
@@ -19,6 +20,6 @@ create table ci_job_logs_owed (
   read_at timestamptz
 );
 -- The reader's claim reads the unread rows oldest first (joblogrefusals.Reader.claim), and its
--- delete of the rows past their keep reads every row by owed_at.
+-- delete of the read rows past their keep reads the rows by owed_at.
 create index ci_job_logs_owed_unread on ci_job_logs_owed (owed_at, job_id) where read_at is null;
 create index ci_job_logs_owed_owed_at on ci_job_logs_owed (owed_at);
