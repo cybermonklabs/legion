@@ -34,7 +34,6 @@
             "configured": null
           },
           "active": [],
-          "reservations": [],
           "waiting": [
             "LEGION-2"
           ],
@@ -416,7 +415,6 @@
           "active": [
             "LEGION-1"
           ],
-          "reservations": [],
           "waiting": [
             "LEGION-2"
           ],
@@ -829,7 +827,6 @@
           "active": [
             "LEGION-1"
           ],
-          "reservations": [],
           "waiting": [
             "LEGION-2"
           ],
@@ -1259,7 +1256,6 @@
           "active": [
             "LEGION-1"
           ],
-          "reservations": [],
           "waiting": [
             "LEGION-2"
           ],
@@ -1691,7 +1687,6 @@
           "active": [
             "LEGION-1"
           ],
-          "reservations": [],
           "waiting": [
             "LEGION-2"
           ],
@@ -2125,7 +2120,6 @@
           "active": [
             "LEGION-1"
           ],
-          "reservations": [],
           "waiting": [
             "LEGION-2"
           ],
@@ -2563,7 +2557,6 @@
           "active": [
             "LEGION-1"
           ],
-          "reservations": [],
           "waiting": [
             "LEGION-1",
             "LEGION-2"
@@ -3017,7 +3010,6 @@
           "active": [
             "LEGION-1"
           ],
-          "reservations": [],
           "waiting": [
             "LEGION-1",
             "LEGION-2"
@@ -3471,7 +3463,6 @@
           "active": [
             "LEGION-1"
           ],
-          "reservations": [],
           "waiting": [
             "LEGION-1",
             "LEGION-2"
@@ -3915,7 +3906,6 @@
           "active": [
             "LEGION-1"
           ],
-          "reservations": [],
           "waiting": [
             "LEGION-1",
             "LEGION-2"
@@ -4383,7 +4373,6 @@
           "active": [
             "LEGION-1"
           ],
-          "reservations": [],
           "waiting": [
             "LEGION-1",
             "LEGION-2"
@@ -4852,7 +4841,6 @@
           "active": [
             "LEGION-1"
           ],
-          "reservations": [],
           "waiting": [
             "LEGION-1",
             "LEGION-2"
@@ -5328,7 +5316,6 @@
           "active": [
             "LEGION-1"
           ],
-          "reservations": [],
           "waiting": [
             "LEGION-1",
             "LEGION-2"
