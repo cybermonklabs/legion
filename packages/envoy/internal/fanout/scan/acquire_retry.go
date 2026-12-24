@@ -2,7 +2,6 @@ package scan
 
 import "time"
 
-// The waits of an arm's retried acquisitions (AcquisitionRetries).
 const (
 	// AcquisitionFastPhase is how long a streak of failed acquisitions of a slot stays in its fast
 	// phase, from the streak's first failure: the wait after its n-th failure is 2^(n-1) seconds, at
