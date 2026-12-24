@@ -8,10 +8,11 @@ import (
 )
 
 // The TestTheQueryFiles tests run each query file of packages/envoy/docs/queries but
-// native_day_flags.sql, which reads no entries and which TestTheFanOutNumbers runs, over hand-made
-// entries and reads, one case for each of its counting and window rules. Each case's controls run a
-// copy of the file with one rule taken out or changed, and each copy must answer other than the case
-// wants. The files are split between five tests so that each Bazel part of them stays short.
+// native_day_flags.sql, which reads no entries and which the TestTheFanOutNumbers tests run, over
+// hand-made entries and reads, one case for each of its counting and window rules. Each case's
+// controls run a copy of the file with one rule taken out or changed, and each copy must answer
+// other than the case wants. The files are split between five tests so that each Bazel part of
+// them stays short.
 func TestTheQueryFilesOfDelivery(t *testing.T) {
 	runQueryFiles(t, []queryFile{
 		{"stored_messages.sql", storedMessagesCases},

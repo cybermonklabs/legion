@@ -11,13 +11,6 @@ import (
 
 const nativeStream = "KV_envoy_context_records"
 
-func fanOutNativeDay(t *testing.T) {
-	t.Run("live account reads", fanOutNativeLive)
-	t.Run("recorded answer classes", fanOutNativeAnswers)
-	t.Run("seven candidate days", fanOutNativeBoundaries)
-	t.Run("terminal and gap rules", fanOutNativeTiming)
-}
-
 func nativeTime(s string) time.Time {
 	t, err := time.Parse(time.RFC3339Nano, s)
 	if err != nil {

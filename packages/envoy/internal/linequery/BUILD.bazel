@@ -2,8 +2,14 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # keep
 _QUERY_FILE_PARTS = {
+    "linequery_fanout_absent_population_test": ["TestTheFanOutNumbersOfAbsentPopulation"],
+    "linequery_fanout_histogram_and_notices_test": ["TestTheFanOutNumbersOfHistogramAndNotices"],
     "linequery_jetstream_api_errors_test": ["TestTheQueryFilesOfJetStreamAPIErrors"],
     "linequery_lines_test": ["TestTheQueryFilesOfLines"],
+    "linequery_native_day_answer_classes_test": ["TestTheFanOutNumbersOfNativeDayRecordedAnswerClasses"],
+    "linequery_native_day_candidate_days_test": ["TestTheFanOutNumbersOfNativeDaySevenCandidateDays"],
+    "linequery_native_day_live_reads_test": ["TestTheFanOutNumbersOfNativeDayLiveAccountReads"],
+    "linequery_native_day_terminal_and_gaps_test": ["TestTheFanOutNumbersOfNativeDayTerminalAndGapRules"],
     "linequery_roles_test": ["TestTheQueryFilesOfRoles"],
     "linequery_sessions_test": ["TestTheQueryFilesOfSessions"],
 }

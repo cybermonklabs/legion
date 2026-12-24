@@ -1587,14 +1587,14 @@ No system-account, census or Kubernetes access is used.
 `native_day_flags.sql` flags a candidate UTC day for an accepted context head in its 72-hour lookback or day, a missing or unread terminal observation, or a gap of at least 72 hours between accepted observations.
 The terminal observation starts at or after the day's end and completes within 60 seconds afterward; each gap runs from the earlier request's start to the later completion.
 The measurement runs both files unchanged and exports the `day` and boolean `native` rows to the existing `-day-flags` input.
-`TestTheFanOutNumbers/native_day` writes its own NATS configuration from the Readers row's account structure and proves the request, response classes and day flags, not the deployed account graph.
+`TestTheFanOutNumbersOfNativeDayLiveAccountReads` writes its own NATS configuration from the Readers row's account structure and proves the request, response classes and day flags, not the deployed account graph.
 
 ### The tools that check the lines
 
 `internal/linequery` runs a query file as the measurement does: it writes a test's kept lines as Cloud Logging entries in the form of an entry read from the store (`internal/linequery/testdata/copied-entry.json`, every value a placeholder), writes the reads in `schemas.md`'s schema, and runs the file with DuckDB.
 The tests pin the DuckDB command-line release, 2.0.1, by version and sha256 for each CI platform in `.github/ci-tools.yaml`, as a declared Bazel input (`//bazel/tools:duckdb`, which `DUCKDB` names), since Bazel's sandbox denies the network; a test without it fails and never skips, and the measurement fetches the same version with the same checksum.
 The `TestTheQueryFiles` tests (`internal/linequery`) hold the counting and window rules of each file but `native_day_flags.sql` over hand-made entries and reads, and each program's live test runs the files that read its lines over the lines it kept.
-`TestTheFanOutNumbers` runs the histogram, sender notices and absent-population queries against a measured day and its history, with copies that change each counting rule, and is the one test of `native_day_flags.sql`, over recorded answer classes and live head reads.
+The `TestTheFanOutNumbers` tests run the histogram, sender notices and absent-population queries against a measured day and its history, with copies that change each counting rule, and are the only tests of `native_day_flags.sql`, over recorded answer classes and live head reads.
 
 `census -jsapi` (`internal/measurebounds/census`) checks that each site that handles a JetStream API answer writes its line.
 It type-checks the non-test files of every package the listener, Dispatch, the intake receiver and the daemon build, and takes as a site each call, outside a request helper's or a wrapper's own body, of a JetStream method of nats.go that sends a `$JS.API.` request (publishes, pulls and a subscription's `Unsubscribe` left out, but a key-value watcher's `Stop` in, since it deletes the consumer nats.go made for the watch), of a bus request helper or wrapper method, of one of the module's own interface methods whose implementation makes such a request, or of a request handed a `$JS.API.` subject.
