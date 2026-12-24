@@ -92,10 +92,14 @@ func resendUnderFrame(t *testing.T, rig *relayRig, session *sessionStandIn, unde
 		token = frameToken
 	}
 	held := rig.relays.frames[token]
+	reason := bus.RelayGapRetention
+	if gap {
+		reason = bus.RelayGapRepositoryWithheld
+	}
 	var run *relayRun
-	var streamID, reply string
 	if held != nil {
-		run, streamID, reply = held.run, held.streamID, held.reply
+		run = held.run
+		held.gap, held.gapReason = gap, reason
 	}
 	rig.relays.framesMu.Unlock()
 	if held == nil {
@@ -106,11 +110,7 @@ func resendUnderFrame(t *testing.T, rig *relayRig, session *sessionStandIn, unde
 		t.Fatalf("read the stored message at %d: %v", seq, err)
 	}
 	msg := bus.SessionMessage{Subject: stored.Subject, Header: stored.Header, Data: stored.Data, StreamSeq: stored.Sequence, StoredAt: stored.Time, Delivered: 1}
-	reason := bus.RelayGapRetention
-	if gap {
-		reason = bus.RelayGapRepositoryWithheld
-	}
-	if _, err := rig.relays.sendFrame(ctx, run, msg, &relayFrame{streamID: streamID, gap: gap, gapReason: reason, reply: reply}); err != nil {
+	if _, err := rig.relays.sendFrame(ctx, run, msg, held); err != nil {
 		t.Fatalf("send the message again under the frame's token, gap mark %t: %v", gap, err)
 	}
 	return session.receive(t, 1)[0]
