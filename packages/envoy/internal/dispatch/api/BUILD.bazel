@@ -26,6 +26,7 @@ go_library(
         "//packages/envoy/going",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/going/chips",
+        "//packages/envoy/hopheader",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/oauthwire",
@@ -44,11 +45,13 @@ go_library(
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/blockwire",
         "//packages/envoy/internal/dispatch/boardrank",
         "//packages/envoy/internal/dispatch/bytelru",
         "//packages/envoy/internal/dispatch/checkapply",
+        "//packages/envoy/internal/dispatch/cichecks",
+        "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/cipher",
-        "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/decisionread",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/delivery/measures",
@@ -88,11 +91,13 @@ go_library(
         "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
+        "//packages/envoy/internal/dispatch/podview",
         "//packages/envoy/internal/dispatch/prioritystore",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
+        "//packages/envoy/internal/dispatch/safedeletehooks",
         "//packages/envoy/internal/dispatch/searchorigin",
         "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/specform",
@@ -109,6 +114,7 @@ go_library(
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/dispatch/toolspec",
         "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/dispatch/webcaps",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/legionclaim",
@@ -194,10 +200,10 @@ go_test(
         "//packages/contracts:fixtures/agent-interrupt-no-answer.json",  # keep
         "//packages/contracts:fixtures/agent-stream-stop.json",  # keep
         "//packages/contracts:fixtures/approval-readers/events.json",  # keep
-        "//packages/contracts:fixtures/approval-readers/v1-artifact-trees.json",  # keep
         "//packages/contracts:fixtures/approval-readers/v1-artifact.json",  # keep
-        "//packages/contracts:fixtures/approval-readers/v1-reviews-trees.json",  # keep
+        "//packages/contracts:fixtures/approval-readers/v1-artifact-trees.json",  # keep
         "//packages/contracts:fixtures/approval-readers/v1-reviews.json",  # keep
+        "//packages/contracts:fixtures/approval-readers/v1-reviews-trees.json",  # keep
         "//packages/contracts:fixtures/approval-readers/v2-artifact.json",  # keep
         "//packages/contracts:fixtures/approval-readers/v2-reviews.json",  # keep
         "//packages/contracts:fixtures/approval-readers/write-answers.json",  # keep
@@ -215,7 +221,6 @@ go_test(
         "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
-        # key_cases_test.go reads the shared key cases.
         "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",  # keep
     ],
@@ -245,11 +250,14 @@ go_test(
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
         "//packages/envoy/checknames",
+        "//packages/envoy/cievidence",
+        "//packages/envoy/cipheraddr",
         "//packages/envoy/commitid",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/going/goingtest",
+        "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cipher/api",
@@ -258,12 +266,15 @@ go_test(
         "//packages/envoy/internal/cipher/dispatchread",
         "//packages/envoy/internal/cipher/enroll",
         "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/kubernetes",
+        "//packages/envoy/internal/cipher/judge",
         "//packages/envoy/internal/cipher/machine",
         "//packages/envoy/internal/cipher/oauth",
         "//packages/envoy/internal/cipher/oauthstore",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/policy/policytest",
+        "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/projectrepos",
         "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipher/record",
@@ -273,6 +284,7 @@ go_test(
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/cipher/wire",
+        "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/cistore",
@@ -292,8 +304,11 @@ go_test(
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/benchtime",
+        "//packages/envoy/internal/dispatch/blockwire",
         "//packages/envoy/internal/dispatch/checkapply",
-        "//packages/envoy/internal/dispatch/cireconcile",
+        "//packages/envoy/internal/dispatch/cichecks",
+        "//packages/envoy/internal/dispatch/cievents",
+        "//packages/envoy/internal/dispatch/cievents/cieventstest",
         "//packages/envoy/internal/dispatch/decisionread",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/delivery/deliveryseed",
@@ -352,6 +367,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
+        "//packages/envoy/internal/dispatch/podview",
         "//packages/envoy/internal/dispatch/prioritystore",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/readiness",
@@ -359,12 +375,14 @@ go_test(
         "//packages/envoy/internal/dispatch/refs/refstest",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/routes",
+        "//packages/envoy/internal/dispatch/safedeletehooks",
         "//packages/envoy/internal/dispatch/searchorigin",
         "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/specform",
         "//packages/envoy/internal/dispatch/specgraph",
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/accessrule",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/searchtest",
@@ -380,6 +398,7 @@ go_test(
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
         "//packages/envoy/internal/dispatch/toolspec",
         "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/dispatch/webcaps",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/dispatch/xidwindowtest",
         "//packages/envoy/internal/explaintest",
@@ -404,6 +423,7 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/webhook",
         "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/poolguard",

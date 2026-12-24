@@ -89,6 +89,11 @@ func (e *edgeRefusal) write(w http.ResponseWriter) {
 	writeJSON(w, e.status, e.body)
 }
 
+func (e *edgeRefusal) writeRegistration(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, cause registrationRefusal) {
+	refusals.count(r, cause)
+	e.write(w)
+}
+
 type edgeHoldKey struct{}
 
 type edgeHold struct {
@@ -327,13 +332,13 @@ func (h *edgeTopicHold) releasedRoleWarning(role string) string {
 
 const edgeReleaseFailedPrefix = "envoy: a role claim of a project the session's token does not list could not be released and stands, so the session is not registered here"
 
-func writeEdgeReleaseRefusal(ctx context.Context, w http.ResponseWriter, err error) {
+func writeEdgeReleaseRefusal(ctx context.Context, w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, err error) {
 	if !storeAnswered(ctx, err) {
-		writeBusUnavailable(w, err)
+		refusals.writeBusUnavailable(w, r, refusedEdgeBusUnavailable, err)
 		return
 	}
 	w.Header().Set("Retry-After", "1")
-	writeJSONError(w, http.StatusServiceUnavailable, fmt.Sprintf("%s: %s", edgeReleaseFailedPrefix, err))
+	refusals.writeError(w, r, refusedEdgeReleaseFailed, http.StatusServiceUnavailable, fmt.Sprintf("%s: %s", edgeReleaseFailedPrefix, err))
 }
 
 func requestRoleRule(projects []string, edge bool, private *privateHold) store.RoleRule {
@@ -534,7 +539,7 @@ func (h *edgeTopicHold) holdPlan(ctx context.Context, plan store.InterestPlan) (
 	return plan, refused, nil
 }
 
-func (h *edgeTopicHold) answerRepositoryOutage(ctx context.Context, w http.ResponseWriter, registry *store.Registry, sessions *session.SessionRegistry, machineID string, err error) {
+func (h *edgeTopicHold) answerRepositoryOutage(ctx context.Context, w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, registry *store.Registry, sessions *session.SessionRegistry, machineID string, err error) {
 	if h.private != nil {
 		h.logger.Warn("listener could not read which projects are private, which the registration needs; the registration is refused 503",
 			slog.String("session_id", h.sessionID), slog.Any("projects", h.projects), slog.String("error", err.Error()))
@@ -545,7 +550,7 @@ func (h *edgeTopicHold) answerRepositoryOutage(ctx context.Context, w http.Respo
 	registry.RecordRenewalFailures(h.sessionID, err)
 	h.renewThroughOutage(ctx, sessions, machineID)
 	if h.private != nil {
-		privateProjectsUnknownRefusal().write(w)
+		privateProjectsUnknownRefusal().writeRegistration(w, r, refusals, refusedPrivateProjectsUnknown)
 		return
 	}
 	refusal := refuseEdge(http.StatusServiceUnavailable, edgeRepositoriesUnknown,
@@ -553,7 +558,7 @@ func (h *edgeTopicHold) answerRepositoryOutage(ctx context.Context, w http.Respo
 	if wait, named := serverwait.WaitIn(err); named {
 		refusal.retryAfter = ratelimit.RetryAfterSeconds(wait)
 	}
-	refusal.write(w)
+	refusal.writeRegistration(w, r, refusals, refusedRepositoriesUnknown)
 }
 
 func holdOutage(err error) bool {

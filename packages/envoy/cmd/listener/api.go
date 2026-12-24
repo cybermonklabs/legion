@@ -810,13 +810,45 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusConflict, outcomeSessionStopped, "the session is stopped")
 			return
 		}
+		var original bus.StoredAck
+		var epoch, streamID string
+		send := request.DirectSend
+		if send != nil && item.Source == "dispatch" && item.Role == "" && !request.ConnectedOnly &&
+			body.IdempotencyKey != "" && hasEntry && sessionIsLive(recipientState) &&
+			target.Delivery == session.DeliveryConsumer && len(target.Capabilities) != 0 &&
+			bus.FirstHandlingEpoch(target.Epoch) && bus.FirstHandlingKey(send.MessageID) && send.Attempt > 0 {
+			enrollCtx, cancel := context.WithTimeout(ctx, directSendProofWriteBudget)
+			current, found, readErr := d.sessions.StoredByWriter(enrollCtx, targetSession)
+			if readErr == nil && found && current.Epoch == target.Epoch &&
+				current.Delivery == session.DeliveryConsumer && len(current.Capabilities) != 0 {
+				if id, err := d.client.StreamID(enrollCtx); err == nil {
+					epoch, streamID = current.Epoch, id
+				}
+			}
+			cancel()
+		}
 		publish := func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
+			if epoch != "" {
+				var err error
+				original, err = d.client.PublishEnrolledDirectSend(ctx, item, *send, epoch)
+				return original, err
+			}
 			if body.IdempotencyKey != "" {
 				return d.client.PublishAckByKeyWithinKeptFor(ctx, item, keep)
 			}
 			return d.client.PublishAckWithinKeptFor(ctx, item, keep)
 		}
 		duplicate, err := publishHeld(ctx, d.client, publish, record, sender, &item)
+		if err == nil && !original.Duplicate && original.Sequence != 0 {
+			originCtx, cancel := context.WithTimeout(ctx, directSendProofWriteBudget)
+			err := d.client.RecordDirectSendOrigin(originCtx,
+				bus.DirectSendAttempt{Session: targetSession, Message: send.MessageID, Attempt: send.Attempt},
+				bus.DirectSendPublication{StreamID: streamID, Sequence: original.Sequence, EventID: item.EventID, Epoch: epoch})
+			cancel()
+			if err != nil {
+				logger.Warn("listener could not record a direct Send's origin", slog.String("session_id", targetSession), slog.String("event_id", item.EventID))
+			}
+		}
 		if err != nil {
 			wake()
 			record.refuseBusUnavailable(w, err)
@@ -1060,6 +1092,11 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuseWith(w, refusal.status, outcomeNotInProject, refusal.body)
 			return
 		}
+		if lane := bus.ListenerOwnLaneOf(request.Topic); lane != "" {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
+				"cannot publish to "+lane+" topics; that lane is the listener's own", "topic")
+			return
+		}
 		if !strings.HasPrefix(request.Topic, bus.NotificationTopicPrefix) {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "topic must begin with "+bus.NotificationTopicPrefix, "topic")
 			return
@@ -1086,11 +1123,6 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 					"cannot publish to "+form+"; the listener alone reports a Legion daemon's message", "topic")
 				return
 			}
-		}
-		if lane := bus.ListenerOwnLaneOf(request.Topic); lane != "" {
-			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
-				"cannot publish to "+lane+" topics; that lane is the listener's own, holding the copies it keeps for a role's next holder with the cursors of its drains, or its record of where a deleted session consumer stopped, and the listener alone writes it", "topic")
-			return
 		}
 		message, field, bodyExpectsReply := validateMessageBody(request.MessageBody)
 		if message != "" {
@@ -1911,15 +1943,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-		var body struct {
-			SessionID         string          `json:"session_id"`
-			Role              string          `json:"role"`
-			Soft              bool            `json:"soft"`
-			PreviousSessionID string          `json:"previous_session_id"`
-			IfClaimRevision   *uint64         `json:"if_claim_revision"`
-			IfHolderSessionID json.RawMessage `json:"if_holder_session_id"`
-			ClientInstanceID  string          `json:"client_instance_id"`
-		}
+		var body listenerwire.RoleSetRequest
 		if !decodeAPIBody(w, r, &body) {
 			return
 		}
@@ -2677,17 +2701,24 @@ func (e *sessionEntryWriteError) Unwrap() error { return e.cause }
 // only the pass that creates the consumer is told its start fell below the stream's first sequence
 // or was clamped from past its end (bus.SessionConsumers.Ensure). A later pass finds the consumer
 // already made and reports neither. A resume point naming another stream, or one of this stream
-// past its end, is answered a gap on every pass, whether it creates the consumer or finds it
+// past its end, is answered a gap on every pass, whether it creates the consumer or finds it, and
+// so is a resume point below the stream's first sequence the session has not been told of
 // (sessionDelivery.consumerFor).
 // The flag starts false, is read out of each pass's answer and never back out of it, and the loop
 // sets it on the answer of the pass that answers, which is the answer this registration returns.
 // The loop keeps it within this registration's passes alone: the session's next registration
-// finds the consumer there and is told no gap unless its resume point names another stream or is
-// past the stream's end. A heartbeat this listener answers on its unchanged path reads no stream
+// finds the consumer there and is told no gap unless its resume point names another stream, is
+// past the stream's end, or has a next sequence below the first sequence and is not yet told. That
+// point is told once: the answering pass's entry write records the point it told
+// (session.SessionEntry.ToldResumeGap), and a registration with that point again is told none. A
+// heartbeat this listener answers on its unchanged path reads no stream
 // (listenerDeps.registerUnchanged): one whose resume point names a stream other than the kept
-// answer's takes this full path and is told the gap, and one whose point is past the end of the
-// kept answer's stream is told gap false, since only a read of the stream can judge that point
-// and the unchanged path exists to make no such read (listenerwire.DeliveryAnswer.Gap).
+// answer's takes this full path and is told the gap; one whose point's next sequence is below the
+// stream's first sequence this listener holds, which the presence observer's read every
+// presenceInterval keeps apart from registrations, and not yet told is told it there, once
+// (sessionDelivery.heldResumeGap); and one whose point is past the end of the kept answer's stream
+// is told gap false, since only a read of the stream can judge that point and the unchanged path
+// exists to make no such read (listenerwire.DeliveryAnswer.Gap).
 //
 // A registration this listener can give no consumer is refused, which the caller answers by
 // name: a session is delivered to through its own consumer alone, so such a registration must
@@ -2717,6 +2748,12 @@ func (e *sessionEntryWriteError) Unwrap() error { return e.cause }
 // every exit, an exit added later included. A registration refused before any consumer call was
 // sent has set no filter and settles nothing (deliveryRefusal.filtered).
 //
+// notice is the registration's part in its session's gap mark: each pass that computes an answer
+// gap sets the mark before its entry write (registerPass), and the caller settles it with the
+// answer (subscribeHandler, answerRegistration). move is its part in the session's machine mark,
+// which the pass that writes the entry sets before that write where the previous entry named
+// another machine id (registerPass), and the caller settles it with the answer as it does notice.
+//
 // ctx bounds the store work and the consumer calls alike (sendRequestBudget, from when the route
 // took the request). projects is what the session's entry records of the token that made the
 // registration (registeringProjects). hold is the edge's hold of the registration's topics, nil
@@ -2739,6 +2776,8 @@ func (d *listenerDeps) registerSession(
 	machineID string,
 	body listenerwire.SubscribeRequest, planned, projects []string, brokerToken bool,
 	hold *edgeTopicHold,
+	notice *registrationGap,
+	move *registrationMove,
 	logger *logging.Logger,
 ) (registeredSession, *deliveryRefusal, error) {
 	gap := false
@@ -2797,7 +2836,7 @@ func (d *listenerDeps) registerSession(
 		}
 		var leftOut []filterLeftOut
 		plan, leftOut = planWithoutLeftOut(body.SessionID, plan)
-		registered, answeredPass, refusal, err := d.registerPass(ctx, budgetEnds, machineID, body, plan, projects, brokerToken)
+		registered, answeredPass, refusal, err := d.registerPass(ctx, budgetEnds, machineID, body, plan, projects, brokerToken, notice, move)
 		registered.dropped = dropped
 		if refusal != nil {
 			filtered = filtered || refusal.filtered
@@ -2868,11 +2907,20 @@ func (d *listenerDeps) registerPass(
 	budgetEnds time.Time,
 	machineID string,
 	body listenerwire.SubscribeRequest, plan store.InterestPlan, projects []string, brokerToken bool,
+	notice *registrationGap,
+	move *registrationMove,
 ) (registeredSession, bool, *deliveryRefusal, error) {
-	outcome, refusal, unlock := d.consumers.register(ctx, d, body, plan.Topics, plan.WasStopped)
+	var told *session.ToldResumePoint
+	if previous, err := d.sessions.Get(body.SessionID); err == nil && !notice.recordedHere(previous.ToldResumeGap) {
+		told = previous.ToldResumeGap
+	}
+	outcome, refusal, unlock := d.consumers.register(ctx, d, body, plan.Topics, plan.WasStopped, told)
 	defer func() { unlock() }()
 	if refusal != nil {
 		return registeredSession{}, false, refusal, nil
+	}
+	if outcome.answer != nil && *outcome.answer.Gap {
+		notice.found()
 	}
 	registered := registeredSession{plan: plan, delivery: outcome}
 	locked := bus.WithLockHeld(ctx)
@@ -2894,13 +2942,27 @@ func (d *listenerDeps) registerPass(
 	if outcome.relayed() {
 		previous, err := d.sessions.Get(body.SessionID)
 		registered.epochChanged = err != nil || previous.Delivery != session.DeliveryConsumer || previous.Epoch != outcome.epoch
+		if err == nil && previous.Delivery == session.DeliveryConsumer && previous.MachineID != machineID {
+			move.marked()
+		}
 	}
+	observeRegistrationBeforeEntryWrite(ctx, body.SessionID)
 	entry := sessionEntryFromSubscribe(body, machineID, outcome, projects, brokerToken, session.SessionEntry{})
 	entry.AdmissionToken = id.New()
-	written, registeredAt, err := d.sessions.PutWithin(locked, body.SessionID, entry, sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "sessions"))
+	sent := sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "sessions")
+	var written uint64
+	var registeredAt int64
+	if restore, recorded, ok := notice.toldToRestore(outcome.toldResume); ok {
+		entry.ToldResumeGap = restore
+		written, registeredAt, err = d.sessions.PutSettingTold(locked, body.SessionID, entry, recorded, sent)
+	} else {
+		written, registeredAt, err = d.sessions.PutWithin(locked, body.SessionID, entry, sent)
+	}
 	if err != nil {
 		return registeredSession{}, false, nil, &sessionEntryWriteError{cause: err}
 	}
+	notice.recorded(outcome.toldResume, written)
+	move.recorded()
 	registered.entryRevision, registered.registeredAt = written, registeredAt
 	if stored, revision, found := d.sessions.CachedWithRevision(body.SessionID); found && revision == written {
 		registered.entry = stored
@@ -2956,7 +3018,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		warnings = append(warnings, d.registry.LegacyTopicWarnings(body.SessionID, stored)...)
 		warnings = append(warnings, delivery.warnings...)
 		if delivery.relayed() && !delivery.creating {
-			d.consumers.relay.registered(body.SessionID, registered.epochChanged, delivery.heard)
+			d.consumers.relay.registered(body.SessionID, registered.epochChanged, delivery.heard, delivery.floor)
 		}
 		renewal, err := d.registry.RenewRoleClaims(ctx, body.SessionID, strings.TrimSpace(body.ClientInstanceID), registered.row, registered.registeredAt, hold.roleRule(), stated)
 		level := registrationLogLevel(registered.unchanged)
@@ -3021,12 +3083,13 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		return listenerwire.SubscribeResponse{Interest: item.Wire(), Warnings: warnings, Delivery: delivery.answer, RoleRefusals: roleEffectRefusals(renewal.SupersededRoles(), statedNames), SubagentDirect: true}, uncaptured, renewal
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
+		refusals := d.registrationRefusals
 		if r.Method != http.MethodPost {
-			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+			refusals.writeError(w, r, refusedMethod, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
 		var body listenerwire.SubscribeRequest
-		if !decodeAPIBody(w, r, &body) {
+		if !decodeRegistrationBody(w, r, refusals, &body) {
 			return
 		}
 		trimmed := strings.TrimSpace(body.SessionID)
@@ -3035,15 +3098,15 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		}
 		body.SessionID = trimmed
 		if body.SessionID == "" {
-			writeJSONError(w, http.StatusBadRequest, "session_id is required", "session_id")
+			refusals.writeError(w, r, refusedSessionIDMissing, http.StatusBadRequest, "session_id is required", "session_id")
 			return
 		}
 		if isTaskSubagentAddress(body.SessionID) {
-			writeJSONError(w, http.StatusBadRequest, "session_id uses the reserved task subagent prefix", "session_id")
+			refusals.writeError(w, r, refusedSessionIDReserved, http.StatusBadRequest, "session_id uses the reserved task subagent prefix", "session_id")
 			return
 		}
 		if refusal := sessionNotBound(r, logger, body.SessionID); refusal != "" {
-			writeJSONError(w, http.StatusForbidden, refusal, "session_id")
+			refusals.writeError(w, r, refusedSessionNotBound, http.StatusForbidden, refusal, "session_id")
 			return
 		}
 		d.initRegistrationMemory(machineID)
@@ -3058,7 +3121,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		}
 		unchanged := false
 		if body.Port > 0 {
-			writeJSONError(w, http.StatusBadRequest, "port is not supported: this listener delivers nothing to a session's port. Register with no port (port 0) and receive the session's messages from its own consumer (delivery.consumer).", "port")
+			refusals.writeError(w, r, refusedPort, http.StatusBadRequest, "port is not supported: this listener delivers nothing to a session's port. Register with no port (port 0) and receive the session's messages from its own consumer (delivery.consumer).", "port")
 			return
 		}
 		clk := d.clk()
@@ -3073,7 +3136,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		}
 		topicRefusal, err := hold.refusal(ctx, body.Topics)
 		if err != nil {
-			hold.answerRepositoryOutage(ctx, w, d.registry, d.sessions, machineID, err)
+			hold.answerRepositoryOutage(ctx, w, r, refusals, d.registry, d.sessions, machineID, err)
 			return
 		}
 		if topicRefusal != nil {
@@ -3081,21 +3144,34 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			if hold.private != nil {
 				line = "listener refused a registration following a topic of a private project its token does not name"
 				if refusal := dropRefusedStored(ctx, d, hold, body.SessionID, logger); refusal != nil {
-					refusal(w)
+					refusal(w, r, refusals)
 					return
 				}
 			}
 			logger.Warn(line, slog.String("session_id", body.SessionID),
 				slog.String("reason", topicRefusal.body.Reason), slog.Any("refused", topicRefusal.body.Refused))
-			topicRefusal.write(w)
+			cause := refusedTopicNotInProject
+			if topicRefusal.body.Reason == edgeRepositoryNotInProject {
+				cause = refusedRepositoryNotInProject
+			}
+			topicRefusal.writeRegistration(w, r, refusals, cause)
 			return
 		}
 		epochs, statedNames, err := statedEpochs(body.HolderEpochs, hold.roleRule())
 		if err != nil {
-			hold.answerRepositoryOutage(ctx, w, d.registry, d.sessions, machineID, err)
+			hold.answerRepositoryOutage(ctx, w, r, refusals, d.registry, d.sessions, machineID, err)
 			return
 		}
 		stated := store.NewHolderStatement(epochs, holderShown(r, d, body.SessionID))
+		if d.consumers != nil {
+			unlock, err := d.consumers.registrationLocks.lockWithin(ctx, body.SessionID)
+			if err != nil {
+				d.registry.RecordRenewalFailures(body.SessionID, err)
+				refusals.writeStoreError(ctx, w, r, refusedStoreUnavailable, err, http.StatusServiceUnavailable)
+				return
+			}
+			defer unlock()
+		}
 		principal := requestPrincipal(r)
 		caller, brokerToken := brokerCaller(r)
 		keyThumbprint := caller.KeyThumbprint
@@ -3118,7 +3194,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			logger.Warn("listener refused a registration whose principal it could not record first",
 				slog.String("session_id", body.SessionID), slog.String("error", err.Error()))
 			w.Header().Set("Retry-After", "1")
-			writeJSONError(w, http.StatusServiceUnavailable, err.Error())
+			refusals.writeError(w, r, refusedKnownRecordUnreadable, http.StatusServiceUnavailable, err.Error())
 			return
 		}
 		released, err := hold.releaseRefusedRoles(ctx, d.registry)
@@ -3131,36 +3207,47 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		if err != nil {
 			logger.Warn("listener could not release a role claim of a project the session's token does not list; the registration is refused 503",
 				slog.String("session_id", body.SessionID), slog.String("error", err.Error()))
-			writeEdgeReleaseRefusal(ctx, w, err)
+			writeEdgeReleaseRefusal(ctx, w, r, refusals, err)
 			return
 		}
 		d.consumers.admitHeld(r, body.SessionID)
 		requested := append(slices.Clone(body.Topics), contracts.LegacyAgentSubject(body.SessionID))
 		projects := registeringProjects(r)
+		notice := d.consumers.registrationGap(body.SessionID)
+		defer notice.refused(logger)
+		move := d.consumers.registrationMove(body.SessionID)
+		defer move.refused()
 		answerFailure := func(err error) {
 			if holdOutage(err) {
-				hold.answerRepositoryOutage(ctx, w, d.registry, d.sessions, machineID, err)
+				hold.answerRepositoryOutage(ctx, w, r, refusals, d.registry, d.sessions, machineID, err)
 				return
 			}
 			d.registry.RecordRenewalFailures(body.SessionID, err)
 			var entryErr *sessionEntryWriteError
 			if errors.As(err, &entryErr) {
 				logger.Error("listener session registry put failed", slog.String("session_id", body.SessionID), slog.String("error", entryErr.cause.Error()))
-				writeStoreError(ctx, w, fmt.Errorf("session registry unavailable: %w", entryErr.cause), http.StatusServiceUnavailable)
+				refusals.writeStoreError(ctx, w, r, refusedRegistryUnavailable, fmt.Errorf("session registry unavailable: %w", entryErr.cause), http.StatusServiceUnavailable)
 				return
 			}
 			logger.Warn("listener could not register the session's interest",
 				slog.String("session_id", body.SessionID),
 				slog.Any("topics", body.Topics),
 				slog.String("error", err.Error()))
-			writeStoreError(ctx, w, err, http.StatusServiceUnavailable)
+			cause := refusedStoreUnavailable
+			if errors.Is(err, store.ErrInterestPlanConflict) {
+				cause = refusedInterestPlanConflict
+			}
+			refusals.writeStoreError(ctx, w, r, cause, err, http.StatusServiceUnavailable)
 		}
-		registered, refusal, err := d.registerUnchanged(ctx, machineID, body, requested, projects, brokerToken, principal, keyThumbprint, admission, hold)
+		answerRefusal := func(refusal *deliveryRefusal) {
+			logger.Warn("listener refused a registration it can give no session consumer",
+				slog.String("session_id", body.SessionID), slog.String("reason", string(refusal.Reason)), slog.Int("status", refusal.status))
+			refusals.writeJSON(w, r, refusal.Reason, refusal.status, listenerwire.DeliveryRefusal{Error: refusal.Error, Reason: string(refusal.Reason)})
+		}
+		registered, refusal, err := d.registerUnchanged(ctx, machineID, body, requested, projects, brokerToken, principal, keyThumbprint, admission, hold, notice)
 		unchanged = registered.unchanged
 		if refusal != nil {
-			logger.Warn("listener refused a registration it can give no session consumer",
-				slog.String("session_id", body.SessionID), slog.String("reason", refusal.Reason), slog.Int("status", refusal.status))
-			writeJSON(w, refusal.status, listenerwire.DeliveryRefusal{Error: refusal.Error, Reason: refusal.Reason})
+			answerRefusal(refusal)
 			return
 		}
 		if err != nil {
@@ -3173,7 +3260,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			}
 			answer, _, renewal := registrationAnswer(ctx, body, requested, hold, released, registered, stated, statedNames)
 			if len(renewal.Unjudged) > 0 {
-				hold.answerRepositoryOutage(ctx, w, d.registry, d.sessions, machineID, unjudgedRoles(renewal.Unjudged))
+				hold.answerRepositoryOutage(ctx, w, r, refusals, d.registry, d.sessions, machineID, unjudgedRoles(renewal.Unjudged))
 				return
 			}
 			fenceCtx, cancelFence := clock.WithShownTimeout(d.clk(), r.Context(), knownRecordWriteBound())
@@ -3182,11 +3269,14 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			if holds {
 				logRegistration(logger, body, true)
 				logger.Info("listener registration accepted", slog.String("outcome", "accepted"), slog.Int("status", http.StatusOK))
+				notice.answeredOK()
+				move.answeredOK()
 				writeJSON(w, http.StatusOK, answer)
 				accepted = true
 				return
 			}
 			d.consumers.registrations.mark(body.SessionID)
+			notice.withdrawn()
 			stated = stated.JudgedBy(renewal)
 		}
 		if !admission.ClearTried() {
@@ -3197,12 +3287,10 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			generation = d.consumers.registrations.begin(body.SessionID)
 			defer d.consumers.registrations.finish(body.SessionID, generation, nil)
 		}
-		registered, refusal, err = d.registerSession(ctx, budgetEnds, machineID, body, requested, projects, brokerToken, hold, logger)
+		registered, refusal, err = d.registerSession(ctx, budgetEnds, machineID, body, requested, projects, brokerToken, hold, notice, move, logger)
 		unchanged = registered.unchanged
 		if refusal != nil {
-			logger.Warn("listener refused a registration it can give no session consumer",
-				slog.String("session_id", body.SessionID), slog.String("reason", refusal.Reason), slog.Int("status", refusal.status))
-			writeJSON(w, refusal.status, listenerwire.DeliveryRefusal{Error: refusal.Error, Reason: refusal.Reason})
+			answerRefusal(refusal)
 			return
 		}
 		if err != nil {
@@ -3214,7 +3302,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		}
 		answer, uncaptured, renewal := registrationAnswer(ctx, body, requested, hold, released, registered, stated, statedNames)
 		if len(renewal.Unjudged) > 0 {
-			hold.answerRepositoryOutage(ctx, w, d.registry, d.sessions, machineID, unjudgedRoles(renewal.Unjudged))
+			hold.answerRepositoryOutage(ctx, w, r, refusals, d.registry, d.sessions, machineID, unjudgedRoles(renewal.Unjudged))
 			return
 		}
 		verifiedPod := brokerToken && caller.PersonPod && caller.SandboxUID != ""
@@ -3232,7 +3320,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			Topics: registered.row.Topics, Principal: principal, KeyThumbprint: recordedKey, ProofHash: proofHash,
 			Scope: session.NewKnownScope(principal, projects),
 		}
-		stored := answerRegistration(w, r, d, budgetEnds, admission, record, answer, proof, &body, logger)
+		stored := answerRegistration(w, r, d, budgetEnds, admission, record, answer, proof, &body, notice, move, logger)
 		accepted = stored
 		if stored && registered.entryRevision != 0 && registered.entry.SessionID == body.SessionID && registered.repairSettled {
 			d.keepRegistration(body, projects, brokerToken, principal, machineID, generation, registered, uncaptured)
@@ -3418,10 +3506,19 @@ func knownRecordUnsettled(err error) bool {
 //
 // The unchanged path writes no known-session record and answers behind its own revision fence.
 //
+// notice is the registration's part in its session's gap mark: the answer's gap counts where its
+// 200 is written (registrationGap.answeredOK), and every other answer leaves the handler to
+// settle it (registrationGap.refused). move is its part in the session's machine mark, which the
+// 200 leaves for the relay's first start (registrationMove.answeredOK) and every other answer
+// leaves the handler to clear (registrationMove.refused).
+//
 // It reports whether the record was written, which the listener needs before it keeps the
 // registration for its unchanged path: false for every answer but a 200 of a record that landed,
 // the two exceptions' 200s included.
-func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps, budgetEnds time.Time, admission session.Admission, record session.KnownSession, answer listenerwire.SubscribeResponse, proof string, body *listenerwire.SubscribeRequest, logger *logging.Logger) bool {
+func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps, budgetEnds time.Time, admission session.Admission, record session.KnownSession, answer listenerwire.SubscribeResponse, proof string, body *listenerwire.SubscribeRequest, notice *registrationGap, move *registrationMove, logger *logging.Logger) bool {
+	if d.consumers != nil && d.consumers.beforeAnswer != nil {
+		d.consumers.beforeAnswer()
+	}
 	ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), knownRecordWriteBound())
 	defer cancel()
 	err := d.known.RecordRegistrationWithin(ctx, admission, record, sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"))
@@ -3469,14 +3566,16 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 		logger.Warn("listener known-session record not written; the record may name another principal",
 			slog.String("session_id", record.SessionID), slog.String("error", err.Error()))
 		w.Header().Set("Retry-After", "1")
-		writeJSONError(w, http.StatusServiceUnavailable, err.Error())
+		d.registrationRefusals.writeError(w, r, refusedAnswerUnrecorded, http.StatusServiceUnavailable, err.Error())
 		return false
 	default:
 		logger.Warn("listener known-session record not written; the registration is refused with the store's answer",
 			slog.String("session_id", record.SessionID), slog.String("error", err.Error()))
-		writeStoreError(answered, w, err, http.StatusServiceUnavailable)
+		d.registrationRefusals.writeStoreError(answered, w, r, refusedAnswerStoreError, err, http.StatusServiceUnavailable)
 		return false
 	}
+	notice.answeredOK()
+	move.answeredOK()
 	if answer.RegistrationProof != "" {
 		w.Header().Set("Cache-Control", "no-store")
 	}
@@ -3487,7 +3586,7 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 }
 
 func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logger *logging.Logger) {
-	v1.HandleFunc("/v1/interests/subscribe", subscribeHandler(d, machineID, logger))
+	v1.HandleFunc(subscribeRoute, subscribeHandler(d, machineID, logger))
 	v1.HandleFunc("/v1/interests/unsubscribe", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")

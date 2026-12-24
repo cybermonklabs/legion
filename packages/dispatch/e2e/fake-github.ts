@@ -31,6 +31,7 @@ import {
 } from "./fake-github-oauth";
 import { harnessPorts } from "./harness-ports";
 
+const DISPATCH_DIR = ".dispatch";
 const ARCHITECTURE_DIR = ".dispatch/architecture";
 
 const GRAPHQL_TEXT_LIMIT = 512_000;
@@ -171,6 +172,7 @@ interface FakeRepo {
   readonly check_runs?: Record<string, readonly FakeCheckRun[]>;
   readonly check_suites?: Record<string, readonly FakeCheckSuite[]>;
   readonly check_run_faults?: Record<string, FakeCheckRunFault>;
+  readonly workflows?: readonly string[];
   readonly workflow_runs?: Record<string, readonly FakeWorkflowRun[]>;
   readonly default_branch?: string;
   readonly commit_pulls?: Record<string, readonly CommitPull[]>;
@@ -1007,6 +1009,24 @@ const fake = {
       return Response.json({ total_count: 0, workflow_runs: [] });
     }
 
+    const workflow = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/actions\/workflows\/([^/]+)$/);
+    if (request.method === "GET" && workflow !== null) {
+      const repo = repos.get(`${workflow[1]}/${workflow[2]}`);
+      if (
+        repo === undefined ||
+        request.headers.get("Authorization") !== `Bearer ghs_fake_${repo.installation_id}`
+      ) {
+        return Response.json({ message: "Not Found" }, { status: 404 });
+      }
+      const name = decodeURIComponent(workflow[3] ?? "");
+      const path = repo.workflows?.find(
+        (path) => path === name || path.slice(path.lastIndexOf("/") + 1) === name
+      );
+      return path === undefined
+        ? Response.json({ message: "Not Found" }, { status: 404 })
+        : Response.json({ path });
+    }
+
     const commitWorkflowRuns = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/actions\/runs$/);
     if (request.method === "GET" && commitWorkflowRuns !== null) {
       const repo = repos.get(`${commitWorkflowRuns[1]}/${commitWorkflowRuns[2]}`);
@@ -1236,12 +1256,20 @@ const fake = {
     if (request.method === "GET" && tree !== null) {
       const repo = repos.get(`${tree[1]}/${tree[2]}`);
       const dir = decodeURIComponent(tree[3] ?? "").split(":", 2)[1];
-      if (repo === undefined || dir !== ARCHITECTURE_DIR) {
+      if (repo === undefined || (dir !== DISPATCH_DIR && dir !== ARCHITECTURE_DIR)) {
         return Response.json({ message: "Not Found" }, { status: 404 });
+      }
+      const archTreeSha = `tree-${commitFor(repo)}`;
+      if (dir === DISPATCH_DIR) {
+        return Response.json({
+          sha: `dispatch-${commitFor(repo)}`,
+          truncated: false,
+          tree: [{ path: "architecture", mode: "040000", type: "tree", sha: archTreeSha }],
+        });
       }
       const files = repo.files ?? {};
       return Response.json({
-        sha: `tree-${commitFor(repo)}`,
+        sha: archTreeSha,
         truncated: false,
         tree: Object.keys(files).map((name) => ({
           path: name,

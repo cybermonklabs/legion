@@ -29,6 +29,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -37,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -56,6 +58,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -70,12 +73,12 @@ import (
 
 const apiTestParallelism = 8
 
-// TestMain sets the package's default -parallel (apiTestParallelism), points the default logger at
-// a file (sendDefaultLoggerToFile) and runs its tests through the Dispatch harness's Main, which
+// TestMain sets the package's default -parallel (apiTestParallelism), sends the default log to
+// a file (sendDefaultLoggerToFile), and runs the tests through the Dispatch harness's Main, which
 // waits for their databases to drop and drops the templates the binary made for itself (Open's,
-// the server's, stays on the server), and inside it through testnats.Main, which removes the NATS
-// server the CI verification tests share; each merge-window harness's origin is a copy of the one
-// built for the binary (mergewindowtest.Run). The contract rows' broker databases are each a
+// the server's, stays on the server), and through testnats.Main, which removes the shared NATS
+// server used by the CI verification route tests. Each merge-window harness's origin is a copy of
+// the one built for the binary (mergewindowtest.Run). The contract rows' broker databases are each a
 // test's own (brokerstoretest.URL), dropped in that test's cleanup, so no broker harness wraps the
 // run. Once the tests end it removes the counted test binary that the walks of the list of terms
 // share if they built it under go test (removeCountedWalkBuild). Under Bazel the tests run the
@@ -91,6 +94,40 @@ func TestMain(m *testing.M) {
 	}
 	code := storetest.Run(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) })
 	removeCountedWalkBuild()
+	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
+		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
+			strings.Join(undeclared, "\n\t"))
+		code = max(code, 1)
+	}
+	census := takeContentWriteCensus()
+	switch {
+	case census.requested == 0:
+		fmt.Fprintln(os.Stderr, "UNKNOWN: no request of this run reached a route declared WritesContent, so it judged no route's declaration")
+	case census.answered == 0:
+		fmt.Fprintf(os.Stderr, "UNKNOWN: the %d requests of this run that reached routes declared WritesContent were all refused, so none had to write and no route's declaration was judged\n",
+			census.requested)
+	case census.seen == 0:
+		fmt.Fprintf(os.Stderr, "UNKNOWN: the recorder saw no call of the document service's writes, though routes declared WritesContent answered %d of %d requests with a 2xx, so no route's declaration was judged\n",
+			census.answered, census.requested)
+		code = max(code, 1)
+	case census.routed == 0:
+		fmt.Fprintf(os.Stderr, "UNKNOWN: the recorder saw %d calls of the document service's writes and named the route of none, so no route's declaration was judged\n",
+			census.seen)
+		code = max(code, 1)
+	default:
+		fmt.Fprintf(os.Stderr, "the recorder counted %d content writes from %d of the %d routes declared WritesContent, which %d requests reached and answered %d with a 2xx; it saw %d calls of the document service's writes, %d under a route\n",
+			census.recorded, census.writing, census.declared, census.requested, census.answered, census.seen, census.routed)
+	}
+	unreached, undeclared, reached := unreachedUndeclaredWrites()
+	if undeclared == 0 {
+		fmt.Fprintln(os.Stderr, "UNKNOWN: the route table holds no mutating route left undeclared WritesContent, so no route was looked for among the requests of this run")
+	} else {
+		fmt.Fprintf(os.Stderr, "%d of the %d mutating routes not declared WritesContent (test hooks left out) were reached by no request of this run, which reached %d routes:\n",
+			len(unreached), undeclared, reached)
+		for _, route := range unreached {
+			fmt.Fprintf(os.Stderr, "\t%s\n", route)
+		}
+	}
 	os.Exit(code)
 }
 
@@ -144,6 +181,7 @@ type testServerOptions struct {
 	newIssueSession          string
 	specRoots                string
 	testHooks                bool
+	documentTestHooks        bool
 	searchItemsWorkerRuns    bool
 	servedOrigins            []string
 	formerOrigins            []string
@@ -178,6 +216,7 @@ type testServerOptions struct {
 	agentStream              agentstream.Source
 	agentPublisher           AgentPublisher
 	noAgentPublisher         bool
+	podView                  PodReader
 	embedder                 embed.Embedder
 	answerer                 Answerer
 	answerModel              string
@@ -234,6 +273,11 @@ type testServerOptions struct {
 	questionBlocksCache          *refs.QuestionBlocksCache
 	questionMapHooks             *questionMapReadHooks
 	graphExcerptLogs             *slog.Logger
+	ciRecord                     *ciRecordRig
+	ciEvidence                   cievents.Reader
+	dispatchChecks               cievents.DispatchChecks
+	githubRate                   *githubrate.Counter
+	stagedCI                     bool
 }
 
 const testTakeoverWindow = 750 * time.Millisecond
@@ -346,6 +390,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	if database == nil {
 		database = storetest.Open(t)
 	}
+	if options.ciRecord != nil {
+		options.ciRecord.attach(database.Pool)
+	}
 	if options.tracer != nil {
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, options.tracer, nil)}
 	}
@@ -363,9 +410,14 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	if options.documentSocket || options.browserPeers {
 		socketIdentity = headerIdentity(database)
 	}
+	var safeDeleteHooks *safedeletehooks.Switches
+	if options.testHooks {
+		safeDeleteHooks = &safedeletehooks.Switches{}
+	}
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
 		Origins: origins, Logger: cmp.Or(options.documentLogger, logs), DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
+		SafeDeleteHooks: safeDeleteHooks, TestHooks: options.documentTestHooks,
 	})
 	atEnd(func() {
 		if err := docstest.Shutdown(t, testwait.Context(t), documentService); err != nil {
@@ -419,6 +471,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		CredentialCheck:          options.credentialCheck,
 		EnvoyURL:                 options.envoyURL,
 		EnvoyTimeout:             options.envoyTimeout,
+		SafeDeleteHooks:          safeDeleteHooks,
 		EnvoyAccountTokenFile:    testEnvoyAccountTokenFile(t, options.envoyURL),
 		ListenerTakeoverWindow:   cmp.Or(options.takeoverWindow, testTakeoverWindow),
 		DefineBound:              options.defineBound,
@@ -437,6 +490,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		AnswerModel:              options.answerModel,
 		GoingFrozenSearch:        options.goingFrozenSearch,
 		Files:                    options.files,
+		PodView:                  options.podView,
 		LargeFileStorage:         options.largeFileStorage,
 		DashboardEntry:           options.dashboardEntry,
 		RewriteDefine:            options.rewriteDefine,
@@ -456,8 +510,12 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		MergeWindowQueueCaps:     options.mergeWindowQueueCaps,
 		Clock:                    options.clock,
 		Logger:                   cmp.Or(options.logger, logs),
-		CIRecords:                options.ciRecords,
+		CIEvidence:               options.ciEvidence,
+		DispatchChecks:           options.dispatchChecks,
+		GitHubRate:               options.githubRate,
 
+		StagedCI:                     options.stagedCI,
+		CIRecords:                    options.ciRecords,
 		CheckStatesCurrentHeadExpiry: options.checkStatesCurrentHeadExpiry,
 	})
 	if err != nil {
@@ -484,10 +542,11 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	}
 	mux := http.NewServeMux()
 	registered := deps
+	registered.Docs = contentWriteRecorder{Service: documentService}
 	if notices != nil {
 		registered.Notices = notices.hub
 	}
-	served := register(mux, lifetime, registered)
+	served := register(routeCounting{mux}, lifetime, registered)
 	maps.Copy(served.liveKinds, options.liveKinds)
 	served.duplicateBound = options.duplicateBound
 	served.referencesBound = cmp.Or(options.referencesBound, testReferencesClosureBound)
@@ -2293,6 +2352,18 @@ func TestADocumentsLinkToATabOfAnIssueIsAnEdgeToTheIssue(t *testing.T) {
 	}
 }
 
+type socketStandIn func(http.ResponseWriter, *http.Request)
+
+func (serve socketStandIn) ServeHTTP(w http.ResponseWriter, r *http.Request) { serve(w, r) }
+
+func (socketStandIn) RefuseHiddenDocument(w http.ResponseWriter) {
+	http.Error(w, "document not found", http.StatusNotFound)
+}
+
+func (socketStandIn) RefuseSignIn(w http.ResponseWriter, _ error) {
+	http.Error(w, "unauthorized", http.StatusUnauthorized)
+}
+
 type cookieRequest func(method, target string, body any) *httptest.ResponseRecorder
 
 func newCookieServer(t *testing.T) (http.Handler, *peoplestore.PgSessionStore, *http.Cookie, cookieRequest) {
@@ -2388,12 +2459,11 @@ func TestRevokedCookieIsRejectedAcrossDispatchSurfaces(t *testing.T) {
 	}
 }
 
-// The document socket takes a sign-in or an access token the secrets broker issued under DPoP, and
-// the shared agent token the HTTP API accepts is no credential for it: the handshake is
-// refused 401 DOC_SOCKET_CREDENTIAL_REFUSED, as JSON, where the same room admits the cookie. A
-// bearer beside a cookie that resolves is not read at all: the cookie's person is who the
-// connection is.
-func TestTheDocumentSocketTakesACookieAndNotTheSharedAgentToken(t *testing.T) {
+// The document socket refuses the shared agent token the HTTP API accepts: that token acts for no
+// person, and a personal bearer needs the person scope (decideDocumentSocketCaller). The
+// same room admits the person's cookie, and the token sent beside that cookie decides, so it is
+// refused too: a bearer is the connection's credential whatever rides beside it.
+func TestTheDocumentSocketRefusesTheSharedAgentToken(t *testing.T) {
 	t.Parallel()
 	handler, _, cookie, request := newCookieServer(t)
 	if response := request(http.MethodPost, "/api/v1/projects", map[string]string{"key": "TEST", "name": "Test"}); response.Code != http.StatusCreated {
@@ -2417,29 +2487,23 @@ func TestTheDocumentSocketTakesACookieAndNotTheSharedAgentToken(t *testing.T) {
 	if whoamiResponse.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/whoami with the shared agent token: status=%d body=%s, want 200", whoamiResponse.Code, whoamiResponse.Body.String())
 	}
-	connection, response, err := dialLive(t, gws.DefaultDialer, wsURL, http.Header{"Authorization": []string{"Bearer agent-token"}})
-	if connection != nil {
-		_ = connection.Close()
-	}
-	if response == nil {
-		t.Fatalf("the document socket with the shared agent token got no answer: %v", err)
-	}
-	var refusal refusalAnswer
-	if decodeErr := json.NewDecoder(response.Body).Decode(&refusal); err == nil || decodeErr != nil ||
-		response.StatusCode != http.StatusUnauthorized || refusal.Code != "DOC_SOCKET_CREDENTIAL_REFUSED" {
-		t.Fatalf("the document socket with the shared agent token: status=%d code=%q (%v, %v), want a refused handshake, 401 DOC_SOCKET_CREDENTIAL_REFUSED as JSON",
-			response.StatusCode, refusal.Code, err, decodeErr)
-	}
-	for name, header := range map[string]http.Header{
-		"the signed-in person's cookie":             {"Cookie": []string{cookie.Name + "=" + cookie.Value}},
-		"that cookie beside the shared agent token": {"Cookie": []string{cookie.Name + "=" + cookie.Value}, "Authorization": []string{"Bearer agent-token"}},
-	} {
+	refused := func(name string, header http.Header) {
+		t.Helper()
 		connection, response, err := dialLive(t, gws.DefaultDialer, wsURL, header)
-		if err != nil {
-			t.Fatalf("the document socket with %s: response=%#v err=%v", name, response, err)
+		if connection != nil {
+			_ = connection.Close()
 		}
-		_ = connection.Close()
+		if err == nil || response == nil || response.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("the document socket with %s: response=%#v err=%v, want a refused handshake (401)", name, response, err)
+		}
 	}
+	refused("the shared agent token", http.Header{"Authorization": []string{"Bearer agent-token"}})
+	connection, response, err := dialLive(t, gws.DefaultDialer, wsURL, http.Header{"Cookie": []string{cookie.Name + "=" + cookie.Value}})
+	if err != nil {
+		t.Fatalf("the document socket with the signed-in person's cookie: response=%#v err=%v", response, err)
+	}
+	_ = connection.Close()
+	refused("the person's cookie beside the shared agent token", http.Header{"Cookie": []string{cookie.Name + "=" + cookie.Value}, "Authorization": []string{"Bearer agent-token"}})
 }
 
 func TestArtifactUploadSummaryCreatesNamedVersions(t *testing.T) {

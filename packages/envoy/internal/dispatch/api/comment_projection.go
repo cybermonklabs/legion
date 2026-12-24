@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 func (s *server) commentProjectionKind(ctx context.Context, comment model.Comment) (string, error) {
@@ -108,17 +111,30 @@ type commentWriteResponse struct {
 }
 
 func (s *server) commentEventPayload(ctx context.Context, tx pgx.Tx, comment *model.Comment, artifactName string, thread commentEventThread, changes model.ReferenceChanges) (model.CommentEventPayload, error) {
-	if err := hydrateCommentReplyBlocks(ctx, tx, everyReader, comment); err != nil {
+	if err := hydrateCommentReplyBlocks(withHeldViewer(ctx, *model.ServerViewer), tx, everyReader, comment); err != nil {
 		return model.CommentEventPayload{}, fmt.Errorf("load the block comment %s answers: %w", comment.ID, err)
+	}
+	projects, err := replyBlockSourceProjects(ctx, tx, comment.ReplyBlock)
+	if err != nil {
+		return model.CommentEventPayload{}, err
 	}
 	payload := model.CommentEventPayload{
 		Comment:                 *comment,
+		ReplyBlockProjects:      projects,
 		ArtifactName:            artifactName,
 		AskQuestion:             thread.AskQuestion,
 		AskState:                thread.AskState,
 		AskWaitingOn:            thread.AskWaitingOn,
 		ThreadRootID:            thread.ThreadRootID,
 		ReferenceChangesPayload: model.NewReferenceChangesPayload(changes),
+	}
+	if projects != nil && viewerHidesRows(ctx) {
+		sees := projectSeen(ctx)
+		if slices.ContainsFunc(*projects, func(project string) bool { return !sees(project) }) {
+			block := *comment.ReplyBlock
+			block.Text, block.Quote, block.Occurrence = "", nil, nil
+			comment.ReplyBlock = &block
+		}
 	}
 	payload.Body, payload.BodyTruncated = model.EventBody(comment.Body)
 	if comment.ArtifactID == nil {
@@ -128,6 +144,34 @@ func (s *server) commentEventPayload(ctx context.Context, tx pgx.Tx, comment *mo
 		return model.CommentEventPayload{}, fmt.Errorf("load artifact comment event owner: %w", err)
 	}
 	return payload, nil
+}
+
+func replyBlockSourceProjects(ctx context.Context, tx pgx.Tx, block *model.ReplyBlock) (*[]string, error) {
+	if block == nil {
+		return nil, nil
+	}
+	kind, id, _, ok := refs.ParseItemBlockNode(block.Node)
+	if !ok || kind != refs.ItemComment {
+		return nil, nil
+	}
+	var generatedBody *string
+	err := tx.QueryRow(ctx, `
+		select case when author->>'kind' = 'system' and author->>'id' = $2 then body end
+		from comments where id = $1
+	`, id, contracts.DispatchStatusCommentActor).Scan(&generatedBody)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load the source of reply block %s: %w", block.Node, err)
+	}
+	projects := []string{}
+	if generatedBody != nil {
+		if source := contracts.DispatchStatusCommentProjects(*generatedBody); len(source) > 0 {
+			projects = source
+		}
+	}
+	return &projects, nil
 }
 
 func (s *server) commentCorrectionPayload(ctx context.Context, tx pgx.Tx, comment *model.Comment, artifactName string, changes model.ReferenceChanges) (model.CommentEventPayload, *events.Logins, error) {

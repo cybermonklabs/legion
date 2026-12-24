@@ -2,8 +2,8 @@ kind: Fixed
 body: |-
   Dispatch follows GitHub's pagination links, reads larger App token responses and honors
   GitHub's rate-limit waits without cutting them to an hour. A pagination link whose page or
-  cursor Dispatch cannot read fails the listing, a commit's pull requests are read past their
-  first page, and the merged pull request search names at most 2,000 repositories in one query.
+  cursor Dispatch cannot read fails the listing, and a commit's pull requests are read past their
+  first page.
   A 403 that names an abuse detection mechanism is a rate limit. A GraphQL answer GitHub refuses
   with that wording or with "secondary rate-limit" is held under the installation's scope with its
   REST calls, as a secondary limit, not as the installation's spent GraphQL budget; so is one refused
