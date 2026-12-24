@@ -24,7 +24,13 @@ Each item below names a function, then what it does.
   creates the cluster `NAME`, its kubeconfig a file of `WORK` (`kind_kubeconfig`) and its context `kind-NAME` (`kind_context`);
   creates the `legion` namespace and checks kind's `standard` storage class.
   `VOLUMES`, where given, is a host directory that holds the node's local-path volumes, the ones that class makes: a kind `extraMounts` entry puts it at `/var/local-path-provisioner`, where kind's provisioner writes each volume, so a proof whose volumes outgrow the disk of docker's own storage puts them on a disk with room (`issue-pod-start-kind.sh`).
-  `kind delete cluster` leaves the volumes' files there, for the caller to remove; without `VOLUMES` the cluster is made with no configuration file, and its volumes are on the node's own disk
+  `kind delete cluster` leaves the volumes' files there, for the caller to remove; without `VOLUMES` the cluster is made with no configuration file, and its volumes are on the node's own disk.
+  On a host with no `/dev/kmsg`, such as a Kata Containers pod, whose Docker gives a privileged container none, the node's kubelet does not start; there it makes one in the node (`mknod /dev/kmsg c 1 11`) while kind creates the cluster, and on a host with one it does nothing
+
+- `kind_sandbox_route_pods`
+
+  routes the node's pod range (`spec.podCIDR`) on the host through the node's address on the kind network, from a busybox container on the host's network with `NET_ADMIN`, so a container on the kind network, which a Docker host does not route into the cluster, reaches a pod's address;
+  `automatic-upgrade-kind.sh` calls it, since its daemon reads a repository cache's health at the cache pod's address, and `kind_sandbox_teardown` removes the route
 
 - `kind_k ARGS…`
 
@@ -63,7 +69,7 @@ Each item below names a function, then what it does.
 
 - `kind_sandbox_teardown STATUS EVIDENCE`
 
-  when `STATUS` is not 0, writes the cluster's pods, the `legion` namespace's Sandboxes, volume claims, events and container logs to `EVIDENCE/cluster-at-failure.txt`; then deletes the cluster.
+  removes the route `kind_sandbox_route_pods` added; when `STATUS` is not 0, writes the cluster's pods, the `legion` namespace's Sandboxes, volume claims, events and container logs to `EVIDENCE/cluster-at-failure.txt`; then deletes the cluster.
   It does nothing before `kind_sandbox_create` named a cluster, or once kind lists the cluster as gone;
   a listing that fails says neither, and the cluster is deleted all the same.
   kind's whole cluster list is read before the name is matched, for the reason the gvisor check's log is: kind writes a line per cluster, and a lookup that killed kind before its last line would leave the cluster running as one already gone

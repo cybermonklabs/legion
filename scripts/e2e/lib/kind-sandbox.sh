@@ -6,6 +6,8 @@ kind_context=
 kind_kubeconfig=
 kind_node=
 kind_node_image=
+kind_pod_cidr=
+kind_pod_via=
 
 kind_busybox=ghcr.io/cybermonklabs/legion/ci@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
 kind_release_url=https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
@@ -39,10 +41,42 @@ nodes:
         containerPath: /var/local-path-provisioner
 EOF
   fi
+  local kmsg=
+  if [ ! -e /dev/kmsg ]; then
+    kind_sandbox_kmsg &
+    kmsg=$!
+  fi
   "$kind_bin" create cluster --name "$kind_cluster" --kubeconfig "$kind_kubeconfig" --wait 180s ${kind_node_image:+--image "$kind_node_image"} ${3:+--config "$2/kind-config.yaml"}
+  if [ -n "$kmsg" ]; then
+    wait "$kmsg" || fail "the host has no /dev/kmsg, and none could be made in $kind_node for its kubelet"
+    note "the host has no /dev/kmsg, so the node's kubelet reads one made in $kind_node"
+  fi
   kind_k create namespace legion
   kind_k get storageclass standard -o name
   note "kind $("$kind_bin" version), node $(kind_k get node "$kind_node" -o jsonpath='{.status.nodeInfo.kubeletVersion} {.status.allocatable.cpu} cpu {.status.allocatable.memory} memory')${3:+, local-path volumes in $3}"
+}
+
+kind_sandbox_kmsg() {
+  local _
+  for _ in $(seq 1 600); do
+    docker exec "$kind_node" sh -c '[ -e /dev/kmsg ] || mknod -m 600 /dev/kmsg c 1 11' >/dev/null 2>&1 && return 0
+    sleep 0.5
+  done
+  return 1
+}
+
+kind_sandbox_host_ip() {
+  docker run --rm --network host --cap-add NET_ADMIN --entrypoint ip "$kind_busybox" "$@"
+}
+
+kind_sandbox_route_pods() {
+  local cidr via
+  cidr=$(kind_k get node "$kind_node" -o jsonpath='{.spec.podCIDR}')
+  via=$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' "$kind_node")
+  [[ -n $cidr && -n $via ]] || fail "kind names no pod range (\"$cidr\") or no address on the kind network (\"$via\") for $kind_node"
+  kind_sandbox_host_ip route replace "$cidr" via "$via" || fail "the host could not route $cidr through $kind_node at $via"
+  kind_pod_cidr=$cidr kind_pod_via=$via
+  note "the host routes the pods' range $cidr through $kind_node at $via, so a container on the kind network reaches a pod's address"
 }
 
 kind_sandbox_install_agent_sandbox() {
@@ -118,6 +152,11 @@ kind_sandbox_worker_image() {
 kind_sandbox_teardown() {
   local status=$1 evidence=$2
   [ -n "$kind_cluster" ] || return 0
+  if [ -n "$kind_pod_cidr" ]; then
+    kind_sandbox_host_ip route del "$kind_pod_cidr" via "$kind_pod_via" >/dev/null 2>&1 ||
+      echo "could not remove the host's route of $kind_pod_cidr through $kind_pod_via; remove it with: ip route del $kind_pod_cidr via $kind_pod_via" >&2
+    kind_pod_cidr='' kind_pod_via=''
+  fi
   local clusters
   if clusters=$("$kind_bin" get clusters 2>/dev/null); then
     grep -qx "$kind_cluster" <<<"$clusters" || return 0

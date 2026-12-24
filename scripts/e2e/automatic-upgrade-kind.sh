@@ -128,6 +128,7 @@ pass
 
 begin cluster
 kind_sandbox_create "$cluster" "$work"
+kind_sandbox_route_pods
 pass
 
 begin agent-sandbox

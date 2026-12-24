@@ -43,6 +43,9 @@ The replacement image adds only a label to that first image.
 `LEGION_E2E_IMAGE` overrides the pinned worker digest.
 The Claude Envoy build needs the Bun of `.bun-version`: the script runs `bun` from `PATH` when it is that version, and otherwise mise's `bun@<pin>`.
 The script removes both local images when the run ends.
+The daemon runs in a container on the kind network, outside the cluster, and reads a repository cache's health at its pod's address.
+A Docker host does not route the cluster's pod range, so once the cluster is up the script routes it through the kind node ([`kind_sandbox_route_pods`](./lib/kind-sandbox.md#libkind-sandboxsh)), and the teardown removes that route.
+Without it the read times out and the update round waits for the cache until its case gives up.
 
 ```sh
 bash scripts/e2e/automatic-upgrade-kind.sh
