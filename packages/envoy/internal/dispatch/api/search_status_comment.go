@@ -41,8 +41,6 @@ func searchStatusProjectedBodySQL(body, viewer string) string {
 	repair := contracts.DispatchStatusCommentRepairPrefix
 	repairLine := starts("line.text", repair)
 	repairKey := `substring(substr(line.text, ` + strconv.Itoa(len(repair)+1) + `) collate "C" from ` + introKeyPattern + `)`
-	// Each step needs a named column: PostgreSQL's verbose plan printer expands
-	// references through lateral subqueries, even ones fenced by OFFSET 0.
 	var intro strings.Builder
 	intro.WriteString("with intro0 as materialized (select line.text)")
 	for index, phrase := range contracts.DispatchStatusCommentIntroPhrases() {
