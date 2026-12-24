@@ -249,8 +249,8 @@ daemon_go_comparison() {
 }
 
 daemon_go_fixture_snapshot() {
-  local builder=$1 log=$2 processes pid arg output_base='' actions
-  processes=$(timeout 8s ps -ww -eo pid,ppid,stat,wchan:32,etime,args | awk -v root="$builder" '
+  local builder=$1 log=$2 processes output_base actions
+  processes=$(timeout --kill-after=1s 8s ps -ww -eo pid,ppid,stat,wchan:32,etime,args | awk -v root="$builder" '
     NR == 1 { print; next }
     { pid[NR] = $1; parent[$1] = $2; line[NR] = $0 }
     END {
@@ -262,22 +262,20 @@ daemon_go_fixture_snapshot() {
     }') || true
   if [[ -z $processes ]]; then processes='Process table could not be read before the snapshot deadline.'; fi
   printf 'Bazel process snapshot (fixture builder and descendants):\n%s\n' "$processes" >&2
-  while read -r pid _; do
-    [[ $pid =~ ^[0-9]+$ && -r /proc/$pid/cmdline ]] || continue
-    while IFS= read -r -d '' arg; do
-      if [[ $arg == --output_base=/* ]]; then
-        output_base=${arg#--output_base=}
-        break 2
-      fi
-    done <"/proc/$pid/cmdline"
-  done <<<"$processes"
+  output_base=$(awk '
+    (start = index($0, " --output_base=/")) != 0 {
+      path = substr($0, start + length(" --output_base="))
+      sub(/ --[^ ]+.*/, "", path)
+      print path
+      exit
+    }' <<<"$processes")
   if [[ -n $output_base && -r $output_base/java.log ]]; then
     printf 'Bazel java.log (%s/java.log):\n' "$output_base" >&2
-    timeout 2s tail -n 200 -- "$output_base/java.log" >&2 || true
+    timeout --kill-after=1s 2s tail -n 200 -- "$output_base/java.log" >&2 || true
   else
     printf 'Bazel java.log not available from the active fixture processes.\n' >&2
   fi
-  actions=$(timeout 2s grep -E 'actions? running\)' "$log" | tail -n 10) || true
+  actions=$(timeout --kill-after=1s 2s grep -E 'actions?(, [[:digit:]]+)? running\)|^\[[0-9, ]+ / [0-9, ]+\].*; [0-9]+s [^ ]+' "$log" | tail -n 10) || true
   if [[ -n $actions ]]; then
     printf 'Bazel actions still running (from build progress):\n%s\n' "$actions" >&2
   else
@@ -285,28 +283,32 @@ daemon_go_fixture_snapshot() {
   fi
 }
 
-daemon_go_fixture_worker() {
-  local log=$1 builder
-  shift
-  trap '
-    daemon_go_fixture_snapshot "$builder" "$log"
-    kill -INT "$builder" 2>/dev/null || true
-    wait "$builder" || true
-    exit 124
-  ' USR1
-  # The inner timeout owns the builder's process group. Only the supervisor gets USR1.
-  timeout --kill-after=10s 0s "$@" <&3 3<&- &
+daemon_go_fixture_budget() {
+  local limit=$1 log=$2 builder observer=0
+  shift 2
+  timeout --signal=INT --kill-after=10s "$((limit + 30))" "$@" &
   builder=$!
-  wait "$builder"
-} 3<&0
+  timeout --kill-after=1s "$limit" tail -s 0.1 --pid="$builder" -f /dev/null || observer=$?
+  if ((observer == 0)) || ! kill -0 "$builder" 2>/dev/null; then
+    wait "$builder"
+    return
+  fi
+  if ((observer == 124 || observer == 137)); then
+    timeout --kill-after=1s 15s bash -c 'source "$1"; daemon_go_fixture_snapshot "$2" "$3"' _ \
+      "${BASH_SOURCE[0]}" "$builder" "$log" || true
+    observer=124
+  fi
+  kill -INT "$builder" 2>/dev/null || true
+  wait "$builder" || true
+  kill -KILL -- "-$builder" 2>/dev/null || true
+  return "$observer"
+}
 
 daemon_go_fixtures() {
   local directory=$1 config=$2 daemon_helper=$3
   shift 3
   local limit=${DAEMON_GO_FIXTURE_SECONDS:-1260} status=0
-  timeout --foreground --signal=USR1 --kill-after=25s "$limit" \
-    bash -c 'source "$1"; shift; daemon_go_fixture_worker "$@"' _ \
-    "${BASH_SOURCE[0]}" "$directory/stderr" env -u OUTPUT -u INPUT "$@" \
+  daemon_go_fixture_budget "$limit" "$directory/stderr" env -u OUTPUT -u INPUT "$@" \
     python3 -u "$(dirname "$0")/scripts/e2e/lib/daemon-go-job-fixtures.py" \
     "$directory" "$config" "$daemon_helper" 2>&1 | tee "$directory/stderr" >&2 || status=$?
   if [ "$status" -ne 0 ]; then

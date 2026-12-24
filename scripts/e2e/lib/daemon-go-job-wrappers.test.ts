@@ -14,7 +14,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { settled } from "@legion/test-fixtures/wait";
 
 const graphGate = hostGate({ programs: ["python3"] });
-const streamingGate = hostGate({ programs: ["bash", "python3", "tee", "timeout"] });
+const streamingGate = hostGate({ programs: ["bash", "mkfifo", "ps", "python3", "tee", "timeout"] });
 const prepareGate = hostGate({ programs: ["bash", "python3", "tee", "timeout"] });
 const jqGate = hostGate({ programs: ["jq"] });
 const reportScratch = temporaryDirectories("go-ci-only-report");
@@ -84,7 +84,7 @@ import json
 from daemon_go_job_test_selection import missing_requirements
 package = sys.argv[2]
 graph = fixture_reader['RuleGraph'](sys.stdin)
-fixtures, errors, _, _ = fixture_reader['fixture_labels'](graph, {package})
+fixtures, errors = fixture_reader['fixture_labels'](graph, {package}, [])
 print(json.dumps({
     'fixtures': {key: sorted(groups) for key, groups in fixtures[package].items()},
     'errors': errors[package],
@@ -180,6 +180,16 @@ async function firstLine(stream: ReadableStream<Uint8Array>) {
   }
 }
 
+function fixtureProcessGone(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return true;
+    throw error;
+  }
+}
+
 streamingGate.describe("daemon_go_fixtures shell wrapper", () => {
   const scratch = temporaryDirectories("fixture-log-streaming");
   for (const exitCode of [0, 1, 137]) {
@@ -190,13 +200,15 @@ streamingGate.describe("daemon_go_fixtures shell wrapper", () => {
       const evidence = join(root, "evidence");
       mkdirSync(dirname(fixture), { recursive: true });
       mkdirSync(evidence);
+      const release = join(root, "release");
+      expect(Bun.spawnSync(["mkfifo", release]).exitCode).toBe(0);
       writeFileSync(
         fixture,
         `
 from pathlib import Path
 import sys
 print('fixture build started', file=sys.stderr, flush=True)
-assert sys.stdin.readline().strip() == 'release fixture'
+assert Path(${JSON.stringify(release)}).read_text().strip() == 'release fixture'
 print('fixture build ended', file=sys.stderr, flush=True)
 (Path(sys.argv[1]) / 'notice').write_text('')
 sys.exit(${exitCode})
@@ -211,14 +223,20 @@ sys.exit(${exitCode})
           join(import.meta.dir, "daemon-go-job-run.sh"),
           evidence,
         ],
-        { stdin: "pipe", stdout: "ignore", stderr: "pipe" }
+        { stdin: "ignore", stdout: "ignore", stderr: "pipe" }
       );
-      let stdinOpen = true;
       try {
         expect(await firstLine(child.stderr)).toBe("fixture build started\n");
-        child.stdin.write("release fixture\n");
-        child.stdin.end();
-        stdinOpen = false;
+        const writer = Bun.spawn([
+          "timeout",
+          "5s",
+          bash,
+          "-c",
+          'printf "%s\\n" "release fixture" >"$1"',
+          "_",
+          release,
+        ]);
+        expect(await settled("releasing the fixture builder", writer.exited)).toBe(0);
         expect(await settled("daemon_go_fixtures to exit", child.exited)).toBe(
           exitCode === 0 ? 0 : 3
         );
@@ -234,7 +252,6 @@ sys.exit(${exitCode})
           `fixture build started\nfixture build ended\n${notice}`
         );
       } finally {
-        if (stdinOpen) child.stdin.end();
         if (child.exitCode === null) child.kill("SIGKILL");
         await child.exited;
         await child.stderr.cancel();
@@ -242,80 +259,136 @@ sys.exit(${exitCode})
     });
   }
 
-  test("interrupts both the stalled fixture builder and its child", async () => {
-    if (bash === null) throw new Error("bash is not on this host");
-    const root = scratch();
-    const fixture = join(root, "scripts/e2e/lib/daemon-go-job-fixtures.py");
-    const evidence = join(root, "evidence");
-    mkdirSync(dirname(fixture), { recursive: true });
-    mkdirSync(evidence);
-    const bin = join(root, "bin");
-    const outputBase = join(root, "bazel-output");
-    mkdirSync(outputBase);
-    writeFileSync(join(outputBase, "java.log"), "Bazel-side wait marker\n");
-    mkdirSync(bin);
-    writeFileSync(
-      join(bin, "python3"),
-      `#!${bash}
+  for (const fault of ["none", "dies", "hangs"] as const) {
+    test(`interrupts the fixture process group when the snapshot ${fault === "none" ? "succeeds" : fault}`, async () => {
+      if (bash === null) throw new Error("bash is not on this host");
+      const root = scratch();
+      const fixture = join(root, "scripts/e2e/lib/daemon-go-job-fixtures.py");
+      const evidence = join(root, "evidence");
+      const bin = join(root, "bin");
+      const outputBase = join(root, "bazel-output");
+      for (const dir of [dirname(fixture), evidence, bin, outputBase]) {
+        mkdirSync(dir, { recursive: true });
+      }
+      expect(Bun.spawnSync(["mkfifo", join(root, "hold")]).exitCode).toBe(0);
+      writeFileSync(join(outputBase, "java.log"), "Bazel-side wait marker\n");
+      writeFileSync(
+        join(bin, "python3"),
+        `#!${bash}
 [[ $1 == -u ]] || exit 2
 shift
 exec "${bash}" "$@"\n`,
-      { mode: 0o755 }
-    );
-    writeFileSync(
-      fixture,
-      `trap 'printf "SIGINT\\n" > builder.interrupted' INT
+        { mode: 0o755 }
+      );
+      writeFileSync(
+        fixture,
+        `printf '%s\\n' "$PPID" > builder.group
+trap 'printf "SIGINT\\n" > builder.interrupted' INT
 "${bash}" bazel.sh "--output_base=$PWD/bazel-output"\n`
-    );
-    writeFileSync(
-      join(root, "bazel.sh"),
-      `trap 'printf "SIGINT\\n" > bazel.interrupted; exit 130' INT
+      );
+      writeFileSync(
+        join(root, "bazel.sh"),
+        `trap 'printf "SIGINT\\n" > bazel.interrupted; exit 130' INT
 printf 'fixture child ready\\n' >&2
-printf '[1 / 2] GoLink stalled-target; 3s local ... (1 action running)\\n' >&2
-IFS= read -r word\n`
-    );
-    const child = Bun.spawn(
-      [
-        bash,
-        "-c",
-        'source "$1"; daemon_go_fixtures "$2" /dev/null ""',
-        join(root, "caller"),
-        join(import.meta.dir, "daemon-go-job-run.sh"),
-        evidence,
-      ],
-      {
-        cwd: root,
-        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, DAEMON_GO_FIXTURE_SECONDS: "4" },
-        stdin: "pipe",
-        stdout: "ignore",
-        stderr: "pipe",
+printf '[1 / 2] GoLink first-target; 3s local ... (4 actions, 3 running)\\n' >&2
+printf '[1 / 2] GoLink single-target; 4s local\\n' >&2
+IFS= read -r word <hold\n`
+      );
+      const source = join(import.meta.dir, "daemon-go-job-run.sh");
+      const runner = join(root, "run.sh");
+      if (fault !== "none") {
+        writeFileSync(
+          runner,
+          `${readFileSync(source, "utf8")}
+daemon_go_fixture_snapshot() {
+  printf '%s\\n' "$BASHPID" > snapshot.pid
+  echo 'planted snapshot ${fault}' >&2
+  ${fault === "dies" ? 'kill -KILL "$BASHPID"' : "trap '' INT TERM; IFS= read -r word <hold"}
+}\n`
+        );
       }
-    );
-    try {
-      const [status, stderr] = await settled(
-        "fixture timeout to interrupt the builder and child",
-        Promise.all([child.exited, new Response(child.stderr).text()])
+      const child = Bun.spawn(
+        [
+          bash,
+          "-c",
+          'source "$1"; daemon_go_fixtures "$2" /dev/null ""',
+          join(root, "caller"),
+          fault === "none" ? source : runner,
+          evidence,
+        ],
+        {
+          cwd: root,
+          env: {
+            ...process.env,
+            PATH: `${bin}:${process.env.PATH}`,
+            DAEMON_GO_FIXTURE_SECONDS: "4",
+          },
+          stdin: "ignore",
+          stdout: "ignore",
+          stderr: "pipe",
+        }
       );
-      expect(status).toBe(3);
-      expect(stderr).toContain("fixture child ready");
-      expect(readFileSync(join(root, "builder.interrupted"), "utf8")).toBe("SIGINT\n");
-      expect(readFileSync(join(root, "bazel.interrupted"), "utf8")).toBe("SIGINT\n");
-      expect(existsSync(join(evidence, "setup_failed"))).toBe(true);
-      const notice = readFileSync(join(evidence, "notice"), "utf8");
-      expect(notice).toContain("4-second limit");
-      expect(stderr).toContain(notice.trim());
-      const log = readFileSync(join(evidence, "stderr"), "utf8");
-      expect(log).toMatch(/Bazel process snapshot[^\n]*\n[\s\S]*\bbazel\.sh --output_base=/);
-      expect(log).toContain(`Bazel java.log (${outputBase}/java.log):\nBazel-side wait marker`);
-      expect(log).toContain(
-        "Bazel actions still running (from build progress):\n[1 / 2] GoLink stalled-target"
+      const groupFile = join(root, "builder.group");
+      const snapshotFile = join(root, "snapshot.pid");
+      const started = performance.now();
+      const bound = AbortSignal.timeout(44_000);
+      const { promise: expired, reject } = Promise.withResolvers<never>();
+      bound.addEventListener(
+        "abort",
+        () => {
+          const log = join(evidence, "stderr");
+          reject(new Error(existsSync(log) ? readFileSync(log, "utf8") : "No fixture log."));
+        },
+        { once: true }
       );
-    } finally {
-      child.stdin.end();
-      if (child.exitCode === null) child.kill("SIGKILL");
-      await child.exited;
-    }
-  });
+      try {
+        const [status, stderr] = await Promise.race([
+          Promise.all([child.exited, new Response(child.stderr).text()]),
+          expired,
+        ]);
+        expect(performance.now() - started).toBeLessThan(44_000);
+        expect(status).toBe(3);
+        expect(stderr).toContain("fixture child ready");
+        expect(stderr).toContain("4-second limit");
+        expect(existsSync(join(evidence, "setup_failed"))).toBe(true);
+        expect(readFileSync(join(root, "builder.interrupted"), "utf8")).toBe("SIGINT\n");
+        expect(readFileSync(join(root, "bazel.interrupted"), "utf8")).toBe("SIGINT\n");
+        const group = Number(readFileSync(groupFile, "utf8"));
+        expect(group).toBeGreaterThan(1);
+        expect(fixtureProcessGone(-group)).toBe(true);
+        if (fault === "none") {
+          const log = readFileSync(join(evidence, "stderr"), "utf8");
+          expect(log).toMatch(/Bazel process snapshot[^\n]*\n[\s\S]*\bbazel\.sh --output_base=/);
+          expect(log).toContain(`Bazel java.log (${outputBase}/java.log):\nBazel-side wait marker`);
+          expect(log).toContain(
+            "Bazel actions still running (from build progress):\n" +
+              "[1 / 2] GoLink first-target; 3s local ... (4 actions, 3 running)\n" +
+              "[1 / 2] GoLink single-target; 4s local"
+          );
+        } else {
+          expect(stderr).toContain(`planted snapshot ${fault}`);
+        }
+      } finally {
+        if (child.exitCode === null) {
+          for (const [file, group] of [
+            [groupFile, -1],
+            [snapshotFile, 1],
+          ] as const) {
+            if (!existsSync(file)) continue;
+            const pid = Number(readFileSync(file, "utf8"));
+            if (!Number.isSafeInteger(pid) || pid <= 1) continue;
+            try {
+              process.kill(group * pid, "SIGKILL");
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code !== "ESRCH") console.error(error);
+            }
+          }
+          child.kill("SIGKILL");
+        }
+        await child.exited;
+      }
+    }, 60_000);
+  }
 });
 
 const comparisonRef = "a".repeat(40);
@@ -334,6 +407,8 @@ interface FixtureInputs {
   bazelrc?: string | Uint8Array;
   laterCommands?: string[];
   otherEnv?: Record<string, string>;
+  extraRules?: string[];
+  repeatStep?: boolean;
 }
 
 async function prepareFixtures(
@@ -346,6 +421,8 @@ async function prepareFixtures(
     missingDownloaderConfig = false,
     bazelrc,
     otherEnv = {},
+    extraRules = [],
+    repeatStep = false,
   }: FixtureInputs = {}
 ) {
   if (python === null || bash === null) throw new Error("fixture tool missing");
@@ -358,10 +435,8 @@ async function prepareFixtures(
   writeFileSync(join(root, packageDir, "BUILD.bazel"), "");
   if (bazelrc !== undefined) writeFileSync(join(root, ".bazelrc"), bazelrc);
   const config = join(root, "config.json");
-  writeFileSync(
-    config,
-    JSON.stringify({ steps: [{ dir: ".", packages: [`./${packageDir}`], tests: ["TestFixture"] }] })
-  );
+  const step = { dir: ".", packages: [`./${packageDir}`], tests: ["TestFixture"] };
+  writeFileSync(config, JSON.stringify({ steps: repeatStep ? [step, step] : [step] }));
   writeFileSync(
     join(root, packageDir, "fixture_test.go"),
     'package fixture\nimport "testing"\nfunc TestFixture(t *testing.T) {}\n'
@@ -384,6 +459,7 @@ async function prepareFixtures(
       { name: "data", stringListValue: [`${cli}:legion_go_test_binary`] },
       { name: "args", stringListValue: ["$(rootpath :legion_go_test_binary)"] },
     ]),
+    ...extraRules,
   ];
   writeFileSync(join(root, "graph.ndjson"), `${rules.join("\n")}\n`);
   writeFileSync(
@@ -619,7 +695,7 @@ prepareGate.describe("Bazel preparation through daemon_go_fixtures", () => {
     expect(result.env).toBe(`LEGION_TEST_BUILT_LEGION=${join(root, fixtureOutput)}\0`);
   });
 
-  test("reports mixed and plural Bazel runfiles without building or binding them", async () => {
+  test("deduplicates runfile notices by package and omits wrapper-owned tool fields", async () => {
     const root = realpathSync(scratch());
     const result = await prepareFixtures(root, {
       otherEnv: {
@@ -627,16 +703,31 @@ prepareGate.describe("Bazel preparation through daemon_go_fixtures", () => {
         SPLITTEST_PROGRAMS: "$(rlocationpaths :programs)",
         LEGION_TEST_BUILD_SAMPLE: "$(rlocationpath :sample)",
       },
+      extraRules: [
+        rule("z_shard_test", "sh_test", [
+          {
+            name: "env",
+            stringDictValue: [
+              { key: "ENVOY_TEST_BINARIES", value: '[{"path":"$(rlocationpath :other_binary)"}]' },
+              { key: "LEGION_TEST_PGBOUNCER", value: "$(rlocationpath :wrapper_only)" },
+              { key: "LEGION_TOOL_PATH", value: "$(rlocationpath :tool)" },
+              { key: "LEGION_TOOL_FILES", value: "TOOL_FILE" },
+              { key: "TOOL_FILE", value: "$(rlocationpath :tool_output)" },
+            ],
+          },
+        ]),
+      ],
+      repeatStep: true,
     });
     expect(result.status).toBe(0);
     expect(result.env).toBe(`LEGION_TEST_FIXTURE_CLI=${join(root, fixtureOutput)}\0`);
-    for (const variable of [
-      "ENVOY_TEST_BINARIES",
-      "SPLITTEST_PROGRAMS",
-      "LEGION_TEST_BUILD_SAMPLE",
-    ]) {
-      expect(result.notice).toContain(`Step 1: ${cli}:legion_go_test_binary declares ${variable}`);
-    }
+    expect(result.notice).toBe(
+      `${cli} declares runfile variables the Job does not bind outside Bazel: ` +
+        `ENVOY_TEST_BINARIES (${cli}:legion_go_test_binary), ` +
+        `LEGION_TEST_BUILD_SAMPLE (${cli}:legion_go_test_binary), ` +
+        `LEGION_TEST_PGBOUNCER (${cli}:z_shard_test), ` +
+        `SPLITTEST_PROGRAMS (${cli}:legion_go_test_binary)\n`
+    );
   });
 
   test("keeps the fixture distribution reachable after Bazel selects another repository", async () => {

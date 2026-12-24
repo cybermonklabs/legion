@@ -52,11 +52,11 @@ def step_packages(steps):
     return groups
 
 
-def fixture_labels(graph, packages):
+def fixture_labels(graph, packages, notices):
     catalogs = defaultdict(lambda: defaultdict(set))
     errors = defaultdict(list)
-    unbound = defaultdict(list)
-    cli_declared = False
+    unbound = defaultdict(dict)
+    standalone = defaultdict(set)
     for target, rule in sorted(graph.rules.items()):
         package = target.split(":", 1)[0]
         if package not in packages:
@@ -65,17 +65,23 @@ def fixture_labels(graph, packages):
         if not binary and rule.kind not in {"sh_test", "service_test", "service_test_binary", "timed_service_test"}:
             continue
         data = {absolute(label, package[2:]) for label in values(rule.attrs.get("data"))} if binary else set()
-        for key, expression in env_of(rule.attrs).items():
-            if key in {"LEGION_WRAPPED_TEST", "SERVICE_TEST_INNER"}:
+        environment = env_of(rule.attrs)
+        generated = {
+            "LEGION_WRAPPED_TEST", "SERVICE_TEST_INNER", "SERVICE_TEST_TOOLS",
+            "LEGION_TOOL_PATH", "LEGION_RACE_MEMORY", "LEGION_TEST_IMAGES",
+        }
+        if not binary:
+            generated.update(environment.get("LEGION_TOOL_FILES", "").split())
+            generated.update(environment.get("LEGION_TOOL_DIRS", "").split())
+        for key, expression in environment.items():
+            if key in generated:
                 continue
             bind = key.startswith(CLI_PREFIX) or key in RELATIVE or key in NON_EXECUTABLE or key in EXECUTABLE
-            if not bind:
+            if not bind or not binary:
                 if PATH_EXPRESSION.search(expression):
-                    unbound[package].append((target, key))
+                    unbound[package].setdefault(key, target)
                 continue
-            if not binary:
-                continue
-            cli_declared |= package == CLI and key.startswith(CLI_PREFIX)
+            standalone[package].add(key)
             name = STANDALONE_NAMES.get(key, key)
             if os.environ.get(key) or os.environ.get(name):
                 continue
@@ -89,7 +95,14 @@ def fixture_labels(graph, packages):
                 errors[package].append(f"{target} names {', '.join(missing)} for {key} but does not include it in data.")
                 continue
             catalogs[package][name].add(labels)
-    return catalogs, errors, unbound, cli_declared
+    for package, variables in sorted(unbound.items()):
+        omitted = [f"{key} ({target})" for key, target in sorted(variables.items()) if key not in standalone[package]]
+        if omitted:
+            notices.append(f"{package} declares runfile variables the Job does not bind outside Bazel: "
+                           + ", ".join(omitted))
+    if CLI in packages and not any(key.startswith(CLI_PREFIX) for key in standalone[CLI]):
+        notices.append("legion_test declares no LEGION_TEST_FIXTURE_* variables, so the Job builds no CLI fixtures.")
+    return catalogs, errors
 
 
 def build_outputs(bazel, config, targets):
@@ -250,19 +263,15 @@ def prepare(directory, config, daemon_helper):
     graph = (RuleGraph.load(pattern="set(" + " ".join(map(json.dumps, patterns)) + ")",
                             startup_flags=("--batch",)) if patterns else RuleGraph(()))
     by_package = selectors(graph, nats=config.get("nats", False))
-    catalogs, errors_by_package, unbound, cli_declared = fixture_labels(graph, packages)
-    bindings, route_digests, notices = [], [], []
-    if CLI in packages and not cli_declared:
-        notices.append("legion_test declares no LEGION_TEST_FIXTURE_* variables, so the Job builds no CLI fixtures.")
+    notices = []
+    catalogs, errors_by_package = fixture_labels(graph, packages, notices)
+    bindings, route_digests = [], []
     for n, group in enumerate(groups, start=1):
         data = json.dumps({name: by_package.get(label) for name, label in group.items()}).encode()
         (directory / f"{n}.routes").write_bytes(data)
         route_digests.append(hashlib.sha256(data).hexdigest())
         selected = sorted({label for label in group.values() if label is not None})
         bindings.append(step_binding(selected, catalogs, errors_by_package))
-        for package in selected:
-            for target, key in unbound.get(package, ()):
-                notices.append(f"Step {n}: {target} declares {key}. The Job does not bind it outside Bazel.")
     batches = fixture_batches(bindings)
     paths, root = {}, None
     failed = {}
