@@ -7,7 +7,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodPost, Pattern: "/issues/{key}/result-carries/dry-run", Auth: authAny,
 		Sight:       sightPath,
 		Description: "Preview the line POST /issues/{key}/result-carries would answer. It takes the same body and checks the carry without storing a result or appending an event. A closed issue, a screenshot and a check reworded while writing are judged only by the record. " + resultCarryDescription,
-		Handler:     s.carryResultHandler(true),
+		Handler:     s.dryRunResultCarry,
 		Resource:    "dry-run", Kind: kindComputation,
 		Body:  requestBody{Kind: bodyJSON, Type: carryCheckResultInput{}},
 		Shape: routeShape{Status: http.StatusOK, Response: checkResultDryRun{}},

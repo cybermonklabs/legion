@@ -33,23 +33,32 @@ type carryCheckResultInput struct {
 	Screenshots []string     `json:"screenshots"`
 }
 
-func (s *server) carryResultHandler(dryRun bool) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
-			return
-		}
-		input := v2Body[carryCheckResultInput](r)
-		write, err := input.resultWrite(v2BodyBytes(r))
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if dryRun {
-			s.dryRunCheckResultFrom(w, r, write)
-			return
-		}
+func (s *server) recordResultCarry(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
+		return
+	}
+	if write, ok := s.readResultCarry(w, r); ok {
 		s.recordCheckResultFrom(w, r, write)
 	}
+}
+
+func (s *server) dryRunResultCarry(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
+		return
+	}
+	if write, ok := s.readResultCarry(w, r); ok {
+		s.dryRunCheckResultFrom(w, r, write)
+	}
+}
+
+func (s *server) readResultCarry(w http.ResponseWriter, r *http.Request) (resultWrite, bool) {
+	input := v2Body[carryCheckResultInput](r)
+	write, err := input.resultWrite(v2BodyBytes(r))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return resultWrite{}, false
+	}
+	return write, true
 }
 
 func (input carryCheckResultInput) resultWrite(raw []byte) (resultWrite, error) {
