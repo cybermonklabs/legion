@@ -303,25 +303,58 @@ func TestDiskAndPacksStayBounded(t *testing.T) {
 				}
 				return derived, packFiles(t, clone)
 			}
+			const passes = 12
 			pass := func(n int) {
 				t.Helper()
+				commits := make([]mergewindowtest.ImportedCommit, 0, 6)
+				parent := base
 				if tc.moves && n > 0 {
-					base = o.Commit(t, work, base, fmt.Sprintf("main %d", n), map[string]string{fmt.Sprintf("main/%d.txt", n): "main\n"})
+					commits = append(commits, mergewindowtest.ImportedCommit{
+						Parent: base, Message: fmt.Sprintf("main %d", n),
+						Files: map[string]string{fmt.Sprintf("main/%d.txt", n): "main\n"},
+					})
+					parent = "#0"
 				}
+				protected := len(commits)
 				shared := fmt.Sprintf("shared/%d.txt", n)
-				protected := o.Commit(t, work, base, fmt.Sprintf("protected %d", n), map[string]string{
-					shared: "protected\n", fmt.Sprintf("pkg/p%d/protected/f.txt", n): "protected\n"})
-				questions := make([]conflicts.Question, 4)
+				commits = append(commits, mergewindowtest.ImportedCommit{
+					Parent: parent, Message: fmt.Sprintf("protected %d", n),
+					Files: map[string]string{shared: "protected\n", fmt.Sprintf("pkg/p%d/protected/f.txt", n): "protected\n"},
+				})
+				var questions [4]conflicts.Question
 				for k := range questions {
 					files := map[string]string{fmt.Sprintf("pkg/p%d/h%d/f.txt", n, k): fmt.Sprintf("head %d %d\n", n, k)}
 					if k%2 == 0 {
 						files[shared] = fmt.Sprintf("head %d\n", k)
 					}
-					questions[k] = conflicts.Question{Head: o.Commit(t, work, base, fmt.Sprintf("head %d %d", n, k), files), Protected: protected}
+					commits = append(commits, mergewindowtest.ImportedCommit{
+						Parent: parent, Message: fmt.Sprintf("head %d %d", n, k), Files: files,
+					})
 				}
-				got := askAll(t, client, base, questions...)
-				if want := askAll(t, oracleClient, base, questions...); !answersEqual(got, want) {
-					t.Fatalf("answers of pass %d: %+v, want the unchanged worker's %+v", n, got, want)
+				shas := o.Import(t, work, commits...)
+				o.Push(t, work, shas...)
+				if protected != 0 {
+					base = shas[0]
+				}
+				var want [4]conflicts.Answer
+				for k := range questions {
+					questions[k] = conflicts.Question{Head: shas[protected+1+k], Protected: shas[protected]}
+					want[k] = conflicts.Answer{Question: questions[k], Verdict: conflicts.VerdictClean, Files: []string{}, Method: conflicts.MethodVersion}
+					if k%2 == 0 {
+						want[k].Verdict = conflicts.VerdictConflict
+						want[k].Files = []string{shared}
+						want[k].FileCount = 1
+					}
+				}
+				if got := askAll(t, client, base, questions[:]...); !answersEqual(got, want[:]) {
+					t.Fatalf("answers of pass %d: %+v, want %+v", n, got, want)
+				}
+				// The only overlap is the file both commits add. The unchanged worker checks
+				// those exact answers before and after churn, without running a second merge on every pass.
+				if n == 0 || n == passes-1 {
+					if check := askAll(t, oracleClient, base, questions[:]...); !answersEqual(check, want[:]) {
+						t.Fatalf("unchanged worker's answers of pass %d: %+v, want %+v", n, check, want)
+					}
 				}
 			}
 
@@ -339,7 +372,6 @@ func TestDiskAndPacksStayBounded(t *testing.T) {
 				conflicts.SetStoreBudget(t, 2*perPass)
 			}
 			derivedBound, packsBound := secondDerived+3*perPass, secondPacks+3*packsPerPass
-			const passes = 12
 			mostDerived, mostPacks := secondDerived, secondPacks
 			for n := 2; n < passes; n++ {
 				pass(n)
