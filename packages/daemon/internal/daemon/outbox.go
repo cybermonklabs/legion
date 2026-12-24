@@ -4085,11 +4085,24 @@ func (r *outbox) provisionWorkspace(ctx context.Context, issue record.Issue) err
 	return r.provisionIn(ctx, issue.Key, repo, issue.DefaultBranch, false)
 }
 
-func (r *outbox) ensureWorkspace(ctx context.Context, key string, repo ghrepo.Repository, defaultBranch string) error {
-	if r.podsProvision() {
-		return nil
+func (r *outbox) provisionLaunch(ctx context.Context, req workspace.Request, target workspace.Checkout) (workspace.Copy, error) {
+	if err := r.provisionIn(ctx, req.Issue, req.Repo, req.DefaultBranch, true); err != nil {
+		return workspace.Copy{}, err
 	}
-	return r.provisionIn(ctx, key, repo, defaultBranch, true)
+	located, err := workspace.Location(r.stateDir, req.Repo, req.Issue)
+	if err != nil {
+		return workspace.Copy{}, err
+	}
+	located.DefaultBranch = req.DefaultBranch
+	if target.Ref == "" {
+		return workspace.Copy{Workspace: located}, nil
+	}
+	served := r.repositories.serving(req.Repo)
+	store, releaseStore := r.provisions.stores.take(located.Clone, r.acts.CloneLockAcross)
+	defer releaseStore()
+	return r.acts.PrepareCheckout(ctx, r.stateDir, located, store, target,
+		reviewOrigin{URL: reviewFetchURL(r.gitOrigin, req.Repo, served), Token: r.reviewReadToken(served), Git: r.gitOrigin},
+		paneuser.Lines{Log: r.log, Level: slog.LevelWarn, Message: "checkout: ", Attrs: []any{"issue", req.Issue}})
 }
 
 func (r *outbox) ensureReviewObjects(ctx context.Context, key string, repo ghrepo.Repository, git, base, head string) error {
@@ -4101,7 +4114,19 @@ func (r *outbox) ensureReviewObjects(ctx context.Context, key string, repo ghrep
 		return err
 	}
 	served := r.repositories.serving(repo)
-	readToken := func(ctx context.Context) (string, error) {
+	issue, releaseIssue := r.provisions.issues.take(located.Dir)
+	defer releaseIssue()
+	issue.Lock()
+	defer issue.Unlock()
+	store, releaseStore := r.provisions.stores.take(located.Clone, r.acts.CloneLockAcross)
+	defer releaseStore()
+	return r.acts.PrepareReview(ctx, r.stateDir, reviewObjects{located: located, git: git, base: base, head: head, store: store},
+		reviewOrigin{URL: reviewFetchURL(r.gitOrigin, repo, served), Token: r.reviewReadToken(served), Git: r.gitOrigin},
+		paneuser.Lines{Log: r.log, Level: slog.LevelWarn, Message: "review objects: ", Attrs: []any{"issue", key}})
+}
+
+func (r *outbox) reviewReadToken(served ghrepo.Repository) func(context.Context) (string, error) {
+	return func(ctx context.Context) (string, error) {
 		if r.tokens == nil {
 			return "", errors.New("supervise executor has no GitHub App token manager")
 		}
@@ -4111,15 +4136,6 @@ func (r *outbox) ensureReviewObjects(ctx context.Context, key string, repo ghrep
 		}
 		return lease.Token, nil
 	}
-	issue, releaseIssue := r.provisions.issues.take(located.Dir)
-	defer releaseIssue()
-	issue.Lock()
-	defer issue.Unlock()
-	store, releaseStore := r.provisions.stores.take(located.Clone, r.acts.CloneLockAcross)
-	defer releaseStore()
-	return r.acts.PrepareReview(ctx, r.stateDir, reviewObjects{located: located, git: git, base: base, head: head, store: store},
-		reviewOrigin{URL: reviewFetchURL(r.gitOrigin, repo, served), Token: readToken, Git: r.gitOrigin},
-		paneuser.Lines{Log: r.log, Level: slog.LevelWarn, Message: "review objects: ", Attrs: []any{"issue", key}})
 }
 
 func reviewFetchURL(origin workspace.GitOrigin, repo, served ghrepo.Repository) string {

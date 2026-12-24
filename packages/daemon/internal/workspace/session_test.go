@@ -15,6 +15,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
+func provisionShared(t *testing.T, run Runner, req Request) Workspace {
+	t.Helper()
+	issue, err := Provision(t.Context(), run, req)
+	if err != nil {
+		t.Fatalf("provision the issue's shared copy: %v", err)
+	}
+	return issue
+}
+
+func checkoutFrom(t *testing.T, run *recordingRunner, issue Workspace, target Checkout) (Copy, error) {
+	t.Helper()
+	origin := ReviewOrigin{URL: run.remote, credential: func() (remote, error) { return remote{}, nil }}
+	return PrepareCheckout(t.Context(), run, issue, origin, CloneLock(issue.Clone), target, func(line string) { t.Logf("checkout logged: %s", line) })
+}
+
 func TestSessionCheckoutPinsACommitInEitherFormat(t *testing.T) {
 	t.Parallel()
 	for _, format := range objectFormats {
@@ -25,16 +40,17 @@ func TestSessionCheckoutPinsACommitInEitherFormat(t *testing.T) {
 			tip := origin.commit("later.txt", "the remote tip\n")
 			req := provisionRequest(t)
 			req.Source = ForIssuePod(staticToken(testInstallationToken), t.TempDir(), "", "", newTestClock(), 0, procgroup.NoReaper, req.Log)
-			rt := Runtime{Runner: origin.runner(), Request: req}
+			run := origin.runner()
+			issue := provisionShared(t, run, req)
 
-			shared, err := rt.Provision(t.Context(), Checkout{Ref: "main", RequestID: "shared"})
+			shared, err := checkoutFrom(t, run, issue, Checkout{Ref: "main", RequestID: "shared"})
 			if err != nil {
 				t.Fatalf("a %s shared checkout of main: %v", format, err)
 			}
 			if shared.Head != tip {
 				t.Errorf("the %s shared checkout pinned %s, want main's tip %s", format, shared.Head, tip)
 			}
-			keyed, err := rt.Provision(t.Context(), Checkout{Ref: "main", Commit: pinned, CopyKey: "review", RequestID: "keyed"})
+			keyed, err := checkoutFrom(t, run, issue, Checkout{Ref: "main", Commit: pinned, CopyKey: "review", RequestID: "keyed"})
 			if err != nil {
 				t.Fatalf("a %s keyed checkout of %s: %v", format, pinned, err)
 			}
@@ -51,16 +67,35 @@ func TestSessionCheckoutPinsACommitInEitherFormat(t *testing.T) {
 	}
 }
 
-func TestRemoveIssueRemovesKeyedSessionCopies(t *testing.T) {
+func TestAKeyedCopyIsATaskCopyOfTheIssue(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
-	req := provisionRequest(t)
-	rt := Runtime{Runner: run, Request: req}
-	shared, err := rt.Provision(t.Context(), Checkout{Ref: "main", RequestID: "shared"})
+	issue := provisionShared(t, run, provisionRequest(t))
+	keyed, err := checkoutFrom(t, run, issue, Checkout{Ref: "main", CopyKey: "Review:1", RequestID: "keyed"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	keyed, err := rt.Provision(t.Context(), Checkout{Ref: "main", CopyKey: "test", RequestID: "keyed"})
+	copies, err := TaskCopies(issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(copies) != 1 || copies[0].Dir != keyed.Dir {
+		t.Fatalf("the issue's task copies are %+v, want the keyed copy %s alone", copies, keyed.Dir)
+	}
+	if located, err := KeyedCopy(issue, "Review:1"); err != nil || located != copies[0] {
+		t.Errorf("KeyedCopy = %+v, %v; want the task copy %+v", located, err, copies[0])
+	}
+}
+
+func TestRemoveIssueRemovesKeyedCopies(t *testing.T) {
+	t.Parallel()
+	run := newLocalRunner(t)
+	issue := provisionShared(t, run, provisionRequest(t))
+	shared, err := checkoutFrom(t, run, issue, Checkout{Ref: "main", RequestID: "shared"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyed, err := checkoutFrom(t, run, issue, Checkout{Ref: "main", CopyKey: "test", RequestID: "keyed"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,13 +125,13 @@ func TestRemoveIssueRemovesKeyedSessionCopies(t *testing.T) {
 func TestAKeyedCopyRecoversAnInterruptedCheckout(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
-	rt := Runtime{Runner: run, Request: provisionRequest(t)}
+	issue := provisionShared(t, run, provisionRequest(t))
 	target := Checkout{Ref: "main", CopyKey: "review", RequestID: "interrupted"}
-	copy, err := rt.Provision(t.Context(), target)
+	copy, err := checkoutFrom(t, run, issue, target)
 	if err != nil {
 		t.Fatal(err)
 	}
-	bookmark := commitOf(t, copy.Clone, "present("+jjString(copy.Bookmark)+")")
+	bookmark := commitOf(t, copy.Clone, "present("+jjString(issue.Bookmark)+")")
 	runSetup(t, copy.Dir, "jj", "sparse", "set", "--clear")
 	if err := writeCheckoutMarker(copy.Dir); err != nil {
 		t.Fatal(err)
@@ -104,7 +139,7 @@ func TestAKeyedCopyRecoversAnInterruptedCheckout(t *testing.T) {
 	if whole, err := CheckedOut(t.Context(), run, copy.Workspace); err != nil || whole {
 		t.Fatalf("control: the copy still reads as checked out (%t, %v), so the case proves nothing", whole, err)
 	}
-	again, err := rt.Provision(t.Context(), target)
+	again, err := checkoutFrom(t, run, issue, target)
 	if err != nil {
 		t.Fatalf("provision of a keyed copy left mid-checkout: %v", err)
 	}
@@ -114,7 +149,7 @@ func TestAKeyedCopyRecoversAnInterruptedCheckout(t *testing.T) {
 	if marked, err := HasCheckoutMarker(again.Dir); err != nil || marked {
 		t.Errorf("the recovered copy kept its checkout marker: %t, %v", marked, err)
 	}
-	if got := commitOf(t, copy.Clone, "present("+jjString(copy.Bookmark)+")"); got != bookmark {
+	if got := commitOf(t, copy.Clone, "present("+jjString(issue.Bookmark)+")"); got != bookmark {
 		t.Errorf("recovering the keyed copy moved the issue's bookmark from %q to %q", bookmark, got)
 	}
 }
@@ -134,8 +169,8 @@ func TestACheckoutFetchSendsOnlyWhatTheCloneLacks(t *testing.T) {
 		runSetup(t, history, "git", "commit", "--quiet", "-m", name)
 	}
 	runSetup(t, history, "git", "push", "--quiet", "origin", "HEAD:main")
-	rt := Runtime{Runner: run, Request: provisionRequest(t)}
-	shared, err := rt.Provision(t.Context(), Checkout{Ref: "main", RequestID: "first"})
+	issue := provisionShared(t, run, provisionRequest(t))
+	shared, err := checkoutFrom(t, run, issue, Checkout{Ref: "main", RequestID: "first"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +192,7 @@ func TestACheckoutFetchSendsOnlyWhatTheCloneLacks(t *testing.T) {
 	}
 	before := objects()
 	tip := pushRemoteBranch(t, run.remote, "main", "later.txt")
-	next, err := rt.Provision(t.Context(), Checkout{Ref: "main", RequestID: "behind"})
+	next, err := checkoutFrom(t, run, issue, Checkout{Ref: "main", RequestID: "behind"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,11 +206,12 @@ func TestACheckoutFetchSendsOnlyWhatTheCloneLacks(t *testing.T) {
 
 func TestACheckoutOfARefTheRemoteLacksIsAMismatch(t *testing.T) {
 	t.Parallel()
-	rt := Runtime{Runner: newLocalRunner(t), Request: provisionRequest(t)}
-	if _, err := rt.Provision(t.Context(), Checkout{Ref: "refs/heads/absent", RequestID: "absent"}); !errors.Is(err, runtime.ErrCheckoutMismatch) {
+	run := newLocalRunner(t)
+	issue := provisionShared(t, run, provisionRequest(t))
+	if _, err := checkoutFrom(t, run, issue, Checkout{Ref: "refs/heads/absent", RequestID: "absent"}); !errors.Is(err, runtime.ErrCheckoutMismatch) {
 		t.Fatalf("a checkout of a ref the remote lacks = %v, want checkout_mismatch", err)
 	}
-	if _, err := rt.Provision(t.Context(), Checkout{Ref: "main", RequestID: "present"}); err != nil {
+	if _, err := checkoutFrom(t, run, issue, Checkout{Ref: "main", RequestID: "present"}); err != nil {
 		t.Fatalf("a checkout of the remote's main = %v, want it pinned", err)
 	}
 }
@@ -183,11 +219,7 @@ func TestACheckoutOfARefTheRemoteLacksIsAMismatch(t *testing.T) {
 func TestTesterAndReviewerStartDuringImplementerTurn(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
-	rt := Runtime{Runner: run, Request: provisionRequest(t)}
-	implementer, err := rt.Provision(t.Context(), Checkout{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	implementer := provisionShared(t, run, provisionRequest(t))
 	reviewed := commitOf(t, implementer.Clone, "main@origin")
 	tip := pushRemoteBranch(t, run.remote, "main", "tested.txt")
 	draft := filepath.Join(implementer.Dir, "draft.txt")
@@ -203,7 +235,7 @@ func TestTesterAndReviewerStartDuringImplementerTurn(t *testing.T) {
 	errs := make([]error, len(targets))
 	var wg sync.WaitGroup
 	for i, target := range targets {
-		wg.Go(func() { copies[i], errs[i] = rt.Provision(t.Context(), target) })
+		wg.Go(func() { copies[i], errs[i] = checkoutFrom(t, run, implementer, target) })
 	}
 	wg.Wait()
 	for i, target := range targets {
@@ -225,11 +257,7 @@ func TestTesterAndReviewerStartDuringImplementerTurn(t *testing.T) {
 func TestSessionsInOneCopyRunTogether(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
-	rt := Runtime{Runner: run, Request: provisionRequest(t)}
-	shared, err := rt.Provision(t.Context(), Checkout{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	shared := provisionShared(t, run, provisionRequest(t))
 	reviewed := commitOf(t, shared.Clone, "main@origin")
 	pushRemoteBranch(t, run.remote, "main", "later.txt")
 	targets := []Checkout{
@@ -240,7 +268,7 @@ func TestSessionsInOneCopyRunTogether(t *testing.T) {
 	errs := make([]error, len(targets))
 	var wg sync.WaitGroup
 	for i, target := range targets {
-		wg.Go(func() { copies[i], errs[i] = rt.Provision(t.Context(), target) })
+		wg.Go(func() { copies[i], errs[i] = checkoutFrom(t, run, shared, target) })
 	}
 	wg.Wait()
 	for i, target := range targets {
@@ -256,35 +284,6 @@ func TestSessionsInOneCopyRunTogether(t *testing.T) {
 	}
 	if got := commitOf(t, copies[0].Dir, "@-"); got != reviewed {
 		t.Errorf("the keyed copy stands at %s, want %s", got, reviewed)
-	}
-}
-
-func TestARequestStartsAgainFromItsPin(t *testing.T) {
-	t.Parallel()
-	run := newLocalRunner(t)
-	rt := Runtime{Runner: run, Request: provisionRequest(t)}
-	target := Checkout{Ref: "main", Base: "main", RequestID: "tester"}
-	first, err := rt.Provision(t.Context(), target)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pushRemoteBranch(t, run.remote, "main", "later.txt")
-	run.mu.Lock()
-	before := len(run.commands)
-	run.mu.Unlock()
-	again, err := rt.Provision(t.Context(), target)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if again != first {
-		t.Errorf("the second start of the request = %+v, want its first pin %+v", again, first)
-	}
-	run.mu.Lock()
-	defer run.mu.Unlock()
-	for _, command := range run.commands[before:] {
-		if slices.Contains(command.Argv, "fetch") || slices.Contains(command.Argv, "ls-remote") {
-			t.Errorf("the second start of a pinned request reached the remote: %v", command.Argv)
-		}
 	}
 }
 

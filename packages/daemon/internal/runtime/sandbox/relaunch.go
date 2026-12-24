@@ -231,7 +231,8 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 				runtime.AwaitsPodUpdate(r.locatorForPod(l, pod.UID), spec.Issue, lacks.Names(slot, spec.Role)))
 		}
 		if !checkoutFrom.IsZero() {
-			return runtime.Locator{}, r.checkoutRepositoryWait(l, pod, checkoutFrom)
+			return runtime.Locator{}, fmt.Errorf("launch %s: %w: the checkout names %s, and pod %s holds a clone of %s",
+				spec.Claim, runtime.ErrCheckoutMismatch, l.spec.Repository, pod.UID, checkoutFrom)
 		}
 		kept, readable := r.keptBy(s, string(pod.UID), l)
 		if !readable {
@@ -783,32 +784,6 @@ func (r *Runtime) reviewRoleAwaitsCommits(l launch, s *sandbox, pod *corev1.Pod)
 		Pod:    r.locatorForPod(l, pod.UID),
 		Reason: fmt.Sprintf("%s. Pod %s lacks this capability. Its update round replaces the pod", reason.Text, l.name),
 	})
-}
-
-type checkoutWait struct {
-	pod    string
-	reason runtime.DriftReason
-}
-
-func (r *Runtime) checkoutRepositoryWait(l launch, pod *corev1.Pod, from ghrepo.Repository) error {
-	reason := runtime.DriftReason{Kind: runtime.DriftCheckoutRepository,
-		Text: "checkout of " + l.spec.Repository.String() + " by " + string(l.spec.Claim) + " waits for pod " + string(pod.UID) + ", a clone of " + from.String()}
-	r.mu.Lock()
-	r.checkoutWaits[l.spec.Claim] = checkoutWait{pod: string(pod.UID), reason: reason}
-	r.mu.Unlock()
-	return fmt.Errorf("launch %s: %w", l.spec.Claim, &runtime.AwaitingPodRound{
-		Pod:    r.locatorForPod(l, pod.UID),
-		Reason: reason.Text + "; its update round replaces the pod",
-	})
-}
-
-func (r *Runtime) checkoutDrift(token claim.Token, podUID string) runtime.DriftReasons {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if wait, ok := r.checkoutWaits[token]; ok && wait.pod == podUID {
-		return runtime.DriftReasons{wait.reason}
-	}
-	return nil
 }
 
 func (r *Runtime) resumeDirectoryUnknown(l launch, s *sandbox, pod *corev1.Pod) error {

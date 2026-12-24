@@ -89,16 +89,3 @@ func TestRoleOverlayReadsASHA256Repository(t *testing.T) {
 		}
 	}
 }
-
-func TestTheDefaultBranchIsTheRemotesHead(t *testing.T) {
-	t.Parallel()
-	git := fixturegit.Isolated(t, t.TempDir())
-	remote := t.TempDir()
-	git.Run(remote, fixturegit.InitWorkTree("", "trunk")...)
-	git.Run(remote, "git", "commit", "-qm", "first", "--allow-empty")
-	run := &recordingRunner{t: t, remote: remote, timeout: testTimeout, tools: testTools(t)}
-	branch, err := ReadDefaultBranch(t.Context(), run, t.TempDir(), GitOrigin{}, ghrepo.MustParse("acme/widgets"), "fixture-read-token")
-	if err != nil || branch != "trunk" {
-		t.Fatalf("default branch = %q, %v; want trunk", branch, err)
-	}
-}

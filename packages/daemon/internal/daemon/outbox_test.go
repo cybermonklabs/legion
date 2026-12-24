@@ -3957,9 +3957,10 @@ func (outboxTokens) InstalledOwners(context.Context, appauth.AppRole) ([]string,
 }
 
 type outboxActs struct {
-	provision     func(context.Context, workspace.Request) (workspace.Workspace, error)
-	remove        func(context.Context, workspace.Workspace, sync.Locker) error
-	unprovisioned func(context.Context, workspace.Workspace) (string, error)
+	provision       func(context.Context, workspace.Request) (workspace.Workspace, error)
+	remove          func(context.Context, workspace.Workspace, sync.Locker) error
+	unprovisioned   func(context.Context, workspace.Workspace) (string, error)
+	prepareCheckout func(context.Context, workspace.Workspace, workspace.Checkout) (workspace.Copy, error)
 }
 
 func (a outboxActs) Provision(ctx context.Context, request workspace.Request, token func(context.Context) (string, error), log paneuser.Lines) (workspace.Workspace, error) {
@@ -3974,6 +3975,13 @@ func (a outboxActs) Provision(ctx context.Context, request workspace.Request, to
 
 func (outboxActs) PrepareReview(context.Context, string, reviewObjects, reviewOrigin, paneuser.Lines) error {
 	return nil
+}
+
+func (a outboxActs) PrepareCheckout(ctx context.Context, _ string, located workspace.Workspace, _ sync.Locker, target workspace.Checkout, _ reviewOrigin, _ paneuser.Lines) (workspace.Copy, error) {
+	if a.prepareCheckout == nil {
+		return workspace.Copy{Workspace: located}, nil
+	}
+	return a.prepareCheckout(ctx, located, target)
 }
 
 func (a outboxActs) Remove(ctx context.Context, working workspace.Workspace, store sync.Locker, _ paneuser.Lines) error {

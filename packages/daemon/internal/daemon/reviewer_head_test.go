@@ -71,7 +71,6 @@ func TestAReviewersNextRoundWaitsForAProcessAtTheNewHead(t *testing.T) {
 			return runtime.GitIdentity{Name: "legion-review[bot]", Email: "9+legion-review[bot]@users.noreply.github.com"}, nil
 		},
 		hostWorkspaces:  true,
-		ensureWorkspace: func(context.Context, string, ghrepo.Repository, string) error { return nil },
 		reviewCommits: func(ctx context.Context, issue string, role claim.Role, token claim.Token, _ time.Time) (string, string, error) {
 			head, err := recorded.read(ctx, issue, role, token)
 			return head, "", err
@@ -176,7 +175,6 @@ func TestAReviewersTurnInMergingRelaunchesAtTheIssuesNewHead(t *testing.T) {
 			return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main"}, nil
 		},
 		hostWorkspaces:  true,
-		ensureWorkspace: func(context.Context, string, ghrepo.Repository, string) error { return nil },
 		reviewCommits:   w.reviewCommits,
 	}
 	rt, conns := fake.NewRuntime(), fake.NewConns()

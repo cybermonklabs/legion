@@ -3,7 +3,6 @@ package launcher
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 
@@ -15,13 +14,10 @@ func attachCheckout(ctx context.Context, dir, payload string) (string, error) {
 	if err := json.Unmarshal([]byte(payload), &target); err != nil {
 		return "", fmt.Errorf("read launch checkout: %w", err)
 	}
-	git, jj := CompiledOnPath("git"), CompiledOnPath("jj")
-	if git == "" || jj == "" {
-		return "", errors.New("session checkout needs compiled git and jj executables")
-	}
+	git := CompiledOnPath("git")
 	run := workspace.NewPodRunnerEntering(roleSetupStarter, workspace.CommandTimeout,
-		map[string]string{"git": git, "jj": jj}, enterRoleUserNamespace(0))
-	copy, err := workspace.Attach(ctx, run, dir, os.Getenv(workspace.GitBaseURLVariable), target, func(line string) {
+		map[string]string{"git": git, "jj": CompiledOnPath("jj")}, enterRoleUserNamespace(0))
+	copy, err := workspace.PreparePodCheckout(ctx, run, dir, os.Getenv(workspace.GitBaseURLVariable), target, func(line string) {
 		fmt.Fprintln(os.Stderr, "role-init: "+line)
 	})
 	if err != nil {

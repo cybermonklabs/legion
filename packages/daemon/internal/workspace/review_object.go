@@ -13,9 +13,9 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
-	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
 var reviewStagingRoot = func() string {
@@ -114,7 +114,7 @@ func openReviewObjectStore(ctx context.Context, run Runner, dir string) (*review
 			return nil, fmt.Errorf("review object store path %q is not a directory", path)
 		}
 	}
-	format, err := reviewObjectFormat(gitDir)
+	format, err := objectFormat(ctx, run, gitDir)
 	if err != nil {
 		return nil, err
 	}
@@ -124,28 +124,6 @@ func openReviewObjectStore(ctx context.Context, run Runner, dir string) (*review
 	}
 	store.objects, store.repo = objects, workspace.Repo
 	return store, nil
-}
-
-func reviewObjectFormat(gitDir string) (string, error) {
-	data, err := os.ReadFile(filepath.Join(gitDir, "config"))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return "", fmt.Errorf("read the clone's object format: %w", err)
-	}
-	format, section := "sha1", ""
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "[") {
-			section = strings.ToLower(strings.TrimSpace(strings.Trim(line, "[]")))
-			continue
-		}
-		if key, value, ok := strings.Cut(line, "="); ok && section == "extensions" && strings.EqualFold(strings.TrimSpace(key), "objectformat") {
-			format = strings.ToLower(strings.TrimSpace(value))
-		}
-	}
-	if format != "sha1" && format != "sha256" {
-		return "", fmt.Errorf("the clone's object format %q is neither sha1 nor sha256", format)
-	}
-	return format, nil
 }
 
 func newReviewStore(ctx context.Context, run Runner, root, format string) (*reviewObjectStore, error) {
@@ -168,7 +146,8 @@ func newReviewStore(ctx context.Context, run Runner, root, format string) (*revi
 }
 
 func (store *reviewObjectStore) isID(id string) bool {
-	return reviewround.IsHeadIn(store.format, id)
+	format, known := objectFormatOf(id)
+	return known && format == store.format && commitid.Valid(id)
 }
 
 func (store *reviewObjectStore) idBytes() int {

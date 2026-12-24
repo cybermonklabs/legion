@@ -81,7 +81,6 @@ func newAssignedReviewerRig(t *testing.T, github string) *assignedReviewerRig {
 			return runtime.GitIdentity{Name: "legion-review[bot]", Email: "9+legion-review[bot]@users.noreply.github.com"}, nil
 		},
 		hostWorkspaces:  true,
-		ensureWorkspace: func(context.Context, string, ghrepo.Repository, string) error { return nil },
 		reviewCommits:   w.reviewCommits,
 		prepareReview: func(_ context.Context, _ string, _ ghrepo.Repository, _, base, head string) error {
 			rig.mu.Lock()

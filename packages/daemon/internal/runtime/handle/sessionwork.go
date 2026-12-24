@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
+type DefaultBranchReader func(context.Context, ghrepo.Repository) (string, error)
+
 type SessionWork struct {
 	Resolver          *Resolver
 	Prompts           *prompts.Composer
@@ -27,7 +29,6 @@ func NewSessionWork(dispatchURL, tokenFile string, composer *prompts.Composer) S
 }
 
 func (s SessionWork) Resolve(ctx context.Context, spec *runtime.SpawnSpec) (Work, error) {
-	spec.Session.ReviewRoundID = ""
 	if spec.Session.RuntimeHandle == "" {
 		return Work{}, nil
 	}
@@ -39,19 +40,14 @@ func (s SessionWork) Resolve(ctx context.Context, spec *runtime.SpawnSpec) (Work
 		return Work{}, err
 	}
 	if work.Checkout != nil {
-		repo, err := ghrepo.Parse("runtime checkout repository", work.Checkout.Repo)
+		repo, err := CheckoutRepository(work)
 		if err != nil {
-			return Work{}, fmt.Errorf("read runtime checkout: %w", err)
+			return Work{}, err
 		}
-		if !strings.EqualFold(repo.String(), spec.Repository.String()) {
-			if s.ReadDefaultBranch == nil {
-				return Work{}, fmt.Errorf("a checkout of %s needs that repository's default branch, and this runtime cannot read it", repo)
-			}
-			branch, err := s.ReadDefaultBranch(ctx, repo)
-			if err != nil {
+		if s.ReadDefaultBranch != nil {
+			if spec.DefaultBranch, err = s.ReadDefaultBranch(ctx, repo); err != nil {
 				return Work{}, fmt.Errorf("read the default branch of %s: %w", repo, err)
 			}
-			spec.DefaultBranch = branch
 		}
 		spec.Repository = repo
 	}
@@ -59,6 +55,14 @@ func (s SessionWork) Resolve(ctx context.Context, spec *runtime.SpawnSpec) (Work
 		spec.Session.ReviewRoundID = work.ReviewRound.RoundID
 	}
 	return work, nil
+}
+
+func CheckoutRepository(work Work) (ghrepo.Repository, error) {
+	repo, err := ghrepo.Parse("runtime checkout repository", work.Checkout.Repo)
+	if err != nil {
+		return ghrepo.Repository{}, fmt.Errorf("read runtime checkout: %w", err)
+	}
+	return repo, nil
 }
 
 func Checkout(work Work) workspace.Checkout {

@@ -85,10 +85,6 @@ func TestHostReviewerPreparesObjectsInTheExistingWorkspace(t *testing.T) {
 			return bot, nil
 		},
 		hostWorkspaces: true,
-		ensureWorkspace: func(_ context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error {
-			ensured = append(ensured, "workspace "+issue+" "+repo.String()+"@"+defaultBranch)
-			return nil
-		},
 		reviewCommits: func(_ context.Context, issue string, _ claim.Role, _ claim.Token, _ time.Time) (string, string, error) {
 			headsRead = append(headsRead, issue)
 			return head, base, refuseHead
@@ -112,7 +108,7 @@ func TestHostReviewerPreparesObjectsInTheExistingWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SpawnSpec of the reviewer: %v", err)
 	}
-	if want := []string{"workspace S1-2 acme/widgets@release/v7.1", "review objects S1-2 acme/widgets " + base + ".." + head}; !slices.Equal(ensured, want) {
+	if want := []string{"review objects S1-2 acme/widgets " + base + ".." + head}; !slices.Equal(ensured, want) {
 		t.Errorf("the reviewer's launch ensured %q, want %q", ensured, want)
 	}
 	if spec.ReviewHead != head || !slices.Equal(headsRead, []string{"S1-2"}) {
@@ -139,8 +135,8 @@ func TestHostReviewerPreparesObjectsInTheExistingWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SpawnSpec of the implementer: %v", err)
 	}
-	if want := []string{"workspace S1-2 acme/widgets@release/v7.1"}; !slices.Equal(ensured, want) {
-		t.Errorf("the implementer's launch ensured %q, want %q", ensured, want)
+	if len(ensured) != 0 {
+		t.Errorf("the implementer's launch ensured %q, want nothing", ensured)
 	}
 	if spec.ReviewHead != "" || len(headsRead) != 0 {
 		t.Errorf("the implementer's spec names head %q after reading the heads of %q, want none read", spec.ReviewHead, headsRead)
@@ -257,8 +253,7 @@ func planCriticSpecs(t *testing.T, project, issue string, planned planwords.Type
 		identity: func(context.Context, appauth.AppRole, claim.Role, ghrepo.Repository) (runtime.GitIdentity, error) {
 			return runtime.GitIdentity{Name: "legion-review[bot]", Email: "9+legion-review[bot]@users.noreply.github.com"}, nil
 		},
-		hostWorkspaces:  true,
-		ensureWorkspace: func(context.Context, string, ghrepo.Repository, string) error { return nil },
+		hostWorkspaces: true,
 		prepareReview: func(_ context.Context, issue string, _ ghrepo.Repository, _, base, at string) error {
 			*prepared = append(*prepared, issue+" "+base+".."+at)
 			return nil

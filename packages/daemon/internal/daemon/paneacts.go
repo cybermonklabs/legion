@@ -22,6 +22,7 @@ import (
 type workspaceActs interface {
 	Provision(ctx context.Context, request workspace.Request, token func(context.Context) (string, error), log paneuser.Lines) (workspace.Workspace, error)
 	PrepareReview(ctx context.Context, stateDir string, review reviewObjects, origin reviewOrigin, log paneuser.Lines) error
+	PrepareCheckout(ctx context.Context, stateDir string, located workspace.Workspace, store sync.Locker, target workspace.Checkout, origin reviewOrigin, log paneuser.Lines) (workspace.Copy, error)
 	Remove(ctx context.Context, working workspace.Workspace, store sync.Locker, log paneuser.Lines) error
 	RemoveIssue(ctx context.Context, working workspace.Workspace, store sync.Locker, log paneuser.Lines) error
 	Unprovisioned(ctx context.Context, working workspace.Workspace) (string, error)
@@ -51,7 +52,6 @@ func tokenOf(ctx context.Context, token func(context.Context) (string, error)) f
 
 type paneActs interface {
 	workspaceActs
-	ProvisionSession(context.Context, workspace.Request, workspace.Checkout, func(context.Context) (string, error), paneuser.Lines) (workspace.Copy, error)
 	ConfigureCloneCredential(ctx context.Context, stateDir string, wrote, passed paneuser.Entries, log *slog.Logger) error
 	SharedClones(stateDir string, passed paneuser.Entries) ([]workspace.Workspace, error)
 }
@@ -97,18 +97,10 @@ func (a ownActs) Provision(ctx context.Context, request workspace.Request, token
 	return workspace.Provision(ctx, a.runner(), request)
 }
 
-func (a ownActs) ProvisionSession(ctx context.Context, req workspace.Request, target workspace.Checkout, token func(context.Context) (string, error), log paneuser.Lines) (workspace.Copy, error) {
-	located, err := workspace.Location(req.StateDir, req.Repo, req.Issue)
-	if err != nil {
-		return workspace.Copy{}, err
-	}
-	if err := ensureLayout(located, paneuser.Modes{}); err != nil {
-		return workspace.Copy{}, err
-	}
+func (a ownActs) PrepareCheckout(ctx context.Context, stateDir string, located workspace.Workspace, store sync.Locker, target workspace.Checkout, origin reviewOrigin, log paneuser.Lines) (workspace.Copy, error) {
 	relay := paneuser.NewRelay(log)
 	defer relay.End()
-	req.Source, req.Log = workspace.FromGitHub(tokenOf(ctx, token), a.credentialDir(req.StateDir)), relay.Line
-	return (workspace.Runtime{Runner: a.runner(), Request: req}).Provision(ctx, target)
+	return workspace.PrepareCheckout(ctx, a.runner(), located, workspace.OriginWithToken(origin.URL, tokenOf(ctx, origin.Token), a.credentialDir(stateDir)).Trusting(origin.Git), store, target, relay.Line)
 }
 
 func (a ownActs) PrepareReview(ctx context.Context, stateDir string, review reviewObjects, origin reviewOrigin, _ paneuser.Lines) error {
@@ -191,40 +183,35 @@ func (a paneUserActs) Provision(ctx context.Context, request workspace.Request, 
 	return located, nil
 }
 
-func (a paneUserActs) ProvisionSession(ctx context.Context, req workspace.Request, target workspace.Checkout, token func(context.Context) (string, error), log paneuser.Lines) (workspace.Copy, error) {
-	located, err := workspace.Location(req.StateDir, req.Repo, req.Issue)
-	if err != nil {
-		return workspace.Copy{}, err
+func (a paneUserActs) PrepareCheckout(ctx context.Context, stateDir string, located workspace.Workspace, store sync.Locker, target workspace.Checkout, origin reviewOrigin, log paneuser.Lines) (workspace.Copy, error) {
+	at := located
+	if target.CopyKey != "" {
+		var err error
+		if at, err = workspace.KeyedCopy(located, target.CopyKey); err != nil {
+			return workspace.Copy{}, err
+		}
 	}
-	if err := ensureLayout(located, a.pane.Modes()); err != nil {
-		return workspace.Copy{}, err
-	}
-	located.DefaultBranch = req.DefaultBranch
-	located = workspace.CopyLocation(located, target.CopyKey)
-	ca, err := paneGitCA(req.Origin)
+	ca, err := paneGitCA(origin.Git)
 	if err != nil {
 		return workspace.Copy{}, err
 	}
 	c := paneuser.SessionCheckout(target)
 	asked := paneuser.WorkspaceRequest{
-		Act: paneuser.ActProvision, Tools: a.tools,
-		StateDir: req.StateDir, Repo: req.Repo.String(), Issue: req.Issue,
-		DefaultBranch: req.DefaultBranch, CredentialHelper: req.CredentialHelper,
-		CredentialDir: a.credentialDir(req.StateDir), GitBase: req.Origin.Base, GitCA: ca, Checkout: &c,
+		Act: paneuser.ActPrepareReview, Tools: a.tools, Workspace: WorkspaceAt(located), Checkout: &c,
+		OriginURL: origin.URL, CredentialDir: a.credentialDir(stateDir), GitBase: origin.Git.Base, GitCA: ca,
 	}
-	line, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWorkspace, asked, PaneAnswers{
-		Store: req.StoreLock, Slot: req.CheckoutSlot, Token: token, Log: log, Located: WorkspaceAt(located),
-	})
+	line, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWorkspace, asked, PaneAnswers{Store: store, Token: origin.Token, Log: log, Located: WorkspaceAt(at)})
 	if err != nil {
 		if line.CheckoutMismatch {
 			err = fmt.Errorf("%w: %v", runtime.ErrCheckoutMismatch, err)
 		}
 		return workspace.Copy{}, err
 	}
-	if line.Checkout == nil || line.Workspace != WorkspaceAt(located) {
-		return workspace.Copy{}, errors.New("the workspace helper did not return the requested checkout")
+	copy := workspace.Copy{Workspace: at, TargetRef: target.TargetRef()}
+	if line.Checkout != nil {
+		copy.Head, copy.Base = line.Checkout.Head, line.Checkout.Base
 	}
-	return workspace.Copy{Workspace: located, Head: line.Checkout.Head, Base: line.Checkout.Base, TargetRef: target.TargetRef()}, nil
+	return copy, nil
 }
 
 func (a paneUserActs) PrepareReview(ctx context.Context, stateDir string, review reviewObjects, origin reviewOrigin, log paneuser.Lines) error {

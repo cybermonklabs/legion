@@ -217,24 +217,10 @@ func tmuxRuntime(cfg config.Config, p *plan, launchers map[runtime.Backend]tmux.
 		opts := tmuxOptions(cfg, project, launchers, providerEnvDir, dispatchTokenFile, reads, log)
 		opts.StreamAddress, opts.Conns, opts.LaunchGate = streamAddress, listener, launchGate
 		opts.SessionWork = handle.NewSessionWork(opts.DispatchURL, cfg.DispatchRuntimeTokenFile, p.prompts)
+		opts.SessionWork.ReadDefaultBranch, opts.ProvisionSession = p.defaultBranch, p.provisionLaunch
 		if tokens != nil {
 			opts.ReviewGit = reads.tools["git"]
-			readToken := sessionRepositoryReadToken(tokens, served)
-			opts.SessionWork.ReadRole = handle.NewRoleReader(opts.ReviewGit, cfg.GitOrigin, readToken)
-			opts.SessionWork.ReadDefaultBranch = handle.NewDefaultBranchReader(opts.ReviewGit, cfg.GitOrigin, readToken)
-			locks := &provisionLocks{}
-			opts.ProvisionSession = func(ctx context.Context, req workspace.Request, target workspace.Checkout) (workspace.Copy, error) {
-				located, err := workspace.Location(req.StateDir, req.Repo, req.Issue)
-				if err != nil {
-					return workspace.Copy{}, err
-				}
-				lock, release := locks.stores.take(located.Clone, p.paneActs.CloneLockAcross)
-				defer release()
-				req.CredentialHelper, req.Origin = workspace.GitHubCredentialHelper, cfg.GitOrigin
-				req.StoreLock, req.CheckoutSlot = lock, locks.slot
-				token := func(ctx context.Context) (string, error) { return readToken(ctx, req.Repo) }
-				return p.paneActs.ProvisionSession(ctx, req, target, token, paneuser.Lines{Log: log})
-			}
+			opts.SessionWork.ReadRole = handle.NewRoleReader(opts.ReviewGit, cfg.GitOrigin, sessionRepositoryReadToken(tokens, served))
 			opts.GitHubBundles, opts.GH = appauth.GitHubBundles(tokens, served, cfg.RepositoryRenames, installed, left, roleApps, log), reads.tools["gh"]
 			opts.ControllerCredential = appauth.ControllerCredential(tokens, served, cfg.RepositoryRenames, installed, left, log)
 			opts.ClaimRepository = claimRepository(st.ClaimIssue, repository)
