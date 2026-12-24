@@ -5,20 +5,17 @@ name: CI
 run-name: "${{ inputs.request_id && format('CI · {0}', inputs.request_id) || '' }}"
 
 # What a run tests and where, and ALL, the event condition each job writes out in full:
-# why: .github/ci-notes/ci-job-targets.md#what-a-run-tests-and-where
 
 on:
   # Every event of a non-draft head, a label's too, runs the cheap checks (gate, targets, pr-title,
   # build, the reached fast tests) and its ci-ok judges them; merge-window:held starts no build or
   # test. A draft's events run gate, pr-title's report and ci-ok.
-  # why: .github/ci-notes/ci-job-targets.md#the-pull-request-gate
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review, labeled, unlabeled]
   merge_group:
     types: [checks_requested]
   # The merge bot's staging pushes (ci-route.sh's group route): each staging's
   # automation/merge-bot/<staging>/<n> starts that tree's CI.
-  # why: .github/ci-notes/ci-job-targets.md#routes-and-events
   push:
     branches: ['automation/merge-bot/**']
   workflow_dispatch:
@@ -44,7 +41,6 @@ on:
         description: Run the daily comparison, as the schedule does.
         type: boolean
         default: false
-      # why: .github/ci-notes/ci-job-targets.md#the-comparison-base
       migration-base:
         description: >-
           The commit a main dispatch compares against; required on main. If omitted for another
@@ -58,7 +54,6 @@ on:
           release before each one it tags. Not on main, and not beside job.
         type: string
         required: false
-  # why: .github/ci-notes/ci-job-targets.md#routes-and-events
   schedule:
     - cron: "37 16 * * *"
 
@@ -67,7 +62,6 @@ on:
 # nor a re-run of it cancels the head's ready run (#10405); a newer dispatch of the same ref, job
 # and release cancels the one before; groups, the bot's staging push and schedule never cancel.
 # Main dispatches share a group per job input, so a newer one replaces only a waiting run there.
-# why: .github/ci-notes/ci-job-targets.md#concurrency-and-check-names
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && format('{0}-{1}', github.event.pull_request.number, github.event.pull_request.draft && format('{0}-draft', github.event.pull_request.head.sha) || github.event.pull_request.head.sha) || github.event_name == 'push' && format('merge-bot-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && 'main' || github.sha }}${{ inputs.job && '-' || '' }}${{ inputs.job }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' }}
@@ -75,13 +69,11 @@ concurrency:
 permissions:
   contents: read
 
-# why: .github/ci-notes/ci-caches.md#the-daily-run-with-no-cache
 env:
   CI_DAILY_PAIR: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' || inputs.daily-comparison == true }}
 
 jobs:
   # First on each pull_request run, a draft's too: decides, and cancels older runs it replaces.
-  # why: .github/ci-notes/ci-job-targets.md#the-pull-request-gate
   gate:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04-arm
@@ -148,7 +140,6 @@ jobs:
           .github/scripts/ci-route.sh > "$RUNNER_TEMP/route"
           printf 'route=%s\n' "$(cat "$RUNNER_TEMP/route")" >> "$GITHUB_OUTPUT"
       # This job's one fetch of history, which every job that reads history makes after checkout.
-      # why: .github/ci-notes/ci-job-targets.md#the-comparison-base
       - name: Fetch HEAD's and main's history, without their files
         timeout-minutes: 2
         run: .github/scripts/fetch-main-history.sh
@@ -168,7 +159,6 @@ jobs:
           if-no-files-found: error
           retention-days: 90
           overwrite: true
-      # why: .github/ci-notes/group-held.md#a-group-the-queue-let-go
       - &held
         id: held
         name: Stop when the queue no longer holds this run's group
@@ -176,7 +166,6 @@ jobs:
       # The one base of the run: bazel-diff's on a pull request, and every history check's
       # (LEGION_BASE_SHA in each leg, read from the selection's base.txt). The merge bot's staging
       # push, as a merge group, is measured from its merge base with main.
-      # why: .github/ci-notes/ci-job-targets.md#the-comparison-base
       - name: Find the commit this run's change is measured against
         timeout-minutes: 3
         env:
@@ -187,8 +176,6 @@ jobs:
         continue-on-error: true
         run: .github/scripts/check-changelog-fragments.py "$(cat "$RUNNER_TEMP/ci-targets/base.txt")" HEAD
       # setup-bazel's host go runs the graph checks' `go list`.
-      # why: .github/ci-notes/ci-caches.md#the-remote-cache
-      # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
@@ -198,7 +185,6 @@ jobs:
           cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
-      # why: .github/ci-notes/ci-job-targets.md#the-live-test-times
       - name: Select each leg's tests from the graph
         id: select
         env:
@@ -217,14 +203,11 @@ jobs:
           retention-days: 90
           overwrite: true
       # Routes with no arm64 leg run the graph checks here; no job condition reads this step.
-      # why: .github/ci-notes/ci-job-targets.md#the-graph-checks
       - name: Check the graph, its inputs, the image triggers and the Go test name lists
         if: ${{ !cancelled() && steps.held.outcome != 'failure' && (steps.route.outputs.route == 'release' || (steps.route.outputs.route == 'named' && inputs.job != 'test-arm64')) }}
         run: .github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"
 
-  # why: .github/ci-notes/ci-job-lint.md#the-quality-report
   pr-title:
-    # why: .github/ci-notes/ci-job-targets.md#concurrency-and-check-names
     name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}
     if: github.event_name != 'workflow_dispatch' && github.event_name != 'push'
     runs-on: ubuntu-24.04-arm
@@ -232,7 +215,6 @@ jobs:
     # writer 1, which reads git and fetches nothing, report 14, post-report margin 3), plus 5 for
     # the otherwise unbounded report setup. This is unmeasured, not an exception to the ten-minute
     # job criterion.
-    # why: .github/ci-notes/ci-job-lint.md#the-quality-report
     timeout-minutes: 35
     env:
       JOB_TIMEOUT_MINUTES: 35 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -254,7 +236,6 @@ jobs:
         if: github.event_name != 'schedule'
         run: .github/scripts/group-held.sh
 
-      # why: .github/ci-notes/ci-job-lint.md#the-quality-report
       - name: Fetch HEAD's and main's history, without their files
         if: github.event_name != 'schedule'
         continue-on-error: ${{ github.event_name == 'pull_request' }}
@@ -272,7 +253,6 @@ jobs:
 
       # The quality report's steps decide nothing and run after a failed text check; the lint step
       # among them, Biome, decides on a ready pull request. The base is the one base writer's.
-      # why: .github/ci-notes/ci-job-targets.md#the-comparison-base
       - name: Find the commit the quality report measures the change against
         id: quality-base
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
@@ -316,7 +296,6 @@ jobs:
 
       # Lint that decides on a ready pull request: Biome, whose Bazel target is external, so a pull
       # request's legs leave it out. ShellCheck's target is sandboxed and cached, so the legs run it.
-      # why: .github/ci-notes/ci-job-lint.md#lint-that-decides
       - name: Check the whole tree with Biome
         if: ${{ !cancelled() && github.event_name == 'pull_request' && !github.event.pull_request.draft }}
         run: |
@@ -373,9 +352,7 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-  # why: .github/ci-notes/private-names.md#why-the-job-has-a-check-name-of-its-own-and-skips-a-forks-pull-request
   private-names:
-    # why: .github/ci-notes/ci-job-targets.md#routes-and-events
     # It runs on every attempt of a merge group, so a re-run clears a scan an infrastructure
     # failure cut, and on the first attempt of the merge bot's staging push, as private-names;
     # workflow_paths.py holds this name and if:.
@@ -399,7 +376,6 @@ jobs:
 
   # A pull request's build of the reached targets no test leg builds, in packed legs, where the
   # gate decided check; leg 1 also runs the graph checks, off the longest test leg's path.
-  # why: .github/ci-notes/ci-job-targets.md#the-pull-request-selection
   build:
     needs: [gate, targets]
     if: ${{ !cancelled() && needs.targets.result == 'success' && github.event_name == 'pull_request' && needs.gate.outputs.decision == 'check' }}
@@ -425,7 +401,6 @@ jobs:
           name: ci-targets
           path: ${{ runner.temp }}/ci-targets
       # setup-bazel's host go runs the graph checks' `go list` in leg 1.
-      # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
@@ -444,12 +419,10 @@ jobs:
           if [ ! -s "$list" ]; then echo "build: leg ${{ matrix.leg }} holds no target to build"; exit 0; fi
           echo "build: leg ${{ matrix.leg }}, $(wc -l < "$list") target(s) from the selection"
           bazel build --config=ci --keep_going --skip_incompatible_explicit_targets --target_pattern_file="$list"
-      # why: .github/ci-notes/ci-job-targets.md#the-graph-checks
       - name: Check the graph, its inputs, the image triggers and the Go test name lists
         if: ${{ !cancelled() && matrix.leg == 1 }}
         run: .github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"
 
-  # why: .github/ci-notes/ci-job-targets.md#legs-from-the-selection
   test-arm64:
     needs: [gate, targets]
     if: ${{ !cancelled() && needs.targets.result == 'success' && (github.event_name != 'pull_request' || needs.gate.outputs.decision == 'check') && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || inputs.job == 'test-arm64') }}
@@ -495,7 +468,6 @@ jobs:
           persist-credentials: false
       - *held
       # Every leg's one fetch of history, before validate reads the change base in the checkout.
-      # why: .github/ci-notes/ci-job-targets.md#the-comparison-base
       - &history
         name: Fetch HEAD's and main's history, without their files
         timeout-minutes: 2
@@ -509,14 +481,12 @@ jobs:
       # The leg's part, read before any restore: empty=true where it holds no test and its entry
       # says no docker, which skips every restore, install and setup below, and the Go caches it
       # needs.
-      # why: .github/ci-notes/ci-job-targets.md#legs-from-the-selection
       - &restores
         id: restores
         name: Read what this leg's part needs
         run: bash .github/scripts/ci-leg.sh restores "$GITHUB_JOB" "${{ matrix.leg }}"
       # The Go version go.work names, for the Go cache keys below: setup-bazel puts Bazel's Go SDK
       # of that version on PATH, after these restores.
-      # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
       - &setup-go
         id: setup-go
         name: Read the Go version go.work names
@@ -529,8 +499,6 @@ jobs:
       # setup-bazel and any module download, and passed at one fixed path (GOCACHE in the leg's
       # runtime.bazelrc). All are external, so a pull request's leg restores none of these
       # (ci-leg.sh restores' host-go says why).
-      # why: .github/ci-notes/ci-job-test-arm64.md#restore-ordering
-      # why: .github/ci-notes/ci-caches.md#which-legs-restore-the-host-go-caches
       - if: steps.restores.outputs.host-go == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -546,7 +514,6 @@ jobs:
         name: Make the module cache writable for the go-envoy-test restore
         if: steps.restores.outputs.host-go == 'true'
         run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
-      # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-starts-each-test-binary
       - &restore-go-envoy-test
         if: steps.restores.outputs.host-go == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -560,7 +527,6 @@ jobs:
       # `go test -race` in these legs, which ci-caches.yaml's envoy-race fill builds on each push
       # to main. Without it each compiled its race build from nothing, beside the leg's other
       # actions. The same chmod comes first, for the modules the earlier entries left read-only.
-      # why: .github/ci-notes/ci-caches.md#the-go-envoy-race-family
       - name: Make the module cache writable for the go-envoy-race restore
         if: steps.restores.outputs.host-go == 'true'
         run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
@@ -572,7 +538,6 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-race-{0}-{1}-', runner.os, runner.arch) }}
-      # why: .github/ci-notes/ci-caches.md#the-go-envoy-infra-fill-and-the-hash-in-its-key
       - &writable-go-modules-infra
         name: Make the module cache writable for the go-envoy-infra restore
         if: steps.restores.outputs.go-envoy-infra == 'true'
@@ -586,7 +551,6 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum') }}
           restore-keys: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-
-      # why: .github/ci-notes/ci-caches.md#the-elan-home
       - if: steps.restores.outputs.empty != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -638,7 +602,6 @@ jobs:
           host-go: 'true'
           test-docker: ${{ steps.restores.outputs.docker == 'true' }}
       # The fixed graph path is part of each graph-reading test's key through env_inherit.
-      # why: .github/ci-notes/ci-job-test-arm64.md#the-build-graph-for-the-tests-that-read-it
       - &graph-tests
         id: graph-tests
         name: Read whether this leg runs a test that reads the build graph
@@ -650,7 +613,6 @@ jobs:
         run: |
           .github/scripts/ci-graph.sh /tmp/ci-graph.jsonl
           .github/scripts/ci-graph.sh --env /tmp/ci-graph.jsonl >> "$GITHUB_ENV"
-      # why: .github/ci-notes/ci-caches.md#the-sandbox
       - &docker-canary
         name: Check the test Docker's contract
         if: steps.restores.outputs.empty != 'true' && steps.restores.outputs.docker == 'true'
@@ -682,7 +644,6 @@ jobs:
       - &service
         name: Write and freeze this leg's runtime.bazelrc
         run: bash .github/scripts/ci-leg.sh service "$GITHUB_JOB" "${{ matrix.leg }}"
-      # why: .github/ci-notes/group-held.md#a-group-the-queue-let-go
       - &held-test
         id: held-test
         name: Start no tests for a group the queue no longer holds
@@ -698,7 +659,6 @@ jobs:
         run: exec bash .github/scripts/ci-leg.sh ordinary "$GITHUB_JOB" "${{ matrix.leg }}"
       # The evidence, its upload and the verdict run after a failed test step, but not once the
       # run is cancelled, so a run a newer push replaced ends in about a minute.
-      # why: .github/ci-notes/ci-job-test-arm64.md#execution-evidence-and-verdict
       - &evidence
         name: Keep the ordinary run's evidence
         if: ${{ !cancelled() }}
@@ -718,7 +678,6 @@ jobs:
       # a leg, the newest attempt's, unless a cut leg uploaded nothing. A leg the re-run did not
       # run keeps its artifact. It keeps 90 days, as the selection does, so a group run's
       # evidence stays readable after the week ends.
-      # why: .github/ci-notes/ci-job-test-arm64.md#the-evidence-upload
       - &upload
         name: Keep this leg's evidence
         id: upload
@@ -741,7 +700,6 @@ jobs:
         name: Judge this leg
         if: ${{ !cancelled() }}
         run: bash .github/scripts/ci-leg.sh verdict "$GITHUB_JOB" "${{ matrix.leg }}"
-      # why: .github/ci-notes/ci-job-test-arm64.md#the-failed-targets
       - &failed-targets
         name: Keep the failed targets
         if: failure() && (github.event_name == 'merge_group' || github.event_name == 'push')
@@ -756,7 +714,6 @@ jobs:
       # runs them in build's leg 1 instead, and other routes run the command in targets. An empty
       # leg 1 skipped the setup above, so it sets up the Bazel and the host go the checks run here
       # (and so does a leg 1 whose restores step failed).
-      # why: .github/ci-notes/ci-job-targets.md#the-graph-checks
 
       - name: Set up Bazel for the graph checks
         if: ${{ !cancelled() && github.event_name != 'pull_request' && matrix.leg == 1 && steps.restores.outputs.empty != 'false' && steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure' }}
@@ -772,7 +729,6 @@ jobs:
         if: ${{ !cancelled() && github.event_name != 'pull_request' && matrix.leg == 1 && steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure' }}
         run: .github/scripts/graph-checks.sh --execution "$RUNNER_TEMP/ci-targets/ci-executed.json"
 
-  # why: .github/ci-notes/ci-job-test-x86_64.md#the-listener-image
   test-x86_64:
     needs: [gate, targets]
     if: ${{ !cancelled() && needs.targets.result == 'success' && (github.event_name != 'pull_request' || needs.gate.outputs.decision == 'check') && (github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.job == '' && inputs.two-builds-previous == '') || (startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) || inputs.job == 'test-x86_64' || (inputs.two-builds-previous != '' && inputs.job == '')) }}
@@ -815,7 +771,6 @@ jobs:
       # go-daemon, then go-envoy-test, for the tests that run the host go, before setup-bazel and
       # any module download; setup-bazel's export-go-env hands their GOCACHE and GOMODCACHE to the
       # tests (.bazelrc's test:ci --test_env=GOCACHE).
-      # why: .github/ci-notes/ci-job-test-x86_64.md#why-the-legs-restore-go-envoy-test-after-go-daemon
       - if: steps.restores.outputs.host-go == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -834,7 +789,6 @@ jobs:
       # go-envoy-darwin-vet, where the part holds //packages/envoy:go_vet_darwin: that vet's own
       # build cache, which ci-caches.yaml's envoy-darwin-vet fill saves on main and the vet reads
       # through LEGION_DARWIN_VET_GOCACHE (bazel/go/defs.bzl, go_vet_darwin).
-      # why: .github/ci-notes/ci-caches.md#what-the-go-envoy-darwin-vet-fill-builds
       - if: steps.restores.outputs.go-envoy-darwin-vet == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -855,8 +809,6 @@ jobs:
           done
           echo "DISPATCH_BUILD_CACHE=$RUNNER_TEMP/dispatch-previous:$RUNNER_TEMP/dispatch-first-rollout" >> "$GITHUB_ENV"
       # Restored only: ci-caches.yaml's dispatch-builds job fills each on main.
-      # why: .github/ci-notes/ci-caches.md#the-two-dispatch-builds
-      # why: .github/ci-notes/ci-job-test-arm64.md#restore-ordering
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: steps.restores.outputs.dispatch-build-cache == 'true'
         with:
@@ -908,7 +860,6 @@ jobs:
             packages/envoy/internal/testnats/nats.go LegacyImage
       # The tests that inherit LEGION_PREPUSH_STRACE read the recorder this step builds from the
       # pinned archive, before setup-bazel so runtime-inputs hashes it into LEGION_RUNNER_TOOLS.
-      # why: .github/ci-notes/ci-job-daemon-go.md#why-the-push-recorder-is-built-before-bazel-setup
       - name: Install the prepush strace recorder
         if: steps.restores.outputs.empty != 'true'
         timeout-minutes: 5
@@ -954,7 +905,6 @@ jobs:
       # keys them in its LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS (a Playwright leg through
       # `runtime-inputs browser`, which reads them with the shards' other runtime inputs), so a
       # change to either reaches their keys.
-      # why: .github/ci-notes/ci-job-test-browser.md#the-browser-runtime-inputs
       BROWSER_IMAGE: *browser-image
       BROWSER_CONTAINER_OPTIONS: *browser-options
     steps:
@@ -974,7 +924,6 @@ jobs:
       - *ordinary
       - *evidence
       - *daily
-      # why: .github/ci-notes/ci-job-test-arm64.md#the-evidence-upload
       - name: Keep this leg's evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -991,7 +940,6 @@ jobs:
   # ci-ok does not run on a cancelled run (`!cancelled()`), except a merge group's (`always()`):
   # main's queue waits up to 180 minutes for this check, so a merge group cancelled by hand must
   # still post ci-ok's failure.
-  # why: .github/ci-notes/ci-job-targets.md#the-selection-and-the-verdict
   ci-ok:
     name: "${{ github.event_name == 'pull_request' && (needs.gate.outputs.check || 'ci-ok (not decided: the gate gave no decision)') || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'ci-ok (dispatch)' || 'ci-ok' }}"
     # private-names too, judged wherever it ran: main's ruleset requires ci-ok, not the scan's own
@@ -1023,7 +971,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/ci-ok-browser-rows.sh
-      # why: .github/ci-notes/ci-job-targets.md#a-failure-the-group-did-not-cause
       - name: Judge the failed test legs against the group's change
         id: untouched
         if: always() && (github.event_name == 'merge_group' || github.event_name == 'push') && github.run_attempt == '1' && contains(format('{0}{1}{2}', needs.test-arm64.result, needs.test-x86_64.result, needs.test-browser.result), 'failure')
@@ -1038,7 +985,6 @@ jobs:
           cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
-      # why: .github/ci-notes/group-held.md#the-withheld-verdict
       - name: Withhold the verdict of a group the queue no longer holds
         if: always()
         env:
