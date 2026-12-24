@@ -13,17 +13,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// pullRequestsByRepositoryVersion is the version of the migration that keys each pull request by
-// its repository and its number, so a test can migrate through everything before it whatever lands
-// beside it.
 const pullRequestsByRepositoryVersion = 20261204192929
 
-// pullRequestsByRepositoryRelease names the release whose way back the header of
-// pullRequestsByRepositoryVersion carries, as a failure to read that block names it.
 const pullRequestsByRepositoryRelease = "the pull requests by repository and number"
 
-// pullRequestKeys is each key and each index of pull_requests and pull_request_settled_heads, as
-// its table, its name and its definition, in that order.
 const pullRequestKeys = `select k.conrelid::regclass::text || ' ' || k.conname || ' ' || pg_get_constraintdef(k.oid)
 	from pg_constraint k where k.conrelid in ('public.pull_requests'::regclass, 'public.pull_request_settled_heads'::regclass)
 	and k.contype in ('p', 'f', 'u')
@@ -31,39 +24,6 @@ const pullRequestKeys = `select k.conrelid::regclass::text || ' ' || k.conname |
 	where i.schemaname = current_schema() and i.tablename in ('pull_requests', 'pull_request_settled_heads')
 	order by 1`
 
-// The way back that the header of 20261204192929 carries gives the release before the keys it
-// writes and reads by. The database it runs over holds two pull requests of LEGION-208, which has
-// no plan rows, on its one branch, legion/LEGION-208, in its repository (#41, merged, and #44,
-// open), a pull request of another repository on the same branch name that the issue links
-// (acme/gadgets#7), what each remembers of a settled head, a review decision, and the outbox's
-// rows this release writes and the release before cannot read: a read of a linked pull request, a
-// read of the branches of the issue's tasks, a notice of each of the three new kinds, and a
-// merge-queue read that names its repository. It holds two more issues, each with two open pull
-// requests on one branch in one repository:
-//   - LEGION-210, the record of dispatch://INFRA-1276 under neutral names, with no plan rows and
-//     the default branch main: #3654 onto main and the draft #3955 onto legion/LEGION-210-ci-base,
-//     at one head, #3955 changed later;
-//   - LEGION-211, whose task a holds legion/LEGION-211 with default branch main: #50 onto
-//     legion/LEGION-211-ci-base, changed later, and #52 onto main.
-//
-// After the migration one index of pull_requests holds the issue alone, the column each read of an
-// issue's pull requests filters on. The ways back of every newer migration run first
-// (runTheWaysBack). After this one's the keys and the indexes of pull_requests and
-// pull_request_settled_heads are the ones a database migrated to the version before reads; of two
-// rows on one branch the task's own pull request stays, by the plan's rule (an
-// open row before a merged one, then the row on the issue's default branch, then the lowest
-// number), and the other is gone: #44 stays over the merged #41, #3654 over the draft #3955, and
-// #52 over #50. The linked one in acme/gadgets is gone too, each with its settled head, and #44
-// keeps its own, by the issue and the branch again; the links, the review decisions and the column
-// of a task's own merge (merged_as_own) are gone; the rows of the new kinds and the row with a
-// repository are gone, while a merge-queue read of the release before and an older notice stay;
-// outbox_kinds refuses each new kind again (23503); and the version row is gone, so the
-// roll-forward's Migrate runs the migration again and the record reads #44 by its repository and
-// number.
-//
-// The faults it catches: a way back that keeps the row of the newest head or the highest number,
-// under which LEGION-210 keeps the draft #3955 and LEGION-211 keeps #50; and one that keeps the
-// lowest number with no regard for the default branch, under which LEGION-211 keeps #50.
 func TestTheWayBackOfThePullRequestsMigrationRestoresTheKeyOfTheBase(t *testing.T) {
 	t.Parallel()
 

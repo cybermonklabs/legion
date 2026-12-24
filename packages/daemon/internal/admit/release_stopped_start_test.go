@@ -48,8 +48,6 @@ func seedReleaseFenceRow(t *testing.T, pool *pgxpool.Pool, row releaseFenceRow) 
 	}
 }
 
-// startRequests is every supervise start row of issue, oldest first, each payload decoded as the
-// outbox decodes it (record.DecodeOutboxPayload), so a row this reads is one a lane can run.
 func startRequests(t *testing.T, pool *pgxpool.Pool, issue string) []record.SuperviseRequest {
 	t.Helper()
 	var starts []record.SuperviseRequest
@@ -78,20 +76,6 @@ func startRequests(t *testing.T, pool *pgxpool.Pool, issue string) []record.Supe
 	return starts
 }
 
-// A start the project release held for a stopped claim can outlive its phase or its generation
-// with no later start taking it out: a hold moves a tester's issue into held before a lane runs
-// the tester's start, which then waits for a slot it is never given, and a next change raises the
-// issue's generation and deletes no queued row. Admission's repair ends such a row
-// (finishFencedStarts), and the row may be the stopped tester's one start, since the daemon's boot
-// writes none for a claim a queued start already covers (workflow's startReleaseStopped). So where
-// the outbox would have started that claim, the repair writes that start in the row's place:
-// resumed by rule and naming no phase, task, entry or slot mark, at the generation a start of the
-// tester serves now, so a lane runs it at once. The outbox starts it for a row whose phase alone
-// the issue left (its phase fence: the issue in the workflow, its tree running, at the row's
-// generation) and for a row of an earlier generation of an issue in the workflow whose tree runs
-// (its generation fence), each with the claim stored suspended by the project release. Every
-// other row the repair ends alone: one whose claim the daemon suspended, one whose root lingers
-// and one whose issue left the workflow, whatever the row's generation.
 func TestAHeldStartWhosePhaseOrGenerationTheIssueLeftStillStartsTheClaimTheProjectReleaseStopped(t *testing.T) {
 	t.Parallel()
 	rows := []releaseFenceRow{
@@ -118,7 +102,6 @@ func TestAHeldStartWhosePhaseOrGenerationTheIssueLeftStillStartsTheClaimTheProje
 			why: "this row changes the claim's source alone: the outbox's generation fence finishes the start of a claim no project release stopped"},
 	}
 	pool := migratedPool(t)
-	// One slot, taken, so the pass promotes none of these issues.
 	capFiller(t, pool, "LEGION-900", "LEGION-901")
 	for _, row := range rows {
 		seedReleaseFenceRow(t, pool, row)
@@ -149,8 +132,6 @@ func TestAHeldStartWhosePhaseOrGenerationTheIssueLeftStillStartsTheClaimTheProje
 	}
 }
 
-// When a held start whose phase the issue left names a keyed agent the project release stopped,
-// finishFencedStarts writes the replacement ReleaseStoppedStart naming that keyed claim.
 func TestAHeldStartOfAKeyedAgentWhosePhaseLeftNamesThatClaim(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -182,13 +163,6 @@ func TestAHeldStartOfAKeyedAgentWhosePhaseLeftNamesThatClaim(t *testing.T) {
 	}
 }
 
-// A held start that names no claim stands for its role's own token, whoever works the role's step
-// now: the outbox runs it on that token, and its phase fence would start that token's claim with
-// no task. So where the project release stopped both the tester's own claim and the keyed agent
-// the tester's phases row names as the step's worker, the repair's replacement of a held tester
-// start that names no claim starts the tester's own claim and names none. Its control: the claim
-// of the step's worker in place of the row's own (record.OwedStart.Claim), which names the keyed
-// agent and leaves the tester's own claim stopped with no start.
 func TestAHeldStartThatNamesNoClaimStartsItsRolesOwnClaimBesideAKeyedWorker(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

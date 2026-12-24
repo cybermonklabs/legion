@@ -10,11 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text/units16cases"
 )
 
-// Each function of units16.go answers every row of the shared UTF-16 cases by its meaning: the
-// counts (RuneUnits16 over each character, RunesUnits16, Units16) and the encoding (Encode16)
-// answer the row's units, the display position (DisplayByte16) and the cut at it (HeadUnits16)
-// answer its display column, and the two directions of a write range answer its write column
-// (WriteByte16, from the position) and its write_units column (WriteOffset16, from the offset).
 func TestEveryUTF16CaseHasOneAnswerForEachMeaning(t *testing.T) {
 	for _, c := range units16cases.Read(t, "testdata/cases/units16.json") {
 		name := strconv.Quote(c.Text) + " at " + strconv.Itoa(c.Position) + " and byte " + strconv.Itoa(c.Offset)
@@ -56,9 +51,6 @@ func TestEveryUTF16CaseHasOneAnswerForEachMeaning(t *testing.T) {
 	}
 }
 
-// Units16, RunesUnits16 and Encode16 agree with utf16.Encode on any string, valid UTF-8 or not,
-// invalid bytes (one U+FFFD each) included. Plain go test runs the seeds, every one of
-// units16cases.Seeds and of the shared cases' texts.
 func FuzzUnits16(f *testing.F) {
 	for _, value := range append(slices.Clone(units16cases.Seeds), units16cases.Texts...) {
 		f.Add(value)
@@ -77,10 +69,8 @@ func FuzzUnits16(f *testing.F) {
 	})
 }
 
-// units16Sink keeps Units16's result alive so the compiler cannot drop the call being measured.
 var units16Sink int
 
-// Units16 runs on every text a walk passes, so it must count without building a slice to count.
 func TestUnits16DoesNotAllocate(t *testing.T) {
 	for _, value := range []string{"plain ascii text", "a\u00e9\u26A1\U0001F4CA", "a\xff\xed\xa0\x80b"} {
 		if allocs := testing.AllocsPerRun(100, func() { units16Sink = Units16(value) }); allocs != 0 {
@@ -89,9 +79,6 @@ func TestUnits16DoesNotAllocate(t *testing.T) {
 	}
 }
 
-// BenchmarkUnits16 counts a mebibyte of prose with accented and astral characters in it, the
-// length of a long document's paragraph. A CPU profile of it names the frame the load test's
-// codepaths reads the UTF-16 count by (codepaths.go, the write-path row len16).
 func BenchmarkUnits16(b *testing.B) {
 	const sentence = "The reader writes a comment between blocks: naïve café 𝔸lpha 😀 quote. "
 	value := strings.Repeat(sentence, (1<<20)/len(sentence)+1)
@@ -105,13 +92,11 @@ func TestOffsetsCountUTF16Units(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		body  string
-		bytes []int // byte offsets between characters
-		units []int // the same offsets in UTF-16 units
+		bytes []int
+		units []int
 	}{
-		// The emoji is outside the Basic Multilingual Plane: four bytes, two units.
 		{"an astral character", "a😀b", []int{0, 1, 5, 6}, []int{0, 1, 3, 4}},
 		{"a two-byte character", "é.", []int{0, 2, 3}, []int{0, 1, 2}},
-		// A CR LF is two bytes and two units: the offsets are into the body as stored.
 		{"a CR LF body", "a\r\n\r\nb", []int{0, 1, 2, 3, 5, 6}, []int{0, 1, 2, 3, 5, 6}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -128,14 +113,12 @@ func TestOffsetsCountUTF16Units(t *testing.T) {
 		})
 	}
 
-	// An offset inside a character, or past either end, is refused.
 	body := "a😀é"
 	for _, byteOffset := range []int{2, 3, 4, 6, -1, 8} {
 		if units, err := WriteOffset16(body, byteOffset); err == nil {
 			t.Errorf("WriteOffset16(%q, %d) = %d, want refused", body, byteOffset, units)
 		}
 	}
-	// Unit 2 falls between the two halves of the emoji's surrogate pair.
 	for _, units := range []int{2, -1, 5} {
 		if byteOffset, err := WriteByte16(body, units); err == nil {
 			t.Errorf("WriteByte16(%q, %d) = %d, want refused", body, units, byteOffset)

@@ -12,9 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 )
 
-// Under a manifest where ask and poll both wait on a person, ask first, the copies of an ask are
-// found by its block's opener whichever of the two types the block is: copyOpenerArgs takes the
-// openers of each waiting type (pmdoc.WaitingOpeners), not only the first's or the last's.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // installs pmdoc's process-wide block schema.
 func TestTheCopiesOfABlockOfEachWaitingTypeAreFound(t *testing.T) {

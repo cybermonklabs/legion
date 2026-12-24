@@ -15,17 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A reinstall that moves what this process may create writes the numbers it serves now into its
-// row of the server process registry, which every process's document socket admission reads
-// (docs.readSchemaFleet), this process's own among them; a row left at its boot's numbers would
-// admit the reconnects the switch's socket close brings against a schema the process no longer
-// serves. The store's migration here moves, to creatable only from the next version, every element
-// that gives this build its creatable number - each block type, attribute and choice whose since
-// is that number - and raises the store to that version: this build installs it at its own version
-// and may no longer create those elements. The migration finds them by their since in the store,
-// so it names none: which element is newest changes with blocks.json. The numbers the row must
-// reach are the ones this build's own install of that store answers, read in the test's process.
-//
 //nolint:paralleltest // it installs pmdoc's process-wide block schema.
 func TestAReinstallRefreshesThisProcesssRegistryRow(t *testing.T) {
 	ctx := context.Background()

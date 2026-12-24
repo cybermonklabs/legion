@@ -14,6 +14,7 @@ go_library(
 
 go_test(
     name = "poolguard_test",
+    size = "small",
     srcs = ["poolguard_test.go"],
     embed = [":poolguard"],
 )

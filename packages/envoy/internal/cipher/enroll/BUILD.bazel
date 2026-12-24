@@ -7,13 +7,13 @@ go_library(
         "dispatch_signin.go",
         "enroll.go",
         "exchange_writers.go",
-        "operator.go",
         "person_subject.go",
         "serving.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/enroll",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/oauth",
@@ -24,7 +24,6 @@ go_library(
         "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/store",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/oidc",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -34,7 +33,7 @@ go_library(
 
 go_test(
     name = "enroll_test",
-    timeout = "long",  # keep
+    size = "small",  # keep
     srcs = [
         "carried_test.go",
         "daemon_carry_test.go",
@@ -44,7 +43,6 @@ go_test(
         "issuers_test.go",
         "kept_member_kind_test.go",
         "machine_credential_test.go",
-        "operator_test.go",
         "owner_adoption_test.go",
         "pending_ender_test.go",
         "person_pod_test.go",
@@ -65,15 +63,15 @@ go_test(
         "signin_no_account_test.go",
         "unreadable_key_set_test.go",
     ],
-    # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = [
         "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
     ],
     embed = [":enroll"],
-    # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],
+    shards = 3,  # keep
     deps = [
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cipher/dispatchread",
         "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/groups/groupstest",
@@ -92,7 +90,6 @@ go_test(
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",

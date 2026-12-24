@@ -1,0 +1,25 @@
+diff --git a/packages/dispatch/web/src/features/project/issues-table-rows.tsx b/packages/dispatch/web/src/features/project/issues-table-rows.tsx
+--- a/packages/dispatch/web/src/features/project/issues-table-rows.tsx
++++ b/packages/dispatch/web/src/features/project/issues-table-rows.tsx
+@@ -76,7 +76,8 @@
+           onStartNext === undefined ? undefined : allIn && queue !== undefined && queue > 1 ? (
+             <button
+               className={`rounded-md border px-2 py-0.5 text-xs whitespace-nowrap opacity-0 group-hover:opacity-100 focus:opacity-100 ${borderDefault} ${surfaceBg}`}
+-              {...heldPress(busy, () => onStartNext(issue.key))}
++              {...heldPress(false, () => onStartNext(issue.key))}
++              aria-disabled={busy || undefined}
+               type="button"
+             >
+               Start next
+diff --git a/packages/dispatch/web/src/features/project/issues-table-actions.ts b/packages/dispatch/web/src/features/project/issues-table-actions.ts
+index 8112a106ad3b673b540149dd85fcf20b208d0053..8448ea337cf6733b1576dce35d7da89bbbfba7b5 100644
+--- a/packages/dispatch/web/src/features/project/issues-table-actions.ts
++++ b/packages/dispatch/web/src/features/project/issues-table-actions.ts
+@@ -478,7 +478,6 @@
+     );
+   };
+   const startNext = (keys: readonly string[], confirmFirst = false) => {
+-    if (!canBegin()) return;
+     const queued = queuedInOrder(items, keys);
+     if (confirmFirst && queued.length) {
+       setConfirming({

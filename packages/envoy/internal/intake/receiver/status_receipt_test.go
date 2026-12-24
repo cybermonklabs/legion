@@ -14,8 +14,8 @@ import (
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/hpack"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
@@ -179,7 +179,7 @@ func TestStatusAppIDFitsAdmittedHeaderBudget(t *testing.T) {
 			require.Greater(t, len(appID), 20)
 			count := uint64(1)
 			if row.name == "HTTP1-kept" {
-				count++ // One distinct primer, retried on the other connection.
+				count++
 			}
 			require.Equal(t, count, rig.Stored(t), "only requests admitted by the transport are stored")
 			msg := intaketest.Take(t, rig.JS, delivery.GitHub, int(count))[count-1]
@@ -202,7 +202,6 @@ func TestStatusAppIDFitsAdmittedHeaderBudget(t *testing.T) {
 	}
 }
 
-// A Transport refuses an oversized header list locally; send frames to exercise the server's 431.
 func h2Status(t *testing.T, address string, fields []hpack.HeaderField, body []byte, budget int) string {
 	t.Helper()
 	conn, err := net.Dial("tcp", address)

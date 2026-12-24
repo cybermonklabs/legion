@@ -95,8 +95,6 @@ test("subject extent: the person page reads only the whole node title's leading 
   ).toEqual([]);
 });
 
-// The held parse-worker chunk keeps the turn on its literal paint, the one paint that keeps the
-// U+FEFF as text, so the link is read there and not from a parsed paint that dropped the mark.
 test("pending extent: a live whole text links a key past its byte order mark before its parse answers", async ({
   page,
   context,
@@ -160,7 +158,6 @@ test("pending extent: a live whole text links a key past its byte order mark bef
 });
 
 // SLOW(>=2s): a refused engine chunk exhausts the page's real reload budget before literal
-// subjects settle.
 test("literal fallback extent: an unavailable engine links a whole subject's leading key and only a piece's later key", async ({
   page,
   context,

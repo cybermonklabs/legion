@@ -76,6 +76,8 @@ func TestRetentionKeepsTheRolledBackBuildDuringTheNextDeploy(t *testing.T) {
 	}
 }
 
+// versionsEightAndNine is a table with two trees and a finished cursor at each of versions 8 and 9,
+// read by a process at version 9.
 func versionsEightAndNine(t *testing.T) *store.Store {
 	t.Helper()
 	database, _ := openFill(t)
@@ -85,6 +87,11 @@ func versionsEightAndNine(t *testing.T) *store.Store {
 	return database
 }
 
+// afterRollbackToAnUnrecordedBuild is the table after N1, the first release at version 9, recorded
+// itself and finished its fill, and a rollback started a build that reads version 8 and records no
+// version, as every release before text_tree_builds: two trees and a finished cursor at each of 8
+// and 9, N1's row of text_tree_builds, and N2, the next release at 9, recorded as it boots. The
+// caller writes the server_processes rows the fleet holds.
 func afterRollbackToAnUnrecordedBuild(t *testing.T) *store.Store {
 	t.Helper()
 	database := versionsEightAndNine(t)
@@ -93,6 +100,10 @@ func afterRollbackToAnUnrecordedBuild(t *testing.T) *store.Store {
 	return database
 }
 
+// afterTheRolledBackBuildStopped is the table after N1 at 9 recorded itself, a rollback started
+// rolled-back, a build that records no version and reads 8, two hours ago, N2 at 9 booted an hour
+// ago while rolled-back still served, and rolled-back's processes then stopped and deleted their
+// rows of server_processes. N2's boot saw rolled-back in the fleet and recorded it with no version.
 func afterTheRolledBackBuildStopped(t *testing.T) *store.Store {
 	t.Helper()
 	database := versionsEightAndNine(t)
@@ -243,6 +254,7 @@ func TestRetentionKeepsThePreviousUnknownAnnouncementAfterThisBuildIsAnnounced(t
 	database := versionsEightAndNine(t)
 	announce(t, database, "rolled-back", 4*time.Hour)
 	bootBuild(t, database, "N1", 3*time.Hour)
+	// A stop-path rollback runs rolled-back again; its announcer writes no duplicate row.
 	bootBuild(t, database, "N2", time.Hour)
 
 	pass(ctx, database.Pool, unpaced(), "N2")

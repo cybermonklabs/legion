@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// manifestAheadForTest is storeManifestAhead encoded: the embedded manifest at the version after
-// it, with change applied, as UseManifestForTest takes it.
 func manifestAheadForTest(t *testing.T, change func(value *BlockSchema, ahead int)) []byte {
 	t.Helper()
 	encoded, err := json.Marshal(storeManifestAhead(t, change))

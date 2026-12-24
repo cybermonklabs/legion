@@ -4,17 +4,51 @@ set -euo pipefail
 gen=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 pmdoc=$(dirname "$gen")
 base="" base_given=0 head="" out="" rendering_reported=0 no_base=0
+base_build="" base_build_given=0 head_test="" head_test_given=0 built=0
 corpora=()
 while [ $# -gt 0 ]; do
   case $1 in
     --base) base=$2; base_given=1; shift 2 ;;
     --head) head=$2; shift 2 ;;
+    --base-build) base_build=$2; base_build_given=1; shift 2 ;;
+    --head-test) head_test=$2; head_test_given=1; shift 2 ;;
     --corpus) corpora+=("$2"); shift 2 ;;
     --out) out=$2; shift 2 ;;
     --rendering-reported) rendering_reported=1; shift ;;
     *) echo "differential.sh: unknown argument $1" >&2; exit 2 ;;
   esac
 done
+if [ "$base_build_given" = 1 ] || [ "$head_test_given" = 1 ]; then
+  if [ "$base_build_given" != 1 ] || [ "$head_test_given" != 1 ]; then
+    echo "differential.sh: --base-build and --head-test go together: Bazel's build of each side" >&2
+    exit 2
+  fi
+  if [ "$base_given" = 1 ] || [ -n "$head" ] || [ -n "${CI_COMPARISON_KIND+set}" ]; then
+    echo "differential.sh: --base-build names the base and --head-test the head, so it takes no --base, --head or CI_COMPARISON_KIND" >&2
+    exit 2
+  fi
+  [ -f "$base_build/state" ] && [ -r "$base_build/state" ] ||
+    { echo "differential.sh: --base-build names $base_build, which holds no readable state" >&2; exit 2; }
+  state=$(cat "$base_build/state")
+  case $state in
+    base)
+      [ -s "$base_build/pmdoc.test" ] && [ -x "$base_build/pmdoc.test" ] ||
+        { echo "differential.sh: the change base's state is base, and $base_build holds no built pmdoc.test" >&2; exit 2; }
+      ;;
+    none) no_base=1 ;;
+    unset)
+      echo "differential.sh: the change base's state is unset: Bazel's client environment held no LEGION_BASE_SHA and no CI_COMPARISON_KIND=none (bazel/change_base.bzl); CI's legs export one (.github/scripts/ci-leg.sh), and a run outside CI names its base with LEGION_BASE_SHA=<commit> bazel test <target>" >&2
+      exit 2
+      ;;
+    *)
+      echo "differential.sh: $base_build/state holds '$state', and a change base's state is base, none or unset" >&2
+      exit 2
+      ;;
+  esac
+  [ -s "$head_test" ] && [ -x "$head_test" ] ||
+    { echo "differential.sh: --head-test names $head_test, which is no built test binary" >&2; exit 2; }
+  built=1
+fi
 if [ -n "${CI_COMPARISON_KIND+set}" ]; then
   if [ "$CI_COMPARISON_KIND" != none ]; then
     echo "differential.sh: CI_COMPARISON_KIND is '$CI_COMPARISON_KIND': a run with no base passes none, and a run with a base passes no CI_COMPARISON_KIND" >&2
@@ -26,8 +60,10 @@ if [ -n "${CI_COMPARISON_KIND+set}" ]; then
   fi
   no_base=1
 fi
-[ -n "$base" ] || [ "$no_base" = 1 ] || { echo "differential.sh: --base <rev> is required" >&2; exit 2; }
-repo=$(git -C "$gen" rev-parse --show-toplevel)
+[ -n "$base" ] || [ "$no_base" = 1 ] || [ "$built" = 1 ] || { echo "differential.sh: --base <rev> is required" >&2; exit 2; }
+if [ "$built" = 0 ]; then
+  repo=$(git -C "$gen" rev-parse --show-toplevel)
+fi
 sides=(base head)
 if [ "$no_base" = 1 ]; then
   sides=(head)
@@ -63,8 +99,13 @@ build() {
   fi
   (cd "$tree" && GOWORK=off go test -c -o "$out/$1.test" .)
 }
-if [ "$no_base" = 0 ]; then build base "$base" drop-judgment; fi
-build head "$head"
+if [ "$built" = 1 ]; then
+  if [ "$no_base" = 0 ]; then cp "$base_build/pmdoc.test" "$out/base.test"; fi
+  cp "$head_test" "$out/head.test"
+else
+  if [ "$no_base" = 0 ]; then build base "$base" drop-judgment; fi
+  build head "$head"
+fi
 
 waitAll() {
   local failed=0

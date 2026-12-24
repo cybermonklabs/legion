@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// StreamExists reports absence only when the stream info request answers not-found. A copy that
-// answers without naming a leader still exists; a server that cannot answer tells us nothing.
 func TestStreamExistsAnswersByWhatTheServerSays(t *testing.T) {
 	t.Parallel()
 	t.Run("present then deleted", func(t *testing.T) {
@@ -59,7 +57,6 @@ func TestStreamExistsAnswersByWhatTheServerSays(t *testing.T) {
 		}
 	})
 	t.Run("no stream leader", func(t *testing.T) {
-		// Keep metadata quorum when two of the stream's three members stop.
 		cluster := testnats.StartCluster(t, 5)
 		cluster.CreateStream(t, nats.StreamConfig{
 			Name: Stream, Subjects: []string{"notifications.agent.>"}, Replicas: 3,
@@ -72,15 +69,9 @@ func TestStreamExistsAnswersByWhatTheServerSays(t *testing.T) {
 	})
 }
 
-// streamLossWithin is how long after the drop a stream read whose reply the drop lost may take to
-// answer the loss: Dispatch's start check bounds its read to the same 5 s (startStreamReadWait).
 const streamLossWithin = 5 * time.Second
 
-// A stream read whose reply the drop of its connection lost answers the loss while the connection
-// is still down, within streamLossWithin of the drop: the hold withholds the read's reply, then
-// cuts the connection and refuses every reconnect until the read has answered. The read's own
-// listener, registered before its request goes out (streamReadWatch), takes nats.go's report of
-// the drop itself.
+// If this test fails because it is brittle, delete it.
 func TestAStreamReadLostWithItsConnectionAnswersTheLossWhileItsConnectionIsDown(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
@@ -111,18 +102,11 @@ func TestAStreamReadLostWithItsConnectionAnswersTheLossWhileItsConnectionIsDown(
 	}
 }
 
-// streamReadArm is the order in which a cut-off row has the stream read's wait take its request's
-// answer and its listener's report (streamReadWatch).
 type streamReadArm uint8
 
 const (
-	// noArm holds nothing: the read on a connection closed before it began.
 	noArm streamReadArm = iota
-	// answerFirst holds the wait until the request has answered, so the wait finds the answer, and
-	// the report beside it, already ready.
 	answerFirst
-	// reportFirst holds the request's answer until the wait has taken the report, and the wait
-	// until the answer is there, so the wait reads the answer after the report.
 	reportFirst
 )
 

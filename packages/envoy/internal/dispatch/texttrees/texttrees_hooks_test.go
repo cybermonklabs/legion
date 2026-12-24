@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-// A tree stored at one display parser version is not read at another: a build whose reading of a
-// text has changed reads every text again rather than serving a tree the build before it made.
 func TestATreeStoredAtOneVersionIsNotReadAtAnother(t *testing.T) {
 	ctx := context.Background()
 	table := texttrees.New(storetest.Open(t).Pool)
@@ -51,10 +49,6 @@ func TestATreeStoredAtOneVersionIsNotReadAtAnother(t *testing.T) {
 	}
 }
 
-// A tree stored at display parser version 4, which read an address written after `](` on past its
-// `)` and so held an email typed straight after that `)` as text, is not served at this build's
-// version: the text is read again, and the email is the link this build's reading makes of it
-// (text.DispatchSpans ends such an address at its `)`).
 func TestATreeStoredBeforeALinkAddressEndedAtItsParenthesisIsReadAgain(t *testing.T) {
 	ctx := context.Background()
 	table := texttrees.New(storetest.Open(t).Pool)
@@ -90,7 +84,6 @@ func TestATreeStoredBeforeALinkAddressEndedAtItsParenthesisIsReadAgain(t *testin
 	}
 }
 
-// A store at a version no partition covers makes text_trees_v<N> and lands there.
 func TestAStoreAtAVersionWithNoPartitionMakesItAndLandsThere(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)

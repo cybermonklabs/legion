@@ -14,12 +14,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 const (
@@ -29,32 +30,6 @@ const (
 
 const rereadBenchIssues = 1000
 
-// BenchmarkTheRulesReRead measures one re-read pass of this build over a log a fill of rules
-// version 1 wrote, with the cursor at its newest event and rules 1 stored: every batch it takes
-// (filler.batch, each a re-read batch, rereadBatch) up to the one that raises the version.
-//
-// The log is seeded in SQL: KEYWORD_REREAD_EVENTS events (900,000 by default, about production's
-// count) of types that change no searchable text, each with a payload of about 1.5 KB of
-// incompressible text, over 1,000 issues; then KEYWORD_REREAD_POSTS comments and as many issue
-// messages (100 each by default), each created, edited and deleted, one in ten with a body an
-// event cuts (about 35 KB), with their body history, so 400 events of the types version 2 added
-// or that change a post's text and their posts' creates. The keyword table holds the rows a fill
-// of rules version 1 wrote of them: the creates and the comments' edits, each cut body read from
-// its deleted post's row.
-//
-// Each iteration puts the table and the cursor row back as the seed left them, untimed, and times
-// the pass. It reports, beside the wall time of a pass (ns/op), the time the database took to
-// answer its statements as the client measured each (db-ms/op), the part of that its reads of the
-// log took (log-read-ms/op), its batches (batches/op) and the rows it wrote again (rows/op,
-// redone/op). It logs, once, the plan of the re-read's read of the log on the seeded fixture, run
-// with ANALYZE and BUFFERS, which `go test` prints whole with -v alone (it cuts a benchmark's log
-// at ten lines otherwise). Each round of the benchmark seeds its own log, so -benchtime Nx seeds
-// twice, once for its first round of one. Run it in a build Job:
-//
-//	DISPATCH_TEST_DATABASE_URL=... go test ./internal/dispatch/textversions -run '^$' -bench BenchmarkTheRulesReRead -benchtime 3x -v -timeout 2h
-//
-// and to check it works on a small log: KEYWORD_REREAD_EVENTS=2000 KEYWORD_REREAD_POSTS=5 with
-// -benchtime 1x.
 func BenchmarkTheRulesReRead(b *testing.B) {
 	eventCount := benchSize(b, rereadEventsEnv, 900_000)
 	postCount := benchSize(b, rereadPostsEnv, 100)
@@ -65,10 +40,11 @@ func BenchmarkTheRulesReRead(b *testing.B) {
 	newest, wantAgain := seedRereadLog(b, database, eventCount, postCount)
 	b.Logf("seeded %d events and %d posts of each kind in %s",
 		newest, postCount, time.Since(seedStarted).Round(time.Millisecond))
-	if _, err := database.Pool.Exec(ctx, `
-		create table keyword_reread_seed as select * from search_text_versions;
-		analyze events; analyze search_text_versions; analyze comments; analyze messages;
-		analyze post_body_history`); err != nil {
+	if _, err := database.Pool.Exec(ctx, `create table keyword_reread_seed as select * from search_text_versions`); err != nil {
+		b.Fatalf("keep the seeded keyword rows: %v", err)
+	}
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool,
+		`analyze events; analyze search_text_versions; analyze comments; analyze messages; analyze post_body_history`); err != nil {
 		b.Fatalf("keep the seeded keyword rows: %v", err)
 	}
 	rereadPlanLogged.Do(func() { logRereadPlan(b, database) })

@@ -29,8 +29,6 @@ func TestAPlanRoleChangedFromReviewToTestingReceivesNoReviewedCommit(t *testing.
 			apply := applyFacts(t, pool, engine)
 			root := stepRoot(t, pool, phase.Admitted)
 			key, generation := root.Key, root.Generation
-			// The tester attests the implementer's work in each version: critic, of no type in the
-			// version that omits it, attests nothing there.
 			give := func(version int, typ plan.Type) {
 				given := ownersPlan(t, key, generation, version,
 					givenTask(t, "Build the widget, then check it.", "implementer", "critic", "tester"))
@@ -74,8 +72,6 @@ func TestAPlanRoleChangedFromReviewToTestingReceivesNoReviewedCommit(t *testing.
 	}
 }
 
-// Ownership changes while the role is testing must clear the own-head projection, not another
-// agent's history. Changing back to review must never present the earlier agent's head as its own.
 func TestAPlanRolesAgentChangeWhileTestingCannotInheritReviewHistory(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

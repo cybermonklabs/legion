@@ -1,8 +1,8 @@
 import { harnessPorts } from "./harness-ports";
 
-export type FakeModelProtocol = "anthropic" | "chat";
+type FakeModelProtocol = "anthropic" | "chat";
 
-export interface FakeModelReply {
+interface FakeModelReply {
   readonly text?: string;
   readonly status?: number;
   readonly delayMs?: number;

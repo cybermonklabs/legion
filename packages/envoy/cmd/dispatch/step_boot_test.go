@@ -76,11 +76,6 @@ const (
 	eventStoreStartLine = `msg="dispatch: starting the event store migrations"`
 )
 
-// With ClickHouse configured and refusing every request, migrate applies this build's Postgres
-// migrations and sends ClickHouse nothing, and a step-on server becomes ready and stays ready: no
-// ClickHouse fact is a readiness prerequisite. The server starts the event store's migrations
-// (telemetry.Run) once, and only after its readiness gate has opened: while a release pass is
-// undone ClickHouse receives no request, and the start line follows the gate's in the log.
 func TestAClickHouseOutageHoldsNeitherMigrateNorReadiness(t *testing.T) {
 	t.Parallel()
 	var requests atomic.Int64
@@ -121,12 +116,6 @@ func TestAClickHouseOutageHoldsNeitherMigrateNorReadiness(t *testing.T) {
 	}
 }
 
-// A step-on server runs the parent status repair once its readiness gate has opened, beside the
-// boot repairs: until the last process of the earlier list stops, it can close a newly listed
-// issue over an open one after migrate's repair, and the next start repairs it. Over a database
-// where REL-1 was closed over the open REL-2 after migrate recorded its receipt, the server is
-// ready on that receipt, then reopens REL-1 as Dispatch's system actor, and the repair's line
-// follows the gate's in the log.
 func TestAStepOnProcessRepairsTheParentStatusesOnceReady(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
@@ -154,10 +143,6 @@ func TestAStepOnProcessRepairsTheParentStatusesOnceReady(t *testing.T) {
 	}
 }
 
-// A step-on server starts the task that makes the meaning vector partitions and builds their HNSW
-// indexes, which is DDL, once, and only after its readiness gate has opened. Over a database whose
-// meaning vector fill is done and one of whose projects has no partition, the task's start line and
-// its build of that partition's index both follow the gate's line in the log.
 func TestAStepOnProcessStartsTheMeaningVectorIndexBuildOnceReady(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
@@ -182,13 +167,6 @@ func TestAStepOnProcessStartsTheMeaningVectorIndexBuildOnceReady(t *testing.T) {
 	}
 }
 
-// A step-on server starts its announcer only after its readiness gate has opened, since the
-// announcer's pass makes the delivery rank cutover (api.DeliveryRankCutover), an ALTER of
-// project_rank_orders. The server is a stamped build serving as the only live process, so its
-// announcer's first pass finds the fleet agreeing on its own build and makes the cutover at once.
-// The announcer's start line and the cutover's own line follow the gate's line, the start once,
-// and where the test login may create an event trigger, the ALTER is recorded no earlier than the
-// gate's line.
 func TestAStepOnProcessStartsItsAnnouncerOnceReady(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
@@ -406,10 +384,6 @@ func TestAStepOnServerRunsNoReleaseWorkAfterItIsReady(t *testing.T) {
 	}
 }
 
-// A step-on server starts no deferred index build, not even one with nothing left to build:
-// `migrate` built the optional indexes before its readiness gate opened, and the build runs the
-// migration runner, whose lock the next release's migrate step takes. The shutdown waits for a
-// started build, so its line is in the output once the process has exited.
 func TestAStepOnServerStartsNoDeferredIndexBuild(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
@@ -450,7 +424,7 @@ func TestAStepOnServerWritesNoAssetBytes(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // its migrate wait --timeout releaseTestTimeout must exit 0 within those 1500 ms, and /readyz must answer within requireReadyz's one second: wall-clock bounds load could make a correct product miss.
+//nolint:paralleltest // requireReadyz must read /readyz within one second.
 func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 	for _, mode := range []string{"unset", "off"} {
 		t.Run(mode, func(t *testing.T) {
@@ -468,7 +442,7 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 			p.WaitForOutput(t, p.listeningLine())
 			requireReadyz(t, p.url(""), time.Second)
 			requireServedAsset(t, p)
-			releaseResult(t, env, 0, "", "migrate", "wait", "--timeout", releaseTestTimeout)
+			releaseWaitSnapshot(t, env, 0, "")
 			migrateEmbeddedVersions(t, db)
 			output := p.Output.String()
 			listening := strings.Index(output, p.listeningLine())

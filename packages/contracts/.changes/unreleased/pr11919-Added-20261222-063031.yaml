@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Declare Dispatch's settings in `DISPATCH_SETTINGS` and the `dispatch_config` tool, which reads
+  and changes them. `dispatch_project_update` is retired, and `dispatch_architecture_source` and
+  `dispatch_spec_source` only list sources: `dispatch_config` makes those writes.
+time: 2026-12-22T06:30:31Z
+custom:
+  Issue: pr11919

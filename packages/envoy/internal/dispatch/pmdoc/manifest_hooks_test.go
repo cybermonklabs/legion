@@ -24,6 +24,8 @@ import (
 func TestAnElementThisBuildReadsButCannotCreateIsReadAndNeverCreated(t *testing.T) {
 	const markdown = ":::future{#future-1}\nBody.\n:::\n"
 	shipped := SchemaVersion()
+	// The build that stages future without creating it reads it from the version above the shipped
+	// manifest and creates it from the one after that (UseStagedBlockForTest), which the refusal names.
 	instruction := fmt.Sprintf("Remove it from your markdown, or write it again once Dispatch serves block schema version %d, the version that creates it", shipped+2)
 	refusesFuture := func(t *testing.T, what string, err error) {
 		t.Helper()
@@ -32,6 +34,10 @@ func TestAnElementThisBuildReadsButCannotCreateIsReadAndNeverCreated(t *testing.
 		}
 	}
 
+	// The build that stages future reads one version above the shipped manifest, so it also creates
+	// each element the shipped manifest reads and creates only from that version. Its R where future
+	// is not creatable is so the R of the shipped manifest with its version raised by one, which
+	// future, read only, leaves as it is.
 	restoreRaised, err := UseManifestForTest(manifestAheadForTest(t, func(*BlockSchema, int) {}))
 	if err != nil {
 		t.Fatalf("install the shipped manifest raised to version %d: %v", shipped+1, err)
@@ -187,6 +193,8 @@ func TestAdmitDeclared(t *testing.T) {
 	}
 }
 
+// manifestAsOf is the embedded manifest as the build of an earlier release read it
+// (ManifestAsOfForTest), failing t where it cannot be built.
 func manifestAsOf(t *testing.T, version int) []byte {
 	t.Helper()
 	encoded, err := ManifestAsOfForTest(version)
@@ -456,6 +464,7 @@ func TestTheCheckMarksAreReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 //
 //nolint:paralleltest // it installs the process-wide manifest at each version from N-1 to 19.
 func TestThePlanRoleIsReadAtNAndCreatedFromALaterVersion(t *testing.T) {
+	// n is the first version that reads plan_role, and creates the version that writes it.
 	const n, creates = 13, 19
 	const markdown = ":::plan_role{#prober type=\"testing\" model=\"listed-model\"}\n# Prober\n\nProbe the change.\n\n- one\n- two\n:::\n"
 	element := Element{Kind: TypedBlockElement, Name: "plan_role"}
@@ -532,6 +541,7 @@ func TestTheTaskOwnerIsReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 //
 //nolint:paralleltest // it installs the process-wide manifest at each version from N-1 to 19.
 func TestCheckBranchesAreReadAtNAndCreatedFromALaterVersion(t *testing.T) {
+	// n is the first version that reads branches, and creates the version that writes it.
 	const n, creates = 18, 19
 	const markdown = ":::check{#c1 branches=\"legion/ACME-1-p1\"}\nCheck the part.\n:::\n"
 	element := Element{Kind: AttributeElement, Block: "check", Name: "branches"}
@@ -539,6 +549,16 @@ func TestCheckBranchesAreReadAtNAndCreatedFromALaterVersion(t *testing.T) {
 		":::check{#c2 branches=\"legion/ACME-1-p2\"}\nCheck another part.\n:::\n")
 }
 
+// requireReadFromAndWrittenFrom holds element to being read from manifest version since and
+// created from creatable, and answers the document a build at creatable-1 reads markdown as.
+// markdown is a document that holds element, and more is what a write adds beside it. A build at
+// each version from since to creatable-1 reads markdown, refuses to write it into no document,
+// saying it reads element but cannot write it yet, and writes more beside it into the document
+// markdown is. A build at creatable writes markdown into no document. A build at since-1 does not
+// declare element, refuses markdown as an element it does not know, naming it, and reads the
+// stored document markdown is as one (ErrUnknownElement, answered 409 DOC_NEWER_CONTENT). Each
+// build is the embedded manifest as of its version (manifestAsOf). It puts back the manifest it
+// found.
 func requireReadFromAndWrittenFrom(t *testing.T, element Element, since, creatable int, markdown, more string) *Node {
 	t.Helper()
 	if versions, declared := element.Versions(); !declared || versions.Since != since || versions.CreatableSince != creatable {
@@ -663,6 +683,7 @@ func TestTheAttributeMergesIsUnknownToABuildOneVersionBack(t *testing.T) {
 //
 //nolint:paralleltest // it installs the process-wide manifest at two versions.
 func TestTheAttributeCIRepoIsUnknownToABuildOneVersionBack(t *testing.T) {
+	// reads is the first version that reads ci_repo, and creates the version that writes it.
 	const reads, creates = 14, 19
 	attribute := Element{Kind: AttributeElement, Block: "check", Name: "ci_repo"}
 	if versions, declared := attribute.Versions(); !declared || versions != (BlockElementVersions{Since: reads, CreatableSince: creates}) {
@@ -1121,6 +1142,7 @@ func TestAFragmentBesideARepeatedSizedIDKeepsASizeEitherHolderHolds(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
+	// An accept splices its replacement over its suggestion's quote: here the copy's whole text.
 	quote, err := FindQuote(live, "Copy.", nil, nil)
 	if err != nil {
 		t.Fatal(err)

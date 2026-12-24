@@ -11,7 +11,7 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -21,11 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// The same holds for a human watching an agent's live conversation: the socket that carries the
-// agent view resolves its person on each heartbeat and closes with 1008 at the first of those
-// after their session has ended, read off the server's clock and the lookups as the event feed's
-// is, so the view stops relaying. The view re-arms the session on the same clock,
-// agentStreamWatchInterval from its start, past the heartbeats the row moves through.
 func TestAgentStreamClosesOnceItsViewerNoLongerResolves(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

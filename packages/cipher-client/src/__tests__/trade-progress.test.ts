@@ -1,15 +1,3 @@
-// packages/cipher-client/src/__tests__/trade-progress.test.ts
-//
-// What a caller and the retry loop's line say of a trade that is not answered in time, by how far
-// the trade got: still reading the identity it trades, its request handed to `fetch` but not yet
-// out of this machine (a name lookup that stalls holds it there), or sent and not answered. Only
-// the last is the broker's silence, and only the last is named so. The request that tells the
-// last from the others carries the same bytes and the same framing as before: its length, never
-// chunked.
-//
-// The attempt's own timeout runs on Bun's fake clock, which each row moves itself; a row whose
-// broker is a real server waits on its socket in turns of the event loop.
-
 import { afterEach, expect, jest, test } from "bun:test";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -20,18 +8,14 @@ import { TradeRetryingError, TradeUnansweredError } from "../token-errors";
 import { SUBJECT_TOKEN_TYPE_KUBERNETES } from "../wire";
 import { accepted, stubBroker } from "./stub";
 
-/** The trade's own time in the rows whose broker is no real server. */
 const ATTEMPT_MS = 25;
 
-/** What every row's identity is named. */
 const POD_NAME = "a pod's projected service-account token";
 
-// A fake clock left behind stops the timers of every file the same worker runs after this one.
 afterEach(() => {
   jest.useRealTimers();
 });
 
-/** How `call` settled, once it has: its value, or what it rejected with. */
 function settlement(call: Promise<unknown>): { outcome?: { readonly value: unknown } } {
   const box: { outcome?: { readonly value: unknown } } = {};
   call.then(
@@ -45,13 +29,10 @@ function settlement(call: Promise<unknown>): { outcome?: { readonly value: unkno
   return box;
 }
 
-/** A pod's identity, read by `read`. */
 function pod(read: TokenSource["read"]): TokenSource {
   return { read, describe: () => POD_NAME };
 }
 
-/** A fetch that never answers and never reads the request it is handed, as the runtime's does
- *  while the broker's name is still being looked up; it ends when the request's signal does. */
 const unsent = ((_url: string | URL | Request, init?: RequestInit) => {
   const { promise, reject } = Promise.withResolvers<Response>();
   const signal = init?.signal;
@@ -59,11 +40,6 @@ const unsent = ((_url: string | URL | Request, init?: RequestInit) => {
   return promise;
 }) as typeof fetch;
 
-/**
- * What a caller whose own deadline ends while the first trade is out is told, and then, once that
- * trade's attempt runs out, what a fail-fast caller is told and what the loop logs. `ready` is
- * when the trade has got as far as the row means it to.
- */
 async function toldOf(
   client: BrokerTokenClient,
   lines: string[],
@@ -155,9 +131,6 @@ test("a request that never left this machine says so, never that the broker did 
   }
 });
 
-// The broker asks for a DPoP nonce: the first request is answered, and the second, carrying the
-// nonce, never leaves this machine. Each send is followed afresh, so the answer to the first is
-// not read as the broker's having begun to answer the second.
 test("a request sent again for a nonce that never leaves this machine says so", async () => {
   jest.useFakeTimers();
   let sends = 0;
@@ -193,8 +166,6 @@ test("a request sent again for a nonce that never leaves this machine says so", 
   }
 });
 
-// The broker answers the trade's status and headers, and its body never ends: the broker has
-// answered, and this machine is still reading what it said.
 test("an answer whose body never ends says the broker began answering, never that it did not answer", async () => {
   jest.useFakeTimers();
   let answered = false;
@@ -238,9 +209,6 @@ test("an answer whose body never ends says the broker began answering, never tha
   }
 });
 
-// Through the runtime's own fetch: the broker accepts the connection and never answers the TLS
-// handshake, so the request's headers are never written and its body is never read. What the
-// client reads of the runtime, and not a fetch of the test's, says the request never left.
 test("through the runtime's fetch, a request held in its TLS handshake has not left this machine", async () => {
   let accepted = false;
   const listener = Bun.listen({
@@ -279,9 +247,6 @@ test("through the runtime's fetch, a request held in its TLS handshake has not l
   }
 });
 
-// A real broker takes the whole request and never answers it. The identity's read takes 1.5 s of
-// the client's clock, so the runtime reads the request's body 1.5 s into the attempt, and the
-// caller is told 2 s after that.
 test("a request the broker took and did not answer says no answer came back, and when its body was read", async () => {
   const broker = stubBroker(() => new Promise<never>(() => undefined));
   jest.useFakeTimers();
@@ -329,8 +294,6 @@ test("a request the broker took and did not answer says no answer came back, and
   }
 });
 
-// The request a trade sends is framed by its length, as the form's own bytes are, and holds the
-// whole form: no chunked encoding, whose framing a proxy before the broker may not take.
 test("a trade's request carries its form whole, framed by its length", async () => {
   const seen: { length: string | null; chunked: string | null; bytes: number }[] = [];
   const server = Bun.serve({

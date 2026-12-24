@@ -12,19 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A freed agent goes to the held start its engine decided first, after a reload: tasks a and b,
-// each `implementer tester:k`, implement while m's tester step holds agent k. a's implementer
-// passes, and a's move into its tester's place finds k busy, so its start is held; then b's does
-// the same. The order the engine decided the two holds in is read once both are held
-// (decidedHeldOrder). A new engine on the same clock then applies m's pass, which frees k: that
-// fact reads the held starts from the record, and k goes to the start decided first, while the
-// other still waits.
-//
-// Two rows: the clock runs on, so a is held before b by every clock; and the wall clock steps back
-// an hour between the two holds, as an NTP step or a host move can make it.
-//
-// The fault it catches is a held start whose wait the record keeps from another moment than the
-// one its engine decided it at, so the reload hands the agent on in another order.
 func TestAFreedAgentGoesToTheHeldStartItsEngineDecidedFirst(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

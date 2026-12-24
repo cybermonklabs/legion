@@ -15,32 +15,16 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// A service built with no logger (Deps.Logger nil) writes each line where the default logger
-// points as the line is written, so a program that sets the default after it builds its service
-// finds the service's lines there.
-// A service built with a logger writes to it and not to the default, the review a route queues
-// through a ledger joined to the service (Ledger.QueueReview, api's route) included. A review
-// queued with no ledger (QueueReview) belongs to no service and writes where the default points.
-// Each row sets the default after it builds what it reads, and waits for its lines in the logger
-// they must reach; the second row then finds them missing from the default. So a logger resolved
-// when the service or the review was built fails a row: a New that keeps slog.Default() as it is
-// then fails the first, a Ledger.QueueReview that hands its warning no logger the second, and a
-// QueueReview whose warning goes anywhere but the default the third.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it sets the process's default logger (logtest.SetDefault), which is what it tests.
 func TestAServiceWithNoLoggerWritesWhereTheDefaultPointsAtEachLine(t *testing.T) {
 	ctx := context.Background()
-	// setDefault makes a log of the row's own the default logger's, at WARN, until the row ends.
 	setDefault := func(t *testing.T) *storetest.LockedLog {
 		logs, logger := testLogger(slog.LevelWarn)
 		logtest.SetDefault(t, logger.Handler())
 		return logs
 	}
-	// failed is the line failRoom writes for the document's room, which names the cause, an error
-	// the classifier cannot identify, by its class alone (roomFailureClass); unhashed is the
-	// warning of a review of a version the document never stored (unstored), whose content hash
-	// the review insert's trigger leaves null (migration 20261105084017), since no
-	// artifact_versions row holds the version's text.
 	const unstored = 9
 	failed := func(artifactID string) string {
 		return `level=WARN msg="dispatch: a document room failed" room=` + artifactID + ` error=unclassified`

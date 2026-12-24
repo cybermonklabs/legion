@@ -7,10 +7,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 )
 
-// interestCopyBehindKV is the interest bucket as a direct get of a replicated bucket can answer it:
-// a Get of key answers older, a row the bucket has since replaced, or that the bucket holds no row
-// when older is nil, as a copy that has not applied the latest write answers; every other call is
-// the bucket's own, and a read from the stream's leader does not go through this handle.
 type interestCopyBehindKV struct {
 	natsgo.KeyValue
 	key   string
@@ -27,14 +23,6 @@ func (kv interestCopyBehindKV) Get(key string) (natsgo.KeyValueEntry, error) {
 	return kv.older, nil
 }
 
-// A session's interest deleted right after it was written is deleted even where the copy of the
-// interest bucket a direct get reaches is behind: the delete (deleteInterest) reads the record
-// from the bucket stream's leader. A copy that has not applied the subscribe answers that the
-// record is absent, and the delete deleted nothing; a copy one write behind answers the row
-// before the last subscribe, and the delete fenced on that row's revision was refused. Either
-// way the session's interest stood, and messages went on to a stopped session, until the
-// interest reaper. Control: with a current copy the same delete removes the record, so a row
-// fails only for the copy behind.
 func TestAnInterestDeleteRemovesTheRecordACopyBehindAnswers(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_interest_copy_behind"

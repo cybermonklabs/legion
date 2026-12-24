@@ -7,10 +7,6 @@ import (
 	"testing"
 )
 
-// The retired graph's definition, by which RetireIndexes knows a leftover of a rebuild of it, is
-// the one migration 0072 builds, as pg_get_indexdef writes it; and the rebuild a rollback runs
-// (RetiredIndexRebuildsForTest) builds that same index again. The store's head template keeps the
-// graph 0072 built, since its ladder runs no retirement, so the test reads the migration's own.
 func TestTheRetiredGraphsDefinitionIsTheOneMigration0072Builds(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)

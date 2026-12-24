@@ -21,8 +21,8 @@ go_test(
         "main_test.go",
         "rows_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:tools/bazelci/results/results_test.tsv",
     data = glob(["testdata/**"]) + [
-        # Bazel's captured outputs (testdata/bazel), which the tests read through shapeDir.
         "//tools:bazelci_testdata",
     ],  # keep
     deps = [

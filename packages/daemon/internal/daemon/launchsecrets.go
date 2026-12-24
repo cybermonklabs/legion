@@ -13,28 +13,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// launchSecret is one secret every launch's spec carries (specs.SpawnSpec), by its name, and how
-// the daemon reads it.
 type launchSecret struct {
 	name string
 	read func() (string, error)
 }
 
-// launchSecrets are the secrets every launch's spec carries, in name order: the Envoy bearer, when
-// the daemon has one; the CA bundle git trusts for the deployment's git base URL
-// (workspace.GitOriginCASecret), when the configuration names one (config.Config.GitOrigin), as its
-// bytes verbatim (readGitOriginCA), which a role's leak guard and the clones it provisions name
-// for that base alone; the deployment's private-name rule file (leakguard.RulesSecret), when the
-// configuration or the daemon's environment names one (config.Config.PrivateNameRulesFile), as
-// its bytes verbatim, which every role's leak guard runs behind the secret's `_FILE` pointer,
-// leakguard.RulesFileVar; and the pane NATS nkey seed, when the configuration or the daemon's
-// environment (lookup) names one (natsauth.Seed). The rule file is read here and nowhere else:
-// readBoot compiles these same bytes, so the rules a role runs are the rules boot accepted, and a
-// file named or changed later reaches no launch before the daemon restarts. The daemon's own NATS
-// connection authenticates with the pane seed only when the daemon has neither a service token nor
-// a seed of its own (natsauth.DaemonCredential, chooseNATSConnection), which no launch carries.
-// Which of them there are is known from the configuration and the environment alone, so
-// checkOperatorConfig names them without reading a file.
 func launchSecrets(cfg config.Config, lookup func(string) (string, bool)) []launchSecret {
 	var secrets []launchSecret
 	if cfg.EnvoyTokenFile != "" {
@@ -60,8 +43,6 @@ func launchSecrets(cfg config.Config, lookup func(string) (string, bool)) []laun
 	return secrets
 }
 
-// readLaunchSecrets reads every launch secret (launchSecrets), by name, refusing the first that
-// cannot be read (readBoot).
 func readLaunchSecrets(cfg config.Config, lookup func(string) (string, bool)) (map[string]string, error) {
 	secrets := map[string]string{}
 	for _, secret := range launchSecrets(cfg, lookup) {
@@ -74,8 +55,6 @@ func readLaunchSecrets(cfg config.Config, lookup func(string) (string, bool)) (m
 	return secrets, nil
 }
 
-// launchSecretNames are the names of the secrets every launch's spec carries (launchSecrets), which
-// a provider key and the operator's pod may not collide with.
 func launchSecretNames(cfg config.Config, lookup func(string) (string, bool)) []string {
 	var names []string
 	for _, secret := range launchSecrets(cfg, lookup) {
@@ -84,20 +63,6 @@ func launchSecretNames(cfg config.Config, lookup func(string) (string, bool)) []
 	return names
 }
 
-// checkOperatorConfig refuses, over the configuration and the daemon's environment (lookup), what
-// the operator configured that collides with Legion's own, before anything is opened (readBoot). On
-// either runtime, a provider key may not name a launch secret, which every launch hands the agent
-// behind its `<NAME>_FILE` pointer alone (a tmux pane would refuse every launch; a pod's shim skips
-// the key). Under runtime: kubernetes, the operator's pod and provider keys are then held to the
-// Sandbox runtime's own refusals (sandbox.CheckPod), over the roles the runtime would run: the
-// six built-in issue roles, and the controller, which CheckPod
-// adds; the exchange identity's names are among them only where runtime.kubernetes.agent_secrets
-// names an exchange_audience, and DISPATCH_TOKEN_BROKER only under dispatch_token_broker.
-// CheckPod refuses a provider key named DISPATCH_TOKEN or
-// DISPATCH_TOKEN_FILE with or without dispatch_token_broker, and under it gives the broker's
-// reason: a shared Dispatch token. A pod it takes can still hold a volume that the daemon takes
-// and warns of (sandbox.PodVolumeWarnings, over the roles of an issue pod, Legion's six): it
-// answers those warnings.
 func checkOperatorConfig(cfg config.Config, lookup func(string) (string, bool)) ([]string, error) {
 	names := launchSecretNames(cfg, lookup)
 	for _, key := range cfg.ProviderKeys {
@@ -121,12 +86,10 @@ func checkOperatorConfig(cfg config.Config, lookup func(string) (string, bool)) 
 	return sandbox.PodVolumeWarnings(pod, roles), nil
 }
 
-// environLookup is os.LookupEnv over environ, the daemon's environment or a test's.
 func environLookup(environ []string) func(string) (string, bool) {
 	return func(name string) (string, bool) { return envValue(environ, name) }
 }
 
-// environment is o.environ, or the process's when a test replaced none.
 func (o overrides) environment() []string {
 	if o.environ == nil {
 		return os.Environ()

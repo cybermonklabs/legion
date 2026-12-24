@@ -24,12 +24,8 @@ func useReadersFirstSchema(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, schema)
 }
 
-// The readers-first rule, held under the manifest of the build that reads the new elements before
-// it creates them (useReadersFirstSchema): a write that brings decision, reading or ask's shaped
-// into a document holding none of it is refused, and a document a later build stored with them
-// reads, edits and takes more of them beside them. This build is the slice that writes their
-// nodes, so a decision written beside a stored one is a decision node (refs' TypedFacts) even
-// under that manifest.
+// If this test fails because it is brittle, delete it.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it installs the readers-first manifest for the whole process (useReadersFirstSchema), which every test beside it would read and write by.
 func TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass(t *testing.T) {

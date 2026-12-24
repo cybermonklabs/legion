@@ -24,33 +24,15 @@ run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.
 # Keep this file as the top-level run: npm authenticates the caller and names it in provenance.
 # The production group covers all publishers, including the two called workflows.
 #
-# Each *_VERSION_ARGS is the argument list its build's version step passes to release-push.sh
-# version, expanded unquoted on purpose; release-bump.sh reads a --patch-path only when it is also
-# one of the paths after --. The two Oh My Pi plugins seed their first version from
-# @sjawhar/pi-legion-envoy, whose version line they continue: their own names hold only npm's
-# 0.0.0 placeholder until their first publish. LEGION_VERSION_ARGS is written by hand: its envoy
-# packages are what `go list -deps ./cmd/legion` reaches for each target of
-# .github/go-release-targets.json, which packages/daemon/cmd/legion/release_list_test.go and
-# //.github/scripts:check_legion_release_paths hold it to, and its tools/moves paths are what
-# the worker image builds legion-carry from, which no check holds it to.
-#
 # GOPROXY's `|` falls through to direct after any error, where `,` does only after a 404 or a 410,
 # and go.sum still checks what direct serves.
 on:
   push:
     branches: [main]
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
-    branches: ['automation/merge-bot/**', 'gh-readonly-queue/main/**']
   workflow_dispatch:
     inputs:
       request_id:
         description: The id `legion gh` gives a dispatch; leave empty for a manual run
-        type: string
-        default: ""
-      ci_run_id:
-        description: Actions run id of the full CI run relaying completion; leave empty otherwise
         type: string
         default: ""
 
@@ -58,16 +40,7 @@ permissions: {}
 
 concurrency:
   group: >-
-    ${{ github.ref == 'refs/heads/main' &&
-        (github.event_name != 'workflow_run' ||
-         (github.event.workflow_run.path == '.github/workflows/ci.yaml' &&
-          github.event.workflow_run.head_repository.full_name == github.repository &&
-          github.event.workflow_run.conclusion == 'success' &&
-          ((github.event.workflow_run.event == 'push' &&
-            startsWith(github.event.workflow_run.head_branch, 'automation/merge-bot/')) ||
-           (github.event.workflow_run.event == 'merge_group' &&
-            startsWith(github.event.workflow_run.head_branch, 'gh-readonly-queue/main/'))))) &&
-        'release-production' || format('release-ignored-{0}', github.run_id) }}
+    ${{ github.ref == 'refs/heads/main' && 'release-production' || format('release-ignored-{0}', github.run_id) }}
   cancel-in-progress: false
 
 env:
@@ -75,6 +48,7 @@ env:
     --first-npm @sjawhar/pi-legion-envoy
     --patch-path skills/agent-secrets/
     --patch-path skills/asd-ste100/ --patch-path skills/asking-well/
+    --patch-path skills/dispatch-decision-support/
     --patch-path skills/dispatch-first/
     --patch-path skills/dispatch-writing-specs/ --patch-path skills/envoy/
     --patch-path skills/plain-words/ --patch-path skills/spec-statement-review/
@@ -85,6 +59,7 @@ env:
     -- packages/pi-envoy/ packages/pi-shared/ packages/envoy-client/ packages/contracts/
     packages/cipher-client/
     skills/agent-secrets/ skills/asd-ste100/ skills/asking-well/
+    skills/dispatch-decision-support/
     skills/dispatch-first/ skills/dispatch-writing-specs/ skills/envoy/
     skills/plain-words/ skills/spec-statement-review/
     skills/thermonuclear-code-quality/ skills/thermonuclear-deep-review/
@@ -96,13 +71,17 @@ env:
     --patch-path skills/legion-fast-feedback/ --patch-path skills/legion-plan-review/
     --patch-path skills/legion-stalled-work/
     --patch-path skills/legion-retro/
+    --patch-path skills/legion-goal-check/
+    --patch-path packages/pi-shared/src/role-skills.json
     --patch-path scripts/third-party-notices.ts --patch-path scripts/bundled-dependencies.ts
     --patch-path scripts/pi-plugin-prepack.sh --patch-path patches/
-    -- packages/pi-legion/ packages/pi-shared/ packages/envoy-client/ packages/contracts/
+    -- packages/pi-legion/ packages/pi-shared/ packages/pi-shared/src/role-skills.json
+    packages/envoy-client/ packages/contracts/
     packages/cipher-client/
     skills/legion-fast-feedback/ skills/legion-plan-review/
     skills/legion-stalled-work/
     skills/legion-retro/
+    skills/legion-goal-check/
     scripts/third-party-notices.ts scripts/bundled-dependencies.ts scripts/pi-plugin-prepack.sh
     patches/
   CLAUDE_ENVOY_VERSION_ARGS: >-
@@ -116,20 +95,22 @@ env:
     scripts/third-party-notices.ts patches/
   LEGION_VERSION_ARGS: >-
     --patch-path packages/daemon/internal/prompts/roles/
+    --patch-path packages/pi-shared/src/role-skills.json
     --patch-path scripts/go-third-party-notices.sh --patch-path scripts/assemble-third-party-notices.sh
     --patch-path tools/pinned/go-licenses/go.mod --patch-path tools/pinned/go-licenses/go.sum
     --patch-path .github/go-release-targets.json
-    -- packages/daemon/ packages/daemon/internal/prompts/roles/
+    -- packages/daemon/ packages/daemon/internal/prompts/roles/ packages/pi-shared/src/role-skills.json
     packages/envoy/awsbody/ packages/envoy/checknames/ packages/envoy/cicase/ packages/envoy/cievidence/ packages/envoy/commitid/
-    packages/envoy/cipheraddr/ packages/envoy/cipherappops/ packages/envoy/cipherclient/ packages/envoy/consumernames/
+    packages/envoy/cipheraddr/ packages/envoy/cipherappops/ packages/envoy/cipherclient/ packages/envoy/clock/ packages/envoy/consumernames/
     packages/envoy/consumernames/pgstore/
-    packages/envoy/dispatchbody/ packages/envoy/fileerr/ packages/envoy/githubrate/ packages/envoy/httpoutage/
+    packages/envoy/dispatchbody/ packages/envoy/fileerr/ packages/envoy/githubrate/ packages/envoy/githubrateevents/ packages/envoy/httpoutage/
     packages/envoy/githubrate/quotametrics/
-    packages/envoy/internal/cipher/githubname/ packages/envoy/internal/cipher/oauthwire/
+    packages/envoy/internal/cipher/githubname/ packages/envoy/internal/cipher/jws/
+    packages/envoy/internal/cipher/oauthwire/
     packages/envoy/internal/cipher/proof/ packages/envoy/internal/cipher/record/ packages/envoy/internal/cipher/wire/
     packages/envoy/internal/cipherclient/
-    packages/envoy/internal/clock/ packages/envoy/internal/contracts/ packages/envoy/internal/ctxlock/
-    packages/envoy/internal/dispatch/bytelru/ packages/envoy/internal/dispatch/itemblocks/
+    packages/envoy/internal/contracts/ packages/envoy/internal/ctxlock/
+    packages/envoy/internal/dispatch/blockwire/ packages/envoy/internal/dispatch/bytelru/ packages/envoy/internal/dispatch/itemblocks/
     packages/envoy/internal/dispatch/memorybudget/ packages/envoy/internal/dispatch/model/ packages/envoy/internal/dispatch/pmdoc/
     packages/envoy/internal/dispatch/text/ packages/envoy/internal/dispatch/text/nuljson/ packages/envoy/internal/dpopproof/ packages/envoy/internal/fold/
     packages/envoy/internal/googleidentity/ packages/envoy/internal/id/ packages/envoy/internal/metrics/
@@ -151,24 +132,10 @@ env:
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
-  # A release is cut only from a main commit whose tree a passing CI run tested.
-  # why: .github/scripts/release-tree-check.sh
   tree_tested:
     uses: ./.github/workflows/release-tree-tested.yaml
-    with:
-      relevant: >-
-        ${{ github.event_name != 'workflow_run' ||
-            (github.event.workflow_run.path == '.github/workflows/ci.yaml' &&
-             github.event.workflow_run.head_repository.full_name == github.repository &&
-             github.event.workflow_run.conclusion == 'success' &&
-             ((github.event.workflow_run.event == 'push' &&
-               startsWith(github.event.workflow_run.head_branch, 'automation/merge-bot/')) ||
-              (github.event.workflow_run.event == 'merge_group' &&
-               startsWith(github.event.workflow_run.head_branch, 'gh-readonly-queue/main/')))) }}
-      ci_run_id: ${{ inputs.ci_run_id }}
     permissions:
       actions: read
-      checks: read
       contents: read
 
   listener:
@@ -183,6 +150,10 @@ jobs:
       packages: write
     with:
       release_sha: ${{ needs.tree_tested.outputs.release_sha }}
+    # A release Environment secret the call does not pass reads as empty in the publisher's jobs.
+    secrets:
+      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+      PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
 
   infra:
     needs: tree_tested
@@ -197,6 +168,8 @@ jobs:
       packages: write
     with:
       release_sha: ${{ needs.tree_tested.outputs.release_sha }}
+    secrets:
+      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
 
 
   legion_build:

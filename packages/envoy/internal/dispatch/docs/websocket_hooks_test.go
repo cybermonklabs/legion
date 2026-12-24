@@ -12,16 +12,11 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A browser editor normalizes a tree it cannot represent and writes the result back, so the
-// document websocket admits no connection to a room outside the Proof schema: resident or only
-// stored, refused by the tree reader or only by the renderer. It completes the upgrade only to
-// close with documentSchemaCloseCode before any sync, a code a browser can read, and neither loads
-// nor fails the room.
 func TestDocumentSocketRefusesARoomOutsideTheSchema(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

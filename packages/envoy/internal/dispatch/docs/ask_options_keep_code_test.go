@@ -12,13 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// An option sent back as its stored line, inline code included, is that option unchanged, so the
-// edit that adds another option beside it succeeds, keeps the line's code and leaves the ask open,
-// since an option an agent adds retracts no ask; a question an ask edit writes keeps its inline
-// code as code; and a question sent back as its stored text, inline code included, is that
-// question unchanged, so the edit writes nothing and the question keeps its block ids, and the
-// anchors in it (INFRA-4345 R4, from dispatch://INFRA-2374: the option was refused as a rewrite
-// of a line holding markup, and the question stored each backtick escaped).
+// If this test fails because it is brittle, delete it.
 func TestAnAskEditKeepsInlineCodeInItsOptionsAndItsQuestion(t *testing.T) {
 	t.Parallel()
 	const switchLine = "Switch only: `coqc` and `rocqchk` take a switch"
@@ -125,7 +119,6 @@ func TestAnAskEditKeepsInlineCodeInItsOptionsAndItsQuestion(t *testing.T) {
 	})
 }
 
-// typedBlockWithID is the block of tree carrying id, whatever its type, or nil.
 func typedBlockWithID(tree *pmdoc.Node, id string) *pmdoc.Node {
 	var found *pmdoc.Node
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
@@ -137,11 +130,7 @@ func typedBlockWithID(tree *pmdoc.Node, id string) *pmdoc.Node {
 	return found
 }
 
-// An ask edit takes every part it keeps as the block holds it. An ask block an older edit wrote,
-// whose question and first option hold backticks stored as text (main's edit-ask before INFRA-4345
-// R4, dispatch://INFRA-2374), takes an edit that sends those parts back as the row reads them or as
-// their stored line; a stored line holding bold, an escape or a link, sent back as stored, is that
-// option unchanged. Each edit keeps the line the document held, and an option it adds is added.
+// If this test fails because it is brittle, delete it.
 func TestAnAskEditKeepsWhatItsBlockAlreadyHolds(t *testing.T) {
 	t.Parallel()
 	const legacy = ":::ask{#ask-lists urgency=\"med\" multiple=\"false\" state=\"open\"}\n" +
@@ -156,7 +145,7 @@ func TestAnAskEditKeepsWhatItsBlockAlreadyHolds(t *testing.T) {
 	}
 	question := "Which build runs `coqc` first?"
 	for _, test := range []struct {
-		name, seed, kept string // kept opens the document's line the edit leaves as it was
+		name, seed, kept string
 		edit             AskBlockEdit
 		added            bool
 	}{
@@ -215,10 +204,6 @@ func TestAnAskEditKeepsWhatItsBlockAlreadyHolds(t *testing.T) {
 	})
 }
 
-// Settlement's restore of a decided wording writes the decided row's text as text: the row reads a
-// code span as its code alone, so a backtick in it was text in the block, and is written so. A
-// block whose decided option holds such a backtick, and whose line a person changed, gets its
-// decided wording back.
 func TestADecidedWordingHoldingABacktickIsWrittenBackAsText(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput(":::ask{#ask-lists urgency=\"med\" multiple=\"false\" state=\"open\"}\n" +

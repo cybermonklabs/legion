@@ -18,10 +18,6 @@ import {
 import { expect, type Locator, type Page, test } from "./test";
 import { withAlice } from "./users";
 
-// INFRA-3895's checks c-text, c-pictures and c-other. Each file is uploaded through the API as
-// alice, and its issue file page is opened as her. A view draws under the file page's header, in
-// the section named for the file's version, above the size and the Download link.
-
 function fileView(page: Page, file: UploadedFile): Locator {
   return page.getByRole("region", { name: `${file.name} version 1` });
 }
@@ -41,7 +37,6 @@ async function naturalWidth(picture: Locator): Promise<number> {
 
 async function box(locator: Locator): Promise<{ height: number; y: number }> {
   await expect(locator).toBeVisible();
-  // This measures the visible element's current box, not a choice between loading states.
   const found = await locator.boundingBox();
   if (found === null) throw new Error(`${locator} has no box`);
   return found;
@@ -90,15 +85,12 @@ test("a text file over 5 MiB shows its size and the limit and reads nothing, and
     ).toBeVisible();
     await expect(fileView(page, over).locator("pre")).toHaveCount(0);
 
-    // The control: a file one byte under the limit draws its text.
     await page.goto(filePage(issue, under.slug));
     await expect(drawnText(page, under)).toBeVisible();
     expect(await drawnText(page, under).evaluate((element) => element.textContent?.length)).toBe(
       TEXT_FILE_BYTES - 1
     );
 
-    // Checked once the second page has drawn, so a late read of the first file is counted. The
-    // second line is the control: the listener sees the read of a file the view draws.
     expect(reads.get(versionPath(over)) ?? 0).toBe(0);
     expect(reads.get(versionPath(under)) ?? 0).toBeGreaterThanOrEqual(1);
   });
@@ -116,13 +108,11 @@ test("a text file whose bytes are not UTF-8 says so, and the same word in UTF-8 
     await expect(fileView(page, latin1).getByText(notUtf8, { exact: true })).toBeVisible();
     await expect(fileView(page, latin1).locator("pre")).toHaveCount(0);
 
-    // The control: the same word in UTF-8 draws, so the line follows the bytes.
     await page.goto(filePage(issue, utf8.slug));
     await expect(drawnText(page, utf8)).toHaveJSProperty("textContent", "café\n");
   });
 });
 
-// Each engine's own rules for an SVG in an img: whether it draws, and that its script never runs.
 test("an SVG file draws as a picture and its script does not run @firefox @webkit", async ({
   browser,
 }) => {
@@ -133,13 +123,8 @@ test("an SVG file draws as a picture and its script does not run @firefox @webki
     const picture = fileView(page, chart).getByRole("img", { name: "chart.svg version 1" });
     await expect(picture).toHaveAttribute("src", /^data:image\/svg\+xml[;,]/);
     await expect.poll(() => naturalWidth(picture)).toBeGreaterThan(0);
-    // The image is decoded; an SVG script would already have run during its load.
     expect(await page.evaluate(() => Reflect.get(window, "svgProbe"))).toBeUndefined();
 
-    // The control: the same markup put into the page's own document runs its script, so the
-    // probe above could have fired. Chromium and WebKit run no SVG script that
-    // createContextualFragment parsed, and Firefox does, so each such script is made again by
-    // the DOM, which each engine runs.
     await page.evaluate((markup) => {
       const fragment = document.createRange().createContextualFragment(markup);
       for (const parsed of fragment.querySelectorAll("script")) {
@@ -155,7 +140,6 @@ test("an SVG file draws as a picture and its script does not run @firefox @webki
   });
 });
 
-// Each engine's own SVG decoding, from the page's typed copy and from an untyped answer.
 // SLOW(>=2s): Firefox and WebKit take 3 to 4 s to open a file page in the browser suite's image.
 test("an SVG file uploaded as application/octet-stream draws from the page's typed copy @firefox @webkit", async ({
   browser,
@@ -169,8 +153,6 @@ test("an SVG file uploaded as application/octet-stream draws from the page's typ
     });
     await expect.poll(() => naturalWidth(picture)).toBeGreaterThan(0);
 
-    // The control: the version address answers the stored type, from which a browser draws no
-    // SVG, so the row needs the page's typed copy.
     const fromAddress = await page.evaluate(async (src) => {
       const image = new Image();
       image.src = src;
@@ -181,7 +163,6 @@ test("an SVG file uploaded as application/octet-stream draws from the page's typ
   });
 });
 
-// Each engine's own BMP decoding.
 // SLOW(>=2s): Firefox and WebKit take 3 to 4 s to open a file page in the browser suite's image.
 test("a BMP file draws as a picture @firefox @webkit", async ({ browser }) => {
   const issue = await newIssue("BMP pictures");
@@ -210,8 +191,6 @@ test("a file of another kind says why", async ({ browser }) => {
     await download.click();
     expect((await saved).suggestedFilename()).toBe("archive.bin");
 
-    // The control: change.patch is stored as application/octet-stream too, and its name selects
-    // its text, so the line follows the kind the name selects and not the type alone.
     await page.goto(filePage(issue, patch.slug));
     await expect(drawnText(page, patch)).toBeVisible();
     await expect(
@@ -220,7 +199,6 @@ test("a file of another kind says why", async ({ browser }) => {
   });
 });
 
-// Its control: pixel.bmp and chart-untyped.svg draw from the same typed copy (rows above).
 test("a picture file whose bytes no browser can draw says so", async ({ browser }) => {
   const issue = await newIssue("Undrawable pictures");
   const broken = await uploadFixture(issue, "not-a-picture.png");

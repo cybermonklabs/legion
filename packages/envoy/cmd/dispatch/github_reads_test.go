@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -24,24 +25,11 @@ import (
 
 const gitHubReadsSigningKey = "github-reads-signing-key"
 
-// The check c-health-github (INFRA-4324): the real envoy-dispatch binary, on a database and a NATS
-// of its own and a GitHub App whose every call goes to a loopback GitHub, names the webhook
-// redelivery sweep's newest attempt in /healthz's github member. While GitHub answers the sweep's
-// listing 503 with a body of about 4 KiB, the entry reads failed, with its time and its first
-// failure: the client's own text of that answer, cut to 1,024 bytes on a rune boundary though a
-// three-byte character straddles byte 1,024 of it, and ended with how long it was. The probe still
-// answers 200 with ok true, and the three reads that sent nothing (no architecture source, no
-// delivery settings, no project's default repository) read no_attempt. Once GitHub answers the
-// listing, the entry reads succeeded, with no cause and a later time. A process of the same
-// binary on the same database with no GitHub App names no read: github is null.
-//
-// The first sweep can meet NATS still connecting and record nothing, so each wait polls. Each
-// wait's failure prints the last status and body /healthz answered, which is what the check's
-// negative control reads: a build without the member answers 200, ok true and no github at all.
 func TestHealthzNamesAFailedGitHubReadAndItsCause(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	database := storetest.Open(t)
+	cieventstest.ServeForTest(t, database.Pool)
 	_, natsURL := testnats.Start(t)
 	withoutApp := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		NATSURL: natsURL, SigningKey: gitHubReadsSigningKey,
@@ -92,10 +80,13 @@ func TestHealthzNamesAFailedGitHubReadAndItsCause(t *testing.T) {
 		t.Fatalf("cause %q is %d bytes, valid UTF-8 %t; want at most %d bytes of valid UTF-8 starting %q and ending %q",
 			cause, len(cause), utf8.ValidString(cause), githubreads.CauseLimit, prefix, marker)
 	}
-	for _, read := range []githubreads.Read{githubreads.ArchitectureImport, githubreads.DeliveryReconcile, githubreads.CIReconcile} {
+	for _, read := range []githubreads.Read{githubreads.ArchitectureImport, githubreads.DeliveryReconcile} {
 		if entry := failed.reads[string(read)]; entry.State != "no_attempt" || entry.At != nil || entry.Cause != nil {
 			t.Errorf("%s of a read that sent nothing is not no_attempt with at and cause null: %s", read, failed.body)
 		}
+	}
+	if entry := failed.reads[string(githubreads.CIReconcile)]; entry.State != "off" {
+		t.Errorf("%s, which is disabled in event serving, is not off: %s", githubreads.CIReconcile, failed.body)
 	}
 
 	failure.Store(nil)
@@ -122,20 +113,10 @@ func TestHealthzNamesAFailedGitHubReadAndItsCause(t *testing.T) {
 	}
 }
 
-// startup_github_loops.go and startup_delivery.go give each of the four loops that read GitHub under a lease its recorder, and each its
-// own read's name: the real binary, with NATS, the App's settings and a loopback GitHub that
-// answers every request 503, and a database holding what makes each loop send a request (an open
-// pull request's head no CI pass has taken up and the CI state bucket, the delivery settings, and
-// one enabled architecture source), names all four failed, each with a cause that names a request
-// of its own loop. A loop left without its recorder leaves its entry no_attempt, and two loops
-// given each other's names put a cause under the wrong key; either fails naming the entry.
-//
-// The test settings shorten the sweep's and CI reconcile's intervals and make the CI reconcile,
-// delivery reconcile and architecture import tick at startup.
 func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	seedCIReconcileHead(t, database)
+	cieventstest.ServeForTest(t, database.Pool)
 	seedDeliverySettings(t, database)
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into projects (key, name, default_assignee) values ('ARCH', 'ARCH', 'alice');
@@ -145,7 +126,6 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 		t.Fatalf("seed the architecture source: %v", err)
 	}
 	_, natsURL := testnats.Start(t)
-	makeCIStateBucket(t, natsURL)
 	github := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = io.WriteString(w, `{"message":"Service Unavailable"}`)
@@ -154,8 +134,6 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	env := githubAppEnv(t, github.URL)
 	env["DISPATCH_TEST_HOOKS"] = "1"
 	env["DISPATCH_TEST_REDELIVERY_INTERVAL"] = "1s"
-	env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"] = "1s"
-	env["DISPATCH_TEST_CI_RECONCILE_AT_START"] = "1"
 	env["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
 	env["DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START"] = "1"
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
@@ -164,6 +142,12 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	answer := process.waitForGitHubReads(t, func(answer healthzAnswer) string {
 		var missing []string
 		for _, read := range githubreads.Reads() {
+			if read == githubreads.CIReconcile {
+				if entry := answer.reads[string(read)]; entry.State != "off" {
+					missing = append(missing, fmt.Sprintf("%s is %q, not off", read, entry.State))
+				}
+				continue
+			}
 			if lack := failedOn503(answer, read); lack != "" {
 				missing = append(missing, lack)
 			}
@@ -190,13 +174,12 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	names := map[githubreads.Read][]string{
 		githubreads.WebhookRedelivery:  {"/app/hook/deliveries"},
 		githubreads.ArchitectureImport: {"acme/arch", "/app/installations/1/access_tokens"},
-		githubreads.DeliveryReconcile:  {"acme/deploy"},
-		githubreads.CIReconcile:        {ciReconcileRepository},
+		githubreads.DeliveryReconcile:  {"acme/deploy", "/app/installations"},
 	}
-	for _, read := range githubreads.Reads() {
+	for read, want := range names {
 		cause := *answer.reads[string(read)].Cause
-		if !slices.ContainsFunc(names[read], func(name string) bool { return strings.Contains(strings.ToLower(cause), strings.ToLower(name)) }) {
-			t.Errorf("%s's cause names no request of its own loop, want one naming any of %q: %s", read, names[read], cause)
+		if !slices.ContainsFunc(want, func(name string) bool { return strings.Contains(strings.ToLower(cause), strings.ToLower(name)) }) {
+			t.Errorf("%s's cause names no request of its own loop, want one naming any of %q: %s", read, want, cause)
 		}
 	}
 }

@@ -123,8 +123,6 @@ test("includes the license shipped beside a workspace asset", async () => {
 });
 
 test("the command lists every package any of its metafiles names, one bundle's alone included", async () => {
-  // A package that ships two bundles (an extension and a CLI) passes one metafile per build: a
-  // package only the second bundle inlines must reach the notices too.
   const root = await mkdtemp(join(tmpdir(), "third-party-notices-"));
   scratchDirectories.push(root);
   for (const name of ["shared", "cli-only"]) {
@@ -163,9 +161,6 @@ test("the command lists every package any of its metafiles names, one bundle's a
 });
 
 test("--input lists each named package beside what a bundle inlines, and nothing else installed", async () => {
-  // A plugin that bundles a dependency ships that package's files, so its license must be in the
-  // notices although no bundle inlines a module of it (packages/pi-legion's community packages,
-  // which scripts/pi-plugin-prepack.sh names by their manifests).
   const root = await mkdtemp(join(tmpdir(), "third-party-notices-"));
   scratchDirectories.push(root);
   for (const [name, manifest] of [
@@ -205,7 +200,5 @@ test("--input lists each named package beside what a bundle inlines, and nothing
   expect(notices).toContain("carried@2.0.0\nLicense: MIT");
   expect(notices).toContain("below@1.0.0\nLicense: ISC");
   expect(notices).toContain("inlined@1.0.0\nLicense: MIT");
-  // The control: a package neither named nor inlined stays out, so the list is not everything
-  // installed.
   expect(notices).not.toContain("unbundled@1.0.0");
 });

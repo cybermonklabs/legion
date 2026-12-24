@@ -9,9 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// A deploy that reads markdown differently moves an issue's references validator, however the
-// answer itself comes out: the display parser version is hashed into it, so no ETag the build
-// before it gave is matched by this one.
+// If this test fails because it is brittle, delete it.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it moves the process's display parser version (pmdoc.SetDisplayTreeVersionForTest).
 func TestADeployOfANewDisplayParserVersionChangesTheIssueReferencesETag(t *testing.T) {

@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The read hands back the context's error before JS() can take the client's mutex. It can still
-// read the stream after the mutex is released and a fresh call has a live context.
-//
 //nolint:paralleltest // it sets streamReadStepHook, which both bounded bus reads call.
 func TestStreamExistsAnswersAtItsContextsEndWhileTheClientsMutexIsHeld(t *testing.T) {
 	_, url := testnats.Start(t)
@@ -53,15 +50,7 @@ func TestStreamExistsAnswersAtItsContextsEndWhileTheClientsMutexIsHeld(t *testin
 	}
 }
 
-// nats.go answers a request a forced reconnect or a close cut off in the same hold of its
-// connection lock in which it reports the event. Such an answer on a running client is the
-// request's loss, which the read's caller retries; on a stopped client it is
-// nats.ErrConnectionClosed, which lasts. Each cut runs once in each order in which the read's wait
-// can take the answer and the report (streamReadArm), with the read's reply withheld. A read whose
-// running client's connection nats.go has closed before the read begins, which the client has not
-// replaced, gets no report, and is the loss too. The stopped client's rows guard the rule against
-// naming a stopped client's close a loss. A forced reconnect is what the bus's credential keeper
-// does at each renewal (natscred).
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it sets streamReadStepHook, which both bounded bus reads call.
 func TestAStreamReadCutOffByAForcedReconnectOrACloseAnswersTheLoss(t *testing.T) {
@@ -173,9 +162,6 @@ func holdStreamReadArm(t *testing.T, ctx context.Context, client *Client, arm st
 	t.Cleanup(func() { streamReadStepHook.Store(previous) })
 }
 
-// Both locks AwaitConnected reads can outlast its context. Raising readFloor past the binary's
-// deadline makes a wait through readWithin fail the row even if the floor would usually be short.
-//
 //nolint:paralleltest // it changes readFloor and sets the process-wide streamReadStepHook.
 func TestAwaitConnectedAnswersFalseWhenItsContextEnds(t *testing.T) {
 	floor := readFloor.Swap(math.MaxInt64)

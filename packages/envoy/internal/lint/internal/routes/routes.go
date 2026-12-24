@@ -72,6 +72,7 @@ var readFields = map[string][]string{
 var Unmodelled = map[string]map[string]string{
 	"routeDecl": {
 		"Auth":                "who may call the route, which its handler checks",
+		"OAuthAlternative":    "the rule a credential may meet instead of OAuthScopes (controllerRule), which gateRouteScopes applies",
 		"Description":         "the route's prose",
 		"VariesOnAsks":        "that its answer depends on the Dispatch-Asks header",
 		"Successor":           "the /api/v2 route its Link header names",
@@ -83,6 +84,7 @@ var Unmodelled = map[string]map[string]string{
 		"ApproveOnly":         "that an approve-only token may call it",
 		"ApproveState":        "the state an approve-only token may send its successor",
 		"ApproveApprovalAsks": "that an approve-only token may answer an approval request",
+		"WritesContent":       "that it writes a document's content, which the delete-count check and its tests read",
 		"Sight":               "what a caller that does not see a row the route names reaches, which the sight gate holds and register checks (sightClassRefusals)",
 		"Delegation":          "the one text answer operation a delegated token may call on it, and on its successor",
 		"DelegationState":     "the one state of a successor with several that a delegated token may send",
@@ -90,6 +92,7 @@ var Unmodelled = map[string]map[string]string{
 	},
 	"routeRow": {
 		"Auth":                    "who may call the route, which its handler checks",
+		"OAuthAlternative":        "the rule a credential may meet instead of OAuthScopes (controllerRule), which gateRouteScopes applies",
 		"Description":             "the route's prose",
 		"VariesOnAsks":            "that its answer depends on the Dispatch-Asks header",
 		"Resource":                "the noun its path names",
@@ -107,6 +110,7 @@ var Unmodelled = map[string]map[string]string{
 		"Scope":                   "the write class the project check reads",
 		"ProjectOf":               "the path object whose project its write belongs to",
 		"SessionPath":             "the path value that names the session its write belongs to",
+		"NoSession":               "that the decoder refuses the implicit session query key and OpenAPI omits it; querykeys exempts the key independently of the route's query type",
 		"IDs":                     "what the {id} of its pattern names",
 		"Read":                    "the read class of a GET route",
 		"CallerIntrospection":     "that every credential class reaches it",
@@ -122,9 +126,11 @@ var Unmodelled = map[string]map[string]string{
 		"KeyedFor":                "the recovery a body variant of its keyed write selects",
 		"AnswerHoldsSecret":       "that its answer carries a credential, which no key keeps",
 		"DocumentOwner":           "whose documents its path looks a slug up among",
+		"WritesContent":           "that it writes a document's content, which the delete-count check and its tests read",
 		"Sight":                   "what a caller that does not see a row the route names reaches, which the sight gate holds and register checks (sightClassRefusals)",
 		"AdminsReach":             "that an administrator reaches whatever project its path names, which the sight gate holds and register checks (sightClassRefusals)",
 		"AccessAccountsReach":     "that an access account reaches whatever project its path names, which the sight gate holds and register checks (sightClassRefusals)",
+		"PrivacyStoresReach":      "that a listed store reaches the project its path names, which the sight gate holds and register checks (sightClassRefusals)",
 		"ProjectScopedCallers":    "that every caller holds a project-scoped credential, which the route tour reads",
 	},
 }

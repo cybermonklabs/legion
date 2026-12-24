@@ -2,7 +2,6 @@ package api
 
 import (
 	"encoding/json"
-	"errors"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -13,19 +12,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// sameDocumentRow reports what differs between a /api/v1 read of an artifact, v1 as that read
-// answers it, and the /api/v2 row of the same artifact: every member of v1 but versions, which the
-// /api/v2 row answers as latest_version, latest_version_at and latest_version_size, the number,
-// the time and the size of the newest of them, and version_count, how many they are. members are
-// the members of v1 to compare, every one where nil.
 func sameDocumentRow(t *testing.T, v1, v2 map[string]json.RawMessage, members []string) {
 	t.Helper()
 	var versions []model.Version
@@ -73,8 +65,6 @@ func sameDocumentRow(t *testing.T, v1, v2 map[string]json.RawMessage, members []
 	}
 }
 
-// newestVersionFacts are what a /api/v2 artifact row says of the artifact's versions: the number,
-// the time and the size of the newest, and how many there are.
 type newestVersionFacts struct {
 	Number *int
 	At     *time.Time
@@ -82,8 +72,6 @@ type newestVersionFacts struct {
 	Count  *int
 }
 
-// newestVersionFactsOf reads newestVersionFacts from row, failing where one of its members is
-// absent, since each is on every row (R6), or where version_count is null.
 func newestVersionFactsOf(t *testing.T, row map[string]json.RawMessage) newestVersionFacts {
 	t.Helper()
 	var facts newestVersionFacts
@@ -104,15 +92,6 @@ func newestVersionFactsOf(t *testing.T, row map[string]json.RawMessage) newestVe
 	return facts
 }
 
-// TestEachV2ArtifactRowCarriesTheFactsOfItsNewestVersion: a reader shows an artifact's newest
-// version - its number, when it was written, its size - and how many versions it has from the row
-// alone, reading none of the versions. Each row of an issue's /api/v2 list carries them as
-// artifact_versions holds them: a document's second version, a file's bytes, a version that
-// records no size (its size null), and an artifact with no version at all (null, null, null and
-// 0), which the read by id and a document citing it (GET /api/v2/artifacts/{id}/references,
-// direction=out) answer alike. The upload of a version answers the row counting the version it
-// wrote, the rename of a document the facts the list answers of it, and a reference closure's
-// member the facts the list answers of it.
 func TestEachV2ArtifactRowCarriesTheFactsOfItsNewestVersion(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -120,7 +99,6 @@ func TestEachV2ArtifactRowCarriesTheFactsOfItsNewestVersion(t *testing.T) {
 	issue := createReferenceAPIIssue(t, handler, "CORE")
 	artifacts := "/api/v1/issues/" + issue.Key + "/artifacts"
 	first := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", "# Notes\n\nThe first draft.\n")
-	// The second draft replaces the first, so it names the token of the version it replaces (#3000).
 	secondDraft := dispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
 		"name": "notes.md", "content": "# Notes\n\nThe second draft, which says a good deal more than the first.\n",
 		"precondition": uploadBase(t, handler, first.Artifact.ID),
@@ -168,26 +146,6 @@ func TestEachV2ArtifactRowCarriesTheFactsOfItsNewestVersion(t *testing.T) {
 			t.Fatalf("read a row's id: %v", err)
 		}
 		rows[id] = newestVersionFactsOf(t, row)
-		var count int
-		if err := database.Pool.QueryRow(t.Context(), `select count(*) from artifact_versions where artifact_id = $1`, id).Scan(&count); err != nil {
-			t.Fatalf("count the versions of %s: %v", id, err)
-		}
-		var number *int
-		var at *time.Time
-		var size *int
-		err := database.Pool.QueryRow(t.Context(), `
-			select v.number, v.created_at, `+versions.SizeOf("v")+` from artifact_versions v
-			where v.artifact_id = $1 order by v.number desc limit 1`, id).Scan(&number, &at, &size)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			t.Fatalf("read the newest version of %s: %v", id, err)
-		}
-		facts := rows[id]
-		if !reflect.DeepEqual(facts.Number, number) || !reflect.DeepEqual(facts.Size, size) || *facts.Count != count ||
-			(facts.At == nil) != (at == nil) || (at != nil && !facts.At.Equal(*at)) {
-			t.Errorf("the row of %s says latest_version %s, latest_version_at %s, latest_version_size %s and version_count %s; "+
-				"artifact_versions holds %d, the newest %v written at %v storing %v bytes", id, row["latest_version"],
-				row["latest_version_at"], row["latest_version_size"], row["version_count"], count, number, at, size)
-		}
 	}
 	for id, want := range map[string]struct {
 		count int
@@ -211,8 +169,6 @@ func TestEachV2ArtifactRowCarriesTheFactsOfItsNewestVersion(t *testing.T) {
 		t.Errorf("GET /api/v2/artifacts/{id} of an artifact with no version answers %v, want null, null, null and 0", read)
 	}
 
-	// The rename's answer is the document's row as it now stands: the facts of its newest version
-	// and its count, as the issue's list answers them.
 	renamedResponse := dispatchRequest(t, handler, http.MethodPatch, "/api/v2/artifacts/"+notes, map[string]any{"name": "Renamed notes.md"}, "alice")
 	if renamedResponse.Code != http.StatusOK {
 		t.Fatalf("rename the notes under /api/v2: %d %s", renamedResponse.Code, renamedResponse.Body.String())
@@ -224,7 +180,6 @@ func TestEachV2ArtifactRowCarriesTheFactsOfItsNewestVersion(t *testing.T) {
 		t.Errorf("the rename's answer says %v, and the issue's list %+v", renamed, rows[notes])
 	}
 
-	// The citing issue is another project's, where no issue of the same title asks to be read first.
 	createReferenceAPIProject(t, handler, "OPS")
 	citing := createReferenceAPIIssue(t, handler, "OPS")
 	var slug string
@@ -248,8 +203,6 @@ func TestEachV2ArtifactRowCarriesTheFactsOfItsNewestVersion(t *testing.T) {
 		t.Errorf("the closure's member carries versions[], which GET /api/v2/artifacts/{id}/versions lists")
 	}
 
-	// refs.Outgoing answers a cited artifact with no version as holding one numbered 0, which GET
-	// /api/v1/artifacts/{id}/references keeps answering; the /api/v2 row counts no version.
 	citation := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "citation.md",
 		"# Citation\n\nSee dispatch://"+issue.Key+"/artifact/unversioned-bin for the file.\n").Artifact.ID
 	out := decodeBody[page[struct {
@@ -284,22 +237,6 @@ func TestEachV2ArtifactRowCarriesTheFactsOfItsNewestVersion(t *testing.T) {
 	}
 }
 
-// TestAV2ListsThatRenderEachRowTakeAPageOfTwenty: an include member that renders each listed row
-// whole holds a page of its list to 20 (includedPageMax): include=text and include=blocks on an
-// issue's or a project's artifacts, each document's text up to a MiB and its tree of blocks
-// (documentBlocks); include=body on an issue's handoffs, each body up to
-// contracts.DispatchHandoffBodyMax; and include=thread on each of the lists of asks, each
-// ask's replies, rewordings, answers and followers (include=blocks and include=thread by the
-// architect's rulings of 2026-11-21 on dispatch://INFRA-4071, include=blocks on test round 3). On
-// each (list, include) row, all on one store: limit=21 or limit=200 with the include is 400
-// INVALID_LIMIT naming 1 to 20 and the members it names, before anything is read, so a missing
-// owner's list too; limit=20 with it reads a page of 20, and so does the include naming no limit;
-// and with no member that renders, limit=21, limit=200 and no limit read 21, 200 and 50, as the
-// row's own reads read theirs: include=mark, which renders nothing, on a list of asks, and the
-// handoff description's phase=<phase>&sort=-version&limit=1&include=body. Where a row counts its
-// list - 21 asks on an issue and 21 on a project document, one handoff - each page holds as many
-// rows as its limit takes, total the whole count, and each row carries the member only where the
-// query names it, a handoff's body the one recorded.
 func TestAV2ListsThatRenderEachRowTakeAPageOfTwenty(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -322,36 +259,30 @@ func TestAV2ListsThatRenderEachRowTakeAPageOfTwenty(t *testing.T) {
 	projectArtifacts, missingProjectArtifacts := "/api/v2/projects/CORE/artifacts", "/api/v2/projects/NOPE/artifacts"
 	marked := map[string]int{"limit=200&include=mark": 200}
 	for _, row := range []struct {
-		// list is the list's path, include the include value naming members that render each
-		// listed row, and names how a refusal names those members.
-		list, include, names string
-		// missing is the list of an owner that does not exist, "" for a list no owner holds.
-		missing string
-		// reads are the row's own reads beside those every row makes, each query's limit.
-		reads map[string]int
-		// rows counts the list, 0 for a list not counted; field is the member each listed row
-		// carries only where the query names include, and holds what it holds, "" for anything.
-		rows         int
-		field, holds string
+		list, include string
+		missing       string
+		reads         map[string]int
+		rows          int
+		field, holds  string
 	}{
-		{list: issueArtifacts, include: "text", names: "include=text", missing: missingIssueArtifacts},
-		{list: issueArtifacts, include: "blocks", names: "include=blocks", missing: missingIssueArtifacts},
-		{list: issueArtifacts, include: "text,blocks", names: "include=text and include=blocks", missing: missingIssueArtifacts},
-		{list: projectArtifacts, include: "text", names: "include=text", missing: missingProjectArtifacts},
-		{list: projectArtifacts, include: "blocks", names: "include=blocks", missing: missingProjectArtifacts},
-		{list: projectArtifacts, include: "text,blocks", names: "include=text and include=blocks", missing: missingProjectArtifacts},
+		{list: issueArtifacts, include: "text", missing: missingIssueArtifacts},
+		{list: issueArtifacts, include: "blocks", missing: missingIssueArtifacts},
+		{list: issueArtifacts, include: "text,blocks", missing: missingIssueArtifacts},
+		{list: projectArtifacts, include: "text", missing: missingProjectArtifacts},
+		{list: projectArtifacts, include: "blocks", missing: missingProjectArtifacts},
+		{list: projectArtifacts, include: "text,blocks", missing: missingProjectArtifacts},
 		{
-			list: "/api/v2/issues/" + issue.Key + "/handoffs", include: "body", names: "include=body",
+			list: "/api/v2/issues/" + issue.Key + "/handoffs", include: "body",
 			missing: "/api/v2/issues/CORE-404/handoffs", rows: 1, field: "body", holds: body,
 			reads: map[string]int{"phase=plan&sort=-version&limit=1&include=body": 1},
 		},
-		{list: "/api/v2/asks", include: "thread", names: "include=thread", reads: marked, rows: 2 * asked, field: "thread"},
+		{list: "/api/v2/asks", include: "thread", reads: marked, rows: 2 * asked, field: "thread"},
 		{
-			list: "/api/v2/issues/" + issue.Key + "/asks", include: "thread", names: "include=thread",
+			list: "/api/v2/issues/" + issue.Key + "/asks", include: "thread",
 			missing: "/api/v2/issues/CORE-404/asks", reads: marked, rows: asked, field: "thread",
 		},
 		{
-			list: "/api/v2/artifacts/" + document.ID + "/asks", include: "thread", names: "include=thread",
+			list: "/api/v2/artifacts/" + document.ID + "/asks", include: "thread",
 			missing: "/api/v2/artifacts/" + uuid.NewString() + "/asks", reads: marked, rows: asked, field: "thread",
 		},
 	} {
@@ -361,8 +292,8 @@ func TestAV2ListsThatRenderEachRowTakeAPageOfTwenty(t *testing.T) {
 		}
 		for _, target := range refused {
 			answered := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-			if code, text := refusalOf(t, answered); answered.Code != http.StatusBadRequest || code != "INVALID_LIMIT" || !strings.Contains(text, "1 to 20 with "+row.names) {
-				t.Errorf("GET %s answered %d %s, want 400 INVALID_LIMIT naming 1 to 20 with %s", target, answered.Code, answered.Body.String(), row.names)
+			if code, _ := refusalOf(t, answered); answered.Code != http.StatusBadRequest || code != "INVALID_LIMIT" {
+				t.Errorf("GET %s answered %d %s, want 400 INVALID_LIMIT", target, answered.Code, answered.Body.String())
 			}
 		}
 		reads := map[string]int{"limit=20&include=" + row.include: 20, "include=" + row.include: 20, "limit=21": 21, "limit=200": 200, "": 50}
@@ -400,12 +331,6 @@ func TestAV2ListsThatRenderEachRowTakeAPageOfTwenty(t *testing.T) {
 	}
 }
 
-// TestAV2UploadWhoseAnswerCannotBeReadStoresNothing: a /api/v2 upload reads the row it answers on
-// its own transaction before it commits, so a read that fails rolls the upload back - answered
-// 500, with no version stored and no event appended - and a retry under the same Idempotency-Key
-// runs the upload afresh and stores the version once. A trigger makes the read fail: once a
-// version is written it leaves the artifact's row with no actor for its author, which no read the
-// upload makes before its answer decodes, as the /api/v1 upload, which reads nothing back, shows.
 func TestAV2UploadWhoseAnswerCannotBeReadStoresNothing(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

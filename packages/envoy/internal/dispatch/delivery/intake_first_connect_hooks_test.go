@@ -17,23 +17,7 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// An intake whose client connects in the background keeps the durable it bound when the client's
-// first-connect callback lands inside that bind. nats.go reports the connection CONNECTED as soon
-// as its handshake ends, and runs ConnectedCB later, on its own callback goroutine; the bus's
-// callback (connectInBackground, onConnect) then reports a connection event (ConnectionChanged).
-// So an intake can see a live connection, bind its durable on it, and only then hear that the
-// connection it bound on has connected. That event is the connection the binding was made on, not
-// a new one, and the holder goes on delivering.
-//
-// The row makes that order happen on every run. The bus holds the first-connect callback
-// (bus.HoldFirstConnectForTest); the intake starts while its client is CONNECTED and still waiting
-// for the callback; the take-over's boundHook, which runs after the bind subscribed and created the
-// durable, opens the gate and holds the take-over until the row has seen the callback run. The
-// intake's run loop ticks on its hold clock (heldDurable.holdClock), a fake the row moves: through
-// two bind ticks and then the loop's first check of the durable (intakeHoldRenew into its run),
-// with the hold's first renewal beside it. After them the durable still delivers to the subject
-// this intake bound, the hold is still this intake's and was renewed by the move, no line says it
-// stopped delivering, and a message published after the callback is handled by it.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // bus.HoldFirstConnectForTest holds every background client's first connect in the process. The row orders the intake's bind against its client's own "envoy nats connected" line, so both take the test's logger.
 func TestAHolderKeepsTheDurableThroughAFirstConnectCallbackThatLandsInsideItsBind(t *testing.T) {

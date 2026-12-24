@@ -13,18 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
-// projectDeliveryQuery is GET /api/v2/projects/{key}/delivery's query: the window, read as the
-// global delivery reads read theirs (parseDeliveryWindow).
 type projectDeliveryQuery struct {
-	// From is the window's start, RFC3339; absent it is seven days before To.
 	From *string `query:"from"`
-	// To is the window's end, RFC3339, exclusive; absent it is now.
-	To *string `query:"to"`
+	To   *string `query:"to"`
 }
 
-// window is the query as parseDeliveryWindow reads a window: each bound the request gave, under
-// its key, so a bound it gave empty is refused, as the global delivery reads refuse it, and not
-// read as absent.
 func (query projectDeliveryQuery) window() url.Values {
 	window := url.Values{}
 	if query.From != nil {
@@ -36,30 +29,17 @@ func (query projectDeliveryQuery) window() url.Values {
 	return window
 }
 
-// projectDeliveryResponse is GET /api/v2/projects/{key}/delivery: the project's Delivery tab, each
-// number as the telemetry store's views compute it, which Dispatch serves as it reads it. Both
-// lists are empty where telemetry says the store was not read. The contracts package generates
-// ProjectDeliveryResponse from this Go type (packages/contracts/scripts/gen-api.ts).
 type projectDeliveryResponse struct {
 	Project    string                      `json:"project"`
 	Window     delivery.DeliveryWindowView `json:"window"`
 	ComputedAt time.Time                   `json:"computed_at"`
 	Telemetry  telemetryStatus             `json:"telemetry"`
-	// LeadTimes are events.project_lead_times' rows for the window: one for each merge day and
-	// one for the whole window.
-	LeadTimes []telemetry.LeadTime `json:"lead_times" nullable:"false"`
-	// CIRuns are events.project_ci_runs' window rows for the window: one for each repository,
-	// workflow and event.
-	CIRuns []telemetry.CIRun `json:"ci_runs" nullable:"false"`
+	LeadTimes  []telemetry.LeadTime        `json:"lead_times" nullable:"false"`
+	CIRuns     []telemetry.CIRun           `json:"ci_runs" nullable:"false"`
 }
 
-// ciRunWindow is the period of an events.project_ci_runs row that covers the whole window.
 const ciRunWindow = "window"
 
-// getProjectDelivery answers GET /api/v2/projects/{key}/delivery: the project's lead times and
-// its workflow runs over the window, read from the telemetry store as the caller may see them.
-// Without a reader it reads nothing and answers telemetry not_configured; a failed read answers
-// telemetry failed with its error, both with empty lists.
 func (s *server) getProjectDelivery(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -109,13 +89,7 @@ func (s *server) getProjectDelivery(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-// projectTelemetryScope is the scope of a read of project's numbers for the request's viewer, or
-// false once it has answered the request: 404 PROJECT_NOT_FOUND for a project that does not exist
-// or that the viewer does not see (telemetryScope), alike, so the answer says nothing of which
-// hidden projects exist. A project's Delivery and Pipeline reads both take it.
 func (s *server) projectTelemetryScope(w http.ResponseWriter, r *http.Request, project string) (telemetry.Scope, bool) {
-	// Ahead of the project check, which reads the pool too: a server with no store is answered
-	// DATABASE_UNAVAILABLE rather than a read of a pool it does not have.
 	if _, err := s.readyPool(); err != nil {
 		s.writeHandlerError(w, r, err)
 		return telemetry.Scope{}, false
@@ -131,9 +105,6 @@ func (s *server) projectTelemetryScope(w http.ResponseWriter, r *http.Request, p
 	return scope, true
 }
 
-// logTelemetryReadFailure logs a project's telemetry read that failed, which the route answers as
-// telemetry failed rather than as an error, so the page shows the read's note in place of the
-// numbers.
 func (s *server) logTelemetryReadFailure(ctx context.Context, route, project string, err error) {
 	s.log().WarnContext(ctx, "dispatch: a project's telemetry read failed; the answer says telemetry failed",
 		"route", route, "project", project, "error", err)

@@ -7,9 +7,6 @@ import (
 	"testing"
 )
 
-// An attribute whose `markdown` field is false lives on the block's node alone: the renderer
-// never writes it, and markdown that names it is read as if it did not. The rule is the field's,
-// not a name's: the renderer used to leave out `invalid` by its name.
 func TestAnAttributeMarkdownNeverCarriesIsNeitherWrittenNorRead(t *testing.T) {
 	never := []string{"decided_by", "kept_by", "kept_text_sum"}
 	doc, err := ParseForWrite(":::decision{#d1 uncertainty=\"low\"}\nWe ship on Friday.\n:::\n", nil)

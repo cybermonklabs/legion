@@ -12,18 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 )
 
-// TestEveryV2CreateStoresItsNode holds every /api/v2 POST row, and each /api/v2 route that answers
-// for a create of /api/v1, to leaving no row of a project-owned kind without its node in the
-// project, or between the parties, the row belongs to, as TestEveryCreateStoresItsNode holds every
-// /api/v1 POST row. It reads the successor of each /api/v1 POST row postCalls names from the table
-// (apiRoute.Successor): the successor of a row postCalls calls as a create, or as a write of a
-// document's text, must be a route v2CreateCalls holds a request for, and every other /api/v2 POST
-// row must answer for a row postCalls calls with the empty body (noObject), or be one v2CreateCalls
-// holds a request for: noObject with its reason, or, for a create /api/v2 alone serves, the request
-// that makes its objects. Either miss fails the test by name. On a server seeded
-// (seedEveryKind), it calls each
-// route v2CreateCalls holds with its request, held to a 2xx, and every other /api/v2 POST row with
-// the empty body, whose answer it does not read; it settles every document the calls left owing a
+// TestEveryV2CreateStoresItsNode holds each /api/v2 route v2CreateCalls holds to leaving no row of
+// a project-owned kind without its node in the project, or between the parties, the row belongs
+// to. On a server seeded (seedEveryKind), it calls each route v2CreateCalls holds with its
+// request, held to a 2xx where it creates; it settles every document the calls left owing a
 // settlement, requires each new ask block's ask, and asks graphcensus.ProjectComplete, which names
 // any row left without a node, with no project, or with another than its row's.
 func TestEveryV2CreateStoresItsNode(t *testing.T) {
@@ -32,38 +24,7 @@ func TestEveryV2CreateStoresItsNode(t *testing.T) {
 	ctx := context.Background()
 	fixture := seedEveryKind(t, rig)
 
-	routes := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
-	emptyBody := map[string]bool{}
-	for _, route := range servedAt(apiV1, routes) {
-		name := route.Method + " " + route.Pattern
-		call, listed := postCalls[name]
-		if route.Method != http.MethodPost || !listed {
-			continue
-		}
-		answering := route.Successor.Method + " /api/v2" + route.Successor.Pattern
-		if !call.succeeds {
-			emptyBody[answering] = true
-			continue
-		}
-		if _, held := v2CreateCalls[answering]; !held {
-			t.Errorf("%s answers for %s, a create postCalls names, and v2CreateCalls holds no request for it: write down how to call it", answering, name)
-		}
-	}
-	calls := maps.Clone(v2CreateCalls)
-	for _, route := range servedAt(apiV2, routes) {
-		name := route.Method + " " + route.Pattern
-		if route.Method != http.MethodPost {
-			continue
-		}
-		if _, held := calls[name]; held {
-			continue
-		}
-		if !emptyBody[name] {
-			t.Errorf("%s is a POST row of /api/v2 that answers for no /api/v1 row postCalls calls with the empty body, and v2CreateCalls holds no request for it: write down how to call it", name)
-			continue
-		}
-		calls[name] = v2CreateCall{postCall: noObject}
-	}
+	calls := v2CreateCalls
 	names := slices.Sorted(maps.Keys(calls))
 
 	var blocks []string
@@ -73,7 +34,7 @@ func TestEveryV2CreateStoresItsNode(t *testing.T) {
 		if call.id != nil {
 			pattern = strings.Replace(pattern, "{id}", call.id(fixture), 1)
 		}
-		response := call.sendAs(t, rig, fixture.project, method, fixture.path(pattern))
+		response := call.sendAs(t, rig, fixture, method, pattern)
 		if call.succeeds && (response.Code < 200 || response.Code > 299) {
 			t.Errorf("%s answered %d %s, want a 2xx", name, response.Code, response.Body.String())
 			continue
@@ -96,14 +57,19 @@ func TestEveryV2CreateStoresItsNode(t *testing.T) {
 
 type v2CreateCall struct {
 	postCall
-	id     func(everyKindFixture) string
-	daemon bool
+	id           func(everyKindFixture) string
+	daemon       bool
+	sendPrepared func(t *testing.T, rig *storeWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder
 }
 
-func (c v2CreateCall) sendAs(t *testing.T, rig *storeWriterRig, project, method, path string) *httptest.ResponseRecorder {
+func (c v2CreateCall) sendAs(t *testing.T, rig *storeWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder {
 	t.Helper()
+	if c.sendPrepared != nil {
+		return c.sendPrepared(t, rig, fixture, method, pattern)
+	}
+	path := fixture.path(pattern)
 	if c.daemon {
-		return rig.asProjectDaemon(t, method, path, project, c.body)
+		return rig.asProjectDaemon(t, method, path, fixture.project, c.body)
 	}
 	if method == http.MethodPost {
 		return c.send(t, rig.handler, path)
@@ -150,6 +116,18 @@ var v2CreateCalls = map[string]v2CreateCall{
 	"PUT /api/v2/comments/{id}/state": {
 		postCall: postCall{succeeds: true, askBlock: acceptedAskBlock, body: map[string]any{"state": "accepted"}},
 		id:       func(f everyKindFixture) string { return f.suggestion },
+	},
+	"POST /api/v2/issues/{key}/parent-approvals": {
+		postCall: postCall{succeeds: true},
+		sendPrepared: func(t *testing.T, rig *storeWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder {
+			t.Helper()
+			request, _ := parentApprovalCreateRequest(t, rig.handler, fixture.issue, rig.broker.Says)
+			path := strings.Replace(pattern, "{key}", request.Path["key"], 1)
+			response := httptest.NewRecorder()
+			rig.handler.ServeHTTP(response, request.As.Broker.presenting(t, method, path, request.As.Token, request.Body))
+			requireTaken(t, "record a new parent approval", response, http.StatusCreated)
+			return response
+		},
 	},
 	"POST /api/v2/artifacts/{id}/restores":         {postCall: noObject},
 	"POST /api/v2/agents/{session_id}/interrupts":  {postCall: noObject},

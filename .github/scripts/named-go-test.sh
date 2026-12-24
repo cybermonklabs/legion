@@ -48,6 +48,8 @@ prepare() {
   printf 'module=%s\npackage=%s\ntests=%s\n' "$module" "$package" "$tests" >> "$GITHUB_OUTPUT"
 }
 
+# Reuse the worker's per-test reduction; the Actions lane additionally requires an intact event
+# stream for this exact package before it may interpret a missing event as a missing test.
 report() {
   local evidence=$1 package=$2 test_csv=$3 go_exit=$4 module_dir=$5 state rows verdict reason=''
   local log="$evidence/go.jsonl"
@@ -95,7 +97,7 @@ report() {
             <<<"$names" >"$policy_report" 2>"$policy_stderr"; then
             verdict=ERROR
             rows=$(error_rows "$test_csv")
-          elif ! projected=$(jq -cen --slurpfile report "$policy_report" --argjson whole false \
+          elif ! projected=$(jq -cen -L "$here/../../scripts/e2e/lib" --slurpfile report "$policy_report" --argjson whole false \
             -f "$here/../../scripts/e2e/lib/daemon-go-skip-report.jq" "$log" 2>>"$policy_stderr"); then
             rows=$(error_rows "$test_csv")
             verdict=ERROR
@@ -103,7 +105,8 @@ report() {
             $report[0] as $check |
             if $check.status != 0 then error("Envoy skip check failed") else
               with_entries(.key as $name |
-                if any($check.tests[]; .blocking and (.test | split("/")[0]) == $name)
+                if .value == "NOT_RUN" then .
+                elif any($check.tests[]; .blocking and (.test | split("/")[0]) == $name)
                   then .value = "SKIP"
                 elif .value == "SKIP" and any($check.tests[]; .test == $name and .disposition == "allowed")
                   then .value = "PASS"
@@ -120,7 +123,7 @@ report() {
           fi
         fi
         if [[ ${verdict:-} != ERROR ]]; then
-          if jq -e 'any(.[]; . == "SKIP")' <<< "$rows" >/dev/null; then verdict=SKIP
+          if jq -e 'any(.[]; . == "SKIP" or . == "NOT_RUN")' <<< "$rows" >/dev/null; then verdict=SKIP
           else verdict=PASS; fi
         fi
       fi
@@ -135,6 +138,12 @@ report() {
       fi
       rows=$(jq -c 'map_values(if . == "MISSING" then "ERROR" else . end)' <<< "$rows")
     fi
+  fi
+  local not_run
+  not_run=$(jq -r '[to_entries[] | select(.value == "NOT_RUN") | .key] | join(", ")' <<< "$rows")
+  if [[ -n $not_run ]]; then
+    reason="${reason:+$reason }Not run here: $not_run (image helper required)."
+    printf '%s\n' "Not run here: $not_run (image helper required)."
   fi
   write_results "$evidence" "$verdict" "$go_exit" "$reason" "$rows"
   printf 'VERDICT %s\n' "${verdict,,}"
@@ -162,7 +171,8 @@ run() {
   pattern=${GO_TEST_NAMES//,/|}
   export CGO_ENABLED=1 LEGION_GO_JOB_ARTIFACTS="$evidence/artifacts"
   mkdir "$LEGION_GO_JOB_ARTIFACTS"
-  go -C "$GO_MODULE_DIR" test -json -count=1 -timeout 60m "${race[@]}" -run "^($pattern)\$" "$GO_PACKAGE_ARG" \
+  LEGION_TEST_IMAGE_HELPER_ABSENT=not-run \
+    go -C "$GO_MODULE_DIR" test -json -count=1 -timeout 60m "${race[@]}" -run "^($pattern)\$" "$GO_PACKAGE_ARG" \
     > "$evidence/go.jsonl" 2> "$evidence/go.stderr.log" || status=$?
   report "$evidence" "$package" "$GO_TEST_NAMES" "$status" "$GO_MODULE_DIR"
 }

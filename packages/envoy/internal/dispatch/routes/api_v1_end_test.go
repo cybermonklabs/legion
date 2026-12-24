@@ -64,10 +64,6 @@ func serveAt(handler http.Handler, method, path string) *httptest.ResponseRecord
 	return response
 }
 
-// A /api/v1 answer, an unknown path's and a test hook's included, carries Deprecation dated
-// 00:00Z of the day apiV1DeprecatedAt names and a Link to its successor, and Sunset naming the
-// end while it is ahead (R3.1, R3.4); with the end unset it carries no Sunset, and an unknown path
-// still answers /api/v1's own NOT_FOUND. A /api/v2 answer carries none of these /api/v1 markers.
 func TestAV1AnswerCarriesItsDeprecationSuccessorAndSunset(t *testing.T) {
 	t.Parallel()
 	if !apiV1DeprecatedAt.Equal(apiV1DeprecatedAt.UTC().Truncate(24 * time.Hour)) {
@@ -102,12 +98,6 @@ func TestAV1AnswerCarriesItsDeprecationSuccessorAndSunset(t *testing.T) {
 	}
 }
 
-// #4184's results routes, which a merge on main added after /api/v2's freeze and which
-// await their /api/v2 route (api/testdata/v1-awaiting-v2-routes.txt), answer as /api/v1
-// routes do - Deprecation, and Sunset while the end is ahead - and link GET /api/v2 on every
-// answer, a refusal the handler writes included: the read without its ?commit= is 400
-// INVALID_QUERY, and a person's write is 403 RESULTS_SCOPE_REQUIRED, since only a CI job's
-// results token writes a result. Neither reaches a store.
 func TestARouteAwaitingItsV2RouteCarriesDeprecationAndLinksV2(t *testing.T) {
 	t.Parallel()
 	deprecation := "@" + strconv.FormatInt(apiV1DeprecatedAt.Unix(), 10)
@@ -137,11 +127,6 @@ func TestARouteAwaitingItsV2RouteCarriesDeprecationAndLinksV2(t *testing.T) {
 	}
 }
 
-// A /api/v1 write that a layer answers before reading its body, whose body runs past the route's
-// limit, is answered 413 in place of that layer's answer (the drain, api/body_drain.go), and that
-// 413 is a /api/v1 answer: it carries Deprecation, the Link to its successor and,
-// while the end is ahead, Sunset (R3.1, R3.4). The query's NUL is refused before any credential is
-// read, so the write needs no store.
 func TestAV1AnswerTheDrainReplacesCarriesItsDeprecationSuccessorAndSunset(t *testing.T) {
 	t.Parallel()
 	now := testAPIV1End.Add(-24 * time.Hour)
@@ -160,10 +145,6 @@ func TestAV1AnswerTheDrainReplacesCarriesItsDeprecationSuccessorAndSunset(t *tes
 	}
 }
 
-// Once the instant the end names has passed, every path under /api/v1 - a route's, an unknown
-// one, a test hook's - answers 410 API_V1_ENDED pointing to GET /api/v2, and no route runs (R3.4).
-// The router reads its clock on each request, so the router that served /api/v1 a moment before
-// the instant answers 410 at it, with no restart, while /api/v2 still serves.
 func TestAPIV1EndsAtTheInstantItsSettingNames(t *testing.T) {
 	t.Parallel()
 	now := testAPIV1End.Add(-time.Nanosecond)
@@ -191,12 +172,6 @@ func TestAPIV1EndsAtTheInstantItsSettingNames(t *testing.T) {
 	}
 }
 
-// A member of a read of several records (GET /api/v2/reference-reads) answers what the same
-// /api/v1 read sent alone answers the same caller, on each side of the end of /api/v1: just
-// before the end, the read's own status and body, here its 404, since the store holds no ask and
-// no issue; at the end and after it, the router's 410 API_V1_ENDED, which no route runs behind,
-// so the member does not run the read either (gateAPIV1Member). The read of several, a /api/v2
-// route, still answers 200.
 func TestAMemberAnswersAsItsV1ReadSentAloneOnEachSideOfTheEnd(t *testing.T) {
 	t.Parallel()
 	now := testAPIV1End.Add(-time.Nanosecond)
@@ -257,11 +232,6 @@ func requireNoAPIV1Headers(t *testing.T, path string, headers http.Header) {
 	}
 }
 
-// After the end, the 410 is where an operator sees who still calls /api/v1, so it writes the
-// access-log line: its method, path, status and User-Agent, under the route
-// that would have served it, or unmatched for a path no route answers and for a method its route
-// does not serve, as the no-route answer's line names them.
-//
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through captureAccessLog).
 func TestTheEndOfAPIV1WritesAnAccessLogLine(t *testing.T) {
 	now := testAPIV1End.Add(24 * time.Hour)

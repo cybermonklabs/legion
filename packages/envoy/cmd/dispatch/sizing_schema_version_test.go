@@ -41,18 +41,6 @@ func subcommandOf(t *testing.T, binary, databaseURL string, args ...string) (int
 	return 0, string(out)
 }
 
-// The sizing census replays the versions the block index indexed in its window, parsing each one:
-// a version that declares a schema version this build does not read is admitted by that
-// declaration before its parse (pmdoc.AdmitDeclared), and counted unreadable, as a version holding
-// an element this build does not know is. Each row is a database holding one document of two
-// indexed versions, the second of which holds known elements alone or beside an element this build
-// does not know, and declares nothing, this build's schema version or the one after it, written by
-// SQL in its form row; the database gains the table of the versions' forms where it lacks it. The
-// real binary runs `census --store --sizing` over it, and its growth pass ends `census: sizing ok`:
-// the replay reads both versions, and counts the second unreadable where it declares a newer
-// version or holds the unknown element. The store census beside it refuses a store that holds no
-// row of most kinds, which is this database's, and says nothing of the replay, so the command's
-// exit is held only to having taken the census (not 2).
 func TestTheSizingCensusCountsADeclaredNewerVersionUnreadable(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
@@ -143,23 +131,6 @@ func TestTheSizingCensusCountsADeclaredNewerVersionUnreadable(t *testing.T) {
 	}
 }
 
-// The store census's dangling counter judges each return the restore owes by the restore's own
-// test of a person's removal (docs.ReturnDeclined), which reads the spec's stored versions newest
-// first through the approval carry's reader (readSpecRemoval, approvedVersion). That reader admits
-// a version by the schema version it declares before its parse (pmdoc.AdmitDeclared), and refuses
-// a version that declares one this build does not read as newer content, as it refuses an element
-// this build does not know. Each row is a database holding issue CORE-1, whose spec's version 1
-// holds the ask block ask-a and whose version 2, a session's drop of that block, holds known
-// elements alone or beside an element this build does not know, and declares nothing, this build's
-// schema version or the one after it, written by SQL in its form row; the database gains the table
-// of the versions' forms where it lacks it. An answered ask names block ask-a of the spec, whose
-// block index holds no block of it, and a comment cites the block's old address, so the restore
-// owes the ask a return. `census --store` runs over it in this process. Over a version 2 that
-// declares a newer schema version or holds the unknown element, the census is not taken: it prints
-// no report, writes under its label the newer-content refusal of version 2 as the judge of that
-// return, and exits 2. Over a version 2 this build reads, the census is taken (not 2): no person's
-// version left the block out, so the return stands, and the counter counts the comment's citation
-// of the old address as returning.
 func TestTheStoreCensusAnswersADeclaredNewerSpecVersionAsUnknownContent(t *testing.T) {
 	t.Parallel()
 	const entry = "the store census's judge of a returning ask (readSpecRemoval)"

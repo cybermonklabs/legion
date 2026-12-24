@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The first freeze pass names the whole catalog class, not just the tables it vacuums. Its
-// inventory line follows the pass's table attempts, so that line also lets the test check that a
-// below-threshold table got no run line without racing an unfinished pass.
-//
 //nolint:paralleltest // the fixture advances the server-wide xid counter, and its young table must stay below the threshold through the first pass.
 func TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge(t *testing.T) {
 	ctx := testwait.Context(t)

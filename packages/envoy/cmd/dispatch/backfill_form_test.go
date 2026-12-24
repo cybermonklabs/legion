@@ -20,15 +20,6 @@ import (
 
 const backfillDecision = ":::ask{#region urgency=\"low\" multiple=\"false\"}\nWhich region goes first?\n\n- East: The quiet one.\n- West: The busy one.\n:::\n"
 
-// A backfill command settles a document that a server left owing a settlement, and that
-// settlement carries a person's approval as the server's own would: through the form gate of The
-// Spec that DISPATCH_SPEC_ROOTS names. ACME-2's spec is under the root ACME-1. alice approved its
-// version 1, then answered its decision block, and the server stopped before it settled her
-// answer. backfill-block-ids stores her answer as version 2: where the spec's statement keeps the
-// form, her approval is carried to version 2; where it breaks the form, nothing is carried, as
-// her own Approve of version 2 would be refused. Each row also reads that the backfill wrote the
-// version, so a run that settled nothing carries nothing and fails the first row.
-//
 //nolint:paralleltest // each subtest runs backfill-block-ids, which installs pmdoc's process-wide block schema.
 func TestABackfillCarriesAnApprovalThroughTheFormGate(t *testing.T) {
 	for _, row := range []struct {

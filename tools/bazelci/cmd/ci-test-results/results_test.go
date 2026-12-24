@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/results"
 )
 
-// The keys of execlog's TestInputKeyGolden.
 const (
 	goldenPass  = "4c61ed773506cf981b7a22d2be97be76dafed1bd13c0e6fc747cc80df79f31ba"
 	goldenFail  = "869d302189cca94bcc86fdff996cda67892c41be43472481f93599d1946f008c"
@@ -22,7 +21,6 @@ const (
 	reportHead  = "4444444444444444444444444444444444444444"
 )
 
-// copyTree copies the directory src into dst, which it makes.
 func copyTree(t *testing.T, src, dst string) {
 	t.Helper()
 	err := filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
@@ -55,9 +53,6 @@ func artifact(id int64, name string) gh.Artifact {
 	return a
 }
 
-// legsFixture lays out a run's downloaded leg artifacts as actions/download-artifact leaves them,
-// from captured shapes: two arm64 legs, one with a run from nothing, an x86_64 leg, and an x86_64
-// leg whose run left no compact log. The run's API metadata names one more leg, which is not there.
 func legsFixture(t *testing.T) (string, reportMetadata) {
 	t.Helper()
 	legs := t.TempDir()

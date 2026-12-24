@@ -4,6 +4,7 @@ package main
 
 import (
 	"cmp"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -24,15 +25,20 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 	t.Parallel()
 	for _, job := range bootRepairTakeovers {
 		t.Run(job.name, func(t *testing.T) {
-			dispatchSlots.reserve(t, 2)
-			dsn := storetest.Empty(t)
+			t.Parallel()
+			db := storetest.OpenFrom(t, "multiprocess boot repairs: release schema", func(dsn string) error {
+				code, out, errOut := runReleaseCommand(t, migrateEnv(t, dsn), "migrate")
+				if code != 0 {
+					return fmt.Errorf("migrate: exit %d:\n%s%s", code, out, errOut)
+				}
+				return nil
+			})
+			dsn := databaseURLOf(t, db)
 			env := migrateEnv(t, dsn)
-			releaseResult(t, env, 0, "", "migrate")
 			delete(env, "DATABASE_URL")
 			env["DISPATCH_MIGRATE_STEP"] = "on"
 			env["DISPATCH_TEST_BOOT_REPAIR_RETRY"] = "100ms"
 			env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1"
-			db := openReleaseDB(t, dsn)
 			var issuer *oidctest.Issuer
 			if job.name == "retire-plain-refresh-tokens" {
 				issuer = oidctest.New(t)
@@ -49,6 +55,7 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 				migrateSQL(t, db, job.plant)
 			}
 			migrateSQL(t, db, bootRepairUpdateWitness+job.triggers)
+			dispatchSlots.reserve(t, 2)
 
 			ctx := testwait.Context(t)
 			hold, err := db.Pool.Begin(ctx)

@@ -8,17 +8,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-// tourDeployRun is the deploy-repository run deployRun records.
 const tourDeployRun = 7
 
-// tourDeployCommit is the build every deploy of the tour names.
 const tourDeployCommit = "0123456789abcdef0123456789abcdef01234567"
 
-// searchedIssues is the keys of the issues a search answered, sorted.
 func searchedIssues(results []displaymodel.SearchResult) []string {
 	var keys []string
 	for _, result := range results {
@@ -141,13 +137,13 @@ func TestTheV2CIReconcilePassesReadTheirWindowAndTheTablesNewestPass(t *testing.
 	to := url.QueryEscape(time.Now().Add(-25 * time.Hour).UTC().Format(time.RFC3339))
 	earlier := read("/api/v2/ci-reconcile-passes?from=" + from + "&to=" + to)
 	if earlier.Total != 1 || len(earlier.Items) != 1 || earlier.Items[0].ID != overtaken ||
-		earlier.Items[0].State != string(cireconcile.PassStateAbandoned) {
-		t.Fatalf("the window 27 to 25 hours ago answered %+v, want pass %d alone, %s", earlier, overtaken, cireconcile.PassStateAbandoned)
+		earlier.Items[0].State != string(ciPassAbandoned) {
+		t.Fatalf("the window 27 to 25 hours ago answered %+v, want pass %d alone, %s", earlier, overtaken, ciPassAbandoned)
 	}
 	recent := read("/api/v2/ci-reconcile-passes")
 	if recent.Total != 1 || len(recent.Items) != 1 || recent.Items[0].ID != newest ||
-		recent.Items[0].State != string(cireconcile.PassStateRunning) {
-		t.Fatalf("the last 24 hours answered %+v, want pass %d alone, %s", recent, newest, cireconcile.PassStateRunning)
+		recent.Items[0].State != string(ciPassRunning) {
+		t.Fatalf("the last 24 hours answered %+v, want pass %d alone, %s", recent, newest, ciPassRunning)
 	}
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/ci-reconcile-passes?from="+to+"&to="+from, nil, "alice")
 	if code, _ := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "INVALID_QUERY" {

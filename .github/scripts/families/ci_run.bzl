@@ -10,6 +10,7 @@ load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 CI_LEG_TEST_DATA = [
+    "base-tool.sh",
     "ci-leg.sh",
     "dispatch-browser-runtime-inputs.sh",
     "leg-evidence.sh",
@@ -24,6 +25,7 @@ CI_LEG_TEST_ENV = {"CI_LEG_TEST_BAZEL_CACHE": "$(rootpath //tools/bazelci/cmd/ba
 
 def ci_run_targets():
     """Declares the targets."""
+
     tool_harness_test(
         name = "ci_leg_test",
         src = "ci-leg.test.sh",
@@ -68,6 +70,7 @@ def ci_run_targets():
         ],
         env = {"DAILY_REPORT_TEST_BAZEL_CACHE": "$(rootpath //tools/bazelci/cmd/bazel-cache)"},
     )
+
     harness_test(
         name = "ci_run_reading_test",
         src = "//bazel/sh:python-unittest.sh",
@@ -130,6 +133,7 @@ def ci_run_targets():
             "//:.github/workflows/e2e.yaml",
             "//bazel:bazel_patterns.py",
             "//packages/envoy/scripts:database-skips.sh",
+            "//scripts/e2e/lib:daemon-go-events.jq",
             "//scripts/e2e/lib:daemon-go-job-envoy.py",
             "//scripts/e2e/lib:daemon-go-job-run.sh",
             "//scripts/e2e/lib:daemon-go-skip-report.jq",
@@ -140,7 +144,7 @@ def ci_run_targets():
         ],
     )
 
-    harness_test(
+    tool_harness_test(
         name = "go_build_tags_test",
         src = "go-build-tags.test.sh",
         data = [
@@ -148,16 +152,34 @@ def ci_run_targets():
             "go_build_tags.py",
             "test-lib.sh",
             "//bazel/go:defs.bzl",
+            "//packages/envoy/scripts:code-rules-vet.sh",
         ],
+        tools = ["go_sdk", "jq"],
     )
 
-    harness_test(
+    tool_harness_test(
         name = "go_name_lists_test",
         src = "go-name-lists.test.sh",
         data = [
             "go_build_tags.py",
             "go_name_lists.py",
             "test-lib.sh",
+            "//bazel:bazel_patterns.py",
+        ],
+        tools = ["go_sdk"],
+    )
+
+    harness_test(
+        name = "deadline_timeouts_test",
+        size = "small",
+        src = "//bazel/sh:python-unittest.sh",
+        args = [
+            ".github/scripts",
+            "deadline_timeouts_test",
+        ],
+        data = [
+            "deadline_timeouts.py",
+            "deadline_timeouts_test.py",
             "//bazel:bazel_patterns.py",
         ],
     )
@@ -190,7 +212,7 @@ def ci_run_targets():
         ],
     )
 
-    harness_test(
+    tool_harness_test(
         name = "bun_test_reports_test",
         src = "bun_test_reports.test.sh",
         data = [
@@ -199,7 +221,11 @@ def ci_run_targets():
             "bun_test_run.py",
             "test-lib.sh",
             "//:.bun-version",
+            "//bazel/bun:case-timeout.sh",
+            "//bazel/casecap:check",
         ],
+        tools = ["bun"],
+        env = {"LEGION_WORKFLOW_CASE_CHECKER_RUNFILE": "$(rlocationpath //bazel/casecap:check)"},
     )
 
     harness_test(
@@ -216,7 +242,7 @@ def ci_run_targets():
         ],
     )
 
-    harness_test(
+    tool_harness_test(
         name = "go_cache_working_set_test",
         src = "go-cache-working-set.test.sh",
         data = [
@@ -225,6 +251,7 @@ def ci_run_targets():
             "//packages/daemon:go.mod",
             "//packages/envoy:go.mod",
         ],
+        tools = ["go_sdk"],
     )
 
     tool_harness_test(
@@ -236,8 +263,9 @@ def ci_run_targets():
             "workflow_expressions.py",
             "//:.github/workflows/ci.yaml",
             "//packages/envoy/cmd/dispatch:testdata/merge-bot-runtime/jobs.json",
-            "//packages/envoy/cmd/merge-bot-check:staging.go",
+            "//packages/envoy/internal/contracts:ci_ok.go",
             "//packages/envoy/internal/dispatch/mergebot:ready.go",
+            "//packages/envoy/internal/dispatch/mergebot/runner:testdata/native/50944622511/ci.yaml",
         ],
         tools = ["pyyaml"],
     )
@@ -261,6 +289,7 @@ def ci_run_targets():
             "//.github/actions:tree",
             "//:github_workflows",
             "//packages/envoy/internal/dispatch/mergebot:staging_recovery.go",
+            "//packages/envoy/internal/dispatch/mergebot/runner:testdata/native/50944622511/ci.yaml",
         ],
         tools = ["pyyaml"],
     )

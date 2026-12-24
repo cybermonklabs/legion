@@ -113,8 +113,6 @@ func renderContract() []byte {
 	return rendered.Bytes()
 }
 
-// TestProxyContractFile holds the committed contract to a fresh render of the proxy's own
-// declarations. -update writes the render instead.
 func TestProxyContractFile(t *testing.T) {
 	rendered := renderContract()
 	if *updateContract {

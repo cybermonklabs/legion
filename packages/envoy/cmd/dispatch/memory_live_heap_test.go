@@ -42,7 +42,7 @@ func (p *memoryServer) tryLiveHeapAboveIdle(during func() error) (int64, error) 
 		return 0, err
 	}
 	opened := time.Now()
-	idle, offset, err := p.tryCollect()
+	idle, beforeIdleMarker, err := p.tryCollect()
 	if err != nil {
 		return 0, err
 	}
@@ -51,7 +51,7 @@ func (p *memoryServer) tryLiveHeapAboveIdle(during func() error) (int64, error) 
 	if err != nil {
 		return 0, errors.Join(operationErr, err)
 	}
-	window := p.outputFrom(offset)
+	window := p.outputFrom(beforeIdleMarker)
 	if err := noBlockIndexPass(window, opened); err != nil {
 		return 0, errors.Join(operationErr, err)
 	}

@@ -10,15 +10,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/sjawhar/envoy/lockwaittest"
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// holdDeliveryHandler gives ApplyFact a real kept-review resolver and a controllable apply window.
-// It stops or crashes a delivery only after the review has actually been kept: in the read
-// (cancel), or in the apply's transaction once the reads succeeded (stopApply, crash). wait ends
-// the apply as a wait for the pull request's recording (recordingWait).
 type holdDeliveryHandler struct {
 	fail      bool
 	cancel    context.CancelFunc
@@ -58,8 +54,6 @@ func (h *holdDeliveryHandler) GiveUpGoneReview(context.Context, pgx.Tx, int64, s
 }
 func (h *holdDeliveryHandler) Logger() *slog.Logger { return slog.Default() }
 
-// keepReviewRow keeps a person's review of sjawhar/legion#42 for CAPTURE under eventID, as the
-// consumer keeps one delivered by message, kept at now, and answers its row's id.
 func keepReviewRow(t *testing.T, pool *pgxpool.Pool, message record.IntakeMessage, eventID string, now time.Time) int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -80,9 +74,6 @@ func keepReviewRow(t *testing.T, pool *pgxpool.Pool, message record.IntakeMessag
 	return id
 }
 
-// An interruption of a held recorder's delivery after its hold was recorded, as the test plays it:
-// a crash in the read (the delivery noted and never handled), a stop in the read, and a crash or a
-// stop in the apply's transaction once the reads succeeded.
 type holdInterruption int
 
 const (
@@ -92,20 +83,6 @@ const (
 	stopInApply
 )
 
-// A held recorder stays retryable after one delivery a stop or a crash interrupted, wherever it
-// lands: in its first held read, in a later read, or in the apply's transaction after the reads
-// succeeded, where the hold stays until that transaction commits and deletes the open failure. The
-// delivery after it must retry. It is given up as did-not-end where the review passed its bound,
-// where the review was deleted, and at a second delivery in a row that did not end, in the read or
-// in the apply (the deep audit's Minors at 8732f79d and 1c66a50f,
-// https://github.com/cybermonklabs/legion/pull/9402#issuecomment-7722502154 and
-// #issuecomment-7725125650).
-//
-// Controls: remove the marker lookup, and the crash and first-stop runs give up; omit the
-// stop-time write, and the first stop's hold is lost; exempt every delivery that did not end while
-// the hold stands (no gap rule in noteRedelivery), and both crash loops retry; clear the hold in a
-// transaction of its own once the reads succeed (c15ddf9c's clearHold), and the stop in the apply
-// gives the recorder up.
 func TestAHeldRecorderSurvivesAStoppedOrCrashedDelivery(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -219,17 +196,6 @@ func TestAHeldRecorderSurvivesAStoppedOrCrashedDelivery(t *testing.T) {
 	}
 }
 
-// A delivery that ends as a wait (waitsForRecording: a review whose pull request was recorded after
-// the consumer looked, a recorder whose kept reviews kept changing) is a delivery that ended: its
-// end is recorded as a held read's failure is, and it is never given up at the bound (the deep
-// audit's Minor at c0ac0841, https://github.com/cybermonklabs/legion/pull/9402#issuecomment-7728664928).
-// A held recorder past the bound waits twice in a row, and a recorder past the bound with no hold
-// (it failed 29 times for another reason) waits once; the delivery after the waits is handled and
-// applies.
-//
-// Control: nak a wait with no write (consumeMessage's wait branch at c0ac0841), and the next
-// delivery reads it as one that did not end: the held recorder is given up after its second wait,
-// the other after its one.
 func TestADeliveryThatEndsAsAWaitIsOneThatEnded(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -288,14 +254,6 @@ func TestADeliveryThatEndsAsAWaitIsOneThatEnded(t *testing.T) {
 	}
 }
 
-// A held recorder's failure write and a delete of its kept review, at once, both commit (the
-// reviewer's P3 at 8732f79d). The failure already names the review, from an earlier held delivery,
-// so the delete's on delete set null takes the failure's row after the review's. The test plays the
-// delete: it takes the review's row, as a delete does first, and holds it while the failure write
-// of the next held delivery runs; once that write waits, the delete runs and commits. The write
-// then commits too, recording the delivery with no hold left. Control: take the failure's row before
-// the review's (recordFailure's order at 8732f79d), and PostgreSQL aborts one of the two as a
-// deadlock (40P01): the delete fails, or the delivery is never recorded.
 func TestAHeldFailureWriteAndADeleteOfItsReviewBothCommit(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -332,18 +290,20 @@ func TestAHeldFailureWriteAndADeleteOfItsReviewBothCommit(t *testing.T) {
 		defer close(written)
 		run.failed(ctx, delivery, metadata, decoded, nakOutcome("apply the opened", "nak the opened", hold))
 	}()
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		var waiting int
-		if err := pool.QueryRow(ctx, `select count(*) from pg_stat_activity where datname = current_database() and `+lockwaittest.Waiting).Scan(&waiting); err != nil {
+	deleterPID := int32(deleter.Conn().PgConn().PID())
+	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the failure write to wait on the review's row", func() bool {
+		select {
+		case <-written:
+			t.Fatal("the failure write ended before it waited on the review's row")
+		default:
+		}
+		var waiting bool
+		if err := pool.QueryRow(ctx, `select exists (select 1 from pg_stat_activity
+			where datname = current_database() and $1::int = any(pg_blocking_pids(pid)))`, deleterPID).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
-		if waiting > 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the failure write never waited on the review's row")
-		}
-	}
+		return waiting
+	})
 	if _, err := deleter.Exec(ctx, `delete from kept_pull_request_facts where id = $1`, reviewID); err != nil {
 		t.Fatalf("the review's delete while the failure write waits: %v; want it run", err)
 	}

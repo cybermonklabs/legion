@@ -43,24 +43,16 @@ test("inherited identities distinguish predecessor mailboxes and retain repeat i
 
 const HOLDER_KEYS = ["holder", "holder_generation", "holder_epoch"];
 
-/** The vector named `name`: its record as plain JSON values, and the identity its body decodes to. */
 function vectorNamed(name: string): { record: Record<string, unknown>; identity: string } {
   const row = vectors.records.find((candidate) => candidate.name === name);
   if (row === undefined) throw new Error(`no dead-letter vector is named ${name}`);
   return { record: row.record, identity: deadLetterIdentity(decodeDeadLetter(row.json)) };
 }
 
-/** `record` without the fields `keys` names. */
 function without(record: Record<string, unknown> | undefined, keys: readonly string[]) {
   return Object.fromEntries(Object.entries(record ?? {}).filter(([key]) => !keys.includes(key)));
 }
 
-// The role form carries the holder pair of the refusal and keys its copy by the mailbox stream
-// identity, the mailbox subject and the sequence alone: a replica's record after a holder change
-// names the first writer's copy, and a subject and sequence reused under another stream identity
-// name another copy. Its recipient is held to roleDeadLetterSubject by the encoder and the decoder,
-// and each recipient vector's identity names a mailbox subject within SUBJECT_MAX_BYTES, so the
-// recipient check alone refuses it, with its own reason.
 describe("TestRoleDeadLetterVectors", () => {
   const role = vectors.role as {
     one_copy: [string, string];

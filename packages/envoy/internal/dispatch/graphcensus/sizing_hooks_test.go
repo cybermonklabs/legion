@@ -23,6 +23,8 @@ import (
 // census subcommand does. A document's two versions, both indexed inside the window, hold a claim,
 // and version 2 moves a paragraph out of it: the replay reads both and counts that one move.
 func TestTheSizingReadsAVersionOfATypeOnlyTheStoreDeclares(t *testing.T) {
+	// The installed schema is the process's, and the sizing installs the store's: the hook puts
+	// back the one installed before the test once it is over.
 	var installed pmdoc.BlockSchema
 	if err := json.Unmarshal(pmdoc.SchemaJSON(), &installed); err != nil {
 		t.Fatalf("decode the installed block schema: %v", err)
@@ -42,6 +44,9 @@ func TestTheSizingReadsAVersionOfATypeOnlyTheStoreDeclares(t *testing.T) {
 		t.Fatalf("declare the typed block claim in the store: %v", err)
 	}
 
+	// Each version is stored as the block index takes it, the render of its parse, and each of its
+	// blocks' texts as the index sums them, which only a schema declaring claim can give: the test
+	// renders them under one and puts the embedded schema back before the census runs.
 	declaring, err := json.Marshal(pmdoctest.BlockPointerSchema(pmdoc.BlockAttributes{}))
 	if err != nil {
 		t.Fatalf("encode a block schema declaring claim: %v", err)
@@ -74,6 +79,8 @@ func TestTheSizingReadsAVersionOfATypeOnlyTheStoreDeclares(t *testing.T) {
 	`).Scan(&document); err != nil {
 		t.Fatalf("create the document: %v", err)
 	}
+	// The block index records each block a version writes, drops or changes the text of, at that
+	// version, and every block of the document's first.
 	held := map[string]string{}
 	for index, markdown := range rendered {
 		number := index + 1

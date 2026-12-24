@@ -2,15 +2,6 @@
 
 package main
 
-// A role claim renews its claimant's session record on whichever listener takes it: it reads the
-// record from the bucket stream's leader and writes it back at that read's revision
-// (roleSetHandler, through session.SessionRegistry.PutClearingGap), and the write names the key it
-// is stored under. The edge reads a record that names no key, which an earlier build wrote, as no
-// project's, since such a record cannot be told from another session's record the server copied
-// under this key. These rows hold that a renewal does not undo that: it carries the projects over
-// only from a record that names its own key, and otherwise writes the projects of the token the
-// claim was made with.
-
 import (
 	"fmt"
 	"net/http"
@@ -25,10 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// sharedRoleClaims is a shared listener's POST /v1/roles/set over the edge rig's stores: no edge
-// mode, a machine of its own, and broker tokens checked as every listener that verifies them
-// checks them (byToken). The bare handler is a request under the shared token, which proves no
-// broker caller.
 func (r *edgeRig) sharedRoleClaims(t *testing.T) (bare, byToken http.Handler) {
 	t.Helper()
 	logger := r.harness.config.logger
@@ -38,10 +25,6 @@ func (r *edgeRig) sharedRoleClaims(t *testing.T) (bare, byToken http.Handler) {
 	return bare, apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, r.broker), logger: logger}, bare)
 }
 
-// claimThrough sends sessionID's claim of role to handler, under token when it is not empty, and
-// waits until the session registry reads sessionID's record as renewed by it: naming its key, at a
-// stream sequence past the one it was stored at before. The claim's own answer is logged and not
-// required: what the rows read is the record the claim wrote.
 func (r *edgeRig) claimThrough(t *testing.T, handler http.Handler, token, sessionID, role string) session.SessionEntry {
 	t.Helper()
 	conn := r.harness.client.Conn
@@ -66,8 +49,6 @@ func (r *edgeRig) claimThrough(t *testing.T, handler http.Handler, token, sessio
 	return renewed
 }
 
-// requireShown fails the test unless the session under token lists and reads other, and its send
-// to other is taken.
 func (r *edgeRig) requireShown(t *testing.T, token, sender, when, other string) {
 	t.Helper()
 	if listed := r.listedSessions(t, token); !slices.Contains(listed, other) {
@@ -83,18 +64,6 @@ func (r *edgeRig) requireShown(t *testing.T, token, sender, when, other string) 
 	}
 }
 
-// Trace A of a copied record. S_source is an in-house session of PRIV whose record an earlier
-// build wrote, naming no key; the server copies it onto the key of S_pub, an in-house session of
-// PUB, with a direct get. The edge hides S_pub from S_priv, an outside session of PRIV, before
-// the copy and after it, since the copy names no key. S_pub then claims a role through a shared
-// listener under the shared token, which renews its record: carried over, the copy's projects
-// named S_pub's key from then on, so the edge listed S_pub to S_priv and took its send. The
-// renewal writes the projects of the claim's token instead, none, and S_pub stays hidden.
-//
-// The positive controls: S_peer, a session of PRIV whose record names its key, is shown to S_priv
-// before and after its own renewal, which keeps its projects; and S_heir, a session of PRIV whose
-// record an earlier build wrote, is hidden until it claims a role under its own PRIV token, and
-// then shown, since the renewal writes that token's projects.
 func TestARenewalBindsNoCopiedRecord(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)

@@ -112,10 +112,6 @@ func TestEnsureBlockIDsStampsNestedStructuralBlocks(t *testing.T) {
 	}
 }
 
-// ParseWithBlockIDs stamps every block from the generator its caller hands it and from nothing
-// else: two parses running at once, each with a counter of its own, each number their blocks 1,
-// 2, … in document order under their own prefix, and each tree is Parse's apart from its ids.
-// A generator installed for the whole process (SetBlockIDGenerator) fails this.
 func TestParseWithBlockIDsStampsFromItsCallersGeneratorAlone(t *testing.T) {
 	t.Parallel()
 	var builder strings.Builder
@@ -204,9 +200,6 @@ func equalStrings(got, want []string) bool {
 	return true
 }
 
-// A document that names no block id twice parses under ParseForWrite exactly as Parse reads it
-// with line feeds alone (LineFeeds): the same tree, the same ids and the same rendering, for every
-// corpus document, typed blocks with and without an explicit id included.
 func TestParseForWriteParsesADocumentWithoutRepeatsAsParseDoes(t *testing.T) {
 	paths, err := filepath.Glob("testdata/corpus/*.md")
 	if err != nil || len(paths) == 0 {
@@ -234,10 +227,6 @@ func TestParseForWriteParsesADocumentWithoutRepeatsAsParseDoes(t *testing.T) {
 	}
 }
 
-// A write is judged by what it adds to the live document, never by a repeat the live document
-// already carries: a browser write can leave one until settlement repairs it, and an insert, an
-// accept or an upload beside it is not the one repeating anything. Only an id the stored document
-// would carry on more blocks than the live one does is refused, and the refusal names it.
 func TestRepeatedBlockIDJudgesOnlyWhatTheWriteAdds(t *testing.T) {
 	t.Parallel()
 	parse := func(markdown string, ids ...string) *Node {

@@ -15,14 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A store schema whose version is above the one this binary was built for is a store the next
-// release migrated, and this process keeps serving over it (c-schema-holder): it installs the
-// store at its own version, with the elements that version reads - the claim type the migration
-// adds, read from version 1 - and without the one the newer version introduces, and GET /healthz
-// answers 200 throughout, so a release that ships a type migration takes no process of the
-// previous build out of service. The store is written by the test alone while the process serves,
-// as a deployment's newer pod would write it, so what is read is the server's own wake, its own
-// installer and its own probe.
 func TestAStoreSchemaAboveTheBuildAnswersHealthzOK(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -50,11 +42,8 @@ func TestAStoreSchemaAboveTheBuildAnswersHealthzOK(t *testing.T) {
 	}
 }
 
-// schemaNumbers is what a registry row holds of the document schema: the version its process
-// reads and the highest since among the elements it may create.
 type schemaNumbers struct{ version, creatable int }
 
-// registeredSchema reads the schema numbers of the one live process registered on the database.
 func registeredSchema(t *testing.T, ctx context.Context, pool *store.Pool) schemaNumbers {
 	t.Helper()
 	var held schemaNumbers
@@ -64,11 +53,6 @@ func registeredSchema(t *testing.T, ctx context.Context, pool *store.Pool) schem
 	return held
 }
 
-// moveStoreAboveTheBuild applies, in one transaction, a type migration of the release after this
-// build: it raises every block type's version to one past this build's, adds the typed block
-// future, which that version introduces, and adds the typed block claim, which declares no since
-// and so is read from version 1. The commit is the one moment the store changes, and the triggers
-// of 20261109051232 announce it once.
 func moveStoreAboveTheBuild(t *testing.T, ctx context.Context, pool *store.Pool, built int) {
 	t.Helper()
 	tx, err := pool.Begin(ctx)
@@ -103,19 +87,15 @@ func moveStoreAboveTheBuild(t *testing.T, ctx context.Context, pool *store.Pool,
 	}
 }
 
-// servedType reports whether served declares the typed block name.
 func servedType(served pmdoc.BlockSchema, name string) bool {
 	return slices.ContainsFunc(served.Types, func(typ pmdoc.BlockTypeSchema) bool { return typ.Name == name })
 }
 
-// servedSchema reads the schema the process serves (GET /api/v1/schema/blocks, the installed value).
 func (p *dispatchProcess) servedSchema(t *testing.T) pmdoc.BlockSchema {
 	t.Helper()
 	return decodeSchema(t, p.call(t, http.MethodGet, "/api/v1/schema/blocks", "", http.StatusOK))
 }
 
-// waitForServedSchema reads the served schema until reached holds of it, and fails the test with
-// the last schema read and the process's output.
 func (p *dispatchProcess) waitForServedSchema(t *testing.T, what string, reached func(pmdoc.BlockSchema) bool) pmdoc.BlockSchema {
 	t.Helper()
 	return testwait.Until(t, "the process to serve "+what, func() (withOutput[pmdoc.BlockSchema], bool) {
@@ -124,14 +104,11 @@ func (p *dispatchProcess) waitForServedSchema(t *testing.T, what string, reached
 	}).read
 }
 
-// schemaHealthBody is the part of /healthz this test reads: whether the process says it can
-// serve and whether its database answered.
 type schemaHealthBody struct {
 	OK bool `json:"ok"`
 	DB bool `json:"db"`
 }
 
-// schemaHealth reads /healthz once, bounded so a probe that hangs fails the test.
 func (p *dispatchProcess) schemaHealth(t *testing.T) (int, schemaHealthBody) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

@@ -8,14 +8,6 @@ import (
 	"testing"
 )
 
-// ParseWrittenAsReplacement is the parse a replacement makes over a live document that holds what
-// its markdown holds. It makes neither refusal such a document relaxes - a block id named on two
-// blocks and an element this build cannot create yet - which ParseWritten over no live document
-// makes, and which ParseWritten over a live document holding the same does not make either. A
-// repeated id stays on its first block and the next is minted another, as any write's ids are
-// (EnsureBlockIDs), and an element this build cannot create is rendered as it is written. Every
-// other refusal of ParseWritten it makes alike: the read-back's among them, which the relaxed
-// refusal no longer comes before.
 func TestParseWrittenAsReplacementMakesNoRefusalALiveDocumentRelaxes(t *testing.T) {
 	restore, err := UseStagedBlockForTest("future", false)
 	if err != nil {

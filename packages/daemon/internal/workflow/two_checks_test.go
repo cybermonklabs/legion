@@ -13,11 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The retro after a close keeps the issue's pod while any production check of the issue is open,
-// not only the newest (stopIssueAfterRetro): here the check of the issue's first merge is still
-// open, and a later merge's check, the newest row, has closed. The retro's report closes the
-// retro's agent and writes no IssueSuspend, since the open check's close writes it. A read of the
-// newest check alone finds it closed and takes the pod from under the open check's look.
 func TestARetroAfterACloseKeepsThePodWhileTheOlderOfTwoChecksIsOpen(t *testing.T) {
 	t.Parallel()
 	r := newRetroRig(t)
@@ -56,11 +51,6 @@ func TestARetroAfterACloseKeepsThePodWhileTheOlderOfTwoChecksIsOpen(t *testing.T
 	}
 }
 
-// The end of a child's retro after its close, the last open retro of a closed, lingering tree,
-// leaves the root's pod while any production check of the root is open, not only the newest
-// (suspendRootPod): here the root's check of an earlier merge is still open and a later merge's
-// check, the newest row, has closed. The child's own pod goes (stopIssueAfterRetro), and the root's
-// stays for its open check, whose close writes the suspension.
 func TestTheEndOfAChildsRetroKeepsTheRootsPodWhileTheOlderOfItsTwoChecksIsOpen(t *testing.T) {
 	t.Parallel()
 	const root, child = "LEGION-208", "LEGION-209"
@@ -98,10 +88,6 @@ func TestTheEndOfAChildsRetroKeepsTheRootsPodWhileTheOlderOfItsTwoChecksIsOpen(t
 	}
 }
 
-// A run that leaves the workflow with no merge closes as not run every check that an earlier run
-// of the issue left open (closeCheckOfARunThatLeft), not only the first: here a child holds both
-// checks of its earlier run's two merges, one run back, and its run leaves done with no pull
-// request merged.
 func TestARunThatLeftWithNoMergeClosesEachCheckOfItsEarlierRun(t *testing.T) {
 	t.Parallel()
 	rig, first, second := twoMergeChecks(t, phase.Done, "done")
@@ -127,9 +113,6 @@ func TestARunThatLeftWithNoMergeClosesEachCheckOfItsEarlierRun(t *testing.T) {
 	}
 }
 
-// The merge of a new run, as it stands the issue in verifying, closes as not run every check that
-// an earlier run of the issue left open (closeEarlierCheck), not only the first: here a child holds
-// both checks of its earlier run's two merges, one run back.
 func TestTheMergeOfANewRunClosesEachCheckOfItsEarlierRun(t *testing.T) {
 	t.Parallel()
 	rig, first, second := twoMergeChecks(t, phase.Done, "done")

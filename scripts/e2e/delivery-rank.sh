@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Prove Dispatch's delivery rank and the daemon's admission line on isolated PostgreSQL databases and JetStream.
-# See scripts/e2e/docs/delivery-rank.md for prerequisites, evidence and step selection.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -16,12 +14,6 @@ if [ "$#" -ne 0 ]; then
 fi
 export GOMAXPROCS=2
 export GOFLAGS="${GOFLAGS:+$GOFLAGS }-p=1"
-# The driver's 45m deadline includes the selected release builds and reconcile waits.
-# A cold Go cache adds compilation work.
-# The earlier Dispatch also builds its web app and command.
-# Stack-lending steps wait for the next five-minute reconcile period.
-# The two c-no-setting-window steps wait for a reconcile period that no process has served.
-# CI keeps a separate 60-minute job bound. See the README's delivery-rank.sh section.
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
 live_daemon_proof 'delivery rank' delivery-rank TestDeliveryRankLive "${DELIVERY_RANK_EVIDENCE_DIR:-}" 45m

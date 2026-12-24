@@ -18,10 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// Each layer the mount wraps a /api/v2 route in can refuse a request before the route's handler
-// runs. One route of each layer is sent
-// the request that layer refuses, and the code answered is held to that operation's list in the
-// document.
 func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)

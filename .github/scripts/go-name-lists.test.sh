@@ -1,4 +1,40 @@
 #!/usr/bin/env bash
+# Tests for go_name_lists.py over a scratch Go package and a stand-in Bazel that answers its one
+# query of every rule (//...) from a fixture graph, in streamed_jsonproto format. Public shell, service and timed-service
+# wrappers hold an inner Go test. Service wrappers also name a manual runner, directly or through
+# a manual service test. The check reads each inner under the public target's label.
+#
+# The fixture: daemon_test, the deadline wrapper of the race build, skips the tests its parts run;
+# daemon_group1_test (race) and daemon_plugin_pack_test (the plugin-pack part, whose label the
+# check names) run theirs by -test.run; daemon_norace_test, a plain go_test, runs the one test of
+# a `//go:build !race` file; daemon_smoke_test is a tagged wrapper (bazel/go/wrapper.sh --tagged),
+# which runs only its tag's tests. The cases: the fixture passes; rule 2 fails naming a test of
+# agentmodels_omp_test.go the plugin-pack wrapper's -test.run lacks; rule 4 fails naming a test
+# daemon_test's -test.skip takes that no part runs, and one that the only part running it also
+# skips, which passes while that part does not skip it; rule 1 fails naming a name a wrapper's
+# -test.run holds that no test file declares, under the wrapper's public label; a benchmark
+# part's -test.run ^$ passes while its -test.bench names benchmarks of the package, read up to a
+# sub-benchmark's /, and fails with no -test.bench, or with one naming a name no benchmark has (a
+# test's among them); rule 3 fails naming the !race file's test once its only plain part is a race
+# build, the tagged wrapper covering none of it; a wrapper whose args name its inner in no $(rootpath) fails by name; a
+# with_tools_test (daemon_tools_test) names its inner in its env and passes it every arg, so rule 1
+# reads its -test.run, and one whose env names no inner it holds fails by name; rule 1 fails naming
+# TestGhost, which a file writes at column 0 only in a block comment and in a raw string; a test
+# after a string that ends in an escaped backslash and a rune of an escaped quote is declared, so
+# the list that names it passes; a rig_binaries collector's test, a test outside //packages and
+# //tools and a rule whose class is no Go test class are no targets, and the rig's test is one
+# without its collector; a service test a collector holds takes the runner it names out with it,
+# and a runner it does not name stays a wrapper that fails by name; with --rules naming a file of
+# the graph, the check reads it and asks Bazel nothing; a failed query fails the check; rule 5
+# fails naming a test a race part runs that daemon_test's skip no longer takes, and one that two
+# race parts both run, passes once the second part runs another test, and reads a part of another
+# build (gc_goopts, gotags, x_defs, plain) or run shape (-test.count) as a run of its own, which
+# fails again without its gc_goopts; and a race build of the !race file's test runs nothing twice.
+# The telemetry cases also check that every container part reserves 1,500 MB on its public target,
+# that an absent or smaller reservation fails, and that an empty set of parts is not accepted.
+# go_build_tags.py lists the package's test files with the go on PATH, as it does in CI.
+#
+# Run from anywhere: .github/scripts/go-name-lists.test.sh
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -7,6 +43,7 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$script_dir/test-lib.sh"
 
 work=$(mktemp -d)
+# One removal, of this harness's own root by its exact path.
 trap 'rm -rf "$work"' EXIT
 
 root="$work/root"
@@ -26,8 +63,11 @@ printf '//go:build !race\n\npackage daemon\n\nimport "testing"\n\nfunc TestPlain
   > "$root/$dir/plain_norace_test.go"
 printf '//go:build smoke\n\npackage daemon\n\nimport "testing"\n\nfunc TestSmoke(t *testing.T) {}\n' \
   > "$root/$dir/smoke_test.go"
+# The package's one benchmark, which the benchmark parts' cases name.
 printf 'package daemon\n\nimport "testing"\n\nfunc BenchmarkKeystroke(b *testing.B) {}\n' > "$root/$dir/bench_test.go"
 
+# The stand-in Bazel: `query --output=streamed_jsonproto --query_file=<file>`, answered from
+# $STUB_QUERY; each query's text is logged; STUB_FAIL makes it fail with that ERROR: line.
 cat > "$work/bazel" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -46,6 +86,11 @@ cat "$STUB_QUERY"
 STUB
 chmod +x "$work/bazel"
 
+# rule <label> <rule class> <race> <tags> <data> [<arg>...]: one rule as bazel query
+# --output=streamed_jsonproto prints it; tags and data are comma-separated, and - is none (and,
+# for race, an attribute the rule does not have). RULE_ENV, where set, is its env's one entry,
+# KEY=VALUE; RULE_BINARIES, where set, its binaries, comma-separated; RULE_GOTAGS and
+# RULE_GC_GOOPTS its gotags and gc_goopts, comma-separated; RULE_X_DEFS its x_defs' one entry.
 rule() {
   python3 - "$@" <<'PY'
 import json
@@ -78,6 +123,9 @@ print(json.dumps({"type": "RULE", "rule": {"name": label, "ruleClass": kind, "at
 PY
 }
 
+# part <name> <race> <run> [<arg>...]: a deadline wrapper of the package and its inner, as
+# daemon_group1_test's are, that runs the tests <run> names and passes the inner the <arg>s; the
+# caller's RULE_GOTAGS, RULE_GC_GOOPTS and RULE_X_DEFS are its build.
 part() {
   local name=$1 race=$2 run=$3
   shift 3
@@ -85,6 +133,8 @@ part() {
   rule "$pkg:${name}_inner" go_test "$race" "ci-inner,manual" "$pkg:all_files" -test.run "$run" "$@"
 }
 
+# The lists of the fixture graph, each as the BUILD file writes it (anchored's $$), which a case
+# may change before it writes the graph.
 defaults() {
   skip='^(TestA|TestPackOne|TestPackTwo)$$'
   group1_run='^(TestA)$$'
@@ -100,6 +150,7 @@ defaults() {
   tagged_inner='$(rootpath :daemon_tagged_service_test_inner)'
 }
 
+# graph <file>: the fixture graph.
 graph() {
   {
     rule "$pkg:daemon_test" sh_test - "x86_64,deadline:1800" "$pkg:daemon_test_inner,//:bazel_pins" \
@@ -117,6 +168,8 @@ graph() {
     rule "$pkg:daemon_smoke_test" sh_test - - "$pkg:daemon_smoke_test_inner,//tools/bazelci/cmd/tagged-tests:tagged-tests" \
       --tagged '$(rootpath //tools/bazelci/cmd/tagged-tests)' smoke "$dir" '$(rootpath :daemon_smoke_test_inner)'
     rule "$pkg:daemon_smoke_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files"
+    # A with_tools_test with nothing between it and its inner (bazel/tools/defs.bzl): its env names
+    # the inner, and every one of its args goes to it.
     RULE_ENV="LEGION_WRAPPED_TEST=$tools_inner" rule "$pkg:daemon_tools_test" sh_test - - \
       "$pkg:daemon_tools_test_inner,//bazel/tools:go" -test.run "$tools_run"
     rule "$pkg:daemon_tools_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files" -test.run "$tools_run"
@@ -133,11 +186,15 @@ graph() {
       smoke "$dir" "$tagged_inner"
     rule "$pkg:daemon_tagged_service_test_run" sh_test - manual "$pkg:daemon_tagged_service_test_inner"
     rule "$pkg:daemon_tagged_service_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files"
+    # An sh_test that holds no inner test is no Go target.
     rule "$pkg:steps_test" sh_test - - "//bazel/sh:harness.sh" steps.test.sh
+    # A case's extra rules, as rule() prints them.
     printf '%s' "${extra:-}"
   } > "$1"
 }
 
+# run_check <name>: go_name_lists.py over the fixture graph the variables give, from the root;
+# sets status and out (its stdout and stderr).
 run_check() {
   graph "$work/$1.jsonl"
   status=0
@@ -192,6 +249,8 @@ check "the rig's test without its collector is a target, which fails naming it" 
 extra=
 
 echo "case: a service test a rig collector holds takes its runner out with it"
+# The shape of the rig guard's services fixture (packages/daemon/rig_binaries_test.bzl): the runner
+# holds the inner and names it in no argument and in no LEGION_WRAPPED_TEST.
 defaults
 rig_service() {
   RULE_BINARIES="$pkg:daemon_rig_service_test" rule "$pkg:daemon_rig" rig_binaries - - -
@@ -394,6 +453,8 @@ check "names the public target" \
   "$(contains "$out" "^$pkg:daemon_tagged_service_test: its service wrapper arguments do not name the inner Go test")"
 
 echo "case: rule 1 reads no test out of a block comment or a raw string"
+# ghost_test.go writes `func TestGhost(t *testing.T) {}` at column 0 in a block comment and in a
+# raw string, and declares no test.
 cat > "$root/$dir/ghost_test.go" <<'GO'
 package daemon
 
@@ -413,6 +474,8 @@ check "names TestGhost under the wrapper's public label" \
   "$(contains "$out" "^$pkg:daemon_group1_test: its -test.run names TestGhost, which no _test.go file of $dir")"
 
 echo "case: a string's escaped backslash and a rune's escaped quote end where Go ends them"
+# escape_test.go declares TestReal after a string that ends in an escaped backslash and a rune of
+# an escaped quote; a literal read past its end would take TestReal with it.
 cat > "$root/$dir/escape_test.go" <<'GO'
 package daemon
 
@@ -503,6 +566,8 @@ check "names no other pair" "$(is "$(grep -c . <<<"$out")" 1)"
 extra=
 
 echo "case: rule 5 holds a skip that hands one part its tests to every part of its build"
+# The race wrapper's skip takes daemon_group1_test's TestA, and a check-states part runs TestB,
+# which the skip does not take, so TestB runs in both.
 defaults
 extra="$(part daemon_check_states_test on '^(TestB)$$')"$'\n'
 run_check check_states_part
@@ -517,6 +582,8 @@ check "says nothing" "$(is "$out" "")"
 extra=
 
 echo "case: rule 5 reads the tests each build compiles"
+# TestRaceTwin is declared once in a race file and once in a !race file, so the race build has it
+# too; TestSmoke is in a smoke file, which an untagged build does not compile.
 printf '//go:build race\n\npackage daemon\n\nimport "testing"\n\nfunc TestRaceTwin(t *testing.T) {}\n' \
   > "$root/$dir/twin_race_test.go"
 printf '//go:build !race\n\npackage daemon\n\nimport "testing"\n\nfunc TestRaceTwin(t *testing.T) {}\n' \
@@ -576,9 +643,12 @@ printf 'package telemetry\n\nimport "testing"\n\nfunc TestOneRecord(t *testing.T
   > "$root/$telemetry_dir/telemetry_test.go"
 telemetry_part() {
   local name=$1 tags=$2 run=$3 inner_tags=${4:-ci-inner,manual}
-  RULE_ENV="TELEMETRY_STORE_IMAGE_HELPER=helper" rule "$telemetry_pkg:$name" sh_test - "$tags" \
-    "$telemetry_pkg:${name}_inner" 900 "\$(rootpath :${name}_inner)" -test.run "$run"
-  RULE_ENV="TELEMETRY_STORE_IMAGE_HELPER=helper" rule "$telemetry_pkg:${name}_inner" go_test auto "$inner_tags" \
+  RULE_SERVICE="$telemetry_pkg:${name}_service" rule "$telemetry_pkg:$name" timed_service_test - "$tags" \
+    "$telemetry_pkg:${name}_service,$telemetry_pkg:${name}_inner" 900 "\$(rootpath :${name}_service)" -test.run "$run"
+  RULE_TEST="$telemetry_pkg:${name}_run" rule "$telemetry_pkg:${name}_service" service_test - "manual,ci-service-inner" \
+    "$telemetry_pkg:${name}_inner" -test.run "$run"
+  rule "$telemetry_pkg:${name}_run" sh_test - "manual,ci-service-inner" "$telemetry_pkg:${name}_inner"
+  rule "$telemetry_pkg:${name}_inner" go_test auto "$inner_tags" \
     "$telemetry_pkg:all_files" -test.run "$run"
 }
 defaults
@@ -586,22 +656,22 @@ extra="$(rule "$telemetry_pkg:telemetry_test" go_test auto - "$telemetry_pkg:all
 run_check telemetry_no_parts
 check "an empty set of telemetry container parts exits 1" "$(is "$status" 1)"
 check "the error names the missing parts" "$(contains "$out" "$telemetry_pkg: no container parts were found")"
-extra="$(telemetry_part telemetry_containers_one_record_test 'requires-docker,resources:memory:1500' '^(TestOneRecord)$$')
-$(telemetry_part telemetry_containers_1_test 'requires-docker' '^(TestAnother)$$' 'ci-inner,manual,resources:memory:1500')"$'\n'
+extra="$(telemetry_part telemetry_containers_one_record_test 'block-network,resources:memory:1500' '^(TestOneRecord)$$')
+$(telemetry_part telemetry_containers_1_test 'block-network' '^(TestAnother)$$' 'ci-inner,manual,resources:memory:1500')"$'\n'
 run_check telemetry_missing_memory
 check "a reservation on the inner, but not the public part, exits 1" "$(is "$status" 1)"
 check "the error names the unreserved public part" \
   "$(contains "$out" "$telemetry_pkg:telemetry_containers_1_test: its public target lacks resources:memory:1500")"
 check "the reserved part is not named" "$(is "$(grep -c . <<<"$out")" 1)"
-extra="$(telemetry_part telemetry_containers_one_record_test 'requires-docker,resources:memory:1500' '^(TestOneRecord)$$')
-$(telemetry_part telemetry_containers_1_test 'requires-docker,resources:memory:1499' '^(TestAnother)$$')"$'\n'
+extra="$(telemetry_part telemetry_containers_one_record_test 'block-network,resources:memory:1500' '^(TestOneRecord)$$')
+$(telemetry_part telemetry_containers_1_test 'block-network,resources:memory:1499' '^(TestAnother)$$')"$'\n'
 run_check telemetry_small_memory
 check "a smaller reservation exits 1" "$(is "$status" 1)"
 check "the error names the part with the smaller reservation" \
   "$(contains "$out" "$telemetry_pkg:telemetry_containers_1_test: its public target lacks resources:memory:1500")"
-extra="$(telemetry_part telemetry_containers_one_record_test 'requires-docker,resources:memory:1500' '^(TestOneRecord)$$')
-$(telemetry_part telemetry_containers_1_test 'requires-docker,resources:memory:1500' '^(TestAnother)$$')
-$(telemetry_part telemetry_containers_no_loss_test 'requires-docker,resources:memory:3000' '^(TestNoLoss)$$')
+extra="$(telemetry_part telemetry_containers_one_record_test 'block-network,resources:memory:1500' '^(TestOneRecord)$$')
+$(telemetry_part telemetry_containers_1_test 'block-network,resources:memory:1500' '^(TestAnother)$$')
+$(telemetry_part telemetry_containers_no_loss_test 'block-network,resources:memory:3000' '^(TestNoLoss)$$')
 $(rule "$telemetry_pkg:telemetry_test" go_test auto - "$telemetry_pkg:all_files")"$'\n'
 run_check telemetry_reserved
 check "the control: every part reserves 1,500 MB or more, a two-replica part's more, and the ordinary test needs no reservation" "$(is "$status" 0)"

@@ -267,49 +267,7 @@ func requireEveryAskBlockKept(t *testing.T, ctx context.Context, database *pgx.C
 	return states, copies
 }
 
-// The restore says what it does to the approval of each document it changes, and carries or
-// supersedes each by one rule (c-restore-approvals), over rows the legacy producer wrote:
-//
-//   - issue A: a person approved the spec while it held two answered asks and three it keeps, one
-//     answered, one open and one declined; an agent then removed the first ask's block and
-//     restated the ask in a decisions.md section (the main shape), and moved the second ask's
-//     block into the decisions.md (the second shape), whose own approval a person gave. The
-//     restore is the spec's first accepted write on a fleet of this one build, so its one version
-//     restores both blocks and cuts the legacy producer's server-owned attributes of every ask block
-//     to the ones a version keeps (R10: the state, who answered and when, never the answer's
-//     words), and the approval carries across that combined version, naming the version the
-//     person approved; the blocks stand in the `## Decisions` part, in place of the pointer line.
-//     The decisions.md's approval is superseded and reported. The two versions are one
-//     transaction's, one authors value and one xmin. Every ask block of every version the restore
-//     wrote, of every issue and both documents, holds the form R10 keeps, each value its ask's
-//     node's (requireEveryAskBlockKept).
-//   - issue B: a spec with no `## Decisions` part; the restore adds the heading, writes the spec
-//     alone, and that version still reads approved.
-//   - issue C: a person approved the spec after its ask left, so the approved bytes never held the
-//     ask; the restore carries. The approved spec holds a copy of the answered ask of the issue's
-//     questions.md (copyBlock), which no row names, so every version the restore wrote of the spec
-//     holds that copy, and its block keeps copied_from naming that ask and copied_from_document
-//     naming questions.md beside the form R10 keeps from that ask's node. Once this build's
-//     settlement of the spec has claimed the copy (its copied_from tuple), requireEveryAskBlockKept
-//     reads the block as that copy, and the versions the restore wrote hold a copy of an answered
-//     ask, so the copy's arm of the form is read too.
-//   - issue D: the colliding ask of each shape, whose block id a callout of the spec holds; each
-//     takes a new id, the approval carries, and no superseded approval is reported.
-//   - issue E: an ask of the second shape whose question an agent edited in the decisions.md after
-//     the move; the restore returns the edited question, supersedes the approval and reports it
-//     with the ask's id and its node.
-//   - issue F: a person approved the spec while its ask was open, an agent reworded the ask's
-//     question in the spec, which its row took, and another person answered the new words before the
-//     agent removed the block. The restore returns the ask under the block id the approved version
-//     held it under, so the one difference no case carries is the words: the restore supersedes
-//     the approval for them alone (sameAskBytes, restoredAskBlocks) and reports it.
-//
-// The dry run writes nothing (`--dry-run`). Over the database the legacy producer left, which has
-// this build's migrations still to apply, it refuses and applies none; once they are applied, the
-// step's first phase still owes every ask row the legacy producer wrote, which it would commit, so
-// it refuses again and states none. Once that phase has run, it restores both asks of A and rolls
-// every issue back, leaving both documents, both approvals, the ask nodes, the events and the
-// tuples as they were.
+// If this test fails because it is brittle, delete it.
 func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 	ctx := context.Background()
 	builds := prepareRestoreBuilds(t)

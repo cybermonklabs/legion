@@ -12,11 +12,6 @@ import {
   zoomBreadcrumb,
 } from "./tree-fold";
 
-/**
- * The fold, over a tree built by hand: the page opens folded to the frontier and not to a fixed
- * depth, and a question's path costs no other branch a row.
- */
-
 function node(
   id: string,
   type: NodeType,
@@ -41,7 +36,6 @@ function node(
   };
 }
 
-/** The ids of every row drawn, in reading order; a branch's own row reads as `more:<id>`. */
 function idsOf(rows: readonly DrawnRow[]): string[] {
   return rows.map((row) => (row.kind === "deeper" ? `more:${row.of.id}` : row.node.id));
 }
@@ -50,8 +44,6 @@ function rowOf(rows: readonly DrawnRow[], id: string): DrawnRow | undefined {
   return rows.find((row) => row.kind === "node" && row.node.id === id);
 }
 
-/** An issue whose open question sits `depth` levels below it, inside a chain of documents, with
- *  one other document of three blocks beside it. */
 function issueWithQuestionAt(depth: number): TreeNode {
   let deepest = node("question", "ask", [], { question: true, state: "open" });
   for (let level = depth - 1; level > 0; level -= 1) {
@@ -97,12 +89,10 @@ test("a question's rows are not counted against the fold", () => {
   const after = idsOf(treeRows(answered));
   expect(before).toContain("question");
   expect(after).not.toContain("question");
-  // Nothing outside the question's own path moved: the other branch is folded either way.
   expect(after.filter((id) => !before.includes(id))).toEqual([]);
   expect(after.length).toBeLessThan(before.length);
 });
 
-/** A requirement with one check that passed and nothing else: a branch holding nothing open. */
 function proved(id: string): TreeNode {
   return node(id, "requirement", [node(`${id}-check`, "check", [], { state: "passed" })], {
     counts: { checks: 1, planTasks: 0 },
@@ -128,8 +118,6 @@ test("the path to an open question arrives unfolded and nothing beside it does",
   const above = rowOf(rows, "spec");
   expect(above?.kind === "node" ? above.expanded : undefined).toBe(true);
 });
-
-// One row per kind the frontier holds (`unanswered`), each read against the same kind settled.
 
 test("an open question is open and an answered one is not", () => {
   const rows = treeRows(
@@ -171,8 +159,6 @@ test("a check that has not passed is open and a passed one is not", () => {
   ]);
 });
 
-// A decision sits under the question it settles (`tree-drafts.ts`'s `addDecisions`); wherever it
-// is drawn, what opens the path to it is its waiting for the reader's review.
 test("a decision waiting for the reader's review is open and a settled one is not", () => {
   const rows = treeRows(
     node("CORE-1", "issue", [
@@ -192,10 +178,6 @@ test("a decision waiting for the reader's review is open and a settled one is no
   expect(settled?.kind === "node" ? settled.folded : undefined).toBe(1);
 });
 
-// Dispatch records no completion for a plan task, so a task nobody can mark done is no
-// evidence that anything is open: the frontier passes it by and the branch it sits in folds
-// like any other (`unanswered`). What the work leaves open the issue can show - the check that
-// has not passed, the requirement nothing proves - and that carries the path to it.
 test("a plan task is not open, and the check beside it is what opens their branch", () => {
   const settled = treeRows(
     node("CORE-1", "issue", [
@@ -241,8 +223,6 @@ test("a requirement no check serves is open, and one outside the coverage read i
   expect(outside?.kind === "node" ? outside.folded : undefined).toBe(1);
 });
 
-/** A chain of documents `length` long under the issue, each holding the next, the last holding
- *  one note: a branch as deep as a reader can open, with nothing on it open. */
 function chain(length: number): TreeNode {
   let deepest = node(`doc-${length}`, "document", [node("note", "callout")]);
   for (let at = length - 1; at > 0; at -= 1) {
@@ -251,7 +231,6 @@ function chain(length: number): TreeNode {
   return node("CORE-1", "issue", [deepest]);
 }
 
-/** Every branch of `chain(length)` opened by the reader, and none opened in place. */
 function openedChain(length: number) {
   return {
     branches: new Set(Array.from({ length }, (_, at) => `doc-${at + 1}`)),
@@ -260,38 +239,25 @@ function openedChain(length: number) {
   };
 }
 
-// R16: from 1024 px up the outline draws three levels below the node it is rooted at, and a
-// branch the reader opens deeper than that is one row saying how many nodes it holds, which
-// opens them in place.
 test("a branch the reader opens below the drawn levels is one row saying how many it holds", () => {
   const root = chain(4);
   const opened = treeRows(root, openedChain(4));
-  // doc-1, doc-2 and doc-3 sit one, two and three levels below the issue, and are drawn; doc-3's
-  // own nodes would sit a fourth level down, so its branch is one row of its own.
   expect(idsOf(opened)).toEqual(["CORE-1", "doc-1", "doc-2", "doc-3", "more:doc-3"]);
   const more = opened.at(-1);
   expect(more?.kind === "deeper" ? more.held : 0).toBe(2);
   expect(more?.kind === "deeper" ? more.level : 0).toBe(DRAWN_LEVELS + 2);
-  // The row above it says how many nodes it holds that no row of their own draws, as a row
-  // whose own fold is closed does: a reader of the tree pattern - c-keyboard's among them -
-  // takes a row carrying `aria-expanded` to hold children, and these are drawn as one line.
   const branch = rowOf(opened, "doc-3");
   expect(branch?.kind === "node" ? branch.folded : undefined).toBe(2);
   expect(branch?.kind === "node" ? branch.expanded : undefined).toBe(true);
-  // Opened in place, the branch is drawn where it stands.
   const inPlace = treeRows(root, { ...openedChain(4), deeper: new Set(["doc-3"]) });
   expect(idsOf(inPlace)).toContain("doc-4");
 });
 
-// R16: below 1024 px the outline draws one level below the node it is rooted at, so a branch the
-// reader opens there is one row with its count straight away.
 test("below 1024 px one level is drawn below the node the outline is on", () => {
   const opened = treeRows(chain(2), openedChain(2), [], NARROW_LEVELS);
   expect(idsOf(opened)).toEqual(["CORE-1", "doc-1", "more:doc-1"]);
 });
 
-// R1: the reader's own hand outranks the frontier both ways. This is the open; the fold is the
-// row below.
 test("a branch the reader opens stays open though nothing in it is open", () => {
   const root = node("CORE-1", "issue", [proved("spec#b-r1")]);
   expect(idsOf(treeRows(root))).toEqual(["CORE-1", "spec#b-r1"]);
@@ -315,7 +281,6 @@ test("a replaced decision folds to one line with a count, and is not deleted", (
   const replaced = rowOf(rows, "spec#b-d1");
   expect(replaced?.kind === "node" ? replaced.folded : undefined).toBe(1);
   expect(idsOf(rows)).not.toContain("question");
-  // The reader opens it by hand and it is all there.
   const opened = treeRows(root, {
     branches: new Set(["spec#b-d1"]),
     closed: new Set(),
@@ -324,9 +289,6 @@ test("a replaced decision folds to one line with a count, and is not deleted", (
   expect(idsOf(opened)).toContain("question");
 });
 
-// R1: the twisty says Fold and ArrowLeft folds, so every branch with children folds, including
-// the branches the frontier unfolds: the path to a check that has not passed and the path to an
-// open question. A branch the reader cannot close is a branch they cannot read past.
 test("a branch the reader folds shut stays shut, whatever drew it open", () => {
   const root = node("CORE-1", "issue", [
     node("spec#b-r1", "requirement", [
@@ -334,8 +296,6 @@ test("a branch the reader folds shut stays shut, whatever drew it open", () => {
     ]),
     node("doc-1", "document", [node("question", "ask", [], { question: true, state: "open" })]),
   ]);
-  // Nothing folded by hand: the requirement is open, because its check has no result and so has
-  // not passed, and so is the path down to the open question.
   expect(idsOf(treeRows(root))).toEqual([
     "CORE-1",
     "spec#b-r1",
@@ -352,7 +312,6 @@ test("a branch the reader folds shut stays shut, whatever drew it open", () => {
   const requirement = rowOf(folded, "spec#b-r1");
   expect(requirement?.kind === "node" ? requirement.expanded : undefined).toBe(false);
   expect(requirement?.kind === "node" ? requirement.folded : undefined).toBe(1);
-  // Opened again by the same control, both branches are back.
   const reopened = treeRows(root, {
     branches: new Set(["spec#b-r1", "doc-1"]),
     closed: new Set(),
@@ -366,20 +325,14 @@ test("the frontier holds every node above an open question and no question itsel
   expect([...frontier(issueWithQuestionAt(2))].sort()).toEqual(["CORE-1", "doc-1"]);
 });
 
-// R16: below 1024 px the outline draws one level below the node it is on, except a path the
-// frontier holds open, which is drawn whatever its depth.
 test("below 1024 px the frontier's paths are drawn whatever their depth", () => {
   const root = issueWithQuestionAt(3);
-  // Nothing chosen is the issue itself, so every branch of it is one row away; the path down
-  // to the open question is unfolded under it, a level a node.
   const rows = treeRows(root, NOTHING_OPENED, [], NARROW_LEVELS);
   expect(idsOf(rows)).toEqual(["CORE-1", "doc-1", "doc-2", "question", "other"]);
   expect(zoomBreadcrumb(root, undefined)).toEqual([]);
   expect(rowOf(rows, "question")?.level).toBe(4);
   const other = rowOf(rows, "other");
   expect(other?.kind === "node" ? other.folded : undefined).toBe(3);
-  // Zoomed into a node, the outline is that node and what it holds, under a breadcrumb that
-  // walks back to the issue.
   const doc = rowOf(rows, "doc-1");
   const inside = treeRows(
     doc?.kind === "node" ? doc.node : root,

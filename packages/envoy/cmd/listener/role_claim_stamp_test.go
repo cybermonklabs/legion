@@ -81,15 +81,6 @@ func (r *claimStampRig) lookupStatus(t *testing.T, role string) int {
 	return recorder.Code
 }
 
-// A process that held a role under a session id goes away without deregistering, as an Oh My Pi
-// plugin reload leaves it, and another process of the same session claims the role as soon as the
-// lookup reads the holder lapsed. Its claim is granted: the claim's renewal is the registration
-// time the lookup lapsed, whichever write came later in the request that made them. Each case
-// stalls one request between its registration's write and its claim's stamp - the claim route's
-// own refresh and claim, and a heartbeat's entry write and renewal - for 1.5 s, the gap a loaded
-// listener opened in the smoke, and checks that the stall fell there and that the claim's renewal
-// is that request's registration time: in the heartbeat's case, 3 s after the claim, so a heartbeat
-// that renewed nothing leaves the claim's own earlier time and fails the case.
 func TestAHolderTheLookupReadsLapsedIsNoLongerRenewedForASameSessionClaim(t *testing.T) {
 	t.Parallel()
 	const (

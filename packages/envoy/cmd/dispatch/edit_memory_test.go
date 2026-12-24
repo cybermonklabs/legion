@@ -8,22 +8,7 @@ import (
 	"testing"
 )
 
-// A one-word edit of the heaviest documents the element limit admits, and the settlement after it,
-// hold at most the bound above the idle memory of a server that has not loaded the document, on a
-// real Dispatch process (LEGION-504). Each parallel row edits its own clone of a stored copy
-// once, on a fresh server.
-//
-// The row failed at random in CI for two reasons, both of them repaired (INFRA-985). A measured
-// server could start while a document was owed a block index or a settlement, so the block-index
-// pass - which reads another, far heavier document - ran inside the measured window and the peak
-// was that pass's memory and not the edit's; the harness now leaves nothing owed when it starts a
-// server and fails where a pass logs inside a window (memoryHarness.drainBeforeStart,
-// memoryServer.peakAboveIdle). And the server ran at Go's default GOGC=100, where the collector
-// lets the heap grow to twice the live set before it collects, so the peak carried an unbounded
-// amount of garbage and varied from run to run; every measured server now runs at GOGC=25. With
-// the window holding only the edit and the collector's margin bounded, one run per document says
-// what the edit holds, and the least of three runs this test used to hold to the bound is no
-// longer needed.
+// If this test fails because it is brittle, delete it.
 func TestAColdEditOfTheHeaviestDocumentsStaysWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
 	for _, shape := range heaviestAdmittedShapes(t) {

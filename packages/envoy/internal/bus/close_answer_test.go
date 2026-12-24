@@ -21,19 +21,6 @@ func waitForNatsStatus(t *testing.T, conn *nats.Conn, what string, want func(nat
 
 var natsgoClosedAnswer = nats.ErrConnectionClosed
 
-// A request that a forced reconnect cut off is lost however late its answer is read. The keeper of
-// a service's token reconnects with ForceReconnect to present a new token (natscred), which answers
-// every pending request nats.ErrConnectionClosed and reconnects in place; a request whose answer is
-// read only once the connection is connected again, and before the end of its life reached it,
-// reads the connection connected. Its life began at nats.go's reconnect count then (requestLife),
-// the forced reconnect counted one more before it reported the connection connected, and
-// closedUnder reads the count, so the answer is ErrRequestLostWithConnection.
-//
-// The order is made certain: the gate holds the life's end (withLifeEndGate) until the row has read
-// the answer, and the row reads it only once nats.go reads the connection connected again.
-//
-// The control is this row with closedUnder not comparing the reconnect count: the answer is
-// nats.go's "connection closed".
 func TestARequestAForcedReconnectCutOffIsLostOnceTheConnectionIsBack(t *testing.T) {
 	t.Parallel()
 	gate := newLifeEndHold()

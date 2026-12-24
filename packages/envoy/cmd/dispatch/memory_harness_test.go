@@ -165,9 +165,9 @@ func (h *memoryHarness) start(t *testing.T) *memoryServer {
 	return server
 }
 
-func (h *memoryHarness) startWriter(t *testing.T) *memoryServer {
+func (h *memoryHarness) startWriter(t *testing.T, env ...string) *memoryServer {
 	t.Helper()
-	server := h.launch(t, "GOGC=100")
+	server := h.launch(t, append([]string{"GOGC=100"}, env...)...)
 	server.writer = true
 	if err := server.awaitReady(t); err != nil {
 		t.Fatal(err)
@@ -617,10 +617,7 @@ func (p *memoryServer) tryCollect() (collection, int, error) {
 	if err := p.command.Process.Signal(syscall.SIGUSR1); err != nil {
 		return collection{}, 0, fmt.Errorf("ask the server for a collection: %w\n%s", err, p.outputTail())
 	}
-	var (
-		reported collection
-		end      int
-	)
+	var reported collection
 	err := waitForMemory(p.waitCtx, p.testName, "the server to report the collection it was asked for (is "+memoryTestCollectEnv+"=1 set?)", func() (string, bool, error) {
 		logged := p.outputFrom(offset)
 		if at := collectedLine.FindStringSubmatchIndex(logged); at != nil {
@@ -632,7 +629,7 @@ func (p *memoryServer) tryCollect() (collection, int, error) {
 			if err != nil {
 				return "", false, fmt.Errorf("read the collection's live heap %q: %w", logged[at[4]:at[5]], err)
 			}
-			reported, end = collection{number: number, live: live}, offset+at[1]
+			reported = collection{number: number, live: live}
 			return "", true, nil
 		}
 		select {
@@ -642,7 +639,7 @@ func (p *memoryServer) tryCollect() (collection, int, error) {
 		}
 		return "what the server wrote since the ask: " + tailOf(logged), false, nil
 	})
-	return reported, end, err
+	return reported, offset, err
 }
 
 func (p *memoryServer) tryResident(field string) (int64, error) {

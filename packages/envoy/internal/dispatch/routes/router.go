@@ -28,15 +28,16 @@ import (
 	"golang.org/x/sync/singleflight"
 	"golang.org/x/time/rate"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -47,12 +48,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
 // AppContext holds shared dependencies for the HTTP handlers. All fields are
@@ -69,6 +72,7 @@ type AppContext struct {
 	SignIn                         *oidc.CodeFlow
 	SignInRule                     identity.SignInRule
 	GitHubLink                     GitHubLink
+	gitHubFacts                    githubapi.Facts
 	principals                     auth.PrincipalStore
 	InsecureCookie                 bool
 	apiDeps                        api.Deps
@@ -107,12 +111,15 @@ type AppContextOptions struct {
 	CIStamps                     api.CIStamps
 	Admins                       []string
 	AccessAccounts               []api.ServiceSubject
+	PrivacyStores                api.PrivacyStores
 	NewIssueLabel                string
 	NewIssueSession              string
 	SpecForm                     *api.SpecForm
 	ServerURL                    string
 	ServedOrigins                []string
 	FormerOrigins                []string
+	PushPublicKey                string
+	PushEndpointOrigins          []string
 	InsecureCookie               bool
 	EnvoyURL                     string
 	EnvoyToken                   string
@@ -126,9 +133,11 @@ type AppContextOptions struct {
 	RewriteDefine                *api.RewriteDefine
 	TestModels                   map[string]reviewer.Model
 	Events                       *events.Broker
+	Notices                      *pglisten.Hub
 	ResolveWriteDestinations     api.WriteDestinationResolver
 	App                          *auth.AppConfig
 	GitHubAPIBase                string
+	ResultsGitHubTokenSource     githubapp.RepositoryTokenSource
 	OIDC                         api.ServiceTokenVerifier
 	GitHubRate                   *githubrate.Counter
 	BrokerTokens                 *ciphertoken.Verifier
@@ -141,26 +150,34 @@ type AppContextOptions struct {
 	AgentSecretsURL              string
 	AgentSecretsTokenFile        string
 	IssueCreateScope             bool
+	OutageIssueProjects          []string
 	ProjectRepositoryReaders     []api.ServiceSubject
+	SessionMoveConsumers         []api.ServiceSubject
 	ExclusionRosterReaders       map[string]string
 	SearchHedgeAfter             time.Duration
 	SearchItemsWorkerRuns        bool
 	Files                        files.Store
+	PodView                      api.PodReader
 	LargeFileStorage             string
 	TestHooksEnabled             bool
+	BeforeDeliveryCommit         func(ctx context.Context, postKind, postID string) error
 	RouteRosterTTL               time.Duration
 	CredentialCheck              time.Duration
 	ListenerTakeoverWindow       time.Duration
 	DefineBound                  time.Duration
 	GoingFrozenSearch            *api.GoingFrozenSearch
 	GoingRunEvents               *api.GoingRunEventSignal
+	Decider                      *api.Decider
 	HorizonStallAfter            time.Duration
 	HorizonWarnEvery             time.Duration
 	ListenerRosterUncached       bool
-	OutboxPublishes              bool
+	StagedCI                     bool
 	CIRecords                    api.CIRecords
+	SafeDeleteHooks              *safedeletehooks.Switches
 	CheckStatesCurrentHeadExpiry bool
+	DispatchChecks               cievents.DispatchChecks
 	Metrics                      *metrics.Registry
+	Shares                       *accesslog.Shares
 	AnswersLatency               *sessionanswers.Latency
 	DevSignIn                    bool
 	APIV1End                     time.Time
@@ -168,6 +185,10 @@ type AppContextOptions struct {
 	Telemetry                    *telemetry.Reader
 	TrustedProxyRanges           []netip.Prefix
 	ConversationFrameOrigins     []string
+	// GitHubFacts is what the GitHub proxy answers from instead of GitHub: the pull requests and
+	// CI that Dispatch stores from GitHub's events (githubfacts.Store). Nil reads GitHub for every
+	// answer.
+	GitHubFacts githubapi.Facts
 }
 
 // BuildAppContext bundles the shared HTTP-handler state.
@@ -214,76 +235,88 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		githubOAuth = githuboauth.New(link.ClientID, link.ClientSecret, link.WebOrigin, opts.GitHubAPIBase)
 	}
 	apiDeps, err := api.NewDeps(api.DepsInput{
-		Store:                    opts.Store,
-		Identity:                 opts.Identity,
-		IdentityCache:            opts.IdentityCache,
-		AgentTokens:              opts.AgentTokens,
-		CIStamps:                 opts.CIStamps,
-		Admins:                   opts.Admins,
-		AccessAccounts:           opts.AccessAccounts,
-		NewIssueLabel:            opts.NewIssueLabel,
-		NewIssueSession:          opts.NewIssueSession,
-		SpecForm:                 opts.SpecForm,
-		ServerURL:                opts.ServerURL,
-		ServedOrigins:            opts.ServedOrigins,
-		FormerOrigins:            opts.FormerOrigins,
-		WhoamiOrigins:            hosts.origins,
-		EnvoyURL:                 opts.EnvoyURL,
-		EnvoyToken:               opts.EnvoyToken,
-		EnvoyAccountTokenFile:    opts.EnvoyAccountTokenFile,
-		EnvoyGoogleAudience:      opts.EnvoyGoogleAudience,
-		EnvoyCallDeadline:        opts.EnvoyCallDeadline,
-		Docs:                     opts.Docs,
-		Embedder:                 opts.Embedder,
-		Answerer:                 opts.Answerer,
-		AnswerModel:              opts.AnswerModel,
-		RewriteDefine:            opts.RewriteDefine,
-		TestModels:               opts.TestModels,
-		Events:                   opts.Events,
-		ResolveWriteDestinations: opts.ResolveWriteDestinations,
-		MergeWindowRepos:         opts.MergeWindowRepos,
-		MergeWindowQueueCaps:     opts.MergeWindowQueueCaps,
-		ConflictWorker:           opts.ConflictWorker,
-		App:                      opts.App,
-		GitHubAPIBase:            opts.GitHubAPIBase,
-		GitHubTokenKeys:          opts.SigningKey,
-		GitHubOAuth:              githubOAuth,
-		GitHubRate:               opts.GitHubRate,
-		OIDC:                     opts.OIDC,
-		BrokerTokens:             opts.BrokerTokens,
-		AgentStream:              opts.AgentStream,
-		AgentPublisher:           opts.AgentPublisher,
-		AgentSecretsURL:          opts.AgentSecretsURL,
-		AgentSecretsTokenFile:    opts.AgentSecretsTokenFile,
-		IssueCreateScope:         opts.IssueCreateScope,
-		ProjectRepositoryReaders: opts.ProjectRepositoryReaders,
-		ExclusionRosterReaders:   opts.ExclusionRosterReaders,
-		SearchHedgeAfter:         opts.SearchHedgeAfter,
-		SearchItemsWorkerRuns:    opts.SearchItemsWorkerRuns,
-		Files:                    opts.Files,
-		LargeFileStorage:         opts.LargeFileStorage,
-		TestHooksEnabled:         opts.TestHooksEnabled,
-		RouteRosterTTL:           opts.RouteRosterTTL,
-		CredentialCheck:          opts.CredentialCheck,
-		ListenerTakeoverWindow:   opts.ListenerTakeoverWindow,
-		DefineBound:              opts.DefineBound,
-		GoingFrozenSearch:        opts.GoingFrozenSearch,
-		GoingRunEvents:           opts.GoingRunEvents,
-		HorizonStallAfter:        opts.HorizonStallAfter,
-		HorizonWarnEvery:         opts.HorizonWarnEvery,
-		ListenerRosterUncached:   opts.ListenerRosterUncached,
-		OutboxPublishes:          opts.OutboxPublishes,
-		CIRecords:                opts.CIRecords,
-		Metrics:                  opts.Metrics,
-		AnswersLatency:           opts.AnswersLatency,
-		DashboardEntry:           opts.DashboardEntry,
-		BuildCommit:              opts.BuildCommit,
-		QuestionMapETagKeys:      opts.SigningKey.Derive(api.QuestionMapETagKeyInfo),
-		DashboardAssets:          dashboardAssets,
-		ParentStatusRule:         opts.ParentStatusRule,
-		Telemetry:                opts.Telemetry,
-
+		Store:                        opts.Store,
+		Identity:                     opts.Identity,
+		IdentityCache:                opts.IdentityCache,
+		AgentTokens:                  opts.AgentTokens,
+		CIStamps:                     opts.CIStamps,
+		Admins:                       opts.Admins,
+		AccessAccounts:               opts.AccessAccounts,
+		PrivacyStores:                opts.PrivacyStores,
+		NewIssueLabel:                opts.NewIssueLabel,
+		NewIssueSession:              opts.NewIssueSession,
+		SpecForm:                     opts.SpecForm,
+		ServerURL:                    opts.ServerURL,
+		ServedOrigins:                opts.ServedOrigins,
+		FormerOrigins:                opts.FormerOrigins,
+		WhoamiOrigins:                hosts.origins,
+		PushPublicKey:                opts.PushPublicKey,
+		PushEndpointOrigins:          opts.PushEndpointOrigins,
+		EnvoyURL:                     opts.EnvoyURL,
+		EnvoyToken:                   opts.EnvoyToken,
+		EnvoyAccountTokenFile:        opts.EnvoyAccountTokenFile,
+		EnvoyGoogleAudience:          opts.EnvoyGoogleAudience,
+		EnvoyCallDeadline:            opts.EnvoyCallDeadline,
+		Docs:                         opts.Docs,
+		Embedder:                     opts.Embedder,
+		Answerer:                     opts.Answerer,
+		AnswerModel:                  opts.AnswerModel,
+		Decider:                      opts.Decider,
+		RewriteDefine:                opts.RewriteDefine,
+		TestModels:                   opts.TestModels,
+		Events:                       opts.Events,
+		Notices:                      opts.Notices,
+		ResolveWriteDestinations:     opts.ResolveWriteDestinations,
+		MergeWindowRepos:             opts.MergeWindowRepos,
+		MergeWindowQueueCaps:         opts.MergeWindowQueueCaps,
+		ConflictWorker:               opts.ConflictWorker,
+		App:                          opts.App,
+		GitHubAPIBase:                opts.GitHubAPIBase,
+		ResultsGitHubTokenSource:     opts.ResultsGitHubTokenSource,
+		GitHubTokenKeys:              opts.SigningKey,
+		GitHubOAuth:                  githubOAuth,
+		GitHubRate:                   opts.GitHubRate,
+		OIDC:                         opts.OIDC,
+		BrokerTokens:                 opts.BrokerTokens,
+		AgentStream:                  opts.AgentStream,
+		AgentPublisher:               opts.AgentPublisher,
+		AgentSecretsURL:              opts.AgentSecretsURL,
+		AgentSecretsTokenFile:        opts.AgentSecretsTokenFile,
+		IssueCreateScope:             opts.IssueCreateScope,
+		OutageIssueProjects:          opts.OutageIssueProjects,
+		ProjectRepositoryReaders:     opts.ProjectRepositoryReaders,
+		SessionMoveConsumers:         opts.SessionMoveConsumers,
+		ExclusionRosterReaders:       opts.ExclusionRosterReaders,
+		SearchHedgeAfter:             opts.SearchHedgeAfter,
+		SearchItemsWorkerRuns:        opts.SearchItemsWorkerRuns,
+		Files:                        opts.Files,
+		PodView:                      opts.PodView,
+		LargeFileStorage:             opts.LargeFileStorage,
+		TestHooksEnabled:             opts.TestHooksEnabled,
+		BeforeDeliveryCommit:         opts.BeforeDeliveryCommit,
+		RouteRosterTTL:               opts.RouteRosterTTL,
+		CredentialCheck:              opts.CredentialCheck,
+		ListenerTakeoverWindow:       opts.ListenerTakeoverWindow,
+		DefineBound:                  opts.DefineBound,
+		GoingFrozenSearch:            opts.GoingFrozenSearch,
+		GoingRunEvents:               opts.GoingRunEvents,
+		HorizonStallAfter:            opts.HorizonStallAfter,
+		HorizonWarnEvery:             opts.HorizonWarnEvery,
+		ListenerRosterUncached:       opts.ListenerRosterUncached,
+		StagedCI:                     opts.StagedCI,
+		CIRecords:                    opts.CIRecords,
+		SafeDeleteHooks:              opts.SafeDeleteHooks,
 		CheckStatesCurrentHeadExpiry: opts.CheckStatesCurrentHeadExpiry,
+		DispatchChecks:               opts.DispatchChecks,
+		Metrics:                      opts.Metrics,
+		Shares:                       opts.Shares,
+		AnswersLatency:               opts.AnswersLatency,
+		DashboardEntry:               opts.DashboardEntry,
+		BuildCommit:                  opts.BuildCommit,
+		QuestionMapETagKeys:          opts.SigningKey.Derive(api.QuestionMapETagKeyInfo),
+		DashboardAssets:              dashboardAssets,
+		ParentStatusRule:             opts.ParentStatusRule,
+		Telemetry:                    opts.Telemetry,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("BuildAppContext: %w", err)
@@ -318,6 +351,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		SignIn:            opts.SignIn,
 		SignInRule:        opts.SignInRule,
 		GitHubLink:        opts.GitHubLink,
+		gitHubFacts:       opts.GitHubFacts,
 		principals:        principals,
 		InsecureCookie:    opts.InsecureCookie,
 		devSignInHost:     devSignInHost,
@@ -387,6 +421,7 @@ type router struct {
 	assets        *assetCache
 	eventHead     func(context.Context) (int64, error)
 	pagePolicies  pagePolicies
+	pageLogin     func(http.ResponseWriter, *http.Request, []string) (login string, signIn, ok bool)
 	cspReportRate *rate.Limiter
 	apiV1Ending   apiV1Ending
 }
@@ -414,7 +449,7 @@ func (r *router) now() time.Time {
 // request left running past its answer has settled, and the delivery hub, every live socket and
 // their subscriptions, and the event stream relay have ended after the process lifetime is
 // cancelled. ArmExit sets the deadline for agent-stream subscription joins and queued-message
-// publishes before draining HTTP. ResumeDeliveries is the delivery sweep's pass
+// publishes before draining HTTP. SettleDeliveries is the delivery sweep's pass
 // the maintenance loop runs (api.RunMaintenanceSweep). The caller's address is resolved outside
 // everything else (resolveClientAddress), so no check reads a request before it.
 func New(ctx *AppContext) (http.Handler, api.Background) {
@@ -429,6 +464,7 @@ func New(ctx *AppContext) (http.Handler, api.Background) {
 
 func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	r := newRouter(ctx)
+	shares := ctx.apiDeps.Shares
 	deps := r.ctx.apiDeps
 	deps.ReferenceReadGate = r.gateAPIV1Member
 	background := api.Register(mux, r.ctx.lifetime, deps)
@@ -436,20 +472,21 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	if r.eventHead == nil {
 		r.eventHead = background.EventHead
 	}
-	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart)))
-	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(r.authCallback)))
-	authLogoutPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(authLogoutPath.Pattern(), r.authLogout)))
-	githubLinkStartRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubLinkStartRoute.Pattern(), r.authGitHubStart)))
-	githubLinkCallbackRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkCallbackRoute.Pattern(), r.authGitHubCallback))
-	githubLinkRelayRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkRelayRoute.Pattern(), r.authGitHubRelay))
-	githubLinkCompleteRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubLinkCompleteRoute.Pattern(), r.authGitHubComplete)))
-	authWhoamiPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami)))
-	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports))
-	rumForwardRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM)))
-	githubRESTPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(api.GitHubProxyCaller, r.apiGithubRest))))
+	r.pageLogin = background.PageLogin
+	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart), shares))
+	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(r.authCallback), shares))
+	authLogoutPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(authLogoutPath.Pattern(), r.authLogout, shares)))
+	githubLinkStartRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubLinkStartRoute.Pattern(), r.authGitHubStart, shares)))
+	githubLinkCallbackRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkCallbackRoute.Pattern(), r.authGitHubCallback, shares))
+	githubLinkRelayRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkRelayRoute.Pattern(), r.authGitHubRelay, shares))
+	githubLinkCompleteRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubLinkCompleteRoute.Pattern(), r.authGitHubComplete, shares)))
+	authWhoamiPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami, shares)))
+	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports, shares))
+	rumForwardRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM, shares)))
+	githubRESTPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(api.GitHubProxyCaller, r.apiGithubRest), shares)))
 	dashboardPath.HandleFunc(mux, r.staticHandler)
 	if ctx.devSignInHost != "" {
-		devSignInPath.HandleFunc(mux, accesslog.HandlerFunc(devSignInPath.Pattern(), r.authDevSignIn))
+		devSignInPath.HandleFunc(mux, accesslog.HandlerFunc(devSignInPath.Pattern(), r.authDevSignIn, shares))
 	}
 	return r, background
 }
@@ -599,6 +636,7 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 
 type whoamiAnswer struct {
 	EventHead    string   `json:"event_head"`
+	Former       bool     `json:"former,omitempty"`
 	Kind         string   `json:"kind"`
 	Login        string   `json:"login"`
 	Origins      []string `json:"origins,omitempty"`
@@ -606,12 +644,27 @@ type whoamiAnswer struct {
 }
 
 func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
-	email, principal, verified, err := r.browserPrincipal(req)
-	if err != nil {
-		identity.WriteError(w, err)
+	former := r.ctx.hosts.atFormer(req)
+	var formerHostOrigins []string
+	if former {
+		formerHostOrigins = r.ctx.hosts.origins[:1]
+	}
+	email, signIn, ok := r.pageLogin(w, req, formerHostOrigins)
+	if !ok {
 		return
 	}
-	accesslog.Note(req.Context(), accesslog.KindUser, email)
+	answer := whoamiAnswer{Former: former, Kind: "user", Login: email, Origins: r.ctx.hosts.origins}
+	if signIn {
+		principal, verified, err := r.principalOf(req, email)
+		if err != nil {
+			identity.WriteError(w, err)
+			return
+		}
+		if verified {
+			payload := strconv.Itoa(len(principal.Issuer)) + ":" + principal.Issuer + strconv.Itoa(len(principal.Subject)) + ":" + principal.Subject
+			answer.PrincipalKey = r.ctx.SigningKey.SignFor("dispatch browser answer partition v1", payload)
+		}
+	}
 	head, err := r.eventHead(req.Context())
 	if err != nil {
 		if req.Context().Err() == nil {
@@ -624,11 +677,7 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 		writeCodeError(w, http.StatusServiceUnavailable, "the event log's head could not be read", "EVENT_HEAD_READ_FAILED")
 		return
 	}
-	answer := whoamiAnswer{EventHead: strconv.FormatInt(head, 10), Kind: "user", Login: email, Origins: r.ctx.hosts.origins}
-	if verified {
-		payload := strconv.Itoa(len(principal.Issuer)) + ":" + principal.Issuer + strconv.Itoa(len(principal.Subject)) + ":" + principal.Subject
-		answer.PrincipalKey = r.ctx.SigningKey.SignFor("dispatch browser answer partition v1", payload)
-	}
+	answer.EventHead = strconv.FormatInt(head, 10)
 	api.WriteJSON(w, http.StatusOK, answer)
 }
 
@@ -649,7 +698,7 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 	}
-	githubapi.ProxyREST(w, req, r.ctx.apiDeps.GitHub)
+	githubapi.ProxyREST(w, req, r.ctx.apiDeps.GitHub, r.ctx.gitHubFacts)
 }
 
 func (r *router) login(w http.ResponseWriter, req *http.Request) (string, bool) {
@@ -684,7 +733,7 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 	requestedPath := req.URL.Path
 	normalized := filepath.Clean("/" + requestedPath)
 	if isReservedPath(normalized, serverRoots) {
-		accesslog.HandlerFunc(unmatchedRoute, writeNoRoute)(w, req)
+		accesslog.HandlerFunc(unmatchedRoute, writeNoRoute, r.ctx.apiDeps.Shares)(w, req)
 		return
 	}
 	if isReservedPath(normalized, sourceMapRoots) ||
@@ -1172,7 +1221,7 @@ func (r *router) endAPIV1(mux *http.ServeMux, next http.Handler) http.Handler {
 		header.Set("Deprecation", apiV1Deprecation)
 		header.Set("Link", apiV1Index)
 		if r.apiV1Ended() {
-			accesslog.HandlerFunc(endedRoute(mux, req), r.answerAPIV1Ended)(w, req)
+			accesslog.HandlerFunc(endedRoute(mux, req), r.answerAPIV1Ended, r.ctx.apiDeps.Shares)(w, req)
 			return
 		}
 		if sunset := r.apiV1Ending.sunset; sunset != "" {

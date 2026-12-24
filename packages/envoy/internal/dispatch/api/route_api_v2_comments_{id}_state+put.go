@@ -38,15 +38,12 @@ var _ = declareRow(func(s *server) routeRow {
 		}},
 		Shape: routeShape{
 			Status: http.StatusOK, Response: shapedComment{},
-			Also: []routeAnswer{{Status: http.StatusOK, Body: acceptedComment{}}},
-			// An accept whose replacement a concurrent change removed first (docs.ErrEditLost).
+			Also:     []routeAnswer{{Status: http.StatusOK, Body: acceptedComment{}}},
 			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: editLostError{}}},
 		},
 		Scope: scopeProject, ProjectOf: projectPathComment,
 		IDs:    v2CommentIDs(),
 		Reread: (*server).rereadComment,
-		// A state projects the margin record again, and an accept writes the suggestion's
-		// replacement into the document (docs.AcceptSuggestion), a reject takes its mark out.
 		Refusals: documentContentRefusals(
 			undeclaredKeyRefusal, commentMissingRefusal, commentInvalidRefusal, issueClosedRefusal, postDeletedRefusal, documentDeletedRefusal,
 			editLostRefusal,

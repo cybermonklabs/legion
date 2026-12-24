@@ -1,15 +1,5 @@
 //go:build moto
 
-// packages/envoy/cmd/cipher/secret_moto_test.go
-//
-// The built agent-secrets binary against moto's AWS (Secrets Manager, STS and IAM), with no AWS
-// account: the AWS SDK's own profile and credential-chain resolution, which the in-process tests
-// replace (awstest.Use), decides the sign-in, and moto's IAM checks decide what it may do. moto ignores
-// a policy's conditions, so no IAM policy is proved here (the decision
-// "AWS is proved without an AWS account"). packages/envoy/scripts/aws-moto-check.sh starts moto
-// and runs this test:
-//
-//	packages/envoy/scripts/aws-moto-check.sh [BINARY]
 package main
 
 import (
@@ -37,11 +27,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 )
 
-// motoKeys is an access key pair moto issued.
 type motoKeys struct{ id, secret string }
 
-// motoIAM makes one IAM Query API call against moto at endpoint, signed with keys, and answers
-// its body. A call moto refuses fails t.
 func motoIAM(t *testing.T, endpoint string, keys motoKeys, params url.Values) []byte {
 	t.Helper()
 	params.Set("Version", "2010-05-08")
@@ -68,8 +55,6 @@ func motoIAM(t *testing.T, endpoint string, keys motoKeys, params url.Values) []
 	return answer
 }
 
-// motoUser creates the IAM user name in moto, with policy as its one inline policy when it is not
-// empty, and an access key, which it answers.
 func motoUser(t *testing.T, endpoint string, root motoKeys, name, policy string) motoKeys {
 	t.Helper()
 	motoIAM(t, endpoint, root, url.Values{"Action": {"CreateUser"}, "UserName": {name}})
@@ -127,7 +112,6 @@ func TestTheBuiltCLIAgainstMoto(t *testing.T) {
 	if err := os.WriteFile(sharedConfig, []byte("[profile writer]\nregion = us-east-1\n\n[profile nobody]\nregion = us-east-1\n\n[profile credless]\nregion = us-east-1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// From here on moto checks every call against IAM. A form content type answers 500.
 	reset, err := http.Post(endpoint+"/moto-api/reset-auth", "text/plain", strings.NewReader("0"))
 	if err != nil {
 		t.Fatal(err)
@@ -164,8 +148,6 @@ func TestTheBuiltCLIAgainstMoto(t *testing.T) {
 		return stderr.String(), code
 	}
 	const writerARN = "arn:aws:iam::111122223333:user/writer"
-	// lent is a container credentials endpoint (AWS_CONTAINER_CREDENTIALS_FULL_URI) that lends
-	// writer's keys, as a machine's role would: the last of the SDK's sources these rows reach.
 	lent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"AccessKeyId":"` + writer.id + `","SecretAccessKey":"` + writer.secret + `","Token":"","Expiration":"2099-01-01T00:00:00Z"}`))
@@ -224,7 +206,6 @@ func TestTheBuiltCLIAgainstMoto(t *testing.T) {
 		}
 	})
 	t.Run("6 a profile variable the config does not hold stops the command", func(t *testing.T) {
-		// The SDK ignores a missing AWS_DEFAULT_PROFILE and would reach lent.
 		for _, variable := range []string{"AWS_DEFAULT_PROFILE", "AWS_PROFILE"} {
 			stderr, code := run(t, []string{variable + "=missing", "AWS_CONTAINER_CREDENTIALS_FULL_URI=" + lent.URL}, "", "show", "MOTO_TEST")
 			if want := "load your AWS sign-in: " + variable + " names a profile the shared config and credentials files do not hold (not printed)"; code != 1 || !strings.Contains(stderr, want) || strings.Contains(stderr, "missing") || strings.Contains(stderr, ": using ") {

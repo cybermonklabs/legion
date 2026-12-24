@@ -19,7 +19,7 @@ insert into merge_window_base_force_pushes (repo, base_ref, pushed_at, invalidat
 -- Approval refreshes and scheduled passes must spend the same recovery allowance across replicas.
 create table merge_window_file_bootstrap_budget (
     singleton boolean primary key check (singleton),
-    used integer not null,
+    used bigint not null,
     last_admitted_at timestamptz not null
 );
 

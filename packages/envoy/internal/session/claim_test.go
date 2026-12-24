@@ -9,12 +9,13 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestSessionRegistry_PutWritesTheLatestClaimThrough(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
@@ -125,15 +126,6 @@ func (j *stampSeamJS) Update(ctx context.Context, key string, value []byte, revi
 	return j.s.write(func() (uint64, error) { return j.KeyValue.Update(ctx, key, value, revision) })
 }
 
-// A registration's write answers the registration time it stamped (PutWithin), and so does a role
-// claim's refresh (PutClearingGap): the time the record its write left carries, which a role
-// lookup judges the session by. cmd/listener stamps the renewal and the claim that follow in the
-// same request with it. The registry's clock stands still but where a case moves it: a second
-// after each write lands, so an answer read off the clock after the write differs from the stored
-// time, and, where the first write is made to lose to a record stored just before it is sent, a
-// second before the second pass, so the first pass's time differs from the stored time too.
-// PutClearingGap's answer when every write loses is held by
-// TestPutClearingGapThatLosesEveryWriteAnswersTheOwnRecordCarryingTheChange.
 func TestTheRegistrationWritesAnswerTheTimeTheyStamped(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)

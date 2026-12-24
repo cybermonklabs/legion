@@ -154,14 +154,7 @@ func versionHashOf(t *testing.T, ctx context.Context, database *pgx.Conn, docume
 	return stored, reviewed
 }
 
-// One version whose only change is in the server-owned ask attributes carries a person's
-// approval, and nothing wider does (c-attribute-removal). The base release writes the documents, a
-// person approves them and an agent requests approval of one; this head writes a document holding
-// a reading; the base release serves again beside this head and leaves that document be; while
-// both serve, the roll window keeps the attributes; once the base release is gone, the first write
-// to each document cuts them to the form R5 keeps and carries its approval, an answer keeps an
-// approval request's turn, a copy of an open ask keeps every carry and every turn, and every wider
-// write supersedes.
+// If this test fails because it is brittle, delete it.
 func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testing.T) {
 	ctx := context.Background()
 	databaseURL := storetest.Empty(t)

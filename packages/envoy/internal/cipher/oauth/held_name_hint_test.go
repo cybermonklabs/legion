@@ -12,18 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// TestARefusedNameSaysWhoHoldsItAndWhatToDo pins the hint of a held name for every kind of holder,
-// each spelled by the function that spells its principal, so a spelling that changes kind fails
-// here rather than reaching a caller as "another identity". A holder is named by its kind alone,
-// never by its sign-in's credential id or its account, and by its person only where that is the
-// claimant's own person: another person's address is not the claimant's to learn, and logins
-// compare by the ASCII fold alone (fold.Login). A name the configuration holds goes to its entry
-// alone; a name the claimant's own person holds under another identity is theirs to trade under as
-// that identity, whatever the address's ASCII case; a person signed in on a machine of the account
-// that holds a name is admitted under it at a trade where that machine's own trade would be granted, so the
-// hint offers trading through the machine only where its gate did not refuse; and for every other
-// holder there is only another name. Each hint says the holder keeps the name until SessionRetention
-// after the last token minted under it.
 func TestARefusedNameSaysWhoHoldsItAndWhatToDo(t *testing.T) {
 	t.Parallel()
 	const (
@@ -37,11 +25,10 @@ func TestARefusedNameSaysWhoHoldsItAndWhatToDo(t *testing.T) {
 	)
 	ownPerson, ownSignIn := exchange.PersonPrincipal(person), oauthwire.ConsentedPrincipal(person, signIn)
 	for _, c := range []struct {
-		name     string
-		holder   string
-		fixed    bool
-		claimant string
-		// refusedActor is the claimant's own machine account where the gate refused it.
+		name         string
+		holder       string
+		fixed        bool
+		claimant     string
 		refusedActor string
 		want         string
 	}{

@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// A stored tree can pass the tree validator while the renderer refuses it
-// (AppendRenderOnlySchemaViolationForTest): a callout with no block id has no id to write on its
-// directive line. It remains repairable instead of failing room creation.
 func TestStoredRenderOnlySchemaViolationLoadsForRepair(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

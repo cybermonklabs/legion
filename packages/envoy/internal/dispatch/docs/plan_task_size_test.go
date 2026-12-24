@@ -11,12 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// sizedTasks is a plan of two tasks, a and b, which the tests below give sizes in the room.
 const sizedTasks = ":::plan_task{#a}\nFirst task.\n:::\n\n:::plan_task{#b}\nSecond task.\n:::\n\nNotes.\n"
 
-// setLiveAttribute sets attribute name of the top-level block id names to value, straight into
-// the room as a browser's update reaches it: the room judges no element or value of it, so a test
-// can put there a size no write of this build sets.
 func setLiveAttribute(t *testing.T, service *Service, artifactID, id, name string, value any) {
 	t.Helper()
 	err := service.srv.Apply(context.Background(), artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
@@ -32,9 +28,6 @@ func setLiveAttribute(t *testing.T, service *Service, artifactID, id, name strin
 	}
 }
 
-// repeatSizedTask gives task b of sizedTasks's live document the size copied, and task a the size
-// first where it is not nil, and then b the id a, as a browser's copy of a task leaves it until a
-// settlement stamps it.
 func repeatSizedTask(t *testing.T, service *Service, artifactID string, first *float64, copied float64) {
 	t.Helper()
 	if first != nil {
@@ -47,10 +40,6 @@ func repeatSizedTask(t *testing.T, service *Service, artifactID string, first *f
 	}
 }
 
-// requireTaskSizes fails the test unless the live document's block ids are each its own, its
-// first task is a, holding size 90, and its second has an id of its own and holds size 45. The
-// tree read returns a size as the room holds it: the float64 setLiveAttribute gave it, which no
-// write of these tests replaces, since a write leaves an attribute it does not change as it is.
 func requireTaskSizes(t *testing.T, service *Service, artifactID, what string) {
 	t.Helper()
 	live := liveTree(t, service, artifactID)
@@ -75,12 +64,7 @@ func requireTaskSizes(t *testing.T, service *Service, artifactID, what string) {
 	}
 }
 
-// This build creates size (block schema 19), so a write refuses a size spelled with a unit only in
-// text the writer brings. A task that holds 90 minutes, a number in the live tree (a version-16
-// document's stored "90m" reads as one, and a page's Yjs update brings one), reads back as
-// size="90", so an upload of that text that changes only another paragraph is taken; an upload of
-// old text that spells the same 90 minutes as size="90m" or as size="1h30m" is refused, naming
-// size, and leaves the document as it was.
+// If this test fails because it is brittle, delete it.
 func TestABuildThatCreatesSizeRefusesAUnitOnlyInTheTextAWriteBrings(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -112,7 +96,4 @@ func TestABuildThatCreatesSizeRefusesAUnitOnlyInTheTextAWriteBrings(t *testing.T
 	}
 }
 
-// splitPlan is a plan of one task, a, holding three paragraphs. A task holds paragraphs alone, so
-// an accept that writes a heading over the middle one splits the task around the heading, and the
-// second half keeps the task's id and attributes.
 const splitPlan = ":::plan_task{#a}\nAlpha.\n\nBeta.\n\nGamma.\n:::\n\nNotes.\n"

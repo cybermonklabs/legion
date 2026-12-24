@@ -1,4 +1,65 @@
 #!/usr/bin/env bash
+# The cases of .github/scripts/ci-targets/targets.py and impacted.sh, run through the real
+# programs over a fixture graph a fake `bazel query` answers (and, for impacted.sh, a fake
+# bazel-diff over a real git repository), so no Bazel runs here.
+#
+# select: each route's population (a merge group or the train selects every required test, whatever
+# the change reaches; a change to a file a run of ci.yaml executes, to an option line of .bazelrc,
+# or to the program every test runs under (.bazelrc's --run_under), selects every test on
+# pull_request, and no other file widens what the graph reaches; every route leaves out
+# graph-audit; the scheduled full run places every other test but the inners in
+# exactly one class population; pull_request leaves out each reached test whose effective timeout
+# (its timeout attribute, else its size's) is long or eternal, each tagged external and each reader
+# of the listener image, so it has no image leg, which every other route keeps, names each in one
+# `select:` line and in pr-left-out.json, and keeps a small test with a moderate timeout and a large
+# one with a short timeout; merge-group, train and manual
+# main full fixtures leave out merge-group-excluded; pull-request, schedule and named test-x86_64
+# fixtures keep e2e_ask_card; the release fixture selects exactly the release-comparison set;
+# build-parts hold a pull request's impacted rules, or every rule of //... where it selects every
+# test, as explicit labels, but the manual ones and every test its parts hold or it leaves out,
+# over legs of at most 1000 labels each, never more than 6 nor than its packages, each package
+# whole, dealt largest first; an empty change and every other route give one empty leg, and
+# `build-legs` names them),
+# the refusals (a failed query of those rules among them; a
+# release-comparison test outside x86_64, a browser test with no identity or two, an arm64 test with a
+# leg-prepare tag, a browser test tagged requires-docker, ci-step or not, and on pull_request an
+# empty answer: an impacted file naming no target of this repository, and a change whose impacted
+# targets hold no test, where an empty change passes; a failed bazel query, the CI tools'
+# dependency query among them, run with --keep_going so Bazel names every missing label and its
+# partial result is refused, which carries every ERROR line of Bazel's but the closers that name
+# nothing, each once (a fault Bazel handled, `Evaluation of query "<expr>" failed: <fault>`, kept),
+# continuation lines and a Starlark traceback's closing `Error in` line joined, and on the data
+# walk `<rule> lists <label> in its data`, replayed on targets job 153098762465's own stderr), the
+# legs each class needs (one per LEG_SECONDS of estimated work or per its longest test, at least one,
+# never more than the job's maximum, so a tiny selection starts one leg a class and an empty class
+# one empty leg), the bootstrap's dealt partition and the table's packed one, each leg's flags and
+# daily list, the docker fact of a ci-step test (the test Docker's canary: in no part; where the
+# route keeps it and no leg of its class has docker already, exactly one leg of its class gets it,
+# the least loaded leg, which is the class's one empty leg where it selected no test; an unimpacted
+# canary, one of a class the route leaves out, or one a pull request leaves out for its external
+# tag or timeout, gives none), the time limits, the `legs` output
+# every test job builds its matrix from, and the manifest and part files every leg validates. Every
+# selected test that inherits ENVOY_SMOKE_IMAGE or
+# ENVOY_SMOKE_HELD_PORT_IMAGE runs in test-x86_64's image leg, its last, which holds nothing else and
+# exists on every selection that holds a reader, while the other x86_64 tests pack into the legs
+# before it; with no such test there is no image leg; every selected label is in exactly one leg; and
+# a reader outside the x86_64 class refuses.
+# A selected test whose (architecture, set) pair bazel/remote/property-sets.json does not list
+# refuses on every route, each architecture's pair its own, and so does a test a pull request leaves
+# to the group; so does a test whose exec_properties hold a key without the test. prefix, test.arch
+# or test.OSFamily; the group route, which reads all of //..., also refuses a listed pair no test of
+# //... asks for; a list that is missing, malformed, unsorted or holds a pair twice refuses, each
+# with its own message. Every test a route reads that is tagged local, no-remote, no-remote-exec or
+# exclusive, or sets local = True, refuses on every route, one the route leaves out too, each named,
+# while exclusive-if-local, no-sandbox and requires-network are selected, and so is no-remote-exec on
+# a requires-docker or requires-userns test, which runs where the CI job runs.
+# A test's timeout, size, tags and env_inherit alone keep it off pull requests: the table places no test.
+# impacted: bazel-diff's invocation over a worktree of the base, the worktree removed after, the
+# whole graph where the commits name different Bazel versions, and the head job's actual home rc
+# when the base predates its options, with an undefined-config refusal as a negative control.
+# ci config: a `bazel test --config=ci` over the checkout's .bazelrc (and the files it imports) and
+# setup-bazel's home rc keeps going after a failure (build:ci --keep_going), read in Bazel's order
+# of rc lines, with the line removed and lines that turn it off as negative controls.
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
@@ -1628,7 +1689,6 @@ class Legs(unittest.TestCase):
                     "//packages/dispatch:e2e_ask_card", "//packages/dispatch:e2e_cross_build_previous"])), entry)
                 self.assertEqual(entry["dispatch_host"], bool(labels & {
                     "//packages/dispatch:e2e_ask_card", "//packages/dispatch:e2e_cross_build_previous"}), entry)
-                self.assertFalse(entry["docs_chromium"], entry)
                 self.assertEqual(entry["machine_watch"], "//.github/scripts:disk_watch_test" in labels, entry)
                 self.assertEqual(entry["daily"], [label for label in entry["labels"]
                                                   if label not in ["//a:external_test", *IMAGE]], entry)
@@ -1842,20 +1902,16 @@ class Legs(unittest.TestCase):
         # dispatch-e2e-prepare.sh reads these facts alone: a target gets a preparation by declaring
         # its tag, whatever its name, a renamed Dispatch target's or a new one's, and in either
         # class, and the same target without the tag gets none.
-        for tag, fact, job, tags in (
-            ("leg-prepare:dispatch-host", "dispatch_host", "test-x86_64", ["x86_64"]),
-            ("leg-prepare:docs-chromium", "docs_chromium", "test-x86_64", ["x86_64"]),
-            ("leg-prepare:dispatch-host", "dispatch_host", "test-browser", ["browser", "e2e-project:renamed"]),
-        ):
-            other = "docs_chromium" if fact == "dispatch_host" else "dispatch_host"
+        tag = "leg-prepare:dispatch-host"
+        for job, tags in (("test-x86_64", ["x86_64"]),
+                          ("test-browser", ["browser", "e2e-project:renamed"])):
             for label in ("//packages/dispatch:e2e_renamed", "//new:screenshots_test"):
                 for tagged in (True, False):
-                    with self.subTest(tag=tag, job=job, label=label, tagged=tagged):
+                    with self.subTest(job=job, label=label, tagged=tagged):
                         graph = Graph(graph={label: {"kind": "sh_test", "tags": tags + ([tag] if tagged else [])}})
                         self.assertEqual(graph.select("full").returncode, 0, graph.stderr)
                         entry = self.leg_of(graph, job, label)
-                        self.assertEqual(entry[fact], tagged)
-                        self.assertFalse(entry[other])
+                        self.assertEqual(entry["dispatch_host"], tagged)
                         # No e2e data in its graph: the contracts bundle's fact stays false.
                         self.assertFalse(entry["playwright"])
 
@@ -2324,14 +2380,13 @@ class LegCounts(unittest.TestCase):
         self.assertEqual(legs["2"]["labels"], [f"//short:{n}_test" for n in range(3)])
 
     def test_a_leg_prepare_tag_outside_x86_64_and_browser_refuses(self):
-        for tag in ("leg-prepare:dispatch-host", "leg-prepare:docs-chromium"):
-            with self.subTest(tag=tag):
-                fixture = dict(GRAPH)
-                fixture["//a:arm_test"] = {"kind": "go_test", "tags": [tag]}
-                graph = Graph(fixture)
-                self.assertEqual(graph.select("full", event="schedule").returncode, 1, graph.stderr)
-                self.assertIn(f"//a:arm_test carries {tag} and runs in the arm64 class, but only a test-x86_64 or "
-                              f"test-browser leg makes a leg-prepare preparation", graph.stderr)
+        tag = "leg-prepare:dispatch-host"
+        fixture = dict(GRAPH)
+        fixture["//a:arm_test"] = {"kind": "go_test", "tags": [tag]}
+        graph = Graph(fixture)
+        self.assertEqual(graph.select("full", event="schedule").returncode, 1, graph.stderr)
+        self.assertIn(f"//a:arm_test carries {tag} and runs in the arm64 class, but only a test-x86_64 or "
+                      f"test-browser leg makes a leg-prepare preparation", graph.stderr)
         # The controls: the same tag on an x86_64 or a browser test is that leg's preparation.
         for tags, job in ((["x86_64"], "test-x86_64"), (["browser", "e2e-project:p"], "test-browser")):
             fixture = {"//a:prepared_test": {"kind": "sh_test", "tags": tags + ["leg-prepare:dispatch-host"]}}
@@ -2477,7 +2532,9 @@ class PropertySets(unittest.TestCase):
 class OnTheClient(unittest.TestCase):
     """A test Bazel runs on the machine that runs Bazel, never on an executor, refuses the selection
     on every route, named with what keeps it there: the local, no-remote, no-remote-exec or
-    exclusive tag, or local = True. A test that runs alone carries exclusive-if-local."""
+    exclusive tag, or local = True. A test that runs alone carries exclusive-if-local. A
+    requires-docker or requires-userns test carries no-remote-exec (bazel/sh/defs.bzl's test_tags)
+    and runs where the CI job runs."""
 
     def assertRefused(self, graph, route, texts, **kwargs):
         self.assertEqual(graph.select(route, **kwargs).returncode, 1, graph.stderr)
@@ -2523,6 +2580,30 @@ class OnTheClient(unittest.TestCase):
         self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
         for label in controls:
             self.assertIn(label, graph.labels("test-arm64"))
+
+    def test_no_remote_exec_on_a_docker_or_userns_test_is_selected(self):
+        # bazel/sh/defs.bzl's test_tags adds no-remote-exec to each requires-docker and
+        # requires-userns test and to no other: the job's leg starts the test Docker or allows user
+        # namespaces, so the test runs where the job runs. The same tag on another test, and another
+        # client tag on such a test, still refuse, and the refusal names neither allowed test.
+        allowed = {"//c:docker_test": {"kind": "sh_test", "tags": ["no-remote-exec", "requires-docker", "requires-network"]},
+                   "//c:userns_test": {"kind": "sh_test", "tags": ["no-remote-exec", "requires-userns"]}}
+        refused = {"//c:client_test": {"kind": "sh_test", "tags": ["external", "no-remote-exec", "requires-network"]},
+                   "//c:local_userns_test": {"kind": "sh_test", "tags": ["local", "no-remote-exec", "requires-userns"]}}
+        routes = (("pull_request", lambda labels: {"impacted": sorted(labels)}), ("group", lambda _: {"event": "merge_group"}),
+                  ("full", lambda _: {"event": "schedule", "ref": "refs/heads/main"}))
+        for route, kwargs in routes:
+            with self.subTest(route=route):
+                graph = Graph({**GRAPH, **allowed})
+                self.assertEqual(graph.select(route, **kwargs(allowed)).returncode, 0, graph.stderr)
+                for label in allowed:
+                    self.assertIn(label, graph.labels("test-arm64"))
+                graph = Graph({**GRAPH, **allowed, **refused})
+                self.assertRefused(graph, route, ["//c:client_test sets the no-remote-exec tag",
+                                                  "//c:local_userns_test sets the local tag, with which"],
+                                   **kwargs({**allowed, **refused}))
+                self.assertNotIn("//c:docker_test sets", graph.stderr)
+                self.assertNotIn("//c:userns_test sets", graph.stderr)
 
 
 # A pull request's legs run the reached tests whose timeout is short or moderate (the timeout

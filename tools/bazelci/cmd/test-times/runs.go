@@ -22,17 +22,10 @@ const workflowPath = ".github/workflows/ci.yaml"
 
 var fullSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-// gateDecisions is the closed set of decisions a pull request's gate record may hold:
-// .github/scripts/ci-targets/gate.py's DECISIONS, then the decisions an earlier gate wrote, which a
-// run recorded before it still holds (leg_selection.py's GATE_DECISIONS).
 var gateDecisions = []string{"check", "draft", "stale", "held", "test", "tested-before", "testing-now", "unapproved"}
 
-// gateTested is the decisions of a run that started its selection's legs: the gate's `check`, and
-// `test`, the earlier gate's (leg_selection.py's GATE_TESTED). A run of any other decision started
-// no test job.
 var gateTested = []string{"check", "test"}
 
-// runInfo is the part of a run's API object the table reads.
 type runInfo struct {
 	ID      int64  `json:"id"`
 	Event   string `json:"event"`
@@ -40,8 +33,6 @@ type runInfo struct {
 	Path    string `json:"path"`
 }
 
-// readRunInfo reads <dir>/run.json and holds it to the run id, to CI's workflow and to the event
-// the run's list says it is, where the list names one ("" takes a run of any event).
 func readRunInfo(artifacts, id, event string) (runInfo, error) {
 	var info runInfo
 	data, err := os.ReadFile(filepath.Join(artifacts, id, "run.json"))
@@ -64,35 +55,20 @@ func readRunInfo(artifacts, id, event string) (runInfo, error) {
 	return info, nil
 }
 
-// sample is the largest sum of executed attempts over the target's shards in one run.
 type sample struct {
 	pack float64
 }
 
-// runRead is what one run's streams hold.
 type runRead struct {
-	info runInfo
-	// samples holds each target the run executed; reached holds every target a stream of the run
-	// has a result of, executed or served.
+	info    runInfo
 	samples map[string]*sample
 	reached map[string]bool
 }
 
-// executed says Bazel ran the attempt in this invocation: it has a status, did not abort, and no
-// cache served it.
 func executed(t bep.TestResult) bool {
 	return t.HasPayload && t.Aborted == nil && t.Status != "NO_STATUS" && !t.CachedLocally && !t.ExecutionInfo.CachedRemotely
 }
 
-// readRun reads the build-event stream of each leg the run started (readLegs) and rejects
-// incomplete streams. A started leg is owed its artifact and, in it, its ordinary invocation at
-// ordinary/bep.json, read by that exact path and never through a copy elsewhere in the artifact,
-// with a test result for each label of its part and, beside an attempt it ran, no attempt Bazel
-// announced and did not run (an interrupted leg's) and no shard the cache served, either of which
-// means it measured that label in part; where it ran no test, its empty-part record. Any of these
-// missing makes the samples partial, so the run is refused rather than measured, naming what is
-// missing. Where the run's manifest predates `started`, the reason it read it as it did goes to
-// warn.
 func readRun(artifacts, id, event string, warn io.Writer) (*runRead, error) {
 	info, err := readRunInfo(artifacts, id, event)
 	if err != nil {
@@ -103,11 +79,6 @@ func readRun(artifacts, id, event string, warn io.Writer) (*runRead, error) {
 	})
 }
 
-// readPartialRun reads a run of any event and head as readRun does, except that a started leg
-// short of its evidence (its artifact, its ordinary invocation, a result for a label of its part,
-// or an attempt of a label it ran in part) gives no sample for the labels it leaves without a
-// whole result, and one warning line names the leg for each of these it lacks, while the run's
-// other legs still give theirs. A run that executed no test is an error.
 func readPartialRun(artifacts, id string, warn io.Writer) (*runRead, error) {
 	info, err := readRunInfo(artifacts, id, "")
 	if err != nil {
@@ -126,14 +97,8 @@ func readPartialRun(artifacts, id string, warn io.Writer) (*runRead, error) {
 	return r, nil
 }
 
-// shortLeg answers a started leg short of its evidence: its artifact, how many labels of its part
-// it leaves without a result, and what it lacks. An error refuses the run; nil reads on without
-// the leg's missing results.
 type shortLeg func(artifact string, missing int, what string) error
 
-// readLegs reads the ordinary build-event stream of each leg the run started (startedLegs) into
-// the run's samples: per target, the executed attempts (executed) summed over its shards. A leg
-// short of its evidence goes to short.
 func readLegs(artifacts string, info runInfo, warn io.Writer, short shortLeg) (*runRead, error) {
 	id := strconv.FormatInt(info.ID, 10)
 	dir := filepath.Join(artifacts, id)
@@ -194,18 +159,9 @@ func readLegs(artifacts string, info runInfo, warn io.Writer, short shortLeg) (*
 			return nil, fmt.Errorf("run %s: %s: %w", id, rel, err)
 		}
 		results := map[string]bool{}
-		// unrun holds each label with an attempt Bazel announced and never ran: an interrupted leg
-		// (ci-leg.sh's deadline) posts each such attempt aborted, so the label's executed attempts
-		// are only part of its run (a sharded test's finished shards, a retried test's first try).
 		unrun := map[string]bool{}
-		// served holds each label with a shard the cache answered: beside shards that executed, the
-		// executed ones are only part of the label's run too, so its sum would price it short.
 		served := map[string]bool{}
 		shards := map[string]map[int32]float64{}
-		// last holds each executed shard's last attempt. A shard whose last attempt did not pass (a
-		// failure, a timeout, a test that stopped in its setup) did not run its whole work, so its
-		// label gives no sample and keeps any earlier row; a retry that passed counts, with the
-		// attempts before it.
 		type attempt struct {
 			number int32
 			status string
@@ -305,14 +261,11 @@ func readLegs(artifacts string, info runInfo, warn io.Writer, short shortLeg) (*
 	return r, nil
 }
 
-// leg is one leg the run started: the artifact it owes and the labels of its part.
 type leg struct {
 	artifact string
 	labels   []string
 }
 
-// unreported is the labels of the leg's part that results, the labels its ordinary build-event
-// file holds a test result of, does not hold, each read without the main repository's `@@`.
 func (l leg) unreported(results map[string]bool) []string {
 	var missing []string
 	for _, label := range l.labels {
@@ -324,15 +277,6 @@ func (l leg) unreported(results map[string]bool) []string {
 	return missing
 }
 
-// gateDecision is the decision of the run's pull-request gate, from the newest attempt's
-// <dir>/ci-gate-<attempt>/gate.json (.github/scripts/ci-targets/gate.py; GitHub keeps the newest attempt's),
-// or "" where the download holds no gate record: every route but a pull request's has none. A run
-// whose gate decided anything but gateTested's started no test job, whatever its selection's
-// `started` says, since targets selects beside the gate (.github/scripts/leg_selection.py holds the
-// same rule). A record that is missing from its artifact, is not JSON, is another run's, names
-// another attempt than its artifact, or holds a decision outside gateDecisions is an error: no
-// record and an unreadable one are different answers (.github/scripts/leg_selection.py holds the
-// same contract for the Python readers).
 func gateDecision(dir, id string) (string, error) {
 	dirs, err := filepath.Glob(filepath.Join(dir, "ci-gate-*"))
 	if err != nil {
@@ -376,22 +320,6 @@ func gateDecision(dir, id string) (string, error) {
 	return *gate.Decision, nil
 }
 
-// startedLegs is every leg the run started (none where its pull-request gate decided that it tests
-// nothing: gateDecision), and the one line to print where it had to read an older manifest or the
-// gate decided so. The legs are legs.<job>.<leg> of the jobs <dir>/ci-targets/selection.json names
-// in `started`: the targets job's manifest, which every leg validates before it runs and which
-// `gh run download <run> -p ci-targets -D <artifacts>/<run>` puts there (a pull request's run adds
-// -p 'ci-gate-*' for its gate's records). A named dispatch starts one test job, the release route
-// test-x86_64 alone and every other route all three, a pull request's among them, while every job
-// keeps its partition entry, so `started` is what says which legs owe evidence
-// (.github/scripts/ci-targets/targets.py, and .github/scripts/leg_selection.py, which holds this
-// contract for the two Python readers). A manifest from before `started` existed cannot say, so
-// the jobs that kept an artifact are read as the jobs that started and the reason is returned to
-// be printed. A manifest that is missing, is not that run's, does not say its selection is
-// complete, holds no legs.<job>.<leg> (or a job with none), or holds a started leg with no
-// labels is an error, as is an artifact under dir that no started leg owes: ci.yaml's one leg
-// upload names each artifact after a started leg, so such an artifact means the manifest and the
-// evidence disagree. These are leg_selection.py's rules.
 func startedLegs(dir, id string) ([]leg, string, error) {
 	type legEntry struct {
 		Labels *[]string `json:"labels"`
@@ -476,7 +404,6 @@ func startedLegs(dir, id string) ([]leg, string, error) {
 	return legs, older, nil
 }
 
-// job is the part of the jobs API used to calculate leg limits.
 type job struct {
 	Name        string    `json:"name"`
 	Conclusion  string    `json:"conclusion"`
@@ -489,8 +416,6 @@ type job struct {
 	} `json:"steps"`
 }
 
-// readJobs reads <dir>/jobs.json: the pages of the jobs API one after another, each {"jobs":
-// [...]}, or the jobs themselves one after another.
 func readJobs(artifacts, id string) ([]job, error) {
 	data, err := os.ReadFile(filepath.Join(artifacts, id, "jobs.json"))
 	if err != nil {
@@ -527,13 +452,10 @@ func readJobs(artifacts, id string) ([]job, error) {
 	return jobs, nil
 }
 
-// families are the test jobs whose legs the table sizes.
 var families = []string{"test-arm64", "test-x86_64", "test-browser"}
 
-// ordinaryStep is the name of the leg step that runs the ordinary `bazel test` of a leg's part.
 const ordinaryStep = "Run this leg's ordinary bazel test"
 
-// familyOf names the family of a leg job: GitHub shows a matrix leg as `<job> (<leg>)`.
 func familyOf(name string) string {
 	for _, family := range families {
 		if name == family || strings.HasPrefix(name, family+" (") {
@@ -543,10 +465,6 @@ func familyOf(name string) string {
 	return ""
 }
 
-// legTimes reads each run's jobs and returns, per family, the longest successful leg in seconds
-// (its start to its end) and the longest time a leg spent outside its ordinary test step. A limit
-// is a maximum, not a p90, so the p90's rule of success or failure does not apply: a leg that
-// failed may have ended early, so it reads only the legs that concluded success.
 func legTimes(artifacts string, ids []string) (longest, setup map[string]float64, err error) {
 	longest, setup = map[string]float64{}, map[string]float64{}
 	for _, id := range ids {
@@ -578,7 +496,6 @@ func legTimes(artifacts string, ids []string) (longest, setup map[string]float64
 	return longest, setup, nil
 }
 
-// limitMinutes is 1.5 times the seconds, in minutes, rounded up to 5 minutes.
 func limitMinutes(seconds float64) int {
 	return int(math.Ceil(1.5*seconds/60/5)) * 5
 }

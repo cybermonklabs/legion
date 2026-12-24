@@ -4,6 +4,7 @@ package api
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func init() { addTourSteps("misc", miscTourSteps) }
@@ -41,6 +43,10 @@ func miscTourSteps() []tourStep {
 		{
 			Method: http.MethodGet, Pattern: "/agents", Status: http.StatusOK,
 			Setup: asAlice(url.Values{"limit": {"5"}}),
+		},
+		{
+			Method: http.MethodGet, Pattern: "/agents/pods", Status: http.StatusOK,
+			Setup: asAlice(url.Values{"id": {tourRecipient}}),
 		},
 		{
 			Method: http.MethodGet, Pattern: "/agents/states", Status: http.StatusOK,
@@ -208,6 +214,21 @@ func miscTourSteps() []tourStep {
 			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRunNotFound}},
 		},
 		{
+			Method: http.MethodGet, Pattern: "/going-runs/{id}/plan", Status: http.StatusNotFound,
+			Name: "the owner's run has no plan",
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				request := tourRequest{Path: map[string]string{"id": tour.goingRun(t)}, As: tourBearer(tour.personToken)}
+				request.Body = map[string]string{"state": "stopped"}
+				stop := tour.send(t, tour.requireMounted(t, http.MethodPut, "/going-runs/{id}/state"), request, "")
+				if stop.Code != http.StatusOK {
+					t.Fatalf("end tour run: status=%d body=%s", stop.Code, stop.Body)
+				}
+				request.Body = nil
+				return request
+			},
+			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.GoingRunNotFound}},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/going-runs/{id}/events", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				request := tourRequest{Path: map[string]string{"id": tour.goingRun(t)}, As: tourBearer(tour.personToken)}
@@ -262,6 +283,19 @@ func miscTourSteps() []tourStep {
 				return tourRequest{Path: map[string]string{"file": tourSourceMap}, As: alice}
 			},
 			Missing: []tourMissing{{Param: "file", Value: "index-unstored.js.map", Code: apicode.SourceMapNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/request-keys/{key}/received", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				key := "tour-" + uuid.NewString()
+				body, stop := tour.served.receiving.start(model.CanonicalLogin("alice"), key,
+					io.NopCloser(strings.NewReader("arriving")), int64(len("arriving")))
+				testcleanup.Add(t, stop)
+				if _, err := io.CopyN(io.Discard, body, 3); err != nil {
+					t.Fatal(err)
+				}
+				return tourRequest{Path: map[string]string{"key": key}, As: alice}
+			},
 		},
 		{
 			Method: http.MethodPost, Pattern: "/session-groups", Status: http.StatusCreated,
@@ -430,7 +464,7 @@ func (tour *routeTour) deployRun(t *testing.T) string {
 	if err := delivery.UpsertRunJobs(ctx, tour.database.Pool, "acme/widgets", tourDeployRun, nil, []delivery.DeliveryRunJob{{
 		Repo: "acme/widgets", RunID: tourDeployRun, Name: "release", StartedAt: new(start),
 		CompletedAt: new(start.Add(time.Minute)), Conclusion: new(delivery.DeliveryJobConclusionSuccess),
-	}}, true); err != nil {
+	}}, delivery.ListedAfterEnd(nil)); err != nil {
 		t.Fatalf("record the run's job: %v", err)
 	}
 	return "7"

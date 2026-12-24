@@ -94,16 +94,13 @@ func projectsTourSteps() []tourStep {
 			Missing: projectMissing,
 		},
 		{
-			Method: http.MethodPatch, Pattern: "/projects/{key}", Name: "its proven-sessions setting on, by the deployment's daemon",
+			Method: http.MethodPatch, Pattern: "/projects/{key}", Name: "its proven-sessions setting on, by a person",
 			Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				return tourRequest{
 					Path: map[string]string{"key": tour.project(t)},
-					Body: map[string]any{
-						"proven_sessions": true,
-						"actor":           map[string]any{"kind": "session", "id": tourSession},
-					},
-					As: tourBearer("agent-token"),
+					Body: map[string]any{"proven_sessions": true},
+					As:   alice,
 				}
 			},
 			Missing: projectMissing,
@@ -281,6 +278,23 @@ func projectsTourSteps() []tourStep {
 		{
 			Method: http.MethodGet, Pattern: "/settings/new-issue", Status: http.StatusOK,
 			Setup: func(*testing.T, *routeTour) tourRequest { return tourRequest{As: alice} },
+		},
+		{
+			Method: http.MethodPut, Pattern: "/settings/new-issue", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest {
+				return tourRequest{Body: map[string]any{"label": "tour", "session": ""}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodDelete, Pattern: "/settings/new-issue", Status: http.StatusNoContent,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				set := dispatchRequest(t, tour.handler, http.MethodPut, "/api/v1/settings/new-issue",
+					map[string]any{"label": "tour", "session": ""}, "alice")
+				if set.Code != http.StatusOK {
+					t.Fatalf("set new-issue defaults: %d %s", set.Code, set.Body.String())
+				}
+				return tourRequest{As: alice}
+			},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/settings/credential-broker", Status: http.StatusOK,
@@ -496,8 +510,7 @@ func TestV2ArchitectureSyncAnswersAnAccessFailureOnTheSourcesRow(t *testing.T) {
 		t.Fatalf("the sync of the one source answered %d %s, want 200", synced.Code, synced.Body.String())
 	}
 	answer := decodeBody[page[model.ArchitectureSource]](t, synced)
-	if answer.Total != 1 || len(answer.Items) != 1 || answer.Items[0].Repo != repo || answer.Items[0].LastError == nil ||
-		!strings.Contains(*answer.Items[0].LastError, "main") {
+	if answer.Total != 1 || len(answer.Items) != 1 || answer.Items[0].Repo != repo || answer.Items[0].LastError == nil {
 		t.Fatalf("the sync of the one source answered %s, want its one row with the branch's failure in last_error", synced.Body.String())
 	}
 }

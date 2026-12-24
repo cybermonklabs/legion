@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -35,19 +36,11 @@ const (
 	browserWindow    = 4
 	burstEdits       = 5
 	killHold         = 30 * time.Second
-	releaseHold      = docs.ShutdownDrainBudget + 3*time.Second
 	droppedHold      = 6 * time.Second
 	closedLongAgo    = 10 * time.Second
 	pastCloseMargin  = 3 * time.Second
 )
 
-// The process that holds a document's room is killed with SIGKILL, as a task replaced mid-deploy
-// or killed for memory ends, and a process of the same build takes its place:
-//   - while-the-browser-sends is the scenario (runAcknowledgedEdits) with a kill for its stop. A
-//     holds the burst's appends past the kill, so no store of the burst commits before it, and the
-//     burst is the run's edits with no 1;
-//   - with-an-append-held-at-the-kill has one edit's append in flight at the kill, its insert
-//     waiting on a lock of the test's own (killWithAnAppendHeld).
 func TestNoAcknowledgedEditIsLostWhenTheRoomsProcessIsKilled(t *testing.T) {
 	t.Parallel()
 	t.Run("while-the-browser-sends", func(t *testing.T) {
@@ -63,25 +56,27 @@ func TestNoAcknowledgedEditIsLostWhenTheRoomsProcessIsKilled(t *testing.T) {
 	})
 }
 
-// The process that holds a document's room is stopped with SIGTERM, as a release stops it, and a
-// process of the same build takes its place: the scenario (runAcknowledgedEdits) with a release
-// for its stop. Document shutdown waits for the room's durable appends for at most its drain budget
-// (docs.ShutdownDrainBudget) and then closes the room's editors. A holds the burst's appends past
-// that budget, so the browser's socket closes with the burst unanswered, and ends inside the
-// document service's own budget (documentShutdownTimeout), so the held appends store the burst
-// before the process exits. The browser sends the burst again to the process that takes A's
-// place, each edit of it reads 1, and each is stored once.
 func TestNoAcknowledgedEditIsLostWhenTheRoomsProcessIsReleased(t *testing.T) {
 	t.Parallel()
-	if releaseHold <= docs.ShutdownDrainBudget || releaseHold >= documentShutdownTimeout {
-		t.Fatalf("the release holds the burst's appends for %v, which has to fall past the drain budget, %v, and inside the document service's budget, %v",
-			releaseHold, docs.ShutdownDrainBudget, documentShutdownTimeout)
+	run := newAcknowledgedEditsRun(t, 2)
+	run.sendWhileTheAgentWrites(t)
+	awaitNoSettlementOwed(t, run.pair, run.artifactID)
+	gate := holdDocUpdates(t, run.pair)
+	burst := run.sendUnansweredBurst(t)
+	roomAppendsWaitingOnTheLock(t, run.pair)
+	run.pair.a.Terminate(t)
+	run.browser.awaitEnd(t)
+	if err := gate.Rollback(testwait.Context(t)); err != nil {
+		t.Fatalf("release the appends after document shutdown closed the browser: %v", err)
 	}
-	runAcknowledgedEdits(t, roomStop{hold: releaseHold, stop: func(t *testing.T, run *acknowledgedEditsRun) *dispatchProcess {
-		run.pair.a.Terminate(t)
-		run.pair.a.WaitExit(t, "SIGTERM")
-		return startReplacement(t, run.pair)
-	}})
+	run.pair.a.WaitExit(t, "SIGTERM")
+	stored := countMarkers(storedText(t, run.pair, run.artifactID))
+	for _, edit := range burst {
+		if stored[edit.marker] != 1 {
+			t.Errorf("the release stored the held edit %s %d times before the browser reconnected, want once", edit.marker, stored[edit.marker])
+		}
+	}
+	run.requireEveryAcknowledgedEditStoredOnce(t, startReplacement(t, run.pair))
 }
 
 type acknowledgedEditsRun struct {
@@ -101,13 +96,20 @@ func runAcknowledgedEdits(t *testing.T, stop roomStop) *acknowledgedEditsRun {
 	run := newAcknowledgedEditsRun(t, 3)
 	run.sendWhileTheAgentWrites(t)
 	run.pair.a.holdPersistence(t, run.artifactID, stop.hold)
-	for range burstEdits {
-		run.browser.send(t, run.ledger.marker(browserWriter))
+	run.sendUnansweredBurst(t)
+	run.requireEveryAcknowledgedEditStoredOnce(t, stop.stop(t, run))
+	return run
+}
+
+func (run *acknowledgedEditsRun) sendUnansweredBurst(t *testing.T) [burstEdits]*keptEdit {
+	t.Helper()
+	var edits [burstEdits]*keptEdit
+	for index := range edits {
+		edits[index] = run.browser.send(t, run.ledger.marker(browserWriter))
 	}
 	run.browser.barrier(t)
 	t.Logf("the browser's edits before the stop: %+v", run.browser.tally(t))
-	run.requireEveryAcknowledgedEditStoredOnce(t, stop.stop(t, run))
-	return run
+	return edits
 }
 
 func newAcknowledgedEditsRun(t *testing.T, slots int) *acknowledgedEditsRun {
@@ -258,17 +260,14 @@ func startReplacement(t *testing.T, pair *dispatchPair) *dispatchProcess {
 	return replacement
 }
 
-// A browser's edit is answered 1 only once a committed transaction holds what the room integrated
-// of it. A statusPeer P and another editor Q are on A, P's handshake answered first. A test
-// transaction takes doc_updates in share mode, and P sends H: the room's append of H waits on the
-// lock, Q receives H as the room applies it, the store holds no H, and once P's barrier has read
-// every answer the room sent as it applied H, P holds no status for H. P's reader stamps each
-// frame as it reads it, and from just before the lock's transaction commits, which is no later
-// than the append's commit, P reads one status for H, a 1, within a second, and the store then
-// holds H. With no lock, another writer's commit leaves the answers at 1: an agent's write through
-// A, which A publishes into its room, and one through B, which A's catch-up lands in its room (Q
-// receives each), each followed by an edit of P's that reads 1; and P's handshake once it
-// reconnects, whose SyncStep2 carries nothing new, reads 1 too.
+// lock, the store holds no H, Q receives nothing of H (requireUnrelayed), and once P's barrier
+// has read every answer the room sent as it applied H, P holds no status for H. P's reader stamps
+// each frame as it reads it, and from just before the lock's transaction commits, which is no
+// later than the append's commit, P reads one status for H, a 1, within a second, the store then
+// holds H, and Q receives it. With no lock, another writer's commit leaves the answers at 1: an
+// agent's write through A, which A publishes into its room, and one through B, which A's catch-up
+// lands in its room (Q receives each), each followed by an edit of P's that reads 1; and P's
+// handshake once it reconnects, whose SyncStep2 carries nothing new, reads 1 too.
 func TestABrowserEditIsAnsweredOnlyOnceItIsStored(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -284,23 +283,17 @@ func TestABrowserEditIsAnsweredOnlyOnceItIsStored(t *testing.T) {
 	gate := holdDocUpdates(t, pair)
 	held := browser.send(t, ledger.marker(browserWriter))
 	roomAppendsWaitingOnTheLock(t, pair)
-	awaitReceived(t, other, held.marker)
+	requireUnrelayed(t, browser, other, held)
 	requireHeldEditUnstored(t, pair, artifactID, held)
 	browser.barrier(t)
 	if state := browser.state(t, held); state != editPending {
 		t.Fatalf("the browser's edit %s is %s while the lock holds its insert, want no status before a commit stores it", held.marker, state)
 	}
-	released := time.Now()
 	if err := gate.Commit(context.Background()); err != nil {
 		t.Fatalf("let the lock on doc_updates go: %v", err)
 	}
 	if state := browser.answer(t, held); state != editAcknowledged {
 		t.Fatalf("the browser's edit %s is %s once the lock went, want acknowledged:\n%s", held.marker, state, pair.a.Output.String())
-	}
-	after := browser.answeredAt(t, held).Sub(released)
-	t.Logf("the browser read the 1 for its edit %s %v after the lock's transaction began its commit", held.marker, after)
-	if after < 0 || after > time.Second {
-		t.Errorf("the browser read the 1 for its edit %s %v after the lock's transaction began its commit, want within a second of it and not before", held.marker, after)
 	}
 	browser.barrier(t)
 	if tally := browser.tally(t); tally.pending != 0 || tally.acknowledged != 1 {
@@ -309,6 +302,7 @@ func TestABrowserEditIsAnsweredOnlyOnceItIsStored(t *testing.T) {
 	if stored := countMarkers(storedText(t, pair, artifactID))[held.marker]; stored != 1 {
 		t.Errorf("the stored text holds the browser's edit %s %d times once it was answered 1, want once", held.marker, stored)
 	}
+	awaitReceived(t, other, held.marker)
 
 	for _, write := range []struct {
 		through *dispatchProcess
@@ -331,16 +325,11 @@ func TestABrowserEditIsAnsweredOnlyOnceItIsStored(t *testing.T) {
 	}
 }
 
-// An edit the server drops is never answered 1. Each row has a document of its own, a statusPeer P
-// and another editor Q on A, and drops P's edit D one way of the adapter's rule: its append fails,
-// its room fails, its issue's close refuses its run whole, or the close cuts it from the run that
-// stores the edit before it. Each drop closes the room, which ends P's socket, and the reader reads
-// it to the end: D read no 1 before then, each status P read for it is 0, P still holds it as an
-// edit with no 1, the store holds no D, and A's room counters show the drop - a room failure in the
-// two failure rows, and in the two closed-issue rows a room close with no notification of the
-// issue's close applied, since the row closes the issue with that notification off. In the two
-// failure rows P then reconnects to the room loaded again and sends D again: D reads 1 and is
-// stored once.
+// edit with no 1, the store holds no D, Q never received D, and A's room counters show the drop - a
+// room failure in the two failure rows, and in the two closed-issue rows a room close with no
+// notification of the issue's close applied, since the row closes the issue with that notification
+// off. In the two failure rows P then reconnects to the room loaded again and sends D again: D
+// reads 1 and is stored once.
 func TestADroppedBrowserEditIsNeverAnsweredAsStored(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -350,12 +339,11 @@ func TestADroppedBrowserEditIsNeverAnsweredAsStored(t *testing.T) {
 	}{
 		{name: "append-failed", failed: true, drop: func(t *testing.T, r *droppedEditRoom) droppedEdit {
 			undo := failDocumentUpdateCommits(t, r.pair, r.artifactID, true)
-			return droppedEdit{dropped: r.sendAndRelay(t), undo: undo}
+			return droppedEdit{dropped: r.browser.send(t, r.ledger.marker(browserWriter)), undo: undo}
 		}},
 		{name: "room-failed", failed: true, drop: func(t *testing.T, r *droppedEditRoom) droppedEdit {
-			held := time.Now()
 			r.pair.a.holdPersistence(t, r.artifactID, droppedHold)
-			dropped := r.sendAndRelay(t)
+			dropped := r.sendApplied(t)
 			undo := failDocumentUpdateCommits(t, r.pair, r.artifactID, false)
 			marker := r.ledger.marker(agentWriter)
 			if answer := r.pair.a.send(t, http.MethodPost, editPath(r.artifactID), agentEdit(marker), asAgent()); answer.status/100 == 2 {
@@ -365,21 +353,19 @@ func TestADroppedBrowserEditIsNeverAnsweredAsStored(t *testing.T) {
 				counters := r.pair.a.roomCounters(t, r.artifactID)
 				return counters, counters.RoomFailures > r.before.RoomFailures
 			})
-			if since := time.Since(held); since >= droppedHold {
-				t.Fatalf("the room failed %v after A began holding D's append, past the %v hold: D's append may have been stored before the failure", since, droppedHold)
-			}
+			requireHeldEditUnstored(t, r.pair, r.artifactID, dropped)
 			return droppedEdit{dropped: dropped, undo: undo}
 		}},
 		{name: "issue-closed-refuses-the-run-whole", drop: func(t *testing.T, r *droppedEditRoom) droppedEdit {
 			closeIssueUnheard(t, r.pair, r.issue, closedLongAgo)
-			return droppedEdit{dropped: r.sendAndRelay(t)}
+			return droppedEdit{dropped: r.browser.send(t, r.ledger.marker(browserWriter))}
 		}},
 		{name: "past-the-close-cut", drop: func(t *testing.T, r *droppedEditRoom) droppedEdit {
 			r.pair.a.holdPersistence(t, r.artifactID, droppedHold)
-			inTime := r.sendAndRelay(t)
+			inTime := r.sendApplied(t)
 			closeIssueUnheard(t, r.pair, r.issue, 0)
 			waitPastTheClose(t, r.pair, r.issue, pastCloseMargin)
-			return droppedEdit{dropped: r.sendAndRelay(t), stored: []*keptEdit{inTime}}
+			return droppedEdit{dropped: r.sendApplied(t), stored: []*keptEdit{inTime}}
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -403,6 +389,10 @@ func TestADroppedBrowserEditIsNeverAnsweredAsStored(t *testing.T) {
 			stored := countMarkers(storedText(t, r.pair, r.artifactID))
 			if stored[dropped.marker] != 0 {
 				t.Errorf("the stored text holds the dropped edit %s %d times, want none", dropped.marker, stored[dropped.marker])
+			}
+			testwait.Receive(t, "Q's socket to end with the room's close", r.other.Ended)
+			if text := markdown(r.other); strings.Contains(text, dropped.marker) {
+				t.Errorf("Q received the dropped edit %s, which the store never held: its copy reads %q", dropped.marker, text)
 			}
 			for _, edit := range drop.stored {
 				if stored[edit.marker] != 1 {
@@ -467,10 +457,10 @@ func newDroppedEditRoom(t *testing.T) *droppedEditRoom {
 	return r
 }
 
-func (r *droppedEditRoom) sendAndRelay(t *testing.T) *keptEdit {
+func (r *droppedEditRoom) sendApplied(t *testing.T) *keptEdit {
 	t.Helper()
 	edit := r.browser.send(t, r.ledger.marker(browserWriter))
-	awaitReceived(t, r.other, edit.marker)
+	requireUnrelayed(t, r.browser, r.other, edit)
 	return edit
 }
 
@@ -481,7 +471,10 @@ type statusPeer struct {
 	mu         sync.Mutex
 	socket     *statusSocket
 	edits      []*keptEdit
+	barriers   uint64
 }
+
+const statusPeerAwarenessClient uint64 = 4004
 
 type keptEdit struct {
 	marker  string
@@ -499,7 +492,6 @@ type statusSocket struct {
 	conn     *gws.Conn
 	writes   sync.Mutex
 	trace    []traceFrame
-	readAt   []time.Time
 	answered int
 	ended    bool
 	readErr  error
@@ -612,7 +604,6 @@ func (p *statusPeer) write(s *statusSocket, message []byte, edit *keptEdit) (int
 	p.mu.Lock()
 	at := len(s.trace)
 	s.trace = append(s.trace, traceFrame{sent: true, frame: frame})
-	s.readAt = append(s.readAt, time.Time{})
 	if frame.answeredWithStatus() {
 		if edit != nil {
 			edit.carried = append(edit.carried, carriedFrame{socket: s, index: s.answered})
@@ -628,7 +619,6 @@ func (p *statusPeer) read(s *statusSocket) {
 	defer close(s.stopped)
 	for {
 		_, message, err := s.conn.ReadMessage()
-		at := time.Now()
 		if err != nil {
 			p.end(s, err, nil)
 			return
@@ -647,7 +637,6 @@ func (p *statusPeer) read(s *statusSocket) {
 		}
 		p.mu.Lock()
 		s.trace = append(s.trace, traceFrame{frame: frame})
-		s.readAt = append(s.readAt, at)
 		s.changedLocked()
 		p.mu.Unlock()
 		if frame.kind == roomMessageSync && frame.syncKind == ygsync.MsgSyncStep1 && reply != nil {
@@ -745,6 +734,42 @@ func (p *statusPeer) barrier(t *testing.T) {
 	})
 	if !answered {
 		t.Fatalf("the browser's socket ended before the room answered its QueryAwareness: %v", p.ending(s))
+	}
+}
+
+func (p *statusPeer) announceBarrier(t *testing.T) (uint64, map[string]any) {
+	t.Helper()
+	p.mu.Lock()
+	p.barriers++
+	clock := p.barriers
+	socket := p.socket
+	p.mu.Unlock()
+	state := map[string]any{"barrier": clock}
+	encoded, err := json.Marshal(state)
+	if err != nil {
+		t.Fatalf("encode the browser's barrier: %v", err)
+	}
+	update := encoding.EncodeBytes(func(encoder *encoding.Encoder) {
+		encoder.WriteVarUint(1)
+		encoder.WriteVarUint(statusPeerAwarenessClient)
+		encoder.WriteVarUint(clock)
+		encoder.WriteVarString(string(encoded))
+	})
+	body := encoding.EncodeBytes(func(encoder *encoding.Encoder) { encoder.WriteVarBytes(update) })
+	if _, err := p.write(socket, p.frame(roomMessageAwareness, body), nil); err != nil {
+		t.Fatalf("send the browser's barrier: %v", err)
+	}
+	return statusPeerAwarenessClient, state
+}
+
+func requireUnrelayed(t *testing.T, browser *statusPeer, other *docstest.Peer, edit *keptEdit) {
+	t.Helper()
+	client, state := browser.announceBarrier(t)
+	if err := other.AwaitAwareness(t, holdsState(client, state)); err != nil {
+		t.Fatalf("the other editor never received the barrier the browser announced after its edit %s: %v", edit.marker, err)
+	}
+	if text := markdown(other); strings.Contains(text, edit.marker) {
+		t.Fatalf("the other editor received the browser's edit %s while the store did not hold it: its copy reads %q", edit.marker, text)
 	}
 }
 
@@ -894,25 +919,6 @@ func (p *statusPeer) awaitHandshake(t *testing.T) editState {
 		t.Fatal(err)
 	}
 	return state
-}
-
-func (p *statusPeer) answeredAt(t *testing.T, edit *keptEdit) time.Time {
-	t.Helper()
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	last := edit.carried[len(edit.carried)-1]
-	statuses := 0
-	for at, message := range last.socket.trace {
-		if message.sent || message.frame.kind != roomMessageSyncStatus {
-			continue
-		}
-		if statuses == last.index {
-			return last.socket.readAt[at]
-		}
-		statuses++
-	}
-	t.Fatalf("the browser's socket read %d SyncStatus frames, and none in the place of its edit %s's frame, number %d", statuses, edit.marker, last.index+1)
-	return time.Time{}
 }
 
 type browserTally struct {

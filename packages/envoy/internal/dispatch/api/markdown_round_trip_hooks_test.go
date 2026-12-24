@@ -14,17 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// TestMarkdownRoundTripWithoutNewDocumentAnswersTheRenderingOfAnElementThisBuildCannotCreate is the
-// round trip of a text holding an element this build reads and cannot create yet: a typed block a
-// newer build writes (pmdoc.UseStagedBlockForTest). Only a new document's seed refuses it; a
-// replacement over a document holding the element already keeps it, and a document comes to hold
-// it through a rebuild from a version that stored it (TestARebuildFromTheLatestVersionAnswersForWhatThatVersionHolds).
-// With new_document the round trip refuses the text, marked, as the upload of a new
-// document does. Without it, it answers the rendering that replacement stores, where main answered
-// the text itself: a text the store keeps as written is answered with itself, which a client
-// comparing the two passes, and the replacement stores it as written; a text the store respells
-// is answered respelled, which such a client refuses, and the replacement stores that spelling.
-//
 //nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest).
 func TestMarkdownRoundTripWithoutNewDocumentAnswersTheRenderingOfAnElementThisBuildCannotCreate(t *testing.T) {
 	restore, err := pmdoc.UseStagedBlockForTest("staged", false)

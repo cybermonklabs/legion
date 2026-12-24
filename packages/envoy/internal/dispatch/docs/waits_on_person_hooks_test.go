@@ -52,12 +52,6 @@ func TestATypeWaitsOnAPersonByTheStoresManifest(t *testing.T) {
 	}
 }
 
-// The decisions step's read of an issue's ask blocks (issueRestore.readState) takes the blocks of
-// every type the store's manifest says waits on a person, and no block of a type it does not: with
-// `inquiry` waiting and `ask` cleared, the read holds the document's inquiry block q1 as an ask
-// block and not its ask block a1, both in the block index's rows it selects and in the type it
-// reads off each. A read that names the type `ask` holds a1 and not q1.
-//
 //nolint:paralleltest // installs pmdoc's process-wide block schema through schemanodes.InstallFromStore.
 func TestTheRestoreReadsTheBlocksOfATypeThatWaitsOnAPersonByTheStoresManifest(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, installedSchema(t))
@@ -104,21 +98,6 @@ func TestTheRestoreReadsTheBlocksOfATypeThatWaitsOnAPersonByTheStoresManifest(t 
 	}
 }
 
-// The decisions step's restore writes each block of a type the store's manifest makes wait on a
-// person with the type of the block it takes the content from: the block the decisions document
-// holds, or the block of the spec's last version that held it, else the type the decisions
-// document's block index holds for a block an agent dropped from its room before the room settled.
-// With `inquiry` waiting and `ask` cleared, a restored inquiry block stays an inquiry block, so
-// the spec's next settlement still collects it and its ask stands on it in the state it held,
-// under the id it held where a row named it. That holds where the restore moves the block,
-// rebuilds it from its row's wording, moves a block no row names, returns a block the spec held,
-// with the reading of a decisions section that restates its ask where the pass converts, and
-// rebuilds a block the room no longer holds, whether the finder's work or the pass's own plan
-// of the decisions document moves it. Written as an ask block, the settlement would collect no
-// block of it: it would retract the ask of a block with a row and open none for a block without
-// one. A block the restore builds from its ask's row alone, with no block or index entry
-// to take a type from, is an ask block while ask waits.
-//
 //nolint:paralleltest // installs pmdoc's process-wide block schema through schemanodes.InstallFromStore.
 func TestTheRestoreKeepsTheTypeOfABlockThatWaitsOnAPerson(t *testing.T) {
 	const reworded = "Which wire protocol carries the calls?"
@@ -242,11 +221,6 @@ func TestTheRestoreKeepsTheTypeOfABlockThatWaitsOnAPerson(t *testing.T) {
 	}
 }
 
-// A block the decisions step's restore builds from its ask's row alone, with no block or index
-// entry to take a type from, has no type while ask does not wait on a person: the pass fails DOC-1
-// on its unresolved type, writes no version of the spec, and leaves the ask's row as it was,
-// answered and naming the block.
-//
 //nolint:paralleltest // installs pmdoc's process-wide block schema through schemanodes.InstallFromStore.
 func TestTheRestoreLeavesAnIssueUnappliedWhenItsBlockBuiltFromARowAloneHasNoTypeThatWaits(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, installedSchema(t))

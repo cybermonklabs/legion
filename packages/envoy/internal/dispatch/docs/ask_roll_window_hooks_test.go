@@ -12,17 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The fleet guard reads another build by the schema version each live process registered, never
-// by the commits among themselves: a process below the version at which answers left the markdown
-// (the `decision` type's since) is one whose pages read an ask's state and answer from its block.
-// So a fleet of base processes alone, as the registry stands before this process registers or
-// after its heartbeat lapses, reads two builds; a fleet of two commits that both read this build's
-// version, as a later release deployed over this one serves, reads one; and a process that
-// registers no schema number, a build older than the fleet columns, reads two builds wherever it
-// stands. A registry holding no process, or this build alone, reads one. And the bound is fixed,
-// not this build's own version: a later build at the next schema version, which still holds this
-// guard, reads a process of this release beside it as one build, and a base process as two.
-//
 //nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest, in its subtests of a build at the next schema version).
 func TestTheFleetGuardReadsAnotherBuildByTheSchemaVersionTheProcessesRegister(t *testing.T) {
 	database := storetest.Open(t)

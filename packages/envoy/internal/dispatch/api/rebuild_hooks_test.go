@@ -14,12 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// A rebuild from the latest saved version reads markdown the request did not send, so the route
-// answers for what that version holds. A version holding an element this build does not know is
-// 409 DOC_NEWER_CONTENT, as every other route over the document answers, and not 400
-// INVALID_MARKDOWN. A version holding an element this build reads but may not create yet rebuilds:
-// the seed only puts back content the document stored.
-//
 //nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest).
 func TestARebuildFromTheLatestVersionAnswersForWhatThatVersionHolds(t *testing.T) {
 	restore, err := pmdoc.UseStagedBlockForTest("staged", false)

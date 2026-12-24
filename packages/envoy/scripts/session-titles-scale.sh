@@ -22,7 +22,7 @@ psql "$DISPATCH_SESSION_TITLES_SCALE_URL" -X -A -t -c "select name || ' = ' || c
   order by name"
 
 set +e
-go test -count=1 -v -timeout 3h -run '^TestSessionTitlesBootScale$' ./internal/dispatch/store/ 2>&1 | tee "$log"
+timeout -k 10s 3h go test -count=1 -v -run '^$' -bench '^BenchmarkSessionTitlesBootScale$' -benchtime=1x ./internal/dispatch/store/ 2>&1 | tee "$log"
 status=${PIPESTATUS[0]}
 set -e
 

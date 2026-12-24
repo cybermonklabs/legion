@@ -171,12 +171,6 @@ func TestTheCloseRollbackKeepsAnUnmergedTaskCommitAsAnOpenDefect(t *testing.T) {
 	}
 }
 
-// The ways back of this release's two close migrations go up, back and up again over a stored wait
-// and a reported defect. The entry stamp's way back keeps the entry time for the older daemon;
-// going up again stamps a fresh time. Only that value is allowed to differ; a wait made from
-// SQL NULL goes back to NULL. The controls keep the seeded row's entry generation and keep the
-// unmerged_task column respectively, which the comparison must report. Its index drop cannot
-// serve as a control: dropping unmerged_head_proved_at drops the index with it.
 func TestTheCloseWayBacksRestoreTheDatabaseBeforeTheirMigrations(t *testing.T) {
 	t.Parallel()
 	for _, m := range []struct {
@@ -196,8 +190,6 @@ func TestTheCloseWayBacksRestoreTheDatabaseBeforeTheirMigrations(t *testing.T) {
 				seedCloseRoundTripIssue(t, store, "LEGION-2", nil)
 			}
 			if m.version == unmergedHeadVersion {
-				// The old kind constraint does not admit unmerged_head. An ordinary defect must
-				// survive the added columns; the downgrade of a new reason has its own test.
 				if _, err := store.Pool().Exec(t.Context(), `insert into defects (issue, generation, kind, text, head, reported_at)
 					values ('LEGION-1', 2, 'defect', 'Fix the stored check', '1111111111111111111111111111111111111111', now())`); err != nil {
 					t.Fatal(err)
@@ -259,8 +251,6 @@ func seedCloseRoundTripIssue(t *testing.T, store *Store, key string, wait any) {
 	}
 }
 
-// closeEntryTimeDiff compares the changed rows with just the two seeded issue entry times erased.
-// The composite row text doubles the quotes of its JSON field.
 func closeEntryTimeDiff(extra, missing []string) ([]string, []string) {
 	for _, rows := range [][]string{extra, missing} {
 		for i, row := range rows {

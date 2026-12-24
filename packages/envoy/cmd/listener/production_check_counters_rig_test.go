@@ -5,15 +5,16 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -23,6 +24,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func metricsScrape(t *testing.T, handler http.Handler) string {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("GET /metrics answered %d: %s", recorder.Code, recorder.Body.String())
+	}
+	return recorder.Body.String()
+}
 
 var productionCounterNames = map[string]string{
 	"InterestReaperStopped":       "envoy_interest_reaper_stopped_total",
@@ -310,7 +321,7 @@ func newCounterTermRig(t *testing.T, owns bool) *termWeightRig {
 
 func ownTermWeightRig(t *testing.T, r *termWeightRig) {
 	t.Helper()
-	relays, err := startSessionRelays(r.deps.consumers, r.harness.config)
+	relays, err := startSessionRelays(r.deps.consumers, r.harness.config, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

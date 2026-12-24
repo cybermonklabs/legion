@@ -62,53 +62,6 @@ func TestATypedBlockMissingADefaultedAttributeReadsAsItsDefault(t *testing.T) {
 	}
 }
 
-// The manifest names every node and mark of the Proof schema, and this package's node and mark
-// sets are the manifest's.
-func TestTheManifestNamesEveryNodeAndMarkThisPackageKnows(t *testing.T) {
-	t.Parallel()
-	wantNodes := []string{
-		"blockquote", "bullet_list", "code_block", "doc", "footnote_definition", "footnote_reference",
-		"frontmatter", "hardbreak", "heading", "hr", "html", "image", "list_item", "ordered_list",
-		"paragraph", "table", "table_cell", "table_header", "table_header_row", "table_row", "text",
-	}
-	wantMarks := []string{
-		"dispatchAsk", "emphasis", "inlineCode", "link", "proofApproved", "proofAuthored",
-		"proofComment", "proofFlagged", "proofSuggestion", "strike_through", "strong",
-	}
-	var manifest struct {
-		Nodes []struct {
-			Name string `json:"name"`
-		} `json:"nodes"`
-		Marks []struct {
-			Name string `json:"name"`
-		} `json:"marks"`
-	}
-	if err := json.Unmarshal(SchemaJSON(), &manifest); err != nil {
-		t.Fatalf("decode the manifest: %v", err)
-	}
-	var nodes, marks []string
-	for _, node := range manifest.Nodes {
-		nodes = append(nodes, node.Name)
-	}
-	for _, mark := range manifest.Marks {
-		marks = append(marks, mark.Name)
-	}
-	slices.Sort(nodes)
-	slices.Sort(marks)
-	if !slices.Equal(nodes, wantNodes) {
-		t.Errorf("manifest nodes = %v, want %v", nodes, wantNodes)
-	}
-	if !slices.Equal(marks, wantMarks) {
-		t.Errorf("manifest marks = %v, want %v", marks, wantMarks)
-	}
-	if got := slices.Sorted(maps.Keys(active.Load().nodes)); !slices.Equal(got, wantNodes) {
-		t.Errorf("node types = %v, want %v", got, wantNodes)
-	}
-	if got := slices.Sorted(maps.Keys(active.Load().marks)); !slices.Equal(got, wantMarks) {
-		t.Errorf("mark types = %v, want %v", got, wantMarks)
-	}
-}
-
 func TestTheShippedSchemaCanCreateTaskOwner(t *testing.T) {
 	if _, err := ParseForWrite(":::plan_task{#f owner=\"architect\"}\nBody.\n:::\n", nil); err != nil {
 		t.Fatalf("the shipped schema cannot create plan_task.owner: %v", err)

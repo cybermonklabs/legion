@@ -1,24 +1,3 @@
-/**
- * Key moves and drops in generated documents with the reader's folds. Each case builds a document
- * of headings of levels 1 to 3, paragraphs and bullet lists whose items may hold nested lists,
- * folds some of its headings and list items, and types blocks into some folded sections, where no
- * fold hides them. It then moves one block the reader sees by key, or drops one before or after
- * another, through the command the editor runs, and holds:
- *
- * - The move skips no visible block. In the reader's order of the unit's siblings (the siblings no
- *   fold hides), a key move passes exactly one visible unit: moving down, the first visible sibling
- *   below with the visible blocks of its section; moving up, the visible sibling above, or for a
- *   heading, the visible blocks of the section of its own level it crosses. A drop lands directly
- *   before its target, or after it with no visible block between them. With no visible sibling in
- *   the direction of a key move, nothing moves and nothing is recorded.
- * - It lands among no hidden block: the sibling below the moved blocks is one the reader sees, or
- *   the sibling above them is one the reader sees that is not folded.
- * - Every block ID is in the document exactly once, less the ID of a list the move emptied.
- * - Undo restores the document exactly.
- *
- * The generator is seeded and does no shrinking: a failure names the seed, the case, the move and
- * the document it ran on, each block marked where a fold hides it or it is folded.
- */
 import { expect, test } from "bun:test";
 import type { Node } from "@milkdown/kit/prose/model";
 import { TextSelection } from "@milkdown/kit/prose/state";
@@ -37,7 +16,6 @@ import {
 import { dispatchAsOwnUndoStep } from "../src/shared-undo";
 import { type MarksEditor, press, withMarksEditor } from "./marks-editor";
 
-/** Seeds of the generator, each with `casesPerSeed` cases. */
 const seedGroups = [
   [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
   [11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
@@ -45,7 +23,6 @@ const seedGroups = [
 ];
 const casesPerSeed = 10;
 
-/** mulberry32: a 32-bit seeded generator of numbers in [0, 1). */
 function generator(seed: number): () => number {
   let state = seed >>> 0;
   return () => {
@@ -60,7 +37,6 @@ function pick<T>(random: () => number, items: readonly T[]): T {
   return items[Math.floor(random() * items.length)];
 }
 
-/** A document of 5 to 12 top-level blocks, each with a text no other block has. */
 function generateMarkdown(random: () => number): string {
   let label = 0;
   const list = (depth: number): string => {
@@ -89,14 +65,11 @@ function blockId(node: Node): string {
   return id;
 }
 
-/** Whether the reader sees the block at `pos`: no fold draws it, or a block around it, hidden. */
 function drawn(view: EditorView, pos: number): boolean {
   const dom = view.nodeDOM(pos);
   return dom instanceof window.Element && dom.closest("[data-outline-hidden]") === null;
 }
 
-/** The blocks a key move or a drop can take: each top-level paragraph and heading, and each list
- *  item, in document order. */
 function units(doc: Node): OutlineNode[] {
   const result: OutlineNode[] = [];
   doc.descendants((node, pos, parent) => {
@@ -109,7 +82,6 @@ function units(doc: Node): OutlineNode[] {
   return result;
 }
 
-/** The children of the parent of the block at `pos`, with their positions and IDs. */
 function siblingsAt(doc: Node, pos: number): (OutlineNode & { id: string })[] {
   const $pos = doc.resolve(pos);
   const result: (OutlineNode & { id: string })[] = [];
@@ -138,7 +110,6 @@ function blockIds(doc: Node): string[] {
   return ids;
 }
 
-/** What the reader saw before the move, by block ID: the blocks drawn, and the folded ones. */
 interface ReaderView {
   seen: ReadonlySet<string>;
   folded: ReadonlySet<string>;
@@ -157,7 +128,6 @@ function readerView(view: EditorView): ReaderView {
   return { seen, folded };
 }
 
-/** The document as the reader had it, one line per block, for a failure to name. */
 function outline(doc: Node, reader: ReaderView): string {
   const lines: string[] = [];
   const line = (depth: number, node: Node, text: string) => {
@@ -186,8 +156,6 @@ function text(unit: OutlineNode): string {
   );
 }
 
-/** The visible blocks a key move of the unit spanning siblings `first` to `last` (exclusive)
- *  passes, as the rule says, or undefined where it has no visible sibling in that direction. */
 function passedByKey(
   doc: Node,
   siblings: readonly (OutlineNode & { id: string })[],
@@ -224,7 +192,6 @@ function passedByKey(
   return above.slice(-1);
 }
 
-/** Where the moved blocks stand among their new siblings, and whether that is among hidden ones. */
 function landing(doc: Node, moved: readonly string[], reader: ReaderView) {
   const siblings = siblingsAt(doc, positionOf(doc, moved[0]));
   const at = siblings.findIndex(({ id }) => id === moved[0]);
@@ -250,7 +217,6 @@ function undoStackLength(view: EditorView): number {
   return yUndoPluginKey.getState(view.state)?.undoManager.undoStack.length ?? -1;
 }
 
-/** Undo puts back the document exactly and leaves no step to undo. */
 function undoRestores(editor: MarksEditor, before: Node): void {
   expect(undoStackLength(editor.view)).toBe(1);
   editor.press("Mod-z");
@@ -258,7 +224,6 @@ function undoRestores(editor: MarksEditor, before: Node): void {
   expect(undoStackLength(editor.view)).toBe(0);
 }
 
-/** A key move of `unit`, as Alt+Shift+Up or Down runs it, and the rule's checks. */
 function keyMove(
   editor: MarksEditor,
   unit: OutlineNode,
@@ -278,7 +243,6 @@ function keyMove(
   const tr = moveSelectedOutline(view.state, direction, visibleSiblings(view.state));
   if (passed === undefined) {
     expect(tr).toBeUndefined();
-    // The key itself: the editor takes it, and it moves nothing and records nothing.
     const depth = undoStackLength(view);
     view.focus();
     const key = direction === 1 ? "ArrowDown" : "ArrowUp";
@@ -306,8 +270,6 @@ function keyMove(
   undoRestores(editor, before);
 }
 
-/** A drop of `source` before or after `target`, through the destination the controls compute
- *  (`dropAfter` and `moveOutlineRange`), and the rule's checks. */
 function drop(
   editor: MarksEditor,
   source: OutlineNode,
@@ -318,7 +280,6 @@ function drop(
 ): void {
   const { view } = editor;
   const before = view.state.doc;
-  // A dragged list item lands among list items, as the controls' destination resolves it.
   const target =
     source.node.type.name === "list_item"
       ? (itemAt(before.resolve(pointed.pos + 1)) ?? pointed)
@@ -361,8 +322,6 @@ function drop(
   undoRestores(editor, before);
 }
 
-/** One generated case: the document, its folds, the blocks typed into folded sections, and one
- *  key move or drop with its checks. */
 function runCase(
   editor: MarksEditor,
   parseMarkdown: (markdown: string) => Node,
@@ -373,7 +332,6 @@ function runCase(
   const { view } = editor;
   const doc = view.state.schema.nodeFromJSON(parseMarkdown(generateMarkdown(random)).toJSON());
   const reset = view.state.tr.replaceWith(0, view.state.doc.content.size, doc.content);
-  // The caret at the document's start is in its first block, which no fold can hide.
   view.dispatch(
     reset.setSelection(TextSelection.atStart(reset.doc)).setMeta("addToHistory", false)
   );
@@ -383,7 +341,6 @@ function runCase(
     if ((unit.node.type.name === "heading" || unit.node.childCount > 1) && random() < 0.45)
       toggleFold(view, unit.pos);
   }
-  // A block typed into a folded section after the fold is one the fold does not hide.
   let typed = 0;
   const foldedHeadings = [...(outlineFoldsKey.getState(view.state)?.folds.keys() ?? [])]
     .map((pos) => view.state.doc.nodeAt(pos))
@@ -417,8 +374,6 @@ function runCase(
   const reader = readerView(view);
   const shown = view.state.doc;
   const visible = units(shown).filter(({ node }) => reader.seen.has(blockId(node)));
-  // Most units and targets are taken from the blocks directly above or below a hidden one, where
-  // the rule has its cases.
   const besideHidden = visible.filter(({ pos }) => {
     const siblings = siblingsAt(shown, pos);
     const at = siblings.findIndex((sibling) => sibling.pos === pos);
@@ -433,14 +388,11 @@ function runCase(
   const unit = choose(visible);
   const byKey = random() < 0.5;
   const direction = random() < 0.5 ? -1 : 1;
-  // A target of the unit's kind, where a drop can land: a list item among list items, any other
-  // block among the top-level blocks.
   const item = unit.node.type.name === "list_item";
   const target = choose(visible.filter(({ node }) => (node.type.name === "list_item") === item));
   const after = random() < 0.5;
   try {
     if (byKey) {
-      // The caret in the unit's first line, which no fold hides.
       const caret = unit.pos + (item ? 2 : 1);
       const folds = outlineFoldsKey.getState(view.state)?.folds;
       view.dispatch(view.state.tr.setSelection(TextSelection.create(shown, caret)));
@@ -472,7 +424,6 @@ for (const seeds of seedGroups) {
       },
       { undo: "shared" }
     );
-    // Every kind of operation ran.
     expect(tally.moves).toBeGreaterThan(0);
     expect(tally.stays).toBeGreaterThan(0);
     expect(tally.drops).toBeGreaterThan(0);

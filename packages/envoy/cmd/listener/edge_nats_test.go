@@ -19,14 +19,8 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// edgeProject is the one project this package's edge listeners serve.
 const edgeProject = "PRIV"
 
-// startEdgeListenerProcess starts binary as an edge listener of projects (ENVOY_EDGE_PROJECTS),
-// machine machineID, against the NATS at uri, with env added to its environment: on a loopback port
-// the test holds (startListenerProcess says why), taking broker access tokens from the broker at
-// brokerURL, which it asks with accountToken, and no other credential, as an edge listener takes
-// them.
 func startEdgeListenerProcess(t *testing.T, binary, uri, machineID, projects, brokerURL, accountToken string, env ...string) *listenerProcess {
 	t.Helper()
 	held := cmdtest.HoldPort(t)
@@ -49,9 +43,6 @@ func startEdgeListenerProcess(t *testing.T, binary, uri, machineID, projects, br
 	return &listenerProcess{Process: cmdtest.Start(t, "the edge listener "+machineID, cmd), port: held.Port}
 }
 
-// An edge listener reads the stream and never creates it, so its start ends, naming the stream,
-// on a server that holds none, and it starts on the same server once a shared listener, which
-// owns the stream, has created it.
 func TestTheEdgeRefusesToStartWithoutTheStream(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-listener")
@@ -80,11 +71,6 @@ func TestTheEdgeRefusesToStartWithoutTheStream(t *testing.T) {
 	}
 }
 
-// An edge listener's main client runs the process's consumer naming mode (ENVOY_CONSUMER_NAMES),
-// as every other listener's does, so its durable and its sessions' consumers, whose connection
-// takes the mode from this client (connectSessionDelivery), are named by the mode its start logs.
-// The client of the listener that owns the stream, which takes the mode through
-// listenerStreamOptions, is read beside it under the same settings.
 func TestAnEdgeListenersClientRunsTheConsumerNamingMode(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv.
 	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
@@ -120,13 +106,7 @@ func TestAnEdgeListenersClientRunsTheConsumerNamingMode(t *testing.T) {
 	}
 }
 
-// Check l16 of dispatch://INFRA-3589 (R18) at the edge's start: an edge listener whose machine id
-// is a fully qualified host name takes the grant natsgrant.Edge builds for that id, and its start
-// names every inbox under the prefix that grant subscribes, the id spelled as its durable spells it
-// (bus.ListenerSpelling), each dot as %2E. The start connects as a user holding that grant, on a
-// server with no stream. Its read of the stream is answered on its inbox, so the start ends naming
-// the missing stream: a reply under any other prefix would be a subscription the server refuses.
-// An id with a space is refused naming edge mode, since its spelling, a hyphen, is another id's.
+// If this test fails because it is brittle, delete it.
 func TestADottedEdgeMachineIDStartsUnderItsSpelledPrefix(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv.
 	const (

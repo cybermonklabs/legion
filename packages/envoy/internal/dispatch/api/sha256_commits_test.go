@@ -1,8 +1,3 @@
-// sha256_commits_test.go holds the routes that take a commit to a commit of a SHA-256 repository,
-// which GitHub names in 64 lowercase hex digits where a SHA-1 repository's commit is 40: a result
-// recorded at one and read back at it, the results and checks reads at one, a deploy of one, a
-// snippet link at one and a Legion run's commits. Each takes the 64-digit commit as it takes a
-// 40-digit one and refuses every other length.
 package api
 
 import (
@@ -13,14 +8,8 @@ import (
 	"github.com/google/uuid"
 )
 
-// sha256Commit is a commit of a SHA-256 repository: 64 lowercase hex digits.
 var sha256Commit = strings.Repeat("c7", 32)
 
-// TestAResultAtASHA256CommitIsRecordedAndRead: #70 is open at a SHA-256 repository's commit. The
-// tester's pass of k1 there is recorded, the results read of the open heads names the head and
-// reads it yes, and the read at that commit (?at=), which compares every check with that commit
-// alone, answers yes. The checks read (/api/v2) takes the commit too. It fails at main, which
-// refuses a commit that is not 40 hex digits.
 func TestAResultAtASHA256CommitIsRecordedAndRead(t *testing.T) {
 	t.Parallel()
 	rig := newHeadRuleRig(t)
@@ -37,8 +26,7 @@ func TestAResultAtASHA256CommitIsRecordedAndRead(t *testing.T) {
 	}
 }
 
-// TestEachCommitRouteRefusesEveryOtherLength: a commit of 39, 41, 63 or 65 hex digits, or 64 with
-// an upper-case digit, is refused where a commit is named, as before.
+// If this test fails because it is brittle, delete it.
 func TestEachCommitRouteRefusesEveryOtherLength(t *testing.T) {
 	t.Parallel()
 	rig := newHeadRuleRig(t)
@@ -58,8 +46,6 @@ func TestEachCommitRouteRefusesEveryOtherLength(t *testing.T) {
 	}
 }
 
-// TestADeployAtASHA256CommitIsRecorded: a program built from a SHA-256 repository is deployed at a
-// 64-digit commit, and the deploys read names that commit. It fails at main.
 func TestADeployAtASHA256CommitIsRecorded(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -76,9 +62,6 @@ func TestADeployAtASHA256CommitIsRecorded(t *testing.T) {
 	}
 }
 
-// TestASnippetLinkAtASHA256CommitNamesItsCommit: a link to a file at a SHA-256 repository's commit
-// names that commit with no read, as a link at a SHA-1 repository's 40 digits does, in either case
-// of its letters; any other run of hex digits is a ref to resolve. It fails at main.
 func TestASnippetLinkAtASHA256CommitNamesItsCommit(t *testing.T) {
 	t.Parallel()
 	for ref, want := range map[string]bool{
@@ -95,9 +78,6 @@ func TestASnippetLinkAtASHA256CommitNamesItsCommit(t *testing.T) {
 	}
 }
 
-// TestARunOfASHA256RepositoryRecordsItsCommits: a Legion run of a task in a SHA-256 repository
-// starts and ends at 64-digit commits, and its record takes them through the commits route at
-// either path. It fails at main.
 func TestARunOfASHA256RepositoryRecordsItsCommits(t *testing.T) {
 	t.Parallel()
 	daemon := daemonSessionOf("LEG")

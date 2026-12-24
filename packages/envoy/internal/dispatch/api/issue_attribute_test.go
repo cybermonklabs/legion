@@ -19,10 +19,6 @@ func taskAttributeVersions(t *testing.T, name string) pmdoc.BlockElementVersions
 	return versions
 }
 
-// This build creates plan_task's issue (pmdoc/schema/blocks.json), so under its own manifest, with
-// no other manifest swapped in, a new version of a plan whose task names no issue puts issue into
-// it, a write into a document that holds none, and the write is taken; the version it wrote lists
-// the task's issue as the issue scalar it names.
 func TestThisBuildWritesATasksIssueIntoAPlanThatHoldsNone(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})

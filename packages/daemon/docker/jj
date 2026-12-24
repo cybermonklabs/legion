@@ -1,53 +1,10 @@
 #!/bin/sh
-# The jj first on a pod's PATH, /opt/legion/bin/jj (worker.Dockerfile). Every command runs the
-# real jj, /usr/local/bin/jj, a `jj git push` through `legion jj --real` (below). What this wrapper
-# adds is that jj's push reaches the remote only through Legion's git wrapper, and that a commit
-# a `jj git push` sends gets the author of the role its Legion-Role trailer names, where
-# packages/daemon/cmd/legion/jj.go's rules let it.
-#
-# jj makes a push by shelling out to a git (`git -c core.fsmonitor=false … --git-dir <dir> push
-# --porcelain --no-verify …`, measured with jj 0.45.1-sami and 0.46.0-sami): the `git` on its
-# PATH, or the `git.executable-path` its configuration names. Legion's git wrapper is what puts
-# the leak guard's pre-push hook in front of jj's push as well as a role's own. So this wrapper
-# does four things:
-#   - it gives every jj it runs `--config=git.executable-path="<the git wrapper>"`, in front of
-#     the command line as a layer of its own, and, after a command it reads as a push, once more
-#     as the last layer of the command line: a configuration jj reads for one command alone (a
-#     `[[--scope]]` with `--when.commands`) is invisible to any read of the configuration, which
-#     is itself a command, and the command line's own layer outranks every file;
-#   - before a push, it reads the git jj's configuration names, and refuses another git by name,
-#     in the shared check's own setup-error words and with its status;
-#   - it reads the command line as jj does, aliases and the default command expanded, and runs
-#     the line it read. What it cannot read it refuses;
-#   - it hands a line it read as a `jj git push` to `legion jj --real /usr/local/bin/jj`, which
-#     runs the push step and then the real jj with that line, but for a revision argument whose
-#     meaning the step's rewrite changed, which then names the commits it named before the step,
-#     as the step left them, and with --ignore-working-copy after the step's snapshot (legion
-#     jj's jjStep.snapshotted): the step sets the author of a commit the push sends from that
-#     commit's Legion-Role trailer, where packages/daemon/cmd/legion/jj.go's rules let it.
-# This wrapper itself reads no ref, no commit and no other text: jj hands git exact refspecs, and
-# the git wrapper does the whole job of the leak guard from there.
-#
-# A command is a push when jj runs it as `git push` or `gerrit upload` (which pushes to
-# refs/for/<branch>), and that is more than those words: jj puts an alias's words in place of the
-# command word, expands an alias those words name in turn, and puts `ui.default-command` in front
-# of a command line that names no command. Measured with jj 0.45.1-sami and 0.46.0-sami: an alias,
-# an alias of an alias and a default command, each set in a repository's own configuration beside
-# a `git.executable-path` naming another git, each pushed through that git while the wrapper read
-# only the words it was given. The wrapper expands the line as jj does, and runs its expansion,
-# so jj expands nothing the wrapper did not read: jj reads its aliases with no command to scope
-# them to, and the wrapper reads them through `jj config list`, a command, so a `[[--scope]]` for
-# `config` would otherwise show the wrapper one alias and jj another.
 set -u
 
 real=/usr/local/bin/jj
 wrapper=/opt/legion/bin/git
 legion=/opt/legion/bin/legion
 
-# Shell completion: jj runs no command while COMPLETE names a shell (clap's CompleteEnv; measured
-# in jj 0.45.1-sami and 0.46.0-sami, `COMPLETE=bash jj git push` prints the completion script and
-# pushes nothing), and the reads below would answer with completion output too. Empty or `0` is
-# no completion, and the command runs.
 case "${COMPLETE-}" in
   '' | 0) ;;
   *) exec "$real" "$@" ;;
@@ -55,45 +12,15 @@ esac
 
 force="--config=git.executable-path=\"$wrapper\""
 
-# run "$@" runs the real jj with the git wrapper in front of the line, a layer of its own.
-# Consecutive `--config` arguments are one layer, and jj refuses to set a whole table in a layer
-# that sets a key of it ("Would overwrite entire table", in all three versions), so the empty file
-# after it ends that layer, and a caller's `--config 'git={…}'` starts a layer of its own.
 run() {
   exec "$real" "$force" --config-file=/dev/null "$@"
 }
 
-# once_only [error] copies its standard input, what jj printed on standard error for one of this
-# wrapper's own reads, to its standard output, but for the warnings jj prints on every command: the
-# command the wrapper runs after its reads prints those itself, so each prints as often as jj alone
-# prints it for that command. They are, in jj's cli/src/cli_util.rs and cli/src/config.rs of all
-# three versions: an alias that has the name of a built-in command, the name in quotes; an alias
-# of an alias table that does not load, the table's name, `aliases` or one or more of a-z then
-# `-aliases`, right after the backtick; a setting jj migrates, the name of its source one or more
-# of A-Z, a-z and `-`; aliases that -R, --config or --config-file would define; and a trunk() that
-# does not resolve, with its hint. Their first lines are those that jjEveryCommand in legion jj
-# matches, and no others. Each goes with the lines that jj prints as its parts, with no heading:
-# those of a parse error or of jj 0.46's causes, which are blank or start with a space, a digit or
-# `Caused by:`, trunk()'s second line, and the `Example: jj config set …` and `For details, see: …`
-# lines of jj 0.38's deprecation of git.auto-local-bookmark and git.push-new-bookmarks. jj's note
-# of a key that a read names and no configuration sets, `No matching config key for: <key>` (with
-# no colon in jj 0.38), is left out as well: only a read prints it, and jj alone prints none for
-# the command the wrapper runs. Every other line goes through: a warning that jj prints for the
-# first command in its state and never again, such as `Your repo appears to have been copied`
-# (lib/src/secure_config.rs), which a read may be, and a line after a dropped warning that is no
-# part of it, such as a snapshot's `Rebased 1 descendant commits`. Without the argument `error`,
-# jj's error, which jj prints last, and every line after it, its causes and hints, are left out
-# too: the refusal after such a read says that the read failed. jj prints its warnings of aliases
-# before it reads --color, so where ui.color is always, they hold jj's colours under a read's
-# --color=never too: each line is matched with jj's colours left out (ESC `[`, digits and `;`,
-# then `m`), as jjOnceOnly in legion jj matches it, and printed as it came.
 once_only() {
-  # esc is the escape character, which starts each of jj's colours.
   esc=$(printf '\033')
   part=''
   while IFS= read -r line || [ -n "$line" ]; do
     [ "$part" != error ] || continue
-    # plain is the line with jj's colours left out.
     plain='' rest=$line
     while :; do
       case "$rest" in
@@ -115,7 +42,6 @@ once_only() {
       esac
     fi
     part=''
-    # every is whether the line is the first line of a warning jj prints on every command.
     every=''
     case "$plain" in
       "Warning: Cannot define an alias that overrides the built-in command '"* | \
@@ -159,10 +85,6 @@ once_only() {
   done
 }
 
-# read_jj <mode> <argument>… runs the real jj with the arguments as one of this wrapper's reads, in
-# a command substitution: what jj prints on standard output and its exit status are the read's, and
-# what it prints on standard error goes, once jj exits, through `once_only <mode>` to this
-# wrapper's, its trailing blank lines kept by the `.` after it. No file is written.
 read_jj() {
   mode=$1
   shift
@@ -174,32 +96,8 @@ EOF
   return "$s"
 }
 
-# The commands jj has built in, by clap's own names: each command's name and every other name
-# clap gives it, hidden ones included (`debug`, `op`, `obslog`, `evolution-log`), which are what
-# jj takes for a built-in command. jj ignores an alias that has one of these names ("Cannot define
-# an alias that overrides the built-in command"), and that warning names the same 51 in jj
-# 0.45.1-sami, 0.46.0-sami and 0.47.1, from an alias set for every name and other name in each
-# version's command list (jj-cli's commands/mod.rs). `jj help` leaves out the hidden ones. So a
-# command line whose command word is one of these, other than a push, runs at once, with no read.
 builtins=' abandon absorb arrange bisect bookmark commit config converge debug describe diff diffedit duplicate edit evolog evolution-log file fix gerrit git help interdiff log metaedit new next obslog op operation parallelize prev rebase redo resolve restore revert root run show sign simplify-parents sparse split squash status tag undo unsign util version workspace '
 
-# command_word "$@" sets at to the position of jj's command word, the first argument that is no
-# global option and no option's value (0 for none), word to that argument, and next to the
-# argument after it that is likewise neither, at position nat: the `push` of `git push`. clap takes
-# the global options before the command word, between its two words and after them. They are `jj
-# --help`'s Global Options, the same in all three versions: those whose value is the next
-# argument, their attached spellings (`-R<path>`, `-R=<path>`, `--repository=<path>`), which are
-# one word, and the flags; clap reads a word that starts `-h` or `-V` as help or version. An empty
-# argument and a lone `-` are command words to jj (clap with external subcommands), so they are to
-# this too.
-#
-# Any other option in front of the command word is one clap does not know, and clap stops there,
-# before the command word: jj then reads no command word, and puts ui.default-command in front of
-# the line. Measured in all three versions, with a repository whose default command is `git push`:
-# `jj -b log` pushes the bookmark log. So for such a line at is 0, as it is for jj. A value clap
-# refuses (`--color=bad`, or a value that starts with `-`) stops clap as well, but jj then refuses
-# the line it puts the default command in front of at that same value, so this takes such a value
-# as clap takes a valid one.
 command_word() {
   word='' at=0 next='' nat=0 takes='' i=0
   for arg; do
@@ -214,7 +112,6 @@ command_word() {
       --ignore-working-copy | --no-integrate-operation | --ignore-immutable | --debug | --quiet | --no-pager) ;;
       -h* | --help | -V* | --version | --) ;;
       -?*)
-        # After the command word, it is the command's own option.
         [ "$at" -gt 0 ] || return 0
         ;;
       *)
@@ -231,18 +128,6 @@ command_word() {
   done
 }
 
-# occurrences "$@", after command_word "$@", reads the repository and configuration options jj
-# reads on the line, those in front of its first `--`. It sets occ to one entry each,
-# `<id>:<level>:<position>`, and `:<position>` once more for a value that is the next argument: id
-# r for -R and --repository, c for --config, f for --config-file; level 0 in front of the command
-# word, 1 between its two words and 2 after them. It sets dc and df to the deepest level a c and an
-# f are at (-1 for none), and dd to the position of the first `--` (0 for none).
-#
-# The levels are clap's: it keeps a global option's values from the deepest command that has any,
-# and drops the rest, for each option apart, and jj layers what it keeps in the order it is
-# written. Measured in all three versions: `jj --config=a.b=1 config list a --config=a.c=2` lists
-# a.c alone, and so does `jj --config=a.b=1 config --config=a.c=2 list a`. For -R it makes no
-# difference: the last one wins, and the last one is the deepest.
 occurrences() {
   occ='' dc=-1 df=-1 dd=0 lvl=0 k=0 value='' skip=''
   for arg; do
@@ -288,8 +173,6 @@ occur() {
   esac
 }
 
-# ref_words <entry> sets refs to `"${<position>}"` for each word of an entry: the text `eval "set
-# -- …"` reads the caller's words back by, so none of them is ever read as code.
 ref_words() {
   set -- "${1#*:*:}"
   refs=" \"\${${1%%:*}}\""
@@ -313,25 +196,6 @@ if [ "$at" -gt 0 ]; then
   esac
 fi
 
-# The expansion, of the wrapper's own arguments, as jj expands them. jj loads aliases and the
-# default command from the configuration it reads before the command line's own options: its
-# defaults, the user's files and the configuration of the repository the working directory is in,
-# and neither from the repository `-R` names nor from a `--config` or `--config-file` argument
-# (measured in both versions: "Command aliases cannot be loaded from -R/--repository path or
-# --config/--config-file arguments"). So these reads run in the working directory with none of the
-# caller's options, and with `--include-defaults`: jj's defaults hold aliases of their own (`st`,
-# `b`, `ci`, `desc` in all three versions), which `jj config list` leaves out without it ("No
-# matching config key"), and which an alias of the same name in a file replaces. Each read prints
-# on standard error `once_only` of what jj prints there (read_jj).
-#
-# One read a key, through a template that prints the key's own entry and nothing else: `D`, the
-# number of words and one word a line for a list, or for a table's `definition`; `E` and the value
-# for a table's `enabled`; nothing for a table's `description`, nor for a key whose name merely
-# ends like one (an alias named `enabled`). A word that holds a line break shows as more lines
-# than its count, and a value that is no list of strings (an alias written as a string, which jj
-# does not run) as `<Error…>` where the count stands: the wrapper refuses both. An alias with
-# `enabled = false`, which jj 0.46 obeys and jj 0.45 does not read, is left to jj, as an alias the
-# wrapper found nothing for is: jj runs it or refuses it, under the git wrapper's last layer.
 nl='
 '
 seen=' '
@@ -341,16 +205,11 @@ depth=0
 while :; do
   command_word "$@"
   if [ "$at" -eq 0 ]; then
-    # No command word, or an option clap does not know in front of it. A help or version flag
-    # makes clap print and stop, before jj puts in a default command (measured: `jj --help` and
-    # `jj --version` push nothing when the default command is a push), so the line runs as it is.
     for arg; do
       case "$arg" in
         -h | --help | -V | --version) run "$@" ;;
       esac
     done
-    # Otherwise jj puts ui.default-command in front of the line, or runs `log` when nothing sets
-    # it. One put in already does not come again.
     if [ -n "$defaulted" ]; then
       final=open
       break
@@ -378,9 +237,6 @@ while :; do
         break
         ;;
     esac
-    # jj refuses an alias that expands to itself, but expands a name again where its first
-    # expansion left only options in front of it (`jj q q …` with `aliases.q = ["--quiet"]`), and
-    # starts afresh after the default command. This wrapper follows a name once.
     case "$seen" in
       *" $word "*) refuse "jj expands aliases.$word a second time on this command line, which this wrapper does not follow" ;;
     esac
@@ -437,7 +293,6 @@ while :; do
 $got
 EOF
   if [ "$state" = notlist ] && [ "$key" = ui.default-command ]; then
-    # ui.default-command may be one string, which jj runs as one command word.
     words=$(read_jj '' --ignore-working-copy --color=never config get ui.default-command) ||
       refuse "jj could not read ui.default-command, so this wrapper cannot tell whether this command is a push"
     case "$words" in
@@ -452,17 +307,10 @@ EOF
   esac
   [ "$defs" -le 1 ] || refuse "this wrapper cannot read $key: a word of it holds a line break"
   if [ "$defs" -eq 0 ] || [ -n "$disabled" ]; then
-    # Not set: jj runs `log` for no command word, and refuses a command word that is no alias.
-    # Disabled: jj 0.45 runs the alias anyway, and jj 0.46 refuses the word.
     final=open
     break
   fi
   via="$via, $key"
-  # The command line as jj expands it: the words in place of the command word at position at, or
-  # in front of the whole line where at is 0. Each word goes in as one argument, as read: the
-  # words are appended after the line, and the line is rebuilt once, as text of positional
-  # references that `eval "set -- …"` reads back, so no word is read as code and the rebuild costs
-  # one pass, not one a word.
   total=$#
   k=0
   while [ "$k" -lt "$count" ] && IFS= read -r w; do
@@ -504,38 +352,6 @@ if [ "$final" = push ]; then
   [ "$found" = "$wrapper" ] ||
     refuse "the git on PATH is ${found:-no git at all}, not Legion's git wrapper $wrapper, so $how would reach the remote with no leak check"
 
-  # The configuration read, which must answer for the push this command would make. It runs with
-  # the repository and configuration options of the expanded command line jj keeps, wherever in
-  # the line they are written, each word as it came and in the order it came, so jj resolves them
-  # as the push will. Measured with jj 0.45.1-sami and 0.46.0-sami: clap takes `-R` and
-  # `--repository` after the command as well as before it, the last of them names the repository
-  # (`jj -R <a> git push -R <b>` pushes from <b>), `-R=<path>` names <path>, and those an alias or
-  # the default command carries count as the caller's own. A read that took the repository only
-  # from in front of `git push`, and kept a `-R=<path>` as the path `=<path>`, answered for a
-  # repository the push did not use, and let the push through to whatever git the push's
-  # repository named. Of `--config` and of `--config-file`, jj keeps those at the deepest level
-  # that has any (occurrences says how), so the read takes those alone: a read that took a
-  # `--config` in front of `git` beside one after it refused a git the push would not read.
-  # `--at-operation` loads the repository at an operation but reads the same configuration, and no
-  # other global option names a configuration, so the read leaves them out. A `--` ends the
-  # options, and the read takes nothing after it: `jj git push` takes no positional argument, so
-  # jj refuses whatever follows one.
-  #
-  # --ignore-working-copy because this is a read: it must not snapshot the working copy of the
-  # repository the push is about. The read cannot see a value scoped to the push's own command,
-  # which the last layer below overrides; it names every other git, so the refusal can say which.
-  #
-  # jj answers `git` when nothing sets the value, its own default: `jj config get
-  # git.executable-path` prints `git` and exits 0 with no configuration at all. So a read that fails
-  # is an error, a `-R` naming no repository for one, and never an unset value. It is refused after
-  # jj's own error, which the read prints (once_only error), because a read that answered nothing
-  # cannot vouch for the git the push would run.
-  #
-  # This read loads the configuration of the repository the push loads, so where no read before it
-  # took a warning that jj prints once, such as `Your repo appears to have been copied`, it takes
-  # it, and once_only prints it: legion jj's step, which runs next, would otherwise take it with a
-  # read that prints nothing of its standard error. Under tmux, where this wrapper does not run,
-  # legion jj makes a read of the same configuration before its step (jjStep.readConfiguration).
   configured=$(
     kept=''
     for entry in $occ; do
@@ -557,22 +373,6 @@ if [ "$final" = push ]; then
   esac
 fi
 
-# A push, or a line whose command jj may still expand (a word this wrapper found no alias for, or
-# no command word at all): the git wrapper goes in once more as the last layer of the line.
-# Consecutive `--config` arguments are one layer, in which a `[[--scope]]` value outranks a plain
-# one, so `--config-file=/dev/null`, an empty file, ends the caller's layer and the git wrapper's
-# stands alone and last.
-#
-# Where it goes. clap keeps each of `--config` and `--config-file` only from the deepest level
-# that has any (occurrences), so the last layer must be at the deepest level the caller's are, or
-# jj drops it, and anywhere deeper jj drops the caller's. On a push, jj runs the line as it is,
-# with nothing more to expand, so the levels are known: the last layer goes at the end of the
-# deepest level that has a caller's `--config` or `--config-file` (in front of the command word
-# where there is none), ahead of the first `--` at level 2, which ends the options. Of the other
-# option, the caller's at a shallower level, which jj alone keeps, are written once more at the
-# start of that level, in their order, so jj keeps them, ahead of the deeper ones as they were.
-# On a line jj may still expand, the levels are not known: the last layer goes at the end, ahead
-# of the first `--`, after any words jj may still put in place of a command word.
 last=" --config-file=/dev/null \"\$force\""
 copies='' after=0
 if [ "$final" = push ]; then

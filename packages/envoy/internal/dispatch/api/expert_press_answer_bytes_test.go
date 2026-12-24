@@ -22,6 +22,7 @@ var expertPressBaselineJSON []byte
 var expertPressDropClaimant = flag.Bool("expert-press-drop-claimant", false,
 	"negative control: remove claimant from the real cookie-get-ask response before comparing its bytes")
 
+// If this test fails because it is brittle, delete it.
 func TestExpertPressAnswerBytesMatchBaseline(t *testing.T) {
 	t.Parallel()
 	var baseline expertPressWireBaseline

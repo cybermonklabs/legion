@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -17,9 +18,6 @@ import (
 
 const trainHead = "0123456789abcdef0123456789abcdef01234567"
 
-// TestScanTrainLinesRefusesEveryLineOutsideItsForms: a reduced train file passes only in the line
-// forms the private adapter writes. A line with any other text, an issue key, a Dispatch link, a
-// hostname or a session id among it, is refused for its form; none is refused for naming one.
 func TestScanTrainLinesRefusesEveryLineOutsideItsForms(t *testing.T) {
 	t.Parallel()
 	valid := "READY #12 " + trainHead + " 2026-12-08T15:08:03Z\nSTACKED #13 " + trainHead + " 2026-12-08T15:09:00Z\nWITHDRAW #12 2026-12-08T16:00:00Z\n"
@@ -45,7 +43,6 @@ func TestScanTrainLinesRefusesEveryLineOutsideItsForms(t *testing.T) {
 	}
 }
 
-// needPython skips where the pod's Python is absent; the reducer runs only in the issue pod.
 func needPython(t *testing.T) {
 	t.Helper()
 	if _, err := exec.LookPath("python3"); err != nil {
@@ -53,9 +50,6 @@ func needPython(t *testing.T) {
 	}
 }
 
-// v23TrainLines is the oracle: the pinned version 23 copy's own train_lines over a whole comment
-// list, served as its cached Dispatch read, so it makes no call. Its JSON answer holds lines,
-// no_pr, no_head and error, or raised, the exception v23 raised, when it cannot read the list.
 func v23TrainLines(t *testing.T, comments []byte) string {
 	t.Helper()
 	copied := filepath.Join(t.TempDir(), "ci-reading.py")
@@ -130,9 +124,6 @@ func TestReduceTrainCommentsWritesWhatV23Reads(t *testing.T) {
 func TestReduceTrainCommentsMatchesV23OnTheReviewersCases(t *testing.T) {
 	t.Parallel()
 	needPython(t)
-	// The nine cases of the review at f17b6d96: an ASCII control, then Unicode separators,
-	// decimal digits and word boundaries, Python's wider strip() and an integer outside int64,
-	// where a Go mirror of v23's patterns read another result than v23.
 	for _, c := range []struct{ name, body string }{
 		{"ASCII_no_PR", "WITHDRAWN as discussed"},
 		{"NBSP_no_PR", "\u00a0WITHDRAWN as discussed"},
@@ -179,9 +170,6 @@ func TestReduceTrainCommentsMatchesV23OnTheReviewersCases(t *testing.T) {
 	}
 }
 
-// v23Read is the oracle's answer decoded: each line as v23 holds it, [time, kind, pull request,
-// head] with the time in epoch seconds or null and the head null for a withdraw, or the exception
-// v23 raised.
 type v23Read struct {
 	Lines  [][]json.RawMessage `json:"lines"`
 	NoPR   int                 `json:"no_pr"`
@@ -198,9 +186,6 @@ func readV23(t *testing.T, comments []byte) v23Read {
 	return got
 }
 
-// approvedForm renders one of v23's own lines in the public form that would have to carry it,
-// from v23's values alone; it is empty when v23 holds no time for the line, since every approved
-// form ends with one.
 func approvedForm(t *testing.T, line []json.RawMessage) string {
 	t.Helper()
 	if len(line) != 4 {
@@ -225,8 +210,6 @@ func approvedForm(t *testing.T, line []json.RawMessage) string {
 	return form + " " + time.Unix(int64(*at), 0).UTC().Format("2006-01-02T15:04:05Z")
 }
 
-// noPublicLineCases are train comments for which v23's own read has no approved public line: a
-// line v23 reads whose pull request or time no approved form writes, or a comment v23 raises on.
 var noPublicLineCases = []struct {
 	name      string
 	body      any
@@ -256,7 +239,6 @@ func TestReduceTrainCommentsRefusesWhatNoPublicLineCarries(t *testing.T) {
 	needPython(t)
 	for _, c := range noPublicLineCases {
 		raw := noPublicLineComments(t, c.body, c.createdAt)
-		// What v23 itself reads: it raises, or the candidate's line has no approved public form.
 		got := readV23(t, raw)
 		if c.raises {
 			if got.Raised == "" {
@@ -274,7 +256,6 @@ func TestReduceTrainCommentsRefusesWhatNoPublicLineCarries(t *testing.T) {
 				}
 			}
 		}
-		// The adapter refuses the whole file and names the candidate.
 		content, err := reduceTrainComments(context.Background(), raw, "KEY-1")
 		if err == nil || content != nil || !strings.Contains(err.Error(), "dispatch://KEY-1/comment/candidate (") {
 			t.Errorf("%s: version 23 reads %+v; file %q, %v, want no file and a refusal naming the candidate's link", c.name, got, content, err)
@@ -362,8 +343,6 @@ func TestAcmeKeysChangesOnlyTheProjectsStandaloneKeys(t *testing.T) {
 	}
 }
 
-// windowGitHubStandIn answers a reading's GitHub calls: the rate limits, then three pages of the
-// window's merges into main; WINDOW_PAGES counts the pages asked.
 const windowGitHubStandIn = `#!/bin/sh
 if [ "$1" != api ]; then exit 2; fi
 if [ "$2" = rate_limit ]; then
@@ -392,14 +371,8 @@ else
 fi
 `
 
-// checkPrivateNamesEnv names the repository's check-private-names.sh by the runfiles path its
-// target's env gives it ($(rlocationpath //.github/scripts:check-private-names.sh)), so under
-// Bazel a test reads the script from its runfiles rather than from a checkout it has none of.
 const checkPrivateNamesEnv = "CHECK_PRIVATE_NAMES_SCRIPT"
 
-// realPrivateNamesScript is the repository's check-private-names.sh: under Bazel (TEST_SRCDIR
-// set) the runfile checkPrivateNamesEnv names, and a target that names none fails the test by
-// name; outside Bazel the checkout's, as the reading itself finds it.
 func realPrivateNamesScript(t *testing.T) string {
 	t.Helper()
 	if srcdir := os.Getenv("TEST_SRCDIR"); srcdir != "" {
@@ -416,10 +389,6 @@ func realPrivateNamesScript(t *testing.T) string {
 	return script
 }
 
-// TestAReadingPublishesItsCompanysNamesAndRefusesAPrivateHost: a reading whose report prints an
-// issue key, a Dispatch link and a session id is published with them, and one whose report prints
-// a private internal host is refused by the repository's own check-private-names.sh, the control
-// that the summary is scanned at all.
 func TestAReadingPublishesItsCompanysNamesAndRefusesAPrivateHost(t *testing.T) {
 	// Not parallel: t.Setenv puts the reader and GitHub stand-ins first on PATH.
 	real := realPrivateNamesScript(t)
@@ -427,7 +396,6 @@ func TestAReadingPublishesItsCompanysNamesAndRefusesAPrivateHost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The planted host is built from parts, so the repository's own text names no such host.
 	planted := "a job on runner." + strings.Join([]string{"internal", "quartz"}, ".")
 	for _, c := range []struct {
 		name, line, refusal string
@@ -478,5 +446,35 @@ func TestAReadingPublishesItsCompanysNamesAndRefusesAPrivateHost(t *testing.T) {
 				t.Errorf("report.txt = %q, %v; want it to hold %q", report, readErr, c.line)
 			}
 		})
+	}
+}
+
+func TestGroupGoneDoesNotWaitForReaping(t *testing.T) {
+	cmd := exec.Command("/bin/sh", "-c", "read value || :")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	input, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = input.Close()
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	group := -cmd.Process.Pid
+	if groupGone(group, 3*groupScanEvery) {
+		t.Fatal("groupGone accepted a group with a member still reading its pipe")
+	}
+	if err := input.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !groupGone(group, 5*time.Second) {
+		t.Fatal("groupGone waited for the exited process to be reaped")
+	}
+	if err := syscall.Kill(group, 0); err != nil {
+		t.Fatalf("the unreaped child must still answer signal zero: %v", err)
 	}
 }

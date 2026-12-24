@@ -17,12 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// A document whose stored tree holds a task item whose first paragraph is empty and that holds a
-// block after it loads, the tree written straight into its stored history with no editor, as a
-// document already stored holds it: every read answers its text, the item written as the plain
-// item, the same list with the emptied item's box removed, and the blocks under it and its sibling
-// keep their text and their own boxes, before the room loads and after. A tree the store still
-// refuses, as a crafted client writes it, is still refused.
 func TestAStoredEmptiedTaskHoldingABlockLoads(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -58,8 +52,6 @@ func TestAStoredEmptiedTaskHoldingABlockLoads(t *testing.T) {
 				item(false, paragraph("S")),
 			),
 		}}
-		// The document's stored history is this tree alone, its blocks carrying ids as a browser's
-		// do, written while no room holds it.
 		pmdoc.EnsureBlockIDs(tree)
 		artifactID := createDocument(t, database, "")
 		doc := crdt.New()
@@ -82,7 +74,6 @@ func TestAStoredEmptiedTaskHoldingABlockLoads(t *testing.T) {
 			if err != nil || text != want {
 				t.Fatalf("%s: TextWithBlocks = %q, %v, want %q", when, text, err, want)
 			}
-			// The first list of the blocks, in document order, is the outer list.
 			index := slices.IndexFunc(blocks, func(block model.ArtifactBlock) bool { return block.Type == "bullet_list" })
 			if index < 0 || text[blocks[index].From:blocks[index].To] != "- - [x] C\n  - [ ] D\n- [ ] S" {
 				t.Fatalf("%s: TextWithBlocks blocks = %+v, want the whole list among them", when, blocks)

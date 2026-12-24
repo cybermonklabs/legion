@@ -17,11 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Awareness sent by a revoked page never reaches another reader, even briefly before teardown
-// removes it. A live announcement before the revoke proves the same stream reaches that reader.
-// The close and a subsequent document answer put the reader's FIFO awareness history past the
-// revoked page's input; final awareness state alone could hide an announcement behind its removal.
-//
 //nolint:paralleltest // pmdoc.UseStagedBlockForTest replaces the process-wide block manifest.
 func TestARevokedPagesAwarenessNeverReachesTheRoomAfterItsEnd(t *testing.T) {
 	restore, err := pmdoc.UseStagedBlockForTest("future", false)
@@ -35,8 +30,6 @@ func TestARevokedPagesAwarenessNeverReachesTheRoomAfterItsEnd(t *testing.T) {
 	seedServiceText(t, service, artifactID, "A small document.\n")
 	server := newRecordingServer(t, service)
 	bob := connectBrowser(t, server.URL, artifactID, "bob")
-	// Dial asks once and connectBrowser asks again; consume both initial answers before the
-	// post-close ask below so no older answer can stand in for that barrier.
 	testwait.Receive(t, "bob's remaining initial document answer", bob.Answers)
 	alice, _, aliceWire := server.dialUnreadPage(t, artifactID, page(alicePage.version, alicePage.creatable), slowPageReceiveBuffer)
 	waitForTheDocumentOnTheWire(t, aliceWire, time.Now())
@@ -58,7 +51,6 @@ func TestARevokedPagesAwarenessNeverReachesTheRoomAfterItsEnd(t *testing.T) {
 	if len(revoked) != 1 || revoked[0].key.room != artifactID || revoked[0].page != alicePage {
 		t.Fatalf("the re-check revoked %+v; want exactly alice's admission of room %q presenting %+v", revoked, artifactID, alicePage)
 	}
-	// No fresh auth token follows the revoke: the revoked admission would answer it read-only.
 	afterMark := "revokedawareness" + uuid.NewString()
 	afterState := fmt.Sprintf(`{"user":{"name":%q}}`, afterMark)
 	if err := alice.WriteMessage(gws.BinaryMessage, awarenessMessageOf(artifactID, awarenessStates(afterClient, 1, 1, afterState))); err != nil {

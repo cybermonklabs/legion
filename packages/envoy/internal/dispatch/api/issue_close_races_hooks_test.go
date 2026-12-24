@@ -20,14 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// An ask block written within the settle delay, whose settlement is in flight - holding the
-// issue's owner lock - when the issue is closed: the close waits for that lock, so the settlement
-// indexes the block as an ask credited to its writer, and the close then withdraws that ask,
-// naming the closer. The close's own settlement, behind it, finds the document settled. The
-// withdrawal is held on the ask's node and its row, and a version keeps the state of an ask that
-// is not open for the release before's readers, so the withdrawal settles into one version: the
-// edit's own version holds none of the block's state, the next differs from it only in the
-// block's opener showing it resolved, and the text an agent reads shows the block resolved.
 func TestClosingAnIssueWaitsForTheSettlementOfItsDocumentInFlight(t *testing.T) {
 	t.Parallel()
 	var documents *docs.Service
@@ -112,10 +104,6 @@ func TestClosingAnIssueWaitsForTheSettlementOfItsDocumentInFlight(t *testing.T) 
 	requireNoAnswerAttributes(t, "the edit's version", written[0])
 }
 
-// A client that hangs up on its close while the close's own settlement of a document runs does not
-// cut that settlement short: it runs on without the client's cancellation, so the ask block
-// written a moment before is indexed as an ask credited to its writer, and the document owes no
-// settlement afterwards, whatever becomes of the close.
 func TestAClientHangingUpOnItsCloseStillLetsTheDocumentsSettle(t *testing.T) {
 	t.Parallel()
 	var cancelOn atomic.Pointer[string]
