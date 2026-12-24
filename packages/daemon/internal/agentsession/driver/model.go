@@ -359,7 +359,7 @@ func (s *session) compactionCanShrink() bool {
 // that is smaller or compactAt is unset.
 func (s *session) compactionSize() int {
 	at := s.compactAt()
-	if window := s.largestRouteWindow(); at <= 0 || (window > 0 && window < at) {
+	if window := largestWindow(s.routes); at <= 0 || (window > 0 && window < at) {
 		at = window
 	}
 	return at
@@ -616,21 +616,32 @@ func (s *session) compactFinished(r modelResult) error {
 		Reason: reason})
 }
 
-func (s *session) largestRouteWindow() int {
+// largestWindow is the largest context window of routes, 0 where none is known.
+func largestWindow(routes []modelcall.Route) int {
 	window := 0
-	for _, route := range s.routes {
+	for _, route := range routes {
 		window = max(window, route.Entry.ContextWindow)
 	}
 	return window
 }
 
+// summaryRoutesOf is the routes a soft compaction's summary calls: summaryRoutes where not nil,
+// else the session's routes.
+func (s *session) summaryRoutesOf(summaryRoutes []modelcall.Route) []modelcall.Route {
+	if summaryRoutes != nil {
+		return summaryRoutes
+	}
+	return s.routes
+}
+
 // methods answers what runs one compaction method over the window as it stands now, beside the
 // session's loop, and answers what its model calls spent: it reads nothing the loop changes. at is
 // the compaction size, which bounds the tail a soft compaction keeps word for word; summaryRoutes
-// are the routes a summary may call, nil for the session's (compactionOptions).
+// are the routes a summary may call, nil for the session's (compactionOptions). The summary
+// request is sized for the largest window of the routes it calls.
 func (s *session) methods(at int, sizing imageEstimate, summaryRoutes []modelcall.Route) func(context.Context, event.Method, int64) ([]event.Item, event.Usage, error) {
 	window, shake, keep := s.window, s.shakeOptions(sizing), s.keepTokens(at)
-	largest, output := s.largestRouteWindow(), s.d.cfg.OutputTokens
+	largest, output := largestWindow(s.summaryRoutesOf(summaryRoutes)), s.d.cfg.OutputTokens
 	summarize := s.summarizer(summaryRoutes)
 	return func(ctx context.Context, method event.Method, coversTo int64) ([]event.Item, event.Usage, error) {
 		switch method {
@@ -687,12 +698,9 @@ func (s *session) keepTokens(at int) int {
 // what the attempts spent, with the routes and the client as they stand now: summaryRoutes where
 // not nil, an empty list leaving no route, so the summary fails at once.
 func (s *session) summarizer(summaryRoutes []modelcall.Route) func(context.Context, modelcall.Request) (string, event.Usage, error) {
-	setupErr, routes, client, kind, bound := s.setupErr, s.routes, s.client(), s.apiKind(), s.d.cfg.ModelTime
-	if summaryRoutes != nil {
-		routes = summaryRoutes
-		if len(routes) == 0 {
-			setupErr = errors.New("no summary route")
-		}
+	setupErr, routes, client, kind, bound := s.setupErr, s.summaryRoutesOf(summaryRoutes), s.client(), s.apiKind(), s.d.cfg.ModelTime
+	if summaryRoutes != nil && len(routes) == 0 {
+		setupErr = errors.New("no summary route")
 	}
 	return func(ctx context.Context, req modelcall.Request) (string, event.Usage, error) {
 		if setupErr != nil {
