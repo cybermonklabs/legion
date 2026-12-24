@@ -325,6 +325,7 @@ inductive NoAuthoring : TimedFleet.Event → Prop where
   | terminalAnswer (id : Nat) : NoAuthoring (.base (.terminal (.answer id)))
   | timeout (id : SessionId) : NoAuthoring (.timeout id)
   | retire (id : SessionId) : NoAuthoring (.retire id)
+  | exitedWithoutAct (id : SessionId) : NoAuthoring (.exitedWithoutAct id)
 
 theorem blankCaptureQueue {f t : TimedFleet.State} {e : TimedFleet.Event} (quiet : NoAuthoring e)
     (i : IssueId) (addr : Addr) : captureQueue {} f t e i addr = none := by

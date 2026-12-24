@@ -165,7 +165,8 @@ private theorem acceptedStep (merge : OpaqueMerge.State) :
 
 private theorem departedStep (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (accepted merge) .daemon (.fleet (label (.attemptEnded 3))) (departedWait merge) := by
-  refine lift (.endAttempt _ 3 ⟨key, .architect, .running⟩ rfl (by decide)) rfl trivial ⟨_, rfl, rfl⟩
+  refine lift (.endAttempt _ 3 ⟨key, .architect, .running⟩ rfl (by decide)) rfl trivial
+    ⟨_, rfl, rfl, fun _ _ => Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨5, asked, rfl, rfl, rfl, rfl⟩)))))⟩
     trivial trivial rfl rfl ⟨trivial, trivial⟩ ?_
   exact blankCapture (fun _ => rfl) (fun _ ⟨k, _⟩ => by cases k <;> rfl) (fun _ ⟨k, _⟩ => by cases k <;> rfl)
 

@@ -174,13 +174,24 @@ theorem gapReadsCurrentState {s t : State} {seq : Nat} (step : Step .original s 
   · contradiction
 
 theorem runningOldEpochCanRetire (s : State) (i : IssueId) (id : SessionId) (online : s.connected = true)
-    (older : s.olderAttempt i id) : ∃ t, Step .original s .daemon (.endObsolete id) t ∧
+    (older : s.olderAttempt i id) (view : s.observed = Snapshot.read s.fleet) :
+    ∃ t, Step .original s .daemon (.endObsolete id) t ∧
       ∃ attempt, t.fleet.fleet.engine.world.daemon.attempts id = some attempt ∧ attempt.phase = .ended := by
   have proof := older
-  obtain ⟨attempt, _, _, found, _, phase, _, _⟩ := older
+  obtain ⟨attempt, status, epoch, found, atIssue, phase, saw, lt⟩ := older
+  -- The view is the current read, so the attempt's run is not current and its
+  -- end is a retirement, not an unproductive exit (R50).
+  have notCurrent : ¬ s.fleet.current attempt.key := by
+    rintro ⟨x, row, same, _⟩
+    rw [view, ← atIssue] at saw
+    simp only [Snapshot.read, row, Option.map_some, Option.some.injEq, Prod.mk.injEq] at saw
+    have epochs := congrArg EscalationKey.epoch same
+    simp only [Issue.key] at epochs
+    omega
   have endAttempt := Move.endAttempt s.fleet.fleet.engine.world id attempt found (by rw [phase]; decide)
   have regularStep : TimedFleet.Step s.fleet .daemon (.base (.engine (.engine (.attemptEnded id)))) _ :=
-    .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ endAttempt rfl) trivial trivial) trivial ⟨_, found, phase⟩
+    .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ endAttempt rfl) trivial trivial) trivial
+      ⟨_, found, phase, fun _ live => (notCurrent live).elim⟩
   exact ⟨_, .retire s i id _ online proof regularStep, { attempt with phase := .ended },
     by simp [TimedFleet.State.afterBase, put], rfl⟩
 
@@ -236,7 +247,7 @@ theorem r9B_replaySettles {a s : State} (path : Path .original a s) (record : a.
       · exact Or.inr (Or.inl ⟨_, .receive s online next⟩)
       · by_cases older : ∃ id, s.olderAttempt key.issue id
         · obtain ⟨id, stale⟩ := older
-          obtain ⟨t, action, _⟩ := runningOldEpochCanRetire s key.issue id online stale
+          obtain ⟨t, action, _⟩ := runningOldEpochCanRetire s key.issue id online stale (settled (by omega))
           exact Or.inr (Or.inr (Or.inl ⟨id, t, stale, action⟩))
         · exact Or.inr (Or.inr (Or.inr ⟨settled (by omega), older⟩))
 
@@ -343,7 +354,7 @@ theorem stopResumeAcrossGapControl :
           (mutant.state n).observed.issues 0 = some (.in_progress, 0) ∧
           (mutant.state n).fleet.fleet.engine.world.daemon.attempts 5 = some running := by
   have stale : resumed.reconcile.olderAttempt 0 5 := ⟨running, .todo, 1, rfl, rfl, rfl, rfl, by decide⟩
-  obtain ⟨retired, endMove, rec, found, ended⟩ := runningOldEpochCanRetire resumed.reconcile 0 5 rfl stale
+  obtain ⟨retired, endMove, rec, found, ended⟩ := runningOldEpochCanRetire resumed.reconcile 0 5 rfl stale rfl
   have noneOlder : ∀ i id, ¬ missed.olderAttempt i id := by
     intro i id
     rintro ⟨attempt, status, epoch, found, atIssue, _, saw, older⟩
@@ -449,7 +460,7 @@ theorem nextEpochActBeforeRetirementControl :
       (Nat.le_refl _) unused rfl rfl
   have bad := Step.native (v := .countsActBeforeRetirement) newViewed intent (Or.inr rfl)
     (Or.inr ⟨rfl, .in_progress, rfl⟩)
-  obtain ⟨retired, endMove, _, attemptEnd, phase⟩ := runningOldEpochCanRetire newViewed 0 5 rfl older
+  obtain ⟨retired, endMove, _, attemptEnd, phase⟩ := runningOldEpochCanRetire newViewed 0 5 rfl older rfl
   exact ⟨readmission _, ⟨retired, endMove, by rw [attemptEnd, Option.map_some, phase]⟩,
     _, .next (readmission _) bad, bad, rfl, fun correct => correct.2 ⟨5, older⟩⟩
 

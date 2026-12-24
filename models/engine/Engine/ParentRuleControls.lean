@@ -143,8 +143,19 @@ theorem parentStopCascadesControl :
   have commit : Step stopSubmitted .dispatch (.base (.terminal (.answer 7))) stopped :=
     .base stopSubmitted .dispatch (.terminal (.answer 7)) _ (.terminal _ _ _ answer
       (.accept _ 7 stopRequest after rfl rfl stop) trivial) trivial trivial
+  -- The stop raised the child's epoch, so its old architect is not the
+  -- current run's and its end records no failure (R50).
+  have notCurrent : ¬ stopped.current childKey := by
+    rintro ⟨x, found, same, -⟩
+    have epoch : (stopped.fleet.engine.world.dispatch.issues 1).map (·.row.basis.epoch) = some 1 := rfl
+    change stopped.fleet.engine.world.dispatch.issues 1 = some x at found
+    rw [found] at epoch
+    have zero := congrArg EscalationKey.epoch same
+    simp [Issue.key, childKey] at zero epoch
+    omega
   have ended := @engineStep stopped _ .daemon (.engine (.attemptEnded 6))
-    (.engine _ _ _ _ (.endAttempt _ 6 childRunning rfl (by decide)) rfl) trivial trivial trivial ⟨_, rfl, rfl⟩
+    (.engine _ _ _ _ (.endAttempt _ 6 childRunning rfl (by decide)) rfl) trivial trivial trivial
+    ⟨_, rfl, rfl, fun _ live => (notCurrent live).elim⟩
   have missed := Audit.MoveWith.stopsParentOnly stopSubmitted stopped 7 parentKey (.person 0) 0 0
     rfl rfl rfl commit rfl
   exact ⟨stopped, _, _, .next (.next .initial (.native submit)) (.native commit), rfl, ended, rfl,

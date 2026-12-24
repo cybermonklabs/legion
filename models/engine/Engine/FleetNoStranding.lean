@@ -140,6 +140,9 @@ theorem tracksAttemptsPreserved {s t : State} {p : Part} {e : Event} (step : Ste
   case retire =>
     rename_i target _ _ _ _ move
     exact nonStartTracks (e := .engine (.engine (.attemptEnded target))) move tracked (fun h => h)
+  case exitedWithoutAct =>
+    rename_i id key running _ _
+    exact sameIdentityPut tracked id ⟨key, .architect, .running⟩ _ running rfl rfl
   case beginRelease =>
     rename_i episode _ _ _ move
     exact nonStartTracks (e := .releaseBegan episode) move tracked (fun h => h)
@@ -246,6 +249,16 @@ theorem pendingUnansweredPreserved {s t : State} {p : Part} {e : Event} (step : 
     rename_i target _ _ _ _ move
     exact updatedResultPreservesPending move target _ (fun h => h) earlier
       (handlerNotPending move (Or.inr rfl))
+  case exitedWithoutAct =>
+    rename_i id key running _ _
+    unfold State.pendingUnanswered
+    intro j a found pending
+    by_cases same : j = id
+    · subst j
+      simp [State.afterFailure, put] at found
+      subst a
+      cases pending
+    · exact earlier j a (by simpa [State.afterFailure, put, same] using found) pending
   case beginRelease =>
     rename_i episode _ _ _ move
     exact fun id a row phase => earlier id a (fleetPendingBefore (e := .releaseBegan episode) move (fun h => h) row phase) phase
@@ -329,7 +342,8 @@ theorem currentArchitectCanDecideRefusal (s : State) (id : RefusalAddress) (duty
     (decision : RefusalDecision) (owed : s.refusalDuties id = some duty)
     (undecided : s.refusalDecisions id = none) (current : s.current duty.key)
     (live : ∃ reader, s.fleet.engine.world.daemon.attempts reader = some ⟨duty.key, .architect, .running⟩) :
-    ∃ after, Step s .agent (.refusalDecided id) after ∧ after.refusalDecisions id = some decision := by
+    ∃ after, Step s .agent (.refusalDecided id) after ∧
+      (after.refusalDecisions id).map (·.decision) = some decision := by
   obtain ⟨x, found, epoch, _⟩ := current
   obtain ⟨reader, running⟩ := live
   exact ⟨_, .refusalDecided s id x.custody.architect reader duty x decision

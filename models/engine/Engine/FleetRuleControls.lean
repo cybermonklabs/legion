@@ -850,8 +850,15 @@ private theorem reachedDeclared : Reachable declared := by
 private theorem waitStep : Step declared .daemon (.base (.engine (.engine (.acceptPersonWait 0)))) waits :=
   liftWorld (.acceptPersonWait _ 0 3 rfl rfl) rfl trivial trivial trivial trivial
 
+/-- Attempt 8's open person ask with its declared wait is its recorded act (R50). -/
+private theorem openAskActs (s : State) (ask : s.fleet.engine.world.agents.personWaitIntents 0 = some 3)
+    (asked : s.fleet.engine.world.dispatch.personAsks 3 = some humanAsk)
+    (unanswered : s.fleet.engine.world.dispatch.personAnswers 3 = none) : s.actedBy 8 root :=
+  Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨3, humanAsk, ask, asked, rfl, unanswered⟩)))))
+
 private theorem aloneStep : Step waits .daemon (.base (.engine (.engine (.attemptEnded 8)))) alone :=
-  liftWorld (.endAttempt _ 8 ⟨root, .architect, .running⟩ rfl (by decide)) rfl trivial trivial trivial ⟨_, rfl, rfl⟩
+  liftWorld (.endAttempt _ 8 ⟨root, .architect, .running⟩ rfl (by decide)) rfl trivial trivial trivial
+    ⟨_, rfl, rfl, fun _ _ => openAskActs waits rfl rfl rfl⟩
 
 private theorem answerStep : Step alone .dispatch (.base (.engine (.engine (.answerAsk 3)))) answered :=
   liftWorld (.answerAsk _ 3 7 0 humanAsk rfl rfl rfl) rfl trivial trivial trivial trivial
@@ -915,26 +922,31 @@ theorem answeredWaitWithoutArchitectControl :
   exact ⟨reached, aloneNoArchitect, ⟨awake, .native woke, wanted⟩, broken, rfl,
     fun n _ => ⟨n, Nat.le_refl _, rfl⟩, fun _ => rfl⟩
 
-private def earlyAnswer := withWorld declared { declared.fleet.engine.world with dispatch := answered.fleet.engine.world.dispatch }
-private def registeredAfterAnswer := withWorld waits { waits.fleet.engine.world with
+/-- The architect leaves while its ask is open, then the answer precedes the
+wait's registration. -/
+private def departedDeclared : State := withWorld declared { declared.fleet.engine.world with
+  daemon := { declared.fleet.engine.world.daemon with
+    attempts := put declared.fleet.engine.world.daemon.attempts 8 (some ⟨root, .architect, .ended⟩) } }
+private def earlyAnswer := withWorld departedDeclared { departedDeclared.fleet.engine.world with
   dispatch := answered.fleet.engine.world.dispatch }
 
 theorem earlyPersonAnswerIsReconciled :
     Fleet.Path (MoveWith .original) declared answered ∧
-    Step declared .dispatch (.base (.engine (.engine (.answerAsk 3)))) earlyAnswer ∧
+    Step departedDeclared .dispatch (.base (.engine (.engine (.answerAsk 3)))) earlyAnswer ∧
     earlyAnswer.fleet.engine.world.daemon.personWaits 0 = none ∧
-    Step earlyAnswer .daemon (.base (.engine (.engine (.acceptPersonWait 0)))) registeredAfterAnswer ∧
+    Step earlyAnswer .daemon (.base (.engine (.engine (.acceptPersonWait 0)))) answered ∧
     (∃ awake, MoveWith .original answered .daemon wakeEvent awake ∧ awake.fleet.admission.wanted root) ∧
     ∃ mutant : Run .dropsWake, Fleet.Path (MoveWith .dropsWake) declared (mutant.state 0) ∧
       mutant.wakeFair ∧ ∀ n, (mutant.state n).fleet.engine.world.daemon.personWaits 0 = some 3 := by
-  have answer : Step declared .dispatch (.base (.engine (.engine (.answerAsk 3)))) earlyAnswer :=
+  have depart : Step declared .daemon (.base (.engine (.engine (.attemptEnded 8)))) departedDeclared :=
+    liftWorld (.endAttempt _ 8 ⟨root, .architect, .running⟩ rfl (by decide)) rfl trivial trivial trivial
+      ⟨_, rfl, rfl, fun _ _ => openAskActs declared rfl rfl rfl⟩
+  have answer : Step departedDeclared .dispatch (.base (.engine (.engine (.answerAsk 3)))) earlyAnswer :=
     liftWorld (.answerAsk _ 3 7 0 humanAsk rfl rfl rfl) rfl trivial trivial trivial trivial
-  have register : Step earlyAnswer .daemon (.base (.engine (.engine (.acceptPersonWait 0)))) registeredAfterAnswer :=
+  have register : Step earlyAnswer .daemon (.base (.engine (.engine (.acceptPersonWait 0)))) answered :=
     liftWorld (.acceptPersonWait _ 0 3 rfl rfl) rfl trivial trivial trivial trivial
-  have endTurn : Step registeredAfterAnswer .daemon (.base (.engine (.engine (.attemptEnded 8)))) answered :=
-    liftWorld (.endAttempt _ 8 ⟨root, .architect, .running⟩ rfl (by decide)) rfl trivial trivial trivial ⟨_, rfl, rfl⟩
   have path (v : Variant) : Fleet.Path (MoveWith v) declared answered :=
-    .next (.next (.next .initial (.native answer)) (.native register)) (.native endTurn)
+    .next (.next (.next .initial (.native depart)) (.native answer)) (.native register)
   obtain ⟨_, _, awake, mutant, initial, fair, stuck⟩ := answeredWaitWithoutArchitectControl
   exact ⟨path _, answer, rfl, register, awake, mutant, initial.symm ▸ path _, fair, stuck⟩
 
