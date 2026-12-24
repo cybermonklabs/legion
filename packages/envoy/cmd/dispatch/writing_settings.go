@@ -632,11 +632,11 @@ func resolveModelGroup(env settingValues, spec modelGroupSpec, problems *setting
 	}
 	members := make([]togetherMember, 0, len(needed)+len(set))
 	for _, field := range needed {
-		members = append(members, member(prefix+field, modelGroupValue(env, spec, field) != ""))
+		members = append(members, newTogetherMember(prefix+field, modelGroupValue(env, spec, field) != ""))
 	}
 	for _, name := range set {
 		if !slices.Contains(needed, strings.TrimPrefix(name, prefix)) {
-			members = append(members, member(name, true))
+			members = append(members, newTogetherMember(name, true))
 		}
 	}
 	problems.setTogether(members, func(accepted func(string) bool) bool {

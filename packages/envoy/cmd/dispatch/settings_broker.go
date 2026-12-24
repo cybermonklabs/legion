@@ -31,7 +31,7 @@ func mergeBotBroker(env settingValues, writes func(accepted func(string) bool) b
 	var cfg brokertokens.Config
 	members := make([]togetherMember, len(brokerSettings))
 	for i, name := range brokerSettings {
-		members[i] = member(name, strings.TrimSpace(env.get(name)) != "")
+		members[i] = newTogetherMember(name, strings.TrimSpace(env.get(name)) != "")
 		problems.judge(env, name, "invalid", func(view settingValues) error {
 			raw := strings.TrimSpace(view.get(name))
 			if raw == "" {

@@ -145,7 +145,7 @@ func checkSignInSettings(env settingValues, problems *settingProblems) {
 	})
 	mode := strings.TrimSpace(env.get("DISPATCH_IDENTITY"))
 	if mode == "iap" {
-		problems.setTogether([]togetherMember{member(domain, strings.TrimSpace(env.get(domain)) != "")}, func(accepted func(string) bool) bool {
+		problems.setTogether([]togetherMember{newTogetherMember(domain, strings.TrimSpace(env.get(domain)) != "")}, func(accepted func(string) bool) bool {
 			return accepted("DISPATCH_IDENTITY")
 		}, func([]string) error {
 			return errors.New("DISPATCH_IDENTITY=iap needs DISPATCH_SIGNIN_DOMAIN: the Google Workspace domain whose accounts may use Dispatch, which each assertion's hd must name")
@@ -157,9 +157,9 @@ func checkSignInSettings(env settingValues, problems *settingProblems) {
 	}
 	var members []togetherMember
 	for _, setting := range signInClientSettings(bootConfig{}) {
-		members = append(members, member(setting.name, strings.TrimSpace(env.get(setting.name)) != ""))
+		members = append(members, newTogetherMember(setting.name, strings.TrimSpace(env.get(setting.name)) != ""))
 	}
-	rule := oneOf(member(group, strings.TrimSpace(env.get(group)) != ""), member(domain, strings.TrimSpace(env.get(domain)) != ""))
+	rule := oneOf(newTogetherMember(group, strings.TrimSpace(env.get(group)) != ""), newTogetherMember(domain, strings.TrimSpace(env.get(domain)) != ""))
 	ruleName := strings.Join(rule.names, " or ")
 	members = append(members, rule)
 	problems.setTogether(members, nil, func(unset []string) error {

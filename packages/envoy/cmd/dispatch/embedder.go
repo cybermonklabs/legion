@@ -226,9 +226,9 @@ func readAzureSignIn(env settingValues) azureSignIn {
 
 func (s azureSignIn) require(problems *settingProblems, enabled func(func(string) bool) bool, unsetWhole error) {
 	members := []togetherMember{
-		member("DISPATCH_AZURE_TENANT_ID", s.TenantID != ""),
-		member("DISPATCH_AZURE_CLIENT_ID", s.ClientID != ""),
-		member("DISPATCH_AZURE_FEDERATED_TOKEN_FILE", s.TokenFile != ""),
+		newTogetherMember("DISPATCH_AZURE_TENANT_ID", s.TenantID != ""),
+		newTogetherMember("DISPATCH_AZURE_CLIENT_ID", s.ClientID != ""),
+		newTogetherMember("DISPATCH_AZURE_FEDERATED_TOKEN_FILE", s.TokenFile != ""),
 	}
 	problems.setTogether(members, enabled, func([]string) error {
 		if len(s.set) == 0 {
@@ -276,17 +276,17 @@ func collectAzureEmbedder(env settingValues, problems *settingProblems) embedder
 	}
 	keyFileSet := strings.TrimSpace(env.get(keySetting+"_FILE")) != ""
 	credential := oneOf(
-		member(keySetting, !keyFileSet && strings.TrimSpace(env.get(keySetting)) != ""),
-		member(keySetting+"_FILE", keyFileSet),
-		member("DISPATCH_AZURE_TENANT_ID", signIn.TenantID != ""),
-		member("DISPATCH_AZURE_CLIENT_ID", signIn.ClientID != ""),
-		member("DISPATCH_AZURE_FEDERATED_TOKEN_FILE", signIn.TokenFile != ""),
+		newTogetherMember(keySetting, !keyFileSet && strings.TrimSpace(env.get(keySetting)) != ""),
+		newTogetherMember(keySetting+"_FILE", keyFileSet),
+		newTogetherMember("DISPATCH_AZURE_TENANT_ID", signIn.TenantID != ""),
+		newTogetherMember("DISPATCH_AZURE_CLIENT_ID", signIn.ClientID != ""),
+		newTogetherMember("DISPATCH_AZURE_FEDERATED_TOKEN_FILE", signIn.TokenFile != ""),
 	)
 	place := strings.TrimSpace(env.get("DISPATCH_EMBEDDER"))
 	if place == embed.PlaceAzure && !usableDevEmbedder(env) {
 		problems.setTogether([]togetherMember{
-			member(azureEmbedEndpointSetting, strings.TrimSpace(env.get(azureEmbedEndpointSetting)) != ""),
-			member(azureEmbedQuotaSetting, strings.TrimSpace(env.get(azureEmbedQuotaSetting)) != ""),
+			newTogetherMember(azureEmbedEndpointSetting, strings.TrimSpace(env.get(azureEmbedEndpointSetting)) != ""),
+			newTogetherMember(azureEmbedQuotaSetting, strings.TrimSpace(env.get(azureEmbedQuotaSetting)) != ""),
 			credential,
 		}, func(accepted func(string) bool) bool {
 			return accepted("DISPATCH_EMBEDDER") && accepted("DISPATCH_DEV_SIGNIN") &&

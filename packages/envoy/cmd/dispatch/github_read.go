@@ -54,16 +54,16 @@ func collectResultsGitHub(env settingValues, problems *settingProblems) {
 		return nil
 	})
 	reader := problems.setTogether([]togetherMember{
-		member(gitHubReadProfileSetting, strings.TrimSpace(env.get(gitHubReadProfileSetting)) != ""),
-		member(gitHubReadRepositorySetting, strings.TrimSpace(env.get(gitHubReadRepositorySetting)) != ""),
-		member(gitHubReadServiceSetting, strings.TrimSpace(env.get(gitHubReadServiceSetting)) != ""),
+		newTogetherMember(gitHubReadProfileSetting, strings.TrimSpace(env.get(gitHubReadProfileSetting)) != ""),
+		newTogetherMember(gitHubReadRepositorySetting, strings.TrimSpace(env.get(gitHubReadRepositorySetting)) != ""),
+		newTogetherMember(gitHubReadServiceSetting, strings.TrimSpace(env.get(gitHubReadServiceSetting)) != ""),
 	}, nil, func(unset []string) error {
 		return fmt.Errorf("%s %s required for broker-backed GitHub comparison reads", strings.Join(unset, " and "), pluralIs(len(unset)))
 	})
 	const brokerURLSetting = "DISPATCH_AGENT_SECRETS_URL"
 	const githubAPIBaseSetting = "DISPATCH_GITHUB_API_BASE"
 	brokerErr := errors.New("broker-backed GitHub comparison reads require DISPATCH_AGENT_SECRETS_URL to name an https URL, or http on a loopback host")
-	problems.setTogether([]togetherMember{member(brokerURLSetting, strings.TrimSpace(env.get(brokerURLSetting)) != "")}, func(accepted func(string) bool) bool {
+	problems.setTogether([]togetherMember{newTogetherMember(brokerURLSetting, strings.TrimSpace(env.get(brokerURLSetting)) != "")}, func(accepted func(string) bool) bool {
 		return reader.whole && accepted(gitHubReadProfileSetting) && accepted(gitHubReadRepositorySetting) && accepted(gitHubReadServiceSetting)
 	}, func([]string) error { return brokerErr })
 	problems.judge(env, brokerURLSetting, "invalid", func(view settingValues) error {

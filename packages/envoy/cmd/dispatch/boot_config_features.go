@@ -208,7 +208,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	issuers := strings.TrimSpace(env.get("DISPATCH_OIDC_ISSUER"))
 	boot.OIDCAudience = strings.TrimSpace(env.get("DISPATCH_OIDC_AUDIENCE"))
 	_, _, pairErr := oidc.PairFromEnv(env.get, "DISPATCH_OIDC_ISSUER", "DISPATCH_OIDC_AUDIENCE")
-	problems.setTogether([]togetherMember{member("DISPATCH_OIDC_ISSUER", issuers != ""), member("DISPATCH_OIDC_AUDIENCE", boot.OIDCAudience != "")}, nil,
+	problems.setTogether([]togetherMember{newTogetherMember("DISPATCH_OIDC_ISSUER", issuers != ""), newTogetherMember("DISPATCH_OIDC_AUDIENCE", boot.OIDCAudience != "")}, nil,
 		func([]string) error { return pairErr })
 	for _, name := range []string{"DISPATCH_PROJECT_REPOSITORY_READERS", "DISPATCH_SESSION_MOVE_CONSUMERS", "DISPATCH_ACCESS_ACCOUNTS"} {
 		entries := func(view settingValues) []string {
@@ -261,7 +261,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		return nil
 	})
 	boot.AgentSecretsTokenFile = strings.TrimSpace(env.get(dispatchcipher.TokenFileSetting))
-	problems.setTogether([]togetherMember{member(dispatchcipher.TokenFileSetting, boot.AgentSecretsTokenFile != "")}, func(accepted func(string) bool) bool {
+	problems.setTogether([]togetherMember{newTogetherMember(dispatchcipher.TokenFileSetting, boot.AgentSecretsTokenFile != "")}, func(accepted func(string) bool) bool {
 		return strings.TrimSpace(env.get("DISPATCH_AGENT_SECRETS_URL")) != "" && accepted("DISPATCH_AGENT_SECRETS_URL")
 	}, func([]string) error {
 		return errors.New(dispatchcipher.TokenFileSetting + " is required when DISPATCH_AGENT_SECRETS_URL is set: Dispatch calls the broker with its own projected Kubernetes ServiceAccount token")
@@ -396,7 +396,7 @@ func collectMergeBotSizes(env settingValues, problems *settingProblems) mergebot
 		modes, _ := mergeBotModes(env, repos)
 		_, required = mergeBotGroupSizes(env, repos, modes)
 	}
-	problems.setTogether([]togetherMember{member(name, raw != "")}, func(accepted func(string) bool) bool {
+	problems.setTogether([]togetherMember{newTogetherMember(name, raw != "")}, func(accepted func(string) bool) bool {
 		return required != nil && accepted("DISPATCH_MERGE_WINDOW_REPOS") && accepted("DISPATCH_MERGE_BOT_MODES")
 	}, func([]string) error { return required })
 	return sizes
@@ -429,7 +429,7 @@ func clickHouseConfig(env settingValues, problems *settingProblems) telemetry.Co
 		}
 		return nil
 	})
-	problems.setTogether([]togetherMember{member("DISPATCH_CLICKHOUSE_SCHEMA_USER", strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_SCHEMA_USER")) != "")}, func(accepted func(string) bool) bool {
+	problems.setTogether([]togetherMember{newTogetherMember("DISPATCH_CLICKHOUSE_SCHEMA_USER", strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_SCHEMA_USER")) != "")}, func(accepted func(string) bool) bool {
 		return strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_URL")) != "" && accepted("DISPATCH_CLICKHOUSE_URL")
 	}, func([]string) error {
 		return errors.New("DISPATCH_CLICKHOUSE_SCHEMA_USER is required beside DISPATCH_CLICKHOUSE_URL: the event store's migrations run as that user")
@@ -751,12 +751,12 @@ func resolveIdentity(boot *bootConfig, env settingValues, problems *settingProbl
 	})
 	mode := strings.TrimSpace(env.get("DISPATCH_IDENTITY"))
 	audience := strings.TrimSpace(env.get("DISPATCH_IAP_AUDIENCE"))
-	problems.setTogether([]togetherMember{member("DISPATCH_IAP_AUDIENCE", audience != "")}, func(accepted func(string) bool) bool {
+	problems.setTogether([]togetherMember{newTogetherMember("DISPATCH_IAP_AUDIENCE", audience != "")}, func(accepted func(string) bool) bool {
 		return mode == "iap" && accepted("DISPATCH_IDENTITY")
 	}, func([]string) error {
 		return errors.New("DISPATCH_IAP_AUDIENCE required: DISPATCH_IDENTITY=iap admits a request only on an assertion Identity-Aware Proxy signed for that audience, /projects/<project number>/global/backendServices/<backend service id> behind a load balancer")
 	})
-	problems.setTogether([]togetherMember{member("DISPATCH_IDENTITY_HEADER_TRUSTED", env.get("DISPATCH_IDENTITY_HEADER_TRUSTED") == "1")}, func(accepted func(string) bool) bool {
+	problems.setTogether([]togetherMember{newTogetherMember("DISPATCH_IDENTITY_HEADER_TRUSTED", env.get("DISPATCH_IDENTITY_HEADER_TRUSTED") == "1")}, func(accepted func(string) bool) bool {
 		return strings.HasPrefix(mode, "header:") && accepted("DISPATCH_IDENTITY")
 	}, func([]string) error {
 		return errors.New("DISPATCH_IDENTITY_HEADER_TRUSTED=1 required: header identity is only for tests and local harnesses")

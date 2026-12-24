@@ -322,10 +322,10 @@ func TestConfigRepairQualificationKeepsCircularAcceptanceInternal(t *testing.T) 
 			}
 			return nil
 		})
-		problems.setTogether([]togetherMember{member(companion, false)}, func(accepted func(string) bool) bool {
+		problems.setTogether([]togetherMember{newTogetherMember(companion, false)}, func(accepted func(string) bool) bool {
 			return accepted(target)
 		}, func([]string) error { return fmt.Errorf("missing secret") })
-		problems.setTogether([]togetherMember{member(outside, false)}, func(accepted func(string) bool) bool {
+		problems.setTogether([]togetherMember{newTogetherMember(outside, false)}, func(accepted func(string) bool) bool {
 			return accepted(target)
 		}, func([]string) error { return fmt.Errorf("missing issuer") })
 		problems.settle()
@@ -351,7 +351,7 @@ func TestConfigRepairQualificationRejectsDisappearingEmptyRequirements(t *testin
 	env := envGetter(nil)
 	before := &settingProblems{}
 	before.judge(env, target, "invalid", func(env settingValues) error { env.get(target); return nil })
-	before.setTogether([]togetherMember{member(target, false)}, func(func(string) bool) bool { return true },
+	before.setTogether([]togetherMember{newTogetherMember(target, false)}, func(func(string) bool) bool { return true },
 		func([]string) error { return fmt.Errorf("missing secret") })
 	before.settle()
 	after := &settingProblems{}
@@ -717,12 +717,12 @@ func TestConfigCompletenessUsesRawRequirementCandidatesAndVerdicts(t *testing.T)
 				}
 				return nil
 			})
-			members := []togetherMember{member(missing, false)}
+			members := []togetherMember{newTogetherMember(missing, false)}
 			var enabled func(func(string) bool) bool
 			if tc.enabler {
 				enabled = func(accepted func(string) bool) bool { return accepted(trigger) }
 			} else {
-				members = append(members, member(trigger, true))
+				members = append(members, newTogetherMember(trigger, true))
 			}
 			group := problems.setTogether(members, enabled, func([]string) error {
 				if tc.rawRefusal {
@@ -836,12 +836,12 @@ func TestConfigSoundnessKeepsHiddenSameNameObligation(t *testing.T) {
 				problems.ensure(env)
 				register := []func(){
 					func() {
-						problems.setTogether([]togetherMember{member(missing, false)}, func(func(string) bool) bool {
+						problems.setTogether([]togetherMember{newTogetherMember(missing, false)}, func(func(string) bool) bool {
 							return env.get(first) != ""
 						}, func([]string) error { return fmt.Errorf("first group needs issuer") })
 					},
 					func() {
-						problems.setTogether([]togetherMember{member(missing, false)}, func(func(string) bool) bool {
+						problems.setTogether([]togetherMember{newTogetherMember(missing, false)}, func(func(string) bool) bool {
 							return env.get(second) != ""
 						}, func([]string) error { return fmt.Errorf("second group needs issuer") })
 					},
@@ -1015,7 +1015,7 @@ func TestConfigProofKeepsEachRegistrationAtOneCallSiteApart(t *testing.T) {
 		problems.ensure(env)
 		var groups []*togetherGroup
 		for _, enabled := range []bool{true, false} {
-			groups = append(groups, problems.setTogether([]togetherMember{member(second, false)},
+			groups = append(groups, problems.setTogether([]togetherMember{newTogetherMember(second, false)},
 				func(func(string) bool) bool { return enabled },
 				func([]string) error { return fmt.Errorf("missing issuer") }))
 		}

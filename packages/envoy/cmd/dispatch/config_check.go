@@ -137,7 +137,7 @@ type togetherMember struct {
 	names, set []string
 }
 
-func member(name string, set bool) togetherMember {
+func newTogetherMember(name string, set bool) togetherMember {
 	m := togetherMember{names: []string{name}}
 	if set {
 		m.set = m.names
@@ -434,7 +434,7 @@ func (p *settingProblems) natsURLs(env settingValues) []string {
 }
 
 func collectAppCredentials(env settingValues, problems *settingProblems) {
-	problems.dataDir = filepath.Join(env.get("HOME"), ".local", "share", "dispatch")
+	problems.dataDir = dispatchDataDir(env)
 	clientID := env.get("DISPATCH_APP_CLIENT_ID")
 	app := &auth.AppConfig{ClientID: clientID}
 	problems.judge(env, "DISPATCH_APP_PEM_B64", "invalid", func(env settingValues) error {
@@ -471,7 +471,7 @@ func collectAppCredentials(env settingValues, problems *settingProblems) {
 			if env.get("DISPATCH_APP_CLIENT_ID") != "" {
 				return nil
 			}
-			path := filepath.Join(env.get("HOME"), ".local", "share", "dispatch", "app.json")
+			path := filepath.Join(dispatchDataDir(env), "app.json")
 			var err error
 			problems.app, err = auth.ReadApp(path)
 			if problems.app != nil {
@@ -507,6 +507,14 @@ func collectAppCredentials(env settingValues, problems *settingProblems) {
 		}
 		return nil
 	})
+}
+
+func dispatchDataDir(env settingValues) string {
+	if home := env.get("HOME"); home != "" {
+		return filepath.Join(home, ".local", "share", "dispatch")
+	}
+	dir, _ := defaultDataDir()
+	return dir
 }
 
 func collectNATSSettings(env settingValues, problems *settingProblems) {

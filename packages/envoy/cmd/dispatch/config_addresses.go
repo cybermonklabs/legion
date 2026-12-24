@@ -58,7 +58,7 @@ func collectAddressJudgments(env settingValues, problems *settingProblems) {
 			return nil
 		}
 		proofs, _ := proofOriginEntries(env.get("DISPATCH_PROOF_ORIGINS"))
-		return compareOriginHosts("DISPATCH_FORMER_ORIGINS", former, addressHosts("DISPATCH_PROOF_ORIGINS", proofs, "a former address passes no proof check"))
+		return compareOriginHosts("DISPATCH_FORMER_ORIGINS", former, proofHosts(proofs, "a former address passes no proof check"))
 	})
 	problems.judge(env, conversationFrameSetting, "conflict", func(env settingValues) error {
 		frames, _ := parseConversationFrameOrigins(env.get(conversationFrameSetting))
@@ -77,13 +77,13 @@ func collectAddressJudgments(env settingValues, problems *settingProblems) {
 			if len(frames) == 0 {
 				return nil
 			}
-			var entries []string
+			const why = "the setting names other sites, and a page of Dispatch's own needs no setting to frame one"
 			if name == "DISPATCH_PROOF_ORIGINS" {
-				entries, _ = proofOriginEntries(env.get(name))
-			} else {
-				entries, _ = parseOriginList(name, env.get(name))
+				proofs, _ := proofOriginEntries(env.get(name))
+				return compareOriginHosts(conversationFrameSetting, frames, proofHosts(proofs, why))
 			}
-			return compareOriginHosts(conversationFrameSetting, frames, addressHosts(name, entries, "the setting names other sites, and a page of Dispatch's own needs no setting to frame one"))
+			entries, _ := parseOriginList(name, env.get(name))
+			return compareOriginHosts(conversationFrameSetting, frames, addressHosts(name, entries, why))
 		})
 	}
 	problems.judge(env, "DISPATCH_SERVER_URL", "invalid", func(env settingValues) error {
@@ -105,6 +105,17 @@ func addressHosts(name string, entries []string, why string) []taken {
 		parsed, err := url.Parse(strings.TrimSpace(entry))
 		if err == nil {
 			hosts = append(hosts, taken{parsed, fmt.Sprintf("%s entry %d's", name, index+1), why})
+		}
+	}
+	return hosts
+}
+
+func proofHosts(origins []string, why string) []taken {
+	var hosts []taken
+	for _, origin := range origins {
+		parsed, err := url.Parse(origin)
+		if err == nil {
+			hosts = append(hosts, taken{parsed, "that of the proof origin " + origin, why})
 		}
 	}
 	return hosts

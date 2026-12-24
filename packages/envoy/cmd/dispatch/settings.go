@@ -153,11 +153,7 @@ func readSettings(lookup func(string) (string, bool)) settingValues {
 	for _, retired := range retiredSettings {
 		read(retired.Name)
 	}
-	if value, set := lookup("HOME"); set {
-		values.values["HOME"] = settingValue{value: value, set: true}
-	} else {
-		values.values["HOME"] = settingValue{value: os.Getenv("HOME")}
-	}
+	read("HOME")
 	return values
 }
 
@@ -366,7 +362,7 @@ func mergeWindowApprovalCheck(env settingValues, problems *settingProblems) merg
 			return nil
 		})
 	}
-	pair := problems.setTogether([]togetherMember{member(checkSetting, name != ""), member(appIDSetting, appID != "")}, nil, func([]string) error {
+	pair := problems.setTogether([]togetherMember{newTogetherMember(checkSetting, name != ""), newTogetherMember(appIDSetting, appID != "")}, nil, func([]string) error {
 		if name == "" {
 			return fmt.Errorf("%s and %s: the App id %q has no approval check: set both or neither", checkSetting, appIDSetting, appID)
 		}
@@ -391,7 +387,7 @@ func mergeWindowWorkerURL(env settingValues, problems *settingProblems) string {
 		return err
 	})
 	repos, _ := mergeWindowRepos(env, false)
-	problems.setTogether([]togetherMember{member(name, strings.TrimSpace(env.get(name)) != "")}, func(accepted func(string) bool) bool {
+	problems.setTogether([]togetherMember{newTogetherMember(name, strings.TrimSpace(env.get(name)) != "")}, func(accepted func(string) bool) bool {
 		return len(repos) > 0 && accepted("DISPATCH_MERGE_WINDOW_REPOS")
 	}, func([]string) error {
 		return fmt.Errorf("%s is required beside DISPATCH_MERGE_WINDOW_REPOS: the merge window asks its conflict worker", name)
@@ -463,9 +459,9 @@ func cancelApp(env settingValues, problems *settingProblems) *auth.AppConfig {
 	rawID := strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_ID"))
 	rawPEM := strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_PEM_B64"))
 	members := []togetherMember{
-		member("DISPATCH_CANCEL_APP_CLIENT_ID", clientID != ""),
-		member("DISPATCH_CANCEL_APP_ID", rawID != ""),
-		member("DISPATCH_CANCEL_APP_PEM_B64", rawPEM != ""),
+		newTogetherMember("DISPATCH_CANCEL_APP_CLIENT_ID", clientID != ""),
+		newTogetherMember("DISPATCH_CANCEL_APP_ID", rawID != ""),
+		newTogetherMember("DISPATCH_CANCEL_APP_PEM_B64", rawPEM != ""),
 	}
 	app := problems.setTogether(members, func(accepted func(string) bool) bool {
 		return len(cancels) > 0 && accepted("DISPATCH_MERGE_GROUP_CANCELS")
