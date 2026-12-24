@@ -43,6 +43,7 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "Set to `1` and Dispatch makes no stream or bucket: it opens the webhook redelivery bucket as the topology Job (`envoy-infra topology apply`) made it from its table, without creating it or raising its replicas. A missing bucket fails the sweep's open, naming the bucket and the topology Job; the next sweep tries again. `0` or unset lets the sweep create or raise the bucket. In either mode the writer of the private-projects bucket only opens the bucket the topology Job made; a missing one waits for it, and with `1` the wait names the bucket and the topology Job. Dispatch never creates or changes `ENVOY_NOTIFICATIONS` and runs no stream keeper in either mode. In either mode, startup waits up to five seconds to connect and then up to five seconds to read the notification stream: a confirmed missing stream refuses startup before any port binds, naming a restart of the hub's session listener (`envoy-nats-listener`), whose start makes the stream; an unavailable connection or read is logged and Dispatch serves. Any other value refuses startup."},
 		{Name: "DISPATCH_NATS_DISABLED", Required: "no",
 			Description: "Set to `1` to run without NATS: no event is published, and the agent conversation relay, webhook redelivery and the writer of the private-projects bucket are off." +
-				" The database and live-socket paths still serve without a NATS connection."},
+				" The database and live-socket paths still serve without a NATS connection." +
+				" GitHub deliveries reach Dispatch only through NATS, so with it set Dispatch finds no new merges or deploy runs."},
 	},
 })

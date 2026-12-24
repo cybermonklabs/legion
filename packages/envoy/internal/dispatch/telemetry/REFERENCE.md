@@ -2527,7 +2527,7 @@ The tree of projects marked public. A public issue whose immediate parent is in 
 
 ### events.first_starts
 
-The first fact with status `in_progress` for each issue, ordered by `(issued_at, event_id)`. An issue with no such fact has no row. It reads the newest whole snapshot of `events.tree_fact_rows`, as of which it answers.
+The first fact with status `in_progress` for each issue, ordered by `(issued_at, event_id)`. An issue with no such fact has no row. An issue whose starting state is `in_progress` (its first status, from an event that is not its `issue.created`; see `events.issue_lives`) has no row either: it was started before the store holds it, so a later move into `in_progress` is not its first start (migration `20261224013000_issue_lives_starting_state`). It reads the newest whole snapshot of `events.tree_fact_rows`, as of which it answers.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -2575,7 +2575,7 @@ Each result recorded against a check (`result.recorded`, from `dispatch result`)
 
 ### events.tree_fact_rows
 
-The snapshots of the tree facts, which `events.tree_fact_rows_refresh` appends every minute, one snapshot a refresh, and which `events.issue_root_paths` and `events.first_starts` read. Sorted by the snapshot, then by project, issue and time. An issue that has a whole fact and whose project is the prefix of its key has one row for each interval of its tree; an issue that has a fact of status `in_progress` has one row more, with `started` true, its first start and an empty interval (`from_at` = `to_at` = 1970), which no `at` falls in. Each snapshot has one header row more, with the empty project and issue key. A snapshot is dropped about an hour after it is stored (TTL with `ttl_only_drop_parts`, one partition an hour). Only `legion_dispatch_reader` reads it.
+The snapshots of the tree facts, which `events.tree_fact_rows_refresh` appends every minute, one snapshot a refresh, and which `events.issue_root_paths` and `events.first_starts` read. Sorted by the snapshot, then by project, issue and time. An issue that has a whole fact and whose project is the prefix of its key has one row for each interval of its tree; an issue that has a fact of status `in_progress`, and whose starting state is not `in_progress` from an event other than its `issue.created`, has one row more, with `started` true, its first start and an empty interval (`from_at` = `to_at` = 1970), which no `at` falls in. Each snapshot has one header row more, with the empty project and issue key. A snapshot is dropped about an hour after it is stored (TTL with `ttl_only_drop_parts`, one partition an hour). Only `legion_dispatch_reader` reads it.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -2688,7 +2688,7 @@ Each issue's stage visits, segments, life, state spans and pull requests as `eve
 | `issue_key` | `String` | The issue. |
 | `visits` | `Array(Tuple(issue_type String, issue_done Bool, stage String, visit UInt16, vid String, started_at Nullable(DateTime64(3, 'UTC')), start_record String, ended_at Nullable(DateTime64(3, 'UTC')), end_record String, open UInt8, minutes Nullable(Float64), age_minutes Nullable(Float64), session String, sessions Array(String), model String, attempt Nullable(UInt8), slug String, exit_code Nullable(Int32), step_id String, result String, returned_to Nullable(Int64), handoff_id String, handoff_phase String, handoff_at Nullable(DateTime64(3, 'UTC')), return_row String, return_number Nullable(UInt16), return_reason String, return_at Nullable(DateTime64(3, 'UTC')), returned_to_stage String, working_source String, working_minutes Nullable(Float64), idle_minutes Nullable(Float64), starting_minutes Nullable(Float64), wait_at Array(DateTime64(3, 'UTC')), waits_for Array(Array(String)), handoff_ids Array(String), checks Array(Tuple(at DateTime64(3, 'UTC'), id String, stage String, session String, check_issue String, check String, commit String, verdict String, retracted Bool)), next_check Tuple(state String, id String, at Nullable(DateTime64(3, 'UTC'))), public_next_check Tuple(state String, id String, at Nullable(DateTime64(3, 'UTC')))))` | Its visits, each with `events.stage_visits`' columns; a row an earlier release's refresh stored reads `wait_at`, `waits_for`, `handoff_ids`, `checks`, `next_check` and `public_next_check` empty until the refresh computes its issue again. |
 | `segments` | `Array(Tuple(issue_type String, position UInt32, from_at DateTime64(3, 'UTC'), to_at DateTime64(3, 'UTC'), minutes Float64, kind String, segment String, state String, person String, detail String, ref String, open UInt8))` | Its segments, each with `events.issue_intervals`' columns, in position order. |
-| `life` | `Tuple(issue_type String, filed_at DateTime64(3, 'UTC'), done_at Nullable(DateTime64(3, 'UTC')))` | Its type, filing and last move to done while it is done, as `events.issue_lives` gives them; the window views count finished issues by it, so an issue filed and done in one instant, which has no segment, is finished all the same. An issue the store holds no issue event of has `('', 1970-01-01 00:00:00.000, NULL)`. |
+| `life` | `Tuple(issue_type String, filed_at DateTime64(3, 'UTC'), done_at Nullable(DateTime64(3, 'UTC')))` | Its type, filing and last move to done while it is done, as `events.issue_lives` gives them: its `done_at` where a move set it (`done_count` above 0), NULL for a done starting state, which is no finish. The window views count finished issues by it, so an issue filed and done in one instant, which has no segment, is finished all the same. An issue the store holds no issue event of has `('', 1970-01-01 00:00:00.000, NULL)`. |
 | `spans` | `Array(Tuple(field String, role String, step String, value String, started_at DateTime64(3, 'UTC'), ended_at Nullable(DateTime64(3, 'UTC'))))` | Its state spans, each with `events.issue_state_spans`' columns. Empty in a row stored before migration `20261223050000_stored_timeline_readers` until the refresh computes the issue again. |
 | `pull_requests` | `Array(Tuple(repo String, number UInt64, opened_at Nullable(DateTime64(3, 'UTC')), reviewed_at Nullable(DateTime64(3, 'UTC')), approved_at Nullable(DateTime64(3, 'UTC')), queued_at Nullable(DateTime64(3, 'UTC')), merged_at Nullable(DateTime64(3, 'UTC')), closed_at Nullable(DateTime64(3, 'UTC')), code_owner_wait_s Nullable(Float64), queue_wait_s Nullable(Float64), awaiting_approval_since Nullable(DateTime64(3, 'UTC')), in_queue_since Nullable(DateTime64(3, 'UTC')), queue_removals UInt32, queue_stays Array(Tuple(DateTime64(3, 'UTC'), Nullable(DateTime64(3, 'UTC'))))))` | Its credited pull requests, each with `events.issue_pull_requests`' columns. Empty in a row stored before migration `20261223050000_stored_timeline_readers` until the refresh computes the issue again. |
 | `segment_claims` | `Array(Tuple(from_at DateTime64(3, 'UTC'), to_at DateTime64(3, 'UTC'), rank UInt8))` | Its claims on its stage visits' time that the refresh reads with its other parts, each (from, to, rank): a stay in the merge queue (rank 2) and a closed design gate or the root's wait on a person's review of a spec version (rank 3), each to 2200-01-01 while open. CI's claims are its CI row's (`events.issue_ci_rows`' `ci_claims`). Empty in a row stored before migration `20261223060000_stored_ci_segments` until the refresh computes the issue again. |
@@ -2698,6 +2698,8 @@ Each issue's stage visits, segments, life, state spans and pull requests as `eve
 ### events.issue_lives
 
 The life of each issue whose events the store holds, one row each (LINUX-2194 R31): its type, its filing, each move of its status, its blocks and its assignee, and its last move to done. Every `issue.created`, `issue.updated` and `issue.closed` event carries the whole issue after its write, and `issue.claimed` and `issue.released` carry its status, so each history is a value's changes across those events in the order Dispatch wrote them (`issued_at`, then `event_id`). An issue done, opened again and done again keeps each move and counts as finished once, at its last move to done.
+
+The first status the store holds of an issue is its starting state (migration `20261224013000_issue_lives_starting_state`, INFRA-979 row 9). It is a move into that status only where the event that carries it is the issue's `issue.created`. Where it is a later write, the store holds nothing of the issue before it, so it is no move: an issue filed and done before the store's window, whose first stored event is a later write of the whole issue (on 2026-12-19 two bulk writes of priority alone did this for 72 LINUX issues), has as `done_at` the earliest `closed_at` its whole events carry, and is no finish. `status_at` and `status_to` keep the starting state first, at the event that carries it, so a span of it starts there.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -2709,14 +2711,14 @@ The life of each issue whose events the store holds, one row each (LINUX-2194 R3
 | `labels` | `Array(String)` | Its labels at its newest whole event. |
 | `filed_at` | `DateTime64(3, 'UTC')` | Its `created_at`, else its first event's time. |
 | `status` | `String` | Its status now. |
-| `status_at` | `Array(DateTime64(3, 'UTC'))` | The time of each move of its status, the first its first status. |
-| `status_to` | `Array(String)` | The status of each move, in the order of `status_at`. |
+| `status_at` | `Array(DateTime64(3, 'UTC'))` | The time of each change of its status, the first its starting state's first event. |
+| `status_to` | `Array(String)` | The status after each change, in the order of `status_at`: the first its starting state, a move only where its event is the issue's `issue.created`. |
 | `blocked_at` | `Array(DateTime64(3, 'UTC'))` | The time of each change of its `blocked_by` set. |
 | `blocked_by` | `Array(Array(String))` | The set after each change, in the order of `blocked_at`; empty where nothing blocks it. |
 | `assignee_at` | `Array(DateTime64(3, 'UTC'))` | The time of each change of its assignee. |
 | `assignee_to` | `Array(String)` | The assignee after each change; empty for none. |
-| `done_at` | `Nullable(DateTime64(3, 'UTC'))` | Its last move to done while it is done; NULL while it is not. |
-| `done_count` | `UInt16` | How many times it moved to done. |
+| `done_at` | `Nullable(DateTime64(3, 'UTC'))` | Its last move to done while it is done; while its status is a done starting state, the earliest `closed_at` its whole events carry, NULL where none does; NULL while it is not done. |
+| `done_count` | `UInt16` | How many times it moved to done: a done starting state counts no move. |
 | `closed_at` | `Nullable(DateTime64(3, 'UTC'))` | Its `closed_at` at its newest whole event. |
 | `last_event_at` | `DateTime64(3, 'UTC')` | Its newest Dispatch event of any type. |
 
@@ -2801,7 +2803,7 @@ Every check run has its stage record (INFRA-979 plan row 73, migration `20261222
 | `project` | `LowCardinality(String)` | The issue's project. |
 | `issue_key` | `String` | The issue. |
 | `issue_type` | `String` | As `events.issue_lives`; empty where the store holds no issue event of the issue. |
-| `issue_done` | `Bool` | True while the issue is done (`events.issue_lives`' `done_at`); an open visit of a done issue is no stuck work. |
+| `issue_done` | `Bool` | True while the issue is done (`events.issue_lives`' `status`); an open visit of a done issue is no stuck work. |
 | `stage` | `String` | The stage: the role that works it. |
 | `visit` | `UInt16` | Its number among the issue's visits of the stage, from 1, in start order; a check run's among the issue's check runs of the stage and of its check's project. |
 | `vid` | `String` | The record that starts it: `comment/<id>`, `step/<id>`, `phase/<phase>/<entry time>`, `handoff/<id>` or `check/<result id>`. |
@@ -2853,7 +2855,7 @@ The view takes each moment's claim state from one sort of the issue's claim stat
 | `issue_type` | `String` | As `events.issue_lives`. |
 | `position` | `UInt32` | The segment's place in the issue's timeline, from 1. |
 | `from_at` | `DateTime64(3, 'UTC')` | Its start. |
-| `to_at` | `DateTime64(3, 'UTC')` | Its end: the next segment's start, the issue's last move to done, or now. |
+| `to_at` | `DateTime64(3, 'UTC')` | Its end: the next segment's start, the issue's `done_at` (`events.issue_lives`; the first event of a done starting state that has none), or now. |
 | `minutes` | `Float64` | Its length. |
 | `kind` | `String` | `stage`, `wait`, or `unknown` for an unknown interval. |
 | `segment` | `String` | The stage, or the wait or gap named above. |
@@ -2906,7 +2908,7 @@ Every stored event of each issue, one row each (the event rows of INFRA-979 R5's
 
 ### events.issues_finished
 
-A parameterized view (`issues`, `since`, `until`) over the stored rows (`events.issue_timeline_rows`), so as far behind as "Each issue's timeline" says: one project's issues finished in the window, by issue type, for each UTC day and each week (Monday to Sunday) of their last move to done (LINUX-2194 R32, how fast; R31, counted once). An issue's filing and last move to done are its stored row's `life` (`events.issue_lives`' `filed_at` and `done_at`), so an issue filed and done in one instant counts, with 0 hours. The percentiles are linear between the two nearest values (`quantileExactInclusive`, a spreadsheet's `PERCENTILE.INC`).
+A parameterized view (`issues`, `since`, `until`) over the stored rows (`events.issue_timeline_rows`), so as far behind as "Each issue's timeline" says: one project's issues finished in the window, by issue type, for each UTC day and each week (Monday to Sunday) of their last move to done (LINUX-2194 R32, how fast; R31, counted once). An issue's filing and last move to done are its stored row's `life` (`events.issue_lives`' `filed_at` and `done_at`, where a move set it), so an issue filed and done in one instant counts, with 0 hours, and an issue whose status is a done starting state counts in no window. The percentiles are linear between the two nearest values (`quantileExactInclusive`, a spreadsheet's `PERCENTILE.INC`).
 
 | Column | Type | Meaning |
 | --- | --- | --- |

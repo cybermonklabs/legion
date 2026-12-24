@@ -85,7 +85,7 @@ func TestAnOperatorMadeOpenTakesOnlyNotFoundAsMissing(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			js := lookupAnswers{JetStreamContext: client.JS(), answer: row.answer}
-			streamErr := client.ensureStream(t.Context(), client.readsOwnRefusals(client.Conn, js), capsAnUnsetStream, atStart)
+			streamErr := client.ensureStream(t.Context(), client.readsOwnRefusals(client.Conn, js), heldNoConsumer, capsAnUnsetStream, atStart)
 			_, bucketErr := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage})
 			for _, open := range []struct {
 				what string
