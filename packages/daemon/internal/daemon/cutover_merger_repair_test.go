@@ -756,7 +756,7 @@ func (r *cutoverRig) toldOnceWithNews(t *testing.T, issue cutoverIssue, version 
 
 func (r *cutoverRig) toldTheQueuedTask(t *testing.T, issue cutoverIssue) {
 	t.Helper()
-	want := supervise.MergingTask(cutoverSlotRepairTask(issue.key)+r.mergingGuidance, issue.key, false)
+	want := supervise.MergingTask(cutoverSlotRepairTask(issue.key), issue.key, false)
 	if told := r.tasks(issue.merger); len(told) != 1 || told[0] != want {
 		t.Fatalf("%s's merger was given the tasks %q, want once with the task of the start the old record queued for it, %q: no other start gives it a second task",
 			issue.key, told, want)
