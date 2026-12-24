@@ -2,6 +2,8 @@ package main
 
 import (
 	"bufio"
+	"bytes"
+	"encoding/base64"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -27,17 +29,13 @@ func init() {
 
 func profileCPU(dir string) {
 	for n := 0; ; n++ {
-		f, err := os.Create(filepath.Join(dir, fmt.Sprintf("cpu-%03d.pprof", n)))
-		if err != nil {
-			return
-		}
-		if err := pprof.StartCPUProfile(f); err != nil {
-			f.Close()
+		var buf bytes.Buffer
+		if err := pprof.StartCPUProfile(&buf); err != nil {
 			return
 		}
 		time.Sleep(5 * time.Minute)
 		pprof.StopCPUProfile()
-		f.Close()
+		emitProfile("cpu", n, buf.Bytes())
 	}
 }
 
@@ -68,16 +66,17 @@ func profileHeap(dir string) {
 		if log != nil {
 			fmt.Fprintf(log, "%s\t%d\t%d\t%d\t%d\n", time.Now().UTC().Format(time.RFC3339), rss, ms.HeapAlloc>>10, ms.HeapInuse>>10, ms.HeapIdle>>10)
 		}
-		if rss < written+2<<20 {
+		if rss < written+4<<20 {
 			continue
 		}
-		f, err := os.Create(filepath.Join(dir, fmt.Sprintf("heap-%03d-%dMiB.pprof", n, rss>>10)))
-		if err != nil {
-			continue
-		}
-		pprof.Lookup("heap").WriteTo(f, 0)
-		f.Close()
+		var buf bytes.Buffer
+		pprof.Lookup("heap").WriteTo(&buf, 0)
+		emitProfile(fmt.Sprintf("heap-%dMiB", rss>>10), n, buf.Bytes())
 		written = rss
 		n++
 	}
+}
+
+func emitProfile(kind string, n int, data []byte) {
+	fmt.Fprintf(os.Stderr, "PPROF %s %03d %s\n", kind, n, base64.StdEncoding.EncodeToString(data))
 }
