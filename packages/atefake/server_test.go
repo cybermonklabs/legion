@@ -625,6 +625,44 @@ func TestTerminationStopsProcessOfDeletedWorker(t *testing.T) {
 	}
 }
 
+func TestTerminationKeepsMemoryOfActorSuspendedAfterSignal(t *testing.T) {
+	const budget = 200 * time.Millisecond
+	s, c := fixture(t, Config{
+		TerminationBudget: budget,
+		Templates: map[string]Template{"test": {Command: []string{
+			"sh", "-c", `trap '' TERM; n=0; while :; do n=$((n+1)); printf '%s %s\n' "$$" "$n" >> "$ATEFAKE_VOLUME/writer-$$"; sleep .02; done`,
+		}}},
+	})
+	ref, uid := actor(t, c, nil)
+	_, err := resume(t.Context(), c, ref, uid)
+	must(t, err)
+	paths, err := s.Paths(ref)
+	must(t, err)
+	waitWriters(t, paths.Volume, 1, nil)
+	_, err = s.TerminateWorker("local")
+	must(t, err)
+	_, err = suspend(t.Context(), c, ref, uid)
+	must(t, err)
+	time.Sleep(2 * budget)
+	s.mu.Lock()
+	alive := s.actors[refID(ref)].proc != nil
+	s.mu.Unlock()
+	if !alive {
+		t.Fatal("termination budget stopped the frozen process of an actor suspended after the signal")
+	}
+	reverted, err := c.RevertActor(t.Context(), &ateapi.RevertActorRequest{Actor: ref})
+	must(t, err)
+	snaps := reverted.GetActor().GetStatus().GetSnapshots()
+	if len(snaps) == 0 {
+		t.Fatal("revert left no snapshot")
+	}
+	for _, snap := range snaps {
+		if got := snap.GetFidelity(); got != ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY {
+			t.Fatalf("snapshot fidelity after revert = %v, want MEMORY", got)
+		}
+	}
+}
+
 func TestMissingNodeObjectDoesNotEndOldExecution(t *testing.T) {
 	s, c, ref, uid, paths := runningWriter(t)
 	old := waitWriters(t, paths.Volume, 1, nil)

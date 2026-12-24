@@ -206,7 +206,7 @@ func (s *Server) finishTermination(w *worker) {
 		}
 	}
 	for p, a := range w.signaled {
-		if a.proc == p {
+		if a.proc == p && !p.frozen {
 			_ = a.stop()
 		}
 	}
