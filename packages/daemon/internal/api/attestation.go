@@ -74,7 +74,7 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 				s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read whether this completion was already received")
 				return nil, false
 			}
-			if !refused {
+			if !refused || true {
 				s.writeFailure(w, r, http.StatusConflict, "ATTESTATION_WAITING", "this step started again after it took this completion; "+
 					"the completion its earlier run sent stands; this call recorded nothing")
 				return nil, false
