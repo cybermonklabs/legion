@@ -94,7 +94,7 @@ func (r timerTest) ownerLocks(q Querier, mode Mode, keys ...string) {
 	must(r.t, rows.Err())
 }
 
-//nolint:paralleltest // each row installs a fresh process-wide metrics registry, and the blocking row measures at least 300 ms of real time after PostgreSQL confirms it is queued.
+//nolint:paralleltest // each row installs a fresh process-wide metrics registry, and the blocking rows measure at least 1 s of real time after PostgreSQL confirms the take is queued.
 func TestTheHoldTable(t *testing.T) {
 	pool := testPool(t, true)
 	for _, tc := range []struct {
@@ -541,12 +541,12 @@ func (r timerTest) waitBehind(asBatch bool) {
 		must(r.t, r.pool.QueryRow(r.ctx, `select exists(select 1 from pg_stat_activity where pid=$1 and `+lockwaittest.WaitingOn("advisory")+`)`, pid).Scan(&waiting))
 		return waiting, waiting
 	})
-	r.pause(300 * time.Millisecond)
+	r.pause(time.Second)
 	must(r.t, holder.Commit(r.ctx))
 	must(r.t, testwait.Receive(r.t, "the lock take to finish", result))
 	r.counts(&IssueRank, 1, 0)
-	if _, sum := r.samples(&IssueRank, waitMetric); sum < 0.3 {
-		r.t.Errorf("wait = %g seconds, want at least 0.3", sum)
+	if _, sum := r.samples(&IssueRank, waitMetric); sum < 1 {
+		r.t.Errorf("wait = %g seconds, want at least 1", sum)
 	}
 	for range result {
 	}

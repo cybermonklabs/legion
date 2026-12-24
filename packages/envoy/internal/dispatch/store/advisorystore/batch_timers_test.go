@@ -77,13 +77,14 @@ func recordTakes(t *testing.T) func() []Taken {
 	}
 }
 
-// A batched take's wait is its own statement's. In one batch, a second of pg_sleep runs before the
-// take, and another session lets the take's own lock go 0.3 s after the take queued behind it,
-// once the sleep ended: the take's wait is at least 0.3 s and under 0.8 s. A wait timed from the
-// batch's send would be about 1.3 s, and one from the arrival of the result before the take's,
-// which arrives with it at the batch's end, about 0.
+// A batched take's wait is its own statement's. In one batch, two seconds of pg_sleep run before
+// the take, and another session lets the take's own lock go 1 s after the take queued behind it,
+// once the sleep ended: the take's wait is at least 1 s and under 2 s. A wait timed from the
+// batch's send would be about 3 s, and one from the arrival of the result before the take's, which
+// arrives with it at the batch's end, about 0: each wrong value stands a second or more past its
+// bound, so a starved machine's delay does not cross it.
 //
-//nolint:paralleltest // it installs the process's lock timers (Instrument), which every registry take of the test binary observes, and holds its take's wait to at least 0.3 s and under 0.8 s of real time.
+//nolint:paralleltest // it installs the process's lock timers (Instrument), which every registry take of the test binary observes, and holds its take's wait to at least 1 s and under 2 s of real time.
 func TestABatchedTakeWaitsOnlyForItsOwnStatement(t *testing.T) {
 	r := instrumented(t, testPool(t, true))
 	lock := LockIssueRank("OWN")
@@ -93,26 +94,26 @@ func TestABatchedTakeWaitsOnlyForItsOwnStatement(t *testing.T) {
 	answered, _ := r.aside(func(ctx context.Context) error {
 		batch := &pgx.Batch{}
 		var locks Batch
-		batch.Queue(`select pg_sleep(1)`)
+		batch.Queue(`select pg_sleep(2)`)
 		locks.Queue(batch, lock)
 		return locks.Send(ctx, waiter, batch).Close()
 	})
 	awaitQueuedBehind(t, holder, pid, answered)
-	r.pause(300 * time.Millisecond)
+	r.pause(time.Second)
 	must(t, holder.Commit(r.ctx))
 	must(t, testwait.Receive(t, "the batch to answer once its take's lock was let go", answered))
 	r.counts(&IssueRank, 1, 0)
-	r.observed(&IssueRank, waitMetric, 300*time.Millisecond, 800*time.Millisecond)
+	r.observed(&IssueRank, waitMetric, time.Second, 2*time.Second)
 }
 
 // A batched take's hold starts at its grant. In one batch, opened by a text begin, the take comes
-// first, behind another session that holds its lock 0.5 s after the take queued, then a second of
-// pg_sleep, then the commit: the take's wait is at least 0.5 s and under 0.9 s, and its hold, to
-// the commit, at least 1 s and under 1.4 s. A wait timed to the batch's end would be about 1.5 s;
-// a hold from the batch's send or from the take's statement's start about 1.5 s; and a hold from
-// the take's result, which arrives at the batch's end, about 0.
+// first, behind another session that holds its lock 2 s after the take queued, then two seconds of
+// pg_sleep, then the commit: the take's wait is at least 2 s and under 3 s, and its hold, to the
+// commit, at least 2 s and under 3 s. A wait timed to the batch's end would be about 4 s; a hold
+// from the batch's send or from the take's statement's start about 4 s; and a hold from the take's
+// result, which arrives at the batch's end, about 0.
 //
-//nolint:paralleltest // it installs the process's lock timers (Instrument), which every registry take of the test binary observes, and holds its take's wait under 0.9 s and its hold under 1.4 s of real time.
+//nolint:paralleltest // it installs the process's lock timers (Instrument), which every registry take of the test binary observes, and holds its take's wait and its hold under 3 s of real time.
 func TestABatchedTakesHoldStartsAtItsGrant(t *testing.T) {
 	r := instrumented(t, testPool(t, true))
 	lock := LockIssueRank("GRANT")
@@ -124,28 +125,30 @@ func TestABatchedTakesHoldStartsAtItsGrant(t *testing.T) {
 		var locks Batch
 		batch.Queue(`begin`)
 		locks.Queue(batch, lock)
-		batch.Queue(`select pg_sleep(1)`)
+		batch.Queue(`select pg_sleep(2)`)
 		batch.Queue(`commit`)
 		return locks.Send(ctx, waiter, batch).Close()
 	})
 	awaitQueuedBehind(t, holder, pid, answered)
-	r.pause(500 * time.Millisecond)
+	r.pause(2 * time.Second)
 	must(t, holder.Commit(r.ctx))
 	must(t, testwait.Receive(t, "the batch to answer once its take's lock was let go", answered))
 	r.counts(&IssueRank, 1, 1)
-	r.observed(&IssueRank, waitMetric, 500*time.Millisecond, 900*time.Millisecond)
-	r.observed(&IssueRank, holdMetric, time.Second, 1400*time.Millisecond)
+	r.observed(&IssueRank, waitMetric, 2*time.Second, 3*time.Second)
+	r.observed(&IssueRank, holdMetric, 2*time.Second, 3*time.Second)
 }
 
 // A take that failed, a try that answered false and a polled try that answered false start no
 // hold and add no take to the recorder. A batched take that waits 0.3 s behind another session and
-// fails with SQLSTATE 57014, behind a second of pg_sleep in its batch, waits from its start to its
-// failure's arrival, at least 0.3 s and under 0.8 s, not from the batch's send; the statement after
-// it never runs. A granted take whose batch's later statement fails holds from its grant to the
-// rollback, at least 1 s and under 1.4 s, not from its result's arrival. A batched scalar try that
-// answers false observes one wait, and a batched owner try that took no key observes none.
+// fails with SQLSTATE 57014, behind two seconds of pg_sleep in its batch, waits from its start to
+// its failure's arrival, at least 0.3 s and under 1.3 s, not from the batch's send, about 2.3 s;
+// the statement after it never runs. A granted take behind two seconds of pg_sleep, whose batch's
+// later statement fails a second after it, holds from its grant to the rollback, at least 1 s and
+// under 2 s, not from its result's arrival, about 0, nor from the batch's send, about 3 s. A
+// batched scalar try that answers false observes one wait, and a batched owner try that took no key
+// observes none.
 //
-//nolint:paralleltest // each case installs the process's lock timers (Instrument) and lock-order recorder (recordInto), which every registry take of the test binary reaches, and two cases hold a wait under 0.8 s or a hold under 1.4 s of real time.
+//nolint:paralleltest // each case installs the process's lock timers (Instrument) and lock-order recorder (recordInto), which every registry take of the test binary reaches, and two cases hold a wait under 1.3 s or a hold under 2 s of real time.
 func TestAFailedOrRefusedTakeRecordsNoHold(t *testing.T) {
 	pool := testPool(t, true)
 	t.Run("a take that fails waits from its start to its failure", func(t *testing.T) {
@@ -156,7 +159,7 @@ func TestAFailedOrRefusedTakeRecordsNoHold(t *testing.T) {
 		r.holdLock(holder, lock)
 		batch := &pgx.Batch{}
 		var locks Batch
-		batch.Queue(`select pg_sleep(1)`)
+		batch.Queue(`select pg_sleep(2)`)
 		batch.Queue(`select set_config('statement_timeout', '300', true)`)
 		locks.Queue(batch, lock)
 		ran := false
@@ -171,7 +174,7 @@ func TestAFailedOrRefusedTakeRecordsNoHold(t *testing.T) {
 		}
 		must(t, waiter.Rollback(r.ctx))
 		r.counts(&IssueRank, 1, 0)
-		r.observed(&IssueRank, waitMetric, 300*time.Millisecond, 800*time.Millisecond)
+		r.observed(&IssueRank, waitMetric, 300*time.Millisecond, 1300*time.Millisecond)
 		if takes := recorded(); len(takes) != 0 {
 			t.Errorf("the recorder took %v from a take that failed, want nothing", takes)
 		}
@@ -182,7 +185,7 @@ func TestAFailedOrRefusedTakeRecordsNoHold(t *testing.T) {
 		tx := r.tx()
 		batch := &pgx.Batch{}
 		var locks Batch
-		batch.Queue(`select pg_sleep(0.5)`)
+		batch.Queue(`select pg_sleep(2)`)
 		locks.Queue(batch, LockIssueRank("LATER"))
 		batch.Queue(`select pg_sleep(1)`)
 		batch.Queue(`select 1/0`)
@@ -194,7 +197,7 @@ func TestAFailedOrRefusedTakeRecordsNoHold(t *testing.T) {
 		r.counts(&IssueRank, 1, 0)
 		must(t, tx.Rollback(r.ctx))
 		r.counts(&IssueRank, 1, 1)
-		r.observed(&IssueRank, holdMetric, time.Second, 1400*time.Millisecond)
+		r.observed(&IssueRank, holdMetric, time.Second, 2*time.Second)
 		if takes := recorded(); len(takes) != 1 || takes[0].Class != IssueRank.Name {
 			t.Errorf("the recorder took %v, want the granted take of %s alone", takes, IssueRank.Name)
 		}
@@ -388,7 +391,7 @@ func TestABatchedHoldExcludesItsPreparationRoundTrip(t *testing.T) {
 	config.StatementCacheCapacity = 64
 	dial := config.DialFunc
 	var wire *delayOneBatchRead
-	const delay = 400 * time.Millisecond
+	const delay = 2 * time.Second
 	config.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		conn, err := dial(ctx, network, addr)
 		if err != nil {

@@ -14,13 +14,13 @@ import (
 )
 
 // A write phase's owner lock, queued with QueueLockOwner on a WriteBatch, is timed on the server's
-// clock (advisorystore.Batch.Send). Behind a second of pg_sleep that its batch runs first, its wait
-// is its own statement's, under 0.5 s, where a wait timed from the batch's send would be over a
-// second. Behind another session's 0.3 s hold of that owner's lock, after the write queued behind
-// it, its wait is at least 0.3 s. In both, the owner row's statement after the lock still reads its
-// own answer, the issue's project, through its callback (QueueOwnerRow).
+// clock (advisorystore.Batch.Send). Behind two seconds of pg_sleep that its batch runs first, its
+// wait is its own statement's, under 1 s, where a wait timed from the batch's send would be over
+// 2 s. Behind another session's 1 s hold of that owner's lock, after the write queued behind it,
+// its wait is at least 1 s. In both, the owner row's statement after the lock still reads its own
+// answer, the issue's project, through its callback (QueueOwnerRow).
 //
-//nolint:paralleltest // it installs the process's lock timers (advisorystore.Instrument), which every registry take of the test binary observes, and holds a lock for 0.3 s of real time that its bounds measure.
+//nolint:paralleltest // it installs the process's lock timers (advisorystore.Instrument), which every registry take of the test binary observes, and holds a lock for 1 s of real time that its bounds measure.
 func TestAQueuedOwnerLockIsTimedByTheServer(t *testing.T) {
 	s := openTestStore(t)
 	ctx := testwait.Context(t)
@@ -65,15 +65,15 @@ func TestAQueuedOwnerLockIsTimedByTheServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-	project, err := write(ctx, tx, `select pg_sleep(1)`)
+	project, err := write(ctx, tx, `select pg_sleep(2)`)
 	if err != nil {
-		t.Fatalf("write behind a second's sleep: %v", err)
+		t.Fatalf("write behind two seconds' sleep: %v", err)
 	}
 	if project != "TIM" {
 		t.Errorf("the owner row's callback read the project %q, want TIM", project)
 	}
-	if count, seconds := waits(); count != 1 || seconds >= 0.5 {
-		t.Errorf("the owner lock behind a second's sleep waited %d times, %g s; want once, under 0.5 s", count, seconds)
+	if count, seconds := waits(); count != 1 || seconds >= 1 {
+		t.Errorf("the owner lock behind two seconds' sleep waited %d times, %g s; want once, under 1 s", count, seconds)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
@@ -125,7 +125,7 @@ func TestAQueuedOwnerLockIsTimedByTheServer(t *testing.T) {
 	})
 	_, before := waits()
 	select {
-	case <-time.After(300 * time.Millisecond):
+	case <-time.After(time.Second):
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
@@ -139,7 +139,7 @@ func TestAQueuedOwnerLockIsTimedByTheServer(t *testing.T) {
 	if w.project != "TIM" {
 		t.Errorf("the owner row's callback read the project %q behind the held lock, want TIM", w.project)
 	}
-	if count, seconds := waits(); count != 2 || seconds-before < 0.3 {
-		t.Errorf("the owner lock behind a 0.3 s hold waited %g s (%d waits in all); want at least 0.3 s", seconds-before, count)
+	if count, seconds := waits(); count != 2 || seconds-before < 1 {
+		t.Errorf("the owner lock behind a 1 s hold waited %g s (%d waits in all); want at least 1 s", seconds-before, count)
 	}
 }

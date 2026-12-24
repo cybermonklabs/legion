@@ -315,14 +315,14 @@ func TestATakeThatWaitsKeepsATransactionsOwnBound(t *testing.T) {
 // registry's. It is the registry's side of store's
 // TestConnectionsAcrossARoleDefaultChangeEachLiftTheirOwnDefault.
 //
-//nolint:paralleltest // each case measures waits against bounds from 150 ms to 500 ms that the load of parallel tests could push a statement past.
+//nolint:paralleltest // each case measures waits against bounds from 150 ms to 2 s that the load of parallel tests could push a statement past.
 func TestATakeOnEitherSideOfARoleDefaultChangeLiftsItsConnectionsOwnDefault(t *testing.T) {
 	const (
 		beforeDefault = 200 * time.Millisecond
 		afterDefault  = 300 * time.Millisecond
 		waitPastBoth  = 500 * time.Millisecond
 		ownBound      = 150 * time.Millisecond
-		pastOwnBound  = 500 * time.Millisecond
+		pastOwnBound  = 2 * time.Second
 		recordDefault = `select set_config('` + DefaultStatementTimeout + `', current_setting('statement_timeout'), false)`
 	)
 	ctx := t.Context()
