@@ -1,6 +1,7 @@
 package leakguard
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -232,6 +233,25 @@ func (g *Guard) ghChecks(ctx context.Context, check sharedRun, call *ghArgv, sen
 			records = append(records, record)
 		}
 	}
+	for _, file := range req.FileArguments {
+		if _, held := texts[file.Path]; held || file.Asset {
+			continue
+		}
+		text, err := readGhFile(GhFile{Option: file.Option, Path: file.Path}, kept.at(file.Path))
+		if err != nil {
+			if req.PrivateNamesGraphQL {
+				return answer, unreadablePrivateGraphQL()
+			}
+			return answer, err
+		}
+		texts[file.Path] = text
+		record := Record{Label: file.Path, Text: text}
+		if file.Option == recoverOption {
+			records = append(records, rawAndJSON(record, false)...)
+		} else {
+			records = append(records, record)
+		}
+	}
 	var buffered *string
 	if answer.Stdin != nil {
 		buffered = &stdinText
@@ -256,7 +276,23 @@ func (g *Guard) ghChecks(ctx context.Context, check sharedRun, call *ghArgv, sen
 		}
 	}
 	if rules != nil {
-		return answer, rules.Check(ctx, WhatGhCall, records...)
+		pass := rules.newPass(ctx)
+		for _, record := range records {
+			if pass.add(record) != nil {
+				break
+			}
+		}
+		read := map[string]bool{}
+		for _, file := range req.FileArguments {
+			if !file.Asset || read[file.Path] || pass.err != nil {
+				continue
+			}
+			read[file.Path] = true
+			if err := readGhAsset(GhFile{Path: file.Path}, kept.at(file.Path), pass.add); err != nil && pass.err == nil {
+				return answer, err
+			}
+		}
+		return answer, pass.end(WhatGhCall)
 	}
 	return answer, nil
 }
@@ -313,6 +349,44 @@ func readGhFile(named GhFile, kept string) (string, error) {
 		return string(text), err
 	}
 	return "", ghFileFailure(named, failed, maxGhFileSaid)
+}
+
+const recoverOption = "--recover"
+
+func readGhAsset(named GhFile, kept string, each func(Record) error) error {
+	file, err := os.OpenFile(kept, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOCTTY, 0)
+	if err != nil {
+		return ghFileFailure(named, &boundedReadError{phrase: "could not be opened", err: withoutPath(err)}, "")
+	}
+	defer file.Close()
+	if info, err := file.Stat(); err != nil || !info.Mode().IsRegular() {
+		return ghFileFailure(named, &boundedReadError{phrase: "could not be read as a regular file", err: err}, "")
+	}
+	fragment := make([]byte, maxGhFile)
+	line, held := 1, 0
+	for {
+		n, err := io.ReadFull(file, fragment[held:])
+		n += held
+		ended := err == io.EOF || err == io.ErrUnexpectedEOF
+		if err != nil && !ended {
+			return ghFileFailure(named, &boundedReadError{phrase: "could not be read", err: withoutPath(err)}, "")
+		}
+		cut := n
+		if at := bytes.LastIndexByte(fragment[:n], '\n'); !ended && at >= 0 {
+			cut = at + 1
+		}
+		if cut > 0 {
+			text := string(fragment[:cut])
+			if err := each(Record{Label: named.Path, Text: text, FirstLine: line}); err != nil {
+				return err
+			}
+			line += strings.Count(text, "\n")
+		}
+		if ended {
+			return nil
+		}
+		held = copy(fragment, fragment[cut:n])
+	}
 }
 
 func ghFileFailure(named GhFile, failed *boundedReadError, said string) error {
@@ -377,66 +451,68 @@ func (g *Guard) keepGhFiles(sent *GhSent, arguments []GhFileArgument) (ghKept, e
 		return unkept(err)
 	}
 	left := int64(maxGhKept)
-	for _, file := range named {
+	for i, file := range named {
 		if _, held := kept.paths[file.Path]; held {
 			continue
 		}
-		dir := filepath.Join(kept.dir, strconv.Itoa(len(kept.paths)))
+		dir := filepath.Join(kept.dir, strconv.Itoa(i))
 		if err := os.Mkdir(dir, 0o700); err != nil {
 			return unkept(err)
 		}
 		path := filepath.Join(dir, filepath.Base(file.Path))
-		bound := left
-		if file.asset {
-			bound = -1
-		}
-		n, err := keepGhFile(file.GhFile, path, bound)
-		if err != nil {
+		n, past, err := keepGhFile(file.GhFile, path, left)
+		switch {
+		case err != nil:
 			kept.remove()
 			return ghKept{}, err
+		case past && file.asset:
+			if err := rolefile.RemoveTree(dir); err != nil {
+				return unkept(err)
+			}
+			continue
+		case past:
+			kept.remove()
+			return ghKept{}, ghFileFailure(file.GhFile, &boundedReadError{phrase: fmt.Sprintf("takes the files the call sends past %d bytes", maxGhKept), longer: true}, maxGhKeptSaid)
 		}
-		if !file.asset {
-			left -= n
-		}
+		left -= n
 		kept.paths[file.Path] = path
 	}
 	return kept, nil
 }
 
-func keepGhFile(named GhFile, path string, bound int64) (int64, error) {
+func keepGhFile(named GhFile, path string, bound int64) (n int64, past bool, err error) {
 	source, err := os.OpenFile(named.Path, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOCTTY, 0)
 	if err != nil {
-		return 0, ghFileFailure(named, &boundedReadError{phrase: "could not be opened", err: withoutPath(err)}, "")
+		return 0, false, ghFileFailure(named, &boundedReadError{phrase: "could not be opened", err: withoutPath(err)}, "")
 	}
 	defer source.Close()
 	info, err := source.Stat()
 	if err != nil {
-		return 0, ghFileFailure(named, &boundedReadError{phrase: "could not be read", err: withoutPath(err)}, "")
+		return 0, false, ghFileFailure(named, &boundedReadError{phrase: "could not be read", err: withoutPath(err)}, "")
 	}
 	if !info.Mode().IsRegular() {
-		return 0, ghFileFailure(named, &boundedReadError{
+		return 0, false, ghFileFailure(named, &boundedReadError{
 			phrase: "is no regular file but " + fileKind(info.Mode()) + ", which this guard cannot keep without taking its bytes from gh; put the text in a file",
 		}, "")
 	}
+	if info.Size() > bound {
+		return 0, true, nil
+	}
 	copied, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
-		return 0, &SetupFailure{What: WhatGhCall, Why: ghFileNamed(named) + ", could not be kept", Err: err}
+		return 0, false, &SetupFailure{What: WhatGhCall, Why: ghFileNamed(named) + ", could not be kept", Err: err}
 	}
-	var read io.Reader = source
-	if bound >= 0 {
-		read = io.LimitReader(source, bound+1)
-	}
-	n, err := io.Copy(copied, read)
+	n, err = io.Copy(copied, io.LimitReader(source, bound+1))
 	if closed := copied.Close(); err == nil {
 		err = closed
 	}
 	switch {
 	case err != nil:
-		return n, ghFileFailure(named, &boundedReadError{phrase: "could not be kept", err: withoutPath(err)}, "")
-	case bound >= 0 && n > bound:
-		return n, ghFileFailure(named, &boundedReadError{phrase: fmt.Sprintf("takes the files the call sends past %d bytes", maxGhKept), longer: true}, maxGhKeptSaid)
+		return n, false, ghFileFailure(named, &boundedReadError{phrase: "could not be kept", err: withoutPath(err)}, "")
+	case n > bound:
+		return n, true, nil
 	}
-	return n, os.Chmod(path, 0o400)
+	return n, false, os.Chmod(path, 0o400)
 }
 
 func fileKind(mode os.FileMode) string {
@@ -468,6 +544,13 @@ func (k ghKept) callers(printed string) string {
 		pairs = append(pairs, path, caller)
 	}
 	return strings.NewReplacer(pairs...).Replace(printed)
+}
+
+func (k ghKept) at(caller string) string {
+	if path, kept := k.paths[caller]; kept {
+		return path
+	}
+	return caller
 }
 
 func (a GhFileArgument) in(args []string, path string) (string, bool) {
@@ -511,6 +594,9 @@ func (k ghKept) send(req GhRequest) (_ []string, files []*os.File, err error) {
 	fds := map[string]string{}
 	for _, operand := range req.FileArguments {
 		path, kept := k.paths[operand.Path]
+		if !kept && operand.Asset {
+			continue
+		}
 		if _, at := operand.in(args, path); !kept || !at {
 			return nil, files, &SetupFailure{What: WhatGhCall, Why: "a file the call sends has no kept copy", Err: fmt.Errorf("argument %d names %s", operand.Index, shownText(operand.Path))}
 		}

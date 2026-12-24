@@ -48,7 +48,7 @@ var sentFileOptions = map[string]leakguard.StdinUse{
 	"field":      leakguard.StdinField,
 }
 
-const envFileOption = "env-file"
+var readFileOptions = map[string]bool{"env-file": true, "recover": true}
 
 var releaseAssetCommands = map[string]bool{"release create": true, "release new": true, "release upload": true}
 
