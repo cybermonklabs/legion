@@ -145,8 +145,6 @@ func TestCapabilityAskEditsAndClosesKeepTheRecordedActor(t *testing.T) {
 			}
 			requireActor("the stored resolution", storedAskResolution(t, rig.call.database, resolved).Actor)
 			requireActor("ask.resolved", latestAskEventActor(t, rig.call.database, resolved, "ask.resolved"))
-			// The twins' sign-in reads no X-Dispatch-User header, so the events are read with the
-			// class's own credential, which reads the issue.
 			asClass := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				rig.call.handler.ServeHTTP(w, rig.class.request(t, r.Method, r.URL.RequestURI(), nil))
 			})
@@ -400,9 +398,6 @@ var capabilityMatrixAsksCases = []capabilityMatrixCase{
 	{tool: "dispatch_resolve_ask", state: "block-ask",
 		lookup: matrixAskOfBlock, policy: map[string]any{"kind": "resolved", "reason": "The matrix settled the block."},
 		want: matrixIssuesWant(wantRuleAtCall("REQUEST_TOO_LARGE"), nil)},
-	// The judge reads no block document for any block ask (blockStateAtCall)
-	// and answers the block's write at call. The call settles the block's copies first, which
-	// refuses such an ask (docs.blockAskDocument), so the want holds the step alone.
 	{tool: "dispatch_resolve_ask", state: "block-id-with-no-block-document",
 		lookup: matrixAskBy(matrixAskBlockNoPlace), policy: map[string]any{"kind": "resolved", "reason": "The matrix settled the unplaced block."},
 		want: matrixIssuesWant(wantRuleAtCall("REQUEST_TOO_LARGE"), nil)},
@@ -494,6 +489,18 @@ var _ = capabilityMatrixStates{
 	"POST /api/v2/issues/{key}/asks api.allowedLogin":   {noInput: "dispatch_ask declares no asked_of, the login allowedLogin holds to a signed-in person"},
 	"POST /api/v2/artifacts/{id}/asks api.allowedLogin": {noInput: "dispatch_ask declares no asked_of, the login allowedLogin holds to a signed-in person"},
 	"PATCH /api/v2/asks/{id} api.allowedLogin":          {noInput: "dispatch_edit_ask declares no asked_of, the login allowedLogin holds to a signed-in person"},
+	"POST /api/v2/issues/{key}/asks api.allowedProjectLogin": {noInput: "dispatch_ask declares no asked_of, the login allowedProjectLogin " +
+		"holds to the people of the ask's project for a restricted member"},
+	"POST /api/v2/artifacts/{id}/asks api.allowedProjectLogin": {noInput: "dispatch_ask declares no asked_of, the login allowedProjectLogin " +
+		"holds to the people of the ask's project for a restricted member"},
+	"PATCH /api/v2/asks/{id} api.allowedProjectLogin": {noInput: "dispatch_edit_ask declares no asked_of, the login allowedProjectLogin " +
+		"holds to the people of the ask's project for a restricted member"},
+	"POST /api/v2/issues/{key}/asks api.visiblePersonMentions": {noFixture: "openAsk sends it no explicit person mention, so it only " +
+		"drops a question's mention of a person outside the project's people and refuses nothing"},
+	"POST /api/v2/artifacts/{id}/asks api.visiblePersonMentions": {noFixture: "openAsk sends it no explicit person mention, so it only " +
+		"drops a question's mention of a person outside the project's people and refuses nothing"},
+	"PUT /api/v2/asks/{id}/state api.visiblePersonMentions": {noInput: "dispatch_resolve_ask sends state resolved or retracted, never " +
+		"answered, and recordAnswer sends it no explicit person mention"},
 	"api.artifactDeletedError": {cases: []string{
 		"dispatch_ask/on-a-deleted-document", "dispatch_edit_ask/on-a-deleted-document", "dispatch_resolve_ask/on-a-deleted-document",
 	}},

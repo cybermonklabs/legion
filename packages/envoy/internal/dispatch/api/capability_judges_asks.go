@@ -1,9 +1,5 @@
 package api
 
-// capability_judges_asks.go holds the judges of the ask routes a capability check judges: the ask
-// creates, its edit, its state and its followers, each running its route's handler rules in the
-// handler's order on the check's read-only transaction, with the predicates the handler calls.
-
 import (
 	"context"
 	"errors"
@@ -15,6 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -28,8 +26,6 @@ var (
 	_ = declareCapabilityJudge("DELETE /api/v2/asks/{id}/followers/{session_id}", (*server).judgeAskFollower)
 )
 
-// askLineFed is options with each label and description read with line feeds alone, as the writes
-// of an ask read them (pmdoc.LineFeeds).
 func askLineFed(options []model.AskOption) []model.AskOption {
 	lined := make([]model.AskOption, len(options))
 	for index, option := range options {
@@ -38,10 +34,6 @@ func askLineFed(options []model.AskOption) []model.AskOption {
 	return lined
 }
 
-// judgeAskCreate judges a step of POST /api/v2/issues/{key}/asks and POST
-// /api/v2/artifacts/{id}/asks as createIssueAskV2 and createArtifactAskV2 answer it: the project
-// document the path names (documentOwnerOf), then openAsk's rules in its order, and last an
-// anchor's mark, which only the live document holds (anchorAtCall).
 func (s *server) judgeAskCreate(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	input := step.decoded.body.(createAskInput)
 	own := issueOwner(step.path.PathValue("key"))
@@ -82,22 +74,27 @@ func (s *server) judgeAskCreate(ctx context.Context, q queryer, caller ruleCalle
 		return nil, err
 	}
 	if input.AskedOf != nil {
-		if _, err := allowedLogin(ctx, q, *input.AskedOf); err != nil {
+		if _, err := allowedProjectLogin(ctx, q, *input.AskedOf, func() (string, error) {
+			if hidesPathTarget(ctx, step.path) {
+				return "", nil
+			}
+			project, _, err := graphstore.ScopeOf(ctx, q, own.IssueKey, own.ArtifactID)
+			return project, err
+		}); err != nil {
 			return nil, err
 		}
 	}
 	if err := openOwnerRefusal(ctx, q, own, refusedWhenClosed); err != nil {
 		return nil, err
 	}
-	if input.Anchor == nil {
-		return nil, nil
+	if input.Anchor != nil {
+		return s.anchorAtCall(ctx, q, own, input.Anchor, false)
 	}
-	return s.anchorAtCall(ctx, q, own, input.Anchor, false)
+	_, err := visiblePersonMentions(ctx, q, inbox.MentionWrite{IssueKey: own.IssueKey, ArtifactID: own.ArtifactID},
+		bodyPersonMentions(question, s.deps.Origins), nil)
+	return nil, err
 }
 
-// judgeAskEdit judges a step of PATCH /api/v2/asks/{id} as editAskV2 answers it: a body that both
-// rewords and hands the ask on is refused (askEditShapeRefusal), a hand-on is handAskOn's
-// (judgeAskHandOn), and every other body is rewordAsk's (judgeAskReword).
 func (s *server) judgeAskEdit(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	input := step.decoded.body.(editAskV2Input)
 	if err := askEditShapeRefusal(input); err != nil {
@@ -110,11 +107,6 @@ func (s *server) judgeAskEdit(ctx context.Context, q queryer, caller ruleCaller,
 	return s.judgeAskReword(ctx, q, caller, step, id, input.editAskInput)
 }
 
-// judgeAskHandOn judges a hand-on of the ask id to named as editAskV2 and handAskOn make it: the
-// person the credential acts for, a person's pod's token (personPodDecisionRefusal), the name and
-// the login it names, then the ask read as the write reads it under its owner's lock, here with
-// none. handAskOn reads no delete mark of the ask's document, so this reads none either
-// (judgeAskUnderOwner reads it).
 func (s *server) judgeAskHandOn(ctx context.Context, q queryer, caller ruleCaller, step ruleStep, id, named string) error {
 	if _, err := stepActingPerson(caller, step); err != nil {
 		return err
@@ -125,7 +117,13 @@ func (s *server) judgeAskHandOn(ctx context.Context, q queryer, caller ruleCalle
 	if err := askedOfRefusal(named); err != nil {
 		return err
 	}
-	if _, err := allowedLogin(ctx, q, named); err != nil {
+	if _, err := allowedProjectLogin(ctx, q, named, func() (string, error) {
+		if hidesID(ctx, id) {
+			return "", nil
+		}
+		project, _, err := askProject(ctx, q, id)
+		return project, err
+	}); err != nil {
 		return err
 	}
 	unlocked, err := s.loadAsk(ctx, q, id)
@@ -142,11 +140,6 @@ func (s *server) judgeAskHandOn(ctx context.Context, q queryer, caller ruleCalle
 	return handOnRefusal(ask)
 }
 
-// judgeAskReword judges a reword of the ask id as rewordAsk makes it, in its order: the body, the
-// writer and, for a credential holding the person scope, the person it acts for, then the ask read
-// as the write reads it under its owner's lock (judgeAskUnderOwner), and the rules over it. The
-// reword of a block ask writes its `:::ask` block first, which only the write does through the
-// document service, so it is at-call once every rule the stored rows decide has run.
 func (s *server) judgeAskReword(ctx context.Context, q queryer, caller ruleCaller, step ruleStep, id string, input editAskInput) (*ruleAtCall, error) {
 	if err := rewordInputRefusal(input); err != nil {
 		return nil, err
@@ -210,9 +203,6 @@ func (s *server) judgeAskReword(ctx context.Context, q queryer, caller ruleCalle
 	return nil, nil
 }
 
-// judgeAskState judges a step of PUT /api/v2/asks/{id}/state as putAskStateV2 answers it, by the
-// arm its body's state picks. The going catalogue sends only a resolve or a retraction
-// (dispatch_resolve_ask); the census is static, so every arm is judged.
 func (s *server) judgeAskState(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	ask, err := s.loadAsk(ctx, q, step.path.PathValue("id"))
 	if err != nil {
@@ -229,9 +219,6 @@ func (s *server) judgeAskState(ctx context.Context, q queryer, caller ruleCaller
 	return nil, fmt.Errorf("the check of PUT /api/v2/asks/{id}/state decoded its body as %T, which no state of an ask is", step.decoded.body)
 }
 
-// judgeAskUnderOwner is ask read again as a write of it reads it under its owner's lock, here with
-// none, in the write's order: the owner (openOwnerRefusal), then the ask (readAskForTransition) and
-// the delete mark of the document a write of the ask writes (askDocument.deletedError).
 func (s *server) judgeAskUnderOwner(ctx context.Context, q queryer, ask model.Ask) (model.Ask, error) {
 	if err := openOwnerRefusal(ctx, q, ownerOf(ask.IssueKey, ask.ArtifactID), refusedWhenClosed); err != nil {
 		return model.Ask{}, err
@@ -246,9 +233,6 @@ func (s *server) judgeAskUnderOwner(ctx context.Context, q queryer, ask model.As
 	return locked, nil
 }
 
-// judgeAskTransition judges what transitionAskTx holds every transition of the ask to, in its
-// order: the ask under its owner (judgeAskUnderOwner), then its state. It answers the ask so read,
-// which the transition's Apply decides on.
 func (s *server) judgeAskTransition(ctx context.Context, q queryer, ask model.Ask, eventType string, replacesAnswer *time.Time) (model.Ask, error) {
 	locked, err := s.judgeAskUnderOwner(ctx, q, ask)
 	if err != nil {
@@ -260,13 +244,6 @@ func (s *server) judgeAskTransition(ctx context.Context, q queryer, ask model.As
 	return locked, nil
 }
 
-// judgeAskResolve judges the resolved and the retracted arm as putAskStateV2 and recordResolution
-// make them: the writer, the no-op of the setter's repeat (resolveChangesNothing), which ends the
-// step allowed, the reason, then the transition and its Apply's author rule for an approval
-// request (approvalCloseRefusal), and last the write of a block ask's state into its block
-// (writeClosedBlockState, blockStateAtCall). A step that leaves the reason out, from the setter
-// whose reason the no-op compares, is at-call: its call is a no-op where it sends the stored
-// reason and meets the refusal that follows where it sends another (judgeAskSetterAtCall).
 func (s *server) judgeAskResolve(ctx context.Context, q queryer, caller ruleCaller, step ruleStep, ask model.Ask, body resolveAskStateInput) (*ruleAtCall, error) {
 	writer, err := issueWriterOf(caller, body.Actor)
 	if err != nil {
@@ -309,10 +286,6 @@ func (s *server) judgeAskResolve(ctx context.Context, q queryer, caller ruleCall
 	return blockStateAtCall(locked), nil
 }
 
-// blockStateAtCall is a block ask's transition's write of the ask's state into its own `:::ask`
-// block (docs.Service.KeepAskBlockInStep), which loads the live document and is refused where the
-// state it leaves passes the document's bounds (the decode cap among them), which only the write
-// itself weighs. An ask with no block writes none, and is answered nothing here.
 func blockStateAtCall(ask model.Ask) *ruleAtCall {
 	if ask.BlockID == nil {
 		return nil
@@ -321,9 +294,6 @@ func blockStateAtCall(ask model.Ask) *ruleAtCall {
 		"a block ask's state is written into its `:::ask` block in the live document, which only the call itself writes")
 }
 
-// judgeAskSetterAtCall is the refusal that follows the no-op of a resolve the setter repeats with
-// its reason left out, in transitionAskTx's order, named at call: the closed issue, the deleted
-// document, else the ask's state.
 func (s *server) judgeAskSetterAtCall(ctx context.Context, q queryer, ask model.Ask) (*ruleAtCall, error) {
 	const detail = "the setter's repeat is a no-op only where it sends the reason the ask holds, which the check leaves out"
 	locked, err := s.judgeAskUnderOwner(ctx, q, ask)
@@ -339,8 +309,6 @@ func (s *server) judgeAskSetterAtCall(ctx context.Context, q queryer, ask model.
 	return nil, nil
 }
 
-// askOwnerAtCall names err at call, where it is a closed issue's refusal or a deleted document's,
-// with detail; it answers any other err, a failed read of the ask among them, as it stands.
 func askOwnerAtCall(err error, detail string) (*ruleAtCall, error) {
 	var refusal *apiError
 	switch {
@@ -352,11 +320,6 @@ func askOwnerAtCall(err error, detail string) (*ruleAtCall, error) {
 	return nil, err
 }
 
-// judgeAskDecline judges the declined arm as putAskStateV2 and recordDecline make it: the person,
-// a person's pod's token (personPodDecisionRefusal), the no-op of the decliner's repeat
-// (declineChangesNothing), the acting session the body names, the note's bound, then the
-// transition, its Apply's refusal of an approval request and the write of a block ask's state into
-// its block (writeClosedBlockState, blockStateAtCall).
 func (s *server) judgeAskDecline(ctx context.Context, q queryer, caller ruleCaller, step ruleStep, ask model.Ask, body declineAskStateInput) (*ruleAtCall, error) {
 	person, err := stepActingPerson(caller, step)
 	if err != nil {
@@ -386,13 +349,6 @@ func (s *server) judgeAskDecline(ctx context.Context, q queryer, caller ruleCall
 	return blockStateAtCall(locked), nil
 }
 
-// judgeAskAnswer judges the answered arm as putAskStateV2 and recordAnswer make it: the person, a
-// person's pod's token (personPodDecisionRefusal), the approve-only and approve-scope rules and the
-// no-op of the answerer's repeat on an answered ask, the acting session the body names, the text's
-// bound and the preconditions, then the transition and its Apply's rules. An approval request's
-// answer is a review of the documents it names, judged for the form of The Spec as the write judges
-// it (approvalDocuments), with no lock. Last is the write of a block ask's state into its block
-// (recordAnswer's WriteBlock, blockStateAtCall).
 func (s *server) judgeAskAnswer(ctx context.Context, q queryer, caller ruleCaller, step ruleStep, ask model.Ask, body answerAskStateInput) (*ruleAtCall, error) {
 	person, err := stepActingPerson(caller, step)
 	if err != nil {
@@ -441,6 +397,13 @@ func (s *server) judgeAskAnswer(ctx context.Context, q queryer, caller ruleCalle
 	if err := answerRefusal(locked, person, body.Selected, text, &answerRevision{EditedAt: editedAt}, replacesAnswer); err != nil {
 		return nil, err
 	}
+	var named commentParties
+	if text != nil && !approveOnly {
+		readBodyParties(&named, map[string]struct{}{}, pmdoc.ReadBodyReferences(*text, s.deps.Origins))
+	}
+	if _, err := visiblePersonMentions(ctx, q, inbox.MentionWrite{IssueKey: locked.IssueKey, ArtifactID: locked.ArtifactID}, named.people, nil); err != nil {
+		return nil, err
+	}
 	if locked.Kind == "approval" {
 		state, _, err := reviewFromAnswer(body.Selected, text)
 		if err != nil {
@@ -458,17 +421,9 @@ func (s *server) judgeAskAnswer(ctx context.Context, q queryer, caller ruleCalle
 			return nil, err
 		}
 	}
-	// The call writes the block before it reviews an approval's documents (WriteBlock, then
-	// After): a step the review refuses is answered with that refusal, the call's answer unless
-	// its block write is refused first.
 	return blockStateAtCall(locked), nil
 }
 
-// judgeAskFollower judges a step of PUT and DELETE /api/v2/asks/{id}/followers/{session_id} as
-// changeAskFollowerV2 answers it: who the credential acts as for the path's session
-// (askFollowerActor's decision), then the ask's owner and scope, read as the write reads them
-// first (loadAskOwnerAndScope, with no lock), then, for an unfollow, whether the session follows
-// the ask (unfollowRefusal). The follow's own writes are stops of the census.
 func (s *server) judgeAskFollower(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	askID, sessionID := step.path.PathValue("id"), strings.TrimSpace(step.path.PathValue("session_id"))
 	if !caller.human {

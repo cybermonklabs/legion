@@ -644,6 +644,12 @@ var _ = capabilityMatrixStates{
 	"api.server.askIDInputForOwner": {cases: []string{"dispatch_comment/reply-to-an-ask-with-no-id"}},
 	"api.personMentionRefusal": {noInput: "dispatch_comment declares mentions as strings, while commentInput decodes objects with a target. " +
 		"The decoder refuses a nonempty explicit list before the predicate runs. Body-only unknown people are ignored"},
+	"POST /api/v2/issues/{key}/comments api.visiblePersonMentions": {noInput: "dispatch_comment declares mentions as strings, while " +
+		"commentInput decodes objects with a target, so the decoder refuses a nonempty explicit list before the predicate runs. " +
+		"A body's mention of a person outside the project's people is dropped, not refused"},
+	"POST /api/v2/artifacts/{id}/comments api.visiblePersonMentions": {noInput: "dispatch_comment declares mentions as strings, while " +
+		"commentInput decodes objects with a target, so the decoder refuses a nonempty explicit list before the predicate runs. " +
+		"A body's mention of a person outside the project's people is dropped, not refused"},
 	"api.server.threadHeadFrom": {noFixture: "it refuses a reply_to chain deeper than parentDepthCap, which no write of this server stores: " +
 		"a reply's reply_to is its thread's head"},
 	"api.scanComment": {noFixture: "the path's comment is read first, on the pool before any transaction opens (requireReadCommentV2), " +

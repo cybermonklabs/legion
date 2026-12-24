@@ -1,16 +1,11 @@
 package api
 
-// capability_judges_messages.go holds the judges of the message routes a capability check judges,
-// each running its route's handler rules in the handler's order on the check's read-only
-// transaction, with the predicates the handler calls. A body the check leaves out, as a client
-// sends a check no prose, is one the call sends: no rule reads its words, and a rule that reads
-// whether it is sent takes it as sent.
-
 import (
 	"context"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -24,9 +19,6 @@ var (
 	_ = declareCapabilityJudge("DELETE /api/v2/messages/{id}", (*server).judgeMessageDelete)
 )
 
-// judgeIssueMessage judges a step of POST /api/v2/issues/{key}/messages as postIssueMessage
-// answers it: a bearer's session (bearerSessionActor), then the message's create
-// (judgeMessageCreate).
 func (s *server) judgeIssueMessage(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	input := step.decoded.body.(createMessageInput)
 	actor := caller.actor
@@ -40,10 +32,6 @@ func (s *server) judgeIssueMessage(ctx context.Context, q queryer, caller ruleCa
 	return s.judgeMessageCreate(ctx, q, actor, &key, input, step.memberSent("body"))
 }
 
-// judgeAgentMessage judges a step of POST /api/v2/agents/{session_id}/messages as
-// createAgentMessageV2 answers it: the person the caller acts for (actingPerson, stepActingPerson),
-// then the send's create (judgeMessageCreate). A delivery the check leaves out is one of the modes
-// the tool's schema holds the call to, each of which validateMessageRouting takes alike.
 func (s *server) judgeAgentMessage(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	actor, err := stepActingPerson(caller, step)
 	if err != nil {
@@ -56,8 +44,6 @@ func (s *server) judgeAgentMessage(ctx context.Context, q queryer, caller ruleCa
 	return s.judgeMessageCreate(ctx, q, actor, nil, input.messageTo(step.path.PathValue("session_id")), step.memberSent("body"))
 }
 
-// The relay records delivery outcomes after the message commits; those observations do not refuse
-// the create.
 func (s *server) judgeMessageCreate(ctx context.Context, q queryer, actor model.Actor, issueKey *string, input createMessageInput, bodySent bool) (*ruleAtCall, error) {
 	if bodySent {
 		body, err := messageBody(input.Body, apicode.InvalidMessage)
@@ -98,16 +84,13 @@ func (s *server) judgeMessageCreate(ctx context.Context, q queryer, actor model.
 		if !held {
 			return nil, errStepTargetUnreadable
 		}
+		if _, err := visiblePersonMentions(ctx, q, inbox.MentionWrite{IssueKey: issueKey}, bodyPersonMentions(input.Body, s.deps.Origins), nil); err != nil {
+			return nil, err
+		}
 	}
 	return nil, nil
 }
 
-// judgeMessageReply judges a step of POST /api/v2/messages/{id}/replies as replyMessageV2 answers
-// it: a bearer caller, which the write checks before it reads the message, then the message
-// (stepTargetsReadable), then answerMessageDelivery's rules in its order, reading on q with no lock
-// what the write reads under the issue's and the attempt's. Whether a session the attempt does not
-// name may answer it is the Envoy listener's to say (lookUpRoleHolderReply, keptMessageReplier),
-// which no transaction may wrap, so such a reply is at-call.
 func (s *server) judgeMessageReply(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	if err := bearerCallerRefusal(!caller.human, apicode.ReplyForbidden, "reply requires an agent bearer token"); err != nil {
 		return nil, err
@@ -140,8 +123,6 @@ func (s *server) judgeMessageReply(ctx context.Context, q queryer, caller ruleCa
 	if err := withdrawnMessageRefusal(message.DeletedAt != nil); err != nil {
 		return nil, err
 	}
-	// The write plans the reply's block and its index before its locks and answers the block's
-	// refusal only where it posts the reply, below.
 	var planned error
 	if input.Body != nil {
 		if input.InReplyToBlock != nil {
@@ -203,9 +184,6 @@ func (s *server) judgeMessageReply(ctx context.Context, q queryer, caller ruleCa
 	return nil, nil
 }
 
-// judgeMessageEdit judges a step of PATCH /api/v2/messages/{id} as editMessageV2 answers it: the
-// caller correctionActor resolves, the body where the check sends it, the correction's refusals on
-// the message (messageCorrectionRefusal), then the index the new body is planned into.
 func (s *server) judgeMessageEdit(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	input := step.decoded.body.(editMessageInput)
 	actor, err := correctionActorOf(caller.actor, caller.human, input.Actor, step.decoded.sessionSent())
@@ -233,9 +211,6 @@ func (s *server) judgeMessageEdit(ctx context.Context, q queryer, caller ruleCal
 	return nil, err
 }
 
-// judgeMessageDelete judges a step of DELETE /api/v2/messages/{id} as deleteMessageV2 answers it:
-// the caller correctionActor resolves, then the correction's refusals on the message
-// (messageCorrectionRefusal).
 func (s *server) judgeMessageDelete(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	input, _ := step.decoded.body.(actorInput)
 	actor, err := correctionActorOf(caller.actor, caller.human, input.Actor, step.decoded.sessionSent())
@@ -249,9 +224,6 @@ func (s *server) judgeMessageDelete(ctx context.Context, q queryer, caller ruleC
 	return nil, messageCorrectionRefusal(message, actor, "delete", "deleted")
 }
 
-// messageIndexRefusal is the refusal of the index a message's new body is planned into, where its
-// message is one no index holds yet (planPendingItem): the index plans the body alone
-// (refs.PlanItemIndex).
 func messageIndexRefusal(body string, origins text.Origins) error {
 	_, err := refs.PlanItemIndex(refs.ItemIndex{}, refs.ItemMessage, "", body, origins, time.Time{}, nil, nil)
 	return err

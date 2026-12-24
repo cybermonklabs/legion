@@ -1,12 +1,5 @@
 package api
 
-// capability_judges_comments.go holds the judges of the comment routes a capability check judges:
-// a comment on an issue and on a project document, its edit, its delete and its state, each
-// running its route's handler rules in the handler's order on the check's read-only transaction,
-// with the predicates the handler calls. None asks the Envoy listener, which a comment that
-// mentions a party asks before its transaction opens and which no transaction may wrap: what it
-// answers decides who the comment reaches, and no refusal.
-
 import (
 	"context"
 	"fmt"
@@ -29,15 +22,10 @@ var (
 	_ = declareCapabilityJudge("PUT /api/v2/comments/{id}/state", (*server).judgeCommentState)
 )
 
-// judgeIssueComment judges a step of POST /api/v2/issues/{key}/comments as createIssueCommentV2
-// answers it: the comment writeComment writes on the issue (judgeComment).
 func (s *server) judgeIssueComment(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	return s.judgeComment(ctx, q, caller, step, issueOwner(step.path.PathValue("key")))
 }
 
-// judgeDocumentComment judges a step of POST /api/v2/artifacts/{id}/comments as
-// createArtifactCommentV2 answers it: the project document, a deleted one refused (documentOwnerOf),
-// then the comment writeComment writes on it (judgeComment).
 func (s *server) judgeDocumentComment(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	_, owner, err := s.documentOwnerOf(ctx, q, step.path.PathValue("id"), apiV2, refusesDeleted)
 	if err != nil {
@@ -46,15 +34,6 @@ func (s *server) judgeDocumentComment(ctx context.Context, q queryer, caller rul
 	return s.judgeComment(ctx, q, caller, step, owner)
 }
 
-// judgeComment judges the comment a step asks on owner as writeComment writes it, in its order: its
-// writer, the visibility it asks for, its own body where the step carries one (a client sends no
-// prose to a check), the reply's quote and its parties, the owner as the write's lock reads it
-// (openOwnerRefusal, with no lock), the thread check's read part (normalizeCommentThreadTarget,
-// whose owed repair only the write queues), and its turn. An anchor is judged up to its document,
-// and its mark is at-call, a suggestion's as its write reads it (anchorAtCall). A reply that
-// reopens its root reads the document the root's anchor names (commentAnchorDocument), and a reply
-// to an anchored root is at-call, since its margin record is written into the live document. Past
-// those, the index of the body the step carries.
 func (s *server) judgeComment(ctx context.Context, q queryer, caller ruleCaller, step ruleStep, owner owner) (*ruleAtCall, error) {
 	input := step.decoded.body.(commentInput)
 	input.Body = pmdoc.LineFeeds(input.Body)
@@ -100,6 +79,10 @@ func (s *server) judgeComment(ctx context.Context, q queryer, caller ruleCaller,
 	if input.Anchor != nil {
 		return s.anchorAtCall(ctx, q, owner, input.Anchor, input.Suggestion != nil)
 	}
+	people, err := visiblePersonMentions(ctx, q, inbox.MentionWrite{IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID}, parties.people, parties.explicit)
+	if err != nil {
+		return nil, err
+	}
 	if root := thread.ReplyRoot; root != nil {
 		if replyReopensRoot(*root) {
 			if _, _, _, err := commentAnchorDocument(ctx, q, *root); err != nil {
@@ -119,21 +102,13 @@ func (s *server) judgeComment(ctx context.Context, q queryer, caller ruleCaller,
 			return nil, err
 		}
 	}
-	unknown, err := inbox.UnknownExplicitMention(ctx, q, parties.people, parties.explicit)
+	unknown, err := inbox.UnknownExplicitMention(ctx, q, people, parties.explicit)
 	if err != nil {
 		return nil, err
 	}
 	return nil, personMentionRefusal(unknown)
 }
 
-// judgeCommentEdit judges a step of PATCH /api/v2/comments/{id} as editCommentV2 answers it: its
-// writer (correctionActorOf), the body's own refusals where the step carries the body
-// (editCommentRefusal), then the comment as the correction's prologue reads it with no lock: its
-// owner (ownerStatus, readsDeleted), its author and whether it is deleted
-// (commentCorrectionRefusal). The PATCH holds the edit to no If-Match, so no precondition applies.
-// The document the comment's anchor names (commentAnchorDocument) comes next, then the index of the
-// body the step carries, with the block ids it carries, and the margin record the edit projects
-// (threadMarkAtCall).
 func (s *server) judgeCommentEdit(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	input := step.decoded.body.(editCommentInput)
 	writer, err := correctionActorOf(caller.actor, caller.human, input.Actor, "")
@@ -170,11 +145,6 @@ func (s *server) judgeCommentEdit(ctx context.Context, q queryer, caller ruleCal
 	return s.threadMarkAtCall(ctx, q, comment)
 }
 
-// judgeCommentDelete judges a step of DELETE /api/v2/comments/{id} as deleteCommentV2 answers it:
-// its writer (correctionActorOf), the comment as the correction's prologue reads it with no lock
-// (correctedComment), the document its anchor names (commentAnchorDocument), then the reject of a
-// pending anchored suggestion, which the live document makes, with the version the delete settles
-// after it, and the margin record the delete projects (threadMarkAtCall).
 func (s *server) judgeCommentDelete(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	input, _ := step.decoded.body.(actorInput)
 	writer, err := correctionActorOf(caller.actor, caller.human, input.Actor, "")
@@ -195,9 +165,6 @@ func (s *server) judgeCommentDelete(ctx context.Context, q queryer, caller ruleC
 	return s.threadMarkAtCall(ctx, q, comment)
 }
 
-// correctedComment is the comment id a correction by writer reads, as lockedCommentForCorrection
-// reads it but with no lock: its owner (ownerStatus, readsDeleted), then its author and whether it
-// is deleted (commentCorrectionRefusal), verb naming the correction.
 func (s *server) correctedComment(ctx context.Context, q queryer, id string, writer model.Actor, verb string) (model.Comment, error) {
 	comment, err := s.loadComment(ctx, q, id)
 	if err != nil {
@@ -209,18 +176,6 @@ func (s *server) correctedComment(ctx context.Context, q queryer, id string, wri
 	return comment, commentCorrectionRefusal(comment, writer, verb)
 }
 
-// judgeCommentState judges a step of PUT /api/v2/comments/{id}/state as putCommentStateV2 answers
-// it: the arm's writer (requireActor's for a resolve, correctionActorOf's for the other states),
-// then the whole no-op and a resolve of a decided suggestion (commentStateChange), before any rule
-// after them, the closed issue's among them. Then the owner as the comment's lock reads it, with no
-// lock, a closed issue refused (refuseClosed), a reopen of a reply (reopenRefusal), the document
-// the comment's anchor names (commentAnchorDocument), and the arm's own rules: an accept's or a
-// reject's refusals of the suggestion (suggestionActionRefusal). What the live document does is
-// at-call, keyed by what the stored comment holds: an anchored suggestion's accept, with the
-// version and the block index it writes after it, or its reject, and the margin record of an
-// anchored thread's resolve or reopen. The event of an orphaned mark that an accept or a reject
-// finds (queueOrphanedAnchorEvent) reads the anchor's document by the same read with the same key,
-// which this step has read already.
 func (s *server) judgeCommentState(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	var sent commentStateInput
 	var actor model.Actor
@@ -293,9 +248,6 @@ func (s *server) judgeCommentState(ctx context.Context, q queryer, caller ruleCa
 	return nil, fmt.Errorf("PUT /api/v2/comments/{id}/state: the decoder took the state %q, which no arm of a comment's state is", sent.State)
 }
 
-// threadMarkAtCall is the margin record a write to comment projects (projectThreadMark): at-call
-// where comment, or the root its reply joins, is anchored, since only the live document takes the
-// record, and nothing where neither is.
 func (s *server) threadMarkAtCall(ctx context.Context, q queryer, comment model.Comment) (*ruleAtCall, error) {
 	if comment.Anchor == nil {
 		if comment.ReplyTo == nil {
@@ -309,27 +261,16 @@ func (s *server) threadMarkAtCall(ctx context.Context, q queryer, comment model.
 	return projectMarkAtCall(), nil
 }
 
-// projectMarkAtCall is the margin record of an anchored thread, which the write projects into the
-// live document (docs.Service.ProjectMark), held to the record's size bound there.
 func projectMarkAtCall() *ruleAtCall {
 	return ruleAtCallOf(apicode.CapExceededTooLarge,
 		"the thread's margin record is projected into the live document, which only the call itself writes")
 }
 
-// anchorDocumentAtCall is the read of the document a comment's anchor names
-// (commentAnchorDocument), whose key is the anchor's text, which no foreign key holds: a row the
-// check does not find, the call may yet find when it reads it.
 func anchorDocumentAtCall() *ruleAtCall {
 	return ruleAtCallOf(apicode.NotFound,
 		"the document the comment's anchor names has no row the check finds, and only the call's own read says whether it stands")
 }
 
-// anchorAtCall judges anchor, which a write puts on owner's document, as the write does up to that
-// document (anchorDocument), then names at-call its mark, which only the live document holds: the
-// mark of its quote (docs.Service.MarkQuote) or the mark it names (docs.Service.VerifyMark), with
-// the join and the snapshot the write makes after either. A suggestion's write reads that mark
-// again for its kind (suggestionMarkRefusal), which refuses a missing mark as VerifyMark does, so
-// a suggestion's at-call names that read with VerifyMark's code and words.
 func (s *server) anchorAtCall(ctx context.Context, q queryer, owner owner, anchor *model.AnchorInput, suggestion bool) (*ruleAtCall, error) {
 	if _, err := s.anchorDocument(ctx, q, owner, anchor); err != nil {
 		return nil, err

@@ -310,9 +310,6 @@ var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 		targets: map[string]string{"issue": matrixMessagedKey(matrixMessagedIssue)}, policy: map[string]any{"body": theDecisionBlock},
 		want:       matrixMessagesWant(matrixIssuesGate, wantDenied("DECISION_BLOCK_IN_BODY"), nil),
 		restricted: matrixBodyBeforeTheTarget("DECISION_BLOCK_IN_BODY")},
-	// An issue's message, which every class but a restricted member reads, so the sight gate of the
-	// reply route lets each through to the reply's own rules; a restricted member reads only its own
-	// session's conversation, the case after this one.
 	{tool: "dispatch_message", state: "delivery-reply",
 		targets: map[string]string{"in_reply_to": matrixMessageID(matrixTargetedIssueMessage)}, withheld: matrixPostBody,
 		want:       matrixMessagesWant(matrixIssuesGate, wantDenied("REPLY_FORBIDDEN"), nil),
@@ -330,8 +327,6 @@ var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 	{tool: "dispatch_message", state: "persons-reply-in-a-targeted-thread",
 		targets: map[string]string{"issue": matrixMessagedKey(matrixMessagedIssue)}, policy: map[string]any{"in_reply_to": matrixMessageID(matrixTargetedIssueMessage)},
 		withheld: matrixPostBody, want: matrixMessagesWant(matrixIssuesGate, wantAllowed(), nil)},
-	// A restricted member's token writes in its own project alone (projectScopeRefusal), and
-	// capabilityTitled is brokerTestProject's.
 	{tool: "dispatch_message", state: "in-the-delegated-project",
 		targets: map[string]string{"issue": capabilityTitled}, withheld: matrixPostBody,
 		want: matrixMessagesWant(matrixIssuesGate, wantAllowed(), nil), delegated: &matrixDelegatedAllowed,
@@ -477,4 +472,8 @@ var _ = capabilityMatrixStates{
 		"parameter actingPersonOf refuses for naming another session than the credential proved"},
 	"DELETE /api/v2/messages/{id} api.actingPersonOf": {noInput: "the row declares no query, so no planned step names the session " +
 		"parameter actingPersonOf refuses for naming another session than the credential proved"},
+	"POST /api/v2/issues/{key}/messages api.visiblePersonMentions": {noFixture: "createStoredMessage sends it no explicit person " +
+		"mention, so it only drops a body's mention of a person outside the project's people and refuses nothing"},
+	"POST /api/v2/agents/{session_id}/messages api.visiblePersonMentions": {noFixture: "createStoredMessage runs it only for an " +
+		"issue's message and sends it no explicit person mention, so it refuses nothing"},
 }

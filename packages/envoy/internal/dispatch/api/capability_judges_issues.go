@@ -1,9 +1,5 @@
 package api
 
-// capability_judges_issues.go holds the judges of the issue routes a capability check judges, each
-// running its route's handler rules in the handler's order on the check's read-only transaction,
-// with the predicates the handler calls.
-
 import (
 	"context"
 	"errors"
@@ -25,10 +21,6 @@ var (
 	_ = declareCapabilityJudge("DELETE /api/v2/issues/{key}/claim", (*server).judgeIssueRelease)
 )
 
-// judgeIssuePatch judges a step of PATCH /api/v2/issues/{key} as patchIssueV2 answers it: a body
-// that sets a status-change option is the status change changeIssueStatusFrom makes
-// (judgeIssueStatusChange), and every other body the write writeIssueAttempt decides, its design
-// gates checked first (judgeIssueWrite).
 func (s *server) judgeIssuePatch(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	body := step.decoded.body.(patchIssueV2Input)
 	key := step.path.PathValue("key")
@@ -54,9 +46,6 @@ func (s *server) judgeIssuePatch(ctx context.Context, q queryer, caller ruleCall
 	return s.judgeIssueWrite(ctx, q, caller, issueWriteCall{writer: writer, key: key, fields: body.updateIssueInput, gates: gates})
 }
 
-// issueWriterOf is the writer requestWriter resolves for caller and supplied, the actor its body
-// names: a person at a browser writes as themselves, and every other caller as the session
-// sessionActorOf resolves, or its refusal.
 func issueWriterOf(caller ruleCaller, supplied *model.Actor) (issueWriter, error) {
 	actor := caller.actor
 	if !caller.human {
@@ -68,15 +57,6 @@ func issueWriterOf(caller ruleCaller, supplied *model.Actor) (issueWriter, error
 	return issueWriter{actor: actor.Recorded(), credential: caller.credential, callerProject: caller.project}, nil
 }
 
-// judgeIssueWrite judges call as writeIssueAttempt decides it, in its order, reading on q with no
-// lock what the write reads under its locks. A close or a reopen whose document work can refuse is
-// at-call (issueAskStatesAtCall), named once every later rule the stored rows alone decide has run,
-// so a refusal of one of those is the step's denial; a reopen's document work includes that of
-// each closed issue above it that the parent-status rule reopens with it (reopenAboveAskStatesAtCall).
-// A rule over what the write itself wrote is at-call where the call's inputs make it apply: the
-// wait-path check of a parent link the write writes (assertParentLeavesNoDependencyCycle), and of
-// blockers beside it. So is the plan of a close that moves the issue (closeMoveAtCall), which the
-// write makes after statements the census cannot read.
 func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCaller, call issueWriteCall) (*ruleAtCall, error) {
 	input, key, callerProject := call.fields, call.key, call.writer.callerProject
 	if move := input.Rank; move != nil {
@@ -93,8 +73,6 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 		if err := probeEqualMove(ctx, q, call); err != nil {
 			return nil, err
 		}
-		// Made right after the probe, which leaves its plan's error to the plan, and answered where
-		// the write plans, after the close's own refusals.
 		moveAtCall := closeMoveAtCall(call)
 		if err := refuseP0BeforeSettlement(ctx, q, call.writer, key, read.p0); err != nil {
 			return nil, err
@@ -173,8 +151,6 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 	if err != nil {
 		return nil, err
 	}
-	// Made right after patchLabelsOf, which leaves the cap to it, and answered where the write
-	// sets the row's labels, after the refusals below.
 	mergeRefusal := patchLabelsMergeRefusal(call, read, before)
 	plan := issueWritePlanOfPatch(call, read, before)
 	authority, labelController, err := s.patchStatusRights(ctx, q, call, before, plan, labels, labelsAfter, reopen)
@@ -214,8 +190,6 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 			return nil, err
 		}
 	}
-	// The first at-call in the write's order ends the step: a pending one of the document work
-	// comes before any found further on.
 	atCall := func(found *ruleAtCall) *ruleAtCall {
 		if documents != nil {
 			return documents
@@ -277,19 +251,11 @@ func (s *server) judgeIssueWrite(ctx context.Context, q queryer, caller ruleCall
 	return documents, nil
 }
 
-// parentWaitPathAtCall is the wait-path check of a write that writes the issue's parent: the write
-// reads the parent link it wrote (assertParentLeavesNoDependencyCycle), and its blockers' check
-// reads it too, so only the write decides 409 DEPENDENCY_CYCLE.
 func parentWaitPathAtCall() *ruleAtCall {
 	return ruleAtCallOf(apicode.DependencyCycle,
 		"the write checks the wait path of the parent link it writes, which only the write itself reads")
 }
 
-// closeMoveAtCall is the plan of a close that moves the issue (planBoardMove): before that plan
-// the write runs statements the census cannot read, so nothing shows the plan reads the rows the
-// check would read, and only the write plans the move. A close that moves nothing plans nothing.
-// The plan can refuse RANK_INPUT or RANK_CONTENDED (refuseBoardRank), and an at-call carries one
-// code, so its words claim neither.
 func closeMoveAtCall(call issueWriteCall) *ruleAtCall {
 	if call.fields.Rank == nil {
 		return nil
@@ -298,11 +264,6 @@ func closeMoveAtCall(call issueWriteCall) *ruleAtCall {
 		"so only the call decides whether the plan refuses the move")
 }
 
-// issueAskStatesAtCall is the document work of a close (closing) or a reopen of the issue key,
-// which writes the state of the issue's asks into its documents (docs.Service.WriteIssueAskStates):
-// at-call where it writes one, a close of an issue that holds an open ask or a reopen of one that
-// holds a withdrawn ask other than an approval request, since only the write loads the documents,
-// and nothing where it writes none.
 func issueAskStatesAtCall(ctx context.Context, q queryer, key string, closing bool) (*ruleAtCall, error) {
 	asks := `a.issue_key = $1 and a.state = 'open'`
 	if !closing {
@@ -319,9 +280,6 @@ func issueAskStatesAtCall(ctx context.Context, q queryer, key string, closing bo
 		"a close or a reopen writes the state of the issue's asks into its documents, which only the write loads"), nil
 }
 
-// reopenAboveAskStatesAtCall is issueAskStatesAtCall for the reopen of each closed issue of above,
-// the issues above a reopened one, parent first, that rule reopens with it (reopenAbove): the
-// first of them whose document work writes the state of an ask.
 func reopenAboveAskStatesAtCall(ctx context.Context, q queryer, rule ParentStatusRule, above []string) (*ruleAtCall, error) {
 	if len(above) == 0 {
 		return nil, nil
@@ -338,15 +296,6 @@ func reopenAboveAskStatesAtCall(ctx context.Context, q queryer, rule ParentStatu
 	return nil, nil
 }
 
-// judgeIssueStatusChange judges the status change of the issue key input asks for as
-// changeIssueStatusFrom makes it: its writer, its body, then its plan, checked as the write checks
-// it (planStatusChangeOn), on q's one snapshot. The plan's conflict refuses it. A step whose own
-// check of the parent-status rule reads anything (ParentStatusRule.reach) is at-call but where it
-// is the first, since that check reads what the steps before it wrote (parentStatusConflictOf);
-// the first step's is judged. A step that closes or reopens an issue whose document work can
-// refuse is at-call (issueAskStatesAtCall), a reopen's with that of each closed issue the rule
-// reopens above it (reopenAboveAskStatesAtCall). A dry run writes nothing, so once its plan is
-// judged it is allowed.
 func (s *server) judgeIssueStatusChange(ctx context.Context, q queryer, caller ruleCaller, key string, input statusChangeInput) (*ruleAtCall, error) {
 	writer, err := issueWriterOf(caller, input.Actor)
 	if err != nil {
@@ -415,14 +364,6 @@ func (s *server) judgeIssueStatusChange(ctx context.Context, q queryer, caller r
 	return nil, nil
 }
 
-// judgeIssueCreate judges a step of POST /api/v2/issues as createIssueFrom answers it: its writer
-// and the issue-create scope, which the write checks before it reads the body's project, then
-// that project (stepTargetsReadable), then every rule it reads before its near-copy gate
-// (readIssueCreate). An import Dispatch already holds is answered with that issue and writes
-// nothing. The near-copy gate of an unforced create that imports nothing is at-call: its search
-// runs in a transaction of its own under its own statement_timeout, lets the create in when that
-// bound ends, and refuses only once a row it writes lands, so no read on the check's transaction
-// judges it. Past the gate, the rules the write runs in its transaction (judgeIssueCreateWrite).
 func (s *server) judgeIssueCreate(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	input := step.decoded.body.(createIssueInput)
 	writer, err := issueWriterOf(caller, input.Actor)
@@ -447,13 +388,6 @@ func (s *server) judgeIssueCreate(ctx context.Context, q queryer, caller ruleCal
 	return s.judgeIssueCreateWrite(ctx, q, writer, input, create)
 }
 
-// judgeIssueCreateWrite judges the rules createIssueFrom runs in its transaction, in its order,
-// read on q with no lock: the lock step's check of the parent and the targets
-// (lockIssueDependencyWrite), the parent's read and the parent-status rule over it, the p0 checks
-// and the depth cap. The spec's document work is at-call where the body holds a spec, since only
-// the write seeds it through the document service. Then the blocked_by targets with the number
-// the new issue takes, the advanced priorities and the components. The wait-path check of a
-// create with blockers and a parent reads the parent link the write writes, so it is at-call.
 func (s *server) judgeIssueCreateWrite(ctx context.Context, q queryer, writer issueWriter, input createIssueInput, create issueCreate) (*ruleAtCall, error) {
 	parentKey, waits, callerProject := create.parentKey, create.waits, writer.callerProject
 	if len(waits.targets) > 0 || parentKey != "" {
@@ -516,9 +450,6 @@ func (s *server) judgeIssueCreateWrite(ctx context.Context, q queryer, writer is
 	return nil, nil
 }
 
-// judgeIssueClaim judges a step of PUT /api/v2/issues/{key}/claim as claimIssueAs answers it: its
-// writer, the person scope a forced claim needs (fieldScopeRefusal), then the closed-issue check
-// and the taking rule on the issue as it stands (claimTakeRefusal).
 func (s *server) judgeIssueClaim(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	input := step.decoded.body.(claimIssueInput)
 	writer, err := issueWriterOf(caller, input.Actor)
@@ -537,9 +468,6 @@ func (s *server) judgeIssueClaim(ctx context.Context, q queryer, caller ruleCall
 	return claimAtCall(claimTakeRefusal(before, writer.actor, personRule{override: input.Force, forcible: true}, judgement{holder: before.Claim}, time.Now()))
 }
 
-// judgeIssueRelease judges a step of DELETE /api/v2/issues/{key}/claim as releaseIssueClaimAs
-// answers it: its writer, then, on an issue someone holds, the taking rule, which a credential
-// holding the person scope passes.
 func (s *server) judgeIssueRelease(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (*ruleAtCall, error) {
 	writer, err := issueWriterOf(caller, step.decoded.body.(actorInput).Actor)
 	if err != nil {
@@ -553,10 +481,6 @@ func (s *server) judgeIssueRelease(ctx context.Context, q queryer, caller ruleCa
 	return claimAtCall(claimBlockedBy(before.Claim, writer.actor, rule, judgement{holder: before.Claim}, time.Now()))
 }
 
-// claimAtCall is a claim step's verdict of the taking rule's answer err, judged with no liveness
-// fetched: a claim a person holds is refused by the stored claim alone, as the call refuses it,
-// and one a session holds is decided by that session's liveness, which only the Envoy listener
-// answers and no transaction may wrap, so it is at-call.
 func claimAtCall(err error) (*ruleAtCall, error) {
 	if errors.Is(err, errHolderUnjudged) {
 		return ruleAtCallOf(apicode.IssueClaimed,

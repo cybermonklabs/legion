@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The projects of the issues family's states: matrixIssues, public, and matrixIssuesPrivate,
-// private and owned by brokerTestPerson, which holds an open child of an issue of matrixIssues.
-// matrixIssuesProven is public and requires daemon proof of role holders; matrixIssuesUnruled is
-// public too, and the parent-status rule, which holds in the other two public projects, omits it.
 const (
 	matrixIssues        = "MXISS"
 	matrixIssuesPrivate = "MXISSP"
@@ -27,7 +23,6 @@ const (
 	matrixIssuesProven  = "MXISSPR"
 )
 
-// The issues the issues family's fill files in matrixIssues, by their number there.
 const (
 	matrixRenamed = iota + 1
 	matrixOwnP0
@@ -51,31 +46,15 @@ const (
 	matrixActorClaim
 	matrixActorRelease
 	matrixMoved
-	// matrixLegionRoot carries the legion label, so matrixLegionChild, its child, is a child Legion
-	// runs, whose status only a person or the project's controller moves (authorizeChildStatus).
 	matrixLegionRoot
 	matrixLegionChild
 	matrixLegionLabelled
-	// matrixClosedChild is a closed child of matrixOpenParent, which only a person or the
-	// project's controller reopens in a project the parent-status rule lists (decidePatchReopen).
 	matrixClosedChild
-	// matrixMovedClose is closed by the matrix at priority 0 with a move next to itself, which the
-	// p0 rule refuses before the move's plan does (refuseP0BeforeSettlement, planBoardMove).
 	matrixMovedClose
-	// matrixValidMoveClose is closed by the matrix with a move to a valid place, which the check
-	// answers at-call (closeMoveAtCall).
 	matrixValidMoveClose
-	// matrixLabelCapMoved holds the label cap and is moved by the matrix under a done parent, which
-	// the parent-status rule refuses before the cap does (parentStatusConflictOf,
-	// patchLabelsMergeRefusal).
 	matrixLabelCapMoved
-	// matrixLegionMovedClose carries the legion label and is closed by the matrix with a move to a
-	// valid place and its labels replaced, which the close-rights check refuses a class that is no
-	// person before the move's plan (refuseUnauthorizedCloseBeforeSettlement, planBoardMove).
 	matrixLegionMovedClose
 	matrixArchitectChild
-	// matrixDeepRoot is the root of a chain of parentDepthCap+1 issues, each the parent of the next,
-	// down to matrixDeepBottom, under which a new child would stand past the depth cap.
 	matrixDeepRoot
 )
 
@@ -92,9 +71,6 @@ func matrixProvenIssue(number int) string {
 	return matrixIssuesProven + "-" + strconv.Itoa(number)
 }
 
-// The issues the issues family's fill files in matrixIssuesUnruled, by their number there: the
-// states the parent-status rule refuses in matrixIssues. matrixUnruledParent and
-// matrixUnruledClosed each hold an open child, and matrixUnruledDone is closed.
 const (
 	matrixUnruledParent = iota + 1
 	matrixUnruledParentChild
@@ -104,32 +80,24 @@ const (
 	matrixUnruledMoved
 )
 
-// matrixUnruledIssue is the key of the issue numbered number in matrixIssuesUnruled.
 func matrixUnruledIssue(number int) string {
 	return matrixIssuesUnruled + "-" + strconv.Itoa(number)
 }
 
-// The GitHub issues the issues family's fill links: matrixTwiceLinked by one issue as an issue and
-// by another as a pull request, so an import of it names two issues, and matrixLinkedRef by an
-// issue of matrixIssues, so an import of it into another project is refused.
 const (
 	matrixTwiceLinkedRepo, matrixTwiceLinkedNumber = "acme/matrix", "7"
 	matrixLinkedRef                                = "acme/matrix#9"
 )
 
-// matrixIssue is the key of the issue numbered number in matrixIssues.
 func matrixIssue(number int) string {
 	return matrixIssues + "-" + strconv.Itoa(number)
 }
 
-// The holders of the claims the issues family's fill writes: a person and a session that no
-// credential class acts as.
 var (
 	matrixClaimPerson  = model.Actor{Kind: "user", ID: "matrix-claim-holder"}
 	matrixClaimSession = model.Actor{Kind: "session", ID: "ses_matrix_claim_holder"}
 )
 
-// matrixNearCopiedTitle is the title of the issue the near-copy case's create copies.
 const matrixNearCopiedTitle = "Rotate the signing keys of the matrix deployment every week"
 
 var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
@@ -148,11 +116,27 @@ func TestCapabilityMatrixIssues(t *testing.T) {
 	runCapabilityMatrix(t, "issues")
 }
 
-// fillCapabilityMatrixIssues files the issues family's states: matrixIssues' issues in the order
-// of their constants, the chain under matrixDeepRoot, the open child of matrixPrivateChildParent in
-// matrixIssuesPrivate, matrixIssuesUnruled's issues, matrixIssuesProven's architect trees, the four
-// closed issues, the four claims, the architect publications, the external links, matrixIssuesPrivate
-// on the writing personal token's list, and then matrixIssuesPrivate made private.
+const matrixOutsideAssignee = "matrix-outside-assignee@example.com"
+
+var matrixRestrictedAssignee = capabilityMatrixCase{tool: "dispatch_issue_update", state: "assignee-outside-a-restricted-members-project",
+	targets: map[string]string{"issue": matrixIssue(matrixAssigned)}, policy: map[string]any{"assignee": matrixOutsideAssignee},
+	want: matrixIssuesWant(wantAllowed(), nil), restricted: new(wantDenied("ASSIGNEE_NOT_ALLOWED"))}
+
+func TestCapabilityRestrictedMemberAssignsOnlyThePeopleOfItsProject(t *testing.T) {
+	t.Parallel()
+	for _, class := range []string{"project-scoped", "project-scoped-restricted"} {
+		t.Run(class, func(t *testing.T) {
+			t.Parallel()
+			rig := newCapabilityMatrixRig(t, capabilityMatrixFixture(t), capabilityMatrixFamilies["issues"], class)
+			for _, twin := range []*brokerTokenRig{rig.check, rig.call} {
+				seedMember(t, twin.database, twin.deps, matrixRestrictedPerson, string(model.MemberRestricted), matrixIssues)
+				seedMember(t, twin.database, twin.deps, matrixOutsideAssignee, "full", "")
+			}
+			rig.run(t, matrixRestrictedAssignee)
+		})
+	}
+}
+
 func fillCapabilityMatrixIssues(t *testing.T, fill capabilityMatrixFill) error {
 	for _, project := range []string{matrixIssues, matrixIssuesPrivate, matrixIssuesUnruled, matrixIssuesProven} {
 		requireTaken(t, "create project "+project, fill.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}), http.StatusCreated)
@@ -262,7 +246,6 @@ func fillCapabilityMatrixIssues(t *testing.T, fill capabilityMatrixFill) error {
 			return fmt.Errorf("claim %s: %w", matrixIssue(number), err)
 		}
 	}
-	// The legacy mirror would otherwise clear the proof stored by the by-session publication.
 	if _, err := tx.Exec(fill.ctx, `set local legion.role_holders_by_session = 'on'`); err != nil {
 		return err
 	}
@@ -305,11 +288,6 @@ func fillCapabilityMatrixIssues(t *testing.T, fill capabilityMatrixFill) error {
 	return tx.Commit(fill.ctx)
 }
 
-// listOnWritingPersonalToken lists project on the writing personal class's token, as a mint naming
-// it in projects does (tokenProjects). An agent credential reads a private project only where its
-// list names it (access.VisibleProjectsSQL), so this is the one class whose fixture can make it read
-// its family's private project: every other agent class's list is its broker's answer, or it has
-// none.
 func listOnWritingPersonalToken(ctx context.Context, tx pgx.Tx, project string) error {
 	hash := sha256.Sum256([]byte(writingPersonalToken))
 	listed, err := tx.Exec(ctx, `update agent_tokens set projects = array_append(projects, $1) where token_hash = $2`, project, hash[:])
@@ -322,22 +300,12 @@ func listOnWritingPersonalToken(ctx context.Context, tx pgx.Tx, project string) 
 	return nil
 }
 
-// matrixPrivateReaders is want for each class whose viewer reads its family's private project:
-// the browser, as brokerTestPerson, who owns it, and the writing personal token, whose list the
-// fill names it on (listOnWritingPersonalToken). A rule held to what its caller sees answers every
-// other class as for a row nobody holds.
 func matrixPrivateReaders(want matrixWant) map[string]matrixWant {
 	return map[string]matrixWant{"browser": want, "writing-personal": want}
 }
 
-// matrixRestrictedCreate is the project-scoped-restricted class's want of every create: POST
-// /api/v2/issues is sightOpenOnly, so the sight gate refuses a restricted member before its
-// handler, whatever the body names (sightClassRefusal).
 var matrixRestrictedCreate = new(wantDenied("RESTRICTED_MEMBER"))
 
-// matrixIssuesGate is the denial of each class that a layer of every issue write refuses before
-// its handler, by the class's name: the limited tokens' (refuseLimitedToken) and the signed-in
-// person's (writeNeedsASignedInPerson), for a service's broker token that acts for no person.
 var matrixIssuesGate = map[string]matrixWant{
 	"read-only-broker":   wantDenied("READ_ONLY_TOKEN"),
 	"cut":                wantDenied("READ_ONLY_TOKEN"),
@@ -347,14 +315,10 @@ var matrixIssuesGate = map[string]matrixWant{
 	"service-broker":     wantDenied("SIGN_IN_REQUIRED"),
 }
 
-// matrixPersonScoped is allowed for each class whose credential holds the person scope, which a
-// release passes over another holder's claim on (releaseIssueClaimAs).
 var matrixPersonScoped = map[string]matrixWant{
 	"browser": wantAllowed(), "person-broker": wantAllowed(), "box-sign-in": wantAllowed(), "writing-personal": wantAllowed(),
 }
 
-// matrixIssuesWant is the issues family's want of class: its layer's denial where a layer refuses
-// it, else its own want in byClass, else writer.
 func matrixIssuesWant(writer matrixWant, byClass map[string]matrixWant) func(credentialClass) matrixWant {
 	return func(class credentialClass) matrixWant {
 		if gate, gated := matrixIssuesGate[class.name]; gated {
@@ -367,8 +331,6 @@ func matrixIssuesWant(writer matrixWant, byClass map[string]matrixWant) func(cre
 	}
 }
 
-// wantCloseMoveAtCall is the at-call of a close's move (closeMoveAtCall); status is its call's, 0
-// for any.
 func wantCloseMoveAtCall(status int) matrixWant {
 	want := wantRuleAtCall("RANK_INPUT")
 	want.status, want.message = status, "a close plans its move on the board only after statements the check cannot read, "+
@@ -376,18 +338,12 @@ func wantCloseMoveAtCall(status int) matrixWant {
 	return want
 }
 
-// matrixCreateGate is the refusal of each class that holds neither the person scope nor the
-// issue-create scope, which a create refuses on this family's servers, whose
-// DISPATCH_ISSUE_CREATE_SCOPE is on (refuseIssueCreateWithoutScope).
 var matrixCreateGate = map[string]matrixWant{
 	"project-scoped": wantDenied("ISSUE_CREATE_SCOPE_REQUIRED"),
 	"shared-agent":   wantDenied("ISSUE_CREATE_SCOPE_REQUIRED"),
 	"service-token":  wantDenied("ISSUE_CREATE_SCOPE_REQUIRED"),
 }
 
-// matrixCreateWant is matrixIssuesWant for a create: its layer's denial, else its own want in
-// byClass (a refusal the create makes before its scope check, the writer's), else the create
-// scope's refusal, which the create makes before it reads the body's project, else writer.
 func matrixCreateWant(writer matrixWant, byClass map[string]matrixWant) func(credentialClass) matrixWant {
 	return func(class credentialClass) matrixWant {
 		if gate, gated := matrixIssuesGate[class.name]; gated {
@@ -403,8 +359,6 @@ func matrixCreateWant(writer matrixWant, byClass map[string]matrixWant) func(cre
 	}
 }
 
-// capabilityMatrixIssuesCases are the issues family's cases: the issue update, the create and
-// the claim and its release, each on the states the census's rules of their routes refuse on.
 var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 	{tool: "dispatch_issue_update", state: "renamed",
 		targets: map[string]string{"issue": matrixIssue(matrixRenamed)}, policy: map[string]any{"title": "Renamed by the matrix"},
@@ -414,10 +368,7 @@ var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 		want: matrixIssuesWant(wantAllowed(), nil)},
 	{tool: "dispatch_issue_update", state: "priority-2-to-0",
 		targets: map[string]string{"issue": matrixIssue(matrixPriorityTwo)}, policy: map[string]any{"priority": 0},
-		want: matrixIssuesWant(wantDenied("OAUTH_SCOPE_REQUIRED"), map[string]matrixWant{"browser": wantAllowed()}),
-		// The p0 rule reads the issue's own priority, which makes the write a move to 0
-		// (decidePatchP0 after loadIssue), so it is a rule that reads the row: it comes after
-		// the verdict on a target the class may write but not read.
+		want:       matrixIssuesWant(wantDenied("OAUTH_SCOPE_REQUIRED"), map[string]matrixWant{"browser": wantAllowed()}),
 		restricted: new(wantTargetWritable())},
 	{tool: "dispatch_issue_update", state: "under-a-done-parent",
 		targets: map[string]string{"issue": matrixIssue(matrixMovedUnderDone)}, policy: map[string]any{"parent": matrixIssue(matrixDoneParent)},
@@ -466,11 +417,6 @@ var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 	{tool: "dispatch_issue_update", state: "closed-issue-renamed",
 		targets: map[string]string{"issue": matrixIssue(matrixClosed)}, policy: map[string]any{"title": "Renamed while closed"},
 		want: matrixIssuesWant(wantDenied("ISSUE_CLOSED"), nil)},
-	// The plan leaves out each child its caller does not see (planStatusChangeOn), so the parent's
-	// close is its first step and meets the open child there, answered with no child named
-	// (seenConflictIssues); a caller that reads the child plans it first, and the parent's later step
-	// checks the rule on what that step wrote. The unseen class reads the child, since a write by a
-	// token that names a project holds that project in its viewer (holdToSight).
 	{tool: "dispatch_issue_update", state: "close-with-its-private-child",
 		targets: map[string]string{"issue": matrixIssue(matrixPrivateChildParent)}, policy: map[string]any{"status": "done", "include_children": true},
 		want:   matrixIssuesWant(wantDenied("PARENT_STATUS_CONFLICT"), matrixPrivateReaders(wantRuleAtCall("PARENT_STATUS_CONFLICT"))),
@@ -479,8 +425,6 @@ var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 		targets: map[string]string{"issue": matrixIssue(matrixRenamed)}, policy: map[string]any{"title": "Renamed naming another session", "actor": matrixOtherSession},
 		added: map[string]any{"actor": matrixOtherSession},
 		want:  matrixIssuesWant(wantAllowed(), matrixProvingSession)},
-	// The parent check answers a parent its caller does not see as one nobody filed
-	// (foreignDependencyTargets).
 	{tool: "dispatch_issue_update", state: "parent-in-a-private-project",
 		targets: map[string]string{"issue": matrixIssue(matrixRenamed)}, policy: map[string]any{"parent": matrixIssuesPrivate + "-1"},
 		want:   matrixIssuesWant(wantDenied("PARENT_INPUT"), matrixPrivateReaders(wantRuleAtCall("ISSUE_CYCLE"))),
@@ -500,24 +444,16 @@ var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 	{tool: "dispatch_issue_update", state: "closed-issue-moved",
 		targets: map[string]string{"issue": matrixIssue(matrixClosed)}, policy: map[string]any{"after": matrixIssue(matrixOwnP0), "before": matrixIssue(matrixPriorityTwo)},
 		want: matrixIssuesWant(wantAllowed(), nil)},
-	// The write refuses the p0 rule's priority before it plans the move, and the parent-status rule
-	// before the label cap, so each case answers the earlier refusal where the later one holds too.
-	// Where the p0 rule lets the close through, its move is at-call (closeMoveAtCall).
 	{tool: "dispatch_issue_update", state: "close-at-priority-0-moved-next-to-itself",
-		targets: map[string]string{"issue": matrixIssue(matrixMovedClose)},
-		policy:  map[string]any{"status": "done", "priority": 0, "before": matrixIssue(matrixMovedClose)},
-		want:    matrixIssuesWant(wantDenied("OAUTH_SCOPE_REQUIRED"), map[string]matrixWant{"browser": wantCloseMoveAtCall(http.StatusBadRequest)}),
-		// The move's plan reads the issue's rank, which makes it a read of the row.
+		targets:    map[string]string{"issue": matrixIssue(matrixMovedClose)},
+		policy:     map[string]any{"status": "done", "priority": 0, "before": matrixIssue(matrixMovedClose)},
+		want:       matrixIssuesWant(wantDenied("OAUTH_SCOPE_REQUIRED"), map[string]matrixWant{"browser": wantCloseMoveAtCall(http.StatusBadRequest)}),
 		restricted: new(wantTargetWritable())},
-	// A close plans its move after statements the check cannot read, so a close that moves the
-	// issue to a valid place is at-call too.
 	{tool: "dispatch_issue_update", state: "close-moved-to-a-valid-place",
 		targets:    map[string]string{"issue": matrixIssue(matrixValidMoveClose)},
 		policy:     map[string]any{"status": "done", "after": matrixIssue(matrixOwnP0), "before": matrixIssue(matrixPriorityTwo)},
 		want:       matrixIssuesWant(wantCloseMoveAtCall(0), nil),
 		restricted: new(wantTargetWritable())},
-	// The write refuses the close's rights before it plans the move, so a class the close-rights
-	// check refuses is denied where the move would be at-call; a person's close moves the issue.
 	{tool: "dispatch_issue_update", state: "close-moved-replacing-the-legion-label",
 		targets: map[string]string{"issue": matrixIssue(matrixLegionMovedClose)},
 		policy: map[string]any{"status": "done", "labels": []any{"matrix-unlabelled"}, "after": matrixIssue(matrixOwnP0),
@@ -563,13 +499,6 @@ var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 		targets: map[string]string{"issue": matrixIssue(matrixClosedChild)}, policy: map[string]any{"status": "todo"},
 		want: matrixIssuesWant(wantDenied("STATUS_WRITE_NOT_PERMITTED"), matrixPersonScoped),
 		pod:  new(wantDenied("STATUS_WRITE_NOT_PERMITTED"))},
-	// The parent-status rule does not hold in matrixIssuesUnruled, so no step of a write there
-	// meets it: not a status change's later step, whose own check reads only
-	// what the rule holds in (ParentStatusRule.reach), and not the plan's check. A move under the
-	// done parent goes on to the wait-path check of its parent link, which only the write reads.
-	// The restricted class's token lists matrixIssues alone, which narrows every project a
-	// restricted member's credential reaches, so the project gate answers an issue of
-	// matrixIssuesUnruled as one no row holds (projectScopeRefusal).
 	{tool: "dispatch_issue_update", state: "children-closed-where-the-rule-does-not-hold",
 		targets: map[string]string{"issue": matrixUnruledIssue(matrixUnruledParent)}, policy: map[string]any{"status": "done", "include_children": true},
 		want:       matrixIssuesWant(wantAllowed(), nil),
@@ -623,8 +552,6 @@ var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 		policy:     map[string]any{"project": matrixIssues, "title": "A child of a P0 parent", "parent": matrixIssue(matrixOwnP0), "force": true},
 		want:       matrixCreateWant(wantDenied("OAUTH_SCOPE_REQUIRED"), map[string]matrixWant{"browser": wantAllowed()}),
 		restricted: matrixRestrictedCreate},
-	// The parent check answers a parent its caller does not see as one nobody filed
-	// (foreignDependencyTargets).
 	{tool: "dispatch_issue", state: "under-a-private-parent",
 		policy:     map[string]any{"project": matrixIssues, "title": "A child of a private project's issue", "parent": matrixIssuesPrivate + "-1", "force": true},
 		want:       matrixCreateWant(wantDenied("PARENT_INPUT"), matrixPrivateReaders(wantAllowed())),
@@ -697,11 +624,8 @@ var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 		want: matrixIssuesWant(wantTargetNotReadable(), matrixUnreadableTarget)},
 }
 
-// matrixOtherSession is a body's actor naming a session no credential class proves.
 var matrixOtherSession = map[string]any{"kind": "session", "id": "ses_matrix_other"}
 
-// matrixProvingSession is the refusal of a body naming another session than the one the class's
-// broker token proves (sessionActorOf), by each class whose credential proves one.
 var matrixProvingSession = map[string]matrixWant{
 	"person-broker": wantDenied("ACTOR_SESSION_MISMATCH"), "project-scoped": wantDenied("ACTOR_SESSION_MISMATCH"),
 	"box-sign-in": wantDenied("ACTOR_SESSION_MISMATCH"),
@@ -711,6 +635,10 @@ var _ = capabilityMatrixStates{
 	"api.sessionActorOf": {cases: []string{"dispatch_issue/actor-of-another-session", "dispatch_issue_update/actor-of-another-session",
 		"dispatch_claim/actor-of-another-session", "dispatch_claim/release-actor-of-another-session"}},
 	"api.allowedLogin": {cases: []string{"dispatch_issue/assignee-not-allowed", "dispatch_issue_update/assignee-not-allowed"}},
+	"POST /api/v2/issues api.allowedProjectLogin": {noFixture: "POST /api/v2/issues is sightOpenOnly, so the sight gate refuses " +
+		"a restricted member 403 RESTRICTED_MEMBER before the handler (sightClassRefusal), and allowedProjectLogin holds only a " +
+		"restricted member to the people of a project"},
+	"api.allowedProjectLogin": {cases: []string{"dispatch_issue_update/assignee-outside-a-restricted-members-project"}},
 	"api.parseIssueAssignee": {noInput: "dispatch_issue and dispatch_issue_update declare assignee a string (checkGoingArguments), " +
 		"so no planned step sends the assignee of another JSON kind parseIssueAssignee refuses 400 INVALID_ISSUE"},
 	"api.boundedIssueKeys": {noInput: "dispatch_issue's blocked_by holds at most 20 keys by its schema (checkGoingArguments), " +
