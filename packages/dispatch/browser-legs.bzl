@@ -4,9 +4,7 @@ def browser_legs(seconds, names, legs):
     """Places the groups on the legs so that the legs end close together.
 
     Longest group first, each onto the leg with the least seconds so far, the lower
-    leg on a tie. The nightly (.github/workflows/dispatch-browser.yaml) runs leg k's groups one after
-    another as the suite e2e_full_leg_<k>. A run of ci.yaml places the same targets itself
-    (.github/scripts/ci-targets/targets.py), so this places nothing there.
+    leg on a tie. The e2e_full_leg_<k> target runs the groups for leg k.
 
     Args:
       seconds: each group's seconds: browser-groups.bzl's packing estimates, its specs' measured

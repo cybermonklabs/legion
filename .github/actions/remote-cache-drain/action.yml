@@ -5,8 +5,8 @@ description: >-
   uses as one of its steps too. .github/actions/setup-bazel, a composite action, has no post: of
   its own, so it runs this action as soon as it decides that the job uses the remote cache. At the
   job's end the post step runs .github/actions/setup-bazel/remote-cache.sh drain, which waits a
-  bounded time for the uploads the job's bazel-remote has queued and prints the job's remote cache
-  hits. The main step does nothing.
+  bounded time for queued uploads, prints the job's cache counters and reports any degradation
+  in the job summary. The main step does nothing.
 runs:
   using: node24
   main: main.mjs
