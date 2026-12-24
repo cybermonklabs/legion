@@ -159,9 +159,10 @@ with lzma.open(bundle, "wb", preset=9 | lzma.PRESET_EXTREME) as xz, tarfile.open
         with open(os.path.join(HERE, name), "rb") as f:
             tar.addfile(info, f)
 payload = base64.b64encode(bundle.getvalue()).decode()
-# The kernel holds one environment string to 128 KiB (MAX_ARG_STRLEN).
-if len(payload) > 120 * 1024:
-    sys.exit(f"the job files make {len(payload)} bytes of base64, over one variable's 128 KiB")
+# The kernel holds one environment string, its NAME=value and NUL, to 128 KiB (MAX_ARG_STRLEN, 131,072
+# bytes): JOB_FILES_BUNDLE= and 127 KiB of base64 leave it 1,006 bytes.
+if len(payload) > 127 * 1024:
+    sys.exit(f"the job files make {len(payload)} bytes of base64, over the 127 KiB one variable takes")
 
 env = [
     {"name": "RUN_SCRIPT", "value": script},

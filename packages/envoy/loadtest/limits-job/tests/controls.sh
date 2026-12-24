@@ -107,4 +107,13 @@ control v1same-warm-cap $V run.sh 's/\[ "\$warm_reads" -lt 10 \]/[ "$warm_reads"
 control v1same-warm-stops-on-other-503 $V run.sh 's/ = REFERENCES_TIMEOUT \]/ != "" ]/' other_503_stops
 control v1same-warm-stops-on-answer $V run.sh 's/\[ "\$warm_reads" -lt 10 \] && v1same_bound_hit "\$warm\/\$key.\$warm_reads" || break/[ "$warm_reads" -lt 10 ] || break/' two_warm_reads first_200
 control v1same-warm-counts-in-order $V run.sh 's/        per_target\[int(k)\] += 1/        per_target[k] += 1/' order warm_tsv
+control v1same-settle-waits $V run.sh 's/^    \[ -z "\$FILL_ENDED" \] || break$/    break/' settle_waits_for_fill settle_fill_never_ends
+control v1same-settle-dropped $S run.sh '/^v1same_settle head /d' v1same_settles
+control v1same-page-cache-head-only $V run.sh 's/if \[ -z "\$page_cache_read" \] && /if [ "$PHASE" = v1same-head ] \&\& [ -z "$page_cache_read" ] \&\& /' page_cache_order page_cache_both_sides
+control v1same-page-cache-after-first-references $V run.sh '/^        if \[ -z "\$page_cache_read" \]/,/^        fi$/{H;d;};/^        to=\$(stat -Lc %s "\$log") || to=-$/{x;s/^\n//;p;x;}' page_cache_order page_cache_both_sides
+control v1same-page-cache-first-budgeted $V run.sh 's/ && \[ "\$entry" = .GET \/api\/v1\/issues\/{key}\/references. \]; then/; then/' page_cache_order
+control v1same-page-cache-segments $V run.sh 's/^      n=\$((n + 1)) f=\$path\.\$n$/      f=/' page_cache_order page_cache_both_sides
+control v1same-page-cache-relations-stop $V run.sh 's/fail "V1SAME-PAGE-CACHE dispatch/say "V1SAME-PAGE-CACHE dispatch/' page_cache_relation_missing
+control bundle-ceiling-lower $S make-job.py 's/if len(payload) > 127 \* 1024:/if len(payload) > 120 * 1024:/' bundle_ceiling
+control bundle-ceiling-higher $S make-job.py 's/if len(payload) > 127 \* 1024:/if len(payload) > 128 * 1024:/' bundle_ceiling
 exit "$bad"

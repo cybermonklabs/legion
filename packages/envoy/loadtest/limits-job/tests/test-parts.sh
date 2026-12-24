@@ -59,6 +59,7 @@ run_phases() {
     judge_control() { echo "JUDGE head=$1"; }
     copy_restore_template() { eval "${RESTORE:-:}"; }
     v1same_plan() { echo "PLAN $V1SAME_LIST"; }
+    v1same_settle() { echo "CALL v1same_settle $1"; V1SAME_SETTLED+="${V1SAME_SETTLED:+; }$1 settled"; }
     command_not_found_handle() { echo "CALL $1"; return 0; }
     # shellcheck disable=SC1090
     source <(sed -n '/^# ---- the phases/,$p' "$JOB/run.sh")
@@ -172,6 +173,45 @@ case_maker() {
   [ $? = 2 ] && want "$out" "SNAPSHOT 'x 17 notasha'" || { echo "$out"; return 1; }
 }
 
+# bundle_length DIR PAD: make-job.py of the job files' copy DIR with zz-pad, the first PAD bytes of
+# $WORK/noise, as its script, so the tar's last member: LENGTH, the bundle's bytes of base64, and
+# MADE, whether it made the Job (else its refusal, in REFUSAL).
+bundle_length() {
+  local out
+  head -c "$2" "$WORK/noise" > "$1/zz-pad"
+  if out=$(python3 "$1/make-job.py" ceiling "$1/zz-pad" 2>&1); then
+    MADE=true LENGTH=$(jq -r '.spec.template.spec.containers[0].env[] | select(.name == "JOB_FILES_BUNDLE") | .value | length' <<< "$out")
+  else
+    MADE=false REFUSAL=$out LENGTH=$(grep -oE 'make [0-9]+ bytes' <<< "$out" | grep -oE '[0-9]+')
+  fi
+}
+
+# make-job.py's ceiling, 127 KiB of base64 (JOB_FILES_BUNDLE= and it stay under the kernel's 128 KiB
+# for one environment string): a bundle of exactly that length is made, and one of the next length a
+# bundle can have is refused with its length. xz pads its stream to 4 bytes, so that length is 8
+# bytes of base64 more, not 1. Seeded random bytes as the tar's last member reach both: first near
+# the ceiling, then one byte at a time, since a byte more can move the length either way.
+case_bundle_ceiling() {
+  local dir=$WORK/ceiling target=$((127 * 1024)) pad=0 steps=0 at='' next='' refusal='' REFUSAL=''
+  cp -a "$JOB" "$dir" || return 1
+  python3 -c 'import random, sys; random.seed(7290); sys.stdout.buffer.write(random.randbytes(65536))' > "$WORK/noise"
+  bundle_length "$dir" 0
+  [ "$LENGTH" -lt "$target" ] || { echo "the job files alone make $LENGTH bytes of base64"; return 1; }
+  while [ "$steps" -lt 8 ] && { [ "$LENGTH" -lt $((target - 32)) ] || [ "$LENGTH" -gt "$target" ]; }; do
+    pad=$((pad + (target - LENGTH) * 3 / 4)) steps=$((steps + 1))
+    bundle_length "$dir" "$pad"
+  done
+  while :; do
+    [ "$LENGTH" != "$target" ] || at=$MADE
+    [ "$LENGTH" != $((target + 8)) ] || next=$MADE refusal=$REFUSAL
+    { [ -z "$at" ] || [ -z "$next" ]; } && [ "$steps" -lt 60 ] || break
+    pad=$((pad + 1)) steps=$((steps + 1))
+    bundle_length "$dir" "$pad"
+  done
+  [ "$at" = true ] && [ "$next" = false ] && want "$refusal" "the job files make $((target + 8)) bytes of base64, over the 127 KiB one variable takes" ||
+    { echo "after $steps bundles: one of $target bytes made: ${at:-never reached}; one of $((target + 8)) made: ${next:-never reached}; $refusal"; return 1; }
+}
+
 # judge_control with the head report '-' (L-C) names condition c SKIP and judges the rest.
 case_judge_without_head() {
   local out
@@ -188,7 +228,27 @@ case_judge_without_head() {
   want "$out" "FAIL c latency coverage matches head: head report unavailable" || { echo "$out"; echo "a missing head report passed"; return 1; }
 }
 
-CASES=(part_refused part_names_copy phase_sets gate_stops maker judge_without_head)
+# Each side's c-v1-same capture starts after its settle (v1same_settle, given the side), which
+# follows the side's reset and comes before the block index wait, the readings and the capture, in
+# L-V and L-6916 alike; the c-v1-same verdict names both sides' settles.
+case_v1same_settles() {
+  local part out side calls verdict
+  part_env
+  for part in L-V L-6916; do
+    out=$(LIMITS_PART=$part LIMITS_PHASES="${LIMITS_PART_PHASES[$part]}" TEMPLATE_SNAPSHOT=$SNAPSHOT \
+      V1SAME_ROUTES_COMMIT="$([ "$part" != L-6916 ] || echo "$MEASURE")" run_phases "$WORK/settle-$part")
+    for side in base head; do
+      calls=$(awk -v p="PHASE v1same-$side" '$0 == p { on = 1; next } /^PHASE / { on = 0 }
+        on && /^CALL (reset_on|v1same_settle|wait_store_block_index|v1same_readings_begin|v1same_capture)( |$)/' <<< "$out" | tr '\n' ' ')
+      [ "$calls" = "CALL reset_on CALL v1same_settle $side CALL wait_store_block_index CALL v1same_readings_begin CALL v1same_capture " ] ||
+        { echo "$part v1same-$side called '$calls'"; return 1; }
+    done
+    verdict=$(grep '^VERDICT c-v1-same' <<< "$out")
+    [[ $verdict == *"; settled before each capture: base settled; head settled" ]] || { echo "$part: $verdict"; return 1; }
+  done
+}
+
+CASES=(part_refused part_names_copy phase_sets gate_stops maker bundle_ceiling judge_without_head v1same_settles)
 [ "$#" = 0 ] || CASES=("$@")
 failed=0
 for c in "${CASES[@]}"; do

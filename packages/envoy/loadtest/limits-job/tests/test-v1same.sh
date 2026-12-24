@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # test-v1same.sh [CASE...]: script tests of c-v1-same's capture (run.sh's v1same_capture with
-# v1same_read and v1same_warm, as run.sh defines them) against fake-dispatch.py on 127.0.0.1, in the
-# issue pod with no database, and of two such captures compared by v1same_pair.py. The buffer cache
-# reading is a stub that records its points. Each case prints PASS or FAIL; the run exits 1 if any
-# fails. JOB_DIR (default the parent) points it at a copy of the scripts, which controls.sh breaks.
+# v1same_read, v1same_warm and the page cache read of the comments loader's relations, as run.sh
+# defines them) against fake-dispatch.py on 127.0.0.1, in the issue pod with no database, of two such
+# captures compared by v1same_pair.py, and of each side's settle before its capture (v1same_settle
+# and the fill wait it calls). The buffer cache reading is a stub that records its points, q answers
+# as the database does and the data directory is a fake one. Each case prints PASS or FAIL; the run
+# exits 1 if any fails. JOB_DIR (default the parent) points it at a copy of the scripts, which
+# controls.sh breaks.
 set -uo pipefail
 export PYTHONDONTWRITEBYTECODE=1
 JOB=${JOB_DIR:-$(cd "$(dirname "$0")/.." && pwd)}
@@ -20,7 +23,8 @@ tsv() { local IFS=$'\t'; printf '%s\n' "$*"; }
 
 # capture_env NAME: what run.sh holds when it calls v1same_capture, under $WORK/NAME, with the plan
 # (plan/requests.tsv: ordinary reads o1-o9, budgeted reads b1-b4, b1 and b2 one path read with and
-# without trees, b4 a person's) and the capture's functions from run.sh.
+# without trees, b4 a person's), the capture's functions from run.sh and a data directory
+# ($ROOT/pgdata) whose four relations q names (PAGE_CACHE_SEGMENTS).
 capture_env() {
   ROOT=$WORK/$1
   P=IR PHASE=v1same-base PHASE_DIR=$ROOT/out LOADTEST_ROOT=$ROOT/lt BIN=$ROOT/bin TMPDIR=$ROOT/tmp V1SAME_PARALLEL=3
@@ -47,10 +51,33 @@ capture_env() {
   eval "$(awk 'index($0, "say() {") == 1 { print; exit }' "$JOB/lib.sh")"
   eval "$(awk '!on && index($0, "fail() {") == 1 { print; on = 1; next } on { print; if ($0 == "}") exit }' "$JOB/lib.sh")"
   local f
-  for f in v1same_read v1same_budgeted v1same_bound_hit v1same_logs v1same_warm v1same_capture; do
+  for f in v1same_read v1same_budgeted v1same_bound_hit v1same_logs v1same_warm v1same_page_cache_files v1same_page_cache_read v1same_capture; do
     eval "$(sed -n "/^$f() {/,/^}/p" "$JOB/run.sh")"
   done
+  eval "$(grep '^V1SAME_PAGE_CACHE_RELATIONS=' "$JOB/run.sh")"
   buffercache_read() { echo "$1" >> "$ROOT/buffercache.points"; }
+  # comments has three segments beside its free space map and visibility map, graph_nodes two, each
+  # index one; q gives each relation's first segment, and no file for those PAGE_CACHE_ABSENT names.
+  local seg
+  mkdir -p "$ROOT/pgdata/base/5"
+  for seg in 16400:3000 16400.1:2000 16400.2:1000 16400_fsm:24 16400_vm:8 16410:500 16420:4000 16420.1:100 16430:700; do
+    head -c "${seg#*:}" /dev/zero > "$ROOT/pgdata/base/5/${seg%:*}"
+  done
+  q() {
+    local r n=16400
+    [[ $2 == *pg_relation_filepath* ]] || return 1
+    for r in comments comments_id_text graph_nodes graph_nodes_pkey; do
+      if [[ " ${PAGE_CACHE_ABSENT:-} " == *" $r "* ]]; then echo "$r|"; else echo "$r|$ROOT/pgdata/base/5/$n"; fi
+      n=$((n + 10))
+    done
+  }
+  # Each read of a file of the data directory is an event of the server serve started last, among
+  # its requests' starts and ends, so a case places the page cache read among the capture's reads.
+  cat() {
+    local a
+    for a; do [[ $a != "$ROOT/pgdata/"* ]] || echo "read 0 $a" >> "$EVENTS"; done
+    command cat "$@"
+  }
   # The case's servers end with its subshell.
   trap 'kill $(jobs -p) 2> /dev/null' EXIT
 }
@@ -82,7 +109,7 @@ serve() {
     sleep 0.1
   done
   [ -n "$port" ] || { cat "$ROOT/$name.out"; echo "fake-dispatch.py reported no port"; return 1; }
-  DISPATCH_URL=http://127.0.0.1:$port
+  DISPATCH_URL=http://127.0.0.1:$port EVENTS=$ROOT/$name.events
 }
 
 # answers KEY JSON-LIST ...: the ANSWERS object of each KEY's request.
@@ -105,7 +132,8 @@ capture() {
 # sent NAME COUNTS: the server NAME got each ordinary read once and each budgeted read KEY of COUNTS
 # ("KEY=K ...") K+1 times, each with its row's path, trees header and credential: K warm reads, then
 # the recorded read, each starting after the one before it ended, the first with no other read in
-# flight, and nothing starting or ending among them.
+# flight, and nothing starting or ending among them. The file reads among its events are
+# page_cache_read_at's.
 sent() {
   python3 - "$ROOT/plan/requests.tsv" "$ROOT/$1.events" "$AGENT" "$PERSON" "$2" << 'SENT' || { cat "$ROOT/$1.events"; return 1; }
 import sys
@@ -114,7 +142,7 @@ counts = {key: int(k) for key, k in (pair.split("=") for pair in counts.split())
 creds = {"agent": agent, "person": person}
 rows = [line.rstrip("\n").split("\t") for line in open(plan)]
 requests = {r[0]: f"{r[4]} trees={r[6]} cred={creds[r[5]]}" for r in rows}
-seq = [tuple(line.rstrip("\n").split(" ", 2)) for line in open(events)]
+seq = [tuple(line.rstrip("\n").split(" ", 2)) for line in open(events) if line.startswith(("start ", "end "))]
 problems = []
 for key, request in requests.items():
     starts = [i for i, (kind, _, r) in enumerate(seq) if kind == "start" and r == request]
@@ -135,6 +163,35 @@ for key, request in requests.items():
 print("\n".join(problems))
 sys.exit(bool(problems))
 SENT
+}
+
+# Every segment of the main fork of each of the four relations, and no other file.
+PAGE_CACHE_SEGMENTS='16400 16400.1 16400.2 16410 16420 16420.1 16430'
+
+# page_cache_read_at NAME KEY: among the server NAME's events, each file of PAGE_CACHE_SEGMENTS read
+# once, in one run, with no read of the plan in flight, and the first read the server got after them
+# KEY's first.
+page_cache_read_at() {
+  python3 - "$ROOT/plan/requests.tsv" "$ROOT/$1.events" "$AGENT" "$PERSON" "$2" "$ROOT/pgdata/base/5" "$PAGE_CACHE_SEGMENTS" << 'AT' || { cat "$ROOT/$1.events"; return 1; }
+import sys
+plan, events, agent, person, key, data, segments = sys.argv[1:]
+creds = {"agent": agent, "person": person}
+rows = [line.rstrip("\n").split("\t") for line in open(plan)]
+requests = {r[0]: f"{r[4]} trees={r[6]} cred={creds[r[5]]}" for r in rows}
+seq = [line.rstrip("\n").split(" ", 2) for line in open(events)]
+want = sorted(f"{data}/{s}" for s in segments.split())
+reads = [i for i, (kind, _, _) in enumerate(seq) if kind == "read"]
+if sorted(seq[i][2] for i in reads) != want:
+    sys.exit(f"read {[seq[i][2] for i in reads]}, want each of {want} once")
+if reads != list(range(reads[0], reads[0] + len(reads))):
+    sys.exit(f"the file reads are not one run: {reads}")
+in_flight = sum(1 if kind == "start" else -1 for kind, _, _ in seq[:reads[0]])
+if in_flight:
+    sys.exit(f"the file reads started beside {in_flight} reads")
+after = seq[reads[-1] + 1] if reads[-1] + 1 < len(seq) else None
+if after is None or after[0] != "start" or after[2] != requests[key]:
+    sys.exit(f"the first read after the file reads is {after}, want {key}'s first ({requests[key]})")
+AT
 }
 
 # A REFERENCES_TIMEOUT 503 and then a 200: two warm reads, the recorded read after them.
@@ -259,7 +316,119 @@ case_warm_503_differs() {
     { echo "$out"; cat "$ROOT/pair/differences.txt"; return 1; }
 }
 
-CASES=(two_warm_reads ten_warm_reads other_503_stops first_200 order warm_tsv warm_503_differs)
+# The page cache read comes once, after every read before the first references target (b1) has
+# ended and before b1's first warm read: not before b0, a budgeted read of another route before it,
+# and not after b1. It reads every segment of each relation's main fork, and no other file.
+case_page_cache_order() {
+  local d
+  capture_env page-order
+  {
+    row o1 'GET /api/v1/issues/{key}' 0 PRJA-1 /api/v1/issues/PRJA-1 agent issue
+    row b0 'GET /api/v1/artifacts/{id}/text' 0 doc-1 /api/v1/artifacts/doc-1/text agent issue
+    row o2 'GET /api/v1/issues/{key}/summary' 0 PRJA-1 /api/v1/issues/PRJA-1/summary agent issue
+    row b1 'GET /api/v1/issues/{key}/references' 0 PRJA-1 /api/v1/issues/PRJA-1/references agent issue
+    row o3 'GET /api/v1/artifacts/{id}' 0 doc-1 /api/v1/artifacts/doc-1 agent issue
+    row b2 'GET /api/v1/issues/{key}/references' 1 PRJA-1 /api/v1/issues/PRJA-1/references agent issue
+  } > "$ROOT/plan/requests.tsv"
+  serve base '{}' || return 1
+  capture base && sent base 'b0=1 b1=1 b2=1' && page_cache_read_at base b1 || return 1
+  d=$ROOT/pgdata/base/5
+  want "$CAPTURED" "IR-V1SAME-PAGE-CACHE phase=v1same-base before b1, the first references target: 7 files, 11300 bytes, " &&
+    want "$CAPTURED" " s: comments $d/16400 3000, comments $d/16400.1 2000, comments $d/16400.2 1000, comments_id_text $d/16410 500, graph_nodes $d/16420 4000, graph_nodes $d/16420.1 100, graph_nodes_pkey $d/16430 700" &&
+    [ "$(grep -c 'V1SAME-PAGE-CACHE' <<< "$CAPTURED")" = 1 ] || { echo "$CAPTURED"; return 1; }
+}
+
+# Each side's capture reads the files alike, the base's (v1same-base) and the head's (v1same-head),
+# right before b1, the first references target of both.
+case_page_cache_both_sides() {
+  local side
+  capture_env sides
+  for side in base head; do
+    serve "$side" '{}' || return 1
+    PHASE=v1same-$side PHASE_DIR=$ROOT/$side
+    capture "$side" && sent "$side" 'b1=1 b2=1 b3=1 b4=1' && page_cache_read_at "$side" b1 || return 1
+    want "$CAPTURED" "IR-V1SAME-PAGE-CACHE phase=v1same-$side before b1, the first references target: 7 files, 11300 bytes, " ||
+      { echo "$CAPTURED"; return 1; }
+  done
+}
+
+# A relation that database dispatch lacks stops the capture's caller with its line, before any read.
+case_page_cache_relation_missing() {
+  local out
+  capture_env missing
+  serve base '{}' || return 1
+  out=$(PAGE_CACHE_ABSENT=graph_nodes_pkey; v1same_capture "$PHASE_DIR/capture" "$ROOT/plan/requests.tsv" "$ROOT/base.log" 2>&1; echo "the caller went on")
+  [ $? = 1 ] && want "$out" "IR-FAILED V1SAME-PAGE-CACHE dispatch's schema public holds no graph_nodes_pkey with a file" &&
+    [[ $out != *'the caller went on'* ]] && [ ! -s "$ROOT/base.events" ] || { echo "$out"; cat "$ROOT/base.events"; return 1; }
+}
+
+# settle_env NAME: run.sh's v1same_settle and the fill wait it calls, under $WORK/NAME: LOG, the
+# reset's log, registers definition DEF; q answers COUNT_TABLE (t or f) to the read of the count's
+# table and FILL_ROWS' nth (its last for every later read) to the nth read of DEF's row, keeping
+# each statement in q.log; sleep keeps the seconds asked for in sleeps and moves SECONDS on by them,
+# or by SLEEP_STEP where a case sets it, in place of waiting.
+settle_env() {
+  local f
+  ROOT=$WORK/$1
+  P=IR LOG=$WORK/$1/dispatch.log V1SAME_SETTLED='' STARTED='2026-12-24 02:43:41.5+00' ENDED='2026-12-24 02:51:20.25+00'
+  DEF=$(printf definition | sha256sum | cut -d' ' -f1)
+  mkdir -p "$ROOT"
+  printf 'time=2026-12-24T02:43:41.000Z level=INFO msg="dispatch: backlink count definition registered" definition=%s\n' "$DEF" > "$LOG"
+  eval "$(awk 'index($0, "say() {") == 1 { print; exit }' "$JOB/lib.sh")"
+  eval "$(awk '!on && index($0, "fail() {") == 1 { print; on = 1; next } on { print; if ($0 == "}") exit }' "$JOB/lib.sh")"
+  for f in backlink_count_table backlink_fill_read wait_backlink_fill v1same_settle; do
+    eval "$(sed -n "/^$f() {/,/^}/p" "$JOB/run.sh")"
+  done
+  q() {
+    local n
+    echo "$2" >> "$ROOT/q.log"
+    case $2 in
+      *"to_regclass('public.issue_backlink_count_definitions')"*) echo "$COUNT_TABLE" ;;
+      *"where id = '$DEF'"*)
+        n=$(grep -c "where id = '$DEF'" "$ROOT/q.log")
+        echo "${FILL_ROWS[$((n < ${#FILL_ROWS[@]} ? n - 1 : ${#FILL_ROWS[@]} - 1))]}"
+        ;;
+      *) return 1 ;;
+    esac
+  }
+  sleep() { echo "$1" >> "$ROOT/sleeps"; SECONDS=$((SECONDS + ${SLEEP_STEP:-$1})); }
+}
+
+# The base, whose database holds no backlink count, waits for no fill; the head reads its
+# definition's row each 10 s until it has fill_ended_at. Each side's line, and V1SAME_SETTLED, which
+# the verdict gives, name what it waited for: the head's its definition, both times and its seconds.
+case_settle_waits_for_fill() {
+  local base_line="base holds no backlink count, so no fill: its settle is reset_on's kept count wait and the block index wait" rest
+  settle_env waits
+  rest=" s for the backlink count fill: definition $DEF fill_started_at=$STARTED fill_ended_at=$ENDED"
+  COUNT_TABLE=f
+  v1same_settle base "$LOG" > "$ROOT/base.out" || return 1
+  ! grep -q 'where id' "$ROOT/q.log" || { cat "$ROOT/q.log"; echo "the base read a fill"; return 1; }
+  COUNT_TABLE=t FILL_ROWS=("$STARTED|" "$STARTED|" "$STARTED|$ENDED")
+  v1same_settle head "$LOG" > "$ROOT/head.out" || return 1
+  [ "$(grep -c "where id = '$DEF'" "$ROOT/q.log")" = 3 ] && [ "$(tr '\n' ' ' < "$ROOT/sleeps")" = '10 10 ' ] &&
+    want "$(cat "$ROOT/base.out")" "IR-V1SAME-SETTLE $base_line" &&
+    [[ $(grep '^IR-V1SAME-SETTLE' "$ROOT/head.out") == "IR-V1SAME-SETTLE head waited "2[0-2]"$rest" ]] &&
+    [[ $V1SAME_SETTLED == "$base_line; head waited "2[0-2]"$rest" ]] ||
+    { cat "$ROOT/base.out" "$ROOT/head.out" "$ROOT/q.log"; echo "V1SAME_SETTLED=$V1SAME_SETTLED"; return 1; }
+}
+
+# A fill that has not ended at the wait's 2 h bound stops the settle's caller with a line naming the
+# definition and its fill_started_at, and prints no V1SAME-SETTLE. The wait sleeps 10 s between
+# reads; each sleep moves the clock 600 s on here, so the bound comes after 12 sleeps, not 720.
+case_settle_fill_never_ends() {
+  local out
+  settle_env never
+  COUNT_TABLE=t FILL_ROWS=("$STARTED|") SLEEP_STEP=600
+  out=$(v1same_settle head "$LOG"; echo "the caller went on")
+  [ $? = 1 ] && want "$out" "IR-FAILED the backlink count's fill did not end within 2 h: definition $DEF (the last identity line of $LOG), fill_started_at=$STARTED fill_ended_at=none" &&
+    [[ $out != *V1SAME-SETTLE* && $out != *'the caller went on'* ]] && [ "$(sort -u "$ROOT/sleeps")" = 10 ] &&
+    [ "$(wc -l < "$ROOT/sleeps")" -ge 11 ] && [ "$(grep -c "where id = '$DEF'" "$ROOT/q.log")" = $(($(wc -l < "$ROOT/sleeps") + 1)) ] ||
+    { echo "$out" | tail -n 5; cat "$ROOT/sleeps"; grep -c "where id = '$DEF'" "$ROOT/q.log"; return 1; }
+}
+
+CASES=(two_warm_reads ten_warm_reads other_503_stops first_200 order warm_tsv warm_503_differs
+  page_cache_order page_cache_both_sides page_cache_relation_missing settle_waits_for_fill settle_fill_never_ends)
 [ "$#" = 0 ] || CASES=("$@")
 failed=0
 for c in "${CASES[@]}"; do

@@ -623,6 +623,21 @@ buffercache_read() {
   sed "s/^/$at|$point|statio|/" <<< "$statio" >> "$out"
 }
 
+# v1same_settle SIDE LOG: P1's fill wait on a side's server (LOG, its reset's log) before its capture,
+# so no fill reads beside one side's capture alone (the architect, Envoy c0b5a6c5). The base's server
+# holds no count. Prints V1SAME-SETTLE and adds it to V1SAME_SETTLED, which the verdict gives.
+v1same_settle() {
+  local side=$1 log=$2 started=$SECONDS line
+  wait_backlink_fill "$log"
+  if [ "$BACKLINK_COUNT" = t ]; then
+    line="$side waited $((SECONDS - started)) s for the backlink count fill: definition $FILL_DEFINITION fill_started_at=$FILL_STARTED fill_ended_at=$FILL_ENDED"
+  else
+    line="$side holds no backlink count, so no fill: its settle is reset_on's kept count wait and the block index wait"
+  fi
+  say "V1SAME-SETTLE $line"
+  V1SAME_SETTLED+="${V1SAME_SETTLED:+; }$line"
+}
+
 # v1same_readings_begin NAME and v1same_readings_end NAME bound a side's c-v1-same capture, its warm
 # reads included, with readings alone (dispatch://INFRA-7290/comment/688026e5-4a69-416c-aa9d-12c99d3370a9):
 # pg_stat_statements reset, the buffer sampler, the kept count worker's work, and at the end the
@@ -1280,6 +1295,8 @@ v1same_plan() {
 # sides hold alike, not something the capture measures. The warm reads' answers go to the sibling
 # directory DIR-warm as <key>.<attempt>, which no comparison reads, and DIR/warm.tsv gives each
 # read's status and server times (v1same_warm): a figure that decides nothing.
+# v1same_page_cache_files runs in the caller's shell, so a missing relation stops the run before any
+# read.
 # Every 500th read it starts prints a V1SAME-PROGRESS line: reads submitted, up to V1SAME_PARALLEL
 # of them still running; the V1SAME captured line, after the last wait, is the one of completion.
 # Its body runs in a subshell, so each wait there waits for its own reads alone, never for the stub
@@ -1475,9 +1492,41 @@ v1same_bound_hit() {
   read -r status < "$1.status" && [ "$status" = 503 ] &&
     [ "$(jq -r '.code? // empty' "$1.body" 2> /dev/null)" = REFERENCES_TIMEOUT ]
 }
+
+# The comments loader's relations (the architect, Envoy b2294543).
+V1SAME_PAGE_CACHE_RELATIONS='comments comments_id_text graph_nodes graph_nodes_pkey'
+# v1same_page_cache_files: V1SAME_PAGE_CACHE_FILES, "<relation>|<its main fork's first file>" of each
+# in dispatch's schema public; one missing fails.
+v1same_page_cache_files() {
+  local rows missing
+  rows=$(q dispatch "select n || '|' || coalesce(current_setting('data_directory') || '/' || pg_relation_filepath(c.oid), '')
+    from unnest('{${V1SAME_PAGE_CACHE_RELATIONS// /,}}'::text[]) with ordinality r(n, i)
+    left join pg_class c on c.relname = n and c.relnamespace = 'public'::regnamespace order by i") ||
+    fail "V1SAME-PAGE-CACHE read the files of $V1SAME_PAGE_CACHE_RELATIONS"
+  mapfile -t V1SAME_PAGE_CACHE_FILES <<< "$rows"
+  missing=$(sed -n 's/|$//p' <<< "$rows" | paste -sd' ')
+  [ -z "$missing" ] || fail "V1SAME-PAGE-CACHE dispatch's schema public holds no $missing with a file"
+}
+# v1same_page_cache_read KEY: each file and its segments (.1, .2, ...) into /dev/null, not pg_prewarm,
+# whose extension would change the catalog. Prints V1SAME-PAGE-CACHE.
+v1same_page_cache_read() {
+  local started=$SECONDS entry relation path f n size bytes=0 files=0 listed=''
+  for entry in "${V1SAME_PAGE_CACHE_FILES[@]}"; do
+    IFS='|' read -r relation path <<< "$entry"
+    [ -f "$path" ] || fail "V1SAME-PAGE-CACHE no file $path of $relation"
+    f=$path n=0
+    while [ -f "$f" ]; do
+      size=$(stat -c %s -- "$f") && cat -- "$f" > /dev/null || fail "V1SAME-PAGE-CACHE read $f of $relation"
+      bytes=$((bytes + size)) files=$((files + 1)) listed+="${listed:+, }$relation $f $size"
+      n=$((n + 1)) f=$path.$n
+    done
+  done
+  say "V1SAME-PAGE-CACHE phase=$PHASE before $1, the first references target: $files files, $bytes bytes, $((SECONDS - started)) s: $listed"
+}
 v1same_capture() {
+  v1same_page_cache_files
   (
-    local dir=$1 requests=$2 log=$3 warm=$1-warm running=0 submitted=0 total identity from to figures warm_reads
+    local dir=$1 requests=$2 log=$3 warm=$1-warm running=0 submitted=0 total identity from to figures warm_reads page_cache_read=''
     local key entry variant target path cred trees expect owner
     mkdir -p "$dir" "$warm"
     total=$(wc -l < "$requests")
@@ -1495,6 +1544,12 @@ v1same_capture() {
         # foreground so neither another budgeted read nor later ordinary work can overlap them.
         wait
         running=0
+        # Once, after the drain, so nothing reads beside it, and right before the first references
+        # target, so no earlier read evicts what it loads.
+        if [ -z "$page_cache_read" ] && [ "$entry" = 'GET /api/v1/issues/{key}/references' ]; then
+          v1same_page_cache_read "$key"
+          page_cache_read=true
+        fi
         from=$(stat -Lc %s "$log") || from=-
         warm_reads=0
         while :; do
@@ -2046,6 +2101,7 @@ BASE_CAPTURE=$PHASE_DIR/capture
 if [ -n "${SKIP_V1SAME:-}" ]; then
   say "V1SAME capture skipped (SKIP_V1SAME): c-v1-same gets no verdict from this run"
 else
+  v1same_settle base "$PHASE_DIR/dispatch.log"
   wait_store_block_index base "$PHASE_DIR/block-window-readiness.txt"
   check_store_block_index base "$PHASE_DIR/block-window-readiness.txt"
   v1same_readings_begin base
@@ -2146,6 +2202,7 @@ reset_on head stub "$PHASE_DIR/dispatch.log"
 if [ -n "${SKIP_V1SAME:-}" ]; then
   say "V1SAME head capture and comparison skipped (SKIP_V1SAME)"
 else
+v1same_settle head "$PHASE_DIR/dispatch.log"
 wait_store_block_index head "$PHASE_DIR/block-window-readiness.txt"
 check_store_block_index head "$PHASE_DIR/block-window-readiness.txt"
 v1same_readings_begin head
@@ -2161,9 +2218,9 @@ sed "s/^/$P-V1SAME-ROUTE /" "$PHASE_DIR/routes.tsv"
 head -n 60 "$PHASE_DIR/differences.txt" | sed "s/^/$P-V1SAME-DIFFERENT /"
 sed "s/^/$P-V1SAME-MISSING /" "$PHASE_DIR/missing.tsv"
 if [ "$status" = 0 ]; then
-  verdict c-v1-same-6916 PASS "$(tail -n 1 "$PHASE_DIR/compare.txt"); route list of $V1SAME_ROUTES_COMMIT"
+  verdict c-v1-same-6916 PASS "$(tail -n 1 "$PHASE_DIR/compare.txt"); route list of $V1SAME_ROUTES_COMMIT; settled before each capture: $V1SAME_SETTLED"
 else
-  verdict c-v1-same-6916 FAIL "v1same_pair.py exit=$status: $(tail -n 1 "$PHASE_DIR/compare.txt"); route list of $V1SAME_ROUTES_COMMIT (differences.txt, missing.tsv)"
+  verdict c-v1-same-6916 FAIL "v1same_pair.py exit=$status: $(tail -n 1 "$PHASE_DIR/compare.txt"); route list of $V1SAME_ROUTES_COMMIT (differences.txt, missing.tsv); settled before each capture: $V1SAME_SETTLED"
 fi
 else
 # needs: loadgen issue-reads-v1same compare (contract, "Commands")
@@ -2183,9 +2240,9 @@ missing=$(wc -l < "$PHASE_DIR/missing.tsv")
 # unlinked=true, with and without trees, present and at the cut.
 project_lists=$(awk -F'\t' '$1 == "GET /api/v1/projects/{key}/artifacts" { print "project lists " $2 " " $3 " " $4 " " $5 }' "$PHASE_DIR/routes.tsv")
 if [ "$status" = 0 ] && [ "$coverage_status" = 0 ]; then
-  verdict c-v1-same PASS "$(grep -iE 'identical' "$PHASE_DIR/compare.txt" | tail -n 1); ${project_lists:-project lists read none}; every supported route/owner/trees/cut/form has a matching 200; each side captured ordinary=$V1SAME_PARALLEL budgeted=1"
+  verdict c-v1-same PASS "$(grep -iE 'identical' "$PHASE_DIR/compare.txt" | tail -n 1); ${project_lists:-project lists read none}; every supported route/owner/trees/cut/form has a matching 200; each side captured ordinary=$V1SAME_PARALLEL budgeted=1; settled before each capture: $V1SAME_SETTLED"
 else
-  verdict c-v1-same FAIL "loadgen issue-reads-v1same compare exit=$status: $(grep -iE 'identical|differ' "$PHASE_DIR/compare.txt" | tail -n 3 | tr '\n' ';'); ${project_lists:-project lists read none}; $missing required successful owner/trees/cut/form cells missing (missing.tsv)"
+  verdict c-v1-same FAIL "loadgen issue-reads-v1same compare exit=$status: $(grep -iE 'identical|differ' "$PHASE_DIR/compare.txt" | tail -n 3 | tr '\n' ';'); ${project_lists:-project lists read none}; $missing required successful owner/trees/cut/form cells missing (missing.tsv); settled before each capture: $V1SAME_SETTLED"
 fi
 fi
 fi

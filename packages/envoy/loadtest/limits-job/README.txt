@@ -342,8 +342,9 @@ make-job.py <name> <script> [script args...] [--env K=V ...] [--deadline s] [--c
   sha256 for the file store; zstd for the copy of the settled template;
   the script run as uid 1000 (Postgres refuses root) from /work/job, where lib.sh, run.sh, copy.sh,
   capture.sh, CompareRule's compare_carry.py, compare_physical.py and plan_statements.py,
-  stub-envoy.py and control-delay.patch arrive as one base64 tar.xz variable (JOB_FILES_BUNDLE, under
-  one variable's 128 KiB; tar and xz carry no time, so the same commit makes the same bundle), and the
+  stub-envoy.py and control-delay.patch arrive as one base64 tar.xz variable (JOB_FILES_BUNDLE, at
+  most 127 KiB of base64, so JOB_FILES_BUNDLE=<base64> stays under the kernel's 128 KiB for one
+  environment string; tar and xz carry no time, so the same commit makes the same bundle), and the
   image's name in JOB_IMAGE;
   labels owner sjawhar and project infra, each --label, the session label theorem.dev/omp-session (default the
   session that asked for the run, 01a23a5b-1079-749e-84dd-507769c2eaed: in a Legion pod PI_SESSION_ID
@@ -620,6 +621,23 @@ What run.sh does that the plan leaves to the Job
   figures decide nothing. No bound, deadline, expected status or re-read rule changes; a warm read
   is never compared and never replaces a recorded read, the recorded read is never repeated, and a
   recorded read that answers 503 while warm still fails the comparison.
+  Each side's capture starts after its settle (v1same_settle; the architect, Envoy c0b5a6c5): P1's
+  fill wait on that side's server, after its reset and before the block index wait, so no backlink
+  count fill reads beside one side's capture alone. The base's server holds no
+  issue_backlink_count_definitions, so it has no fill, and its settle stays reset_on's kept count
+  wait and the block index wait. One line per side:
+    V1SAME-SETTLE head waited <s> s for the backlink count fill: definition <id> fill_started_at=<time> fill_ended_at=<time>
+    V1SAME-SETTLE base holds no backlink count, so no fill: its settle is reset_on's kept count wait and the block index wait
+  and the c-v1-same verdict (c-v1-same-6916 in L-6916) ends with both: "settled before each
+  capture: <the base's>; <the head's>". A fill not ended within the wait's 2 h stops the run (P1).
+  Right before its first references target (GET /api/v1/issues/{key}/references), after the drain
+  before that target and before its first warm read, each side's capture reads the files of the
+  comments loader's relations, comments, comments_id_text, graph_nodes and graph_nodes_pkey, into
+  /dev/null once (the architect, Envoy b2294543): every segment of each one's main fork
+  (data_directory/pg_relation_filepath, then .1, .2, ...), with cat and not pg_prewarm, so neither
+  side's catalog gains an extension. Both sides run the same code. A relation that database
+  dispatch's schema public lacks stops the run before the capture's first read. One line per side:
+    V1SAME-PAGE-CACHE phase=<phase> before <key>, the first references target: <n> files, <bytes> bytes, <s> s: <relation> <file> <bytes>, ...
   Each capture retains complete PostgreSQL .log/.log.* files written during it under the phase's
   pg-log/files directory. Hard links made at capture start preserve rotated/unlinked logs;
   unchanged earlier files are removed from that directory before the existing phase archive.
@@ -729,13 +747,14 @@ What run.sh does that the plan leaves to the Job
   statuses, snapshots, request intervals, errors, assertions and syntax/self-check results there.
   Fixture times do not measure Dispatch performance and establish no production diagnosis.
 - P1: where HEAD holds issue_backlink_count_definitions (the backlink count, #6552), the head's dry
-  pass and the control's window each wait, after their own reset, for the fill-end record
-  (fill_ended_at) of the definition the running head process holds. That reset's Dispatch log names
-  it: the definition of its last "dispatch: backlink count definition registered" line, unless a
-  later "... unverifiable" line dropped it. A completed fill of that definition counts at once;
-  another definition's record never does. The wait reads every 10 s for up to 2 h and prints the
-  definition, its fill_started_at and fill_ended_at, and the seconds waited. A failed query or log
-  read fails the run. A server without the table has no fill to wait for.
+  pass, the control's window and each side's c-v1-same capture (v1same_settle) each wait, after
+  their own reset, for the fill-end record (fill_ended_at) of the definition the running head
+  process holds. That reset's Dispatch log names it: the definition of its last "dispatch: backlink
+  count definition registered" line, unless a later "... unverifiable" line dropped it. A completed
+  fill of that definition counts at once; another definition's record never does. The wait reads
+  every 10 s for up to 2 h and prints the definition, its fill_started_at and fill_ended_at, and the
+  seconds waited. A failed query or log read fails the run. A server without the table has no fill
+  to wait for.
 
 The measuring commit (decision P1)
 ----------------------------------
@@ -949,15 +968,23 @@ Postgres would, comment-only texts and an ALTER SYSTEM among the texts left out;
 test_carry_proof.py also tests plannable() through extract and plan; tests/test-parts.sh runs the
 part check, run.sh's phase section for each part and for today's one Job in a sandbox of stubs (the
 phases and their order, the control build, a failed gate stopping the Job in its template phase,
-L-6916's route list and pair comparison), the maker and the control judge with no head report;
+L-6916's route list and pair comparison, each side's settle after its reset and before its block
+index wait, readings and capture, and the c-v1-same verdict naming both settles), the maker,
+make-job.py's ceiling (a bundle of exactly 127 KiB of base64 made, the next length over it refused)
+and the control judge with no head report;
 tests/test-pair.sh runs v1same_pair.py on constructed captures
 (equal bodies and refusals, a refusal with the same status and another body failing, statuses or
 Content-Types that differ, the referenced_by_count mask, a missing side, a required cell with no
 equal read); tests/test-v1same.sh runs run.sh's v1same_capture against tests/fake-dispatch.py (the
 warm reads of each budgeted read: one more after each REFERENCES_TIMEOUT 503 and at most ten, none
 after another 503 or a 200, nothing in flight or among them, the recorded read sent once; the warm
-answers outside the capture, warm10 included; warm.tsv's rows, counts and refusals; and
-v1same_pair.py finding a recorded 503 beside a recorded 200 whatever the warm reads answered);
+answers outside the capture, warm10 included; warm.tsv's rows, counts and refusals; v1same_pair.py
+finding a recorded 503 beside a recorded 200 whatever the warm reads answered; the page cache read:
+every segment of each of the four relations' main forks read once, on both sides, after every read
+before the first references target ends and before its first warm read, and a relation the database
+lacks stopping the capture's caller before any read; and each side's settle: the base waiting for no
+fill, the head reading its definition's row each 10 s until fill_ended_at, and a fill not ended at
+2 h stopping its caller);
 tests/test-report.sh splits a constructed one-Job output into the four Jobs' outputs and requires
 climits_report.py's report of the four to agree with its report of the one, and the key match to
 fail where the control's keys differ from the head's;
