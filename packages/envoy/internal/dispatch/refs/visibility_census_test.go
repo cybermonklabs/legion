@@ -132,6 +132,7 @@ var readsWithoutAViewer = map[string]string{
 	"IssueRepository":      noNode,
 	"IssueRepositoryAfter": noNode + " - compares the proposed close basis internally and returns no repository to the caller",
 	"ItemBlockAt":          nodeDetail,
+	"ItemBlockTextsAt":     nodeDetail + " - the reference list reads the source text of blocks refs.Edges already held to its caller",
 	"ItemIndexRead.Index":  serverWork + " - a write's read phase reads the item's block index it plans against, as ReadItemIndex does",
 	"ItemsOwedWindows":     serverWork,
 	"KeepUnchangedVersion": nodeDetail + " - the last change of a block of a document whose block index is owed, which its caller " +
@@ -532,7 +533,7 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 	family("ReplyBlocks", func(recorder *recordingQueryer, record recordCall) {
 		for _, kind := range []ItemKind{ItemComment, ItemAsk, ItemMessage} {
 			record("ReplyBlocks", "ReplyBlocks of kind "+string(kind), func() error {
-				_, err := ReplyBlocks(ctx, recorder, who, kind, []string{"00000000-0000-4000-8000-000000000002"})
+				_, err := ReplyBlocks(ctx, recorder, who, kind, []string{"00000000-0000-4000-8000-000000000002"}, nil)
 				return err
 			})
 		}
