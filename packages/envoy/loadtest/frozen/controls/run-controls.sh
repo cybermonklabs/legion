@@ -12,7 +12,8 @@ for c in "ctl1-one-stream.patch cshaped.go TestCshapedSplitDrawsTheWholeOrder" \
   "ctl3-judge-what-is-given.patch cshaped_split.go TestCshapedJudgeSplitNeedsEveryPart" \
   "ctl4-every-record-part-stored.patch cshaped/cshaped-v26.sh TestCshapedScriptSplitPart" \
   "ctl5-wrong-cpu-goes-on.patch cshaped/cshaped-v26.sh TestCshapedScriptPlaceCPU" \
-  "ctl6-sweep-cut-unread.patch cshaped/cshaped-v26.sh TestCshapedScriptSweepVerdictReadsCut"; do
+  "ctl6-sweep-cut-unread.patch cshaped/cshaped-v26.sh TestCshapedScriptSweepVerdictReadsCut" \
+  "ctl7-version-read-head-only.patch cshaped/cshaped-v26.sh TestCshapedScriptWarmupReadsVersionsOnceEachSide"; do
   read -r patch file test <<< "$c"
   cp "$pkg/$file" "$here/$patch.orig"
   if ! patch -s -p1 -d "$pkg" < "$here/$patch"; then

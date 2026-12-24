@@ -57,23 +57,42 @@ window_owed() {
   esac
 }
 
-# block_index_owed <versioned|unversioned|every>: the block index owed to documents, counted. A row
-# is owed while its version is null or its store mark stands. The block-index loop reads each owed
-# document's newest document version, 0 where it has none (docs.Service.owedDocuments,
-# versions.IsDocument), and leaves a document at 0 owed (indexOwedDocument): the seed writes
-# documents with blocks and no version, and a migration of main owes a block index to each document
-# with a block of no position, those included, so no build drains them. versioned counts the rows
-# the loop drains, unversioned the rest, every both.
-block_index_owed() {
-  local version="coalesce((select max(v.number) from public.artifact_versions v where v.artifact_id = b.artifact_id
+# block_index_version: the block-index loop's version of the document of document_block_versions
+# row b, its newest document version, 0 where it has none (docs.Service.owedDocuments,
+# versions.IsDocument).
+block_index_version() {
+  echo "coalesce((select max(v.number) from public.artifact_versions v where v.artifact_id = b.artifact_id
       and (v.markdown is not null or exists (select from public.artifact_version_forms version_form
         where version_form.version_id = v.id and version_form.text_form is not null))), 0)"
+}
+
+# block_index_owed <versioned|unversioned|every>: the block index owed to documents, counted. A row
+# is owed while its version is null or its store mark stands. The loop leaves a document at
+# block_index_version 0 owed (indexOwedDocument): the seed writes documents with blocks and no
+# version, and a migration of main owes a block index to each document with a block of no
+# position, those included, so no build drains them. versioned counts the rows the loop drains,
+# unversioned the rest, every both.
+block_index_owed() {
+  local version
+  version=$(block_index_version)
   case $1 in
     versioned) version=" and $version <> 0" ;;
     unversioned) version=" and $version = 0" ;;
     every) version='' ;;
   esac
   echo "(select count(*) from public.document_block_versions b where (b.version is null or b.store_owed_at is not null)$version)"
+}
+
+# version_read <name> <db>: block_index_version read over every row of document_block_versions, as
+# the line VERSION-READ with its count and time. Every warm-up of both sides runs it, so each side's
+# timed starts begin with the pages of that read cached alike.
+version_read() {
+  local started rows took
+  started=${EPOCHREALTIME/[.,]/}
+  rows=$(q "$2" "select count(*) from public.document_block_versions b where $(block_index_version) <> 0") ||
+    fail "the version read of $2 in $1"
+  took=$(((${EPOCHREALTIME/[.,]/} - started) / 1000))
+  say "VERSION-READ $1 db=$2 rows=$rows seconds=$((took / 1000)).$(printf '%03d' $((took % 1000)))"
 }
 
 # owed <db> [every]: what the server still owes the corpus before a measurement may read it, by kind:

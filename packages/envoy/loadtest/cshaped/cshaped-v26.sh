@@ -586,10 +586,11 @@ live_meta() {
 
 # live_warmup <side> [slot]: before the side's first timed start, a server of that side, the head's
 # with its worker off, starts once on its restored copy (the head's applies its own migrations, the
-# base's its migration and its start-up refresh), reads each issue in each form, settles, stays up
-# until the ask kept count is settled (kept_settle), stops; then the database is vacuumed and
-# analyzed. Every timed start after it begins on that settled count. With ALTERNATE_SLOTS=1 each
-# side is warmed on slot b's database too (h-warmup-b, b-warmup-a).
+# base's its migration and its start-up refresh), reads each issue in each form, settles, reads the
+# block-index loop's version of every document once (version_read, corpus.sh), stays up until the ask
+# kept count is settled (kept_settle), stops; then the database is vacuumed and analyzed. Every timed
+# start after it begins on that settled count. With ALTERNATE_SLOTS=1 each side is warmed on slot b's
+# database too (h-warmup-b, b-warmup-a).
 live_warmup() {
   local side=$1 slot=${2:-a} name binary db port before hz k f n suffix=''
   local -a env=()
@@ -618,6 +619,7 @@ live_warmup() {
     done
   done
   settle_traced "$db"
+  version_read "$name" "$db"
   kept_settle "$name" "$KEPT_SETTLE_SECONDS" -h 127.0.0.1 -p "$(pg_port "$db")" -U postgres -d "$db" ||
     fail "the ask kept count of $db did not settle in the $side's warm-up start"
   stop_server "$name"

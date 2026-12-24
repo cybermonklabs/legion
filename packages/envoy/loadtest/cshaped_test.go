@@ -1346,6 +1346,7 @@ live_qnull() { :; }
 live_start() { LIVE_HEALTHZ=0; echo "start $1 $3"; }
 start_server() { echo "start $1 $3"; }
 settle_traced() { echo "settle $*"; }
+version_read() { echo "version $*"; }
 kept_settle() { echo "kept $*"; return "${KEPT_STATUS:-0}"; }
 stop_server() { echo "stop $1"; }
 fail() { echo "FAILED $*"; exit 1; }
@@ -1391,6 +1392,36 @@ func TestCshapedScriptWarmupWaitsForASettledKeptCount(t *testing.T) {
 		got = cshapedSettleOrder(t, run, "1")
 		if len(got) != 4 || !strings.HasPrefix(got[3], "FAILED the ask kept count of "+c.db+" did not settle") {
 			t.Errorf("%s%s warm-up with an unsettled count: %q, want the Job failed before the stop", c.side, c.slot, got)
+		}
+	}
+}
+
+// TestCshapedScriptWarmupReadsVersionsOnceEachSide runs the Job script's live_warmup for each side
+// and slot: every warm-up reads the block-index loop's version of every document (version_read)
+// exactly once, on its own database, after its settle and before the kept count's wait, so both
+// sides' timed starts begin after the same read.
+func TestCshapedScriptWarmupReadsVersionsOnceEachSide(t *testing.T) {
+	t.Parallel()
+	fn := cshapedScriptFunc(t, "cshaped/cshaped-v26.sh", "live_slot") + cshapedScriptFunc(t, "cshaped/cshaped-v26.sh", "live_port") +
+		cshapedScriptFunc(t, "cshaped/cshaped-v26.sh", "live_warmup")
+	vars := "HEAD_PASSES_ENV=()\nALT_HEAD_DB=head_b ALT_BASE_DB=base_a HEAD_BIN=h BASE_BIN=b THREE=A LIVE_FORMS=noform SZ_WARMUP_START=1 LIVE_SEQ=0 KEPT_SETTLE_SECONDS=1800\n"
+	for _, c := range []struct{ side, slot, name, db, port string }{
+		{"head", "", "h-warmup", "live", "5432"}, {"base", "", "b-warmup", "live_b", "5433"},
+		{"head", " b", "h-warmup-b", "head_b", "5433"}, {"base", " b", "b-warmup-a", "base_a", "5432"},
+	} {
+		out, err := exec.Command("bash", "-c", cshapedSettleStubs+vars+fn+"live_warmup "+c.side+c.slot+"\n").Output()
+		if err != nil {
+			t.Fatalf("%s%s warm-up: %v: %s", c.side, c.slot, err, out)
+		}
+		var got []string
+		for line := range strings.Lines(string(out)) {
+			if line = strings.TrimSpace(line); strings.HasPrefix(line, "settle ") || strings.HasPrefix(line, "version ") || strings.HasPrefix(line, "kept ") {
+				got = append(got, line)
+			}
+		}
+		want := []string{"settle " + c.db, "version " + c.name + " " + c.db, "kept " + c.name + " 1800 -h 127.0.0.1 -p " + c.port + " -U postgres -d " + c.db}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s%s warm-up: %q, want %q", c.side, c.slot, got, want)
 		}
 	}
 }

@@ -213,8 +213,9 @@ cut: such an issue was not compared, so `cut` above 0 fails the verdict, and a l
   rule, the record of a start, the judgement of a whole schedule and the rule of a start over the
   counts stored; the split's per-kind order against the whole plan's, the split judge's m and its
   refusal of a check with a part missing, the script's part and its placement guard, the sweep's
-  verdict over its end line's `cut`, and the settle's reads of the unversioned count at its start
-  and its end.
+  verdict over its end line's `cut`, the settle's reads of the unversioned count at its start and
+  its end, and each warm-up's one read of the loop's version of every document (`VERSION-READ`) on
+  both sides.
 - `reset-test.sh`, in a test pod with the tested head as its second ref: the reset over a
   definition that filled, swept and holds a row in each table, and a start after it; and the
   candidate readers that `readers.sql` counts against the head's own statement, and a start on a
