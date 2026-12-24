@@ -69,7 +69,7 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	for path, body := range map[string]map[string]any{
 		"/api/v1/projects/" + sightHidden + "/spec-sources/" + repo: {"branch": "main"},
 		"/api/v1/projects/" + sightHidden + "/legion/daemon":        {"state_url": sightHiddenDaemon(t)},
-		"/api/v1/issues/" + issue.Key:                               {"assignee": sightControl},
+		"/api/v1/issues/" + issue.Key:                               {"assignee": sightControl, "labels": []string{sightHidden + " label"}},
 	} {
 		method := http.MethodPut
 		if strings.HasPrefix(path, "/api/v1/issues/") {
