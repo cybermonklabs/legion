@@ -52,6 +52,18 @@ assert_timeout 21 LEGION_DEADLINE_END=1025
 assert_timeout 1 LEGION_DEADLINE_END=995
 assert_timeout 300 LEGION_DEADLINE_END=
 
+cat > "$work/race-env" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "${GORACE:-}"
+SH
+chmod +x "$work/race-env"
+if [[ $(env -u GORACE "$wrapper" "$work/race-env") != atexit_sleep_ms=0 ]]; then
+  echo 'inner inherited the race runtime exit delay instead of the wrapper default' >&2
+  exit 1
+fi
+[[ $(GORACE='halt_on_error=1 atexit_sleep_ms=40' "$wrapper" "$work/race-env") == 'halt_on_error=1 atexit_sleep_ms=40' ]]
+[[ $(GORACE=halt_on_error=1 "$wrapper" "$work/race-env") == 'halt_on_error=1 atexit_sleep_ms=0' ]]
+
 TEST_UNDECLARED_OUTPUTS_DIR=$work/outputs setsid "$wrapper" --check "$work/check" "$work/late-inner" > "$work/out" &
 outer=$!
 if ! read -r -t 5 -u 3 || ! read -r -t 5 -u 3; then

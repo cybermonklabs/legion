@@ -67,6 +67,11 @@ if [ -n "${LEGION_DEADLINE_END:-}" ]; then
   export TEST_TIMEOUT=$((left > 0 ? left : 1))
 fi
 
+case " ${GORACE:-} " in
+  *[[:space:],:]atexit_sleep_ms=*) ;;
+  *) export GORACE="${GORACE:+$GORACE }atexit_sleep_ms=0" ;;
+esac
+
 if [ -z "$check" ]; then
   exec "$inner" "${arguments[@]}"
 fi
