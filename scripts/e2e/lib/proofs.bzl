@@ -57,8 +57,7 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
       env: variables beyond those that hand the run its inputs.
       cli: run the checkout's Dispatch CLI with the declared Bun install.
       driver: the Go test binary that drives the proof.
-      part: one part of the script, its sole argument; the test, <its name less .sh>_<part>_test
-        with - as _, runs that part alone.
+      part: one part of a script that can run directly from the read-only runfiles.
       **kwargs: passed to tool_harness_test.
     """
     given = {variable: _runfile(_ENVOY_COMMANDS[variable]) for variable in envoy}
@@ -80,7 +79,7 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
     name = name.replace("-", "_") + "_test"
     if cli:
         if part:
-            fail("%s: part runs the script through tool_harness_test, not the checkout's CLI" % name)
+            fail("%s: a proof that uses the checkout's CLI cannot run a part from runfiles" % name)
         script_path = "e2e/" + script
         with_tools_test(
             name = name,
@@ -103,7 +102,7 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
     tool_harness_test(
         name = name,
         args = [part] if part else [],
-        src = "e2e/" + script,
+        src = "//scripts:e2e/" + script if part else "e2e/" + script,
         size = size,
         deadline = deadline,
         data = declared,
@@ -133,9 +132,12 @@ _DEADLINES = {"large": 840, "medium": 280, "small": 60}
 PARENT_WAITS_PARTS = [
     "released-and-closed",
     "testing-echoes",
+    "reopen-before-close-echo",
     "restart-late-testing-echo",
     "restart-histories",
+    "restart-caught-up-listing",
     "held-boot",
+    "held-boot-listing",
     "held-retry",
     "retry-person",
     "retry-echo",

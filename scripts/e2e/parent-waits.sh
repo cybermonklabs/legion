@@ -1,7 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-parts=(released-and-closed testing-echoes restart-late-testing-echo restart-histories held-boot held-retry retry-person retry-echo mirror-reads)
+parts=(
+  released-and-closed
+  testing-echoes
+  reopen-before-close-echo
+  restart-late-testing-echo
+  restart-histories
+  restart-caught-up-listing
+  held-boot
+  held-boot-listing
+  held-retry
+  retry-person
+  retry-echo
+  mirror-reads
+)
 part=${1:-}
 if [[ $# -eq 1 && $part == --list-parts ]]; then
   printf '%s\n' "${parts[@]}"
@@ -35,6 +48,10 @@ finish() {
 }
 
 if [[ -z ${LEGION_E2E_PARENT_WAITS_SCRIPT:-} ]]; then
+  if [[ -n ${TEST_SRCDIR:-} ]]; then
+    export HOME="${TEST_TMPDIR:?}/home"
+    mkdir -p "$HOME"
+  fi
   parent_waits_evidence=${PARENT_WAITS_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-parent-waits-evidence.XXXXXXXX")}
   parent_waits_started=$SECONDS
   mkdir -p "$parent_waits_evidence"
@@ -109,14 +126,14 @@ parent_case released-and-closed released-child 'released child' parent-waits Tes
 parent_case released-and-closed close-before-echo 'close before echo' parent-waits-close TestParentWaitsCloseEchoLive
 parent_case testing-echoes testing-echo-before-close 'testing echo before close' parent-waits-testing-echo TestAChildCloseBeforeItsTestingEchoKeepsTheParentsTaskLive
 parent_case testing-echoes late-testing-echo 'late testing echo' parent-waits-late-echo TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive
-parent_case testing-echoes reopen-before-close-echo 'reopen before close echo' parent-waits-reopen TestAReopenSeenBeforeTheCloseEchoHoldsTheParentOnceTheEchoAppliesLive
+parent_case reopen-before-close-echo reopen-before-close-echo 'reopen before close echo' parent-waits-reopen TestAReopenSeenBeforeTheCloseEchoHoldsTheParentOnceTheEchoAppliesLive
 parent_case released-and-closed closed-root-child 'closed root child' parent-waits-root-child TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive
 parent_case restart-late-testing-echo restart-late-testing-echo 'restart late testing echo' parent-waits-restart-echo TestARestartBeforeTheLateTestingEchoKeepsTheParentsTaskLive
-parent_case restart-histories restart-caught-up-listing 'restart caught up listing' parent-waits-restart-listing TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive
+parent_case restart-caught-up-listing restart-caught-up-listing 'restart caught up listing' parent-waits-restart-listing TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive
 parent_case restart-histories restart-person-move 'restart person move' parent-waits-restart-person TestACaughtUpRestartListingOfAPersonsMoveHoldsTheParentLive
 parent_case restart-histories restart-person-roundtrip 'restart person round trip' parent-waits-restart-person-roundtrip TestACaughtUpRestartListingOfAPersonsRoundTripHoldsTheParentLive
 parent_case held-boot equal-sequence-todo 'equal sequence todo' parent-waits-equal-todo TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive 5m
-parent_case held-boot held-boot-listing 'held boot listing' parent-waits-held-boot TestAHeldBootListingPreparedBeforeTheChecksCloseKeepsTheParentLive
+parent_case held-boot-listing held-boot-listing 'held boot listing' parent-waits-held-boot TestAHeldBootListingPreparedBeforeTheChecksCloseKeepsTheParentLive
 parent_case held-retry held-retry-listing 'held retry listing' parent-waits-held-retry TestARetryListingPreparedBeforeTheChecksCloseKeepsTheParentLive
 parent_case held-boot held-listing-person 'held listing person move' parent-waits-held-person TestAHeldListingPreparedBeforeTheChecksCloseAppliesAPersonsMoveLive
 parent_case retry-person retry-after-close-person 'retry after close person move' parent-waits-retry-close-person TestARetryAfterTheChecksCloseAppliesAPersonsMoveTheBootLeftOutLive

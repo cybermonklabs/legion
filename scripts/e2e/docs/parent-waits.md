@@ -42,8 +42,8 @@ The fixture process owns the template until the case runner returns and drops it
 Each case clones it into a different database and drops that clone after use; no spare clones are prepared.
 The individual Go tests still run in separate driver processes with their existing deadlines and reporting.
 Running one Go test directly with `live_daemon_proof` does not need the shared fixture; that test prepares its own database.
-Bazel runs each of the nine parts as a test of its own, `//scripts:parent_waits_<part>_test` with `-` as `_` (`scripts/e2e/lib/proofs.bzl`'s `PARENT_WAITS_PARTS`), each small with a 60-second deadline.
-`testing-echoes` runs the three echo-ordering cases that do not restart a daemon; `restart-late-testing-echo` runs the late echo across a restart on its own.
+Bazel runs each of the twelve parts as a small test with a 60-second deadline, `//scripts:parent_waits_<part>_test` with `-` as `_`.
+The parts read their declared runfiles directly and write their home, databases, and evidence outside that tree.
 Each of those tests sets `PARENT_WAITS_DECLARED_PARTS` to that list, and the script exits 2 when it differs from the script's own parts, so a part added to one list and not the other fails every part's test.
 `bash scripts/e2e/parent-waits.sh --list-parts` lists the parts; pass one name as the sole argument to run that part by hand.
 `TestParentWaitsLive` runs the four-step released-child case.
