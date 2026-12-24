@@ -114,8 +114,8 @@ func storedBytes(subject, header string, value int) uint64 {
 // store's overhead for each message: in envoy_session_marks, R records at MarkRecordMaxBytes, a held
 // key for each record and tombstone, fanout-identity, ends-identity, reconcile-gen and fanout-fence,
 // and the hold's hold.barrier and the role service's roles-fence at the bucket's largest value; in
-// envoy_session_ends, the end keys at 512 bytes and hold.barrier. A row's 30% free room is not in
-// it, so a limit that keeps that room free holds every term.
+// envoy_session_ends, the end keys at 512 bytes and hold.barrier. No headroom is in it: the
+// storage rows that size a limit from it add their own.
 func TestTheMarkStoresNeedCoversTheirTerms(t *testing.T) {
 	t.Parallel()
 	if native.MarkEndMaxBytes > 512 {
