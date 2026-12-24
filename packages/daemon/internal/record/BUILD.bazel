@@ -216,6 +216,7 @@ go_test(
         "deferred_review_backfill_test.go",
         "design_news_store_test.go",
         "design_news_test.go",
+        "design_steps_value_test.go",
         "dispatch_issues_test.go",
         "due_rows_project_scope_test.go",
         "export_test.go",
