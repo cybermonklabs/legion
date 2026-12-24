@@ -1,0 +1,15 @@
+diff --git a/transport_context.go b/transport_context.go
+index 6748aec8929..bf6d5789372 100644
+--- a/transport_context.go
++++ b/transport_context.go
+@@ -27,8 +27,9 @@ func captureRequestBody(body *json.RawMessage) option.Middleware {
+ 			if req.GetBody != nil {
+ 				req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(payload)), nil }
+ 			}
++			// Legion patch: the metadata shares the bytes the request reads; nothing writes them.
+ 			if json.Valid(payload) {
+-				*body = append(json.RawMessage(nil), payload...)
++				*body = payload
+ 			}
+ 		}
+ 		return next(req)
