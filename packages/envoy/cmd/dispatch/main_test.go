@@ -768,8 +768,6 @@ func TestDispatchReadsItsProofOrigins(t *testing.T) {
 		if err := verify(t, verifier, elsewhere); !errors.Is(err, ciphertoken.ErrProofInvalid) {
 			t.Errorf("a proof for %s, which no setting names, answered %v, want ErrProofInvalid", elsewhere, err)
 		}
-		// The verifier main builds serves a deploys token (ciphertoken.Options.ServesDeploys), which
-		// Dispatch then holds to its deploys list; without the switch the token is no session's.
 		const deploys = "a-deploys-token-the-broker-issued"
 		broker.Says(deploys, ciphertoken.Introspection{
 			Active: true, Session: "example-deploys", Service: "example-org/example-repo/.github/workflows/deploy.yaml@refs/heads/main",

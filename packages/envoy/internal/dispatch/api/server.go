@@ -2806,10 +2806,9 @@ func (s *server) gateRouteScopes(route apiRoute, handler http.HandlerFunc) http.
 	}
 }
 
-// refuseLimitedToken holds a limited credential to what it may call: a
+// refuseLimitedToken is the one place a limited credential is held to what it may call: a
 // read-only credential (model.Credential.ReadOnly) to the read class, a results-only one
-// (model.Credential.ResultsOnly) to the routes that state ResultsScope, a deploys-only one
-// (model.Credential.DeploysOnly) to the routes that state DeploysScope, and an approve-only one
+// (model.Credential.ResultsOnly) to the routes that state ResultsScope, and an approve-only one
 // (model.Credential.ApproveOnly) to the routes the approve list names. Caller-introspection
 // routes are the exception (routeRow.CallerIntrospection). name identifies the mounted route.
 // GET /ws/live and a broker-issued token on GET /ws/doc/{room} pass an empty route, so neither
@@ -2831,15 +2830,6 @@ func (s *server) gateRouteScopes(route apiRoute, handler http.HandlerFunc) http.
 //     the gate resolves none of them: a cookie request costs it a context read and a look at an
 //     Authorization header it does not carry, and the gate writes no people row.
 //
-// After the deploys-only check, a route that states CallerIntrospection runs next, so its handler
-// sees the resolved caller and answers with no cut. On other routes, results-only and
-// approve-only credentials are refused with 403 RESULTS_ONLY_TOKEN or APPROVE_ONLY_TOKEN
-// unless the route states ResultsScope or ApproveOnly, respectively. Both sockets refuse them.
-// A read-only credential carrying a cut receives 403 AS_OF_TOKEN_NOT_SERVED on both sockets
-// and every read of kind asOfNoHistory. The refusal names the cut and the route.
-// A socket delivers the present as it changes, and a route with no history must not substitute
-// the present for the requested past. The reads of several records (asOfMemberReads) admit
-// the token so each member's route answers through its own limited-token and as_of gates.
 // Every other read-only credential is refused with 403 READ_ONLY_TOKEN on every row that is
 // not a read (readWritesNothing), every live conversation read, and both sockets.
 // In each case next does not run. Other requests run next: whoami and GET /api/v2/me name the
@@ -2872,15 +2862,6 @@ func (s *server) refuseLimitedToken(name string, route apiRoute, next http.Handl
 	introspection, resultsScope, approveOnly, deploysScope := route.CallerIntrospection, route.ResultsScope, route.ApproveOnly, route.DeploysScope
 	createsCredential, refuseReadOnly := route.CreatesCredential, route.Read.RefuseReadOnly
 	delegationAdmitted := delegationAdmits(route)
-	// limitedTokenRefusal is the code and message the gate answers r with, and whether it refuses r
-	// at all, in the gate's order: the deploys-only check, the caller-introspection exception,
-	// then a results token, an approve-only token, a delegation-only token on a route
-	// that does not admit delegation
-	// (delegationAdmits), a confirmed box sign-in's token on a route that creates a credential, then
-	// a read-only token's cut and its call of a row that is no read or that refuses it
-	// (Read.RefuseReadOnly). It is built once a mount, from the route's facts read above, so its
-	// closure holds no apiRoute (routeHandler), with read, refusesACut and noPastAnswer; a request
-	// it does not refuse answers the zero code.
 	limitedTokenRefusal := func(r *http.Request) (code apicode.Code, message string, refused bool) {
 		if !deploysScope && deploysOnlyRequest(r) {
 			return apicode.DeploysOnlyToken, s.deploysRefusal, true
@@ -2969,17 +2950,11 @@ func resultsOnlyRequest(r *http.Request) bool {
 	return credential != nil && credential.ResultsOnly
 }
 
-// deploysOnlyRequest reports whether decideBrokerToken resolved r's caller to a deploys
-// credential (model.Credential.DeploysOnly), read as resultsOnlyRequest reads a results one. The
-// limited-token gate admits such a caller only on routes that state DeploysScope.
 func deploysOnlyRequest(r *http.Request) bool {
 	credential := resolvedCredential(r.Context())
 	return credential != nil && credential.DeploysOnly
 }
 
-// deploysOnlyRefusal is the message of every 403 DEPLOYS_ONLY_TOKEN refuseLimitedToken answers:
-// the routes that state DeploysScope, in words, in the order routes() mounts them (by pattern and
-// then method). It is built once from the routes the server mounts.
 func deploysOnlyRefusal(routes []apiRoute) string {
 	var listed []string
 	for _, route := range routes {

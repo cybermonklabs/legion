@@ -20,17 +20,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// deploysTokenSession and deploysTokenService are the session a deploy entry fixes and the
-// workflow it lists, as the token the broker mints for its run names them.
 const (
 	deploysTokenSession = "example-deploys"
 	deploysTokenService = "example-org/example-repo/.github/workflows/deploy.yaml@refs/heads/main"
 )
 
-// deploysOnlyToken is the broker's answer for a deploy entry's token
-// (BROKER_EXCHANGE_DEPLOY_WORKFLOWS): live, bound to jkt, the scope deploys alone beside the
-// project scope deploys, the workflow as its service, the entry's session, and no person, project,
-// cut or run.
 func deploysOnlyToken(jkt string) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
 		Active:       true,
@@ -53,7 +47,6 @@ func TestDeploysOnlyWriteWithoutLimitedTokenGate(t *testing.T) {
 			actor: model.Actor{Credential: &model.Credential{DeploysOnly: true, ProjectScope: ciphertoken.ProjectScopeDeploys}},
 		}))
 		res := httptest.NewRecorder()
-		// Mount only the write guard. The whole-route limited-token gate is absent.
 		s.writeNeedsASignedInPerson(route, func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusNoContent)
 		})(res, req)
@@ -184,7 +177,6 @@ func TestDeployRecorderOwnsOnlyItsConfiguredRows(t *testing.T) {
 			}
 			post(v1, "envoy-workflow-deploys", repo, "dispatch-staging", http.StatusCreated)
 			post(v2, "seed-workflow-deploys", repo, "aws-root", http.StatusCreated)
-			// Even an exact replay cannot read out the other recorder's stored row.
 			post(v2, "envoy-workflow-deploys", repo, "aws-root", http.StatusForbidden)
 		})
 	}
@@ -293,8 +285,6 @@ func TestADeploysTokenRecordsADeployAndWritesNothingElse(t *testing.T) {
 			t.Errorf("%s by the deploys token = %d %s; want 403 %s", write.name, refused.Code, refused.Body.String(), apicode.DeploysOnlyToken.Name())
 		}
 	}
-	// The gate answers before the route reads its Idempotency-Key: a key that is no key at all, and
-	// none, get the same refusal, not the key check's.
 	for _, key := range []string{"", "not a key"} {
 		request := caller.presenting(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", token, map[string]any{"body": comment})
 		request.Header.Set(contracts.IdempotencyKeyHeader, key)

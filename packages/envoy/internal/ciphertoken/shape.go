@@ -15,9 +15,6 @@ const (
 	shapeResults
 	shapeApproveOnly
 	shapeDelegated
-	// shapeDeploys is the token a deploy entry mints (BROKER_EXCHANGE_DEPLOY_WORKFLOWS): the
-	// project scope deploys, the scope exactly the one word deploys, a service, and no person,
-	// projects, cut or run. A verifier accepts it only under Options.ServesDeploys.
 	shapeDeploys
 )
 

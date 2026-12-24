@@ -151,12 +151,10 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 		if _, listed := me.RefusalCodes["DEPLOYS_ONLY_TOKEN"]; listed {
 			t.Error("GET /api/v2/me lists DEPLOYS_ONLY_TOKEN, which the route does not answer")
 		}
-		// The deploy record's own operation does not list the deploys token's refusal, which it
-		// never answers.
 		if deploy, exists := document.Paths["/api/v2/deploys"]["post"]; !exists {
 			t.Errorf("POST /api/v2/deploys has no operation")
-		} else if _, listed := deploy.RefusalCodes["DEPLOYS_ONLY_TOKEN"]; listed {
-			t.Errorf("POST /api/v2/deploys lists DEPLOYS_ONLY_TOKEN, which the route does not answer")
+		} else if got := deploy.RefusalCodes["DEPLOYS_ONLY_TOKEN"]; got != float64(http.StatusForbidden) {
+			t.Errorf("POST /api/v2/deploys lists DEPLOYS_ONLY_TOKEN at %v, want 403", got)
 		}
 	})
 
