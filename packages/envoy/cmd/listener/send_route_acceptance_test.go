@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -345,7 +344,7 @@ func TestTheSenderStampSpendsOneReadWindowOnAFrozenBus(t *testing.T) {
 				}
 				testwait.Receive(t, "the relay to swallow the freeze marker", relay.swallowed)
 			}
-			fake := &stampWindowCounter{Fake: clocktest.New(time.Unix(0, 0))}
+			fake := &countedBounds{Fake: clocktest.New(time.Unix(0, 0))}
 			deadline := fake.Now().Add(senderStampReadTimeout)
 			answered := rig.startStamp(t, fake, sender)
 			if !row.session {
@@ -353,7 +352,7 @@ func TestTheSenderStampSpendsOneReadWindowOnAFrozenBus(t *testing.T) {
 			}
 			var stamp *contracts.EnvelopeSender
 			testwait.Until(t, "the sender stamp to return without another read window", func() (string, bool) {
-				if fake.windows.Load() > 1 {
+				if fake.made.Load() > 1 {
 					return "the stamp armed another read window", true
 				}
 				select {
@@ -363,7 +362,7 @@ func TestTheSenderStampSpendsOneReadWindowOnAFrozenBus(t *testing.T) {
 					return "the stamp has not returned", false
 				}
 			})
-			if got := fake.windows.Load(); got > 1 || (!row.session && got != 1) {
+			if got := fake.made.Load(); got > 1 || (!row.session && got != 1) {
 				t.Fatalf("the stamp armed %d read windows, want one for a read-through and at most one for a cache hit", got)
 			}
 			if stamp == nil || stamp.SessionID != sender {
@@ -374,16 +373,6 @@ func TestTheSenderStampSpendsOneReadWindowOnAFrozenBus(t *testing.T) {
 			}
 		})
 	}
-}
-
-type stampWindowCounter struct {
-	*clocktest.Fake
-	windows atomic.Int32
-}
-
-func (c *stampWindowCounter) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
-	c.windows.Add(1)
-	return c.Fake.WithTimeout(ctx, d)
 }
 
 func TestSendAnswersServiceUnavailableWhenTheBusRefusesThePublish(t *testing.T) {

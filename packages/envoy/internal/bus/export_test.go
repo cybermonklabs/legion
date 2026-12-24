@@ -57,6 +57,13 @@ func MovedAtTheGiveUp(t testing.TB, fake *clocktest.Fake) *clocktest.Fake {
 	return movedAtTheGiveUp(t, fake)
 }
 
+type BoundsMade = boundsMade
+
+func (c *boundsMade) AwaitMadeAt(t *testing.T, what string, at time.Time, n int) {
+	t.Helper()
+	c.awaitMadeAt(t, what, at, n)
+}
+
 func WithReconnectWaitTick(tick func()) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.reconnectWaitTick = tick })
 }

@@ -209,7 +209,7 @@ func TestPublishBoundsReconnectWhenNATSUnavailable(t *testing.T) {
 			t.Parallel()
 			srv, uri := startNATS(t)
 			start := time.Now()
-			clock := clocktest.New(start)
+			clock := &bus.BoundsMade{Fake: clocktest.New(start)}
 			dialClock := clocktest.New(start)
 			client, err := bus.CallOnDialClock(t, dialClock, "the constructor", func() (*bus.Client, error) {
 				return bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithClock(clock), bus.WithPublishAcknowledgementClock(clock), bus.WithDialClock(dialClock))...)
@@ -238,8 +238,7 @@ func TestPublishBoundsReconnectWhenNATSUnavailable(t *testing.T) {
 			}()
 
 			deadline := start.Add(bus.PublishBound)
-			// The publish's own bound shares the Done of the bound Publish gives it and is due with
-			// it, and the fake arms no timer for such a deadline, so one timer stands for both.
+			clock.AwaitMadeAt(t, "the publish's bound and the "+tc.name+" publish's own bound under it", deadline, 2)
 			clock.AwaitArmedAt(t, "the publish's bound", deadline)
 			for wait := bus.ConnectRetryWait; wait < bus.PublishBound; wait += bus.ConnectRetryWait {
 				at := dialStart.Add(wait)
@@ -247,7 +246,7 @@ func TestPublishBoundsReconnectWhenNATSUnavailable(t *testing.T) {
 				bus.RequireNothingYet(t, result, "the publish's end")
 				dialClock.Set(at)
 			}
-			err = bus.EndsOnlyAt(t, clock, deadline, "the publish's bound", result)
+			err = bus.EndsOnlyAt(t, clock.Fake, deadline, "the publish's bound", result)
 			if err == nil {
 				t.Fatal("publish unexpectedly succeeded without NATS")
 			}

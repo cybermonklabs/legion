@@ -161,18 +161,8 @@ func moveToUnlessEnded(t *testing.T, fake *clocktest.Fake, at time.Time, what st
 func lookupsUntilTheGuard(t *testing.T, fake *clocktest.Fake, relay *testnats.UnansweredRelay, start time.Time, opened *running[KeyValue]) {
 	t.Helper()
 	guard := start.Add(startHangGuard)
-	sentAt, limit := start, firstReadLimit
-	for sends := 1; ; sends++ {
-		end := sentAt.Add(limit)
-		if !end.Before(guard) {
-			// The fake arms no timer for a deadline that shares its parent's Done and is due at or
-			// after the parent's, so this lookup's read limit, due at or past the hang guard, is
-			// never armed.
-			if !untilOrEnded(t, fmt.Sprintf("lookup %d, which the relay drops", sends), opened.ended, func() bool { return relay.Sent() >= sends }) {
-				return
-			}
-			break
-		}
+	sends, sentAt, limit := 1, start, firstReadLimit
+	for end := sentAt.Add(limit); end.Before(guard); end = sentAt.Add(limit) {
 		sent := untilOrEnded(t, fmt.Sprintf("lookup %d, which the relay drops, with its read limit armed %s after it was sent", sends, limit), opened.ended, func() bool {
 			return relay.Sent() >= sends && slices.ContainsFunc(fake.Armed(), end.Equal)
 		})
@@ -180,7 +170,10 @@ func lookupsUntilTheGuard(t *testing.T, fake *clocktest.Fake, relay *testnats.Un
 			return
 		}
 		fake.Set(end)
-		sentAt, limit = end, min(2*limit, RequestTimeout)
+		sends, sentAt, limit = sends+1, end, min(2*limit, RequestTimeout)
+	}
+	if !untilOrEnded(t, fmt.Sprintf("lookup %d, which the relay drops; its read limit, due at or past the hang guard, arms no timer of its own", sends), opened.ended, func() bool { return relay.Sent() >= sends }) {
+		return
 	}
 	endsOnlyAt(t, fake, guard, "the start's hang guard", opened.done)
 }

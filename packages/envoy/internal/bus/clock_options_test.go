@@ -279,12 +279,13 @@ func TestAPublishsBoundRunsOnItsClientsClock(t *testing.T) {
 	item := contracts.Envelope{EventID: "evt-clock-options", Topic: "notifications.role.clock-options"}
 	for _, row := range []struct {
 		name    string
+		bounds  int
 		publish func(client *Client) error
 	}{
-		{name: "PublishCoreContext", publish: func(client *Client) error {
+		{name: "PublishCoreContext", bounds: 1, publish: func(client *Client) error {
 			return client.PublishCoreContext(context.Background(), item.Topic, item)
 		}},
-		{name: "PublishReportingDuplicate", publish: func(client *Client) error {
+		{name: "PublishReportingDuplicate", bounds: 2, publish: func(client *Client) error {
 			_, err := client.PublishReportingDuplicate(item)
 			return err
 		}},
@@ -292,7 +293,7 @@ func TestAPublishsBoundRunsOnItsClientsClock(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			start := time.Now()
-			fake := clocktest.New(start)
+			fake := &boundsMade{Fake: clocktest.New(start)}
 			client, server := ownServerClient(t, WithClock(fake))
 			if !client.UsesCoreTransport(item.Topic) {
 				t.Fatalf("control: %s does not travel over core NATS", item.Topic)
@@ -300,11 +301,8 @@ func TestAPublishsBoundRunsOnItsClientsClock(t *testing.T) {
 			cutUntilDisconnected(t, client, server)
 			ended := runCall(func() (struct{}, error) { return struct{}{}, row.publish(client) })
 			end := start.Add(publishBound)
-			// PublishReportingDuplicate's bound and the core publish's own bound under it are due
-			// together, and the fake arms no timer for a deadline that shares its parent's Done and is
-			// due with it, so each row arms one timer at the bound.
-			fake.AwaitArmedAt(t, "the publish's bound", end)
-			endsOnlyAt(t, fake, end, "the publish's bound", ended.done)
+			fake.awaitMadeAt(t, "the publish's bounds", end, row.bounds)
+			endsOnlyAt(t, fake.Fake, end, "the publish's bound", ended.done)
 			_, err := ended.await(t, "the publish that its bound ended")
 			if !errors.Is(err, ErrReconnecting) || !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("the publish ended with %v, want ErrReconnecting with its deadline passed", err)
@@ -530,6 +528,59 @@ func endsOnlyAt[T any](t *testing.T, fake *clocktest.Fake, end time.Time, what s
 	requireNothingYet(t, ended, "the end of "+what)
 	fake.Set(end)
 	return testwait.Receive(t, what+" to end once the fake reached it", ended)
+}
+
+type boundsMade struct {
+	*clocktest.Fake
+	mu  sync.Mutex
+	due []time.Time
+}
+
+func (c *boundsMade) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	due := c.Fake.Now().Add(d)
+	bounded, cancel := c.Fake.WithTimeout(ctx, d)
+	c.made(due)
+	return bounded, cancel
+}
+
+func (c *boundsMade) WithTimeoutCause(ctx context.Context, d time.Duration, cause error) (context.Context, context.CancelFunc) {
+	due := c.Fake.Now().Add(d)
+	bounded, cancel := c.Fake.WithTimeoutCause(ctx, d, cause)
+	c.made(due)
+	return bounded, cancel
+}
+
+func (c *boundsMade) WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc) {
+	bounded, cancel := c.Fake.WithDeadline(ctx, at)
+	c.made(at)
+	return bounded, cancel
+}
+
+func (c *boundsMade) WithDeadlineCause(ctx context.Context, at time.Time, cause error) (context.Context, context.CancelFunc) {
+	bounded, cancel := c.Fake.WithDeadlineCause(ctx, at, cause)
+	c.made(at)
+	return bounded, cancel
+}
+
+func (c *boundsMade) made(due time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.due = append(c.due, due)
+}
+
+func (c *boundsMade) awaitMadeAt(t *testing.T, what string, at time.Time, n int) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("%s (%d bounds due at %s made on the fake clock, whether or not it armed a timer for each)", what, n, at.Format(time.RFC3339Nano)), func() (string, bool) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		made := 0
+		for _, due := range c.due {
+			if due.Equal(at) {
+				made++
+			}
+		}
+		return fmt.Sprintf("%d bounds made, due at %v", len(c.due), c.due), made >= n
+	})
 }
 
 type stuckJetStream struct {

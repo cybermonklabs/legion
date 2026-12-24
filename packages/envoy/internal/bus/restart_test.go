@@ -53,7 +53,7 @@ func TestAPublishThatFailedWhileReconnectingIsNeverSent(t *testing.T) {
 	srv, uri := testnats.Start(t)
 	proxy := startRelayProxy(t, uri)
 	start := time.Now()
-	clock := clocktest.New(start)
+	clock := &bus.BoundsMade{Fake: clocktest.New(start)}
 	client, err := bus.ConnectOwningStream([]string{proxy.url()}, bus.Answered(t, bus.WithClock(clock), bus.WithReconnectWait(shortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
@@ -87,8 +87,7 @@ func TestAPublishThatFailedWhileReconnectingIsNeverSent(t *testing.T) {
 	published := make(chan error, 1)
 	go func() { published <- client.Publish(item) }()
 	deadline := start.Add(bus.PublishBound)
-	// The publish's own bound shares the Done of the bound Publish gives it and is due with it, and
-	// the fake arms no timer for such a deadline, so one timer stands for both.
+	clock.AwaitMadeAt(t, "the publish's bound and the core publish's own bound under it", deadline, 2)
 	clock.AwaitArmedAt(t, "the publish's bound", deadline)
 	clock.Set(deadline)
 	if err := testwait.Receive(t, "the publish while the server was away to end at its bound", published); err == nil {

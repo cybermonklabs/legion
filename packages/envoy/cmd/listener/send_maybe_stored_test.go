@@ -28,10 +28,10 @@ import (
 
 func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) {
 	t.Parallel()
-	open := func(t *testing.T, url string) (*listenerDeps, *listenerRelay, *acknowledgementBounds) {
+	open := func(t *testing.T, url string) (*listenerDeps, *listenerRelay, *countedBounds) {
 		t.Helper()
 		relay := startListenerRelay(t, url)
-		fake := &acknowledgementBounds{Fake: clocktest.New(time.Unix(0, 0))}
+		fake := &countedBounds{Fake: clocktest.New(time.Unix(0, 0))}
 		client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(fake))
 		if err != nil {
 			t.Fatalf("connect the listener through the relay: %v", err)
@@ -103,10 +103,8 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 				bounds := fake.made.Load()
 				return bounds, bounds > made
 			})
-			// The publish acknowledgement bound shares the route budget's Done and is due after it, and
-			// the fake arms no timer for such a deadline, so the route budget is the one deadline armed.
 			if armed := fake.Armed(); len(armed) != 1 || !armed[0].Equal(deadline) {
-				t.Fatalf("armed deadlines = %v, want the route deadline %v alone", armed, deadline)
+				t.Fatalf("armed deadlines = %v, want the route deadline %v alone, which the publish acknowledgement bound waits under", armed, deadline)
 			}
 			fake.Set(deadline)
 		})
@@ -120,14 +118,14 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 	})
 }
 
-type acknowledgementBounds struct {
+type countedBounds struct {
 	*clocktest.Fake
 	made atomic.Int32
 }
 
 // WithTimeout counts a bound only once the fake has placed any timer it arms for it, so a read of
 // the armed deadlines after the count rises sees that timer.
-func (c *acknowledgementBounds) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+func (c *countedBounds) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
 	bounded, cancel := c.Fake.WithTimeout(ctx, d)
 	c.made.Add(1)
 	return bounded, cancel
