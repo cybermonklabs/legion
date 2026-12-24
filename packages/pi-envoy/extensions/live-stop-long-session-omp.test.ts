@@ -73,8 +73,6 @@ async function startLongSession(storedSteps: number, extensions: readonly string
   });
 }
 
-const LONG_SESSION_STEPS = 52_606;
-
 const LONG_BLOCK_MS = 1_000;
 
 const LoopBlock = z.object({ at: z.number(), ms: z.number() });
@@ -82,9 +80,11 @@ const LoopBlock = z.object({ at: z.number(), ms: z.number() });
 const TURN_END_MS = 400;
 
 const fullWindow = process.env.LEGION_LIVE_STOP_FULL_WINDOW === "1";
-const SEND_WINDOW_MS = fullWindow ? 90_000 : 6_000;
-const SEND_INTERVAL_MS = fullWindow ? 4_000 : 250;
-const STOP_WATCH_MS = fullWindow ? 10_000 : 3_000;
+const LONG_SESSION_STEPS = fullWindow ? 52_606 : 26_303;
+const SEND_WINDOW_MS = fullWindow ? 90_000 : 3_500;
+const SEND_INTERVAL_MS = fullWindow ? 4_000 : 100;
+const STOP_WATCH_MS = fullWindow ? 10_000 : 2_000;
+const MIN_SENDS = 20;
 
 function runningTurn(frames: readonly AgentStreamTurnFrame[]): string | undefined {
   const newest = frames.at(-1);
@@ -162,7 +162,11 @@ test.skipIf(skip)(
       }
       sendNow(`A Send after the card's turn, number ${count}.`);
     }
-    for (let count = 1; performance.now() < turnEnd + SEND_WINDOW_MS; count++) {
+    for (
+      let count = 1;
+      performance.now() < turnEnd + SEND_WINDOW_MS || (!fullWindow && sends.length < MIN_SENDS - 1);
+      count++
+    ) {
       await span(SEND_INTERVAL_MS, "a person's next Send while the background job runs");
       sendNow(`A Send while the background job runs, number ${count}.`);
     }
@@ -260,7 +264,7 @@ test.skipIf(skip)(
       failures.push(`the card's turn made ${turnRequests.length} model request`);
     }
     if (!cardTurnEnded()) failures.push("the card's turn did not end");
-    if (ids.length < 20) failures.push(`${ids.length} Sends went, not 20`);
+    if (ids.length < MIN_SENDS) failures.push(`${ids.length} Sends went, not ${MIN_SENDS}`);
     if (afterTurn < 3) {
       failures.push(`${afterTurn} Sends went in the 2 s after the turn's last response, not 3`);
     }
