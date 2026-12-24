@@ -61,8 +61,6 @@ go_test_part(
         "20s",
         "-test.parallel",
         "2",
-        "-test.fuzzcachedir",
-        "/tmp/reqctx-wire-fuzzcache",
     ],
     deadline = 55,
     services = [],

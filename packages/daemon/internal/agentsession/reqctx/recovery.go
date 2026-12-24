@@ -1,7 +1,6 @@
 package reqctx
 
 import (
-	"sort"
 	"strings"
 
 	"github.com/sjawhar/envoy/agentloop"
@@ -9,12 +8,37 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
 )
 
-type rejection struct{ opaque, plain int64 }
+type rejection struct {
+	opaque int64
+	plain  RefusedHistory
+}
+
+// RefusedHistory identifies a durable refusal of portable context in this window.
+type RefusedHistory struct {
+	Seq          int64
+	Turn         int
+	Provider     string
+	RepairFailed bool
+}
+
+// RefusedHistory returns a plain refusal in the current window, not a refusal whose
+// request a later checkpoint has already replaced. The portable items stay intact.
+func (w *Window) RefusedHistory(target Target) RefusedHistory {
+	refused := w.rejectionFor(target).plain
+	refused.RepairFailed = refused.Seq != 0 && w.failedRepair >= refused.Seq
+	return refused
+}
 
 // rejectionFor indexes fault records once per window. A later successful retry does not
 // reinstate inputs that the provider already refused. Other routes keep their own history.
 func (w *Window) rejectionFor(target Target) rejection {
 	for i := w.refusalsRead; i < len(w.Events); i++ {
+		if ev := w.Events[i]; ev.Kind == event.KindCompactionFailed && ev.Seq > w.OpenedAt {
+			if failure, err := event.Decode[event.CompactionFailed](ev.Body); err == nil {
+				w.failedRepair = max(w.failedRepair, failure.HistoryRefusalSeq)
+			}
+			continue
+		}
 		if w.Events[i].Kind != event.KindModelReply {
 			continue
 		}
@@ -29,7 +53,9 @@ func (w *Window) rejectionFor(target Target) rejection {
 		case event.HistoryRefusedOpaque:
 			reject.opaque = max(reject.opaque, r.RequestSeq)
 		case event.HistoryRefusedPlain:
-			reject.plain = max(reject.plain, r.RequestSeq)
+			if b.seq > w.OpenedAt && b.seq > reject.plain.Seq {
+				reject.plain = RefusedHistory{Seq: b.seq, Turn: r.Turn, Provider: r.Provider}
+			}
 		default:
 			continue
 		}
@@ -42,18 +68,15 @@ func (w *Window) rejectionFor(target Target) rejection {
 	return w.refusals[target]
 }
 
-func (w Window) forRequest(target Target, digest string, rejected rejection) (Window, Target) {
+func (r rejection) target(target Target, digest string, openedAt int64) Target {
 	target.headDigest = digest
-	target.opaqueThrough = rejected.opaque
-	if rejected.plain == 0 {
-		return w, target
-	}
-	// The rejected prefix remains in the log, but not in further requests to this
-	// destination. Results for a call made before this boundary have no pending call.
-	i := sort.Search(len(w.Events), func(i int) bool { return w.Events[i].Seq > rejected.plain })
-	w.Events, w.bodies = w.Events[i:], w.bodies[min(i, len(w.bodies)):]
-	w.Checkpoint = nil
-	return w, target
+	target.openedAt = openedAt
+	target.opaqueThrough = r.opaque
+	return target
+}
+
+func anthropicFamily(kind agentloop.Kind) bool {
+	return kind == agentloop.AnthropicMessages || kind == agentloop.AzureAnthropic
 }
 
 func (f *itemFold) checkpoint(items []event.Item) {

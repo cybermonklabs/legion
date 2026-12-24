@@ -57,6 +57,7 @@ func (h Head) System() string {
 // first window) and the events after the seq it covers, in order.
 type Window struct {
 	Checkpoint *event.Checkpoint
+	OpenedAt   int64
 	Events     []event.Event
 	// A window built as a literal has events without decoded bodies; match a body by sequence before using it.
 	bodies          []body
@@ -64,6 +65,7 @@ type Window struct {
 	workspaceNotice bool
 	refusals        map[Target]rejection
 	refusalsRead    int
+	failedRepair    int64
 }
 
 type body struct {
@@ -137,7 +139,7 @@ func WindowOf(cp event.Event, events []event.Event) (Window, error) {
 	if err != nil {
 		return Window{}, err
 	}
-	w := Window{Checkpoint: &body}
+	w := Window{Checkpoint: &body, OpenedAt: cp.Seq}
 	for _, ev := range events {
 		if ev.Seq > body.CoversToSeq && ev.Kind != event.KindCheckpoint {
 			w.Append(ev)
@@ -173,11 +175,12 @@ func Resume(checkpoint *event.Event, tail []event.Event) (Window, error) {
 }
 
 // Target is the destination of a request. ReplayScope binds opaque items to the
-// provider's credential scope, in addition to its API and model.
+// Responses credential scope; Anthropic thinking stays within its API family and prompt.
 type Target struct {
 	API           agentloop.Kind
 	Model         string
 	ReplayScope   string
+	openedAt      int64
 	headDigest    string
 	opaqueThrough int64
 }
@@ -214,7 +217,8 @@ func Build(current event.WindowHead, w Window, target Target) (modelcall.Request
 	if w.Checkpoint != nil && w.Checkpoint.WindowHead != nil {
 		head = *w.Checkpoint.WindowHead
 	}
-	w, target = w.forRequest(target, head.Digest, w.rejectionFor(target))
+	rejected := w.rejectionFor(target)
+	target = rejected.target(target, head.Digest, w.OpenedAt)
 	items, err := projectItems(w, target)
 	if err != nil {
 		return modelcall.Request{}, err
@@ -223,7 +227,9 @@ func Build(current event.WindowHead, w Window, target Target) (modelcall.Request
 	if err != nil {
 		return modelcall.Request{}, err
 	}
-	return request(head, msgs, lastAssistant(msgs, 0, 0)), nil
+	req := request(head, msgs, lastAssistant(msgs, 0, 0))
+	req.RefusedHistory = rejected.plain.Seq != 0
+	return req, nil
 }
 
 func lastAssistant(msgs []agentloop.Message, start, otherwise int) int {
@@ -302,8 +308,8 @@ func (w Window) WorkspaceChanges(head event.WindowHead, req modelcall.Request) [
 const noResult = "No result was recorded for this call: it did not run to its end."
 
 // Items is the window as Open Responses items: the checkpoint's window items, then each event's in
-// order. A failed attempt supplies no reply. Opaque items are kept only for the API, model,
-// credential scope and prompt head that produced them. An input committed above request_seq
+// order. A failed attempt supplies no reply. Opaque items from the same prompt head may pass
+// the destination's replay rules. An input committed above request_seq
 // follows that reply, which never saw it. Each call's output follows the reply that made it, before
 // any input that arrived while the reply's calls ran, since a provider reads a call's answer in the
 // message right after it.
@@ -312,7 +318,7 @@ func Items(w Window, target Target) ([]event.Item, error) {
 	if w.Checkpoint != nil && w.Checkpoint.WindowHead != nil {
 		digest = w.Checkpoint.WindowHead.Digest
 	}
-	w, target = w.forRequest(target, digest, w.rejectionFor(target))
+	target = w.rejectionFor(target).target(target, digest, w.OpenedAt)
 	return projectItems(w, target)
 }
 
@@ -393,8 +399,15 @@ func (f *itemFold) event(ev event.Event, b body, target Target) error {
 			return nil
 		}
 		f.settle()
-		replay := target.ReplayScope != "" && ev.Seq > target.opaqueThrough && reply.ReplayScope == target.ReplayScope &&
-			reply.API == string(target.API) && reply.Model == target.Model && reply.ReplayHead == target.headDigest
+		replay := ev.Seq > target.opaqueThrough && reply.RequestSeq >= target.openedAt &&
+			target.headDigest != "" && reply.ReplayHead == target.headDigest
+		// Anthropic Messages drops thinking it cannot read on a model/account switch;
+		// it binds preserved thinking to the conversation prefix. Responses requires
+		// the originating API, model and credential scope as well.
+		// https://platform.claude.com/docs/en/build-with-claude/preserved-thinking
+		replayThinking := replay && anthropicFamily(target.API) && anthropicFamily(agentloop.Kind(reply.API))
+		replayReasoning := replay && target.API == agentloop.OpenAIResponses && reply.API == string(target.API) &&
+			reply.Model == target.Model && target.ReplayScope != "" && reply.ReplayScope == target.ReplayScope
 		// A Responses reasoning item must precede its associated output. A cut or
 		// thinking-only reply cannot supply that output.
 		follows := lastReplyOutput(reply.Items)
@@ -402,7 +415,7 @@ func (f *itemFold) event(ev event.Event, b body, target Target) error {
 		for i, item := range reply.Items {
 			switch item.Type {
 			case event.ItemReasoning:
-				if !replay || target.API != agentloop.OpenAIResponses || i >= follows ||
+				if !replayReasoning || i >= follows ||
 					item.ID == "" || item.EncryptedContent == "" || f.seenReasoning[item.ID] {
 					continue
 				}
@@ -411,8 +424,7 @@ func (f *itemFold) event(ev event.Event, b body, target Target) error {
 				}
 				f.seenReasoning[item.ID] = true
 			case modelcall.ItemAnthropicThinking, modelcall.ItemAnthropicRedactedThinking:
-				if !replay || (target.API != agentloop.AnthropicMessages && target.API != agentloop.AzureAnthropic) ||
-					i >= follows || item.EncryptedContent == "" {
+				if !replayThinking || i >= follows || item.EncryptedContent == "" {
 					continue
 				}
 			case event.ItemFunctionCall:

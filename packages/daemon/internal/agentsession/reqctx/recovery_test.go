@@ -38,6 +38,7 @@ func TestHistoryRefusalChangesTheNextRequestAfterResume(t *testing.T) {
 		t.Fatalf("opaque refusal lost visible history or kept thinking: %s", got)
 	}
 	refuse(event.HistoryRefusedPlain)
+	refusedSeq := s.events[len(s.events)-1].Seq
 	s.input("new question")
 	w.Append(s.events[len(s.events)-1])
 	resumed, err := Resume(nil, s.events)
@@ -45,13 +46,35 @@ func TestHistoryRefusalChangesTheNextRequestAfterResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, window := range []*Window{&w, &resumed} {
-		if got := dump(window, target); strings.Contains(got, "prior answer") || !strings.Contains(got, "new question") {
-			t.Fatalf("plain refusal resent rejected history or lost new input: %s", got)
+		if got := dump(window, target); !strings.Contains(got, "prior answer") || !strings.Contains(got, "new question") || strings.Contains(got, "thinking about") {
+			t.Fatalf("plain refusal lost portable history or kept thinking: %s", got)
+		}
+		if got := window.RefusedHistory(target); got.Seq != refusedSeq {
+			t.Fatalf("current refusal = %+v, want sequence %d", got, refusedSeq)
 		}
 		other := target
 		other.ReplayScope = "other-account"
+		if got := window.RefusedHistory(other); got.Seq != 0 {
+			t.Fatalf("other route inherited refusal: %+v", got)
+		}
 		if got := dump(window, other); !strings.Contains(got, "prior answer") {
 			t.Fatalf("one destination's refusal affected another: %s", got)
 		}
+	}
+	s.add(event.KindCompactionFailed, event.AuthorDriver, event.CompactionFailed{HistoryRefusalSeq: refusedSeq})
+	w.Append(s.events[len(s.events)-1])
+	if got := w.RefusedHistory(target); !got.RepairFailed {
+		t.Fatalf("failed compaction was not remembered: %+v", got)
+	}
+	cp, err := Checkpoint(event.MethodSoft, 1, []event.Item{SummaryItem("prior conversation")}, nil, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp.Seq = s.events[len(s.events)-1].Seq + 1
+	if err := w.Rebase(cp); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.RefusedHistory(target); got.Seq != 0 {
+		t.Fatalf("checkpoint still has the earlier window's refusal: %+v", got)
 	}
 }

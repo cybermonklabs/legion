@@ -29,15 +29,18 @@ import (
 // request wrote its entry. ToolChanges limit the tools the model may call without changing Tools;
 // a route whose model cannot render them fails its attempt (Call).
 type Request struct {
-	System       string
-	HeadDigest   string
-	History      []agentloop.Message
-	Input        []agentloop.Message
-	Prefix       *agentloop.RequestPrefix
-	Tools        []agentloop.ToolSpec
-	ToolChoice   agentloop.ToolChoice
-	ToolChanges  []agentloop.ToolChange
-	OutputTokens int
+	System     string
+	HeadDigest string
+	// RefusedHistory is set for a route that already rejected this window without opaque items.
+	// Keep the portable history, but do not send this window to that route again.
+	RefusedHistory bool
+	History        []agentloop.Message
+	Input          []agentloop.Message
+	Prefix         *agentloop.RequestPrefix
+	Tools          []agentloop.ToolSpec
+	ToolChoice     agentloop.ToolChoice
+	ToolChanges    []agentloop.ToolChange
+	OutputTokens   int
 	// MaxOutputTokens caps the combined answer and thinking allowance when the caller
 	// must leave room in a fixed-size context (for example a compaction summary).
 	MaxOutputTokens int
@@ -140,11 +143,13 @@ const tracerName = "github.com/sjawhar/legion/daemon/internal/agentsession/model
 // more than the route's known context window.
 var ErrContextWindow = errors.New("the request is larger than this model's context window")
 
-// Call tries routes in order until one answers, sending each the request build makes for it: a
-// reply's opaque items go only to the API, model, credential scope and prompt head that wrote
-// them. A history refusal records the rejected prefix before retrying once without opaque items.
+// ErrHistoryNeedsCompaction is recorded without making another provider request.
+var ErrHistoryNeedsCompaction = errors.New("the provider already refused this context window; compact it before sending it again")
+
+// Call tries routes in order until one answers, sending each the history build projects for it.
+// A history refusal records the rejected prefix before retrying once without opaque items.
 // A route whose deployment entry names a context window smaller than inputTokens (0 if unknown)
-// is skipped, as an attempt
+// is skipped as an attempt
 // with ErrContextWindow and the code context_overflow, with no request and no span, and the call
 // goes on to the next route. After each attempt, and before the next, it hands the attempt to
 // record, so the attempt is in the log before another model is called; an error from build or
@@ -193,7 +198,9 @@ func (c Client) Call(ctx context.Context, routes []Route, inputTokens int, build
 		}
 		skip := window > 0 && size > window
 		var a Attempt
-		if skip {
+		if req.RefusedHistory {
+			a = Attempt{Route: route, Code: event.CodeHistoryRefused, Err: ErrHistoryNeedsCompaction}
+		} else if skip {
 			a = Attempt{Route: route, Code: event.CodeContextOverflow,
 				Err: fmt.Errorf("%w: about %d input tokens, a window of %d", ErrContextWindow, size, window)}
 		} else if c.CostLimit > 0 && (route.Model.Price.Input <= 0 || route.Model.Price.Output <= 0) {
@@ -246,7 +253,7 @@ func (c Client) Call(ctx context.Context, routes []Route, inputTokens int, build
 		if a.Code != event.CodeContextOverflow {
 			lastOtherCode = a.Code
 		}
-		if a.Code == event.CodeCancelled || a.Code == event.CodeHistoryRefused {
+		if a.Code == event.CodeCancelled || a.Code == event.CodeHistoryRefused && !req.RefusedHistory {
 			break
 		}
 	}

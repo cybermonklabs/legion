@@ -12,8 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 )
 
-// ReplayScope is a conservative identity for the route that received the opaque items. Two
-// routes only share them if they address the same API, model, and configured credential scope.
+// ReplayScope identifies the route that received a reply. OpenAI Responses binds encrypted
+// reasoning to that scope. Both APIs use the scope to track a refusal of their request history.
 // No credential value is read here. An account change behind an unchanged endpoint and
 // credential selector is handled by the recorded 400 recovery, not guessed from token contents.
 func (r Route) ReplayScope() string {

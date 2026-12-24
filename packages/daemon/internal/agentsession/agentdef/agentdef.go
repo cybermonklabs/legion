@@ -267,7 +267,7 @@ type Provider struct {
 	TokenFile string
 	// Account names who the calls are billed to, for the span of each model call.
 	Account string
-	// APIVersion is recorded on each reply, which is replayed only to the same API and model.
+	// APIVersion records the provider API version and helps identify the route for replay.
 	APIVersion string
 	// Models holds what the deployment knows of each of the provider's models, by model id; a
 	// model it does not list calls at no price, with no image, remote compaction or tool changes.

@@ -133,3 +133,31 @@ func TestHistoryRefusalFromProviderErrorBody(t *testing.T) {
 		})
 	}
 }
+
+func TestClientNeverSendsAWindowAlreadyRefused(t *testing.T) {
+	for _, fallback := range []bool{false, true} {
+		routes := []Route{{Model: agentloop.Model{ID: "blocked"}}}
+		if fallback {
+			routes = append(routes, Route{Model: agentloop.Model{ID: "another"}})
+		}
+		var sent []string
+		client := Client{Model: func(_ context.Context, req agentloop.CallRequest) (agentloop.CallResult, error) {
+			sent = append(sent, req.Model.ID)
+			return agentloop.CallResult{}, nil
+		}}
+		out, err := client.Call(t.Context(), routes, 0, func(route Route) (Request, error) {
+			req := request()
+			req.RefusedHistory = route.Model.ID == "blocked"
+			return req, nil
+		}, nil)
+		if err != nil || len(out.Attempts) == 0 || out.Attempts[0].Err != ErrHistoryNeedsCompaction {
+			t.Fatalf("fallback %v: result %+v, error %v", fallback, out, err)
+		}
+		if !fallback && (len(sent) != 0 || out.Code != event.CodeHistoryRefused) {
+			t.Fatalf("resubmitted a refused request or lost the reason: sent %v, outcome %+v", sent, out)
+		}
+		if fallback && (len(sent) != 1 || sent[0] != "another" || out.Answer == nil) {
+			t.Fatalf("did not send only the unaffected route: sent %v, outcome %+v", sent, out)
+		}
+	}
+}

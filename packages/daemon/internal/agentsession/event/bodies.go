@@ -166,11 +166,16 @@ type CompactionFailed struct {
 	Attempts []Attempt `json:"attempts"`
 	Usage    Usage     `json:"usage"`
 	Reason   string    `json:"reason"`
+	// HistoryRefusalSeq identifies the refused model reply this failed repair was for.
+	HistoryRefusalSeq int64 `json:"history_refusal_seq,omitempty"`
 }
 
 // ReasonNothingToCompact is a compaction_failed's reason when the core finds no exchange boundary
 // after the newest checkpoint.
 const ReasonNothingToCompact = "nothing_to_compact"
+
+// HistoryRecoveryNotice accompanies a checkpoint that replaces a refused window.
+const HistoryRecoveryNotice = "The provider refused the previous context window. The harness compacted it before this request. Earlier history may be summarized or shortened; the original remains in the session log."
 
 // Attempt is one compaction method that fell through, why, and what it spent.
 type Attempt struct {
@@ -298,6 +303,8 @@ type Checkpoint struct {
 	Totals CheckpointTotals `json:"totals"`
 	// Usage is what the method that wrote this checkpoint spent.
 	Usage Usage `json:"usage"`
+	// HistoryRefusalSeq identifies the refused model reply that prompted this checkpoint.
+	HistoryRefusalSeq int64 `json:"history_refusal_seq,omitempty"`
 	// ChildEnd retains a completed child's notice until it can be published to its parent.
 	ChildEnd *SessionEnded `json:"child_end,omitempty"`
 }
