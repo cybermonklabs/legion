@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# prepare-attribution.sh <harness commit> <out dir> [smoke|rowbench|rowbench-parts]: c-shaped's
+# prepare-attribution.sh <harness commit> <out dir> [smoke|rowbench|rowbench-parts|rowbench-combine]: c-shaped's
 # attribution Job, written as <out dir>/job-cshaped-h14-attribution.json, and the run script it
 # carries, written as <out dir>/run-cshaped-h14-attribution.sh. It submits nothing;
 # place-attribution.sh does. With smoke, the short run before it instead
@@ -8,8 +8,8 @@
 # meet the db_calls test and that the judging runs end to end. With rowbench, the issue row
 # statement's variants under pgbench on the same copy and node shape (job-rowbench.json and
 # run-rowbench.sh): the pieces followed by rowbench.sh, a diagnostic named not-a-reading, which
-# runs rowbench.py's variants study. With rowbench-parts, the same Job runs its parts study
-# (job-rowbench-parts.json and run-rowbench-parts.sh).
+# runs rowbench.py's variants study. With rowbench-parts and rowbench-combine, the same Job runs its
+# parts or combine study (job-rowbench-parts.json and run-rowbench-parts.sh, or the combine ones).
 #
 # The run script is the count Jobs' pieces followed by cshaped-v26.sh at the harness commit, with
 # the stub's source spliced in, as the record's make-run.sh builds it. The Job is the record's
@@ -20,7 +20,7 @@
 # The cluster's admission refuses a required machine type, family, pool or host, so the record's
 # machine type (c4d-highmem-96) and pool (nap-pfz8v6bm) are preferences.
 set -euo pipefail
-usage='usage: prepare-attribution.sh <harness commit> <out dir> [smoke|rowbench|rowbench-parts]'
+usage='usage: prepare-attribution.sh <harness commit> <out dir> [smoke|rowbench|rowbench-parts|rowbench-combine]'
 commit=${1:?$usage} out=${2:?$usage}
 [[ $commit =~ ^[0-9a-f]{40}$ ]] || { echo "prepare-attribution.sh: '$commit' is no full commit id" >&2; exit 1; }
 [ -d "$out" ] || { echo "prepare-attribution.sh: no directory $out" >&2; exit 1; }
@@ -29,7 +29,8 @@ case ${3:-} in
   smoke) name=cshaped-h14-attribution-smoke-not-a-reading file=cshaped-h14-attribution-smoke BLOCKS=1 deadline=14400 tail=cshaped-v26.sh ;;
   rowbench) name=rowbench-not-a-reading file=rowbench deadline=14400 tail=rowbench.sh study=variants ;;
   rowbench-parts) name=rowbench-parts-not-a-reading file=rowbench-parts deadline=7200 tail=rowbench.sh study=parts ;;
-  *) echo "prepare-attribution.sh: '$3' is none of smoke, rowbench and rowbench-parts" >&2; exit 1 ;;
+  rowbench-combine) name=rowbench-combine-not-a-reading file=rowbench-combine deadline=7200 tail=rowbench.sh study=combine ;;
+  *) echo "prepare-attribution.sh: '$3' is none of smoke, rowbench, rowbench-parts and rowbench-combine" >&2; exit 1 ;;
 esac
 : "${DISPATCH_SESSION_ID:?the Job names the session its failures report to}"
 ws=/legion/scratch/tmp/ws-shaped-h9
