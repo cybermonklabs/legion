@@ -33,8 +33,8 @@ func TestRequiredHeadChecksAreTheRulesetsChecks(t *testing.T) {
 
 func TestRequiredHeadChecksKeepsDispatchVerification(t *testing.T) {
 	t.Parallel()
-	rules := []string{"Dispatch verification", "ci", "merge-bot"}
-	want := []string{"ci", "Dispatch verification", "merge-bot"}
+	rules := []string{"pr-title", "Dispatch verification", "ci-ok", "merge-bot"}
+	want := []string{"ci-ok", "pr-title", "Dispatch verification", "merge-bot"}
 	if got := mergewindow.RequiredHeadChecks(rules); !slices.Equal(got, want) {
 		t.Fatalf("RequiredHeadChecks(%v) = %v, want %v", rules, got, want)
 	}
@@ -49,9 +49,8 @@ func TestTheWindowHoldsAPullRequestUntilDispatchVerificationPasses(t *testing.T)
 	)
 	snapshot := func() mergewindow.Snapshot {
 		s := window(pull(number, issueAt("ACME", 30)))
-		s.RequiredChecks = []string{"ci", verification, "merge-bot"}
-		s.PullRequests[0].PassedChecks = []string{"ci"}
-		s.PullRequests[0].SuccessfulChecks = []string{"ci"}
+		s.RequiredChecks = []string{"ci-ok", verification, "merge-bot"}
+		s.PullRequests[0].SuccessfulChecks = []string{"ci-ok"}
 		s.Bot = &mergewindow.BotFacts{}
 		return s
 	}
