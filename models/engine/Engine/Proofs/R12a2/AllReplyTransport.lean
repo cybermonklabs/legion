@@ -243,6 +243,108 @@ theorem originalRunMeetsCorrectedTransport :
     obtain ⟨rfl, rfl⟩ := observedLoss n ref lost
     exact ⟨15, Nat.le_refl _, .inr ⟨_, rfl, .inl rfl⟩⟩
 
+private noncomputable abbrev liveCut := base.state 9
+private def liveExpired : SenderState := { expired := put (fun _ => none) turnRequest (some ()) }
+
+private theorem liveRecorded : RequestRecorded liveCut turnRequest := by intro h; cases h
+
+private theorem noLiveWorker (id : SessionId) (key : EscalationKey) :
+    (world liveCut).daemon.attempts id ≠ some ⟨key, .worker, .running⟩ := by
+  by_cases same : id = 8
+  · subst id
+    intro h
+    cases h
+  · have empty : (world liveCut).daemon.attempts id = none := by
+      change put _ 8 _ id = none
+      simp only [put, if_neg same]
+      try rfl
+      all_goals
+        change put _ 8 _ id = none
+        simp only [put, if_neg same]
+        try rfl
+        all_goals
+          change put _ 8 _ id = none
+          simp only [put, if_neg same]
+    rw [empty]
+    intro h
+    cases h
+
+private noncomputable def liveTail : Runner Original where
+  state n := Engine.V7.Proofs.R12b.atClock liveCut (liveCut.fleet.now + (n - 1))
+  sender
+    | 0 => {}
+    | _ + 1 => liveExpired
+  owner
+    | 0 => .agent
+    | _ + 1 => .daemon
+  event
+    | 0 => .sender (.silence turnRequest)
+    | _ + 1 => .fleet .tick
+  senderEvent
+    | 0 => some (.silence turnRequest)
+    | _ + 1 => none
+  valid n := by
+    cases n with
+    | zero =>
+      have edge : SenderStep liveCut {} .agent (.silence turnRequest) liveExpired :=
+        .silence _ _ (by intro _ h; cases h) liveRecorded rfl rfl
+      exact ⟨rfl, ⟨rfl, edge⟩, .inr (.inl trivial)⟩
+    | succ n =>
+      have edge := Engine.V7.Proofs.R12b.settledClockStep (rules := Original)
+        liveCut (liveCut.fleet.now + n) rfl rfl rfl rfl noLiveWorker
+      simpa only [Nat.succ_sub_one, Nat.add_assoc] using
+        (CloseMail.normalLocalStep (mail := liveExpired) edge (by simp [Rules.allowsNormal]))
+
+private noncomputable def livePrefix : FairContinuation.Prefix Original 9 where
+  state := base.state
+  sender := base.sender
+  owner := base.owner
+  event := base.event
+  senderEvent := base.senderEvent
+  valid n early := base.valid n (by omega)
+
+private noncomputable def liveRun : Runner Original := livePrefix.join liveTail rfl rfl rfl
+
+/-- A legal silence on the same active terminal request cannot pass the
+corrected predicate when the continuation only ticks. This negative control
+does not assert fairness for the deliberately undelivered request. -/
+theorem stillOwedSilenceFails : ¬ AllReplyTransport liveRun (project liveRun input) := by
+  intro transport
+  have noReceipt (m : Nat) : (project liveRun input).senderReceipt m turnRequest = none := by
+    change (if liveRun.senderEvent m = some (.receive turnRequest) then
+      (liveRun.sender (m + 1)).reply turnRequest else none) = none
+    apply ite_eq_right
+    by_cases early : m < 9
+    · rw [(livePrefix.joinBefore liveTail rfl rfl rfl).2 m early |>.2.2]
+      change turnSenderEvent m ≠ _
+      samples m
+    · obtain ⟨j, rfl⟩ := Nat.exists_eq_add_of_le (Nat.le_of_not_gt early)
+      rw [livePrefix.joinSenderEventAtTail liveTail rfl rfl rfl]
+      cases j <;> simp [liveTail]
+  obtain ⟨m, later, done⟩ := transport.2.2 9 turnRequest
+    (.inr (.inl rfl)) liveRecorded (fun m _ => noReceipt m)
+  rcases done with ⟨reply, received, _⟩ | discharged
+  · rw [noReceipt] at received
+    cases received
+  · obtain ⟨j, rfl⟩ := Nat.exists_eq_add_of_le later
+    obtain ⟨request, found, replacement⟩ := discharged
+    rw [livePrefix.joinStateAtTail liveTail rfl rfl rfl] at found
+    change (fleet liveCut).finalRequests 8 = some request at found
+    have exactRequest : request = StopCleanup.request := by
+      exact Option.some.inj (found.symm.trans rfl)
+    subst request
+    obtain ⟨row, atRow, closed | stopped | other⟩ := replacement
+    all_goals
+      rw [livePrefix.joinStateAtTail liveTail rfl rfl rfl] at atRow
+      let initial : Issue := { row := ⟨.todo, true, ⟨1, 0⟩⟩ }
+      let active : Issue := { initial with row := initial.row.edit .in_progress false }
+      have same : row = active := Option.some.inj (atRow.symm.trans rfl)
+      subst row
+      first
+      | cases closed
+      | obtain ⟨_, stop, _⟩ := stopped; cases stop
+      | exact other rfl
+
 #print axioms run
 #print axioms input
 #print axioms boots
@@ -251,5 +353,6 @@ theorem originalRunMeetsCorrectedTransport :
 #print axioms counterexample
 #print axioms FrozenAllReplyTransport
 #print axioms originalRunMeetsCorrectedTransport
+#print axioms stillOwedSilenceFails
 
 end Engine.V7.Contracts.Proofs.R12a2.AllReplyTransport
