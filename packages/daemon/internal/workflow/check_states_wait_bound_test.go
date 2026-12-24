@@ -13,17 +13,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// fireWaitBound applies row's bound through engine as the outbox does when it comes due: the fact
-// the row names, under the event id the daemon's executor gives it (record.TestingWaitBoundEventID),
-// so a second firing of one row applies nothing.
 func (r *statesRig) fireWaitBound(engine *Engine, row testingRow[record.TestingWaitBound]) {
 	r.t.Helper()
 	applyFactOf(r.t, r.pool, engine, "outbox", record.TestingWaitBoundEventID("LEGION-208", row.id),
 		intake.TestingWaitBound{Issue: "LEGION-208", Row: row.id, Wait: row.payload.TestingWait})
 }
 
-// fenceUnmetNotices is each phase-finished notice of the issue's tester that tells the architect
-// the states through the serial did not arrive within the bound.
 func (r *statesRig) fenceUnmetNotices() []record.Notice {
 	r.t.Helper()
 	var told []record.Notice
@@ -35,8 +30,6 @@ func (r *statesRig) fenceUnmetNotices() []record.Notice {
 	return told
 }
 
-// onlyBound fails unless the issue's outbox holds exactly one bound of a testing move's wait, and
-// answers it.
 func (r *statesRig) onlyBound() testingRow[record.TestingWaitBound] {
 	r.t.Helper()
 	bounds := r.waitBounds()
@@ -87,8 +80,6 @@ func TestAnUnmetFenceTellsTheArchitectOnceAtItsBound(t *testing.T) {
 	if again := r.fenceUnmetNotices(); len(again) != 1 {
 		t.Fatalf("after the same bound fired twice the architect was told %d times, want once", len(again))
 	}
-	// A second row of the same wait, under an event id of its own, tells nothing more either: the
-	// bound is told once per report (workflow.ToldTestingBound).
 	other := row
 	other.id = row.id + 1000
 	r.fireWaitBound(r.engine, other)

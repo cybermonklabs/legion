@@ -9,12 +9,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// phaseVerdictGoneVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const phaseVerdictGoneVersion = 20261220145250
 
-// phaseVerdictGoneRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const phaseVerdictGoneRelease = "the release whose record keeps no verdict of the tester's"
 
 // 20261220145250 keeps phases.verdict without a default, and adds phases.states_serial with no
@@ -41,11 +37,8 @@ func TestThePhaseVerdictGoneMigrationAndItsWayBack(t *testing.T) {
 	}
 	exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 		values ('ACME-1', 'ACME-1', 'ACME', 'root', 'testing', 1, 'testing', 'A', 3)`)
-	// The release before's write of a tester's row names the verdict.
 	exec(`insert into phases (issue, role, claim, handoff_commit, verdict, summary)
 		values ('ACME-1', 'tester', 'tester-claim', 'head', 'pass', 'tested')`)
-	// The release before queued its phase-finished notices naming a verdict: the tester's, and a
-	// plan role's of its step.
 	exec(`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
 		('notice', 'ACME-1', '{"kind": "phase-finished", "role": "tester", "phase": "testing", "verdict": "fail"}', 0, now(), ''),
 		('notice', 'ACME-1', '{"kind": "phase-finished", "role": "checker", "phase": "step", "verdict": "fail"}', 0, now(), '')`)
@@ -67,8 +60,6 @@ func TestThePhaseVerdictGoneMigrationAndItsWayBack(t *testing.T) {
 	if got, want := rowsAsText(t, store, `select row(role, verdict, states_serial, summary)::text from phases`), []string{"(tester,pass,,tested)"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the tester's row after the migration = %v, want %v: kept as the release before wrote it, with no serial", got, want)
 	}
-	// PutPhase names verdict on every insert. A statement that omits the non-null column must not
-	// silently gain a verdict from a schema default.
 	if _, err := store.Pool().Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, summary) values ('ACME-1', 'reviewer', 'reviewer-claim', '', '')`); err == nil {
 		t.Fatal("a phase insert without verdict succeeded; want the non-null column to be required")
 	}
@@ -82,9 +73,6 @@ func TestThePhaseVerdictGoneMigrationAndItsWayBack(t *testing.T) {
 		t.Fatal("states_serial took -1, want the column's check to refuse a serial below 0")
 	}
 	exec(`update phases set states_serial = 7 where role = 'tester'`)
-	// This release's tester's notices of a move back and of a wait carry the testing move's head,
-	// wait and checks as fields, a notice of another kind carries none of them, and a plan role's
-	// phase-finished notice carries its verdict as the release before queues it.
 	exec(`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
 		('notice', 'ACME-1', '{"kind": "phase-finished", "role": "tester", "phase": "testing", "reason": "k2 does not pass", "head": "h1", "failing": [{"check": "k2", "state": "no", "reason": "fail"}]}', 0, now(), ''),
 		('notice', 'ACME-1', '{"kind": "phase-finished", "role": "tester", "phase": "testing", "reason": "the move waits for k1", "head": "h1", "waits_for": "checks", "waiting": ["k1"]}', 0, now(), ''),
@@ -108,7 +96,6 @@ func TestThePhaseVerdictGoneMigrationAndItsWayBack(t *testing.T) {
 	}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the queued notices after the way back = %v, want %v: testing fields stripped and the plan role's verdict kept", got, want)
 	}
-	// The release before's write after the way back takes, naming the verdict.
 	exec(`update phases set verdict = 'fail' where issue = 'ACME-1' and role = 'tester'`)
 	if got, want := rowsAsText(t, store, `select count(*)::text from schema_version where version = 20261220145250`), []string{"0"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the migration's rows after the way back = %v, want %v", got, want)

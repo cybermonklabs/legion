@@ -24,8 +24,6 @@ func TestPendingEvidenceLoadsBackAndItsDecisionUpdatesItsRows(t *testing.T) {
 		{Task: "default", Attester: "default", Position: 3, Entry: 1, SourceHead: "h1", ReadHead: "h3", Report: "rec-test"},
 		{Task: "default", Attester: "default", Position: 4, Entry: 1, SourceHead: "h1", ReadHead: "h4", Verdict: workflow.VerdictRead, Report: "rec-review"},
 	}
-	// queued is each attestation_record row of the issue as its place and verdict, in the order
-	// queued.
 	queued := func() []string {
 		t.Helper()
 		var rows []string

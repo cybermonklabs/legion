@@ -272,8 +272,6 @@ func TestTheCheckStatesCursorOfAnIssueWithNoRowIsNotKept(t *testing.T) {
 	}
 }
 
-// heldSerials is what the store holds of issue's serials: through, the highest serial with every
-// serial from 1 to it held, and each serial held above it, in order.
 func heldSerials(t *testing.T, st *store.Store, issue string) (int64, []string) {
 	t.Helper()
 	var through int64

@@ -27,8 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The migrations of the release whose testing move follows Dispatch's check states, newest last:
-// a rollback runs their ways back newest first.
 var testingMoveMigrations = []int{20261220145249, 20261220145250, 20261220145251}
 
 // A tester whose report on a test record with a serial waits on the check states holds a completed
@@ -291,8 +289,6 @@ func TestTheHeldTesterTheWayBackReopenedCompletesAgainOnceItsHoldIsReleased(t *t
 	}
 }
 
-// checker is a role the issue's plan defines whose step is of the type testing: it runs as the
-// phase step, and the check states decide its report as they decide the tester's.
 const checker claim.Role = "checker"
 
 // A step of a role the issue's plan defines whose type is testing waits on the check states as the
@@ -366,8 +362,6 @@ func TestTheVerdictWayBackReopensAPlanTestingStepWhoseRetestMovesItsTask(t *test
 	}
 }
 
-// checkerAtItsStep is a rig whose plan holds the one task a, `implementer checker reviewer`, standing
-// at the checker's step 2 with the checker given entry 1, and a's own pull request open at c4.
 func checkerAtItsStep(t *testing.T) *rig {
 	t.Helper()
 	r := newRig(t, phase.Admitted)
@@ -397,17 +391,11 @@ func checkerAtItsStep(t *testing.T) *rig {
 	return r
 }
 
-// checkerPass is the checker's pass of task a at c4 that the completion route of the release before
-// applies for token, whose claim serves run serving and entry entry: that release writes no test
-// record of a step of a role the plan defines, so its fact names none and carries no check states
-// serial, and a checker's completion carries no report.
 func checkerPass(token claim.Token, serving uint64, entry int64) intake.HandoffComplete {
 	return intake.HandoffComplete{Generation: 7, Serving: serving, OwnClaim: true, Issue: issueKey, Role: checker, Claim: token,
 		Task: "a", Summary: "every check ran", Verdict: "pass", Commit: "c4", Session: "ses-checker", Entry: entry, Received: epoch}
 }
 
-// engineFact applies fact under key through the workflow engine (engine), as the daemon applies a
-// fact the engine handles, and fails the test on an error or a refusal.
 func (r *rig) engineFact(key string, fact intake.Fact) {
 	r.t.Helper()
 	result, err := intake.ApplyFact(r.t.Context(), r.facts, "test", key, fact, r.engine())
@@ -457,12 +445,6 @@ func TestATesterTheStatesDecidedAtItsGateStaysCompletedAndItsSettleMovesOn(t *te
 	}
 }
 
-// testerAtItsGate is a rig whose attesting plan holds task a, an implementer's step and then a
-// tester's, running at the tester's step and waiting there for its attestation, as a pass of the
-// check states on its tester's report leaves it, and task b, which needs a and merges, so a's last
-// step is no merge's gate. The tester's row is completed at a's head ha on the test record rec-a
-// with serial 3 and no verdict, and the implementers' rows and the reads of each task's head stand as
-// seedReads writes them. It fails the test unless the store loads a so.
 func testerAtItsGate(t *testing.T) *rig {
 	t.Helper()
 	r := seedReads(t, readComparedBeside, contractTask{id: "a", roles: []string{"implementer", "tester"}},
@@ -485,9 +467,6 @@ func testerAtItsGate(t *testing.T) *rig {
 	return r
 }
 
-// carryIntoNextGeneration carries the plan of the issue's generation 7 into generation 8 with its
-// run, as a re-admission that carries its run does (record.Store.CarryPlan), starts generation 8's
-// run attesting its tasks, as generation 7's started, and stands the issue at generation 8.
 func (r *rig) carryIntoNextGeneration() {
 	r.t.Helper()
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
@@ -503,8 +482,6 @@ func (r *rig) carryIntoNextGeneration() {
 	})
 }
 
-// wayBack runs the ways back of the testing move's migrations newest first, each as an operator
-// runs it: the block that closes its header (migrations.WayBack), sent as one transaction.
 func (r *rig) wayBack() {
 	r.t.Helper()
 	for i := len(testingMoveMigrations) - 1; i >= 0; i-- {
@@ -518,7 +495,6 @@ func (r *rig) wayBack() {
 	}
 }
 
-// ownToken is the claim token the workflow names role's own claim of the issue by.
 func ownToken(t *testing.T, role claim.Role) claim.Token {
 	t.Helper()
 	project, err := claim.ProjectToken("LEGION")
@@ -532,20 +508,12 @@ func ownToken(t *testing.T, role claim.Role) claim.Token {
 	return token
 }
 
-// testerPass is the tester's pass at c4 that the completion route of the release before applies
-// for token, whose claim serves run serving and entry entry, with the test record rec at version
-// version that Dispatch answered it: that release's fact carries no check states serial.
 func testerPass(token claim.Token, serving uint64, entry int64, rec string, version int) intake.HandoffComplete {
 	return intake.HandoffComplete{Generation: 7, Serving: serving, OwnClaim: true, Issue: issueKey, Role: claim.RoleTester, Claim: token,
 		Task: "default", Summary: "every criterion holds", Verdict: "pass", Commit: "c4", HandoffRecord: rec, HandoffVersion: version,
 		Report: `{"head":"c4"}`, Session: "ses-tester", Entry: entry, Received: epoch}
 }
 
-// releaseBeforeKeyRule is what the completion route of the release before reads, of a completion
-// of a step's worker's claim, into the key it spends, besides the run and the entry the claim serves and
-// the commit and the verdict sent (releaseBeforeKey): the issue, its tree's run (the root's
-// record.Issue.TreeRun), its generation, the grant's role and claim, the phase of the run the claim
-// runs (record.Run.Phase), that run's task and the task's pass.
 type releaseBeforeKeyRule struct {
 	issue          string
 	treeGeneration uint64
@@ -557,8 +525,6 @@ type releaseBeforeKeyRule struct {
 	pass           int
 }
 
-// releaseBeforeKeyRule reads the rule of the completions token sends as role where the issue stands
-// now.
 func (r *rig) releaseBeforeKeyRule(token claim.Token, role claim.Role) releaseBeforeKeyRule {
 	r.t.Helper()
 	rule := releaseBeforeKeyRule{issue: issueKey, role: role, claim: token}
@@ -596,16 +562,10 @@ func (r *rig) releaseBeforeKeyRule(token claim.Token, role claim.Role) releaseBe
 	return rule
 }
 
-// key is releaseBeforeKey under the rule.
 func (k releaseBeforeKeyRule) key(serving uint64, entry int64, commit, verdict string) string {
 	return releaseBeforeKey(k.issue, k.treeGeneration, k.generation, serving, k.role, k.claim, k.of, k.task, k.pass, entry, commit, verdict)
 }
 
-// releaseBeforeKey is the key the completion route of the release before gives a phase completion
-// that names no return step and no failed task, which it reads in processed_events under the source
-// api and answers HANDOFF_ALREADY_RECORDED where it finds it spent, and which its core's runner
-// spends in core_events: the statements of da72fb0f's api/handoff.go:534-539, with completionWho at
-// :735-741, as they stand there. That release ships no package a test can call, so they are copied.
 func releaseBeforeKey(issue string, treeGeneration, generation, serving uint64, grantRole claim.Role, grantClaim claim.Token,
 	of phase.Phase, task string, pass int, entry int64, commit, verdict string) string {
 	who := string(grantRole)
@@ -620,14 +580,10 @@ func releaseBeforeKey(issue string, treeGeneration, generation, serving uint64, 
 		entry, commit, verdict)
 }
 
-// servingAt is the run and the tester's entry token's stored claim serves while the issue stands
-// at generation in testing (supervise.Claim.ServingAt), as the completion route reads them.
 func (r *rig) servingAt(token claim.Token, generation uint64) (uint64, int64) {
 	return r.servingIn(token, generation, phase.Testing, claim.RoleTester)
 }
 
-// servingIn is the run and role's entry token's stored claim serves while the issue stands at
-// generation in at (supervise.Claim.ServingAt), as the completion route reads them.
 func (r *rig) servingIn(token claim.Token, generation uint64, at phase.Phase, role claim.Role) (uint64, int64) {
 	r.t.Helper()
 	var c supervise.Claim
@@ -639,9 +595,6 @@ func (r *rig) servingIn(token claim.Token, generation uint64, at phase.Phase, ro
 	return c.ServingAt(generation, at, role)
 }
 
-// spentIn names where key is spent for the issue: processed_events under the source api, which the
-// completion route reads before anything else (intake.Applied), and the workflow core's
-// core_events, which its runner reads before it steps. Either answers the completion as recorded.
 func (r *rig) spentIn(key string) []string {
 	r.t.Helper()
 	applied, err := intake.Applied(r.t.Context(), r.facts, "api", []string{key})
@@ -658,9 +611,6 @@ func (r *rig) spentIn(key string) []string {
 	return spent
 }
 
-// complete applies fact under key as the completion route applies a completion whose key it found
-// unspent (api's server.apply): intake.ApplyFact under the source api, through the workflow core's
-// completion handler on a new runner (workflowcore.Completion).
 func (r *rig) complete(key string, fact intake.HandoffComplete) intake.Result {
 	r.t.Helper()
 	result, err := intake.ApplyFact(r.t.Context(), r.facts, "api", key, fact, workflowcore.Completion(r.runner(), key))
@@ -670,15 +620,11 @@ func (r *rig) complete(key string, fact intake.HandoffComplete) intake.Result {
 	return result
 }
 
-// seedTesterClaim writes the tester's claim of the issue (seedClaim).
 func (r *rig) seedTesterClaim(token claim.Token, entry int64) {
 	r.t.Helper()
 	r.seedClaim(token, claim.RoleTester, entry)
 }
 
-// seedClaim writes role's claim of the issue, idle, at its generation, given and serving its
-// role's entry entry (supervise.Claim.GivenEntry, ServedEntry), as the supervisor leaves a claim
-// whose delivery of that entry's task was confirmed.
 func (r *rig) seedClaim(token claim.Token, role claim.Role, entry int64) {
 	r.t.Helper()
 	st, err := store.Open(r.t.Context(), r.pool.Config().ConnString())
@@ -693,9 +639,6 @@ func (r *rig) seedClaim(token claim.Token, role claim.Role, entry int64) {
 	}
 }
 
-// rollForward applies again each migration of the testing move the ways back took away, oldest
-// first, as the next upgrade's Migrate does. A migration of another change, newer or older, is left
-// as the rig applied it: no way back took it away.
 func (r *rig) rollForward() {
 	r.t.Helper()
 	all, err := migrations.All()
@@ -715,15 +658,11 @@ func (r *rig) rollForward() {
 	}
 }
 
-// engine is the workflow engine the admission pass sends with, wired to the core as the rig's
-// adapter's is.
 func (r *rig) engine() *engine.Engine {
 	return engine.New(record.NewStore(), engine.Config{Project: "LEGION", Clock: func() time.Time { return epoch }},
 		slog.New(slog.DiscardHandler), workflowtest.Core)
 }
 
-// roleRun is the issue as the record holds it, the role run of role's claim token, and the open run
-// of role's step.
 func roleRun(ctx context.Context, tx pgx.Tx, token claim.Token, role claim.Role) (record.Issue, record.RoleRun, record.Run, error) {
 	records := record.NewStore()
 	issue, err := records.Issue(ctx, tx, issueKey)
@@ -746,8 +685,6 @@ func roleRun(ctx context.Context, tx pgx.Tx, token claim.Token, role claim.Role)
 	return *issue, run, record.Run{}, nil
 }
 
-// owedEntry is the admission's rule over role (engine.OwedEntry): whether its claim, given the
-// entry it was last queued a task of, is behind the entry of role's open run.
 func (r *rig) owedEntry(token claim.Token, role claim.Role) bool {
 	r.t.Helper()
 	var owed bool
@@ -762,8 +699,6 @@ func (r *rig) owedEntry(token claim.Token, role claim.Role) bool {
 	return owed
 }
 
-// sendOwedEntry sends role the work of its open run's entry, as the admission pass sends a role
-// behind its entry, on the scope of role's step's task.
 func (r *rig) sendOwedEntry(token claim.Token, role claim.Role) {
 	r.t.Helper()
 	e := r.engine()
@@ -780,7 +715,6 @@ func (r *rig) sendOwedEntry(token claim.Token, role claim.Role) {
 	})
 }
 
-// rows is each row query answers, as text.
 func (r *rig) rows(query string, args ...any) []string {
 	r.t.Helper()
 	rows, err := r.pool.Query(r.t.Context(), query, args...)

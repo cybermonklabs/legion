@@ -387,10 +387,6 @@ func (r *stepRecordsRig) rollBackHandoffReport() {
 	r.exec(headerWayBack(r.t, handoffReportMigration))
 }
 
-// rollBackTestingMovePhases runs the ways back of 20261220145251_phase_return_to and then
-// 20261220145250_phase_verdict_gone (testingMovePhaseMigrations, newest first) after the
-// current-record reads finish: they drop phases.tested_head, return_to, failed_tasks and
-// states_serial, which this release's read of a phases row names.
 func (r *stepRecordsRig) rollBackTestingMovePhases() {
 	r.t.Helper()
 	for _, version := range testingMovePhaseMigrations {
@@ -398,8 +394,6 @@ func (r *stepRecordsRig) rollBackTestingMovePhases() {
 	}
 }
 
-// testingMovePhaseMigrations are the migrations of the testing move whose ways back drop columns
-// of phases, newest first.
 var testingMovePhaseMigrations = []int{20261220145251, 20261220145250}
 
 func (r *stepRecordsRig) rollBackPlanRoles() {

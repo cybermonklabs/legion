@@ -241,9 +241,6 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 		}
 		return action, took
 	case AnswerHandoffComplete:
-		// The row of the testing-check-states entry. The completion's answer stands among the
-		// numbered entries' identity answers, and this case, which shapeAnswer reads first, takes
-		// `notice` off a caller below that entry.
 		completed, isCompleted := body.(HandoffCompleteResponse)
 		if !isCompleted {
 			panic(fmt.Sprintf("api: the %s answer was written a %T, which its row cannot shape", id, body))

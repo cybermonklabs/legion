@@ -31,8 +31,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// unreadHead is a whole commit id no read of the fixture holds, so a completion at it needs a
-// comparison from GitHub.
 const unreadHead = "dead000000000000000000000000000000000000"
 
 func TestAmbiguousAttestationFailureRecordsNothingAndCorrectedReportApplies(t *testing.T) {

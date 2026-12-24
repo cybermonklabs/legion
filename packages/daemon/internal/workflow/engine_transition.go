@@ -294,8 +294,6 @@ func noticeFor(trigger TriggerKind, issue record.Issue, from, to phase.Phase, ha
 	return notice
 }
 
-// testingRole says whether role works a step of w's task of the plan type testing. A role the
-// issue's plan defines has one type, which each of its steps takes, so any step of role says it.
 func (w Walk) testingRole(role claim.Role) bool {
 	return slices.ContainsFunc(w.Steps, func(step record.PlanStep) bool {
 		return claim.Role(step.Role) == role && step.Type == plan.TypeTesting

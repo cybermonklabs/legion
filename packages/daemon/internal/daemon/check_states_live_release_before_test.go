@@ -26,24 +26,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// statesReleaseBefore is the commit the release whose testing move follows Dispatch's check states
-// was cut from: the release before it, whose daemon the rollback row boots on the database the
-// ways back left (serialRollback).
 const statesReleaseBefore = "e6d6f70756c332e16af9e10268b509ab3ee97457"
 
-// statesOldBoot is how long the release before's daemon gets to serve /healthz on the database the
-// ways back left: its boot reads that whole database and Dispatch before it serves.
 const statesOldBoot = 90 * time.Second
 
-// statesOldRestart is how long the release before's daemon gets, once it serves, to give the
-// reopened tester its testing task: a relaunch of the tester's process, the provisioning of its
-// workspace from the fixture repository and the stand-in's registration come first.
 const statesOldRestart = 3 * time.Minute
 
-// buildReleaseBefore archives statesReleaseBefore from this checkout into a directory of its own, a
-// second checkout of that commit, and builds its legion there. It reads the daemon API contract
-// that build speaks from that checkout (scripts/daemon-contract.sh), and builds this checkout's omp
-// stand-in and the fixture seed the old daemon's repository serves (rankStandinAndSeed).
 func (r *statesProof) buildReleaseBefore() rankDaemonBuild {
 	t := r.t
 	t.Helper()
@@ -67,26 +55,6 @@ func (r *statesProof) buildReleaseBefore() rankDaemonBuild {
 	return build
 }
 
-// startReleaseBefore runs build's legion (`legion start`) on the run's database, state directory,
-// Dispatch, broker and notice listener, under the tmux runtime on a tmux server of its own, and
-// answers its stop, which a second call makes nothing of, and its log, once its /healthz answers
-// 200. A daemon that exits first, or does not serve within statesOldBoot, fails the row at
-// old-boots.
-//
-// The old daemon runs the repository's omp stand-in (standinOMP) declaring that build's contract,
-// not real Oh My Pi: e6d6f707's boot gate refuses a pi-legion whose manifest names any daemon API
-// contract but its own (bootgate.go:577-600), and this checkout packs the plugins of this
-// release's contract. That release has no setting for its GitHub address (the workflow's GitHub
-// root is a test override, daemon_configuration.go:194), so it reaches api.github.com and
-// github.com through a loopback CONNECT proxy to a TLS stand-in, which HTTPS_PROXY and
-// SSL_CERT_FILE name in its environment (loopbackGitHub). The stand-in serves the fixture
-// repository over Git, with the branch of each issue of branched at the fixture's seed, so the
-// workspace of that issue's relaunched worker starts on it, and hands each read of a pull request
-// to the run's GitHub stand-in, which answers it as it answers this release's daemon.
-//
-// The run's own runtime made each issue's workspace directory itself and holds no jj workspace
-// there (localRuntime.workDir), which the tmux runtime refuses to read, so those directories go
-// before the old daemon starts, and it provisions each workspace it launches a worker in.
 func (r *statesProof) startReleaseBefore(build rankDaemonBuild, branched ...*statesIssue) (func(), *syncBuffer) {
 	t := r.t
 	t.Helper()
@@ -139,8 +107,6 @@ func (r *statesProof) startReleaseBefore(build rankDaemonBuild, branched ...*sta
 	defer fd.Close()
 	host, port, _ := net.SplitHostPort(listener.Addr().String())
 	base := "http://" + listener.Addr().String()
-	// Tokens the run's GitHub stand-in reads as the daemon's (workflowAppToken), and the fixture's
-	// GraphQL as the review App's where they carry ghs_review.
 	app := func(role string) string {
 		release := fmt.Sprintf(`{"installations":{"acme":{"installation_id":77,"token":"%s-ghs_%s","expires_at":%q}}}`,
 			workflowAppToken, role, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
@@ -240,15 +206,6 @@ github_apps:
 	return stop, logs
 }
 
-// restartsTester holds that the release before's daemon gives issue's tester its testing task
-// again at entry raised, the entry of the last task its claim was queued (claims.given_entry), and
-// that the session the tester's relaunched process registered takes that task: the claim holds a
-// session, and either its worker already served that entry (claims.served_entry) or its pending
-// task of testing is of that entry and the old daemon's log holds the turn that delivery started
-// (statesOldTurnStarted). A turn of the omp stand-in leaves that release's pending task with no
-// delivered_at, so the turn is read from the log. It reads the old daemon's own record, in the
-// schema the ways back left, for up to statesOldRestart, and fails the row at old-restarts with
-// what it read last and the end of the old daemon's log otherwise.
 func (r *statesProof) restartsTester(issue *statesIssue, raised int64, logs *syncBuffer) {
 	r.t.Helper()
 	token, err := claim.NewToken(r.project, issue.key, claim.RoleTester)
@@ -275,12 +232,8 @@ func (r *statesProof) restartsTester(issue *statesIssue, raised int64, logs *syn
 		issue.key, raised, session, delivery)
 }
 
-// statesOldTurnStarted is the line the release before's daemon logs when a turn of a claim's
-// worker starts on a delivery (supervise's turn start, at e6d6f707).
 const statesOldTurnStarted = "supervise: a turn started"
 
-// oldTurnStarted says whether the release before's log holds a turn of token's worker that started
-// on delivery.
 func oldTurnStarted(log string, token claim.Token, delivery string) bool {
 	if delivery == "" {
 		return false
@@ -298,7 +251,6 @@ func oldTurnStarted(log string, token claim.Token, delivery string) bool {
 	return false
 }
 
-// logTail is the last n lines of text.
 func logTail(text string, n int) string {
 	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
 	if len(lines) > n {

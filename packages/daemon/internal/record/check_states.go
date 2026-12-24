@@ -98,8 +98,6 @@ func (s *Postgres) PutCheckStateSerial(ctx context.Context, tx pgx.Tx, issue str
 	if serial < 1 {
 		return fmt.Errorf("put the check states serial %d of %s: a serial counts from 1", serial, issue)
 	}
-	// The update sets through to itself to take the row's lock. Where through already reaches
-	// serial it takes the lock without updating, and answers no row.
 	var through int64
 	err := tx.QueryRow(ctx, `insert into check_state_through (issue, through) values ($1, 0)
 		on conflict (issue) do update set through = check_state_through.through where check_state_through.through < $2
@@ -117,8 +115,6 @@ func (s *Postgres) PutCheckStateSerial(ctx context.Context, tx pgx.Tx, issue str
 		}
 		return nil
 	}
-	// The serials held above serial are distinct, so in order the nth of them is serial + n only
-	// while none is missing between: those join through, and the first that is not ends the run.
 	if _, err := tx.Exec(ctx, `with raised as (
 			update check_state_through set through = $2 + coalesce((select max(above.n) from (
 				select s.serial, row_number() over (order by s.serial) as n from check_state_serials s

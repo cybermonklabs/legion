@@ -49,8 +49,6 @@ filegroup(
     visibility = ["//packages/daemon/internal/workflow:__pkg__"],
 )
 
-# The workflow core's own sources, which TestTheSerialTableNamesEveryTesterRefusal reads for each
-# refusal code its step can give.
 # keep
 go_srcs(
     name = "core_workflow_srcs",

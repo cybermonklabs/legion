@@ -28,9 +28,6 @@ const attestationBlockIdentityStamp = 20261222161400
 
 const dismissedReviewsStamp = 20261222161500
 
-// pullRequestSentReadStamp is the stamp of 20261223191225_pull_request_sent_read, which adds
-// pull_requests.sent_read. record's pull request writes name it, so a fixture that seeds through
-// record below that stamp applies it first, out of order.
 const pullRequestSentReadStamp = 20261223191225
 
 func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {

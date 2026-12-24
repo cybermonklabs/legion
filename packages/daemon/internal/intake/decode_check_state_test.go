@@ -39,7 +39,6 @@ func readCheckStateChangedFixture(t *testing.T) checkStateChangedFixture {
 
 var checkStateEventAt = time.Date(2026, 11, 21, 6, 0, 0, 0, time.UTC)
 
-// The check artifact and the result the shared fixture's check form names.
 const (
 	checkArtifact = "0a3f6c1e-5b2d-4e8a-9c7f-1d2e3f4a5b6c"
 	checkResult   = "7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
@@ -172,8 +171,7 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 		shape   string
 		payload json.RawMessage
 		names   string
-		// later is whether the error is ErrUnknownCheckStateWord: a state a later contract added.
-		later bool
+		later   bool
 	}{
 		{"a state word outside the three", withPayloadField(t, fixture.CheckForm, "state", "pass"), `state "pass"`, true},
 		{"another issue's payload", withPayloadField(t, fixture.CheckForm, "issue", "ACME-9"), "ACME-9", false},
@@ -183,8 +181,6 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 		{"a negative serial", withPayloadField(t, fixture.CheckForm, "serial", -3), "serial -3", false},
 		{"a serial that is no integer", withPayloadField(t, fixture.CheckForm, "serial", "1"), "serial", false},
 		{"a repo and a serial of the wrong types", withPayloadField(t, withPayloadField(t, fixture.CheckForm, "repo", 3), "serial", "1"), "serial", false},
-		// The state's identity reads first: a later state word of another issue is that issue's
-		// error, never one the catch-up reads again.
 		{"a later state word of another issue", withPayloadField(t, withPayloadField(t, fixture.CheckForm, "state", "pass"), "issue", "ACME-9"), "ACME-9", false},
 	} {
 		t.Run(poison.shape, func(t *testing.T) {
@@ -219,7 +215,7 @@ func TestTheIntakeTakesNoSetAsUnreadableAndAnEmptySetAsAHeadWithNoCheck(t *testi
 	for _, tc := range []struct {
 		shape   string
 		payload json.RawMessage
-		want    *DispatchCheckState // nil: ErrUnreadableCheckState
+		want    *DispatchCheckState
 	}{
 		{"the check form with no checks", withPayloadField(t, fixture.CheckForm, "checks", nil), nil},
 		{"the check form with checks null", withPayloadField(t, fixture.CheckForm, "checks", json.RawMessage("null")), nil},

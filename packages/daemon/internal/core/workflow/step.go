@@ -198,9 +198,6 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	row.Completed, row.FailedTasks = at, slices.Clone(r.FailedTasks)
 	row.MainFailureRecorded, row.MainFailureNoRun = false, false
 	row.MainFailureEntry, row.MainFailureAttempt = 0, 0
-	// A report of a step of the type testing whose test record carries a serial holds no verdict:
-	// the check states at the tested head decide its step (decideTesting). Its evidence waits for
-	// that decision.
 	statesRecord := statesDecide(t, place, reported, r)
 	row.Serial, row.SerialKnown, row.ReturnTo, row.TestedHead = 0, false, 0, ""
 	if statesRecord {

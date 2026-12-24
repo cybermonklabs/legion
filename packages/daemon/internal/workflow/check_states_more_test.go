@@ -84,8 +84,7 @@ func TestATesterRowMissingItsHeadOrSerialMovesNothing(t *testing.T) {
 	for _, tc := range []struct {
 		name, head string
 		serial     *int64
-		// told is what the owner's one notice of the report waits for, "" for no notice.
-		told string
+		told       string
 	}{
 		{"no head", "", new(int64(2)), coreworkflow.WaitsForTestedHead},
 		{"no serial and no verdict", headOne, nil, ""},
@@ -169,13 +168,9 @@ func TestTheTestingMoveReadsTheCanonicalRepositoryKey(t *testing.T) {
 	renamed := ghrepo.MustRenames(ghrepo.MustRename("SjAwHaR/LeGiOn", "CyBeRmOnKlAbS/LeGiOn"))
 	for _, spelling := range []struct {
 		name, recorded, canonical string
-		// issue is the name the issue's record keeps its repository under, as Repo and GitHubRepo.
-		// A pull request of the issue's own repository is kept under the name GitHubRepo keeps
-		// (issueNameOf), so a pull request recorded under a rename's new name has its issue there.
-		issue string
-		// staleUnder is each key a conflicting state is held under before the canonical one, in order.
-		staleUnder []string
-		renames    ghrepo.Renames
+		issue                     string
+		staleUnder                []string
+		renames                   ghrepo.Renames
 	}{
 		{"the record's casing", "SjAwHaR/LeGiOn", statesRepo, statesRepo, []string{"SjAwHaR/LeGiOn"}, ghrepo.Renames{}},
 		{"a rename's old name", statesRepo, "cybermonklabs/legion", statesRepo, []string{statesRepo}, renamed},
@@ -200,12 +195,6 @@ func TestTheTestingMoveReadsTheCanonicalRepositoryKey(t *testing.T) {
 				if spelling.issue == statesRepo {
 					seedPR(t, r.pool, recorded)
 				} else {
-					// A pull request is the row of its repository and number (record.Store.PutPullRequest),
-					// so seedPR under the new name would add a second row beside the rig's. The rig's row
-					// is moved instead, as putPullRequest moves it (record.Store.MovePullRequest), and
-					// stays the issue's one row. The record's Repo and GitHubRepo then take the new name
-					// together, as the rename pass writes it (record.RenameIssueRepository): GitHubRepo is
-					// GitHub's spelling of Repo, and the record never holds the two on two names of a pair.
 					seedRecord(t, r.pool, func(tx pgx.Tx) error {
 						if err := record.NewStore().MovePullRequest(t.Context(), tx, statesRepo, recorded.Number, recorded.Repo); err != nil {
 							return err
@@ -276,7 +265,7 @@ func TestAStateEventWithNoSetLeavesAGapTheMoveWaitsOn(t *testing.T) {
 	const issue = "LEGION-208"
 	for _, tc := range []struct {
 		name   string
-		checks json.RawMessage // nil: the payload has no checks
+		checks json.RawMessage
 	}{
 		{"no checks", nil},
 		{"checks null", json.RawMessage("null")},
@@ -311,7 +300,6 @@ func TestAStateEventWithNoSetLeavesAGapTheMoveWaitsOn(t *testing.T) {
 	}
 }
 
-// eventWithField is event with its payload's field set to value, or taken out where value is nil.
 func eventWithField(t *testing.T, event []byte, field string, value json.RawMessage) []byte {
 	t.Helper()
 	var fields, payload map[string]json.RawMessage
@@ -363,12 +351,9 @@ func TestTheTestingMoveDecidesEachTaskOnItsOwnHead(t *testing.T) {
 		key              = "LEGION-208"
 		headA, headB     = headOne, headTwo
 		branchA, branchB = "legion/LEGION-208.a", "legion/LEGION-208.b"
-		// untested is the head of the first part's one state event, which neither task tested;
-		// movedA is the head a's pull request moves to in the second part, and closedB the head b's
-		// is closed at there.
-		untested = headThree
-		movedA   = "4444444444444444444444444444444444444444"
-		closedB  = "5555555555555555555555555555555555555555"
+		untested         = headThree
+		movedA           = "4444444444444444444444444444444444444444"
+		closedB          = "5555555555555555555555555555555555555555"
 	)
 	tested := func(t *testing.T) (*pgxpool.Pool, *Engine, func(string, intake.Fact) intake.Result) {
 		t.Helper()
@@ -391,9 +376,6 @@ func TestTheTestingMoveDecidesEachTaskOnItsOwnHead(t *testing.T) {
 		}
 		return pool, engine, applyFacts(t, pool, engine)
 	}
-	// complete is the report of task's tester's step at head, its test record naming serial and
-	// the verdict pass the route requires, and its summary naming the task, so each notice of its
-	// move reads whose it is.
 	complete := func(t *testing.T, apply func(string, intake.Fact) intake.Result, task, head string, serial int64) {
 		t.Helper()
 		agent := claim.Agent("tester")
@@ -404,15 +386,12 @@ func TestTheTestingMoveDecidesEachTaskOnItsOwnHead(t *testing.T) {
 		fact.Commit, fact.StatesSerial, fact.Summary = head, new(serial), "Tested "+task+"."
 		mustTake(t, "the report of task "+task+"'s tester", apply(task+"-tested", fact))
 	}
-	// standAt fails unless a and b stand running at the steps aAt and bAt.
 	standAt := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, aAt, bAt int) {
 		t.Helper()
 		tasks := tasksOf(t, pool, engine, key)
 		assertTask(t, tasks, "a", record.TaskRunning, stepPlace(aAt))
 		assertTask(t, tasks, "b", record.TaskRunning, stepPlace(bAt))
 	}
-	// started fails unless the starts of the outbox are want, oldest first, each read as its role
-	// and the plan task it starts, and answers them.
 	started := func(t *testing.T, pool *pgxpool.Pool, want ...string) []record.SuperviseRequest {
 		t.Helper()
 		starts := superviseRowsOf(t, pool, key, "start")
@@ -425,8 +404,6 @@ func TestTheTestingMoveDecidesEachTaskOnItsOwnHead(t *testing.T) {
 		}
 		return starts
 	}
-	// finished fails unless the phase-finished notices are want, oldest first, each read for its
-	// role, phase, summary, head, wait and failing checks, so the order of the moves is read too.
 	finished := func(t *testing.T, pool *pgxpool.Pool, want ...record.Notice) {
 		t.Helper()
 		var got []record.Notice
@@ -438,8 +415,6 @@ func TestTheTestingMoveDecidesEachTaskOnItsOwnHead(t *testing.T) {
 			t.Fatalf("the phase-finished notices are %+v, want %+v", got, want)
 		}
 	}
-	// waits, passed and back are the tester's notice of task's move: a wait at head for waitsFor
-	// and checks, a pass, and a move back from head naming failing.
 	waits := func(task, head, waitsFor string, checks ...string) record.Notice {
 		return record.Notice{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing, Summary: "Tested " + task + ".",
 			Head: head, WaitsFor: waitsFor, Waiting: checks}

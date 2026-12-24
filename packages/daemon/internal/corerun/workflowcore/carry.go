@@ -143,9 +143,6 @@ func (c Core) awaitAgent(ctx context.Context, tx pgx.Tx, subject string, f workf
 	return c.oweTask(ctx, tx, subject, f)
 }
 
-// testingWaitOf is w, the report a testing move waits on, as the outbox row that ends its wait
-// carries it (record.TestingWait), and testingWait that row's wait as the core names it: the two
-// convert the report's time between runner time and the moment, to the millisecond either way.
 func testingWaitOf(w workflow.TestingWait) record.TestingWait {
 	return record.TestingWait{Task: w.Task, Entry: w.Entry, CompletedAt: clockOf(w.Completed), Record: w.Record, Serial: w.Serial, Tested: w.Tested,
 		Repo: w.Repo, Number: int(w.Number)}
@@ -753,8 +750,6 @@ func (c Core) notice(ctx context.Context, tx pgx.Tx, subject string, n workflow.
 	return c.flow.Enqueue(ctx, tx, subject, told)
 }
 
-// testingRole says whether role works a step of l's task of the plan type testing, as the engine's
-// Walk.testingRole reads it.
 func (l line) testingRole(role claim.Role) bool {
 	return slices.ContainsFunc(l.steps, func(step record.PlanStep) bool {
 		return claim.Role(step.Role) == role && string(step.Type) == workflow.TypeTesting

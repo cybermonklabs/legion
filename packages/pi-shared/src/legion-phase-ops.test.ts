@@ -81,8 +81,6 @@ function runtime(
     completionPhases?: Readonly<Record<string, LegionPhase>>;
     retroReports?: Readonly<Record<string, boolean>>;
     daemonContract?: number | null;
-    /** The daemon's answer to a completion it takes: the golden empty object, unless a case names
-     * another. */
     completed?: Record<string, unknown>;
   } = {}
 ) {
@@ -555,10 +553,6 @@ test("handoff_complete posts the report it is given, with the head it names as t
   });
 });
 
-// A tester's completion on a test record that carries Dispatch's check states serial is taken with
-// its verdict not taken (contract entry 20261220145747 testing-check-states): the daemon's answer
-// carries the notice VERDICT_NOT_TAKEN, and the call hands it to the agent whole rather than
-// stripping a key it does not know.
 test("handoff_complete hands the agent the daemon's notice that the tester's verdict was not taken", async () => {
   const tester: ClaimCapability = {
     ...implementer,

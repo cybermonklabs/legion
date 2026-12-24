@@ -8,12 +8,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// checkStateSerialsVersion is the version of the migration this file tests, so the test can
-// migrate through everything before it whatever lands beside it.
 const checkStateSerialsVersion = 20261220145249
 
-// checkStateSerialsRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const checkStateSerialsRelease = "the release that holds the serials of the check state events it applied"
 
 // 20261220145249 creates check_state_serials, empty, beside every issue the release before
@@ -42,10 +38,8 @@ func TestTheCheckStateSerialsMigrationAndItsWayBack(t *testing.T) {
 			t.Fatalf("run %q: %v", statement, err)
 		}
 	}
-	// The release before's insert of an issue.
 	const releaseBeforesInsert = `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values `
 	exec(releaseBeforesInsert + `('ACME-1', 'ACME-1', 'ACME', 'root', 'testing', 1, 'in_progress', 'A', 3)`)
-	// The release before's boot read ACME-1's state events through sequence 9.
 	exec(`update issues set check_states_seq = 9 where key = 'ACME-1'`)
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate through the check state serials: %v", err)
@@ -88,7 +82,6 @@ func TestTheCheckStateSerialsMigrationAndItsWayBack(t *testing.T) {
 	if got, want := rowsAsText(t, store, `select kind from outbox where issue = 'ACME-1' order by id`), []string{"notice", "conflict_confirm"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the outbox after the way back holds the kinds %v, want %v: each testing_head_read and testing_wait_bound row deleted, every other row kept", got, want)
 	}
-	// The release before runs after the way back, and its boot reads both logs again.
 	exec(`update issues set check_states_seq = 5`)
 
 	applied, err := store.Migrate(ctx)

@@ -8,12 +8,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// pullRequestSentReadVersion is the version of the migration this file tests, so the test can
-// migrate through everything before it whatever lands beside it.
 const pullRequestSentReadVersion = 20261223191225
 
-// pullRequestSentReadRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const pullRequestSentReadRelease = "the release that keeps when each read of a pull request was sent"
 
 // 20261223191225 adds pull_requests.sent_read, null on each row the release before wrote, and the
@@ -35,7 +31,6 @@ func TestThePullRequestSentReadMigrationAndItsWayBack(t *testing.T) {
 	}
 	exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 		values ('ACME-1', 'ACME-1', 'ACME', 'root', 'testing', 1, 'in_progress', 'A', 3)`)
-	// The release before's insert of a pull request names each column it writes.
 	const releaseBeforesInsert = `insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at, failing, fix_attempts,
 		blocked_attempts, check_runs, generation, snapshot, head_counted, state) values `
 	exec(releaseBeforesInsert + `('ACME-1', 'acme/widgets', 1, 'legion/ACME-1', 'h1', now(), '[]', 0, 0, '[]', 1, '', '', 'open')`)
@@ -58,7 +53,6 @@ func TestThePullRequestSentReadMigrationAndItsWayBack(t *testing.T) {
 			t.Fatalf("after run %d of the way back (pull requests, the migration's row, the column) = %v, want %v", run, got, want)
 		}
 	}
-	// The release before writes on after the way back.
 	exec(releaseBeforesInsert + `('ACME-1', 'acme/widgets', 3, 'legion/ACME-1.c', 'h3', now(), '[]', 0, 0, '[]', 1, '', '', 'open')`)
 
 	applyVersion(t, store, pullRequestSentReadVersion)

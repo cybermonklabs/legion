@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// seedCheckerStepOf writes the plan before the issue is seeded at step: task a of
-// `implementer checker`, whose plan defines checker of the type kind.
 func seedCheckerStepOf(t *testing.T, h *harness, key string, kind plan.Type) {
 	t.Helper()
 	err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -46,7 +44,6 @@ func seedCheckerStepOf(t *testing.T, h *harness, key string, kind plan.Type) {
 	}
 }
 
-// planTestRecord is the body of the test record the daemon writes for a plan role's completion.
 type planTestRecord struct {
 	Head    string `json:"head"`
 	Verdict string `json:"verdict"`
@@ -120,9 +117,6 @@ func TestAPlanTestingStepWritesItsTestRecord(t *testing.T) {
 	}
 }
 
-// checkerAtItsStep seeds key at the checker's step of task a of `implementer checker`, whose plan
-// defines checker of the type testing (seedCheckerStepOf), with the pull request open at the head
-// and the checker's live claim working entry 1 there, and answers that claim.
 func checkerAtItsStep(t *testing.T, h *harness, key string) liveClaim {
 	t.Helper()
 	seedCheckerStepOf(t, h, key, plan.TypeTesting)
@@ -134,10 +128,6 @@ func checkerAtItsStep(t *testing.T, h *harness, key string) liveClaim {
 	return checker
 }
 
-// checkerAfterTheCritic seeds key at the critic's step of task a of `implementer critic checker`,
-// whose plan defines critic of the type review and checker of the type testing, both of which run
-// as the phase step, with the pull request open at the head. The critic's pass moves the task on to
-// the checker's step 3, whose start the checker's live claim takes, and it answers that claim.
 func checkerAfterTheCritic(t *testing.T, h *harness, key string) liveClaim {
 	t.Helper()
 	err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -175,8 +165,6 @@ func checkerAfterTheCritic(t *testing.T, h *harness, key string) liveClaim {
 	return checker
 }
 
-// taskAStanding is the place of task a of key's plan at generation 1 and its pass, as the store
-// holds them now.
 func taskAStanding(t *testing.T, h *harness, key string) (record.TaskPlace, int) {
 	t.Helper()
 	var place record.TaskPlace

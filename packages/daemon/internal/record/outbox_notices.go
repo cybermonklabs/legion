@@ -114,11 +114,9 @@ type NoticeGiveUp struct {
 // tester's phase-finished notice of a move back carries each (Notice.Failing), and the
 // implementer's task and that notice's reason name each as String writes it.
 type FailingCheck struct {
-	Check  string `json:"check"`
-	State  string `json:"state"`
-	Reason string `json:"reason,omitempty"`
-	// MovedTo is the pull request's new head when the check would have waited for CI at the
-	// tested head, but Dispatch's CI reconcile pass no longer reads that head.
+	Check   string `json:"check"`
+	State   string `json:"state"`
+	Reason  string `json:"reason,omitempty"`
 	MovedTo string `json:"moved_to,omitempty"`
 }
 

@@ -47,21 +47,14 @@ func no(check, reason string) CheckState {
 	return CheckState{Check: check, State: "no", Reason: reason}
 }
 
-// ciNotEnded is check's state with no result, run by the CI job of case unit, which has not ended
-// at the head.
 func ciNotEnded(check string) CheckState {
 	return CheckState{Check: check, State: "unknown", Reason: reasonNoResult, CICase: "unit"}
 }
 
-// statesHeld is what the record holds of task's check states at head in o/r: whether it holds every
-// state event through the report's serial (fence), and the head's set, checks (nil for none held),
-// with states, sorted by check.
 func statesHeld(task, head string, fence bool, checks []string, states ...CheckState) TestedStates {
 	return TestedStates{Task: task, Repo: "o/r", Head: head, FenceReached: fence, SetKnown: checks != nil, Checks: checks, States: states}
 }
 
-// statesTesting is atTesting with task a's own pull request, o/r#7, open at h2, and tested the check
-// states the record holds.
 func statesTesting(tested ...TestedStates) State {
 	return with(atTesting(), func(s *State) {
 		s.PullRequest.Repo, s.PullRequest.Number, s.PullRequest.Task = "o/r", 7, "a"
@@ -70,7 +63,6 @@ func statesTesting(tested ...TestedStates) State {
 	})
 }
 
-// statesReport is the tester's pass at h2 whose test record carries serial, changed by change.
 func statesReport(serial int64, change func(*Report)) Report {
 	r := testerReport(func(r *Report) { r.Key, r.Serial, r.SerialKnown = "tester-states", serial, true })
 	if change != nil {
@@ -79,16 +71,12 @@ func statesReport(serial int64, change func(*Report)) Report {
 	return r
 }
 
-// statesRow is the tester's row at place 3 of task a once r, a report on a serial record, is taken
-// at at: no verdict, and r's serial, return and the head the states are read at.
 func statesRow(r Report, at core.Time, head string) Row {
 	return Row{Task: "a", Place: 3, Role: Tester, Claim: r.Claim, Commit: r.Commit, Summary: r.Summary, Record: r.Record, Version: r.Version,
 		Report: r.Body, Session: r.Session, Completed: at, FailedTasks: r.FailedTasks, Serial: r.Serial, SerialKnown: true, ReturnTo: r.ReturnTo,
 		TestedHead: head}
 }
 
-// waitingOn is start once r, taken at 200 at head, emitted effects up to last and left its task
-// waiting in testing.
 func waitingOn(start State, r Report, head string, last core.EffectID) State {
 	return with(start, func(s *State) {
 		s.Applied = append(s.Applied, Applied{Key: r.Key, Report: r.Body})
@@ -98,13 +86,10 @@ func waitingOn(start State, r Report, head string, last core.EffectID) State {
 	})
 }
 
-// lastAt is s with its last effect id last.
 func lastAt(s State, last core.EffectID) State {
 	return with(s, func(s *State) { s.LastEffect = last })
 }
 
-// boundTold is s once a wait's bound told the owner of task a's report, taken at 200 on the
-// tester's entry 1, with its last effect id last: the mark that keeps the bound from telling again.
 func boundTold(s State, last core.EffectID) State {
 	return with(s, func(s *State) {
 		s.Told = putTold(s.Told, Told{Kind: ToldTestingBound, Key: "LEG-7:3:a:200"})
@@ -112,14 +97,10 @@ func boundTold(s State, last core.EffectID) State {
 	})
 }
 
-// waitOf names the report of task a's tester run of entry 1, taken at 200 on rec-test with serial,
-// at h2, of o/r#7.
 func waitOf(serial int64) TestingWait {
 	return TestingWait{Task: "a", Entry: 1, Completed: 200, Record: "rec-test", Serial: serial, Tested: "h2", Repo: "o/r", Number: 7}
 }
 
-// laterRun is s with a later run of task a's tester step started (entry 2), as the agent's next
-// hand-off at the step starts one: the row of the report that waits stands as it was.
 func laterRun(s State) State {
 	return with(s, func(s *State) {
 		s.Runs = slices.Clone(s.Runs)
@@ -139,19 +120,15 @@ func waitBound(id core.EffectID, w TestingWait) Effect {
 	return Effect{ID: id, Kind: EffectWaitBound, Wait: w}
 }
 
-// waitTold is the tester's phase-finished notice of task a's wait at head: what it waits for, the
-// checks it waits on, and why.
 func waitTold(id core.EffectID, summary, head, waitsFor, why string, waiting ...string) Effect {
 	return Effect{ID: id, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticePhaseFinished, Task: "a", Place: 3, Role: Tester,
 		Phase: Testing, Summary: summary, Why: why, Head: head, WaitsFor: waitsFor, Waiting: waiting}}
 }
 
-// statesHandoff is the tester's report as a move carries it from a row that holds no verdict.
 func statesHandoff(summary, body string) Handoff {
 	return testHandoff("", summary, body)
 }
 
-// movedOn is start once a states pass at at moved task a on to its reviewer, from effect id.
 func movedOn(start State, at core.Time, id core.EffectID) State {
 	return with(start, func(s *State) {
 		s.MovedAt = at
@@ -162,9 +139,6 @@ func movedOn(start State, at core.Time, id core.EffectID) State {
 	})
 }
 
-// statesPassed is what a states pass of task a emits from effect id: the reviewer's task owed with
-// the tester's report and no verdict, its open, the tester's phase-finished notice with no verdict,
-// and the tester's run ended passed.
 func statesPassed(id core.EffectID, carried Handoff) []Effect {
 	owe := numbered(oweReviewer(), id)
 	owe.Owe.Report = carried
@@ -172,8 +146,6 @@ func statesPassed(id core.EffectID, carried Handoff) []Effect {
 		testerEnd(id+3, 1, ResultPassed, 0)}
 }
 
-// returnedTo is start once a states fail at at returned task a to place, the planner's (1) or the
-// implementer's (2), from effect id.
 func returnedTo(start State, at core.Time, place int64, id core.EffectID) State {
 	role, claim := Implementer, cImplementer
 	if place == 1 {
@@ -191,9 +163,6 @@ func returnedTo(start State, at core.Time, place int64, id core.EffectID) State 
 	})
 }
 
-// statesReturned is what a states fail of task a emits from effect id, returning it to place: its
-// step's task owed moved back with the tester's report and the move's words, its open, the
-// tester's phase-finished notice naming each failing check, and the tester's run ended failed.
 func statesReturned(id core.EffectID, place int64, carried Handoff, why string, failing ...FailingCheck) []Effect {
 	role, claim, phase := Implementer, cImplementer, Implementing
 	if place == 1 {
@@ -209,8 +178,6 @@ func statesReturned(id core.EffectID, place int64, carried Handoff, why string, 
 	}
 }
 
-// atHead is s with task a's own pull request, and the issue's, open at head, with a read of it
-// sent at sentAt (0 for no read sent at that head).
 func atHead(s State, head string, sentAt core.Time) State {
 	return with(s, func(s *State) {
 		s.PullRequest.Head = head
@@ -218,9 +185,6 @@ func atHead(s State, head string, sentAt core.Time) State {
 	})
 }
 
-// twoWaiting is task a waiting on serial 3 at h2 beside task b, one testing step on the tester's
-// second claim, waiting on serial 4 at h5, its own pull request o/r#8; the record holds every
-// check yes at both heads.
 func twoWaiting() State {
 	start := statesTesting(statesHeld("a", "h2", true, []string{"unit"}, yes("unit")), statesHeld("b", "h5", true, []string{"unit"}, yes("unit")))
 	return with(waitingOn(start, statesReport(3, nil), "h2", 2), func(s *State) {
@@ -232,8 +196,6 @@ func twoWaiting() State {
 	})
 }
 
-// bothMoved is twoWaiting once a testing event at 300 moved task a on to its reviewer and finished
-// task b, and what it emitted.
 func bothMoved() (State, []Effect) {
 	state := with(movedOn(twoWaiting(), 300, 3), func(s *State) {
 		s.Tasks[1].State = TaskDone
@@ -245,7 +207,6 @@ func bothMoved() (State, []Effect) {
 	return state, effects
 }
 
-// statesC is attesting's report of task c whose test record carries serial 2, changed by change.
 func statesC(change func(*Report)) Report {
 	return cReport(func(r *Report) {
 		r.Serial, r.SerialKnown = 2, true
@@ -255,9 +216,6 @@ func statesC(change func(*Report)) Report {
 	})
 }
 
-// cWaiting is attesting with tested held, once r, a report of task c on a serial record, was taken
-// at 200 and its effects reached last: no verdict on c's row, its evidence pending, and the heads
-// its read proved joined.
 func cWaiting(r Report, last core.EffectID, tested ...TestedStates) State {
 	return with(attesting(), func(s *State) {
 		s.Tested = tested
@@ -272,13 +230,10 @@ func cWaiting(r Report, last core.EffectID, tested ...TestedStates) State {
 	})
 }
 
-// cHandoff is task c's report as a move carries it from a row that holds no verdict.
 func cHandoff(summary, body string) Handoff {
 	return Handoff{Word: "test", Version: 1, Role: Tester, Session: "s-tester", Head: "c1", Summary: summary, Body: body, Record: "rec-c"}
 }
 
-// inputReturned is input's implementation step owed again from effect id on entry, moved back with
-// c's report, for c's failure of it at head, which the check states decided in checks.
 func inputReturned(id core.EffectID, input, claim, head string, entry int64, carried Handoff, checks string) []Effect {
 	return []Effect{
 		{ID: id, Kind: EffectOweTask, Owe: Owe{Claim: claim, Role: Implementer, Task: input, Place: 1, Phase: Implementing, Entry: entry, MovedBack: true,
@@ -291,15 +246,12 @@ func cEnd(id core.EffectID, result string) Effect {
 	return stepEnd(id, StepRecord{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 1, Result: result, Record: "rec-c", Commit: "c1"})
 }
 
-// testingSequences is every case of the testing move, by subject.
 func testingSequences() []sequence {
 	return slices.Concat(testingFenceSequences(), testingWaitSequences(), testingVerdictSequences(), testingHeadSequences(),
 		testingEachTaskSequences(), testingBoundSequences(), testingStandingSequences(), testingAttesterSequences(),
 		testingBoundRaceSequences(), testingOnMainSequences())
 }
 
-// The states, reports and words the cases of more than one subject share. Parallel cases can share
-// them: with changes a clone, and Step changes no state it is given.
 var (
 	fenceUnmet       = statesHeld("a", "h2", false, nil)
 	noSet            = statesHeld("a", "h2", true, nil)
@@ -327,18 +279,12 @@ const (
 	movedWords = "these checks do not pass at h2: ci: unknown (no_result; the pull request moved to h3)"
 )
 
-// stateEvent is the testing event at at of a check state Dispatch published.
 func stateEvent(at core.Time) Event { return NewTesting(at, CauseState, TestingWait{}) }
 
-// boundEvent is the testing event at at of w's bound.
 func boundEvent(at core.Time, w TestingWait) Event { return NewTesting(at, CauseWaitBound, w) }
 
-// bringing is the change of the record to holding tested before an event: the states a state
-// event brings.
 func bringing(tested ...TestedStates) func(*State) { return func(s *State) { s.Tested = tested } }
 
-// testingFenceSequences is the testing move's cases of the fence: a report waits until the record
-// holds every state event of the issue through its serial.
 func testingFenceSequences() []sequence {
 	fenceWords := func(serial int64) string {
 		return fmt.Sprintf("the move waits for Dispatch's check states through serial %d at h2", serial)
@@ -370,8 +316,6 @@ func testingFenceSequences() []sequence {
 	}
 }
 
-// testingWaitSequences is the testing move's cases of a wait on the states held at the tested head:
-// for its set of checks, for a check with no state, and for a CI check whose job has not ended.
 func testingWaitSequences() []sequence {
 	ciTwoWaits := statesHeld("a", "h2", true, []string{"ci", "ci-2", "unit"}, ciNotEnded("ci"),
 		CheckState{Check: "ci-2", State: "unknown", Reason: reasonReadFailed, CICase: "unit"}, yes("unit"))
@@ -423,9 +367,6 @@ func testingWaitSequences() []sequence {
 	}
 }
 
-// testingVerdictSequences is the testing move's cases of a decision on conclusive states: every
-// judged check yes moves the task on, and a check that does not pass sends the work back, naming the
-// check, to the step the report named where the walk takes it, else by the walk's default.
 func testingVerdictSequences() []sequence {
 	passNamed := statesReport(3, func(r *Report) { r.ReturnTo = 1 })
 	leavesCI := func(on bool) State {
@@ -499,9 +440,6 @@ func testingVerdictSequences() []sequence {
 	}
 }
 
-// testingHeadSequences is the testing move's cases of the head the states are read at, the commit
-// the report named, else the head of the task's own pull request when the report was taken, and of a
-// pull request that stands at another head.
 func testingHeadSequences() []sequence {
 	const (
 		headUnread = "the move could not read the pull request after the tester's report, so it holds the task: the tester tested h2, " +
@@ -611,8 +549,6 @@ func testingHeadSequences() []sequence {
 	}
 }
 
-// testingEachTaskSequences is the testing move's cases of one testing event that decides each
-// waiting task.
 func testingEachTaskSequences() []sequence {
 	return []sequence{
 		{
@@ -636,8 +572,6 @@ func testingEachTaskSequences() []sequence {
 	}
 }
 
-// testingBoundSequences is the testing move's cases of a wait's bound: the report it acts on, what it
-// tells, and the decision it makes on the states held then.
 func testingBoundSequences() []sequence {
 	fenceWaits := waitingOn(statesTesting(fenceUnmet), r3, "h2", 2)
 	return []sequence{
@@ -692,9 +626,6 @@ func testingBoundSequences() []sequence {
 	}
 }
 
-// testingStandingSequences is the testing move's cases of the report that stands (StandingTester): one
-// whose task waits on its join, its agent or a verifying, and one whose task a decision already moved
-// on, sent back or held at the merge's gate.
 func testingStandingSequences() []sequence {
 	joinWaits := with(waitingOn(statesTesting(allYes), r3, "h2", 2), func(s *State) { s.Tasks[0].Wait = WaitJoin })
 	agentWaits := with(waitingOn(statesTesting(allYes), r3, "h2", 2), func(s *State) { s.Tasks[0].Wait = WaitAgent })
@@ -777,8 +708,6 @@ func testingStandingSequences() []sequence {
 	}
 }
 
-// testingAttesterSequences is the testing move's cases of an attester's report, whose evidence of its
-// inputs waits for the decision on the states.
 func testingAttesterSequences() []sequence {
 	cFenceStart := with(attesting(), func(s *State) { s.Tested = []TestedStates{statesHeld("c", "c1", false, nil)} })
 	cPass := statesC(nil)
@@ -865,22 +794,15 @@ func testingAttesterSequences() []sequence {
 	}
 }
 
-// testingOnMainSequences is the testing move's cases of a fail of work already on main, which stands
-// as main's fail verdict does: a defect for each merged task the fail names, the step ended failed
-// and the task gone on; beside them, the same fail of work that is not on main goes back.
 func testingOnMainSequences() []sequence {
 	onMain := with(statesTesting(unitFails), func(s *State) {
 		s.PullRequest.State, s.Tasks[0].PullState = PullRequestMerged, PullRequestMerged
 	})
-	// defectOf is the defect, at effect id, of failed by the step at place of task by role, at head,
-	// on that step's report record and summary.
 	defectOf := func(id core.EffectID, task string, place int64, failed, head, record, summary string) Effect {
 		return Effect{ID: id, Kind: EffectRecordDefect, Defect: Defect{Task: failed, Role: Tester, Head: head,
 			Why: fmt.Sprintf("Step %d (tester) of task %s of LEG-7 failed task %s, whose work is already on main, so no return can take it back. "+
 				"Its report (record %s): %s", place, task, failed, record, summary)}}
 	}
-	// wentOn is start once a states fail at 200 of task a's own work on main, on r at head, recorded
-	// its defect at effect 1 and moved a on to its reviewer: the tester's row keeps that failure.
 	wentOn := func(start State, r Report, head string) State {
 		return with(movedOn(waitingOn(start, r, head, 0), 200, 2), func(s *State) {
 			for i := range s.Rows {
@@ -890,9 +812,6 @@ func testingOnMainSequences() []sequence {
 			}
 		})
 	}
-	// wentOnEffects is what that move emits from effect id after its defect: the reviewer's task owed
-	// with the tester's report, its open, the tester's phase-finished notice naming each failing
-	// check, and the tester's run ended failed, returning nowhere.
 	wentOnEffects := func(id core.EffectID, carried Handoff, failing ...FailingCheck) []Effect {
 		owe := numbered(oweReviewer(), id)
 		owe.Owe.Report = carried
@@ -920,9 +839,6 @@ func testingOnMainSequences() []sequence {
 	byVerdict := testerReport(failing)
 	byStates := statesReport(3, failing)
 	verdictState, verdictEffects := Step(onMain, NewReport(200, byVerdict))
-	// sameAsVerdict is the outcome of byStates built from byVerdict's, as main decides that fail: the
-	// same defect, tasks, runs and owed task; the tester's row holds the serial, the tested head and
-	// no verdict, and the move carries no verdict and names the failing checks.
 	sameAsVerdict, sameEffects := with(verdictState, func(s *State) {
 		for i := range s.Rows {
 			if s.Rows[i].Task == "a" && s.Rows[i].Place == 3 && s.Rows[i].Role == Tester {
@@ -955,9 +871,6 @@ func testingOnMainSequences() []sequence {
 		cFail(r)
 		r.Commit, r.FailedTasks, r.Read.Inputs = "", []string{"a", "b", "d"}, threeInputsRead
 	})
-	// threeWaiting is threeInputs once c's fail of a, b and d, on a serial record and naming no
-	// commit, was taken at 200 and waits on the states at c1, its evidence pending: the record holds
-	// such a report as the route wrote it, which no completion through this step's fence can name.
 	threeWaiting := with(threeInputs, func(s *State) {
 		s.Applied = []Applied{{Key: threeFail.Key, Report: threeFail.Body}}
 		row := cRow(threeFail, 200)

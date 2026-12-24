@@ -613,9 +613,7 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		DirectReview: &DirectReview{Order: ReviewOrder{ID: 4411, SubmittedAt: updatedAt.Add(-2 * time.Hour)}, Head: "b1c2d3",
 			Decision: &ReviewDecision{State: "approved", Body: "ship it", Head: "b1c2d3", Person: true, ReviewID: 4411}},
 		StateReadAt: updatedAt.Add(3 * time.Minute),
-		// The read sent latest of the head, a jsonb column of its own, read back with its head and
-		// its moment as written.
-		SentRead: &SentRead{Head: "a0b1c2", At: updatedAt.Add(2*time.Minute + 30*time.Second)},
+		SentRead:    &SentRead{Head: "a0b1c2", At: updatedAt.Add(2*time.Minute + 30*time.Second)},
 		SettledHeads: []Settlement{
 			{Head: "a0b1c2", CheckRuns: []AttemptRun{{Name: "unit", ID: 90, Head: "a0b1c2", Conclusion: RunFailed}}, Failing: []string{"unit"},
 				Generation: 3, Snapshot: "snapshot-3",
@@ -1136,8 +1134,6 @@ func samePullRequest(got, want PullRequest) bool {
 		reflect.DeepEqual(got.SettledHeads, want.SettledHeads)
 }
 
-// sameSentRead says whether got and want are both nil or name the same head sent at the same
-// moment.
 func sameSentRead(got, want *SentRead) bool {
 	if got == nil || want == nil {
 		return got == want
@@ -3047,9 +3043,6 @@ func TestResidentRolesMigrationDropsOnlyTheQueuedPhaseEndSuspends(t *testing.T) 
 	})
 }
 
-// phaseVerdictGoneVersion is the migration that takes the tester's verdict out of the daemon's
-// record: it adds phases.states_serial and strips the key verdict from each queued notice of the
-// tester's.
 const phaseVerdictGoneVersion = 20261220145250
 
 // The outbox holds the phase-finished notices the release before queued, as its writer made them:
@@ -3074,7 +3067,6 @@ func TestPhaseVerdictGoneMigrationStripsTheVerdictFromStoredNotices(t *testing.T
 				if _, err := tx.Exec(ctx, migration.SQL); err != nil {
 					return err
 				}
-				// A version past int4 needs the column store.apply widens before its first such row.
 				if migration.Version > math.MaxInt32 && !widened {
 					if _, err := tx.Exec(ctx, "alter table schema_version alter column version type bigint"); err != nil {
 						return err
@@ -3086,9 +3078,6 @@ func TestPhaseVerdictGoneMigrationStripsTheVerdictFromStoredNotices(t *testing.T
 			}())
 		})
 	}
-	// The payloads main's writer queues for these notices (workflow's noticeFor, then NewOutboxRow,
-	// at e6d6f707), captured from a run of that writer at that commit (build Job daemon-go-znzrn)
-	// and kept here byte for byte.
 	queued := map[string]string{
 		"the tester's with a verdict": `{"kind":"phase-finished","role":"tester","phase":"testing","summary":"Every check passes.","verdict":"pass"}`,
 		"the tester's with none":      `{"kind":"phase-finished","role":"tester","phase":"testing","summary":"Every check passes."}`,
@@ -3149,11 +3138,6 @@ func TestPhaseVerdictGoneMigrationStripsTheVerdictFromStoredNotices(t *testing.T
 	})
 }
 
-// The release before this one is the daemon build that took the tester's verdict on its phase
-// completion, before Dispatch's check states decided the testing move. Its statements over a phase
-// row are copied below as that release's own text, from its record.Postgres: Phases with
-// scanPhase (releaseBeforeReadsPhases), PutPhase of a phase worker's row and clearGeneration's
-// statement over phases, with the clear of one issue's where clause. Each names phases.verdict.
 const (
 	releaseBeforePhases = `select issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, handoff_report, handoff_session, backward_moves, verdict, summary, decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, reviewed_head, step_task, step_place, reviewed_heads from phases
 		where issue = $1 order by role, step_task, step_place`
@@ -3172,8 +3156,6 @@ const (
 		"entry_task = '', entry_awaiting = null, entry_given_task = '', entry_given_entry = 0, entry_given_generation = 0, step_task = '', step_place = 0 where issue = $1"
 )
 
-// releaseBeforePhase is a phase row as the release before's scanPhase reads it: its PhaseRow's
-// fields, each of the type it scans the column into.
 type releaseBeforePhase struct {
 	Issue, Role, Claim, HandoffCommit string
 	Pass                              int
@@ -3193,7 +3175,6 @@ type releaseBeforePhase struct {
 	Reviews                           []byte
 }
 
-// releaseBeforeReadsPhases is the release before's Phases over issue, with its scanPhase's scan.
 func releaseBeforeReadsPhases(ctx context.Context, tx pgx.Tx, issue string) ([]releaseBeforePhase, error) {
 	rows, err := tx.Query(ctx, releaseBeforePhases, issue)
 	if err != nil {

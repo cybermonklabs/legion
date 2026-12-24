@@ -101,8 +101,6 @@ func (st *stepping) awaitChildren(ti int, t Task, movedBack bool, carried Handof
 		Why: awaitingChildrenWords(s.Issue, t, cause, s.OpenChildren)}})
 }
 
-// testingRole says whether role works a step of t's line of the plan type testing, the tester's
-// among them where the line names its type.
 func testingRole(t Task, role string) bool {
 	return role != "" && slices.ContainsFunc(t.Line, func(step LineStep) bool { return step.Role == role && step.Type == TypeTesting })
 }

@@ -2,15 +2,10 @@ package workflow
 
 import "github.com/sjawhar/legion/daemon/internal/core"
 
-// testingBoundRaceSequences is the testing move's cases of an event that brings what a wait waits for
-// before or after its bound told the wait, and of a second bound of the same wait.
 func testingBoundRaceSequences() []sequence {
 	lintFails := statesHeld("a", "h2", true, []string{"lint", "unit"}, no("lint", "failed"), yes("unit"))
 	lintFailed := FailingCheck{Check: "lint", State: "no", Reason: "failed"}
 	const lintFailedWords = "these checks do not pass at h2: lint: no (failed)"
-	// readAt is the change a read of task a's own pull request brings, sent at at, after the report,
-	// and answered at the head the record holds, with the record then holding tested where any is
-	// given: a read brings no state, so it decides on the states the record holds when it comes.
 	readAt := func(at core.Time, tested ...TestedStates) func(*State) {
 		return func(s *State) {
 			s.Tasks[0].PullSentAt = at
@@ -19,10 +14,6 @@ func testingBoundRaceSequences() []sequence {
 			}
 		}
 	}
-	// pushed is the change before a head move: a push of task a's own pull request to h4, at which
-	// the record holds no read sent, with the record then holding tested. The push alone decides
-	// nothing, since no read proves the pull request left h2: the head move decides on the states
-	// the record holds when it comes.
 	pushed := func(tested ...TestedStates) func(*State) {
 		return func(s *State) {
 			s.PullRequest.Head = "h4"
@@ -30,8 +21,6 @@ func testingBoundRaceSequences() []sequence {
 			s.Tested = tested
 		}
 	}
-	// ciEndedAs is what the record holds at h2 once ci's CI job ended there, ci reading state for
-	// reason.
 	ciEndedAs := func(state, reason string) TestedStates {
 		return statesHeld("a", "h2", true, []string{"ci", "unit"}, CheckState{Check: "ci", State: state, Reason: reason, CICase: "unit", Ended: true},
 			yes("unit"))

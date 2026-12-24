@@ -12,23 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The case group dispatch-tells (scripts/e2e/docs/check-states/dispatch-tells.md): Dispatch stores
-// a check's state and tells the daemon by its check.state_changed event, and while a test record
-// carries no check states serial the tester's verdict still moves the issue. One issue, whose tester
-// runs in a pane of its own, in this order:
-//
-//   - held: the issue's pull request opens at Dispatch, which stores k1 and k2 at its head H1 as no
-//     for no_result (head-set). The tester records a fail of k1 at H1 with the real `dispatch
-//     result`. Dispatch stores k1 at H1 no for fail (states-stored); within 10 seconds of the start
-//     of that write the daemon's log holds `workflow: a check state is held` for the issue, k1, H1,
-//     no and fail (held, held-within); the daemon's store holds that state (daemon-holds); and the
-//     broker carried Dispatch's event of it (state-event).
-//   - verdict-decides: the tester's real `legion` tool completes testing with the verdict pass, which
-//     the daemon takes (completion). The daemon wrote the test record from the report, and Dispatch
-//     stores no serial with it (no-serial), so the issue goes to reviewing within 10 seconds of the
-//     completion (reviewing, reviewing-within) while k1 is still stored no for fail (still-fail).
-
-// statesTellsGroup is the group's name, which CHECK_STATES_E2E_CASES names it by.
 const statesTellsGroup = "dispatch-tells"
 
 func init() {
@@ -37,8 +20,6 @@ func init() {
 		Panes:  (*statesProof).tellsPaneTargets, Run: (*statesProof).dispatchTells})
 }
 
-// tellsPaneTargets is the group's one pane: its issue's tester, testing the pull request the daemon
-// holds at H1, whose testing turn makes the completion with the verdict pass once the group lets it.
 func (r *statesProof) tellsPaneTargets() []statesPaneTarget {
 	issue := r.issues[statesTellsGroup][0]
 	pull := issue.pullAt(issue.head("opened"), time.Now())
@@ -46,8 +27,6 @@ func (r *statesProof) tellsPaneTargets() []statesPaneTarget {
 	return []statesPaneTarget{{issue: issue, pull: pull, calls: []map[string]any{statesCompletion(issue, pull.head, "pass")}}}
 }
 
-// dispatchTells makes the group: each row in order, each after the one before whatever it did, and
-// the group's own line.
 func (r *statesProof) dispatchTells() {
 	started := time.Now()
 	fmt.Printf("== %s\n", statesTellsGroup)
@@ -63,8 +42,6 @@ func (r *statesProof) dispatchTells() {
 	fmt.Printf("ok %s (%ds)\n", statesTellsGroup, int(time.Since(started).Seconds()))
 }
 
-// tellsHeld is the row held (the group's comment). The held line is read before the broker's event,
-// so a Dispatch that tells the daemon nothing fails the row at the daemon's read.
 func (r *statesProof) tellsHeld(issue *statesIssue, pane *statesPane) {
 	head := pane.target.pull.head
 	r.open(issue, head, time.Now())
@@ -115,7 +92,6 @@ func (r *statesProof) tellsHeld(issue *statesIssue, pane *statesPane) {
 	r.note("read back: the daemon's store holds k1 at %.12s no for fail, and the broker carried Dispatch's event of it: %s", head, eventLines(events))
 }
 
-// tellsVerdictDecides is the row verdict-decides (the group's comment).
 func (r *statesProof) tellsVerdictDecides(issue *statesIssue, pane *statesPane) {
 	head := pane.target.pull.head
 	result, moment := r.releaseCall(pane.calls[0])
@@ -142,8 +118,6 @@ func (r *statesProof) tellsVerdictDecides(issue *statesIssue, pane *statesPane) 
 	r.note("read back: k1 at %.12s is still stored no for fail: the tester's verdict moved %s", head, issue.key)
 }
 
-// heldAfter is each line the daemon's engine logged at or after from of check at head of issue
-// held in state for reason.
 func (r *statesProof) heldAfter(issue *statesIssue, check, head, state, reason string, from time.Time) []loggedRecord {
 	var out []loggedRecord
 	for _, line := range r.engineHeld(issue.key, check, head, state) {

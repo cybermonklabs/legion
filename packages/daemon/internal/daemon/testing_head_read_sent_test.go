@@ -97,8 +97,6 @@ func TestAReadInTheReportsMillisecondIsJudgedAlikeByTheCoreAndTheTestingHeadRead
 			reported.Format(time.RFC3339Nano), tester.CompletedAt.Format(time.RFC3339Nano), inReportsMillisecond.Format(time.RFC3339Nano))
 	}
 
-	// A read of the pull request in the report's millisecond: the row's own read run at that
-	// moment under another row's id, so the row the report queued stays queued for its own turn.
 	rig.runner.now = func() time.Time { return inReportsMillisecond }
 	early := queued[0]
 	early.ID = 0

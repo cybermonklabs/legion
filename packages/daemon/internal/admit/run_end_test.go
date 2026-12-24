@@ -465,8 +465,6 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		intake.BasisChangesRead{}, intake.ReparentRead{}, intake.TaskJoined{}, intake.CloseChecksRead{}, intake.MergeSnapshotRead{}, intake.DispatchResultChanged{},
 		intake.MergeUnread{},
 		intake.ForwardMergeComputed{},
-		// The end of a testing move's read or the bound of its wait, which names no issue here, so
-		// it moves nothing.
 		intake.TestingHeadUnread{}, intake.TestingWaitBound{},
 		intake.DefectReport{}, intake.DefectWithdrawal{},
 		intake.P0BoundChanged{Change: store.P0BoundChange{Mode: store.P0BoundUnbounded, By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "runaway"}},

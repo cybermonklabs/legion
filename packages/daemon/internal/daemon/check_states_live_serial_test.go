@@ -24,65 +24,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The case group serial-less-completion (scripts/e2e/docs/check-states/serial-less-completion.md):
-// a tester's completion of testing whose test record carries no check states serial, as every test
-// record this Dispatch writes holds it, so its verdict decides the move. Each row runs on issues of
-// its own, none of whose pull requests opens at Dispatch, in this order:
-//
-//   - refusal: on its first issue the tester is the driver, registered over the daemon's routes on
-//     this build's plugin contract (playTester), which posts the completion to the daemon's route as
-//     the `legion` tool posts one. Its completion with no verdict is answered 400
-//     TESTER_VERDICT_REQUIRED (refused) and records nothing (records-nothing): the tester's row holds
-//     no completion, no key of it is processed, the architect is told nothing and Dispatch holds no
-//     test record of the issue. The same completion with the verdict pass is taken (taken), the
-//     issue moves to reviewing within 10 seconds (moves, moves-within), the answer names no
-//     VERDICT_NOT_TAKEN (no-notice), the tester's row holds the test record the daemon wrote, the
-//     head, the verdict and no serial (row-holds), and Dispatch holds no state of the issue
-//     (no-state). On its second issue the tester is a real pane, whose `legion` tool sends the same
-//     two completions in one turn: the first is answered 400 TESTER_VERDICT_REQUIRED and the tool
-//     relays it (pane-refused), it records nothing, and the second is taken and moves the issue as
-//     the first issue's did.
-//   - resend: the tester is a real pane, whose `legion` tool sends the same completion with the
-//     verdict pass twice in one turn, naming no handoff id or version. The first is taken: the
-//     issue moves to reviewing, the tester's row holds the one test record the daemon wrote, and
-//     the processed events hold one key of the issue's completions (taken). The second is answered
-//     409 HANDOFF_ALREADY_RECORDED by that key and the tool relays it (already-recorded). It records
-//     nothing: the issue stays in reviewing, the tester's row, the processed key and the notices the
-//     architect was told are as the first left them (records-nothing); the key is main's for that
-//     completion (mains-key); Dispatch's one test record is the one written first, at its version
-//     (not-rewritten).
-//   - rollback: on its first issue the tester is a real pane. Its completion with the verdict pass
-//     moves the issue to reviewing, and the tester's row holds the completion, the verdict and no
-//     serial (moved). On its second issue the driver plays the tester, which takes its testing
-//     task, and seeds what this release leaves of a tester whose test record carries a check
-//     states serial: a test record of the issue whose stored serial is 1, and the tester's
-//     completion naming it, applied as the completion route applies
-//     it, so the tester's row holds the completion, serial 1 and no verdict, and the issue waits in
-//     testing for state events nobody publishes (seeded). Then the daemon stops, and the way back
-//     each migration of this release carries in its header (migrations.WayBack) runs, newest first,
-//     as an operator runs it: the first issue stays in reviewing and its tester's row keeps its
-//     completion and its verdict, and the column states_serial, the tables check_state_serials and
-//     check_state_through and each migration's version row are gone (kept). Then the release before
-//     this one, e6d6f707's legion, built from a second checkout of that commit, boots on the
-//     database the ways back left, under the tmux runtime (startReleaseBefore), and serves
-//     (old-boots); it gives the second issue's tester its testing task again at the entry one
-//     above every entry its tester held, which the way back of 20261220145250 raised, and a turn
-//     of the session the tester's relaunched process registered takes it (old-restarts). The old daemon
-//     runs the repository's omp stand-in, not real Oh My Pi: e6d6f707's boot gate refuses a
-//     pi-legion whose manifest names any daemon API contract but its own (bootgate.go:577-600), and
-//     this checkout packs the plugins of this release's contract. The old daemon stops, the
-//     roll-forward's Migrate adds the column and the tables again, and the first issue's row keeps
-//     its completion and its verdict with no serial (rolled-forward). No daemon runs after it, so
-//     the group comes after every other case.
-//
-// In each row the architect is told one phase-finished notice of the tester for each completion
-// taken, with that completion's summary, and it holds no key verdict (no-verdict).
-
-// statesSerialGroup is the group's name, which CHECK_STATES_E2E_CASES names it by.
 const statesSerialGroup = "serial-less-completion"
 
-// statesTestingMoveMigrations is each migration of the release whose testing move follows
-// Dispatch's check states, newest first, the order a rollback runs their ways back in.
 var statesTestingMoveMigrations = []int{20261223191225, 20261223131850, 20261222042725, 20261220145251, 20261220145250, 20261220145249}
 
 func init() {
@@ -97,10 +40,6 @@ func init() {
 		Panes: (*statesProof).serialPaneTargets, Run: (*statesProof).serialLessCompletion})
 }
 
-// serialPaneTargets is the group's three panes: the refusal row's second issue, whose testing turn
-// sends the completion with no verdict and then with the verdict pass, the resend row's issue,
-// whose turn sends the completion with the verdict pass twice, and the rollback row's issue, whose
-// turn sends it once.
 func (r *statesProof) serialPaneTargets() []statesPaneTarget {
 	target := func(issue *statesIssue, verdicts ...string) statesPaneTarget {
 		pull := issue.pullAt(issue.head("opened"), time.Now())
@@ -114,8 +53,6 @@ func (r *statesProof) serialPaneTargets() []statesPaneTarget {
 	return []statesPaneTarget{target(r.issues["refusal"][1], "", "pass"), target(r.issues["resend"][0], "pass", "pass"), target(r.issues["rollback"][0], "pass")}
 }
 
-// serialLessCompletion makes the group: each row in order, each after the one before whatever it
-// did, and the group's own line.
 func (r *statesProof) serialLessCompletion() {
 	started := time.Now()
 	fmt.Printf("== %s\n", statesSerialGroup)
@@ -130,7 +67,6 @@ func (r *statesProof) serialLessCompletion() {
 	fmt.Printf("ok %s (%ds)\n", statesSerialGroup, int(time.Since(started).Seconds()))
 }
 
-// serialRefusal is the row refusal (the group's comment).
 func (r *statesProof) serialRefusal() {
 	played, paned := r.issues["refusal"][0], r.issues["refusal"][1]
 	pull := played.pullAt(played.opened.head, time.Now())
@@ -176,10 +112,6 @@ func (r *statesProof) serialRefusal() {
 	r.takenOnItsVerdict(paned, moment, notice)
 }
 
-// recordsNothing holds that nothing of issue's tester's completion was recorded: the tester's row
-// holds no completion, the daemon's processed events hold no key of a completion of the issue, its
-// architect was told no phase-finished notice of the tester, and Dispatch holds no test record of
-// it.
 func (r *statesProof) recordsNothing(issue *statesIssue) {
 	r.t.Helper()
 	if row, held := r.testerRow(issue, "records-nothing"); held && (row.record != "" || row.commit != "" || row.done) {
@@ -197,11 +129,6 @@ func (r *statesProof) recordsNothing(issue *statesIssue) {
 	r.note("read back: the daemon's row of %s's tester holds no completion, no completion key of it is processed, its architect was told nothing, and Dispatch holds no test record of it", issue.key)
 }
 
-// takenOnItsVerdict is the end of a refusal row's issue, whose completion with the verdict pass was
-// taken at from, its answer naming notice, "" for none: the verdict moves the issue to reviewing
-// within statesWithin (moves), the answer names no VERDICT_NOT_TAKEN (no-notice), the tester's row
-// holds the test record the daemon wrote, the head, the verdict pass and no serial (row-holds), and
-// Dispatch holds no state of the issue (no-state).
 func (r *statesProof) takenOnItsVerdict(issue *statesIssue, from time.Time, notice string) {
 	r.t.Helper()
 	r.movesTo(issue, phase.Reviewing, "moves", from)
@@ -230,7 +157,6 @@ func (r *statesProof) takenOnItsVerdict(issue *statesIssue, from time.Time, noti
 	r.noVerdictKey(issue, from)
 }
 
-// serialResend is the row resend (the group's comment).
 func (r *statesProof) serialResend() {
 	issue := r.issues["resend"][0]
 	pane := r.paneFor(issue)
@@ -286,12 +212,6 @@ func (r *statesProof) serialResend() {
 		issue.key, mains, records[0].ID, records[0].Version)
 }
 
-// mainsKey is the key main's completion route gives the completion of testing that token's claim
-// sends with the report of head and verdict while the issue stands where it stands at this read,
-// which this build's route gives a completion whose test record carries no serial (api's
-// answerCompletion keeps it): the issue, its tree's run, its generation, the run and the entry the
-// claim serves (supervise.Claim.ServingAt), the tester's role, the phase of the run the claim runs
-// (record.Run.Phase), that run's task and the task's pass, the commit and the verdict.
 func (r *statesProof) mainsKey(issue *statesIssue, token claim.Token, head, verdict string) string {
 	r.t.Helper()
 	var key string
@@ -344,7 +264,6 @@ func (r *statesProof) mainsKey(issue *statesIssue, token claim.Token, head, verd
 	return key
 }
 
-// serialRollback is the row rollback (the group's comment).
 func (r *statesProof) serialRollback() {
 	ctx := context.Background()
 	issue, waiting := r.issues["rollback"][0], r.issues["rollback"][1]
@@ -401,8 +320,6 @@ func (r *statesProof) serialRollback() {
 	}
 	r.note("read back: after the ways back phases.states_serial, check_state_serials, check_state_through, pull_requests.sent_read and the version rows of %v are gone", statesTestingMoveMigrations)
 
-	// The repository's omp stand-in resumes a session by the id its session file holds
-	// (omp-standin.go:82-87), and the driver's own session file holds none.
 	writeProofFile(r.t, played.sessionFile, played.session+"\n")
 	stop, logs := r.startReleaseBefore(before, waiting)
 	defer stop()
@@ -420,8 +337,6 @@ func (r *statesProof) serialRollback() {
 	r.note("read back: the roll-forward's Migrate added phases.states_serial again, and the tester's row of %s keeps its completion and its verdict with no serial", issue.key)
 }
 
-// keptAsMoved holds that issue stands in reviewing in the daemon's store and its tester's row is
-// took, as the verdict's move left it, failing the row at assertion otherwise.
 func (r *statesProof) keptAsMoved(issue *statesIssue, took statesTesterRow, assertion string) {
 	r.t.Helper()
 	var stands string
@@ -434,22 +349,8 @@ func (r *statesProof) keptAsMoved(issue *statesIssue, took statesTesterRow, asse
 	r.note("read back: %s stands in reviewing and its tester's row is as the move left it, %+v", issue.key, took)
 }
 
-// statesSeededSerial is the check states serial the rollback row's seeded test record stores: one
-// above the none Dispatch published of the issue, so the move waits for a state event that never
-// comes.
 const statesSeededSerial int64 = 1
 
-// seedWaitingTester leaves what this release leaves of issue's tester whose test record carries a
-// check states serial while no state event through it has come. The driver plays the tester
-// (playTester), so the daemon sends it its testing task and its turn takes it, as a tester's turn
-// takes its task before it completes. The driver writes a test record of issue at its head as that
-// session and stores statesSeededSerial on it in Dispatch's database, as a Dispatch that stores
-// serials does, which this one does not while dispatch://INFRA-9171's R-32 pause holds. It then
-// applies the tester's completion naming that record, with the verdict pass and the serial, as the
-// completion route applies one (complete), through this build's workflow core on the daemon's
-// store while the daemon runs, at the entry of the tester's open run. The tester's row holds the
-// completion, the serial and no verdict, and the issue stays in testing (seeded); its architect is
-// told the completion's one notice (noVerdictKey). It answers the tester the driver played.
 func (r *statesProof) seedWaitingTester(issue *statesIssue) *statesPlayed {
 	r.t.Helper()
 	ctx := context.Background()
@@ -497,8 +398,6 @@ func (r *statesProof) seedWaitingTester(issue *statesIssue) *statesPlayed {
 	return played
 }
 
-// testerEntryTop is the highest entry issue's tester holds on its runs and its phases rows, which
-// the way back of 20261220145250 raises a reopened tester's open run one above.
 func (r *statesProof) testerEntryTop(issue *statesIssue) int64 {
 	r.t.Helper()
 	var top int64

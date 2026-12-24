@@ -192,8 +192,6 @@ func awaitAgentSequences() []sequence {
 	staleClaim := reviewerStart()
 	staleClaim.Claim = "LEG-7/reviewer-2"
 
-	// attesting and verifying are atReview with task a waiting at its place for its attestation, or for
-	// the verifying that holds it in place of that wait.
 	attesting := with(atReview, func(s *State) { s.Tasks[0].Wait = WaitAttestation })
 	verifying := with(atReview, func(s *State) { s.Tasks[0].Wait = WaitVerifying })
 

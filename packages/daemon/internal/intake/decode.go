@@ -732,10 +732,6 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 	}
 }
 
-// contractWord is the form of every word the event's contract closes a field of a
-// check.state_changed to, its states and its CI cases: lower-case letters and underscores, one to
-// 32 of them. A word of this form outside the list this release knows is read as one a later
-// contract of Dispatch's added (decodeCheckState); anything else is a payload no Dispatch writes.
 var contractWord = regexp.MustCompile(`^[a-z_]{1,32}$`)
 
 // ErrUnknownCheckStateWord is a check.state_changed that otherwise reads, but whose state is a
@@ -780,7 +776,6 @@ func decodeCheckState(event dispatchEvent, unread *[]string) (Fact, error) {
 		if _, ok := decodeErr.(*json.UnmarshalTypeError); !ok {
 			return nil, fmt.Errorf("decode Dispatch check.state_changed payload: %w", decodeErr)
 		}
-		// One type error can hide another, so the issue and the serial are read alone.
 		if err := json.Unmarshal(event.Payload, &payload.identity); err != nil {
 			return nil, fmt.Errorf("decode Dispatch check.state_changed payload identity: %w", err)
 		}
@@ -835,8 +830,6 @@ func decodeCheckState(event dispatchEvent, unread *[]string) (Fact, error) {
 	return fact, nil
 }
 
-// dispatchCheckStateWord reports whether this release knows state. A word of a later contract
-// returns ErrUnknownCheckStateWord; a value outside the form of a state word is unreadable.
 func dispatchCheckStateWord(state string) (bool, error) {
 	switch state {
 	case dispatch.PassStandsYes, dispatch.PassStandsNo, dispatch.PassStandsUnknown:
@@ -848,8 +841,6 @@ func dispatchCheckStateWord(state string) (bool, error) {
 	return false, nil
 }
 
-// noteUnknownCICase names ciCase in unread where it is a case outside the closed list this
-// release knows (cicase.Known), which the decoder keeps as Dispatch wrote it (decodeCheckState).
 func noteUnknownCICase(ciCase string, unread *[]string) {
 	if !cicase.Known(ciCase) {
 		*unread = append(*unread, fmt.Sprintf("ci_case %q, a case this release does not know, kept as a CI job not known to have ended", ciCase))

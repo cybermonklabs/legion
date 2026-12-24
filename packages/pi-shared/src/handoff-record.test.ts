@@ -32,7 +32,6 @@ const ISSUE = "LEGION-208";
 const STANDING = "c0de0000000000000000000000000000000000ff";
 const TIP = "210d53a9d1b109df97fbb5dd5041d659dbab1323";
 const HEAD = "9f2c81d4e6b70a35c9d8e1f4a2b6038d5c7e9a14";
-/** A head of a SHA-256 repository, whose whole commit id is 64 lower-case hexadecimal characters. */
 const SHA256_HEAD = "5d0f3c8a92e14b7d6a0c5e3f81b29d4a7c6e0f1b3a5d8c2e9f4b7a1d0c3e6f8b";
 const REMOTE = 'remote_bookmarks(exact:"legion/LEGION-208", exact:"origin")';
 const body = (head?: unknown) =>
@@ -255,9 +254,6 @@ test("a report naming no head, or one of another shape, leaves those three witho
   }
 });
 
-// Dispatch's check states name a head only by its whole commit id, of either length
-// (COMMIT_ID_PATTERN), so the tester's completion sends the head its report names exactly where it
-// is a whole commit id, and sends no commit for a head that is not one.
 test("a tester's report sends its head as the commit exactly where it is a whole commit id", async () => {
   const tester = { phase: "testing", completionPhase: "testing", role: "tester", env } as const;
   for (const head of [HEAD, SHA256_HEAD]) {

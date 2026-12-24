@@ -13,7 +13,6 @@ import (
 func TestTestingFailOfInputsOnMainStands(t *testing.T) {
 	t.Parallel()
 	unitFails := statesHeld("c", "c1", true, []string{"unit"}, no("unit", "failed"))
-	// onlyA is attesting with task c attesting a alone, a's own pull request merged to main.
 	onlyA := with(attesting(), func(s *State) {
 		s.Tasks = []Task{s.Tasks[0], s.Tasks[2]}
 		s.Tasks[0].PullState = PullRequestMerged
@@ -27,8 +26,6 @@ func TestTestingFailOfInputsOnMainStands(t *testing.T) {
 		s.Tested = []TestedStates{unitFails}
 	})
 	failA := statesC(func(r *Report) { cFail(r); r.FailedTasks = []string{"a"} })
-	// mergedSince is c waiting on its fail naming a, taken while a's pull request was open, once a
-	// merged to main and the states reached the fence.
 	mergedSince := with(cWaiting(failA, 2, unitFails), func(s *State) { s.Tasks[0].PullState = PullRequestMerged })
 	defect := func(failed, summary string) Defect {
 		return Defect{Task: failed, Role: Tester, Head: "c1", Why: "Step 1 (tester) of task c of LEG-7 failed task " + failed +

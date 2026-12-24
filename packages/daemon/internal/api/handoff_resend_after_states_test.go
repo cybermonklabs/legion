@@ -36,15 +36,6 @@ func TestAResendAfterAStatesFailAnswersAlreadyRecordedByMainsKey(t *testing.T) {
 	resendAfterStatesMove(t, "fail", "no", phase.Implementing)
 }
 
-// resendAfterStatesMove has LEGION-208's tester complete testing at the head with verdict, on a
-// test record Dispatch answers with check states serial 2, and the state event of serial 2, its
-// check at state, move the issue to reached. The key stored must be main's for that completion
-// (mainsKey): a resend after the upgrade finds the completion only under the key the release
-// before stored. It then stands the records as the release before left them, with no verdict run
-// to make the move: the tester's row at serial 0 holding verdict, and the test record with its
-// serial removed but its identity and version kept. The resend must change no record: the issue,
-// the tester's row, the processed keys, the newest test record and the tester's phase-finished
-// notices stay as they were.
 func resendAfterStatesMove(t *testing.T, verdict, state string, reached phase.Phase) {
 	t.Helper()
 	const issue = "LEGION-208"
@@ -110,15 +101,11 @@ func resendAfterStatesMove(t *testing.T, verdict, state string, reached phase.Ph
 	}
 }
 
-// testerNotice is one phase-finished notice of the tester's completion queued in the outbox: its
-// payload as stored, and whether it tells of a wait rather than a move.
 type testerNotice struct {
 	payload string
 	waits   bool
 }
 
-// testerNotices is each phase-finished notice of the tester's completion on issue queued in the
-// outbox, in the order queued.
 func testerNotices(t *testing.T, h *harness, issue string) []testerNotice {
 	t.Helper()
 	rows, err := h.store.Pool().Query(context.Background(), `select payload::text, payload ? 'waits_for' from outbox
@@ -138,11 +125,6 @@ func testerNotices(t *testing.T, h *harness, issue string) []testerNotice {
 	return notices
 }
 
-// mainsKey is the key main's completion route gives the phase completion the route applied as
-// fact for req: main's answerCompletion builds it from the issue, its tree's run, its generation,
-// the run served, who completed (completionWho), the phase, the task and its pass, the entry, and
-// the commit and verdict as sent, whatever serial the test record carries. It reads the tree's run,
-// the phase and the pass where they stand now, so it is called before anything moves the issue.
 func mainsKey(t *testing.T, h *harness, fact intake.HandoffComplete, req HandoffCompleteRequest) string {
 	t.Helper()
 	issue := readIssue(t, h, fact.Issue)

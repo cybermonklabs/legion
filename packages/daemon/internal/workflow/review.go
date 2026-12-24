@@ -188,10 +188,6 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 			return intake.Result{}, err
 		}
 	}
-	// A read of the head the record holds is the workflow core's to read for the testing move: one
-	// sent after the tester's report (record.PullRequest.SentRead) says whether the pull request left
-	// the tested head. A read dropped above, of another head or answered before the record's own,
-	// decides nothing.
 	if err := e.testingHeadRead(ctx, tx, s, *pr, readAt); err != nil {
 		return intake.Result{}, err
 	}

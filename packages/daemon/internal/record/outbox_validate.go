@@ -540,7 +540,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return err
 		}
 	case CheckStatesRead:
-		// The row names nothing but its issue, which every row's key holds.
 	case ForwardMergeRead:
 		if value.ID == "" || value.Number < 1 || value.Generation == 0 || value.Head == "" {
 			return fmt.Errorf("a forward-merge read names its identity, generation, pull request and new head; it names %q, %d, #%d at %q",
@@ -743,8 +742,6 @@ func validAgentDecision(kind NoticeKind, decision *AgentDecision) error {
 	return nil
 }
 
-// validateTestingWait checks that a row of what, a row a testing move asked for, names the tester's
-// report it was asked for: its test record and serial, the head it tested and when it was taken.
 func validateTestingWait(what string, w TestingWait) error {
 	if w.Record == "" || w.Serial < 0 || w.Tested == "" || w.CompletedAt.IsZero() {
 		return fmt.Errorf("a %s names the tester's report it waits on: its test record, its check states serial from 0, the head it tested and when it was taken; it names %q, serial %d, at %q, taken at %s",

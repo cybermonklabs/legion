@@ -10,20 +10,12 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// taskAttestationPendingVersion is the version of the migration this file tests, which widens the
-// check 20261206214137_task_attestations writes on task_attestations.verdict to admit the empty
-// verdict, a tester's evidence pending until the check states decide its report.
 const taskAttestationPendingVersion = 20261222042725
 
-// taskAttestationPendingRelease names the release whose way back the migration's header carries,
-// as a failure to read that block names it.
 const taskAttestationPendingRelease = "the release that keeps a tester's evidence pending until the check states decide"
 
-// narrowVerdictCheck is the definition Postgres holds of task_attestations_verdict_check as
-// 20261206214137 created it, which the release before reads and writes under.
 const narrowVerdictCheck = "CHECK ((verdict = ANY (ARRAY['pass'::text, 'fail'::text, 'read'::text])))"
 
-// verdictCheck is the definition and whether Postgres validated task_attestations_verdict_check.
 func verdictCheck(t *testing.T, store *Store) string {
 	t.Helper()
 	got := rowsAsText(t, store, `select pg_get_constraintdef(oid) || ' validated ' || convalidated from pg_constraint
@@ -34,9 +26,6 @@ func verdictCheck(t *testing.T, store *Store) string {
 	return got[0]
 }
 
-// seedAttestingIssue writes issue at generation 1 with a plan of task a, an implementer then a
-// tester, and the rows of task_attestations of a by a's tester (position 2) of verdicts, one input
-// each: a, then b, c, ... where more than one, each such task a plan task too.
 func seedAttestingIssue(t *testing.T, store *Store, issue string, verdicts ...string) {
 	t.Helper()
 	ctx := context.Background()

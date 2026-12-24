@@ -59,8 +59,6 @@ func TestAPendingAttestationIsStoredAndItsDecisionUpdatesItsRow(t *testing.T) {
 		t.Fatalf("the stored evidence = %+v, want the pending row %+v as written", got, pending)
 	}
 
-	// queued is the verdict of each attestation_record row of the pending row's key, in the order
-	// queued.
 	queued := func() []string {
 		t.Helper()
 		var verdicts []string

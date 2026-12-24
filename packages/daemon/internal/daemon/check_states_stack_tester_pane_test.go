@@ -22,8 +22,6 @@ type statesPaneTarget struct {
 	calls []map[string]any
 }
 
-// statesPane is the pane of one target. Each pane has a model stand-in of its own, so a call armed
-// for one tester is made by that tester's turn whatever order the panes start in.
 type statesPane struct {
 	target  statesPaneTarget
 	model   *completionStandin
@@ -32,8 +30,6 @@ type statesPane struct {
 	session string
 }
 
-// statesTesterPane is every pane of the run, on one runtime, one Oh My Pi profile and one build of
-// legion and the plugins.
 type statesTesterPane struct {
 	runtime           *localRuntime
 	agent, work, root string
@@ -112,8 +108,6 @@ func (r *statesProof) prepareStatesTesterPanes(targets []statesPaneTarget) {
 	}
 }
 
-// awaitStatesTesterPanes waits for each pane's testing turn to reach its first call, and holds the
-// session each tester registered.
 func (r *statesProof) awaitStatesTesterPanes() {
 	for _, pane := range r.pane.panes {
 		pane.calls[0].awaitReached(r.t, paneReady)
@@ -129,7 +123,6 @@ func (r *statesProof) awaitStatesTesterPanes() {
 	}
 }
 
-// paneFor is the pane of issue's tester; a run that gave issue no pane fails.
 func (r *statesProof) paneFor(issue *statesIssue) *statesPane {
 	if r.pane != nil {
 		for _, pane := range r.pane.panes {
@@ -142,7 +135,6 @@ func (r *statesProof) paneFor(issue *statesIssue) *statesPane {
 	return nil
 }
 
-// statesTesterCLI runs the checkout's dispatch CLI as pane's registered session.
 func (r *statesProof) statesTesterCLI(pane *statesPane, args ...string) string {
 	out, code := (cliShell{t: r.t, dir: r.pane.work, session: pane.session, base: r.dispatch.base, token: r.dispatch.token}).bun(nil, dispatchCLI(r.pane.root), args...)
 	if code != 0 {
@@ -151,8 +143,6 @@ func (r *statesProof) statesTesterCLI(pane *statesPane, args ...string) string {
 	return string(out.stdout)
 }
 
-// paneResult records verdict of check on issue at head with `dispatch result` as pane's session,
-// and answers the result's id.
 func (r *statesProof) paneResult(pane *statesPane, issue *statesIssue, check, verdict, head string) string {
 	output := r.statesTesterCLI(pane, "result", "--issue", issue.key, "--check", check, "--verdict", verdict,
 		"--commit", head, "--surface", "cli", "--run", "check "+check, "--observed", "observed "+verdict,
@@ -165,8 +155,6 @@ func (r *statesProof) paneResult(pane *statesPane, issue *statesIssue, check, ve
 	return id
 }
 
-// finishStatesTesterPane writes pane's test handoff with the dispatch CLI, then releases the
-// pane's one call and waits for the tool's answer.
 func (r *statesProof) finishStatesTesterPane(pane *statesPane) {
 	issue := pane.target.issue
 	path := filepath.Join(r.pane.work, issue.key+"-test-handoff.json")

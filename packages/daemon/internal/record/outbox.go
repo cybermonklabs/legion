@@ -331,10 +331,6 @@ func DecodeNotice(payload []byte) (Notice, error) {
 	return decodeNotice(decoder)
 }
 
-// decodeNotice decodes the next value of decoder as a Notice, with no verdict where the notice is
-// one that carries none (Notice.CarriesVerdict): a daemon of the release before, on the database
-// the two share during a roll, queues the tester's verdict on the tester's notices, and such a
-// notice is sent with the rest of what it says.
 func decodeNotice(decoder *json.Decoder) (Notice, error) {
 	var notice Notice
 	if err := decoder.Decode(&notice); err != nil {

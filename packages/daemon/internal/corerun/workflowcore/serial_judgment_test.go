@@ -176,15 +176,10 @@ func TestTheSerialTableNamesEveryTesterRefusal(t *testing.T) {
 	}
 }
 
-// statesSerial is the check states serial of the test record each case's record with a serial
-// carries: the daemon holds no state event, so the fence through it is not reached.
 const statesSerial int64 = 3
 
-// serialJudgmentKey is the event key of each case's completion, its judgment's and its apply's.
 const serialJudgmentKey = "handoff:" + issueKey + ":serial-judgment"
 
-// testerRowQuery reads the tester's phases row: the head it completed at, the serial it holds and
-// its verdict.
 const testerRowQuery = `select row(handoff_commit, states_serial, verdict)::text from phases where issue = $1 and role = 'tester'`
 
 func recordOf(serial bool) string {
@@ -194,11 +189,6 @@ func recordOf(serial bool) string {
 	return "its twin with no serial"
 }
 
-// testerRefusal is one refusal the workflow core gives a tester's completion: its code, and the
-// store and the completion of a case of it. The store is the one testerAtTesting seeds, its pull
-// request pr where pr is not zero, as the store loads it, and then as shape changes the loaded
-// state where the record reaches that state only through a history of writes no seed of this
-// package makes (loadShaped); change makes the tester's pass at c4 the completion that is refused.
 type testerRefusal struct {
 	code, name string
 	pr         record.PullRequest
@@ -206,8 +196,6 @@ type testerRefusal struct {
 	change     func(*intake.HandoffComplete)
 }
 
-// testerRefusals is a case of each refusal the workflow core gives a tester's completion
-// (TestTheSerialTableNamesEveryTesterRefusal).
 var testerRefusals = []testerRefusal{
 	{code: "INVALID_RETURN_TO", name: "a fail naming a step below the first",
 		change: func(f *intake.HandoffComplete) { testerFails(f); f.ReturnTo = -1 }},
@@ -245,8 +233,6 @@ var testerRefusals = []testerRefusal{
 	{code: "HANDOFF_REPORT_UNEXPECTED", name: "a report from a step whose phase ends with no handoff record", shape: testerAtAStepOfNoHandoff},
 }
 
-// onMainFails are the two forms of a tester's fail of work on main, which the workflow core takes
-// on the record with a serial and on its twin alike, recording the defect as its verdict path does.
 var onMainFails = []testerRefusal{
 	{name: "a fail of the task whose own pull request merged",
 		pr: record.PullRequest{State: record.PullRequestMerged, HeadSHA: "c4"}, change: testerFails},
@@ -255,8 +241,6 @@ var onMainFails = []testerRefusal{
 		change: attestingRead(func(f *intake.HandoffComplete) { testerFails(f); f.FailedTasks = []string{"a"} })},
 }
 
-// refusalsNoTesterReaches is each refusal code the workflow core's step gives that no tester's
-// completion reaches, with the completion it answers.
 var refusalsNoTesterReaches = map[string]string{
 	"ACCEPTANCE_IS_SIGN_OFF":      "the architect's completion (report)",
 	"HANDOFF_ALREADY_RECORDED":    "a merger's completion sent again that its receipt holds (servesNoRun, recoversByReceipt)",
@@ -264,9 +248,6 @@ var refusalsNoTesterReaches = map[string]string{
 	"FAILED_TASKS_NEED_REJECTION": "a reviewer's approval that names failed tasks (attestationOf)",
 }
 
-// testerAtTesting seeds the issue in testing, its tester's run of entry 1 given to the tester's
-// claim, which serves it, and the issue's pull request pr, open at c4 where pr is zero, and answers
-// the tester's pass at c4 that the completion route applies for that claim (testerPass).
 func testerAtTesting(t *testing.T, pr record.PullRequest) (*rig, intake.HandoffComplete) {
 	t.Helper()
 	if pr.State == "" {
@@ -281,9 +262,6 @@ func testerAtTesting(t *testing.T, pr record.PullRequest) (*rig, intake.HandoffC
 	return r, testerPass(token, serving, entry, "rec-test", 1)
 }
 
-// copyOf seeds a store of c's own and answers it, the runner that loads it as c says, and c's
-// completion on the record with a serial where serial, else on its twin: the judgment's fact and the
-// apply's (completionFacts).
 func (c testerRefusal) copyOf(t *testing.T, serial bool) (*rig, *workflowRunner, intake.HandoffComplete, intake.HandoffComplete) {
 	t.Helper()
 	r, base := testerAtTesting(t, c.pr)
@@ -291,9 +269,6 @@ func (c testerRefusal) copyOf(t *testing.T, serial bool) (*rig, *workflowRunner,
 	return r, r.loadShaped(c.shape), judged, applied
 }
 
-// completionFacts is the completion change makes of base, as the route applies it for its
-// judgment, naming no handoff record (workflowcore.Judge), and after it writes the record; each
-// carries statesSerial where serial.
 func completionFacts(base intake.HandoffComplete, change func(*intake.HandoffComplete), serial bool) (judged, applied intake.HandoffComplete) {
 	applied = base
 	if change != nil {
@@ -311,9 +286,6 @@ func testerFails(f *intake.HandoffComplete) {
 	f.Verdict, f.Summary = workflow.VerdictFail, "two tests fail"
 }
 
-// attestingRead is change on the completion of the attesting shape's tester, beside the read the
-// route proves its inputs with: the read of the tester's step of task default at c4, its run's
-// entry and its join's attempt, whose inputs are a and b at the heads they passed at.
 func attestingRead(change func(*intake.HandoffComplete)) func(*intake.HandoffComplete) {
 	return func(f *intake.HandoffComplete) {
 		f.AttestationRead = &intake.AttestationRead{Task: "default", Position: 1, Entry: f.Entry, Attempt: 1, Head: "c4",
@@ -324,16 +296,10 @@ func attestingRead(change func(*intake.HandoffComplete)) func(*intake.HandoffCom
 	}
 }
 
-// judge applies fact under serialJudgmentKey as the completion route judges a completion before it
-// writes its record: intake.ApplyFact under the source api, through the workflow core's judgment on
-// runner (workflowcore.Judge).
 func (r *rig) judge(runner *workflowRunner, fact intake.HandoffComplete) (intake.Result, error) {
 	return intake.ApplyFact(r.t.Context(), r.facts, "api", serialJudgmentKey, fact, workflowcore.Judge(runner, serialJudgmentKey))
 }
 
-// applyCompletion applies fact under serialJudgmentKey as the completion route applies a completion
-// after it writes its record: through the workflow core's completion handler on runner
-// (workflowcore.Completion).
 func applyCompletion(r *rig, runner *workflowRunner, fact intake.HandoffComplete) intake.Result {
 	r.t.Helper()
 	result, err := intake.ApplyFact(r.t.Context(), r.facts, "api", serialJudgmentKey, fact, workflowcore.Completion(runner, serialJudgmentKey))
@@ -343,8 +309,6 @@ func applyCompletion(r *rig, runner *workflowRunner, fact intake.HandoffComplete
 	return result
 }
 
-// loadShaped is a new runner of the rig whose load is the production one followed by shape (the
-// rig's runner where shape is nil): its step, save, carriers and spent keys are production's.
 func (r *rig) loadShaped(shape func(*workflow.State)) *workflowRunner {
 	if shape == nil {
 		return r.runner()
@@ -370,7 +334,6 @@ func (c shapedCore) Load(ctx context.Context, tx pgx.Tx, subject string, e compo
 	return s, err
 }
 
-// testerRunIn is the tester's run of the highest entry in s.
 func testerRunIn(s workflow.State) workflow.Run {
 	var found workflow.Run
 	for _, run := range testerRuns(s) {
@@ -381,8 +344,6 @@ func testerRunIn(s workflow.State) workflow.Run {
 	return found
 }
 
-// oweTheTesterAgain owes the tester's step the start of the entry above its run's, which no run
-// holds: a start the deployment refused, which the core keeps owed and the engine opened no run of.
 func oweTheTesterAgain(s *workflow.State) {
 	run := testerRunIn(*s)
 	s.LastEffect++
@@ -390,8 +351,6 @@ func oweTheTesterAgain(s *workflow.State) {
 		Entry: run.Entry + 1})
 }
 
-// waitForTheTestersAgent stands the tester's task waiting for its agent at its step, so the task
-// runs no run there.
 func waitForTheTestersAgent(s *workflow.State) {
 	run := testerRunIn(*s)
 	for i := range s.Tasks {
@@ -401,8 +360,6 @@ func waitForTheTestersAgent(s *workflow.State) {
 	}
 }
 
-// testerAtAStepOfNoHandoff stands the tester's step, and the run its start recorded, at the phase
-// of a step that ends with no handoff record (workflow.StepPhase).
 func testerAtAStepOfNoHandoff(s *workflow.State) {
 	run := testerRunIn(*s)
 	for i := range s.Tasks {
@@ -417,11 +374,6 @@ func testerAtAStepOfNoHandoff(s *workflow.State) {
 	}
 }
 
-// attesting changes the loaded issue into one whose plan attests its tasks' inputs, as the core's
-// own attesting fixture stands (core/workflow's attesting), and then as then changes it: tasks a and
-// b implement and passed at a1 and b1, each head proved by its read; the tester's task default needs
-// both, implements nothing, and runs its tester's step, its only one, which attests them, on the
-// tester's run, its join of attempt 1 holding older heads.
 func attesting(then func(*workflow.State)) func(*workflow.State) {
 	const implementerA, implementerB = "legion-legion-legion-208-implementer", "legion-legion-legion-208-implementer-2"
 	return func(s *workflow.State) {
@@ -452,13 +404,8 @@ func attesting(then func(*workflow.State)) func(*workflow.State) {
 	}
 }
 
-// coreWorkflowDir is the workflow core's package from this package's directory, where go test runs;
-// under Bazel the test's data (core_workflow_srcs) holds its sources there.
 const coreWorkflowDir = "../../core/workflow"
 
-// refusalForwarders is each place in the workflow core's sources that passes on a refusal code it
-// does not write, keyed by its function and the expression it passes (coreRefusals), with where
-// that code is written.
 var refusalForwarders = map[string]string{
 	"refuseSpent code":          "each call of refuseSpent",
 	"report code":               "each return of attestationOf",
@@ -466,11 +413,6 @@ var refusalForwarders = map[string]string{
 	"restartOut r.refusal.Code": "each call of restartRefusal, a retry's or a lost worker's refusal, which no completion is",
 }
 
-// coreRefusals reads the workflow core's non-test sources, as go test sees its package's directory,
-// for the refusal code each call of refuse or refuseSpent passes and the code each return of
-// attestationOf or attestationReport answers, a string or a constant of the package, with where
-// each is written. A code passed in any other form is answered apart, keyed by its function and its
-// expression (refusalForwarders).
 func coreRefusals(t *testing.T) (codes, forwarded map[string][]string) {
 	t.Helper()
 	entries, err := os.ReadDir(coreWorkflowDir)
@@ -561,7 +503,6 @@ func coreRefusals(t *testing.T) (codes, forwarded map[string][]string) {
 	return codes, forwarded
 }
 
-// calledName is the name of the function or method fun calls, "" for any other callee.
 func calledName(fun ast.Expr) string {
 	switch fun := fun.(type) {
 	case *ast.Ident:

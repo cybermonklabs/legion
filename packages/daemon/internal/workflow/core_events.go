@@ -26,11 +26,6 @@ type CoreEvents interface {
 	Request(ctx context.Context, tx pgx.Tx, issue, key string, r coreworkflow.Event) (intake.Result, error)
 	HandBack(ctx context.Context, tx pgx.Tx, issue string) error
 	Refused(ctx context.Context, tx pgx.Tx, issue, task string, place record.TaskPlace) (bool, error)
-	// Testing applies the core's testing event under key to issue (workflow.NewTesting): the core
-	// decides again the move of each task of issue whose tester's report waits on the check states,
-	// for cause, and for the end of a wait it asked for (workflow.CauseHeadUnread,
-	// workflow.CauseWaitBound), wait names the report that wait was asked for. An issue the record
-	// does not hold decides nothing.
 	Testing(ctx context.Context, tx pgx.Tx, issue, key, cause string, wait record.TestingWait) error
 	ShareReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, plan *record.StoredPlan, failed record.Attestation, report record.PhaseRow, text string) error
 }

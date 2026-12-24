@@ -149,7 +149,6 @@ func TestTheMoveReadsTheStatesAtTheTestedHead(t *testing.T) {
 		r.read(headTwo, r.afterCompletion(time.Second))
 		movedBack(r)
 
-		// The two strict decoders read the actual notice the move queued, including moved_to.
 		for _, row := range issueOutboxOf(t, r.pool, "LEGION-208", string(record.OutboxKindNotice)) {
 			notice, err := record.DecodeNotice(row.payload)
 			if err != nil {
@@ -163,18 +162,11 @@ func TestTheMoveReadsTheStatesAtTheTestedHead(t *testing.T) {
 	})
 
 	t.Run("the tester's cleanup head is newer than the recorded head: the completion waits", func(t *testing.T) {
-		// The tester pushes its neutral cleanup commit (headTwo) and reports there before the
-		// daemon applies GitHub's synchronize, so the pull request on record still stands at the
-		// pre-cleanup head (headOne, seeded by newStatesRig). A CI check has no result at the
-		// cleanup head. The report must wait for a read of the pull request, not send the task
-		// back as a pull request that moved away.
 		r := newStatesRig(t, phase.Testing)
 		r.engine.cfg.TestingLeavesCI = false
 		r.states(headTwo, 1, passOf("k1", "tester"), passOf("k2", "tester"), k3Waiting)
 		r.complete(headTwo, 3)
 		r.waitsFor(headTwo, coreworkflow.WaitsForHead, "k3")
-		// The synchronize onto the cleanup head keeps the wait, since the recorded head is now the
-		// tested head; the CI result there then moves the task on.
 		r.synchronize(headOne, headTwo)
 		assertPhase(t, r.pool, phase.Testing)
 		r.states(headTwo, 4, k3Passed)
@@ -270,9 +262,6 @@ func TestAFailStateBeforeTheTesterCompletesStartsNothing(t *testing.T) {
 	}
 }
 
-// stepsPlanRows is the plan rows of the steps of task a of key's run generation that seedStepsPlan
-// writes: one step for each of words, each `role` or `role:key`, by place from 1, with the type
-// plan.BuiltinRoles gives its role.
 func stepsPlanRows(key string, generation uint64, words ...string) []record.PlanStep {
 	roles := plan.BuiltinRoles()
 	steps := make([]record.PlanStep, 0, len(words))
@@ -284,8 +273,6 @@ func stepsPlanRows(key string, generation uint64, words ...string) []record.Plan
 	return steps
 }
 
-// assertEndOf is assertEnd in task: the task default of a run with no plan rows, or the task of a
-// run's plan rows.
 func assertEndOf(t *testing.T, w record.StepRecord, task, kind string, step int, generation uint64, result string, returned *int) {
 	t.Helper()
 	if !isEnd(w) || w.Kind != kind || w.Step != step || w.Generation != generation || resultOf(w) != result || w.Task != task {
@@ -310,11 +297,9 @@ func TestATestingStepPassesWhenItsChecksPass(t *testing.T) {
 	ownersSteps := stepsPlanRows("LEGION-208", 1, owners...)
 	k3Failed := []intake.DispatchCheckState{passOf("k1", "tester"), passOf("k2", "tester"), inCI(stateOf("k3", "no", "fail", "ci"), "failure")}
 	for _, walk := range []struct {
-		name string
-		// plan is the steps the owner picked for the issue's plan rows, nil for no plan rows.
-		plan []string
-		w    Walk
-		// passTo is the phase of the step after the testing step, where its pass moves the task.
+		name   string
+		plan   []string
+		w      Walk
 		passTo phase.Phase
 	}{
 		{"no plan rows, today's default steps", nil, todaysWalk(), phase.Reviewing},

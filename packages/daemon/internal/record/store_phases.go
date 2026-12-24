@@ -182,8 +182,6 @@ func (s *Postgres) PutPhase(ctx context.Context, tx pgx.Tx, phase PhaseRow) erro
 			}
 		}
 	}
-	// failed_tasks is not null and defaults to the empty array, so a row naming no failed input
-	// holds '{}', which scanPhase reads back as nil.
 	failedTasks := phase.FailedTasks
 	if failedTasks == nil {
 		failedTasks = []string{}

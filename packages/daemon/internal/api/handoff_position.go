@@ -267,8 +267,6 @@ func (p completionPosition) runStep() int {
 	return 0
 }
 
-// testingStep says whether the step the completion reports (runStep) is of the type testing in the
-// completing task's plan.
 func (p completionPosition) testingStep() bool {
 	step, ok := record.StepAt(p.steps, record.TaskPlace{Kind: record.PlaceStep, Position: p.runStep()})
 	return ok && step.Type == plan.TypeTesting

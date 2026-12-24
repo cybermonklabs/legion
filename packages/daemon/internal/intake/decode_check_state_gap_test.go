@@ -28,16 +28,12 @@ func TestTheIntakeTakesAnUnreadableCheckStateAsAGap(t *testing.T) {
 		{"a state that is no string", withPayloadField(t, fixture.CheckForm, "state", true), "state"},
 		{"a check with no state", withPayloadField(t, fixture.CheckForm, "state", nil), "state"},
 		{"a state of no check", withPayloadField(t, fixture.SetForm, "state", "yes"), "state"},
-		// The reason is one of the event schema's closed list; a reason Dispatch gives a pass of a
-		// check, such as not_placed, is no reason of a state.
 		{"a reason outside the list", withPayloadField(t, fixture.CheckForm, "reason", "not_placed"), `reason "not_placed"`},
 		{"a reason that is no string", withPayloadField(t, fixture.CheckForm, "reason", 3), "reason"},
 		{"no head", withPayloadField(t, fixture.CheckForm, "head", nil), "head"},
 		{"a head that is no commit", withPayloadField(t, fixture.CheckForm, "head", "abc"), `head "abc"`},
 		{"a head in capitals", withPayloadField(t, fixture.CheckForm, "head", strings.Repeat("A", 40)), "head"},
 		{"a SHA-256 head in capitals", withPayloadField(t, fixture.CheckForm, "head", strings.ToUpper(sha256Head)), "head"},
-		// Only the two lengths of a full commit id are a head: 40 digits and 64, nothing between
-		// or past them.
 		{"a head one digit past a SHA-1 commit", withPayloadField(t, fixture.CheckForm, "head", strings.Repeat("a", 41)), "head"},
 		{"a head one digit short of a SHA-256 commit", withPayloadField(t, fixture.CheckForm, "head", sha256Head[:63]), "head"},
 		{"a head one digit past a SHA-256 commit", withPayloadField(t, fixture.CheckForm, "head", sha256Head+"a"), "head"},

@@ -27,8 +27,6 @@ func TestTheTestingMoveStateTable(t *testing.T) {
 	t.Parallel()
 	k3Failed := inCI(stateOf("k3", "no", "fail", "ci"), "failure")
 	reviewing := func(r *statesRig) { assertPhase(r.t, r.pool, phase.Reviewing) }
-	// backNaming is the move back to implementing whose notice carries failing (movedBackFailing),
-	// and whose task itself names each check of failing and no check of unnamed (taskNames).
 	backNaming := func(unnamed []string, failing ...record.FailingCheck) func(r *statesRig) {
 		return func(r *statesRig) {
 			r.movedBackFailing(headOne, failing...)
@@ -36,12 +34,11 @@ func TestTheTestingMoveStateTable(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct {
-		name  string
-		at    phase.Phase
-		given func(r *statesRig)
-		event func(r *statesRig)
-		then  func(r *statesRig)
-		// leaving is the outcome with TestingLeavesCI true, nil where it is then's.
+		name    string
+		at      phase.Phase
+		given   func(r *statesRig)
+		event   func(r *statesRig)
+		then    func(r *statesRig)
 		leaving func(r *statesRig)
 	}{
 		{
@@ -147,9 +144,6 @@ func TestTheTestingMoveStateTable(t *testing.T) {
 			then:    func(r *statesRig) { r.movedBackFailing(headOne, failingOf("k1", "no", "fail")) },
 			leaving: reviewing,
 		},
-		// k1 and k2 read yes from the tester, and k3 is a check a CI job runs. With
-		// TestingLeavesCI true the first three cases go to reviewing at completion; with it
-		// false the second waits for k3's event, and the first and third go back naming k3.
 		{
 			name: "testing, tester completed, k1 and k2 yes, k3 no for fail, ci_case failure | the completion | implementing, the task names k3", at: phase.Testing,
 			given:   func(r *statesRig) { r.states(headOne, 1, passOf("k1", "tester"), passOf("k2", "tester"), k3Failed) },
@@ -196,8 +190,6 @@ func TestTheTestingMoveStateTable(t *testing.T) {
 			event: func(r *statesRig) { r.complete(headOne, 2) },
 			then:  func(r *statesRig) { r.waitsFor(headOne, "checks", "k3") },
 		},
-		// The fifth case whole: the report waits for k3 with either value, read before the
-		// event of k3 arrives, and that event then decides the move.
 		{
 			name: "testing, tester completed, k1 and k2 yes, k3 of the set has no state, the move waits for k3 | the state of k3, no for fail, ci_case failure | implementing, the task names k3", at: phase.Testing,
 			given: func(r *statesRig) {
@@ -234,8 +226,6 @@ func TestTheTestingMoveStateTable(t *testing.T) {
 			event: func(r *statesRig) { r.states(headOne, 2, ofSet(passOf("k2", "tester"), "k1", "k2")) },
 			then:  func(r *statesRig) { assertPhase(r.t, r.pool, phase.Reviewing) },
 		},
-		// Dispatch could not compute k1's state and published that: a held, conclusive state that is
-		// not yes, so the issue goes back naming k1 with its reason, and waits for nothing.
 		{
 			name: "testing, tester completed, k1 unknown for read_failed | the completion | implementing, the task names k1 with read_failed", at: phase.Testing,
 			given: func(r *statesRig) {

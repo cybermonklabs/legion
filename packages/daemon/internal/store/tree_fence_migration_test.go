@@ -25,8 +25,6 @@ const (
 
 const workerEventsFenceRelease = "the write fence on the worker events' tables"
 
-// checkStateSerialsFenceRelease names the release whose way back the header of
-// 20261223131850_check_state_serials_fence carries, as a failure to read that block names it.
 const checkStateSerialsFenceRelease = "the write fence on the check states' serials and their through"
 
 func fenceWriterStore(t *testing.T) (*Store, migrations.Migration, pgx.Tx) {

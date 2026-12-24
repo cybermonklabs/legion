@@ -1612,7 +1612,6 @@ func TestWriteHandoffAnswersTheTestRecordsCheckStatesSerial(t *testing.T) {
 	}
 }
 
-// handoffText is h as a failure names it, its serial by value, or none.
 func handoffText(h Handoff) string {
 	serial := "none"
 	if h.CheckStatesSerial != nil {

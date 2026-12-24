@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// checkerRowOf is the verdict and the check states serial that the checker's row of key's step 2
-// of task a holds.
 func checkerRowOf(t *testing.T, pool *pgxpool.Pool, key string) (string, *int64) {
 	t.Helper()
 	var verdict string
@@ -38,9 +36,7 @@ func TestAPlanTestingStepMovesOnItsCheckStates(t *testing.T) {
 	passing := []intake.DispatchCheckState{passOf("k1", "checker"), passOf("k2", "checker")}
 	implementing := 1
 	for _, tc := range []struct {
-		name string
-		// before is the states the issue holds at the completion, and after the states that arrive
-		// once the completion is taken.
+		name          string
 		before, after []intake.DispatchCheckState
 		serial        bool
 		verdict       string

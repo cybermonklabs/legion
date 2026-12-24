@@ -71,15 +71,8 @@ type CompletionNotice struct {
 	Message string `json:"message"`
 }
 
-// verdictNotTakenCode names the notice of a testing step's completion whose test record carries a
-// check states serial (verdictNotTaken).
 const verdictNotTakenCode = "VERDICT_NOT_TAKEN"
 
-// verdictNotTaken is the notice of a testing step's completion taken with record, the test record
-// of issue that Dispatch stored check states serial on: Dispatch's check states at the tested head
-// decide the testing move, so the verdict the completion carried moves nothing and the step's row
-// holds none. The core judges the completion by that verdict, so the serial only ever adds this
-// notice, never a refusal.
 func verdictNotTaken(issue, record string, serial int64, verdict string) *CompletionNotice {
 	return &CompletionNotice{Code: verdictNotTakenCode, Message: fmt.Sprintf(
 		"the test record %s of %s carries Dispatch's check states serial %d, so Dispatch's check states at the head you tested decide the testing move, and your verdict %s was not taken; the completion was recorded, and no further call is needed",
@@ -332,17 +325,6 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	if req.ReturnTo != nil {
 		returnTo = *req.ReturnTo
 	}
-	// A completion of a testing step its task has left, where its row there holds the completion
-	// that step took, may be that completion sent again after the move back it caused, and the move
-	// back raised the task's pass, which is part of the key, so it is also read under its key at each
-	// lower pass. Any other such completion is refused by the workflow core's judgment before a
-	// record is written, since its left-phase rule takes only a report the step never took, and the
-	// refusal spends the key, so that completion sent again is answered as already recorded
-	// (answerKeyApplied). A completion at the step the task stands at keeps its own pass's key alone,
-	// so a report the step takes again at the same commit is a fact of its own. The step a task of a
-	// plan left is read by the task's place beside its phase: every step of a role the issue's plan
-	// defines runs as the phase step, so a task sent back from one such step to an earlier one stands
-	// in the phase the completion is of, at another place than the step the completion reports.
 	reportedStep := record.TaskPlace{Kind: record.PlaceStep, Position: position.runStep()}
 	stepLeft := of != stands || position.task != "" && reportedStep.Position != 0 && position.at != reportedStep
 	leftTaken := rec.testing && stepLeft && position.roleRow(role).Completed()
@@ -421,11 +403,6 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		wrote = written
 		fact.HandoffRecord, fact.HandoffVersion, fact.Session = wrote.ID, wrote.Version, recordedSession(wrote, c.Session)
 	}
-	// Dispatch's answer to the write of a test record carries the check states serial it stored on
-	// that record, so the serial exists only here, after every refusal of this route and the core's
-	// judgment. It rides the fact beside the verdict as sent, which the core judges either way and
-	// then holds off the testing step's row where the serial lets the check states decide, and the
-	// answer to a completion the core takes says the verdict was not taken.
 	if rec.testing && wrote.CheckStatesSerial != nil {
 		fact.StatesSerial = wrote.CheckStatesSerial
 		applying.notice = verdictNotTaken(issue.Key, wrote.ID, *wrote.CheckStatesSerial, req.Verdict)
@@ -541,13 +518,6 @@ func reportInvalid(report string) *intake.Refusal {
 	return nil
 }
 
-// planTestingBody is the body of the test record the daemon writes for req, a completion of a step
-// of the type testing of a role the issue's plan defines, which carries no report: one JSON object
-// of the head the completion names, as a tester's report names it, and its verdict, both of which
-// the completion's key holds. Dispatch compares every byte of a keyed write's body, and the
-// summary is no more in it than in the tester's: a resend that only rewords the summary writes the
-// same body, which Dispatch replays, as it replays the tester's report. The summary reaches the
-// step's row through the fact, which tells it to the next step and to the architect.
 func planTestingBody(req HandoffCompleteRequest) string {
 	body, _ := json.Marshal(struct {
 		Head    string `json:"head"`
@@ -556,13 +526,6 @@ func planTestingBody(req HandoffCompleteRequest) string {
 	return string(body)
 }
 
-// completionRecord is the handoff record a completion ends with, read once for every answer the
-// route gives it: writes says the daemon writes one, word is the phase its record is written as,
-// body is what that record holds, reported says that body is the report the completion carried,
-// and testing says the record is a test record, whose check states serial can decide the step
-// (verdictNotTaken). The write, the keys of a completion whose move sent its task back (leftTaken)
-// and the write a replay under a spent key makes (answerKeyApplied) read this one value, so a step
-// of the type testing of a role the issue's plan defines is answered as the tester's testing is.
 type completionRecord struct {
 	writes   bool
 	testing  bool
@@ -571,13 +534,6 @@ type completionRecord struct {
 	body     string
 }
 
-// completionRecordOf is the record of req, the completion of role of the phase of, where the
-// completing task stands at position and works says its claim works the run it is of. The role
-// that writes the phase's handoff record (phase.Handoff) writes the report the completion carries.
-// A role the issue's plan defines at a step of the type testing writes a test record too, so that
-// the check states decide its step as they decide the tester's; that role sends no report (the
-// core's HANDOFF_REPORT_UNEXPECTED), so the record's body is the completion's head and verdict
-// (planTestingBody) and the fact carries no report. Every other completion writes no record.
 func completionRecordOf(req HandoffCompleteRequest, position completionPosition, role claim.Role, of phase.Phase, works bool) completionRecord {
 	word, writer, handoffPhase := phase.Handoff(of)
 	reported := works && handoffPhase && writer == role && req.Report != ""

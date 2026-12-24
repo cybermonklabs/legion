@@ -35,7 +35,6 @@ func (p checkStatesProgress) cursor() int64 {
 	return p.after
 }
 
-// holdBelow keeps the cursor p leaves below seq, a state event the next boot reads again.
 func (p *checkStatesProgress) holdBelow(seq int64) {
 	if p.failed == 0 || seq < p.failed {
 		p.failed = seq

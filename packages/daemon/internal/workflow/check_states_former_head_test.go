@@ -65,7 +65,6 @@ func TestTheTestingMoveDecidesAFormerHeadOnAReadAfterTheCompletion(t *testing.T)
 		row := r.testerRow()
 		queued := r.headReads()[0]
 		read := queued.payload
-		// A run with no plan rows is its one task, which the core names defaultTask.
 		if read.Repo != statesRepo || read.Number != 42 || read.Task != defaultTask || read.Entry != row.Entry || read.Tested != headTwo ||
 			!read.CompletedAt.Equal(row.CompletedAt) || read.Record != row.HandoffRecord || read.Serial != 3 {
 			t.Fatalf("the read of the pull request = %#v, want %s#42 of task %q, entry %d, tested %s, completed at %s, record %s at serial 3",

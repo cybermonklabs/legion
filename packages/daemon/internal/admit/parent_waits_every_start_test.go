@@ -58,12 +58,6 @@ func pwApplied(t *testing.T, pool *pgxpool.Pool, admission *Admission, source, i
 	}
 }
 
-// pwStatesFirst is fact as a tester's completion makes its move: the completion names the head
-// it tested and carries no verdict, and the check state Dispatch publishes of k1 at that head,
-// passing where tested is "pass" and failing where it is "fail" (checkstatetest.Tested), decides
-// the testing move. The state is applied first and the completion names its serial, so the
-// completion moves the issue at once, as one whose test record's fence the states have reached.
-// With tested "" the fact is answered as it is.
 func pwStatesFirst(t *testing.T, pool *pgxpool.Pool, admission *Admission, fact intake.Fact, tested string) intake.Fact {
 	t.Helper()
 	if tested == "" {
@@ -96,9 +90,6 @@ func pwRefused(t *testing.T, result intake.Result, code, what string) {
 	}
 }
 
-// pwHead is the head of the parent's pull request, and the commit every completion of these
-// tests names. It is forty lowercase hexadecimal digits because a check state names the commit
-// it stands at, and the daemon reads no state whose head is not written as a commit is.
 const pwHead = "4242424242424242424242424242424242424242"
 
 const pwHeadBefore = "4141414141414141414141414141414141414141"
@@ -408,14 +399,8 @@ type pwMove struct {
 	pairs   map[string]int
 }
 
-// pwFailedCause stands for what the held start of a testing move back was for: the testing move's
-// own sentence, whose words the workflow core writes and its own tests hold. pwCauseIs reads of
-// such a cause only that it names the tested head pwHead and the check k1 that does not pass
-// there, so a rewording in the core fails nothing here.
 const pwFailedCause = ""
 
-// pwCauseIs says whether said, what a held start says it was for, is cause: the same words, or,
-// for pwFailedCause, words that name pwHead and k1, each as a word of its own.
 func pwCauseIs(said, cause string) bool {
 	if cause != pwFailedCause {
 		return said == cause
@@ -424,7 +409,6 @@ func pwCauseIs(said, cause string) bool {
 	return slices.Contains(words, pwHead) && slices.Contains(words, "k1")
 }
 
-// pwCauseWant is cause as a failure message names what pwCauseIs wants.
 func pwCauseWant(cause string) string {
 	if cause != pwFailedCause {
 		return fmt.Sprintf("%q", cause)

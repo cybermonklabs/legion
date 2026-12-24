@@ -2721,10 +2721,6 @@ test("a look's report sends check_opened_at and look_id as checkOpenedAt and loo
   }
 });
 
-// A tester's completion on a test record that carries Dispatch's check states serial is taken with
-// its verdict not taken (contract entry 20261220145747 testing-check-states). The daemon's answer,
-// its golden, carries the notice VERDICT_NOT_TAKEN, and the agent reads it whole, through the real
-// client and the contract's answer schema, which keeps the key.
 test("a tester's completion shows the agent the daemon's notice that its verdict was not taken", async () => {
   const notTaken = daemonFixture("handoff-complete-verdict-not-taken.json");
   expect(notTaken).toMatchObject({ notice: { code: "VERDICT_NOT_TAKEN" } });

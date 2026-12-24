@@ -24,24 +24,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// headReadTested is the head the tester of CAPTURE-1 tests in these tests, a full commit id as a
-// state event names its head, and the head of the states the daemon holds; the head the record
-// holds the pull request at is the readRig's own, code, the head GitHub's answers of pull request
-// 86 name (cleanPull).
 const headReadTested = statesHeadOne
 
-// The log lines of the testing head read's row (testingHeadRead) these tests read: the start of
-// every line it writes for an attempt that read GitHub, the line of an answer, and its line for a
-// row it ends without reading.
 const (
 	headReadLine     = "outbox testing head read:"
 	headReadAnswered = "outbox testing head read: GitHub answered; the workflow core decides the testing move on it"
 	headReadSkipped  = "outbox testing head read finished without a read"
 )
 
-// seedTestingCapture is a readRig's seed: CAPTURE-1 in testing (seedCheckStateIssue), its pull request
-// 86 open at head as seedCapture records it, and the tester's claim on its row. No implementer row
-// stands, so a move back starts the implementer and its start carries the task.
 func seedTestingCapture(head string) func(*testing.T, *store.Pool) {
 	return func(t *testing.T, pool *store.Pool) {
 		t.Helper()
@@ -63,11 +53,6 @@ func seedTestingCapture(head string) func(*testing.T, *store.Pool) {
 	}
 }
 
-// testerCompletesAtTested applies, through w's handlers, the state events of CAPTURE-1's checks at
-// headReadTested, serials 1 to 3: k1 and k2 yes from the tester, and k3 a CI check whose run has not
-// completed; then the tester's report at headReadTested as the completion route applies it, its test
-// record naming serial 3 and the verdict pass the route requires. It answers the tester's row as
-// the report left it.
 func testerCompletesAtTested(t *testing.T, w *workflowRuntime) record.PhaseRow {
 	t.Helper()
 	checkstatetest.Apply(t, w.pool, "CAPTURE-1", "acme/widgets", headReadTested, 1, []intake.DispatchCheckState{
@@ -97,8 +82,6 @@ func testerCompletesAtTested(t *testing.T, w *workflowRuntime) record.PhaseRow {
 	return *tester
 }
 
-// runTestingRows makes one attempt, with runner's clock at now, of each row of kind of issue due
-// then, and answers how many it ran.
 func runTestingRows(t *testing.T, runner *outbox, issue string, kind record.OutboxKind, now time.Time) int {
 	t.Helper()
 	ctx := context.Background()
@@ -115,15 +98,11 @@ func runTestingRows(t *testing.T, runner *outbox, issue string, kind record.Outb
 	return len(rows)
 }
 
-// runTestingHeadReads makes one attempt, with runner's clock at now, of each testing head read of
-// CAPTURE-1 due then, and answers how many it ran.
 func runTestingHeadReads(t *testing.T, runner *outbox, now time.Time) int {
 	t.Helper()
 	return runTestingRows(t, runner, "CAPTURE-1", record.OutboxKindTestingHeadRead, now)
 }
 
-// testingHeadReadRow is CAPTURE-1's testing head read waiting in the outbox: when it is due and how
-// often it has run, and whether there is one.
 func testingHeadReadRow(t *testing.T, pool *store.Pool) (due time.Time, attempts int, found bool) {
 	t.Helper()
 	err := pool.QueryRow(context.Background(), `select next_at, attempts from outbox where issue = 'CAPTURE-1' and kind = $1`,
@@ -137,8 +116,6 @@ func testingHeadReadRow(t *testing.T, pool *store.Pool) (due time.Time, attempts
 	return due, attempts, true
 }
 
-// headReadNotices is how many phase-finished notices of issue the outbox holds that wait for
-// waitsFor.
 func headReadNotices(t *testing.T, pool *store.Pool, issue, waitsFor string) int {
 	t.Helper()
 	var notices int
@@ -149,8 +126,6 @@ func headReadNotices(t *testing.T, pool *store.Pool, issue, waitsFor string) int
 	return notices
 }
 
-// captureImplementerStartTask is the task the implementer's newest queued start of CAPTURE-1
-// carries, "" for none.
 func captureImplementerStartTask(t *testing.T, pool *store.Pool) string {
 	t.Helper()
 	var task string
@@ -161,8 +136,6 @@ func captureImplementerStartTask(t *testing.T, pool *store.Pool) string {
 	return task
 }
 
-// movedBackNaming fails unless CAPTURE-1 stands in implementing with its implementer's task naming
-// k3, the tested head and the head the pull request moved to.
 func movedBackNaming(t *testing.T, pool *store.Pool, movedTo string) {
 	t.Helper()
 	if at, _ := capturePhase(t, pool); at != phase.Implementing {
@@ -185,8 +158,6 @@ func movedBackNaming(t *testing.T, pool *store.Pool, movedTo string) {
 func TestATestingHeadReadRowReadsGitHubUntilItDecidesOrItsBound(t *testing.T) {
 	t.Parallel()
 
-	// completes is the rig whose GitHub answers each read of pull request 86 as answer says, with
-	// the tester's report applied, and the moment its row is due and more: the rows' clock.
 	completes := func(t *testing.T, answer func(read int32) pullAnswer) (*readRig, record.PhaseRow, time.Time) {
 		t.Helper()
 		rig := newReadRig(t, seedTestingCapture("code"), answer)
@@ -340,7 +311,6 @@ func TestATestingHeadReadRowReadsGitHubUntilItDecidesOrItsBound(t *testing.T) {
 	})
 }
 
-// issueRowsOf is the payload of each row of kind issue's outbox holds, oldest first.
 func issueRowsOf(t *testing.T, pool *store.Pool, issue string, kind record.OutboxKind) []json.RawMessage {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select payload from outbox where issue = $1 and kind = $2 order by id`, issue, string(kind))
@@ -354,9 +324,6 @@ func issueRowsOf(t *testing.T, pool *store.Pool, issue string, kind record.Outbo
 	return payloads
 }
 
-// readQueuedHandoff makes the read the API's completion route queues once it records a worker's
-// completion (handoffCompleted, of CAPTURE-1's one task), through one pass of the runtime's own
-// reader (readHandedOff), and returns once done holds, read from the record.
 func readQueuedHandoff(t *testing.T, rig *readRig, what string, done func() bool) {
 	t.Helper()
 	rig.w.handedOff = newWakeSetBy(compareTaskReads)
@@ -452,11 +419,6 @@ func TestATestersCompletionAtAFormerHeadGoesBackOnItsQueuedRead(t *testing.T) {
 	}
 }
 
-// twoTaskCapture is a readRig's seed: CAPTURE-1 on a plan of two running tasks, a at its
-// implementer's step and b at its second step, of type testing, whose role is testRole, so the issue
-// stands in implementing from a while b stands at its testing step, and b's pull request 86 open at
-// head code on b's own branch. A third task, m, needs both and waits: an issue merges from the one
-// task of its plan that no task needs, so the loader holds a plan of two such tasks.
 func twoTaskCapture(testRole string) func(*testing.T, *store.Pool) {
 	return func(t *testing.T, pool *store.Pool) {
 		t.Helper()
@@ -565,14 +527,6 @@ func TestATestingHeadReadOfATaskInTestingReadsWhileAnotherTaskImplements(t *test
 	}
 }
 
-// mergingTestingCapture is a readRig's seed: CAPTURE-1 on a plan of two running tasks, a at its
-// implementer's step and b, which needs a and so is the task that merges, at its second step, of
-// type testing, whose role is checker; and pull request 86 open at head code on a branch no task
-// holds, so the record reads the pull request as no task's (record.PullRequest.Task ""). With
-// branched the tasks hold their branches and the pull request stands on another of the issue's,
-// as one of an earlier run does; without it no task row holds a branch and the pull request
-// stands on the issue's own, which both started tasks hold between them. A fact of such a pull
-// request moves the task that merges (workflow's pullRequestScopeIn), which is b.
 func mergingTestingCapture(branched bool) func(*testing.T, *store.Pool) {
 	return func(t *testing.T, pool *store.Pool) {
 		t.Helper()
@@ -684,8 +638,6 @@ func TestATestingHeadReadOfAPlanTestingStepReadsWhereNoTaskHoldsTheBranch(t *tes
 	}
 }
 
-// waitBoundCapture is a workflow that keeps each bound of a testing move's wait applied to it, and
-// changes nothing.
 type waitBoundCapture struct{ applied []intake.TestingWaitBound }
 
 func (c *waitBoundCapture) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {

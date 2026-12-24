@@ -56,9 +56,6 @@ type Engine interface {
 	CommentReviews() bool
 	RepositoryRenames() ghrepo.Renames
 	Enqueue(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload) error
-	// QueueTestingWait queues a row a testing move asks for, as the engine dates it: the read of the
-	// pull request it waits on (record.TestingHeadRead) or the bound of its wait
-	// (record.TestingWaitBound).
 	QueueTestingWait(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload) error
 	ReadForward(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.TaskID, from, to string) error
 	FactOpen(ctx context.Context) bool
@@ -71,7 +68,6 @@ type Engine interface {
 		obligationGeneration uint64) error
 	EndRun(ctx context.Context, tx pgx.Tx, issue record.Issue, run record.Run) error
 	MergeCannotLand(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
-	// TestingLeavesCI is the engine's Config.TestingLeavesCI (State.LeavesCI).
 	TestingLeavesCI() bool
 	OpenFact(ctx context.Context) context.Context
 	SettleFact(ctx context.Context, tx pgx.Tx) error

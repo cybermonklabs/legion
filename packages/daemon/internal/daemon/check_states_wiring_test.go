@@ -18,16 +18,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// openAt records key's pull request number, open at head, the head its checks settled on.
 func openAt(ctx context.Context, tx pgx.Tx, records *record.Postgres, key string, number int, head string) error {
 	return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets", Number: number,
 		Branch: "legion/" + key, HeadSHA: head, CheckedHead: head, Failing: []string{}, Generation: 1})
 }
 
-// testerCompletes applies the tester's report of key's testing at head, its test record naming
-// serial, as the completion route applies it (applyCompletion), under the claim the seeded run of
-// the tester's step names (seedCheckStateIssue). It carries the verdict pass, as the route requires
-// of every tester's report; the check states decide.
 func testerCompletes(t *testing.T, w *workflowRuntime, key, head string, serial int64) {
 	t.Helper()
 	applyCompletion(t, w.pool, "test-complete:"+key, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleTester,
@@ -50,11 +45,9 @@ func testerCompletes(t *testing.T, w *workflowRuntime, key, head string, serial 
 func TestTheDaemonWiresTheTestingMoveToReadEveryCheck(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		k3   intake.DispatchCheckState
-		want phase.Phase
-		// failing is each check the move back names as not passing, and waiting each check whose
-		// state the move waits for: what the tester's phase-finished notice carries.
+		name    string
+		k3      intake.DispatchCheckState
+		want    phase.Phase
 		failing []record.FailingCheck
 		waiting []string
 	}{
@@ -66,8 +59,6 @@ func TestTheDaemonWiresTheTestingMoveToReadEveryCheck(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool, w := checkStatesRig(t, &stateLogs{})
 			engineCfg := engineConfig(config.Config{Project: "ACME"}, "", nil)
-			// The rig's own repositories and clock, and no design gate on the root, beside the
-			// daemon's wiring of the testing move.
 			engineCfg.Repositories, engineCfg.Clock, engineCfg.Steps = testRepositories, catchUpClock, nil
 			engine := workflow.New(record.NewStore(), engineCfg, quietLogger(), workflowtest.Core)
 			w.engine, w.handlers = engine, []intake.Handler{engine}

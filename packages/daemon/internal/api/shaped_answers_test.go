@@ -1131,9 +1131,6 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 					t.Errorf("an agent action's answer was shaped to %+v at the claim start entry's number, want the body it was given", shaped)
 				}
 			case AnswerHandoffComplete:
-				// The testing-check-states entry added `notice` to the completion's answer: a caller
-				// below the entry is served the answer without it, and a caller at the entry the body
-				// the route built.
 				completed := HandoffCompleteResponse{Notice: verdictNotTaken("LEGION-208", "handoff-LEGION-208-test-v1", 7, "pass")}
 				below := entryNumber(testingCheckStatesContract) - 1
 				if shaped, _ := shapeAnswer(AnswerHandoffComplete, completed, below, below); !reflect.DeepEqual(shaped, any(HandoffCompleteResponse{})) {

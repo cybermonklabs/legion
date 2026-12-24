@@ -19,14 +19,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// readingRecords is the workflow's records of project ACME as openWorkflow builds them for the
-// read of check states: a write that brings an issue into the set the boot's catch-up reads queues
-// that read (projectRecords.readsCheckStates). Nothing is woken: a test runs the rows itself.
 func readingRecords() projectRecords {
 	return projectRecords{Store: record.NewStore(), project: "ACME", readsCheckStates: true}
 }
 
-// putThrough writes issue standing at at through records, in a transaction of its own.
 func putThrough(t *testing.T, pool *store.Pool, records record.Store, issue record.Issue, at phase.Phase) {
 	t.Helper()
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, _ *record.Postgres) error {
@@ -35,9 +31,6 @@ func putThrough(t *testing.T, pool *store.Pool, records record.Store, issue reco
 	})
 }
 
-// restand writes issue standing at at through records, in a transaction of its own, with no seed
-// of its run: a later write of a recorded issue, or the record of another project's issue, which
-// the daemon's records read back as none (projectRecords.Issue).
 func restand(t *testing.T, pool *store.Pool, records record.Store, issue record.Issue, at phase.Phase) {
 	t.Helper()
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, _ *record.Postgres) error {
@@ -45,15 +38,12 @@ func restand(t *testing.T, pool *store.Pool, records record.Store, issue record.
 	})
 }
 
-// standingAcme is key, a root of project ACME at generation, standing at at with the status at
-// shows, on the record and on the board alike.
 func standingAcme(key string, at phase.Phase, generation uint64) record.Issue {
 	issue := acmeIssue(key, at, workflow.PhaseStatus(at))
 	issue.DispatchStatus, issue.Generation, issue.TreeGeneration = issue.Status, generation, generation
 	return issue
 }
 
-// statesReadRows is how many check_states_read rows of key the outbox holds.
 func statesReadRows(t *testing.T, pool *store.Pool, key string) int {
 	t.Helper()
 	var rows int
@@ -64,8 +54,6 @@ func statesReadRows(t *testing.T, pool *store.Pool, key string) int {
 	return rows
 }
 
-// drainStatesReads runs every due row of key's documents lane through w's outbox, the lane a
-// check_states_read row runs on.
 func drainStatesReads(t *testing.T, w *workflowRuntime, key string) {
 	t.Helper()
 	if drained, _ := w.newOutbox(nil, nil, nil, nil, false).drain(context.Background(), key, record.LaneKinds(record.LaneDocuments)); !drained {
@@ -166,9 +154,6 @@ func TestTheReadOfAnIssueFirstRecordedAfterTheBootDecidesTheMoveThatWaitsOnIt(t 
 	}
 }
 
-// refusingPages is a Dispatch stand-in serving one issue's log statesPage events a page, as
-// Dispatch's events route pages it, that refuses the read after refuseAfter once with a 502, as a
-// read that fails partway through its log; reads is each read it answered or refused, as key>after.
 type refusingPages struct {
 	awaitingDispatch
 	log         []json.RawMessage
@@ -208,7 +193,6 @@ func (d *refusingPages) EventsPage(_ context.Context, key string, after int64) (
 	return page, nil
 }
 
-// answered is every read the stand-in answered or refused, in order.
 func (d *refusingPages) answered() []string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -237,7 +221,6 @@ func TestTheReadOfCheckStatesReadsOnFromTheCursorAfterARunThatFailed(t *testing.
 		t.Fatalf("check_states_read rows of ACME-1 after the run that failed = %d, want its row kept", got)
 	}
 
-	// Due a minute back, whatever the database's clock reads against the outbox's.
 	if _, err := pool.Exec(ctx, `update outbox set next_at = now() - interval '1 minute' where issue = 'ACME-1' and kind = $1`,
 		string(record.OutboxKindCheckStatesRead)); err != nil {
 		t.Fatalf("make the row due again: %v", err)

@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// testerVerdict is the tester's report of key's testing at headOne whose test record carries no
-// check states serial, so its verdict decides its step: Dispatch published no state of that head,
-// and the route takes the verdict in its place (api's TESTER_VERDICT_REQUIRED). returnTo names the
-// step a fail returns to, 0 naming none.
 func testerVerdict(t *testing.T, key, verdict string, returnTo int) intake.HandoffComplete {
 	t.Helper()
 	return intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleTester,
@@ -69,8 +65,6 @@ func TestAStateEventMovesNothingForANilSerialTester(t *testing.T) {
 	}
 }
 
-// heldStateOf is the state the record holds of check at head of the issue, for the tests that
-// read what a state event left behind.
 func heldStateOf(t *testing.T, pool *pgxpool.Pool, head, check string) string {
 	t.Helper()
 	var held record.HeadStates

@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// checkerAt is task a of LEG-7 at its step 3, a step of the role checker that the plan defines, of
-// the type testing, in place of the tester's step: the checker's first entry given, task a's own
-// pull request o/r#7 open at h2, and tested the check states the record holds.
 func checkerAt(tested ...TestedStates) State {
 	return with(statesTesting(tested...), func(s *State) {
 		s.Tasks[0].Line[2] = LineStep{Phase: StepPhase, Role: "checker", Claim: cChecker, Type: TypeTesting}
@@ -15,15 +12,12 @@ func checkerAt(tested ...TestedStates) State {
 	})
 }
 
-// checkerReport is the checker's report of step 3 at h2 with verdict, on its test record rec-check,
-// which carries serial where known.
 func checkerReport(verdict string, serial int64, known bool) Report {
 	return Report{Key: "checker-" + verdict, Claim: cChecker, Role: "checker", Task: "a", Generation: 3, Serving: 3, Entry: 1,
 		Commit: "h2", Verdict: verdict, Summary: "checks ran", Record: "rec-check", Version: 1, Session: "s-checker",
 		Serial: serial, SerialKnown: known}
 }
 
-// checkerTold is each phase-finished notice of the checker's step among effects.
 func checkerTold(effects []Effect) []Notice {
 	var told []Notice
 	for _, e := range effects {
@@ -46,14 +40,11 @@ func TestAPlanTestingStepIsDecidedByItsCheckStates(t *testing.T) {
 	failing := statesHeld("a", "h2", true, []string{"unit"}, no("unit", "failed"))
 	passing := statesHeld("a", "h2", true, []string{"unit"}, yes("unit"))
 	for _, c := range []struct {
-		name string
-		// held is what the record holds at the report, and later what it holds at a state event
-		// after the report, none for no such event.
+		name        string
 		held, later []TestedStates
 		verdict     string
 		serial      bool
-		// at is the place task a stands at once decided: 2, the implementer's, or 4, the reviewer's.
-		at int64
+		at          int64
 	}{
 		{name: "a pass on a serial record beside a check that reads no", held: []TestedStates{failing}, verdict: VerdictPass, serial: true, at: 2},
 		{name: "a pass on a serial record beside checks that read yes", held: []TestedStates{passing}, verdict: VerdictPass, serial: true, at: 4},

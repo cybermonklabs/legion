@@ -46,28 +46,25 @@ type Config struct {
 	CommentReviews       bool
 	Repositories         Repositories
 	RepositoryRenames    ghrepo.Renames
-	// TestingLeavesCI makes the workflow core's testing move judge only the checks that no CI job
-	// runs (the core's State.LeavesCI); off, it judges every check, those a CI job runs among them.
-	// The daemon wires it off (workflow_configuration.go).
-	TestingLeavesCI     bool
-	NoteUnread          func(key, resolved string)
-	HearRepository      func(ctx context.Context, repo string)
-	LinksTaken          func(ctx context.Context, issue string, links []record.PullRequestLink)
-	FollowIssue         func(key string)
-	ReadMergeState      func(pr PullRequestKey)
-	ResolveReview       func(ctx context.Context, review intake.PullRequestReview) (intake.PullRequestReview, error)
-	ReadBaseMergeStates func(repo, base string, reads []BaseRead)
-	BasePushed          func(repo, branch, before, after string)
-	HoldCatchUp         func(id int64, issue string)
-	MessageMarked       func(token claim.Token, mark time.Time)
-	PublishRoleHolders  func(ctx context.Context, tx pgx.Tx, issue string, nextAt time.Time) error
-	Hooks               []Hook
-	Experiments         []config.Experiment
-	ExperimentSource    func(uint64) (uint64, error)
-	StepAgent           func(ctx context.Context, tx pgx.Tx, agent claim.Token) StepAgent
-	SlotRule            record.SlotRule
-	ReadTotals          func(ctx context.Context, agents []claim.Token) (FactReads, FactPendingFinals)
-	WorkspaceDir        WorkspaceDir
+	TestingLeavesCI      bool
+	NoteUnread           func(key, resolved string)
+	HearRepository       func(ctx context.Context, repo string)
+	LinksTaken           func(ctx context.Context, issue string, links []record.PullRequestLink)
+	FollowIssue          func(key string)
+	ReadMergeState       func(pr PullRequestKey)
+	ResolveReview        func(ctx context.Context, review intake.PullRequestReview) (intake.PullRequestReview, error)
+	ReadBaseMergeStates  func(repo, base string, reads []BaseRead)
+	BasePushed           func(repo, branch, before, after string)
+	HoldCatchUp          func(id int64, issue string)
+	MessageMarked        func(token claim.Token, mark time.Time)
+	PublishRoleHolders   func(ctx context.Context, tx pgx.Tx, issue string, nextAt time.Time) error
+	Hooks                []Hook
+	Experiments          []config.Experiment
+	ExperimentSource     func(uint64) (uint64, error)
+	StepAgent            func(ctx context.Context, tx pgx.Tx, agent claim.Token) StepAgent
+	SlotRule             record.SlotRule
+	ReadTotals           func(ctx context.Context, agents []claim.Token) (FactReads, FactPendingFinals)
+	WorkspaceDir         WorkspaceDir
 }
 
 type Engine struct {

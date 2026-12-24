@@ -145,7 +145,6 @@ func TestANoticeCarriesWhatTheCoreNames(t *testing.T) {
 // a role of the plan of the type testing, keep none. Each payload is read as stored, key by key.
 func TestTheCoreTellsTheVerdictOfEveryStepButATestingStep(t *testing.T) {
 	t.Parallel()
-	// Admitted, so the seed writes no default plan beside this test's one task.
 	r := newRig(t, phase.Admitted)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		version := record.PlanVersion{Issue: issueKey, Generation: 7, Version: 1, Source: record.PlanSourceDefault, GivenAt: epoch.Add(-time.Hour)}

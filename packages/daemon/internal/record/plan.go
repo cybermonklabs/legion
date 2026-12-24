@@ -1232,20 +1232,6 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 	return nil
 }
 
-// reopenCarriedWaitingTesters reopens, for issue ($1), each phase row of a step of the type testing
-// that waits on the check states (a serial, a record, no verdict) where generation $2's plan runs
-// that row's task at that row's step, or holds it there: the tester's row, or the row of a role the
-// plan defines whose step there is of the type testing. The row is written back to no report, as
-// the next phase's start writes it. A held task keeps its place, and the release of its hold runs
-// that step again (workflow's restart), so its row is reopened as a running task's is. A task that
-// waits there for its attestation or for a verifying holds a report the check states decided, as
-// the core's StandingTester reads it: its gate opens only for a completed row, and a waiting step is
-// no running step that a start reaches, so its row is carried as it was.
-//
-// It also deletes, in generation $2, each pending attestation (verdict "") of a reopened report:
-// the core settles every pending row of the attester at that step with the next report's verdict
-// (settleTesterEvidence), so a row left there would pass or fail at heads that report never tested.
-// The report's decided rows stay.
 const reopenCarriedWaitingTesters = `with reopened as (update phases p set handoff_commit = '', handoff_record = '', handoff_version = 0,
 	handoff_report = '', handoff_session = '', summary = '', decision = null, completed_at = '0001-01-01 00:00:00+00',
 	states_serial = null, return_to = 0, failed_tasks = '{}', tested_head = ''

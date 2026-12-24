@@ -65,9 +65,6 @@ func TestACarriedPlanReopensATestersReportThatWaitsOnCheckStates(t *testing.T) {
 		since := planGivenAt
 		must(t, NewStore().SetStepWait(ctx, tx, planIssue, gen, "e", StepWaitAttestation, &since))
 		must(t, NewStore().HoldTask(ctx, tx, tasks[4].ID, HoldEscalated))
-		// Task a's and held task h's reports wait on the states, so their rows are pending, beside a
-		// decided row an earlier report of a's step left. Task d stands at its implementer's step and
-		// task e waits at its gate, so the carry reopens neither report and keeps their rows.
 		attest := func(task, attester, verdict string) Attestation {
 			return Attestation{Issue: planIssue, Generation: gen, Task: task, Attester: attester, Position: 2, Entry: 1,
 				SourceHead: "src-" + task, ReadHead: "h" + attester, Verdict: verdict, Report: "rec-" + attester}

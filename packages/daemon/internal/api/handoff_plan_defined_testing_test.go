@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// seedPlanRoleStep writes the plan before the issue is seeded at step: task a of
-// `implementer <role> reviewer`, whose plan defines role of the type kind.
 func seedPlanRoleStep(t *testing.T, h *harness, key string, role claim.Role, kind plan.Type) {
 	t.Helper()
 	err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -42,8 +40,6 @@ func seedPlanRoleStep(t *testing.T, h *harness, key string, role claim.Role, kin
 	}
 }
 
-// phaseFinishedOf is each phase-finished notice of role's step on issue queued in the outbox, in
-// the order queued, each payload decoded key by key as stored.
 func phaseFinishedOf(t *testing.T, h *harness, issue string, role claim.Role) []map[string]any {
 	t.Helper()
 	rows, err := h.store.Pool().Query(context.Background(), `select payload::text from outbox

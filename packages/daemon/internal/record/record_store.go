@@ -119,17 +119,7 @@ type Store interface {
 
 	HeadStates(ctx context.Context, tx pgx.Tx, issue, repo, head string) (HeadStates, error)
 
-	// PutCheckStateSerial records that the daemon applied the issue's state event of serial,
-	// whether or not it held a set or state from that event. It refuses a serial below 1. It keeps
-	// the issue's through, the highest serial with every serial from 1 to it held, and a row for
-	// each serial held above it, so a serial that closes a gap deletes the rows it joins to through.
 	PutCheckStateSerial(ctx context.Context, tx pgx.Tx, issue string, serial int64) error
-	// StatesFenceReached says whether a tester's handoff at serial may be judged on the states the
-	// store holds: true where serial is 0, a handoff written while the issue had no state event, or
-	// where the daemon holds every serial of the issue from 1 through serial. A serial it never
-	// applied keeps the fence below it, the first serials of an issue the workflow recorded only
-	// after them among them, and so does an event whose payload does not read whole or whose
-	// state word this release does not know.
 	StatesFenceReached(ctx context.Context, tx pgx.Tx, issue string, serial int64) (bool, error)
 
 	MovePhaseToStep(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, task string, place int) error

@@ -693,9 +693,6 @@ func (st *stepping) tellLateReview(ti int, entry int64, carried Handoff, row Row
 	}
 }
 
-// tellSharedReturn, where input reworks source, the head the attester read (SharedReturnTarget),
-// tells the worker of that rework the attester's report carried and checks, the check states' words
-// of a failure they decided; it says whether input reworks that head.
 func (st *stepping) tellSharedReturn(input Task, source string, attester Task, row Row, carried Handoff, checks string) bool {
 	l, ok := SharedReturnTarget(st.s, input, source)
 	if ok && carried.Version != 0 {

@@ -278,8 +278,6 @@ func TestCapturedApprovedReviewFlowsThroughConsumeToAccepting(t *testing.T) {
 	}
 }
 
-// phaseFinishedPayload is the payload of key's one phase-finished notice, as raw JSON keys and as
-// the architect decodes it.
 func phaseFinishedPayload(t *testing.T, pool *pgxpool.Pool, key string) (map[string]any, record.Notice) {
 	t.Helper()
 	var payloads [][]byte

@@ -87,7 +87,6 @@ func TestAReportNamingNoTaskReadsTheStatesOfTheTaskItIsReadOn(t *testing.T) {
 	}
 }
 
-// waitTold is the one phase-finished notice of effects: the testing move's tell of what it waits for.
 func waitTold(t *testing.T, effects []workflow.Effect) workflow.Notice {
 	t.Helper()
 	var told []workflow.Notice

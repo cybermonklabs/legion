@@ -363,9 +363,6 @@ func (s *Postgres) PutAttestation(ctx context.Context, tx pgx.Tx, a Attestation)
 	return s.queueAttestationRecord(ctx, tx, a)
 }
 
-// queueAttestationRecord queues the write of a onto Dispatch. A pending a (verdict "") is not
-// queued: Dispatch takes only a pass, fail or read (validateOutboxPayload), and the decision that
-// fills the row writes it again (PutAttestation), which queues it then.
 func (s *Postgres) queueAttestationRecord(ctx context.Context, tx pgx.Tx, a Attestation) error {
 	if a.Verdict == "" {
 		return nil

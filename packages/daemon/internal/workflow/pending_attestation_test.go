@@ -178,8 +178,6 @@ func TestAStatesFailOfAnInputUnderReworkNamesTheFailingChecksInTheSharedReturn(t
 	}
 }
 
-// joinAt records task joined at head on the inputs the plan joins it on, as the join of its needs
-// records the head it made, so a tester's report at head is a report of that join.
 func (f *attestationFixture) joinAt(task, head string) {
 	f.t.Helper()
 	seedRecord(f.t, f.pool, func(tx pgx.Tx) error {
@@ -193,8 +191,6 @@ func (f *attestationFixture) joinAt(task, head string) {
 	})
 }
 
-// completeAt applies the completion of start at head with the pass every tester sends, its test
-// record carrying serial, under report, through the completion route's runner.
 func (f *attestationFixture) completeAt(start record.SuperviseRequest, head, report string, serial *int64) {
 	f.t.Helper()
 	token := start.Claim
@@ -207,8 +203,6 @@ func (f *attestationFixture) completeAt(start record.SuperviseRequest, head, rep
 	mustTake(f.t, report, completeRaw(f.t, f.pool, f.engine, report, fact))
 }
 
-// pendingRows is each row task_attestations holds of the fixture's issue, as "task attester
-// position read_head verdict".
 func (f *attestationFixture) pendingRows() []string {
 	f.t.Helper()
 	rows, err := f.pool.Query(f.t.Context(), `select task || ' ' || attester || ' ' || position || ' ' || read_head || ' ' || verdict

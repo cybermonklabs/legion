@@ -47,7 +47,6 @@ func (r *statesProof) appPaneTargets() []statesPaneTarget {
 		calls: []map[string]any{{"op": "handoff_complete", "summary": "Testing is complete.", "verdict": "pass", "report": string(headBody(issue.key, "test", head))}}}}
 }
 
-// appPane is the group's tester pane, whose session records every result of the group.
 func (r *statesProof) appPane() *statesPane {
 	return r.paneFor(r.issues["named"][0])
 }

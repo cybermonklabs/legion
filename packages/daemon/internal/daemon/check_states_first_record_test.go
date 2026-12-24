@@ -21,10 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// firstRecordStates is what the store holds of an issue's check states, read by a poll that must
-// not end the test itself: whether the store records the issue, its cursor of check states, the
-// serial through which it holds every serial, each check and its state at statesHeadOne, and the
-// error the read met.
 type firstRecordStates struct {
 	Recorded bool
 	Cursor   int64
@@ -33,7 +29,6 @@ type firstRecordStates struct {
 	Err      string
 }
 
-// readFirstRecordStates reads firstRecordStates of key from pool.
 func readFirstRecordStates(ctx context.Context, pool *store.Pool, key string) firstRecordStates {
 	var held firstRecordStates
 	var cursor *int64
@@ -84,9 +79,6 @@ func TestAnIssueFirstRecordedAfterTheBootReadsTheStateEventsItsLogHolds(t *testi
 	var logReads []string
 	cfg := workflowConfigOn(t, natsURL, func(t *testing.T, project string) string {
 		key = project + "-3"
-		// The move is this project's, under an id of the test's own, dispatch-9015, of an issue
-		// handed to Legion on acme/widgets, at 12, the sequence its log runs to: the state events
-		// came before it.
 		moved = strings.ReplaceAll(string(captured), "CAPTURE", project)
 		for _, replace := range [][2]string{
 			{`"dispatch-15"`, `"dispatch-9015"`}, {`"source_event_id": "15"`, `"source_event_id": "9015"`},
@@ -104,8 +96,6 @@ func TestAnIssueFirstRecordedAfterTheBootReadsTheStateEventsItsLogHolds(t *testi
 		if err := json.Unmarshal([]byte(moved), &envelope); err != nil {
 			t.Fatalf("decode the move's envelope: %v", err)
 		}
-		// Dispatch stores the event as the envelope's payload carries it, after the state events in
-		// the issue's log.
 		stored = envelope.Payload
 		stateLog = []json.RawMessage{
 			payloadWith(t, passedAt(t, key, 10, statesHeadOne, "k1", "k1", "k2"), map[string]any{"serial": 1}),
@@ -153,15 +143,11 @@ func TestAnIssueFirstRecordedAfterTheBootReadsTheStateEventsItsLogHolds(t *testi
 				}
 				answer([]json.RawMessage{json.RawMessage(stored)})
 			case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+key && r.URL.RawQuery == "exclude=artifacts":
-				// The admission event of an issue not yet recorded is prepared as Dispatch's row of
-				// the issue shows it now: as the move left it.
 				answer(map[string]any{"key": key, "project": project, "title": "Captured workflow issue", "status": "todo", "rank": "UUU",
 					"labels": []string{"legion"}, "last_seq": 12, "resolved_repo": "acme/widgets"})
 			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
 				answer([]any{})
 			case strings.HasPrefix(r.URL.Path, "/api/v1/issues/"+project+"-") || strings.HasPrefix(r.URL.Path, "/api/v2/issues/"+project+"-"):
-				// Once the issue is admitted the outbox reads and writes it; those calls are not
-				// what this test is about.
 				http.Error(w, "unavailable", http.StatusServiceUnavailable)
 			default:
 				t.Errorf("Dispatch request = %s %s", r.Method, r.URL)

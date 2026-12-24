@@ -33,13 +33,6 @@ const (
 	WaitsForTaskWait = "task-wait"
 )
 
-// testingMove is one wait or one move back of the testing move at the tested Head: a wait names
-// what it waits for (WaitsFor), the fence's Serial and the report's Record, the checks whose states
-// it waits for (Waiting) and those of them whose CI job has not ended (NotEnded; every other check
-// of Waiting has no state), for a wait for the head the head the record holds (Recorded), and
-// whether its bound passed (Bound); a move back has no WaitsFor and names each check that does not
-// pass (Failing). Its sentence is the words of the task the work goes back with and of the owner's
-// notice, so the words and the notice's fields are one value.
 type testingMove struct {
 	Head     string
 	WaitsFor string
@@ -52,7 +45,6 @@ type testingMove struct {
 	Failing  []FailingCheck
 }
 
-// sentence is the move in words, written from its fields alone.
 func (m testingMove) sentence() string {
 	if m.Bound {
 		bound := m
@@ -96,9 +88,6 @@ func (m testingMove) sentence() string {
 	return "these checks do not pass at " + m.Head + ": " + strings.Join(named, "; ")
 }
 
-// failingWords is a failing check as a task and a notice's reason name it: its id and its state,
-// then its reason in parentheses where it has one, and the moved-to head where the move stopped
-// waiting for CI.
 func failingWords(c FailingCheck) string {
 	if c.MovedTo != "" {
 		separator := ""

@@ -112,8 +112,6 @@ func passedAt(t *testing.T, issue string, seq int64, head, check string, checks 
 	return event
 }
 
-// payloadWith is event, a state event passedAt wrote, with each field of fields written over its
-// payload: its serial, or a state word, as Dispatch would publish them.
 func payloadWith(t *testing.T, event json.RawMessage, fields map[string]any) json.RawMessage {
 	t.Helper()
 	var wrapped struct {
@@ -210,9 +208,6 @@ func TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed(t *testing.T) {
 	cfg := workflowConfigOn(t, workflowNATS(t), func(*testing.T, string) string { return board.url })
 	cfg.Project, cfg.Projects = "ACME", map[string]config.Project{"ACME": {}}
 	pool, w := checkStatesRig(t, nil)
-	// The tester's report is taken on the real clock, so the bound of its wait (the workflow's
-	// testingWaitBound) falls due long after the test ends: only the state events the boot applies
-	// can decide the move.
 	reporter := workflow.New(record.NewStore(), workflow.Config{Project: "ACME", Repositories: testRepositories, Clock: time.Now}, quietLogger(), workflowtest.Core)
 	w.handlers = []intake.Handler{reporter}
 	cfg.PostgresDSN = pool.Config().ConnString()
@@ -745,15 +740,6 @@ func TestTheCheckStatesCatchUpResumesPageByPage(t *testing.T) {
 		}
 	})
 
-	// An event whose state word this release does not know and a missed deadline in one log. k1's
-	// event at 10, serial 1, reads "pending" (intake.ErrUnknownCheckStateWord), and the read of the
-	// second page is held once until its deadline passes. The catch-up holds no state and no serial
-	// of that event, as the live consumer holds none, and applies every other event, but at the hold
-	// the durable cursor is 9, just below it, though the first page applied through 209. The retry
-	// reads on after 209, applies every later event, and leaves the cursor at 9 and serial 1 unheld,
-	// so the first boot of a release that reads the word applies it, and a fence through serial 1
-	// stays unmet until then. Control: with the event passed over for good, as an event no release
-	// can read, the cursor passes it, and the row fails at the hold, which finds the cursor at 209.
 	t.Run("unknown-word", func(t *testing.T) {
 		t.Parallel()
 		log := pagedStatesLog(t)

@@ -12,11 +12,9 @@ func TestAStatesFailTellsEachInputItFailsTheChecksWhereverItGoesBack(t *testing.
 	const words = "these checks do not pass at c1: unit: no (failed)"
 	unitFails := statesHeld("c", "c1", true, []string{"unit"}, no("unit", "failed"))
 	failA := func(r *Report) { cFail(r); r.FailedTasks = []string{"a"} }
-	// busy has a's implementation agent working task m, so a's start waits for it.
 	busy := func(s *State) {
 		s.Tasks = append(s.Tasks, Task{ID: "m", At: 1, State: TaskRunning, Line: implementing(cImplA)})
 	}
-	// reworking has a's return already under way at a1, its passed head.
 	reworking := func(s *State) {
 		s.Tasks[0].State, s.Tasks[0].Pass = TaskRunning, 1
 		s.Runs = putRun(s.Runs, Run{Task: "a", Place: 1, Role: Implementer, Claim: cImplA, Entry: 3, MovedBack: true, Given: true})

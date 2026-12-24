@@ -1076,10 +1076,7 @@ type HandoffComplete struct {
 
 	Generation uint64
 	Summary    string
-	// Verdict is the pass or fail at phase.Step of a role the issue's plan defines, and the pass or
-	// fail of a tester whose test record carries no check states serial (StatesSerial), which the
-	// testing move follows.
-	Verdict string
+	Verdict    string
 
 	Commit string
 
@@ -1089,16 +1086,7 @@ type HandoffComplete struct {
 	HandoffVersion int
 	Report         string
 	Session        string
-	// StatesSerial is the check states serial of the test record a tester's completion wrote, as
-	// Dispatch answered it (`check_states_serial`): every check.state_changed event the tester's
-	// results caused has a serial at or below it, so the testing move waits until the daemon holds
-	// each serial through it (record.Store.StatesFenceReached), and a serial of 0, a record written
-	// while the issue had no state event, passes that fence at once. Nil for every other
-	// completion, whose record is no test record or which writes none, and for a tester's whose
-	// test record carries none: such a record comes from a Dispatch that publishes no check
-	// states, so the completion carries the tester's verdict and the move follows that verdict
-	// (api's TESTER_VERDICT_REQUIRED).
-	StatesSerial *int64
+	StatesSerial   *int64
 
 	PlanRating *record.PlanRating
 

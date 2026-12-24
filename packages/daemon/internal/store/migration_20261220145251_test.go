@@ -9,12 +9,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// phaseReturnToVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const phaseReturnToVersion = 20261220145251
 
-// phaseReturnToRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const phaseReturnToRelease = "the release that keeps the step a tester's completion names until the check states decide"
 
 // The way back of each migration of the release whose testing move follows Dispatch's check
@@ -64,7 +60,6 @@ func TestThePhaseReturnToComesAtZeroAndItsWayBackLetsItComeAgain(t *testing.T) {
 	}
 	exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 		values ('ACME-1', 'ACME-1', 'ACME', 'root', 'testing', 1, 'testing', 'A', 3)`)
-	// A write of a phase row that names neither return_to nor failed_tasks.
 	const insertNamingNoStep = `insert into phases (issue, role, claim, handoff_commit, handoff_record, handoff_version, verdict, states_serial, summary) values `
 	exec(insertNamingNoStep + `('ACME-1', 'tester', 'tester-claim', 'head', 'test-1', 1, '', 4, 'tested')`)
 	if _, err := store.Migrate(ctx); err != nil {

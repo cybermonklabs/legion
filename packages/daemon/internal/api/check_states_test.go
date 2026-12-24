@@ -20,10 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// statesHarness is newWorkflowHandoffHarness with facts recording every fact the routes apply,
-// ahead of the workflow, and the workflow's own handlers, which a test applies its
-// check.state_changed events through as the live consumer applies a fact (applyStates). Each of
-// adjust changes the server's Options after those two.
 func statesHarness(t *testing.T, adjust ...func(*Options)) (*harness, *factRecorder, []intake.Handler) {
 	t.Helper()
 	facts := &factRecorder{}
@@ -36,26 +32,19 @@ func statesHarness(t *testing.T, adjust ...func(*Options)) (*harness, *factRecor
 	return h, facts, workflow
 }
 
-// applyStates applies one check.state_changed event of issue at head of repo for each of states,
-// the first at serial and each next one at the serial after, through intake.ApplyFact and
-// handlers (checkstatetest.Apply).
 func applyStates(t *testing.T, h *harness, handlers []intake.Handler, issue, repo, head string, serial int64, states ...intake.DispatchCheckState) {
 	t.Helper()
 	checkstatetest.Apply(t, h.store.Pool(), issue, repo, head, serial, states, handlers...)
 }
 
-// passOf is check's state yes from roles, at a head whose set is checks.
 func passOf(check string, checks []string, roles ...string) intake.DispatchCheckState {
 	return intake.DispatchCheckState{Check: check, State: "yes", Roles: roles, Checks: checks}
 }
 
-// serialIs says whether serial is held and is want.
 func serialIs(serial *int64, want int64) bool {
 	return serial != nil && *serial == want
 }
 
-// testerKey is the key of a tester's completion of LEGION-208's testing on the default plan, at
-// entry 0, with commit and verdict as the completion sent them (answerCompletion).
 func testerKey(commit, verdict string) string {
 	return fmt.Sprintf("handoff:LEGION-208:1:1:1:tester:testing:%s:0:0:%s:%s", plan.DefaultTask, commit, verdict)
 }
@@ -291,15 +280,6 @@ func TestATestersMoveFollowsTheStatesOfItsCompletion(t *testing.T) {
 	}
 }
 
-// dispatchWire is the stand-in for Dispatch under the daemon's own client: the transport every
-// request of a client made with dispatch.New goes through. It logs the method and the route of each
-// request the client sends, whatever it answers, so the log holds every request the daemon makes of
-// Dispatch, through whichever method of the client it makes it. It answers the write of a handoff
-// record (POST /api/v1/issues/{key}/handoffs/{phase}) as Dispatch's keyed layer does, as version 1
-// of that phase, written by the daemon's own session for the step session the write names, with
-// serial as its check_states_serial on a test record, none where noSerial, as a Dispatch that
-// stores no serial answers, and every other request as Dispatch's router answers a route it does
-// not serve, 404 NOT_FOUND.
 type dispatchWire struct {
 	serial   int64
 	noSerial bool
@@ -343,7 +323,6 @@ func (d *dispatchWire) RoundTrip(request *http.Request) (*http.Response, error) 
 		Header: header, Body: io.NopCloser(bytes.NewReader(body)), ContentLength: int64(len(body)), Request: request}, nil
 }
 
-// asked is each request the client sent so far, in order, as `<method> <route>`.
 func (d *dispatchWire) asked() []string {
 	d.mu.Lock()
 	defer d.mu.Unlock()

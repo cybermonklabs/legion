@@ -11,13 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
-// testRoleVersion is the version of the migration that gives a `test` hand-off the stage of the
-// step run whose record names it: a store of the release before it reads every `test` hand-off as
-// the tester's.
 const testRoleVersion = 20261223190831
 
-// daemonHandoff adds a hand-off of phase that the Legion daemon writes as itself, as it writes the
-// hand-off of a step's completion, and answers its id.
 func (f *timelineFixture) daemonHandoff(issue, when, phase string) string {
 	f.t.Helper()
 	id := uuid.NewString()
@@ -25,13 +20,6 @@ func (f *timelineFixture) daemonHandoff(issue, when, phase string) string {
 	return id
 }
 
-// testingRoleIssues adds three issues of project TL whose testing work each ends with a `test`
-// hand-off, on 2026-12-21:
-//   - TL-41: an implementer's step run, then a testing step run of `checker`, a role the issue's plan
-//     defines; the daemon writes the checker's hand-off as itself, and the run's end names it as its
-//     report, as the daemon's step record does.
-//   - TL-42: the same testing step run of the built-in tester.
-//   - TL-43: a farm launch of the tester, whose own session hands off: no step run names its hand-off.
 func testingRoleIssues(f *timelineFixture) {
 	f.t.Helper()
 	d := func(hm string) string { return "2026-12-21T" + hm + ":00Z" }
@@ -57,19 +45,13 @@ func testingRoleIssues(f *timelineFixture) {
 	f.comment("TL-43", d("10:05"), farm, "Stage ended: tl-43-tester, exit 0")
 }
 
-// testingRoleStored reads the stored visits of TL-41 to TL-43: each visit's stage, number, whether a
-// hand-off starts it, the phase of the hand-off that joined it last and how many joined it.
 const testingRoleStored = "SELECT issue_key, v.stage, v.visit, v.vid LIKE 'handoff/%', v.handoff_phase, length(v.handoff_ids) " +
 	"FROM events.issue_timeline_rows FINAL ARRAY JOIN visits AS v WHERE project = 'TL' AND issue_key IN ('TL-41', 'TL-42', 'TL-43') " +
 	"ORDER BY issue_key, v.stage, v.visit"
 
-// testingRoleLive is testingRoleStored read from the live view.
 const testingRoleLive = "SELECT issue_key, stage, visit, vid LIKE 'handoff/%', handoff_phase, length(handoff_ids) " +
 	"FROM events.stage_visits WHERE project = 'TL' AND issue_key IN ('TL-41', 'TL-42', 'TL-43') ORDER BY issue_key, stage, visit"
 
-// testingRoleVisits is testingRoleStored's answer where each `test` hand-off joins the visit of the
-// step run that names it: the checker's hand-off joins the checker's visit, the tester's the
-// tester's, and the farm tester's, which no run names, its launch's visit.
 var testingRoleVisits = strings.Join([]string{
 	"TL-41\tchecker\t1\t0\ttest\t1",
 	"TL-41\timplementer\t1\t0\t\t0",
@@ -95,8 +77,6 @@ func TestATestHandOffIsOfTheStageOfTheStepRunThatNamesIt(t *testing.T) {
 	f.send(store)
 	refreshTimeline(t, store)
 
-	// Each issue is read on its own, as a reader names the issue it wants, under
-	// legion_dispatch_reader's limits.
 	const visitsQuery = "SELECT issue_key, stage, visit, vid LIKE 'handoff/%', formatDateTime(started_at, '%H:%i'), start_record, " +
 		"formatDateTime(ended_at, '%H:%i'), end_record, handoff_phase, length(handoff_ids) " +
 		"FROM events.stage_visits WHERE project = 'TL' AND issue_key = '%s' ORDER BY stage, visit"
@@ -165,7 +145,6 @@ func TestTheMigrationMarksTheIssuesOfTestHandOffsStoredBeforeIt(t *testing.T) {
 		t.Fatalf("the stored visits of TL-41 to TL-43 on the release before the migration:\n got %s\nwant %s", before, wantBefore)
 	}
 
-	// Control: the migration with no marks.
 	statements, err := telemetry.Statements(statementFile(t, testRoleVersion))
 	if err != nil {
 		t.Fatal(err)
@@ -191,7 +170,6 @@ func TestTheMigrationMarksTheIssuesOfTestHandOffsStoredBeforeIt(t *testing.T) {
 		t.Errorf("control: with no marks, the stored visits of TL-41 to TL-43 changed after a refresh:\n got %s\nwant %s", got, before)
 	}
 
-	// The migration as the runner applies it, every statement of it again, the marks among them.
 	if _, err := telemetry.Migrate(t.Context(), schema, func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }); err != nil {
 		t.Fatalf("apply the migration %d: %v", testRoleVersion, err)
 	}

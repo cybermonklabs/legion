@@ -43,7 +43,6 @@ type sequence struct {
 	changes map[int]func(*State)
 }
 
-// before is s as step i of c meets it: with c's change before that step, where it has one.
 func (c sequence) before(i int, s State) State {
 	if change := c.changes[i]; change != nil {
 		return with(s, change)

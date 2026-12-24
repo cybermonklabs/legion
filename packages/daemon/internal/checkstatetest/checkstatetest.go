@@ -10,8 +10,6 @@
 // workflow can share it; Go cannot share test-only code across packages.
 package checkstatetest
 
-//ci:reads packages/contracts/fixtures/dispatch-events/check-state-changed.json ReadFixture reads each state event the admit, api, daemon and workflow tests apply, the payload Envoy's golden writes
-
 import (
 	"context"
 	"encoding/json"
@@ -53,13 +51,6 @@ func ReadFixture(t testing.TB) Fixture {
 	return fixture
 }
 
-// readDispatchEvents decodes the file name of packages/contracts/fixtures/dispatch-events into
-// into. The file is found from this file's own compiled path, not from the working directory: `go
-// test` runs a package's tests in its own directory, but a live proof's driver, the daemon
-// package's test binary, runs from wherever its script started it
-// (scripts/e2e/lib/live-daemon-proof.sh). Under Bazel the compiled path is the file's from the
-// workspace root, so it is read in the test's runfiles tree (testcheckout.Runfile), where this
-// library's data puts the fixture.
 func readDispatchEvents(t testing.TB, name string, into any) {
 	t.Helper()
 	_, source, _, ok := runtime.Caller(0)

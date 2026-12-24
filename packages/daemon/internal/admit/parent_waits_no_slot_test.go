@@ -842,10 +842,6 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		}
 	})
 
-	// No tester's verdict says why the check states sent the work back: the testing move's own
-	// sentence, naming the check k1 that fails and the tested head (pwFailedCause), is what the
-	// held start was for, what the architect's awaiting-children notice says, and the reason of the
-	// task the parent comes back with.
 	t.Run("a held implementing after the check states fail the testing step names the failing check and the tested head in its hold, its notice and its task", func(t *testing.T) {
 		pool, admission, wait := pnMovedParent(t, phase.Testing, nil, "api", tested("", "the empty list panics"), "fail",
 			phase.Implementing, pwFailedCause)

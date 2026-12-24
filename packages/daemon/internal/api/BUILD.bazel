@@ -58,7 +58,6 @@ go_library(
     ],
 )
 
-# The dedicated check-states unit runs these tests; the leg runs every other test.
 CHECK_STATES_TESTS = [
     "TestTheTesterMoveReadsNothingOfDispatchButTheHandoff",
     "TestAVerdictOnARecordWithASerialIsNotTaken",
@@ -68,7 +67,6 @@ go_test(
     name = "api_test",
     size = "medium",
     srcs = glob(["*_test.go"]),  # keep
-    # The check-states tests run in their dedicated unit.
     args = [
         "-test.skip",
         anchored(CHECK_STATES_TESTS),
@@ -190,8 +188,6 @@ go_test_part(
     x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": "{STABLE_DAEMON_CONTRACT_ORDER}"},
 )
 
-# The check-states job's plain unit runs the tests excluded from api_test. Its check fails the
-# unit when a test it ran skipped for want of a database.
 # keep
 go_test_part(
     name = "api_check_states_test",

@@ -144,18 +144,15 @@ type statusRecorder struct {
 	written          []writtenHandoff
 	handoffErr       error
 	beforeHandoff    any
-	// testSerial, when set, is the check states serial Dispatch stores on every test record this
-	// fake writes and answers as `check_states_serial`; nil answers none, as a Dispatch that stores
-	// no serial does.
-	testSerial *int64
-	readFails  map[string]error
-	listFails  error
-	plans      map[string]dispatch.DocumentVersion
-	planErr    error
-	reads      []string
-	t          testing.TB
-	events     map[string][]statusEvent
-	eventsErr  error
+	testSerial       *int64
+	readFails        map[string]error
+	listFails        error
+	plans            map[string]dispatch.DocumentVersion
+	planErr          error
+	reads            []string
+	t                testing.TB
+	events           map[string][]statusEvent
+	eventsErr        error
 }
 
 func planVersion(artifactID string, version int) string {

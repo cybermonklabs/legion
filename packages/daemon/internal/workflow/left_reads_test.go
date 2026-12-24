@@ -106,13 +106,10 @@ const (
 )
 
 var leaveDecisions = map[record.OutboxKind]leaveDecision{
-	record.OutboxKindCloseRead:        droppedWhereUnread,
-	record.OutboxKindPendingBasisSeed: droppedWhereUnread,
-	record.OutboxKindDispatchStatus:   droppedByMainsLeave,
-	record.OutboxKindGatewayClass:     keptByLeave,
-	// A testing move's read and bound end at their own run too: each acts only while the tester's
-	// report it names still stands. So does the read of the state events of an issue's log that no
-	// boot read: its run reads nothing of an issue that is done or lingers.
+	record.OutboxKindCloseRead:             droppedWhereUnread,
+	record.OutboxKindPendingBasisSeed:      droppedWhereUnread,
+	record.OutboxKindDispatchStatus:        droppedByMainsLeave,
+	record.OutboxKindGatewayClass:          keptByLeave,
 	record.OutboxKindTestingHeadRead:       keptByLeave,
 	record.OutboxKindTestingWaitBound:      keptByLeave,
 	record.OutboxKindCheckStatesRead:       keptByLeave,

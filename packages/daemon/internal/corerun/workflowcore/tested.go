@@ -13,23 +13,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// testedAt names one tested head the testing move of a task reads: the task, the repository its
-// states are keyed under, the head, and the serial the fence waits for.
 type testedAt struct {
 	task, repo, head string
 	serial           int64
 }
 
-// tested is what the record holds of the issue's check states at each head a testing move reads
-// (State.Tested): for a report that carries a serial (e's), the head that report tests on the task
-// its step reads it on (workflow.ReportSiteOf), which that step writes onto the row; and for each
-// task whose tester's report stands (workflow.StandingTester), its row's tested head. e's report
-// comes first, so where it and a standing report name one task and head, the fence is read through
-// e's serial: e's step replaces that row with e's report before it decides. Each is read under the
-// key Dispatch keeps its states under (ghrepo.Renames.CanonicalKey of the task's pull request's
-// repository, else the issue's), with the fence through the serial read from the serials the record
-// holds (record.Store.StatesFenceReached), and each state's job's end read from its CI case
-// (cicase.Ended), so the step reads no table and no CI case word.
 func (c Core) tested(ctx context.Context, tx pgx.Tx, issue record.Issue, s workflow.State, e workflow.Event) ([]workflow.TestedStates, error) {
 	var wants []testedAt
 	if e.Kind == workflow.EventReport && e.Report.SerialKnown {
@@ -76,8 +64,6 @@ func (c Core) tested(ctx context.Context, tx pgx.Tx, issue record.Issue, s workf
 	return tested, nil
 }
 
-// repoOfTask is the repository the check states of t's tested head are published under: its own
-// pull request's, else the issue's.
 func repoOfTask(issue record.Issue, t workflow.Task) string {
 	return cmp.Or(t.PullRepo, issue.Repo)
 }

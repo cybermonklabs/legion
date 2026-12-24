@@ -14,14 +14,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// testingHeadReadAfter is how long after the step that asks for it the read of the pull request a
-// testing move waits on (record.TestingHeadRead) is due: the read the report or the head move asks
-// for of its own is made within it as a rule, and the row then finishes with no read.
 const testingHeadReadAfter = 30 * time.Second
 
-// testingWaitBound is how long after the tester's report the bound of a testing move's wait
-// (record.TestingWaitBound) is due. It is StrandedReleaseWake, the daemon's bound for a wait that has
-// stopped being news and needs a person or an agent to act: no second ten minutes of its own.
 const testingWaitBound = StrandedReleaseWake
 
 // QueueTestingWait queues payload, a row the workflow core's testing move asks for, in issue's
@@ -73,10 +67,6 @@ func (e *Engine) checkState(ctx context.Context, tx pgx.Tx, fact intake.Dispatch
 	return intake.Result{}, e.coreEvents.Testing(ctx, tx, issue.Key, key, coreworkflow.CauseState, record.TestingWait{})
 }
 
-// standsInTesting says whether a task of issue stands at a step of the type testing, in testing or
-// at a plan role's step of that type (atPlanTestingStep), whose move the core decides on the check
-// states and the pull request's head: an issue with none has no testing move for an event to decide
-// again.
 func (e *Engine) standsInTesting(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
@@ -85,10 +75,6 @@ func (e *Engine) standsInTesting(ctx context.Context, tx pgx.Tx, issue record.Is
 	return slices.ContainsFunc(scopesOn(issue, stored), func(s TaskScope) bool { return s.at() == phase.Testing || s.atPlanTestingStep() }), nil
 }
 
-// testingHeadMoved raises the core's testing event of a move of pr's head (workflow.CauseHeadMove)
-// where pr is the own pull request of s's task and that task stands at a step of the type testing
-// (standsInTesting): kind is the fact that moved it, before the head it left, and at GitHub's clock
-// of that fact, which with pr's head name the event's key.
 func (e *Engine) testingHeadMoved(ctx context.Context, tx pgx.Tx, s TaskScope, kind string, pr record.PullRequest, before string, at time.Time) error {
 	if s.at() != phase.Testing && !s.atPlanTestingStep() {
 		return nil
@@ -102,10 +88,6 @@ func (e *Engine) testingHeadMoved(ctx context.Context, tx pgx.Tx, s TaskScope, k
 	return e.coreEvents.Testing(ctx, tx, s.issue.Key, key, coreworkflow.CauseHeadMove, record.TestingWait{})
 }
 
-// testingHeadRead raises the core's testing event of a GitHub read of pr at the head the record
-// holds (workflow.CauseHeadRead), answered at readAt, where pr is the own pull request of s's task
-// and that task stands at a step of the type testing (standsInTesting): a read sent after the step's
-// report (record.PullRequest.SentRead) says whether the pull request left the tested head.
 func (e *Engine) testingHeadRead(ctx context.Context, tx pgx.Tx, s TaskScope, pr record.PullRequest, readAt time.Time) error {
 	if s.at() != phase.Testing && !s.atPlanTestingStep() {
 		return nil
@@ -118,22 +100,14 @@ func (e *Engine) testingHeadRead(ctx context.Context, tx pgx.Tx, s TaskScope, pr
 	return e.coreEvents.Testing(ctx, tx, s.issue.Key, key, coreworkflow.CauseHeadRead, record.TestingWait{})
 }
 
-// testingHeadUnread raises the core's testing event of the end, at its bound, of the read of the
-// pull request a testing move asked for with no read GitHub answered (workflow.CauseHeadUnread), for
-// the report fact.Wait names.
 func (e *Engine) testingHeadUnread(ctx context.Context, tx pgx.Tx, fact intake.TestingHeadUnread) (intake.Result, error) {
 	return intake.Result{}, e.testingWaitEnded(ctx, tx, fact.Issue, coreworkflow.CauseHeadUnread, fact.Row, fact.Wait)
 }
 
-// testingWaitBoundDue raises the core's testing event of the bound of a testing move's wait
-// (workflow.CauseWaitBound), for the report fact.Wait names.
 func (e *Engine) testingWaitBoundDue(ctx context.Context, tx pgx.Tx, fact intake.TestingWaitBound) (intake.Result, error) {
 	return intake.Result{}, e.testingWaitEnded(ctx, tx, fact.Issue, coreworkflow.CauseWaitBound, fact.Row, fact.Wait)
 }
 
-// testingWaitEnded raises the core's testing event of the end of a wait the core asked for, cause,
-// of wait on issue, applied by outbox row row: the core acts only while the tester's report wait
-// names still stands. The key names the cause, the row and the report, so a row's end applies once.
 func (e *Engine) testingWaitEnded(ctx context.Context, tx pgx.Tx, issue, cause string, row int64, wait record.TestingWait) error {
 	key := fmt.Sprintf("testing:%s:%s:%d:%s:%d:%s", cause, issue, row, wait.Task, wait.Entry, wait.CompletedAt.UTC().Format(time.RFC3339Nano))
 	return e.coreEvents.Testing(ctx, tx, issue, key, cause, wait)

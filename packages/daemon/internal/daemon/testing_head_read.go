@@ -16,36 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// testingHeadRead makes sure the testing move of the workflow core gets the read of the pull
-// request it waits on (record.TestingHeadRead): the tester tested payload.Tested while the record
-// held the pull request open at another head, and the move sends the work back for that other head
-// only on a GitHub read of the pull request sent after the tester's report. The core asks for
-// this row at the report or at a move of the head, due a little later, so the read the report or the
-// head move asks for of its own decides first as a rule.
-//
-// Each attempt first reads, in one read-only transaction, the issue, the row of the pull request
-// the payload names by its repository and number, a row of another issue read as none, and the
-// phase its own task stands in with whether that task stands at a testing step
-// (workflow.TestingStepOfPullRequest): in a plan of several tasks the issue's own phase can be
-// another task's, and the task is the one the workflow core moves the pull request's facts on,
-// which the row of the pull request names only while a task holds its branch. It finishes the row
-// without reading GitHub, with one line naming why, once that task no longer stands in a testing
-// step, the pull request is not open, it stands at the tested head, or a read of it was sent after
-// the report (record.PullRequest.SentRead, judged as the core judges it): the move has what it
-// waits for, or waits for nothing this read can give. Otherwise it reads the pull request once,
-// bounded by issueRead (boundedPullRequestRead): a merged answer records the merge and ends the
-// read; an open newer head is followed (followHead) before the answer is applied
-// (applyMergeabilityAnswer), whose read the workflow core decides the move again on. Each answer's
-// event id names the row and the attempt, and the event id of the read's end names the row, so a
-// retry applies no answer twice. A read that fails, or a head GitHub shows that the follow fails
-// to record, is read again after readAgainAfter, up to mergeStateLadderReads attempts in all. When
-// the last attempt fails, the row applies intake.TestingHeadUnread, on which the core tells the
-// architect where the move still waits for the head, and hands the pull request to the runtime's
-// merge-state reader to follow (queueMergeStateFollow), so a later read can still decide.
-//
-// The read, its apply, the wait and the follow are the runtime's, which attach gives the outbox:
-// an outbox a test builds by hand has none of them, and the row fails with an error that names the
-// missing read rather than reading nothing.
 func (r *outbox) testingHeadRead(ctx context.Context, row record.OutboxRow, payload record.TestingHeadRead) error {
 	if !r.hasPullRequestRead() {
 		return errors.New("testing head read executor has no read of a pull request from GitHub")
@@ -114,13 +84,6 @@ func (r *outbox) testingHeadRead(ctx context.Context, row record.OutboxRow, payl
 	return nil
 }
 
-// testingHeadReadLeft says why the testing head read of payload reads nothing, "" while it reads:
-// the record holds the issue and its pull request payload.Number, whose own task stands in a testing
-// step (testingStep; standing names where it stands), open at a head other than the tested one, with
-// no read of it sent after the tester's report. It times the read and the report as the workflow
-// core does, to the millisecond (workflowcore.PullSentAt, workflowcore.TimeOf), and a read sent in
-// the report's own millisecond is no read after it, so the row never finishes on a read the core
-// does not count.
 func testingHeadReadLeft(issue *record.Issue, pr *record.PullRequest, standing phase.Phase, testingStep bool, payload record.TestingHeadRead) string {
 	switch {
 	case issue == nil:
@@ -140,10 +103,6 @@ func testingHeadReadLeft(issue *record.Issue, pr *record.PullRequest, standing p
 	return ""
 }
 
-// testingWaitBound runs the bound of a testing move's wait (record.TestingWaitBound): its one act is
-// intake.TestingWaitBound, on which the workflow core tells the architect once where the report the
-// row names still waits. The event id names the row (record.TestingWaitBoundEventID), so a retry
-// applies it once.
 func (r *outbox) testingWaitBound(ctx context.Context, row record.OutboxRow, payload record.TestingWaitBound) error {
 	_, err := intake.ApplyFact(ctx, r.pool, "outbox", record.TestingWaitBoundEventID(row.Issue, row.ID),
 		intake.TestingWaitBound{Issue: row.Issue, Row: row.ID, Wait: payload.TestingWait}, r.handlers...)

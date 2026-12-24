@@ -98,14 +98,8 @@ type State struct {
 	OpenStep       StepEntry
 	LostWorkers    []LostWorker
 
-	// LeavesCI is the engine's Config.TestingLeavesCI: the testing move judges only the checks that
-	// no CI job runs. The daemon wires it off.
 	LeavesCI bool
-	// Tested is what the issue holds at the head a tester's report tested, for each task whose report
-	// stands (StandingTester) and for the event's report where it carries a serial, sorted by Task.
-	// That report replaces its step's row before the decision reads the states, so where both name
-	// one task and head, the entry holds the fence of the event's report's serial.
-	Tested []TestedStates
+	Tested   []TestedStates
 }
 
 // TestedStates is what the record holds of an issue's check states at the head a tester's report
@@ -212,11 +206,8 @@ type Task struct {
 	ReadComparedKnown bool
 	PullRepo          string
 	PullNumber        int64
-	// PullSentAt is when the daemon sent the latest read of the task's own pull request that GitHub
-	// answered at the head the record holds (record.PullRequest.SentRead), 0 for none. A read is sent
-	// before it is answered, so one sent after a moment shows the pull request after that moment.
-	PullSentAt core.Time
-	Forward    Forward
+	PullSentAt        core.Time
+	Forward           Forward
 }
 
 type LineStep struct {
@@ -271,15 +262,10 @@ type Row struct {
 	MainFailureEntry    int64
 	MainFailureAttempt  int64
 	MainFailureNoRun    bool
-	// Serial is the check states serial of a tester's test record, where SerialKnown: the record
-	// carries one, 0 included, so the check states at the tested head decide the step and the row
-	// holds no verdict. ReturnTo is the step that tester's report named for a fail. TestedHead is
-	// the head the check states are read at: the commit the report named, else the head of the
-	// task's own pull request when the report was taken, "" where neither was known.
-	Serial      int64
-	SerialKnown bool
-	ReturnTo    int64
-	TestedHead  string
+	Serial              int64
+	SerialKnown         bool
+	ReturnTo            int64
+	TestedHead          string
 }
 
 type Applied struct {
@@ -483,12 +469,9 @@ type Report struct {
 	Reason       string
 	OwnClaim     bool
 	Read         AttestationRead
-	// Serial is the check states serial of the test record the route wrote for this report, where
-	// SerialKnown. It changes only what a taken report does, never whether it is taken: every
-	// refusal judges the report as sent, verdict and failed tasks included.
-	Serial      int64
-	SerialKnown bool
-	Place       int64
+	Serial       int64
+	SerialKnown  bool
+	Place        int64
 }
 
 func NewReport(at core.Time, r Report) Event {
