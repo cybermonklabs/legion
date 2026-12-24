@@ -678,26 +678,26 @@ func (j *gitFactsJob) baseCommits(ctx context.Context, r *gitRun, read *repoRead
 	if from > 0 {
 		revisions = read.chain[from-1].SHA + ".." + read.tip
 	}
-	out, err := j.gitOutput(ctx, read.dir, "-c", "core.quotePath=false", "log", "--first-parent", "--diff-merges=first-parent",
-		"--name-only", "--no-renames", "--format=%x01%H%x02%s", revisions)
+	out, err := j.gitOutput(ctx, read.dir, "log", "-z", "--first-parent", "--diff-merges=first-parent",
+		"--name-only", "--no-renames", "--format=%x00%H%x00%s", revisions)
 	if err != nil {
 		return nil, err
 	}
 	var rows []gitBaseCommitRow
-	for record := range strings.SplitSeq(string(out), "\x01") {
-		header, files, _ := strings.Cut(record, "\n")
-		sha, subject, ok := strings.Cut(header, "\x02")
-		if !ok || !want[sha] {
-			continue
+	fields := strings.Split(string(out), "\x00")
+	for i := 0; i+2 < len(fields) && fields[i] == ""; {
+		sha, subject := fields[i+1], fields[i+2]
+		files := []string{}
+		for i += 3; i < len(fields) && fields[i] != ""; i++ {
+			files = append(files, fields[i])
 		}
-		row := gitBaseCommitRow{Repo: read.repo.name, SHA: sha, CommittedAt: read.chain[read.index[sha]].CommittedAt.Format(millisLayout),
-			PR: pullRequestInSubject(subject), Files: []string{}, RunAt: r.stamp}
-		for name := range strings.Lines(files) {
-			if name = strings.TrimRight(name, "\n"); name != "" {
-				row.Files = append(row.Files, name)
-			}
+		if len(files) > 0 {
+			files[0] = strings.TrimPrefix(files[0], "\n")
 		}
-		rows = append(rows, row)
+		if want[sha] {
+			rows = append(rows, gitBaseCommitRow{Repo: read.repo.name, SHA: sha, CommittedAt: read.chain[read.index[sha]].CommittedAt.Format(millisLayout),
+				PR: pullRequestInSubject(subject), Files: files, RunAt: r.stamp})
+		}
 	}
 	if len(rows) != len(want) {
 		return nil, fmt.Errorf("git log %s wrote %d of the %d new base commits", revisions, len(rows), len(want))
@@ -1001,7 +1001,8 @@ func (j *gitFactsJob) returnFixes(ctx context.Context, r *gitRun, read *repoRead
 			}
 			rows = append(rows, gitReturnFixRow{Repo: read.repo.name, PR: p.number, ReviewID: rv.id, Reviewer: rv.login,
 				ReviewedAt: time.UnixMilli(rv.submitted).UTC().Format(millisLayout), ReviewSHA: rv.commit, NextSHA: next,
-				Documents: counts.documents, Comments: counts.comments, Tests: counts.tests, Production: counts.production, RunAt: r.stamp})
+				Documents: counts.documents, Comments: counts.comments, Tests: counts.tests, Production: counts.production,
+				LineCountKind: counts.kind, RunAt: r.stamp})
 		}
 	}
 	return rows, nil
@@ -1079,70 +1080,127 @@ func remoteLacks(err error) bool {
 	return strings.Contains(err.Error(), "not our ref") || strings.Contains(err.Error(), "unadvertised object")
 }
 
-func (j *gitFactsJob) fixLines(ctx context.Context, read *repoRead, from, to string) (lineCounts, bool, error) {
+const (
+	exactLines      = "exact"
+	upperBoundLines = "upper_bound"
+)
+
+type fixCount struct {
+	lineCounts
+	kind string
+}
+
+func (j *gitFactsJob) fixLines(ctx context.Context, read *repoRead, from, to string) (fixCount, bool, error) {
 	for _, sha := range []string{from, to} {
 		if _, err := j.gitOutput(ctx, read.dir, "cat-file", "-e", sha+"^{commit}"); err == nil {
 			continue
 		}
 		if _, err := j.fetchOutput(ctx, read.dir, "--quiet", "--no-tags", "--no-write-fetch-head", "--", j.gitBase+"/"+read.repo.name+".git", sha); err != nil {
 			if remoteLacks(err) {
-				return lineCounts{}, false, nil
+				return fixCount{}, false, nil
 			}
-			return lineCounts{}, false, err
+			return fixCount{}, false, err
 		}
 	}
-	var counts lineCounts
 	if from == to {
-		return counts, true, nil
+		return fixCount{kind: exactLines}, true, nil
+	}
+	exact, err := j.isAncestor(ctx, read.dir, from, to)
+	if err != nil {
+		return fixCount{}, false, err
+	}
+	if exact {
+		merge, err := j.gitOutput(ctx, read.dir, "rev-list", "--merges", "--max-count=1", from+".."+to)
+		if err != nil {
+			return fixCount{}, false, err
+		}
+		exact = len(bytes.TrimSpace(merge)) == 0
+	}
+	fix := fixCount{kind: exactLines}
+	args := []string{"diff", "--raw", "-p", "-z", "-M", "--no-abbrev", "--full-index", "-U0", "-w", from, to}
+	if !exact {
+		fix.kind = upperBoundLines
+		args = []string{"log", "--no-merges", "--format=%x00", "--raw", "-p", "-z", "-M", "--no-abbrev", "--full-index", "-U0", "-w",
+			from + "..." + to}
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var stderr bytes.Buffer
-	cmd := j.gitCommand(ctx, read.dir, "-c", "core.quotePath=false", "log", "--first-parent", "--no-merges", "-p", "-U0", "-w",
-		"--format=%x01%H", from+".."+to)
+	cmd := j.gitCommand(ctx, read.dir, args...)
 	cmd.Stderr = &stderr
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return counts, false, err
+		return fixCount{}, false, err
 	}
 	if err := cmd.Start(); err != nil {
-		return counts, false, err
+		return fixCount{}, false, err
 	}
-	reader := bufio.NewReaderSize(stdout, 64<<10)
-	var path, oldPath string
+	if fix.lineCounts, err = countFixLines(bufio.NewReaderSize(stdout, 64<<10)); err != nil {
+		cancel()
+		_ = cmd.Wait()
+		return fixCount{}, false, err
+	}
+	if err := cmd.Wait(); err != nil {
+		return fixCount{}, false, fmt.Errorf("git %s %s %s: %w: %s", args[0], from, to, err, bytes.TrimSpace(stderr.Bytes()))
+	}
+	return fix, true, nil
+}
+
+func countFixLines(reader *bufio.Reader) (lineCounts, error) {
+	var counts lineCounts
+	names := map[string][]string{}
+	if first, err := reader.Peek(1); err == nil && first[0] != 0 {
+		if names, err = diffNames(reader); err != nil {
+			return counts, err
+		}
+	}
+	var path string
 	inHunk, lineStart, changed := false, true, false
 	var opening lineOpening
 	for {
 		chunk, err := reader.ReadSlice('\n')
 		full := errors.Is(err, bufio.ErrBufferFull)
 		if err != nil && !full && !errors.Is(err, io.EOF) {
-			cancel()
-			_ = cmd.Wait()
-			return counts, false, err
+			return counts, err
 		}
-		body := bytes.TrimSuffix(chunk, []byte("\n"))
-		if lineStart && len(body) > 0 {
-			switch {
-			case body[0] == '\x01', bytes.HasPrefix(body, []byte("diff --git ")):
-				path, oldPath, inHunk = "", "", false
-			case !inHunk && bytes.HasPrefix(body, []byte("--- ")):
-				oldPath = diffPath(string(body[4:]), "a/")
-			case !inHunk && bytes.HasPrefix(body, []byte("+++ ")):
-				if path = diffPath(string(body[4:]), "b/"); path == "" {
-					path = oldPath
+		if lineStart && len(chunk) > 0 && chunk[0] == 0 {
+			if chunk[len(chunk)-1] == '\n' {
+				var namesErr error
+				if names, namesErr = diffNames(reader); namesErr != nil {
+					return counts, namesErr
 				}
-			case bytes.HasPrefix(body, []byte("@@")):
-				inHunk = true
-			case inHunk && (body[0] == '+' || body[0] == '-'):
-				changed, body = true, body[1:]
-				opening.reset()
+				path, inHunk = "", false
+				continue
 			}
-		}
-		if changed {
-			opening.add(body)
-			if opening.known() || !full {
-				counts.classify(path, opening.text())
-				changed = false
+			if full {
+				continue
+			}
+		} else {
+			body := bytes.TrimSuffix(chunk, []byte("\n"))
+			if lineStart && len(body) > 0 {
+				switch {
+				case bytes.HasPrefix(body, []byte("diff --git ")):
+					path, inHunk = "", false
+				case !inHunk && bytes.HasPrefix(body, []byte("index ")):
+					blobs, _, _ := strings.Cut(string(body[len("index "):]), " ")
+					queue := names[blobs]
+					if len(queue) == 0 {
+						return counts, fmt.Errorf("git wrote a patch of %s, which its raw output does not name", blobs)
+					}
+					path, names[blobs] = queue[0], queue[1:]
+				case bytes.HasPrefix(body, []byte("@@")):
+					inHunk = true
+				case inHunk && (body[0] == '+' || body[0] == '-'):
+					changed, body = true, body[1:]
+					opening.reset()
+				}
+			}
+			if changed {
+				opening.add(body)
+				if opening.known() || !full {
+					counts.classify(path, opening.text())
+					changed = false
+				}
 			}
 		}
 		if errors.Is(err, io.EOF) {
@@ -1150,22 +1208,40 @@ func (j *gitFactsJob) fixLines(ctx context.Context, read *repoRead, from, to str
 		}
 		lineStart = !full
 	}
-	if err := cmd.Wait(); err != nil {
-		return counts, false, fmt.Errorf("git log %s..%s: %w: %s", from, to, err, bytes.TrimSpace(stderr.Bytes()))
-	}
-	return counts, true, nil
+	return counts, nil
 }
 
-func diffPath(name, prefix string) string {
-	if strings.HasPrefix(name, `"`) {
-		if unquoted, err := strconv.Unquote(name); err == nil {
-			name = unquoted
+func diffNames(reader *bufio.Reader) (map[string][]string, error) {
+	names := map[string][]string{}
+	for {
+		record, err := reader.ReadString(0)
+		if (record == "" && errors.Is(err, io.EOF)) || record == "\x00" {
+			return names, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		fields := strings.Fields(strings.TrimSuffix(record, "\x00"))
+		if len(fields) != 5 || !strings.HasPrefix(fields[0], ":") {
+			return nil, fmt.Errorf("git diff wrote %q, not a raw diff record", record)
+		}
+		name, err := reader.ReadString(0)
+		if status := fields[4][0]; err == nil && (status == 'R' || status == 'C') {
+			name, err = reader.ReadString(0)
+		}
+		if err != nil {
+			return nil, err
+		}
+		old, current := fields[2], fields[3]
+		keys := []string{old + ".." + current}
+		if fields[4] == "T" {
+			none := strings.Repeat("0", len(old))
+			keys = []string{old + ".." + none, none + ".." + current}
+		}
+		for _, key := range keys {
+			names[key] = append(names[key], strings.TrimSuffix(name, "\x00"))
 		}
 	}
-	if name == "/dev/null" {
-		return ""
-	}
-	return strings.TrimPrefix(name, prefix)
 }
 
 func (j *gitFactsJob) approvalRows(repo codeRepository, items []reviewItem, githubReviews map[uint64][]githubReview, stored []storedApproval) []gitApprovalRow {
@@ -1255,18 +1331,19 @@ type gitPairConflictRow struct {
 }
 
 type gitReturnFixRow struct {
-	Repo       string `json:"repo"`
-	PR         uint64 `json:"pr"`
-	ReviewID   uint64 `json:"review_id"`
-	Reviewer   string `json:"reviewer"`
-	ReviewedAt string `json:"reviewed_at"`
-	ReviewSHA  string `json:"review_sha"`
-	NextSHA    string `json:"next_sha"`
-	Documents  uint32 `json:"documents"`
-	Comments   uint32 `json:"comments"`
-	Tests      uint32 `json:"tests"`
-	Production uint32 `json:"production"`
-	RunAt      string `json:"run_at"`
+	Repo          string `json:"repo"`
+	PR            uint64 `json:"pr"`
+	ReviewID      uint64 `json:"review_id"`
+	Reviewer      string `json:"reviewer"`
+	ReviewedAt    string `json:"reviewed_at"`
+	ReviewSHA     string `json:"review_sha"`
+	NextSHA       string `json:"next_sha"`
+	Documents     uint32 `json:"documents"`
+	Comments      uint32 `json:"comments"`
+	Tests         uint32 `json:"tests"`
+	Production    uint32 `json:"production"`
+	LineCountKind string `json:"line_count_kind"`
+	RunAt         string `json:"run_at"`
 }
 
 type gitApprovalRow struct {
