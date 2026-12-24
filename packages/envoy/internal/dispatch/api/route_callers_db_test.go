@@ -56,7 +56,8 @@ func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, go
 	case "personal-person", "personal-person-login", "personal-person-approve", "person-elsewhere":
 		daemon := rule.Kind == callerLegionDaemon || rule.Kind == callerRoleHolderDaemon
 		invalid := want.Status == http.StatusForbidden && want.Code == mount.codeName(apicode.ActorSessionMismatch)
-		if browser, refused := mount.refusesAlicesBrowser(base); daemon && (want.Status == http.StatusNotFound || invalid) && refused {
+		missing := want.Status == http.StatusNotFound && want.Code == mount.codeName(apicode.IssueNotFound)
+		if browser, refused := mount.refusesAlicesBrowser(base); daemon && (missing || invalid) && refused {
 			if invalid {
 				return decisionBeforeActorCheck, want.reply().refusedAs(browser), true
 			}
@@ -292,7 +293,8 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 	refusal, early := mount.routerRefusal(want, credential)
 	if refusal == "" {
 		vary := callerVary{w: w, mount: mount, kind: kind, built: built, sent: &callerSent{}}
-		if check, listed := mount.valueCheck(want); listed {
+		if entry, check, listed := mount.valueCheck(want); listed {
+			run.reach(entry)
 			if credential.hidden && !w.server.public && !mount.hook {
 				run.count(passGate, "a check of a request value, varied where the caller sees the ask its path names")
 				return
@@ -327,7 +329,8 @@ func callerJudge(t *testing.T, run *callerRun, w *callerWorld, mount callerMount
 			run.count(passGate, maker+" check of a request value, answered "+answer+" once its value changes, "+check.check)
 			return
 		}
-		if check, listed := mount.handlerCheck(want); listed {
+		if entry, check, listed := mount.handlerCheck(want); listed {
+			run.reach(entry)
 			if admitted := check.admit(t, vary); !admitted.succeeded() {
 				run.fail(passGate, "%s: the base answered %s, which %s gives, and on a server whose state it admits it is answered %s, want a 2xx",
 					where, want, check.check, admitted)
@@ -489,23 +492,22 @@ func callerFinish(run *callerRun) {
 	}
 }
 
+func (run *callerRun) reach(entry string) {
+	run.mu.Lock()
+	defer run.mu.Unlock()
+	run.reached[entry] = true
+}
+
 func callerListedChecksReached(run *callerRun) {
-	reached := func(check string) bool {
-		for label := range run.counts[passGate] {
-			if strings.HasSuffix(label, ", "+check) {
-				return true
-			}
-		}
-		return false
-	}
-	for _, check := range callerValueChecks {
-		if !reached(check.check) {
-			run.fail(passGate, "callerValueChecks lists %s, %s, on %v, and it answered no request of the run", check.code.Name(), check.check, check.mounts)
+	for at, check := range callerValueChecks {
+		if !run.reached[callerValueEntry(at)] {
+			run.fail(passGate, "%s lists %s, %s (%s), on %v, and it answered no request of the run",
+				callerValueEntry(at), check.code.Name(), check.check, check.value, check.mounts)
 		}
 	}
-	for _, check := range callerHandlerChecks {
-		if !reached(check.check) {
-			run.fail(passGate, "callerHandlerChecks lists %s, %s, on %v, and it answered no request of the run", check.code.Name(), check.check, check.mounts)
+	for at, check := range callerHandlerChecks {
+		if !run.reached[callerHandlerEntry(at)] {
+			run.fail(passGate, "%s lists %s, %s, on %v, and it answered no request of the run", callerHandlerEntry(at), check.code.Name(), check.check, check.mounts)
 		}
 	}
 }

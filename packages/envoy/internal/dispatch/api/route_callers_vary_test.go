@@ -196,14 +196,16 @@ func callerAuthority(mount, value string, vary func(t *testing.T, v callerVary) 
 		layer: callerALayer, vary: vary}
 }
 
-func (mount callerMount) valueCheck(reply callerReply) (callerValueCheck, bool) {
-	for _, check := range callerValueChecks {
+func (mount callerMount) valueCheck(reply callerReply) (string, callerValueCheck, bool) {
+	for at, check := range callerValueChecks {
 		if reply.code == mount.codeName(check.code) && (check.mounts == nil || slices.Contains(check.mounts, mount.name())) {
-			return check, true
+			return callerValueEntry(at), check, true
 		}
 	}
-	return callerValueCheck{}, false
+	return "", callerValueCheck{}, false
 }
+
+func callerValueEntry(at int) string { return fmt.Sprintf("callerValueChecks[%d]", at) }
 
 func (v callerVary) moved(t *testing.T, check callerValueCheck, moved callerReply) (string, bool) {
 	t.Helper()
@@ -309,14 +311,16 @@ var callerHandlerChecks = []callerHandlerCheck{
 		}},
 }
 
-func (mount callerMount) handlerCheck(reply callerReply) (callerHandlerCheck, bool) {
-	for _, check := range callerHandlerChecks {
+func (mount callerMount) handlerCheck(reply callerReply) (string, callerHandlerCheck, bool) {
+	for at, check := range callerHandlerChecks {
 		if reply.code == mount.codeName(check.code) && slices.Contains(check.mounts, mount.name()) {
-			return check, true
+			return callerHandlerEntry(at), check, true
 		}
 	}
-	return callerHandlerCheck{}, false
+	return "", callerHandlerCheck{}, false
 }
+
+func callerHandlerEntry(at int) string { return fmt.Sprintf("callerHandlerChecks[%d]", at) }
 
 func (reply callerReply) succeeded() bool {
 	return reply.status >= http.StatusOK && reply.status < http.StatusMultipleChoices
