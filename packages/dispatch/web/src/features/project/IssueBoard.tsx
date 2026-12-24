@@ -116,16 +116,8 @@ const BoardColumnView = memo(function BoardColumnView({
   const { isOver, setNodeRef } = useDroppable({
     id: lane === undefined ? `status:${column.status}` : laneColumnId(column.status, lane),
   });
-  const root = useRef<HTMLElement>(null);
   const end = useRef<HTMLButtonElement>(null);
-  const setRoot = useCallback(
-    (node: HTMLElement | null) => {
-      root.current = node;
-      setNodeRef(node);
-    },
-    [setNodeRef]
-  );
-  const read = useBoardCellRead(root, end, scope.project, scope.filters, {
+  const read = useBoardCellRead(end, scope.project, scope.filters, {
     status: column.status,
     ...(lane === undefined ? {} : { lane }),
   });
@@ -136,7 +128,7 @@ const BoardColumnView = memo(function BoardColumnView({
       className={`w-72 shrink-0 snap-start ${listFocusRing}`}
       data-board-column={column.status}
       data-board-lane={lane === undefined ? undefined : laneKey(lane)}
-      ref={setRoot}
+      ref={setNodeRef}
       tabIndex={-1}
     >
       <header
@@ -180,7 +172,8 @@ const BoardColumnView = memo(function BoardColumnView({
       )}
       {read.hasMore ? (
         <button
-          className={`mt-3 w-full rounded-md border px-3 py-2 text-sm ${borderDefault} ${listFocusRing}`}
+          // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
+          className={`mt-3 w-full rounded-xl border px-3 py-2 text-sm ${borderDefault} ${listFocusRing}`}
           data-board-next
           disabled={read.loadingMore}
           onClick={() => {

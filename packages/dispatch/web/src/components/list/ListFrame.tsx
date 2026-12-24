@@ -1,4 +1,3 @@
-import { Button } from "@legion/design/ui";
 import { useVirtualizer, useWindowVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
 import {
   type CSSProperties,
@@ -10,7 +9,11 @@ import {
 } from "react";
 
 import { textMutedOnCanvas } from "../../theme/classes";
-import { surfaceMutedBg } from "../../theme/shell-classes";
+import {
+  surfaceMutedBg,
+  textMutedOnSurfaceMuted,
+  textPrimaryOnCanvas,
+} from "../../theme/shell-classes";
 import { DisclosureToggle } from "../DisclosureToggle";
 
 export const HAND_OFF_CONTAINER_ATTRIBUTE = "data-hand-off-container";
@@ -168,7 +171,8 @@ export function ListGroupRow(props: TableGroupRow | ListGroupHeading): ReactNode
     const { expanded, label, onToggle } = props;
     return (
       <li className="pt-2">
-        <h2 className={`text-xs font-semibold ${textMutedOnCanvas}`}>
+        {/* biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently */}
+        <h2 className={`text-xs font-semibold tracking-wide uppercase ${textMutedOnCanvas}`}>
           <DisclosureToggle
             expanded={expanded}
             label={label}
@@ -195,9 +199,6 @@ function TableGroupLine({
   title,
   width,
 }: TableGroupRow): ReactNode {
-  const words = [title, continued ? "(continued)" : null, count]
-    .filter((part) => part !== null && part !== undefined)
-    .join(" ");
   return (
     <tr {...HAND_OFF_CONTAINER} className={surfaceMutedBg} data-index={index} ref={measure}>
       <td className="px-2 py-2" colSpan={columns}>
@@ -205,15 +206,23 @@ function TableGroupLine({
           className="sticky left-0 flex flex-wrap items-center gap-x-4 gap-y-1"
           style={{ width }}
         >
-          <Button
+          {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged */}
+          <button
             aria-expanded={expanded}
             aria-label={label}
-            icon={expanded ? "chevron-down" : "chevron-right"}
+            className={`flex min-w-0 items-center gap-2 text-left font-semibold ${textPrimaryOnCanvas}`}
             onClick={onToggle}
-            variant="ghost"
+            type="button"
           >
-            {words}
-          </Button>
+            <span className={`w-4 ${textMutedOnSurfaceMuted}`}>{expanded ? "▾" : "▸"}</span>
+            {title}
+            {continued ? (
+              <span className={`font-normal ${textMutedOnSurfaceMuted}`}>(continued)</span>
+            ) : null}
+            {count === undefined ? null : (
+              <span className={`font-normal ${textMutedOnSurfaceMuted}`}>{count}</span>
+            )}
+          </button>
           {children}
         </div>
       </td>

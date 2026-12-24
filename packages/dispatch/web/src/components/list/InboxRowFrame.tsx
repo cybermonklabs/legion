@@ -43,11 +43,13 @@ export function InboxRowShell({
           if (!event.currentTarget.contains(event.relatedTarget)) onRelease();
         };
   return (
+    // biome-ignore lint/a11y/useKeyWithClickEvents: the keyboard selects a row through the Inbox's own registry (`j`, `k` and the arrows); the click is the pointer's way to that same selection.
     <li
       aria-current={selected ? "true" : undefined}
       aria-posinset={slot === undefined ? undefined : slot.index + 1}
       aria-setsize={slot?.count}
-      className={`group rounded-lg ${listFocusRing} ${selected ? surfaceMutedBg : ""}`}
+      // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
+      className={`group rounded-xl ${listFocusRing} ${selected ? surfaceMutedBg : ""}`}
       data-dd-action-name={onSelect === undefined ? undefined : "Inbox open"}
       data-inbox-group={groupKey}
       data-inbox-row={id}
@@ -117,7 +119,8 @@ export function ShortRowFrame({
       section={section}
       selected={selected}
     >
-      <div className="flex flex-col gap-1 py-1">
+      {/* biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently */}
+      <div className={`flex flex-col py-1.5 ${text == null ? "gap-0.5" : "gap-1"}`}>
         <div className="flex items-center gap-2" data-inbox-row-head="">
           {children("check")}
           {children("kind")}

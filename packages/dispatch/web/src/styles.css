@@ -24,8 +24,6 @@
 
 @theme {
   --container-ask-block-line: 36rem;
-  --spacing-table-head: 64px;
-  --text-input-floor: 1rem;
 }
 
 @property --foot-clearance {
@@ -558,7 +556,7 @@ html[data-issue-page-drawn] {
   input,
   select,
   textarea {
-    font-size: var(--text-input-floor);
+    font-size: 1rem;
   }
 
   [data-issue-page]

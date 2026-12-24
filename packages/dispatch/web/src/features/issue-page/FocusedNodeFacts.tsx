@@ -50,8 +50,8 @@ import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
 import type { FocusedNode } from "./focused-node";
 import { recipient } from "./history-model";
 import { useMarginDrawer } from "./margin-slot";
-import { NodeReferences } from "./node-references/NodeReferences";
 import { PAGE_WORDS } from "./NoTooltips";
+import { NodeReferences } from "./node-references/NodeReferences";
 import { useOutlineWriter } from "./outline-writer";
 import { authorText, pageChrome } from "./page-structure";
 import {

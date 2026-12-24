@@ -531,7 +531,8 @@ export function DataTable<Row>({
     <>
       <ListFrame
         box={{
-          className: `min-w-0 scroll-pt-table-head overflow-auto rounded-lg border ${borderDefault}`,
+          // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
+          className: `min-w-0 overflow-auto rounded-xl border ${borderDefault}`,
           "data-control": CONTROL.dataTable,
           "data-testid": scrollTestId,
           element: "div",
@@ -540,6 +541,8 @@ export function DataTable<Row>({
             overflowAnchor: "none",
             height: fitRows ? undefined : layout.boxHeight,
             maxHeight: fitRows ? layout.boxHeight : undefined,
+            // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
+            scrollPaddingTop: 64,
           },
           tabIndex: -1,
         }}

@@ -1,10 +1,9 @@
-import { Button } from "@legion/design/ui";
 import type { Row } from "@tanstack/react-table";
 import type { ReactNode } from "react";
 
 import type { IssueSummary } from "../../api/types";
 import { selectedCardBg } from "../../theme/classes";
-import { listFocusRing } from "../../theme/shell-classes";
+import { borderDefault, listFocusRing, surfaceBg } from "../../theme/shell-classes";
 import { DataTableCells } from "../DataTable";
 import { heldPress } from "../held-press";
 
@@ -50,15 +49,15 @@ export function IssueRow<TItem extends IssueRowItem>({
         row={row}
         trailing={
           onStartNext === undefined ? undefined : allIn && queue !== undefined && queue > 1 ? (
-            <span className="opacity-0 group-hover:opacity-100 focus-within:opacity-100">
-              <Button
-                onClick={heldPress(busy, () => onStartNext(issue.key)).onClick}
-                pending={busy}
-                variant="secondary-compact"
-              >
-                Start next
-              </Button>
-            </span>
+            // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged
+            <button
+              // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
+              className={`rounded-md border px-2 py-0.5 text-xs whitespace-nowrap opacity-0 group-hover:opacity-100 focus:opacity-100 ${borderDefault} ${surfaceBg}`}
+              {...heldPress(busy, () => onStartNext(issue.key))}
+              type="button"
+            >
+              Start next
+            </button>
           ) : null
         }
       />
