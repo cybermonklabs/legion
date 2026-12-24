@@ -7,6 +7,8 @@ import { rememberUpTo, type WorkerJob, WorkerQueue } from "./worker-queue";
 const CACHE_LIMIT = 32;
 const HIGHLIGHT_JOB_LIMIT_MS = 6000;
 const tokensBySource = new Map<string, readonly CodeToken[]>();
+const loadedLanguages = new Set<CodeLanguage>();
+let sendGrammarHistory = false;
 
 interface HighlightJob extends WorkerJob {
   language: CodeLanguage;
@@ -24,10 +26,12 @@ const highlighting = new WorkerQueue<
       console.error("Showing code without syntax colours, highlighting failed", reply.error);
       return undefined;
     }
+    loadedLanguages.add(job.language);
     rememberUpTo(tokensBySource, CACHE_LIMIT, job.key, reply.tokens);
     return reply.tokens;
   },
   createWorker() {
+    sendGrammarHistory = true;
     return new Worker(new URL("./code-highlighting.worker.ts", import.meta.url), {
       type: "module",
     });
@@ -37,7 +41,15 @@ const highlighting = new WorkerQueue<
     console.error("Showing code without syntax colours, the highlighter is unavailable", error);
   },
   post(worker, id, job) {
-    worker.postMessage({ id, language: job.language, text: job.text } satisfies HighlightRequest);
+    worker.postMessage({
+      id,
+      language: job.language,
+      text: job.text,
+      ...(sendGrammarHistory && loadedLanguages.size > 0
+        ? { priorLanguages: [...loadedLanguages] }
+        : {}),
+    } satisfies HighlightRequest);
+    sendGrammarHistory = false;
   },
   withoutAWorker: () => undefined,
   withoutTheWorker: () => undefined,
@@ -175,4 +187,5 @@ export function resetCodeHighlighting(): void {
   highlighting.clear();
   highlighting.recover();
   tokensBySource.clear();
+  loadedLanguages.clear();
 }

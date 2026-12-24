@@ -8,6 +8,7 @@ import type { WorkerReply } from "./worker-queue";
 export interface HighlightRequest {
   id: number;
   language: CodeLanguage;
+  priorLanguages?: readonly CodeLanguage[];
   text: string;
 }
 
@@ -85,6 +86,9 @@ function reply(answer: HighlightReply): void {
 self.onmessage = async ({ data }: MessageEvent<HighlightRequest>) => {
   try {
     const highlighterReady = await highlighter(data.language);
+    for (const language of data.priorLanguages ?? []) {
+      await loadGrammar(language);
+    }
     await loadGrammar(data.language);
     // TextMate grammars can include scopes registered by an earlier request,
     // even when that request used the other engine.
@@ -94,9 +98,9 @@ self.onmessage = async ({ data }: MessageEvent<HighlightRequest>) => {
       nextRegistration.set(highlighterReady, ++next);
     }
     const themes = { light: "github-light-high-contrast", dark: "github-dark-default" } as const;
-    // Translating a grammar's regexes happens while its first line is tokenized.
-    // Give the JavaScript engine time to compile them; the queue bounds the full job.
-    const tokenizeTimeLimit = ONIGURUMA_LANGUAGES.includes(data.language) ? 500 : 2000;
+    // The JavaScript engine compiles regexes in the first line. Shiki does not
+    // report partial tokens at its line cutoff, so rely on the whole-job limit.
+    const tokenizeTimeLimit = ONIGURUMA_LANGUAGES.includes(data.language) ? 500 : 0;
     const lines = highlighterReady.codeToTokensWithThemes(data.text, {
       lang: data.language,
       themes,

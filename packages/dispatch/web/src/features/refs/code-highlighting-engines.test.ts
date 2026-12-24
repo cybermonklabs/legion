@@ -84,10 +84,11 @@ for (const language of Object.keys(corpus) as CodeLanguage[]) {
   });
 }
 
-test.each(["markdown", "javascript", "typescript"] as const)(
+test.each(["markdown", "javascript", "typescript", "restarted Markdown"] as const)(
   "the warmed worker preserves %s tokens",
-  async (target) => {
-    const worker = new Worker(new URL("./code-highlighting.worker.ts", import.meta.url), {
+  async (mode) => {
+    const target = mode === "restarted Markdown" ? "markdown" : mode;
+    let worker = new Worker(new URL("./code-highlighting.worker.ts", import.meta.url), {
       type: "module",
     });
     const reference = await createHighlighterCore({
@@ -96,9 +97,18 @@ test.each(["markdown", "javascript", "typescript"] as const)(
       themes: themeInputs,
     });
     let id = 0;
-    const highlight = (language: CodeLanguage, text: string) =>
+    const highlight = (
+      language: CodeLanguage,
+      text: string,
+      priorLanguages?: readonly CodeLanguage[]
+    ) =>
       new Promise<Exclude<HighlightReply, { ready: true }>>((resolve) => {
-        const request: HighlightRequest = { id: ++id, language, text };
+        const request: HighlightRequest = {
+          id: ++id,
+          language,
+          text,
+          ...(priorLanguages === undefined ? {} : { priorLanguages }),
+        };
         const answer = ({ data }: MessageEvent<HighlightReply>) => {
           if ("ready" in data || data.id !== request.id) return;
           worker.removeEventListener("message", answer);
@@ -114,7 +124,8 @@ test.each(["markdown", "javascript", "typescript"] as const)(
         sql: "SELECT 1 FROM example;",
         bash: 'printf "%s" "$HOME"',
       } as const;
-      for (const language of ["python", "rust", "sql", "bash"] as const) {
+      const languages = ["python", "rust", "sql", "bash"] as const;
+      for (const language of languages) {
         await reference.loadLanguage((await bundledLanguages[language]()).default);
         expect(await highlight(language, examples[language])).toHaveProperty("tokens");
       }
@@ -141,7 +152,15 @@ test.each(["markdown", "javascript", "typescript"] as const)(
               style: `--code-light:${token.variants.light.color ?? light};--code-dark:${token.variants.dark.color ?? dark}`,
             }))
         );
-      expect(await highlight(target, text)).toMatchObject({ tokens });
+      if (mode === "restarted Markdown") {
+        worker.terminate();
+        worker = new Worker(new URL("./code-highlighting.worker.ts", import.meta.url), {
+          type: "module",
+        });
+      }
+      expect(
+        await highlight(target, text, mode === "restarted Markdown" ? languages : undefined)
+      ).toMatchObject({ tokens });
     } finally {
       worker.terminate();
       reference.dispose();
