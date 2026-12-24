@@ -65,13 +65,22 @@ func (s *supervision) keepPodForRound(ctx context.Context, issue, round, pod, re
 }
 
 func (s *supervision) podKeepStands(ctx context.Context, issue, pod string, group []supervise.Claim, since time.Time, clock roundClock) (pods.IdleDecline, bool, error) {
-	view := declineView(issue, pod, group)
-	view.PauseStops = clock.stops
-	declined, stands, err := s.podDeclineStands(ctx, view, clock.now)
+	declined, stands, err := s.podDeclineStands(ctx, sweepDeclineView(issue, pod, group, clock), clock.now)
 	if err != nil {
 		return pods.IdleDecline{}, false, err
 	}
 	return declined, stands && declined.CheckedSince(since), nil
+}
+
+func sweepDeclineView(issue, pod string, group []supervise.Claim, clock roundClock) pods.IdleView {
+	view := declineView(issue, pod, group)
+	view.PauseStops = clock.stops
+	if clock.stopCovers(pod) {
+		for i := range view.Claims {
+			view.Claims[i].LastTurnStart = time.Time{}
+		}
+	}
+	return view
 }
 
 func (s *supervision) podDeclineStands(ctx context.Context, view pods.IdleView, now time.Time) (pods.IdleDecline, bool, error) {
@@ -144,10 +153,11 @@ func (told podWaitHeld) marks(holder podWaitHeld) bool {
 	return !told.at.Before(holder.since)
 }
 
-func (s *supervision) tellWaitHeld(ctx context.Context, issue, pod string, group []supervise.Claim, waiting []record.WaitingStart, plans podPlanRoles, holds reviewHolds, declined pods.IdleDecline) {
+func (s *supervision) tellWaitHeld(ctx context.Context, issue, pod string, group []supervise.Claim, waiting []record.WaitingStart, plans podPlanRoles, holds reviewHolds,
+	declined pods.IdleDecline, stopped bool) {
 	s.tellWaitOnce(ctx, issue, pod, podWaitHeld{pod: declined.PodUID, holder: declined.Reason, at: declined.At}, s.waitingRoles(issue, pod, group, waiting, plans, holds),
 		func(waiters []podWaiter) string {
-			return podWaitDeclinedRoundWords(issue, pod, waiters, declinedHold(declined))
+			return podWaitDeclinedRoundWords(issue, pod, waiters, declinedHold(declined), stopped)
 		},
 		"supervise: a decline of this issue's pod holds back the round that a start or a claim that waits on the pod would open; the controller is told")
 }

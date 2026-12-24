@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+    After an update round keeps a pod that a project pause stopped a role in, no turn lifts the keep, whether it still runs or has ended, so the round no longer opens again over the same disk. A new process start, another pod, the retry after a read that failed, or the controller's `replace_pod` opens the next round.
+time: 2026-12-24T04:23:54Z
+custom:
+    Issue: INFRA-3570

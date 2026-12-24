@@ -342,10 +342,27 @@ func TestARoundOverAPodAPauseStoppedARoleInOpensAgainOnlyOnceItsKeepNoLongerStan
 			waits[0], pods.DeclineUnpushedWork)
 	}
 
-	rig.turnOf(tester)
-	rig.answeredRoundEnds(tester, podUpdateRound)
+	rig.clock.advance(time.Minute)
+	rig.envoyTurn(tester)
+	rig.sweepsSettled(2)
+	if c := rig.claimOf(tester); c.UpdateRound != "" {
+		t.Fatalf("a sweep opened %s while the tester's first turn after the keep still ran, want no round", c.UpdateRound)
+	}
+	if got := len(rig.asks()); got != asked {
+		t.Fatalf("the sweeps during the turn queued %d more asks, want none", got-asked)
+	}
+	rig.handle(tester, supervise.StreamTurnEnd{Claim: rig.tokens[tester]})
+	rig.sweepsSettled(2)
+	if c := rig.claimOf(tester); c.UpdateRound != "" {
+		t.Fatalf("a sweep opened %s after the tester's turn ended, want no round: no turn ends the decline of a pod a pause stopped a role in", c.UpdateRound)
+	}
+	if got, read := len(rig.asks()), rig.readScopes(); got != asked || len(read) != 1 {
+		t.Fatalf("the sweeps after the tester's turn queued %d more asks and read the workspace %q, want no ask and the first round's read alone", got-asked, read)
+	}
+	rig.answerControllersRound(tester)
+	rig.awaitSwept(tester, "the controller's round over P to end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 	if got := len(rig.asks()); got != asked+1 {
-		t.Errorf("the round after the tester's turn asked %d times, want once", got-asked)
+		t.Errorf("the controller's round asked %d times, want once", got-asked)
 	}
 	if made := rig.podDeletions(); len(made) != 0 {
 		t.Fatalf("the runtime deleted the pod by %q, want P kept again: the commit is still there", made)
@@ -356,6 +373,40 @@ func TestARoundOverAPodAPauseStoppedARoleInOpensAgainOnlyOnceItsKeepNoLongerStan
 	if kept := loggedMessages(t, rig.logs.String(), stoppedPodKeptLine); len(kept) != 2 {
 		t.Errorf("the keep of P was logged %d times, want once for each round", len(kept))
 	}
+}
+
+func TestANonbreakingRoundStaysClosedThroughATurnOverAPauseStoppedPodsKeep(t *testing.T) {
+	t.Parallel()
+	const tester = claim.RoleTester
+	floor := floorDrift(t)
+	rig, disk := newStoppedPodRig(t, podUpdateRigOptions{}, floor,
+		suspendedRole(claim.RoleImplementer, supervise.SuspendedByReleased), readyWorker(tester))
+	rig.stoppedInPod(claim.RoleImplementer, podUpdatePod)
+	disk.holdUnbookmarked(podUpdatePod, stoppedPodCommit)
+	rig.answeredRoundEnds(tester, podUpdateRound)
+	rig.wantStoppedPodKept("found work", "launcher, every head")
+	reason := runtime.DriftReason{Kind: runtime.DriftRoles, Text: "pod lacks another role"}
+	if reasons := (runtime.DriftReasons{reason}); reasons.Breaks() || !reasons.OpensRound() {
+		t.Fatal("the fixture must select the nonbreaking automatic-round path")
+	}
+	rig.driftsBy(reason)
+	asked := len(rig.asks())
+	noRound := func(when string) {
+		t.Helper()
+		if c := rig.claimOf(tester); c.UpdateRound != "" {
+			t.Fatalf("a sweep over drift that does not break the pod opened %s %s, want no round", c.UpdateRound, when)
+		}
+		if got, read := len(rig.asks()), rig.readScopes(); got != asked || len(read) != 1 {
+			t.Fatalf("the sweeps %s queued %d more asks and read the workspace %q, want no ask and the keep's read alone", when, got-asked, read)
+		}
+	}
+	rig.clock.advance(time.Minute)
+	rig.envoyTurn(tester)
+	rig.sweepsSettled(2)
+	noRound("while the tester's turn ran")
+	rig.handle(tester, supervise.StreamTurnEnd{Claim: rig.tokens[tester]})
+	rig.sweepsSettled(2)
+	noRound("after the tester's turn ended")
 }
 
 func TestASweepOpensTheRoundOverALaunchsSilentKeepOfAStoppedPodWhileALaunchWaitsForIt(t *testing.T) {
@@ -473,7 +524,7 @@ func TestALaunchsSilentKeepOverTheControllersRowOfAFailedReadTakesTheRowBack(t *
 	}
 
 	rig.rt.FailWorkspaceWork(podUpdateIssue, nil)
-	rig.turnOpensRound("the round over P to open a third time while the architect's turn runs")
+	rig.controllerOpensRoundAfterATurn("the controller's round over P to open a third time")
 	rig.silentKeepAtTheTestersNextTry(runtime.WorkspaceWork{Commits: []string{stoppedPodCommit}, Count: 1}, nil)
 	if decline := rig.issueDecline("after the tester's silent keep"); decline.Reason != pods.DeclineUnpushedWork || decline.ControllerTold {
 		t.Errorf("the issue's decline after the tester's silent keep is %+v, want the keep's own row of the work, which told the controller nothing", decline)
@@ -516,17 +567,17 @@ func roundOpenAgainOverTheToldWork(t *testing.T) *podUpdateRig {
 		t.Fatalf("the controller was told %d times after the round's keep, want once: %+v", len(notices), notices)
 	}
 
-	rig.turnOpensRound("the round over P to open again while the architect's turn runs")
+	rig.controllerOpensRoundAfterATurn("the controller's round over P to open again")
 	return rig
 }
 
-func (r *podUpdateRig) turnOpensRound(what string) {
+func (r *podUpdateRig) controllerOpensRoundAfterATurn(what string) {
 	r.t.Helper()
 	const architect = claim.RoleArchitect
-	r.clock.advance(time.Minute)
-	r.envoyTurn(architect)
+	r.turnOf(architect)
+	r.noRoundOver("after the architect's turn: no turn ends the decline of a pod a pause stopped a role in", architect)
+	newPodUpdateRoute(r.t, r.s, r.sup, quietLogger()).answered(podUpdateIssue, requestedRound)
 	r.awaitSwept(architect, what, func(c supervise.Claim) bool { return c.UpdateRound == podUpdateRound })
-	r.handle(architect, supervise.StreamTurnEnd{Claim: r.tokens[architect]})
 }
 
 func silentFailedReadOverTheControllersRow(t *testing.T) *podUpdateRig {
@@ -943,8 +994,10 @@ func TestAPauseStopCoversThePodItNamesWhateverThePodsCreationTime(t *testing.T) 
 	rig.wantStoppedPodKept("found work", "launcher, every head")
 
 	rig.turnOf(tester)
+	rig.noRoundOver("after the tester's turn: no turn ends the decline of a pod a pause stopped a role in", tester)
 	disk.push(podUpdatePod)
-	rig.answeredRoundEnds(tester, podUpdateRound)
+	rig.answerControllersRound(tester)
+	rig.awaitSwept(tester, "the controller's round over P to end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 	if made := rig.podDeletions(); !slices.Equal(made, []string{"ReplacePod"}) {
 		t.Fatalf("the runtime deleted P by %q, want one replacement over the clean read of every head", made)
 	}
@@ -1071,8 +1124,10 @@ func TestAPauseStopThatNamesNoPodCoversThePodTheIssueRunsWhenTheDaemonReadsIt(t 
 	rig.wantStoppedPodKept("found work", "launcher, every head")
 
 	rig.turnOf(tester)
+	rig.noRoundOver("after the tester's turn: no turn ends the decline of a pod a pause stopped a role in", tester)
 	disk.push(podUpdatePod)
-	rig.answeredRoundEnds(tester, podUpdateRound)
+	rig.answerControllersRound(tester)
+	rig.awaitSwept(tester, "the controller's round over P to end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 	if made := rig.podDeletions(); !slices.Equal(made, []string{"ReplacePod"}) {
 		t.Fatalf("the runtime deleted P by %q, want one replacement over the clean read of every head", made)
 	}

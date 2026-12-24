@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-func podWaitDeclinedRoundWords(issue, pod string, waiters []podWaiter, hold workflow.IdleHold) string {
+func podWaitDeclinedRoundWords(issue, pod string, waiters []podWaiter, hold workflow.IdleHold, stopped bool) string {
 	lead := podWaitLead(issue, pod, waiters)
 	if hold == workflow.IdleHoldUnownedWorkspaceNoReader {
 		return fmt.Sprintf("%s "+
@@ -20,11 +20,18 @@ func podWaitDeclinedRoundWords(issue, pod string, waiters []podWaiter, hold work
 			"The workspace-no-reader notice of this pod says what the read found. Follow the steps of that notice. %s",
 			lead, noReaderRules)
 	}
+	starts := "starts or runs a turn"
+	if stopped {
+		starts = "starts"
+	}
 	found := "The last read of its workspace that did not fail found work that no branch or tag on origin holds."
-	ends := fmt.Sprintf("The wait ends when a role of %s starts or runs a turn, or when the pod goes. Have a role push that work first.", issue)
+	ends := fmt.Sprintf("The wait ends when a role of %s %s, or when the pod goes. Have a role push that work first.", issue, starts)
 	if hold == workflow.IdleHoldUnownedWorkspaceUnread {
 		found = "The last read of its workspace failed."
-		ends = fmt.Sprintf("The wait ends one hour after that read, when a role of %s starts or runs a turn, or when the pod goes.", issue)
+		ends = fmt.Sprintf("The wait ends one hour after that read, when a role of %s %s, or when the pod goes.", issue, starts)
+	}
+	if stopped {
+		ends += " A project's pause stopped a role in this pod, so no turn ends the wait."
 	}
 	return fmt.Sprintf("%s %s "+
 		"The daemon keeps the pod and opens no update round of it while that read stands. %s "+
