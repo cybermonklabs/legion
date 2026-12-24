@@ -373,6 +373,9 @@ var v1AnswerQueryFilters = map[string]map[string]string{
 	"/api/v1/projects/{key}/results":                         {"commit": "commit of the selected project"},
 	"/api/v1/artifacts/{id}/spec-form":                       {"version": "version of the selected artifact"},
 	"/api/v1/artifacts/{id}/_test/live-write-pauses/{point}": {"wait": "test hook wait"},
+	"/api/v1/artifacts/{id}/_test/socket-pauses/{point}":     {"wait": "test hook wait"},
+	"/api/v1/artifacts/{id}/_test/write-pauses/{point}":      {"wait": "test hook wait"},
+	"/api/v1/agents/pods":                                    {"id": "the drive session whose pod is read"},
 	"/api/v1/inbox":                                          {"assignee": "me selects the caller"},
 	"/api/v1/projects/{key}/legion/observations":             {"from": "window start", "to": "window end"},
 	"/api/v1/agents/{session_id}/stream/history":             {"before": "history cursor: probe asks for support and reads no turn"},
@@ -452,6 +455,7 @@ func v1AnswerTargets(t *testing.T, world *driveWorld, state v1AnswerState, patte
 	// A definition answers its own person alone, and seedSample writes each sample's $definition
 	// as its $person, so the definition is read as that person.
 	caller := strings.HasPrefix(pattern, "/api/v1/me/") || pattern == "/api/v1/whoami" || pattern == "/api/v1/definitions/{id}" ||
+		pattern == "/api/v1/definitions/{id}/stream" ||
 		query.Get("approver") == "me" || query.Get("assignee") == "me"
 	if caller {
 		selectors = append(selectors, "person")
