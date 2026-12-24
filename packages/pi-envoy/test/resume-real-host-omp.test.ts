@@ -1213,13 +1213,13 @@ describe.skipIf(!enabled || process.env.LEGION_RESUME_NEGATIVE_CONTROL !== "omis
         await symlink(path.join(workspace, "skills"), path.join(copy, "extensions/skills"));
         const entry = path.join(copy, "extensions/envoy.ts");
         const original = await readFile(entry, "utf8");
-        const needle = "...Object.values(SESSION_REDUCERS)";
+        const needle = "Object.values(SESSION_REDUCERS)";
         expect(original.split(needle)).toHaveLength(2);
         await writeFile(
           entry,
           original.replace(
             needle,
-            "...Object.values(SESSION_REDUCERS).filter(reducer => reducer.id !== SESSION_REDUCERS.live.id)"
+            "Object.values(SESSION_REDUCERS).filter(reducer => reducer.id !== SESSION_REDUCERS.live.id)"
           )
         );
         const proof = await startProof({
