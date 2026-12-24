@@ -1,5 +1,6 @@
+load("@legion_workspace_packages//:packages.bzl", "PACKAGES")  # keep
 load("//bazel/go:defs.bzl", "all_files", "go_binary")  # keep
-load("//bazel/go:vet.bzl", "go_vet")  # keep
+load("//bazel/go:vet.bzl", "go_vet", "vet_tag_sources")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
@@ -53,6 +54,7 @@ go_vet(
 # keep
 go_vet(
     name = "go_vet_darwin",
+    tag_sources = vet_tag_sources(PACKAGES),
     variants = {"darwin_arm64": ["clickhouselive,natslive,pulumilive"]},
 )
 

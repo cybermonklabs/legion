@@ -398,10 +398,10 @@ _DISPATCH_TEST_PARTS = [
         cases = ["TestMigrateWaitNamesEveryMissingPrerequisite"],
         rule = dict(
             name = "dispatch_migrate_prerequisites_test",
-            size = "medium",
-            timeout = "moderate",
+            size = "small",
+            timeout = "short",
             of = "dispatch_test",
-            deadline = 120,
+            deadline = 60,
             services = ["postgres"],
             shared = True,
         ),
@@ -860,15 +860,49 @@ go_tagged_test(
             "dispatch_full_margin_memory_test",
             _FULL_MARGIN_MEMORY[:1],
         ),
-        (
-            "dispatch_full_margin_memory_other_test",
-            _FULL_MARGIN_MEMORY[1:],
-        ),
         ("dispatch_memory_history_test", _MEMORY_HISTORY),
         ("dispatch_memory_decode_cap_test", _MEMORY_DECODE_CAP),
         ("dispatch_memory_write_limits_test", _MEMORY_WRITE_LIMITS),
     ]
 ]
+
+_FULL_MARGIN_OTHER_CASE = anchored(_FULL_MARGIN_MEMORY[1:])
+
+_FULL_MARGIN_OTHER_SECOND = _FULL_MARGIN_OTHER_CASE + "/" + anchored([
+    "empty_quotes",
+    "footnote_references",
+    "hard_breaks_of_a_backslash",
+])
+
+# keep
+go_test_part(
+    name = "dispatch_full_margin_memory_other_test",
+    size = "small",
+    timeout = "short",
+    of = "dispatch_memory_test",
+    args = [
+        "-test.run",
+        _FULL_MARGIN_OTHER_CASE,
+        "-test.skip",
+        _FULL_MARGIN_OTHER_SECOND,
+    ],
+    deadline = 60,
+    shared_inner = True,
+)
+
+# keep
+go_test_part(
+    name = "dispatch_full_margin_memory_other_test_shard_2",
+    size = "small",
+    timeout = "short",
+    of = "dispatch_full_margin_memory_other_test",
+    args = [
+        "-test.run",
+        _FULL_MARGIN_OTHER_SECOND,
+    ],
+    deadline = 60,
+    shared = True,
+)
 
 # keep
 go_tagged_test(

@@ -131,16 +131,22 @@ func TestASessionMovesLockSentWithAPlainExecIsCutAtTheRolesDefault(t *testing.T)
 	database := storetest.Open(t)
 	storetest.SetRoleDefault(t, database, storetest.LockWaitRoleDefault)
 	slow := storetest.Reopened(t, database, func(*pgxpool.Config) {})
-	connection, err := slow.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("take the waiter's connection: %v", err)
+	acquire := func(who string, statements func(context.Context, pgx.Tx) error) *pgxpool.Conn {
+		connection, err := slow.Pool.Acquire(ctx)
+		if err != nil {
+			t.Fatalf("take the %s's connection: %v", who, err)
+		}
+		t.Cleanup(connection.Release)
+		testdb.Warm(t, connection, statements)
+		return connection
 	}
-	t.Cleanup(connection.Release)
-	testdb.Warm(t, connection, func(ctx context.Context, tx pgx.Tx) error {
+	holding := acquire("holder", func(ctx context.Context, tx pgx.Tx) error { return lockSessionMoves(ctx, tx, session) })
+	connection := acquire("waiter", func(ctx context.Context, tx pgx.Tx) error {
+		storetest.StatementTimeoutIn(t, tx, "in the waiter's warm-up")
 		_, err := tx.Exec(ctx, plainLock, session)
 		return err
 	})
-	holder, err := slow.Pool.Begin(ctx)
+	holder, err := holding.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the holder's transaction: %v", err)
 	}

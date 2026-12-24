@@ -486,6 +486,34 @@ func TestAClosedIssuesDocumentIsLeftOwedLikeAnOpenOneUntilItSettles(t *testing.T
 	}
 }
 
+func TestSettlementLeavesAnOversizedOrdinaryBlockIndexForTheDrain(t *testing.T) {
+	t.Parallel()
+	database, service := blockIndexService(t)
+	service.blockIndexBound = 2
+	const before = "First.\n"
+	const after = before + "\nSecond.\n\nThird.\n"
+	document := createOwedDocument(t, database, service, "CORE-1", "", "large", after, before)
+
+	settleCurrentGeneration(t, service, document)
+	if version := latestVersionNumber(t, service, document); version != 2 {
+		t.Fatalf("settlement saved version %d, want 2", version)
+	}
+	if version := blockIndexAt(t, database, document); version != nil {
+		t.Fatalf("settlement indexed version %d inline, want it owed to the drain", *version)
+	}
+	if count := countBlockNodes(t, database, document); count != 0 {
+		t.Fatalf("settlement wrote %d ordinary block nodes inline, want none", count)
+	}
+
+	reconcileBlockIndex(t, service, "")
+	if version := blockIndexAt(t, database, document); version == nil || *version != 2 {
+		t.Fatalf("the drain indexed version %v, want 2", version)
+	}
+	if count := countBlockNodes(t, database, document); count != 3 {
+		t.Fatalf("the drain wrote %d ordinary block nodes, want 3", count)
+	}
+}
+
 func TestBlockIndexIsNotHeldByDocumentsItSkips(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)

@@ -90,6 +90,7 @@ go_test(
         "testdata/main_route_coverage_settings.sql",
         "testdata/main_route_coverage_statement.sql",
     ],
+    package_test_files = False,  # keep
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
@@ -127,7 +128,9 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
+    data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],
     deadline = 600,
+    package_test_files = False,
     # Its own tags, cpu:16 and exclusive-if-local alone; it starts the Postgres server embedqueue_test's services name.
     tags = [
         "cpu:16",
