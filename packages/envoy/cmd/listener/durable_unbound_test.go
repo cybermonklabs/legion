@@ -41,7 +41,7 @@ func TestHealthzReportsARecreatedDurableUnhealthy(t *testing.T) {
 
 func bindBoundDurable(t *testing.T, client *bus.Client, consumer string, handler natsgo.MsgHandler) *natsgo.Subscription {
 	t.Helper()
-	sub, err := startListenerSubscription(t.Context(), client, consumer, handler)
+	sub, err := startListenerSubscription(t.Context(), client, consumer, handler, nil)
 	if err != nil {
 		t.Fatalf("bind the durable: %v", err)
 	}
@@ -128,7 +128,9 @@ func startUnboundDurableMonitor(t *testing.T, client *bus.Client, consumer strin
 			func() error { return checkSelfHealth(caches, nil, probe) },
 			func(err error) bool { return isUnrecoverableSelfHealthFailure(err, client, caches) },
 			client.Connected,
-			func() error { return rebuildListenerDependencies(ctx, client, caches, probe, consumer, handler, nil) },
+			func() error {
+				return rebuildListenerDependencies(ctx, client, caches, probe, consumer, handler, nil, nil)
+			},
 			func() { monitor.terminated.Store(true) },
 			unboundMonitorInterval,
 			3,

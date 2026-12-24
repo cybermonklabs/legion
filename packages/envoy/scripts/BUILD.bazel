@@ -6,7 +6,7 @@ load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")
-load(":defs.bzl", "dispatch_release_build", "dispatch_release_source")
+load(":defs.bzl", "dispatch_release_build")
 load(":forced-order.bzl", "forced_order_binaries")  # keep
 
 exports_files(
@@ -530,23 +530,15 @@ sh_binary(
 )
 
 [
-    [
-        dispatch_release_source(
-            name = "dispatch_%s_release_source" % build,
-            commit = PINS[pin],
-            floor = PINS["FLOOR_COMMIT"],
-            remote = "https://github.com/cybermonklabs/legion.git",
-            tags = ["manual"],
+    dispatch_release_build(
+        name = "dispatch_%s_release" % build,
+        commit = PINS[pin],
+        source = "@dispatch_%s_release_source//:release" % build,
+        tags = ["manual"],
+        visibility = ["//packages/envoy/cmd/dispatch:__pkg__"] + (
+            ["//packages/dispatch:__pkg__"] if build == "previous" else []
         ),
-        dispatch_release_build(
-            name = "dispatch_%s_release" % build,
-            source = ":dispatch_%s_release_source" % build,
-            tags = ["manual"],
-            visibility = ["//packages/envoy/cmd/dispatch:__pkg__"] + (
-                ["//packages/dispatch:__pkg__"] if build == "previous" else []
-            ),
-        ),
-    ]
+    )
     for build, pin in [
         ("base", "BASE_COMMIT"),
         ("first_rollout", "FIRST_ROLLOUT_COMMIT"),
@@ -558,16 +550,9 @@ sh_binary(
     ]
 ]
 
-dispatch_release_source(
-    name = "issue_create_producer_source",
-    commit = "8d2eb38266121b187acf5710b430b5fb2e18a838",
-    floor = PINS["FLOOR_COMMIT"],
-    remote = "https://github.com/cybermonklabs/legion.git",
-)
-
 dispatch_release_build(
     name = "issue_create_producer",
-    source = ":issue_create_producer_source",
+    source = "@dispatch_issue_create_source//:release",
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
@@ -618,6 +603,11 @@ exports_files(
     visibility = ["//packages/envoy:__pkg__"],
 )
 
+filegroup(
+    name = "reads_dispatch",
+    srcs = ["extract-envoy-image.sh"],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
 harness_test(
     name = "squawk_migrations_test",
     size = "small",

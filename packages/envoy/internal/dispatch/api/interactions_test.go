@@ -1564,7 +1564,7 @@ func TestAnUploadKeepsTheCreditOfAnEditItsUploaderMakesWhileItWrites(t *testing.
 		t.Fatalf("replace the document with the upload: %v", err)
 	}
 	peer.appendParagraph(t, "Third, alice.")
-	peer.barrier(t)
+	waitForLiveText(t, documentService, issue.PrimaryArtifactID, "Third, alice.")
 	var nextNumber int
 	if err := tx.QueryRow(ctx, `select coalesce(max(number), 0) + 1 from artifact_versions where artifact_id = $1`, issue.PrimaryArtifactID).Scan(&nextNumber); err != nil {
 		t.Fatalf("read next upload version number: %v", err)

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 const relayReceiptPublishBound = 10 * time.Second
@@ -38,23 +39,23 @@ func (m *sessionRelays) settleOwedReceipt(parent context.Context, frame *relayFr
 		case err == nil:
 			m.cfg.roleReceipts.Inc([2]string{"result", "stored"})
 			m.logger.Info(roleReceiptStoredLine, attrs...)
-			m.answerConsumer(frame, relayReplyDone, frame.acker.Ack())
+			m.answerConsumer(frame, bus.RelayReplyDone, frame.acker.Ack())
 			return time.Time{}
 		case !forwardRefused(err) && frame.delivered < relayReceiptDeliveries:
 			m.logger.Warn(roleReceiptAgainLine, append(attrs, slog.String("error", err.Error()))...)
 			delay := relayNakDelayFor(m.nakDelay, frame.delivered)
-			m.answerConsumer(frame, relayReplyNak, frame.acker.NakWithDelay(delay))
+			m.answerConsumer(frame, bus.RelayReplyNak, frame.acker.NakWithDelay(delay))
 			return m.clk().Now().Add(delay)
 		case !forwardRefused(err):
 			m.cfg.roleReceipts.Inc([2]string{"result", "not_stored"})
 			m.logger.Warn(roleReceiptNotStoredLine, append(attrs, slog.String("error", err.Error()))...)
-			m.answerConsumer(frame, relayReplyDone, frame.acker.Ack())
+			m.answerConsumer(frame, bus.RelayReplyDone, frame.acker.Ack())
 			return time.Time{}
 		}
 	}
 	m.cfg.roleReceipts.Inc([2]string{"result", "refused"})
 	m.logger.Error(roleReceiptRefusedLine, append(attrs, slog.String("error", err.Error()))...)
-	m.answerConsumer(frame, relayReplyDone, frame.acker.Ack())
+	m.answerConsumer(frame, bus.RelayReplyDone, frame.acker.Ack())
 	return time.Time{}
 }
 

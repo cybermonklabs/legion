@@ -158,7 +158,7 @@ go_library(
         "//packages/daemon/internal/workerevent",
         "//packages/envoy/cievidence",
         "//packages/envoy/commitid",
-        "//packages/envoy/dispatchbody",
+        "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/listenerwire",
         "//packages/envoy/steprecord",
         "@com_github_google_uuid//:uuid",
@@ -376,6 +376,7 @@ go_test(
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:fixtures/dedupe-keys.json",  # keep
         "//packages/daemon/internal/store:testdata/claims-statements.txt",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",  # keep
     ],
     embed = [":record"],
     services = ["postgres"],

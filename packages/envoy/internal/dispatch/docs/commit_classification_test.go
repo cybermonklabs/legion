@@ -1015,6 +1015,10 @@ func (row classifiedRow) checkHeadOnly(t *testing.T) {
 	room := row.room
 	room.stream.checkNotes(t, room.service, room.artifactID, room.record, room.notes)
 	t.Run("each note names the blocks its commit touched", func(t *testing.T) {
+		if row.touched == nil {
+			t.Error("the row names no touched blocks: want one list for each of its commits that takes a note")
+			return
+		}
 		taken := 0
 		for index, entry := range room.stream.entries[row.from:] {
 			if entry.replay {
@@ -1026,6 +1030,10 @@ func (row classifiedRow) checkHeadOnly(t *testing.T) {
 				continue
 			}
 			want := row.touched[taken-1]
+			if want == nil {
+				t.Errorf("the row names no touched blocks for %s: want a list, empty where it touched none", describeEntry(row.from+index, entry))
+				continue
+			}
 			note, err := noteOf(entry)
 			if err != nil {
 				t.Errorf("%s carries %v", describeEntry(row.from+index, entry), err)
@@ -1446,7 +1454,7 @@ func liveCommitRows() []liveCommitRow {
 			from, touchesFrom := room.marks(t)
 			sendRaw(t, peer, waits)
 			room.stream.awaitEntries(t, from+1)
-			testwait.Until(t, "storeParked to store the guarded bytes", func() (int, bool) {
+			testwait.Until(t, "the room's appender to store the guarded bytes", func() (int, bool) {
 				count := storedUpdateCount(t, room.database, room.artifactID)
 				return count, count >= stored+1
 			})
@@ -1501,7 +1509,7 @@ func liveCommitRows() []liveCommitRow {
 				t.Fatalf("decode the stored fixture: %v", err)
 			}
 			waits, predecessor := parkedParagraph(t, stored, "blk-restored", "A paragraph restored at load.")
-			if _, err := NewPgVersioned(room.database).AppendGuardedUpdate(ctx, room.artifactID, waits); err != nil {
+			if _, _, err := NewPgVersioned(room.database).AppendGuardedUpdate(ctx, room.artifactID, waits); err != nil {
 				t.Fatalf("store the paragraph's text guarded: %v", err)
 			}
 			room.load(t)
@@ -1540,7 +1548,7 @@ func liveCommitRows() []liveCommitRow {
 			for sent := 1; sent <= 2; sent++ {
 				sendRaw(t, peer, deletion)
 				room.stream.awaitEntries(t, from+sent)
-				testwait.Until(t, fmt.Sprintf("storeParked to store the parked bytes of send %d", sent), func() (int, bool) {
+				testwait.Until(t, fmt.Sprintf("the room's appender to store the parked bytes of send %d", sent), func() (int, bool) {
 					count := storedUpdateCount(t, room.database, room.artifactID)
 					return count, count >= stored+sent
 				})

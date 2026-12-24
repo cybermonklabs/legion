@@ -5,11 +5,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 )
@@ -109,6 +111,51 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if slices.Equal(devKey(t, "").Fingerprints(), devKey(t, "").Fingerprints()) {
 			t.Error("two dev-sign-in processes with no shared value signed with one key")
 		}
+	},
+	"DISPATCH_TEST_HOOKS": func(t *testing.T) {
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1"}); !boot.TestHooksEnabled {
+			t.Error("DISPATCH_TEST_HOOKS=1: hooks off")
+		}
+		if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "true"}); boot.TestHooksEnabled {
+			t.Error("DISPATCH_TEST_HOOKS=true: hooks on, want only 1 to mount them")
+		}
+		t.Run("router", func(t *testing.T) {
+			for _, hook := range []string{"/api/v1/live/_test/disconnect", "/api/v1/live/_test/rotate"} {
+				for value, want := range map[string]int{"1": http.StatusOK, "": http.StatusNotFound} {
+					request := signedIn(t, httptest.NewRequest(http.MethodPost, hook, nil), "alice")
+					request.Header.Set("Sec-Fetch-Site", "same-origin")
+					response := httptest.NewRecorder()
+					routerFor(t, resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": value}), routes.AppContextOptions{}).ServeHTTP(response, request)
+					if response.Code != want {
+						t.Errorf("DISPATCH_TEST_HOOKS=%q: POST %s answered %d %s, want %d", value, hook, response.Code, response.Body.String(), want)
+					}
+				}
+			}
+		})
+		t.Run("safe delete switches", func(t *testing.T) {
+			if boot := resolveWith(t, map[string]string{}); boot.SafeDeleteHooks != nil {
+				t.Error("without DISPATCH_TEST_HOOKS the boot holds switches of the safe delete, want production's nil")
+			}
+			for value, want := range map[string]int{"1": http.StatusNoContent, "": http.StatusNotFound} {
+				boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": value})
+				request := signedIn(t, httptest.NewRequest(http.MethodPut, "/api/v1/artifacts/_test/safe-delete",
+					strings.NewReader(`{"capability_check_off": true}`)), "alice")
+				request.Header.Set("Sec-Fetch-Site", "same-origin")
+				request.Header.Set("Content-Type", "application/json")
+				response := httptest.NewRecorder()
+				routerFor(t, boot, routes.AppContextOptions{}).ServeHTTP(response, request)
+				if response.Code != want {
+					t.Errorf("DISPATCH_TEST_HOOKS=%q: PUT /api/v1/artifacts/_test/safe-delete answered %d %s, want %d", value, response.Code, response.Body.String(), want)
+				}
+				if value == "" {
+					continue
+				}
+				if service := documentDeps(boot, "", docs.Deps{}).SafeDeleteHooks; service == nil || service != boot.SafeDeleteHooks || service.CapabilityCheckOn() {
+					t.Errorf("DISPATCH_TEST_HOOKS=1: the document service holds switches %p reading the capability check on %t, want the boot's %p, which the API's PUT turned off",
+						service, service.CapabilityCheckOn(), boot.SafeDeleteHooks)
+				}
+			}
+		})
 	},
 	"DISPATCH_TEST_CUTOVER_HOLD_DIR": func(t *testing.T) {
 		const name = "DISPATCH_TEST_CUTOVER_HOLD_DIR"

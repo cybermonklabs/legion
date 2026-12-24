@@ -79,9 +79,6 @@ export interface AskSnoozeWrites {
   readonly out: ReadonlySet<string>;
   readonly of: (askId: string) => AskSnoozeShown;
   readonly owns: (key: string) => boolean;
-  /** The press the reader made the newest snooze of `askId` under (`pressOfWrite`), out, landed
-   *  or failed, where it snoozes the row; null for an un-snooze, which takes no row, and where
-   *  none is held (`AskPressState.madeUnder`). */
   readonly pressOf: (askId: string) => WritePress;
   readonly retries: AskRetryRefusals;
 }
