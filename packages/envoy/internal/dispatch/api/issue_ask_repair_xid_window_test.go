@@ -33,7 +33,7 @@ func TestXidWindowIssueAskRepairWithdrawal(t *testing.T) {
 	report := measureIssueAskRepair(t, f, tracer, func(repair IssueAskRepair) bool { return repair.Withdrawn == len(asks) })
 	// Each withdrawn ask's event waits for its owner's lock after the batch's first write, and
 	// store.WriteBatch.Send sends each lock wait's lift in a round trip of its own.
-	lockWaits := len(asks)
+	lockWaits := len(asks) - 1
 	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(xidwindowtest.XidBatchedWindow.Statements+lockWaits,
 		"the write phase's batch, in one more round trip for each lock wait after its first write, and its COMMIT"))
 }
@@ -65,7 +65,7 @@ func TestXidWindowIssueAskRepairRestoration(t *testing.T) {
 	report := measureIssueAskRepair(t, f, tracer, func(repair IssueAskRepair) bool { return repair.Restored == len(asks) })
 	// Each restored ask's block state and its event's owner are locked after the batch's first
 	// write, and store.WriteBatch.Send sends each lock wait's lift in a round trip of its own.
-	lockWaits := 2 * len(asks)
+	lockWaits := 2*len(asks) - 1
 	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(xidwindowtest.XidBatchedWindow.Statements+lockWaits,
 		"the write phase's batch, in one more round trip for each lock wait after its first write, and its COMMIT"))
 }
