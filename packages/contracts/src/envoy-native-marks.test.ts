@@ -91,6 +91,7 @@ interface Vectors {
     readonly kind: LaneMessageKind;
     readonly inputs: string[];
     readonly id: string;
+    readonly distinct_from?: string;
   }[];
   readonly lane_msg_id_refused: { readonly name: string; readonly id: string }[];
   readonly mark_subjects: {
@@ -364,11 +365,19 @@ describe("TestEveryMarkVectorRoundTrips", () => {
   });
 
   test("each LaneMsgID form gives its vector's id at its inputs, which ParseLaneMsgID reads back", () => {
-    expect(vectors.lane_msg_ids.length).toBeGreaterThanOrEqual(10);
+    expect(vectors.lane_msg_ids.length).toBeGreaterThanOrEqual(11);
+    const ids = new Map<string, string>();
     for (const row of vectors.lane_msg_ids) {
       const id = laneMsgId(hexBytes(row.key), row.kind, row.inputs);
       expect([row.name, id]).toEqual([row.name, row.id]);
       expect(parseLaneMsgId(id)).toEqual({ kind: row.kind, part: id.split(":")[2] });
+      ids.set(row.name, id);
+    }
+    const pairs = vectors.lane_msg_ids.filter((row) => row.distinct_from !== undefined);
+    expect(pairs.length).toBeGreaterThanOrEqual(2);
+    for (const row of pairs) {
+      expect(ids.has(row.distinct_from ?? "")).toBe(true);
+      expect(ids.get(row.name)).not.toBe(ids.get(row.distinct_from ?? ""));
     }
     for (const row of vectors.lane_msg_id_refused) {
       expect([row.name, parseLaneMsgId(row.id)]).toEqual([row.name, undefined]);
