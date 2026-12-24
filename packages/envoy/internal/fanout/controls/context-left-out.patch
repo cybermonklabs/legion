@@ -1,0 +1,38 @@
+Control context-left-out of fanout-v-engine's restore case: rebuild_complete goes only into the
+mailboxes registered when the rebuild started, so a context first registered above the checkpoint and
+at or below the boundary gets none.
+It must fail TestAContextFirstRegisteredAfterARestoreGetsRebuildComplete:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestAContextFirstRegisteredAfterARestoreGetsRebuildComplete$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/recovery.go
++++ b/packages/envoy/internal/fanout/store/recovery.go
+@@ -541,6 +541,7 @@
+ 	rec     *Recovery
+ 	arm     RebuildArm
+ 	landing *HeadLanding
++	registered []string
+ 	next    uint64
+ 	done    bool
+ }
+@@ -576,6 +577,7 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	r.registered = registered
+ 	for i, m := range rec.Gaps {
+ 		mailboxes := registered
+ 		if i+1 == rec.sourceGap {
+@@ -675,8 +677,11 @@
+ 			completes = append(completes, m)
+ 		}
+ 	}
+-	if err := r.w.storeInRegistered(ctx, r.arm, completes); err != nil {
+-		return false, err
++	// Control context-left-out: rebuild_complete goes only into the mailboxes registered when the rebuild started.
++	for _, m := range completes {
++		if err := r.w.storeIn(ctx, r.registered, m); err != nil {
++			return false, err
++		}
+ 	}
+ 	r.w.setHeld(nil)
+ 	r.done = true

@@ -6,9 +6,9 @@ It must fail TestOnceCapacityReturnsEveryWriteStoresInSourceOrder:
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -733,7 +733,8 @@ func (p *Partition) CommitStep(ctx context.Context) error {
- // the last one passed, so a checkpoint never goes back and an owner that recovers the partition
- // before the rebuild ends still owes the restore's rebuild.
+@@ -944,7 +944,8 @@
+ // stream's copies of that source as stored. Until the rebuild ends each commit carries the rebuild
+ // the recovery decided (store.Recovery.OpenRebuild), and the first commit after it carries none.
  func (p *Partition) commitProgress(ctx context.Context) error {
 -	through, state := p.checkpointState()
 +	// Control checkpoint-past-waiting: the checkpoint goes to the last source decided.

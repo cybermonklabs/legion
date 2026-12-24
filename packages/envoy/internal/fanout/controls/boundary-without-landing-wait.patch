@@ -1,0 +1,22 @@
+Control boundary-without-landing-wait of the restore boundary: the rebuild reads ENVOY_NOTIFICATIONS'
+last sequence as its boundary without waiting for the values envoy_context_records held to land, so a
+registration committed before the restore and landed late is decided after rebuild_complete.
+It must fail TestTheRestoreBoundaryWaitsForTheBucketsValuesToLandAndCopiesMeanwhile:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 900s -run '^TestTheRestoreBoundaryWaitsForTheBucketsValuesToLandAndCopiesMeanwhile$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/recovery.go
++++ b/packages/envoy/internal/fanout/store/recovery.go
+@@ -684,12 +684,7 @@
+ }
+ 
+ func (r *Rebuilding) readBoundary(ctx context.Context) error {
+-	if r.landing != nil {
+-		landed, err := r.landing.landed(ctx)
+-		if err != nil || !landed {
+-			return err
+-		}
+-	}
++	// Control boundary-without-landing-wait: the boundary is read without the landing check.
+ 	status, err := r.w.owner.h.status(ctx, bus.Stream, "")
+ 	if err != nil {
+ 		return err

@@ -1,0 +1,23 @@
+Control rebuild-complete-at-checkpoint of fanout-v-engine's restore case: the rebuild's boundary is its
+start, the checkpoint mapped through the chain, not ENVOY_NOTIFICATIONS' tail, so the sources past the
+checkpoint, and a registration committed above it, are decided after rebuild_complete.
+It must fail TestALaggingOwnersRebuildRunsToTheStreamsTailBeforeRebuildComplete and
+TestARegistrationAboveTheCheckpointGetsItsMarkerBeforeRebuildComplete:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^(TestALaggingOwnersRebuildRunsToTheStreamsTailBeforeRebuildComplete|TestARegistrationAboveTheCheckpointGetsItsMarkerBeforeRebuildComplete)$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/recovery.go
++++ b/packages/envoy/internal/fanout/store/recovery.go
+@@ -690,11 +690,8 @@
+ 			return err
+ 		}
+ 	}
+-	status, err := r.w.owner.h.status(ctx, bus.Stream, "")
+-	if err != nil {
+-		return err
+-	}
+-	r.rec.bound(status.LastSequence)
++	// Control rebuild-complete-at-checkpoint: the boundary is the rebuild's start, the checkpoint mapped through the chain.
++	r.rec.bound(r.rec.After.Seq)
+ 	return nil
+ }
+ 

@@ -1,0 +1,18 @@
+Control earlier-restore-complete-after-second-restore of fanout-v-engine's second restore: every
+restore on a stream's path owes its rebuild_complete, so after a second restore the first restore's
+rebuild_complete is still written.
+It must fail TestASecondRestoreBeforeTheBoundaryReplacesTheOpenRebuild:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestASecondRestoreBeforeTheBoundaryReplacesTheOpenRebuild$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/recovery.go
++++ b/packages/envoy/internal/fanout/store/recovery.go
+@@ -486,7 +486,8 @@
+ 				rec.held = held
+ 			}
+ 		}
+-		rec.Restores = append(rec.Restores, links[:min(len(links), 1)]...)
++		// Control earlier-restore-complete-after-second-restore: every restore on the stream's path owes its rebuild_complete.
++		rec.Restores = append(rec.Restores, links...)
+ 		rec.Gaps = append(rec.Gaps, gap)
+ 		after = min(after, start)
+ 	}

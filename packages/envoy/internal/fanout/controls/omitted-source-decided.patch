@@ -6,9 +6,9 @@ It must fail the "a selected source" part of the seam's test in both arms:
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -1438,10 +1438,7 @@ func changesState(class protocol.Class) bool {
- // with the copies and markers it owes. A source Config.Omit selects skips the core and the decision
- // hook and is queued with nothing owed.
+@@ -1510,10 +1510,7 @@
+ }
+ 
  func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
 -	if p.cfg.Omit != nil && p.cfg.Omit(src.Subject, src.Seq) {
 -		p.enqueue(&owed{src: src})
@@ -16,5 +16,5 @@ It must fail the "a selected source" part of the seam's test in both arms:
 -	}
 +	// Control omitted-source-decided: a source Config.Omit selects goes to the core as any other.
  	cls := protocol.Classify(src.Subject)
- 	registration := false
+ 	marks := false
  	if cls.Class == protocol.ClassContextRecord {

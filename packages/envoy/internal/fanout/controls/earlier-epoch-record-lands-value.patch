@@ -7,9 +7,9 @@ It must fail TestAHeadValueLandsOnlyByTheLandingRule:
 
 --- a/packages/envoy/internal/fanout/store/heads.go
 +++ b/packages/envoy/internal/fanout/store/heads.go
-@@ -588,7 +588,8 @@
+@@ -861,7 +861,8 @@
  	if err != nil {
- 		return nil, fmt.Errorf("store: %w", err)
+ 		return 0, fmt.Errorf("store: %w", err)
  	}
 -	for n := epochs.First; n <= epochs.Last; n++ {
 +	// Control earlier-epoch-record-lands-value: every epoch from the first counts.
