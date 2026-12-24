@@ -37,7 +37,6 @@
 //
 // Usage:
 //
-//	go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scale <f>] [--no-migrate]
 //	go run ./cmd/dispatch-seed --plan [--profile expert-press] [--scale <f>]
 //
 // --plan prints the counts of searchable items as JSON without reading or writing a database.
