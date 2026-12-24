@@ -16,16 +16,59 @@ import (
 
 func TestEngineWaitOrderSessionFact(t *testing.T) {
 	for _, tc := range []struct {
-		name, invalidatedBy string
+		name               string
+		predicateState     string
+		beforeRegistration []string
+		afterRegistration  []string
 	}{
-		{name: "after_declaration_before_registration"},
-		{name: "after_registration_before_check"},
-		{name: "replacement_still_starting"},
-		{name: "waiting_again"},
-		{name: "running_then_ended", invalidatedBy: "ended"},
-		{name: "running_then_failed", invalidatedBy: "failed"},
-		{name: "running_then_starting", invalidatedBy: "starting"},
-		{name: "running_then_exhausted", invalidatedBy: "exhausted"},
+		{
+			name:               "after_declaration_before_registration",
+			predicateState:     "running",
+			beforeRegistration: []string{"running", "waiting"},
+			afterRegistration:  nil,
+		},
+		{
+			name:               "after_registration_before_check",
+			predicateState:     "running",
+			beforeRegistration: nil,
+			afterRegistration:  []string{"running"},
+		},
+		{
+			name:               "replacement_still_starting",
+			predicateState:     "running",
+			beforeRegistration: []string{"running", "failed", "starting"},
+			afterRegistration:  []string{"running"},
+		},
+		{
+			name:               "waiting_again",
+			predicateState:     "waiting",
+			beforeRegistration: []string{"running", "waiting", "running"},
+			afterRegistration:  []string{"waiting"},
+		},
+		{
+			name:               "running_then_ended",
+			predicateState:     "running",
+			beforeRegistration: []string{"running", "ended"},
+			afterRegistration:  []string{"running"},
+		},
+		{
+			name:               "running_then_failed",
+			predicateState:     "running",
+			beforeRegistration: []string{"running", "failed"},
+			afterRegistration:  []string{"running"},
+		},
+		{
+			name:               "running_then_starting",
+			predicateState:     "running",
+			beforeRegistration: []string{"running", "starting"},
+			afterRegistration:  []string{"running"},
+		},
+		{
+			name:               "running_then_exhausted",
+			predicateState:     "running",
+			beforeRegistration: []string{"running", "exhausted"},
+			afterRegistration:  []string{"running"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w, _, _ := newEngineRequestFixture(t)
@@ -39,10 +82,7 @@ func TestEngineWaitOrderSessionFact(t *testing.T) {
 			const ownerClaim = "legion-test-test-215-architect"
 			wait := record.EngineWait{ID: "merger-running", Issue: issue, SessionID: "architect-session",
 				WaitingOn: "the merger to take its work", DeclaredAt: at, Deadline: at.Add(time.Hour)}
-			state := "running"
-			if tc.name == "waiting_again" {
-				state = "waiting"
-			}
+			state := tc.predicateState
 			if err := json.Unmarshal(fmt.Appendf(nil, `[{"type":"session.fact_recorded","request_id":%q,"state":%q}]`, request, state), &wait.EndsOn); err != nil {
 				t.Fatal(err)
 			}
@@ -65,16 +105,6 @@ func TestEngineWaitOrderSessionFact(t *testing.T) {
 				_, _, err := record.RunSessionAttempt(ctx, tx, attemptID, 1, wait.SessionID, at)
 				return err
 			})
-			register := func() {
-				t.Helper()
-				transact(func(ctx context.Context, tx pgx.Tx) error {
-					registered, ok, err := record.DeclareEngineWait(ctx, tx, ownerClaim, wait)
-					if err != nil || !ok || registered.State != "open" {
-						t.Fatalf("register merger wait: %+v, accepted %t, error %v", registered, ok, err)
-					}
-					return record.MarkEngineWaitFact(ctx, tx, key, at)
-				})
-			}
 			apply := func(seq, epoch int, factIssue, id, state string) {
 				t.Helper()
 				wire := fmt.Appendf(nil, `{"event_id":"dispatch-%d","event_seq":%d,"type":"session.fact_recorded","issue_key":%q,"project":"TEST","revision":%d,"run_epoch":%d,"mode":"a2","mode_epoch":1,"committed_at":%q,"payload":{"request_id":%q,"state":%q}}`,
@@ -86,8 +116,24 @@ func TestEngineWaitOrderSessionFact(t *testing.T) {
 			apply(12, 2, issue, other, "running")
 			apply(13, 1, issue, request, "running")
 			apply(14, 2, "TEST-216", request, "running")
-			notReady := func() {
+			seq := 15
+			applyRequestStates := func(states []string) {
 				t.Helper()
+				for _, state := range states {
+					apply(seq, 2, issue, request, state)
+					seq++
+				}
+			}
+
+			applyRequestStates(tc.beforeRegistration)
+			transact(func(ctx context.Context, tx pgx.Tx) error {
+				registered, ok, err := record.DeclareEngineWait(ctx, tx, ownerClaim, wait)
+				if err != nil || !ok || registered.State != "open" {
+					t.Fatalf("register merger wait: %+v, accepted %t, error %v", registered, ok, err)
+				}
+				return record.MarkEngineWaitFact(ctx, tx, key, at)
+			})
+			if len(tc.afterRegistration) != 0 {
 				transact(func(ctx context.Context, tx pgx.Tx) error {
 					ready, err := record.ReadyEngineWaits(ctx, tx, at.Add(time.Second))
 					if err == nil && len(ready) != 0 {
@@ -103,36 +149,7 @@ func TestEngineWaitOrderSessionFact(t *testing.T) {
 					return err
 				})
 			}
-			switch {
-			case tc.invalidatedBy != "":
-				apply(15, 2, issue, request, "running")
-				apply(16, 2, issue, request, tc.invalidatedBy)
-				register()
-				notReady()
-				apply(17, 2, issue, request, "running")
-			case tc.name == "after_declaration_before_registration":
-				apply(15, 2, issue, request, "running")
-				apply(16, 2, issue, request, "waiting")
-				register()
-			case tc.name == "after_registration_before_check":
-				register()
-				notReady()
-				apply(15, 2, issue, request, "running")
-			case tc.name == "replacement_still_starting":
-				apply(15, 2, issue, request, "running")
-				apply(16, 2, issue, request, "failed")
-				apply(17, 2, issue, request, "starting")
-				register()
-				notReady()
-				apply(18, 2, issue, request, "running")
-			case tc.name == "waiting_again":
-				apply(15, 2, issue, request, "running")
-				apply(16, 2, issue, request, "waiting")
-				apply(17, 2, issue, request, "running")
-				register()
-				notReady()
-				apply(18, 2, issue, request, "waiting")
-			}
+			applyRequestStates(tc.afterRegistration)
 			transact(func(ctx context.Context, tx pgx.Tx) error {
 				ready, err := record.ReadyEngineWaits(ctx, tx, at.Add(time.Second))
 				if err != nil {
