@@ -109,6 +109,11 @@
 #   ci_tools_field <row> <field>          one field of that row of the manifest, and the
 #                                         manifest's own `registry` under that name. A field
 #                                         the manifest leaves null reads as an empty string.
+#   ci_tools_row <row>                    reads that row of the manifest once in a shell, and
+#                                         prints nothing: that shell and each command
+#                                         substitution it starts after the read take every field
+#                                         of the row from it. It refuses what ci_tools_field
+#                                         refuses.
 #   ci_tools_digest <row>                 that row's pinned digest.
 #   ci_tools_check_quint_pairing <manifest>
 #                                         each Quint pairing mismatch as row, field and message,
@@ -294,7 +299,7 @@ ci_tools__manifest() {
 declare -gA ci_tools__row_cache=()
 ci_tools__row_fields=''
 
-# ci_tools__row <row>: every field of that row as `<field><TAB><value>` lines in
+# ci_tools_row <row>: every field of that row as `<field><TAB><value>` lines in
 # ci_tools__row_fields, with the manifest's own `registry` among them, since a ghcr row's second
 # source is a blob in that package.
 # A successful read is kept for the rest of this process: the file is small, but a full PyYAML
@@ -304,7 +309,11 @@ ci_tools__row_fields=''
 # CI_TOOLS_MANIFEST seam reads the file it named.
 # It answers in a variable and not on stdout because a command substitution is a process of its
 # own: the row a reader read inside one is a row the shell that asked for it never learns.
-ci_tools__row() {
+ci_tools_row() {
+  if [ "$#" -ne 1 ]; then
+    ci_tools__error "ci_tools_row takes a row, and this call gave $#"
+    return 1
+  fi
   local row=$1 manifest key
   manifest=$(ci_tools__manifest) || return 1
   key="$manifest"$'\t'"$row"
@@ -367,7 +376,7 @@ PY
 # and the cache above, so the second field of a row this process already read costs nothing.
 ci_tools__read() {
   local __variable=$1 __row=$2 __field=$3 __key __value __held=''
-  ci_tools__row "$__row" || return 1
+  ci_tools_row "$__row" || return 1
   while IFS=$'\t' read -r __key __value; do
     if [ "$__key" = "$__field" ]; then
       printf -v "$__variable" '%s' "$__value"
@@ -485,7 +494,7 @@ ci_tools_source_name() {
     second) ci_tools__read word "$row" second_source || return 1 ;;
     *)
       # The row first, so a call that names no row of the manifest is refused by its own name.
-      ci_tools__row "$row" || return 1
+      ci_tools_row "$row" || return 1
       ci_tools__error "ci_tools_source_name reads the primary or the second source of a row, and this call asked for '$which'"
       return 1
       ;;

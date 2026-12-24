@@ -209,17 +209,21 @@ def images_targets():
         tools = _PYYAML + ["tar"],
     )
 
-    tool_harness_test(
-        name = "jj_pin_attestation_test",
-        size = "small",
-        src = "jj-pin-attestation.test.sh",
-        data = native.glob(["testdata/jj-pin-attestation/**"]) + [
-            "ci-tools.sh",
-            "jj-pin-attestation.sh",
-            "test-lib.sh",
-        ],
-        tools = _PYYAML + ["jq", "tar"],
-    )
+    # One small target a part of the harness: all its cases in one run pass 60 s on a loaded arm64
+    # runner.
+    for part in ["attestations", "inputs"]:
+        tool_harness_test(
+            name = "jj_pin_attestation_%s_test" % part,
+            size = "small",
+            src = "jj-pin-attestation.test.sh",
+            args = [part],
+            data = native.glob(["testdata/jj-pin-attestation/**"]) + [
+                "ci-tools.sh",
+                "jj-pin-attestation.sh",
+                "test-lib.sh",
+            ],
+            tools = _PYYAML + ["jq", "tar"],
+        )
 
     tool_harness_test(
         name = "check_ci_tools_test",
