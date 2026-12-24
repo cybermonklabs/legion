@@ -33,8 +33,6 @@ func RawLeases(t testing.TB, pool *store.Pool) *store.RawLeasePool {
 	if err != nil {
 		t.Fatalf("reserve a connection of the lease pool: %v", err)
 	}
-	// Stat opens the pool and dials no connection (store.LeasePool.Stat), so no idle connection
-	// waits in it for the test's first statement.
 	if leases.Stat() == nil {
 		t.Fatal("the lease pool did not open")
 	}

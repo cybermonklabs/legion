@@ -214,7 +214,6 @@ func (state *startupState) prepareServer() {
 			slog.Info(searchFillDeferredLine, append([]any{"setting", "DISPATCH_SEARCH_FILL", "value", "off"},
 				searchFillTableRows(ctx, database.Pool, clock.Real(), bounds)...)...)
 		} else {
-			// Held duty.
 			fillStopped = runner.startTrackedJob(jobKeywordFill, func() {
 				if err := textversions.Run(ctx, textversions.Config{
 					Leases:         leases.keywordFill,

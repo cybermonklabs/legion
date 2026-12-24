@@ -157,7 +157,6 @@ var _ = declareSettingReaderCases(func() map[string]func(t *testing.T) {
 	return cases
 }())
 
-// These pairs state which field each setting must configure, independently of the store table.
 var poolSizeFields = [...]struct {
 	setting string
 	field   func(*store.PoolSizes) **int
@@ -198,10 +197,6 @@ func TestResolveBootConfigReadsEachPoolSizeAndRefusesOneThatIsNoCount(t *testing
 	}
 }
 
-// A pool size is refused only below its pool's floor for the process's roles, and the refusal names
-// the pool and the floor: a rooms process declares no lease caller, so its lease pool's floor is 0,
-// and a worker's compaction pool's floor is 1. Without a budget the boot checks the sizes when it
-// reserves its leases (reserveLeases); with one, collectConnectionBudget checks them first.
 func TestAPoolSizeIsRefusedOnlyBelowItsFloorForTheProcesssRoles(t *testing.T) {
 	t.Parallel()
 	rooms := resolveWith(t, map[string]string{"DISPATCH_ROLES": "rooms", "DISPATCH_POOL_SIZE_LEASES": "0"})

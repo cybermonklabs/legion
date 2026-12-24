@@ -53,8 +53,6 @@ func (t dispatchRoleConnectionTerm) budgetKey(hostname string) string {
 	return t.Name
 }
 
-// held is the most connections the term's pods and its migrate Job hold together, exact at any
-// pod count, so no demand wraps under the budget it is checked against.
 func (t dispatchRoleConnectionTerm) held() *big.Int {
 	held := new(big.Int).Mul(new(big.Int).SetUint64(t.PodsAtOneTime), big.NewInt(int64(t.ConnectionsPerPod)))
 	return held.Add(held, big.NewInt(int64(t.MigrateJobConnections)))
@@ -111,7 +109,6 @@ func newDispatchConnectionBudget(b *DispatchConnectionBudgetArgs, s dispatchSett
 				"connectionBudget.roles.%s %d is under the %d connections role entry %q can hold with %s at one time: %s; raise roles.%s to at least %d",
 				key, budget, held, term.Name, processes, account(), key, held)
 		}
-		// The process count fits in int because its demand fits in budget.
 		processes := int(term.PodsAtOneTime)
 		if term.MigrateJobConnections > 0 {
 			processes++

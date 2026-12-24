@@ -281,8 +281,6 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 	return read, err == nil, err
 }
 
-// lockQueueRead orders each repository's queue reads up to commit. The timestamp is from the
-// database, before the first page, so a slow read cannot write over one that started later.
 func lockQueueRead(ctx context.Context, tx pgx.Tx, repo windowRepo, started time.Time) (bool, error) {
 	var current bool
 	err := tx.QueryRow(ctx, `
@@ -296,10 +294,6 @@ func lockQueueRead(ctx context.Context, tx pgx.Tx, repo windowRepo, started time
 	return current, err
 }
 
-// markQueueUnread is a failed queue read's mark, fenced as the read's own write is
-// (lockQueueRead): a lapsed holder's late mark would leave a successor's newer queue places unread
-// and hold refreshes off, so it writes only while no newer read of the queue has committed, and
-// only on rows no write reached since the read began.
 func (r *WindowReconcile) markQueueUnread(ctx context.Context, repo windowRepo, cost *windowPassCost, started time.Time, cause string, delay time.Duration) error {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {

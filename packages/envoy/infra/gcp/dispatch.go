@@ -63,8 +63,6 @@ const (
 	// default to, not the same rule.
 	minDispatchReplicas = 1
 
-	// dispatchDefaultMaxSurge is the surge of every rolling Deployment but a roles entry that sets
-	// its own maxSurge.
 	dispatchDefaultMaxSurge = 1
 
 	// dispatchStrategyRecreate stops every running pod before starting the new one;
@@ -701,10 +699,8 @@ type DispatchArgs struct {
 
 	// Replicas is the app Deployment's replica count, 1 by default. Above 1 the Deployment rolls
 	// its pods instead of being recreated.
-	Replicas *int `pulumi:"replicas,optional"`
-	// Roles replaces the single app Deployment with one per entry. Unset keeps the single
-	// Deployment and the server's default roles. Refused with clusterOnly.
-	Roles []DispatchRoleArgs `pulumi:"roles,optional"`
+	Replicas *int               `pulumi:"replicas,optional"`
+	Roles    []DispatchRoleArgs `pulumi:"roles,optional"`
 	// FrontDoorReplicas is the front door's (<hostname>-tailnet) replica count, 2 by default, and
 	// ListenerReplicas the listener's (<hostname>-listener), 1 by default; each at least 1. Each
 	// Deployment is recreated at one replica and rolls above one, by its own count.
@@ -3580,7 +3576,6 @@ func newDispatchAppResources(args *DispatchArgs) (dispatchAppResources, error) {
 	return resources, nil
 }
 
-// newDispatchCPUAndMemory checks the app and proxy requests together for each app workload.
 func newDispatchCPUAndMemory(appCPUName, appMemoryName string, appCPUInput, appMemoryInput, proxyCPUInput, proxyMemoryInput *string) (dispatchAppResources, error) {
 	cpu, appCPU, err := appQuantity(appCPUName, appCPUInput, defaultDispatchAppCPU, "1, 1500m or 2")
 	if err != nil {

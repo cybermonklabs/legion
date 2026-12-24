@@ -139,17 +139,14 @@ type openOptions struct {
 	hasMaxConnIdleTime bool
 }
 
-// WithRoles opens pools for set. Without this option Open serves all roles.
 func WithRoles(set roles.Set) OpenOption {
 	return func(o *openOptions) { o.roles = set }
 }
 
-// WithPoolSizes overrides configurable pools' sizes for the selected roles.
 func WithPoolSizes(sizes PoolSizes) OpenOption {
 	return func(o *openOptions) { o.sizes = sizes }
 }
 
-// WithLeaseCallers attaches a registry prepared before Open.
 func WithLeaseCallers(callers *LeaseCallers) OpenOption {
 	return func(o *openOptions) { o.leaseCallers = callers }
 }

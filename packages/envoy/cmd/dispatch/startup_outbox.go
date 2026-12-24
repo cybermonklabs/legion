@@ -35,10 +35,6 @@ func (startup *startupState) openOutboxPools() *store.Pool {
 	return outboxPool
 }
 
-// startOutbox runs the outbox on the pool openOutboxPools opened, and nothing where it opened
-// none. The relay runs with or without NATS: a write commits its delivery intent but does not
-// send it. With no NATS, the outbox only relays intents and /healthz reports outbox_publisher
-// false.
 func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	if outboxPool == nil {
 		return

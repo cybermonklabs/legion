@@ -28,11 +28,6 @@ func windowQueueBasis(t *testing.T, r *WindowReconcile, n int) string {
 	return fmt.Sprintf("queued=%t unread=%t basis=%q", facts.Queued, slices.Contains(facts.Unread, mergewindow.UnreadQueue), ready.Basis)
 }
 
-// A queue read that the window's former holder began before it lost the lease, and that the
-// successor's read overtook, writes nothing, whether GitHub answered it (late answer) or refused
-// it (late failure): the pull request facts hold #7 out of the queue and #8 in it
-// (windowQueueBasis), the repository record the successor's checks (ReadWindow), and the queue
-// record the successor's #8 alone (LoadWindowSnapshot).
 func TestAMergeWindowQueueReadOfAHolderThatLostItsLeaseIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, failed := range []bool{false, true} {
@@ -61,7 +56,6 @@ func TestAMergeWindowQueueReadOfAHolderThatLostItsLeaseIsRefused(t *testing.T) {
 				t.Fatalf("record the initial queue: %v", err)
 			}
 
-			// Close just the lease connection, not the former holder's write pool or read context.
 			oldLease, err := pgx.ConnectConfig(ctx, r.pool.Config().ConnConfig)
 			if err != nil {
 				t.Fatal(err)
@@ -73,8 +67,6 @@ func TestAMergeWindowQueueReadOfAHolderThatLostItsLeaseIsRefused(t *testing.T) {
 			newer := NewWindowReconcile(r.pool, r.github, r.ci, r.repos, r.logger)
 			newer.clock = clocktest.New(windowTestStart)
 			formerClock := r.clock.(*clocktest.Fake)
-			// A one-second query arms a two-second pace wait after its answer, before any
-			// queue write. Keep that wait held until the successor has committed its read.
 			fake.mu.Lock()
 			fake.beforeQueue = sync.OnceFunc(func() { formerClock.Advance(time.Second) })
 			fake.queueRefused = failed
@@ -119,8 +111,6 @@ func TestAMergeWindowQueueReadOfAHolderThatLostItsLeaseIsRefused(t *testing.T) {
 				t.Fatalf("the queue record after the former holder's pass = %+v, %v; want the successor's alone, %+v", s.Queue, err, wantQueue)
 			}
 
-			// A pass can commit its queue before a successor takes over but reach its repository
-			// upsert after the successor. The older complete read must also be refused.
 			old := windowQueue{branch: "old-main", base: "old-base", started: latest.Repository.ReadAt.Add(-time.Second)}
 			if err := r.writeRepository(ctx, repo, old, windowRulesRead{required: []string{"old-check"}}, latest.Repository.BaseSHA); err != nil {
 				t.Fatal(err)

@@ -107,7 +107,6 @@ type Exception struct {
 
 const pool = "the pool itself: its statement methods are what the rule looks for at their call sites"
 
-// rawLeasePool is the reason of each statement method of the lease pool's raw handle in Stops.
 const rawLeasePool = "the lease pool's raw handle wraps the pgx pool it opens on demand, and its statement methods are what the rule looks for at their call sites; following into it would judge every call an interface could send there"
 
 // Stops are the functions the rule does not follow, each with the reason what it runs is no write

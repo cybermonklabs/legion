@@ -711,11 +711,6 @@ func (rig sweepRig) strandMentionAttempts(rows pgx.Rows, ago string, mentioned b
 	return ids
 }
 
-// strandSideQuestions makes count definitions of document, each with its side question to s1 owed
-// and as old as ago, as a process that stopped between a Define's commit and its side question's
-// send leaves it (question_owed). ago between the send's window (dispatchenvoy.CallWindow) and the
-// side question's wait (sideQuestionWait) makes each one the sweep sends. It returns the
-// definitions' ids.
 func (rig sweepRig) strandSideQuestions(document string, count int, ago string) []string {
 	rig.t.Helper()
 	rows, err := rig.database.Pool.Query(context.Background(), `
@@ -1015,7 +1010,6 @@ func TestTheSweepSettlesAnOvertakenAttemptNoSenderSettled(t *testing.T) {
 	}
 }
 
-// startResumeSweep runs exactly one pass under the actual lease, beginning at the next fake tick.
 func startResumeSweep(t *testing.T, ticks *clocktest.Fake, interval time.Duration, leases duty.Leases, settle func(context.Context) error) <-chan error {
 	t.Helper()
 	ctx, stop := context.WithCancel(context.Background())
@@ -1041,8 +1035,6 @@ func startResumeSweep(t *testing.T, ticks *clocktest.Fake, interval time.Duratio
 	return answer
 }
 
-// strandedSideQuestionsOn makes count owed side questions on a document of a project of its own,
-// as old as ago (strandSideQuestions).
 func strandedSideQuestionsOn(t *testing.T, handler http.Handler, rig sweepRig, project string, count int, ago string) []string {
 	t.Helper()
 	createTestIssue(t, handler, project, "Owed side questions")
@@ -1072,7 +1064,7 @@ func TestTheDeliveryResumeRunsUnderALeaseOfItsOwn(t *testing.T) {
 	}
 	second := storetest.SecondProcess(t, database)
 	maintenanceLeases := sweepLeases(t, second)
-	ticks.Advance(time.Second) // Give the second runner a different ticker phase.
+	ticks.Advance(time.Second)
 	next := ticks.Now().Add(MaintenanceSweepInterval)
 	runSweep(t, func(ctx context.Context) {
 		runMaintenanceSweepOn(ctx, ticks, second.Pool, MaintenanceSweepInterval, maintenanceLeases)
@@ -1143,13 +1135,10 @@ func TestAResumePassStartsNoRoundReadOrSendAfterItsCutoff(t *testing.T) {
 			if test.mentions > 0 {
 				rig.strandMentions(issue, test.mentions, "10 minutes", false)
 			} else {
-				// The pass's first statement reads the owed side questions; crossing the cutoff
-				// there must leave this one unsent.
 				document := createProjectDocument(t, handler, "CUT", "Glossary", "# Glossary\n\nA word.\n").ID
 				rig.strandSideQuestions(document, 1, "30 seconds")
 			}
 			done := startResumeSweep(t, ticks, MaintenanceSweepInterval, sweepLeases(t, database), func(ctx context.Context) error {
-				// Exclude statements made by the lease and other background work.
 				return served.settleOwedDeliveries(context.WithValue(ctx, resumeSweepTraceKey{}, true))
 			})
 			if err := testwait.Receive(t, "the pass to leave the remaining attempts owed", done); err != nil {
@@ -1194,15 +1183,12 @@ func TestAResumePassStartsNoRoundReadOrSendAfterItsCutoff(t *testing.T) {
 	})
 }
 
-// settlementLockTrace lets the owner lock run under lock_timeout alone and records its result.
 type settlementLockTrace struct {
 	t      *testing.T
 	wall   clock.Clock
 	result chan error
 }
 
-// ownerLockQueryKey marks the context of an owner lock the settlement sends as a query of its
-// own, so TraceQueryEnd, which is not given the statement, can tell its answer apart.
 type ownerLockQueryKey struct{}
 
 func (tr *settlementLockTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -1219,9 +1205,6 @@ func (tr *settlementLockTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, d
 	}
 }
 
-// isolate turns statement_timeout off once settlementTx has set both bounds before the owner
-// lock, so it cannot beat lock_timeout. The next statement gets a fresh bound, or rollback clears
-// the local setting.
 func (tr *settlementLockTrace) isolate(ctx context.Context, conn *pgx.Conn) {
 	if _, err := conn.Exec(ctx, `set local statement_timeout = 0`); err != nil {
 		tr.t.Errorf("isolate the owner lock's timeout: %v", err)
@@ -1241,7 +1224,6 @@ func (tr *settlementLockTrace) TraceBatchStart(ctx context.Context, conn *pgx.Co
 	if sweepCutoffFrom(ctx).clock != tr.wall || len(queries) != 1 || queries[0].SQL != store.OwnerLockStatement {
 		return ctx
 	}
-	// settlementBatch sends one statement at a time and sets both bounds before each.
 	tr.isolate(ctx, conn)
 	return ctx
 }
@@ -1290,8 +1272,6 @@ func TestASettlementWaitingOnTheOwnersLockAcrossTheCutoffRollsBack(t *testing.T)
 			leases := sweepLeases(t, database)
 			var cutoff sweepCutoff
 			done := startResumeSweep(t, ticks, MaintenanceSweepInterval, leases, func(ctx context.Context) error {
-				// Drive a real PostgreSQL timeout without advancing the loop's fake client
-				// deadline. The outer timeout only guards a missing server timeout.
 				ctx, stop := context.WithTimeout(ctx, 5*time.Second)
 				defer stop()
 				cutoff = sweepCutoff{clock: wall, at: wall.Now().Add(time.Second)}
@@ -1304,7 +1284,6 @@ func TestASettlementWaitingOnTheOwnersLockAcrossTheCutoffRollsBack(t *testing.T)
 				t.Fatal(err)
 			}
 			var pgErr *pgconn.PgError
-			// The pass has returned, so the tracer must already have seen the lock's reply.
 			select {
 			case err = <-lockResult:
 			default:
@@ -1333,8 +1312,6 @@ func TestASettlementWaitingOnTheOwnersLockAcrossTheCutoffRollsBack(t *testing.T)
 	}
 }
 
-// stallingSweepListener signals that a worker has reached its send, and records a successful
-// receipt only when the test releases it.
 func stallingSweepListener(t *testing.T) (*httptest.Server, *broadcastListener, <-chan struct{}, func()) {
 	t.Helper()
 	release, letGo := heldUntilReleased(t)
@@ -1352,13 +1329,6 @@ func stallingSweepListener(t *testing.T) (*httptest.Server, *broadcastListener, 
 	return listener, sends, started, letGo
 }
 
-// A pass clears the side questions whose wait ended and starts the owed side questions' sends
-// before its mention settle rounds, and settles while the sends run: each side question lapses at
-// the end of its wait (sideQuestionWait) and a lapsed one reads unanswered until it is cleared,
-// while the mention rounds can last up to the cutoff. One side question more than the workers
-// waits for a worker to free, and the pass does not wait with it. The mention round here waits on
-// its issue's owner lock, which the test holds; the lapsed side question is cleared and the sends
-// start all the same, and the round settles while the listener still holds the sends.
 func TestAResumePassSendsTheOwedSideQuestionsBeforeItSettles(t *testing.T) {
 	t.Parallel()
 	listener, sends, started, release := stallingSweepListener(t)
@@ -1458,9 +1428,6 @@ func TestASendHandedOutBeforeTheCutoffFinishesAndThePassWaitsForIt(t *testing.T)
 	}
 }
 
-// R4: what a stopped pass leaves is sent once by a later pass. The owed delivery attempts are the
-// outbox relay's to send, once each (dispatch://INFRA-7343), so what this sweep leaves is the side
-// questions it had not handed out.
 func TestOwedSideQuestionsAStoppedResumePassLeavesAreSentOnceByTheNext(t *testing.T) {
 	t.Parallel()
 	listener, sends, started, release := stallingSweepListener(t)

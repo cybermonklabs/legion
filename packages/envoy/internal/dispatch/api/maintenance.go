@@ -105,8 +105,6 @@ func deleteSweepBatches(ctx context.Context, pool *store.Pool, sql string, args 
 // under the same lease. Delivery resume uses its own lease.
 const maintenanceLease = "suggestion-outcomes"
 
-// DeliveryResumeLease names the lease each pass of the delivery resume runs under
-// (RunDeliveryResume).
 const DeliveryResumeLease = "delivery-resume"
 
 // RunMaintenanceSweep removes request keys past contracts.IdempotencyKeyTTL (sweepRequestKeys)
@@ -185,20 +183,10 @@ func maintenancePass(ctx context.Context, pool *store.Pool) {
 	}
 }
 
-// RunDeliveryResume runs settle, the delivery sweep's pass (settleOwedDeliveries), under
-// DeliveryResumeLease, apart from the maintenance pass's lease, so one process settles per
-// interval however many serve the database. The pass settles the owed attempts nothing can send
-// and the side questions nothing sends any more, and sends the side questions still owed; it
-// sends no delivery attempt, since the outbox's relay sends each owed one once. A pass stops
-// starting reads, settlements and sends one interval after it begins (withSweepCutoff), and keeps
-// the lease until the side questions it handed out are sent: at most the interval plus the
-// listener client's five seconds (dispatchenvoy.CallWindow).
 func RunDeliveryResume(ctx context.Context, interval time.Duration, leases duty.Leases, settle func(context.Context) error) {
 	runDeliveryResumeOn(ctx, clock.Real(), interval, leases, settle)
 }
 
-// runDeliveryResumeOn is RunDeliveryResume with its ticks on c (duty.RunLeasedOn), so a test
-// moves a fake to the next tick rather than shortening the interval.
 func runDeliveryResumeOn(ctx context.Context, c clock.Clock, interval time.Duration, leases duty.Leases, settle func(context.Context) error) {
 	duty.RunLeasedOn(ctx, c, nil, leases, DeliveryResumeLease, interval, duty.TickAfterInterval, func(ctx context.Context) {
 		pass, stop := withSweepCutoff(ctx, c, interval)

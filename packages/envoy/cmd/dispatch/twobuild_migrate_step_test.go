@@ -180,8 +180,6 @@ func TestTheFirstCandidateIsReadyThoughAnOlderBuildWroteAnAskAfterTheStep(t *tes
 	unlock := holdServingRegistry(t, b.database)
 	ask, answered := openEarlierAsk(t, old, issue)
 	b.b = b.launchCurrent(t, releaseDSN(t, b.databaseURL(t), "application_name", candidateTickApplication), nil)
-	// The registration runs on the registry's own pool, whose connections carry the process's name
-	// and the pool's (store.PoolTable): the process is the name's part before the slash.
 	testwait.Eventually(t, "the candidate's registration waiting on the held registry", func() bool {
 		return migrateRead[bool](t, b.database, `select exists (select from pg_stat_activity
 			where datname = current_database() and split_part(application_name, '/', 1) = $1

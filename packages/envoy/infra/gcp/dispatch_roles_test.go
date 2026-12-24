@@ -56,7 +56,6 @@ func TestDispatchRendersADeploymentForEachRoleEntry(t *testing.T) {
 	args := dispatchRoleArgs()
 	args.AppCpu, args.AppMemory = pulumi.StringRef("1500m"), pulumi.StringRef("5Gi")
 	m := renderDispatchRoles(t, args)
-	// Exactly the two role Deployments plus the listener and front door.
 	require.ElementsMatch(t, []string{roleDispatchName, roleDispatchWorker, "dispatch-listener", "dispatch-tailnet"},
 		registrationNames(registrationsOf(m, deploymentType)))
 	for _, row := range []struct {
@@ -114,12 +113,6 @@ func TestDispatchRendersADeploymentForEachRoleEntry(t *testing.T) {
 	require.Equal(t, map[string]any{"matchLabels": map[string]any{"app": roleDispatchName}}, budget["selector"])
 }
 
-// The Deployment of the entry that runs api depends on the Deployment of each other entry, and the
-// worker's on no Deployment of another entry, so an apply makes the worker's pods ready before it
-// rolls the api entry's pods. Outside the writer hold neither Deployment carries
-// pulumi.com/skipAwait, so the apply waits for each rollout; under it each takes the hold's rule,
-// that annotation and Recreate, and the order stays. Each failure names its assertion: order, no
-// order on the worker, wait, hold annotation or hold strategy.
 func TestDispatchRollsTheAPIEntryAfterEachOtherEntry(t *testing.T) {
 	t.Parallel()
 	const skipAwait = "pulumi.com/skipAwait"
@@ -386,12 +379,6 @@ func TestDispatchCountsEachEntrysPodsAtOneTime(t *testing.T) {
 	}
 }
 
-// An entry's maxSurge is one number for its roll, its pod count and the processes its pods are
-// told of. dispatch (api,rooms at 2 replicas) rolls with maxSurge 1 when it sets none and 2 when it
-// sets 2, with maxUnavailable 0, and counts its 2 new pods, its surge pods and 2 terminating pods
-// in both the connection count and DISPATCH_CONNECTION_PROCESSES. dispatch-worker, at an
-// autoscaler minimum of 1, is recreated whatever its maxSurge and counts its 4 pods alone. Each
-// role budget holds exactly its entry's pods, so a count one pod short or long fails a check.
 func TestDispatchRollsAndCountsAnEntryByItsMaxSurge(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -410,7 +397,7 @@ func TestDispatchRollsAndCountsAnEntryByItsMaxSurge(t *testing.T) {
 			apiDemand, workerDemand := store.ConnectionsFor(roles.Of(roles.API, roles.Rooms), store.PoolSizes{}), store.ConnectionsFor(roles.Of(roles.Worker), store.PoolSizes{})
 			api, worker := row.pods*apiDemand, workerPods*workerDemand
 			args.ConnectionBudget = &gcp.DispatchConnectionBudgetArgs{
-				MaxConnections: api + worker + 3, // PostgreSQL reserves 3.
+				MaxConnections: api + worker + 3,
 				Roles:          map[string]int{"server": api, roleDispatchWorker: worker},
 			}
 			terms, _, err := gcp.DispatchRoleConnections(args)
@@ -432,14 +419,6 @@ func TestDispatchRollsAndCountsAnEntryByItsMaxSurge(t *testing.T) {
 	}
 }
 
-// With roles and migrateStep, the one migrate Job runs the pod of the entry that runs api: its
-// image, environment (DISPATCH_ROLES and its connection budget among it), resources, mounts, init
-// containers, volumes and account, with envoy-dispatch migrate as its command. Every entry's
-// Deployment depends on the Job and takes the probes, pre-stop hook and apply wait the single app
-// takes with migrateStep. The Job counts in roles.server alone, as one more process at
-// dispatchConnectionsPerPod: roles.server holding the api entry's pods and the Job is taken, and
-// that entry renders one more process while the worker renders its pods; one connection less is
-// refused, naming the Job's term in the account.
 func TestTheMigrateJobRunsTheAPIEntrysPodBeforeEveryEntry(t *testing.T) {
 	t.Parallel()
 	args := dispatchRoleArgs()
@@ -454,7 +433,7 @@ func TestTheMigrateJobRunsTheAPIEntrysPodBeforeEveryEntry(t *testing.T) {
 	workerBudget := int(worker.PodsAtOneTime) * worker.ConnectionsPerPod
 	require.Equal(t, apiBudget+workerBudget, total)
 	args.ConnectionBudget = &gcp.DispatchConnectionBudgetArgs{
-		MaxConnections: total + 3, // PostgreSQL reserves 3.
+		MaxConnections: total + 3,
 		Roles:          map[string]int{"server": apiBudget, roleDispatchWorker: workerBudget},
 	}
 

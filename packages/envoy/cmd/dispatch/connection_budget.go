@@ -47,7 +47,6 @@ func collectConnectionBudget(env settingValues, set roles.Set, sizes store.PoolS
 		problems.add(budgetSetting, "required", fmt.Errorf("DISPATCH_CONNECTION_PROCESSES=%d is set without DISPATCH_CONNECTION_BUDGET, the most connections those processes may hold together, which they are checked against: set both, or neither", processes))
 		return connectionBudget{}
 	}
-	// Check the sizes before summing them: an invalid size could make the sum overflow.
 	if err := sizes.Check(set); err != nil {
 		var refused *store.PoolSizeError
 		if errors.As(err, &refused) {

@@ -117,8 +117,6 @@ const CheckStatesOwedChannel = "dispatch_check_states_owed"
 // and never one issue twice at once.
 const checkStatesLeasePrefix = "check-states:"
 
-// errCheckStateMarksSettled refuses a settle's commit when another settle deleted a mark it read,
-// or, in a round that read no mark, left no state that no event published.
 var errCheckStateMarksSettled = errors.New("another settle settled what this settle read")
 
 // checkStatesSchedule is the settler's timing, a value so a test shortens it. minGap is the least
@@ -1283,12 +1281,6 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		return nil, err
 	}
 	if len(marks) == 0 {
-		// A round with no mark runs only for a state no event published (settleRound), and has no
-		// mark whose delete a successor's settle would refuse; a successor on this release publishes
-		// every such state. Beside, or after a rollback to, a build that withholds the event, a
-		// successor of that build stores its states with no event too, which this check does not
-		// tell from the ones this round read, so a late round's stale state stands until the next
-		// mark.
 		unpublished, err := holdsUnpublishedStates(ctx, tx, issue)
 		if err != nil {
 			return nil, err

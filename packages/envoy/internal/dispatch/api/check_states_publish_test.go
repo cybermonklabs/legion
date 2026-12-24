@@ -213,8 +213,6 @@ func TestAHeadWithNoRepositoryConsumesNoCheckStateSerial(t *testing.T) {
 	ctx := t.Context()
 	good := headStates{repo: ciJobRepository, head: eachHeadH1, pullRequests: []int{70}, checks: []string{}}
 	bad := headStates{head: eachHeadH3, pullRequests: []int{71}, checks: []string{}}
-	// The settle reads the issue's mark, as a round does, so the refusal is the head's: a round that
-	// read no mark is refused on an issue that holds no state left that no event published.
 	rig.owe(t, rig.issue)
 	marks := markIDs(marksHeld(t, rig.database, rig.issue))
 	after := lastEventID(t, rig.database)

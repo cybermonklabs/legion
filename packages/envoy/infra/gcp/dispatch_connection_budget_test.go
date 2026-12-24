@@ -119,7 +119,7 @@ func TestDispatchPreviewsEachRoleEntrysConnectionBudget(t *testing.T) {
 			apiBudget := int(api.PodsAtOneTime) * api.ConnectionsPerPod
 			workerBudget := int(worker.PodsAtOneTime) * worker.ConnectionsPerPod
 			budget := &gcp.DispatchConnectionBudgetArgs{
-				MaxConnections: total + 3, // PostgreSQL reserves 3.
+				MaxConnections: total + 3,
 				Roles:          map[string]int{"server": apiBudget, roleDispatchWorker: workerBudget},
 			}
 			args.ConnectionBudget = budget

@@ -179,9 +179,6 @@ func (s *server) settleOwedDeliveries(ctx context.Context) error {
 	return err
 }
 
-// settleUnsendableMentions runs the pass's two mention settle passes in order, each until the
-// cutoff: the owed attempts nothing can send, then the attempts a later attempt of their mention
-// superseded.
 func (s *server) settleUnsendableMentions(ctx context.Context) error {
 	if err := s.settleUndeliverable(ctx); err != nil {
 		return sweepPassError(ctx, err)
@@ -189,15 +186,6 @@ func (s *server) settleUnsendableMentions(ctx context.Context) error {
 	return sweepPassError(ctx, s.settleSupersededMentions(ctx))
 }
 
-// sendOwedSideQuestions starts the sends of the owed side questions (resumeSideQuestion),
-// deliverySweepWorkers at a time, and returns a wait for every one it started. It returns at once:
-// a goroutine of its own hands the side questions to the workers as each frees, so the pass never
-// waits for a worker before its mention rounds. It hands out no send once the pass reaches its
-// cutoff, and a worker starts none it was handed after the cutoff, so the side questions left are
-// the next pass's. A send that started runs on a context the
-// pass's own cancellation and cutoff do not reach, and its record of how the send ended runs on
-// the server's lifetime (settleSideQuestion, recordSideQuestionNotSent), so a pass that stops lets
-// the sends it started finish.
 func (s *server) sendOwedSideQuestions(ctx context.Context, owed []string) (wait func()) {
 	if len(owed) == 0 || sweepStopped(ctx) {
 		return func() {}
@@ -205,8 +193,6 @@ func (s *server) sendOwedSideQuestions(ctx context.Context, owed []string) (wait
 	slog.Info("dispatch: resume side questions a process left owed", "questions", len(owed))
 	sending := context.WithoutCancel(ctx)
 	if sweepCutoffFrom(ctx).clock != nil {
-		// WithoutCancel takes off the deadline but keeps the pass's values. A started send must
-		// not pass the cutoff on to its own statements.
 		sending = context.WithValue(sending, sweepCutoffKey{}, sweepCutoff{})
 	}
 	workers := min(deliverySweepWorkers, len(owed))
@@ -243,8 +229,6 @@ func (s *server) sendOwedSideQuestions(ctx context.Context, owed []string) (wait
 				return
 			case <-ready:
 			}
-			// A worker may free its slot while the cutoff fires. Check again before handing it
-			// work. The slot reserves space in pending, so the handoff itself never blocks.
 			if sweepStopped(ctx) {
 				return
 			}
@@ -537,9 +521,6 @@ func (s *server) settleUndeliverableMention(ctx context.Context, undeliverable u
 	return true, nil
 }
 
-// beginDeliverySettlement leaves live senders' transactions alone. A resume settlement may
-// reach several statements inside an owner lock or receipt append, so its transaction checks
-// and sets the remaining budget at those statements, not just at the caller's first lock.
 func (s *server) beginDeliverySettlement(ctx context.Context) (pgx.Tx, error) {
 	cutoff := sweepCutoffFrom(ctx)
 	if cutoff.clock == nil {
@@ -563,10 +544,6 @@ func settlementBoundHit(ctx context.Context, err error) bool {
 		return true
 	}
 	var pgErr *pgconn.PgError
-	// lock_not_available or query_canceled from the bounds settlementTx sets to the time left, which
-	// fire only once the cutoff is reached. The same codes while time is left come from another
-	// bound, such as the role's default statement_timeout on a read outside the settlement, and are
-	// failures for the pass to log.
 	return errors.As(err, &pgErr) && (pgErr.Code == "55P03" || pgErr.Code == "57014") && sweepStopped(ctx)
 }
 
@@ -580,10 +557,7 @@ func (t *settlementTx) before(ctx context.Context) error {
 	if left <= 0 || ctx.Err() != nil {
 		return errSweepCutoff
 	}
-	// Rounded up, so each bound fires at or after the cutoff, where settlementBoundHit reads it as
-	// the cutoff (sweepStopped).
 	ms := strconv.FormatInt(store.AtLeastMilliseconds(left), 10)
-	// set_config(..., true) is SET LOCAL: these settings disappear at commit or rollback.
 	if _, err := t.Tx.Exec(ctx, `select set_config('lock_timeout', $1, true), set_config('statement_timeout', $1, true)`, ms); err != nil {
 		return err
 	}
@@ -622,7 +596,6 @@ func (t *settlementTx) Commit(ctx context.Context) error {
 }
 
 func (t *settlementTx) Rollback(context.Context) error {
-	// Use a separate bound so neither the expired pass nor a half-open link strands cleanup.
 	ctx, cancel := duty.LeaseCall()
 	defer cancel()
 	return t.Tx.Rollback(ctx)
@@ -632,9 +605,6 @@ func (t *settlementTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.Batc
 	return &settlementBatch{tx: t, ctx: ctx, pending: batch.QueuedQueries}
 }
 
-// settlementBatch sends each queued statement separately so an earlier statement's time is
-// never given to a later one. The underlying single-statement batches still run pgx's callbacks
-// and close their results the usual way. This batch runs inside a transaction; it opens none.
 type settlementBatch struct {
 	tx      *settlementTx
 	ctx     context.Context

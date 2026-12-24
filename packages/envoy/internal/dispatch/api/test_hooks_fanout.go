@@ -500,8 +500,6 @@ func (s *server) runTestHook(ctx context.Context, call testHookCall) (int, []byt
 		}
 		s.deps.IdentityCache.ForgetAll()
 	case hookPublishFrame:
-		// Only API peers serve the live socket. Other peers still acknowledge
-		// the hook, but have no conversation relay to receive the frame.
 		if set := s.deps.ProcessRoles; set != 0 && !set.Has(roles.API) {
 			break
 		}

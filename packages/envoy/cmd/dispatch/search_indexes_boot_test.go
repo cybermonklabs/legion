@@ -115,9 +115,6 @@ func TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes(t *testing.
 	}
 }
 
-// A process whose roles do not run the background build (jobSearchIndexBuild is worker's) leaves
-// the search indexes of a table it reads as large to a worker process: its boot logs that a worker
-// process builds them, never that it builds them itself, and it serves.
 func TestABootWhoseRolesLackWorkerLeavesTheSearchIndexesToAWorkerProcess(t *testing.T) {
 	t.Parallel()
 	database := withoutSearchIndexesForBoot(t)

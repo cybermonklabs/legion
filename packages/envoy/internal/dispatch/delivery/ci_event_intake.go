@@ -42,13 +42,10 @@ func ReserveCIIntakeLeases(callers *store.LeaseCallers) (DurableLeases, error) {
 	return callers.ForAll(CIIntakeLeaseCallers()...)
 }
 
-// CIIntakeLeaseCallers returns the lease pool's callers the CI intake reserves: its hold's
-// statements and the hold's renewal (ReserveCIIntakeLeases).
 func CIIntakeLeaseCallers() []string {
 	return []string{intakeHoldName(ciIntakeDurable), intakeHoldName(ciIntakeDurable) + " renewal"}
 }
 
-// CIIntakeDuties returns the CI intake's database hold. It takes no consumer lease.
 func CIIntakeDuties() []string { return []string{intakeHoldName(ciIntakeDurable)} }
 
 // StartCIIntake runs the CI intake until ctx ends, on a NATS client of its own that connect opens

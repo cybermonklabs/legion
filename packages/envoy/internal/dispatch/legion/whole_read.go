@@ -420,10 +420,6 @@ type wholeReadHold struct {
 	holder uuid.UUID
 }
 
-// lock checks the hold at the end of the write, against the database's current clock rather than
-// the transaction's start. A takeover must wait for this transaction to end once it locks the
-// row. This leaves renewal free to run while the transaction waits for the cursor or writes its
-// observations. Only ReadWhole's test seam runs with no durable and so no hold to check.
 func (hold wholeReadHold) lock(ctx context.Context, tx pgx.Tx) error {
 	if hold.name == "" {
 		return nil

@@ -20,8 +20,6 @@ import (
 func TestEveryPoolOfThePoolTypeHasARoleRow(t *testing.T) {
 	t.Parallel()
 	poolType := reflect.TypeFor[*pgxpool.Pool]()
-	// The health retirement row holds no pool: its Field is empty. The delivery relay's pool is
-	// read without the pool's lock (Pool.relay, an atomic pointer), so its field is no *pgxpool.Pool.
 	var wantFields = map[string]int{"registry": 1, "hnswFreeze": 1, "": 1, "relay": 1}
 	for field := range reflect.TypeFor[Pool]().Fields() {
 		if field.Type == poolType {
@@ -161,9 +159,6 @@ func TestConnectionsForAllIsConnectionsPerProcess(t *testing.T) {
 	}
 }
 
-// A test budget holds each pool of a role set to the lesser of its scaled size and the size its
-// roles and settings give: it lowers a pool, never raises one, opens no pool the roles do not
-// open, and leaves the fixed rows as they are.
 func TestATestBudgetHoldsEachPoolOfARoleSetToTheLesserSize(t *testing.T) {
 	t.Parallel()
 	scaled, err := ScaledPoolSizes(MinBudget() + 10)
@@ -277,8 +272,6 @@ func TestAPoolSizeBelowItsFloorOrForAPoolTheRolesDoNotOpenIsRefused(t *testing.T
 
 func TestOpenRefusesAPoolSizeInTheURLAndNamesItsSetting(t *testing.T) {
 	t.Parallel()
-	// An invalid size cannot be mistaken for a working connection even if Open
-	// leaves the parameter to pgxpool instead of rejecting it itself.
 	s, err := Open(t.Context(), "postgres://legion_test@127.0.0.1/db?pool_max_conns=invalid")
 	if s != nil {
 		s.Pool.Close()
@@ -361,8 +354,6 @@ func TestAPoolOutsideTheProcessesRolesIsRefused(t *testing.T) {
 }
 
 func TestEachSeparatePoolNamesItsConnections(t *testing.T) {
-	// Not parallel: it clears PGAPPNAME with t.Setenv, which Go refuses in a parallel test, so no
-	// application name of the environment reaches the pools it opens.
 	dsn, err := url.Parse(testDatabaseURL(t))
 	if err != nil {
 		t.Fatal("the test database URL does not parse")

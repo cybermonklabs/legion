@@ -84,9 +84,6 @@ func TestDispatchEventStoreRendersItsThreeSettings(t *testing.T) {
 	require.Equal(t, readGolden(t, "dispatch-registrations.golden"), dispatchRegistrations(m))
 }
 
-// With roles, only an entry whose roles include worker, which runs the job that applies the schema,
-// reads the store: its container gets the three settings, and an entry without worker gets none,
-// the schema password least of all.
 func TestOnlyARolesEntryThatRunsWorkerReadsTheEventStore(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

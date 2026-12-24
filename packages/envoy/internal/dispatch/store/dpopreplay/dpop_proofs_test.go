@@ -257,8 +257,6 @@ func TestSweepDeletesOnlyTheRecordsThatCanNoLongerBePresented(t *testing.T) {
 	ctx := context.Background()
 	proofs, now := proofFixture(t)
 	proofs.judgeAt = &now
-	// never is the stop of a sweep no maintenance pass cuts short, so each sweep runs to its
-	// short batch.
 	never := func() bool { return false }
 	gone := now.Add(time.Minute)
 	live := gone.Add(2 * time.Second)

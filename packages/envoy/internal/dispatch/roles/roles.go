@@ -1,4 +1,3 @@
-// Package roles defines the roles a Dispatch process can run.
 package roles
 
 import (
@@ -7,7 +6,6 @@ import (
 	"strings"
 )
 
-// Role is one Dispatch process role.
 type Role uint8
 
 const (
@@ -16,10 +14,8 @@ const (
 	Worker
 )
 
-// Set is a subset of Dispatch process roles. Its zero value is empty.
 type Set uint8
 
-// All is the set of all Dispatch process roles.
 const All = Set(API | Rooms | Worker)
 
 const (
@@ -29,7 +25,6 @@ const (
 	allName    = "all"
 )
 
-// Of returns the set containing the given roles.
 func Of(roles ...Role) Set {
 	var set Set
 	for _, role := range roles {
@@ -38,8 +33,6 @@ func Of(roles ...Role) Set {
 	return set
 }
 
-// Parse reads a comma-separated list of distinct roles. An empty input or "all"
-// means All. Role names are case-sensitive and whitespace is not ignored.
 func Parse(value string) (Set, error) {
 	if value == "" || value == allName {
 		return All, nil
@@ -48,8 +41,6 @@ func Parse(value string) (Set, error) {
 	return set, err
 }
 
-// ParseWords reads a nonempty list of distinct, case-sensitive role words.
-// The second result is the rejected word's zero-based index, or -1 if no word was rejected.
 func ParseWords(words iter.Seq[string]) (Set, int, error) {
 	var set Set
 	var firstIsAll bool
@@ -90,12 +81,10 @@ func ParseWords(words iter.Seq[string]) (Set, int, error) {
 	return set, -1, nil
 }
 
-// Has reports whether the set contains role.
 func (s Set) Has(role Role) bool {
 	return s&Set(role) != 0
 }
 
-// String returns "all" for All, or the role names in api, rooms, worker order.
 func (s Set) String() string {
 	switch s {
 	case All:

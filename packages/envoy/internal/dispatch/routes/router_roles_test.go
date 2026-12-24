@@ -25,9 +25,6 @@ func TestEachRoleMountsExactlyItsRoutes(t *testing.T) {
 		"POST "+githubLinkStartPath, "GET "+githubLinkCallbackPath, "GET "+githubLinkCompletePath, "POST "+githubLinkCompletePath,
 		"POST "+cspReportsRoute, "/api/github/rest/", "GET /ws/live", "/", "GET /auth/_dev/signin",
 	)
-	// api marks each test hook on its route (routeDecl's TestHook): the routes they add are the
-	// difference of two mounts of every role, so this test holds where they mount, not which hooks
-	// api has.
 	hookPatterns := extraPatterns(mountedPatterns(t, roleTestContext(t, true), roles.All), mountedPatterns(t, roleTestContext(t, false), roles.All))
 	if len(hookPatterns) == 0 {
 		t.Fatal("turning the test hooks on mounts no route")
@@ -79,8 +76,6 @@ func TestEachRoleMountsExactlyItsRoutes(t *testing.T) {
 	}
 }
 
-// roleTestContext is the app context of a router test that mounts its roles, with the test hooks
-// on or off.
 func roleTestContext(t *testing.T, hooks bool) *AppContext {
 	t.Helper()
 	people := newMemoryPeople()
@@ -101,7 +96,6 @@ func roleTestContext(t *testing.T, hooks bool) *AppContext {
 	return ctx
 }
 
-// mountedPatterns is the sorted patterns a mount of set registers on ctx.
 func mountedPatterns(t *testing.T, ctx *AppContext, set roles.Set) []string {
 	t.Helper()
 	mux := &routing.RecordingMux{}

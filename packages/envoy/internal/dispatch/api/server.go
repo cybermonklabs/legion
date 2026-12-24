@@ -108,8 +108,6 @@ type WriteDestinationResolver func(ctx context.Context, ids []int64) ([]model.Wr
 
 // Deps are the API's application dependencies.
 type Deps struct {
-	// ProcessRoles decides which HTTP surfaces this server mounts. Zero means all
-	// roles for callers that register a complete API without the process router.
 	ProcessRoles roles.Set
 
 	Store    *store.Store

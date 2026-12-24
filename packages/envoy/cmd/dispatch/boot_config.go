@@ -219,8 +219,7 @@ type bootConfig struct {
 	// delivery.ReconcileInterval's five minutes; only DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL,
 	// under the test hooks, sets it, since no end-to-end test can wait five minutes for a pass.
 	DeliveryReconcileInterval time.Duration
-	// LeaseInterval overrides the pace of leased background loops without their own interval hook.
-	LeaseInterval time.Duration
+	LeaseInterval             time.Duration
 	// ParentPullRequestReadEvery is how long the delivery reconcile leaves an open pull request of
 	// a fork's parent after its last read, zero for delivery.ParentPullRequestReadEvery's hour; only
 	// DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY, under the test hooks, sets it, since no

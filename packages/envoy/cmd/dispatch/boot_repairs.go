@@ -28,13 +28,11 @@ const bootRepairPassTimeout = 30 * time.Second
 
 type bootRepairDeps struct {
 	api.Deps
-	documents   *docs.Service
-	people      *peoplestore.PgPeopleStore
-	canRevoke   bool
-	issueLeases duty.Leases
-	retry       time.Duration
-	// leaseInterval replaces the issue ask repair's interval where a test sets it
-	// (DISPATCH_TEST_LEASE_INTERVAL); zero keeps api.IssueAskRepairInterval.
+	documents     *docs.Service
+	people        *peoplestore.PgPeopleStore
+	canRevoke     bool
+	issueLeases   duty.Leases
+	retry         time.Duration
 	leaseInterval time.Duration
 	// repairParentStatuses is whether the parent status repair runs here: in a step-on process,
 	// whose boot runs no release pass. A step-off boot runs it before it serves

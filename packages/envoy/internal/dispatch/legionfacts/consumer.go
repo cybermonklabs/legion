@@ -167,10 +167,7 @@ type Deps struct {
 	// says to read whole.
 	Build string
 	// Leases is the pool a pass takes its lease connection from (duty.Exclusive).
-	Leases duty.Leases
-	// LeaseRetry, when nonzero, replaces PassRetry for lease retries, failed-pass retries and
-	// the held-input backoff's maximum; its first wait is min(horizonRetry, LeaseRetry). Zero
-	// keeps the defaults. Only a test sets it (the server's DISPATCH_TEST_LEASE_INTERVAL).
+	Leases     duty.Leases
 	LeaseRetry time.Duration
 	// Events is signalled when an event commits, whichever process wrote it: in the server the
 	// pglisten.Hub wake on api.EventsChannel.
@@ -201,8 +198,6 @@ type Deps struct {
 	Logger *slog.Logger
 }
 
-// retry is the loop's lease retry, its failed pass's retry and the longest wait of its held
-// passes (heldBackoff): LeaseRetry, or PassRetry where it is zero.
 func (d Deps) retry() time.Duration { return cmp.Or(d.LeaseRetry, PassRetry) }
 
 // schedule is what a test replaces of the loop: page is the most rows a page reads of each feed

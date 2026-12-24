@@ -384,7 +384,6 @@ func dispatchRoleEnv(base corev1.EnvVarArray, entry dispatchRole, budget dispatc
 	return budget.appendEnv(env)
 }
 
-// appendEnv adds the checked budget and peak pod count last, if a budget was given.
 func (b dispatchConnectionBudget) appendEnv(env corev1.EnvVarArray) corev1.EnvVarArray {
 	if b.budget == 0 {
 		return env
@@ -1248,11 +1247,6 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		// an operator reaches it through kubectl port-forward.
 		appEnv = append(appEnv, valueEnv("DISPATCH_PPROF_PORT", strconv.Itoa(s.pprofPort)))
 	}
-	// The event store's ClickHouse, which Dispatch applies the event schema to. Only the worker
-	// role's job event store migrations (telemetry.Run) reads its three settings, so they go where
-	// appEnv would hold them only to a Deployment whose roles include worker (withEventStore). Its
-	// password is a key of <hostname>-dispatch, whose checksum the pod carries, so a new password
-	// rolls the app's pods.
 	var eventStoreEnv corev1.EnvVarArray
 	eventStoreAt := len(appEnv)
 	if s.eventStore {

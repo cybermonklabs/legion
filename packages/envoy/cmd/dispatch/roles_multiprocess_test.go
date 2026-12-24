@@ -67,8 +67,6 @@ import (
 const roleBootLog = "dispatch: roles"
 const roleJobsLog = "dispatch: jobs"
 
-// floorWorkBound is how long TestAProcessAtEveryFloorDoesItsWork gives a process at its pool
-// floors for all its work, past the minute each of its own waits takes at most.
 const floorWorkBound = 4 * time.Minute
 
 func startTaggedRole(t *testing.T, database *store.Store, tag, setting string, options dispatchOptions) *dispatchProcess {
@@ -92,7 +90,6 @@ func startTaggedRole(t *testing.T, database *store.Store, tag, setting string, o
 	return p
 }
 
-// slog's text handler quotes fields containing spaces, including the entire jobs list.
 var roleLogField = regexp.MustCompile(`(?:^| )([^ =]+)=("(?:[^"\\]|\\.)*"|[^ ]*)`)
 
 func roleLogFields(t *testing.T, p *dispatchProcess, message string) map[string]string {
@@ -132,7 +129,6 @@ func roleProcessID(t *testing.T, p *dispatchProcess) string {
 	return id
 }
 
-// The room-sync id and the registry instance are separate UUIDs, both logged by the same child.
 func roleRegistryInstance(t *testing.T, database *store.Store, p *dispatchProcess) string {
 	t.Helper()
 	id := roleLogFields(t, p, "dispatch: registered this server process")["instance"]
@@ -205,8 +201,6 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 		}
 		required = append(required, tags[i], tags[i]+"/dispatch-health", tags[i]+"/dispatch-registry", docs.ListenerApplicationPrefix+id)
 		if setting.set&workerRole != 0 {
-			// This boot supplies no NATS: a worker runs the outbox as the delivery relay all the
-			// same (startOutbox), on the relay's pool it opens whole at boot (store.Pool.OpenRelay).
 			required = append(required, tags[i]+"/dispatch-relay")
 		}
 		delete(fields, "process")
@@ -220,8 +214,6 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 		}
 	}
 
-	// Shared and separate pools carry the child's tag; the room-sync sockets instead carry
-	// its process id. Wait for every hub's LISTEN connection, which starts asynchronously.
 	counts := testwait.Until(t, "each role's shared, health, registry and hub connections", func() (map[string]int, bool) {
 		counts := roleConnectionCounts(t, database)
 		for _, name := range required {
@@ -247,10 +239,6 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 func rolesBootJobs(set roles.Set) []string {
 	var want []string
 	for id, job := range jobs {
-		// This boot supplies no profiler, NATS, OIDC issuers, GitHub App, merge-window list,
-		// merge-group cancel list or ClickHouse, and its search table is small enough for the
-		// boot to build the search indexes before it serves. The outbox runs with no NATS, as the
-		// delivery relay (startOutbox).
 		switch jobID(id) {
 		case jobPprof, jobNATSStreamPresence, jobGitHubRatePublisher, jobSignIn, jobServiceTokens, jobGitHubRateReading,
 			jobGitHubSnippetEvictions, jobGitHubReadsCopy, jobWebhookRedelivery,
@@ -267,8 +255,6 @@ func rolesBootJobs(set roles.Set) []string {
 	return want
 }
 
-// The table controls which pools a role may use. PoolRow's application name is private to
-// store, so spell out the names observed by Postgres, and fail if any row has no witness.
 func rolePoolNames(t *testing.T, set roles.Set, tag, id string) []string {
 	t.Helper()
 	var names []string
@@ -284,11 +270,8 @@ func rolePoolNames(t *testing.T, set roles.Set, tag, id string) []string {
 		case "health":
 			name = "dispatch-health"
 		case "health retirement":
-			// No pool: a retiring health connection still carries the health pool's name.
 			continue
 		case "GitHub bulk GraphQL", "GitHub targeted GraphQL":
-			// A lane opens at a GraphQL query's first slot, which a process with no GitHub App never
-			// takes.
 			continue
 		case "registry":
 			name = "dispatch-registry"
@@ -301,7 +284,6 @@ func rolePoolNames(t *testing.T, set roles.Set, tag, id string) []string {
 		case "compaction":
 			name = "dispatch-compaction"
 		case "lease":
-			// rooms reserves no lease caller, so its lease pool never opens.
 			if set == roomsRole {
 				continue
 			}
@@ -313,7 +295,6 @@ func rolePoolNames(t *testing.T, set roles.Set, tag, id string) []string {
 		case "display tree fill":
 			name = "dispatch-text-trees"
 		case "HNSW freeze":
-			// Each pass dials it under its own name, which carries no process tag.
 			names = append(names, hnswfreeze.ApplicationName)
 			continue
 		case "listener: hub", "listener: room-sync sender":
@@ -393,8 +374,6 @@ func TestAProcessThatReservesACallerItsRolesDoNotDeclareRefusesToStart(t *testin
 			if reserved != fmt.Sprintf("%q", want) {
 				t.Errorf("reserved caller names = %s, want %q", reserved, want)
 			}
-			// Closed connections matter too: the process has already exited. The name of every
-			// client of the server starts with dispatch, and no name of the harness's own does.
 			var names []string
 			for _, connection := range server.Connections(t) {
 				if strings.HasPrefix(connection.Name, "dispatch") {
@@ -426,10 +405,6 @@ func requireRoleBootRefused(t *testing.T, p *dispatchProcess, database *store.St
 	}
 }
 
-// TestEachRoleRunsTheParentStatusRepairAloneOnAFreshDatabase: a process of each role, alone on a
-// database where a done parent holds an open child (closeOverAnOpenIssue), repairs that tree before
-// it serves when the rule holds its project, and leaves it as loaded when the rule holds none. The
-// repair takes no lease, so a process of a role that runs no leased work opens no lease connection.
 func TestEachRoleRunsTheParentStatusRepairAloneOnAFreshDatabase(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 1)
@@ -442,8 +417,6 @@ func TestEachRoleRunsTheParentStatusRepairAloneOnAFreshDatabase(t *testing.T) {
 			t.Run(setting+"/"+rule, func(t *testing.T) {
 				database := closeOverAnOpenIssue(t)
 				const tag = "role-parent-repair"
-				// The API runs the keyword fill, the one leased work of its role. Turn it off so
-				// that no lease connection of the process can be the repair's.
 				env := map[string]string{"DISPATCH_SEARCH_FILL": "off"}
 				if listed {
 					maps.Copy(env, repairBootListed)
@@ -484,8 +457,6 @@ func roleHTTPRoutes(t *testing.T) []roleRoute {
 		}
 		routes = append(routes, slices.Concat(index.Routes, index.Items)...)
 	}
-	// Like TestEachRoleMountsExactlyItsRoutes, include the mounts that WriteRouteIndex
-	// omits: the router's own routes and the test hooks.
 	for _, spec := range []string{
 		"GET /auth/start", "GET /auth/callback", "GET /auth/whoami", "POST /api/v2/rum/forward",
 		"GET /api/github/rest/", "GET /auth/_dev/signin",
@@ -547,7 +518,6 @@ func roleRouteRequest(t *testing.T, p *dispatchProcess, method, path, body strin
 
 func TestEachRoleServesOnlyItsRoutes(t *testing.T) {
 	t.Parallel()
-	// The role sets run in order so each can reuse the previous API's session.
 	dispatchSlots.reserve(t, 1)
 	database := storetest.Open(t)
 	textversionstest.SeedProject(t, database)
@@ -598,8 +568,6 @@ func TestEachRoleServesOnlyItsRoutes(t *testing.T) {
 				if path == "/api/github/rest/" {
 					path += "user"
 				}
-				// Invalid input avoids mutating the fixture. An API handler may itself
-				// answer 404; its access log proves which route ran.
 				answer := roleRouteRequest(t, p, route.Method, path, "{", session)
 				if hasAPI {
 					wantedLogs = append(wantedLogs, fmt.Sprintf(" method=%s route=%s path=%s ", route.Method, route.Path, path))
@@ -616,8 +584,6 @@ func TestEachRoleServesOnlyItsRoutes(t *testing.T) {
 					t.Errorf("POST /auth/logout = %s, want 200", logout)
 				}
 				wantedLogs = append(wantedLogs, " method=POST route=/auth/logout path=/auth/logout ")
-				// Mint a replacement for roles without an API, which verify the same
-				// signed session but cannot mint one themselves.
 				session = roleRouteSession(t, p)
 			} else if logout.status != http.StatusNotFound {
 				t.Errorf("POST /auth/logout = %s, want 404", logout)
@@ -776,8 +742,6 @@ func TestAWorkerRunsAtThePoolSizesItsSettingsGive(t *testing.T) {
 func requireWorkerPoolSizes(t *testing.T, p *dispatchProcess, shared int) {
 	t.Helper()
 	want := make(map[string]int)
-	// A GitHub GraphQL lane opens at its first query's slot, which may come after /healthz or
-	// never, so its series is checked where it shows and not waited for.
 	lanes := make(map[string]int)
 	for _, row := range store.PoolTable() {
 		if workerRole&row.Roles == 0 {
@@ -788,12 +752,8 @@ func requireWorkerPoolSizes(t *testing.T, p *dispatchProcess, shared int) {
 		case "pool":
 			label, size = "requests", shared
 		case "rooms", "roomAppends":
-			// These pools open when a document is loaded or edited; this worker only
-			// has issue events to process.
 			continue
 		case "hnswFreeze", "":
-			// Each HNSW freeze pass dials a connection of its own, and a retiring health
-			// connection is no pool's: neither has a series.
 			continue
 		case "textTrees":
 			label = "text-trees"
@@ -804,12 +764,10 @@ func requireWorkerPoolSizes(t *testing.T, p *dispatchProcess, shared int) {
 			lanes["github-graphql-targeted"] = size
 			continue
 		}
-		// The listener rows use the same one-connection dialer, not one pool each.
 		want[label] = size
 	}
 
 	const metric = "dispatch_db_pool_max_conns"
-	// Startup jobs open some pools on their first pass, which can follow /healthz.
 	testwait.Until(t, "the worker to expose its pool sizes", func() (string, bool) {
 		requireRepairBootRunning(t, p)
 		got := make(map[string]int, len(want))
@@ -871,10 +829,6 @@ func TestAProcessAtEveryFloorDoesItsWork(t *testing.T) {
 			t.Fatalf("process %s logged %s=%q, want floor %s=%q", id, setting.LogKey, fields[setting.LogKey], setting.Setting, want)
 		}
 	}
-	// A pool sized below what one of its callers holds at once makes that caller wait on itself
-	// and every other caller wait behind it, so the process never fails a request: it never answers
-	// one. The test bounds its own work so such a floor fails here, naming the process, the floors
-	// and the connections the process holds, with the goroutine dump SIGQUIT makes the process print.
 	watchCtx, stopWatch := context.WithCancel(context.Background())
 	watchDone := make(chan struct{})
 	go func() {
@@ -908,7 +862,6 @@ func TestAProcessAtEveryFloorDoesItsWork(t *testing.T) {
 	p.createProject(t, project, "Pool floors")
 	nc := testnats.Connect(t, natsURL)
 	t.Cleanup(nc.Close)
-	// Subscribe before writing the first issue in the project, in both subject forms.
 	expected := contracts.TopicForms(contracts.DispatchIssueTopicPrefix + project + "-1.issue.created")
 	publication := make(chan *natsgo.Msg, len(expected))
 	for _, subject := range expected {
@@ -937,7 +890,6 @@ func TestAProcessAtEveryFloorDoesItsWork(t *testing.T) {
 	}
 
 	version, initial, _ := latestVersion(t, database, artifact)
-	// The editors render the document's markdown, which ends in a newline (openEditor).
 	first := p.openEditor(t, artifact, strings.TrimSpace(initial)+"\n")
 	second := p.openEditor(t, artifact, strings.TrimSpace(initial)+"\n")
 	replaceText(t, first, "Before both edits", "After the first edit")
@@ -1155,15 +1107,13 @@ func workerHoldIs(t *testing.T, database *store.Store, name, holder string) bool
 }
 
 type workerTakeover struct {
-	name     string
-	doneSQL  string
-	fill     string // progress table of a one-pass fill
-	wake     string // Postgres channel, if the loop requires an explicit wake
-	durable  string // NATS consumer protected by this hold
-	pull     string // NATS pull consumer protected by this hold, which the CI intake fetches from
-	unitTest string // the loop cannot be driven with the process harness's fake
-	// otherTest is the multi-process test that kills this lease's holder with work outstanding,
-	// for a lease whose work needs seeds this harness does not plant.
+	name      string
+	doneSQL   string
+	fill      string
+	wake      string
+	durable   string
+	pull      string
+	unitTest  string
 	otherTest string
 }
 
@@ -1180,15 +1130,10 @@ const (
 	takeoverWorkerD       = "takeover-d"
 )
 
-// bootRepairTakeoverTest kills the holder of each one-shot boot repair's lease with its later
-// unit blocked, and reads that the other process finishes it.
 const bootRepairTakeoverTest = "TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled"
 
 const takeoverFillIssues = max(store.EmbeddingProjectKeyBatch, store.SearchItemsFillBatch) + 1
 
-// A ticker reads a completed pass and a real row of work. A fill is read while it holds
-// its advisory lock. The three consumer leases guard binding, not handling; their work
-// is the bind of the same durable whose hold and queued message the following row reads.
 var workerTakeovers = []workerTakeover{
 	{name: outboxPublisherHold, doneSQL: `select exists (select from events where issue_key = 'TAKE-1' and payload->>'title' = '` + takeoverOutboxTitle + `' and published_at is not null)`},
 	{name: "embeddings-project-key-fill", fill: "embeddings_project_key_backfill",
@@ -1202,7 +1147,6 @@ var workerTakeovers = []workerTakeover{
 		doneSQL: `select exists (select from refs where from_kind = 'artifact' and from_id = ` + takeoverExcerptDoc + `::text and to_kind = 'issue' and to_id = 'TAKE-1' and excerpt_version is not null)`},
 	{name: "document-compaction", doneSQL: `select count(*) = 1 from doc_updates where artifact_id = ` + takeoverCompactionDoc},
 	{name: "text-tree-fill", fill: "text_tree_rebuild", doneSQL: fmt.Sprintf(`select done from text_tree_rebuild where version = %d`, pmdoc.DisplayTreeVersion)},
-	// The freeze writes nothing on a database whose heaps are young; its passes are its work.
 	{name: hnswfreeze.Lease},
 	{name: "edit-notices", wake: docs.EditNoticesChannel,
 		doneSQL: `select not exists (select from document_edit_notices where artifact_id = ` + takeoverNoticeDoc + `) and exists (select from events where issue_key = 'TAKE-4' and type = 'artifact.human_edited' and payload->>'artifact_id' = (` + takeoverNoticeDoc + `)::text)`},
@@ -1227,13 +1171,10 @@ var workerTakeovers = []workerTakeover{
 	{name: "delivery-consumer-" + bus.DispatchLegionStateDurable},
 	{name: "delivery-intake-" + bus.DispatchLegionStateDurable, durable: bus.DispatchLegionStateDurable,
 		doneSQL: `select exists (select from legion_observations where project = 'TAKE' and issue_key = 'TAKE-1' and field = 'phase' and value = '"implementing"')`},
-	// The settler takes each issue's lease, check-states:<issue>, and its marks are its work.
 	{name: "check-states:", doneSQL: `select not exists (select from check_states_owed where issue_key in ('TAKE-2', 'TAKE-5'))`},
 	{name: legionfacts.Lease, wake: api.EventsChannel,
 		doneSQL: `select position >= (select id from events where issue_key = 'TAKE-1' and payload->>'title' = '` + takeoverOutboxTitle + `') from issue_facts_cursor where name = 'events'`},
 	{name: "suggestion-outcomes", doneSQL: `select not exists (select from request_keys where idempotency_key = 'takeover-expired') and not exists (select from dpop_proofs where jti = 'takeover-expired')`},
-	// The delivery resume sends no delivery attempt (the outbox's relay does): its work is the
-	// settle of an owed attempt nothing can send, a mention its comment no longer holds.
 	{name: api.DeliveryResumeLease, doneSQL: `select exists (select from comment_deliveries d join comments c on c.id = d.comment_id where c.body = 'Owed at takeover' and d.state = 'failed')`},
 	{name: "server-processes", doneSQL: `select not exists (select from server_processes where commit = 'takeover-stale')`},
 	{name: "parent-status-repair-once-ready", otherTest: bootRepairTakeoverTest},
@@ -1267,16 +1208,6 @@ func TestEveryLeaseAndHoldOfTheWorkerHasATakeoverRow(t *testing.T) {
 	}
 }
 
-// resumingSettleDelay is the settle delay of a worker whose settlement resumption runs every 2 s
-// (DISPATCH_TEST_LEASE_INTERVAL) and that a test waits on to settle an owed document. Each pass
-// arms again the settlement of every document still owing one, which stops the timer the pass
-// before armed and supersedes a settlement already running (scheduleSettle). At the default
-// settle delay, also 2 s, each pass comes due with the timer the pass before armed: the worker
-// settles the document only when a timer fires first and the pass lands while its settlement
-// loads the room, and a pass that lands after the load leaves the room loaded, so the passes can
-// stop or supersede every settlement until the room's idle minute ends. A quarter of the interval
-// runs each armed settlement well before the next pass, as production's 2 s delay runs well
-// before its one-minute pass (docs.SettlementResumeInterval).
 const resumingSettleDelay = 500 * time.Millisecond
 
 func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
@@ -1326,8 +1257,6 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	roleProcessID(t, c)
 	rig.outboxC = roleLogFields(t, c, "dispatch outbox: took the publisher hold")["instance"]
 
-	// The periodic loops run at least once on C. Woken loops must run after our own
-	// notification, not merely after LISTEN or at boot.
 	firstRevision := rig.requestVerify()
 	for _, row := range workerTakeovers {
 		t.Run("C/"+row.name, func(t *testing.T) {
@@ -1374,13 +1303,10 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 		return rig.sqlBool(`select exists (select from legion_reads where project = 'TAKE' and ok)`)
 	})
 
-	// Freeze C before committing the work, so an arbitrary ticker phase cannot
-	// finish it before SIGKILL. A fill parked on its cursor cannot finish either.
 	seed := rig.stageOwedWork()
 	c.signal(t, syscall.SIGSTOP)
 	t.Cleanup(func() { _ = c.Cmd.Process.Signal(syscall.SIGCONT) })
 	waitFrozen(t, c, 5*time.Second)
-	// SIGSTOP stops C's process, not its Postgres backends.
 	rig.cancelStagedWaiters(seed)
 	if err := seed.Commit(testwait.Context(t)); err != nil {
 		t.Fatalf("commit the work C leaves behind: %v", err)
@@ -1434,8 +1360,6 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	d.waitHealthy(t)
 	roleProcessID(t, d)
 	dInstance := roleRegistryInstance(t, database, d)
-	// The boot's unleased issue-ask repair never finds a closing event. Make the
-	// closer visible only once D is serving, so only the periodic pass can repair it.
 	rig.appendClose()
 	for _, row := range workerTakeovers {
 		if row.fill != "" {
@@ -1646,8 +1570,6 @@ func (r *workerTakeoverRig) requireHoldsAfterKill(d *dispatchProcess, killed tim
 	})
 }
 
-// awaitPullHold waits for p to hold the pull consumer durable's hold, having made the durable, and
-// answers the hold.
 func (r *workerTakeoverRig) awaitPullHold(p *dispatchProcess, durable string) durableHold {
 	r.t.Helper()
 	return testwait.Until(r.t, "the process to take "+durable+"'s hold", func() (durableHold, bool) {
@@ -1678,8 +1600,6 @@ func (r *workerTakeoverRig) seed(a *dispatchProcess) {
 			t.Fatalf("created %s, want %s", key, want)
 		}
 	}
-	// Create the ask through the API while TAKE-3 is open so it carries its ask.created event;
-	// stageOwedWork closes TAKE-3 while C is frozen, and appendClose appends issue.closed once D serves.
 	a.call(t, http.MethodPost, "/api/v1/issues/TAKE-3/asks",
 		`{"question":"What did the closer decide?","options":[{"label":"Keep"},{"label":"Drop"}]}`, http.StatusCreated)
 	seedMergedPullRequestSettings(t, r.database)
@@ -1713,12 +1633,10 @@ func (r *workerTakeoverRig) seed(a *dispatchProcess) {
 	r.exec(tx, `delete from search_items`)
 	r.exec(tx, `update search_items_fill set kind = '', id = '', done = false, completed_at = null`)
 	r.exec(tx, `update meaning_vectors_fill set kind = '', id = '', done = false, paused = false, requires_backup = false`)
-	// C's boot pass settles this mark; stageOwedWork leaves two more for D.
 	r.exec(tx, `insert into check_states_owed (issue_key) values ('TAKE-1')`)
 	r.exec(tx, `insert into comments (issue_key, author, body, created_at)
 		select 'TAKE-1', '{"kind":"user","id":"alice"}', 'Takeover text ' || n, now() - n * interval '1 second'
 		from generate_series(1, 1001) n`)
-	// Keep the live search queue from satisfying the pre-trigger fill's seed.
 	r.exec(tx, `delete from search_items_queue`)
 	r.exec(tx, `insert into text_tree_rebuild (version, through, done) values ($1, now(), false)
 		on conflict (version) do update set through = excluded.through, done = false`, pmdoc.DisplayTreeVersion)
@@ -1749,7 +1667,6 @@ func (r *workerTakeoverRig) stageOwedWork() pgx.Tx {
 	for _, statement := range []string{
 		`insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by)
 			values ('TAKE', 'acme/arch', 'main', true, 77, '{"kind":"user","id":"alice"}')`,
-		// ci-reconcile's pending work is purged from the CI KV bucket while C is frozen.
 		`update delivery_settings set last_reconcile_at = null, last_error = null`,
 		`insert into comments (issue_key, author, body) values ('TAKE-1', '{"kind":"user","id":"alice"}', 'zqxpl')`,
 		`update refs set excerpt_version = null where from_kind = 'artifact' and from_id = ` + takeoverExcerptDoc + `::text and to_kind = 'issue' and to_id = 'TAKE-1'`,
@@ -1773,9 +1690,6 @@ func (r *workerTakeoverRig) stageOwedWork() pgx.Tx {
 	} {
 		r.exec(tx, statement)
 	}
-	// A mention attempt owed with no delivery intent, as a build before the intents left it,
-	// whose comment no longer holds its mention: nothing can send it, so the delivery resume
-	// settles it.
 	r.exec(tx, `with comment as (
 		insert into comments (issue_key, author, body)
 		values ('TAKE-1', '{"kind":"user","id":"alice"}', 'Owed at takeover')
@@ -1801,13 +1715,6 @@ func (r *workerTakeoverRig) stageOwedWork() pgx.Tx {
 	return tx
 }
 
-// cancelStagedWaiters cancels each statement of C that waits on a lock the staged transaction
-// holds, and waits until none is left and no statement of C still runs, so that no update C sent
-// before it stopped commits after the staged work: SIGSTOP stops C's process, not its Postgres
-// backends. A statement of C that waits on another session's lock is left alone. The waiters are
-// read from the lock queue (pg_blocking_pids), because a waiting backend's wait_event_type can read
-// no wait (packages/envoy/lockwaittest). The wait holds once its read has found nothing for
-// stagedWaitersQuiet, which a statement C sent just before it stopped reaches its backend within.
 func (r *workerTakeoverRig) cancelStagedWaiters(seed pgx.Tx) {
 	r.t.Helper()
 	ctx := testwait.Context(r.t)
@@ -1845,7 +1752,6 @@ func (r *workerTakeoverRig) cancelStagedWaiters(seed pgx.Tx) {
 		})
 }
 
-// stagedWaitersQuiet is how long cancelStagedWaiters reads no statement of C before it holds.
 const stagedWaitersQuiet = 100 * time.Millisecond
 
 func (r *workerTakeoverRig) begin() pgx.Tx {
@@ -1913,7 +1819,6 @@ func (r *workerTakeoverRig) appendClose() {
 
 func (r *workerTakeoverRig) requestVerify() uint64 {
 	r.t.Helper()
-	// Use PR #8 so ci-verify writes a distinct KV key from ci-reconcile's PR #7.
 	key := cistore.Key(ciReconcileOwner, ciReconcileName, "8", ciReconcileHeadSHA)
 	value := fmt.Sprintf(`{"kind":"verify","owner":%q,"repo":%q,"number":"8","sha":%q,"generation":1}`,
 		ciReconcileOwner, ciReconcileName, ciReconcileHeadSHA)
@@ -1950,8 +1855,6 @@ func (r *workerTakeoverRig) publishIntakes() {
 		`{"project":"TAKE","run":%q,"stateId":%q,"firstSeq":2,"seq":2,"at":%q,"events":[
 			{"seq":2,"kind":"change","issue":"TAKE-1","changes":[{"field":"phase","old":"planning","new":"implementing"}]}]}`,
 		takeoverStateRun, takeoverStateID, time.Now().UTC().Format(time.RFC3339Nano)))
-	// A fetch C made before it froze waits on the server for its fetch wait, and would take the
-	// copy for an acknowledgement C never sends, held from D for the durable's ack wait.
 	testwait.Until(r.t, "C's last fetch of "+bus.DispatchCIDurable+" to expire", func() (int, bool) {
 		waiting := r.consumer(bus.DispatchCIDurable).NumWaiting
 		return waiting, waiting == 0
@@ -2043,9 +1946,6 @@ func workerGitHub(t *testing.T, architectureURL string, pulls *mergedPullRequest
 	return env, webhook
 }
 
-// workerAloneRow is one worker job's row of the worker-alone test. unitTests names the unit tests
-// of the job's work this rig cannot run: all of it in a row with no check, and the rest of it
-// beside one.
 type workerAloneRow struct {
 	job       jobID
 	wait      time.Duration
@@ -2073,7 +1973,6 @@ var workerAloneWork = []workerAloneRow{
 		and exists (select from search_items where kind = 'issue' and id = 'ACME-1')
 		and exists (select from search_items s join comments c on s.kind = 'comment' and s.id = c.id::text
 			where c.issue_key = 'ACME-1' and c.body = 'Term statistics input zqxpl.')`)},
-	// This rig's search table is small, so its boot builds the indexes and starts no build.
 	{job: jobSearchIndexBuild, unitTests: []string{"TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes"}},
 	{job: jobIndexRetirement, seed: (*workerAloneRig).seedRetiredIndexes, check: workerAloneSQL(
 		`select to_regclass('public.embeddings_cosine') is null`)},
@@ -2100,20 +1999,14 @@ var workerAloneWork = []workerAloneRow{
 		select from issues where key = 'ACME-2' and tasks_done = 1 and tasks_total = 2 and tasks_version = 1)`)},
 	{job: jobReferenceExcerptReconciliation, seed: (*workerAloneRig).seedExcerpt, check: (*workerAloneRig).checkExcerpt},
 	{job: jobCompactionSweep, seed: (*workerAloneRig).seedCompaction, check: (*workerAloneRig).checkCompaction},
-	// The coverage fixture includes the component prose that the display tree fill reads.
 	{job: jobSearchCoverageCounts, seed: (*workerAloneRig).seedCoverage, check: (*workerAloneRig).checkCoverage},
 	{job: jobDisplayTreeFill, seed: (*workerAloneRig).seedDisplayTrees, check: (*workerAloneRig).checkDisplayTrees},
-	// A young test database has no heap to freeze, so the row reads the leased pass alone.
 	{job: jobHNSWFreeze, check: (*workerAloneRig).checkHNSWFreeze, unitTests: []string{
 		"TestHNSWFreezeRunsOneVacuumAcrossTwoServerProcesses",
 		"TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge",
 	}},
 	{job: jobEditNotices, seed: (*workerAloneRig).seedEditNotice, check: (*workerAloneRig).checkEditNotice},
 	{job: jobBlockIndexReconciliation, seed: (*workerAloneRig).seedBlockIndex, check: (*workerAloneRig).checkBlockIndex},
-	// The step ticks every docs.BlockIndexReconcileInterval, and a tick that finds the seeded
-	// documents still owing their block index leaves them to the next one. This rig runs one
-	// build, so no process of another build appends what the second phase catches up, and that
-	// phase's unit test stays named.
 	{job: jobDecisionStep, wait: 2 * docs.BlockIndexReconcileInterval, seed: (*workerAloneRig).seedDecisionStep,
 		check: (*workerAloneRig).checkDecisionStep, unitTests: []string{"TestACatchUpWhoseApplyFailsOnTheFinalPassIsAppliedOnTheNextTick"}},
 	{job: jobRefsFormsReconciliation, seed: (*workerAloneRig).seedRefsForms, check: (*workerAloneRig).checkRefsForms},
@@ -2136,7 +2029,6 @@ var workerAloneWork = []workerAloneRow{
 		"TestEventsRecomputeTouchedVerdicts",
 		"TestReconcileFindsALostEvent",
 	}},
-	// Both need a merge window or merge-group cancel list, which this rig gives none.
 	{job: jobMergeBot, unitTests: []string{"TestMergeBotStagingRuntime"}},
 	{job: jobMergeGroupCancel, unitTests: []string{"TestMergeGroupCancelInTwoDispatchProcesses"}},
 	{job: jobArchitectureImport, seed: (*workerAloneRig).seedArchitecture, check: (*workerAloneRig).checkArchitecture},
@@ -2163,14 +2055,11 @@ var workerAloneWork = []workerAloneRow{
 		and not exists (select from dpop_proofs where jti = 'worker-alone-expired')`)},
 	{job: jobDeliveryResume, wait: 2 * time.Second, seed: (*workerAloneRig).seedResume, check: (*workerAloneRig).checkResume},
 	{job: jobRegistryPrune, wait: 2 * time.Second, seed: (*workerAloneRig).seedRegistry, check: (*workerAloneRig).checkRegistry},
-	// This rig configures no ClickHouse, so the job does not start here.
 	{job: jobEventStoreMigrations, unitTests: []string{
 		"TestDispatchAppliesTheEventStoreAtBoot",
 		"TestRunTriesAgainUntilARunAppliesEveryMigration",
 		"TestRunStoresTheBootSnapshotAfterTheMigrations",
 	}},
-	// The review hash fill is the one-shot repair the rig can seed; the rig has no sign-in pool
-	// for the refresh-token retirement, and the parent status pass runs once a step-on gate opens.
 	{job: jobBootRepairs, seed: (*workerAloneRig).seedLegacyReview, check: workerAloneSQL(`select exists (
 		select from artifact_reviews r join artifacts a on a.id = r.artifact_id
 		where a.slug = 'legacy-review' and r.content_sha256_source = 'backfill'
@@ -2191,7 +2080,6 @@ func TestEveryWorkerJobHasAWorkerAloneRow(t *testing.T) {
 		found[jobs[row.job].name]++
 	}
 	for _, job := range jobs {
-		// All-role infrastructure is covered by the role boot tests.
 		if job.roles == roles.All || job.roles&workerRole == 0 {
 			continue
 		}
@@ -2280,9 +2168,6 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 		row.check(&r)
 	}
 	usesEventGap := func(job jobID) bool { return job == jobSuggestionOutcomeSweep || job == jobLegionFacts }
-	// The rows run one at a time. A parallel subtest waits for a -parallel slot while this test
-	// holds its process slots, and the tests that hold those slots can be waiting for process slots
-	// (dispatchSlots), so neither side would move.
 	t.Run("startup and live work", func(t *testing.T) {
 		for _, row := range workerAloneWork {
 			if row.job == jobGitHubReadsCopy || usesEventGap(row.job) {
@@ -2293,9 +2178,6 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 			})
 		}
 	})
-	// A new process's first suggestion pass awaits a proven in-memory horizon.
-	// Open the gap only after that pass, then read both cursors during an actual
-	// pass with the lower transaction still open.
 	t.Run("event cursor fence", func(t *testing.T) {
 		fence := r.forRow(t, 2*time.Minute)
 		defer fence.cancel()
@@ -2345,8 +2227,6 @@ type workerAloneRig struct {
 	keptAsk                                                            string
 }
 
-// forRow bounds one row's check from the moment it runs: a parallel subtest can wait for a free
-// slot of the test binary long after the worker booted, and its bound counts none of that wait.
 func (r workerAloneRig) forRow(t *testing.T, wait time.Duration) workerAloneRig {
 	r.t = t
 	r.ctx, r.cancel = context.WithTimeout(testwait.Context(t), wait+30*time.Second)
@@ -2412,8 +2292,6 @@ func (r *workerAloneRig) seedIssues() {
 	r.exec(`insert into comments (issue_key, author, body) values ('ACME-1', ` + workerAloneActor + `, 'Term statistics input zqxpl.')`)
 }
 
-// seedLegacyReview writes an approval review of a document on ACME-1 with no content hash, as a
-// build before the hash column wrote it, for the review hash fill among the boot repairs.
 func (r *workerAloneRig) seedLegacyReview() {
 	r.t.Helper()
 	tx, err := r.db.Pool.Begin(r.ctx)
@@ -2438,8 +2316,6 @@ func (r *workerAloneRig) seedLegacyReview() {
 		select id, 1, 'approved', `+workerAloneActor+` from artifacts where slug = 'legacy-review'`); err != nil {
 		r.t.Fatalf("seed the legacy review: %v", err)
 	}
-	// The review's deferred constraint triggers fire first, as seedLegacyBootReviews has them: a
-	// table with pending trigger events takes no ALTER TABLE.
 	if _, err := tx.Exec(r.ctx, `
 		set constraints all immediate;
 		alter table artifact_reviews enable trigger artifact_reviews_content_sha256_insert`); err != nil {
@@ -2450,8 +2326,6 @@ func (r *workerAloneRig) seedLegacyReview() {
 	}
 }
 
-// publishCICopy publishes a GitHub delivery on the CI lane, as the listener stores one, once the CI
-// intake has made its durable, so the copy is the durable's to take.
 func (r *workerAloneRig) publishCICopy() {
 	r.t.Helper()
 	r.waitFor("the CI intake's durable", func() bool {
@@ -2471,14 +2345,12 @@ func (r *workerAloneRig) publishCICopy() {
 	}
 }
 
-// seedPrivateProject makes a private project of no issue, for the private-projects bucket's writer.
 func (r *workerAloneRig) seedPrivateProject() {
 	r.exec(`insert into people (email, member_kind) values ('olga@example.com', 'full') on conflict do nothing`)
 	r.exec(`insert into projects (key, name, default_assignee, owner, visibility)
 		values ('PRIV', 'Private', 'olga@example.com', 'olga@example.com', 'private')`)
 }
 
-// checkPrivateProject waits for the private-projects bucket to hold the private project's key.
 func (r *workerAloneRig) checkPrivateProject() {
 	r.t.Helper()
 	kv, err := r.js.KeyValue(bus.PrivateProjectsBucket)
@@ -2502,16 +2374,12 @@ func (r *workerAloneRig) seedSearchFill() {
 	r.exec(`update search_items_fill set kind = '', id = '', done = false, completed_at = null`)
 }
 
-// seedRetiredIndexes builds the indexes this release retires again, as a database of the release
-// before holds them.
 func (r *workerAloneRig) seedRetiredIndexes() {
 	for _, statement := range store.RetiredIndexRebuildsForTest() {
 		r.exec(statement)
 	}
 }
 
-// seedPriorityMembersFill leaves the stored membership empty under one advances tuple and the
-// fill's record not done, as a database migrated before the triggers holds it.
 func (r *workerAloneRig) seedPriorityMembersFill() {
 	r.exec(`insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 		values ('issue', 'ACME-1', 'advances', 'priority', 'alone-priority', now(), ` + workerAloneActor + `, 0, true)`)
@@ -2519,26 +2387,16 @@ func (r *workerAloneRig) seedPriorityMembersFill() {
 	r.exec(`update priority_members_fill set cursor = '', done = false, completed_at = null`)
 }
 
-// seedPriorityMembersFieldsFill leaves a stored row with its fields unfilled and the fields fill's
-// record not done, as a database holds the row of an issue deleted before 20261206010101 created
-// the trigger that deletes a deleted issue's rows. The membership fill writes ACME-1's row with its
-// fields (priority_members_recompute writes them since 20261206010100), and the two fills run at
-// once, so this row, of an issue no issues row holds, is the one only the fields fill changes: its
-// last batch deletes it. It runs after seedPriorityMembersFill, whose delete would take it too.
 func (r *workerAloneRig) seedPriorityMembersFieldsFill() {
 	r.exec(`insert into priority_members (priority_id, issue_key, own, inherited) values ('alone-priority', 'GONE-1', true, false)`)
 	r.exec(`update priority_members_fields_fill set cursor = '', done = false, completed_at = null`)
 }
 
-// seedIssueResolvedFill leaves the stored resolutions empty and the fill's record not done, as a
-// database migrated before the triggers holds it.
 func (r *workerAloneRig) seedIssueResolvedFill() {
 	r.exec(`delete from issue_resolved`)
 	r.exec(`update issue_resolved_fill set cursor = '', done = false, completed_at = null`)
 }
 
-// seedMergeWindowJournal leaves a journal row older than the journal's life (30 days) and a
-// Dispatch change older than a change's (one day), as a window that stopped reading leaves them.
 func (r *workerAloneRig) seedMergeWindowJournal() {
 	r.exec(`insert into merge_window_events (repo, number, head, kind, source, event_at)
 		values ('acme/alone', 1, 'h', 'push', 'github', now() - interval '31 days')`)
@@ -2546,19 +2404,14 @@ func (r *workerAloneRig) seedMergeWindowJournal() {
 		values ('ACME-1', 'result', 'alone', now() - interval '2 days')`)
 }
 
-// seedPriorityMembersOrderFill leaves the order fill's record not done, as a database migrated
-// before 20261206095644's fill finished holds it.
 func (r *workerAloneRig) seedPriorityMembersOrderFill() {
 	r.exec(`update priority_members_order_fill set cursor = '', done = false, completed_at = null`)
 }
 
-// seedMeaningVectorsFill leaves the meaning vector fill owed and running, as a database whose
-// operator resumed the fill after its backup holds it.
 func (r *workerAloneRig) seedMeaningVectorsFill() {
 	r.exec(`update meaning_vectors_fill set kind = '', id = '', done = false, paused = false, requires_backup = false`)
 }
 
-// seedCheckStates marks ACME-2's check states owed, as a write of an input of them does.
 func (r *workerAloneRig) seedCheckStates() {
 	r.exec(`insert into check_states_owed (issue_key) values ('ACME-2')`)
 }
@@ -2568,7 +2421,6 @@ func (r *workerAloneRig) checkHNSWFreeze() {
 }
 
 func (r *workerAloneRig) seedLiveSearch() {
-	// The one-shot fill must be finished, so only the live queue can write these items.
 	r.waitSQL(`select done from search_items_fill`)
 	textversionstest.Commit(r.t, r.db, func(tx pgx.Tx) {
 		textversionstest.InsertIssue(r.t, tx, 4, "Live search queue issue")
@@ -2668,12 +2520,6 @@ func (r *workerAloneRig) checkBlockIndex() {
 		where artifact_id = $1 and version = 1 and store_owed_at is null)`, r.blockIndex)
 }
 
-// seedDecisionStep leaves issue ACME-8 owing the decisions step's third phase what the release
-// before leaves an issue: a decisions document of one section that cites no ask, which the phase
-// converts into a decision of the spec, and an answered ask whose block version 2 of the spec took
-// out, which the phase writes back. No row names its node, so the boot's first phase states them,
-// the ask's answer among them, and each document's room holds its newest version, as a room the
-// release before wrote does.
 func (r *workerAloneRig) seedDecisionStep() {
 	const spec = "# Spec\n\nThe corpus is written once.\n"
 	const ask = ":::ask{#q-alone urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n"
@@ -2696,10 +2542,6 @@ func (r *workerAloneRig) seedDecisionStep() {
 			'q-alone', $1, '2026-11-01T00:00:00Z')`, issue.Artifact)
 }
 
-// checkDecisionStep reads the third phase's work as its pass leaves the store: ACME-8's decisions
-// document retired, with a moved_to from its section's heading and the decision that section became
-// among the spec's blocks, and the answered ask's block back among them. The spec's blocks are its
-// block index's, which reads the version the pass wrote.
 func (r *workerAloneRig) checkDecisionStep() {
 	r.waitSQL(`select exists (select from artifacts a join artifact_retirements r on r.artifact_id = a.id
 			where a.issue_key = 'ACME-8' and a.slug = 'decisions-md')
@@ -2725,7 +2567,6 @@ func (r *workerAloneRig) checkRefsForms() {
 	r.waitSQL(`select not exists (select from refs_forms_owed where kind = 'artifact' and id = $1)`, r.refsForms)
 }
 
-// seedKeptCount opens an ask that holds no kept count, which the worker's first unit fills.
 func (r *workerAloneRig) seedKeptCount() {
 	r.scan(`insert into asks (issue_key, author, question) values ('ACME-2', $1, 'Is this ask counted?')
 		returning id::text`, []any{model.Actor{Kind: "session", ID: "worker-alone-asker"}}, &r.keptAsk)
@@ -2787,8 +2628,6 @@ func (r *workerAloneRig) seedResume() {
 		[]any{resumeSession.SessionID}, &message)
 	backDatePendingAttempts(r.t, r.db)
 	r.owed = messageDelivery("the worker's owed delivery", message+":steer")
-	// A mention attempt owed with no delivery intent, whose comment no longer holds its mention:
-	// nothing can send it, so the delivery resume settles it.
 	r.scan(`with comment as (
 		insert into comments (issue_key, author, body)
 		values ('ACME-1', `+workerAloneActor+`, 'A mention its comment no longer holds.')
@@ -2799,14 +2638,9 @@ func (r *workerAloneRig) seedResume() {
 	from comment returning comment_id::text`, []any{resumeSession.SessionID}, &r.unsendable)
 }
 
-// checkResume reads the relay's one send of the owed message attempt, which its intent pass
-// adopts (the delivery resume sends nothing), and the delivery resume's settle of the attempt
-// nothing can send, with its one receipt.
 func (r *workerAloneRig) checkResume() {
 	r.waitSQL(`select exists (select from message_deliveries where message_id = $1 and attempt = 1 and state = 'sent')`,
 		strings.TrimSuffix(r.owed.key, ":steer"))
-	// The wait above uses the row deadline; this shared check now reads the attempts,
-	// the listener's sends and the event receipts without waiting for a pending attempt.
 	requireDeliveredOnce(r.t, &dispatchPair{database: r.db, a: r.p, b: r.p}, r.listener, 0, r.owed)
 	r.waitSQL(`select exists (select from comment_deliveries where comment_id = $1::uuid and attempt = 1
 		and state = 'failed' and error = 'not sent: the comment no longer mentions this target')`, r.unsendable)
@@ -2818,9 +2652,6 @@ func (r *workerAloneRig) checkResume() {
 	}
 }
 
-// backDatePendingAttempts moves every pending attempt's claim and creation two minutes back, past
-// the one-minute claim lease after which an attempt is owed (model.DeliveryClaimLapse), so a row
-// does not wait real minutes for its attempts to be owed.
 func backDatePendingAttempts(t *testing.T, database *store.Store) {
 	t.Helper()
 	for _, table := range []string{"message_deliveries", "comment_deliveries"} {
@@ -2904,7 +2735,6 @@ func (r *workerAloneRig) checkDisplayTrees() {
 func (r *workerAloneRig) seedOutbox() {
 	for i, issue := range []string{"ACME-1", "ACME-2"} {
 		kind := []string{"issue.created", "issue.updated"}[i]
-		// The outbox publishes the issue's event once, on its legacy issue subject.
 		sub, err := r.conn.SubscribeSync(contracts.DispatchIssueTopicPrefix + issue + "." + kind)
 		if err != nil {
 			r.t.Fatal(err)
@@ -2957,7 +2787,6 @@ func (r *workerAloneRig) checkOutbox() {
 
 func (r *workerAloneRig) seedSuggestion() {
 	textversionstest.Commit(r.t, r.db, func(tx pgx.Tx) {
-		// No document in the other fixtures may cite the suggested issue.
 		textversionstest.InsertIssue(r.t, tx, 5, "Suggestion source")
 		textversionstest.InsertIssue(r.t, tx, 6, "Suggested issue for the lower event")
 		textversionstest.InsertIssue(r.t, tx, 7, "Issue for the higher event")
@@ -2974,10 +2803,7 @@ func (r *workerAloneRig) seedFacts() {
 	}
 }
 
-// Use different owners so the higher event does not wait on the lower event's issue lock.
 func (r *workerAloneRig) openEventGap() {
-	// The startup pass already ran. Recording the start of this write also
-	// distinguishes the Legion facts pass it wakes from the startup pass.
 	r.scan(`select clock_timestamp()`, nil, &r.highAt)
 	ctx, cancel := context.WithTimeout(r.ctx, 10*time.Second)
 	defer cancel()
@@ -3012,9 +2838,6 @@ func (r *workerAloneRig) openEventGap() {
 	if r.low >= r.high {
 		r.t.Fatalf("expected ordered ids low < high; got %d, %d", r.low, r.high)
 	}
-	// The sweep also waits for a minute of editing to settle. This independent
-	// suggestion is not due until every visible event through the higher ID is
-	// old enough to be read if the horizon were ignored.
 	if _, err := higher.Exec(ctx, `insert into write_suggestions
 		(source_kind, source_issue_key, actor_kind, actor_id, role, rank, suggested_kind, suggested_id, suggested_issue_key, created_at)
 		select 'issue', 'ACME-7', 'session', 'sweep-witness', 'related', 0, 'issue', 'ACME-5', 'ACME-5', max(created_at)
@@ -3052,10 +2875,6 @@ func (r *workerAloneRig) checkHeldCursors() {
 	}
 }
 
-// factsPassedSince is whether a Legion facts pass that started after since ended without failing.
-// It reads the pass's end line, not the events cursor's stamp: a pass that finds every feed at its
-// head writes nothing (legionfacts' idlePass), which is what a pass does while the lower event is
-// open.
 func (r *workerAloneRig) factsPassedSince(since time.Time) bool {
 	for _, line := range r.p.logLines(" msg="+strconv.Quote("dispatch: Legion facts pass")+" ", " failed=false ") {
 		raw := logAttributes(line)["started"]
@@ -3126,8 +2945,6 @@ func (r *workerAloneRig) checkCI() {
 			return pass["heads_unread"] == "1" && pass["heads"] == "1" && pass["requests"] == "2" && pass["heads_failed"] == "0"
 		})
 	})
-	// At-start CI can read the head before the process is registered. Subsequent
-	// passes record their completion under the registered instance.
 	r.waitSQL(`select exists (select from ci_reconcile_passes where instance = $1 and outcome = 'complete')`, r.instance)
 	key := cistore.Key(ciReconcileOwner, ciReconcileName, "7", ciReconcileHeadSHA)
 	entry, err := r.ci.Get(key)
@@ -3147,14 +2964,10 @@ func (r *workerAloneRig) checkCI() {
 	}
 }
 
-// workerAloneMergeState is the pull request whose merge-state record the worker-alone rig seeds,
-// and workerAloneMergeStateHead the head GitHub's answer gives it.
 var workerAloneMergeState = mergestate.PullRequest{Owner: "acme", Repo: "merge-state", Number: "7"}
 
 const workerAloneMergeStateHead = "7777777777777777777777777777777777777777"
 
-// workerAloneMergeStateAnswer is GitHub's answer to the merge-state reader's query when body is
-// that query for workerAloneMergeState: the pull request open and conflicting with its base.
 func workerAloneMergeStateAnswer(body []byte) (string, bool) {
 	var request struct {
 		Query     string            `json:"query"`
@@ -3169,8 +2982,6 @@ func workerAloneMergeStateAnswer(body []byte) (string, bool) {
 		p.Number, p.Number, workerAloneMergeStateHead, mergestate.Conflicting), true
 }
 
-// natsConnection is a test's NATS connection and its JetStream context, as mergestate.Open takes
-// them.
 type natsConnection struct {
 	conn *natsgo.Conn
 	js   natsgo.JetStreamContext
@@ -3179,8 +2990,6 @@ type natsConnection struct {
 func (c natsConnection) Connection() *natsgo.Conn    { return c.conn }
 func (c natsConnection) JS() natsgo.JetStreamContext { return c.js }
 
-// seedMergeState makes the merge-state bucket, which the listener makes in production, and one
-// record of it that owes a read.
 func (r *workerAloneRig) seedMergeState() {
 	if err := mergestate.Open(r.ctx, natsConnection{r.conn, r.js}, 1); err != nil {
 		r.t.Fatalf("make the merge-state bucket: %v", err)
@@ -3198,9 +3007,6 @@ func (r *workerAloneRig) seedMergeState() {
 	}
 }
 
-// checkMergeState waits for the worker's read of the seeded record: GitHub's conflicting answer
-// ends the owed read and starts the first of the two reads that confirm a conflict, and a check
-// that runs past mergestate.ConfirmWait after it finds the second read's confirmed conflict.
 func (r *workerAloneRig) checkMergeState() {
 	bucket, err := r.js.KeyValue(bus.MergeStateBucket)
 	if err != nil {
@@ -3242,9 +3048,6 @@ func (r *workerAloneRig) checkArchitecture() {
 func (r *workerAloneRig) checkRateReading() {
 	const marker = `"msg":"github_rate_reading"`
 	r.waitFor("the GitHub rate reading JSON line", func() bool { return r.p.logged(marker) })
-	// The boot reading comes first. The fake's core counter resets 62 seconds after its first read,
-	// so a check that runs past the minute before that reset also finds that minute's reading
-	// (before_reset), which the loop writes too (ratereading.go).
 	lines := r.p.logLines(marker)
 	for i, line := range lines {
 		var got struct {
@@ -3394,8 +3197,6 @@ func TestRoomSyncAndChangesReachRoomsOfEveryRole(t *testing.T) {
 	if _, err := observer.Exec(watchCtx, `listen dispatch_doc_query; listen dispatch_doc_answer; listen dispatch_doc_head`); err != nil {
 		t.Fatalf("listen for room sync notifications: %v", err)
 	}
-	// As in the rebuild test, B holds the room and A does not. A must ask the
-	// other members and refuse because B answers that its room is open.
 	rebuild := a.requestInBackground(http.MethodPost, rebuildPath(artifact), `{}`, asUser(dispatchTestLogin)).
 		await(t, 10*time.Second, "A's rebuild query with an editor open on B", a)
 	if rebuild.status != http.StatusConflict || rebuild.code() != "DOCUMENT_LIVE" {
@@ -3415,8 +3216,6 @@ func TestRoomSyncAndChangesReachRoomsOfEveryRole(t *testing.T) {
 	}
 	editorA := a.openEditorAs(t, dispatchTestLogin, artifact, "After the API edit.\n")
 
-	// Browser appends do not stamp missing block IDs. Use an ask block,
-	// whose stamped ID changes the rendered Markdown, not just the Yjs tree.
 	const question = "Can the worker finish this document?"
 	ask, err := pmdoc.Parse(":::ask{urgency=\"med\" multiple=\"false\"}\n" + question + "\n:::\n")
 	if err != nil {
@@ -3441,8 +3240,6 @@ func TestRoomSyncAndChangesReachRoomsOfEveryRole(t *testing.T) {
 	waitUntil(t, 5*time.Second, "A's browser append to be durable before C resumes the settlement", func() bool {
 		return storedHead(t, pair, artifact) > before
 	})
-	// Make it old only after the append is durable, so the worker cannot arm
-	// the previous pending version instead of the browser's unstamped change.
 	if tag, err := pair.database.Pool.Exec(ctx, `
 		update doc_settlements_pending set marked_at = now() - interval '2 minutes'
 		where artifact_id = $1 and (select max(version) from doc_updates where artifact_id = $1) > $2
@@ -3611,10 +3408,6 @@ func TestAKeyedWriteWhoseCommitFailsOnARolesProcessLeavesNoWriteAndNoMark(t *tes
 			`{"project":"KEYMARK","title":"Commit with its key","spec":"The keyed write.","force":true}`,
 			asKeyed(dispatchTestLogin, "roles-commit")).await(t, 30*time.Second, "the keyed issue write on A", a)
 	}
-	// The handler's ERROR line carries the failure's SQLSTATE and not its text, so each branch of
-	// the trigger raises a code of its own. The handler writes that line after its answer
-	// (handler_errors.go), so the test waits for the line that each 500 answer writes, whatever its
-	// cause.
 	if first := post(); first.status != http.StatusInternalServerError {
 		t.Fatalf("A answered %v, want a 500 from the deferred constraint", first)
 	}
@@ -3652,14 +3445,6 @@ func TestAKeyedWriteWhoseCommitFailsOnARolesProcessLeavesNoWriteAndNoMark(t *tes
 	requireRows(1, 1, 1)
 }
 
-// The delivery resume on #10316's relay (spec R4, check c-maintenance): it sends no delivery
-// attempt, since the outbox's relay sends each owed one once, and each pass, under its own lease,
-// clears the side questions whose wait ended, hands the owed side questions to its four send
-// workers without waiting for one to free, and settles the mention attempts nothing can send
-// while those sends run, all until one interval has passed. The listener holds every send, so the
-// pass's side-question sends wait out the listener client's window (dispatchenvoy.CallWindow);
-// the pass ends within the interval, that window, each send's record and the statement in flight.
-// While a pass holds delivery-resume, the other worker runs the maintenance sweep's deletes.
 func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 3)
@@ -3669,8 +3454,6 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	var arrivalsMu sync.Mutex
 	firstArrival := make(map[string]time.Time)
 	frames := make(map[string]int)
-	// Record each key's first call and every call: a send's retry can repeat a key, and the
-	// listener's hold answers every one once released. Lookups go straight to the fake listener.
 	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" {
 			at := time.Now()
@@ -3703,9 +3486,6 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	const sendsLog = "dispatch: resume side questions a process left owed"
 	const interval = quickMaintenanceSweep
 	const sendWorkers, owedQuestions, attempts, backlog = 4, 9, 300, 3000
-	// One interval, then the side-question sends the pass started, which run at once on its four
-	// workers and each end within the listener client's window, and each one's record and the
-	// statement in flight, for which 2 s is ample on the test's database.
 	const passBound = interval + dispatchenvoy.CallWindow + 2*time.Second
 	ctx := testwait.Context(t)
 	options := dispatchOptions{NATSURL: pair.nats, SigningKey: multiprocessSigningKey}
@@ -3715,7 +3495,6 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	a.createProject(t, "RESUME", "Delivery resume")
 	issue, spec := a.createIssueIn(t, "RESUME", "The owed deliveries", "An issue for the stalled sends.")
 
-	// The owed attempts, each with its delivery intent, both claims lapsed: the relay's to send.
 	rows, err := pair.database.Pool.Query(ctx, `
 		with made as (
 			insert into messages (issue_key, author, body, target)
@@ -3739,8 +3518,6 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	if err != nil || len(ids) != attempts {
 		t.Fatalf("planted %d owed attempts, want %d: %v", len(ids), attempts, err)
 	}
-	// The owed side questions, past the client's window and well inside their wait, and one whose
-	// wait has ended.
 	rows, err = pair.database.Pool.Query(ctx, `
 		insert into definitions (id, person, artifact_id, words, writer, agent_question, question_owed, created_at)
 		select gen_random_uuid(), $1, $2::uuid, array['word ' || n], $3, 'What is word ' || n || '?', true, now() - interval '6 seconds'
@@ -3762,8 +3539,6 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	`, dispatchTestLogin, spec, resumeSession.SessionID).Scan(&lapsed); err != nil {
 		t.Fatalf("plant the lapsed side question: %v", err)
 	}
-	// The backlog: mention attempts with no intent, owed, whose comments no longer hold their
-	// mention, more than three intervals of settles.
 	if _, err := pair.database.Pool.Exec(ctx, `
 		with made as (
 			insert into comments (issue_key, author, body)
@@ -3809,10 +3584,6 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	}
 	pair.a, pair.b = c, d
 
-	// The first pass hands one side question to each of its four send workers, which the listener
-	// holds; by the fourth it has cleared the lapsed side question, which it clears first. The
-	// relay's sends arrive on the same hold, so every arrival is drained here, or a full arrival
-	// queue would keep the listener from answering anything once released.
 	isQuestion := func(key string) bool { return strings.HasPrefix(key, "definition:") }
 	var heldMu sync.Mutex
 	heldQuestions := map[string]bool{}
@@ -3851,8 +3622,6 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 		return holder.logged(sendsLog)
 	})
 	dispatching := workerLogTime(holder.logLines(sendsLog)[0])
-	// The pass settles mention attempts while its four sends are held: it does not wait for a
-	// send worker to free before its mention rounds.
 	waitUntil(t, interval, tag+" to settle mention attempts while its side-question sends are held", func() bool {
 		return settledBacklog() > 0
 	})
@@ -3875,10 +3644,6 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	}
 	arrivalsMu.Unlock()
 
-	// While a later pass holds delivery-resume and the backlog is still being settled, the other
-	// worker deletes an expired key and a spent proof within two intervals: freeze the holder
-	// between its maintenance passes, so its lease connection keeps delivery-resume and only the
-	// other worker can sweep.
 	var frozen *dispatchProcess
 	testwait.WithinPolling(t, 4*interval, 20*time.Millisecond, "a worker to hold delivery-resume without suggestion-outcomes, the backlog not yet settled", func() bool {
 		resumer, _ := roleSweepLeaseHolder(t, ctx, pair.database, api.DeliveryResumeLease)
@@ -3937,11 +3702,6 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 		}
 		return sent == attempts
 	})
-	// Each owed attempt reaches the session once: attempt 1 alone, sent, with one receipt, and one
-	// send the listener answers as new. A relay batch whose held sends outlast the publisher hold's
-	// deadline is left unrecorded and sent again under the same keys by the hold's next term
-	// (internal/dispatch/outbox), which the listener answers as repeats, so a repeat is counted and
-	// not refused.
 	repeats := 0
 	for _, id := range ids {
 		delivery := messageDelivery("owed message "+id, id+":steer")

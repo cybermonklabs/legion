@@ -307,14 +307,10 @@ type timeSource interface {
 	AfterFunc(d time.Duration, f func()) clock.Timer
 }
 
-// LeaseCallers returns the callers reserved by the Legion state intake.
 func LeaseCallers() []string {
 	return delivery.DurableLeaseCallers(bus.DispatchLegionStateDurable)
 }
 
-// Duties returns the database lease and hold of the Legion state intake: the consumer lease its
-// take-over runs under and its hold, each of bus.DispatchLegionStateDurable
-// (delivery.DurableDuties).
 func Duties() []string {
 	return delivery.DurableDuties(bus.DispatchLegionStateDurable)
 }

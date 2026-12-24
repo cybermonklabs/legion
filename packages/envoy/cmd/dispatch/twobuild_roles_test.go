@@ -13,19 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// During a release the previous build settles the owed attempts nothing can send inside its
-// maintenance pass, under suggestion-outcomes, and this build's worker settles them under
-// delivery-resume, so the two passes can run at once. Each settle takes the attempt's owner lock
-// and judges the attempt again under it, so each attempt is settled once, with one receipt,
-// whichever build reaches it. Neither sweep sends: the outbox's relay sends every owed delivery,
-// which the two-build delivery rows prove (twobuild_deliveries_test.go).
 func TestTwoBuildsSettleEachOwedAttemptOnce(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	builds := newTwoBuilds(t)
 	const previousTag, currentTag = "settle-previous", "settle-current"
-	// More attempts than one pass settles within its interval, so both builds' passes run while
-	// attempts are still owed.
 	const session, total = "twobuild-settle-session", 3000
 	ctx := testwait.Context(t)
 
@@ -46,8 +38,6 @@ func TestTwoBuildsSettleEachOwedAttemptOnce(t *testing.T) {
 	})
 	builds.b.waitHealthy(t)
 
-	// Mention attempts a build before the delivery intents left owed - no intent, the claim
-	// lapsed - whose comments no longer hold their mention: nothing can send them.
 	rows, err := builds.database.Pool.Query(ctx, `
 		with made as (
 			insert into comments (issue_key, author, body)

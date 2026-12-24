@@ -15,20 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A pass that reaches its cutoff still answers the statement failure a run met before it
-// (sweepPassError). Once the pass's deadline ends its context, the going sweep joins its runs'
-// failures with the context's error (eachGoingRun) and then joins its two steps' errors
-// (sweepGoingRequests), and the pass drops only the stop from that join. A stop with no failure
-// beside it still answers nil, and a wrap of one error around a join of a failure and the stop is
-// answered whole.
 func TestAPassStoppedAtItsCutoffStillAnswersARunsStatementFailure(t *testing.T) {
 	t.Parallel()
 	t.Run("the going sweep", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
 		ctx := t.Context()
-		// Two overdue runs, which the sweep reads oldest first (goingOverdueRuns): the first one's
-		// frame write fails, and the pass reaches its cutoff before the second.
 		var failing, next string
 		for _, run := range []struct {
 			id      *string
@@ -41,7 +33,6 @@ func TestAPassStoppedAtItsCutoffStillAnswersARunsStatementFailure(t *testing.T) 
 				t.Fatalf("record an overdue run: %v", err)
 			}
 		}
-		// The first run's frame row fails as the role's statement_timeout fails a statement.
 		if _, err := database.Pool.Exec(ctx, fmt.Sprintf(`
 			create function going_sweep_test_time_out() returns trigger language plpgsql as $$
 			begin
@@ -113,10 +104,6 @@ func TestAPassStoppedAtItsCutoffStillAnswersARunsStatementFailure(t *testing.T) 
 	})
 }
 
-// cutoffAtStatementTimeout moves the pass's clock to its cutoff the moment a statement of a batch
-// fails with SQLSTATE 57014, as the role's statement_timeout fails one, so the pass's deadline ends
-// its context after that run and before the next. It reads batches alone (pgx.BatchTracer): a
-// frame's value tuple and its row are written in one (appendGoingEvent).
 type cutoffAtStatementTimeout struct {
 	ticks   *clocktest.Fake
 	crossed atomic.Bool
@@ -141,10 +128,6 @@ func (c *cutoffAtStatementTimeout) TraceBatchQuery(_ context.Context, _ *pgx.Con
 
 func (c *cutoffAtStatementTimeout) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-// A settlement statement's 55P03 or 57014 is the pass's cutoff only once the cutoff is reached,
-// since settlementTx bounds each statement by the time left (settlementBoundHit). The same codes
-// while time is left come from another bound, such as the role's default statement_timeout on the
-// comment read before the settlement, and stay failures the pass logs and goes past.
 func TestASettlementTimeoutIsTheCutoffOnlyOnceTheCutoffIsReached(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -173,8 +156,6 @@ func TestASettlementTimeoutIsTheCutoffOnlyOnceTheCutoffIsReached(t *testing.T) {
 	}
 }
 
-// boundRecordingTx answers each Exec of a settlement and keeps its arguments; a settlement's
-// before calls nothing else of pgx.Tx.
 type boundRecordingTx struct {
 	pgx.Tx
 	args [][]any
@@ -185,9 +166,6 @@ func (r *boundRecordingTx) Exec(_ context.Context, _ string, args ...any) (pgcon
 	return pgconn.CommandTag{}, nil
 }
 
-// Each settlement statement's lock and statement bounds are the time left before the cutoff, in
-// whole milliseconds rounded up, so a bound fires at or after the cutoff, where settlementBoundHit
-// reads it as the cutoff. Rounded down, the 1.5 ms row would set 1 and fire before it.
 func TestASettlementBoundIsTheTimeLeftRoundedUp(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

@@ -33,8 +33,6 @@ func (p MeaningVectorsPacing) pause(elapsed time.Duration, walBytes int64) time.
 	return time.Duration(wait)
 }
 
-// meaningVectorsFillRetry is the default wait before jitter after a try that neither finished the
-// fill nor ran at all.
 const meaningVectorsFillRetry = time.Minute
 
 // RunMeaningVectorsFill fills old vectors under a lease. A paused or interrupted pass is retried.

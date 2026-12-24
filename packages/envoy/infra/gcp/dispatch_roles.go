@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 )
 
-// DispatchRoleArgs configures one Deployment of envoy-dispatch.
 type DispatchRoleArgs struct {
 	Name            string                  `pulumi:"name"`
 	Roles           []string                `pulumi:"roles"`
@@ -27,7 +26,6 @@ type DispatchRoleArgs struct {
 
 func (*DispatchRoleArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "DispatchRole") }
 
-// DispatchAutoscalerArgs bounds a Deployment's replicas and sets its target CPU utilization.
 type DispatchAutoscalerArgs struct {
 	MinReplicas          int `pulumi:"minReplicas"`
 	MaxReplicas          int `pulumi:"maxReplicas"`
@@ -36,7 +34,6 @@ type DispatchAutoscalerArgs struct {
 
 func (*DispatchAutoscalerArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "DispatchAutoscaler") }
 
-// DispatchPoolSizesArgs overrides the sizes of pools opened by the Deployment's roles.
 type DispatchPoolSizesArgs struct {
 	Shared       *int `pulumi:"shared,optional"`
 	Rooms        *int `pulumi:"rooms,optional"`
@@ -65,7 +62,6 @@ func (r dispatchRole) hasAPI() bool { return r.roles.Has(roles.API) }
 
 func (r dispatchRole) runsWorker() bool { return r.roles.Has(roles.Worker) }
 
-// newDispatchRoles resolves the named app Deployments before anything registers.
 func newDispatchRoles(entries []DispatchRoleArgs, s dispatchSettings) ([]dispatchRole, error) {
 	if len(entries) == 0 {
 		return nil, nil
@@ -183,8 +179,6 @@ func newDispatchRoles(entries []DispatchRoleArgs, s dispatchSettings) ([]dispatc
 	return resolved, nil
 }
 
-// dispatchConnectionsPerPod is the default connection demand of an app pod running all roles.
-// TestDispatchConnectionsPerPodIsTheServers holds it to store.ConnectionsPerProcess.
 const dispatchConnectionsPerPod = 131
 
 const dispatchLeasePoolSetting = "DISPATCH_POOL_SIZE_LEASES"
@@ -199,7 +193,6 @@ type dispatchPoolRow struct {
 	field        func(*DispatchPoolSizesArgs) **int
 }
 
-// dispatchPoolTable mirrors store.PoolTable without linking the server store into the plugin.
 var dispatchPoolTable = [...]dispatchPoolRow{
 	{"shared", roles.All, true, "DISPATCH_POOL_SIZE_SHARED", 51, 2, func(s *DispatchPoolSizesArgs) **int { return &s.Shared }},
 	{"health", roles.All, false, "", 1, 0, nil},
@@ -223,14 +216,13 @@ var dispatchPoolTable = [...]dispatchPoolRow{
 	{"listener: outbox LISTEN", roles.Set(roles.Worker), false, "", 1, 0, nil},
 }
 
-// leaseCallersFor mirrors store.LeaseCallersFor.
 func leaseCallersFor(mask roles.Set) int {
 	count := 0
 	if mask.Has(roles.API) {
-		count += 2 // keyword fill and its renewal
+		count += 2
 	}
 	if mask.Has(roles.Worker) {
-		count += 37 // 26 local, 6 delivery, 3 Legion intake and 2 CI intake callers
+		count += 37
 	}
 	return count
 }
@@ -268,9 +260,6 @@ func dispatchPoolSizes(mask roles.Set, sizes *DispatchPoolSizesArgs, refuse func
 	return nil
 }
 
-// refuseAboveInt32 refuses value, which field names, above math.MaxInt32: what takes it downstream
-// holds it in 32 bits (a Deployment's replicas and maxSurge, an HPA's maxReplicas, pgxpool's
-// MaxConns), so a larger value could only fail at apply or at the server's boot.
 func refuseAboveInt32(refuse func(string, ...any) error, field string, value int) error {
 	if value <= math.MaxInt32 {
 		return nil
@@ -297,19 +286,12 @@ func dispatchRoleDemand(mask roles.Set, sizes *DispatchPoolSizesArgs) int {
 }
 
 type dispatchRoleConnectionTerm struct {
-	Name              string
-	PodsAtOneTime     uint64
-	ConnectionsPerPod int
-	// MigrateJobConnections is the migrate Job's demand, which counts in the budget of the entry
-	// that runs api, whose pod the Job runs; it is 0 for every other entry and without migrateStep.
-	// The Job runs beside the earlier build's pods before the roll, and can run beside a roll that
-	// an earlier apply left unfinished, so it counts under every update rule.
+	Name                  string
+	PodsAtOneTime         uint64
+	ConnectionsPerPod     int
 	MigrateJobConnections int
 }
 
-// dispatchRolePods counts the replicas at their maximum and takes the update strategy from
-// their minimum and maxSurge. A rolling update can keep the terminating replicas and surge pods
-// alive beside the new replicas. Recreate (also under the writer hold) never overlaps old and new.
 func dispatchRolePods(minimum, maximum, maxSurge int, replaceUnderHold bool) dispatchPodCounts {
 	strategy := heldReplacementStrategy
 	if !replaceUnderHold {
@@ -328,13 +310,9 @@ func (p dispatchPodCounts) total() uint64 {
 	if p.rolling == nil {
 		return replicas
 	}
-	// The legacy app's surge is 1, so even twice the largest int plus it fits in uint64; a roles
-	// entry's replicas and surge are each at most math.MaxInt32 (refuseAboveInt32).
 	return 2*replicas + uint64(p.rolling.maxSurge)
 }
 
-// dispatchRoleConnectionTerms reports the peak pods and per-pod demand of each Deployment, and
-// the migrate Job beside the Deployment of the entry that runs api.
 func dispatchRoleConnectionTerms(s dispatchSettings) iter.Seq[dispatchRoleConnectionTerm] {
 	return func(yield func(dispatchRoleConnectionTerm) bool) {
 		if len(s.roles) == 0 {

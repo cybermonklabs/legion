@@ -48,7 +48,6 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		if boot.ParentPullRequestReadEvery > 0 {
 			reconcile.ReadParentPullRequestsEvery(boot.ParentPullRequestReadEvery)
 		}
-		// Timer that stays.
 		runner.startJob(jobDeliveryReconcile, func() { reconcile.Run(ctx, leases.jobs[jobDeliveryReconcile]) })
 	}
 	// Woken loop with a recurring missed-notification scan; each batch claims its own work.
@@ -169,8 +168,6 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	return waitIntakes
 }
 
-// startsIntakes reports whether startDelivery starts an intake: with NATS, in a process whose
-// roles run the delivery intakes, the Legion state intake or the CI intake.
 func (state *startupState) startsIntakes() bool {
 	runner := &state.runner
 	return state.natsClient != nil && (runner.allows(jobDeliveryIntakes) || runner.allows(jobLegionIntake) || runner.allows(jobCIIntake))

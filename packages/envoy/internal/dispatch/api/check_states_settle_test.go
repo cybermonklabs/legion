@@ -640,32 +640,11 @@ func TestTheSettlerReadsNoCIRecordWithoutAMark(t *testing.T) {
 	}
 }
 
-// TestASettleWhoseMarksASuccessorSettledStoresNothing: A computes k1 at H1 and is held after its
-// compute, as a holder whose lease connection died runs its pass on to its end; then a write
-// changes k1 and B, the successor that took the issue's lease, computes from the newer reads. A
-// settle the fence refuses appends no check.state_changed and raises no serial.
-//
-// In "the successor commits first" and "the late holder commits first" A computes yes from writer
-// 1's pass, writer 2 retracts it, and B computes no from the marks of both writes. Where B commits
-// first, A, released, finds a mark it read deleted: its settle answers failed, the published state
-// of k1 at H1 stays B's no, and no mark is left. With no fence A stores its stale yes over B's no.
-// Where A commits first (one round, so A does not settle writer 2's mark itself), B finds A's mark
-// gone and stores nothing; writer 2's mark, which A never read, is left, and the next settle stores
-// no and leaves no mark.
-//
-// In "a round with no mark, the successor commits first" k1's row at H1 is a state no event carried
-// (event_seq 0), which is why A's round runs though it read no mark, and A computes no for
-// no_result, as no result is recorded. Writer 1 then passes k1, and B settles that mark, publishing
-// yes and every state no event carried. A, released, finds no state left that no event published:
-// its settle answers failed and k1 stays yes. With no fence A, which has no mark for a successor to
-// delete, appends its stale no over B's yes, and no mark is left to correct it.
 func TestASettleWhoseMarksASuccessorSettledStoresNothing(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name              string
-		lateFirst, noMark bool
-		// endState and endReason are k1's published state at H1 at the row's end, once no mark is
-		// left.
+		name                string
+		lateFirst, noMark   bool
 		endState, endReason string
 	}{
 		{"the successor commits first", false, false, "no", "no_result"},
@@ -686,8 +665,6 @@ func TestASettleWhoseMarksASuccessorSettledStoresNothing(t *testing.T) {
 					t.Fatalf("%s: k1 at H1 is %s/%s (held %v), want %s/%s", step, row.state, row.reason, held, state, reason)
 				}
 			}
-			// refused runs a release of the settle the fence refuses, and holds that it published
-			// nothing: no check.state_changed after the other settle's and no higher serial.
 			refused := func(who string, release func()) {
 				t.Helper()
 				after := lastEventID(t, rig.database)
@@ -724,8 +701,6 @@ func TestASettleWhoseMarksASuccessorSettledStoresNothing(t *testing.T) {
 			} else if retracted := retractAsPerson(t, rig.handler, change, "Writer 2 retracts the pass."); retracted.Code != http.StatusCreated {
 				t.Fatalf("writer 2's retraction: status=%d body=%s", retracted.Code, retracted.Body.String())
 			}
-			// The successor's round takes no lease: in production duty.Exclusive took it for the
-			// round once A's lease had lapsed.
 			holdB := newHoldOnce(t)
 			b.hooks.afterCompute = holdB.hook
 			bDone := make(chan error, 1)

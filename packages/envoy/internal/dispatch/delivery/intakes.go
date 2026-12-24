@@ -59,25 +59,19 @@ type IntakeLeases struct {
 	jobs   DurableLeases
 }
 
-// DurableLeaseCallers returns the callers reserved for one durable intake.
 func DurableLeaseCallers(durable string) []string {
 	hold := intakeHoldName(durable)
 	return []string{consumerLease(durable), hold, hold + " renewal"}
 }
 
-// IntakeLeaseCallers returns the callers reserved by both delivery intakes.
 func IntakeLeaseCallers() []string {
 	return append(DurableLeaseCallers(bus.DispatchDeliveryDurable), DurableLeaseCallers(bus.DispatchJobDurable)...)
 }
 
-// DurableDuties returns the database lease and hold of one durable intake, in that order: the
-// consumer lease a take-over of the durable runs under (consumerLease) and the durable's hold
-// (intakeHoldName).
 func DurableDuties(durable string) []string {
 	return []string{consumerLease(durable), intakeHoldName(durable)}
 }
 
-// IntakeDuties returns the database leases and holds of both delivery intakes.
 func IntakeDuties() []string {
 	return append(DurableDuties(bus.DispatchDeliveryDurable), DurableDuties(bus.DispatchJobDurable)...)
 }

@@ -62,11 +62,8 @@ func logRefusal() {
 // one of them goes as the caller wrote it. Under a context with no cut, the pool sends each
 // statement as the caller wrote it.
 type Pool struct {
-	pool  *pgxpool.Pool
-	roles roles.Set
-	// poolSizes is the size of each row of the pool table in this process: what its roles and
-	// pool-size settings give, held to a test process's budget (WithPoolBudget), and zero for a row
-	// its roles do not open. Sizes answers it.
+	pool        *pgxpool.Pool
+	roles       roles.Set
 	poolSizes   effectivePoolSizes
 	baseAppName string
 	// mu guards the separate pools (rooms, roomAppends, health, listen, leases, outbox,
@@ -128,10 +125,6 @@ func NewPool(pool *pgxpool.Pool) *Pool {
 	}
 }
 
-// Sizes is how many connections each pool PoolLimits names may hold in this process: the size its
-// roles open it at (zero for a pool they do not open), held to what a test process's connection
-// budget scaled it to (WithPoolBudget). On a Pool that Outbox or TextTrees wraps it is the
-// parent's, so it states no wrapper's own limit.
 func (p *Pool) Sizes() PoolLimits { return p.poolSizes.limits() }
 
 // textTreeVersions is p's set of ensured display-tree versions, which it makes on first use.
@@ -710,7 +703,6 @@ func (p *Pool) Leases() (*LeaseCallers, error) {
 	return p.leaseCallers, nil
 }
 
-// UseLeaseCallers binds the registry prepared before Open to this pool.
 func (p *Pool) UseLeaseCallers(c *LeaseCallers) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -752,10 +744,8 @@ func (p *Pool) openLeases() (*pgxpool.Pool, error) {
 // see.
 type LeaseCallers struct {
 	roles roles.Set
-	// pool is the handle For returns, which tracks the passes duty.Exclusive runs on it; raw is the
-	// same lease pool as ForAll returns it to the hold and intake callers, untracked.
-	pool LeasePool
-	raw  RawLeasePool
+	pool  LeasePool
+	raw   RawLeasePool
 	// mu guards the reserved names, including reservations from separate goroutines.
 	mu       sync.Mutex
 	reserved []string
@@ -855,7 +845,6 @@ type leasePass struct {
 	detached *pgx.Conn
 }
 
-// Pool opens the underlying lease pool on demand.
 func (p *LeasePool) Pool() (*pgxpool.Pool, error) {
 	if opened := p.opened.Load(); opened != nil {
 		return opened, nil
@@ -875,8 +864,6 @@ func (p *LeasePool) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	return pool.Acquire(ctx)
 }
 
-// Stat returns the lease pool's statistics, or nil if the pool cannot open.
-// Use Pool to read the error in that case.
 func (p *LeasePool) Stat() *pgxpool.Stat {
 	pool, err := p.Pool()
 	if err != nil {
@@ -925,8 +912,6 @@ func (p *LeasePool) detachStoppedPasses() {
 	}
 }
 
-// RawLeasePool is the handle ForAll returns: the lease pool LeasePool opens on demand, for the
-// hold and intake callers, whose statements run on it directly. It tracks nothing.
 type RawLeasePool struct {
 	leases *LeasePool
 }
@@ -935,7 +920,6 @@ func (p *RawLeasePool) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	return p.leases.Acquire(ctx)
 }
 
-// Stat returns the lease pool's statistics, or nil if the pool cannot open (LeasePool.Stat).
 func (p *RawLeasePool) Stat() *pgxpool.Stat {
 	return p.leases.Stat()
 }
@@ -1175,7 +1159,6 @@ func (s PoolLimits) total() int {
 	return total
 }
 
-// limits is the size of each pool PoolLimits names in s, zero for one its roles do not open.
 func (s effectivePoolSizes) limits() PoolLimits {
 	var limits PoolLimits
 	for i, size := range limits.fields() {
@@ -1184,8 +1167,6 @@ func (s effectivePoolSizes) limits() PoolLimits {
 	return limits
 }
 
-// within holds each pool PoolLimits names in s to at most its size in budget, a test process's
-// scaled sizes (ScaledPoolSizes).
 func (s effectivePoolSizes) within(budget PoolLimits) effectivePoolSizes {
 	for i, limit := range budget.fields() {
 		kind := limitKinds[i]
@@ -1537,8 +1518,6 @@ func (p *Pool) separate(field **pgxpool.Pool, kind poolKind, settings map[string
 	return p.openSeparate(field, poolTable[kind], p.poolSizes[kind], settings)
 }
 
-// The dialer limits concurrent connection setup, not the number of listeners
-// holding hijacked connections. Dedicated checks the specific listener's row.
 func (p *Pool) listenerPool() (*pgxpool.Pool, error) {
 	return p.openSeparate(&p.listen, PoolRow{Name: "listener", Roles: roles.All}, listenerPoolSize, nil)
 }

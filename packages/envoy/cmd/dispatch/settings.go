@@ -102,9 +102,6 @@ func orderedSettings(groups []settingGroup) []setting {
 	return rows
 }
 
-// collectPoolSizes reads each pool-size setting the environment sets as a whole number, 0 included,
-// and adds each one that is no such number to problems: PoolSizes.Check refuses a size below its
-// pool's floor, and the lease pool's floor is 0 for roles that declare no lease caller.
 func collectPoolSizes(env settingValues, problems *settingProblems) store.PoolSizes {
 	var sizes store.PoolSizes
 	for _, pool := range sizes.Settings() {

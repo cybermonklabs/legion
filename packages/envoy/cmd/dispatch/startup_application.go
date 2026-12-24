@@ -52,10 +52,7 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	}()
 	var reconciler *cireconcile.Reconciler
 	if runner.allows(jobCIReconcile) || runner.allows(jobCIVerify) {
-		// The CI reconciler's writers share one verify requests watch for the process's life.
 		ciVerifyWatch := newCIVerifyWatch()
-		// The closure reads startup.exitDeadline when main's deferred call runs it, after serve sets
-		// it on the serving path; a boot return reads zero and keeps endCIVerifyWatch's 5 s cap.
 		endWatch = func() { endCIVerifyWatch(ciVerifyWatch.End, startup.exitDeadline) }
 		reconciler, err = ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch)
 		if err != nil {

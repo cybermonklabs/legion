@@ -254,12 +254,8 @@ func ResolveDispatch(args *DispatchArgs) (DispatchSettings, error) {
 	return settings, nil
 }
 
-// DispatchRoleConnectionTerm is one app Deployment's contribution to the peak connection count,
-// with the migrate Job's beside the Deployment of the entry that runs api.
 type DispatchRoleConnectionTerm = dispatchRoleConnectionTerm
 
-// DispatchRoleConnections resolves the same inputs as the component and reports the connection
-// terms and their total.
 func DispatchRoleConnections(args *DispatchArgs) ([]DispatchRoleConnectionTerm, int, error) {
 	s, err := newDispatchSettings(args)
 	if err != nil {
@@ -273,7 +269,6 @@ func DispatchRoleConnections(args *DispatchArgs) ([]DispatchRoleConnectionTerm, 
 	return terms, total, nil
 }
 
-// DispatchPoolSetting exposes a configurable row to the pool rendering tests.
 type DispatchPoolSetting struct {
 	Setting string
 	Set     func(*DispatchPoolSizesArgs, *int)

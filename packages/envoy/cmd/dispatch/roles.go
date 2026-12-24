@@ -96,14 +96,11 @@ const (
 	workerRole = roles.Set(roles.Worker)
 )
 
-// A job's role mask is inclusive: a process with any of those roles can start it.
-// Configuration may leave a job idle, but its lease callers are still reserved.
 var jobs = [...]struct {
 	name    string
 	roles   roles.Set
 	callers []string
-	// duties are the database lease and hold names, not pool reservations.
-	duties []string
+	duties  []string
 }{
 	jobListenerHub:                    {"listener hub", roles.All, nil, nil},
 	jobRoomSync:                       {"room sync", roles.All, nil, nil},
@@ -151,39 +148,28 @@ var jobs = [...]struct {
 	jobWebhookRedelivery:              {"webhook redelivery sweep", workerRole, []string{"webhook redelivery"}, []string{"webhook-redelivery"}},
 	jobCIReconcile:                    {"CI reconcile", workerRole, []string{"CI reconcile"}, []string{cireconcile.Lease}},
 	jobCIVerify:                       {"CI verify", workerRole, []string{"CI verify"}, []string{cireconcile.VerifyLease}},
-	// A count from a snapshot older than another worker's count of the same ask is refused, so it
-	// takes no lease.
-	jobKeptCounts: {"kept backlink counts", workerRole, nil, nil},
-	// Each record is claimed for its read (mergestate.Record.Take), so it takes no lease.
-	jobMergeStateReads:      {"merge-state reads", workerRole, nil, nil},
-	jobMergeWindowReconcile: {"merge window reconcile", workerRole, []string{"merge window reconcile"}, []string{"merge-window-reconcile"}},
-	jobMergeWindow:          {"merge window", workerRole, []string{"merge window"}, []string{"merge-window"}},
-	// The merge bot's landing borrows jobMergeWindow's caller, and jobMergeWindowReconcile's gate
-	// starts both: keep the three rows' roles equal.
-	jobMergeBot:               {"merge bot", workerRole, nil, nil},
-	jobMergeGroupCancel:       {"merge-group cancel", workerRole, nil, nil},
-	jobArchitectureImport:     {"architecture import", workerRole, []string{"architecture import"}, []string{"architecture-import"}},
-	jobDeliveryReconcile:      {"delivery reconcile", workerRole, []string{"delivery reconcile"}, []string{"delivery-reconcile"}},
-	jobDeployFanOut:           {"deploy fan-out", workerRole, nil, nil},
-	jobDeliveryIntakes:        {"delivery intakes", workerRole, delivery.IntakeLeaseCallers(), delivery.IntakeDuties()},
-	jobLegionIntake:           {"Legion state intake", workerRole, legion.LeaseCallers(), legion.Duties()},
-	jobSearchCoverageCounts:   {"search coverage counts", workerRole, nil, nil},
-	jobSuggestionOutcomeSweep: {"suggestion outcome sweep", workerRole, nil, nil},
-	// Each settle takes the lease of its issue, whose name is this prefix and the issue's key.
-	jobCheckStates:      {"check states settler", workerRole, []string{"check states"}, []string{"check-states:"}},
-	jobLegionFacts:      {"Legion facts", workerRole, []string{"Legion facts"}, []string{legionfacts.Lease}},
-	jobMaintenanceSweep: {"maintenance sweep", workerRole, []string{"maintenance sweep"}, []string{"suggestion-outcomes"}},
-	jobDeliveryResume:   {"delivery resume", workerRole, []string{"delivery resume"}, []string{api.DeliveryResumeLease}},
-	jobRegistryPrune:    {"registry prune", workerRole, []string{"process registry prune"}, []string{"server-processes"}},
-	// It holds its advisory key on a session of the shared pool (store.WithClickHouseMigrationKey).
-	jobEventStoreMigrations: {"event store migrations", workerRole, nil, nil},
-	// The four one-shot boot repairs run one after another (startBootRepairs), so they share one
-	// caller, and each takes its own lease on it.
-	jobBootRepairs: {"boot repairs", workerRole, []string{"boot repairs"}, oneShotBootRepairLeases()},
-	jobCIIntake:    {"CI intake", workerRole, delivery.CIIntakeLeaseCallers(), delivery.CIIntakeDuties()},
-	// The private-projects bucket's writer holds a NATS connection of its own and takes no lease:
-	// one process's passes keep the bucket the database's private projects.
-	jobPrivateProjects: {"private projects", workerRole, nil, nil},
+	jobKeptCounts:                     {"kept backlink counts", workerRole, nil, nil},
+	jobMergeStateReads:                {"merge-state reads", workerRole, nil, nil},
+	jobMergeWindowReconcile:           {"merge window reconcile", workerRole, []string{"merge window reconcile"}, []string{"merge-window-reconcile"}},
+	jobMergeWindow:                    {"merge window", workerRole, []string{"merge window"}, []string{"merge-window"}},
+	jobMergeBot:                       {"merge bot", workerRole, nil, nil},
+	jobMergeGroupCancel:               {"merge-group cancel", workerRole, nil, nil},
+	jobArchitectureImport:             {"architecture import", workerRole, []string{"architecture import"}, []string{"architecture-import"}},
+	jobDeliveryReconcile:              {"delivery reconcile", workerRole, []string{"delivery reconcile"}, []string{"delivery-reconcile"}},
+	jobDeployFanOut:                   {"deploy fan-out", workerRole, nil, nil},
+	jobDeliveryIntakes:                {"delivery intakes", workerRole, delivery.IntakeLeaseCallers(), delivery.IntakeDuties()},
+	jobLegionIntake:                   {"Legion state intake", workerRole, legion.LeaseCallers(), legion.Duties()},
+	jobSearchCoverageCounts:           {"search coverage counts", workerRole, nil, nil},
+	jobSuggestionOutcomeSweep:         {"suggestion outcome sweep", workerRole, nil, nil},
+	jobCheckStates:                    {"check states settler", workerRole, []string{"check states"}, []string{"check-states:"}},
+	jobLegionFacts:                    {"Legion facts", workerRole, []string{"Legion facts"}, []string{legionfacts.Lease}},
+	jobMaintenanceSweep:               {"maintenance sweep", workerRole, []string{"maintenance sweep"}, []string{"suggestion-outcomes"}},
+	jobDeliveryResume:                 {"delivery resume", workerRole, []string{"delivery resume"}, []string{api.DeliveryResumeLease}},
+	jobRegistryPrune:                  {"registry prune", workerRole, []string{"process registry prune"}, []string{"server-processes"}},
+	jobEventStoreMigrations:           {"event store migrations", workerRole, nil, nil},
+	jobBootRepairs:                    {"boot repairs", workerRole, []string{"boot repairs"}, oneShotBootRepairLeases()},
+	jobCIIntake:                       {"CI intake", workerRole, delivery.CIIntakeLeaseCallers(), delivery.CIIntakeDuties()},
+	jobPrivateProjects:                {"private projects", workerRole, nil, nil},
 }
 
 func leaseCallersOf(set roles.Set) []string {
@@ -196,9 +182,6 @@ func leaseCallersOf(set roles.Set) []string {
 	return callers
 }
 
-// bootLeases holds the reservations reserveBootLeases takes. A leased loop runs its passes under
-// duty.Exclusive on the tracked handle (store.LeaseCallers.For); the keyword fill and the
-// intakes run their hold statements on the raw pool (store.LeaseCallers.ForAll).
 type bootLeases struct {
 	jobs            [len(jobs)]*store.LeasePool
 	keywordFill     *store.RawLeasePool
@@ -207,8 +190,6 @@ type bootLeases struct {
 	ciIntake        delivery.DurableLeases
 }
 
-// reserveBootLeases does not dial Postgres. A consumer receives no reservation
-// outside its roles; a consumer with concurrent lease users reserves all of them.
 func reserveBootLeases(set roles.Set, callers *store.LeaseCallers) (bootLeases, error) {
 	var leases bootLeases
 	var err error
@@ -226,7 +207,6 @@ func reserveBootLeases(set roles.Set, callers *store.LeaseCallers) (bootLeases, 
 		case jobCIIntake:
 			leases.ciIntake, err = delivery.ReserveCIIntakeLeases(callers)
 		default:
-			// A leased loop is one caller; Complete refuses a row that declares more.
 			leases.jobs[id], err = callers.For(job.callers[0])
 		}
 		if err != nil {
@@ -236,7 +216,6 @@ func reserveBootLeases(set roles.Set, callers *store.LeaseCallers) (bootLeases, 
 	return leases, nil
 }
 
-// jobRunner is used on the boot goroutine. The jobs themselves do not write its log.
 type jobRunner struct {
 	roles   roles.Set
 	started []string
@@ -249,8 +228,6 @@ func (r *jobRunner) allows(id jobID) bool {
 	return r.roles&jobs[id].roles != 0
 }
 
-// recordJob also accounts for helpers that start their own goroutines after
-// synchronous setup (the profiler, the intakes and the comment list warm-up).
 func (r *jobRunner) recordJob(id jobID) bool {
 	if !r.allows(id) {
 		return false
@@ -265,7 +242,6 @@ func (r *jobRunner) startJob(id jobID, fn func()) {
 	}
 }
 
-// startTrackedJob returns nil when the job does not start.
 func (r *jobRunner) startTrackedJob(id jobID, fn func()) <-chan struct{} {
 	if !r.allows(id) {
 		return nil
@@ -285,7 +261,7 @@ func waitForJob(done <-chan struct{}) {
 }
 
 func logProcessRoles(ctx context.Context, boot bootConfig, callers int, process string) {
-	var attrs [12]slog.Attr // roles, up to eight configurable pool sizes, and three totals/identifiers
+	var attrs [12]slog.Attr
 	fields := append(attrs[:0], slog.String("roles", boot.Roles.String()))
 	defaults := store.DefaultPoolSizes(boot.Roles)
 	pools := defaults.Settings()

@@ -57,8 +57,6 @@ func NewHeldDurable(natsClient *bus.Client, leases DurableLeases, config func() 
 	return held
 }
 
-// HoldIdentity returns the hold name and this intake's immutable holder ID, not whether it holds
-// the name now. A writer can compare them with the hold row in its transaction.
 func (h *HeldDurable) HoldIdentity() (string, uuid.UUID) {
 	return intakeHoldName(h.name), h.holder
 }
