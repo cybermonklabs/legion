@@ -437,6 +437,7 @@ func tokenStepDocumentWithHooks(t *testing.T) (*store.Store, *Service, string, s
 	deps.Settle, deps.TestHooks = time.Hour, true
 	service := New(deps)
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := docstest.Shutdown(t, context.Background(), service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
