@@ -441,6 +441,26 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 	if len(refine) > 0 {
 		started := time.Now()
 		b.prepareTestFixpoints()
+		nodes := make([]*funcNode, len(refine))
+		for i, at := range refine {
+			nodes[i] = reads[at].node
+		}
+		var before uint64
+		b.layer(nodes, func(n int, build func(i int)) {
+			if n == 0 {
+				return
+			}
+			before = liveHeap()
+			parallel(n, r.activity("layering", unit, n), func() struct{} { return struct{}{} }, func(_, i int, _ struct{}) { build(i) })
+		})
+		if len(b.layers) > 0 {
+			bodies := 0
+			for _, l := range b.layers {
+				bodies += len(l.state.order)
+			}
+			r.progress("binary %s: %s holding %s, for %d of its %s; live heap %s, %s before them", name, count(len(b.layers), "layer", "layers"),
+				count(bodies, "body", "bodies"), len(b.testLayer), count(len(refine), "per-test fixpoint", "per-test fixpoints"), bytesOf(liveHeap()), bytesOf(before))
+		}
 		activity := r.activity("refinement", unit, len(refine))
 		parallel(len(refine), activity, func() struct{} { return struct{}{} }, func(worker, i int, _ struct{}) {
 			t := &reads[refine[i]]
@@ -484,6 +504,16 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 	}
 	return entries
 }
+
+// liveHeap is the heap the program's objects hold right after a collection.
+func liveHeap() uint64 {
+	runtime.GC()
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	return m.HeapAlloc
+}
+
+func bytesOf(n uint64) string { return fmt.Sprintf("%.1f GiB", float64(n)/(1<<30)) }
 
 // parallel runs work on each of 0 to n-1 in up to GOMAXPROCS workers, each with its own scratch,
 // advances activity as each ends, and ends it; the first runner defect a worker meets stops no

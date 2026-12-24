@@ -42,32 +42,49 @@ type binary struct {
 	startsState *startClosure
 	eligibleMu  sync.Mutex
 	eligible    map[*funcNode]bool
-	seedReads   map[*funcNode]seedRead
+	seedReads   map[*funcNode]baseRead
+	layers      []*layer
+	testLayer   map[*funcNode]*layer
 	reused      atomic.Int64
 	reread      atomic.Int64
 }
 
-// seedRead is a body's read in the seed state with the nodes and call sites it consulted. A test's
-// state adds objects to nodes and callees to sites over the seed's, so the read stands for a test
-// whose own layer holds none of them.
-type seedRead struct {
+// baseRead is a body's read on a base state, the seed or a layer, with the nodes and call sites it
+// consulted. A state above the base adds objects to nodes and callees to sites over the base's, so
+// the read stands for a state whose layers above the base hold none of them.
+type baseRead struct {
 	read  *bodyRead
+	base  *state
 	nodes []*node
 	sites []*callSite
 }
 
-func (sr seedRead) stands(s *state) bool {
-	for _, n := range sr.nodes {
-		if len(s.held[n]) > 0 {
-			return false
+func (br baseRead) stands(s *state) bool {
+	for l := s; l != nil && l != br.base; l = l.parent {
+		for _, n := range br.nodes {
+			if len(l.held[n]) > 0 {
+				return false
+			}
 		}
-	}
-	for _, site := range sr.sites {
-		if len(s.callees[site]) > 0 || s.calleeless[site] {
-			return false
+		for _, site := range br.sites {
+			if len(l.callees[site]) > 0 || l.calleeless[site] {
+				return false
+			}
 		}
 	}
 	return true
+}
+
+// A layer is the state of a repository function that two or more of the binary's tests call in
+// their own bodies: on the seed, the function entered with its parameters empty and its flows
+// solved, with no round that empties a call or files a candidate. A test that calls the function
+// reaches it in its own fixpoint, whose flows are monotone, so that fixpoint's first solution holds
+// all of the layer's, and the test's own state on the layer settles to the same fixpoint as on the
+// seed.
+type layer struct {
+	name  string
+	state *state
+	reads map[*funcNode]baseRead
 }
 
 type bubbleSig struct {
@@ -202,18 +219,27 @@ func (b *binary) walk(test *funcNode, marks []bool) (reached, []*funcNode) {
 }
 
 func (b *binary) testFixpoint(test *funcNode) reached {
-	s := newState(b, b.seed())
+	base, memos := b.seed(), []map[*funcNode]baseRead{b.seedReads}
+	if l := b.testLayer[test]; l != nil {
+		base, memos = l.state, []map[*funcNode]baseRead{l.reads, b.seedReads}
+	}
+	s := newState(b, base)
 	s.candidates = true
 	s.activate(test)
 	s.settle()
 	read := newReader(s)
 	read.bin = b
-	read.seedReads = b.seedReads
+	read.memos = memos
 	found := read.reachOf(test, s.reachable())
 	reused := 0
 	for fn, body := range read.bodies {
-		if sr, ok := b.seedReads[fn]; ok && sr.read == body {
-			reused++
+		for _, m := range memos {
+			if br, ok := m[fn]; ok {
+				if br.read == body {
+					reused++
+				}
+				break
+			}
 		}
 	}
 	b.reused.Add(int64(reused))
@@ -224,13 +250,99 @@ func (b *binary) testFixpoint(test *funcNode) reached {
 func (b *binary) prepareTestFixpoints() {
 	seed := b.seed()
 	b.sharedPlaces(nil)
-	b.seedReads = map[*funcNode]seedRead{}
-	for _, fn := range seed.reachable() {
+	b.seedReads = b.readsOn(seed, seed.reachable())
+}
+
+func (b *binary) readsOn(base *state, bodies []*funcNode) map[*funcNode]baseRead {
+	reads := make(map[*funcNode]baseRead, len(bodies))
+	for _, fn := range bodies {
 		track := &consulted{nodes: map[*node]bool{}, sites: map[*callSite]bool{}}
-		view := &state{p: seed.p, bin: b, parent: seed, track: track}
+		view := &state{p: base.p, bin: b, parent: base, track: track}
 		read := newReader(view).body(fn)
-		b.seedReads[fn] = seedRead{read: read, nodes: slices.Collect(maps.Keys(track.nodes)), sites: slices.Collect(maps.Keys(track.sites))}
+		reads[fn] = baseRead{read: read, base: base, nodes: slices.Collect(maps.Keys(track.nodes)), sites: slices.Collect(maps.Keys(track.sites))}
 	}
+	return reads
+}
+
+// layer gives each of tests the layer of one function it calls in its own body that another of
+// tests calls too: of those, the one whose layer holds the most bodies, ties broken by its name.
+// each runs its function on 0 to n-1, at once where it may; the layers are built through it.
+func (b *binary) layer(tests []*funcNode, each func(n int, build func(i int))) {
+	seed := b.seed()
+	callers := map[*funcNode]int{}
+	calls := make([][]*funcNode, len(tests))
+	for i, test := range tests {
+		calls[i] = b.calledIn(test, seed)
+		for _, h := range calls[i] {
+			callers[h]++
+		}
+	}
+	var helpers []*funcNode
+	for h, n := range callers {
+		if n > 1 {
+			helpers = append(helpers, h)
+		}
+	}
+	slices.SortFunc(helpers, func(x, y *funcNode) int { return strings.Compare(holderName(x), holderName(y)) })
+	built := make([]*layer, len(helpers))
+	each(len(helpers), func(i int) { built[i] = b.layerOf(helpers[i]) })
+	byHelper := make(map[*funcNode]*layer, len(helpers))
+	for i, h := range helpers {
+		byHelper[h] = built[i]
+	}
+	b.layers, b.testLayer = built, map[*funcNode]*layer{}
+	for i, test := range tests {
+		var best *layer
+		for _, h := range calls[i] {
+			l := byHelper[h]
+			if l == nil {
+				continue
+			}
+			if best == nil || len(l.state.order) > len(best.state.order) || len(l.state.order) == len(best.state.order) && l.name < best.name {
+				best = l
+			}
+		}
+		if best != nil {
+			b.testLayer[test] = best
+		}
+	}
+}
+
+// calledIn is each repository function of the binary that the body of test calls by name, outside
+// a nested function literal, and that the seed does not reach.
+func (b *binary) calledIn(test *funcNode, seed *state) []*funcNode {
+	var out []*funcNode
+	for _, site := range b.p.template(test).calls {
+		if site.dynamic || site.iface != nil {
+			continue
+		}
+		for _, src := range site.callee {
+			if src.obj == nil || src.obj.kind != objFunc {
+				continue
+			}
+			if h := b.p.decls[src.obj.fn]; h != nil && h != test && b.linked[h.pkg] && !seed.reached(h) && !slices.Contains(out, h) {
+				out = append(out, h)
+			}
+		}
+	}
+	return out
+}
+
+func (b *binary) layerOf(h *funcNode) *layer {
+	seed := b.seed()
+	s := newState(b, seed)
+	s.candidates = true
+	s.activate(h)
+	s.solve()
+	reads := b.readsOn(s, s.order)
+	var stale []*funcNode
+	for _, fn := range seed.reachable() {
+		if !b.seedReads[fn].stands(s) {
+			stale = append(stale, fn)
+		}
+	}
+	maps.Copy(reads, b.readsOn(s, stale))
+	return &layer{name: holderName(h), state: s, reads: reads}
 }
 
 func (b *binary) seedHiddenBubble(site *callSite) string {

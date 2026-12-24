@@ -281,13 +281,13 @@ type reader struct {
 	binary bool
 	bin    *binary
 	sigs   []bubbleSig
-	// seedReads are the seed's reads of the bodies it reaches, which a test's reader takes where
-	// they stand in its state.
-	seedReads map[*funcNode]seedRead
-	mu        sync.RWMutex
-	bodies    map[*funcNode]*bodyRead
-	bubbles   map[*callSite]*bubbleRead
-	helpers   map[*funcNode]helper
+	// memos are the reads made on the states under a test's own, its layer's first and then the
+	// seed's: the first that holds a body's read decides whether the test takes it.
+	memos   []map[*funcNode]baseRead
+	mu      sync.RWMutex
+	bodies  map[*funcNode]*bodyRead
+	bubbles map[*callSite]*bubbleRead
+	helpers map[*funcNode]helper
 }
 
 // cached reads key in cache under r.mu, else makes the value outside the lock and keeps the first
@@ -315,8 +315,13 @@ func newReader(s *state) *reader {
 
 func (r *reader) body(fn *funcNode) *bodyRead {
 	return cached(r, r.bodies, fn, func() *bodyRead {
-		if sr, ok := r.seedReads[fn]; ok && sr.stands(r.s) {
-			return sr.read
+		for _, m := range r.memos {
+			if br, ok := m[fn]; ok {
+				if br.stands(r.s) {
+					return br.read
+				}
+				break
+			}
 		}
 		read := &bodyRead{}
 		t := r.s.p.template(fn)
