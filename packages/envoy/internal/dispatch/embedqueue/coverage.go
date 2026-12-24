@@ -330,6 +330,7 @@ const readmitForeignDead = `
 // never reaches: such a row died from a model service refusing its text (Azure AI Foundry answers
 // HTTP 500 to an empty input) before the queue settled these, and it needs no vector. SKIP LOCKED
 // leaves a row a write is changing to the next pass; a row the write gives text to embed matches
+// no longer, its trigger having made it alive and pending.
 var settleDeadNothingToEmbed = `
 	with picked as (
 		select kind, id from embeddings

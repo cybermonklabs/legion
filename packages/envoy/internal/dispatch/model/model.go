@@ -51,12 +51,22 @@ const (
 )
 
 // ScopeLegionStatus is the OAuth scope of a Legion daemon's own broker token. It proves that token
+// for the records a daemon writes of an issue, its step records, its plans, its role holders and
+// the step_session of its own project's handoffs (api's
 // isIssueDaemon): a broker token that proves a daemon's session writes them only while it holds
 // this scope. The secrets broker grants it to the daemon's token alone, and Dispatch reads it from
 // the broker's answer (brokerTokenActor).
 //
 // It is not in Scopes, and it must stay out. The browser's credential and the words a personal
 // token's scopes may hold both read Scopes, and neither may hold this scope: it is the daemon's
+// broker token's alone. A person-scoped broker token holds ScopePerson alone
+// (brokerPersonScopes), except a confirmed box sign-in and the approve-only token, which hold
+// ScopePerson and ScopeApprove (brokerSignInApproveScopes and brokerApproveOnlyScopes). A Dispatch
+// sign-in's token holds the ones of ScopePerson, ScopeP0, ScopeSettings and ScopeIssueCreate
+// its person approved, never this scope either. DISPATCH_SCOPES in @legion/contracts and the
+// check on agent_tokens.scopes do not name it either, so no personal token can hold it. The word
+// is the broker's own (oauthwire), so the scope the broker grants and the one Dispatch reads are
+// one string.
 const ScopeLegionStatus = oauthwire.ScopeLegionStatus
 
 // Scopes is every OAuth scope a person's own credential can hold (ScopeLegionStatus is not one),
@@ -2663,6 +2673,8 @@ type Ask struct {
 	// event payloads.
 	WaitingOnPerson string `json:"waiting_on_person,omitempty"`
 	// Rewrite is the ask's rewrite where one runs, was written or failed (TextRewrite). Set on
+	// ask reads only (api.loadAskReadDetails, api.loadAskEditsAndRewrite), never on the ask.* event
+	// payloads.
 	Rewrite *TextRewrite `json:"rewrite,omitempty"`
 }
 
@@ -3036,6 +3048,8 @@ type AskEditEventPayload struct {
 	Quiet bool `json:"quiet,omitempty"`
 	// Rewrite is set on the ask.edited of a rewrite: whose rewrite it
 	// is, who asked for it and why, and whether it read the asking session's answer. Previous
+	// holds the original wording. Its actor and EditedBy are Dispatch itself.
+	// The key `rewrite` shadows the read-only Ask.Rewrite, which no payload carries.
 	Rewrite *AskRewriteEdit `json:"rewrite,omitempty"`
 	// ScopeArtifactID is the ask's scope at the write, as AskEventPayload.ScopeArtifactID.
 	ScopeArtifactID string `json:"scope_artifact_id,omitempty"`
@@ -3050,6 +3064,7 @@ const RewriteByPerson = "person"
 // QuestionMessage the message that keeps that question and its answer, on the asking session's
 // own conversation, absent where no side question was sent. Original is set on a refine alone, the
 // edit that writes a rewrite that read the answer over the run's first rewrite: the wording before
+// that first rewrite, the agent's own, since the refine's previous wording is the first rewrite.
 type AskRewriteEdit struct {
 	By              string       `json:"by"`
 	AskedBy         Actor        `json:"asked_by"`
@@ -3077,6 +3092,8 @@ var RewriteStates = []string{RewriteRewriting, RewriteRewritten, RewriteFailed}
 // RewriteFailed), whose rewrite it is (By: RewriteByPerson), when it started, was written or
 // failed, the wording before it (Original, in the kind's fields), and why a failed one failed. A
 // rewritten ask's comes from its ask.edited, and a run that goes on or failed from its
+// ask_rewrites row. Set on reads only, never on an event payload; absent where no rewrite touched
+// the text.
 type TextRewrite struct {
 	State    string      `json:"state"`
 	By       string      `json:"by"`
@@ -3869,6 +3886,10 @@ const MentionCopyHolderSQL = `select k.id, k.publish_error
 // for each role topic one of them owes, that topic and the earliest such event, with its id and
 // publish_error, the comment's comment.created event's id being $1. Its rows are the earlier
 // events MentionCopyHolderSQL cannot judge: each holds a copy bound for the role's holder, and
+// only the caller can read who that is now (copyrule.Holder's holds, which the API's send and the
+// outbox's fallback pass each give it). It reads the same owner's unpublished events as
+// MentionCopyHolderSQL, through events_outbox_owner, and answers no row - the usual case - when
+// none of them owes a role route.
 const MentionCopyRolesSQL = `select distinct on (owed.owed_key) owed.owed_key, k.id, k.publish_error
 		from events c
 		join events k on coalesce(k.issue_key, k.artifact_id::text, k.project_key) = coalesce(c.issue_key, c.artifact_id::text, c.project_key)
