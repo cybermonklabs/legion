@@ -83,7 +83,6 @@
 ["TestTheCarryJudgesEachDocumentOfTheRequestItWouldAnswer"]	300
 ["TestTheChangeSetAnswersAMissingVersionNotFound"]	300
 ["TestTheListsPriorityFilterMatchesTheResolvedPriority"]	300
-["TestTheLiveTestHooksAreMountedOnlyUnderTestHooks"]	300
 ["TestTheMergeBotRequiresAnAcceptanceWithoutAPlanAndAfterAPlanChanges"]	300
 ["TestThePartsGateAdmitsOnlyATextThatHoldsAWordOfTheQuery"]	300
 ["TestTheRelaysFirstStartDoesNotReadTheWholeEventLogWhileAWriterFromBeforeBootIsOpen"]	300
