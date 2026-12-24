@@ -40,9 +40,6 @@ func TestedHeadOf(t Task, r Report) string {
 	if r.Commit != "" {
 		return r.Commit
 	}
-	if t.PullState == PullRequestOpen {
-		return t.PullHead
-	}
 	return ""
 }
 
