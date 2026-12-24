@@ -66,7 +66,7 @@ Those absolute fields remain readable, and NATS still uses them for its user's p
 The shared verifier retains up to 44,000 answers through an expiry index.
 Dispatch and the listener export distinct-live-token peak gauges independently of retained cache occupancy.
 Keep capacity at least twice the measured peak.
-The metrics are described in `cmd/dispatch/README.md` and the docs site's Dispatch/Envoy page.
+The metrics are described under [Metrics](../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#metrics) in Running Dispatch and on the docs site's Dispatch/Envoy page.
 
 `POST /v1/oauth/introspect/batch` reads up to 50,000 access tokens for the same listed callers as scalar introspection.
 Each position enforces `BROKER_EXCHANGE_INTROSPECTORS` for the authenticated caller, as scalar introspection does.
