@@ -67,7 +67,8 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	controllerShim := r.controllerUp()
 
 	dShim := r.dialShim(pauseRigBootToken(D))
-	dPrompt := r.startTurn(dShim, "Resume the existing phase work.")
+	guidance := stepGuidanceAfterMarker(t, claim.RoleImplementer, phase.Implementing, 6)
+	dPrompt := r.startTurn(dShim, "Resume the existing phase work."+guidance)
 	r.awaitState(D, supervise.StateWorking, "D's turn has started")
 	r.parkRelaunch(E)
 	if started := r.linesOf(turnStartedLine(), A); len(started) != 0 {
