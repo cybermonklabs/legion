@@ -20,6 +20,7 @@ RELATIVE = {"LEGION_TEST_POSTGRES16", "LEGION_TEST_POSTGRES18", "LEGION_TEST_PGB
 NON_EXECUTABLE = {"LEGION_TEST_DISPATCH_JS", "DISPATCH_MIGRATION_BASE_STATE"}
 STANDALONE_NAMES = {"GH_PILOT_TEST_RUNFILES": "GH_PILOT_TEST_BIN", "QUALITY_TEST_BINARY_RUNFILE": "QUALITY_TEST_BINARY"}
 RUNFILE = re.compile(r"\$\(rlocationpath ([^\s)]+)\)")
+BUILD_TIMEOUT = 1800
 
 
 def step_packages(steps):
@@ -47,6 +48,8 @@ def step_packages(steps):
 
 
 def runfile_label(label, package):
+    if label.startswith(("@//", "@@//")):
+        label = label[label.index("//"):]
     if not label.startswith(("//", "@")):
         return f"{package}:{label.removeprefix(':')}"
     repository, separator, path = label.partition("//")
@@ -93,11 +96,22 @@ def fixture_labels(graph, packages, notices):
     return catalogs, relevant
 
 
-def build_outputs(bazel, config, targets, env):
+def run_build(command, phase, env, notices):
+    try:
+        status = subprocess.run(command, stdout=sys.stderr, check=False, env=env, timeout=BUILD_TIMEOUT).returncode
+    except subprocess.TimeoutExpired:
+        notices.append(f"Bazel's {phase} build of the fixtures did not finish in {BUILD_TIMEOUT} s and was stopped.")
+        return
+    if status:
+        notices.append(f"Bazel's {phase} build of the fixtures exited {status}; "
+                       "a fixture it did not build may be missing or left from an earlier build.")
+
+
+def build_outputs(bazel, config, targets, env, notices):
 
     build = [*bazel, "build", *config, "--spawn_strategy=local", "--keep_going"]
-    subprocess.run([*build, "--output_groups=compilation_outputs", *targets], stdout=sys.stderr, check=False, env=env)
-    subprocess.run([*build, "--jobs=1", *targets], stdout=sys.stderr, check=False, env=env)
+    run_build([*build, "--output_groups=compilation_outputs", *targets], "parallel", env, notices)
+    run_build([*build, "--jobs=1", *targets], "one-at-a-time", env, notices)
     wanted = "set(" + " ".join(map(json.dumps, targets)) + ")"
 
     expr = '"\\t".join([str(target.label)] + [file.path for file in target.files.to_list()])'
@@ -212,7 +226,7 @@ def prepare(directory, config, daemon_helper):
         if targets:
             env = migration_build_env(config.get("ref"), notices, directory / "change-base") if any(
                 "DISPATCH_MIGRATION_BASE_STATE" in step for step in bindings) else None
-            paths, root = build_outputs(bazel, ["--config=race"] if config.get("race") else [], targets, env)
+            paths, root = build_outputs(bazel, ["--config=race"] if config.get("race") else [], targets, env, notices)
     except QueryFailed as error:
         print(error.stderr, file=sys.stderr, end="")
         relevant = packages
