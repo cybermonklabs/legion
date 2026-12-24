@@ -31,9 +31,8 @@ The ways back run newest first, whatever the version: in the reverse of the orde
 
 Before you roll back to a release without failed architect rechecks, stop the project's daemon and run
 [`architect_recheck_way_back.sql`](../../packages/daemon/internal/store/architect_recheck_way_back.sql) with `<PROJECT>` set to that project's key.
-It deletes queued rechecks and undelivered `architect-stalled` and `core-obligation-config` architect notices that the earlier daemon cannot decode.
+It deletes queued rechecks and undelivered `core-obligation-config` notices that the earlier daemon cannot decode.
 It leaves other projects, ordinary starts, other architect notices and controller notices unchanged.
-It keeps report marks, so rolling forward does not issue the same missing-gate notice again for that entry, even if the rollback deleted it before delivery.
 
 **The command that prints them.**
 Run it from the root of a checkout of the release the rollback leaves, with `<tag>` the release it goes to, such as `legion-v26.95.0`, and the database as [Reaching the daemon's database by hand](reaching-the-daemons-database-by-hand.md#reaching-the-daemons-database-by-hand) gives it:

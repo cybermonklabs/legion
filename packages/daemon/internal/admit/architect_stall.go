@@ -26,12 +26,22 @@ type architectStall struct {
 	token        claim.Token
 	entry        record.PhaseEntry
 	run          record.RoleRun
-	admittedAt   time.Time
-	slotIndex    int
 	pause        stallFloor
 	recheck      bool
 	startQueued  bool
 	startPending bool
+}
+
+func (s architectStall) mark() record.ArchitectStall {
+	return record.ArchitectStall{Issue: s.root.Key, Tree: s.root.Tree, Generation: s.root.TreeRun(), Arm: s.arm, At: s.at}
+}
+
+func stallMarks(stalls []architectStall) []record.ArchitectStall {
+	marks := make([]record.ArchitectStall, len(stalls))
+	for i, stall := range stalls {
+		marks[i] = stall.mark()
+	}
+	return marks
 }
 
 func (a *Admission) architectStalls(ctx context.Context, tx pgx.Tx, read slotReading, facts record.LineFacts,
@@ -41,6 +51,7 @@ func (a *Admission) architectStalls(ctx context.Context, tx pgx.Tx, read slotRea
 	if err != nil {
 		return nil, err
 	}
+	requiresApproval := len(a.engine.GatedSteps()) > 0
 	var stalls []architectStall
 	for _, held := range read.holders {
 		if held.role != claim.RoleArchitect {
@@ -60,15 +71,13 @@ func (a *Admission) architectStalls(ctx context.Context, tx pgx.Tx, read slotRea
 		}{
 			{record.ArchitectTookNothing, took},
 			{record.ArchitectClaimUnreachable, unreachable},
-			{record.ArchitectSlowBeforeGate, architectSlowBeforeGate(root, facts.Gates[root.Tree], held.admittedAt, row, run, floor,
-				letOuts[root.Key], now)},
+			{record.ArchitectSlowBeforeGate, architectSlowBeforeGate(root, facts.Gates[root.Tree], requiresApproval, held.admittedAt, row, run, floor, letOuts[root.Key], now)},
 		} {
 			if arm.why != "" {
 				stalls = append(stalls, architectStall{
 					root: root, arm: arm.arm, why: arm.why, at: now, token: held.token, entry: row, run: run,
-					admittedAt: held.admittedAt, slotIndex: held.slotIndex, pause: floor, startQueued: sent[root.Key],
-					startPending: sent[root.Key] || relaunch != workflow.RelaunchNone,
-					recheck:      arm.arm == record.ArchitectClaimUnreachable && relaunch == workflow.RelaunchNone && canRecheckArchitect(root, run, facts),
+					pause: floor, startQueued: sent[root.Key], startPending: sent[root.Key] || relaunch != workflow.RelaunchNone,
+					recheck: arm.arm == record.ArchitectClaimUnreachable && relaunch == workflow.RelaunchNone && canRecheckArchitect(root, run, facts),
 				})
 			}
 		}
@@ -110,12 +119,11 @@ func (a *Admission) readPauseLetOuts(ctx context.Context, tx pgx.Tx, floor stall
 	return letOuts, nil
 }
 
-func (f stallFloor) count(since time.Time) (from time.Time, said string) {
-	if !f.at.After(since) {
-		return since, ""
+func (f stallFloor) count(since time.Time) time.Time {
+	if f.at.After(since) {
+		return f.at
 	}
-	return f.at, fmt.Sprintf(" That time is counted from the end of pause %d at %s, which held the project.",
-		f.pause, f.at.UTC().Format(time.RFC3339))
+	return since
 }
 
 func (a *Admission) ArchitectStallArms(ctx context.Context, tx pgx.Tx) (map[string][]record.ArchitectStallArm, error) {
@@ -170,8 +178,6 @@ const architectStallReportSource = "architect-stall-action"
 
 func (s *architectStall) reportKey() string {
 	switch s.arm {
-	case record.ArchitectSlowBeforeGate:
-		return fmt.Sprintf("%s:%s:%d:%d", s.token, s.arm, s.entry.Entry, s.admittedAt.UnixNano())
 	case record.ArchitectTookNothing:
 		return fmt.Sprintf("%s:%s:%d:%d", s.token, s.arm, s.run.Claim.Launch, s.entry.Entry)
 	default:
@@ -185,11 +191,48 @@ func (s *architectStall) reportKey() string {
 func stallReportKeys(stalls []architectStall) []string {
 	keys := make([]string, len(stalls))
 	for i := range stalls {
-		if !stalls[i].recheck {
+		if !stalls[i].recheck && stalls[i].arm != record.ArchitectSlowBeforeGate {
 			keys[i] = stalls[i].reportKey()
 		}
 	}
 	return keys
+}
+
+func overdueDesigns(stalls []architectStall) []architectStall {
+	var overdue []architectStall
+	for _, stall := range stalls {
+		if stall.arm == record.ArchitectSlowBeforeGate {
+			overdue = append(overdue, stall)
+		}
+	}
+	return overdue
+}
+
+func (a *Admission) remindOverdueDesigns(ctx context.Context, tx pgx.Tx, stalls []architectStall) error {
+	if len(stalls) == 0 {
+		return nil
+	}
+	told, err := a.store.TellArchitectsStalled(ctx, tx, stallMarks(stalls))
+	if err != nil {
+		return err
+	}
+	for i, stall := range stalls {
+		if !told[i] {
+			continue
+		}
+		reason := stall.why
+		generation := stall.root.TreeRun()
+		payload := record.Notice{Kind: record.DesignGateOverdueNotice, Role: claim.RoleArchitect,
+			TreeGeneration: generation, Reason: reason}
+		if err := a.enqueue(ctx, tx, stall.root.Key, payload, stall.at); err != nil {
+			return err
+		}
+		pg.OnCommit(ctx, func() {
+			a.log.Warn("admission: queued an overdue design gate reminder",
+				"issue", stall.root.Key, "phase", stall.root.Phase, "generation", generation, "reason", reason)
+		})
+	}
+	return nil
 }
 
 func canRecheckArchitect(root record.Issue, run record.RoleRun, facts record.LineFacts) bool {
@@ -222,7 +265,7 @@ func (a *Admission) recoverStalledArchitects(ctx context.Context, tx pgx.Tx, sta
 			}
 			continue
 		}
-		if reported[keys[i]] {
+		if keys[i] == "" || reported[keys[i]] {
 			continue
 		}
 		fresh, err := a.store.MarkProcessed(ctx, tx, architectStallReportSource, keys[i])
@@ -236,17 +279,10 @@ func (a *Admission) recoverStalledArchitects(ctx context.Context, tx pgx.Tx, sta
 			return err
 		}
 	}
-	return nil
+	return a.remindOverdueDesigns(ctx, tx, overdueDesigns(stalls))
 }
 
 func (a *Admission) actOnArchitectStall(ctx context.Context, tx pgx.Tx, stall *architectStall) error {
-	if stall.arm == record.ArchitectSlowBeforeGate {
-		reason := fmt.Sprintf("The root entered slot %d at %s. It has no registered design gate. "+
-			"Check the gate through the existing phase entry. %s %s", stall.slotIndex, stallTime(stall.admittedAt), stall.why, stall.evidence())
-		return a.enqueue(ctx, tx, stall.root.Key, record.Notice{
-			Kind: record.ArchitectStalledNotice, Role: claim.RoleArchitect, Phase: stall.root.Phase, Reason: reason,
-		}, stall.at)
-	}
 	kind := "architect-took-nothing"
 	var evidence string
 	var launch uint64
@@ -357,11 +393,7 @@ func (a *Admission) architectTookNothing(ctx context.Context, tx pgx.Tx, root re
 	}
 	queued := firstQueued(*held)
 	since, counted := tookNothingSince(*held, queued)
-	if !counted {
-		return "", nil
-	}
-	from, floored := floor.count(since)
-	if now.Sub(from) <= workflow.StrandedReleaseWake {
+	if !counted || now.Sub(floor.count(since)) <= workflow.StrandedReleaseWake {
 		return "", nil
 	}
 	served, err := a.architectServed(ctx, tx, root, row, run)
@@ -377,8 +409,8 @@ func (a *Admission) architectTookNothing(ctx context.Context, tx pgx.Tx, root re
 		unconfirmed = fmt.Sprintf("No turn of that claim has confirmed it since %s, when the claim's agent was last ready to take it.",
 			since.UTC().Format(time.RFC3339))
 	}
-	return fmt.Sprintf("the task of phase entry %d was first queued to the architect's claim of %s at %s. %s%s The root stands at %s. The daemon writes no second start while that task stands.",
-		task.Entry, root.Key, queued.UTC().Format(time.RFC3339), unconfirmed, floored, root.Phase), nil
+	return fmt.Sprintf("the task of phase entry %d was first queued to the architect's claim of %s at %s. %s The root stands at %s. The daemon writes no second start while that task stands.",
+		task.Entry, root.Key, queued.UTC().Format(time.RFC3339), unconfirmed, root.Phase), nil
 }
 
 func tookNothingSince(held record.RoleClaim, queued time.Time) (time.Time, bool) {
@@ -434,19 +466,19 @@ func architectClaimUnreachable(root record.Issue, row record.PhaseEntry, run rec
 	if row.Entry == 0 || row.RaisedAt.IsZero() {
 		return "", relaunch
 	}
-	from, floored := floor.count(row.RaisedAt)
-	if now.Sub(from) <= workflow.StrandedReleaseWake {
+	if now.Sub(floor.count(row.RaisedAt)) <= workflow.StrandedReleaseWake {
 		return "", relaunch
 	}
 	queue := "no start of one queued in the last " + workflow.StrandedReleaseWake.String() + " waits to create it"
 	if sent {
 		queue = "the daemon wrote the start of its architect again in the same transaction as this report"
 	}
-	return fmt.Sprintf("%s holds no architect claim at all, and %s. The work of phase entry %d has stood since %s.%s%s",
-		root.Key, queue, row.Entry, row.RaisedAt.UTC().Format(time.RFC3339), floored, waits), relaunch
+	return fmt.Sprintf("%s holds no architect claim at all, and %s. The work of phase entry %d has stood since %s.%s",
+		root.Key, queue, row.Entry, row.RaisedAt.UTC().Format(time.RFC3339), waits), relaunch
 }
 
-func architectSlowBeforeGate(root record.Issue, gate record.TreeGate, admittedAt time.Time, row record.PhaseEntry, run record.RoleRun,
+// A root can resume into admitted without a new admission row; the new entry restarts the deadline.
+func architectSlowBeforeGate(root record.Issue, gate record.TreeGate, requiresApproval bool, admittedAt time.Time, row record.PhaseEntry, run record.RoleRun,
 	floor stallFloor, letOut, now time.Time,
 ) string {
 	if root.Phase != phase.Admitted || len(gate.Rows) > 0 {
@@ -459,19 +491,23 @@ func architectSlowBeforeGate(root record.Issue, gate record.TreeGate, admittedAt
 	if since.IsZero() {
 		return ""
 	}
-	from, counted := floor.count(since)
+	from := floor.count(since)
 	if letOut.After(from) {
-		from, counted = letOut, fmt.Sprintf(" That time is counted from %s, when the daemon let out its architect's launch, which pause %d held.",
-			letOut.UTC().Format(time.RFC3339), floor.pause)
+		from = letOut
 	}
 	if held := run.Claim; held != nil && row.Entry != 0 && held.Handshake.Entry == row.Entry &&
 		held.Handshake.Generation == root.TreeRun() && held.Handshake.ConfirmedAt.After(from) {
-		from, counted = held.Handshake.ConfirmedAt, fmt.Sprintf(" That time is counted from %s, when a turn of its architect first confirmed a task of phase entry %d.",
-			held.Handshake.ConfirmedAt.UTC().Format(time.RFC3339), row.Entry)
+		from = held.Handshake.ConfirmedAt
 	}
 	if now.Sub(from) <= workflow.ArchitectGateWake {
 		return ""
 	}
-	return fmt.Sprintf("%s has stood at admitted since %s with no step of its design gate registered, which is more than %s.%s",
-		root.Key, since.UTC().Format(time.RFC3339), workflow.ArchitectGateWake, counted)
+	next := "Use the `register_gate` tool to register only the current spec (the latest `spec.md` version). No approval is required."
+	if requiresApproval {
+		next = "Check the `Design gate steps` line in your prompt. Request missing approval with `dispatch request-approval`. " +
+			"For each listed step, register the approved document version with the `register_gate` tool. " +
+			"If you register both `verification.md` and `spec.md`, register `verification.md` first."
+	}
+	return fmt.Sprintf("%s has waited more than %d minutes (since %s) for you to register its design gate. %s",
+		root.Key, int(workflow.ArchitectGateWake.Minutes()), from.UTC().Format(time.RFC3339), next)
 }

@@ -161,9 +161,11 @@ The daemon is one pipeline, and each stage has one home:
   Work that is still in flight at the shutdown's drain deadline is cancelled.
   A notice goes to the nearest architect at or above its issue whose claim holds its role, else the tree root; child status and close notices start at the parent, and catch-ups and owner-step notices stay with the issue's own architect, in order across a relaunch or an idle release.
 
-- Admission queues one retry of an eligible failed root architect's launch. The queued start and the supervisor's launch number identify that retry, so a new failure can get its own retry without a new task or session.
+- Admission queues one retry of an eligible failed root architect's launch.
+  The queued start and the supervisor's launch number identify that retry, so a new failure can get its own retry without a new task or session.
   The outbox rechecks the issue before and after its pod read, retries on its usual bounded backoff, and finishes the row without starting if the issue stopped or the launch changed.
-  When the architect is still stalled, admission logs the evidence and says whether a start is still queued. A root architect's death and a missing design gate are reported to its architect, not to the controller.
+  When the architect is still stalled, admission logs the evidence and says whether a start is still queued.
+  A root architect's death and a missing design gate are reported to its architect, not to the controller.
 
 - The daemon sends no task on its own because an agent is silent.
   An agent between turns with no task gets its task through its plugin, which asks the daemon for it (`POST /legion/v1/claims/task`), and the daemon answers from its record: the task delivery the claim holds, the phase's resume task, or the owner step of an acceptance its architect owes.
@@ -219,6 +221,13 @@ The daemon is one pipeline, and each stage has one home:
 - Idle release first checks that no unpushed work remains, then ends the role processes and keeps each claim's session, phase and pending task.
   It deletes the pod and, unless a microVM keeps it, the volume, so durable work belongs in pushed commits or Dispatch; the next wake resumes the claim.
   Worker launches, prompts, releases, ends, accepted role notices and send-back prompts go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane.
+  A prompt's result that the store did not take stays with the claim's machine, and a rebuild of the machine keeps it.
+  The machine writes it only once the decision on that prompt's acknowledgement or refusal has run: in the same transaction as a later delivery write, which records the prompt's outcome, or alone at the end of a decision that makes no delivery write once the row holds the machine's state.
+  The worker lane's five-minute tick also asks each machine to write its owed results that way, so an idle machine writes one within minutes of the store's recovery.
+  A machine keeps an owed result at most a day; after that it logs the result as dropped and never writes it.
+  The result carries an id that every write of it repeats, and the transaction that queues it records the id in `worker_event_ids` and queues nothing when the id is already there, so a write whose commit reply was lost and is made again queues one row.
+  The worker lane's tick deletes ids a week old, longer than a machine keeps any owed result, so no id is forgotten while its result can still be written.
+  Like an owed claim write, an owed result lives in the daemon's process, so a daemon that restarts before the store takes it loses it.
 
 - Before an update round suspends a pod, each member's claim durably records the replacement, its old incarnation and the pod's UID, because shutdown can report a turn's end before the runtime sees the pod displaced, and that end must not retire the task the resumed session still needs.
   The claim's state machine restores the record when it is built, before a timer or event can settle the task, even after a refused write; claim writes within the daemon's process keep it, and letting the held process go clears it.

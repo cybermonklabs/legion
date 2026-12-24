@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 )
 
 type NoticeKind string
@@ -89,6 +90,14 @@ func (a ArchitectStallArm) Words() string {
 		return "the root is slow before its gate"
 	}
 	return string(a)
+}
+
+type ArchitectStall struct {
+	Issue      string
+	Tree       string
+	Generation uint64
+	Arm        ArchitectStallArm
+	At         time.Time
 }
 
 const AgentDecisionNotice NoticeKind = "agent-decision"

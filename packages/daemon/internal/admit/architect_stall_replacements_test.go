@@ -407,36 +407,6 @@ func TestAProjectPauseOrIssueHoldPreventsFailedRootRecheck(t *testing.T) {
 	}
 }
 
-func TestASlowBeforeGateRootTellsItsArchitect(t *testing.T) {
-	t.Parallel()
-	for _, registered := range []bool{false, true} {
-		t.Run(fmt.Sprintf("registered=%t", registered), func(t *testing.T) {
-			pool := migratedPool(t)
-			if registered {
-				registerController(t, pool)
-			}
-			a := quiet(t, 1)
-			f := architectWakeRoot("LEGION-820")
-			f.admittedAt, f.raisedAt, f.queuedAt = fixedNow.Add(-pastTheGate), fixedNow.Add(-pastTheGate), fixedNow.Add(-pastTheGate)
-			seedArchitectWakeRoot(t, pool, f)
-			applySweep(t, pool, a, "before-gate-1")
-			applySweep(t, pool, a, "before-gate-2")
-			var count int
-			var reason string
-			if err := pool.QueryRow(t.Context(), `select count(*), coalesce(max(payload->>'reason'), '') from outbox where issue = $1
-				and kind = 'notice' and payload->>'kind' = $2 and payload->>'phase' = $3`, f.key, record.ArchitectStalledNotice, phase.Admitted).Scan(&count, &reason); err != nil {
-				t.Fatal(err)
-			}
-			if count != 1 || !strings.Contains(reason, "slot 0") || !strings.Contains(reason, "design gate") || !strings.Contains(reason, f.admittedAt.Format("2006-01-02T15:04:05Z07:00")) {
-				t.Fatalf("architect notice = %d, %q; want one notice naming the slot, admission time and gate absence", count, reason)
-			}
-			if wakes := architectWakes(t, pool, f.key); len(wakes) != 0 {
-				t.Fatalf("slow-before-gate architect notice was copied to the controller: %v", wakes)
-			}
-		})
-	}
-}
-
 func assertNoStallPost(t *testing.T, pool *pgxpool.Pool, issue string) {
 	t.Helper()
 	var posts int

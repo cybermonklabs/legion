@@ -47,7 +47,7 @@ func relayFrame(t *testing.T, subject string, seq string, delivered string, stor
 
 func TestRelayHandlerCountsEachSequenceOnce(t *testing.T) {
 	ns := &natsSessions{receipts: newCollector[receipt](16), envelopes: envelopeSamples{data: map[string][]byte{}, marked: map[string]bool{}}}
-	ns.relay = newRelaySessions(1, 1)
+	ns.relay = newRelaySessions(1, 1, false)
 	agent := contracts.LegacyAgentSubject("ses-lg-0000")
 	h := ns.relay.handler(ns, 0, agent, 1)
 	stored := time.Unix(100, 5)
@@ -69,7 +69,7 @@ func TestRelayHandlerCountsEachSequenceOnce(t *testing.T) {
 }
 
 func TestRelayAnswersCountTheSessionsOnConsumerDelivery(t *testing.T) {
-	r := newRelaySessions(4, 2)
+	r := newRelaySessions(4, 2, false)
 	if r.epochs[0] == "" || r.epochs[0] == r.epochs[1] {
 		t.Fatalf("epochs %q: want one random epoch per connection", r.epochs)
 	}
@@ -84,8 +84,8 @@ func TestRelayAnswersCountTheSessionsOnConsumerDelivery(t *testing.T) {
 }
 
 func TestRelayResumePointFollowsDoneFrames(t *testing.T) {
-	t.Setenv("LOADTEST_NO_RESUME", "")
-	r := newRelaySessions(1, 1)
+	t.Parallel()
+	r := newRelaySessions(1, 1, false)
 	ns := &natsSessions{
 		relay: r, receipts: newCollector[receipt](16),
 		envelopes: envelopeSamples{data: map[string][]byte{}, marked: map[string]bool{}},
@@ -107,6 +107,17 @@ func TestRelayResumePointFollowsDoneFrames(t *testing.T) {
 	r.answered(0, sessionDeliveryConsumer, "stream-b")
 	if resume := r.delivery(0).Resume; resume != nil {
 		t.Errorf("resume point after the stream changed: %+v", *resume)
+	}
+}
+
+func TestRelayOmitsResumeWhenDisabled(t *testing.T) {
+	t.Parallel()
+	r := newRelaySessions(1, 1, true)
+	r.answered(0, sessionDeliveryConsumer, "stream-a")
+	r.wrote(0, "stream-a", 12)
+	delivery := r.delivery(0)
+	if !delivery.Consumer || delivery.Epoch != r.epochs[0] || delivery.Resume != nil {
+		t.Fatalf("delivery %+v, want a consumer registration without a resume point", delivery)
 	}
 }
 

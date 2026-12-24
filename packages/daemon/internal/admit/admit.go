@@ -2847,11 +2847,11 @@ func (a *Admission) OwesEntryWork(ctx context.Context, tx pgx.Tx) (bool, error) 
 		return false, err
 	}
 	for _, key := range keys {
-		if !reported[key] {
+		if key != "" && !reported[key] {
 			return true, nil
 		}
 	}
-	return false, nil
+	return a.store.ArchitectStallsUntold(ctx, tx, stallMarks(overdueDesigns(stalls)))
 }
 
 func (a *Admission) owedEntryRoles(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot,
@@ -2868,7 +2868,6 @@ func (a *Admission) owedEntryRoles(ctx context.Context, tx pgx.Tx, issues []reco
 type slotHolder struct {
 	phaseWorker
 	admittedAt time.Time
-	slotIndex  int
 }
 
 type slotReading struct {
@@ -2892,21 +2891,20 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 	type candidate struct {
 		issue         record.Issue
 		admittedAt    time.Time
-		slotIndex     int
 		architectOnly bool
 	}
 	var candidates []candidate
 	seen := make(map[string]struct{}, len(slots))
-	take := func(issue record.Issue, admittedAt time.Time, slotIndex int) {
+	take := func(issue record.Issue, admittedAt time.Time) {
 		if _, already := seen[issue.Key]; already {
 			return
 		}
 		seen[issue.Key] = struct{}{}
-		candidates = append(candidates, candidate{issue: issue, admittedAt: admittedAt, slotIndex: slotIndex})
+		candidates = append(candidates, candidate{issue: issue, admittedAt: admittedAt})
 	}
 	for _, slot := range slots {
 		if issue, recorded := byKey[slot.Issue]; recorded {
-			take(issue, slot.AdmittedAt, slot.Index)
+			take(issue, slot.AdmittedAt)
 		}
 	}
 	for _, issue := range issues {
@@ -2917,7 +2915,7 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 		if !rooted || !record.TreeRuns(root, facts.Lifecycles[root.Key], facts.Gates[root.Key]) {
 			continue
 		}
-		take(issue, time.Time{}, -1)
+		take(issue, time.Time{})
 	}
 	for _, issue := range issues {
 		if issue.ReleasedForWaitAt == nil || !record.InWorkflow(issue) {
@@ -2930,7 +2928,7 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 			continue
 		}
 		seen[issue.Key] = struct{}{}
-		candidates = append(candidates, candidate{issue: issue, architectOnly: true, slotIndex: -1})
+		candidates = append(candidates, candidate{issue: issue, architectOnly: true})
 	}
 	if architectOf != "" {
 		candidates = slices.DeleteFunc(candidates, func(c candidate) bool { return c.issue.Key != architectOf })
@@ -2949,8 +2947,8 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 		}
 	}
 	var keys []record.RoleRunKey
-	hold := func(held phaseWorker, c candidate) {
-		read.holders = append(read.holders, slotHolder{phaseWorker: held, admittedAt: c.admittedAt, slotIndex: c.slotIndex})
+	hold := func(held phaseWorker, admittedAt time.Time) {
+		read.holders = append(read.holders, slotHolder{phaseWorker: held, admittedAt: admittedAt})
 		keys = append(keys, record.RunKey(held.token, held.issue, held.role))
 	}
 	for _, c := range candidates {
@@ -2958,12 +2956,12 @@ func (a *Admission) readSlotHolders(ctx context.Context, tx pgx.Tx, issues []rec
 			if root, ok := phaseWorkerRoot(c.issue, byKey, facts); ok &&
 				record.TreeRuns(root, facts.Lifecycles[root.Key], facts.Gates[root.Key]) {
 				for _, worker := range a.phaseWorkersOf(project, c.issue, root, open) {
-					hold(worker, c)
+					hold(worker, c.admittedAt)
 				}
 			}
 		}
 		if architect, selected := a.rootArchitectOf(project, c.issue); selected {
-			hold(architect, c)
+			hold(architect, c.admittedAt)
 		}
 	}
 	if len(keys) == 0 {
@@ -3119,6 +3117,7 @@ func (a *Admission) architectServed(ctx context.Context, tx pgx.Tx, root record.
 	return reached, nil
 }
 
+// Reissuing owed work does not reset the tree's quiet time.
 func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues []record.Issue, slots []record.Slot,
 	facts record.LineFacts, floor stallFloor,
 ) error {

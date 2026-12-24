@@ -18,7 +18,7 @@ func TestTheArchitectRecheckWayBackDropsOnlyMarkedRows(t *testing.T) {
 	recheck.RecheckFailedLaunch = new(uint64(2))
 	other := recheck
 	other.Tree = "OTHER-820"
-	stalled := record.Notice{Kind: record.ArchitectStalledNotice, Role: claim.RoleArchitect, Reason: "The root is slow before its design gate."}
+	stalled := record.Notice{Kind: record.DesignGateOverdueNotice, Role: claim.RoleArchitect, TreeGeneration: 2, Reason: "The root is slow before its design gate."}
 	config := func(issue string) record.Notice {
 		return record.Notice{Kind: record.CoreObligationConfigNotice, Reason: "The deployment no longer defines the implementer model.",
 			Obligation: &record.ObligationRef{Kind: "step", Subject: issue + "/default/2/implementer/1", Episode: 2}}
@@ -31,7 +31,7 @@ func TestTheArchitectRecheckWayBackDropsOnlyMarkedRows(t *testing.T) {
 		{root, start, true},
 		{root, recheck, false},
 		{other.Tree, other, true},
-		{root, stalled, false},
+		{root, stalled, true},
 		{root, config(root), false},
 		{other.Tree, stalled, true},
 		{other.Tree, config(other.Tree), true},

@@ -255,7 +255,11 @@ function answerDefaults(stalledSeen?: number): void {
       });
     }
     if (path.startsWith("repos/owner/repository/actions/runs")) {
-      return githubAnswer({ workflow_runs: [{ check_suite_id: 1, event: "pull_request", id: 1 }] });
+      return githubAnswer({
+        workflow_runs: [
+          { check_suite_id: 1, event: "pull_request", id: 1, path: ".github/workflows/ci.yml" },
+        ],
+      });
     }
     throw new Error(`no GitHub answer for ${path}`);
   });
