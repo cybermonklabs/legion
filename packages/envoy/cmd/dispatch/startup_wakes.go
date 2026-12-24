@@ -81,6 +81,11 @@ func (state *startupState) configureWakes() {
 	textVersionsEventsWake := listenerHub.Wake(api.EventsChannel)
 	textVersionsReleasedWake := listenerHub.Wake(duty.HoldReleasedChannel)
 	upkeepWake := listenerHub.Wake(upkeep.Channel)
+	var pushEvents, pushReleased <-chan struct{}
+	if state.boot.Push.key != nil {
+		pushEvents = listenerHub.Wake(api.EventsChannel)
+		pushReleased = listenerHub.Wake(duty.HoldReleasedChannel)
+	}
 	searchItemsEventsWake := listenerHub.Wake(api.EventsChannel)
 	taskProgressOwedWake := listenerHub.Wake(docs.TaskProgressOwedChannel)
 	taskProgressMembershipWake := listenerHub.Wake(processes.MembershipChannel)
@@ -111,6 +116,8 @@ func (state *startupState) configureWakes() {
 		textVersionsEvents:     textVersionsEventsWake,
 		textVersionsReleased:   textVersionsReleasedWake,
 		upkeep:                 upkeepWake,
+		pushEvents:             pushEvents,
+		pushReleased:           pushReleased,
 		searchItemsEvents:      searchItemsEventsWake,
 		taskProgressOwed:       taskProgressOwedWake,
 		taskProgressMembership: taskProgressMembershipWake,

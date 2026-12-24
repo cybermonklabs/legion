@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/textproto"
 	"net/url"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -229,7 +230,7 @@ func (st *step) prepareReplay(ctx context.Context, a *api) error {
 			}
 		}
 	}
-	rr.meta = collectReplayMeta(rs.inputs, rr.pid, loadtestRoot())
+	rr.meta = collectReplayMeta(rs.inputs, rr.pid, loadtestRoot(), os.Getenv("LOADTEST_GOMAXPROCS"))
 	var reset struct {
 		Prepared struct {
 			Comparison bool `json:"comparison"`

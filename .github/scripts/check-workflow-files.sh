@@ -208,9 +208,6 @@ GITHUB_CAP = 500_000
 # followed, and a call to another repository's workflow counts as one.
 CALL_LIMIT = 45
 GITHUB_CALL_CAP = 50
-# Where the rule the two size refusals enforce is written down: what a workflow file holds, and
-# where the rest goes.
-RULE = ".github/ci-notes/README.md"
 
 
 targets = (
@@ -948,8 +945,7 @@ for path in targets:
             f"{path} is {size:,} bytes, above GitHub's own cap of {GITHUB_CAP:,} bytes (500 KB): "
             f"GitHub starts no run at all for a workflow file this size, and signals it only as a "
             f"run with no jobs in it. It is above this check's limit of {LIMIT:,} bytes as well. "
-            f"Move each longer shell body into a script under .github/scripts/ and each derivation "
-            f"into the workflow's notes file, as {RULE} says.",
+            f"Move each longer shell body into a script under .github/scripts/.",
         )
     elif size > LIMIT:
         problem(
@@ -958,8 +954,7 @@ for path in targets:
             f"no run at all for a workflow file above its own cap of {GITHUB_CAP:,} bytes (500 "
             f"KB), and signals it only as a run with no jobs in it, so this limit keeps every file "
             f"far enough below the cap that no edit crosses it unseen. Move each longer shell body "
-            f"into a script under .github/scripts/ and each derivation into the workflow's notes "
-            f"file, as {RULE} says.",
+            f"into a script under .github/scripts/.",
         )
 
     node, error = composed(path)

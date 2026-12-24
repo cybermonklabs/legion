@@ -30,6 +30,7 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/answerswindow",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/docs",
@@ -70,6 +71,7 @@ go_test(
     size = "small",
     srcs = [
         "ask_nodes_test.go",
+        "ask_rebuild_test.go",
         "decision_step_tick_test.go",
         "embeddings_test.go",
         "expert_press_test.go",
@@ -106,6 +108,7 @@ go_test(
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/answerswindow",
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docstest",

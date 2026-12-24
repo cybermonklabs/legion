@@ -30,9 +30,9 @@ func TestMergeGroupCancelInTwoDispatchProcesses(t *testing.T) {
 	if _, err := embedqueue.ReserveLeases(&holds); err != nil {
 		t.Fatal(err)
 	}
-	if added := len(holds.Reserved()); store.LeasePoolSize != 38+added || store.ConnectionsPerProcess != 130+added {
-		t.Errorf("store.LeasePoolSize = %d and store.ConnectionsPerProcess = %d, want %d and %d (38 and 130 with the %d callers of search upkeep's and the embedding queue's holds: %s): the cancel's worker takes no lease",
-			store.LeasePoolSize, store.ConnectionsPerProcess, 38+added, 130+added, added, strings.Join(holds.Reserved(), ", "))
+	if added := len(holds.Reserved()); store.LeasePoolSize != 44+added || store.ConnectionsPerProcess != 136+added {
+		t.Errorf("store.LeasePoolSize = %d and store.ConnectionsPerProcess = %d, want %d and %d (44 and 136 with the %d callers of search upkeep's and the embedding queue's holds: %s): the cancel's worker takes no lease",
+			store.LeasePoolSize, store.ConnectionsPerProcess, 44+added, 136+added, added, strings.Join(holds.Reserved(), ", "))
 	}
 	for _, name := range groupCancelProcesses {
 		run.requireStarted(t, name)
@@ -309,7 +309,7 @@ func TestMergeGroupCancelOffWithoutThePrimaryAppKey(t *testing.T) {
 	if started := groupCancelLines(output, "dispatch: merge group cancel on"); len(started) != 0 {
 		t.Errorf("the process logged the cancel's start without the primary App key: %v", started)
 	}
-	holdNames := []string{"delivery-intake-" + bus.DispatchCIDurable, "delivery-intake-" + bus.DispatchDeliveryDurable, "delivery-intake-" + bus.DispatchJobDurable}
+	holdNames := []string{"delivery-intake-" + bus.DispatchCICopiesPosition, "delivery-intake-" + bus.DispatchDeliveryDurable, "delivery-intake-" + bus.DispatchJobDurable}
 	held := testwait.Until(t, "the process to take the CI intake's hold", func() (withOutput[[]string], bool) {
 		var names []string
 		if err := database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(name order by name), '{}') from duty_holds where expires_at > now() and name = any($1)`,

@@ -616,6 +616,7 @@ func (i ItemIndexing) queueRecordIndexed(b *store.WriteBatch) {
 	// kept for one release: decisions-ref-repair
 	// kept for one release: store-forms-ref-repair
 	// kept for one release: result-forms-ref-repair
+	// kept for one release: one-source-ref-repair
 	if i.settleForms {
 		b.Queue(fmt.Sprintf("settle the relayed forms index owed by %s %s", i.kind, i.itemID),
 			settleRelayedFormsStatement, string(i.kind), i.itemID)
@@ -1016,11 +1017,11 @@ func WriteItemWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID stri
 
 func itemWindowText(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTables, itemID string) ([]itemblocks.Block, string, bool, error) {
 	if kind == ItemAsk {
-		ask, _, found, err := askForParts(ctx, tx, itemID)
+		read, found, err := askForParts(ctx, tx, itemID)
 		if err != nil || !found {
 			return nil, "", false, err
 		}
-		return AskParts(ask), ask.Question, true, nil
+		return AskParts(read.ask), read.ask.Question, true, nil
 	}
 	var body, title string
 	switch err := tx.QueryRow(ctx, `

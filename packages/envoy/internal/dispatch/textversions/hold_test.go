@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -252,36 +253,34 @@ func TestAStandbyTakesAFreeHoldWithNoNotification(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it holds a span of 5 s of real time with Serving open (notServingWhy), in which a write the parallel tests' load delayed past the span would pass.
 func TestTheFillWritesNothingUntilTheServerListens(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	textversionstest.SeedIssue(t, database)
 	broker := events.NewBroker()
-	atGate := make(chan struct{})
-	fill := startFillWith(t, storetest.SecondProcess(t, database), nil, false, func(config *Config) {
-		config.awaitingServing = func() { close(atGate) }
-	})
 	var ids []int64
 	for range 3 {
 		ids = append(ids, commitComment(t, database, broker, textversionstest.Issue).id)
 	}
-	fill.Wake()
+	testwait.Bubble(t, func(t testing.TB) {
+		atGate := make(chan struct{})
+		fill := startFillWith(t, storetest.SecondProcess(t, database), nil, false, func(config *Config) {
+			config.awaitingServing = func() { close(atGate) }
+		})
+		fill.Wake()
+		testwait.Receive(t, "the fill's Run to reach its gate on Serving", atGate)
+		synctest.Wait()
+		requireNothingWritten(t, database, "with a queued wake before startup")
+		synctest.Sleep(5 * time.Second)
+		synctest.Wait()
+		requireNothingWritten(t, database, "5 s after the fill reached its gate on Serving")
 
-	testwait.Receive(t, "the fill's Run to reach its gate on Serving", atGate)
-	requireNothingWritten(t, database, "at the fill's gate on Serving")
-	testwait.Span(t, 5*time.Second, notServingWhy)
-	requireNothingWritten(t, database, "5 s after the fill reached its gate on Serving")
-
-	close(fill.serving)
-	textversionstest.AwaitRows(t, database, ids, nil)
+		close(fill.serving)
+		textversionstest.AwaitRows(t, database, ids, nil)
+	})
 }
 
-const notServingWhy = "the gate hook and the reads show Run's one goroutine waiting on Serving with nothing written, " +
-	"but no state reports, no clock of the test drives and no later action is ordered against a write from a goroutine " +
-	"Run starts before its gate, and synctest.Wait cannot hold the fill's real Postgres connections; " +
-	"5 s is main's window, so a write within it fails here as it failed there"
-
-func requireNothingWritten(t *testing.T, database *store.Store, when string) {
+func requireNothingWritten(t testing.TB, database *store.Store, when string) {
 	t.Helper()
 	var rows, cursors, holds int
 	if err := database.Pool.QueryRow(t.Context(), `
@@ -295,21 +294,24 @@ func requireNothingWritten(t *testing.T, database *store.Store, when string) {
 	}
 }
 
-//nolint:paralleltest // it holds a span of 19 s of real time over every statement of the fill (caughtUpWhy), in which a statement the parallel tests' load delayed past the span would pass.
 func TestACaughtUpFillSendsNoStatement(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	textversionstest.SeedIssue(t, database)
-	broker := events.NewBroker()
-	fill, watch := startWatchedFill(t, database)
-	holder := awaitLiveHolder(t, database, "a fill to take the hold")
-	plantHoldExpiry(t, database, holder, 24*time.Hour)
-	var ids []int64
-	for range 3 {
-		ids = append(ids, commitComment(t, database, broker, textversionstest.Issue).id)
-	}
-	fill.Wake()
-	textversionstest.AwaitRows(t, database, ids, nil)
-	watch.requireQuiet(t, fill, holder, "a fill caught up with nothing written")
+	testwait.Bubble(t, func(t testing.TB) {
+		writer := storetest.SecondProcess(t, database)
+		broker := events.NewBroker()
+		fill, watch := startWatchedFill(t, writer)
+		holder := awaitLiveHolder(t, writer, "a fill to take the hold")
+		plantHoldExpiry(t, writer, holder, 24*time.Hour)
+		var ids []int64
+		for range 3 {
+			ids = append(ids, commitComment(t, writer, broker, textversionstest.Issue).id)
+		}
+		fill.Wake()
+		textversionstest.AwaitRows(t, writer, ids, nil)
+		watch.requireQuiet(t, fill, holder, "a fill caught up with nothing written")
+	})
 }
 
 type caughtUpWatch struct {
@@ -324,7 +326,7 @@ type caughtUpWatch struct {
 	}
 }
 
-func startWatchedFill(t *testing.T, database *store.Store) (*fillProcess, *caughtUpWatch) {
+func startWatchedFill(t testing.TB, database *store.Store) (*fillProcess, *caughtUpWatch) {
 	t.Helper()
 	watch := &caughtUpWatch{fake: clocktest.New(fakeStart), database: database}
 	fill := startFillWith(t, storetest.TracedStore(t, database, &watch.tracer), nil, true, func(config *Config) {
@@ -338,7 +340,7 @@ func startWatchedFill(t *testing.T, database *store.Store) (*fillProcess, *caugh
 	return fill, watch
 }
 
-func (w *caughtUpWatch) requireQuiet(t *testing.T, fill *fillProcess, holder, what string) {
+func (w *caughtUpWatch) requireQuiet(t testing.TB, fill *fillProcess, holder, what string) {
 	t.Helper()
 	tracer, fake := &w.tracer, w.fake
 	testwait.Until(t, "the fill to wait for its next pass with no wake standing and no statement since it began to wait", func() (string, bool) {
@@ -365,7 +367,7 @@ func (w *caughtUpWatch) requireQuiet(t *testing.T, fill *fillProcess, holder, wh
 	}
 
 	renewed, others := tracer.renewals.Load(), tracer.others.Count()
-	for range 4 {
+	for range 8 {
 		plantHoldExpiry(t, w.database, holder, 24*time.Hour)
 		fake.Set(renewal)
 		renewed++
@@ -385,7 +387,13 @@ func (w *caughtUpWatch) requireQuiet(t *testing.T, fill *fillProcess, holder, wh
 		renewal = want[0]
 	}
 
-	storetest.RequireNoStatementsBecause(t, &tracer.all, 19*time.Second, what+", on a clock standing still", caughtUpWhy)
+	synctest.Wait()
+	before := tracer.all.Count()
+	synctest.Sleep(19 * time.Second)
+	synctest.Wait()
+	if made := tracer.all.Count() - before; made != 0 {
+		t.Errorf("%s: %d statements in 19 s with the hold clock stopped, want none", what, made)
+	}
 }
 
 const (
@@ -496,13 +504,6 @@ func TestTheFillsReleaseBoundIsTheRenewalUnlessShorter(t *testing.T) {
 	}
 }
 
-const caughtUpWhy = "the waiting hook and the fake's armed set show the fill between passes with no timer but its hold's renewal and loss deadline, " +
-	"and the four renewals on the fake give every timer of the fill and its hold on Config.Clock 20 s to fire, " +
-	"but no state reports, no clock of the test drives and no later action is ordered against a statement from a timer left on the wall clock " +
-	"or from work no state reports, and synctest.Wait cannot hold the fill's real Postgres connections; " +
-	"19 s is main's 9 s of quiet and the 10 s after it: main fails a statement that recurs with a period under 19 s, " +
-	"one under 9 s never giving the quiet and one from 9 s to 19 s landing in the 10 s after it, so a shorter span would pass one main fails"
-
 type renewalsApart struct {
 	all, others storetest.StatementCounter
 	renewals    atomic.Int64
@@ -530,12 +531,12 @@ func startFill(t *testing.T, db *store.Store, released <-chan struct{}, serving 
 	return startFillWith(t, db, released, serving, func(*Config) {})
 }
 
-func startFillWith(t *testing.T, db *store.Store, released <-chan struct{}, serving bool, configure func(*Config)) *fillProcess {
+func startFillWith(t testing.TB, db *store.Store, released <-chan struct{}, serving bool, configure func(*Config)) *fillProcess {
 	t.Helper()
 	return startFillFor(t, t, db, released, serving, configure)
 }
 
-func startFillFor(t, owner *testing.T, db *store.Store, released <-chan struct{}, serving bool, configure func(*Config)) *fillProcess {
+func startFillFor(t, owner testing.TB, db *store.Store, released <-chan struct{}, serving bool, configure func(*Config)) *fillProcess {
 	t.Helper()
 	process := &fillProcess{db: db, serving: make(chan struct{})}
 	if serving {
@@ -595,7 +596,7 @@ func releasedWake(t *testing.T, db *store.Store) <-chan struct{} {
 	return wake
 }
 
-func liveHolder(t *testing.T, database *store.Store) string {
+func liveHolder(t testing.TB, database *store.Store) string {
 	t.Helper()
 	var holder string
 	if err := database.Pool.QueryRow(t.Context(), `
@@ -606,7 +607,7 @@ func liveHolder(t *testing.T, database *store.Store) string {
 	return holder
 }
 
-func awaitLiveHolder(t *testing.T, database *store.Store, what string) string {
+func awaitLiveHolder(t testing.TB, database *store.Store, what string) string {
 	t.Helper()
 	var holder string
 	testwait.Until(t, what, func() (string, bool) {
@@ -618,7 +619,7 @@ func awaitLiveHolder(t *testing.T, database *store.Store, what string) string {
 	return holder
 }
 
-func holdRow(t *testing.T, database *store.Store) string {
+func holdRow(t testing.TB, database *store.Store) string {
 	t.Helper()
 	var row string
 	if err := database.Pool.QueryRow(t.Context(), `
@@ -630,7 +631,7 @@ func holdRow(t *testing.T, database *store.Store) string {
 	return row
 }
 
-func plantHoldExpiry(t *testing.T, database *store.Store, holder string, left time.Duration) {
+func plantHoldExpiry(t testing.TB, database *store.Store, holder string, left time.Duration) {
 	t.Helper()
 	tag, err := database.Pool.Exec(t.Context(),
 		`update duty_holds set expires_at = now() + make_interval(secs => $3) where name = $1 and holder::text = $2`,

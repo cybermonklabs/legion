@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/push"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
@@ -81,6 +82,10 @@ func (startup *startupState) reserveLeases() {
 	}
 	if leases.embeddingQueue, err = embedqueue.ReserveLeases(leaseCallers); err != nil {
 		slog.Error("dispatch: reserve the lease pool for the embedding queue", "error", err)
+		startup.exitBoot()
+	}
+	if leases.pushSender, err = push.ReserveLeases(leaseCallers); err != nil {
+		slog.Error("dispatch: reserve the lease pool for the push sender", "error", err)
 		startup.exitBoot()
 	}
 	if err := leaseCallers.Complete(); err != nil {

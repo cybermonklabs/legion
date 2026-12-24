@@ -37,6 +37,7 @@ go_library(
         "item_blocks.go",
         "kept_counts.go",
         "kept_counts_worker.go",
+        "one_source_seed.go",
         "pending.go",
         "prefix.go",
         "project_repositories.go",
@@ -89,6 +90,7 @@ go_test(
         "ask_anchor_artifact_test.go",
         "ask_anchor_spelling_test.go",
         "ask_answer_cases_test.go",
+        "ask_block_held_test.go",
         "ask_blocks_test.go",
         "author_private_reads_test.go",
         "backlink_comment_blocks_cost_test.go",
@@ -150,6 +152,10 @@ go_test(
         "refs_decisions_forms_owed_test.go",
         "refs_forms_owed_test.go",
         "refs_grammar_owed_test.go",
+        "refs_one_source_indexer_oracle_test.go",
+        "refs_one_source_owed_test.go",
+        "refs_one_source_predicate_test.go",
+        "refs_one_source_seed_test.go",
         "refs_result_forms_owed_test.go",
         "refs_store_forms_owed_test.go",
         "refs_test.go",
@@ -180,11 +186,16 @@ go_test(
         "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",  # keep
     ],
     embed = [":refs"],
-    embedsrcs = ["testdata/enqueue_each_window.sql"],
+    embedsrcs = [
+        "testdata/enqueue_each_window.sql",
+        "testdata/refs_one_source_seed_sample.sql",
+        "testdata/unbatched_one_source_seed.sql",
+    ],
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},  # keep
     services = ["postgres"],
     tools = ["postgresql"],  # keep
     deps = [
+        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
@@ -205,6 +216,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/text/fencecases",
+        "//packages/envoy/internal/dispatch/text/mentions",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/xidwindowtest",
         "//packages/envoy/internal/explaintest",
