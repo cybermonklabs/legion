@@ -45,9 +45,7 @@ func TestAnotherProjectsIssuesAreNotThisDaemonsToAdmit(t *testing.T) {
 		t.Fatalf("open the shared store: %v", err)
 	}
 	t.Cleanup(st.Close)
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate the shared store: %v", err)
-	}
+	migrateTestStore(t, ctx, cfg.PostgresDSN, st)
 	records := record.NewStore()
 	now := time.Now().UTC()
 	var base int
@@ -642,11 +640,6 @@ func acrossProjectsBasis() record.GateBasis {
 		RegisteredAt: time.Date(2026, 11, 20, 11, 0, 0, 0, time.UTC)}
 }
 
-// issue's approval does not hold that issue's sign-off, as no resting root of the issue's own
-// project does: the sign-off waits only on the issues beneath it in the workflow and on its open
-// Dispatch children, and OTHR-2 stands under OTHR-1, which is done, so it is neither. LEGION's
-// daemon takes the sign-off of LEGION-1 while OTHR-2, whose spec step stands open on LEGION-1's
-// approval, is still in the workflow.
 func TestARestingRootOfAnotherProjectDoesNotHoldTheSignOff(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -76,14 +77,29 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 		Consumers                 []string
 	}
 	var after []row
-	for _, store := range listed.Stores[len(listed.Stores)-3:] {
-		after = append(after, row{store.Name, store.Kind, store.Owner, store.MaxAge, store.MaxBytes, store.Replicas, store.Consumers})
+	for _, store := range listed.Stores {
+		if slices.Contains([]string{"KV_envoy_merge_state", "KV_envoy_webhook_redelivery", "KV_envoy_presence"}, store.Name) {
+			after = append(after, row{store.Name, store.Kind, store.Owner, store.MaxAge, store.MaxBytes, store.Replicas, store.Consumers})
+		}
 	}
 	require.Equal(t, []row{
 		{"KV_envoy_merge_state", "bucket", "dispatch://INFRA-8494", "0s", -1, 3, []string{}},
 		{"KV_envoy_webhook_redelivery", "bucket", "dispatch://INFRA-7173", "72h0m0s", -1, 3, []string{}},
 		{"KV_envoy_presence", "stream", "dispatch://INFRA-7053", "1h0m0s", -1, 3, []string{}},
 	}, after)
+	copies := listed.Stores[len(listed.Stores)-2]
+	require.Equal(t, "ENVOY_CI_COPIES", copies.Name)
+	require.Equal(t, "stream", copies.Kind)
+	require.Equal(t, "12h0m0s", copies.MaxAge)
+	require.Equal(t, 3, copies.Replicas)
+	require.Equal(t, int64(1_002_000_000_000), copies.MaxBytes)
+	require.Equal(t, []string{"dispatch-ci"}, copies.Consumers)
+	receipts := listed.Stores[len(listed.Stores)-1]
+	require.Equal(t, "ENVOY_CI_RECEIPTS", receipts.Name)
+	require.Equal(t, "72h0m0s", receipts.MaxAge)
+	require.Equal(t, 3, receipts.Replicas)
+	require.Equal(t, int64(303_000_000_000), receipts.MaxBytes)
+	require.Equal(t, []string{"dispatch-ci-receipts"}, receipts.Consumers)
 	require.Equal(t, "bucket", listed.Stores[0].Kind)
 }
 
