@@ -225,10 +225,12 @@ func TestAReaderDuringRewritesGetsOneWholeRecord(t *testing.T) {
 			return item, true, err
 		},
 		"another listener's cache": func() (Interest, bool, error) {
-			// The copy applies a write after the bucket took it. Read before then, the cache
-			// answers the record the write replaced, and no later write wakes this reader again.
-			if _, err := other.watcher.WaitCaughtUp(ctx, untilGiveUp(t)); err != nil {
+			progress, err := other.watcher.WaitCaughtUp(ctx, untilGiveUp(t))
+			if err != nil {
 				return Interest{}, true, err
+			}
+			if !progress.CaughtUp {
+				return Interest{}, true, fmt.Errorf("interest view at revision %d has not caught up through revision %d", progress.Applied, progress.LastSeq)
 			}
 			item, ok := other.Cached("ses_rewritten")
 			return item, ok, nil
@@ -327,9 +329,6 @@ func TestAReaderDuringRewritesGetsOneWholeRecord(t *testing.T) {
 	}
 }
 
-// bucketMoves delivers, without its value, each write the bucket takes from now on. A reader that
-// reads again on each one reads between the steps of a rewrite, and reads nothing while no write
-// comes.
 func bucketMoves(t *testing.T, bucket natsgo.KeyValue) <-chan natsgo.KeyValueEntry {
 	t.Helper()
 	watcher, err := bucket.Watch(natsgo.AllKeys, natsgo.UpdatesOnly(), natsgo.MetaOnly())
@@ -340,26 +339,18 @@ func bucketMoves(t *testing.T, bucket natsgo.KeyValue) <-chan natsgo.KeyValueEnt
 	return watcher.Updates()
 }
 
-// nextMove waits for a write after the reader's last read began and takes the writes delivered
-// since, so the next read starts after every write it was told of. It answers false once ctx or
-// the watch has ended.
 func nextMove(ctx context.Context, moved <-chan natsgo.KeyValueEntry) bool {
-	select {
-	case <-ctx.Done():
-		return false
-	case _, open := <-moved:
-		if !open {
-			return false
+	for woke := false; ; woke = true {
+		if woke && len(moved) == 0 {
+			return true
 		}
-	}
-	for {
 		select {
+		case <-ctx.Done():
+			return false
 		case _, open := <-moved:
 			if !open {
 				return false
 			}
-		default:
-			return true
 		}
 	}
 }
