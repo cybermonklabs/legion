@@ -991,6 +991,111 @@ func TestARootLeavingTheWorkflowSuspendsEveryWorkerOfItsTree(t *testing.T) {
 	}
 }
 
+func TestABacklogMoveCutsTheTurnOfEachWorkerItStops(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		status    string
+		movesRoot bool
+	}{
+		{name: "the root moves to backlog", status: "backlog", movesRoot: true},
+		{name: "the child moves to backlog", status: "backlog"},
+		{name: "the child moves to icebox", status: "icebox"},
+	} {
+		movesRoot := tc.movesRoot
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			ctx := context.Background()
+			root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 5}
+			parent := root.Key
+			child := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Parent: &parent, Title: "Child", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 5}
+			putOutboxIssue(t, pool, records, root)
+			putOutboxIssue(t, pool, records, child)
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				return records.PutSlot(ctx, tx, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: time.Now()})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			inTurn := func(issue string) (claim.Token, *supervise.Machine) {
+				t.Helper()
+				token, err := claim.NewToken("legion", issue, claim.RoleImplementer)
+				if err != nil {
+					t.Fatal(err)
+				}
+				machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Tree, Issue: issue, Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
+				if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+					t.Fatal(err)
+				}
+				generation := machine.Claim().Generation
+				for _, ev := range []supervise.Event{
+					supervise.StreamHello{Claim: token, Generation: generation},
+					supervise.RequestRegister{Claim: token, Generation: generation, Session: "ses-" + issue, SessionFile: "/tmp/" + issue + ".jsonl"},
+					supervise.RequestReady{Claim: token, Generation: generation, Session: "ses-" + issue},
+				} {
+					if err := machine.Handle(ctx, ev); err != nil {
+						t.Fatalf("handle %T: %v", ev, err)
+					}
+				}
+				testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
+				if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
+					t.Fatalf("start the turn of %s's implementer: %v", issue, err)
+				}
+				if got := machine.Claim().State; got != supervise.StateWorking {
+					t.Fatalf("%s's implementer is %s before the move, want working", issue, got)
+				}
+				return token, machine
+			}
+			rootToken, rootWorker := inTurn(root.Key)
+			childToken, childWorker := inTurn(child.Key)
+			moved := intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: tc.status, Title: root.Title, Rank: "U"}
+			if !movesRoot {
+				moved = intake.DispatchIssue{Key: child.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: tc.status, Title: child.Title, Parent: parent, Rank: "U"}
+			}
+			engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: outboxTreeStore(t, pool, root.Key), project: "legion", log: quietLogger(), now: time.Now,
+				dispatch: &outboxDispatch{issue: dispatch.Issue{Key: moved.Key, Status: tc.status}}, notices: &outboxPublisher{}, handlers: []intake.Handler{engine}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+
+			if _, err := intake.ApplyFact(ctx, pool, "dispatch", "ev-backlog", moved, engine); err != nil {
+				t.Fatalf("backlog: %v", err)
+			}
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatalf("run the backlog's end_session rows: %v", err)
+			}
+
+			stopped := map[claim.Token]*supervise.Machine{childToken: childWorker}
+			if movesRoot {
+				stopped[rootToken] = rootWorker
+			} else if got := rootWorker.Claim().State; got != supervise.StateWorking {
+				t.Fatalf("the root's implementer is %s after its child moved to backlog, want its turn kept", got)
+			}
+			for token, machine := range stopped {
+				testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
+				got := machine.Claim()
+				if got.State != supervise.StateQueued || got.Locator != nil || got.Session != "ses-"+got.Issue || !got.EndedWork.Turn {
+					t.Fatalf("%s after the backlog's end is %s on %q with process %+v and ended work %+v, want queued at once with its session kept, no process and its turn cut",
+						token, got.State, got.Session, got.Locator, got.EndedWork)
+				}
+				stops := 0
+				for _, call := range rt.CallsOf("Stop") {
+					if call.Locator.Claim == token {
+						stops++
+					}
+				}
+				if stops != 1 {
+					t.Fatalf("%s's process was stopped %d times, want once", token, stops)
+				}
+			}
+		})
+	}
+}
+
 func heldImplementer(t *testing.T, sup *supervisor, issue record.Issue, kept supervise.Delivery) *supervise.Machine {
 	t.Helper()
 	token, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
