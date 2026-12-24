@@ -46,10 +46,6 @@ const (
 	grace     = 3 * time.Second
 )
 
-// TestMain runs this binary as the fake OMP where fakeOMPEnv is set, and runs the tests otherwise.
-// Only TestMain makes the fake of a copy a test starts: in a build of these tests without it, such
-// a copy runs the tests, each of which starts copies that run them again. fakeOMPCopy refuses to
-// start a copy in such a process (fakeOMPCopyRefusal).
 func TestMain(m *testing.M) {
 	if os.Getenv(fakeOMPEnv) == "1" {
 		os.Exit(fakeOMP())
@@ -894,9 +890,6 @@ func frameTypes(frames []shimwire.Frame) []string {
 	return types
 }
 
-// OMP is spawned only once the daemon has accepted the pane's hello: a frame that arrives before
-// the ack is ignored — never buffered for a child that does not exist yet — and the child exists
-// from the ack on.
 func TestOMPIsSpawnedOnlyAfterTheHelloAck(t *testing.T) {
 	t.Parallel()
 	path := socketPath(t)
@@ -963,10 +956,6 @@ func installedCheck(t *testing.T, tag string) string {
 	return dir
 }
 
-// The pod's launcher installs the shared public leak check once for the pod, before any role
-// starts, and the shim only reads it. An install of the pin starts the agent, and the shim names
-// it in PUBLIC_LEAK_CHECK where the environment names none, leaving a runtime's own value alone
-// where there is one: the daemon decides wherever it says anything.
 func TestAnInstallOfThePinStartsTheAgent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1005,9 +994,6 @@ func TestAnInstallOfThePinStartsTheAgent(t *testing.T) {
 	}
 }
 
-// A role whose environment carries the pin and the deployment's checker and whose pod holds no
-// install of the pin runs no agent at all: the shim ends with exit 1 and the read's own refusal.
-// Every write path of such a role would refuse anyway.
 func TestAnInstallThatIsNotThePinsStartsNoAgent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1048,10 +1034,6 @@ func TestAnInstallThatIsNotThePinsStartsNoAgent(t *testing.T) {
 	}
 }
 
-// A tmux pane's environment carries no pin, and a role of a deployment that runs no shared leak
-// check carries the image's pin and no checker (leakguard.CheckerVar): the shim of either reads no
-// install at all, the agent starts where no install exists, and the shim names no check of its
-// own for it.
 func TestWithNoPinOrNoCheckerTheAgentStartsWithNoInstall(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1081,11 +1063,6 @@ func TestWithNoPinOrNoCheckerTheAgentStartsWithNoInstall(t *testing.T) {
 	}
 }
 
-// The workspace's CodeGraph warm-up (Config.WarmCodegraph) starts on the first line the child
-// writes, with the workspace LEGION_WORKSPACE names: not before the ack, not at the spawn — Oh My
-// Pi's first frame is its `ready`, once its extensions are loaded — and exactly once for the shim's
-// life, so neither a later frame nor a connection redialled while the child runs starts a second
-// one. A Config without the hook, a tmux pane's or the controller's, runs nothing.
 func TestTheCodegraphWarmUpStartsOnTheChildsFirstFrameOnce(t *testing.T) {
 	t.Parallel()
 	const workspace = "/legion/workspaces/acme/widgets/widgets-7"
@@ -1159,12 +1136,6 @@ func TestTheCodegraphWarmUpStartsOnTheChildsFirstFrameOnce(t *testing.T) {
 	})
 }
 
-// A shim that builds its workspace's CodeGraph index (Config.WarmCodegraph, an issue pod's) tells
-// its agent so in the agent's environment, LEGION_WARM_CODEGRAPH=1 (shimwire.WarmCodegraphEnv,
-// whose name the test spells out, as the role's command reads it): the role's `legion
-// working-copy` then builds the index of each task's working copy it makes, under the same guard.
-// A shim that builds none, a tmux pane's or the controller's, tells its agent nothing, even where
-// the environment the shim was started with already names the variable.
 func TestTheShimTellsItsAgentWhetherItBuildsTheWorkspacesIndex(t *testing.T) {
 	t.Parallel()
 	const told = "LEGION_WARM_CODEGRAPH"
@@ -1204,13 +1175,6 @@ func TestTheShimTellsItsAgentWhetherItBuildsTheWorkspacesIndex(t *testing.T) {
 	}
 }
 
-// The shim ends with its child, and the warm-up ends with the shim: the moment the child is told
-// to stop the warm-up's context is ended — the build it started stops on that, not at the child's
-// exit, so an agent that spends its whole grace ignoring SIGTERM costs the stop nothing more — and
-// Run returns the child's status only once the warm-up has returned, so the lease the warm-up
-// releases on its way out is gone before the launcher reads the shim as exited. A role stopped
-// mid-build (the launcher's one SIGTERM to the whole group) otherwise left `.codegraph/legion-warm.lock`
-// behind, and its relaunch within the minute read a live build and skipped its own.
 func TestTheShimEndsOnlyOnceAnInFlightWarmUpHasReturned(t *testing.T) {
 	t.Parallel()
 	path := socketPath(t)
@@ -1246,11 +1210,6 @@ func TestTheShimEndsOnlyOnceAnInFlightWarmUpHasReturned(t *testing.T) {
 	}
 }
 
-// The wait for the warm-up is warmUpDrain (pinned in drain_test.go): what the role's stop grace
-// leaves once the child's own grace and the stdout drain are spent, never under MinWarmUpDrain, so
-// a warm-up that never returns cannot hold the shim past the grace at which its launcher kills it
-// (with the lease then left behind, the failure the wait prevents): Run returns without it,
-// saying so.
 func TestTheWaitForTheWarmUpIsBoundedByTheStopGrace(t *testing.T) {
 	t.Parallel()
 	path := socketPath(t)
@@ -1277,9 +1236,6 @@ func TestTheWaitForTheWarmUpIsBoundedByTheStopGrace(t *testing.T) {
 	}
 }
 
-// A daemon that refuses the hello — closing the stream, as it does for an unknown or stale boot
-// token — never gets an OMP spawned: the shim redials, re-sending the hello each time, with a
-// backoff that doubles from 200 ms to its 5 s cap. A dial that finds no listener counts the same.
 func TestARefusedHelloIsRedialledWithBackoffAndNeverSpawnsOMP(t *testing.T) {
 	t.Parallel()
 	path := socketPath(t)
@@ -1311,8 +1267,6 @@ func TestARefusedHelloIsRedialledWithBackoffAndNeverSpawnsOMP(t *testing.T) {
 	}
 }
 
-// An acked connection clears the backoff: a stream that drops after its ack is redialled at once,
-// and the next refusal waits 200 ms again, not where the earlier failures had left the backoff.
 func TestAnAckedConnectionResetsTheBackoff(t *testing.T) {
 	t.Parallel()
 	path := socketPath(t)
@@ -1336,10 +1290,6 @@ func TestAnAckedConnectionResetsTheBackoff(t *testing.T) {
 	clock.next(t, 200*time.Millisecond)
 }
 
-// What OMP writes while the daemon is away waits in a backlog of the newest 1000 frames and is
-// replayed in order, ahead of anything newer, once the next connection's hello is acked. The
-// hello is re-sent on that connection; a stream that dropped after its ack is redialled at once,
-// with no backoff; and overflowing the backlog is logged once for the shim's life.
 func TestFramesFromADroppedConnectionReplayInOrderAfterTheNextAck(t *testing.T) {
 	t.Parallel()
 	path := socketPath(t)
@@ -1378,10 +1328,6 @@ func TestFramesFromADroppedConnectionReplayInOrderAfterTheNextAck(t *testing.T) 
 	clock.idle(t)
 }
 
-// The daemon's `shutdown` is the shim's to act on, never OMP's to read: the child is sent
-// SIGTERM, and killed if it is still running when the grace runs out. The shim's own SIGTERM —
-// the pane or the pod being stopped — ends the child the same way. The bridge keeps working
-// through the grace, so whatever OMP says on its way out still reaches the daemon.
 func TestShutdownSendsSIGTERMThenKillsTheChildAfterTheGrace(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1423,7 +1369,6 @@ func TestShutdownSendsSIGTERMThenKillsTheChildAfterTheGrace(t *testing.T) {
 	}
 }
 
-// A child that honours SIGTERM ends within the grace, and the shim exits with its status.
 func TestShutdownOfAChildThatHonoursSIGTERMExitsWithItsStatus(t *testing.T) {
 	t.Parallel()
 	path := socketPath(t)
@@ -1441,12 +1386,6 @@ func TestShutdownOfAChildThatHonoursSIGTERMExitsWithItsStatus(t *testing.T) {
 	}
 }
 
-// An older daemon still asks a pod's shim for the push check it ran before it replaced the pod,
-// in a frame of a type this shim no longer knows. The shim passes that line to OMP unchanged, as
-// it does every frame that is not its own. OMP refuses it as a command it does not know, and an
-// older daemon reads that refusal as a shim that predates the check, so it replaces the pod on
-// its workers' answers alone. A shim that dropped the line would leave that daemon with no
-// answer, which it reads as a check that failed, and the pod would not be replaced.
 func TestShimForwardsAnUnknownRescueFrameToItsChild(t *testing.T) {
 	t.Parallel()
 	path := socketPath(t)
@@ -1471,9 +1410,6 @@ func TestShimForwardsAnUnknownRescueFrameToItsChild(t *testing.T) {
 	}
 }
 
-// OMP chunks any frame over the plain-frame limit, so a longer line on its stdout is a broken
-// child: nothing honest can be forwarded from mid-line. The shim says so and ends the child
-// rather than bridging a stream it can no longer frame.
 func TestAnOverlongLineFromOMPEndsTheChild(t *testing.T) {
 	t.Parallel()
 	path := socketPath(t)
@@ -1492,12 +1428,6 @@ func TestAnOverlongLineFromOMPEndsTheChild(t *testing.T) {
 	}
 }
 
-// A tool call's summary is its arguments cut to 80 runes, the last of them "…" where the cut took
-// any (redact.Runes), and the URL rule runs on them before the cut: a cut inside a userinfo, before
-// its "@", would leave a start of the user name that no rule after it reads as a userinfo. Wherever
-// the cut of the arguments as written falls, inside the userinfo or inside the query, the summary
-// holds no part of either: it is the cut of what the rule leaves of the arguments
-// (redact.URLCredentials, read from the rule, never written out here).
 func TestAToolCallSummaryCutsTheArgumentsAfterTheURLRule(t *testing.T) {
 	t.Parallel()
 	const url = "https://legion-reader@github.com/o/r.git?token=planted-query-token-4463"
