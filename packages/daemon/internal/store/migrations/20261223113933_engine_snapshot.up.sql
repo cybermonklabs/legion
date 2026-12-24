@@ -1,3 +1,16 @@
+-- Way back, with every daemon sharing this database stopped. Dispatch retains
+-- the facts needed to rebuild the projection after the next upgrade.
+--
+-- begin;
+-- drop index if exists engine_issues_project;
+-- alter table engine_issues drop column if exists mode_state,
+--     drop column if exists eligible, drop column if exists eligibility_revision,
+--     drop column if exists close_basis_holds, drop column if exists basis_revision,
+--     drop column if exists created_at;
+-- drop table if exists engine_rank;
+-- delete from schema_version where version = 20261223113933;
+-- commit;
+
 create table engine_rank (
     project text primary key,
     rank_revision bigint not null,

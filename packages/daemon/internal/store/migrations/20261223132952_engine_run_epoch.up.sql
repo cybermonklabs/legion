@@ -1,5 +1,37 @@
 -- A legacy generation remains a historical key, not an authority epoch. Different old
 -- generations can have identical task, step and error keys. Claim generation counts launches.
+-- Stop every daemon and reconcile sessions and outstanding stop work with
+-- Dispatch before this rollback; the old release has no run-epoch fence.
+--
+-- begin;
+-- delete from outbox where kind = 'engine_run_stop';
+-- drop index if exists outbox_issue_run_epoch;
+-- drop trigger if exists bind_outbox_run_epoch on outbox;
+-- drop trigger if exists bind_issue_run_epoch on issues;
+-- drop trigger if exists bind_claim_run_epoch on claims;
+-- do $$
+-- declare
+--     target text;
+-- begin
+--     foreach target in array array['issue_plans', 'plan_tasks', 'plan_steps', 'plan_roles',
+--         'step_starts', 'task_attestations', 'run_retros', 'plan_branches', 'core_start_errors'] loop
+--         execute format('drop trigger if exists bind_plan_run_epoch on %I', target);
+--         execute format('alter table %I drop column if exists run_epoch', target);
+--     end loop;
+-- end
+-- $$;
+-- drop function if exists daemon_bind_outbox_run_epoch();
+-- drop function if exists daemon_outbox_run_epoch(text, text, jsonb);
+-- drop function if exists daemon_bind_plan_run_epoch();
+-- drop function if exists daemon_bind_claim_run_epoch();
+-- drop function if exists daemon_bind_issue_run_epoch();
+-- drop function if exists daemon_legacy_run_epoch(text, bigint);
+-- alter table outbox drop column if exists run_epoch;
+-- alter table claims drop column if exists run_epoch, drop column if exists epoch_stop_generation;
+-- alter table issues drop column if exists run_epoch;
+-- delete from schema_version where version = 20261223132952;
+-- commit;
+
 alter table issues add column run_epoch bigint check (run_epoch >= 0);
 alter table claims add column run_epoch bigint check (run_epoch >= 0),
     add column epoch_stop_generation bigint not null default 0;

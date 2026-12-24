@@ -1,3 +1,12 @@
+-- Before rolling back, stop the daemons and reconcile owed requests against
+-- Dispatch. Back up the local ledger; the earlier daemon cannot send these rows.
+--
+-- begin;
+-- delete from outbox where kind = 'engine_request';
+-- drop table if exists engine_requests;
+-- delete from schema_version where version = 20261223122536;
+-- commit;
+
 create table engine_requests (
     request_id uuid primary key,
     kind text not null,
