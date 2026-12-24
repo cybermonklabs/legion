@@ -338,6 +338,49 @@ private theorem departInDrainStep (merge : OpaqueMerge.State) :
     (leavesDrainRows (fun _ => rfl) (fun _ ⟨kind, _⟩ => by cases kind <;> rfl)
       (fun _ ⟨kind, _⟩ => by cases kind <;> rfl))
 
+private theorem updateWorldPreservesDrain (s : RuleRunner.State) (event : V6.Event) (w : World)
+    (noCapture : ∀ i a, NativeDrain.captureQueue s.native.drain s.fleet (updateWorld s event w).fleet
+        (coreLabel event) i a = none ∧
+      NativeDrain.captureCommit s.fleet (updateWorld s event w).fleet (coreLabel event) i a = false) :
+    (updateWorld s event w).native.drain = s.native.drain := by
+  have stable := NativeDrain.afterFleetUnchanged noCapture
+  change (if s.native.limits.isSome then s.native.drain.afterFleet s.fleet (coreLabel event)
+      (updateWorld s event w).fleet else s.native.drain) = s.native.drain
+  rw [stable]
+  split <;> rfl
+
+private theorem frozenEmptyWorkersFrame (s : RuleRunner.State) (row : Issue)
+    (old target : OpaqueModeDrain.Mode) (generation : Nat) (empty : s.native.drain.committedWorkers = []) :
+    (fenceState s row old target generation).native.drain =
+      s.native.drain.setControl 0 {phase := .draining old target, epoch := generation} := by
+  change (s.native.drain.freezeWorkers s.fleet 0 generation).setControl 0 _ = _
+  rw [NativeDrain.State.freezeWorkersWhenEmpty _ _ _ _ empty]
+
+private theorem installNoGrantFrame (s : RuleRunner.State) (row : Issue)
+    (mode : OpaqueModeDrain.Mode) (generation : Nat) (noneHeld : ∀ id, ¬ NativeDrain.HeldPendingGrant s.fleet 0 id) :
+    (installMode s row mode generation).native.drain =
+      s.native.drain.setControl 0 {phase := .active mode, epoch := generation} := by
+  change (s.native.drain.handoverGrants s.fleet 0 mode generation).setControl 0 _ = _
+  rw [NativeDrain.State.handoverGrantsNoneHeld _ _ _ _ _ noneHeld]
+
+private theorem departedDrainFrame (merge : OpaqueMerge.State) :
+    (departedInDrain merge).native.drain =
+      ((checkedLate merge).native.drain.setControl 0 {phase := .active .a1, epoch := 1}).setControl 0
+        {phase := .draining .a1 .a2, epoch := 2} := by
+  have afterLegacy : (installedLegacy merge).native.drain =
+      (checkedLate merge).native.drain.setControl 0 {phase := .active .a1, epoch := 1} :=
+    installNoGrantFrame _ _ _ _ (noPendingGrantAtSlot (checkedLate merge).fleet rfl rfl)
+  have empty : (installedLegacy merge).native.drain.committedWorkers = [] := by
+    rw [afterLegacy]
+    rfl
+  calc
+    (departedInDrain merge).native.drain = (executableCut merge).native.drain :=
+      updateWorldPreservesDrain _ _ _ (fun _ ⟨kind, _⟩ => by cases kind <;> exact ⟨rfl, rfl⟩)
+    _ = (reversing merge).native.drain := rfl
+    _ = (installedLegacy merge).native.drain.setControl 0 {phase := .draining .a1 .a2, epoch := 2} :=
+      frozenEmptyWorkersFrame _ _ _ _ _ empty
+    _ = _ := by rw [afterLegacy]
+
 private def installedNative (merge : OpaqueMerge.State) :=
   installMode (departedInDrain merge) reversedRow .a2 2
 
@@ -345,11 +388,7 @@ private theorem installNativeStep (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (departedInDrain merge) .dispatch (.drain (.finishSwitch 0 2 .a2))
       (installedNative merge) := by
   let s := departedInDrain merge
-  have prior := (NativeDrain.State.handoverGrantsNoneHeld (checkedLate merge).native.drain
-    (checkedLate merge).fleet 0 .a1 1 (noPendingGrantAtSlot (checkedLate merge).fleet rfl rfl))
-  have sameRows : s.native.drain.rows 0 = (checkedLate merge).native.drain.rows 0 := by
-    change ((checkedLate merge).native.drain.handoverGrants (checkedLate merge).fleet 0 .a1 1).rows 0 = _
-    rw [prior]
+  have sameRows := congrArg (fun drain : NativeDrain.State => drain.rows 0) (departedDrainFrame merge)
   have ordinary : (s.native.drain.ledger s.fleet 0).covered := by
     intro addr effect saved
     change (s.native.drain.rows 0).effects addr = some effect at saved
@@ -357,8 +396,13 @@ private theorem installNativeStep (merge : OpaqueMerge.State) :
     rw [sameRows] at saved ⊢
     exact checkedLateOrdinaryCoverage merge addr effect saved
   have noWorker : s.native.drain.workerCovered s.fleet 0 := by
+    have empty : s.native.drain.workerCuts = fun _ => none := by
+      change (departedInDrain merge).native.drain.workerCuts = _
+      rw [departedDrainFrame]
+      rfl
     intro worker member
-    change worker ∈ ([] : List NativeDrain.CommittedWorker) at member
+    change worker ∈ (s.native.drain.workerCuts _).getD [] at member
+    rw [empty] at member
     cases member
   have typed : s.native.dutyDrain.covered s.fleet 0 .a1 1 := by
     intro duty saved found
@@ -367,41 +411,66 @@ private theorem installNativeStep (merge : OpaqueMerge.State) :
     (NativeDrain.State.coveredAtSwitchOfNoneHeld _ _ _ 2 ordinary (noPendingGrantAtSlot s.fleet rfl rfl) noWorker))
     (by intro _ h; cases h) (Or.inr (Or.inr (by intro h; cases h))) (Or.inr (Or.inr typed))
 
-private def clearedAnswered (merge : OpaqueMerge.State) : RuleRunner.State :=
-  let s := installedNative merge
-  updateWorld s (.wakePersonWait 0) {(world s) with daemon := {(world s).daemon with
-    personWaits := put (world s).daemon.personWaits 0 none}}
+private def clearWait (s : RuleRunner.State) (issue : IssueId) : RuleRunner.State :=
+  updateWorld s (.wakePersonWait issue) {(world s) with daemon := {(world s).daemon with
+    personWaits := put (world s).daemon.personWaits issue none}}
+
+private theorem clearWaitStep (s : RuleRunner.State) (issue : IssueId) {limits : Limits}
+    (configured : s.native.limits = some limits) (quiet : s.native.pendingInput = none)
+    (gap : s.gap = none) (mode : s.modeIssue = none)
+    (ready : s.fleet.wakeReady issue) (permitted : Original.permitsWake s issue) :
+    RuleRunner.Step Original s .daemon (.fleet (coreLabel (.wakePersonWait issue))) (clearWait s issue) := by
+  have boundary := ready
+  obtain ⟨id, _, _, registered, answered, _⟩ := ready
+  have native : Original.permitsNativeFleet s (coreLabel (.wakePersonWait issue)) (clearWait s issue).fleet := by
+    rw [RuleRunner.Rules.permitsNativeFleet, configured]
+    exact ⟨by simp [RuleRunner.Rules.allowsNormal, quiet], permitted⟩
+  exact liftCore (.wakePersonWait _ issue id registered answered) rfl trivial boundary trivial trivial gap mode native
+    (leavesDrainRows (fun _ => rfl) (fun _ ⟨kind, _⟩ => by cases kind <;> rfl)
+      (fun _ ⟨kind, _⟩ => by cases kind <;> rfl))
+
+private def clearedAnswered (merge : OpaqueMerge.State) := clearWait (installedNative merge) 0
 
 private theorem clearAnsweredStep (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (installedNative merge) .daemon (.fleet (coreLabel (.wakePersonWait 0)))
       (clearedAnswered merge) := by
-  let s := installedNative merge
   let newRow : Issue := {reversedRow with stepless := true}
-  have native : Original.permitsNativeFleet s (coreLabel (.wakePersonWait 0)) (clearedAnswered merge).fleet := by
-    refine ⟨trivial, 5, ask, rfl, rfl, rfl, rfl,
-      ⟨heldSlot, List.mem_cons_self .., rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩, ?_⟩
-    exact Or.inl ⟨newRow, rfl, rfl, rfl, rfl, rfl⟩
-  exact liftCore (.wakePersonWait _ 0 5 rfl rfl) rfl trivial
-    ⟨5, ask, newRow, rfl, rfl, rfl, rfl, rfl, Or.inl rfl⟩ trivial trivial rfl rfl native
+  exact clearWaitStep _ 0 (show (installedNative merge).native.limits = some {} from rfl) rfl rfl rfl
+    ⟨5, ask, newRow, rfl, rfl, rfl, rfl, rfl, Or.inl rfl⟩
+    ⟨5, ask, rfl, rfl, rfl, rfl, ⟨heldSlot, List.mem_cons_self .., rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩,
+      Or.inl ⟨newRow, rfl, rfl, rfl, rfl, rfl⟩⟩
+
+private def acceptWait (s : RuleRunner.State) (issue : IssueId) (id : Nat) : RuleRunner.State :=
+  updateWorld s (.acceptPersonWait issue) {(world s) with daemon := {(world s).daemon with
+    personWaits := put (world s).daemon.personWaits issue (some id)}}
+
+private theorem acceptWaitStep (s : RuleRunner.State) (issue : IssueId) (id : Nat) (request : PersonAsk)
+    {limits : Limits} (configured : s.native.limits = some limits) (quiet : s.native.pendingInput = none)
+    (gap : s.gap = none) (mode : s.modeIssue = none)
+    (declared : (world s).agents.personWaitIntents issue = some id)
+    (written : (world s).dispatch.personAsks id = some request)
+    (scope : request.key.issue = issue) (fresh : (world s).daemon.personWaits issue = none)
+    (current : s.fleet.current request.key) (held : (fleet s).hasAdmittedSlot request.key) :
+    RuleRunner.Step Original s .daemon (.fleet (coreLabel (.acceptPersonWait issue))) (acceptWait s issue id) := by
+  have target : (world (acceptWait s issue id)).daemon.personWaits issue = some id := by
+    change put (world s).daemon.personWaits issue (some id) issue = some id
+    simp [put]
+  have native : Original.permitsNativeFleet s (coreLabel (.acceptPersonWait issue)) (acceptWait s issue id).fleet := by
+    rw [RuleRunner.Rules.permitsNativeFleet, configured]
+    exact ⟨by simp [RuleRunner.Rules.allowsNormal, quiet], id, request, declared, written, scope, target, current, held⟩
+  exact liftCore (.acceptPersonWait _ issue id declared fresh) rfl trivial trivial trivial trivial gap mode native
     (leavesDrainRows (fun _ => rfl) (fun _ ⟨kind, _⟩ => by cases kind <;> rfl)
       (fun _ ⟨kind, _⟩ => by cases kind <;> rfl))
 
-private def acceptedUnanswered (merge : OpaqueMerge.State) : RuleRunner.State :=
-  let s := clearedAnswered merge
-  updateWorld s (.acceptPersonWait 0) {(world s) with daemon := {(world s).daemon with
-    personWaits := put (world s).daemon.personWaits 0 (some 6)}}
+private def acceptedUnanswered (merge : OpaqueMerge.State) := acceptWait (clearedAnswered merge) 0 6
 
 private theorem acceptUnansweredStep (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (clearedAnswered merge) .daemon (.fleet (coreLabel (.acceptPersonWait 0)))
       (acceptedUnanswered merge) := by
-  let s := clearedAnswered merge
   let newRow : Issue := {reversedRow with stepless := true}
-  have native : Original.permitsNativeFleet s (coreLabel (.acceptPersonWait 0)) (acceptedUnanswered merge).fleet :=
-    ⟨trivial, 6, ask, rfl, rfl, rfl, rfl, ⟨newRow, rfl, rfl, Or.inl rfl⟩,
-      ⟨heldSlot, List.mem_cons_self .., rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩⟩
-  exact liftCore (.acceptPersonWait _ 0 6 rfl rfl) rfl trivial trivial trivial trivial rfl rfl native
-    (leavesDrainRows (fun _ => rfl) (fun _ ⟨kind, _⟩ => by cases kind <;> rfl)
-      (fun _ ⟨kind, _⟩ => by cases kind <;> rfl))
+  exact acceptWaitStep _ 0 6 ask (show (clearedAnswered merge).native.limits = some {} from rfl) rfl rfl rfl
+    rfl rfl rfl rfl ⟨newRow, rfl, rfl, Or.inl rfl⟩
+    ⟨heldSlot, List.mem_cons_self .., rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩
 
 
 private def tapeState (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
@@ -586,11 +655,26 @@ private def waitTail (merge : OpaqueMerge.State) : Runner Original where
     exact ⟨clockStep (acceptedUnanswered merge) n (show (acceptedUnanswered merge).native.limits = some {} from rfl)
       rfl rfl rfl rfl absent, rfl, Or.inr (Or.inl trivial)⟩
 
+private theorem tailUniform (merge : OpaqueMerge.State) : (waitTail merge).originalUntil = 0 := rfl
+
+private theorem tailInitialState (merge : OpaqueMerge.State) :
+    (waitTail merge).state 0 = (reversePrefix merge).state 35 := by
+  change clockSample (acceptedUnanswered merge) 0 = tapeState merge 35
+  have start : ∀ s, clockSample s 0 = s := by intro s; cases s; rfl
+  rw [start]
+  simp only [tapeState, show ¬ 35 ≤ 17 by decide, if_false]
+
+private theorem tailInitialSender (merge : OpaqueMerge.State) :
+    (waitTail merge).sender 0 = (reversePrefix merge).sender 35 := by
+  change received = tapeSender 35
+  simp only [tapeSender, Nat.le_refl, if_true]
+
 private def reverseRun (merge : OpaqueMerge.State) : Runner Original :=
-  (reversePrefix merge).join (waitTail merge) rfl rfl rfl
+  (reversePrefix merge).join (waitTail merge) (tailUniform merge) (tailInitialState merge) (tailInitialSender merge)
 
 private abbrev joinedPrefix (merge : OpaqueMerge.State) :=
-  (reversePrefix merge).joinBefore (waitTail merge) rfl rfl rfl
+  (reversePrefix merge).joinBefore (waitTail merge)
+    (tailUniform merge) (tailInitialState merge) (tailInitialSender merge)
 
 private theorem runStateBefore (merge : OpaqueMerge.State) (n : Nat) (early : n ≤ 35) :
     (reverseRun merge).state n = tapeState merge n :=
@@ -601,12 +685,16 @@ private theorem joinedTail (merge : OpaqueMerge.State) (n : Nat) (later : 35 ≤
     (reverseRun merge).owner n = .daemon ∧ (reverseRun merge).event n = .fleet .tick ∧
     (reverseRun merge).senderEvent n = none := by
   obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le later
-  unfold reverseRun
-  refine ⟨?_, (reversePrefix merge).joinOwnerAtTail (waitTail merge) rfl rfl rfl offset,
-    (reversePrefix merge).joinEventAtTail (waitTail merge) rfl rfl rfl offset,
-    (reversePrefix merge).joinSenderEventAtTail (waitTail merge) rfl rfl rfl offset⟩
-  rw [(reversePrefix merge).joinStateAtTail (waitTail merge) rfl rfl rfl offset, Nat.add_sub_cancel_left]
-  rfl
+  let p := reversePrefix merge
+  let tail := waitTail merge
+  have uniform := tailUniform merge
+  have state := tailInitialState merge
+  have sender := tailInitialSender merge
+  refine ⟨?_, p.joinOwnerAtTail tail uniform state sender offset, p.joinEventAtTail tail uniform state sender offset,
+    p.joinSenderEventAtTail tail uniform state sender offset⟩
+  change (p.join tail uniform state sender).state (35+offset) = _
+  rw [p.joinStateAtTail tail uniform state sender offset, Nat.add_sub_cancel_left]
+  exact rfl
 
 private def entryFor (owner : Part) : RuleRunner.Event → Option Input
   | .fleet (.base (.engine (.engine (.create id)))) => some (.dispatch (.base (.engine (.engine (.create id)))))
@@ -1175,7 +1263,8 @@ private theorem waitTailFair (merge : OpaqueMerge.State) : Temporal (waitTail me
     cases active
 
 private theorem reverseTemporal (merge : OpaqueMerge.State) : Temporal (reverseRun merge) := by
-  apply (reversePrefix merge).temporalJoin (waitTail merge) rfl rfl rfl _ (waitTailFair merge)
+  apply (reversePrefix merge).temporalJoin (waitTail merge)
+    (tailUniform merge) (tailInitialState merge) (tailInitialSender merge) _ (waitTailFair merge)
   intro n early episode active _
   change (fleet (tapeState merge n)).release = .active episode at active
   rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ |
@@ -1286,7 +1375,8 @@ private theorem noReaderAfterDeparture (merge : OpaqueMerge.State) (n : Nat) (af
     have exactId : id = 3 := (Option.some.inj live.1).symm
     subst id
     obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le after
-    rcases k with _ | _ | _ | _ | _ | _ | extra <;> first | omega | cases live.2
+    rcases k with _ | _ | _ | _ | _ | _ | extra <;> first | omega |
+      (have impossible := congrArg Attempt.phase (Option.some.inj live.2); cases impossible)
 
 private theorem notDepartedAtReverse (merge : OpaqueMerge.State) :
     ¬ DepartedDuty (reverseRun merge) (project (reverseRun merge) (reverseInputs merge)) 28 root (.work 9) 3 := by
