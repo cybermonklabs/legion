@@ -786,7 +786,7 @@ func (f WorkspaceWorkResult) Validate() error {
 		return fmt.Errorf("%w: workspace-work-result refuses without a reason", ErrMalformedFrame)
 	case f.OK && f.Head == "":
 		return fmt.Errorf("%w: workspace-work-result carries no head", ErrMalformedFrame)
-	case f.Head != "" && !commitIDShape.MatchString(f.Head):
+	case f.Head != "" && !answerCommitIDShape.MatchString(f.Head):
 		return fmt.Errorf("%w: workspace-work-result head %q is not a commit id", ErrMalformedFrame, cutForError(f.Head))
 	case len(f.Commits) > MaxWorkspaceWorkCommits:
 		return fmt.Errorf("%w: workspace-work-result lists %d commits, limit %d", ErrMalformedFrame, len(f.Commits), MaxWorkspaceWorkCommits)
@@ -794,7 +794,7 @@ func (f WorkspaceWorkResult) Validate() error {
 		return fmt.Errorf("%w: workspace-work-result counts %d commits and lists %d", ErrMalformedFrame, f.Count, len(f.Commits))
 	}
 	for i, commit := range f.Commits {
-		if !commitIDShape.MatchString(commit) {
+		if !answerCommitIDShape.MatchString(commit) {
 			return fmt.Errorf("%w: workspace-work-result commit %d, %q, is not a commit id", ErrMalformedFrame, i, cutForError(commit))
 		}
 	}
@@ -802,6 +802,12 @@ func (f WorkspaceWorkResult) Validate() error {
 }
 
 var commitIDShape = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// answerCommitIDShape is a whole commit id a shim's workspace answer names: 40 lowercase hex digits,
+// or 64 in a SHA-256 repository. The daemon reads an older shim's answer at 64 digits as a
+// current one's; a request's merged heads stay 40 digits (commitIDShape), which an older shim
+// refuses otherwise.
+var answerCommitIDShape = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 
 func cutForError(value string) string {
 	if len(value) <= 64 {
