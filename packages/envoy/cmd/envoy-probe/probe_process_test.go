@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/listenertest"
+	"github.com/sjawhar/envoy/internal/metrics/metricstest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -522,24 +523,9 @@ func TestTheProbeServesEverySeriesOfItsList(t *testing.T) {
 		session: "ses_probe_series", sender: "ses_probe_series_sender", role: "probe-series", tokenFile: writeToken(t),
 	})
 	body := p.scrape(t)
-	var served []string
-	for line := range strings.Lines(body) {
-		switch line = strings.TrimSpace(line); {
-		case strings.HasPrefix(line, "# TYPE "):
-			served = append(served, line)
-		case line != "" && !strings.HasPrefix(line, "#"):
-			value := strings.LastIndexByte(line, ' ')
-			if value < 0 {
-				t.Fatalf("/metrics answered the sample line %q, which has no value", line)
-			}
-			if series := line[:value]; strings.HasSuffix(series, "}") {
-				served = append(served, series)
-			}
-		}
-	}
-	slices.Sort(served)
-	if len(served) == 0 {
-		t.Fatalf("/metrics answered no # TYPE line:\n%s", body)
+	served, err := metricstest.ServedSeries(body)
+	if err != nil {
+		t.Fatalf("read /metrics: %v\n%s", err, body)
 	}
 	if *update {
 		if err := os.WriteFile(servedSeriesFile, []byte(strings.Join(served, "\n")+"\n"), 0o644); err != nil {

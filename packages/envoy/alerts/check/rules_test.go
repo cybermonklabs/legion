@@ -122,16 +122,29 @@ func servedSeries(t *testing.T) map[string]*servedBy {
 	return series
 }
 
-func metricName(vs *parser.VectorSelector) string {
-	if vs.Name != "" {
-		return vs.Name
-	}
+func metricName(vs *parser.VectorSelector) (string, bool) {
+	var named []*labels.Matcher
 	for _, m := range vs.LabelMatchers {
-		if m.Name == labels.MetricName && m.Type == labels.MatchEqual {
-			return m.Value
+		if m.Name == labels.MetricName {
+			named = append(named, m)
 		}
 	}
-	return ""
+	if len(named) != 1 || named[0].Type != labels.MatchEqual {
+		return "", false
+	}
+	return named[0].Value, true
+}
+
+func selectorProblems(rule string, vs *parser.VectorSelector, served map[string]*servedBy) []string {
+	name, named := metricName(vs)
+	by, ok := served[name]
+	switch {
+	case !named:
+		return []string{fmt.Sprintf("%s: the selector %s names its series by other than exactly one %s matcher, an equality", rule, vs, labels.MetricName)}
+	case !ok:
+		return []string{fmt.Sprintf("%s: it names the series %s, which neither the listener (%s) nor the probe (%s) serves", rule, name, listenerSeries, probeSeries)}
+	}
+	return matcherProblems(rule, vs, name, by)
 }
 
 func matcherProblems(rule string, vs *parser.VectorSelector, name string, by *servedBy) []string {
@@ -156,32 +169,46 @@ func matcherProblems(rule string, vs *parser.VectorSelector, name string, by *se
 	return problems
 }
 
-// Each series a rule's expression names is one the listener or the probe serves, each value a
-// label matcher of it selects or excludes is that label's value on a sample the program's list
-// holds for the series, from its scrape, where a sample without the label reads "", and each
-// rule's thresholds are its parameters, each compared at its production value. A regular
-// expression's values are the strings labels.Matcher.SetMatches lists for it, and one whose values
-// it cannot list is refused.
+// Each series a rule's expression names, by exactly one __name__ matcher of its selector, an
+// equality, is one the listener or the probe serves, each value a label matcher of it selects or
+// excludes is that label's value on a sample the program's list holds for the series, from its
+// scrape, where a sample without the label reads "", and each rule's thresholds are its
+// parameters, each compared at its production value. A regular expression's values are the
+// strings labels.Matcher.SetMatches lists for it, and one whose values it cannot list is refused.
+// Control: the selector of a served series by its __name__ equality passes, and the same selector
+// with a second __name__ matcher, __name__=~".+", fails.
 func TestEveryRuleNamesOnlyServedSeriesAndItsThresholdAsAParameter(t *testing.T) {
 	t.Parallel()
 	file, rules := freshRender(t)
 	served := servedSeries(t)
+	t.Run("control", func(t *testing.T) {
+		t.Parallel()
+		name := slices.Min(slices.Collect(maps.Keys(served)))
+		for _, control := range []struct {
+			selector string
+			fails    bool
+		}{
+			{selector: fmt.Sprintf("{__name__=%q}", name)},
+			{selector: fmt.Sprintf("{__name__=%q,__name__=~\".+\"}", name), fails: true},
+		} {
+			expr, err := promql.ParseExpr(control.selector)
+			if err != nil {
+				t.Fatalf("the control selector %s does not parse: %v", control.selector, err)
+			}
+			vs, ok := expr.(*parser.VectorSelector)
+			if !ok {
+				t.Fatalf("the control selector %s parses as a %T", control.selector, expr)
+			}
+			if problems := selectorProblems("control", vs, served); (len(problems) > 0) != control.fails {
+				t.Errorf("the selector %s of the served series %s finds the problems %q; want it failing: %t", control.selector, name, problems, control.fails)
+			}
+		}
+	})
 	var problems []string
 	for _, r := range rules {
 		parser.Inspect(r.expr, func(node parser.Node, _ []parser.Node) error {
-			vs, ok := node.(*parser.VectorSelector)
-			if !ok {
-				return nil
-			}
-			name := metricName(vs)
-			by, ok := served[name]
-			switch {
-			case name == "":
-				problems = append(problems, fmt.Sprintf("%s: the selector %s names no series", r.source.Name, vs))
-			case !ok:
-				problems = append(problems, fmt.Sprintf("%s: it names the series %s, which neither the listener (%s) nor the probe (%s) serves", r.source.Name, name, listenerSeries, probeSeries))
-			default:
-				problems = append(problems, matcherProblems(r.source.Name, vs, name, by)...)
+			if vs, ok := node.(*parser.VectorSelector); ok {
+				problems = append(problems, selectorProblems(r.source.Name, vs, served)...)
 			}
 			return nil
 		})

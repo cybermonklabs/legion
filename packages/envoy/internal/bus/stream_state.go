@@ -117,8 +117,8 @@ func (c *Client) readStreamState(ctx context.Context) (sessionStreamState, error
 func decodeStreamState(data []byte) (sessionStreamState, error) {
 	var response struct {
 		Config struct {
-			Metadata  map[string]string `json:"metadata"`
-			Retention string            `json:"retention"`
+			Metadata  map[string]string         `json:"metadata"`
+			Retention jetstream.RetentionPolicy `json:"retention"`
 		} `json:"config"`
 		State struct {
 			FirstSeq   uint64 `json:"first_seq"`
@@ -138,7 +138,7 @@ func decodeStreamState(data []byte) (sessionStreamState, error) {
 		firstSeq:   response.State.FirstSeq,
 		lastSeq:    response.State.LastSeq,
 		numDeleted: response.State.NumDeleted,
-		interest:   response.Config.Retention == "interest",
+		interest:   response.Config.Retention == jetstream.InterestPolicy,
 	}, nil
 }
 

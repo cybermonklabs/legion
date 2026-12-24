@@ -26,11 +26,16 @@ import (
 // and HandleFunc whose pattern serves the route's path, the /v1/ middleware among them, and each
 // function of the package they name, transitively, outside the branches the route's path cannot
 // take. Those sources are all Bazel gives the test, so a name of another package stays
-// unresolved. An answer written there any other way - a method of the http.ResponseWriter other
-// than Header, or the writer handed to a function of another package or to a function value -
-// fails, naming the functions that reach it; a call that hands the writer a 2xx status of
-// net/http writes no refusal. Control: a bare writeJSONError added at the start of the route's
-// handler fails, and the same refusal through registrationRefusals.writeError beside it does not.
+// unresolved. A function value handed the writer is followed through each definition of a local
+// value and each result of a function it calls to the functions of the package it can hold, and
+// each of them is handed the writer. An answer written there any other way - a method of the
+// http.ResponseWriter other than Header, called or taken as a method value, or the writer handed to
+// a function of another package or to a function value the check cannot follow - fails, naming the
+// functions that reach it; a call that hands the writer a 2xx status of net/http writes no refusal.
+// Controls, each added at the start of the route's handler: a bare writeJSONError fails, and the
+// same refusal through registrationRefusals.writeError beside it does not; http.Error handed the
+// writer through a local function value fails; and WriteHeader called through a method value of
+// the writer fails.
 func TestEveryRegistrationRefusalIsWrittenThroughTheRefusalWriter(t *testing.T) {
 	t.Parallel()
 	texts := readListenerTexts(t, ".")
@@ -40,29 +45,39 @@ func TestEveryRegistrationRefusalIsWrittenThroughTheRefusalWriter(t *testing.T) 
 		t.Errorf("%s: %s writes an answer of %s around the registration refusal writer, reached by %s; write the refusal through a method of registrationRefusals, which counts it under its cause",
 			code.position(write.at), write.write, subscribeRoute, route.chain(write))
 	}
-	t.Run("control", func(t *testing.T) {
-		t.Parallel()
-		file, offset, opening, writer, request := route.handlerOpening(t)
-		bare, remedy := opening+1, opening+2
-		inserted := maps.Clone(texts)
-		inserted[file] = slices.Concat(texts[file][:offset], fmt.Appendf(nil,
-			"\nwriteJSONError(%[1]s, http.StatusTeapot, \"control\")\n(*registrationRefusals)(nil).writeError(%[1]s, %[2]s, registrationRefusal(\"control\"), http.StatusTeapot, \"control\")\n",
-			writer, request), texts[file][offset:])
-		controlCode := checkListenerCode(t, inserted)
-		control := controlCode.registrationRoute(t)
-		caught := false
-		for _, write := range control.writes {
-			lines := control.lines(write, file)
-			caught = caught || lines[bare]
-			if lines[remedy] {
-				t.Errorf("the refusal written through registrationRefusals.writeError at %s:%d was read as one written around it: %s writes at %s, reached by %s",
-					file, remedy, write.write, controlCode.position(write.at), control.chain(write))
+	for _, control := range []struct {
+		name, write, text string
+		caught, remedy    int
+	}{
+		{name: "control", write: "bare writeJSONError", caught: 1, remedy: 2,
+			text: "\nwriteJSONError(%[1]s, http.StatusTeapot, \"control\")\n(*registrationRefusals)(nil).writeError(%[1]s, %[2]s, registrationRefusal(\"control\"), http.StatusTeapot, \"control\")\n"},
+		{name: "function_value_control", write: "http.Error handed the writer through a local function value", caught: 2,
+			text: "\ncontrolRefusal := http.Error\ncontrolRefusal(%[1]s, \"control\", http.StatusTeapot)\n"},
+		{name: "method_value_control", write: "WriteHeader called through a method value of the writer", caught: 1,
+			text: "\ncontrolWrite := %[1]s.WriteHeader\ncontrolWrite(http.StatusTeapot)\n"},
+	} {
+		t.Run(control.name, func(t *testing.T) {
+			t.Parallel()
+			file, offset, opening, writer, request := route.handlerOpening(t)
+			caught, remedy := opening+control.caught, opening+control.remedy
+			inserted := maps.Clone(texts)
+			inserted[file] = slices.Concat(texts[file][:offset], fmt.Appendf(nil, control.text, writer, request), texts[file][offset:])
+			controlCode := checkListenerCode(t, inserted)
+			checked := controlCode.registrationRoute(t)
+			failed := false
+			for _, write := range checked.writes {
+				lines := checked.lines(write, file)
+				failed = failed || lines[caught]
+				if control.remedy > 0 && lines[remedy] {
+					t.Errorf("the refusal written through registrationRefusals.writeError at %s:%d was read as one written around it: %s writes at %s, reached by %s",
+						file, remedy, write.write, controlCode.position(write.at), checked.chain(write))
+				}
 			}
-		}
-		if !caught {
-			t.Errorf("the bare writeJSONError added at %s:%d, at the start of the route's handler, failed nothing", file, bare)
-		}
-	})
+			if !failed {
+				t.Errorf("the %s added at %s:%d, at the start of the route's handler, failed nothing", control.write, file, caught)
+			}
+		})
+	}
 }
 
 type listenerCode struct {
@@ -452,6 +467,10 @@ func (w *routeWalk) walk(node ast.Node) {
 	case *ast.Ident:
 		w.ident(n)
 		return
+	case *ast.SelectorExpr:
+		if w.writerMethod(n) {
+			w.writes = append(w.writes, routeWrite{at: n.Pos(), write: types.ExprString(n), in: w.current})
+		}
 	}
 	ast.Inspect(node, func(child ast.Node) bool {
 		if child == node {
@@ -568,16 +587,11 @@ func (w *routeWalk) primitive(call *ast.CallExpr, callee types.Object) {
 	if !slices.ContainsFunc(call.Args, w.writer) {
 		return
 	}
-	switch obj := callee.(type) {
-	case *types.Func:
-		if obj.Pkg() == w.code.pkg {
-			w.hand(obj, call.Args)
-			return
+	if held, followed := w.funcs(fun, map[ast.Expr]bool{}); followed {
+		for _, fn := range held {
+			w.hand(fn.typ, call.Args)
 		}
-	case *types.Var:
-		if obj.Kind() == types.LocalVar {
-			return
-		}
+		return
 	}
 	if isSelector && (sel.Sel.Name == "ServeHTTP" || w.code.netHTTP(sel, "MaxBytesReader")) {
 		return
@@ -585,13 +599,83 @@ func (w *routeWalk) primitive(call *ast.CallExpr, callee types.Object) {
 	w.writes = append(w.writes, routeWrite{at: call.Pos(), write: types.ExprString(fun), in: w.current})
 }
 
-func (w *routeWalk) hand(fn *types.Func, args []ast.Expr) {
-	decl := w.code.decls[fn.Origin()]
-	if decl == nil {
-		return
+func (w *routeWalk) writerMethod(sel *ast.SelectorExpr) bool {
+	if sel.Sel.Name == "Header" || !w.writer(sel.X) {
+		return false
 	}
+	switch obj := w.code.info.Uses[sel.Sel].(type) {
+	case *types.Var:
+		return false
+	case *types.Func:
+		return obj.Pkg() != w.code.pkg
+	}
+	return true
+}
+
+type funcValue struct {
+	typ  *ast.FuncType
+	body *ast.BlockStmt
+}
+
+func (w *routeWalk) funcs(fun ast.Expr, seen map[ast.Expr]bool) ([]funcValue, bool) {
+	fun = ast.Unparen(fun)
+	if seen[fun] {
+		return nil, true
+	}
+	seen[fun] = true
+	switch e := fun.(type) {
+	case *ast.FuncLit:
+		return []funcValue{{typ: e.Type, body: e.Body}}, true
+	case *ast.CallExpr:
+		called, followed := w.funcs(e.Fun, seen)
+		var held []funcValue
+		for _, fn := range called {
+			ast.Inspect(fn.body, func(n ast.Node) bool {
+				switch n := n.(type) {
+				case *ast.FuncLit:
+					return false
+				case *ast.ReturnStmt:
+					if len(n.Results) != 1 {
+						followed = false
+						return false
+					}
+					returned, ok := w.funcs(n.Results[0], seen)
+					held, followed = append(held, returned...), followed && ok
+				}
+				return true
+			})
+		}
+		return held, followed
+	}
+	switch obj := w.callee(fun).(type) {
+	case *types.Func:
+		if obj.Pkg() != w.code.pkg {
+			return nil, false
+		}
+		if decl := w.code.decls[obj.Origin()]; decl != nil {
+			return []funcValue{{typ: decl.Type, body: decl.Body}}, true
+		}
+		return nil, true
+	case *types.Var:
+		if obj.Kind() != types.LocalVar || len(w.defs[obj]) == 0 {
+			return nil, false
+		}
+		var held []funcValue
+		followed := true
+		for _, def := range w.defs[obj] {
+			defined, ok := w.funcs(def, seen)
+			held, followed = append(held, defined...), followed && ok
+		}
+		return held, followed
+	case *types.Nil:
+		return nil, true
+	}
+	return nil, false
+}
+
+func (w *routeWalk) hand(typ *ast.FuncType, args []ast.Expr) {
 	var params []*ast.Ident
-	for _, field := range decl.Type.Params.List {
+	for _, field := range typ.Params.List {
 		if len(field.Names) == 0 {
 			params = append(params, nil)
 		}

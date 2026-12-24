@@ -205,6 +205,9 @@ func viewOf(record *relayRecord) relayView {
 		view.owner = record.owner.id
 	}
 	for key, identity := range record.identities {
+		if identity.settled {
+			continue
+		}
 		view.identities = append(view.identities, key.seq)
 		view.sends += identity.sends
 	}
@@ -2008,8 +2011,8 @@ func (r *floorRig) frame(streamID string, seq uint64) *relayFrame {
 func (r *floorRig) reply(frame *relayFrame, replies ...string) {
 	r.relays.framesMu.Lock()
 	defer r.relays.framesMu.Unlock()
-	for _, reply := range replies {
-		r.relays.replyCountedLocked(frame.relay, frame.identity, reply, false, false, "")
+	for i, reply := range replies {
+		r.relays.replyCountedLocked(frame.relay, frame.identity, "", reply, false, false, "", i == 0)
 	}
 }
 

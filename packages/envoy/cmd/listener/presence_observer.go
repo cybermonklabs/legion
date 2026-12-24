@@ -124,9 +124,13 @@ func (m *sessionRelays) presenceSweep(streamID string, firstSeq uint64) []uint64
 			switch {
 			case key.streamID != streamID:
 				m.retireLocked(record, identity)
+			case identity.settled:
+				if key.seq < firstSeq {
+					m.dropIdentityLocked(record, identity)
+				}
 			case identity.sends == 0:
 			case key.seq < firstSeq:
-				m.settleLocked(record, identity)
+				m.settleLocked(record, identity, false)
 				removed++
 			default:
 				owed = append(owed, key.seq)
@@ -149,8 +153,8 @@ func (m *sessionRelays) presenceRemoved(streamID string, seq uint64) {
 	removed := 0
 	m.framesMu.Lock()
 	for record := range m.records {
-		if identity := record.identities[key]; identity != nil && identity.sends > 0 {
-			m.settleLocked(record, identity)
+		if identity := record.identities[key]; identity != nil && identity.sends > 0 && !identity.settled {
+			m.settleLocked(record, identity, false)
 			removed++
 		}
 	}

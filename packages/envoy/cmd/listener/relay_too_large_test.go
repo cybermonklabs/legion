@@ -450,11 +450,12 @@ func (r unmarkedNoticeRig) requireLateDoneCounted(t *testing.T) {
 
 // Notices that cannot be sent leave the reply tokens of an earlier notice the session holds among
 // the four a forget keeps of a message (relayForgottenTokensKept): a failed publish keeps neither
-// its frame's token nor its notice's (framePublishFailed, dropNoticeReply), so after four failed
-// notices the session's done to the earlier one counts the message's refusal under too_large once
-// and settles the message in the relay's record. Four, because the earlier frame's token and its
-// notice's are the oldest two kept: keeping each failed frame's token would push out the notice's
-// at the fourth failure, and keeping each failed frame's and notice's tokens at the second.
+// its frame's token nor its notice's (framePublishFailed marks the frame unsent, noticeUnsent), so
+// after four failed notices the session's done to the earlier one counts the message's refusal
+// under too_large once and settles the message in the relay's record. Four, because the earlier
+// frame's token and its notice's are the oldest two kept: keeping each failed frame's token would
+// push out the notice's at the fourth failure, and keeping each failed frame's and notice's tokens
+// at the second.
 //
 // The relay's connection takes frames of up to limit bytes, which leaves the message's bare notice
 // room in a frame without a gap mark, whatever the width of the stored time the frame carries, and
@@ -486,7 +487,7 @@ func TestAnEarlierNoticesLateDoneCountsAfterFourNoticesThatCannotBeSent(t *testi
 
 // A pause probe whose notice cannot be sent keeps the reply token of the earlier notice the
 // session holds: that notice reached the session, so sendFrame drops a notice token at the failure
-// only where it registered that token for the probe's own copy (dropNoticeReply, fresh), and the
+// only where it registered that token for the probe's own copy (noticeUnsent, fresh), and the
 // forget of the rewind that follows keeps the earlier notice's token, through which the session's
 // late done counts the message's refusal under too_large once and settles the message.
 //
@@ -513,7 +514,7 @@ func TestAProbeWhoseNoticeCannotBeSentKeepsTheTokenOfTheNoticeTheSessionHolds(t 
 
 // A pause probe whose notice cannot be sent leaves no reply token of that notice kept: the notice
 // reached no session, so sendFrame drops the token it registered for it when its publish fails
-// (dropNoticeReply), and the forget of the rewind that follows keeps the token of the whole frame
+// (noticeUnsent), and the forget of the rewind that follows keeps the token of the whole frame
 // the session did receive and none of the notice's.
 //
 // The relay's connection takes frames of up to limit bytes, which leaves the message's whole frame
@@ -875,4 +876,32 @@ func TestARoleSendWhoseForwardCouldNotBeRelayedWholeIs413(t *testing.T) {
 		t.Fatalf("a role send one byte past that: status %d, want 413 naming the relay frame and the server's max payload; body %.300s", refused.Code, refused.Body.String())
 	}
 	rig.noneThroughMarker(t, standIn, holder)
+}
+
+// A frame whose publish failed reached no session, so the relay keeps none of its reply tokens
+// (framePublishFailed), but it still holds the message the consumer delivered for it: a hand-over
+// that follows, as when the run's cancellation is what failed the publish, gives that message back
+// with the run's other frames (release), so the next owner does not wait out the acknowledgement
+// wait for it. Control: a failed publish that drops the frame from the run's outstanding frames
+// gives nothing back.
+func TestAFrameWhosePublishFailedIsGivenBackAtTheHandOver(t *testing.T) {
+	t.Parallel()
+	const token, seq = "failed", 7
+	rig := newFloorRig(time.Unix(1, 0))
+	acker := &countingAcker{}
+	frame := &relayFrame{run: rig.run, acker: acker, streamID: floorStream, streamSeq: seq, relay: rig.run.relay}
+	rig.relays.framesMu.Lock()
+	rig.relays.frames = map[string]*relayFrame{token: frame}
+	rig.run.outstanding = map[string]*relayFrame{token: frame}
+	rig.relays.frameRecordedLocked(frame, bus.SessionMessage{Subject: "notifications.agent.ses_floor", StreamSeq: seq, Delivered: 1, StoredAt: presenceStoredAt(seq)})
+	rig.relays.framesMu.Unlock()
+
+	rig.relays.framePublishFailed(frame)
+	returned, err := rig.relays.release(rig.run)
+	if err != nil || returned != 1 || acker.naks.Load() != 1 {
+		t.Fatalf("the hand-over after the failed publish gave back %d messages (%d naks, error %v), want the failed frame's message", returned, acker.naks.Load(), err)
+	}
+	if _, kept := rig.relays.forgotten[token]; kept {
+		t.Fatalf("the relay kept the reply token %s of a frame that reached no session", token)
+	}
 }

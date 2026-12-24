@@ -10,7 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var (
@@ -253,41 +256,76 @@ func TestALateDoneToAForgottenTooLargeNoticeCountsItsRefusal(t *testing.T) {
 	requireCounts(t, met, done)
 }
 
-// A notice that no answer settles counts no refusal while its relay lasts, and the message's one
-// refusal under too_large at the relay's end, here the session's move to another machine
-// (not_ours), which also takes the message off the awaited count. Control: a refusal counted at the
-// notice's publish counts one before the end.
-func TestANoticeNoAnswerSettlesCountsItsRefusalAtTheRelaysEnd(t *testing.T) {
+// A notice counts its message's too_large refusal at the relay's end only while a notice the relay
+// sent is still unanswered and nothing settled the message; the end here is the session's move to
+// another machine (not_ours), which also takes the message off the awaited count. The relay's nak
+// delay, set past relayNakDelayMax, keeps the server's next copy 30 s off, so none comes before the
+// end.
+//   - No answer: no refusal while the relay lasts, one at its end. Control: a refusal counted at
+//     the notice's publish counts one before the end.
+//   - A nak: one nak and no refusal, since the copy sent after it decides. Control: a nak that
+//     leaves the notice pending counts its refusal at the end.
+//   - A nak that reaches the relay before the notice's publish returns: the relay's logger holds
+//     the relay at the notice's WARN line, which publishTooLargeNotice writes after the publish,
+//     until the nak has counted (pausedLine). No refusal at the end. Control: a notice recorded as
+//     pending after its publish, which the nak no longer clears.
+//   - A late nak to an earlier notice, forgotten when a registration of a new delivery epoch
+//     restarted the relay, while the notice the restart sent is unanswered: one refusal at the end.
+//     Control: a nak that clears every notice of the message.
+func TestANoticeCountsItsRefusalAtTheRelaysEndOnlyWhileItIsUnanswered(t *testing.T) {
 	t.Parallel()
-	rig := newTooLargeOutcomeRig(t, "ses_too_large_outcome_unsettled")
-	met := rig.counted.met
-	rig.notice(t)
-	sent := rig.after(outcomeCounts{sentOutcome: 1, awaitingReceiptMetric: 1})
-	awaitCounts(t, met, sent.of(sentOutcome))
-	requireCounts(t, met, sent)
+	for _, row := range []struct {
+		name      string
+		answer    string
+		early     bool
+		restarted bool
+		refused   float64
+	}{
+		{"no answer", "", false, false, 1},
+		{"a nak", bus.RelayReplyNak, false, false, 0},
+		{"a nak before the notice's publish returns", bus.RelayReplyNak, true, false, 0},
+		{"a late nak to an earlier notice with the later one unanswered", bus.RelayReplyNak, false, true, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var paused *pausedLine
+			rig := newTooLargeOutcomeRig(t, "ses_too_large_outcome_end_"+id.New(), func(counted *outcomeRig) {
+				counted.relays.nakDelay = time.Hour
+				if row.early {
+					paused = newPausedLine(t, counted.harness.logs, "session relay sent a notice in place of a message too large to relay")
+					counted.relays.logger = logging.NewWithWriter("test-machine", paused)
+				}
+			})
+			met := rig.counted.met
+			if row.early {
+				testwait.Receive(t, "the relay held at its notice's WARN line", paused.reached)
+			}
+			notice := rig.notice(t)
+			if row.restarted {
+				rig.counted.subscribe(t, consumerRegistration(rig.sessionID, "epoch-2"))
+				later := rig.notice(t)
+				if later.msg.Reply == notice.msg.Reply {
+					t.Fatalf("UNKNOWN: the notice after the restart came on the earlier notice's reply subject %s", notice.msg.Reply)
+				}
+				if live, kept := rig.counted.tokenHeld(notice); live || !kept {
+					t.Fatalf("after the restart the earlier notice's token is live %t and kept forgotten %t, want it forgotten and kept", live, kept)
+				}
+			}
+			nak := 0.0
+			if row.answer != "" {
+				rig.standIn.reply(notice, row.answer)
+				nak = 1
+				awaitCounts(t, met, outcomeCounts{nakOutcome: rig.warmedUp[nakOutcome] + nak})
+			}
+			if row.early {
+				paused.letGo()
+			}
+			requireCounts(t, met, rig.after(outcomeCounts{nakOutcome: nak}).of(refusedOutcome, tooLargeRefusal, nakOutcome))
 
-	moveElsewhere(t, rig.counted, rig.sessionID)
-	ended := rig.after(outcomeCounts{sentOutcome: 1, refusedOutcome: 1, tooLargeRefusal: 1})
-	awaitCounts(t, met, ended.of(refusedOutcome))
-	requireCounts(t, met, ended)
-}
-
-// A notice the session naks counts one nak and no refusal while its relay lasts, and none at the
-// relay's end either, here the session's move to another machine: a nak'd notice counts none,
-// since the copy sent after it decides. The relay's nak delay, set past relayNakDelayMax, keeps the
-// server's next copy 30 s off, so none comes before the end. Control: a nak that leaves the notice
-// pending counts its refusal at the end.
-func TestANakedNoticeCountsNoRefusalAtTheRelaysEnd(t *testing.T) {
-	t.Parallel()
-	rig := newTooLargeOutcomeRig(t, "ses_too_large_outcome_naked_end", func(counted *outcomeRig) { counted.relays.nakDelay = time.Hour })
-	met := rig.counted.met
-	rig.standIn.reply(rig.notice(t), bus.RelayReplyNak)
-	naked := rig.after(outcomeCounts{sentOutcome: 1, nakOutcome: 1, awaitingReceiptMetric: 1})
-	awaitCounts(t, met, naked.of(nakOutcome))
-	requireCounts(t, met, naked)
-
-	moveElsewhere(t, rig.counted, rig.sessionID)
-	ended := rig.after(outcomeCounts{sentOutcome: 1, nakOutcome: 1})
-	awaitCounts(t, met, ended.of(awaitingReceiptMetric))
-	requireCounts(t, met, ended)
+			moveElsewhere(t, rig.counted, rig.sessionID)
+			ended := rig.after(outcomeCounts{nakOutcome: nak, refusedOutcome: row.refused, tooLargeRefusal: row.refused})
+			awaitCounts(t, met, ended.of(awaitingReceiptMetric))
+			requireCounts(t, met, ended.of(refusedOutcome, tooLargeRefusal, nakOutcome, awaitingReceiptMetric))
+		})
+	}
 }

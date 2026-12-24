@@ -731,6 +731,7 @@ type relayFrame struct {
 	identity       *relayIdentity
 	again          bool
 	afterNak       bool
+	unsent         bool
 }
 
 const relayProofLimit = bus.SessionConsumerMaxAckPending
@@ -2508,7 +2509,7 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	m.framesMu.Unlock()
 	err := m.sendFrame(ctx, run, msg, frame)
 	if err != nil {
-		m.framePublishFailed(run, token, frame)
+		m.framePublishFailed(frame)
 		return err
 	}
 	m.gaps.frameSent(run.sessionID, gap)
@@ -2540,38 +2541,50 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 			return err
 		}
 	}
-	noticeReply, fresh := m.noticeReply(run, frame.reply)
+	noticeReply, fresh, wasPending := m.noticeReply(run, frame.reply, frame.streamID, msg)
 	out.Reply = noticeReply
 	if err := m.publishTooLargeNotice(ctx, run.sessionID, out, msg, frame.streamID, tooLarge); err != nil {
-		if fresh {
-			m.dropNoticeReply(run, frame.reply)
-		}
+		m.noticeUnsent(run, frame.reply, frame.streamID, msg, fresh, wasPending)
 		return err
 	}
-	m.noticeSent(run, frame.streamID, msg)
 	return nil
 }
 
-func (m *sessionRelays) noticeReply(run *relayRun, reply string) (string, bool) {
+func (m *sessionRelays) noticeReply(run *relayRun, reply, streamID string, msg bus.SessionMessage) (string, bool, bool) {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
 	frame := m.frames[m.replyToken(run, reply)]
 	if frame == nil {
-		return reply, false
+		return reply, false, false
 	}
-	if frame.noticeReply != "" {
-		return frame.noticeReply, false
+	fresh := frame.noticeReply == ""
+	if fresh {
+		frame.noticeReply = bus.SessionReplySubject(m.inbox, run.sessionID)
+		m.noticeFrames[frame.noticeToken()] = m.replyToken(run, reply)
 	}
-	frame.noticeReply = bus.SessionReplySubject(m.inbox, run.sessionID)
-	m.noticeFrames[frame.noticeToken()] = m.replyToken(run, reply)
-	return frame.noticeReply, true
+	var wasPending bool
+	if _, identity := m.messageIdentityLocked(run, streamID, msg); identity != nil && !identity.settled {
+		token := frame.noticeToken()
+		if wasPending = slices.Contains(identity.notices, token); !wasPending {
+			identity.notices = append(identity.notices, token)
+		}
+	}
+	return frame.noticeReply, fresh, wasPending
 }
 
-func (m *sessionRelays) dropNoticeReply(run *relayRun, reply string) {
+func (m *sessionRelays) noticeUnsent(run *relayRun, reply, streamID string, msg bus.SessionMessage, fresh, wasPending bool) {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
-	if frame := m.frames[m.replyToken(run, reply)]; frame != nil {
-		delete(m.noticeFrames, frame.noticeToken())
+	frame := m.frames[m.replyToken(run, reply)]
+	if frame == nil {
+		return
+	}
+	token := frame.noticeToken()
+	if _, identity := m.messageIdentityLocked(run, streamID, msg); identity != nil && !wasPending {
+		identity.notices = slices.DeleteFunc(identity.notices, func(pending string) bool { return pending == token })
+	}
+	if fresh {
+		delete(m.noticeFrames, token)
 		frame.noticeReply = ""
 	}
 }
@@ -2685,9 +2698,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		return
 	}
 	reply := string(bytes.TrimSpace(msg.Data))
-	countedWithheld, reason := relayAnswerOf(msg, reply)
-	withheld := (reply == bus.RelayReplyNak || reply == bus.RelayReplyDone) &&
-		(countedWithheld || msg.Header.Get(relayHeaderWithheld) == "true")
+	countedWithheld, withheld, reason := relayAnswerOf(msg, reply)
 	var (
 		summary   relayRefusalSummary
 		isSummary bool
@@ -2768,19 +2779,22 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		}
 		return
 	}
+	first := !receipt.answered
+	if live {
+		first = !frame.answered
+	}
 	if !live && reply == bus.RelayReplyNak {
 		if receipt.naked {
 			m.framesMu.Unlock()
 			return
 		}
 		receipt.naked = true
+	}
+	if !live {
+		receipt.answered = true
 		m.forgotten[token] = receipt
 	}
-	if live && !notice && reply == bus.RelayReplyReceived {
-		frame.identity = m.handedAgainLocked(frame.relay, frame.identity)
-		receipt.identity = frame.identity
-	}
-	m.replyCountedLocked(receipt.relay, receipt.identity, reply, receipt.notice, countedWithheld, reason)
+	m.replyCountedLocked(receipt.relay, receipt.identity, token, reply, receipt.notice, countedWithheld, reason, first)
 	if !live {
 		m.framesMu.Unlock()
 		return
@@ -2809,15 +2823,14 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		} else {
 			takenLine = false
 		}
-		owesReceipt = !notice && !withheld && frame.receipt.ID != "" && (frame.identity == nil || !frame.identity.settledByNotice)
+		owesReceipt = !withheld && frame.receipt.ID != "" && m.roleReceiptDueLocked(frame.relay, frame.identity, notice)
 		if owesReceipt && !frame.probed {
 			m.lines.Add()
 		}
 	}
 	if reply == bus.RelayReplyDone || reply == bus.RelayReplyNak {
-		delete(m.frames, awaited)
+		m.dropTokensLocked(awaited, frame)
 		delete(frame.run.outstanding, awaited)
-		delete(m.noticeFrames, frame.noticeToken())
 	}
 	frame.run.answered.Store(true)
 	probed, reMark := frame.probed, false
