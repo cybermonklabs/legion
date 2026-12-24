@@ -691,7 +691,8 @@ var idleIssueSQL = builtSQL(`with claims as materialized (
 		select token, role from claims where issue = $1 and project = $2)
 	select i.tree, i.phase, coalesce(i.held_from, ''), i.status, i.generation, i.linger_until,
 		root.phase, root.status, root.tree_generation, root.linger_until,
-		root.phase = 'awaiting_person', root.awaiting_answered_at is not null, ` + string(retroHoldsPod) + `, ` + checkHoldsPod + `, ` + pods.RunningColumn("i.key", "i.generation") + `
+		root.phase = 'awaiting_person', root.awaiting_answered_at is not null, ` + string(retroHoldsPod) + `, ` + checkHoldsPod + `, ` + pods.RunningColumn("i.key", "i.generation") + `,
+		i.mode = 'a2'
 		from issues i join issues root on root.key = i.tree where i.key = $1 and lower(i.project) = $2`)
 
 func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records IdleRecords) (pods.IdleView, error) {
@@ -702,7 +703,7 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	err := tx.QueryRow(ctx, string(idleIssueSQL), issue, project).Scan(
 		&view.Tree, &issuePhase, &heldFrom, &view.Status, &issueGeneration, &view.LingerUntil,
 		&rootPhase, &view.Root.Status, &rootGeneration, &view.Root.LingerUntil,
-		&view.Root.AwaitingPerson, &view.Root.Answered, &view.RetroHolds, &view.CheckOpen, &running)
+		&view.Root.AwaitingPerson, &view.Root.Answered, &view.RetroHolds, &view.CheckOpen, &running, &view.A2)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return view, nil

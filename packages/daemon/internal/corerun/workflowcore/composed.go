@@ -126,6 +126,15 @@ func (c composedCore) ComposedStep(ctx context.Context, tx pgx.Tx, subject strin
 	default:
 		return composed.WorkflowState{}, nil, fmt.Errorf("unknown composed event part %q", event.Part)
 	}
+	if event.Part == composed.PartWorkflow {
+		issue, err := c.Core.issue(ctx, tx, event.Issue)
+		if err != nil {
+			return composed.WorkflowState{}, nil, err
+		}
+		if issue.A2() {
+			return state, nil, nil
+		}
+	}
 	if event.Part == composed.PartWorkflow && event.Workflow.Kind == workflow.EventReport {
 		var site workflow.ReportSite
 		sited := false

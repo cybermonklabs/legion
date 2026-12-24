@@ -199,6 +199,9 @@ func (e *Engine) queueMovedNews(ctx context.Context, tx pgx.Tx, issue record.Iss
 }
 
 func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Issue, waited []string) error {
+	if issue.A2() {
+		return nil
+	}
 	if err := e.gateOpened(ctx, tx, issue); err != nil {
 		return err
 	}

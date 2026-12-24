@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -112,6 +113,10 @@ func (e *Engine) StartPromotedArchitect(ctx context.Context, tx pgx.Tx, root rec
 }
 
 func (e *Engine) startArchitect(ctx context.Context, tx pgx.Tx, root record.Issue, promoted bool) error {
+	if root.A2() {
+		return e.enqueue(ctx, tx, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleArchitect,
+			Generation: root.GenerationOf("start", claim.RoleArchitect), Task: A2ArchitectTask(root)})
+	}
 	if record.OnNextChange(root) {
 		stands, err := e.architectWorkStands(ctx, tx, root)
 		if err != nil {
@@ -181,4 +186,10 @@ func (e *Engine) enqueueArchitectStart(ctx context.Context, tx pgx.Tx, root reco
 	return e.EnqueueNaming(ctx, tx, root.Key, root.Tree, record.SuperviseRequest{Op: "start", Tree: root.Tree,
 		Role: claim.RoleArchitect, Generation: root.GenerationOf("start", claim.RoleArchitect), Task: task, Entry: entry, Kept: kept,
 		Readmission: readmission}, kept, e.now())
+}
+
+func A2ArchitectTask(root record.Issue) string {
+	return fmt.Sprintf("You hold custody of %s in A2, at run epoch %d and mode epoch %d.\n"+
+		"Read its work record with `dispatch work read --issue %s` and decide what the issue needs.",
+		root.Key, root.Engine.RunEpoch, root.Engine.ModeEpoch, root.Key)
 }

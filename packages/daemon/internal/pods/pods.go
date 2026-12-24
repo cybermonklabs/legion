@@ -263,6 +263,7 @@ type IdleView struct {
 	Project string
 	Tree    string
 	Found   bool
+	A2      bool
 	StepStanding
 	Status               string
 	Generation           uint64

@@ -266,6 +266,10 @@ func (s *Postgres) DesignNewsWaiting(ctx context.Context, tx pgx.Tx, tree string
 }
 
 func QueueDesignNews(ctx context.Context, store Store, tx pgx.Tx, tree string, now time.Time) error {
+	root, err := store.Issue(ctx, tx, tree)
+	if err != nil || root != nil && root.A2() {
+		return err
+	}
 	waiting, err := store.DesignNewsWaiting(ctx, tx, tree, now)
 	if err != nil || waiting {
 		return err

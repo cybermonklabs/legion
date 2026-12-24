@@ -2436,7 +2436,7 @@ func (a *Admission) refreshHeldSummary(observation intake.DispatchIssue) {
 	a.pending[observation.Key] = heldSummary{summary: intake.DispatchIssue{
 		Key: observation.Key, CreatedAt: createdAt, Seq: observation.Seq, Status: observation.Status, Title: observation.Title,
 		Parent: observation.Parent, Rank: observation.Rank, Priority: observation.Priority, Resolved: observation.Resolved, HandedOver: observation.HandedOver,
-		ResolvedRepo: observation.ResolvedRepo, Ancestry: observation.Ancestry,
+		ResolvedRepo: observation.ResolvedRepo, Ancestry: observation.Ancestry, Engine: observation.Engine,
 	}, stamp: a.stamps}
 }
 

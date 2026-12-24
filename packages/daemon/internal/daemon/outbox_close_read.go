@@ -37,9 +37,10 @@ func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow) error {
 		return err
 	}
 	issue, used, err := r.checksReadUsed(ctx, row.Issue)
-	if err == nil && issue != nil && !used {
+	if err == nil && issue != nil && (!used || issue.A2()) {
 		r.closeReads.ended(row.ID)
-		log.Info(ended, "outcome", "unused", "phase", issue.Phase, "status", issue.Status, "change", issue.NextChange, "open_checks", 0)
+		log.Info(ended, "outcome", "unused", "phase", issue.Phase, "status", issue.Status, "change", issue.NextChange, "open_checks", 0,
+			"mode", issue.Engine.Mode)
 		return nil
 	}
 	if err == nil && issue != nil && issue.Merge.Merged() && !issue.Merge.Complete() && r.completeSnapshotFromGitHub(ctx, row, *issue) {

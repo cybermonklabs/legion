@@ -227,6 +227,9 @@ func (w *workflowRuntime) releaseIdlePod(ctx context.Context, issue string) {
 	marked, err := w.idleStore.ReleaseIdleIssue(ctx, w.projectID, issue, func(view pods.IdleView) (store.IdleReleaseMark, error) {
 		view.PodUID, view.PauseStops = podUID, view.PauseStops.Merge(owed)
 		decision = workflow.IdleRelease(view, now, w.idlePeriod, image, repositoryDrifted)
+		if view.A2 {
+			decision = workflow.IdleDecision{}
+		}
 		since, found := view.QuietSince()
 		quiet = found && now.Sub(since) >= w.idlePeriod
 		holding = view.Holding
