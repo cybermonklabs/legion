@@ -77,7 +77,8 @@ const CIResultsReadsPerPass = 100
 // the delivery reconcile's passes spend at most 12 times this an hour on listings. The pages the cap
 // leaves are the next pass's: a sweep goes on from its own position, and the watermark from the
 // last window the pass finished. A pass the cap ends makes the next pass start at the repository
-// after the last one it listed, so every default repository is listed within as many passes as
+// the cap stopped at, which then has the whole cap, or at the one after it where it was already the
+// first of its pass, so every default repository starts a pass within as many capped passes as
 // there are default repositories.
 const CIResultsPagesPerPass = 20
 
@@ -305,7 +306,6 @@ func (r *CIResultsRepair) readCIResultsRuns(ctx context.Context, c *ciResultsCou
 	listings := [...]func(ctx context.Context, c *ciResultsCounts, project, owner, name, path string, until time.Time) (*ciResultsStop, string, bool){r.readRecentRuns, r.readRunsOf}
 	for _, list := range listings {
 		for i, repository := range repositories {
-			pages := c.runPages
 			for _, path := range ciResultsPaths {
 				if c.runsRead >= CIResultsReadsPerPass {
 					return nil, ""
@@ -313,8 +313,8 @@ func (r *CIResultsRepair) readCIResultsRuns(ctx context.Context, c *ciResultsCou
 				if at, where, ended := list(ctx, c, repository.project, repository.owner, repository.name, path, until); ended {
 					if c.pagesCapped {
 						next := repositories[i]
-						if c.runPages > pages {
-							next = repositories[(i+1)%len(repositories)]
+						if i == 0 {
+							next = repositories[1%len(repositories)]
 						}
 						r.firstRepository = next.owner + "/" + next.name
 					}
