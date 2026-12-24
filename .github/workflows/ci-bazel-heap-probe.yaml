@@ -124,7 +124,7 @@ jobs:
         import sys
 
         heap, out = sys.argv[1:]
-        assert heap in ("1", "6")
+        assert heap in ("4", "8")
         path = Path(".github/actions/setup-bazel/home-rc.sh")
         old = path.read_text()
         original = '    echo "startup --host_jvm_args=-Xmx4g"\n'
@@ -132,6 +132,9 @@ jobs:
         replacement = (
             f'    echo "startup --host_jvm_args=-Xmx{heap}g"\n'
             f'    echo "startup --host_jvm_args=-Xlog:gc*:file={out}/jvm-gc-%p.log:utctime,uptime,level,tags"\n'
+            '    echo "common --generate_json_trace_profile=yes --profiles_to_retain=20"\n'
+            '    echo "common --experimental_profile_additional_tasks=repository_fetch"\n'
+            '    echo "common --experimental_profile_additional_tasks=starlark_repository_fn"\n'
         )
         path.write_text(old.replace(original, replacement, 1))
         PY
@@ -306,6 +309,65 @@ jobs:
         # Bazel exits 4 if none of the affected targets is an eligible test, which passes only for
         # the complete selection above.
         if [[ $status != 0 && $status != 4 ]]; then exit "$status"; fi
+    - name: Keep Bazel analysis and repository evidence
+      if: always()
+      run: |
+        set -euo pipefail
+        out="$RUNNER_TEMP/analysis-profile"
+        [[ -s "$out/output-base" ]] || exit 0
+        base=$(<"$out/output-base")
+        bep="${BEP_DIR:-$RUNNER_TEMP/bazel-bep}/build.json"
+        if [[ -s "$bep" ]]; then
+          python3 -c 'import json,sys; print(next(line.rstrip() for line in open(sys.argv[1]) if "started" in json.loads(line)))'     "$bep" > "$out/build-start-bep.json"
+        fi
+        cat /proc/net/dev > "$out/net-after.txt"
+        df -B1 / /mnt | tee "$out/df-after.txt"
+        shopt -s nullglob
+        if [[ -n ${PROFILE_HEAP_GIB:-} ]]; then
+          mkdir -p "$out/earlier-commands"
+          profiles=("$base"/command*.profile*.gz)
+          if ((${#profiles[@]})); then cp -- "${profiles[@]}" "$out/earlier-commands"; fi
+        fi
+        paths=()
+        declare -A seen=()
+        for repo in "$base"/external/*; do
+          [[ -d "$repo" ]] || continue
+          target=$(realpath -e -- "$repo") || continue
+          printf '%s\t%s\n' "${repo##*/}" "$target"
+          if [[ ! ${seen[$target]+yes} ]]; then
+            paths+=("$target")
+            seen[$target]=1
+          fi
+        done > "$out/repo-paths.tsv"
+        if ((${#paths[@]})); then du -sx -B1 -- "${paths[@]}" > "$out/repo-bytes.tsv"; fi
+        for p in /tmp/legion-bazel/repository-cache/{contents,content_addressable}; do
+          if [[ -e "$p" ]]; then du -sx -B1 "$p"; else printf 'absent\t%s\n' "$p"; fi
+        done > "$out/cache-after.tsv"
+        wc -l "$out/repo-paths.tsv"
+    - name: Measure eight GiB heap with four local tests
+      if: ${{ !cancelled() && matrix.heap == '8' && steps.test-docker.outcome == 'success' }}
+      timeout-minutes: 7
+      run: |
+        set -euo pipefail
+        bazel_flags=(--config=ci --remote_download_minimal
+          --skip_incompatible_explicit_targets
+          "--repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA"
+          "--repo_env=LEGION_BASE_KIND=$LEGION_BASE_KIND"
+          "--repo_env=REGISTRY_MODE=$REGISTRY_MODE"
+          "--repo_env=REGISTRY_BASE_SHA=$REGISTRY_BASE_SHA"
+          "--repo_env=REGISTRY_HEAD_SHA=$REGISTRY_HEAD_SHA"
+          "--build_metadata=COMMIT_SHA=$TESTED_SHA"
+          --build_metadata=REPO_URL=https://github.com/cybermonklabs/legion
+          --jobs=64)
+        out="$RUNNER_TEMP/analysis-profile"
+        targets=(//:check_image_trigger_paths_test //bazel/go:go_name_lists_test
+          //bazel:size_ratchet_test //bazel:deadline_timeouts_test)
+        bazel build "${bazel_flags[@]}" --noremote_upload_local_results "${targets[@]}"
+        date +%s > "$out/four-test-start-epoch"
+        bazel test "${bazel_flags[@]}" --noremote_upload_local_results --build_tests_only \
+          --local_test_jobs=4 --nocache_test_results --test_output=errors \
+          --profile="$out/four-test.profile.json.gz" --experimental_profile_include_target_label \
+          --build_event_json_file="$out/four-test-bep.json" "${targets[@]}"
     - name: Stop isolated test Docker
       if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome
         == 'cancelled')
@@ -440,7 +502,7 @@ jobs:
         path: ${{ runner.temp }}/bazel-bep/
         retention-days: 14
         if-no-files-found: warn
-    - name: Keep Bazel analysis and repository evidence
+    - name: Stop memory recording
       if: always()
       run: |
         set -euo pipefail
@@ -450,28 +512,6 @@ jobs:
           touch "$out/stop-memory-sampler"
           awk '$1 == "oom_kill" {print $2}' /proc/vmstat > "$out/oom-kill-after"
         fi
-        [[ -s "$out/output-base" ]] || exit 0
-        base=$(<"$out/output-base")
-        cat /proc/net/dev > "$out/net-after.txt"
-        df -B1 / /mnt | tee "$out/df-after.txt"
-        shopt -s nullglob
-        paths=()
-        declare -A seen=()
-        for repo in "$base"/external/*; do
-          [[ -d "$repo" ]] || continue
-          target=$(realpath -e -- "$repo") || continue
-          printf '%s\t%s\n' "${repo##*/}" "$target"
-          if [[ ! ${seen[$target]+yes} ]]; then
-            paths+=("$target")
-            seen[$target]=1
-          fi
-        done > "$out/repo-paths.tsv"
-        if ((${#paths[@]})); then du -sx -B1 -- "${paths[@]}" > "$out/repo-bytes.tsv"; fi
-        for p in /tmp/legion-bazel/repository-cache/{contents,content_addressable}; do
-          if [[ -e "$p" ]]; then du -sx -B1 "$p"; else printf 'absent\t%s\n' "$p"; fi
-        done > "$out/cache-after.tsv"
-        if [[ -s "$BEP_DIR/build.json" ]]; then cp -- "$BEP_DIR/build.json" "$out/build-bep.json"; fi
-        wc -l "$out/repo-paths.tsv"
     - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
       if: always()
       with:
@@ -485,7 +525,7 @@ jobs:
       max-parallel: 2
       matrix:
         heap:
-        - '1'
-        - '6'
+        - '4'
+        - '8'
     env:
       PROFILE_HEAP_GIB: ${{ matrix.heap }}
