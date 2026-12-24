@@ -205,6 +205,28 @@ test("a before-merge check keeps its existing result head wording", () => {
   );
 });
 
+test("a required independent pass names its pull request, exact head, and missing evidence", () => {
+  const basis: CheckBasis = { kind: "pull_request", repo, commit, pull_request: 7 };
+  const independent: Partial<CheckBlock> = {
+    block_id: `independent_pass:${repo}#7`,
+    when: "before_merge",
+    compared_with: [basis],
+    results: [],
+  };
+  expect(
+    render({
+      ...independent,
+      pass_stands: { answer: "no", reason: "no_result" },
+    })
+  ).toContain(`Required independent pass: missing at ${repo}#7 at ${commit}`);
+  expect(
+    render({
+      ...independent,
+      pass_stands: { answer: "yes" },
+    })
+  ).toContain(`Required independent pass: holds at ${repo}#7 at ${commit}`);
+});
+
 const finalHead = "cccccccccccccccccccccccccccccccccccccccc";
 const linkedHead = "dddddddddddddddddddddddddddddddddddddddd";
 const openHead: CheckBasis = { kind: "pull_request", commit, pull_request: 8 };
