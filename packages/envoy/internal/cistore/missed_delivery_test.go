@@ -430,7 +430,9 @@ func rerunNote(r *missedRig, h head) {
 // record never holds, since GitHub sends a suite's completion alone to every App. The hold lasts
 // until the bucket's MaxAge expires the record, and then ends: the copy drops the row, so no pass
 // holds, logs or settles the head (the bound the record's lifetime sets). The store's MaxAge is set to a
-// millisecond once the head is held, as the expiry sweep sets it from the bucket's status.
+// millisecond once the head is held, as the expiry sweep sets it from the bucket's status, and the
+// store's clock moves past the record's put: the store judges a record's age on its own clock, and
+// the bucket stamps the put on the server's.
 func TestAHeadWhoseSuiteNeverCompletesIsHeldUntilItsRecordExpires(t *testing.T) {
 	r, h := newMissedRig(t), missedHead(30)
 	r.record(actionsRun(h, "build", 3001, "30001", "2026-11-19T15:40:00Z", "2026-11-19T15:45:00Z"))
@@ -439,6 +441,7 @@ func TestAHeadWhoseSuiteNeverCompletesIsHeldUntilItsRecordExpires(t *testing.T) 
 	}
 	r.wantHeld(h, heldSuiteMissing)
 	r.store.maxAge.Store(1)
+	r.fake.Set(time.Now().Add(time.Second))
 	testwait.Until(t, "the copy to drop the expired record of "+h.key(), func() (bool, bool) {
 		_, held := r.store.cached(h.key())
 		return held, !held
