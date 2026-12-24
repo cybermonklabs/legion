@@ -639,7 +639,7 @@ func readingBestAssignments(rows, columns int, edges []readingLink) (readingValu
 	partners := make([][]int, rows)
 	for i := range rows {
 		for j := range n {
-			if j != colOf[i] && !(tight(i, j) && component[i] == component[n+j]) {
+			if j != colOf[i] && (!tight(i, j) || component[i] != component[n+j]) {
 				continue
 			}
 			column := j

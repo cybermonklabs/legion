@@ -1563,6 +1563,7 @@ func standInPaths(stands map[string]string) string {
 	return "[" + strings.Join(pairs, " ") + "]"
 }
 
+//nolint:paralleltest // it reads the process's allocation counters (runtime.ReadMemStats), which tests running beside it would move.
 func TestThePairingOfAnUploadGrowsWithTheDocumentNotItsSquare(t *testing.T) {
 	document := func(paragraphs int, first, last string) string {
 		var markdown strings.Builder
@@ -1611,6 +1612,7 @@ func TestThePairingOfAnUploadGrowsWithTheDocumentNotItsSquare(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it reads the process's allocation counters (runtime.ReadMemStats), which tests running beside it would move.
 func TestTheStandInsOfAnUploadGrowWithTheBlocksAMovePassesNotTheirSquare(t *testing.T) {
 	allocated := func(moved int) uint64 {
 		var liveText, nextText strings.Builder

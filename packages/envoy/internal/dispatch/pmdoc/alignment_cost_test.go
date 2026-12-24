@@ -16,6 +16,7 @@ import (
 
 const alignCostWall = 2 * time.Second
 
+//nolint:paralleltest // it holds its uploads' time to a bound, which tests running beside it would stretch.
 func TestEachCostShapeAlignsWithinTheBoundAndKeepsTheIDsOfItsUniqueBlocks(t *testing.T) {
 	var table strings.Builder
 	table.WriteString("| Name | Value |\n| --- | --- |\n")
@@ -175,6 +176,7 @@ func TestEachCostShapeAlignsWithinTheBoundAndKeepsTheIDsOfItsUniqueBlocks(t *tes
 	}
 }
 
+//nolint:paralleltest // it reads the process's allocation counters (runtime.ReadMemStats), which tests running beside it would move.
 func TestAnUploadOfManyTiedReadingsAllocatesAtMostTwiceWhatOneOfTwoDoes(t *testing.T) {
 	var quoted strings.Builder
 	for index := range 10_000 {
@@ -206,6 +208,7 @@ func TestAnUploadOfManyTiedReadingsAllocatesAtMostTwiceWhatOneOfTwoDoes(t *testi
 	}
 }
 
+//nolint:paralleltest // it reads the process's allocation counters (runtime.ReadMemStats), which tests running beside it would move.
 func TestSmallAmbiguousPartsShareTheUploadsSearchStorage(t *testing.T) {
 	var fixed strings.Builder
 	for index := range 10_000 {
@@ -255,6 +258,7 @@ func TestSmallAmbiguousPartsShareTheUploadsSearchStorage(t *testing.T) {
 }
 
 func TestAnEditedTableWaitsForTheLooseReadBeforeItStandsIn(t *testing.T) {
+	t.Parallel()
 	live := alignCostTree(t, "Unique words 2 stand here.\n\n- 2\n\n  Unique words 3 stand here.\n- 0\n\n  Unique words 4 stand here.\n\n| A | B | C |\n| --- | --- | --- |\n| 2 | 1 | 0 |\n| 0 | 0 | 0 |\n\n| A | B | C |\n| --- | --- | --- |\n| 0 | 2 | 0 |\n\nUnique words 5 stand here.\n", nil)
 	next, err := parseUnstamped("2\n\nUnique words 2 stand here.\n\n- 2\n\n  Unique words 3 stand here.\n- 0\n\n  Unique words 4 stand here.\n\n| A | B | C |\n| --- | --- | --- |\n| 2 | 1 | 1 |\n| 0 | 0 | 1 |\n\n1\n\n| A | B | C |\n| --- | --- | --- |\n| 0 | 1 | 0 |\n\nUnique words 5 stand here.\n", NewWriteBudget())
 	if err != nil {
@@ -301,6 +305,7 @@ func TestAnEditedTableWaitsForTheLooseReadBeforeItStandsIn(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it reads the process's allocation counters (runtime.ReadMemStats), which tests running beside it would move.
 func TestAnUploadWhoseLinksPassTheBudgetAllocatesNoneOfThem(t *testing.T) {
 	equal := strings.Repeat("Same.\n\n", 3_000)
 	document := func(first, middle, last string) string {

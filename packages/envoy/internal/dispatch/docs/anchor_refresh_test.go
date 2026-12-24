@@ -429,6 +429,7 @@ const (
 	writeCostSamples    = 3
 )
 
+//nolint:paralleltest // it holds its uploads' time to a bound, which tests running beside it would stretch.
 func TestAWriteBesideThousandsOfAnchoredCommentsCostsAtMostTwiceOneBesideNone(t *testing.T) {
 	if raceEnabled {
 		t.Skip("a timing row runs in the plain build alone")

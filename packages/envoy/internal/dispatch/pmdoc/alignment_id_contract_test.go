@@ -187,6 +187,7 @@ func oracleIDMismatch(got, want map[string]string) string {
 }
 
 func TestPhaseIDOracleFallbackDiffersFromStrictBest(t *testing.T) {
+	t.Parallel()
 	test := readingIDChoiceCase{name: "original paragraph ends", live: "A\n\nS\n\nS\n", upload: "S\n\nS\n\nA\n"}
 	input, reason := readingIDChoiceRead(t, test)
 	if reason != "" {
@@ -217,6 +218,7 @@ func TestPhaseIDOracleFallbackDiffersFromStrictBest(t *testing.T) {
 }
 
 func TestPhaseIDOracleKeepsCompletedTiesBesideFallbackAndDegradation(t *testing.T) {
+	t.Parallel()
 	test := readingIDChoiceCase{live: "x\n\nx\n\nEnd.\n\n***\n\n***\n", upload: "x\n\ny\n\nx\n\nx\n\nEnd.\n\n***\n"}
 	input, reason := readingIDChoiceRead(t, test)
 	if reason != "" {

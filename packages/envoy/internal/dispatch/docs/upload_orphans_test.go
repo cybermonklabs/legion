@@ -12,6 +12,7 @@ import (
 )
 
 func TestAnUploadLogsOnlyTheOrphansOfBlocksItsBoundLeavesUnread(t *testing.T) {
+	t.Parallel()
 	equal := strings.Repeat("Same.\n\n", 3_000)
 	table := "| A | B |\n| --- | --- |\n| 0 | 0 |\n\n"
 	edited := "| A | B |\n| --- | --- |\n| 0 | 1 |\n\n"

@@ -253,6 +253,7 @@ type oracleFallbackFixture struct {
 }
 
 func TestFallbackOracleOriginalContextFixtures(t *testing.T) {
+	t.Parallel()
 	for _, test := range []oracleFallbackFixture{
 		{
 			name: "unchanged subtree descends through a protected parent",

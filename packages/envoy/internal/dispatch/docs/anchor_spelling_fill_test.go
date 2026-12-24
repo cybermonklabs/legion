@@ -20,6 +20,7 @@ const (
 	anchorSpellingFillNothing  = "dispatch: the anchor artifact spelling fill has nothing to do: every anchor names its document in the canonical spelling"
 )
 
+//nolint:paralleltest // it sets the process's default logger (logtest.SetDefault).
 func TestTheAnchorArtifactSpellingFillCanonicalisesEveryCastableSpelling(t *testing.T) {
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
@@ -163,6 +164,7 @@ func TestTheAnchorArtifactSpellingFillCanonicalisesEveryCastableSpelling(t *test
 	oneSpellingFillLine(t, records, anchorSpellingFillNothing)
 }
 
+//nolint:paralleltest // it sets the process's default logger (logtest.SetDefault).
 func TestTheAnchorArtifactSpellingFillCountsTheWholeRewriteAcrossAStop(t *testing.T) {
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)

@@ -1127,6 +1127,7 @@ func oracleLives(n int) [][]byte {
 }
 
 func TestEveryStandInIsWhereEveryBestReadingKeepsItsBlock(t *testing.T) {
+	t.Parallel()
 	nets := os.Getenv("PMDOC_ORACLE")
 	if nets == "" {
 		t.Skip("PMDOC_ORACLE names no net")

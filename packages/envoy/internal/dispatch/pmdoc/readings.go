@@ -181,7 +181,7 @@ func (r *readings) force() {
 			return
 		}
 		for offset := range size {
-			if at, to := r.forced[i+offset], r.forcedBy[j+offset]; !(at < 0 && to < 0 || at == j+offset) {
+			if at, to := r.forced[i+offset], r.forcedBy[j+offset]; (at >= 0 || to >= 0) && at != j+offset {
 				return
 			}
 		}

@@ -156,7 +156,7 @@ func readingIDAttrs(node *Node, own bool) Attrs {
 	}
 	attrs.carried = nil
 	for name, value := range node.Attrs.carried {
-		if value != nil && !(ignoreSpread && name == "spread") {
+		if value != nil && (!ignoreSpread || name != "spread") {
 			if attrs.carried == nil {
 				attrs.carried = carriedAttrs{}
 			}
@@ -372,6 +372,7 @@ func readingIDWholeExact(input *readingIDChoiceInput) (map[*Node]alignedPair, bo
 }
 
 func TestWholeStrictReadingIDChoiceTieFixtures(t *testing.T) {
+	t.Parallel()
 	for _, test := range []readingIDChoiceCase{
 		{
 			name: "sorted gap prefers adjacent copies to separated earlier partners",
@@ -464,6 +465,7 @@ func TestWholeStrictReadingIDChoiceTieFixtures(t *testing.T) {
 }
 
 func TestWholeStrictReadingIDChoiceOnDecidedRowsAndDrawnTrees(t *testing.T) {
+	t.Parallel()
 	counts := map[string]int{
 		"typed blocks outside the oracle domain":                 0,
 		"oracle enumeration exceeds its step limit":              0,

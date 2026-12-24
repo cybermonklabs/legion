@@ -8,6 +8,7 @@ import (
 )
 
 func TestTheSearchFromTheChainsAgreedPairsReadsTheWholeSearchesReadings(t *testing.T) {
+	t.Parallel()
 	type sample struct{ name, live, upload string }
 	var samples []sample
 	for _, group := range alignRowGroups() {
