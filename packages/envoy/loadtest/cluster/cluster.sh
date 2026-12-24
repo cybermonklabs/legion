@@ -10994,7 +10994,9 @@ shape_pause() {
 # database's settings and extensions (SCRATCH_SETTINGS), the clone's track_io_timing flag as the tool
 # answered it, set where it was not on (SCRATCH_TRACK_IO), the hub claims' sizing (SHAPE_HUB_CLAIM:
 # its basis, hub_claim_bytes or every_byte_sent, its bytes and each claim's GiB), the pause after the
-# measured step (SHAPE_PAUSE, null without --pause-after-measured), and the measured warm-up: whether the
+# measured step (SHAPE_PAUSE, null without --pause-after-measured), the GitHub fake's latency and image
+# and --merges-per-day (each null without it), so a seed run's record shows the merges its copy
+# needs were driven, and the measured warm-up: whether the
 # clone's data cache is on, the file that ends it then, its least and most seconds, and the measured
 # replay's own record of it (summary.json's warmup: its start, its end and what ended it), null
 # where the replay wrote none; with the copy's build start, ready time and source's kind as its
@@ -11005,8 +11007,9 @@ shape_record() {
   [ -z "$SHAPE_CACHE_ON" ] || max=$SHAPE_CACHE_WARMUP_SECONDS
   bounds=$(jq -cn '$ARGS.positional' --args ${GRAPH_BOUNDS[@]+"${GRAPH_BOUNDS[@]}"}) || die "shape: recording --graph-bound failed"
   record=$(jq -c '.warmup // null' "$RUN_DIR/steps/shape/summary.json" 2>/dev/null) || record=null
-  # shellcheck disable=SC2016 # $e, $b, $c, $steps, $v, $base, $note, $p, $g, $set, $tio, $hub, $pause, $cache, $end, $min, $max, $r, $cb, $cr, $ck and $sb are jq's variables
+  # shellcheck disable=SC2016 # $e, $b, $c, $steps, $v, $base, $note, $p, $g, $set, $tio, $hub, $pause, $gf, $mpd, $cache, $end, $min, $max, $r, $cb, $cr, $ck and $sb are jq's variables
   jq -n --argjson e "$(jq -c '.dispatch_env // {}' "$STATE")" --argjson b "$bounds" --arg c "$REPLAY_NEIGHBOUR_CONNS" \
+    --argjson gf "$(jq -c '.github_fake // null | if . == null then null else {latency, image} end' "$STATE")" --arg mpd "${OPT[merges-per-day]:-}" \
     --argjson steps "$SCRATCH_STEPS" --arg v "$REPLAY_VOID" --arg base "$REPLAY_BASE_BUILD" --arg note "$SHAPE_BASE_BUILD_NOTE" \
     --argjson p "$PREWARM_STEPS_JSON" --argjson g "$SHAPE_GATE" --argjson late "$SHAPE_LATE" --argjson rates "$SHAPE_PREWARM_RATES" \
     --argjson set "$SCRATCH_SETTINGS" --argjson tio "$SCRATCH_TRACK_IO" --arg cache "$SHAPE_CACHE_ON" --arg end "$SHAPE_WARMUP_END_FILE" --argjson min "$SHAPE_WARMUP_S" \
@@ -11015,7 +11018,7 @@ shape_record() {
     '{dispatch_env: $e, graph_bound: (if $base != "" then null else $b end), neighbour_conns: (if $c == "" then null else ($c | tonumber) end),
       steps: $steps, void_step: (if $v == "" then null else $v end), base_build: ($base != ""),
       base_build_note: (if $base == "" then null else $note end), prewarm_steps: $p, prewarm_rate_exit: $rates, settings: $set, track_io_flag: $tio,
-      hub_claim: $hub, pause: $pause,
+      hub_claim: $hub, pause: $pause, github_fake: $gf, merges_per_day: (if $mpd == "" then null else ($mpd | tonumber) end),
       warmup: {data_cache: ($cache != ""), end_file: (if $cache == "" then null else $end end), min_s: $min, max_s: $max, replay: $r},
       copy_build_started_at: (if $cb == "" then null else $cb end), copy_ready_at: (if $cr == "" then null else $cr end),
       copy_source_kind: (if $ck == "" then null else $ck end),
