@@ -181,6 +181,61 @@ BOARD_TELEMETRY = [
     "TestALimitedMembersBoardShowsNoNumberOfAHiddenProject",
 ]
 
+# CONTRACTS read fixtures or sources of //packages/contracts, or run Bun. They run in
+# api_contracts_test, which has that data and those tools, so the 48 api_test shards rerun only
+# when code they use changes. The OpenAPI documents stay with the shards: every change to them
+# changes this package too.
+CONTRACTS = [
+    "TestAVersionReadListsRequirementsAndChecksThatHoldAList",
+    "TestAVersionsBlocksCarryTheIssueOfATaskBlock",
+    "TestAVersionsBlocksCarryTheOwnerOfATaskBlock",
+    "TestAVersionsBlocksCarryTheParentOfATaskBlock",
+    "TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers",
+    "TestAnIssuesLegionRead",
+    "TestEachCIRecordCaseGivesItsState",
+    "TestPriorityIDFromTitleThroughTheRoute",
+    "TestTheAnswersReadRecordsTheRowsTheDoneViewDraws",
+    "TestTheApprovalReaderFixturesAreThisBuildsAnswers",
+    "TestTheResultsReadOfAPartMergedFirst",
+    "TestTheResultsReadOfEachCodeState",
+    "TestTheResultsReadOfEachLiveState",
+    "TestTheSetFormNamesAHeadsChecksAndKeepsTheSerialsContiguous",
+    "TestTheStateEventNamesTheCheckTheHeadItsPullRequestTheStateAndTheReason",
+    "TestTheStopRouteAnswersNoAnswerForASilentAbsentOrUnreadableSession",
+    "TestTheStopRouteLogsOneLineForEachStop",
+    "TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow",
+]
+
+_API_CONTRACTS_DATA = [
+    "//packages/contracts:files_fixtures_dispatch_api_all",
+    "//packages/contracts:files_fixtures_dispatch_results_any",
+    "//packages/contracts:files_fixtures_dispatch_version_blocks_any",
+    "//packages/contracts:files_fixtures_historical_tree_any",
+    "//packages/contracts:files_fixtures_live_any",
+    "//packages/contracts:files_src_dispatch_apiany_ts",
+    "//packages/contracts:fixtures/agent-interrupt-no-answer.json",
+    "//packages/contracts:fixtures/agent-stream-stop.json",
+    "//packages/contracts:fixtures/approval-readers/events.json",
+    "//packages/contracts:fixtures/approval-readers/v1-artifact.json",
+    "//packages/contracts:fixtures/approval-readers/v1-artifact-trees.json",
+    "//packages/contracts:fixtures/approval-readers/v1-reviews.json",
+    "//packages/contracts:fixtures/approval-readers/v1-reviews-trees.json",
+    "//packages/contracts:fixtures/approval-readers/v2-artifact.json",
+    "//packages/contracts:fixtures/approval-readers/v2-reviews.json",
+    "//packages/contracts:fixtures/approval-readers/write-answers.json",
+    "//packages/contracts:fixtures/ask-reply-recipients.json",
+    "//packages/contracts:fixtures/checks-settlement/listener-rules.json",
+    "//packages/contracts:fixtures/daemon-api/state.json",
+    "//packages/contracts:fixtures/dispatch-openapi-v2-cli-members.json",
+    "//packages/contracts:fixtures/live/event.json",
+    "//packages/contracts:fixtures/priority-ids.json",
+    "//packages/contracts:srcs",
+]
+
+# LISTING_BLOCKS counts the shared buffer blocks a listing reads against main's text, so it runs
+# alone on its PostgreSQL server: beside the other cases of a shard it reads more.
+LISTING_BLOCKS = ["TestNoListingTextAtACutReadsMoreThanMains"]
+
 _API_ENV = {
     "GIT_CONFIG_NOSYSTEM": "1",
 }
@@ -191,35 +246,12 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + ARCHITECTURE_NOTES + APPEND_COST + BOARD_TELEMETRY),
+        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + ARCHITECTURE_NOTES + APPEND_COST + BOARD_TELEMETRY + CONTRACTS + LISTING_BLOCKS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
-        "//packages/contracts:files_fixtures_dispatch_api_all",  # keep
-        "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
-        "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
-        "//packages/contracts:files_fixtures_historical_tree_any",  # keep
-        "//packages/contracts:files_fixtures_live_any",  # keep
         "//packages/contracts:files_schemas_dispatch_openapiany_all",  # keep
-        "//packages/contracts:files_src_dispatch_apiany_ts",  # keep
-        "//packages/contracts:fixtures/agent-interrupt-no-answer.json",  # keep
-        "//packages/contracts:fixtures/agent-stream-stop.json",  # keep
-        "//packages/contracts:fixtures/approval-readers/events.json",  # keep
-        "//packages/contracts:fixtures/approval-readers/v1-artifact.json",  # keep
-        "//packages/contracts:fixtures/approval-readers/v1-artifact-trees.json",  # keep
-        "//packages/contracts:fixtures/approval-readers/v1-reviews.json",  # keep
-        "//packages/contracts:fixtures/approval-readers/v1-reviews-trees.json",  # keep
-        "//packages/contracts:fixtures/approval-readers/v2-artifact.json",  # keep
-        "//packages/contracts:fixtures/approval-readers/v2-reviews.json",  # keep
-        "//packages/contracts:fixtures/approval-readers/write-answers.json",  # keep
-        "//packages/contracts:fixtures/ask-reply-recipients.json",  # keep
-        "//packages/contracts:fixtures/checks-settlement/listener-rules.json",  # keep
-        "//packages/contracts:fixtures/daemon-api/state.json",  # keep
-        "//packages/contracts:fixtures/dispatch-openapi-v2-cli-members.json",  # keep
-        "//packages/contracts:fixtures/live/event.json",  # keep
-        "//packages/contracts:fixtures/priority-ids.json",  # keep
-        "//packages/contracts:srcs",  # keep
         "//packages/dispatch:e2e/fixtures/acme-1098-premortem.json",  # keep
         "//packages/envoy/cmd/cipher-refgen:testdata/refusals.json",  # keep
         "//packages/envoy/internal/dispatch/delivery:testdata/dev-only-run-jobs.json",  # keep
@@ -246,8 +278,6 @@ go_test(
     shards = 48,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
-        "bun",
-        "bun_checkout_lazy",
         "git",
         "postgresql",
         "source_tree",
@@ -479,6 +509,48 @@ go_test_part(
 
 # keep
 go_test_part(
+    name = "api_contracts_test",
+    size = "small",
+    timeout = "short",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(CONTRACTS),
+    ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_contracts_test.tsv",
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    data = _API_CONTRACTS_DATA,
+    deadline = 60,
+    shared = True,
+    tags = ["resources:memory:9600"],
+    tools = [
+        "bun",
+        "bun_checkout_lazy",
+        "git",
+        "postgresql",
+        "source_tree",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "api_listing_blocks_test",
+    size = "small",
+    timeout = "short",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(LISTING_BLOCKS),
+    ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_listing_blocks_test.tsv",
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 60,
+    shared = True,
+    tags = ["resources:memory:4000"],
+)
+
+# keep
+go_test_part(
     name = "api_access_cases_test",
     of = "api_test",
     args = [
@@ -570,6 +642,7 @@ go_test_part(
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_no_database_test.tsv",
     check = "//packages/envoy/scripts:api_no_database_skips_check",
+    data = _API_CONTRACTS_DATA,
     deadline = 300,
     env = dict(
         _API_ENV,
