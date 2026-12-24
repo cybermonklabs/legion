@@ -70,9 +70,6 @@ func Starts(fset *token.FileSet, files []*ast.File, options StartOptions) ([]Sta
 						}
 						if via != "" {
 							key, err := startKey(node)
-							if fun := startedFunc(node); fun != node.Fun {
-								key, err = callee(fun)
-							}
 							add(key, node.Pos(), via, err)
 						}
 					}
@@ -90,13 +87,6 @@ func Starts(fset *token.FileSet, files []*ast.File, options StartOptions) ([]Sta
 func methodGo(call *ast.CallExpr) bool {
 	selector, ok := call.Fun.(*ast.SelectorExpr)
 	return ok && selector.Sel.Name == "Go"
-}
-
-func startedFunc(call *ast.CallExpr) ast.Expr {
-	if methodGo(call) && len(call.Args) == 1 {
-		return call.Args[0]
-	}
-	return call.Fun
 }
 
 func startKey(call *ast.CallExpr) (string, error) {

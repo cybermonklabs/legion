@@ -1,10 +1,11 @@
 package bootwork
 
-//ci:reads packages/envoy/**/*.go TestEveryFillQueueAndDebtTheServerOwesAtBootIsBootWorkOrOut reads each call of the server's command and each module function it reaches, for the calls that reach the API's fill loops
+//ci:reads packages/envoy/**/*.go TestEveryFillQueueAndDebtTheServerOwesAtBootIsBootWorkOrOut reads each call the server's boot makes and each module function it reaches, for the calls that write the database or reach the API's fill loops
 //ci:reads packages/envoy/internal/dispatch/api/*.go TestEveryFillQueueAndDebtTheServerOwesAtBootIsBootWorkOrOut reads each leased fill the API runs
 //ci:reads packages/envoy/internal/dispatch/store/*.go TestEveryFillQueueAndDebtTheServerOwesAtBootIsBootWorkOrOut reads the table of each cursor fill the store declares
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"go/ast"
@@ -31,17 +32,130 @@ const (
 	storeDir    = "../store"
 )
 
-var fillLoops = []string{envoyModule + "/internal/dispatch/api.runLeasedFill", envoyModule + "/internal/dispatch/api.runUnleasedFill"}
+const serverBoot = "runDispatch"
 
-var fillWorks = map[string]string{
-	"startStoreLoops: api.RunEmbeddingProjectKeyFill":   "embeddings_project_key_backfill",
-	"startStoreLoops: api.RunMeaningVectorsFill":        "meaning_vectors",
-	"startStoreLoops: api.RunSearchItemsFill":           "search_items_fill",
-	"startStoreLoops: api.RunBM25CountsFill":            "search_items_bm25_terms_fill",
-	"startStoreLoops: api.RunPriorityMembersFill":       "priority_members_fill",
-	"startStoreLoops: api.RunIssueResolvedFill":         "issue_resolved_fill",
-	"startStoreLoops: api.RunPriorityMembersFieldsFill": "priority_members_fields_fill",
-	"startStoreLoops: api.RunPriorityMembersOrderFill":  "priority_members_order_fill",
+var (
+	fillLoops   = []string{envoyModule + "/internal/dispatch/api.runLeasedFill", envoyModule + "/internal/dispatch/api.runUnleasedFill"}
+	loopRunners = []string{envoyModule + "/internal/dispatch/duty.RunJittered", envoyModule + "/internal/dispatch/duty.RunLeasedOn",
+		envoyModule + "/internal/dispatch/duty.RunLeasedAfterEachPassOn", envoyModule + "/internal/dispatch/duty.RunWoken"}
+)
+
+var bootWorks = map[string]string{
+	"startStoreLoops: api.RunEmbeddingProjectKeyFill":                               "embeddings_project_key_backfill",
+	"startStoreLoops: api.RunMeaningVectorsFill":                                    "meaning_vectors",
+	"startStoreLoops: api.RunSearchItemsFill":                                       "search_items_fill",
+	"startStoreLoops: api.RunBM25CountsFill":                                        "search_items_bm25_terms_fill",
+	"startStoreLoops: api.RunPriorityMembersFill":                                   "priority_members_fill",
+	"startStoreLoops: api.RunIssueResolvedFill":                                     "issue_resolved_fill",
+	"startStoreLoops: api.RunPriorityMembersFieldsFill":                             "priority_members_fields_fill",
+	"startStoreLoops: api.RunPriorityMembersOrderFill":                              "priority_members_order_fill",
+	"releasePasses[documentSearchReleasePass].Run: env.Database.FillDocumentSearch": "document_search_backfill",
+	"releasePasses[sessionTitlesReleasePass].Run: env.Database.FillSessionTitles":   "session_titles_backfill",
+	"releasePasses[issueSessionsReleasePass].Run: env.Database.FillIssueSessions":   "issue_sessions_fill",
+	"buildSearchIndexesWhereSmall: database.BuildSearchIndexes":                     "search_indexes",
+	"startSearchIndexBuild: api.RunSearchIndexBuild":                                "search_indexes",
+	"startSearchIndexBuildOnceReady: api.RunSearchIndexBuild":                       "search_indexes",
+	"startStoreLoops: api.RunIndexRetirement":                                       "index_retirement",
+	"startMeaningVectorIndexBuild: api.RunMeaningVectorIndexBuild":                  "meaning_vectors",
+	"prepareServer: textversions.Run":                                               "search_text_versions_fill",
+	"prepareServer: embedqueue.RunCounts":                                           "search_coverage_filled",
+}
+
+var bootOut = map[string]string{
+	"openDatabase: database.MigrateForServing": "applies the migrations but the optional indexes before a step-off process serves, and a failure ends the boot; a step-on process applies none, " +
+		"since envoy-dispatch migrate applies every one before it starts, and its readiness gate opens only once readiness reads each recorded " +
+		"(cmd/dispatch/migrate.go, cmd/dispatch/startup_database.go, internal/dispatch/readiness/readiness.go)",
+	"serve: database.MigrateDeferredIndexes": "the optional index migrations a step-off process applies once it serves; a step-on process applies none, since envoy-dispatch migrate " +
+		"applied them before it started, and the load test starts each build that way (loadtest/stack.sh, loadtest/cluster/cluster.sh, cmd/dispatch/startup_http.go, cmd/dispatch/migrate.go)",
+	"openDatabase: delivery.DrainPending": "moves the change rows left pending before the process listens; the rows later writes leave are moved by the hub before each read and by each Legion facts pass, " +
+		"which the freeze proof reads as Legion facts debt (internal/dispatch/delivery/changes.go)",
+	"openDatabase: texttreefill.RecordBuild": "records this build's display tree version before the process serves, and a failure ends the boot; text_tree_rebuild's Work reads the version " +
+		"it records (internal/dispatch/texttreefill/texttreefill.go, cmd/dispatch/startup_database.go)",
+	"ensureTextTreePartitionAtBoot: store.EnsureTextTreePartition": "makes the display tree partition of this build's version before a step-off process serves; where it fails, " +
+		"the first store at that version makes the partition and the display tree fill repairs a pending one (cmd/dispatch/startup_database.go, internal/dispatch/store/text_tree_partitions.go)",
+	"releasePasses[versionCountsReleasePass].Run: store.FillVersionCounts":           releasePass("the release pass that fills artifact_version_counts"),
+	"releasePasses[versionCountsReleasePass].Run: readiness.RecordPassReceipt":       releasePass("the receipt the version counts release pass records once it is done"),
+	"releasePasses[decisionsReleasePass].Run: env.DecisionStep.Boot":                 releasePass("the decisions step's first phase, which states on its node every ask an earlier release wrote"),
+	"releasePasses[decisionsReleasePass].Run: readiness.RecordPassReceipt":           releasePass("the receipt of the decisions step's first phase"),
+	"releasePasses[parentStatusReleasePass].Run: api.RunParentStatusRepairAtBoot":    releasePass("the parent status repair, which reads and writes nothing while DISPATCH_PARENT_STATUS_RULE_PROJECTS lists no project"),
+	"releasePasses[parentStatusReleasePass].Run: readiness.RecordPassReceipt":        releasePass("the receipt of the parent status repair"),
+	"releasePasses[projectOwnersReleasePass].Run: projectowners.EnsureProjectOwners": releasePass("the release pass that gives every project an owner and fails while one has none"),
+	"runReleaseDashboard: dashboard.Publish":                                         releasePass("the release pass that stores this build's dashboard assets, which owe no later work"),
+	"runReleaseDashboard: dashboard.Prune":                                           releasePass("the dashboard builds the dashboard release pass prunes once it stored this build's"),
+	"bootRepairJobs[fill-review-content-hashes].run: docs.FillReviewContentHashes":   bootRepair("the content hash of each review stored before its hash"),
+	"bootRepairJobs[parent-status-repair-once-ready].run: api.RunParentStatusRepairAtBoot": bootRepair("in a step-on process with a project in DISPATCH_PARENT_STATUS_RULE_PROJECTS, " +
+		"a parent a process of the earlier list closed over an open issue"),
+	"bootRepairJobs[restore-decided-wordings].run: deps.documents.RestoreDecidedWordings": bootRepair("a decided ask's wording an earlier release's task reworded"),
+	"retirePlainRefreshTokens: people.RetirePlainRefreshTokens":                           bootRepair("a refresh token stored in plain text"),
+	"tryBootRepair: duty.Exclusive":                                                       bootRepair("the lease each boot repair takes, whose record holds no work"),
+	"joinRegistry: processes.Register": "the process's own row of server_processes, which registers it: the state of a live process, not work owed " +
+		"(internal/dispatch/processes/processes.go)",
+	"refreshRegistrySchema: registration.RefreshSchema": "the process's own row of server_processes, which records the block schema it serves: the state of a live process, not work owed " +
+		"(internal/dispatch/processes/processes.go)",
+	"deregisterAfterDrain: registration.Deregister": "removes the process's own row of server_processes once it drained at shutdown, which owes no work " +
+		"(internal/dispatch/processes/processes.go, cmd/dispatch/registry.go)",
+	"prepareServer: api.DeliveryRankCutover": "makes the delivery rank cutover the startup announcer runs once every live process runs this build: one transaction, which owes nothing after " +
+		"(internal/dispatch/api/delivery_rank_cutover.go, cmd/dispatch/startup_http.go)",
+	"startDelivery: delivery.StartIntakes": "the delivery intakes off NATS; before an intake takes over its durable it marks check_states_owed for the open pull requests, " +
+		"the settler's marks, which a mark's due time gates and tablesOut leaves out (internal/dispatch/delivery/intake.go)",
+	"startDelivery: delivery.StartCIIntake": "the CI lane's intake off NATS, which writes the CI record as the lane's messages arrive; tablesOut leaves its tables out " +
+		"(internal/dispatch/delivery/ci_event_intake.go)",
+	"startDelivery: legion.StartIntake":                 "the Legion state intake off NATS, which the events of the Legion daemon drive; tablesOut leaves its tables out (internal/dispatch/legion/intake.go)",
+	"buildAppContext: routes.BuildAppContext":           gitHubClient("the application context's GitHub App clients"),
+	"ciReconciler: githubapp.New":                       gitHubClient("the CI reconcile's GitHub App client"),
+	"ciRepairStep: githubapp.New":                       gitHubClient("the CI repair step's GitHub App client"),
+	"ciRepairStep: cievents.Readers":                    gitHubClient("the CI repair step's readers of GitHub"),
+	"mergeGroupCancelClient: githubapp.NewCancelClient": gitHubClient("the merge group cancel's GitHub App client"),
+	"mergeStateLoop: githubapp.New":                     gitHubClient("the merge state reader's GitHub App client"),
+	"mergeStateLoop: reader.Pass":                       gitHubClient("the merge state reader's pass over GitHub"),
+	"newMergeWindowLabels: githubapp.New":               gitHubClient("the merge window labels' GitHub App client"),
+	"openMergeBotWriter: githubapp.New":                 gitHubClient("the merge bot writer's GitHub App client"),
+	"webhookSweeper: githubapp.New":                     gitHubClient("the webhook sweeper's GitHub App client"),
+	"startGitHubLoops: evaluator.LeasedPass": "the merge window evaluator's leased pass, whose own writes here are the boundary of each pass in duty_passes, which paces the next pass " +
+		"and owes nothing (internal/dispatch/duty/exclusive.go, internal/dispatch/mergewindow/evaluator.go)",
+	"startGitHubLoops: sweeper.Run": "the webhook redelivery sweep, whose own writes are the boundary of each leased pass in duty_passes, which paces the next pass and owes nothing " +
+		"(internal/dispatch/duty/exclusive.go, internal/dispatch/redeliver/sweep.go)",
+	"startGitHubLoops: bot.Run": "the merge bot, which records the merge groups, stagings and claims it reads from GitHub as it acts on them; tablesOut gives why each of those tables " +
+		"holds no boot work (internal/dispatch/mergebot/bot.go, internal/dispatch/mergebot/mergebotstore/store.go)",
+	"startOutbox: running.Run": "the outbox publisher, which publishes each event as its writer commits, releases the hold of each publish and settles the mention copies a delivery " +
+		"left; tablesOut gives why each of its tables holds no boot work (internal/dispatch/outbox/lease.go, internal/dispatch/outbox/mentions.go)",
+	"startStoreLoops: mergewindow.RunJournalPrune": "the merge window journal prune, which deletes the journal rows older than their life, so nothing is owed by what it leaves " +
+		"(internal/dispatch/mergewindow/decisions.go)",
+	"startLateBackgroundLoops: refs.KeptCounts.Run": "the kept backlink count worker, which turns backlink_pending rows into backlink_marks and stores the counts they mark as " +
+		"writes commit; tablesOut gives why those tables hold no boot work (internal/dispatch/refs/kept_counts_worker.go)",
+	"startLateBackgroundLoops: background.WarmCommentLists": "warms the comment lists' display trees once the process serves: it stores the trees it renders in text_trees, " +
+		"a content-keyed cache whose cold entry costs a render and not owed work, and drops the display tree partition no build reads " +
+		"(internal/dispatch/api/server.go, internal/dispatch/texttrees/texttrees.go, internal/dispatch/store/text_tree_partitions.go)",
+	"startDelivery: delivery.RunDeployFanOut": "fans each recorded deploy out to the issues it ships as the deploy arrives; tablesOut gives why deploys holds no boot work " +
+		"(internal/dispatch/delivery/deploy_fan_out.go)",
+	"serve: decisionStep.Run":           decisionStep,
+	"startStoreLoops: decisionStep.Run": decisionStep,
+	"newDocumentService: docs.New": "the document service, whose rooms write each document as people edit it, through handlers that run on each edit, and leave each settlement " +
+		"owed in doc_settlements_pending, which the doc_settlements_pending Work reads (internal/dispatch/docs/service.go, internal/dispatch/docs/persistence.go)",
+	"shutdown: documentService.Shutdown": "settles the rooms the process holds as it shuts down; a settlement it does not finish stays in doc_settlements_pending, which the " +
+		"doc_settlements_pending Work reads (internal/dispatch/docs/service.go, internal/dispatch/docs/persistence.go)",
+	"startStoreLoops: documentService.RegisterRoomSync": "the document rooms' sync between processes, which writes a document as the edits of its peers arrive and leaves " +
+		"each settlement owed in doc_settlements_pending, which the doc_settlements_pending Work reads (internal/dispatch/docs/room_sync.go)",
+	"prepareServer: routes.New": "mounts the HTTP routes, whose handlers write only as requests arrive (internal/dispatch/routes/router.go)",
+}
+
+func bootRepair(what string) string {
+	return what + ": a one-shot repair of what only an earlier release writes, which this build's writes owe none of, retried once the process serves until it succeeds " +
+		"(cmd/dispatch/boot_repairs.go)"
+}
+
+func gitHubClient(what string) string {
+	return what + ": the only write is each rate limit GitHub answers, recorded in github_rate_limits, a backoff deadline that clears with time and owes no boot work " +
+		"(internal/dispatch/githubapp/ratelimit/ratelimit.go)"
+}
+
+const decisionStep = "the decisions step's ticks, kept for one release, which catch up what a process of the earlier build writes during a roll; " +
+	"the decisions release pass settles the step's work before any process of the release serves (cmd/dispatch/release_passes.go, internal/dispatch/docs/decision_step.go)"
+
+func releasePass(what string) string {
+	return what + ": a step-off process runs it before it serves and ends its boot on a failure, and envoy-dispatch migrate runs it before a step-on process starts, " +
+		"whose readiness gate opens only once readiness reads it done, so it is settled before any wait on Works " +
+		"(cmd/dispatch/release_passes.go, cmd/dispatch/migrate.go, internal/dispatch/readiness/readiness.go)"
 }
 
 var tablesOut = map[string]string{
@@ -435,7 +549,7 @@ func TestEveryFillQueueAndDebtTheServerOwesAtBootIsBootWorkOrOut(t *testing.T) {
 	}
 }
 
-func TestTheInventoryNamesABootFillAndAQueueTableNoWorkReads(t *testing.T) {
+func TestTheInventoryNamesABootFillABootPassAndAQueueTableNoWorkReads(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := testwait.Context(t)
@@ -445,32 +559,85 @@ func TestTheInventoryNamesABootFillAndAQueueTableNoWorkReads(t *testing.T) {
 	}
 	root := t.TempDir()
 	for path, source := range map[string]string{
-		"cmd/dispatch/planted.go": `package main
+		"cmd/dispatch/main.go": `package main
 
-import "github.com/sjawhar/envoy/internal/dispatch/api"
+import (
+	"context"
 
-func (startup *startupState) startPlanted() {
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+)
+
+type startupState struct{ ctx context.Context }
+
+func main() { runDispatch(&startupState{ctx: context.Background()}) }
+
+func runDispatch(startup *startupState) {
+	startup.openDatabase()
+	startup.startStoreLoops()
+}
+
+func (startup *startupState) openDatabase() {
+	api.RepairPlantedTitles(startup.ctx)
+}
+
+func (startup *startupState) startStoreLoops() {
 	go api.RunPlantedFill(startup.ctx)
 	go api.RunPlantedSweep(startup.ctx)
 }
 `,
 		"internal/dispatch/api/planted.go": `package api
 
-import "context"
+import (
+	"context"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+)
+
+type pool interface {
+	Exec(ctx context.Context, sql string, args ...any) error
+}
+
+var plantedPool pool
+
+func RepairPlantedTitles(ctx context.Context) {
+	plantedPool.Exec(ctx, "update public.issues set title = btrim(title) where title <> btrim(title)")
+}
 
 func RunPlantedFill(ctx context.Context) { runPlantedFillOn(ctx) }
 
-func runPlantedFillOn(ctx context.Context) {
-	runLeasedFill(ctx, nil, nil, "planted-fill", fillLoop{table: "planted_owed"})
-}
+func runPlantedFillOn(ctx context.Context) { runLeasedFill(ctx, fillLoop{table: "planted_owed"}) }
 
 func RunPlantedSweep(ctx context.Context) {
+	duty.RunLeased(ctx, func(ctx context.Context) {
+		plantedPool.Exec(ctx, "delete from public.planted_records where due_at < now()")
+	})
+}
+
+type fillLoop struct{ table string }
+
+func runLeasedFill(ctx context.Context, fill fillLoop) {
+	plantedPool.Exec(ctx, "insert into public.planted_owed (id) values (1)")
+}
+
+func runUnleasedFill(ctx context.Context) {}
+`,
+		"internal/dispatch/duty/duty.go": `package duty
+
+import "context"
+
+func RunLeased(ctx context.Context, pass func(context.Context)) { RunLeasedOn(ctx, pass) }
+
+func RunLeasedOn(ctx context.Context, pass func(context.Context)) {
 	for ctx.Err() == nil {
-		sweepPlanted(ctx)
+		pass(ctx)
 	}
 }
 
-func sweepPlanted(context.Context) {}
+func RunJittered(ctx context.Context) {}
+
+func RunLeasedAfterEachPassOn(ctx context.Context) {}
+
+func RunWoken(ctx context.Context) {}
 `,
 	} {
 		path = filepath.Join(root, path)
@@ -482,13 +649,13 @@ func sweepPlanted(context.Context) {}
 		}
 	}
 	problems := strings.Join(inventoryProblems(t, ctx, database.Pool, root), "\n")
-	for _, want := range []string{"startPlanted: api.RunPlantedFill", "planted_owed", "planted_records"} {
+	for _, want := range []string{"openDatabase: api.RepairPlantedTitles", "startStoreLoops: api.RunPlantedFill", "planted_owed", "planted_records"} {
 		if !strings.Contains(problems, want) {
-			t.Errorf("the inventory does not name %s, which no Work reads:\n%s", want, problems)
+			t.Errorf("the inventory does not name %s, which no Work reads and no reason leaves out:\n%s", want, problems)
 		}
 	}
 	if strings.Contains(problems, "RunPlantedSweep") {
-		t.Errorf("the inventory names RunPlantedSweep, a loop that reaches no fill loop, as a boot fill:\n%s", problems)
+		t.Errorf("the inventory names RunPlantedSweep, a loop the server runs on duty's runner, as boot work:\n%s", problems)
 	}
 }
 
@@ -511,24 +678,37 @@ func inventoryProblems(t *testing.T, ctx context.Context, pool *store.Pool, root
 	}
 
 	command := filepath.Join(root, "cmd", "dispatch")
-	fills := bootFills(t, root)
-	if len(fills) == 0 {
-		t.Fatalf("UNKNOWN: %s makes no call this test reads as reaching a fill loop of %q", command, fillLoops)
+	calls := bootCalls(t, root)
+	if !slices.ContainsFunc(slices.Collect(maps.Values(calls)), func(call *bootCall) bool { return call.fill != "" }) {
+		t.Fatalf("UNKNOWN: %s's boot makes no call this test reads as reaching a fill loop of %q", command, fillLoops)
 	}
-	for _, key := range slices.Sorted(maps.Keys(fills)) {
-		fill := fills[key]
-		work, read := fillWorks[key]
+	for _, key := range slices.Sorted(maps.Keys(calls)) {
+		call := calls[key]
+		work, read := bootWorks[key]
+		reason, out := bootOut[key]
 		_, isWork := worksByName[work]
 		switch {
-		case !read:
-			problems = append(problems, fmt.Sprintf("%s (%s) runs a boot fill, reaching %s, that no Work reads: name its Work in fillWorks", key, fill.At, fill.Via))
-		case !isWork:
-			problems = append(problems, fmt.Sprintf("%s (%s) is read by %s, which is no Work", key, fill.At, work))
+		case call.fill != "" && !read:
+			problems = append(problems, fmt.Sprintf("%s (%s) runs a boot fill, reaching %s, that no Work reads: name its Work in bootWorks", key, call.where(), call.fill))
+		case call.fill != "" && out:
+			problems = append(problems, fmt.Sprintf("%s (%s) runs a boot fill, which a Work reads and no reason leaves out (%q)", key, call.where(), reason))
+		case read && out:
+			problems = append(problems, fmt.Sprintf("%s (%s) is both read by %s and left out (%q)", key, call.where(), work, reason))
+		case read && !isWork:
+			problems = append(problems, fmt.Sprintf("%s (%s) is read by %s, which is no Work", key, call.where(), work))
+		case !read && !out:
+			problems = append(problems, fmt.Sprintf("%s (%s) is a call of the server's boot that writes the database, reaching %s, and that no Work reads and no reason leaves out: "+
+				"name its Work in bootWorks, or why it leaves nothing owed in bootOut", key, call.where(), call.effect))
 		}
 	}
-	for _, key := range slices.Sorted(maps.Keys(fillWorks)) {
-		if _, ok := fills[key]; !ok {
-			problems = append(problems, fmt.Sprintf("fillWorks names %s, which %s does not call as a fill", key, command))
+	for _, key := range slices.Sorted(maps.Keys(bootWorks)) {
+		if calls[key] == nil {
+			problems = append(problems, fmt.Sprintf("bootWorks names %s, which %s's boot does not call as boot work", key, command))
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(bootOut)) {
+		if calls[key] == nil {
+			problems = append(problems, fmt.Sprintf("bootOut names %s, which %s's boot does not call as boot work", key, command))
 		}
 	}
 
@@ -569,8 +749,10 @@ func inventoryProblems(t *testing.T, ctx context.Context, pool *store.Pool, root
 		}
 	}
 
-	for _, name := range slices.Sorted(maps.Keys(tablesOut)) {
-		reason := tablesOut[name]
+	reasons := maps.Clone(tablesOut)
+	maps.Copy(reasons, bootOut)
+	for _, name := range slices.Sorted(maps.Keys(reasons)) {
+		reason := reasons[name]
 		if strings.TrimSpace(reason) == "" {
 			problems = append(problems, fmt.Sprintf("%s is left out with an empty reason", name))
 			continue
@@ -590,20 +772,46 @@ func inventoryProblems(t *testing.T, ctx context.Context, pool *store.Pool, root
 
 var codeCited = regexp.MustCompile(`(?:cmd|internal)/[a-z0-9_/]+\.(?:go|up\.sql)`)
 
-func bootFills(t *testing.T, root string) map[string]gosource.Start {
+type bootCall struct {
+	at           []string
+	effect, fill string
+}
+
+func (c *bootCall) where() string {
+	return strings.Join(c.at, ", ")
+}
+
+func bootCalls(t *testing.T, root string) map[string]*bootCall {
 	t.Helper()
-	found, err := gosource.Reaching(root, envoyModule, filepath.Join(root, "cmd", "dispatch"), fillLoops)
+	program, err := gosource.LoadProgram(root, envoyModule, filepath.Join(root, "cmd", "dispatch"))
 	if err != nil {
 		t.Fatalf("UNKNOWN: %v", err)
 	}
-	fills := map[string]gosource.Start{}
-	for _, fill := range found {
-		if other, duplicate := fills[fill.Key]; duplicate {
-			t.Fatalf("UNKNOWN: %s is called at %s and %s: one key for two fills", fill.Key, other.At, fill.At)
-		}
-		fills[fill.Key] = fill
+	found, err := program.Calls(serverBoot, databaseWrites(writingFunctions(t)), slices.Concat(fillLoops, loopRunners))
+	if err != nil {
+		t.Fatalf("UNKNOWN: %v", err)
 	}
-	return fills
+	calls := map[string]*bootCall{}
+	for _, c := range found {
+		var fill, loop string
+		for _, target := range fillLoops {
+			fill = cmp.Or(fill, c.Reaches[target])
+		}
+		for _, target := range loopRunners {
+			loop = cmp.Or(loop, c.Reaches[target])
+		}
+		if fill == "" && (c.Effect == "" || c.Started && loop != "") {
+			continue
+		}
+		call := calls[c.Key]
+		if call == nil {
+			call = &bootCall{}
+			calls[c.Key] = call
+		}
+		call.at = append(call.at, c.At)
+		call.effect, call.fill = cmp.Or(call.effect, c.Effect), cmp.Or(call.fill, fill)
+	}
+	return calls
 }
 
 type leasedFill struct{ table, at string }
@@ -791,4 +999,102 @@ func baseTables(t *testing.T, ctx context.Context, pool *store.Pool) map[string]
 		t.Fatal(err)
 	}
 	return tables
+}
+
+var (
+	functionStatement = regexp.MustCompile(`(?i)\b(create(?:\s+or\s+replace)?\s+function|drop\s+function(?:\s+if\s+exists)?)\s+(?:public\.)?([a-z_][a-z0-9_]*)`)
+	dollarQuote       = regexp.MustCompile(`\$[a-z_]*\$`)
+	readOnlyFunction  = regexp.MustCompile(`(?i)\b(stable|immutable)\b`)
+	dynamicStatement  = regexp.MustCompile(`(?i)\bexecute\b`)
+	sqlComment        = regexp.MustCompile(`(?s)--[^\n]*|/\*.*?\*/`)
+	sqlWrite          = regexp.MustCompile(`(?i)\binsert\s+into\b|\bupdate\s+(?:only\s+)?[a-z_."]+\s+(?:as\s+)?(?:[a-z_]+\s+)?set\b|\bdelete\s+from\b|\bmerge\s+into\b|(?:^|;)\s*(?:create|drop|alter|truncate|refresh|reindex|vacuum|cluster|comment|grant|revoke|copy)\b`)
+	sqlCall           = regexp.MustCompile(`(?i)\b([a-z_][a-z0-9_]*)\s*\(`)
+)
+
+type sqlFunction struct {
+	readOnly, opaque bool
+	body             string
+}
+
+func writingFunctions(t *testing.T) map[string]bool {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(storeDir, "migrations", "*.up.sql"))
+	if err != nil || len(paths) == 0 {
+		t.Fatalf("UNKNOWN: %s holds no migration to read the SQL functions of (%v)", storeDir, err)
+	}
+	slices.Sort(paths)
+	functions := map[string]sqlFunction{}
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("UNKNOWN: %v", err)
+		}
+		text := sqlComment.ReplaceAllString(string(data), " ")
+		for _, match := range functionStatement.FindAllStringSubmatchIndex(text, -1) {
+			name := strings.ToLower(text[match[4]:match[5]])
+			if strings.HasPrefix(strings.ToLower(text[match[2]:match[3]]), "drop") {
+				delete(functions, name)
+				continue
+			}
+			rest := text[match[1]:]
+			open := dollarQuote.FindStringIndex(rest)
+			if open == nil {
+				functions[name] = sqlFunction{opaque: true}
+				continue
+			}
+			declaration := rest[:open[0]]
+			tag := rest[open[0]:open[1]]
+			end := strings.Index(rest[open[1]:], tag)
+			if end < 0 {
+				functions[name] = sqlFunction{opaque: true}
+				continue
+			}
+			body := rest[open[1] : open[1]+end]
+			after := rest[open[1]+end+len(tag):]
+			if stop := strings.Index(after, ";"); stop >= 0 {
+				declaration += " " + after[:stop]
+			}
+			functions[name] = sqlFunction{readOnly: readOnlyFunction.MatchString(declaration), body: body}
+		}
+	}
+	writes := map[string]bool{}
+	for name, function := range functions {
+		if !function.readOnly && (function.opaque || sqlWrite.MatchString(function.body) || dynamicStatement.MatchString(function.body)) {
+			writes[name] = true
+		}
+	}
+	for grown := true; grown; {
+		grown = false
+		for name, function := range functions {
+			if writes[name] || function.readOnly {
+				continue
+			}
+			for _, called := range sqlCall.FindAllStringSubmatch(function.body, -1) {
+				if writes[strings.ToLower(called[1])] {
+					writes[name], grown = true, true
+					break
+				}
+			}
+		}
+	}
+	return writes
+}
+
+func databaseWrites(writing map[string]bool) gosource.Statements {
+	return gosource.Statements{
+		Slots:  map[string]int{"Exec": 1, "Query": 1, "QueryRow": 1, "Queue": 0},
+		Always: []string{"CopyFrom"},
+		Judge: func(text string) bool {
+			text = sqlComment.ReplaceAllString(text, " ")
+			if sqlWrite.MatchString(text) {
+				return true
+			}
+			for _, called := range sqlCall.FindAllStringSubmatch(text, -1) {
+				if writing[strings.ToLower(called[1])] {
+					return true
+				}
+			}
+			return false
+		},
+	}
 }

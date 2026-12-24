@@ -153,61 +153,170 @@ func pump() {}
 	}
 }
 
-func TestReachingFindsEachCallThatReachesATargetThroughTheModule(t *testing.T) {
+func TestProgramCallsFollowTypesFieldsAndInterfacesToTheirEffects(t *testing.T) {
 	t.Parallel()
 	root := writeSources(t, map[string]string{
 		"cmd/server/main.go": `package main
+
 import (
-	"example.test/app/internal/fills"
-	"example.test/app/internal/other"
+	"context"
+
+	"example.test/app/internal/loops"
+	"example.test/app/internal/runner"
+	"example.test/app/internal/store"
 )
-func main() {
-	go fills.RunNamed()
-	go func() {
-		fills.RunDeep()
-		other.Relay()
-	}()
-	wg.Go(fills.RunNamed)
-	go fills.RunSweep()
-	go fills.RunStarted()
-	fills.Loop()
+
+type pass struct {
+	name string
+	run  func(context.Context, *store.Store)
+}
+
+var passes = [...]pass{
+	{name: "titles", run: func(ctx context.Context, s *store.Store) { s.FillTitles(ctx) }},
+	{name: "nothing", run: func(ctx context.Context, s *store.Store) { s.Count(ctx) }},
+}
+
+type state struct {
+	store  *store.Store
+	reader store.Reader
+}
+
+func boot(s *state) {
+	ctx := context.Background()
+	s.open(ctx)
+	for _, p := range passes {
+		p.run(ctx, s.store)
+	}
+	runner.Every(ctx, func(ctx context.Context) { s.store.Prune(ctx) })
+	s.reader.Read(ctx)
+	go loops.Run(ctx, s.store)
+	go s.store.FillTitles(ctx)
+}
+
+func (s *state) open(ctx context.Context) {
+	database := s.store
+	database.Migrate(ctx)
+	database.Count(ctx)
+	database.Retitle(ctx)
+	database.Recount(ctx)
+	database.FillFromBuilder(ctx)
 }
 `,
-		"internal/fills/fills.go": `package fills
-func RunNamed() { Loop() }
-func RunDeep() { deeper() }
-func deeper() { if err := Loop(); err != nil { return } }
-func RunSweep() { for { sweep() } }
-func RunStarted() { go sweep() }
-func sweep() {}
+		"internal/store/store.go": `package store
+
+import "context"
+
+type conn interface {
+	Exec(ctx context.Context, sql string, args ...any) error
+	QueryRow(ctx context.Context, sql string, args ...any) error
+}
+
+type Pool struct{ pgx conn }
+
+func (p *Pool) QueryRow(ctx context.Context, sql string, args ...any) error {
+	bound := sql
+	return p.pgx.QueryRow(ctx, bound, args...)
+}
+
+type Store struct{ Pool *Pool }
+
+func (s *Store) Migrate(ctx context.Context)    { s.Pool.pgx.Exec(ctx, "create table titles (id int)") }
+func (s *Store) FillTitles(ctx context.Context) { s.Pool.QueryRow(ctx, "insert into titles values (1) returning id") }
+func (s *Store) Count(ctx context.Context)      { s.Pool.QueryRow(ctx, "select count(*) from titles") }
+func (s *Store) Prune(ctx context.Context)      { s.Pool.pgx.Exec(ctx, "delete from titles") }
+
+func (s *Store) run(ctx context.Context, statement string) { s.Pool.QueryRow(ctx, statement) }
+
+func (s *Store) Retitle(ctx context.Context) { s.run(ctx, "update titles set id = 2") }
+func (s *Store) Recount(ctx context.Context) { s.run(ctx, "select count(*) from titles") }
+
+func titlesInsert(table string) string { return "insert into " + table + " values (3)" }
+
+func (s *Store) FillFromBuilder(ctx context.Context) {
+	statement := titlesInsert("titles")
+	s.run(ctx, statement)
+}
+
+type Reader interface{ Read(context.Context) }
+
+type tableReader struct{ s *Store }
+
+func (r tableReader) Read(ctx context.Context) { r.s.Prune(ctx) }
 `,
-		"internal/other/other.go": `package other
-import "example.test/app/internal/fills"
-func Relay() { fills.RunDeep() }
+		"internal/runner/runner.go": `package runner
+
+import "context"
+
+func Every(ctx context.Context, pass func(context.Context)) {
+	for ctx.Err() == nil {
+		pass(ctx)
+	}
+}
+`,
+		"internal/loops/loops.go": `package loops
+
+import (
+	"context"
+
+	"example.test/app/internal/store"
+)
+
+func Run(ctx context.Context, s *store.Store) { Loop(ctx, func(ctx context.Context) { s.Prune(ctx) }) }
+
+func Loop(ctx context.Context, pass func(context.Context)) {
+	for ctx.Err() == nil {
+		pass(ctx)
+	}
+}
 `,
 	})
-	starts, err := Reaching(root, "example.test/app", filepath.Join(root, "cmd/server"), []string{"example.test/app/internal/fills.Loop"})
+	program, err := LoadProgram(root, "example.test/app", filepath.Join(root, "cmd/server"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writes := Statements{
+		Slots: map[string]int{"Exec": 1, "QueryRow": 1},
+		Judge: func(text string) bool {
+			return strings.Contains(text, "insert") || strings.Contains(text, "update") || strings.Contains(text, "delete") || strings.Contains(text, "create")
+		},
+	}
+	loop := "example.test/app/internal/loops.Loop"
+	calls, err := program.Calls("boot", writes, []string{loop})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var found []string
-	for _, start := range starts {
-		found = append(found, start.Key+" reaching "+start.Via)
+	for _, call := range calls {
+		kind := "in line"
+		if call.Started {
+			kind = "started"
+		}
+		if call.Effect == "" {
+			t.Errorf("%s at %s reaches no write: %v", call.Key, call.At, call.Reaches)
+		}
+		if _, ok := call.Reaches[loop]; ok {
+			kind += ", reaching loops.Loop"
+		}
+		found = append(found, call.Key+" ("+kind+")")
 	}
 	slices.Sort(found)
 	want := []string{
-		"main: fills.Loop reaching Loop",
-		"main: fills.RunDeep reaching Loop via deeper via RunDeep",
-		"main: fills.RunNamed reaching Loop via RunNamed",
-		"main: fills.RunNamed reaching Loop via RunNamed",
-		"main: other.Relay reaching Loop via deeper via RunDeep via Relay",
+		"boot: loops.Run (started, reaching loops.Loop)",
+		"boot: runner.Every (in line)",
+		"boot: s.reader.Read (in line)",
+		"boot: s.store.FillTitles (started)",
+		"open: database.FillFromBuilder (in line)",
+		"open: database.Migrate (in line)",
+		"open: database.Retitle (in line)",
+		"passes[titles].run: s.FillTitles (in line)",
 	}
 	if !slices.Equal(found, want) {
-		t.Errorf("Reaching found %q, want %q", found, want)
+		t.Errorf("Calls found %q, want %q", found, want)
 	}
-	for _, target := range []string{"Loop", "example.test/elsewhere.Loop"} {
-		if starts, err := Reaching(root, "example.test/app", filepath.Join(root, "cmd/server"), []string{target}); err == nil {
-			t.Errorf("the target %q, which names no function of the module, returned %v without an error", target, starts)
-		}
+	if calls, err := program.Calls("absent", writes, nil); err == nil {
+		t.Errorf("an entry the package does not declare returned %v without an error", calls)
+	}
+	if calls, err := program.Calls("boot", writes, []string{"example.test/app/internal/loops.Gone"}); err == nil {
+		t.Errorf("a target the program does not declare returned %v without an error", calls)
 	}
 }
