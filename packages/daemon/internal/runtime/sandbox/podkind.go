@@ -117,19 +117,24 @@ func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
 	if _, issue := l.kind.(issuePod); !issue {
 		return
 	}
+	l.agentRoles = map[claim.Agent]claim.Role{}
 	reading, cancel := call(ctx)
 	defer cancel()
-	agents := r.slotAgents(reading, l.spec.Claim, l.spec.Issue)
-	slots, err := r.agentSlots(reading, l.spec.Issue, l.roles, agents)
+	planned, err := r.store.PlanAgents(reading, r.project, l.spec.Issue)
+	if err == nil {
+		err = r.takeAgentSlots(reading, l, planned)
+	}
 	if err != nil {
-		r.log.Warn("sandbox runtime: a launch cannot read the App of an agent's role; its pod gets the slots of its roles and of its own claim, and its update round adds any other agent's slot once the App reads again",
+		r.log.Warn("sandbox runtime: a launch cannot read its issue's plan or the App of a role the plan names; its pod gets no slot of a plan agent that no unretired claim of the issue holds, and its update round adds that slot once they read again",
+			"claim", l.spec.Claim, "err", err)
+	}
+	if err := r.takeClaimSlots(ctx, l); err != nil {
+		r.log.Warn("sandbox runtime: a launch cannot read its issue's claims or the App of a role a claim holds; its pod keeps the slots of its plan's agents and of every other claim, and a claim left without its slot waits for the pod's update round",
 			"claim", l.spec.Claim, "err", err)
 	}
 	l.roles = slices.Clone(l.roles)
-	l.agentRoles = map[claim.Agent]claim.Role{}
-	for _, agent := range slots {
+	for _, agent := range slices.Sorted(maps.Keys(l.agentRoles)) {
 		l.roles = append(l.roles, launcherOf(agent))
-		l.agentRoles[agent] = agents[agent]
 	}
 	if own := l.slot(); !slices.Contains(l.roles, launcherOf(own)) {
 		if names, err := r.namesApp(reading, l.spec.Issue, l.spec.Role); err != nil || names {
@@ -138,27 +143,42 @@ func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
 	}
 }
 
-func (r *Runtime) slotAgents(ctx context.Context, launching claim.Token, issue string) map[claim.Agent]claim.Role {
-	agents := map[claim.Agent]claim.Role{}
-	planned, err := r.store.PlanAgents(ctx, r.project, issue)
+func (r *Runtime) takeClaimSlots(ctx context.Context, l *launch) error {
+	reading, cancel := call(ctx)
+	defer cancel()
+	claims, err := r.store.IssueClaims(reading, r.project, l.spec.Issue)
 	if err != nil {
-		r.log.Warn("sandbox runtime: a launch cannot read its issue's plan; its pod gets no slot of a plan agent that no unretired claim of the issue holds, and its update round adds that slot once the plan reads again",
-			"claim", launching, "err", err)
+		return err
 	}
-	maps.Copy(agents, planned)
-	claims, err := r.store.IssueClaims(ctx, r.project, issue)
-	if err != nil {
-		r.log.Warn("sandbox runtime: a launch cannot read its issue's claims; its pod gets the slots of its plan's agents and none of a claim its plan does not name, whose start waits for the pod's update round",
-			"claim", launching, "err", err)
-	}
+	byRole := map[claim.Role]map[claim.Agent]claim.Role{}
 	for _, c := range claims {
 		slot, ok := c.Token.Slot()
-		if _, named := agents[slot]; !ok || named || c.Role == "" || c.State == supervise.StateRetired {
+		if _, planned := l.agentRoles[slot]; !ok || planned || c.Role == "" || c.State == supervise.StateRetired {
 			continue
 		}
-		agents[slot] = c.Role
+		if byRole[c.Role] == nil {
+			byRole[c.Role] = map[claim.Agent]claim.Role{}
+		}
+		byRole[c.Role][slot] = c.Role
 	}
-	return agents
+	var failed []error
+	for _, role := range slices.Sorted(maps.Keys(byRole)) {
+		if err := r.takeAgentSlots(reading, l, byRole[role]); err != nil {
+			failed = append(failed, err)
+		}
+	}
+	return errors.Join(failed...)
+}
+
+func (r *Runtime) takeAgentSlots(ctx context.Context, l *launch, agents map[claim.Agent]claim.Role) error {
+	slots, err := r.agentSlots(ctx, l.spec.Issue, l.roles, agents)
+	if err != nil {
+		return err
+	}
+	for _, agent := range slots {
+		l.agentRoles[agent] = agents[agent]
+	}
+	return nil
 }
 
 func (r *Runtime) agentSlots(ctx context.Context, issue string, roles []claim.Role, agents map[claim.Agent]claim.Role) ([]claim.Agent, error) {
