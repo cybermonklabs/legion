@@ -41,7 +41,8 @@ var retroHoldsPod = builtSQL(`(exists (select 1 from run_retros rr where rr.open
 
 const checkHoldsPod = `exists (select 1 from production_checks pc where pc.issue = i.key and pc.closed_at is null)`
 
-func StandsForUnstartedClaim(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow func(status string) bool) (bool, error) {
+func StandsForUnstartedClaim(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow func(status string) bool,
+	parked func(at phase.Phase, status string) bool) (bool, error) {
 	var issuePhase, status, rootPhase, rootStatus string
 	var lingering, rootLingering, openCheck bool
 	err := tx.QueryRow(ctx, `select i.phase, i.status, i.linger_until is not null,
@@ -54,6 +55,9 @@ func StandsForUnstartedClaim(ctx context.Context, tx pgx.Tx, issue string, outOf
 	}
 	if err != nil {
 		return false, fmt.Errorf("read whether %s stands for a claim no start has run against: %w", issue, err)
+	}
+	if parked != nil {
+		return !parked(phase.Phase(issuePhase), status), nil
 	}
 	if openCheck {
 		return true, nil

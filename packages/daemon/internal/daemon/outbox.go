@@ -3047,8 +3047,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return r.checkLookStartError(ctx, row, issue, check, fmt.Errorf("create claim %s: %w", token, err))
 			}
 			defer releaseCreated()
-			if workflowStart(payload) {
-				left, err := r.leftWithUnstartedClaims(ctx, issue.Key)
+			if workflowStart(payload) || checkerStart(payload) {
+				left, err := r.leftWithUnstartedClaims(ctx, issue.Key, checkerStart(payload))
 				if err != nil {
 					return err
 				}
@@ -3339,15 +3339,21 @@ func (r *outbox) claimsOfIssueWhere(issue string, keeps func(supervise.Claim) bo
 	return machines
 }
 
-func (r *outbox) leftWithUnstartedClaims(ctx context.Context, issue string) (bool, error) {
+func (r *outbox) leftWithUnstartedClaims(ctx context.Context, issue string, checker bool) (bool, error) {
 	unstarted := r.claimsOfIssueWhere(issue, supervise.Claim.Unstarted)
 	if len(unstarted) == 0 {
 		return false, nil
 	}
+	var parked func(phase.Phase, string) bool
+	if checker {
+		parked = func(at phase.Phase, status string) bool {
+			return record.VerificationParked(record.Issue{Phase: at, Status: status})
+		}
+	}
 	var stands bool
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		stands, err = store.StandsForUnstartedClaim(ctx, tx, issue, record.OutOfWorkflow)
+		stands, err = store.StandsForUnstartedClaim(ctx, tx, issue, record.OutOfWorkflow, parked)
 		return err
 	}); err != nil {
 		return false, fmt.Errorf("read %s again for the %d claims of it no start has run against: %w", issue, len(unstarted), err)
