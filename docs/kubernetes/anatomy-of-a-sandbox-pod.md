@@ -249,8 +249,9 @@ Each mint asks for what the App's installation on that owner is granted of the s
 
 The `roles` container has one read-only `role-secrets` projection at `/var/run/legion/roles/.credentials`.
 It holds each slot's launcher token and GitHub files under that slot's name, and the launcher copies them into the slot's directory on the `role-runtime` memory volume before it starts the role launchers.
-Each slot's private and state directories also live on `role-runtime`, as does its key directory when the pod enrolls with the secrets broker.
-On each credential refresh, the daemon sends the current Secret files for each running slot over its existing worker stream, and the launcher replaces the files inside that slot's directory.
+Each slot's private and state directories also live on `role-runtime`.
+Enrolled issue pods mount one memory volume for broker keys, `role-broker-keys`, at `/var/run/legion/roles/.broker-keys`. Its capacity is 1 MiB per slot, pooled across the pod rather than reserved per slot. A role can reach only its own directory, and the directory stays until the pod is replaced.
+On each credential refresh, the daemon sends only the slot's current GitHub files over its authenticated worker stream. The launcher replaces those files in the directory for the slot that owns that stream.
 The role's read-only mount keeps the same directory while its files change.
 One disk `emptyDir`, `role-homes`, is at `/var/run/legion/roles/.homes`.
 A microVM issue pod whose deployment sets `runtime.kubernetes.sandbox.microvm.metadata` also mounts the projected token volume `workload-identity-token`, read-only, at `/var/run/legion/roles/workload-identity`, where no role's namespace shows it ([The pod-local metadata endpoint](the-pod-local-metadata-endpoint.md#the-pod-local-metadata-endpoint)).

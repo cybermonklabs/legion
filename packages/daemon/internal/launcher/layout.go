@@ -6,6 +6,7 @@ const (
 	RolePrivateDir      = "private"
 	RoleStateDir        = "state"
 	RoleAgentSecretsDir = "agent-secrets"
+	RoleBrokerKeysDir   = ".broker-keys"
 	RoleHomesDir        = ".homes"
 	RoleCredentialsDir  = ".credentials"
 	RoleConfigHomeDir   = "config"

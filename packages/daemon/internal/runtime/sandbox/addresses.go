@@ -296,7 +296,7 @@ func (r *Runtime) movedEnrollment(pod *corev1.Pod, role claim.Role, lacked bool)
 					held = token
 				}
 			}
-		case volume.Name == keyDir || volume.Name == roleRuntimeVolume:
+		case volume.Name == keyDir || volume.Name == roleBrokerKeysVolume:
 			hasKeyDir = true
 		}
 	}
@@ -618,7 +618,7 @@ func carriesEnrollment(pod corev1.PodSpec, role claim.Role) bool {
 		switch volume.Name {
 		case agentSecretsTokenVolume:
 			token = volume.Projected != nil
-		case roleVolume(claim.SlotVolumeAgentSecretsKey, role), roleRuntimeVolume:
+		case roleVolume(claim.SlotVolumeAgentSecretsKey, role), roleBrokerKeysVolume:
 			key = true
 		}
 	}

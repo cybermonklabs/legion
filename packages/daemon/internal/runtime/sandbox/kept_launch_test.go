@@ -100,9 +100,10 @@ func requireIssueBrokerMounts(t *testing.T, pod corev1.PodSpec) {
 	}) {
 		t.Fatalf("broker token mount has no service account token projected as %s", AgentSecretsTokenFile)
 	}
-	scratch := at(RolesDir, false)
-	if scratch.EmptyDir == nil || scratch.EmptyDir.Medium != corev1.StorageMediumMemory {
-		t.Fatalf("role storage at %s is not a memory-backed emptyDir: %+v", RolesDir, scratch.VolumeSource)
+	const keyPath = "/var/run/legion/roles/.broker-keys"
+	keys := at(keyPath, false)
+	if keys.EmptyDir == nil || keys.EmptyDir.Medium != corev1.StorageMediumMemory {
+		t.Fatalf("broker key storage at %s is not a memory-backed emptyDir: %+v", keyPath, keys.VolumeSource)
 	}
 }
 

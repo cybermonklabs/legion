@@ -786,7 +786,9 @@ func (r *Runtime) adoptionFrame(ctx context.Context, s *sandbox, pod *corev1.Pod
 			}
 		}
 		slices.Sort(dirs)
-		frame.Roles[string(role)] = adoptionRoleFiles(secret, ghItemsOf(dirs))
+		frame.Roles[string(role)] = shimwire.LauncherAdoptRole{
+			LauncherToken: string(secret.Data[LauncherTokenFile]), GH: secretGitHubFiles(secret, ghItemsOf(dirs)),
+		}
 	}
 	return frame, nil
 }
@@ -804,11 +806,11 @@ func (r *Runtime) adoptionSecret(ctx context.Context, sandbox string, uid types.
 	return secret, nil
 }
 
-func adoptionRoleFiles(secret *corev1.Secret, items []corev1.KeyToPath) shimwire.LauncherAdoptRole {
-	files := shimwire.LauncherAdoptRole{LauncherToken: string(secret.Data[LauncherTokenFile]), GH: make(map[string]string, len(items))}
+func secretGitHubFiles(secret *corev1.Secret, items []corev1.KeyToPath) map[string]string {
+	files := make(map[string]string, len(items))
 	for _, item := range items {
 		if value, ok := secret.Data[item.Key]; ok {
-			files.GH[item.Path] = string(value)
+			files[item.Path] = string(value)
 		}
 	}
 	return files
@@ -877,10 +879,10 @@ func (r *Runtime) pushAdoptions(ctx context.Context) {
 			r.log.Warn("sandbox runtime: an adopted warm pod's launcher refused its refreshed secrets", "sandbox", s.Name, "reason", result.Error)
 		}
 	}
-	r.pushSlotAdoptions(ctx)
+	r.refreshSlotGitHub(ctx)
 }
 
-func (r *Runtime) pushSlotAdoptions(ctx context.Context) {
+func (r *Runtime) refreshSlotGitHub(ctx context.Context) {
 	r.launchers.mu.Lock()
 	sessions := slices.Collect(maps.Values(r.launchers.sessions))
 	r.launchers.mu.Unlock()
@@ -904,7 +906,7 @@ func (r *Runtime) pushSlotAdoptions(ctx context.Context) {
 			continue
 		}
 		sending, cancel := call(ctx)
-		err := commit(func() error { return r.pushSlotAdoption(sending, pod, session, launcherOf(slot)) })
+		err := commit(func() error { return r.pushSlotGitHub(sending, pod, session) })
 		cancel()
 		if err != nil && !errors.Is(err, errSlotLaunching) {
 			r.log.Warn("sandbox runtime: the running slot did not receive its refreshed credentials", "sandbox", pod.Name, "slot", slot, "err", err)
@@ -912,7 +914,9 @@ func (r *Runtime) pushSlotAdoptions(ctx context.Context) {
 	}
 }
 
-func (r *Runtime) pushSlotAdoption(ctx context.Context, pod *corev1.Pod, session *launcherSession, slot claim.Role) error {
+func (r *Runtime) pushSlotGitHub(ctx context.Context, pod *corev1.Pod, session *launcherSession) error {
+	agent, _ := session.token.Slot()
+	slot := launcherOf(agent)
 	owner := metav1.GetControllerOf(pod)
 	if owner == nil {
 		return fmt.Errorf("pod %s has no owning Sandbox", pod.Name)
@@ -923,15 +927,12 @@ func (r *Runtime) pushSlotAdoption(ctx context.Context, pod *corev1.Pod, session
 		return err
 	}
 	projected, _ := ghProjectionOf(pod, slot)
-	frame := shimwire.LauncherAdopt{
-		ID: rand.Text(), Issue: session.issue,
-		Roles: map[string]shimwire.LauncherAdoptRole{string(slot): adoptionRoleFiles(secret, ghItemsOf(projected.dirs))},
-	}
+	frame := shimwire.LauncherRefreshGitHub{ID: rand.Text(), GH: secretGitHubFiles(secret, ghItemsOf(projected.dirs))}
 	answer, _, err := r.launchers.requestSession(ctx, session, frame, frame.ID)
 	if err != nil {
 		return err
 	}
-	result, ok := answer.(shimwire.LauncherAdoptResult)
+	result, ok := answer.(shimwire.LauncherRefreshGitHubResult)
 	if !ok {
 		return fmt.Errorf("the slot's launcher answered its credential update with %T", answer)
 	}

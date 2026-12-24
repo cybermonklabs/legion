@@ -440,6 +440,9 @@ func (r *Runtime) rolesDirLayout(l launch) (command []string, mounts []corev1.Vo
 			{Name: roleRuntimeVolume, MountPath: RolesDir},
 			{Name: roleHomesVolume, MountPath: RoleHomesDir},
 		}
+		if r.agentSecrets != nil {
+			mounts = append(mounts, corev1.VolumeMount{Name: roleBrokerKeysVolume, MountPath: RolesDir + "/" + launcher.RoleBrokerKeysDir})
+		}
 		if !l.pool {
 			mounts = append(mounts, corev1.VolumeMount{Name: roleSecretsVolume, MountPath: RolesDir + "/" + launcher.RoleCredentialsDir, ReadOnly: true})
 		}

@@ -53,6 +53,7 @@ const (
 const (
 	agentSecretsTokenVolume    = "agent-secrets-token"
 	agentSecretsExchangeVolume = "agent-secrets-exchange"
+	roleBrokerKeysVolume       = "role-broker-keys"
 )
 
 const (
@@ -172,7 +173,7 @@ func legionVolumeNames(roles []claim.Role, exchange bool) []string {
 		issueVolume, provisionVolume, tempVolume, configVolume, providersVolume, agentSecretsTokenVolume, workloadIdentityTokenVolume,
 		sessionWriterTokenVolume, roleHomesVolume, roleProbeVolume, testPGVolume, vwsVolume, vwsDiskVolume, vwsGitCacheVolume,
 		poolTokenVolume, storeTokenVolume,
-		roleRuntimeVolume, roleSecretsVolume,
+		roleRuntimeVolume, roleSecretsVolume, roleBrokerKeysVolume,
 	}
 	if exchange {
 		names = append(names, agentSecretsExchangeVolume)
@@ -843,7 +844,11 @@ func (r *Runtime) agentSecretsVolumes(kind podKind, roles []claim.Role) []corev1
 		DefaultMode: new(int32(0o440)),
 		Sources:     []corev1.VolumeProjection{{ServiceAccountToken: brokerTokenProjection(broker)}},
 	}}}}
-	if _, issue := kind.(issuePod); !issue {
+	if _, issue := kind.(issuePod); issue {
+		volumes = append(volumes, corev1.Volume{Name: roleBrokerKeysVolume, VolumeSource: corev1.VolumeSource{
+			EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory, SizeLimit: resource.NewQuantity(int64(len(roles))<<20, resource.BinarySI)},
+		}})
+	} else {
 		for _, role := range roles {
 			volumes = append(volumes, corev1.Volume{Name: roleVolume(claim.SlotVolumeAgentSecretsKey, role), VolumeSource: corev1.VolumeSource{
 				EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory, SizeLimit: resource.NewQuantity(1<<20, resource.BinarySI)},

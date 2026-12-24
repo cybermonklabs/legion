@@ -275,18 +275,9 @@ func (p *poolLink) writeAdoption(f shimwire.LauncherAdopt) error {
 	return nil
 }
 
-func (m *manager) adoptRoleFiles(f shimwire.LauncherAdopt) shimwire.LauncherAdoptResult {
-	answer := shimwire.LauncherAdoptResult{ID: f.ID, Issue: f.Issue}
-	if err := f.ValidateRoleFiles(); err != nil {
-		answer.Error = err.Error()
-		return answer
-	}
-	files, own := f.Roles[m.role]
-	if !m.namespaced || !own || len(f.Roles) != 1 {
-		answer.Error = "the adoption does not name only this launcher's slot"
-		return answer
-	}
-	if err := writeRoleFiles(filepath.Join(m.cfg.RolesDir, m.role), files); err != nil {
+func (m *manager) refreshGitHub(f shimwire.LauncherRefreshGitHub) shimwire.LauncherRefreshGitHubResult {
+	answer := shimwire.LauncherRefreshGitHubResult{ID: f.ID}
+	if err := writeGitHubFiles(filepath.Join(m.cfg.RolesDir, m.role, RoleGHDir), f.GH); err != nil {
 		answer.Error = err.Error()
 		return answer
 	}
@@ -298,9 +289,12 @@ func writeRoleFiles(slot string, files shimwire.LauncherAdoptRole) error {
 	if err := writeAdopted(filepath.Join(slot, RoleLauncherDir), LauncherTokenFile, files.LauncherToken+"\n"); err != nil {
 		return fmt.Errorf("write the launcher token: %w", err)
 	}
-	gh := filepath.Join(slot, RoleGHDir)
-	for _, name := range slices.Sorted(maps.Keys(files.GH)) {
-		if err := writeAdopted(gh, name, files.GH[name]); err != nil {
+	return writeGitHubFiles(filepath.Join(slot, RoleGHDir), files.GH)
+}
+
+func writeGitHubFiles(dir string, files map[string]string) error {
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		if err := writeAdopted(dir, name, files[name]); err != nil {
 			return fmt.Errorf("write GitHub file %s: %w", name, err)
 		}
 	}
@@ -321,14 +315,17 @@ func prepareRoleFiles(cfg Config, brokerTokenFile string) error {
 	}
 
 	dirs := []string{RoleLauncherDir, RoleGHDir, RolePrivateDir, RoleStateDir}
-	if _, err := os.Stat(brokerTokenFile); err == nil {
-		dirs = append(dirs, RoleAgentSecretsDir)
-	}
+	_, brokerErr := os.Stat(brokerTokenFile)
 	for _, role := range cfg.Roles {
 		slot := filepath.Join(cfg.RolesDir, role)
 		for _, name := range dirs {
 			if err := os.MkdirAll(filepath.Join(slot, name), 0o700); err != nil {
 				return fmt.Errorf("launcher: make slot %s's %s directory: %w", role, name, err)
+			}
+		}
+		if brokerErr == nil {
+			if err := os.MkdirAll(brokerKeysForSlot(cfg.RolesDir, role), 0o700); err != nil {
+				return fmt.Errorf("launcher: make slot %s's broker key directory: %w", role, err)
 			}
 		}
 		if source != nil {

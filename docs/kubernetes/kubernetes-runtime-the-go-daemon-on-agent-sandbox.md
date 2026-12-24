@@ -13,7 +13,7 @@ The daemon accepts a launcher connection only for that role, that pod and that t
 Each generation's boot token and launch credentials (the Envoy and Dispatch bearers, a spec's secrets) travel in the authenticated start command, and the launcher writes them owner-only and exclusively into a fresh `g<generation>` directory of its role's memory-backed private directory, removing anything already there without following it, and removes that directory when the generation ends:
 a generation's launch credentials never wait on the kubelet to refresh a Secret, and no credential is in an argv, an environment value, a log or an error.
 Before a start into a kept pod, the daemon writes the slot's GitHub credential to its Secret and pauses refresh writes to that slot until the start returns.
-On pods with one shared credential projection, the daemon also sends the slot's current Secret files to its launcher before it starts the role.
+On pods with one shared credential projection, the daemon also sends the slot's current GitHub files to its launcher before it starts the role.
 Only a launcher whose hello advertises `credentialWait` gets the default owner's `hosts.yml` path and the SHA-256 digest of its token in the start command.
 That launcher starts the role's process only once those files hold the named token.
 A start that names no credential, including a start into a new pod, does not wait for the gh files.

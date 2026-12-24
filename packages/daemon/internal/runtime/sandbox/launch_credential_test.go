@@ -95,16 +95,15 @@ func TestALaunchIntoAKeptPodWritesItsSlotsCredentialAtOnce(t *testing.T) {
 	}
 	replays := 0
 	for i, frame := range frames {
-		replay, ok := frame.(shimwire.LauncherAdopt)
+		replay, ok := frame.(shimwire.LauncherRefreshGitHub)
 		if !ok {
 			continue
 		}
 		replays++
-		files, own := replay.Roles["tester"]
-		if i >= start || !own || len(replay.Roles) != 1 {
-			t.Fatalf("the credential update at frame %d must name only tester and precede start at frame %d", i, start)
+		if i >= start {
+			t.Fatalf("the credential update at frame %d must precede start at frame %d", i, start)
 		}
-		if got, err := ghconfig.TokenFromHosts([]byte(files.GH["sjawhar/hosts.yml"])); err != nil || got != token {
+		if got, err := ghconfig.TokenFromHosts([]byte(replay.GH["sjawhar/hosts.yml"])); err != nil || got != token {
 			t.Fatalf("the tester update does not carry the new GitHub token: %v", err)
 		}
 	}

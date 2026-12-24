@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"maps"
@@ -286,12 +287,24 @@ func TestARefreshPassDeliversTheChangedSecretToItsRunningSlot(t *testing.T) {
 	if len(sent) != 1 {
 		t.Fatalf("one refresh pass sent %d frames to the running slot, want one credential update", len(sent))
 	}
-	frame, ok := sent[0].(shimwire.LauncherAdopt)
-	if !ok || len(frame.Roles) != 1 {
-		t.Fatalf("the frame is %T and carries %d slots, want an update only for this slot", sent[0], len(frame.Roles))
+	wire, err := json.Marshal(sent[0])
+	if err != nil {
+		t.Fatal(err)
 	}
-	own := frame.Roles[string(claim.RoleArchitect)]
-	if token, err := ghconfig.TokenFromHosts([]byte(own.GH[owner+"/"+ghconfig.HostsFile])); err != nil || token != want {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(wire, &fields); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"role", "roles", "slot", "launcherToken"} {
+		if _, exists := fields[field]; exists {
+			t.Errorf("a running slot's GitHub refresh carries %q; the receiving connection already names the destination", field)
+		}
+	}
+	frame, ok := sent[0].(shimwire.LauncherRefreshGitHub)
+	if !ok {
+		t.Fatalf("the frame is %T, want the running slot's GitHub refresh", sent[0])
+	}
+	if token, err := ghconfig.TokenFromHosts([]byte(frame.GH[owner+"/"+ghconfig.HostsFile])); err != nil || token != want {
 		t.Fatalf("the running slot was not sent its refreshed file: %v", err)
 	}
 }

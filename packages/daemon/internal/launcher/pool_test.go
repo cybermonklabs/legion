@@ -472,7 +472,7 @@ func TestStartupMakesEachSlotsBrokerKeyDirOnlyWithAToken(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, role := range poolRoles {
-				dir := filepath.Join(roles, role, RoleAgentSecretsDir)
+				dir := filepath.Join(roles, ".broker-keys", role)
 				if !mounted {
 					if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
 						t.Errorf("unenrolled %s: Stat(%s) = %v, want not found", role, dir, err)

@@ -283,8 +283,8 @@ Nothing reads the claim's own usage from Kubernetes.
 Ephemeral storage is what the `roles` container writes outside every volume:
 its root filesystem, the node's disk — the image's own content and whatever a recipe writes outside the told directories
 — and the `role-homes` disk `emptyDir`, which holds each role's home overlay and its `/tmp` and `/var/tmp` ([Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod)).
-Each role's private and state directories are on the pod's `role-runtime` memory volume, and the shared config home is on its own memory volume.
-The bound excludes both, and also excludes the issue's temporary directory, cache and data homes, Bun install cache, agent state homes and shared Go caches, which are on the issue's disk volume.
+The bound excludes memory volumes: `role-runtime` holds private and state directories, the shared config home has its own volume, and `role-broker-keys` holds enrolled slots' broker keys.
+The bound also excludes the issue's temporary directory, cache and data homes, Bun install cache, agent state homes and shared Go caches, which are on the issue's disk volume.
 Pods of unrelated trees share a node, so one issue filling the node's disk would put every pod on it under `DiskPressure`;
 the limit has the kubelet evict the pod of the container that passed it, the offending issue's alone, and the request is what the scheduler fits to the node's allocatable ephemeral storage, its root volume.
 The request is small by default so that scheduling binds to almost nothing;
@@ -379,11 +379,11 @@ the image probe refuses the boot at once, naming it, when it does not, for every
 
 An operator volume cannot take a reserved launcher volume name: `launcher-<role>`, `private-<role>`, `state-<role>`, `gh-<role>` or `agent-secrets-key-<role>`, where `<role>` is one of Legion's six roles or `controller`.
 The daemon refuses these names at boot, and `legion config check` refuses them too.
-New issue pods use shared `role-runtime` and `role-secrets` volumes instead of naming volumes for each slot. The reserved names still cover the controller's volumes and the earlier issue-pod layout.
+New issue pods use shared `role-runtime` and `role-secrets` volumes, and enrolled pods use one shared `role-broker-keys` volume. The slot names remain reserved for the controller's volumes and the earlier issue-pod layout.
 The daemon and `legion config check` still warn about numbered names, such as `state-implementer-2`, which an earlier issue pod could use when a plan names that agent. `legion config check` prints the warning after its OK line and still exits 0.
 
 ```text
-runtime.kubernetes.pod.volumes[0].name state-implementer-2 has the form state-<slot> of a volume Legion gives each slot of a pod, and collides with the state volume of the slot of an agent named implementer-2 wherever an issue's plan names one, and Kubernetes refuses a pod with two volumes of one name: rename the volume
+runtime.kubernetes.pod.volumes[0].name state-implementer-2 uses the state-<slot> form reserved for the controller and earlier issue pods; in the earlier issue-pod layout it collides with the slot of implementer-2: rename the volume
 ```
 
 The warning does not cover names like `state-implementer-1`: an agent's number starts at 2.

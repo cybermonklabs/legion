@@ -493,8 +493,8 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 				return fail("send its warm pod the slot's github credential", err)
 			}
 		}
-		if slot := launcherOf(l.slot()); slotSecretProjection(pod, slot) != nil {
-			if err := r.pushSlotAdoption(starting, pod, session, slot); err != nil {
+		if slotSecretProjection(pod, launcherOf(l.slot())) != nil {
+			if err := r.pushSlotGitHub(starting, pod, session); err != nil {
 				return fail("send the launcher its slot's github credential", err)
 			}
 		}

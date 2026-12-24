@@ -138,7 +138,7 @@ func (s *launcherSession) ServeLauncher(conn net.Conn, reader *bufio.Reader, wri
 			s.deliver(value.ID, value)
 		case shimwire.LauncherStopResult:
 			s.deliver(value.ID, value)
-		case shimwire.LauncherAdoptResult:
+		case shimwire.LauncherRefreshGitHubResult:
 			s.deliver(value.ID, value)
 		case shimwire.WorkspaceWorkResult:
 			s.deliver(value.ID, value)

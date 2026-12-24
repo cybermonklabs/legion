@@ -360,8 +360,8 @@ func (m *manager) serve(ctx context.Context, address string) (acknowledged bool,
 			commands.answered(command.Generation, next.mark)
 		case shimwire.LauncherStop:
 			answer = m.stop(command)
-		case shimwire.LauncherAdopt:
-			answer = m.adoptRoleFiles(command)
+		case shimwire.LauncherRefreshGitHub:
+			answer = m.refreshGitHub(command)
 		case shimwire.LauncherLeakCheck:
 			answer = m.check.receive(ctx, command, m.logf)
 		case shimwire.WorkspaceWork:
