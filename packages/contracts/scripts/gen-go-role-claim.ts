@@ -195,7 +195,6 @@ type ${name} struct {
 ${fields.join("\n")}
 }
 
-// validate refuses a ${name} whose values ${name}Schema refuses.
 func (v ${name}) validate() error {
 ${[...checks, "\treturn nil"].join("\n")}
 }`;

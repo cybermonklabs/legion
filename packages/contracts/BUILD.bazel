@@ -36,6 +36,8 @@ _IMPORTED_TEST_FIXTURES = glob(["fixtures/live/*.json"]) + [
     "fixtures/my-answers-v1-f0f64168.schema.json",
     "fixtures/my-answers-v1-head.json",
     "fixtures/project-tokens.json",
+    "fixtures/role-claim.json",
+    "fixtures/role-notices/session.json",
 ]
 
 bun_test(
@@ -51,8 +53,6 @@ bun_test(
     ]) + [
         "fixtures/dispatch-events/check-state-changed.json",
         "fixtures/dispatch-targeted-delivery.json",
-        "fixtures/role-claim.json",
-        "fixtures/role-notices/session.json",
         "fixtures/subject-project.json",
         "scripts/openapi-files.ts",
         ":srcs",

@@ -1,8 +1,8 @@
 package intake
 
-//ci:reads packages/contracts/fixtures/role-notices/daemon.json TestTheSweepGivesUpAFailingStoredNoticeItsDurableWasMadeAgainPast publishes one of those notices (keptNoticeCases)
-//ci:reads packages/contracts/fixtures/role-notices/daemon.json TestTheKeptDurableRunsUnderTheAuthServicesDaemonGrant publishes one of those notices (keptNoticeCases)
 //ci:reads packages/contracts/fixtures/role-notices/daemon.json TestEachDaemonReadsOnlyItsOwnProjectsKeptNotices publishes the subjects and bodies internal/bus's TestWriteTheKeptDaemonNoticeFixture writes (keptNoticeCases, os.ReadFile, ../../../contracts/fixtures/role-notices)
+//ci:reads packages/contracts/fixtures/role-notices/daemon.json TestTheKeptDurableRunsUnderTheAuthServicesDaemonGrant publishes one of those notices (keptNoticeCases)
+//ci:reads packages/contracts/fixtures/role-notices/daemon.json TestTheSweepGivesUpAFailingStoredNoticeItsDurableWasMadeAgainPast publishes one of those notices (keptNoticeCases)
 
 import (
 	"context"
