@@ -3638,12 +3638,41 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	ctx := testwait.Context(t)
 	options := dispatchOptions{NATSURL: pair.nats, SigningKey: multiprocessSigningKey}
 	a := startTaggedRole(t, pair.database, "resume-a", "api,rooms", options)
+	workers := options
+	workers.Env = listener.quickSweepEnv()
+	workers.Env["ENVOY_URL"] = front.URL
+	workers.OwnProcessGroup = true
+	c := startTaggedRole(t, pair.database, tagC, "worker", workers)
+	d := startTaggedRole(t, pair.database, tagD, "worker", workers)
 	a.waitHealthy(t)
 	roleProcessID(t, a)
 	a.createProject(t, "RESUME", "Delivery resume")
 	issue, spec := a.createIssueIn(t, "RESUME", "The owed deliveries", "An issue for the stalled sends.")
 
-	rows, err := pair.database.Pool.Query(ctx, `
+	plant, err := pair.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = plant.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := plant.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plant.Exec(ctx, `
+		with made as (
+			insert into comments (issue_key, author, body)
+			select $1, `+workerAloneActor+`, 'A mention no longer held ' || n from generate_series(1, $3) as n
+			returning id
+		)
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at, created_at)
+		select id, 'session:' || $2, 1, 'steer', $2, 'pending', now() - interval '10 minutes', now() - interval '10 minutes'
+		from made
+	`, issue, resumeSession.SessionID, backlog); err != nil {
+		t.Fatalf("plant the backlog: %v", err)
+	}
+	if _, err := plant.Exec(ctx, `set local session_replication_role = origin`); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := plant.Query(ctx, `
 		with made as (
 			insert into messages (issue_key, author, body, target)
 			select $1, `+workerAloneActor+`, 'Owed delivery ' || n, 'session:' || $2
@@ -3666,7 +3695,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	if err != nil || len(ids) != attempts {
 		t.Fatalf("planted %d owed attempts, want %d: %v", len(ids), attempts, err)
 	}
-	rows, err = pair.database.Pool.Query(ctx, `
+	rows, err = plant.Query(ctx, `
 		insert into definitions (id, person, artifact_id, words, writer, agent_question, question_owed, created_at)
 		select gen_random_uuid(), $1, $2::uuid, array['word ' || n], $3, 'What is word ' || n || '?', true, now() - interval '6 seconds'
 		from generate_series(1, $4) as n
@@ -3680,37 +3709,15 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 		t.Fatalf("planted %d owed side questions, want %d: %v", len(questions), owedQuestions, err)
 	}
 	var lapsed string
-	if err := pair.database.Pool.QueryRow(ctx, `
+	if err := plant.QueryRow(ctx, `
 		insert into definitions (id, person, artifact_id, words, writer, agent_question, question_owed, created_at)
 		values (gen_random_uuid(), $1, $2::uuid, array['lapsed'], $3, 'What did lapsed mean?', true, now() - interval '61 seconds')
 		returning id::text
 	`, dispatchTestLogin, spec, resumeSession.SessionID).Scan(&lapsed); err != nil {
 		t.Fatalf("plant the lapsed side question: %v", err)
 	}
-	// The comments' search, reference and meaning-vector triggers stay off, so C and D spend the
-	// test on the resume rather than on indexing the backlog; the watermark triggers fire always.
-	plant, err := pair.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = plant.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := plant.Exec(ctx, `set local session_replication_role = replica`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := plant.Exec(ctx, `
-		with made as (
-			insert into comments (issue_key, author, body)
-			select $1, `+workerAloneActor+`, 'A mention no longer held ' || n from generate_series(1, $3) as n
-			returning id
-		)
-		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at, created_at)
-		select id, 'session:' || $2, 1, 'steer', $2, 'pending', now() - interval '10 minutes', now() - interval '10 minutes'
-		from made
-	`, issue, resumeSession.SessionID, backlog); err != nil {
-		t.Fatalf("plant the backlog: %v", err)
-	}
 	if err := plant.Commit(ctx); err != nil {
-		t.Fatalf("commit the backlog: %v", err)
+		t.Fatalf("commit the owed work: %v", err)
 	}
 	settledBacklog := func() int {
 		t.Helper()
@@ -3734,11 +3741,6 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 		return cleared
 	}
 
-	options.Env = listener.quickSweepEnv()
-	options.Env["ENVOY_URL"] = front.URL
-	options.OwnProcessGroup = true
-	c := startTaggedRole(t, pair.database, tagC, "worker", options)
-	d := startTaggedRole(t, pair.database, tagD, "worker", options)
 	for _, p := range []*dispatchProcess{c, d} {
 		p.waitHealthy(t)
 		roleProcessID(t, p)
