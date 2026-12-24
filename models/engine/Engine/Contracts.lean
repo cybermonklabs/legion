@@ -171,7 +171,7 @@ def Services {rules : Rules} (r : Runner rules) (p : Part) (selects : RuleRunner
     ∃ m ≥ n, r.owner m = p ∧ selects (r.event m)
 
 def DaemonHandler : TimedFleet.Event → Prop
-  | .worker .. | .send _ | .timeout _ | .retire _
+  | .worker .. | .send _ | .timeout _ | .retire _ | .exitedWithoutAct _ | .processLost _
   | .base (.admission (.reserve _)) | .base (.admission (.release _))
   | .base (.engine (.enqueue _))
   | .base (.engine (.engine (.wakePersonWait _))) | .base (.engine (.engine (.wakeDeclaredWait _)))
@@ -1723,18 +1723,27 @@ def ActionScope (s : RuleRunner.State) (issue : IssueId) (key : EscalationKey) :
   | .cancel id => ∃ a, (world s).daemon.attempts id = some a ∧ a.key = key ∧ key.issue = issue
 
 /-- A failed attempt of the worker run for `req` (R49): its first attempt or a
-retry, whose ticket records the request. -/
+retry, whose ticket records the request. It fails before its first turn
+(queue expiry, timeout, runtime refusal), or its running process is lost,
+also after its start receipt ("A missed start limit or lost process makes
+it `failed`"). -/
 def WorkerFailureAt {rules : Rules} (r : Runner rules) (b : Boundary) (origin n : Nat)
     (issue : IssueId) (req : V3.RequestKey) (attempt : SessionId) : Prop :=
   ∃ work ticket turn, (world (r.state origin)).dispatch.work issue req = some work ∧
     (world (r.state n)).daemon.workerTickets attempt = some turn ∧ turn.request = req ∧ turn.work = work ∧
     (timed (r.state n)).starts attempt = some ticket ∧ ticket.key = ⟨issue, req.runEpoch⟩ ∧
-    ticket.role = .worker ∧ (timed (r.state n)).results attempt = none ∧
+    ticket.role = .worker ∧
     (world (r.state (n + 1))).daemon.attempts attempt = some ⟨ticket.key, .worker, .ended⟩ ∧
-    ((b.queueExpired n attempt ∧ (timed (r.state n)).sent attempt = none ∧ ticket.dueAt ≤ (timed (r.state n)).now) ∨
-     ((timed (r.state n)).sent attempt = some () ∧
-      ((Seen r n (.timeout attempt) ∧ (fleet (r.state (n + 1))).engine.failures attempt = some .firstTurnTimedOut) ∨
-       (Seen r n (.runtimeRefused attempt) ∧ (fleet (r.state (n + 1))).engine.failures attempt = some .runtimeRefused))))
+    (((timed (r.state n)).results attempt = none ∧
+      ((b.queueExpired n attempt ∧ (timed (r.state n)).sent attempt = none ∧
+          ticket.dueAt ≤ (timed (r.state n)).now) ∨
+       ((timed (r.state n)).sent attempt = some () ∧
+        ((Seen r n (.timeout attempt) ∧
+            (fleet (r.state (n + 1))).engine.failures attempt = some .firstTurnTimedOut) ∨
+         (Seen r n (.runtimeRefused attempt) ∧
+            (fleet (r.state (n + 1))).engine.failures attempt = some .runtimeRefused))))) ∨
+     (Seen r n (.processLost attempt) ∧ (timed (r.state n)).exits attempt = some .lost ∧
+      (fleet (r.state (n + 1))).engine.failures attempt = some .processLost))
 
 /-- The authoritative write at the same typed address and fence, not a
 proposal or a different effect with the same numeric ID. -/
@@ -2242,6 +2251,8 @@ def Temporal {rules : Rules} (r : Runner rules) : Prop :=
 
 inductive Input where
   | ready (attempt : SessionId)
+  /-- R49/R50: the runtime's report that the attempt's process ended or was lost. -/
+  | processExit (attempt : SessionId) (cause : TimedFleet.ExitCause)
   | personAnswer (ask recipient : Nat)
   | dutyTaken (duty : DutyId) (attempt : SessionId)
   | stopFeed (receipt : StopReceipt)
@@ -2306,7 +2317,7 @@ def NativeInputsFit {rules : Rules} (r : Runner rules) (input : InputTrace) : Pr
   (∀ n entry, entry.isNativeIntake → input.at n = some entry → nativeInputAt (r.event n) = some entry)
 
 def ResponseInput : Input → Prop
-  | .ready _ | .senderAccepted _ | .dutyTaken .. | .stopFeed _ => True
+  | .ready _ | .processExit .. | .senderAccepted _ | .dutyTaken .. | .stopFeed _ => True
   | _ => False
 
 def DispatchCommand : TimedFleet.Event → Prop
@@ -2320,6 +2331,7 @@ def FitsInputs {rules : Rules} (r : Runner rules) (input : InputTrace) : Prop :=
   (∀ n id, input.at n = some (.ready id) ↔ r.event n = .ingress (.ready id)) ∧
   (∀ n stop, input.at n = some (.stopFeed stop) ↔ r.event n = .ingress (.stopFeed stop)) ∧
   (∀ n id, Seen r n (.connected id) → ∃ k ≤ n, input.at k = some (.ready id)) ∧
+  (∀ n id cause, input.at n = some (.processExit id cause) ↔ Seen r n (.processExit id cause)) ∧
   (∀ n ask, Seen r n (.base (.engine (.engine (.answerAsk ask)))) →
     ∃ a, (world (r.state n)).dispatch.personAsks ask = some a ∧ input.at n = some (.personAnswer ask a.recipient)) ∧
   (∀ n e, Seen r n (.beginRelease e) → input.at n = some (.releaseBegin e) ∨
@@ -2587,6 +2599,7 @@ def CommitTrainApproval {rules : Rules} (r : Runner rules) (input : InputTrace)
 def CausalInputs {rules : Rules} (r : Runner rules) (input : InputTrace) : Prop :=
   FitsInputs r input ∧
   (∀ n id, r.event n = .ingress (.ready id) → ∃ m < n, ∃ key, StartSent r m id key) ∧
+  (∀ n id cause, Seen r n (.processExit id cause) → ∃ m < n, ∃ key, StartSent r m id key) ∧
   (∀ n stop, r.event n = .ingress (.stopFeed stop) → ∃ m < n, NewStop r m stop) ∧
   (∀ n req, input.at n = some (.senderAccepted req) → ∃ m ≤ n, DurableReply (r.state m) req ≠ none)
 
@@ -3016,7 +3029,8 @@ def SingleFault (m : Rules) : Prop :=
     m.dropsDutyHandover ≠ Original.dropsDutyHandover,
     m.growsDutyCut ≠ Original.growsDutyCut, m.wakesAfterFence ≠ Original.wakesAfterFence,
     m.authorsWaitAfterFence ≠ Original.authorsWaitAfterFence,
-    m.dropsWorkerExhaustion ≠ Original.dropsWorkerExhaustion]
+    m.dropsWorkerExhaustion ≠ Original.dropsWorkerExhaustion,
+    m.stopsAfterUnproductiveExit ≠ Original.stopsAfterUnproductiveExit]
 
 def MatchedArrivals (i j : InputTrace) (n : Nat) (temporal : Bool) : Prop :=
   i.script = j.script ∧ i.limits = j.limits ∧ (∀ m ≤ n, i.arrival m = j.arrival m) ∧
@@ -3350,6 +3364,19 @@ def r12_11_readyThenTimeout (mutant : Rules) : Prop :=
     (fun r _ n w => ∃ m ≥ n, Seen r m (.connected w.1) ∧ (timed (r.state m)).now < w.2.dueAt)
     (fun r b n w => ∃ m ≥ n, Seen r m (.timeout w.1) ∧
       ∀ k, n ≤ k → k ≤ m → ¬ Seen r k (.connected w.1) ∧ ¬ StartNoLongerOwed r b k w.1 w.2.key)
+
+/-- R50: "A failed or unproductive exit is recorded in Dispatch. ... The
+daemon still owes its start while the issue runs." After the current
+architect's process exits with no act recorded, the original records it and
+starts a new attempt of the run; the mutant never starts one. -/
+def r12_11_unproductiveExitRestart : Prop :=
+  ExactControl { stopsAfterUnproductiveExit := true } SessionRecovery true
+    (fun r b n (w : EscalationKey × SessionId) => Seen r n (.exitedWithoutAct w.2) ∧
+      (timed (r.state n)).exits w.2 = some .ended ∧
+      (world (r.state n)).daemon.attempts w.2 = some ⟨w.1, .architect, .running⟩ ∧
+      (fleet (r.state (n + 1))).engine.failures w.2 = some .endedWithoutAct ∧ OfferedStart r b (n + 1) w.1)
+    (fun r b n w => SentArchitect r b (n + 1) w.1)
+    (fun r b n w => MissedOwedStart r b (n + 1) w.1)
 
 def r12_12_olderSubject : Prop :=
   ExactControl { fleet := .creditsOldCheck } (fun r _ => r9C r) true

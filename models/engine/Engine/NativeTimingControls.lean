@@ -359,12 +359,13 @@ theorem stopFeedTimingControl (merge : OpaqueMerge.State) :
 private theorem startAfterReadingEpoch (merge : OpaqueMerge.State) {rules : Rules} {f t : TimedFleet.State}
     {key : EscalationKey} {id : SessionId} (launch : TimedFleet.Step f .daemon (.start key id) t)
     (fence : rules.permitsEpoch f key) (decider : nativeDeciderOwns {} f key)
-    (unclaimed : f.fleet.engine.world.workerIdUnclaimed id) :
+    (unclaimed : f.fleet.engine.world.workerIdUnclaimed id)
+    (restart : rules.restartsAfterUnproductiveExit f key := by exact Or.inl rfl) :
     Step rules (wrap merge f) .daemon (.fleet (.start key id))
       { wrap merge f with fleet := t, native := (wrap merge f).native.captureFleet f (.start key id) t } :=
   .fleet _ (.native launch) (by simp [wrap, State.keepsModeAt]) rfl trivial
     (by cases rules.parent <;> simp [TimedFleet.ParentCapacityControls.Variant.keeps])
-    ⟨trivial, by simp [Rules.permitsCompetingStart, wrap], fence, Or.inl decider, unclaimed⟩
+    ⟨trivial, by simp [Rules.permitsCompetingStart, wrap], fence, Or.inl decider, unclaimed, restart⟩
     (NativeDrain.permitsBlankIntent (daemonKeepsModes launch))
 
 private theorem startUsesEpochGuard {s t : State} {rules : Rules} {key : EscalationKey} {id : SessionId}
@@ -374,7 +375,7 @@ private theorem startUsesEpochGuard {s t : State} {rules : Rules} {key : Escalat
     (obtain ⟨next, allowed⟩ : ∃ next, rules.permitsNativeFleet s (.start key id) next := ⟨_, by assumption⟩
      exact (show rules.allowsNormal s.native ∧ rules.permitsCompetingStart s ∧ rules.permitsEpoch s.fleet key ∧
         (nativeDeciderOwns s.native.drain s.fleet key ∨ rules.authorsForeignStart = true) ∧
-        s.fleet.fleet.engine.world.workerIdUnclaimed id from
+        s.fleet.fleet.engine.world.workerIdUnclaimed id ∧ rules.restartsAfterUnproductiveExit s.fleet key from
        by simpa only [Rules.permitsNativeFleet, configured] using allowed).2.2.1)
 
 /-- The native fork has no replay cursor or stop-feed input. Original

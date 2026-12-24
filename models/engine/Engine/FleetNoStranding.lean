@@ -155,8 +155,11 @@ theorem tracksAttemptsPreserved {s t : State} {p : Part} {e : Event} (step : Ste
     rename_i target _ _ _ _ move
     exact nonStartTracks (e := .engine (.engine (.attemptEnded target))) move tracked (fun h => h)
   case exitedWithoutAct =>
-    rename_i id key running _ _
+    rename_i id key running _ _ _
     exact sameIdentityPut tracked id ⟨key, .architect, .running⟩ _ running rfl rfl
+  case processLost =>
+    rename_i id old found _ _
+    exact sameIdentityPut tracked id old _ found rfl rfl
   case beginRelease =>
     rename_i episode _ _ _ move
     exact nonStartTracks (e := .releaseBegan episode) move tracked (fun h => h)
@@ -267,7 +270,17 @@ theorem pendingUnansweredPreserved {s t : State} {p : Part} {e : Event} (step : 
     exact updatedResultPreservesPending move target _ (fun h => h) earlier
       (handlerNotPending move (Or.inr rfl))
   case exitedWithoutAct =>
-    rename_i id key running _ _
+    rename_i id key running _ _ _
+    unfold State.pendingUnanswered
+    intro j a found pending
+    by_cases same : j = id
+    · subst j
+      simp [State.afterFailure, put] at found
+      subst a
+      cases pending
+    · exact earlier j a (by simpa [State.afterFailure, put, same] using found) pending
+  case processLost =>
+    rename_i id old present _ _
     unfold State.pendingUnanswered
     intro j a found pending
     by_cases same : j = id

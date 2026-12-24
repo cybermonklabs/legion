@@ -191,7 +191,7 @@ theorem runningOldEpochCanRetire (s : State) (i : IssueId) (id : SessionId) (onl
   have endAttempt := Move.endAttempt s.fleet.fleet.engine.world id attempt found (by rw [phase]; decide)
   have regularStep : TimedFleet.Step s.fleet .daemon (.base (.engine (.engine (.attemptEnded id)))) _ :=
     .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ endAttempt rfl) trivial trivial) trivial
-      ⟨_, found, phase, fun _ live => (notCurrent live).elim⟩
+      ⟨_, found, phase, fun _ live => (notCurrent live).elim, fun live => (notCurrent live).elim⟩
   exact ⟨_, .retire s i id _ online proof regularStep, { attempt with phase := .ended },
     by simp [TimedFleet.State.afterBase, put], rfl⟩
 

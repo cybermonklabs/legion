@@ -206,6 +206,16 @@ structure Rules where
   authorsWaitAfterFence : Bool := false
   /-- Fault: an exhausted worker run never becomes its architect's obligation. -/
   dropsWorkerExhaustion : Bool := false
+  /-- Fault: after an unproductive architect exit (R50) its run never starts
+  a new architect attempt. -/
+  stopsAfterUnproductiveExit : Bool := false
+
+/-- The R50 fault's gate: an unproductive exit of an attempt of the run blocks
+every later architect start of that run. The original never blocks. -/
+def Rules.restartsAfterUnproductiveExit (rules : Rules) (s : TimedFleet.State) (key : EscalationKey) : Prop :=
+  rules.stopsAfterUnproductiveExit = false ∨
+    ∀ old a, s.fleet.engine.world.daemon.attempts old = some a → a.key = key →
+      s.fleet.engine.failures old ≠ some .endedWithoutAct
 
 def State.nativeStampedArchitect (s : State) (key : EscalationKey) (id : SessionId) : Prop :=
   nativeDeciderOwns s.native.drain s.fleet key ∧
@@ -317,7 +327,7 @@ def Rules.permitsNativeFleet (rules : Rules) (s : State) (e : TimedFleet.Event) 
     | .start key id =>
       rules.permitsCompetingStart s ∧ rules.permitsEpoch s.fleet key ∧
       (nativeDeciderOwns s.native.drain s.fleet key ∨ rules.authorsForeignStart = true) ∧
-      s.fleet.fleet.engine.world.workerIdUnclaimed id
+      s.fleet.fleet.engine.world.workerIdUnclaimed id ∧ rules.restartsAfterUnproductiveExit s.fleet key
     | .worker key id =>
       rules.permitsCompetingStart s ∧ rules.permitsEpoch s.fleet key ∧
       (nativeDeciderOwns s.native.drain s.fleet key ∨ rules.authorsForeignStart = true) ∧
@@ -1440,9 +1450,9 @@ theorem Step.architectStartHasUnclaimedId {rules : Rules} {s t : State} {key : E
       s.fleet.fleet.engine.world.workerIdUnclaimed id := by
     have h : rules.allowsNormal s.native ∧ rules.permitsCompetingStart s ∧
         rules.permitsEpoch s.fleet key ∧ (nativeDeciderOwns s.native.drain s.fleet key ∨ rules.authorsForeignStart = true) ∧
-        s.fleet.fleet.engine.world.workerIdUnclaimed id := by
+        s.fleet.fleet.engine.world.workerIdUnclaimed id ∧ rules.restartsAfterUnproductiveExit s.fleet key := by
       simpa only [Rules.permitsNativeFleet, configured] using gate
-    exact h.2.2.2.2
+    exact h.2.2.2.2.1
   rcases start with plain | tracked
   · cases plain <;> exact allowed (by assumption)
   · cases tracked
@@ -1968,5 +1978,31 @@ theorem exhaustedWorkerNeverOwedUnderFault {s t : State} {p : Part} {attempt : S
   | duties internal _ _ => exact Bool.noConfusion internal
 
 #print axioms exhaustedWorkerNeverOwedUnderFault
+
+/-- R50 control: "The daemon still owes its start while the issue runs."
+Under `stopsAfterUnproductiveExit`, once an attempt of the run has failed as an
+unproductive exit, no configured architect start of that run can happen. -/
+theorem noRestartAfterUnproductiveExitUnderFault {s t : State} {key : EscalationKey} {id old : SessionId}
+    {a : Attempt} {limits : NativeTiming.Limits} (configured : s.native.limits = some limits)
+    (found : s.fleet.fleet.engine.world.daemon.attempts old = some a) (same : a.key = key)
+    (unproductive : s.fleet.fleet.engine.failures old = some .endedWithoutAct) :
+    ¬ Step { stopsAfterUnproductiveExit := true } s .daemon (.fleet (.start key id)) t := by
+  have blocked {next} (gate : ({ stopsAfterUnproductiveExit := true } : Rules).permitsNativeFleet s
+      (.start key id) next) : False := by
+    have h : ({ stopsAfterUnproductiveExit := true } : Rules).allowsNormal s.native ∧
+        ({ stopsAfterUnproductiveExit := true } : Rules).permitsCompetingStart s ∧
+        ({ stopsAfterUnproductiveExit := true } : Rules).permitsEpoch s.fleet key ∧
+        (nativeDeciderOwns s.native.drain s.fleet key ∨
+          ({ stopsAfterUnproductiveExit := true } : Rules).authorsForeignStart = true) ∧
+        s.fleet.fleet.engine.world.workerIdUnclaimed id ∧
+        ({ stopsAfterUnproductiveExit := true } : Rules).restartsAfterUnproductiveExit s.fleet key := by
+      simpa only [Rules.permitsNativeFleet, configured] using gate
+    rcases h.2.2.2.2.2 with off | allowed
+    · exact Bool.noConfusion off
+    · exact allowed old a found same unproductive
+  intro step
+  cases step <;> exact blocked (by assumption)
+
+#print axioms noRestartAfterUnproductiveExitUnderFault
 
 end Engine.V7.RuleRunner

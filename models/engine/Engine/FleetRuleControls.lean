@@ -889,7 +889,7 @@ private theorem openAskActs (s : State) (ask : s.fleet.engine.world.agents.perso
 
 private theorem aloneStep : Step waits .daemon (.base (.engine (.engine (.attemptEnded 8)))) alone :=
   liftWorld (.endAttempt _ 8 ⟨root, .architect, .running⟩ rfl (by decide)) rfl trivial trivial trivial
-    ⟨_, rfl, rfl, fun _ _ => openAskActs waits rfl rfl rfl⟩
+    ⟨_, rfl, rfl, fun _ _ => openAskActs waits rfl rfl rfl, fun _ h => by cases h⟩
 
 private theorem answerStep : Step alone .dispatch (.base (.engine (.engine (.answerAsk 3)))) answered :=
   liftWorld (.answerAsk _ 3 7 0 humanAsk rfl rfl rfl) rfl trivial trivial trivial trivial
@@ -971,7 +971,7 @@ theorem earlyPersonAnswerIsReconciled :
       mutant.wakeFair ∧ ∀ n, (mutant.state n).fleet.engine.world.daemon.personWaits 0 = some 3 := by
   have depart : Step declared .daemon (.base (.engine (.engine (.attemptEnded 8)))) departedDeclared :=
     liftWorld (.endAttempt _ 8 ⟨root, .architect, .running⟩ rfl (by decide)) rfl trivial trivial trivial
-      ⟨_, rfl, rfl, fun _ _ => openAskActs declared rfl rfl rfl⟩
+      ⟨_, rfl, rfl, fun _ _ => openAskActs declared rfl rfl rfl, fun _ h => by cases h⟩
   have answer : Step departedDeclared .dispatch (.base (.engine (.engine (.answerAsk 3)))) earlyAnswer :=
     liftWorld (.answerAsk _ 3 7 0 humanAsk rfl rfl rfl) rfl trivial trivial trivial trivial
   have register : Step earlyAnswer .daemon (.base (.engine (.engine (.acceptPersonWait 0)))) answered :=

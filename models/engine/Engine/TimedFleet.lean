@@ -42,6 +42,12 @@ structure RecordedRefusal where
   attempt : SessionId
   deriving DecidableEq, Repr
 
+/-- R49/R50: how the runtime reports that an attempt's process ended: it
+ended (voluntarily) or it was lost. -/
+inductive ExitCause where
+  | ended | lost
+  deriving DecidableEq, Repr
+
 structure State where
   fleet : Fleet.State
   now : Nat := 0
@@ -56,6 +62,8 @@ structure State where
   deliveries : Table (ParentDutyKey × SessionId) Unit := fun _ => none
   refusalDuties : Table RefusalAddress RefusalDuty := fun _ => none
   refusalDecisions : Table RefusalAddress RecordedRefusal := fun _ => none
+  /-- The runtime's process-exit report for each attempt, recorded as it arrives. -/
+  exits : Table SessionId ExitCause := fun _ => none
   drainReleaseStarts : Bool := true
   /-- Fleet records immediately before the latest actual reboot. Only the
   recovery controls inspect this snapshot. -/
@@ -69,6 +77,7 @@ inductive Event where
   | send (id : SessionId) | connected (id : SessionId)
   | timeout (id : SessionId) | runtimeRefused (id : SessionId) | retire (id : SessionId)
   | exitedWithoutAct (id : SessionId)
+  | processExit (id : SessionId) (cause : ExitCause) | processLost (id : SessionId)
   | beginRelease (episode : Nat) | finishRelease (episode : Nat)
   | parentDelivered (key : ParentDutyKey) (id : SessionId)
   | refusalDecided (id : RefusalAddress)
@@ -76,13 +85,13 @@ inductive Event where
 
 def Event.project : Event → Fleet.Action
   | .base e => e
-  | .tick | .parentDelivered .. | .refusalDecided _ => .clock
+  | .tick | .parentDelivered .. | .refusalDecided _ | .processExit .. => .clock
   | .start k id => .engine (.retryArchitect k id)
   | .worker k id => .engine (.workerIntent k id)
   | .retryWorker k req id => .engine (.retryWorker k req id)
   | .send id => .engine (.engine (.sendStart id))
   | .connected id => .engine (.engine (.receiveRunning id))
-  | .timeout id | .runtimeRefused id | .exitedWithoutAct id => .engine (.failedAttempt id)
+  | .timeout id | .runtimeRefused id | .exitedWithoutAct id | .processLost id => .engine (.failedAttempt id)
   | .retire id => .engine (.engine (.attemptEnded id))
   | .beginRelease episode => .releaseBegan episode
   | .finishRelease episode => .releaseFinished episode
@@ -137,11 +146,13 @@ def State.actedBy (s : State) (id : SessionId) (key : EscalationKey) : Prop :=
 
 /-- A process exit of the current run's architect with no act recorded is
 the unproductive exit of R50; only `exitedWithoutAct` takes it, so it is
-always recorded. -/
+always recorded. A lost process of the current run is failed (R49), so it
+never ends as a normal attempt end either. -/
 def State.baseGuard (s : State) : Fleet.Action → Prop
   | .engine (.engine (.attemptEnded id)) =>
     ∃ a, s.fleet.engine.world.daemon.attempts id = some a ∧ a.phase = .running ∧
-      (a.role = .architect → s.current a.key → s.actedBy id a.key)
+      (a.role = .architect → s.current a.key → s.actedBy id a.key) ∧
+      (s.current a.key → s.exits id ≠ some .lost)
   | .engine (.engine (.wakePersonWait i)) => s.wakeReady i
   | .engine (.engine (.wakeDeclaredWait i)) => s.declaredWakeDue i
   | .engine (.engine (.waitEvent i kind)) => s.declaredWaitNames i kind
@@ -221,6 +232,13 @@ private theorem exitProjects (s : State) (id : SessionId) (key : EscalationKey)
       (s.afterFailure id ⟨key, .architect, s.now⟩ .endedWithoutAct) :=
   .engine _ _ _ _ (.failAttempt _ id ⟨key, .architect, .running⟩ s.now s.backoffCap
     .endedWithoutAct running (by decide : AttemptPhase.running ≠ .ended)) trivial trivial
+
+private theorem lostProjects (s : State) (id : SessionId) (a : Attempt)
+    (found : s.fleet.engine.world.daemon.attempts id = some a) (running : a.phase = .running) :
+    Fleet.Step s.fleet .daemon (.engine (.failedAttempt id))
+      (s.afterFailure id ⟨a.key, a.role, s.now⟩ .processLost) :=
+  .engine _ _ _ _ (.failAttempt _ id a s.now s.backoffCap .processLost found
+    (by rw [running]; decide)) trivial trivial
 
 private def workRefusalKey (next : Fleet.State) (key : EscalationKey) : Option EscalationKey :=
   match next.engine.world.dispatch.issues key.issue with
@@ -344,13 +362,26 @@ inductive Step : State → Part → Event → State → Prop where
       (move : Fleet.Step s.fleet .daemon (.engine (.engine (.attemptEnded id))) next) :
       Step s .daemon (.retire id) { s with
         fleet := next, results := put s.results id (some (.obsolete s.now)) }
-  -- R50: the runtime reports the process exit of the current run's architect,
+  -- R50: the runtime reports that the current run's architect's process ended,
   -- and no act of that attempt is recorded. Dispatch records the failure.
   | exitedWithoutAct (s : State) (id : SessionId) (key : EscalationKey)
       (running : s.fleet.engine.world.daemon.attempts id = some ⟨key, .architect, .running⟩)
-      (current : s.current key) (idle : ¬ s.actedBy id key) :
+      (current : s.current key) (idle : ¬ s.actedBy id key) (exited : s.exits id = some .ended) :
       Step s .daemon (.exitedWithoutAct id) { s with
         fleet := s.afterFailure id ⟨key, .architect, s.now⟩ .endedWithoutAct }
+  -- R49/R50: the runtime's report that a running attempt's process ended or
+  -- was lost, bound to that exact attempt and recorded once.
+  | processExit (s : State) (id : SessionId) (cause : ExitCause) (a : Attempt)
+      (found : s.fleet.engine.world.daemon.attempts id = some a) (running : a.phase = .running)
+      (fresh : s.exits id = none) :
+      Step s .daemon (.processExit id cause) { s with exits := put s.exits id (some cause) }
+  -- R49: "A missed start limit or lost process makes it `failed`", also after
+  -- its start receipt, which stays as it was.
+  | processLost (s : State) (id : SessionId) (a : Attempt)
+      (found : s.fleet.engine.world.daemon.attempts id = some a) (running : a.phase = .running)
+      (lost : s.exits id = some .lost) :
+      Step s .daemon (.processLost id) { s with
+        fleet := s.afterFailure id ⟨a.key, a.role, s.now⟩ .processLost }
   | beginRelease (s : State) (episode : Nat) (actor : ReleaseActor) (next : Fleet.State)
       (drained : s.canPauseForRelease)
       (move : Fleet.Step s.fleet .daemon (.releaseBegan episode) next) :
@@ -385,6 +416,7 @@ theorem projectsFleet {s t : State} {p : Part} {e : Event} (step : Step s p e t)
   | exact .clock _
   | exact failureProjects _ _ _ _ (by assumption)
   | exact exitProjects _ _ _ (by assumption)
+  | exact lostProjects _ _ _ (by assumption) (by assumption)
 
 /-- R49: no timed step writes the worker retry budget read at boot. -/
 theorem Step.keepsWorkerBudget {s t : State} {p : Part} {e : Event} (step : Step s p e t) :
@@ -413,7 +445,10 @@ theorem Step.rebaseRecovery {s t : State} {p : Part} {e : Event} (move : Step s 
   case timeout => exact ⟨_, .timeout _ _ _ (by assumption) (by assumption), rfl⟩
   case runtimeRefused => exact ⟨_, .runtimeRefused _ _ _ (by assumption) (by assumption), rfl⟩
   case retire => exact ⟨_, .retire _ _ _ _ (by assumption) (by assumption) (by assumption), rfl⟩
-  case exitedWithoutAct => exact ⟨_, .exitedWithoutAct _ _ _ (by assumption) (by assumption) (by assumption), rfl⟩
+  case exitedWithoutAct => exact ⟨_, .exitedWithoutAct _ _ _ (by assumption) (by assumption) (by assumption)
+    (by assumption), rfl⟩
+  case processExit => exact ⟨_, .processExit _ _ _ _ (by assumption) (by assumption) (by assumption), rfl⟩
+  case processLost => exact ⟨_, .processLost _ _ _ (by assumption) (by assumption) (by assumption), rfl⟩
   case beginRelease => exact ⟨_, .beginRelease _ _ _ _ (by assumption) (by assumption), rfl⟩
   case finishRelease => exact ⟨_, .finishRelease _ _ _ _ (by assumption) (by assumption), rfl⟩
   case parentDelivered => exact ⟨_, .parentDelivered _ _ _ _ (by assumption) (by assumption) (by assumption), rfl⟩
@@ -668,12 +703,20 @@ private theorem pendingCarries {s t : State} {p : Part} {e : Event} {id : Sessio
   case retire target clock next pending obsolete move =>
     have other : id ≠ target := by intro same; subst target; simp [put] at still
     exact ⟨before.1, still, unchanged move (Ne.symm other)⟩
-  case exitedWithoutAct target key running _ _ =>
+  case exitedWithoutAct target key running _ _ _ =>
     have other : id ≠ target := by
       intro same
       subst target
       have clash := Option.some.inj (before.2.2.symm.trans running)
       cases congrArg Attempt.phase clash
+    exact ⟨before.1, still, by simpa [State.afterFailure, put, other] using before.2.2⟩
+  case processLost target a found running _ =>
+    have other : id ≠ target := by
+      intro same
+      subst target
+      have clash := Option.some.inj (before.2.2.symm.trans found)
+      rw [← clash] at running
+      cases running
     exact ⟨before.1, still, by simpa [State.afterFailure, put, other] using before.2.2⟩
   case beginRelease _ _ _ _ move => exact ⟨before.1, still, unchanged move (fun h => h)⟩
   case finishRelease _ _ _ _ move => exact ⟨before.1, still, unchanged move (fun h => h)⟩

@@ -166,7 +166,8 @@ private theorem acceptedStep (merge : OpaqueMerge.State) :
 private theorem departedStep (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (accepted merge) .daemon (.fleet (label (.attemptEnded 3))) (departedWait merge) := by
   refine lift (.endAttempt _ 3 ⟨key, .architect, .running⟩ rfl (by decide)) rfl trivial
-    ⟨_, rfl, rfl, fun _ _ => Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨5, asked, rfl, rfl, rfl, rfl⟩)))))⟩
+    ⟨_, rfl, rfl, fun _ _ => Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨5, asked, rfl, rfl, rfl, rfl⟩))))),
+      fun _ h => by cases h⟩
     trivial trivial rfl rfl ⟨trivial, trivial⟩ ?_
   exact blankCapture (fun _ => rfl) (fun _ ⟨k, _⟩ => by cases k <;> rfl) (fun _ ⟨k, _⟩ => by cases k <;> rfl)
 
@@ -584,7 +585,7 @@ private theorem queuePendingOnAnswer (merge : OpaqueMerge.State) :
       (Nat.le_refl 0) (noAttemptBeforePending merge) rfl rfl
   refine .fleet s (.native actual) (by intro i missing; cases missing) rfl trivial (Or.inl rfl)
     ⟨trivial, trivial, RuleRunner.Rules.permitsEpochZero Original _ _ rfl,
-      Or.inl ⟨returnedIssue, rfl, rfl, rfl, rfl, rfl⟩, fun _ _ _ known => by cases known⟩ ?_
+      Or.inl ⟨returnedIssue, rfl, rfl, rfl, rfl, rfl⟩, fun _ _ _ known => (by cases known), Or.inl rfl⟩ ?_
   refine ⟨fun _ x stored => ⟨x, stored, rfl, rfl⟩, ?_, ?_⟩
   · rintro i ⟨kind, id⟩ effect captured
     cases kind <;> try cases captured

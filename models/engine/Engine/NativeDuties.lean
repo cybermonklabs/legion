@@ -450,9 +450,26 @@ def State.captureFailedWorker (s : State) (before after : TimedFleet.State) (edg
   | some key => (s.recordWorkerFailure id key).recordExhaustion before after id
   | none => s
 
+/-- R49: a worker whose running process was lost failed at this edge; the
+failure is read from the edge itself, after the start receipt. -/
+def lostWorker (before after : TimedFleet.State) (id : SessionId) : Option EscalationKey :=
+  match (world before).daemon.attempts id with
+  | some a =>
+    if a.role = .worker ∧ a.phase = .running ∧ before.exits id = some .lost ∧
+        (world after).daemon.attempts id = some ⟨a.key, .worker, .ended⟩ ∧
+        after.fleet.engine.failures id = some .processLost then some a.key
+    else none
+  | none => none
+
+def State.captureLostWorker (s : State) (before after : TimedFleet.State) (id : SessionId) : State :=
+  match lostWorker before after id with
+  | some key => (s.recordWorkerFailure id key).recordExhaustion before after id
+  | none => s
+
 def State.captureFleet (s : State) (before after : TimedFleet.State) : TimedFleet.Event → State
   | .timeout id => s.captureFailedWorker before after .timeout id
   | .runtimeRefused id => s.captureFailedWorker before after .runtimeRefusal id
+  | .processLost id => s.captureLostWorker before after id
   | _ => s
 
 theorem captureFailedWorkerExactly (s : State) (before after : TimedFleet.State)

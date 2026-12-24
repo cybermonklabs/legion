@@ -38,7 +38,7 @@ def Retry.failed (r : Retry) (now cap : Nat) : Retry :=
 
 inductive FailureCause where
   | runtimeRefused | firstTurnTimedOut | endedWithoutAct
-  | queueExpired
+  | queueExpired | processLost
   deriving DecidableEq, Repr
 
 structure ParentChoice where

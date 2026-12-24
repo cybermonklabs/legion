@@ -155,7 +155,7 @@ theorem parentStopCascadesControl :
     omega
   have ended := @engineStep stopped _ .daemon (.engine (.attemptEnded 6))
     (.engine _ _ _ _ (.endAttempt _ 6 childRunning rfl (by decide)) rfl) trivial trivial trivial
-    ⟨_, rfl, rfl, fun _ live => (notCurrent live).elim⟩
+    ⟨_, rfl, rfl, fun _ live => (notCurrent live).elim, fun live => (notCurrent live).elim⟩
   have missed := Audit.MoveWith.stopsParentOnly stopSubmitted stopped 7 parentKey (.person 0) 0 0
     rfl rfl rfl commit rfl
   exact ⟨stopped, _, _, .next (.next .initial (.native submit)) (.native commit), rfl, ended, rfl,
