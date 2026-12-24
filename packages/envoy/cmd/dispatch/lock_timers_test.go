@@ -22,8 +22,9 @@ import (
 // owner lock and waits at the rank lock, and the second waits behind the first at the owner lock.
 // The built server's own /metrics then counts each of those waits, and the first create's hold of
 // the owner lock, above one second, a bound of the histograms' buckets, under the label lock alone.
+//
+//nolint:paralleltest // it holds a lock for a wall-clock span its assertions read.
 func TestMetricsGiveALockWaitAndHoldByName(t *testing.T) {
-	// Not parallel: it holds a lock for a wall-clock span its assertions read.
 	database := storetest.Open(t)
 	process := startDispatchProcess(t, database.Pool.Config().ConnString())
 	process.waitHealthy(t)

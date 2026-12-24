@@ -82,6 +82,8 @@ func recordTakes(t *testing.T) func() []Taken {
 // once the sleep ended: the take's wait is at least 0.3 s and under 0.8 s. A wait timed from the
 // batch's send would be about 1.3 s, and one from the arrival of the result before the take's,
 // which arrives with it at the batch's end, about 0.
+//
+//nolint:paralleltest // it installs the process's lock timers (Instrument), which every registry take of the test binary observes, and holds its take's wait to at least 0.3 s and under 0.8 s of real time.
 func TestABatchedTakeWaitsOnlyForItsOwnStatement(t *testing.T) {
 	r := instrumented(t, testPool(t, true))
 	lock := LockIssueRank("OWN")
@@ -109,6 +111,8 @@ func TestABatchedTakeWaitsOnlyForItsOwnStatement(t *testing.T) {
 // the commit, at least 1 s and under 1.4 s. A wait timed to the batch's end would be about 1.5 s;
 // a hold from the batch's send or from the take's statement's start about 1.5 s; and a hold from
 // the take's result, which arrives at the batch's end, about 0.
+//
+//nolint:paralleltest // it installs the process's lock timers (Instrument), which every registry take of the test binary observes, and holds its take's wait under 0.9 s and its hold under 1.4 s of real time.
 func TestABatchedTakesHoldStartsAtItsGrant(t *testing.T) {
 	r := instrumented(t, testPool(t, true))
 	lock := LockIssueRank("GRANT")
@@ -140,6 +144,8 @@ func TestABatchedTakesHoldStartsAtItsGrant(t *testing.T) {
 // it never runs. A granted take whose batch's later statement fails holds from its grant to the
 // rollback, at least 1 s and under 1.4 s, not from its result's arrival. A batched scalar try that
 // answers false observes one wait, and a batched owner try that took no key observes none.
+//
+//nolint:paralleltest // each case installs the process's lock timers (Instrument) and lock-order recorder (recordInto), which every registry take of the test binary reaches, and two cases hold a wait under 0.8 s or a hold under 1.4 s of real time.
 func TestAFailedOrRefusedTakeRecordsNoHold(t *testing.T) {
 	pool := testPool(t, true)
 	t.Run("a take that fails waits from its start to its failure", func(t *testing.T) {
@@ -264,6 +270,8 @@ func TestAFailedOrRefusedTakeRecordsNoHold(t *testing.T) {
 // it, the take is seen waiting behind its lock's holder by its own backend, and its context is then
 // cancelled: it observes no wait, starts no hold, adds no take to the recorder, and counts one
 // cancellation, labelled by its row's name alone.
+//
+//nolint:paralleltest // it installs the process's lock timers (Instrument) and lock-order recorder (recordInto), which every registry take of the test binary reaches.
 func TestACancelledBatchedTakeIsCountedNotTimed(t *testing.T) {
 	r := instrumented(t, testPool(t, true))
 	recorded := recordTakes(t)
@@ -302,8 +310,9 @@ func TestACancelledBatchedTakeIsCountedNotTimed(t *testing.T) {
 
 // A granted scalar try keeps its hold and recorder take when Track preserves a caller's
 // callback, whether that callback scans the boolean or only consumes the command tag.
+//
+//nolint:paralleltest // each case installs the process's lock timers and recorder.
 func TestATrackedScalarTryRecordsItsGrantedHold(t *testing.T) {
-	// Not parallel: each case installs the process's lock timers and recorder.
 	pool := testPool(t, true)
 	for _, callback := range []string{"QueryRow", "Query", "Exec"} {
 		t.Run(callback, func(t *testing.T) {
@@ -369,8 +378,9 @@ func (c *delayOneBatchRead) Read(b []byte) (int, error) {
 // under its lift, and pgx's own round trip that prepares the rest - happens before the server takes
 // its locks. Neither may enter a take's hold timer, even though pgx calls TraceBatchStart and the
 // part arms its clock before either.
+//
+//nolint:paralleltest // it installs the process's lock timers and measures an injected network delay.
 func TestABatchedHoldExcludesItsPreparationRoundTrip(t *testing.T) {
-	// Not parallel: it installs the process's lock timers and measures an injected network delay.
 	pool := testPool(t, false)
 	r := instrumented(t, pool)
 	config := pool.Config().ConnConfig.Copy()
@@ -446,8 +456,9 @@ func (s failingTakeScanner) ScanRow(pgx.Rows) error { return s.err }
 
 // A take's rows keep pgx's scan-error contract: a failed RowScanner closes the result, retains
 // its error and frees the connection for the next statement without an explicit Close.
+//
+//nolint:paralleltest // each case installs the process's lock timers.
 func TestAScalarTryRowScannerFailureEndsItsRows(t *testing.T) {
-	// Not parallel: each case installs the process's lock timers.
 	pool := testPool(t, false)
 	for _, throughTake := range []bool{false, true} {
 		name := "pgx control"

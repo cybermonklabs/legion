@@ -11,7 +11,7 @@ With `DISPATCH_LOCK_ORDER_RECORD` set to a directory, the registry records each 
 No production configuration sets the variable.
 The tests' Postgres fixture hands its value to the registry (`storetest`, `RecordTo`), and package `store`'s own `TestMain` does the same for its tests.
 
-CI's test `//packages/envoy:dispatch_lock_order`, in a `test-arm64` leg, runs the server's concurrent write tests with the recorder on (`.github/scripts/dispatch-lock-order.sh`).
+`.github/scripts/dispatch-lock-order.sh`, run in a build Job with a real Postgres at the head under review, runs the server's concurrent write tests with the recorder on.
 Then the order tests (`order_test.go`) build the graph of "taken after" between classes, and fail on each of these:
 
 - a cycle of the graph that `KnownCycles` does not hold, a cycle through a listed cycle's exempt edge that is not that listed cycle among them;

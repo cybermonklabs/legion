@@ -94,8 +94,7 @@ func (r timerTest) ownerLocks(q Querier, mode Mode, keys ...string) {
 	must(r.t, rows.Err())
 }
 
-// TestTheHoldTable is serial: each row installs a fresh process-wide metrics registry, and the
-// blocking row measures at least 300 ms of real time after PostgreSQL confirms it is queued.
+//nolint:paralleltest // each row installs a fresh process-wide metrics registry, and the blocking row measures at least 300 ms of real time after PostgreSQL confirms it is queued.
 func TestTheHoldTable(t *testing.T) {
 	pool := testPool(t, true)
 	for _, tc := range []struct {
@@ -450,8 +449,9 @@ func TestTheHoldTable(t *testing.T) {
 // TracePool, an AfterNetConnect of its own that wraps the connection, as a diagnostic wrapper does
 // - has no S: its part logs one error that names the missing clock and the take's lock, and the
 // take observes no wait and no hold, while the connection still keeps its hold to the commit.
+//
+//nolint:paralleltest // it installs the process's lock timers and default logger.
 func TestABatchedTakeWithNoWriteClockLogsAndTimesNothing(t *testing.T) {
-	// Not parallel: it installs the process's lock timers and default logger.
 	r := instrumented(t, testPool(t, false))
 	logged := &logtest.Recorder{}
 	logtest.SetDefault(t, logged)

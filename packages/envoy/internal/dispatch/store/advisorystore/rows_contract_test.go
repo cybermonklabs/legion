@@ -34,6 +34,7 @@ func rowsContractConnectionReady(t *testing.T, conn *pgx.Conn) {
 }
 
 func TestAWaitingTakeRowScannerFailureClosesItsBatch(t *testing.T) {
+	t.Parallel()
 	pool := testPool(t, false)
 	for _, mode := range []pgx.QueryExecMode{pgx.QueryExecModeExec, pgx.QueryExecModeSimpleProtocol, pgx.QueryExecModeCacheStatement} {
 		t.Run(mode.String(), func(t *testing.T) {
@@ -79,6 +80,7 @@ func TestAWaitingTakeRowScannerFailureClosesItsBatch(t *testing.T) {
 }
 
 func TestAQueuedWaitingTakeScanFailureKeepsBatchResultOrder(t *testing.T) {
+	t.Parallel()
 	pool := testPool(t, false)
 	for _, mode := range []pgx.QueryExecMode{pgx.QueryExecModeExec, pgx.QueryExecModeSimpleProtocol, pgx.QueryExecModeCacheStatement} {
 		t.Run(mode.String(), func(t *testing.T) {
@@ -161,6 +163,7 @@ func failRowsCodec(t *testing.T, conn *pgx.Conn, oid uint32, err error) {
 }
 
 func TestATakeStopsItsRowsOnAnInternalDecodeFailure(t *testing.T) {
+	t.Parallel()
 	pool := testPool(t, false)
 	for _, tc := range []struct {
 		name string
@@ -194,6 +197,7 @@ func TestATakeStopsItsRowsOnAnInternalDecodeFailure(t *testing.T) {
 }
 
 func TestAWaitingTakeValuesFailureClosesItsBatch(t *testing.T) {
+	t.Parallel()
 	pool := testPool(t, false)
 	for _, mode := range []pgx.QueryExecMode{pgx.QueryExecModeExec, pgx.QueryExecModeSimpleProtocol, pgx.QueryExecModeCacheStatement} {
 		t.Run(mode.String(), func(t *testing.T) {
@@ -222,8 +226,8 @@ func TestAWaitingTakeValuesFailureClosesItsBatch(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // each case installs the process's lock timers.
 func TestAnUntracedTakeReadFailureEndsItsWait(t *testing.T) {
-	// Not parallel: each case installs the process's lock timers.
 	pool := testPool(t, false)
 	for _, values := range []bool{false, true} {
 		name := "Scan"
@@ -265,6 +269,7 @@ func TestAnUntracedTakeReadFailureEndsItsWait(t *testing.T) {
 }
 
 func TestARowScannerCanEndItsWaitingTakeThroughItsRows(t *testing.T) {
+	t.Parallel()
 	pool := testPool(t, false)
 	for _, mode := range []pgx.QueryExecMode{pgx.QueryExecModeExec, pgx.QueryExecModeSimpleProtocol, pgx.QueryExecModeCacheStatement} {
 		for _, tc := range []struct {
