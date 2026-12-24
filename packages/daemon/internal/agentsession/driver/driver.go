@@ -186,8 +186,14 @@ type Driver struct {
 
 	mu       sync.Mutex
 	sessions map[uuid.UUID]*entry
-	wg       sync.WaitGroup
-	renewer  renewer
+	// left is each session this driver let go before the notices of all the commits its loop fed
+	// came, with the seq it fed. Postgres sends each commit's notice once, in commit order, so a
+	// notice at or below that seq names nothing new; the first at or past it, after which no
+	// earlier one can come, or a redial, forgets the session. A loop that heard such a notice
+	// before it left adds nothing, so left holds only notices still on their way.
+	left    map[uuid.UUID]int64
+	wg      sync.WaitGroup
+	renewer renewer
 }
 
 // entry's wake fields are protected by Driver.mu. The loop compares them with the events it
@@ -197,7 +203,9 @@ type entry struct {
 	leaving          bool
 	again            bool
 	notified, leftAt int64
-	force            bool
+	// heard is the newest seq a notice named for the session while this entry served it.
+	heard int64
+	force bool
 }
 
 // New checks cfg and fills its defaults.
@@ -237,7 +245,7 @@ func New(cfg Config, opts ...Option) (*Driver, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
-	d := &Driver{cfg: cfg, live: noLive{}, publisher: noPublisher{}, sessions: map[uuid.UUID]*entry{}}
+	d := &Driver{cfg: cfg, live: noLive{}, publisher: noPublisher{}, sessions: map[uuid.UUID]*entry{}, left: map[uuid.UUID]int64{}}
 	for _, opt := range opts {
 		opt(d)
 	}
@@ -286,6 +294,8 @@ func (d *Driver) Kick(ctx context.Context, sid uuid.UUID) {
 // notice serves the session a commit names. A session this driver does not serve, whose lease was
 // live under another owner at the commit, is that owner's to serve: it hears the same notice, and
 // Wake's sweep yields the session once its lease runs out, so this driver starts no loop for it.
+// Nor does a notice of a commit this driver fed before it let the session go: its loop can read
+// its own writes back and leave before their notices arrive.
 func (d *Driver) notice(ctx context.Context, n sessionlog.Notice) {
 	if n.Session == uuid.Nil {
 		d.kickAll()
@@ -294,6 +304,7 @@ func (d *Driver) notice(ctx context.Context, n sessionlog.Notice) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if e := d.sessions[n.Session]; e != nil {
+		e.heard = max(e.heard, n.Seq)
 		if e.leaving {
 			if n.Seq == 0 || n.Seq > e.leftAt {
 				e.again = true
@@ -302,6 +313,14 @@ func (d *Driver) notice(ctx context.Context, n sessionlog.Notice) {
 		}
 		e.notify(n.Seq)
 		return
+	}
+	if fed, ok := d.left[n.Session]; ok && n.Seq != 0 {
+		if n.Seq >= fed {
+			delete(d.left, n.Session)
+		}
+		if n.Seq <= fed {
+			return
+		}
 	}
 	if n.Owner != "" && n.Owner != d.cfg.Owner {
 		return
@@ -318,6 +337,8 @@ func (d *Driver) notice(ctx context.Context, n sessionlog.Notice) {
 func (d *Driver) kickAll() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	// A redial lost the notices sent while Wake was down, those of the sessions in left included.
+	clear(d.left)
 	for _, e := range d.sessions {
 		if e.leaving {
 			e.again = true
@@ -372,6 +393,9 @@ func (d *Driver) serve(ctx context.Context, sid uuid.UUID, e *entry) {
 			continue
 		}
 		delete(d.sessions, sid)
+		if e.leaving && e.heard < e.leftAt {
+			d.left[sid] = e.leftAt
+		}
 		if d.cfg.Activity != nil {
 			d.cfg.Activity(-1)
 		}

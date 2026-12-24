@@ -250,7 +250,7 @@ func TestADriverRenewsEveryLeaseInOneCall(t *testing.T) {
 	for epoch := range int64(3) {
 		sid := uuid.New()
 		want[sid] = epoch + 1
-		defer d.hold(t.Context(), sid, epoch+1).end()
+		defer d.hold(t.Context(), sid, epoch+1, clk.Now()).end()
 	}
 	for round := range 2 {
 		awaitWake(t, clk, start.Add(time.Duration(round+1)*5*time.Second))
@@ -283,7 +283,7 @@ func TestALeaseIsLostAtItsStopBetweenRenewals(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := clk.Now()
-	l := d.hold(t.Context(), uuid.New(), 1)
+	l := d.hold(t.Context(), uuid.New(), 1, clk.Now())
 	defer l.end()
 	for round := range 4 {
 		awaitWake(t, clk, start.Add(time.Duration(round+1)*5*time.Second))
@@ -296,6 +296,54 @@ func TestALeaseIsLostAtItsStopBetweenRenewals(t *testing.T) {
 	}
 	clk.Advance(2 * time.Second)
 	testwait.Receive(t, "the lease to be lost at its Stop", l.lost)
+}
+
+// slowRenewLog is a renewLog whose first Renew answers only after the clock moved took: the
+// database ran the renewal's statement at some time between its send and its answer. Later
+// renewals wait for their deadline, so only the first one stamps the lease.
+type slowRenewLog struct {
+	renewLog
+	clk  *clocktest.Fake
+	took time.Duration
+	once *sync.Once
+}
+
+func (l slowRenewLog) Renew(ctx context.Context, held ...sessionlog.Held) ([]uuid.UUID, error) {
+	first := false
+	l.once.Do(func() { first = true })
+	if !first {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	l.clk.Advance(l.took)
+	return l.renewLog.Renew(ctx, held...)
+}
+
+// A renewal whose answer is slow is counted from its send: the database ran its statement no
+// earlier, so a Stop shorter than the lease still ends before the lease does. Control: a renewer
+// that stamps a renewal when its answer comes counts the one sent at +5 s from +17 s, and the
+// driver would act until +37 s under a lease that ends by +35 s.
+func TestARenewalCountsFromItsSend(t *testing.T) {
+	t.Parallel()
+	clk := clocktest.New(time.Now())
+	log := slowRenewLog{renewLog: renewLog{lease: 30 * time.Second, calls: make(chan []sessionlog.Held, 16)}, clk: clk, took: 12 * time.Second, once: &sync.Once{}}
+	d, err := unitDriver(Config{Log: log, Clock: clk, Renew: 5 * time.Second, Stop: 20 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := clk.Now()
+	l := d.hold(t.Context(), uuid.New(), 1, start)
+	defer l.end()
+	awaitWake(t, clk, start.Add(5*time.Second))
+	clk.Advance(5 * time.Second)
+	testwait.Receive(t, "the renewal", log.calls)
+	testwait.Receive(t, "the renewal to land", l.renewed)
+	d.renewer.mu.Lock()
+	last := l.last
+	d.renewer.mu.Unlock()
+	if !last.Equal(start.Add(5 * time.Second)) {
+		t.Fatalf("the renewal sent at +5 s counts from +%s, want +5s", last.Sub(start))
+	}
 }
 
 // New refuses a Stop at or past the log's lease: a driver that stops after its lease ran out
@@ -401,4 +449,39 @@ func TestAModelCallReadsEachArrivingEventOnce(t *testing.T) {
 		}
 	}
 	r.await(sid, "the turn to end", turnEnded(1))
+}
+
+// Notices of a session's own commits can reach the driver after its loop read them back, let the
+// session go and left: they name nothing new, so they start no loop and no Acquire. A commit past
+// what the loop fed still does. Control: a driver that serves every notice of a session it does
+// not hold acquires the session again for its own turn_ended.
+func TestLateNoticesOfASessionsOwnCommitsStartNoLoop(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{})
+	r.agent("coder", "You code.")
+	r.model.script = func(context.Context, request) (agentloop.CallResult, error) { return say("done"), nil }
+	wakes := make(chan sessionlog.Notice)
+	log := &wakeTestLog{Log: r.log, wakes: wakes}
+	d, _ := r.start("driver", func(c *Config) { c.Log = log })
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	wakes <- sessionlog.Notice{Session: sid, Seq: r.send(sid, "first", "go")}
+	r.await(sid, "turn 1 to end", turnEnded(1))
+	testwait.Eventually(t, "the driver to let the session go", func() bool { return d.Held() == 0 })
+	head := r.head(sid).HeadSeq
+	for seq := int64(2); seq <= head; seq++ {
+		wakes <- sessionlog.Notice{Session: sid, Seq: seq, Owner: d.cfg.Owner}
+	}
+	// Run serves notices one at a time, so once this one is taken every earlier one was served.
+	wakes <- sessionlog.Notice{Session: uuid.New(), Seq: 1, Owner: "another driver"}
+	d.mu.Lock()
+	_, serving := d.sessions[sid]
+	d.mu.Unlock()
+	if n := log.acquires.Load(); serving || n != 1 {
+		t.Fatalf("after late notices of seqs 2 to %d the driver serves the session: %v, after %d Acquires; want no loop and one Acquire", head, serving, n)
+	}
+	wakes <- sessionlog.Notice{Session: sid, Seq: r.send(sid, "second", "again")}
+	r.await(sid, "turn 2 to end", turnEnded(2))
+	if n := log.acquires.Load(); n != 2 {
+		t.Fatalf("the driver acquired %d times; want a second Acquire for the new input", n)
+	}
 }

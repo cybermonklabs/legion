@@ -100,6 +100,8 @@ var errLeaseLost = errors.New("driver: the lease is lost")
 // releases the lease. Another driver's live lease, or no such session, is nothing to do. On an
 // error the lease is kept until it runs out, so Wake's sweep yields the session again once it has.
 func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) error {
+	// The database runs the lease from when Acquire's statement ran, at or after this.
+	taken := d.cfg.Clock.Now()
 	epoch, err := d.cfg.Log.Acquire(ctx, sid, d.cfg.Owner)
 	switch {
 	case errors.Is(err, sessionlog.ErrHeld), errors.Is(err, sessionlog.ErrNoSession):
@@ -107,7 +109,7 @@ func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) error 
 	case err != nil:
 		return fmt.Errorf("acquire: %w", err)
 	}
-	l := d.hold(ctx, sid, epoch)
+	l := d.hold(ctx, sid, epoch, taken)
 	defer l.end()
 	s := &session{
 		d: d, entry: e, id: sid, lease: l,

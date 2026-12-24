@@ -47,11 +47,17 @@ type wakeTestLog struct {
 	empty, acquires atomic.Int32
 	wakes           <-chan sessionlog.Notice
 	beforeRelease   func(context.Context)
+	mu              sync.Mutex
+	acquired        []string
 }
 
 func (l *wakeTestLog) Acquire(ctx context.Context, sid uuid.UUID, owner string) (int64, error) {
 	l.acquires.Add(1)
-	return l.Log.Acquire(ctx, sid, owner)
+	epoch, err := l.Log.Acquire(ctx, sid, owner)
+	l.mu.Lock()
+	l.acquired = append(l.acquired, fmt.Sprintf("%s epoch %d (%v) at %s", sid, epoch, err, time.Now().Format("15:04:05.000000")))
+	l.mu.Unlock()
+	return epoch, err
 }
 
 func (l *wakeTestLog) Release(ctx context.Context, sid uuid.UUID, epoch int64) error {
@@ -883,6 +889,11 @@ func TestACancelAfterATokenChangeKillsTheTool(t *testing.T) {
 	}
 }
 
+// A driver that let a session go serves no notice of a commit its loop had fed: not one that comes
+// while the loop leaves, nor one that comes after it left, as a loop reads its own writes back
+// before their notices arrive. The test hands the driver each notice itself, once and in commit
+// order, as Postgres sends them. Control: a driver that serves every notice of a session it no
+// longer holds acquires the second session again for its own commits.
 func TestNoReacquireAfterTheDriverLetsASessionGo(t *testing.T) {
 	r := newRig(t, rigOptions{})
 	r.agent("coder", "You code.")
@@ -890,7 +901,8 @@ func TestNoReacquireAfterTheDriverLetsASessionGo(t *testing.T) {
 	releasing, released := make(chan struct{}), make(chan struct{})
 	allowRelease := sync.OnceFunc(func() { close(released) })
 	defer allowRelease()
-	l := &wakeTestLog{Log: r.log, beforeRelease: func(ctx context.Context) {
+	wakes := make(chan sessionlog.Notice)
+	l := &wakeTestLog{Log: r.log, wakes: wakes, beforeRelease: func(ctx context.Context) {
 		select {
 		case <-releasing:
 		default:
@@ -903,22 +915,32 @@ func TestNoReacquireAfterTheDriverLetsASessionGo(t *testing.T) {
 	}}
 	d, _ := r.start("driver", func(c *Config) { c.Log = l })
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
-	r.send(sid, "start", "go")
-	end := r.await(sid, "the turn to end", turnEnded(1))
+	input := r.send(sid, "start", "go")
+	wakes <- sessionlog.Notice{Session: sid, Seq: input}
+	r.await(sid, "the turn to end", turnEnded(1))
 	testwait.Receive(t, "the driver to start releasing the lease", releasing)
-	// A commit notification can arrive after the loop decides to release, but before it leaves.
-	d.notice(t.Context(), sessionlog.Notice{Session: sid, Seq: end.Seq})
+	// The notices of the turn's commits arrive after the loop decides to release, before it leaves.
+	for seq := input + 1; seq <= r.head(sid).HeadSeq; seq++ {
+		wakes <- sessionlog.Notice{Session: sid, Seq: seq, Owner: d.cfg.Owner}
+	}
 	allowRelease()
 	testwait.Eventually(t, "the driver to let the session go", func() bool { return d.Held() == 0 })
-	// Postgres delivers notifications in commit order. Serving a session
-	// whose input commits now drains any earlier notices of the first one.
+	// The notices of the second session's turn arrive after its loop left.
 	other := r.session(sessionlog.SessionSpec{Agent: "coder"})
-	r.send(other, "start", "go")
+	input = r.send(other, "start", "go")
+	wakes <- sessionlog.Notice{Session: other, Seq: input}
 	r.await(other, "the second session's turn to end", turnEnded(1))
 	testwait.Eventually(t, "the driver to let both sessions go", func() bool { return d.Held() == 0 })
+	for seq := input + 1; seq <= r.head(other).HeadSeq; seq++ {
+		wakes <- sessionlog.Notice{Session: other, Seq: seq, Owner: d.cfg.Owner}
+	}
+	// Run serves notices one at a time: once this one is taken, every earlier one was served.
+	wakes <- sessionlog.Notice{Session: uuid.New(), Seq: 1, Owner: "another driver"}
 	d.Wait()
 	if n := l.acquires.Load(); n != 2 {
-		t.Fatalf("the driver acquired %d times for two sessions; want one each", n)
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		t.Fatalf("the driver acquired %d times for two sessions (first %s, second %s); want one each: %q", n, sid, other, l.acquired)
 	}
 }
 
