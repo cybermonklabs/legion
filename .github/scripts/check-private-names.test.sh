@@ -453,12 +453,12 @@ check "names private-names.yaml, over a same-repository pull request" \
   "$(contains "$out" "workflows/private-names\.yaml over the head and text of a same-repository pull request (not a fork's)")"
 check "names docs-pages.yaml's site_names job, over the built site" \
   "$(contains "$out" "docs-pages\.yaml's site_names job over the built site")"
-check "names the release workflows' names jobs, over their packages' changelog entries" \
-  "$(contains "$out" "names jobs of release\.yaml and release-envoy-listener\.yaml over their packages' changelog entries")"
-check "names pi_legion_names, over the whole packed pi-legion package" \
-  "$(contains "$out" "release\.yaml's pi_legion_names job over the whole packed pi-legion package")"
-check "names claude_envoy_names, over the Claude Code plugin's dist/ and legion/ and the whole Codex plugin" \
-  "$(contains "$out" "release\.yaml's claude_envoy_names job over the packed Claude Code plugin's dist/ and legion/, less the community skills it bundles, and over the whole packed Codex plugin\.")"
+check "names the two publish jobs that scan release notes" \
+  "$(contains "$out" "the publish jobs in release\.yaml and release-envoy-listener\.yaml over their changelog entries")"
+check "names the publisher that scans the packed Pi Legion package" \
+  "$(contains "$out" "release\.yaml's publish job over the whole packed pi-legion package")"
+check "names the Claude Code plugin paths and the packed Codex plugin" \
+  "$(contains "$out" "the packed Claude Code plugin's dist/ and legion/, less the community skills it bundles, and over the whole packed Codex plugin\.")"
 check "names the command that checks it by hand" "$(contains "$out" "$by_hand")"
 check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
 run_public_only_stdout "$root" docs/notes.md
