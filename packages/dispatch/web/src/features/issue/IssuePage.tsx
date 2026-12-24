@@ -44,18 +44,13 @@ import {
 } from "../issue-page/reader-acts";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { PlanTab } from "../plan/PlanTab";
-import {
-  type IssueRoute,
-  type IssueTab,
-  parseIssuePath,
-} from "../refs/page-routes";
+import { type IssueRoute, type IssueTab, parseIssuePath } from "../refs/page-routes";
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import { buildReferencePath, documentRoute } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { StepsTab } from "../steps/StepsTab";
-import { LazyThreadsView } from "../threads/lazy-view";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { useWaitingCount } from "../threads/waiting-rows";
 import { VerificationTab } from "../verification/VerificationTab";
@@ -74,6 +69,9 @@ import { useIssuePriority } from "./useIssuePriority";
 import { type ItemLanding, type ItemRoute, isItemRoute, useItemLanding } from "./useItemLanding";
 
 const DashboardTab = React.lazy(() => import("../dashboard/DashboardTab"));
+const ThreadsView = React.lazy(() =>
+  import("../issue-page/IssueOutlinePage").then((module) => ({ default: module.ThreadsView }))
+);
 
 export function IssuePage(): ReactNode {
   const { pathname, search } = useLocation();
@@ -430,7 +428,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     }
   }, [activeTab, theBoxThatScrollsIt]);
 
-  const [activatedTabs, setActivatedTabs] = useState<Record<IssueTab, boolean>>(() => ({
+  const [activatedTabs, setActivatedTabs] = useState<
+    Record<Exclude<IssueTab, "threads">, boolean>
+  >(() => ({
     activity: activeTab === "activity",
     artifacts: activeTab === "artifacts",
     children: activeTab === "children",
@@ -441,10 +441,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     plan: activeTab === "plan",
     spec: activeTab === "spec",
     steps: activeTab === "steps",
-    threads: activeTab === "threads",
     verification: activeTab === "verification",
   }));
-  if (!activatedTabs[activeTab]) {
+  if (activeTab !== "threads" && !activatedTabs[activeTab]) {
     setActivatedTabs({ ...activatedTabs, [activeTab]: true });
   }
   const documentAddresses = useQuery({
@@ -649,7 +648,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       >
         {route.kind === "threads" ? (
           <React.Suspense fallback={null}>
-            <LazyThreadsView addressActs={addressActs} issue={issue.data} route={route} />
+            <ThreadsView addressActs={addressActs} issue={issue.data} route={route} />
           </React.Suspense>
         ) : null}
       </div>

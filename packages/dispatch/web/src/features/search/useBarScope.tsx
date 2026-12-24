@@ -36,12 +36,7 @@ export function useBarScope(query: string): BarScope {
   const [documentRoute] = useState(() => documentRouteOf(address.pathname, address.search));
   const [pageIssue] = useState(() => issueOfPage(address.pathname, address.search));
   const documentName = useProjectArtifact(documentRoute).data?.name;
-  const pageScope = scopeOfPage(
-    address.pathname,
-    address.search,
-    documentName,
-    selectedIssues
-  );
+  const pageScope = scopeOfPage(address.pathname, address.search, documentName, selectedIssues);
   const scope =
     scopeLevel === "block" ? blockScope : scopeLevel === "project" ? projectScope : pageScope;
   const canNarrow = blockScope !== undefined && scopeLevel !== "block";
