@@ -2,7 +2,8 @@ package main
 
 import (
 	"context"
-	"errors"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -15,10 +16,13 @@ import (
 const ghGateUsage = `usage: legion gh-gate --real <gh> -- <gh argument>…
        legion gh-gate --after <directory> -- <gh argument>…
 
-A gh wrapper runs this command, never a person. It refuses gh run watch and gh pr checks
---watch, exit 2, without running gh: each reads GitHub again and again until a run or a head's
-checks finish, and Envoy's GitHub topics announce that end, which the refusal names. It runs
-the gh with every other call's arguments unchanged.
+A gh wrapper runs this command, never a person. It reads each call with legion gh's own read
+of gh's help, and refuses it, exit 2, without running gh, where legion gh refuses what the call
+is: gh run watch and gh pr checks --watch, each of which reads GitHub again and again until a
+run or a head's checks finish (the refusal names the Envoy topic that announces that end); a
+call of a gh alias, and gh alias set and import, since gh expands an alias to a command no
+reader of its arguments sees; and a call it cannot read. It runs the gh with every other
+call's arguments unchanged, an extension's call included. It chooses no repository.
 
   --real <gh>          run <gh>, the real gh (the pod's form: /usr/local/libexec/gh-real)
   --after <directory>  run the next gh on PATH after <directory>, the wrapper's own directory
@@ -26,6 +30,16 @@ the gh with every other call's arguments unchanged.
 `
 
 const wrappedGhAt = "WRAPPED_GH_AT"
+
+// wrappedGhRead names the arguments a gate read and let pass, so a gate that gh runs behind it
+// (a pod's shim gate runs /usr/local/bin/gh, gh-stock.sh, a gate of its own) runs those exact
+// arguments without reading them again, as WRAPPED_JJ_STEPPED does for legion jj.
+const wrappedGhRead = "WRAPPED_GH_READ"
+
+func ghRead(words []string) string {
+	sum := sha256.Sum256([]byte(strings.Join(words, "\x00")))
+	return hex.EncodeToString(sum[:])
+}
 
 func runGhGate(ctx context.Context, args []string, _, stderr io.Writer) int {
 	if status, runs := startWrapper(ctx, "gh-gate", ghGateUsage, args, stderr); !runs {
@@ -42,36 +56,39 @@ func runGhGate(ctx context.Context, args []string, _, stderr io.Writer) int {
 		next, chain = pick.run, pick.chain
 	}
 	env := withVariable(os.Environ(), wrappedGhAt, chain.String())
-	if command, watches := ghGateWatches(ctx, next, env, ghArgs); watches {
-		ghroute.PrintRefusal(stderr, ghroute.WatchRefusal(command))
-		return 2
+	read := ghRead(ghArgs)
+	if os.Getenv(wrappedGhRead) != read {
+		if err := ghGateRefusal(ctx, next, env, ghArgs); err != nil {
+			ghroute.PrintRefusal(stderr, err)
+			return 2
+		}
 	}
-	return execWrapped("legion gh-gate", next, ghArgs, env, nil, stderr)
+	return execWrapped("legion gh-gate", next, ghArgs, withVariable(env, wrappedGhRead, read), nil, stderr)
 }
 
-var errGhGateRoutesNothing = errors.New("the gh gate routes no repository")
-
-// ghGateWatches reads the call as legion gh does (ghroute.TargetOf, with gh's own help) only
-// where a word names a watch: every watch gh has is `run watch` or a --watch option.
-func ghGateWatches(ctx context.Context, gh string, env, argv []string) ([]string, bool) {
-	if !slices.ContainsFunc(argv, func(arg string) bool { return strings.Contains(arg, "watch") }) {
-		return nil, false
-	}
+// ghGateRefusal reads the call with ghroute.TargetOf, the read legion gh makes, without
+// choosing a repository (Unrouted), and returns why it is refused: legion gh's refusal of what
+// the call is, or the watch refusal.
+func ghGateRefusal(ctx context.Context, gh string, env, argv []string) error {
 	vars := make(map[string]string, len(env))
 	for _, pair := range env {
 		name, value, _ := strings.Cut(pair, "=")
 		vars[name] = value
 	}
-	// A token or another host changes whom gh asks, not whether it polls.
+	// The gate sends no token of its own: a caller's token or host changes whom gh asks, not
+	// what the call is.
 	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_HOST"} {
 		delete(vars, name)
 	}
-	help := func(path []string) (string, error) { return ghroute.ReadHelp(ctx, gh, env, path) }
-	noRemotes := func() ([]ghroute.Remote, error) { return nil, errGhGateRoutesNothing }
-	noDir := func(string, string) (string, error) { return "", errGhGateRoutesNothing }
-	target, err := ghroute.TargetOf(argv, vars, help, noRemotes, noDir)
-	if err != nil || !target.Watches {
-		return nil, false
+	help := func(path []string) (string, error) {
+		return ghroute.ReadHelp(ctx, gh, withVariable(env, wrappedGhRead, ghRead(append(slices.Clone(path), "--help"))), path)
 	}
-	return target.Command, true
+	target, err := ghroute.TargetOf(argv, vars, help, nil, nil, ghroute.TargetOptions{Unrouted: true})
+	switch {
+	case err != nil:
+		return err
+	case target.Watches:
+		return ghroute.WatchRefusal(target.Command)
+	}
+	return nil
 }

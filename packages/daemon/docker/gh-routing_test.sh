@@ -65,8 +65,16 @@ trap 'rm -f -- "$route"; rm -rf -- "$work"' EXIT
 
 git init --quiet
 git remote add origin https://github.com/cli/cli.git
-"$stock" alias set route-config --shell \
-  'git config --get fixture.before && git config --get fixture.after && git config --get-all include.path'
+# The launcher refuses a gh alias call (legion gh-gate), so these probes are local gh extensions,
+# which gh runs as a child with its own environment and arguments, as it ran a shell alias.
+export XDG_DATA_HOME="$work/data"
+extension() {
+  local dir="$XDG_DATA_HOME/gh/extensions/gh-$1"
+  mkdir -p "$dir"
+  printf '#!/bin/sh\n%s\n' "$2" >"$dir/gh-$1"
+  chmod 0755 "$dir/gh-$1"
+}
+extension route-config 'git config --get fixture.before && git config --get fixture.after && git config --get-all include.path'
 
 printf '[fixture]\n\tbefore = kept\n' >"$work/other.gitconfig"
 export GIT_CONFIG_KEY_0=include.path GIT_CONFIG_VALUE_0="$work/other.gitconfig"
@@ -89,13 +97,13 @@ GIT_CONFIG_COUNT=4 expect_browse "$launcher"
 export GIT_CONFIG_COUNT=4
 expected=$(printf 'kept\n%s\n%s\n/dev/null\n/dev/null' "$route" "$work/other.gitconfig")
 [[ $("$launcher" route-config) == "$expected" ]] || fail 'gh changed an unrelated pair or dropped an index'
-# shellcheck disable=SC2016 # The alias reads the environment of gh's child.
-"$stock" alias set caller-env --shell 'printf "%s\n" "$count" "$i" "$key" "$value"'
+# shellcheck disable=SC2016 # The extension reads the environment of gh's child.
+extension caller-env 'printf "%s\n" "$count" "$i" "$key" "$value"'
 caller_env=$'caller-count\ncaller-index\ncaller-key\ncaller-value'
 [[ $(count=caller-count i=caller-index key=caller-key value=caller-value "$launcher" caller-env) == "$caller_env" ]] ||
   fail 'gh changed caller environment variables'
-# shellcheck disable=SC2016 # The alias reads its own positional arguments.
-"$stock" alias set caller-argv --shell 'printf "%s\n" "$@"'
+# shellcheck disable=SC2016 # The extension reads its own positional arguments.
+extension caller-argv 'printf "%s\n" "$@"'
 [[ $("$launcher" caller-argv first 'two words' last) == $'first\ntwo words\nlast' ]] ||
   fail 'gh changed caller argument boundaries'
 joined=$work/gh-joined-args
@@ -104,7 +112,7 @@ sed '/^exec /s/"\$@"$/"$*"/' "$launcher" >"$joined"
 chmod +x "$joined"
 joined_status=0
 joined_output=$("$joined" caller-argv first 'two words' last 2>&1) || joined_status=$?
-[[ $joined_status == 1 && $joined_output == *'unknown command "caller-argv first two words last"'* ]] ||
+[[ $joined_status == 2 && $joined_output == *"is no command gh's own help lists"* ]] ||
   fail "the joined-arguments control did not reject the joined command: $joined_output"
 expect_routed cli/cli
 printf 'gh routing: stock and first-only controls failed discovery; wrapper preserved discovery, other pairs, and the parent route\n'

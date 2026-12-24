@@ -2277,7 +2277,16 @@ func TestRealTmuxPaneResolvesThisDaemonsLegionCLI(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	realGH := filepath.Join(t.TempDir(), "gh")
-	stub := "#!/bin/sh\nprintf 'stock gh %s\\n' \"$GH_CONFIG_DIR\"\n"
+	// The pane's gh is legion gh-gate, which reads each call with gh's own help before it runs
+	// gh, so the stand-in answers its help from the saved pages of the pinned gh.
+	help, err := filepath.Abs(filepath.Join("..", "..", "..", "cmd", "legion", "testdata", "gh-help"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stub := "#!/bin/sh\nfor last; do :; done\nif [ \"$last\" = --help ]; then\n" +
+		"  path=$(printf '%s ' \"$@\" | sed -e 's/--help $//' -e 's/ $//' -e 's/ /_/g')\n" +
+		"  exec cat " + shellprefix.Literal(help) + "/\"${path:-gh}\".txt\nfi\n" +
+		"printf 'stock gh %s\\n' \"$GH_CONFIG_DIR\"\n"
 	if err := testexec.WriteFile(realGH, []byte(stub), 0o755); err != nil {
 		t.Fatal(err)
 	}

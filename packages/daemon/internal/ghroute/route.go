@@ -38,6 +38,10 @@ type Target struct {
 type TargetOptions struct {
 	PrivateNames bool
 	ReadBranch   func() (string, error)
+	// Unrouted stops once the command is read, before any repository is chosen, and takes an
+	// extension's call as a call of its own: the read of a gh that holds no owner's token, which
+	// asks only whether the call is gh's own and whether it watches.
+	Unrouted bool
 }
 
 type FileArgument struct {
@@ -112,6 +116,7 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 	if len(argv) == 1 && (argv[0] == "--version" || argv[0] == "-h") {
 		return printsOnly(nil), nil
 	}
+	commandOnly := len(options) != 0 && options[0].Unrouted
 	walk := ghWalk{help: help}
 	var rest []string
 	var cmd, runs *ghCommand
@@ -148,6 +153,9 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 			return Target{}, cannotPlace(Shown(arg, "an option given before the command's name"), "is refused: only -R/--repo and --help may come there", false)
 		default:
 			if err := walk.check(arg); err != nil {
+				if commandOnly && walk.parent != nil && walk.parent.extensions[arg] {
+					return Target{Command: append(slices.Clone(walk.path), arg), Sent: &leakguard.GhSent{}}, nil
+				}
 				return Target{}, err
 			}
 			read, err := walk.read(arg)
@@ -182,6 +190,9 @@ func TargetOf(argv []string, env map[string]string, help func(path []string) (st
 		return Target{}, err
 	}
 	watches := slices.Equal(cmd.path, []string{"run", "watch"}) || parsed.booleans["watch"] && !parsed.booleans["web"]
+	if commandOnly {
+		return Target{Command: cmd.path, Sent: &leakguard.GhSent{}, Watches: watches}, nil
+	}
 	unrouted := func(err error) (Target, error) {
 		if watches {
 			return Target{Command: cmd.path, Sent: &leakguard.GhSent{}, Watches: true}, nil
@@ -553,6 +564,8 @@ func WatchRefusal(command []string) error {
 
 var refusedCommands = map[string]string{
 	"agent-task":     "sends the token to the Copilot API host GitHub names, not to GitHub's own API",
+	"alias import":   "writes gh aliases, and gh expands an alias to a command no reader of its arguments sees, so an alias call is refused",
+	"alias set":      "writes a gh alias, and gh expands an alias to a command no reader of its arguments sees, so an alias call is refused",
 	"auth login":     "writes a token into the gh directory, which the daemon alone writes",
 	"auth logout":    "removes the token from the gh directory, which the daemon alone writes",
 	"auth refresh":   "writes a new token into the gh directory, which the daemon alone writes",
