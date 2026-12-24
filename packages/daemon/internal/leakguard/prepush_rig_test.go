@@ -19,7 +19,9 @@ import (
 	"testing"
 	"time"
 
+	publicfixtureenv "github.com/sjawhar/envoy/fixtureenv"
 	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -451,7 +453,7 @@ var prepushStarted = regexp.MustCompile(`prepush: started at ([0-9]+), bound ([0
 func prepushRecorderPath() (string, error) {
 	recorder, set := os.LookupEnv(leakguard.PrepushStraceVar)
 	refused := func(why string) error {
-		return fmt.Errorf("%s %s. Run .github/actions/install-strace/install.sh <dir>. Set %[1]s to the absolute recorder path it prints", leakguard.PrepushStraceVar, why)
+		return fmt.Errorf("%s %s. Run bazel/tools/prepush-strace/install.sh <dir>. Set %[1]s to the absolute recorder path it prints", leakguard.PrepushStraceVar, why)
 	}
 	switch {
 	case !set:
@@ -473,6 +475,66 @@ func prepushRecorderPath() (string, error) {
 
 func prepushRecorderArgs(recorder, trace string, cmd []string) []string {
 	return append([]string{recorder, "-f", "-qq", "-v", "-e", "trace=execve", "-e", "signal=none", "-s", "65535", "-o", trace}, cmd...)
+}
+
+func TestPrepushRecorderRequiresAbsoluteTool(t *testing.T) {
+	strace := func(dir string, mode os.FileMode) string {
+		t.Helper()
+		path := filepath.Join(dir, "strace")
+		if err := testexec.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), mode); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	onPath := t.TempDir()
+	strace(onPath, 0o755)
+	t.Setenv("PATH", onPath+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Chdir(onPath)
+	other := t.TempDir()
+	for _, tc := range []struct {
+		name, value string
+		unset       bool
+	}{
+		{name: "unset", unset: true},
+		{name: "empty", value: ""},
+		{name: "a bare name", value: "strace"},
+		{name: "a relative path", value: "./strace"},
+		{name: "a path to nothing", value: filepath.Join(other, "no-strace")},
+		{name: "a directory", value: other},
+		{name: "a file no one may execute", value: strace(other, 0o644)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.unset {
+				publicfixtureenv.Unset(t, leakguard.PrepushStraceVar)
+			} else {
+				t.Setenv(leakguard.PrepushStraceVar, tc.value)
+			}
+			const installer = "bazel/tools/prepush-strace/install.sh"
+			recorder, err := prepushRecorderPath()
+			if err == nil || !strings.Contains(err.Error(), leakguard.PrepushStraceVar) || !strings.Contains(err.Error(), installer) {
+				t.Errorf("prepushRecorderPath() = %q, %v; want a refusal that names %s and %s", recorder, err, leakguard.PrepushStraceVar, installer)
+			}
+		})
+	}
+	explicit := strace(t.TempDir(), 0o755)
+	t.Setenv(leakguard.PrepushStraceVar, explicit)
+	if recorder, err := prepushRecorderPath(); recorder != explicit || err != nil {
+		t.Errorf("with %s=%s and another strace on PATH, prepushRecorderPath() = %q, %v; want %q", leakguard.PrepushStraceVar, explicit, recorder, err, explicit)
+	}
+
+	publicfixtureenv.Unset(t, leakguard.PrepushStraceVar)
+	root := t.TempDir()
+	r := &prepushRig{kit: &prepushKit{bin: filepath.Join(root, "bin"), git: fixturegit.CompiledGit(t)}, root: root, home: filepath.Join(root, "home")}
+	r.setup = fixturegit.Isolated(t, r.home)
+	repo := filepath.Join(root, "repo")
+	r.setup.Run(root, fixturegit.InitWorkTree(repo, "main")...)
+	if res := r.push(t, repo, prepushPush{args: []string{"/bin/sh", "-c", "echo pushed"}}); res.code != 0 || res.stdout != "pushed\n" {
+		t.Errorf("a push that records nothing, with %s unset, exited %d and printed %q; want exit 0 and %q", leakguard.PrepushStraceVar, res.code, res.stdout, "pushed\n")
+	}
+	t.Setenv(leakguard.PrepushStraceVar, explicit)
+	if value, ok := prepushLookup(r.environment(t, r.kit, t.TempDir(), prepushPush{record: true}), leakguard.PrepushStraceVar); ok {
+		t.Errorf("a recorded push's environment holds %s=%s, which only the test process reads", leakguard.PrepushStraceVar, value)
+	}
 }
 
 func (r *prepushRig) environment(t *testing.T, kit *prepushKit, dir string, p prepushPush) []string {

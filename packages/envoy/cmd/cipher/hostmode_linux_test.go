@@ -93,7 +93,7 @@ func TestRegisterExecStillPinsTheReplacedProcess(t *testing.T) {
 	}
 	seen, ok := testwait.Received(t, requests)
 	if !ok {
-		t.Fatalf("the helper saw no register, %s before the test binary's deadline", waitMargin)
+		t.Fatalf("the helper saw no register, %s before the test binary's deadline", waitMargin())
 	}
 	if seen.pid != printed {
 		t.Fatalf("the pid the helper pinned (%d) must be the pid the command runs as (%d)", seen.pid, printed)
@@ -692,7 +692,7 @@ func TestRegisterSendsTheNearestLauncherAsRoot(t *testing.T) {
 	}
 	req, ok := testwait.Received(t, reqs)
 	if !ok {
-		t.Fatalf("the fake helper saw no request, %s before the test binary's deadline", waitMargin)
+		t.Fatalf("the fake helper saw no request, %s before the test binary's deadline", waitMargin())
 	}
 	if req.Op != "register" || !req.Attach || req.RootPID != launcher {
 		t.Fatalf("the request the helper saw: %+v; want register, attach, root_pid %d", req, launcher)
@@ -720,7 +720,7 @@ func TestRegisterWithNoLauncherStillAsksTheHelper(t *testing.T) {
 	}
 	req, ok := testwait.Received(t, reqs)
 	if !ok {
-		t.Fatalf("the fake helper saw no request, %s before the test binary's deadline", waitMargin)
+		t.Fatalf("the fake helper saw no request, %s before the test binary's deadline", waitMargin())
 	}
 	if req.Op != "register" || !req.Attach || req.RootPID != 0 {
 		t.Fatalf("the request the helper saw: %+v; want register, attach, no root_pid", req)
@@ -966,7 +966,7 @@ func TestRegisterFindsTheHelperOnItsDefaultSocket(t *testing.T) {
 	}
 	req, ok := testwait.Received(t, reqs)
 	if !ok {
-		t.Fatalf("the helper on the default socket never saw a request, %s before the test binary's deadline", waitMargin)
+		t.Fatalf("the helper on the default socket never saw a request, %s before the test binary's deadline", waitMargin())
 	}
 	if req.Op != "register" {
 		t.Fatalf("request sent to the default socket: %+v", req)
