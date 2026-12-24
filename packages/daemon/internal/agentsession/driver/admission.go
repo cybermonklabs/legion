@@ -15,17 +15,23 @@ import (
 // those of the sessions it holds; one that does not fit waits in the log, where another driver can
 // take it, and this driver takes the waiting sessions, in the order they came, as reservations end.
 // A session is reserved for the largest window of the deployment until its definition is read,
-// then for the largest window of its own routes.
+// then for the largest window of its own routes, or for its window's encoded bytes where those
+// need more (an image counts few tokens but all its bytes); a reservation grows as the window does
+// and shrinks only when the loop ends.
 const (
 	// idleMemory is what a driver with no turn running is allowed: the spec's idle target.
 	idleMemory = 64 << 20
 	// turnFixed and turnPerToken are what one running turn may add to a driver's resident memory at
-	// its peak, for a window of a given size in estimated tokens. A40's worker run at bd511af501a9
-	// (default collection, split driver, 200,000 tokens) peaked at 368.9 MiB resident with 32 turns
-	// and 630.7 MiB with 64, so 48 such turns fill 512 MiB: 9.33 MiB each beside idleMemory. One
-	// process with 112 turns grew 24.9 bytes more per token from 30,000 to 200,000 tokens.
-	turnFixed    = 4_780_000
-	turnPerToken = 25
+	// its peak, for a window of a given size in estimated tokens, from the largest of five repeats
+	// in A40's worker run at bd511af501a9 (default collection). Split driver at 200,000 tokens:
+	// 378.57 MiB resident with 32 turns, 695.29 with 64 and 994.81 with 112, so 9.87 MiB a turn
+	// beside idleMemory covers each. One process with 112 turns: 477.41, 706.80 and 946.38 MiB at
+	// 30,000, 100,000 and 200,000 tokens, at most 30.7 bytes more a turn for each token.
+	turnFixed    = 4_150_000
+	turnPerToken = 31
+	// heldByteMemory is what one running turn may add for each byte its window holds as the log
+	// encodes it: turnPerToken over the four bytes a token is estimated at, rounded up.
+	heldByteMemory = 8
 	// unknownWindow is the window reserved for a model whose catalog entry gives none.
 	unknownWindow = 200_000
 )
@@ -65,6 +71,11 @@ func (a *admission) fits(size int64) bool {
 	return idleMemory+a.reserved+size <= a.budget
 }
 
+// forget drops sid from the waiting sessions: another driver holds it now.
+func (a *admission) forget(sid uuid.UUID) {
+	a.waiting = slices.DeleteFunc(a.waiting, func(w uuid.UUID) bool { return w == sid })
+}
+
 // resize changes a reservation of from to to.
 func (a *admission) resize(from, to int64) {
 	a.reserved += to - from
@@ -97,18 +108,42 @@ func largestWindow(d agentdef.Deployment) int {
 	return window
 }
 
-// reservedWindow is the window a session is reserved for once its routes are known: the largest
-// of theirs, or the deployment's largest where a route's catalog entry gives none.
+// reservedWindow is the window a session is reserved for once its routes are known: the largest of
+// theirs, unknownWindow for a route whose catalog entry gives none, and the deployment's largest
+// for a session with no route.
 func (s *session) reservedWindow() int {
 	window := 0
 	for _, r := range s.routes {
-		if r.Entry.ContextWindow <= 0 {
-			return s.d.window
+		w := r.Entry.ContextWindow
+		if w <= 0 {
+			w = unknownWindow
 		}
-		window = max(window, r.Entry.ContextWindow)
+		window = max(window, w)
 	}
 	if window == 0 {
 		return s.d.window
 	}
 	return window
+}
+
+// reservation is what the session's turn needs reserved now: for its routes' windows, or for the
+// bytes its window holds where those need more.
+func (s *session) reservation() int64 {
+	return max(turnMemory(s.reservedWindow()), turnFixed+heldByteMemory*int64(s.window.Bytes()))
+}
+
+// grow raises the session's reservation to what it needs now, when that is more: a checkpoint can
+// change its routes, and an appended event its bytes. Growing starts no waiting session, and the
+// reservation shrinks only when the loop ends.
+func (s *session) grow() {
+	if s.entry == nil {
+		return
+	}
+	want := s.reservation()
+	s.d.mu.Lock()
+	defer s.d.mu.Unlock()
+	if want > s.entry.reserved {
+		s.d.admission.resize(s.entry.reserved, want)
+		s.entry.reserved = want
+	}
 }

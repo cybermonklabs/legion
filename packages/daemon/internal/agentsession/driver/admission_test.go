@@ -3,6 +3,8 @@ package driver
 import (
 	"context"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -10,6 +12,9 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -115,4 +120,257 @@ func TestTheLargestWindowCountsModelsWithNone(t *testing.T) {
 			t.Errorf("windows %v: reserved for %d tokens, want %d", tc.windows, got, tc.want)
 		}
 	}
+}
+
+// gatedModel answers each session's call when that session's text is released.
+type gatedModel struct {
+	mu      sync.Mutex
+	gates   map[string]chan struct{}
+	called  chan string
+	byOwner map[string]int
+}
+
+func newGatedModel(texts ...string) *gatedModel {
+	g := &gatedModel{gates: map[string]chan struct{}{}, called: make(chan string, 64)}
+	for _, s := range texts {
+		g.gates[s] = make(chan struct{})
+	}
+	return g
+}
+
+func (g *gatedModel) release(text string) { close(g.gates[text]) }
+
+func (g *gatedModel) script(ctx context.Context, req request) (agentloop.CallResult, error) {
+	text := req.lastUser()
+	g.called <- text
+	g.mu.Lock()
+	gate := g.gates[text]
+	g.mu.Unlock()
+	if gate == nil {
+		return say("done"), nil
+	}
+	select {
+	case <-gate:
+		return say("done"), nil
+	case <-ctx.Done():
+		return agentloop.CallResult{}, ctx.Err()
+	}
+}
+
+func oneTurnBudget(window int) func(*Config) {
+	return func(c *Config) {
+		p := c.Deployment.Providers["fake"]
+		p.Models = map[string]agentdef.ModelEntry{"m1": {ContextWindow: window}}
+		c.Deployment.Providers["fake"] = p
+		c.MemoryBudget = idleMemory + turnMemory(window)
+	}
+}
+
+func waitsFor(d *Driver, sid uuid.UUID) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Contains(d.admission.waiting, sid)
+}
+
+// Two drivers each with room for one turn: a third session waits, unleased, and runs when either
+// frees room. Afterwards no reservation or waiting entry is left, and the stale entry the other
+// driver kept costs no extra lease acquisition (lease epoch counts acquisitions).
+func TestReviewTwoDriversShareWaitingSessions(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	r.agent("coder", "You code.", "fake/m1")
+	g := newGatedModel("s1", "s2", "s3")
+	r.model.script = g.script
+	const window = 10_000
+	a, _ := r.start("driver-a", oneTurnBudget(window))
+	b, _ := r.start("driver-b", oneTurnBudget(window))
+	s := []uuid.UUID{r.session(sessionlog.SessionSpec{Agent: "coder"}), r.session(sessionlog.SessionSpec{Agent: "coder"}), r.session(sessionlog.SessionSpec{Agent: "coder"})}
+	r.send(s[0], "s1", "s1")
+	testwait.Receive(t, "s1's call", g.called)
+	r.send(s[1], "s2", "s2")
+	testwait.Receive(t, "s2's call", g.called)
+	if r.head(s[0]).LeaseOwner == r.head(s[1]).LeaseOwner {
+		t.Fatalf("both sessions are on %q; each driver has room for one", r.head(s[0]).LeaseOwner)
+	}
+	r.send(s[2], "s3", "s3")
+	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "s3 to wait on both drivers", func() bool {
+		return waitsFor(a, s[2]) && waitsFor(b, s[2])
+	})
+	if owner := r.head(s[2]).LeaseOwner; owner != "" {
+		t.Fatalf("s3 leased to %q with no room", owner)
+	}
+	g.release("s1")
+	if got := testwait.Receive(t, "s3's call", g.called); got != "s3" {
+		t.Fatalf("next call %q", got)
+	}
+	g.release("s3")
+	r.await(s[2], "s3's turn", turnEnded(1))
+	r.awaitRelease(s[2])
+	epochAfterS3 := r.head(s[2]).Epoch
+	g.release("s2")
+	r.await(s[1], "s2's turn", turnEnded(1))
+	for _, sid := range s {
+		r.awaitRelease(sid)
+	}
+	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "reservations and waits to end", func() bool {
+		ra, _, wa := a.Admission()
+		rb, _, wb := b.Admission()
+		return ra == 0 && rb == 0 && wa == 0 && wb == 0
+	})
+	time.Sleep(500 * time.Millisecond)
+	if e := r.head(s[2]).Epoch; e != epochAfterS3 {
+		t.Errorf("s3 had no work after its turn, yet its lease was acquired %d more time(s): the other driver's stale waiting entry resumed it", e-epochAfterS3)
+	}
+}
+
+// A driver with a waiting session stops; a new driver started later runs both sessions.
+func TestReviewWaitingSessionSurvivesARestart(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	r.agent("coder", "You code.", "fake/m1")
+	g := newGatedModel("s1", "s2")
+	r.model.script = g.script
+	const window = 10_000
+	a, stopA := r.start("driver-a", oneTurnBudget(window))
+	s1, s2 := r.session(sessionlog.SessionSpec{Agent: "coder"}), r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.send(s1, "s1", "s1")
+	testwait.Receive(t, "s1's call", g.called)
+	r.send(s2, "s2", "s2")
+	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "s2 to wait", func() bool {
+		_, _, w := a.Admission()
+		return w == 1
+	})
+	stopA()
+	r.awaitRelease(s1)
+	g.release("s1")
+	g.release("s2")
+	b, _ := r.start("driver-b", oneTurnBudget(window))
+	r.await(s1, "s1's turn after the restart", turnEnded(1))
+	r.await(s2, "s2's turn after the restart", turnEnded(1))
+	r.awaitRelease(s1)
+	r.awaitRelease(s2)
+	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "reservations and waits to end", func() bool {
+		rb, _, wb := b.Admission()
+		return rb == 0 && wb == 0
+	})
+}
+
+// A deployment with a large window reserves it for a session until its routes are read, then only
+// what its own route needs: two small-window sessions run at once under a budget that holds one
+// large-window turn and two small ones.
+func TestReviewResumeShrinksTheReservation(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	r.agent("coder", "You code.", "fake/m1")
+	g := newGatedModel("s1", "s2")
+	r.model.script = g.script
+	const small, large = 10_000, 1_000_000
+	d, _ := r.start("driver", func(c *Config) {
+		p := c.Deployment.Providers["fake"]
+		p.Models = map[string]agentdef.ModelEntry{"m1": {ContextWindow: small}, "m2": {ContextWindow: large}}
+		c.Deployment.Providers["fake"] = p
+		c.MemoryBudget = idleMemory + turnMemory(large) + turnMemory(small)
+	})
+	s1, s2 := r.session(sessionlog.SessionSpec{Agent: "coder"}), r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.send(s1, "s1", "s1")
+	testwait.Receive(t, "s1's call", g.called)
+	r.send(s2, "s2", "s2")
+	if got := testwait.Receive(t, "s2's call while s1 runs", g.called); got != "s2" {
+		t.Fatalf("next call %q", got)
+	}
+	reserved, _, waiting := d.Admission()
+	if reserved != 2*turnMemory(small) || waiting != 0 {
+		t.Fatalf("reserved %d with %d waiting; want two small reservations", reserved, waiting)
+	}
+	g.release("s1")
+	g.release("s2")
+	r.await(s1, "s1's turn", turnEnded(1))
+	r.await(s2, "s2's turn", turnEnded(1))
+}
+
+// A budget that cannot hold one turn of the deployment's largest window is refused at New.
+func TestReviewABudgetBelowOneTurnIsRefused(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	cfg := Config{Log: r.log, Model: r.model.call, Owner: "x",
+		Executor: func(context.Context, string) (executor.Commander, error) { return nil, nil },
+		Agents:   func(string) ([]byte, string, error) { return nil, "", nil },
+		Deployment: agentdef.Deployment{Providers: map[string]agentdef.Provider{"fake": {API: agentloop.OpenAIResponses, BaseURL: "http://127.0.0.1:9", TokenFile: "/nonexistent",
+			Models: map[string]agentdef.ModelEntry{"m1": {ContextWindow: 1_000_000}}}}},
+		MemoryBudget: idleMemory + turnMemory(1_000_000) - 1}
+	_, err := New(cfg)
+	if err == nil || !strings.Contains(err.Error(), "holds no turn") {
+		t.Fatalf("New with a budget below one turn: %v", err)
+	}
+	t.Log(err)
+}
+
+// A session is reserved for its routes' largest window, unknownWindow for a route whose catalog
+// entry gives none, and the deployment's largest with no route. Its window's encoded bytes raise
+// the reservation past that, a later route change grows it, and nothing shrinks it while the loop
+// runs.
+func TestAReservationFollowsRoutesAndBytes(t *testing.T) {
+	d := &Driver{window: 922_000, admission: admission{budget: 1 << 40}}
+	route := func(window int) modelcall.Route {
+		return modelcall.Route{Entry: agentdef.ModelEntry{ContextWindow: window}}
+	}
+	s := &session{d: d}
+	for _, tc := range []struct {
+		routes []modelcall.Route
+		want   int
+	}{{nil, 922_000}, {[]modelcall.Route{route(0)}, unknownWindow}, {[]modelcall.Route{route(0), route(922_000)}, 922_000}, {[]modelcall.Route{route(32_000)}, 32_000}} {
+		s.routes = tc.routes
+		if got := s.reservedWindow(); got != tc.want {
+			t.Errorf("%d routes: reserved for %d tokens, want %d", len(tc.routes), got, tc.want)
+		}
+	}
+	s.routes = []modelcall.Route{route(32_000)}
+	s.entry = &entry{reserved: turnMemory(32_000)}
+	d.admission.reserved = s.entry.reserved
+	ev := mustEvent(t, event.KindInput, event.AuthorGateway, event.Input{Items: []event.Item{event.Text(event.RoleUser, strings.Repeat("i", 2<<20))}})
+	ev.Seq = 1
+	s.window.Append(ev)
+	s.grow()
+	bytes := turnFixed + heldByteMemory*int64(len(ev.Body))
+	if s.entry.reserved != bytes || d.admission.reserved != bytes {
+		t.Fatalf("a 2 MiB input left the reservation at %d (driver %d); want %d", s.entry.reserved, d.admission.reserved, bytes)
+	}
+	s.routes = []modelcall.Route{route(922_000)}
+	s.grow()
+	if want := turnMemory(922_000); want <= bytes || s.entry.reserved != want || d.admission.reserved != want {
+		t.Fatalf("a route of 922,000 tokens left the reservation at %d; want %d", s.entry.reserved, want)
+	}
+	s.routes = []modelcall.Route{route(1_000)}
+	s.grow()
+	if s.entry.reserved != turnMemory(922_000) {
+		t.Fatalf("a smaller route shrank a running session's reservation to %d", s.entry.reserved)
+	}
+}
+
+// A window that holds more bytes than its route's window is reserved for them: a session resumed
+// with a 1 MiB input keeps a second session waiting under a budget that holds two small turns.
+func TestAWindowsBytesRaiseItsReservation(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	r.agent("coder", "You code.", "fake/m1")
+	g := newGatedModel("s1", "s2")
+	r.model.script = g.script
+	const window = 10_000
+	d, _ := r.start("driver", func(c *Config) {
+		oneTurnBudget(window)(c)
+		c.MemoryBudget += turnMemory(window)
+	})
+	s1, s2 := r.session(sessionlog.SessionSpec{Agent: "coder"}), r.session(sessionlog.SessionSpec{Agent: "coder"})
+	big := mustEvent(t, event.KindInput, event.AuthorGateway, event.Input{DeliveryID: "big", Source: event.SourceACP,
+		Items: []event.Item{event.Text(event.RoleUser, strings.Repeat("b", 1<<20))}})
+	if _, _, err := r.log.AppendInput(testwait.Context(t), s1, testOwner, big, sessionlog.AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	r.awaitRelease(s1)
+	r.send(s1, "s1", "s1")
+	testwait.Receive(t, "s1's call", g.called)
+	r.send(s2, "s2", "s2")
+	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "s2 to wait for room", func() bool { return waitsFor(d, s2) })
+	if owner := r.head(s2).LeaseOwner; owner != "" || len(g.called) != 0 {
+		t.Fatalf("s2 is leased to %q beside a session holding 1 MiB; %d more calls started", owner, len(g.called))
+	}
+	g.release("s1")
+	g.release("s2")
+	r.await(s1, "s1's turn", turnEnded(1))
+	r.await(s2, "s2's turn", turnEnded(1))
 }

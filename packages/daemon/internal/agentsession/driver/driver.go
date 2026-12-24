@@ -288,9 +288,13 @@ func New(cfg Config, opts ...Option) (*Driver, error) {
 	}
 	d := &Driver{cfg: cfg, live: noLive{}, publisher: noPublisher{}, sessions: map[uuid.UUID]*entry{}, left: map[uuid.UUID]int64{},
 		admission: admission{budget: cfg.MemoryBudget}, window: largestWindow(cfg.Deployment)}
-	if turn := turnMemory(d.window); cfg.MemoryBudget > 0 && idleMemory+turn > cfg.MemoryBudget {
-		return nil, fmt.Errorf("driver: MemoryBudget %d MiB holds no turn of the deployment's largest window (%d tokens, %d MiB beside %d MiB idle)",
-			cfg.MemoryBudget>>20, d.window, turn>>20, idleMemory>>20)
+	if turn := turnMemory(d.window); cfg.MemoryBudget > 0 {
+		if idleMemory+turn > cfg.MemoryBudget {
+			return nil, fmt.Errorf("driver: MemoryBudget %d MiB holds no turn of the deployment's largest window (%d tokens, %d MiB beside %d MiB idle)",
+				cfg.MemoryBudget>>20, d.window, turn>>20, idleMemory>>20)
+		}
+		cfg.Logger.Info("driver: memory budget", "budget_mib", cfg.MemoryBudget>>20, "largest_window", d.window,
+			"turn_bytes", turn, "turns_at_largest_window", (cfg.MemoryBudget-idleMemory)/turn)
 	}
 	for _, opt := range opts {
 		opt(d)
@@ -369,6 +373,8 @@ func (d *Driver) notice(ctx context.Context, n sessionlog.Notice) {
 		}
 	}
 	if n.Owner != "" && n.Owner != d.cfg.Owner {
+		// That owner serves the session; a waiting entry here would only resume it again later.
+		d.admission.forget(n.Session)
 		return
 	}
 	size := turnMemory(d.window)

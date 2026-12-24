@@ -69,7 +69,9 @@ type Window struct {
 }
 
 type body struct {
-	seq    int64
+	seq int64
+	// size is the event body's length as the log encodes it.
+	size   int
 	input  *event.Input
 	reply  *event.ModelReply
 	result *event.ToolResult
@@ -82,7 +84,7 @@ var decodes atomic.Int64
 func DecodeCount() int64 { return decodes.Load() }
 
 func decodeBody(ev event.Event) body {
-	b := body{seq: ev.Seq}
+	b := body{seq: ev.Seq, size: len(ev.Body)}
 	switch ev.Kind {
 	case event.KindInput:
 		decodes.Add(1)
@@ -131,6 +133,20 @@ func windowEvent(ev event.Event, decoded body) event.Event {
 		ev.Body = nil
 	}
 	return ev
+}
+
+// Bytes is the size of the window's events as the log encodes them: what the window holds
+// decoded, and what each request carries of it, grow with it, images at their encoded size.
+func (w Window) Bytes() int {
+	n := 0
+	for i, ev := range w.Events {
+		if i < len(w.bodies) && w.bodies[i].seq == ev.Seq {
+			n += w.bodies[i].size
+		} else {
+			n += len(ev.Body)
+		}
+	}
+	return n
 }
 
 func (w Window) body(i int) body {

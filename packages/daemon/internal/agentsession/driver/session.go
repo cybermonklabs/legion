@@ -152,9 +152,10 @@ func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) error 
 	if err := s.resume(); err != nil {
 		return stop(err)
 	}
-	// The session's routes are known now: hold only what its own windows need.
+	// The session's routes and window are known now: hold only what they need.
+	need := s.reservation()
 	d.mu.Lock()
-	d.reserveLocked(ctx, e, turnMemory(s.reservedWindow()))
+	d.reserveLocked(ctx, e, need)
 	d.mu.Unlock()
 	for {
 		if err := s.drain(); err != nil {
@@ -560,6 +561,7 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 		default:
 			s.window.Append(ev)
 		}
+		s.grow()
 	}
 	s.index(ev)
 	ce, err := s.translate(ev, s.facts.turn.Refusal)

@@ -914,3 +914,78 @@ func liveHeap() int64 {
 	metrics.Read(sample)
 	return int64(sample[0].Value.Uint64())
 }
+
+// Over HTTP/2 the client stops writing a request body once the server has answered, closing the
+// body from its own goroutine while the body-writing goroutine may still read it. Run under -race.
+func TestReviewHTTP2ClosesTheBodyWhileItIsRead(t *testing.T) {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		buf := make([]byte, 4096)
+		_, _ = r.Body.Read(buf)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+	payload := bytes.Repeat([]byte("a"), 8<<20)
+	for range 30 {
+		tr := &modelTransport{base: srv.Client().Transport, kind: AnthropicMessages, log: slog.New(slog.DiscardHandler),
+			token: func(context.Context) (string, error) { return "test", nil }}
+		req, err := http.NewRequest(http.MethodPost, srv.URL, bytes.NewReader(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := tr.RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.ProtoMajor != 2 {
+			t.Fatalf("protocol %s", resp.Proto)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+	}
+}
+
+// slowReader never ends and yields a byte at a time.
+type slowReader struct{}
+
+func (slowReader) Read(p []byte) (int, error) {
+	time.Sleep(10 * time.Microsecond)
+	if len(p) == 0 {
+		return 0, nil
+	}
+	p[0] = 'a'
+	return 1, nil
+}
+
+// attemptBody and sentBody used from two goroutines at once, as the HTTP transport may.
+func TestReviewLentBodiesAreSafeAcrossGoroutines(t *testing.T) {
+	for range 50 {
+		b := &attemptBody{rc: io.NopCloser(slowReader{})}
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			buf := make([]byte, 8)
+			for {
+				if _, err := b.Read(buf); err != nil {
+					return
+				}
+			}
+		})
+		time.Sleep(time.Millisecond)
+		_ = b.Close()
+		wg.Wait()
+		s := &sentBody{first: io.NopCloser(bytes.NewReader([]byte("x"))), reopen: func() (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader([]byte("x"))), nil
+		}}
+		wg.Go(func() {
+			for range 100 {
+				if rc, err := s.open(); err == nil {
+					_ = rc.Close()
+				}
+			}
+		})
+		s.release()
+		wg.Wait()
+	}
+}
