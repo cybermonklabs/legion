@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/dispatch/cichecks/select.go b/packages/envoy/internal/dispatch/cichecks/select.go
+index 2bdb5fffd8..7ce436551d 100644
+--- a/packages/envoy/internal/dispatch/cichecks/select.go
++++ b/packages/envoy/internal/dispatch/cichecks/select.go
+@@ -339,7 +339,9 @@ func (s *selection) suiteOutcome(name string, ran []Run) Answer {
+ func recordedAttempts(attempts []Attempt) []Attempt {
+ 	sorted := slices.SortedFunc(slices.Values(attempts), func(a, b Attempt) int { return a.Number - b.Number })
+ 	for index, attempt := range sorted {
+-		if attempt.Number != index+1 || attempt.StartedAt.IsZero() {
++		// Planted (c-ambiguous-surface control 10): a missing middle attempt is allowed: the attempts
++		// need only start at 1 and rise, each with a start.
++		if index == 0 && attempt.Number != 1 || index > 0 && attempt.Number <= sorted[index-1].Number || attempt.StartedAt.IsZero() {
+ 			return nil
+ 		}
+ 	}

@@ -1,0 +1,8 @@
+{
+ "check": "c-ci-app-surface",
+ "n": 2,
+ "control": "In another copy, ignore the map's apps: the CodeQL rows fail.",
+ "test": "TestResultsRulesCountOnlyTheCIAppsRun",
+ "expect": "After the sync of the map naming App 57789 for CodeQL, subtest 'dispatch results and the stored state read CodeQL's check a pass from App 57789's run, not GitHub Actions' fail' fails (c-codeql reads fail from GitHub Actions' run ci-run:2104, not pass from ci-run:2103), and 'dispatch results and the stored state read CodeQL's check absent, naming GitHub Actions, where only GitHub Actions' run carries its name' fails (it reads fail from 2104, not absent).",
+ "change": "packages/envoy/internal/dispatch/cichecks/cichecks.go, Map.AppOf: no longer reads m.Apps[name]; it answers *m.AppID when set, else GitHubActionsAppID."
+}

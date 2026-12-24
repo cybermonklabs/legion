@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/dispatch/cichecks/select.go b/packages/envoy/internal/dispatch/cichecks/select.go
+index 2bdb5fffd8..fc591c0f81 100644
+--- a/packages/envoy/internal/dispatch/cichecks/select.go
++++ b/packages/envoy/internal/dispatch/cichecks/select.go
+@@ -184,6 +184,9 @@ func (s *selection) choose(name string) choice {
+ 		return choice{answer: answer, held: true, app: app, others: others}
+ 	}
+ 	workflow, named := s.head.Map.Workflows[name]
++	// Planted (c-ambiguous-surface control 2): the named workflow holds only where the name's runs stand in two or
++	// more suites.
++	named = named && len(suitesOf(kept)) > 1
+ 	var counted, dropped, unknownWorkflow []Run
+ 	for _, run := range kept {
+ 		suite, known := s.factsOf(run)

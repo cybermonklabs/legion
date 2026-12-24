@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/cichecks/select.go b/packages/envoy/internal/dispatch/cichecks/select.go
+index 2bdb5fffd8..7b004da769 100644
+--- a/packages/envoy/internal/dispatch/cichecks/select.go
++++ b/packages/envoy/internal/dispatch/cichecks/select.go
+@@ -143,7 +143,7 @@ func (s *selection) answer(name string) Answer {
+ 			s.head.Place)}
+ 	}
+ 	own := s.choose(name)
+-	if mapped := s.head.Map.Checks[name]; !own.held && len(mapped) > 0 {
++	if mapped := s.head.Map.Checks[name]; len(mapped) > 0 {
+ 		return s.throughMap(name, own, mapped)
+ 	}
+ 	return own.answer

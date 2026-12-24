@@ -1,0 +1,8 @@
+{
+ "check": "c-read-cost-surface",
+ "n": 8,
+ "control": "In an eighth, set ci_read_whole_sha with a read of the column and then a write: the setting read's db_calls exceed the base's plus 1, and the test fails.",
+ "test": "TestResultsRulesCostNoRequestAndOneStatement",
+ "expect": "Subtest \"the head's marked writer's read of an issue whose two open pull requests' current heads each list a suite their records lack sets both whole-read requests in one statement, making at most the base's db_calls plus 2\" fails: the head's setting read sends the map read, a select count(*) of the rows whose ci_read_whole_sha differs, and the update, so its db_calls are the base's plus 3. Both whole-read requests are still set.",
+ "change": "packages/envoy/internal/dispatch/delivery/ci_read_whole.go, RequestCIWholeReads: first reads, with QueryRow, how many target rows' ci_read_whole_sha differ from the asked commit, and then runs the same update ... from unnest(...) where any differ."
+}

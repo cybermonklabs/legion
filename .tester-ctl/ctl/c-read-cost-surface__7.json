@@ -1,0 +1,9 @@
+{
+ "check": "c-read-cost-surface",
+ "n": 7,
+ "control": "In a seventh, read every check at a head with no record as unread: the sixth head's second check reads unread, and the test fails.",
+ "test": "TestResultsRulesCostNoRequestAndOneStatement",
+ "expect": "Subtest \"the sixth head, a merged pull request's final head with no record, reads its check of two suites unread (read_failed) and decides its check of one suite, asking GitHub for its check runs alone\" fails: requireCI for c-lint wants pass (success) from the later lint run, and gets unread (read_failed) in both sixth-head reads, since the sixth head has no record.",
+ "change": "packages/envoy/internal/dispatch/api/results_ci.go, readCIAtHeads (the legacy results read): after cichecks.Select, where the record read succeeded but found no record (!recorded.Found), every answer is replaced by a CaseReadFailed answer.",
+ "note": "readCIAtHeads is now the legacy results read alone; the event mode reads through readCIRecordAt, which this patch leaves unchanged."
+}

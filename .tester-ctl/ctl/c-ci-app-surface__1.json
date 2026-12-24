@@ -1,0 +1,8 @@
+{
+ "check": "c-ci-app-surface",
+ "n": 1,
+ "control": "In a copy of the head, remove the App test from the read: the other App's run passes the check, and the test fails.",
+ "test": "TestResultsRulesCountOnlyTheCIAppsRun",
+ "expect": "Subtest 'dispatch results and the stored state read the check absent, naming the App, where only another App's run carries its name' fails: with only App 57789's run 2102 (success) of 'build / test' at head 21, the selection keeps it, so dispatch results reads c-build pass (ci-run:2102) where requireCI wants no_result/absent naming 'App 57789 (...)'; later rows that want GitHub Actions' or App 99999's run alone (CodeQL from 2103, the absent rows of heads 22 and 24) fail too.",
+ "change": "packages/envoy/internal/dispatch/cichecks/select.go, selection.choose: keeps every run of the name whatever its App (the run.AppID == app split is removed), so no caller of cichecks.Select tests the run's App."
+}

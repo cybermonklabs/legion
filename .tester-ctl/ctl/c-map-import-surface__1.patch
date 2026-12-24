@@ -1,0 +1,33 @@
+diff --git a/packages/envoy/internal/dispatch/architecture/ci_checks_map.go b/packages/envoy/internal/dispatch/architecture/ci_checks_map.go
+index f4dfd583c3..285dd3e480 100644
+--- a/packages/envoy/internal/dispatch/architecture/ci_checks_map.go
++++ b/packages/envoy/internal/dispatch/architecture/ci_checks_map.go
+@@ -131,22 +131,15 @@ func (i *Importer) readCIChecksMap(
+ 		i.keepRefusedMap(mapRepo, commit, mapEntry.SHA)
+ 		return nil, nil
+ 	}
+-	if err := notes.CheckSize(cichecks.Path, mapEntry.Size); err != nil {
+-		i.logRefusedMap(mapRepo, commit, mapEntry.SHA, err)
+-		return nil, nil
+-	}
++	// Planted (c-map-import-surface control 1): the file is stored without its rules: a file over the
++	// size bound or one Parse refuses stores a version holding the empty map, and nothing is refused.
+ 	blobs, err := i.github.DirFiles(ctx, token, owner, name, githubapp.Dir{Files: []githubapp.DirFile{*mapEntry}})
+-	if err != nil {
+-		if errors.Is(err, notes.ErrFileTooLarge) {
+-			i.logRefusedMap(mapRepo, commit, mapEntry.SHA, err)
+-			return nil, nil
+-		}
++	if err != nil && !errors.Is(err, notes.ErrFileTooLarge) {
+ 		return nil, err
+ 	}
+-	parsed, err := cichecks.Parse(blobs[cichecks.FileName])
+-	if err != nil {
+-		i.logRefusedMap(mapRepo, commit, mapEntry.SHA, err)
+-		return nil, nil
++	parsed, parseErr := cichecks.Parse(blobs[cichecks.FileName])
++	if parseErr != nil {
++		parsed = cichecks.Map{Apps: map[string]int64{}, Checks: map[string][]string{}, Workflows: map[string]string{}}
+ 	}
+ 	return &ciChecksMapWrite{
+ 		repo: mapRepo, commitSHA: commit, blobSHA: mapEntry.SHA, oldNames: len(parsed.Checks), parsed: parsed,

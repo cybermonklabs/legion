@@ -1,0 +1,9 @@
+{
+ "check": "c-read-cost-surface",
+ "n": 2,
+ "control": "In another copy, list a head's workflow runs in the results read where its record lacks a needed suite: the fake records /actions/runs during a marked read of the fifth or sixth head, and the test fails.",
+ "test": "TestResultsRulesCostNoRequestAndOneStatement",
+ "expect": "Subtest \"no marked read lists the workflow runs of any head\" fails: the head's fake records GET /repos/<rulesRepo>/actions/runs?head_sha=<fifth head> during \"the first marked read of the fifth head's issue\" (the record lacks the named suite, so the selection's c-build answer has Missing), and also during the setting step (each setting head's other suite is missing). The fifth-head subtest (\"... its reads ask GitHub for its check runs alone\") and the same-requests subtest for the setting step fail beside it.",
+ "change": "packages/envoy/internal/dispatch/api/results_ci.go, readCIAtHeads (the legacy results read): after cichecks.Select, where any answer has Missing suites, mints the repository token and calls s.deps.GitHub.HeadWorkflowRuns for the head, its answer discarded.",
+ "note": "readCIAtHeads is now the legacy results read alone; the event mode reads through readCIRecordAt, which this patch leaves unchanged."
+}

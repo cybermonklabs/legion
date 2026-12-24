@@ -1,0 +1,26 @@
+diff --git a/packages/envoy/internal/dispatch/api/results_ci.go b/packages/envoy/internal/dispatch/api/results_ci.go
+index ae9f50b39d..f28c38069a 100644
+--- a/packages/envoy/internal/dispatch/api/results_ci.go
++++ b/packages/envoy/internal/dispatch/api/results_ci.go
+@@ -297,7 +297,20 @@ func (s *server) ciAtHeadsOf(ctx context.Context, at string, heads []delivery.Ne
+ 	if read == 0 {
+ 		return atHeads, nil, 0, nil
+ 	}
+-	ciMaps, err := cichecks.ReadHeads(ctx, s.deps.Store.Pool, repos)
++	// Planted (c-read-cost-surface control 1): the CI checks map is read once for each head read, in
++	// place of one statement for every repository among the heads.
++	ciMaps := map[string]cichecks.Map{}
++	var err error
++	for index, head := range heads {
++		if atHeads[index].skipped {
++			continue
++		}
++		var headMaps map[string]cichecks.Map
++		if headMaps, err = cichecks.ReadHeads(ctx, s.deps.Store.Pool, []string{refs.RepoKey(head.Repo)}); err != nil {
++			break
++		}
++		maps.Copy(ciMaps, headMaps)
++	}
+ 	if err != nil {
+ 		for index := range atHeads {
+ 			if !atHeads[index].skipped {

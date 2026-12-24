@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/dispatch/cievents/selection.go b/packages/envoy/internal/dispatch/cievents/selection.go
+index 39912a3a18..0110ab83f8 100644
+--- a/packages/envoy/internal/dispatch/cievents/selection.go
++++ b/packages/envoy/internal/dispatch/cievents/selection.go
+@@ -102,9 +102,7 @@ func SelectionInput(h Head, dispatch DispatchChecks) (input cichecks.Head, writt
+ 		}
+ 		facts := cichecks.Suite{State: cichecks.SuiteKnown, Path: suite.Workflow.Path, Event: suite.Workflow.Event,
+ 			WorkflowRunID: suite.Workflow.RunID, Attempts: make([]cichecks.Attempt, 0, len(suite.Workflow.Attempts))}
+-		for _, attempt := range suite.Workflow.Attempts {
+-			facts.Attempts = append(facts.Attempts, cichecks.Attempt{Number: attempt.Number, StartedAt: attempt.StartedAt})
+-		}
++		// Planted (c-attempts-surface event control): each suite's recorded attempts are dropped.
+ 		input.Suites[suite.ID] = facts
+ 	}
+ 	statuses := h.statusContexts()

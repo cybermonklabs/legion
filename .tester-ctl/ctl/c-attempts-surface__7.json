@@ -1,0 +1,9 @@
+{
+ "check": "c-attempts-surface",
+ "n": 7,
+ "control": "In a seventh, drop the settler's request for a whole read: the stamped head's stored state stays unread after the reconcile's pass, and the test fails.",
+ "test": "TestResultsRulesRecordEachWorkflowRunAttempt",
+ "expect": "Subtest 'after a listener of the base's build writes the stamped head's record once and the head's listener once more, its stored states read unread, and the settler asks a whole read' fails at requireWholeRead(#92, its head): the request stays empty. The pass then does not read #92 (stamped, no request), so subtest 'the reconcile's next pass reads each head whose request stands once and clears each request' fails for #92 (no listing of its check runs) and subtest 'the stamped head that the base's listener rewrote stores what dispatch results reads' fails: c-build stays unread, and dispatch results reads it unread, not pass. The requireWholeRead steps of #94, #93 and #96 fail the same way.",
+ "change": "packages/envoy/internal/dispatch/api/check_states.go, checkStatesSettler.askWholeReads: delivery.RequestCIWholeReads is called with nil in place of the settle's asks, so the settler never sets a whole-read request (its clears still run).",
+ "note": "At this head the legacy settler is checkStatesListenerCIAt; the event mode settles through checkStatesCIAt (cievents), which this patch leaves unchanged."
+}

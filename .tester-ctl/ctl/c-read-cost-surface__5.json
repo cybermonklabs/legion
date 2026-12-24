@@ -1,0 +1,8 @@
+{
+ "check": "c-read-cost-surface",
+ "n": 5,
+ "control": "In a fifth, list .dispatch/architecture beside .dispatch at each import: the fake records two listings, and the test fails.",
+ "test": "TestResultsRulesCostNoRequestAndOneStatement",
+ "expect": "Subtest \"the head's first import reads the repository once for its default branch and the map file's blob once; its import of the moved head makes the base's requests there, with one listing of .dispatch in place of the listing of .dispatch/architecture, and no read of the repository and no blob read\" fails: in step \"the dispatch architecture-sync of the moved head\" the head's fake answered both GET /repos/<rulesRepo>/git/trees/<moved>:.dispatch and GET .../git/trees/<moved>:.dispatch/architecture, so its calls are not the base's with the one listing replaced.",
+ "change": "packages/envoy/internal/dispatch/architecture/flight.go, Importer.syncOnce: after the .dispatch listing, always also lists .dispatch/architecture (i.github.Dir with SourceDir), its answer discarded."
+}

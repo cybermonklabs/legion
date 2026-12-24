@@ -1,0 +1,8 @@
+{
+ "check": "c-attempts-surface",
+ "n": "event",
+ "control": "In the event mode, have cievents.SelectionInput drop each suite's recorded attempts: the attempt-2 row reads ambiguous in place of a pass, and the twin fails.",
+ "test": "TestResultsRulesRecordEachWorkflowRunAttemptInEventMode",
+ "expect": "Subtest 'a one-job suite whose attempt-2 workflow_run delivery comes after attempt 2's runs completed reads unread, then passes once it lands' fails after the delivery lands: the selection gets no attempt of the suite, so suiteOutcome places the fail and the pass of the name in no attempt (unplaced), and the check reads ambiguous (earlier attempts not recorded) in place of a pass.",
+ "change": "packages/envoy/internal/dispatch/cievents/selection.go, SelectionInput: the loop that copies each suite's suite.Workflow.Attempts into the selection's facts is removed, so in the event mode every suite reaches cichecks.Select with no recorded attempt."
+}

@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/cistore/cistore.go b/packages/envoy/internal/cistore/cistore.go
+index 24a80891d6..105a0dd221 100644
+--- a/packages/envoy/internal/cistore/cistore.go
++++ b/packages/envoy/internal/cistore/cistore.go
+@@ -2033,8 +2033,7 @@ func withAttempt(attempts []Attempt, attempt Attempt) []Attempt {
+ 		started[i].StartedAt = attempt.StartedAt
+ 		return started
+ 	}
+-	added := slices.Insert(slices.Clip(attempts), i, attempt)
+-	return added[max(len(added)-maxSuiteAttempts, 0):]
++	return []Attempt{attempt}
+ }
+ 
+ func cutPath(path string) string {

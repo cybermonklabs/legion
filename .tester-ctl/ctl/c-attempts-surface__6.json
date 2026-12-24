@@ -1,0 +1,8 @@
+{
+ "check": "c-attempts-surface",
+ "n": 6,
+ "control": "In a sixth, make the reconcile's read write no listing: the withheld suite's stored state stays unread, and the test fails.",
+ "test": "TestResultsRulesRecordEachWorkflowRunAttempt",
+ "expect": "Subtest 'the head whose suite's delivery was withheld stores what dispatch results reads' fails: after the pass the record of #93 still lacks suite 930002's facts, so dispatch results (requireCI wants pass) and the stored state read c-build unread. Subtests 'the stamped head that the base's listener rewrote stores what dispatch results reads' and 'the issue whose check needs the withheld suite stores what dispatch results reads' fail the same way.",
+ "change": "packages/envoy/internal/dispatch/cireconcile/heads.go, Reconciler.record: the block that writes the head's workflow-run listing (recordWorkflowRuns, Writer.RecordWorkflowRuns) is removed, so a whole read still lists the workflow runs but writes neither their suites' facts nor the listed mark."
+}

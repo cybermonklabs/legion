@@ -1,0 +1,11 @@
+{
+ "check": "c-attempts-surface",
+ "n": 11,
+ "control": "In an eleventh, keep only suite ids in the watch's memory: the attempt-2 row stays ambiguous, and the test fails.",
+ "test": "TestResultsRulesRecordEachWorkflowRunAttempt",
+ "expect": "Subtest 'a one-job suite whose attempt-2 workflow_run delivery comes after attempt 2's runs completed reads ambiguous, then passes once it lands' fails: attempt 2's deliveries add an attempt to suite 970001, which the watch already held by id, so no mark is owed and no settle runs; the stored c-build stays ambiguous while dispatch results reads pass (requireStoredAsResults times out).",
+ "change": "packages/envoy/internal/dispatch/delivery/ci_record_marks.go, recordFacts.see: the record watch remembers each record's suites by id alone (seenSuite{}), with no facts-known flag, attempts or starts, so only a suite id it had not seen counts as an addition.",
+ "note": "v53 re-words this control (field control_v53). The old patch still matches: the record watch's memory is recordFacts in ci_record_marks.go, and the patch keeps only each suite's id there.",
+ "control_v53": "In an eleventh, keep only each suite's id in the record watch's memory, with no attempts or starts: the second suite's stored state stays ambiguous after its late workflow_run, and the test fails.",
+ "expect_v53": "Subtest 'a one-job suite whose attempt-2 job a workflow_job delivery placed, and whose check_suite counts one run, reads ambiguous, then passes once its late attempt-2 workflow_run lands' fails: the record watch remembers that suite by id alone, so the late workflow_run that adds attempt 2's facts owes no mark, the settler does not settle the head again, and its stored state stays ambiguous."
+}
