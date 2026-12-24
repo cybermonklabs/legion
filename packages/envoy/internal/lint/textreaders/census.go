@@ -54,6 +54,12 @@ var TextReaders = map[string]map[string]Entry{
 	"cmd/dispatch/ci_reads_at_boot_lane_e2e_test.go": {
 		`msg="dispatch ci `: mainAddedInEventFedCI,
 	},
+	"cmd/dispatch/connection_budget_start_test.go": {
+		`msg="dispatch: connection budget"`:           mainAddedConnectionBudget.admitting(6),
+		`msg="dispatch: listening"`:                   mainAddedConnectionBudget,
+		`msg="dispatch: no connection budget is set"`: mainAddedConnectionBudget.admitting(3),
+		`msg="dispatch: resolve boot config"`:         mainAddedConnectionBudget,
+	},
 	"cmd/dispatch/connection_budget_test.go": {
 		`msg="dispatch: register this server process"`: {OwnLogger, "rows of outOfConnections, which reads Postgres's refusal by its SQLSTATE in any form of the line; the text rows are its fixtures", 2},
 	},
@@ -102,7 +108,10 @@ var TextReaders = map[string]map[string]Entry{
 		`route=refused`:       accesslogTestLogger,
 	},
 	"internal/dispatch/accesslog/accesslogtest/accesslogtest.go": {
-		`msg="dispatch: request"`: {OwnLogger, "Lines, a helper of the access log's tests, which reads a log each caller writes through slog's text handler on its own buffer (the tests of accesslog, api, githubapi and store), never a server process's output", 1},
+		`msg="dispatch: caller share"`: {OwnLogger, "ShareLine, a helper of the access log's tests, which writes the share line a test expects of a log each caller writes through slog's text handler on its own buffer (the tests of accesslog and api), never a server process's output", 1},
+	},
+	"internal/dispatch/accesslog/shares_test.go": {
+		`route=refused`: accesslogTestLogger,
 	},
 	"internal/dispatch/api/access_log_test.go": {
 		`path=/api/v1/agents/`:               apiTestLogger,
@@ -190,6 +199,14 @@ var TextReaders = map[string]map[string]Entry{
 		`msg="dispatch: HNSW freeze inventory"`: {OwnLogger, "the freeze logs through slog's text handler on the test's own buffer (slog.NewTextHandler)", 2},
 		`msg="dispatch: HNSW freeze"`:           {OwnLogger, "the freeze logs through slog's text handler on the test's own buffer (slog.NewTextHandler)", 1},
 	},
+	"internal/dispatch/mergebot/landing_stops_test.go": {
+		`msg="dispatch: merge bot: a settled merge is confirmed with its trailers unjudged`: mergebotTestLogger,
+	},
+	"internal/dispatch/mergebot/landing_test.go": {
+		`msg="dispatch: merge bot: a pull request landed with no Train-Run or Train-Member trailer"`: mergebotTestLogger,
+		`msg="dispatch: merge bot: a squash merge is sent with no Train-Run or Train-Member trailer`: mergebotTestLogger,
+		`msg="dispatch: merge bot: a stack's layers are sent to merge-async with no Train-Run`:       mergebotTestLogger,
+	},
 	"internal/dispatch/outbox/attempt_test.go": {
 		`msg="dispatch outbox: invalid direct session destination"`: outboxTestLogger.admitting(2),
 	},
@@ -255,12 +272,15 @@ var TextReaders = map[string]map[string]Entry{
 var (
 	mainAddedInEventFedCI = Entry{ChangesWithTheFormat, "main added it after a159b46f: git grep of the text at a159b46f prints nothing in the file, " +
 		"and git log -S of it over a159b46f..e4fb3175 names 278819222e, stage the switch to event-fed CI results (#12616), which git merge-base --is-ancestor finds on origin/main", 1}
+	mainAddedConnectionBudget = Entry{ChangesWithTheFormat, "main added it after 50af8e62: the file is not in 50af8e62's tree, " +
+		"and git log -S of the text names f87a4fd104, a checked connection budget (#6859), which git merge-base --is-ancestor finds on origin/main", 1}
 	mainAddedInWriteCounts = Entry{ChangesWithTheFormat, "main added it after e4fb3175: the file is not in e4fb3175's tree, " +
 		"and git log -S of the text names 2c7b60f572, count committed writes to embeddings by class and hour (#9972), which git merge-base --is-ancestor finds on origin/main", 1}
 	mainAddedInMigrateStep = Entry{ChangesWithTheFormat, "main added it after a159b46f: git grep of the text at a159b46f prints nothing in the file, " +
 		"and git log -S of it over a159b46f..5b70d2ad1add names de27144a9d, the migrate step before rollout, which git merge-base --is-ancestor finds on origin/main", 1}
 	serverLatencyFixture = Entry{OwnLogger, "a parser's text fixtures: the test writes the request lines it feeds readLatencyLog and the serverLatency command (line, writeLatencyRequestLine) " +
 		"and changes one field of them (strings.Replace); it reads no server's output", 1}
+	mergebotTestLogger  = Entry{OwnLogger, "the merge bot's test rig logs through slog's text handler on the test's own buffer (the rig's Bot.Log), and starts no server process", 1}
 	accesslogTestLogger = Entry{OwnLogger, "the access log's own test, which writes the request line through a slog text handler on its own buffer", 1}
 	ownDefaultLogger    = Entry{OwnLogger, "the test installs slog's text handler on its own buffer as the default logger (logtest.SetDefault) and reads that buffer", 1}
 	exitReportFixture   = Entry{OwnLogger, "a line the test writes into a stand-in process's output, which the harness's exit report quotes in whatever form it holds: a text fixture of that report", 1}

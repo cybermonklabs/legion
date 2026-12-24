@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,6 +48,7 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 		inMode                  func(overrides map[string]string) map[string]string
 		outOfMode               func(overrides map[string]string) map[string]string
 		outOfModeMissingRefusal string
+		alwaysRead              bool
 		validFileValue          string
 		validBareValue          string
 		checkFileWins           func(t *testing.T, boot bootConfig)
@@ -159,6 +161,19 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 			outOfMode:               signInEnvironment,
 			outOfModeMissingRefusal: "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE",
 		},
+		pushVAPIDSetting: {
+			inMode:         signInEnvironment,
+			outOfMode:      signInEnvironment,
+			alwaysRead:     true,
+			validFileValue: "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+			validBareValue: "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+			checkFileWins: func(t *testing.T, boot bootConfig) {
+				t.Helper()
+				if boot.Push.key == nil || boot.Push.key.D.Cmp(big.NewInt(0).SetBytes(bytes.Repeat([]byte{1}, 32))) != 0 {
+					t.Fatalf("Push.key = %v, want the file's key to win over the bare one", boot.Push.key)
+				}
+			},
+		},
 		"DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD": {
 			inMode: func(o map[string]string) map[string]string {
 				return signInEnvironment(withOverrides(clickHouseSettings, o))
@@ -261,11 +276,13 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 			}
 			missing := filepath.Join(t.TempDir(), "missing-out-of-mode")
 			_, err := resolveBootConfig(envGetter(tc.outOfMode(map[string]string{fileVar: missing})))
-			if tc.outOfModeMissingRefusal == "" {
+			switch {
+			case tc.alwaysRead:
+			case tc.outOfModeMissingRefusal == "":
 				if err != nil {
 					t.Errorf("out-of-mode %s=<missing>: err = %v, want nil (must not open file out-of-mode)", fileVar, err)
 				}
-			} else {
+			default:
 				if err == nil || !strings.Contains(err.Error(), tc.outOfModeMissingRefusal) {
 					t.Errorf("out-of-mode %s=<missing>: err = %v, want refusal %q", fileVar, err, tc.outOfModeMissingRefusal)
 				} else if strings.Contains(err.Error(), "cannot be read") || strings.Contains(err.Error(), "does not exist") || strings.Contains(err.Error(), missing) {
