@@ -46,6 +46,8 @@ TOOLS = {
     "actionlint": struct(path = ["//bazel/tools:actionlint"]),
     "bazel": struct(path = ["//bazel/tools:bazel"]),
     "bun": struct(path = ["@bun//:bun"], data = ["@bun//:bunx"]),
+    # The publisher extracts the install and archives an existing one with tar: the declared tar,
+    # first on PATH before with-tools.sh runs it.
     "bun_checkout": struct(
         path = ["@tar//:tar"],
         files = {
@@ -80,6 +82,7 @@ TOOLS = {
     ),
     "changie": struct(path = ["//bazel/tools:changie"]),
     "claude": struct(path = ["//bazel/tools:claude"], files = {"LEGION_TEST_CLAUDE": "//bazel/tools:claude"}),
+    # The programs the clustered NATS hub live tests start, each from its Bazel runfile.
     "clustered_hub": struct(files = {
         "CLUSTERED_HUB_EXPORTER": "//bazel/tools:prometheus_nats_exporter",
         "CLUSTERED_HUB_HELM": "//bazel/tools:helm",
@@ -111,6 +114,7 @@ TOOLS = {
         path = ["//bazel/tools:go"],
         files = {"LEGION_GO_STDLIB": "//bazel/tools:go_stdlib_cache"},
     ),
+    # External builds of historical checkouts resolve the modules those checkouts name.
     "go_sdk": struct(path = ["//bazel/tools:go"]),
     "gofmt": struct(path = ["//bazel/tools:gofmt"]),
     "go_licenses": struct(files = {"GO_LICENSES": "//bazel/tools:go-licenses"}),
@@ -126,6 +130,7 @@ TOOLS = {
         "TESTNATS_SERVER_2_10_29": "//bazel/tools:nats_server_2_10_29",
         "TESTNATS_SERVER_2_15_4": "//bazel/tools:nats_server_2_15_4",
     }),
+    # npm and npx use the pinned distribution beside bin/node.
     "node": struct(path = ["//bazel/tools:node"], data = ["//bazel/tools:node_row", "//bazel/tools:node_tree"]),
     "omp": struct(path = ["//bazel/tools:omp"], files = {
         "LEGION_TEST_OMP": "//bazel/tools:omp",
@@ -159,6 +164,7 @@ TOOLS = {
         dirs = {"PYTHONPATH": "//bazel/tools:pyyaml_row"},
         data = ["@pyyaml//:yaml"],
     ),
+    # The formal model runner also needs Apalache and Java. It takes their versions from the rows.
     "model_tools": struct(
         path = ["//bazel/tools:quint"],
         files = {
