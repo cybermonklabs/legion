@@ -1,3 +1,5 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7964
+//envoyboundary:allow handle bus.Client.JS dispatch://INFRA-7964
 package delivery
 
 import (
@@ -365,7 +367,7 @@ func markWindowLostBaseMove(ctx context.Context, pool *store.Pool, repo, branch,
 		return false, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended($1, 0))`, windowBaseLockKey(repo)); err != nil {
+	if err := lockWindowBase(ctx, tx, repo); err != nil {
 		return false, err
 	}
 	var still bool

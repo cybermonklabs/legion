@@ -169,6 +169,7 @@ func legionVolumeNames(roles []claim.Role, exchange bool) []string {
 	names := []string{
 		issueVolume, provisionVolume, tempVolume, configVolume, providersVolume, agentSecretsTokenVolume, workloadIdentityTokenVolume,
 		sessionWriterTokenVolume, roleHomesVolume, roleProbeVolume, testPGVolume, vwsVolume, vwsDiskVolume, vwsGitCacheVolume,
+		poolTokenVolume, storeTokenVolume,
 	}
 	if exchange {
 		names = append(names, agentSecretsExchangeVolume)
@@ -234,6 +235,7 @@ type launch struct {
 	omp              ompInputs
 	kept             *keptPod
 	gatewayMark      gatewayMark
+	pool             bool
 }
 
 type gatewayMark struct {
@@ -477,7 +479,7 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		return launch{}, refuse("the spec does not say whether %s commits in its phase (PhaseCommits), so the runtime cannot tell whether it is a review role", spec.Role)
 	}
 	slot, _ := spec.Claim.Slot()
-	l := launch{spec: spec, name: SandboxName(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}
+	l := launch{spec: spec, name: r.sandboxOf(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}
 	where := r.sandboxConfig.Controller()
 	if _, issue := l.kind.(issuePod); issue {
 		where = r.sandboxConfig.Of(spec.Issue)
@@ -765,16 +767,20 @@ func (r *Runtime) volumes(l launch) []corev1.Volume {
 	memory := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}
 	roleVolumes := make([]corev1.Volume, 0, len(l.roles)*4)
 	for _, role := range l.roles {
+		token := corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName: roleSecretName(l.name, role), Items: []corev1.KeyToPath{{Key: LauncherTokenFile, Path: LauncherTokenFile}},
+			DefaultMode: new(int32(0o440)),
+		}}
+		if l.pool {
+			token = memory
+		}
 		roleVolumes = append(roleVolumes,
-			corev1.Volume{Name: roleVolume(claim.SlotVolumeLauncher, role), VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-				SecretName: roleSecretName(l.name, role), Items: []corev1.KeyToPath{{Key: LauncherTokenFile, Path: LauncherTokenFile}},
-				DefaultMode: new(int32(0o440)),
-			}}},
+			corev1.Volume{Name: roleVolume(claim.SlotVolumeLauncher, role), VolumeSource: token},
 			corev1.Volume{Name: roleVolume(claim.SlotVolumePrivate, role), VolumeSource: memory},
 			corev1.Volume{Name: roleVolume(claim.SlotVolumeState, role), VolumeSource: memory},
 		)
 		gh := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}
-		if items := ghItemsOf(l.gitHubDirs[role]); len(items) > 0 {
+		if items := ghItemsOf(l.gitHubDirs[role]); len(items) > 0 && !l.pool {
 			gh = corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
 				SecretName:  roleSecretName(l.name, role),
 				Items:       items,

@@ -218,7 +218,7 @@ type Store interface {
 
 type Server interface {
 	Info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error)
-	Delete(ctx context.Context, name string) error
+	Delete(ctx context.Context, name string) (bool, error)
 }
 
 type Start struct {
