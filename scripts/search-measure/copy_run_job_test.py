@@ -733,7 +733,8 @@ class ScriptTest(JobFixture):
                     run.trees[commit] = main
 
                 def build_binary(commit, program, filename=None):
-                    self.assertEqual(commit, self.commit, f"Unexpected {program} build")
+                    expected = self.other if program == "dispatch-migrate" else self.commit
+                    self.assertEqual(commit, expected, f"Unexpected {program} build")
                     run.binaries[commit, program] = self.server
                     return self.server
 
