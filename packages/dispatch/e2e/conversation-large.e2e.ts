@@ -221,6 +221,9 @@ async function loadAllOlder(page: Page, maximum: number): Promise<void> {
   };
   page.on("response", record);
   try {
+    await expect(older, "the first page offers Load older conversations").toBeVisible({
+      timeout: 15_000,
+    });
     const presses = await page.evaluate(
       ({ maximum, stall }) => {
         const pressed = Promise.withResolvers<number>();
