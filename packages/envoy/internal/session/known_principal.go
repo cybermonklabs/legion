@@ -176,6 +176,14 @@ func (s *KnownSessions) LeaderHoldsAdmission(ctx context.Context, sessionID stri
 	return s.leaderAt(ctx, watcher, sessionID, admission.revision)
 }
 
+func (s *KnownSessions) LeaderHoldsProof(ctx context.Context, sessionID, proofHash string) bool {
+	if s == nil || proofHash == "" {
+		return false
+	}
+	record, found, err := s.Read(ctx, sessionID)
+	return err == nil && found && record.ProofHash == proofHash
+}
+
 func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, principal string, sent kvchunk.Sent, beforeClear func(Admission) error) (Admission, error) {
 	if s == nil || sessionID == "" {
 		return Admission{}, nil
@@ -193,19 +201,17 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 		return Admission{}, fmt.Errorf("%w: read the known-session record of %s: %w", ErrPrincipalUnrecorded, sessionID, err)
 	}
 	held := leaderRegistration(stored)
-	if kvchunk.IsManifest(stored.Value) {
-		if value, _, revision, err := kvchunk.Read(ctx, kv, sessionID, stored.Value, stored.Revision); err == nil && revision == stored.Revision {
-			whole := stored
-			whole.Value = value
-			held = leaderRegistration(whole)
-		}
+	holder := held.keyHolder()
+	if kvchunk.IsManifest(stored.Value) && held.KeyPrincipal == "" {
+		holder = ""
 	}
 	admission := Admission{
 		revision: stored.Revision, streamCreated: streamCreated,
-		keyPrincipal: held.keyHolder(), keyThumbprint: held.KeyThumbprint, proofHash: held.ProofHash,
+		keyPrincipal: holder, keyThumbprint: held.KeyThumbprint, proofHash: held.ProofHash,
 	}
 	keyedUnrecorded := !held.PrincipalRecorded && held.KeyThumbprint != ""
-	if !keyedUnrecorded && (!held.PrincipalRecorded || held.Principal == principal) {
+	othersKey := held.PrincipalRecorded && held.KeyThumbprint != "" && holder != held.Principal
+	if !keyedUnrecorded && !othersKey && (!held.PrincipalRecorded || held.Principal == principal) {
 		admission.holds = held.PrincipalRecorded
 		admission.scope, admission.scoped = held.scopeProjects(), held.ScopeRecorded()
 		return admission, nil
@@ -215,7 +221,8 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 			return Admission{}, err
 		}
 	}
-	if keyedUnrecorded {
+	if keyedUnrecorded || held.Principal == principal {
+		admission.holds = held.PrincipalRecorded
 		admission.scope, admission.scoped, admission.clearTried = held.scopeProjects(), held.ScopeRecorded(), true
 		return admission, nil
 	}

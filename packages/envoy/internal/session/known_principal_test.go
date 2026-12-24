@@ -875,14 +875,20 @@ func TestARegistrationWriteSentAgainAfterItsAnswerWasLost(t *testing.T) {
 	})
 }
 
-func TestAdmissionNamesTheKeyHolderAChunkedRecordKeepsBeyondItsHead(t *testing.T) {
+func TestAdmissionTrustsNoKeyHolderAChunkedHeadDoesNotName(t *testing.T) {
 	t.Parallel()
 	const ada, eve, adaKey = "person:ada@example.com", "person:eve@example.com", "ada-key-thumbprint"
 	for _, row := range []struct {
-		name    string
-		topics  int
-		chunked bool
-	}{{"a record in one message", 10, false}, {"a chunked record whose head an earlier build wrote", 600, true}} {
+		name      string
+		topics    int
+		chunked   bool
+		rewritten bool
+	}{
+		{"a record in one message", 10, false, false},
+		{"a chunked record whose head an earlier build wrote", 600, true, false},
+		{"a record in one message, after a rewrite that is no registration", 10, false, true},
+		{"a chunked record whose head an earlier build wrote, after a rewrite that is no registration", 600, true, true},
+	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			const sessionID = "ses_chunked_key_holder"
@@ -913,12 +919,21 @@ func TestAdmissionNamesTheKeyHolderAChunkedRecordKeepsBeyondItsHead(t *testing.T
 					t.Fatalf("fixture: write the earlier build's head: %v", err)
 				}
 			}
+			if row.rewritten {
+				if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Topics: kvchunktest.Topics("rewritten", row.topics)}, nil); err != nil {
+					t.Fatalf("rewrite the record's topics: %v", err)
+				}
+			}
 			admission, err := known.AdmitRegistration(testwait.Context(t), sessionID, eve, nil, nil)
 			if err != nil {
 				t.Fatalf("admit eve's registration: %v", err)
 			}
-			if got := admission.KeyPrincipal(); got != ada {
-				t.Fatalf("the admission names %q as the holder of the key the whole record says %s holds", got, ada)
+			want := ada
+			if row.chunked {
+				want = ""
+			}
+			if got := admission.KeyPrincipal(); got != want {
+				t.Fatalf("the admission names %q as the holder of ada's key; want %q", got, want)
 			}
 		})
 	}

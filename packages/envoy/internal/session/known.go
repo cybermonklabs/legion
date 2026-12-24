@@ -277,10 +277,10 @@ type KnownSessions struct {
 	firstRead              chan struct{}
 	stopped                chan struct{}
 	stopOnce               sync.Once
-	registrationWriteFault atomic.Pointer[func(ctx context.Context, sessionID string) error]
+	registrationWriteFault atomic.Pointer[func(ctx context.Context, sessionID string, value []byte) error]
 }
 
-func (s *KnownSessions) SetRegistrationWriteFault(fault func(ctx context.Context, sessionID string) error) {
+func (s *KnownSessions) SetRegistrationWriteFault(fault func(ctx context.Context, sessionID string, value []byte) error) {
 	if fault == nil {
 		s.registrationWriteFault.Store(nil)
 		return
@@ -636,7 +636,7 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 	if admission != nil {
 		written, err := s.writeRecord(ctx, watcher, kv, epoch, record.SessionID, record, buf, unknown, held.stored(), func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error) {
 			if fault := s.registrationWriteFault.Load(); fault != nil {
-				if err := (*fault)(ctx, record.SessionID); err != nil {
+				if err := (*fault)(ctx, record.SessionID, value); err != nil {
 					return 0, err
 				}
 			}

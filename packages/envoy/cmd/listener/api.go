@@ -3494,9 +3494,8 @@ func knownRecordUnsettled(err error) bool {
 //
 // It reports whether the record was written, which the listener needs before it keeps the
 // registration for its unchanged path: false for every answer but a 200 of a record that landed,
-// the two exceptions' 200s included. landed also holds for a record that stands, whatever the
-// answer: the leader then holds this registration's principal and key though this answer wrote
-// nothing.
+// the two exceptions' 200s included. landed also holds, whatever the answer, for a record that
+// stands with this registration's own proof: an earlier attempt of this answer wrote it.
 func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps, budgetEnds time.Time, admission session.Admission, record session.KnownSession, answer listenerwire.SubscribeResponse, proof string, body *listenerwire.SubscribeRequest, notice *registrationGap, move *registrationMove, logger *logging.Logger) (stored, landed bool) {
 	if d.consumers != nil && d.consumers.beforeAnswer != nil {
 		d.consumers.beforeAnswer()
@@ -3526,7 +3525,11 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 		answered = readCtx
 		pause = min(2*pause, knownRecordRetryMax)
 	}
-	landed = errors.Is(err, session.ErrRecordStands)
+	if errors.Is(err, session.ErrRecordStands) {
+		proofCtx, cancelProof := clock.WithShownTimeout(d.clk(), r.Context(), knownRecordLeaderRead)
+		landed = d.known.LeaderHoldsProof(proofCtx, record.SessionID, record.ProofHash)
+		cancelProof()
+	}
 	switch {
 	case err == nil:
 		if d.known != nil && record.KeyThumbprint != "" {
