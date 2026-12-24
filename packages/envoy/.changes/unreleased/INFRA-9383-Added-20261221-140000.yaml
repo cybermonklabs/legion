@@ -31,7 +31,10 @@ body: |-
   index, since the release before may still build or report it; CI's release step refuses such a
   change against the previous release's list. Every process writes
   `dispatch: an index build is overdue` each hour for an index owed more than 6 hours, and the job
-  writes `dispatch: an index build failed` for a build that a retry does not fix.
+  writes `dispatch: an index build failed` for a build that a retry does not fix. The infra
+  component's connection-budget baseline counts the migration run key's connection of each process
+  that migrates at one time and the backend of each index build that runs on after its process
+  stopped.
 time: 2026-12-21T14:00:00Z
 custom:
   Issue: INFRA-9383

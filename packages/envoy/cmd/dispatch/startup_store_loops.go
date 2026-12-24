@@ -55,6 +55,7 @@ func (startup *startupState) startStoreLoops() {
 		api.RunSearchItemsFill(ctx, database, searchItemsFillLeases)
 		api.RunBM25CountsFill(ctx, database, searchItemsFillLeases, startup.answersLatency, startup.serving)
 	}()
+	go api.RunFileTextExtractor(ctx, database, startup.fileStore)
 	startup.startSearchIndexBuild()
 	go api.RunIndexRetirement(ctx, database, api.IndexRetirementRetry, startup.serving)
 	if !boot.IndexBuildJobOff {

@@ -138,8 +138,8 @@ func runLaterRows(t *testing.T, rows []laterRow) {
 	}
 }
 
-// files is a laterCase of files alone.
-func files(sql ...string) laterCase { return laterCase{files: sql} }
+// filesCase is a laterCase of files alone.
+func filesCase(sql ...string) laterCase { return laterCase{files: sql} }
 
 // renamingCall is three migrations: one that defines a function whose body renames the table ib_t,
 // a marked build of the index ib_t_a on ib_t, and a call of the function.
@@ -304,43 +304,43 @@ func TestAddedMigrationsLeaveEachOwedBuildBuildable(t *testing.T) {
 		t.Fatalf("the embedded set: %d refusals, want none:\n%s", len(got), strings.Join(got, "\n"))
 	}
 	listed := []string{graphEdgeIndex}
-	files := func(sql ...string) laterCase { return laterCase{files: sql, onEmbedded: true} }
+	embeddedFiles := func(sql ...string) laterCase { return laterCase{files: sql, onEmbedded: true} }
 	runLaterRows(t, []laterRow{
-		{name: "refuses a rename of the table", laterCase: files("alter table graph_tuples rename to graph_tuples_old"),
+		{name: "refuses a rename of the table", laterCase: embeddedFiles("alter table graph_tuples rename to graph_tuples_old"),
 			want: []wantRefusal{inFile(1, graphEdgeIndex)}, words: saysFails},
-		{name: "refuses a drop of a named column", laterCase: files("-- asserted is in the index's include list, and a view reads it\nalter table graph_tuples drop column asserted cascade"),
+		{name: "refuses a drop of a named column", laterCase: embeddedFiles("-- asserted is in the index's include list, and a view reads it\nalter table graph_tuples drop column asserted cascade"),
 			want: []wantRefusal{inFile(1, graphEdgeIndex)}, words: saysFails},
-		{name: "refuses a rename of a named column", laterCase: files("alter table graph_tuples rename column asserted to asserted_at"),
+		{name: "refuses a rename of a named column", laterCase: embeddedFiles("alter table graph_tuples rename column asserted to asserted_at"),
 			want: []wantRefusal{inFile(1, graphEdgeIndex)}, words: saysFails},
-		{name: "refuses a set schema of the table, a form the guard refuses at any size", laterCase: files("create schema archive;\nalter table graph_tuples set schema archive"),
+		{name: "refuses a set schema of the table, a form the guard refuses at any size", laterCase: embeddedFiles("create schema archive;\nalter table graph_tuples set schema archive"),
 			want: []wantRefusal{inFile(1, "")}, words: saysGuard},
 		{name: "refuses a column drop in a function body, which the guard refuses at any size",
-			laterCase: files("create function ib_drop() returns void language plpgsql as $$\nbegin\n  alter table graph_tuples drop column asserted;\nend\n$$"),
+			laterCase: embeddedFiles("create function ib_drop() returns void language plpgsql as $$\nbegin\n  alter table graph_tuples drop column asserted;\nend\n$$"),
 			want:      []wantRefusal{inFile(1, "")}, words: saysGuard},
-		{name: "refuses a migration PostgreSQL cannot parse", laterCase: files("-- a statement cut short\nalter table graph_tuples rename to"),
+		{name: "refuses a migration PostgreSQL cannot parse", laterCase: embeddedFiles("-- a statement cut short\nalter table graph_tuples rename to"),
 			want: []wantRefusal{inFile(1, "")}},
-		{name: "refuses a re-created table", laterCase: files("drop table graph_tuples cascade;\ncreate table graph_tuples (id bigint)"),
+		{name: "refuses a re-created table", laterCase: embeddedFiles("drop table graph_tuples cascade;\ncreate table graph_tuples (id bigint)"),
 			want: []wantRefusal{inFile(1, graphEdgeIndex)}, words: saysFails},
 		{name: "refuses a table renamed to a dropped table's name",
-			laterCase: files("drop table graph_tuples cascade", "create table ib_new (id bigint);\nalter table ib_new rename to graph_tuples"),
+			laterCase: embeddedFiles("drop table graph_tuples cascade", "create table ib_new (id bigint);\nalter table ib_new rename to graph_tuples"),
 			want:      []wantRefusal{inFile(2, graphEdgeIndex)}, words: saysFails},
-		{name: "takes a dropped table, which leaves the owed set", laterCase: files("drop table graph_tuples cascade")},
+		{name: "takes a dropped table, which leaves the owed set", laterCase: embeddedFiles("drop table graph_tuples cascade")},
 		{name: "takes a re-created table whose index is no longer owed",
 			laterCase: laterCase{files: []string{"drop table graph_tuples cascade;\ncreate table graph_tuples (id bigint)"}, onEmbedded: true, noLongerOwed: listed}},
-		{name: "refuses a table made under the owed index's name, which the job's build path refuses", laterCase: files("create table graph_tuples_current_in (id bigint)"),
+		{name: "refuses a table made under the owed index's name, which the job's build path refuses", laterCase: embeddedFiles("create table graph_tuples_current_in (id bigint)"),
 			want: []wantRefusal{inFile(1, graphEdgeIndex)}, words: saysBuildPath},
 		{name: "refuses an upsert on a unique build's key",
-			laterCase: files("alter table graph_tuples add column ib_k text",
+			laterCase: embeddedFiles("alter table graph_tuples add column ib_k text",
 				"-- pgmigrate:non-transactional\ncreate unique index concurrently if not exists graph_tuples_k on graph_tuples (ib_k)",
 				"insert into graph_tuples (ib_k) values ('k') on conflict (ib_k) do nothing"),
 			want: []wantRefusal{atLine(3, 1, "public.graph_tuples_k")}, words: saysArbiter},
 		{name: "refuses a foreign key on a unique build's key",
-			laterCase: files("alter table graph_tuples add column ib_k text",
+			laterCase: embeddedFiles("alter table graph_tuples add column ib_k text",
 				"-- pgmigrate:non-transactional\ncreate unique index concurrently if not exists graph_tuples_k on graph_tuples (ib_k)",
 				"create table ib_refs (k text references graph_tuples (ib_k))"),
 			want: []wantRefusal{atLine(3, 1, "public.graph_tuples_k")}, words: saysTarget},
 		{name: "refuses an upsert that names no conflict target on a unique build's table",
-			laterCase: files("alter table graph_tuples add column ib_k text",
+			laterCase: embeddedFiles("alter table graph_tuples add column ib_k text",
 				"-- pgmigrate:non-transactional\ncreate unique index concurrently if not exists graph_tuples_k on graph_tuples (ib_k)",
 				"insert into graph_tuples (ib_k) values ('k') on conflict do nothing"),
 			want: []wantRefusal{atLine(3, 1, "public.graph_tuples_k")}, words: saysNoTarget},
@@ -355,7 +355,7 @@ func TestAddedMigrationsLeaveEachOwedBuildBuildable(t *testing.T) {
 			"alter foreign table graph_tuples rename column asserted to a2",
 		} {
 			rows = append(rows,
-				laterRow{name: sql, laterCase: files(sql), want: []wantRefusal{inFile(1, graphEdgeIndex)}, words: saysFails},
+				laterRow{name: sql, laterCase: embeddedFiles(sql), want: []wantRefusal{inFile(1, graphEdgeIndex)}, words: saysFails},
 				laterRow{name: sql + " once no longer owed", laterCase: laterCase{files: []string{sql}, onEmbedded: true, noLongerOwed: listed}})
 		}
 		runLaterRows(t, rows)
@@ -388,7 +388,7 @@ func TestAddedMigrationsLeaveEachOwedBuildBuildable(t *testing.T) {
 // it.
 func TestAddedMigrationsRelyOnNoMarkedUniqueBuildsKey(t *testing.T) {
 	t.Parallel()
-	runLaterRows(t, []laterRow{{name: "an earlier function's body that renames a build's table", laterCase: files(renamingCall()...), want: []wantRefusal{inFile(1, "")}, words: saysGuard}})
+	runLaterRows(t, []laterRow{{name: "an earlier function's body that renames a build's table", laterCase: filesCase(renamingCall()...), want: []wantRefusal{inFile(1, "")}, words: saysGuard}})
 	t.Run("a foreign key or an on conflict on a marked unique build's key", func(t *testing.T) {
 		t.Parallel()
 		const fk = "alter table ib_u add foreign key (x, y) references ib_t (a, b)"
@@ -402,13 +402,13 @@ func TestAddedMigrationsRelyOnNoMarkedUniqueBuildsKey(t *testing.T) {
 		baselineKey := baselineCovering(t, baseName, []string{ibTables + ";\n" + altered}, dumped+";\nalter table only public.ib_t add constraint ib_t_ab_key unique (a, b)")
 		baselineTables := baselineCovering(t, baseName, []string{ibTables}, dumped)
 		runLaterRows(t, []laterRow{
-			{name: "a foreign key on the build's key", laterCase: files(ibTables, ibBuild, fk), want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysTarget},
-			{name: "its columns in another order", laterCase: files(ibTables, ibBuild, "alter table ib_u add foreign key (y, x) references ib_t (b, a)"), want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysTarget},
-			{name: "a partial unique index of the key", laterCase: files(ibTables+";\ncreate unique index ib_t_ab_part on ib_t (a, b) where a > 0", ibBuild, fk), want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysTarget},
+			{name: "a foreign key on the build's key", laterCase: filesCase(ibTables, ibBuild, fk), want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysTarget},
+			{name: "its columns in another order", laterCase: filesCase(ibTables, ibBuild, "alter table ib_u add foreign key (y, x) references ib_t (b, a)"), want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysTarget},
+			{name: "a partial unique index of the key", laterCase: filesCase(ibTables+";\ncreate unique index ib_t_ab_part on ib_t (a, b) where a > 0", ibBuild, fk), want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysTarget},
 			{name: "a unique constraint of the key dropped before the foreign key",
-				laterCase: files("create table ib_t (a int, b int, constraint ib_t_ab_key unique (a, b));\ncreate table ib_u (x int, y int)", ibBuild, "alter table ib_t drop constraint ib_t_ab_key;\n"+fk),
+				laterCase: filesCase("create table ib_t (a int, b int, constraint ib_t_ab_key unique (a, b));\ncreate table ib_u (x int, y int)", ibBuild, "alter table ib_t drop constraint ib_t_ab_key;\n"+fk),
 				want:      []wantRefusal{atLine(3, 2, ibIndex)}, words: saysTarget},
-			{name: "takes a primary key of the key in its table's own create table", laterCase: files("create table ib_t (a int, b int, primary key (a, b));\ncreate table ib_u (x int, y int)", ibBuild, fk)},
+			{name: "takes a primary key of the key in its table's own create table", laterCase: filesCase("create table ib_t (a int, b int, primary key (a, b));\ncreate table ib_u (x int, y int)", ibBuild, fk)},
 			{name: "takes a unique constraint of the key that the base's baseline made, then the build and a foreign key",
 				laterCase: laterCase{base: []string{ibTables + ";\n" + altered, baselineKey}, files: []string{ibBuild, fk}}},
 			{name: "takes a unique constraint of the key that a create table of the base writes, then the build and a foreign key",
@@ -420,93 +420,93 @@ func TestAddedMigrationsRelyOnNoMarkedUniqueBuildsKey(t *testing.T) {
 				laterCase: laterCase{base: []string{created, readded}, files: []string{ibBuild, fk}},
 				want:      []wantRefusal{atLine(2, 1, ibIndex)}, words: saysTarget},
 			{name: "a unique constraint of the key that a create table of the change writes and an alter table of the change drops and adds again, then the build and a foreign key",
-				laterCase: files(created, readded, ibBuild, fk), want: []wantRefusal{atLine(4, 1, ibIndex)}, words: saysTarget},
+				laterCase: filesCase(created, readded, ibBuild, fk), want: []wantRefusal{atLine(4, 1, ibIndex)}, words: saysTarget},
 			{name: "a unique constraint of the key that an alter table of the change adds, then the build and a foreign key",
-				laterCase: files(ibTables, altered, ibBuild, fk), want: []wantRefusal{atLine(4, 1, ibIndex)}, words: saysTarget},
-			{name: "a unique constraint of the key that an earlier statement of the migration adds", laterCase: files(ibTables, ibBuild, "alter table ib_t add constraint ib_t_ab_key unique (b, a);\n"+fk),
+				laterCase: filesCase(ibTables, altered, ibBuild, fk), want: []wantRefusal{atLine(4, 1, ibIndex)}, words: saysTarget},
+			{name: "a unique constraint of the key that an earlier statement of the migration adds", laterCase: filesCase(ibTables, ibBuild, "alter table ib_t add constraint ib_t_ab_key unique (b, a);\n"+fk),
 				want: []wantRefusal{atLine(3, 2, ibIndex)}, words: saysTarget},
-			{name: "a unique constraint of the key added before the build", laterCase: files(ibTables+";\nalter table ib_t add constraint ib_t_ab_key unique (a, b)", ibBuild, fk),
+			{name: "a unique constraint of the key added before the build", laterCase: filesCase(ibTables+";\nalter table ib_t add constraint ib_t_ab_key unique (a, b)", ibBuild, fk),
 				want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysTarget},
-			{name: "a primary key of the key added before the build", laterCase: files(ibTables+";\nalter table ib_t add primary key (a, b)", ibBuild, fk),
+			{name: "a primary key of the key added before the build", laterCase: filesCase(ibTables+";\nalter table ib_t add primary key (a, b)", ibBuild, fk),
 				want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysTarget},
 			{name: "an added column's inline unique, then a build of its key",
-				laterCase: files(ibTables+";\nalter table ib_t add column c int unique", "-- pgmigrate:non-transactional\ncreate unique index concurrently if not exists ib_t_c on ib_t (c)", "alter table ib_u add column z int references ib_t (c)"),
+				laterCase: filesCase(ibTables+";\nalter table ib_t add column c int unique", "-- pgmigrate:non-transactional\ncreate unique index concurrently if not exists ib_t_c on ib_t (c)", "alter table ib_u add column z int references ib_t (c)"),
 				want:      []wantRefusal{atLine(3, 1, "public.ib_t_c")}, words: saysTarget},
-			{name: "a unique index of a migration that is not marked, before the build", laterCase: files(ibTables+";\ncreate unique index ib_t_ab_plain on ib_t (b, a)", ibBuild, fk), want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysTarget},
+			{name: "a unique index of a migration that is not marked, before the build", laterCase: filesCase(ibTables+";\ncreate unique index ib_t_ab_plain on ib_t (b, a)", ibBuild, fk), want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysTarget},
 			{name: "a plain unique build that a superseded entry names, under the build's own name, then the build",
-				laterCase: files(ibTables, "create unique index ib_t_ab on ib_t (a, b)", ibBuild, fk), want: []wantRefusal{atLine(4, 1, ibIndex)}, words: saysTarget},
+				laterCase: filesCase(ibTables, "create unique index ib_t_ab on ib_t (a, b)", ibBuild, fk), want: []wantRefusal{atLine(4, 1, ibIndex)}, words: saysTarget},
 			{name: "a plain unique build that a superseded entry names, under the build's own name, then the build and an on conflict",
-				laterCase: files(ibTables, "create unique index ib_t_ab on ib_t (a, b)", ibBuild, upsert), want: []wantRefusal{atLine(4, 1, ibIndex)}, words: saysArbiter},
+				laterCase: filesCase(ibTables, "create unique index ib_t_ab on ib_t (a, b)", ibBuild, upsert), want: []wantRefusal{atLine(4, 1, ibIndex)}, words: saysArbiter},
 			{name: "a plain unique build of the key under another name, then the build",
-				laterCase: files(ibTables, "create unique index ib_t_ab_plain on ib_t (a, b)", ibBuild, fk), want: []wantRefusal{atLine(4, 1, ibIndex)}, words: saysTarget},
+				laterCase: filesCase(ibTables, "create unique index ib_t_ab_plain on ib_t (a, b)", ibBuild, fk), want: []wantRefusal{atLine(4, 1, ibIndex)}, words: saysTarget},
 			{name: "a waived plain unique build of the key after the build",
-				laterCase: files(ibTables, ibBuild, ibWaived+"create unique index ib_t_ab_plain on ib_t (a, b)", fk), want: []wantRefusal{atLine(4, 1, ibIndex)}, words: saysTarget},
+				laterCase: filesCase(ibTables, ibBuild, ibWaived+"create unique index ib_t_ab_plain on ib_t (a, b)", fk), want: []wantRefusal{atLine(4, 1, ibIndex)}, words: saysTarget},
 			{name: "a waived unique constraint of the key after the build, then a foreign key",
-				laterCase: files(ibTables, ibBuild, ibWaived+"alter table ib_t add constraint ib_t_ab_key unique (a, b)", fk), want: []wantRefusal{atLine(4, 1, ibIndex)}, words: saysTarget},
+				laterCase: filesCase(ibTables, ibBuild, ibWaived+"alter table ib_t add constraint ib_t_ab_key unique (a, b)", fk), want: []wantRefusal{atLine(4, 1, ibIndex)}, words: saysTarget},
 			{name: "a waived primary key of the key after the build, then a foreign key",
-				laterCase: files(ibTables, ibBuild, ibWaived+"alter table ib_t add primary key (a, b)", fk), want: []wantRefusal{atLine(4, 1, ibIndex)}, words: saysTarget},
+				laterCase: filesCase(ibTables, ibBuild, ibWaived+"alter table ib_t add primary key (a, b)", fk), want: []wantRefusal{atLine(4, 1, ibIndex)}, words: saysTarget},
 			{name: "a waived unique constraint of the key after the build, then an on conflict",
-				laterCase: files(ibTables, ibBuild, ibWaived+"alter table ib_t add constraint ib_t_ab_key unique (a, b)", upsert), want: []wantRefusal{atLine(4, 1, ibIndex)}, words: saysArbiter},
+				laterCase: filesCase(ibTables, ibBuild, ibWaived+"alter table ib_t add constraint ib_t_ab_key unique (a, b)", upsert), want: []wantRefusal{atLine(4, 1, ibIndex)}, words: saysArbiter},
 			{name: "a waived primary key of the key after the build, then an on conflict",
-				laterCase: files(ibTables, ibBuild, ibWaived+"alter table ib_t add primary key (a, b)", upsert), want: []wantRefusal{atLine(4, 1, ibIndex)}, words: saysArbiter},
-			{name: "an on conflict on the build's key", laterCase: files(ibTables, ibBuild, upsert), want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
-			{name: "takes an on conflict whose key a unique constraint in its table's own create table has", laterCase: files("create table ib_t (a int, b int, unique (a, b));\ncreate table ib_u (x int, y int)", ibBuild, upsert)},
-			{name: "an on conflict whose key a unique index of a migration that is not marked has", laterCase: files(ibTables+";\ncreate unique index ib_t_ab_plain on ib_t (a, b)", ibBuild, upsert),
+				laterCase: filesCase(ibTables, ibBuild, ibWaived+"alter table ib_t add primary key (a, b)", upsert), want: []wantRefusal{atLine(4, 1, ibIndex)}, words: saysArbiter},
+			{name: "an on conflict on the build's key", laterCase: filesCase(ibTables, ibBuild, upsert), want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
+			{name: "takes an on conflict whose key a unique constraint in its table's own create table has", laterCase: filesCase("create table ib_t (a int, b int, unique (a, b));\ncreate table ib_u (x int, y int)", ibBuild, upsert)},
+			{name: "an on conflict whose key a unique index of a migration that is not marked has", laterCase: filesCase(ibTables+";\ncreate unique index ib_t_ab_plain on ib_t (a, b)", ibBuild, upsert),
 				want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
 			{name: "an on conflict after SEARCH BY a column named set where a plain unique build holds the key",
-				laterCase: files(ibTables+";\ncreate unique index ib_t_ab_plain on ib_t (a, b)", ibBuild,
+				laterCase: filesCase(ibTables+";\ncreate unique index ib_t_ab_plain on ib_t (a, b)", ibBuild,
 					"with recursive r(set) as (select 1 union all select set + 1 from r where set < 2) search depth first by set set ord insert into ib_t (a, b) select set, set from r on conflict (a, b) do nothing"),
 				want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
 			{name: "an on conflict in a do body written E'…' where a plain unique build holds the key",
-				laterCase: files(ibTables+";\ncreate unique index ib_t_ab_plain on ib_t (a, b)", ibBuild, "do E'"+ibUpsertBody+"'"), want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
+				laterCase: filesCase(ibTables+";\ncreate unique index ib_t_ab_plain on ib_t (a, b)", ibBuild, "do E'"+ibUpsertBody+"'"), want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
 			{name: "an on conflict in an execute format(E'…') template where a plain unique build holds the key",
-				laterCase: files(ibTables+";\ncreate unique index ib_t_ab_plain on ib_t (a, b)", ibBuild,
+				laterCase: filesCase(ibTables+";\ncreate unique index ib_t_ab_plain on ib_t (a, b)", ibBuild,
 					"do $$ begin execute format(E'insert into ib_t (a, b) values (1, 2) on conflict (a, b) do nothing'); end $$"),
 				want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
-			{name: "an on conflict in a do body written E'…' with no other key", laterCase: files(ibTables, ibBuild, "do E'"+ibUpsertBody+"'"),
+			{name: "an on conflict in a do body written E'…' with no other key", laterCase: filesCase(ibTables, ibBuild, "do E'"+ibUpsertBody+"'"),
 				want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
-			{name: "an on conflict on constraint that names the build's index", laterCase: files(ibTables, ibBuild, "insert into ib_t (a, b) values (1, 2) on conflict on constraint ib_t_ab do nothing"),
+			{name: "an on conflict on constraint that names the build's index", laterCase: filesCase(ibTables, ibBuild, "insert into ib_t (a, b) values (1, 2) on conflict on constraint ib_t_ab do nothing"),
 				want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysUnread},
-			{name: "a constraint added using the build's index", laterCase: files(ibTables, ibBuild, "alter table ib_t add constraint ib_t_ab_key unique using index ib_t_ab"),
+			{name: "a constraint added using the build's index", laterCase: filesCase(ibTables, ibBuild, "alter table ib_t add constraint ib_t_ab_key unique using index ib_t_ab"),
 				want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysTakes},
 			{name: "a constraint added using the build's index after a waived unique constraint of the key",
-				laterCase: files(ibTables, ibBuild, ibWaived+"alter table ib_t add constraint ib_t_ab_key unique (a, b)", "alter table ib_t add constraint ib_t_ab_pkey primary key using index ib_t_ab"),
+				laterCase: filesCase(ibTables, ibBuild, ibWaived+"alter table ib_t add constraint ib_t_ab_key unique (a, b)", "alter table ib_t add constraint ib_t_ab_pkey primary key using index ib_t_ab"),
 				want:      []wantRefusal{atLine(4, 1, ibIndex)}, words: saysTakes},
-			{name: "an on conflict on the build's key through a view of its table", laterCase: files(ibTables, ibBuild, view+";\n"+viewUpsert), want: []wantRefusal{atLine(3, 2, ibIndex)}, words: saysArbiter},
-			{name: "an on conflict through a view defined before the build", laterCase: files(ibTables+";\n"+view, ibBuild, viewUpsert), want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
+			{name: "an on conflict on the build's key through a view of its table", laterCase: filesCase(ibTables, ibBuild, view+";\n"+viewUpsert), want: []wantRefusal{atLine(3, 2, ibIndex)}, words: saysArbiter},
+			{name: "an on conflict through a view defined before the build", laterCase: filesCase(ibTables+";\n"+view, ibBuild, viewUpsert), want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
 			{name: "an on conflict through a view that names the key's columns its own way",
-				laterCase: files(ibTables, ibBuild, "create view ib_tv (p, q) as select a, b from ib_t;\ninsert into ib_tv (p, q) values (1, 2) on conflict (q, p) do nothing"),
+				laterCase: filesCase(ibTables, ibBuild, "create view ib_tv (p, q) as select a, b from ib_t;\ninsert into ib_tv (p, q) values (1, 2) on conflict (q, p) do nothing"),
 				want:      []wantRefusal{atLine(3, 2, ibIndex)}, words: saysArbiter},
 			{name: "an on conflict through a view of a view of its table",
-				laterCase: files(ibTables, ibBuild, "create view ib_tv as select * from ib_t;\ncreate view ib_tw as select a as p, b as q from ib_tv;\ninsert into ib_tw (p, q) values (1, 2) on conflict (p, q) do nothing"),
+				laterCase: filesCase(ibTables, ibBuild, "create view ib_tv as select * from ib_t;\ncreate view ib_tw as select a as p, b as q from ib_tv;\ninsert into ib_tw (p, q) values (1, 2) on conflict (p, q) do nothing"),
 				want:      []wantRefusal{atLine(3, 3, ibIndex)}, words: saysArbiter},
 			{name: "an on conflict through a renamed view",
-				laterCase: files(ibTables, ibBuild, view+";\nalter view ib_tv rename to ib_tw;\ninsert into ib_tw (a, b) values (1, 2) on conflict (a, b) do nothing"),
+				laterCase: filesCase(ibTables, ibBuild, view+";\nalter view ib_tv rename to ib_tw;\ninsert into ib_tw (a, b) values (1, 2) on conflict (a, b) do nothing"),
 				want:      []wantRefusal{atLine(3, 3, ibIndex)}, words: saysArbiter},
 			{name: "an on conflict through a view whose column a rename renamed",
-				laterCase: files(ibTables, ibBuild, "create view ib_tv as select * from ib_t;\nalter table ib_tv rename column a to c;\ninsert into ib_tv (c, b) values (1, 2) on conflict (c, b) do nothing"),
+				laterCase: filesCase(ibTables, ibBuild, "create view ib_tv as select * from ib_t;\nalter table ib_tv rename column a to c;\ninsert into ib_tv (c, b) values (1, 2) on conflict (c, b) do nothing"),
 				want:      []wantRefusal{atLine(3, 3, ibIndex)}, words: saysArbiter},
 			{name: "an on conflict through a view the catalog cannot read as one table's",
-				laterCase: files(ibTables, ibBuild, "create view ib_tv as select a, b from ib_t union all select x, y from ib_u;\n"+viewUpsert),
+				laterCase: filesCase(ibTables, ibBuild, "create view ib_tv as select a, b from ib_t union all select x, y from ib_u;\n"+viewUpsert),
 				want:      []wantRefusal{atLine(3, 2, ibIndex)}, words: saysUnread},
 			{name: "an on conflict through a view after a plain unique build of the key",
-				laterCase: files(ibTables+";\ncreate unique index ib_t_ab_plain on ib_t (a, b)", ibBuild, view+";\n"+viewUpsert), want: []wantRefusal{atLine(3, 2, ibIndex)}, words: saysArbiter},
+				laterCase: filesCase(ibTables+";\ncreate unique index ib_t_ab_plain on ib_t (a, b)", ibBuild, view+";\n"+viewUpsert), want: []wantRefusal{atLine(3, 2, ibIndex)}, words: saysArbiter},
 			{name: "an on conflict through a view after a plain unique build that a superseded entry names, under the build's own name",
-				laterCase: files(ibTables, "create unique index ib_t_ab on ib_t (a, b)", ibBuild, view+";\n"+viewUpsert), want: []wantRefusal{atLine(4, 2, ibIndex)}, words: saysArbiter},
+				laterCase: filesCase(ibTables, "create unique index ib_t_ab on ib_t (a, b)", ibBuild, view+";\n"+viewUpsert), want: []wantRefusal{atLine(4, 2, ibIndex)}, words: saysArbiter},
 			{name: "an on conflict through a view after a waived unique constraint of the key",
-				laterCase: files(ibTables, ibBuild, ibWaived+"alter table ib_t add constraint ib_t_ab_key unique (a, b)", view+";\n"+viewUpsert), want: []wantRefusal{atLine(4, 2, ibIndex)}, words: saysArbiter},
+				laterCase: filesCase(ibTables, ibBuild, ibWaived+"alter table ib_t add constraint ib_t_ab_key unique (a, b)", view+";\n"+viewUpsert), want: []wantRefusal{atLine(4, 2, ibIndex)}, words: saysArbiter},
 			{name: "an on conflict through a view after a waived primary key of the key",
-				laterCase: files(ibTables, ibBuild, ibWaived+"alter table ib_t add primary key (a, b)", view+";\n"+viewUpsert), want: []wantRefusal{atLine(4, 2, ibIndex)}, words: saysArbiter},
+				laterCase: filesCase(ibTables, ibBuild, ibWaived+"alter table ib_t add primary key (a, b)", view+";\n"+viewUpsert), want: []wantRefusal{atLine(4, 2, ibIndex)}, words: saysArbiter},
 			{name: "an on conflict through a view after a waived plain unique build of the key",
-				laterCase: files(ibTables, ibBuild, ibWaived+"create unique index ib_t_ab_plain on ib_t (a, b)", view+";\n"+viewUpsert), want: []wantRefusal{atLine(4, 2, ibIndex)}, words: saysArbiter},
+				laterCase: filesCase(ibTables, ibBuild, ibWaived+"create unique index ib_t_ab_plain on ib_t (a, b)", view+";\n"+viewUpsert), want: []wantRefusal{atLine(4, 2, ibIndex)}, words: saysArbiter},
 			{name: "takes an on conflict through a view whose key a primary key in its table's own create table has",
-				laterCase: files("create table ib_t (a int, b int, primary key (a, b));\ncreate table ib_u (x int, y int)", ibBuild, view+";\n"+viewUpsert)},
+				laterCase: filesCase("create table ib_t (a int, b int, primary key (a, b));\ncreate table ib_u (x int, y int)", ibBuild, view+";\n"+viewUpsert)},
 			{name: "takes an on conflict into a table made under the name of a dropped view of the build's table",
-				laterCase: files(ibTables, ibBuild, view+";\ndrop view ib_tv;\ncreate table ib_tv (a int, b int, unique (a, b));\n"+viewUpsert)},
+				laterCase: filesCase(ibTables, ibBuild, view+";\ndrop view ib_tv;\ncreate table ib_tv (a int, b int, unique (a, b));\n"+viewUpsert)},
 			{name: "takes a foreign key and an on conflict on a plain unique build's key that no marked build has",
-				laterCase: files(ibTables, "create unique index ib_t_ab_plain on ib_t (a, b)", fk+";\n"+upsert)},
+				laterCase: filesCase(ibTables, "create unique index ib_t_ab_plain on ib_t (a, b)", fk+";\n"+upsert)},
 			{name: "takes an on conflict through a view on a plain unique build's key that no marked build has",
-				laterCase: files(ibTables, "create unique index ib_t_ab_plain on ib_t (a, b)", view+";\n"+viewUpsert)},
+				laterCase: filesCase(ibTables, "create unique index ib_t_ab_plain on ib_t (a, b)", view+";\n"+viewUpsert)},
 		})
 	})
 }
@@ -521,16 +521,16 @@ func TestAddedMigrationsForeignKeyWithNoColumnListReliesOnTheMarkedKey(t *testin
 	t.Parallel()
 	runLaterRows(t, []laterRow{
 		{name: "a waived primary key of the key after the build, then references ib_t with no column list",
-			laterCase: files(ibTables, ibBuild, ibWaived+"alter table ib_t add primary key (a, b)", "alter table ib_u add foreign key (x, y) references ib_t"),
+			laterCase: filesCase(ibTables, ibBuild, ibWaived+"alter table ib_t add primary key (a, b)", "alter table ib_u add foreign key (x, y) references ib_t"),
 			want:      []wantRefusal{atLine(4, 1, ibIndex)}, words: saysTarget},
 		{name: "a primary key of the key added before the build, then a table-level foreign key with no column list in a create table",
-			laterCase: files(ibTables+";\nalter table ib_t add primary key (a, b)", ibBuild, "create table ib_v (x int, y int, foreign key (x, y) references ib_t)"),
+			laterCase: filesCase(ibTables+";\nalter table ib_t add primary key (a, b)", ibBuild, "create table ib_v (x int, y int, foreign key (x, y) references ib_t)"),
 			want:      []wantRefusal{atLine(3, 1, ibIndex)}, words: saysTarget},
 		{name: "a primary key of a one-column key added before the build, then an added column's references with no column list",
-			laterCase: files(ibTables+";\nalter table ib_t add primary key (a)", "-- pgmigrate:non-transactional\ncreate unique index concurrently if not exists ib_t_a on ib_t (a)", "alter table ib_u add column z int references ib_t"),
+			laterCase: filesCase(ibTables+";\nalter table ib_t add primary key (a)", "-- pgmigrate:non-transactional\ncreate unique index concurrently if not exists ib_t_a on ib_t (a)", "alter table ib_u add column z int references ib_t"),
 			want:      []wantRefusal{atLine(3, 1, "public.ib_t_a")}, words: saysTarget},
 		{name: "takes references ib_t with no column list where the primary key is in ib_t's own create table",
-			laterCase: files("create table ib_t (a int, b int, primary key (a, b));\ncreate table ib_u (x int, y int)", ibBuild, "alter table ib_u add foreign key (x, y) references ib_t")},
+			laterCase: filesCase("create table ib_t (a int, b int, primary key (a, b));\ncreate table ib_u (x int, y int)", ibBuild, "alter table ib_u add foreign key (x, y) references ib_t")},
 	})
 }
 
@@ -551,28 +551,28 @@ func TestAddedMigrationsRenameOrDropOfAnInheritedKeyColumnThroughItsParent(t *te
 	const renameReAdd = "alter table ib_p rename column a to a_old;\nalter table ib_p add column a int"
 	listed := []string{ibIndex}
 	runLaterRows(t, []laterRow{
-		{name: "a rename of an inheritance child's key column through its parent", laterCase: files(inherited, ibBuild, "alter table ib_p rename column a to a2"),
+		{name: "a rename of an inheritance child's key column through its parent", laterCase: filesCase(inherited, ibBuild, "alter table ib_p rename column a to a2"),
 			want: []wantRefusal{inFile(3, ibIndex)}, words: saysFails},
-		{name: "a drop of an inheritance child's key column through its parent", laterCase: files(inherited, ibBuild, "alter table ib_p drop column a"),
+		{name: "a drop of an inheritance child's key column through its parent", laterCase: filesCase(inherited, ibBuild, "alter table ib_p drop column a"),
 			want: []wantRefusal{inFile(3, ibIndex)}, words: saysFails},
-		{name: "a rename of a partition's key column through its partitioned table", laterCase: files(partitioned, partitionBuild, "alter table ib_q rename column a to a2"),
+		{name: "a rename of a partition's key column through its partitioned table", laterCase: filesCase(partitioned, partitionBuild, "alter table ib_q rename column a to a2"),
 			want: []wantRefusal{inFile(3, "public.ib_s_ab")}, words: saysFails},
-		{name: "a drop of a partition's key column through its partitioned table", laterCase: files(partitioned, partitionBuild, "alter table ib_q drop column a"),
+		{name: "a drop of a partition's key column through its partitioned table", laterCase: filesCase(partitioned, partitionBuild, "alter table ib_q drop column a"),
 			want: []wantRefusal{inFile(3, "public.ib_s_ab")}, words: saysFails},
 		{name: "a drop of an inheritance child's key column through its parent, then the column added again",
-			laterCase: files(inherited, ibBuild, dropReAdd), want: []wantRefusal{inFile(3, ibIndex)}, words: saysRemade},
+			laterCase: filesCase(inherited, ibBuild, dropReAdd), want: []wantRefusal{inFile(3, ibIndex)}, words: saysRemade},
 		{name: "a drop of a partition's key column through its partitioned table, then the column added again",
-			laterCase: files(partitioned, partitionBuild, "alter table ib_q drop column a;\nalter table ib_q add column a int"),
+			laterCase: filesCase(partitioned, partitionBuild, "alter table ib_q drop column a;\nalter table ib_q add column a int"),
 			want:      []wantRefusal{inFile(3, "public.ib_s_ab")}, words: saysRemade},
 		{name: "a rename of an inheritance child's key column through its parent, then a column of the old name",
-			laterCase: files(inherited, ibBuild, renameReAdd), want: []wantRefusal{inFile(3, ibIndex)}, words: saysRemade},
+			laterCase: filesCase(inherited, ibBuild, renameReAdd), want: []wantRefusal{inFile(3, ibIndex)}, words: saysRemade},
 		{name: "a drop through the parent, then the column added again, where only the change lists the index",
 			laterCase: laterCase{files: []string{inherited, ibBuild, dropReAdd}, changeLists: listed}, want: []wantRefusal{inFile(3, ibIndex)}, words: saysRemade},
 		{name: "a rename through the parent, then a column of the old name, where only the change lists the index",
 			laterCase: laterCase{files: []string{inherited, ibBuild, renameReAdd}, changeLists: listed}, want: []wantRefusal{inFile(3, ibIndex)}, words: saysRemade},
 		{name: "takes a drop through the parent, then the column added again, where the base lists the index",
 			laterCase: laterCase{files: []string{inherited, ibBuild, dropReAdd}, noLongerOwed: listed}},
-		{name: "takes a rename of a column the build does not name through the parent", laterCase: files(inherited, ibBuild, "alter table ib_p rename column c to c2")},
+		{name: "takes a rename of a column the build does not name through the parent", laterCase: filesCase(inherited, ibBuild, "alter table ib_p rename column c to c2")},
 	})
 }
 
@@ -585,12 +585,12 @@ func TestAddedMigrationsRenameOrDropThenMakeTheNameAgain(t *testing.T) {
 	t.Parallel()
 	runLaterRows(t, []laterRow{
 		{name: "a rename of the table, then a new table of its name with the key's columns",
-			laterCase: files(ibTables, ibBuild, "alter table ib_t rename to ib_t_old;\ncreate table ib_t (a int, b int)"), want: []wantRefusal{inFile(3, ibIndex)}, words: saysRemade},
+			laterCase: filesCase(ibTables, ibBuild, "alter table ib_t rename to ib_t_old;\ncreate table ib_t (a int, b int)"), want: []wantRefusal{inFile(3, ibIndex)}, words: saysRemade},
 		{name: "a drop of a key column, then a column of its name",
-			laterCase: files(ibTables, ibBuild, "alter table ib_t drop column a;\nalter table ib_t add column a int"), want: []wantRefusal{inFile(3, ibIndex)}, words: saysRemade},
-		{name: "takes a rename of the table and back", laterCase: files(ibTables, ibBuild, "alter table ib_t rename to ib_t_old;\nalter table ib_t_old rename to ib_t")},
+			laterCase: filesCase(ibTables, ibBuild, "alter table ib_t drop column a;\nalter table ib_t add column a int"), want: []wantRefusal{inFile(3, ibIndex)}, words: saysRemade},
+		{name: "takes a rename of the table and back", laterCase: filesCase(ibTables, ibBuild, "alter table ib_t rename to ib_t_old;\nalter table ib_t_old rename to ib_t")},
 		{name: "takes a drop of a column the build does not name, then a column of its name",
-			laterCase: files(ibTables+";\nalter table ib_t add column c int", ibBuild, "alter table ib_t drop column c;\nalter table ib_t add column c int")},
+			laterCase: filesCase(ibTables+";\nalter table ib_t add column c int", ibBuild, "alter table ib_t drop column c;\nalter table ib_t add column c int")},
 	})
 }
 
@@ -601,9 +601,9 @@ func TestAddedMigrationsRenameOrDropThenMakeTheNameAgain(t *testing.T) {
 func TestAddedMigrationsAlterTableSpellingOfAlterIndex(t *testing.T) {
 	t.Parallel()
 	runLaterRows(t, []laterRow{
-		{name: "alter table if exists set of the owed index", laterCase: files(ibTables, ibBuild, "alter table if exists ib_t_ab set (fillfactor = 70)"),
+		{name: "alter table if exists set of the owed index", laterCase: filesCase(ibTables, ibBuild, "alter table if exists ib_t_ab set (fillfactor = 70)"),
 			want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysWritten},
-		{name: "control: alter index if exists set of the owed index", laterCase: files(ibTables, ibBuild, "alter index if exists ib_t_ab set (fillfactor = 70)"),
+		{name: "control: alter index if exists set of the owed index", laterCase: filesCase(ibTables, ibBuild, "alter index if exists ib_t_ab set (fillfactor = 70)"),
 			want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysWritten},
 	})
 }
@@ -618,19 +618,19 @@ func TestAddedMigrationsOnConflictOnAConstraintOfTheMarkedKey(t *testing.T) {
 	const byConstraint = "insert into ib_t (a, b) values (1, 2) on conflict on constraint ib_t_ab_key do nothing"
 	runLaterRows(t, []laterRow{
 		{name: "a waived unique constraint of the key after the build, then on conflict on that constraint",
-			laterCase: files(ibTables, ibBuild, ibWaived+"alter table ib_t add constraint ib_t_ab_key unique (a, b)", byConstraint),
+			laterCase: filesCase(ibTables, ibBuild, ibWaived+"alter table ib_t add constraint ib_t_ab_key unique (a, b)", byConstraint),
 			want:      []wantRefusal{atLine(4, 1, ibIndex)}, words: saysArbiter},
 		{name: "a waived primary key of the key after the build, then on conflict on ib_t_pkey",
-			laterCase: files(ibTables, ibBuild, ibWaived+"alter table ib_t add primary key (a, b)", "insert into ib_t (a, b) values (1, 2) on conflict on constraint ib_t_pkey do nothing"),
+			laterCase: filesCase(ibTables, ibBuild, ibWaived+"alter table ib_t add primary key (a, b)", "insert into ib_t (a, b) values (1, 2) on conflict on constraint ib_t_pkey do nothing"),
 			want:      []wantRefusal{atLine(4, 1, ibIndex)}, words: saysArbiter},
 		{name: "a unique constraint of the key added before the build, then on conflict on that constraint",
-			laterCase: files(ibTables+";\nalter table ib_t add constraint ib_t_ab_key unique (a, b)", ibBuild, byConstraint),
+			laterCase: filesCase(ibTables+";\nalter table ib_t add constraint ib_t_ab_key unique (a, b)", ibBuild, byConstraint),
 			want:      []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
 		{name: "refuses the same set's on conflict by the key's columns",
-			laterCase: files(ibTables, ibBuild, ibWaived+"alter table ib_t add constraint ib_t_ab_key unique (a, b)", "insert into ib_t (a, b) values (1, 2) on conflict (a, b) do nothing"),
+			laterCase: filesCase(ibTables, ibBuild, ibWaived+"alter table ib_t add constraint ib_t_ab_key unique (a, b)", "insert into ib_t (a, b) values (1, 2) on conflict (a, b) do nothing"),
 			want:      []wantRefusal{atLine(4, 1, ibIndex)}, words: saysArbiter},
 		{name: "takes on conflict on a constraint in ib_t's own create table",
-			laterCase: files("create table ib_t (a int, b int, constraint ib_t_ab_key unique (a, b));\ncreate table ib_u (x int, y int)", ibBuild, byConstraint)},
+			laterCase: filesCase("create table ib_t (a int, b int, constraint ib_t_ab_key unique (a, b));\ncreate table ib_u (x int, y int)", ibBuild, byConstraint)},
 	})
 }
 
@@ -641,11 +641,11 @@ func TestAddedMigrationsOnConflictOnAConstraintOfTheMarkedKey(t *testing.T) {
 func TestAddedMigrationsDropOfAKeyColumnByACascadeOfItsType(t *testing.T) {
 	t.Parallel()
 	runLaterRows(t, []laterRow{
-		{name: "drop type cascade of the key column's enum", laterCase: files("create type ib_e as enum ('x', 'y');\ncreate table ib_t (a ib_e, b int)", ibBuild, "drop type ib_e cascade"),
+		{name: "drop type cascade of the key column's enum", laterCase: filesCase("create type ib_e as enum ('x', 'y');\ncreate table ib_t (a ib_e, b int)", ibBuild, "drop type ib_e cascade"),
 			want: []wantRefusal{inFile(3, ibIndex)}, words: saysFails},
-		{name: "drop domain cascade of the key column's domain", laterCase: files("create domain ib_d as int;\ncreate table ib_t (a ib_d, b int)", ibBuild, "drop domain ib_d cascade"),
+		{name: "drop domain cascade of the key column's domain", laterCase: filesCase("create domain ib_d as int;\ncreate table ib_t (a ib_d, b int)", ibBuild, "drop domain ib_d cascade"),
 			want: []wantRefusal{inFile(3, ibIndex)}, words: saysFails},
-		{name: "takes drop type cascade of a column the build does not name", laterCase: files("create type ib_e as enum ('x', 'y');\ncreate table ib_t (a int, b int, e ib_e)", ibBuild, "drop type ib_e cascade")},
+		{name: "takes drop type cascade of a column the build does not name", laterCase: filesCase("create type ib_e as enum ('x', 'y');\ncreate table ib_t (a int, b int, e ib_e)", ibBuild, "drop type ib_e cascade")},
 	})
 }
 
@@ -719,15 +719,15 @@ func TestAddedMigrationsTriggerFunctionsOnConflictReliesOnTheMarkedKey(t *testin
 	const escaped = "create function ib_up() returns trigger language plpgsql as E'" + body + "'"
 	const trigger = "create trigger ib_u_up after insert on ib_u for each row execute function ib_up()"
 	runLaterRows(t, []laterRow{
-		{name: "a trigger function a later migration defines", laterCase: files(ibTables, ibBuild, function),
+		{name: "a trigger function a later migration defines", laterCase: filesCase(ibTables, ibBuild, function),
 			want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
-		{name: "a later migration's trigger on a function defined before the build", laterCase: files(ibTables+";\n"+function, ibBuild, trigger),
+		{name: "a later migration's trigger on a function defined before the build", laterCase: filesCase(ibTables+";\n"+function, ibBuild, trigger),
 			want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
-		{name: "a trigger function a later migration defines in a body written E'…'", laterCase: files(ibTables, ibBuild, escaped),
+		{name: "a trigger function a later migration defines in a body written E'…'", laterCase: filesCase(ibTables, ibBuild, escaped),
 			want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
-		{name: "a trigger function written E'…' and its create trigger in one migration", laterCase: files(ibTables, ibBuild, escaped+";\n"+trigger),
+		{name: "a trigger function written E'…' and its create trigger in one migration", laterCase: filesCase(ibTables, ibBuild, escaped+";\n"+trigger),
 			want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
-		{name: "takes the trigger where a plain unique build holds the key", laterCase: files(ibTables+";\ncreate unique index ib_t_ab_plain on ib_t (a, b);\n"+function, trigger)},
+		{name: "takes the trigger where a plain unique build holds the key", laterCase: filesCase(ibTables+";\ncreate unique index ib_t_ab_plain on ib_t (a, b);\n"+function, trigger)},
 	})
 }
 
@@ -743,16 +743,16 @@ func TestAddedMigrationsBeginAtomicBodysOnConflictReliesOnTheMarkedKey(t *testin
 	const procedure = "create procedure ib_up_proc() language sql begin atomic " + upsert + "; end"
 	const plainKey = ";\ncreate unique index ib_t_ab_plain on ib_t (a, b)"
 	runLaterRows(t, []laterRow{
-		{name: "a begin atomic function a later migration defines", laterCase: files(ibTables, ibBuild, function),
+		{name: "a begin atomic function a later migration defines", laterCase: filesCase(ibTables, ibBuild, function),
 			want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
-		{name: "a begin atomic procedure a later migration defines", laterCase: files(ibTables, ibBuild, procedure),
+		{name: "a begin atomic procedure a later migration defines", laterCase: filesCase(ibTables, ibBuild, procedure),
 			want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
 		{name: "a begin atomic function defined and called in one later migration where a plain unique build holds the key",
-			laterCase: files(ibTables+plainKey, ibBuild, function+";\nselect ib_up_sql()"), want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
+			laterCase: filesCase(ibTables+plainKey, ibBuild, function+";\nselect ib_up_sql()"), want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
 		{name: "control: the begin atomic function defined before the build, called by a later migration",
-			laterCase: files(ibTables+";\n"+function, ibBuild, "select ib_up_sql()"), want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
+			laterCase: filesCase(ibTables+";\n"+function, ibBuild, "select ib_up_sql()"), want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
 		{name: "control: the same body in a dollar-quoted sql function a later migration defines",
-			laterCase: files(ibTables, ibBuild, "create function ib_up_sql() returns void language sql as $$ "+upsert+" $$"),
+			laterCase: filesCase(ibTables, ibBuild, "create function ib_up_sql() returns void language sql as $$ "+upsert+" $$"),
 			want:      []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
 	})
 }
@@ -768,14 +768,14 @@ func TestAddedMigrationsOnConflictInEveryQueryShapeReliesOnTheMarkedKey(t *testi
 	const modifying = "with d as (insert into ib_t (a, b) values (1, 2) on conflict (a, b) do nothing returning a) "
 	runLaterRows(t, []laterRow{
 		{name: "an insert after a recursive with item's search clause",
-			laterCase: files(ibTables+plainKey, ibBuild, recursive+"search depth first by n set ord insert into ib_t (a, b) select n, n from r on conflict (a, b) do nothing"),
+			laterCase: filesCase(ibTables+plainKey, ibBuild, recursive+"search depth first by n set ord insert into ib_t (a, b) select n, n from r on conflict (a, b) do nothing"),
 			want:      []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
 		{name: "an insert after a recursive with item's cycle clause",
-			laterCase: files(ibTables+plainKey, ibBuild, recursive+"cycle n set is_cycle using path insert into ib_t (a, b) select n, n from r on conflict (a, b) do nothing"),
+			laterCase: filesCase(ibTables+plainKey, ibBuild, recursive+"cycle n set is_cycle using path insert into ib_t (a, b) select n, n from r on conflict (a, b) do nothing"),
 			want:      []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
-		{name: "a data-modifying with of a select … into", laterCase: files(ibTables+plainKey, ibBuild, modifying+"select a into ib_x from d"),
+		{name: "a data-modifying with of a select … into", laterCase: filesCase(ibTables+plainKey, ibBuild, modifying+"select a into ib_x from d"),
 			want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
-		{name: "a data-modifying with of a create table … as", laterCase: files(ibTables+plainKey, ibBuild, "create table ib_x as "+modifying+"select a from d"),
+		{name: "a data-modifying with of a create table … as", laterCase: filesCase(ibTables+plainKey, ibBuild, "create table ib_x as "+modifying+"select a from d"),
 			want: []wantRefusal{atLine(3, 1, ibIndex)}, words: saysArbiter},
 	})
 }

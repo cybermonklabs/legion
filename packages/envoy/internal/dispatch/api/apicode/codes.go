@@ -574,6 +574,7 @@ var (
 	ReplyForbidden        = both("REPLY_FORBIDDEN", http.StatusForbidden)
 	RequestBodyUnreadable = both("REQUEST_BODY_UNREADABLE", http.StatusBadRequest)
 	RequestTooLarge       = both("REQUEST_TOO_LARGE", http.StatusRequestEntityTooLarge)
+	TreeNodeTooLarge      = v2Only("TREE_NODE_TOO_LARGE", http.StatusRequestEntityTooLarge)
 	// RestoreNotAvailable refuses every restore of a document, of a deleted one and of a live one
 	// alike, with nothing written, while the restore is withheld: a page of the release before the
 	// delete mark still holding edits typed before a delete would send them into the restored
