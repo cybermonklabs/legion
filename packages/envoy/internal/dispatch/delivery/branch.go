@@ -147,9 +147,9 @@ func (c *Branches) PrefetchDefaultBranchCommit(
 	if !fresh || held.read != RepositoryReadable || held.branch != branch {
 		return nil
 	}
-	stored, found, err := readBranchCommit(ctx, pool, repoFull, branch, sha)
+	stored, err := StoredCommitOnBranch(ctx, pool, repoFull, branch, sha, now)
 	if err != nil || mergeLearnedOnBranch(answers, repoFull, branch, sha) ||
-		found && stored.stands(now) || ctx.Err() != nil {
+		stored != BranchUnknown || ctx.Err() != nil {
 		return nil
 	}
 	onBranch, err := askGitHubCommitOnBranch(ctx, client, repoFull, branch, sha)
@@ -181,14 +181,14 @@ func (c *Branches) readCommitOnBranch(
 	case c.isDefaultBranch(carry, repoBranch{repo: repoFull, branch: branch}):
 		_, read = c.branchOf(ctx, client, carry, repoFull, now, false)
 	}
-	stored, found, err := readBranchCommit(ctx, pool, repoFull, branch, sha)
+	stored, err := StoredCommitOnBranch(ctx, pool, repoFull, branch, sha, now)
 	if err != nil {
 		slog.Warn("dispatch: read a commit's branch answer", "repo", repoFull, "branch", branch, "commit", sha, "error", err)
 	} else if mergeLearnedOnBranch(answers, repoFull, branch, sha) {
-		stored, found = BranchCommit{OnBranch: true, CheckedAt: now}, true
+		return branchRead{answer: BranchCarries}
 	}
-	if found && stored.stands(now) {
-		return branchRead{answer: branchAnswerOf(stored.OnBranch)}
+	if stored != BranchUnknown {
+		return branchRead{answer: stored}
 	}
 	if read != RepositoryReadable {
 		return branchRead{answer: BranchUnknown}
@@ -364,9 +364,17 @@ func cannotSeeRepository(err error) bool {
 	return RepositoryUnreadable(err) || errors.Is(err, githubapp.ErrNoAppKey)
 }
 
-func readBranchCommit(ctx context.Context, pool *store.Pool, repoFull, branch, sha string) (BranchCommit, bool, error) {
+func StoredCommitOnBranch(ctx context.Context, q store.Queryer, repoFull, branch, sha string, now time.Time) (BranchAnswer, error) {
+	stored, found, err := readBranchCommit(ctx, q, repoFull, branch, sha)
+	if err != nil || !found || !stored.stands(now) {
+		return BranchUnknown, err
+	}
+	return branchAnswerOf(stored.OnBranch), nil
+}
+
+func readBranchCommit(ctx context.Context, q store.Queryer, repoFull, branch, sha string) (BranchCommit, bool, error) {
 	var answer BranchCommit
-	err := pool.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		select on_branch, checked_at from branch_commits
 		where repo = lower($1) and branch = $2 and sha = $3
 	`, repoFull, branch, sha).Scan(&answer.OnBranch, &answer.CheckedAt)

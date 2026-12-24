@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -314,22 +313,7 @@ func (r *closeCheckReads) branch(ctx context.Context, repo, branch, sha string) 
 	if r.reader != nil {
 		return r.reader.onBranch(ctx, repo, branch, sha), nil
 	}
-	var on bool
-	var at time.Time
-	err := r.q.QueryRow(ctx, `select on_branch, checked_at from branch_commits
-		where repo=lower($1) and branch=$2 and sha=$3`, repo, branch, sha).Scan(&on, &at)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return delivery.BranchUnknown, nil
-	case err != nil:
-		return delivery.BranchUnknown, err
-	case on:
-		return delivery.BranchCarries, nil
-	case r.now.Sub(at) < delivery.BranchCommitStaleAfter:
-		return delivery.BranchDoesNotCarry, nil
-	default:
-		return delivery.BranchUnknown, nil
-	}
+	return delivery.StoredCommitOnBranch(ctx, r.q, repo, branch, sha, r.now)
 }
 
 func (r *closeCheckReads) holds(ctx context.Context, repo, sha, merge string) (delivery.HoldAnswer, error) {
@@ -339,18 +323,7 @@ func (r *closeCheckReads) holds(ctx context.Context, repo, sha, merge string) (d
 	if r.reader != nil {
 		return r.reader.holds(ctx, repo, sha, merge), nil
 	}
-	var holds bool
-	err := r.q.QueryRow(ctx, `select holds from commit_holds where repo=lower($1) and commit_sha=$2 and merge_sha=$3`, repo, sha, merge).Scan(&holds)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return delivery.HoldUnknown, nil
-	case err != nil:
-		return delivery.HoldUnknown, err
-	case holds:
-		return delivery.Holds, nil
-	default:
-		return delivery.DoesNotHold, nil
-	}
+	return delivery.StoredCommitHolds(ctx, r.q, repo, sha, merge)
 }
 
 func (r *closeCheckReads) defaultBranch(ctx context.Context, repo string) (string, error) {

@@ -177,6 +177,20 @@ func (a HoldAnswer) String() string {
 	}
 }
 
+func StoredCommitHolds(ctx context.Context, q store.Queryer, repoFull, commit, merge string) (HoldAnswer, error) {
+	var holds bool
+	err := q.QueryRow(ctx, `
+		select holds from commit_holds where repo = lower($1) and commit_sha = $2 and merge_sha = $3
+	`, repoFull, commit, merge).Scan(&holds)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return HoldUnknown, nil
+	}
+	if err != nil {
+		return HoldUnknown, err
+	}
+	return holdAnswerOf(holds), nil
+}
+
 // CommitHolds answers whether commit's history holds merge, in repoFull, the repository of the
 // commit. A stored answer answers first; else GitHub's compare of commit with merge
 // (githubapp.Client.CommitOnBranch with commit as its base side: `behind` and `identical` say the
@@ -198,17 +212,14 @@ func (c *Branches) CommitHolds(
 func (c *Branches) commitHolds(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, repoFull, commit, merge string, now time.Time, readOnly bool,
 ) (HoldAnswer, error) {
-	var holds bool
-	err := pool.QueryRow(ctx, `
-		select holds from commit_holds where repo = lower($1) and commit_sha = $2 and merge_sha = $3
-	`, repoFull, commit, merge).Scan(&holds)
-	switch {
-	case err == nil:
-		return holdAnswerOf(holds), nil
-	case !errors.Is(err, pgx.ErrNoRows):
+	stored, err := StoredCommitHolds(ctx, pool, repoFull, commit, merge)
+	if err != nil {
 		slog.Warn("dispatch: read whether a commit holds a merge", "repo", repoFull, "commit", commit, "merge", merge, "error", err)
+	} else if stored != HoldUnknown {
+		return stored, nil
 	}
 	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
+	var holds bool
 	if err == nil {
 		holds, err = client.CommitOnBranch(ctx, token, owner, repo, commit, merge)
 	}
