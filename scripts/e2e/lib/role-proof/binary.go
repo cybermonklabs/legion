@@ -11,22 +11,18 @@ import (
 	"sync"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/tools/go/types/typeutil"
 )
 
-// binary is one test binary's fixpoint: every body its tests, benchmarks, fuzz targets,
-// examples, TestMain and its packages' initializers reach, solved once, and what each test's walk
-// reads from it. Its facts come from the packages it links alone: taken, what they take the
-// address of, and sockets, the socket types they declare.
 type binary struct {
-	p       *program
-	id      string
-	testIDs []string
-	linked  map[*typedPkg]bool
-	pkgs    []*typedPkg
-	taken   addresses
-	sockets []types.Type
-	// shared are the bodies every test of the binary runs with: its TestMain and its packages'
-	// init functions and variable initializers; common is what the call graph reaches from them.
+	p           *program
+	id          string
+	testIDs     []string
+	linked      map[*typedPkg]bool
+	pkgs        []*typedPkg
+	taken       addresses
+	sockets     []types.Type
 	shared      []*funcNode
 	common      []*funcNode
 	inCommon    []bool
@@ -38,28 +34,21 @@ type binary struct {
 	seedState   *state
 	heldState   *heldTypes
 	statePlaces map[place]bool
-	// hidden guards the seed's hidden-bubble verdicts, which the per-test fixpoints, running at
-	// once, ask for: seedUses and seedStarts are what the seed's reach uses as values, and
-	// seedHidden the verdict of each call asked about. holdersMu guards holders, the memo of
-	// couldHoldSocket, which they ask too.
-	hidden     sync.Mutex
-	seedUses   []*funcNode
-	seedStarts []*types.Func
-	seedHidden map[*callSite]string
-	holdersMu  sync.RWMutex
-	holders    map[types.Type]bool
+	hidden      sync.Mutex
+	seedUses    []valueUse
+	seedStarts  []*types.Func
+	seedHidden  map[*callSite]string
+	holdersMu   sync.RWMutex
+	holders     map[types.Type]bool
+	startsState *startClosure
+	eligible    map[*funcNode]bool
 }
 
-// bubbleSig is a signature through which a call that does not resolve may start a bubble the
-// walk cannot see, and the function value of that signature that reaches testing/synctest's Test
-// or Run.
 type bubbleSig struct {
 	sig  *types.Signature
 	desc string
 }
 
-// newBinary solves one test binary from every body go test can start it at, with the facts of the
-// packages it links, deps by the listing's ids.
 func (p *program) newBinary(importPath string, deps []string) *binary {
 	b := &binary{
 		p:       p,
@@ -117,12 +106,13 @@ func (p *program) newBinary(importPath string, deps []string) *binary {
 	for _, root := range append(slices.Clone(b.shared), tests...) {
 		b.state.activate(root)
 	}
-	b.state.solve()
+	b.state.settle()
 	b.succ = map[*funcNode][]*funcNode{}
 	for from, tos := range b.state.edges {
 		for to := range tos {
 			b.succ[from] = append(b.succ[from], to)
 		}
+		slices.SortFunc(b.succ[from], func(x, y *funcNode) int { return x.id - y.id })
 	}
 	b.inCommon = make([]bool, p.funcs+1)
 	b.walked = make([]bool, p.funcs+1)
@@ -133,9 +123,6 @@ func (p *program) newBinary(importPath string, deps []string) *binary {
 	return b
 }
 
-// isRoot reports whether a declaration of a _test.go file is a body go test can start a binary
-// at: a test, benchmark or fuzz target, which takes one parameter, an example, which takes none,
-// or TestMain.
 func isRoot(fn *ast.FuncDecl) bool {
 	if fn.Recv != nil || fn.Body == nil || fn.Type.Params == nil {
 		return false
@@ -150,8 +137,6 @@ func isRoot(fn *ast.FuncDecl) bool {
 	return false
 }
 
-// testName reports whether a name is prefix alone or prefix followed by a character that is not a
-// lower-case letter, as go test reads the names of tests.
 func testName(name, prefix string) bool {
 	rest, ok := strings.CutPrefix(name, prefix)
 	if !ok {
@@ -164,8 +149,6 @@ func testName(name, prefix string) bool {
 	return !unicode.IsLower(first)
 }
 
-// closure lists the bodies the binary's call graph reaches from the roots and not in skip,
-// marking each in marked.
 func (b *binary) closure(roots []*funcNode, marked, skip []bool) []*funcNode {
 	var out []*funcNode
 	queue := slices.Clone(roots)
@@ -182,18 +165,15 @@ func (b *binary) closure(roots []*funcNode, marked, skip []bool) []*funcNode {
 	return out
 }
 
-// walk reads a test's evidence from the bodies the binary's call graph reaches from the test and
-// from the bodies every test of the binary runs with.
-func (b *binary) walk(test *funcNode) reached {
+func (b *binary) walk(test *funcNode) (reached, []*funcNode) {
 	own := b.closure([]*funcNode{test}, b.walked, b.inCommon)
 	for _, fn := range own {
 		b.walked[fn.id] = false
 	}
-	return b.read.reachOf(test, append(own, b.common...))
+	bodies := append(own, b.common...)
+	return b.read.reachOf(test, bodies), bodies
 }
 
-// testFixpoint solves the test's own fixpoint on the binary's seed, walking candidates, and reads
-// its evidence.
 func (b *binary) testFixpoint(test *funcNode) reached {
 	s := newState(b, b.seed())
 	s.candidates = true
@@ -204,18 +184,11 @@ func (b *binary) testFixpoint(test *funcNode) reached {
 	return read.reachOf(test, s.reachable())
 }
 
-// prepareTestFixpoints builds, before the binary's per-test fixpoints run at once, what each of
-// them reads and would otherwise fill on its first use: every body's template, the binary's seed,
-// and the places of its shared package state.
 func (b *binary) prepareTestFixpoints() {
-	b.p.buildTemplates()
 	b.seed()
 	b.sharedPlaces(nil)
 }
 
-// seedHiddenBubble is the hidden-bubble verdict of a call that does not resolve, with the
-// candidates of the binary's TestMain and initializer reach alone: what a binary-keyed finding
-// takes them from, and what the base pass counts its key over (judgeTests).
 func (b *binary) seedHiddenBubble(site *callSite) string {
 	b.hidden.Lock()
 	defer b.hidden.Unlock()
@@ -236,8 +209,6 @@ func (b *binary) seedHiddenBubble(site *callSite) string {
 	return c
 }
 
-// sharedRead reads the evidence of the binary's seed, the bodies every test of the binary runs
-// with, which no test's own reach holds.
 func (b *binary) sharedRead() reached {
 	seed := b.seed()
 	read := newReader(seed)
@@ -245,17 +216,15 @@ func (b *binary) sharedRead() reached {
 	return read.reachOf(nil, seed.reachable())
 }
 
-// bubbleSigs finds, in one pass back from the bodies that call or name testing/synctest's Test or
-// Run, the bodies that reach one through their direct calls, the function values they name, the
-// calls the binary's fixpoint resolved and its call graph's edges. A call that does not resolve
-// may start a bubble the walk cannot see through the signature of Test or Run where the binary's
-// reach names one as a value, and through that of each function its reach uses as a value that
-// reaches one, named by the first such function.
 func (b *binary) bubbleSigs() []bubbleSig {
 	s, p := b.state, b.p
 	var sigs []bubbleSig
-	var uses []*funcNode
-	seenUse := map[*funcNode]bool{}
+	type sigBody struct {
+		sig  *types.Signature
+		body *funcNode
+	}
+	var uses []sigBody
+	seenUse := map[sigBody]bool{}
 	for _, fn := range s.order {
 		t := p.template(fn)
 		for _, start := range t.starts {
@@ -265,9 +234,11 @@ func (b *binary) bubbleSigs() []bubbleSig {
 			}
 		}
 		for _, use := range t.uses {
-			if !seenUse[use] {
-				seenUse[use] = true
-				uses = append(uses, use)
+			for _, body := range s.useBodies(use) {
+				if sb := (sigBody{use.sig, body}); use.sig != nil && !seenUse[sb] {
+					seenUse[sb] = true
+					uses = append(uses, sb)
+				}
 			}
 		}
 	}
@@ -303,7 +274,9 @@ func (b *binary) bubbleSigs() []bubbleSig {
 			}
 		}
 		for _, use := range t.uses {
-			next(use)
+			for _, body := range s.useBodies(use) {
+				next(body)
+			}
 		}
 		for _, site := range t.calls {
 			for _, src := range site.callee {
@@ -331,22 +304,19 @@ func (b *binary) bubbleSigs() []bubbleSig {
 			starters = append(starters, pred[fn]...)
 		}
 	}
-	slices.SortFunc(uses, func(x, y *funcNode) int { return x.id - y.id })
+	slices.SortFunc(uses, func(x, y sigBody) int { return x.body.id - y.body.id })
 	first := len(sigs)
 	for _, use := range uses {
-		if use.sig == nil || !reaches[use] {
+		if !reaches[use.body] {
 			continue
 		}
-		sig := withoutRecv(use.sig)
-		if !slices.ContainsFunc(sigs[first:], func(have bubbleSig) bool { return types.Identical(have.sig, sig) }) {
-			sigs = append(sigs, bubbleSig{sig: sig, desc: use.name(p.fset)})
+		if !slices.ContainsFunc(sigs[first:], func(have bubbleSig) bool { return types.Identical(have.sig, use.sig) }) {
+			sigs = append(sigs, bubbleSig{sig: use.sig, desc: use.body.name(p.fset)})
 		}
 	}
 	return sigs
 }
 
-// hiddenBySig names the function value through which a call that does not resolve may start a
-// bubble, by its callee's signature, or "": Test or Run first, as hiddenBubble names them.
 func hiddenBySig(sigs []bubbleSig, site *callSite) string {
 	sig := calleeSig(site)
 	if sig == nil {
@@ -360,12 +330,6 @@ func hiddenBySig(sigs []bubbleSig, site *callSite) string {
 	return ""
 }
 
-// seed is what each per-test fixpoint of the binary starts from, built once. Another test or
-// TestMain can leave a value in a package-level variable, so what a package-level variable holds,
-// and what the fields, elements and keys of the values it holds hold, comes from the binary's
-// fixpoint, and so do the types converted, in the binary's reach, to an interface declared outside
-// the repository that such a value holds. On that, the seed reaches the bodies every test of the
-// binary runs with.
 func (b *binary) seed() *state {
 	if b.seedState != nil {
 		return b.seedState
@@ -411,8 +375,6 @@ func (b *binary) seed() *state {
 	return seed
 }
 
-// held is what the package-level variables of the binary's packages hold, through pointers,
-// struct fields and containers, found once.
 func (b *binary) held() *heldTypes {
 	if b.heldState == nil {
 		b.heldState = &heldTypes{p: b.p}
@@ -428,11 +390,6 @@ func (b *binary) held() *heldTypes {
 	return b.heldState
 }
 
-// sharedPlaces keeps, of places, those of shared package state, where code another test of the
-// binary, or its TestMain, runs can leave a value: every pointer's target, since a read through a
-// pointer names no target; an address-taken package-level variable of a package the binary
-// links; and an address-taken field, and the elements and keys of a type, that its package-level
-// variables hold, as the seed takes them.
 func (b *binary) sharedPlaces(places map[place]bool) map[place]bool {
 	if b.statePlaces == nil {
 		held := b.held()
@@ -459,9 +416,6 @@ func (b *binary) sharedPlaces(places map[place]bool) map[place]bool {
 	return shared
 }
 
-// couldHoldSocket reports whether a value of the type whose source the walk cannot see is a
-// socket value in the binary: the type is an interface carriesSocket takes that a socket type of
-// a package the binary links implements.
 func (b *binary) couldHoldSocket(t types.Type) bool {
 	if !b.p.carriesSocket(t) {
 		return false
@@ -482,8 +436,6 @@ func (b *binary) couldHoldSocket(t types.Type) bool {
 	return holds
 }
 
-// noCallee counts the calls of the binary's fixpoint that reach no callee, each a call through a
-// function value or an interface the repository declares that holds no value the walk can see.
 func (b *binary) noCallee() int {
 	n := 0
 	for _, fn := range b.state.order {
@@ -494,4 +446,251 @@ func (b *binary) noCallee() int {
 		}
 	}
 	return n
+}
+
+func (b *binary) needsOwnFixpoint(bodies []*funcNode, logicNATS bool) bool {
+	if b.eligible == nil {
+		b.eligible = map[*funcNode]bool{}
+	}
+	for _, fn := range bodies {
+		needs, ok := b.eligible[fn]
+		if !ok {
+			needs = b.holdsEligible(fn, logicNATS)
+			b.eligible[fn] = needs
+		}
+		if needs {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *binary) holdsEligible(fn *funcNode, logicNATS bool) bool {
+	for _, site := range b.p.template(fn).calls {
+		switch {
+		case site.iface != nil:
+			if (logicNATS && b.p.repoInterface(site.iface)) || b.startClosure().methodStarts(site.iface, site.method) {
+				return true
+			}
+		case site.dynamic:
+			if logicNATS {
+				return true
+			}
+			if sig := calleeSig(site); sig != nil && b.startClosure().sigStarts(sig) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+type ifaceMethod struct {
+	iface types.Type
+	m     *types.Func
+}
+
+type startEdges struct {
+	direct  bool
+	bodies  []*funcNode
+	sigs    []*types.Signature
+	methods []ifaceMethod
+}
+
+type startClosure struct {
+	p         *program
+	starts    map[*funcNode]bool
+	bySig     typeutil.Map
+	synctest  []*types.Signature
+	converted []types.Type
+	sigMemo   typeutil.Map
+	methMemo  map[ifaceMethod]bool
+}
+
+func (b *binary) startClosure() *startClosure {
+	if b.startsState != nil {
+		return b.startsState
+	}
+	p := b.p
+	c := &startClosure{p: p, starts: map[*funcNode]bool{}}
+	c.bySig.SetHasher(typeutil.MakeHasher())
+	edges := map[*funcNode]*startEdges{}
+	var bodies []*funcNode
+	var seenType typeutil.Map
+	seenType.SetHasher(typeutil.MakeHasher())
+	for _, fn := range p.bodies {
+		if !b.linked[fn.pkg] {
+			continue
+		}
+		bodies = append(bodies, fn)
+		t := p.template(fn)
+		e := &startEdges{direct: len(t.starts) > 0}
+		edges[fn] = e
+		for _, start := range t.starts {
+			c.synctest = append(c.synctest, start.Type().(*types.Signature))
+		}
+		object := func(o *object) {
+			switch {
+			case o.kind == objFunc && isSynctestStart(o.fn):
+				e.direct = true
+			case o.kind == objFunc:
+				if body := p.decls[o.fn]; body != nil {
+					e.bodies = append(e.bodies, body)
+				}
+			case o.kind == objLit:
+				e.bodies = append(e.bodies, o.lit)
+			}
+		}
+		funcType := func(t types.Type) {
+			if sig, ok := t.Underlying().(*types.Signature); ok {
+				e.sigs = append(e.sigs, withoutRecv(sig))
+			}
+		}
+		for _, use := range t.uses {
+			var body *funcNode
+			if use.src.obj != nil {
+				body = p.bodyOf(use.src.obj)
+			}
+			if body != nil {
+				e.bodies = append(e.bodies, body)
+			}
+			if use.sig == nil {
+				continue
+			}
+			cands, _ := c.bySig.At(use.sig).(*sigCandidates)
+			if cands == nil {
+				cands = &sigCandidates{}
+				c.bySig.Set(use.sig, cands)
+			}
+			if body != nil {
+				cands.bodies = append(cands.bodies, body)
+			}
+			for _, mv := range t.mvals {
+				if use.src.node != nil && mv.node == use.src.node {
+					cands.methods = append(cands.methods, ifaceMethod{mv.iface, mv.method})
+				}
+			}
+		}
+		for _, site := range t.calls {
+			for _, src := range site.callee {
+				if src.obj != nil {
+					object(src.obj)
+				}
+			}
+			if sig := calleeSig(site); site.dynamic && sig != nil {
+				e.sigs = append(e.sigs, sig)
+			}
+			if site.iface != nil {
+				e.methods = append(e.methods, ifaceMethod{site.iface, site.method})
+			}
+			for i, at := range site.argTypes {
+				funcType(at)
+				if el := site.argElems[i]; el != nil {
+					funcType(el.typ)
+				}
+				for _, src := range site.args[i] {
+					if src.obj != nil {
+						object(src.obj)
+					}
+				}
+			}
+		}
+		for _, src := range t.escapes {
+			if src.obj != nil {
+				object(src.obj)
+			} else {
+				funcType(src.node.typ)
+			}
+		}
+		for _, mv := range t.mvals {
+			e.methods = append(e.methods, ifaceMethod{mv.iface, mv.method})
+		}
+		for _, conv := range t.convs {
+			if seenType.At(conv.typ) == nil {
+				seenType.Set(conv.typ, true)
+				c.converted = append(c.converted, conv.typ)
+			}
+			for _, ct := range []types.Type{conv.typ, types.NewPointer(conv.typ)} {
+				methods := types.NewMethodSet(ct)
+				for i := range methods.Len() {
+					f, ok := methods.At(i).Obj().(*types.Func)
+					if !ok {
+						continue
+					}
+					if body := p.decls[f.Origin()]; body != nil {
+						e.bodies = append(e.bodies, body)
+					} else if recv := f.Type().(*types.Signature).Recv(); recv != nil && types.IsInterface(recv.Type()) {
+						e.methods = append(e.methods, ifaceMethod{recv.Type(), f})
+					}
+				}
+			}
+		}
+	}
+	for _, fn := range bodies {
+		if edges[fn].direct {
+			c.starts[fn] = true
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		c.sigMemo = typeutil.Map{}
+		c.sigMemo.SetHasher(typeutil.MakeHasher())
+		c.methMemo = map[ifaceMethod]bool{}
+		for _, fn := range bodies {
+			if c.starts[fn] {
+				continue
+			}
+			e := edges[fn]
+			if slices.ContainsFunc(e.bodies, func(n *funcNode) bool { return c.starts[n] }) ||
+				slices.ContainsFunc(e.sigs, c.sigStarts) ||
+				slices.ContainsFunc(e.methods, func(im ifaceMethod) bool { return c.methodStarts(im.iface, im.m) }) {
+				c.starts[fn] = true
+				changed = true
+			}
+		}
+	}
+	b.startsState = c
+	return c
+}
+
+func (c *startClosure) sigStarts(sig *types.Signature) bool {
+	if known, ok := c.sigMemo.At(sig).(bool); ok {
+		return known
+	}
+	starts := slices.ContainsFunc(c.synctest, func(s *types.Signature) bool { return types.Identical(s, sig) })
+	if !starts {
+		if cands, _ := c.bySig.At(sig).(*sigCandidates); cands != nil {
+			starts = slices.ContainsFunc(cands.bodies, func(n *funcNode) bool { return c.starts[n] }) ||
+				slices.ContainsFunc(cands.methods, func(im ifaceMethod) bool { return c.methodStarts(im.iface, im.m) })
+		}
+	}
+	c.sigMemo.Set(sig, starts)
+	return starts
+}
+
+type sigCandidates struct {
+	bodies  []*funcNode
+	methods []ifaceMethod
+}
+
+func (c *startClosure) methodStarts(iface types.Type, m *types.Func) bool {
+	key := ifaceMethod{c.p.intern(iface), m}
+	if known, ok := c.methMemo[key]; ok {
+		return known
+	}
+	c.methMemo[key] = false
+	it, ok := iface.Underlying().(*types.Interface)
+	starts := false
+	for _, t := range c.converted {
+		if starts || !ok || !types.Implements(t, it) {
+			continue
+		}
+		switch f, field := c.p.methodOf(t, m); {
+		case field != nil:
+			starts = c.methodStarts(field.Type(), f)
+		case f != nil:
+			starts = c.starts[c.p.decls[f.Origin()]]
+		}
+	}
+	c.methMemo[key] = starts
+	return starts
 }

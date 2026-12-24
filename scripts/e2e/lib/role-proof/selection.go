@@ -12,25 +12,17 @@ import (
 	"time"
 )
 
-// extendedRoots are the directories extend moves to one extended build, by their import paths,
-// the test files whose tests its listing inventories, and, for each directory, the names its test
-// files use that no test file of its package declares, in each listing it moved from.
 type extendedRoots struct {
 	roots      map[string]string
 	only       map[string]bool
 	undeclared map[string][]undeclaredNames
 }
 
-// undeclaredNames are the type checker's errors, in one listing, of the names a directory's test
-// files use that no test file of its package declares.
 type undeclaredNames struct {
 	from *listing
 	errs []string
 }
 
-// extensible reports whether a directory with test files a declared build brings in holds a test
-// file of another declared build that sets a tag the build does not, which an extension of the
-// build can add.
 func extensible(builds map[goBuild]map[string][]string, build goBuild, dir string) bool {
 	set := strings.Split(build.tags, ",")
 	for other, dirs := range builds {
@@ -46,8 +38,6 @@ func extensible(builds map[goBuild]map[string][]string, build goBuild, dir strin
 	return false
 }
 
-// goToolSkips reports whether a go command skips a file of a module of the tree: one in a
-// testdata or vendor directory, or under a directory or with a name that starts with . or _.
 func goToolSkips(mod module, file string) bool {
 	rel := file
 	if mod.dir != "." {
@@ -58,14 +48,6 @@ func goToolSkips(mod module, file string) bool {
 	})
 }
 
-// extend moves each root of a listing of a build that brings in test files the default build
-// leaves out, whose test files need test files of their package that the build leaves out too,
-// to the build extension finds for it: out of roots, only and the listing, and into extended,
-// whose directories inventoryExtended selects. A root extension finds no build for leaves too
-// where the build cannot make its binary on its operating system, as unmade says. Otherwise it
-// stays where a build of its package selected it, and the listing's findings say why it does not
-// type-check, and where the listing holds no package for it, since then its extension is unknown;
-// it leaves where it was listed only to find an extension it does not have.
 func (r *runner) extend(l *listing, roots map[string]string, only map[string]bool, selected map[string]string, unmade map[string]bool, extended map[goBuild]*extendedRoots) {
 	started := time.Now()
 	activity := r.activity("typecheck", l.where(), len(roots))
@@ -103,12 +85,6 @@ func (r *runner) extend(l *listing, roots map[string]string, only map[string]boo
 	r.lap("type check", started)
 }
 
-// inventoryExtended selects the directories extend moved to one extended build and inventories
-// their tests there: each directory whose test binary a build of its package selected, or whose
-// binary in the extended build itself links a changed package, by that build's own selection
-// listing, unless the build cannot make it on its operating system. A selected directory whose
-// test files use a name no test file of its package declares gets the finding of that name's
-// errors, on each listing it moved from.
 func (r *runner) inventoryExtended(mod module, build goBuild, ext *extendedRoots, selected map[string]string) []testEntry {
 	linked, unmade := r.linking(mod, build, "rdeps-extended", slices.Sorted(maps.Values(ext.roots))...)
 	roots, only := map[string]string{}, map[string]bool{}
@@ -134,12 +110,6 @@ func (r *runner) inventoryExtended(mod module, build goBuild, ext *extendedRoots
 	return r.inventoryOf(r.list(mod, build, "deps-extended", slices.Sorted(maps.Values(roots))), roots, only)
 }
 
-// testFileBuilds groups the _test.go files of each module of the head tree that the default build
-// leaves out by the build that brings each in and by directory: each file a go command reads in
-// some build of its module, outside testdata and vendor directories and directories and files
-// whose names start with . or _, since ./... in the default build skips a directory that only a
-// tag builds. A file whose constraint is ignore alone, one no build brings in and one that cannot
-// be read are left to the default build's listing of its directory, which says why.
 func (r *runner) testFileBuilds() map[module]map[goBuild]map[string][]string {
 	out := map[module]map[goBuild]map[string][]string{}
 	for _, file := range r.tree.sources {
@@ -170,13 +140,6 @@ func (r *runner) testFileBuilds() map[module]map[goBuild]map[string][]string {
 	return out
 }
 
-// linking lists packages of one module of the head tree, by patterns, in one build with go list
-// -deps -test, which compiles nothing, keeping its logs under step, and names, by directory, the
-// import path of each test binary there that links a changed package, as changedIn reads it, and
-// each directory whose test binary the build cannot make on its operating system, as
-// excludesBinary reads it. The odatrace build is listed in forced-order-prepare.sh's workspace. A
-// binary the listing gives an error that links none may link one the listing could not read,
-// which is a finding, and so is a listing that fails.
 func (r *runner) linking(mod module, build goBuild, step string, patterns ...string) (map[string]string, map[string]bool) {
 	started := time.Now()
 	picked, excluded := map[string]string{}, map[string]bool{}

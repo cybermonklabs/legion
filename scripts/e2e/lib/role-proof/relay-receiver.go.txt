@@ -34,11 +34,8 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-// probeHeader is the one header of the listener's connection probe on a relay subject
-// (bus.ConnectionProbeHeader), with the value "1": a request that carries no frame.
 const probeHeader = "Envoy-Probe"
 
-// frameLine is the line relay-receiver appends to frames.jsonl for each frame it took.
 type frameLine struct {
 	Index   int                 `json:"index"`
 	Subject string              `json:"subject"`
@@ -71,8 +68,6 @@ func main() {
 	encoder.SetEscapeHTML(false)
 	failed := make(chan error, 1)
 	taken := 0
-	// The callback of one subscription runs on one goroutine, so frames are numbered and written in
-	// the order they arrive.
 	_, err = nc.Subscribe(*subject, func(msg *nats.Msg) {
 		if msg.Header.Get(probeHeader) == "1" {
 			if msg.Reply != "" {
@@ -124,7 +119,6 @@ func main() {
 	_ = nc.Drain()
 }
 
-// report hands the first failure to main, which exits with it.
 func report(failed chan<- error, err error) {
 	select {
 	case failed <- err:

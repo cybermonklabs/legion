@@ -1,40 +1,5 @@
 # shellcheck shell=bash disable=SC2154 # role_proof_root and role_proof_refuse are the entry's, role_proof_logged and role_proof_out architecture.sh's
-# The notice-meaning capture of scripts/e2e/envoy-role-proof.sh, and its check,
-# roles-v-notice-meaning. envoy-role-proof.sh sources this file after architecture.sh, whose
-# role_proof_logged and role_proof_out it uses, and after it defines role_proof_refuse.
-#
-# role_proof_capture --kind notice-meaning --head <commit> --out <directory>
-#
-# builds, from the head's packages/envoy as `git archive` gives it, natsd
-# (internal/testnats/cmd/natsd), the unmodified listener (cmd/listener), the probe
-# (cmd/role-notice-probe, which calls the one production builder, internal/rolenotice) and, against
-# the head's NATS client, the session's relay receiver (relay-receiver.go.txt); then the probe
-# twice more, each over a scratch copy of internal/rolenotice with one control patch applied
-# (lost-as-expiry.patch, read-state-ignored.patch) through go build -overlay. It starts natsd with
-# JetStream on a loopback port the kernel chose and the listener on 127.0.0.1 port 0, with no
-# Postgres and no deployed service, has the relay receiver subscribe the sender session's relay
-# subject and registers that session as a plugin does (consumer delivery). Each probe build stores
-# the dead letter of every case of the head's notice-meaning-cases.json, as git show gives it, on
-# the sender's agent subject under a complete notice id of its own, and the receiver keeps each
-# frame the listener relays. Every case's record joins its controlled facts, the probe's subject,
-# message id, stream and sequence, the listener's frame and the delivered envelope, and the checks
-# that its event_id and its dedupe_key are the complete id and its read_state is the case's. The
-# capture writes <out>/manifest.json (the runner's private map), <out>/reader-input.json (the blind
-# cases a semantic reader judges), <out>/hashes.json (the hashes the reader's report binds to, with
-# no label), <out>/cases/, <out>/deliveries/, <out>/facts/, <out>/patches/ and <out>/logs/, where
-# logs/facts-table.out is the facts table it read.
-#
-# role_proof_notice_meaning --head <commit> --capture <directory> --semantic-report <file> --out <directory>
-#
-# is run --check roles-v-notice-meaning: it reads the capture, the head's
-# notice-meaning-cases.json and an independent reader's semantic report, judges no English, and
-# writes <out>/notice-meaning.json with each row (notice-meaning.jq) and <out>/logs/.
-#
-# Exit 0: the capture is complete, or every row passed. Exit 1: a capture check or a row failed,
-# each named. Exit 2: refused, or a step that the command needs failed, named with its log.
 
-# lib/rig.sh starts, waits for and stops the capture's processes. It reads root, work, evidence
-# and timeout_hook, and calls note and fail.
 root=$role_proof_root
 work=''
 evidence=''
@@ -48,36 +13,24 @@ fail() {
   exit 2
 }
 
-# The pids of the capture's services (start_process sets <name>_pid), and what the capture reads
-# back from them.
 natsd_pid=''
 listener_pid=''
 receiver_pid=''
 role_proof_nats_url=''
 role_proof_listener_url=''
 
-# The builds of the probe, in the order the capture stores their letters: the head's own, and one
-# for each control patch of this directory.
 role_proof_notice_builds=(correct lost-as-expiry read-state-ignored)
-# The fixed seed of the reader input's case ids: each id is the first 12 hexadecimal characters of
-# the SHA-256 of "<seed>:<build>:<case>", and the cases are listed in the order of their ids.
 role_proof_notice_seed='envoy-role-proof notice-meaning 1'
-# The controlled facts of the capture, read at the head the capture builds and the check is held to.
 role_proof_notice_table_path=scripts/e2e/lib/role-proof/notice-meaning-cases.json
 
-# The semantic report's format, for the refusals that name it.
 role_proof_report_format='one JSON object {head, reader_input_sha256, manifest_sha256, builds: {binaries: [...], patches: [...]}, reader: {agent, model, transcript, transcript_sha256}, cases: [{id, verdicts: {<loss|uncertainty|native>: {verdict: "pass"|"fail", quotes: ["<verbatim>", ...], note}}}]}, with head, the hashes and builds copied from the capture'"'"'s hashes.json (scripts/e2e/docs/envoy-role-proof.md, "The semantic report")'
 
-# role_proof_sha256 FILE prints FILE's SHA-256 in hexadecimal.
 role_proof_sha256() {
   local sum
   sum=$(sha256sum <"$1") || return 1
   printf '%s\n' "${sum%% *}"
 }
 
-# role_proof_notice_table HEAD writes HEAD's facts table, as git show gives it, to
-# <out>/logs/facts-table.out, and refuses a HEAD that holds none, or whose table holds no case or
-# names a case with anything but a-z, 0-9 and -.
 role_proof_notice_table() {
   local head=$1 table=$role_proof_out/logs/facts-table.out
   role_proof_logged facts-table git -C "$role_proof_root" show "$head:$role_proof_notice_table_path" ||
@@ -90,14 +43,10 @@ role_proof_notice_table() {
   fi
 }
 
-# role_proof_in_work COMMAND... runs COMMAND in the capture's scratch directory, where no
-# checkout's .envoy/envoy.json is found.
 role_proof_in_work() (
   cd "$work" && exec "$@"
 )
 
-# role_proof_capture_cleanup stops what the capture started and removes its scratch directory; the
-# capture directory and its logs stay.
 role_proof_capture_cleanup() {
   local rc=$?
   trap - EXIT
@@ -155,7 +104,6 @@ role_proof_capture() {
   role_proof_notice_capture "$head_ref" "$out_arg"
 }
 
-# role_proof_notice_capture HEAD OUT is capture --kind notice-meaning.
 role_proof_notice_capture() {
   local head_ref=$1 out_arg=$2 tool head lib cases
   for tool in git go tar curl jq sha256sum od date; do
@@ -168,7 +116,6 @@ role_proof_notice_capture() {
   role_proof_work=$(mktemp -d "${TMPDIR:-/tmp}/envoy-role-proof.XXXXXXXX")
   work=$role_proof_work
   evidence=$role_proof_out
-  # Every process the capture starts carries the run's mark (run_marks, lib/process-tree.sh).
   export LEGION_E2E_RUN=$work
   trap role_proof_capture_cleanup EXIT
   role_proof_notice_table "$head"
@@ -177,7 +124,6 @@ role_proof_notice_capture() {
     "$role_proof_out/facts" "$role_proof_out/patches" "$role_proof_out/deliveries"
   printf 'capture notice-meaning: head %s, out %s\n' "$head" "$role_proof_out"
 
-  # ---- the builds -------------------------------------------------------------------------------
   role_proof_logged git-archive-head git -C "$role_proof_root" archive --format=tar -o "$work/head.tar" "$head" packages/envoy ||
     role_proof_refuse "--head $head: git archive of packages/envoy failed (logs/git-archive-head.err)"
   role_proof_logged tar-head tar -x -f "$work/head.tar" -C "$work/tree" ||
@@ -187,8 +133,6 @@ role_proof_notice_capture() {
   if ! { [ -f "$envoy/cmd/role-notice-probe/main.go" ] && [ -f "$envoy/internal/rolenotice/rolenotice.go" ]; }; then
     role_proof_refuse "--head $head holds no packages/envoy/cmd/role-notice-probe or internal/rolenotice, which the capture builds"
   fi
-  # Each go command builds the head's packages/envoy as the Envoy image does, as a module of its
-  # own: a go.work above a TMPDIR inside a checkout would otherwise take the tree for no module.
   role_proof_logged build-natsd env GOWORK=off GOFLAGS= go -C "$envoy" build -buildvcs=false -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
     fail "the head's ./internal/testnats/cmd/natsd did not build (logs/build-natsd.err)"
   role_proof_logged build-fixturebuckets env GOWORK=off GOFLAGS= go -C "$envoy" build -buildvcs=false -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
@@ -213,7 +157,6 @@ role_proof_notice_capture() {
   done
   note "built natsd, fixturebuckets, the listener, the probe, the relay receiver and the probes of ${role_proof_notice_builds[*]:1} from $head"
 
-  # ---- the services -----------------------------------------------------------------------------
   local sid agent relay nats_address
   sid=$(jq -r '.sender_session' "$cases")
   agent=notifications.agent.$sid
@@ -223,16 +166,12 @@ role_proof_notice_capture() {
   nats_address=$(report_address "$evidence/logs/natsd.log" 'Listening for client connections on ') ||
     fail "natsd logged no client address (logs/natsd.log)"
   role_proof_nats_url=nats://$nats_address
-  # No listener creates a bucket it copies: the capture provisions its own server with them
-  # before the listener starts.
   provision_fixture_buckets "$work/bin/fixturebuckets" "$role_proof_nats_url" "$evidence/logs/fixturebuckets.log"
   (
     umask 077
     od -An -N24 -tx1 /dev/urandom | tr -d ' \n' >"$work/envoy-token"
     printf 'Authorization: Bearer %s\n' "$(cat "$work/envoy-token")" >"$work/auth-header"
   )
-  # The settings reach the listener through its environment (start_with_settings), so the bearer
-  # token is in no process's arguments.
   start_with_settings listener PATH="$PATH" HOME=/nonexistent TMPDIR="$work" LEGION_E2E_RUN="$work" \
     ENVOY_API_TOKEN="$(cat "$work/envoy-token")" ENVOY_MACHINE_ID="envoy-role-proof-$$" \
     ENVOY_LISTEN_HOST=127.0.0.1 PORT=0 NATS_URLS="$role_proof_nats_url" \
@@ -243,8 +182,6 @@ role_proof_notice_capture() {
   start_process receiver "$work/bin/relay-receiver" -url "$role_proof_nats_url" -subject "$relay" -dir "$role_proof_out/deliveries"
   await_start receiver "$receiver_pid" 60 "the relay receiver to subscribe $relay" test -f "$role_proof_out/deliveries/ready"
 
-  # The registration a plugin makes for consumer delivery (packages/envoy-client, subscribeBody):
-  # the listener creates the session's consumer on its agent subject and relays it on $relay.
   local body status stream_id
   body=$(jq -cn --arg s "$sid" --arg d "$work" --arg t "$agent" --arg e "envoy-role-proof-$$" \
     '{session_id: $s, dir: $d, topics: [$t], title: "envoy-role-proof notice-meaning sender", driving: true,
@@ -261,7 +198,6 @@ role_proof_notice_capture() {
   stream_id=$(jq -r '.delivery.stream_id // ""' "$role_proof_out/logs/register.json")
   note "registered $sid for consumer delivery on $relay (stream $stream_id)"
 
-  # ---- the letters ------------------------------------------------------------------------------
   local build probe index=0
   for build in "${role_proof_notice_builds[@]}"; do
     index=$((index + 1))
@@ -279,7 +215,6 @@ role_proof_notice_capture() {
   stop_pid "$receiver_pid"
   receiver_pid=''
 
-  # ---- the records ------------------------------------------------------------------------------
   local name id sum record_sum envelope_sum
   : >"$work/manifest-cases.jsonl"
   : >"$work/reader-cases.jsonl"
@@ -311,10 +246,6 @@ role_proof_notice_capture() {
   role_proof_notice_write "$head" "$cases" "$sid" "$agent" "$relay" "$stream_id"
 }
 
-# role_proof_fault_build NAME builds the probe over a scratch copy of the head's
-# internal/rolenotice with NAME.patch applied, as $work/bin/role-notice-probe-NAME. The patch may
-# change files of packages/envoy/internal/rolenotice alone; the head's tree stays as git archive
-# gave it, and the listener never builds over the copy.
 role_proof_fault_build() {
   local name=$1 patch scratch added deleted path replace='{}'
   local -a paths=()
@@ -322,8 +253,6 @@ role_proof_fault_build() {
   [ -r "$patch" ] || fail "the control patch $patch is not readable"
   scratch=$work/faults/$name
   mkdir -p "$scratch"
-  # git applies a patch outside a repository as patch does; the ceiling keeps it from taking a
-  # repository above the scratch directory for the one to apply to.
   role_proof_logged "patch-paths-$name" env GIT_CEILING_DIRECTORIES="$work" git -C "$scratch" apply --numstat "$patch" ||
     fail "git apply --numstat could not read the control patch $name.patch (logs/patch-paths-$name.err)"
   while IFS=$'\t' read -r added deleted path; do
@@ -349,8 +278,6 @@ role_proof_fault_build() {
   cp "$patch" "$role_proof_out/patches/$name.patch"
 }
 
-# role_proof_listener_up succeeds once the listener's log names the port it bound and the listener
-# answers an authorised read there, and sets role_proof_listener_url.
 role_proof_listener_up() {
   local port
   port=$(report_port "$evidence/logs/listener.log" '"msg":"envoy-listener listening".*"addr":"127\.0\.0\.1:') || return 1
@@ -358,8 +285,6 @@ role_proof_listener_up() {
   role_proof_listener_url=http://127.0.0.1:$port
 }
 
-# role_proof_relayed_all succeeds once the receiver has written a frame at every sequence the
-# probes stored a letter at.
 role_proof_relayed_all() {
   [ -s "$role_proof_out/deliveries/frames.jsonl" ] || return 1
   jq -n -e --slurpfile want "$work/sequences.json" \
@@ -367,7 +292,6 @@ role_proof_relayed_all() {
     "$role_proof_out/deliveries/frames.jsonl" >/dev/null
 }
 
-# role_proof_relay_progress is the timeout hook of that wait: the sequences no frame came for.
 role_proof_relay_progress() {
   local missing
   missing=$(jq -n -r --slurpfile want "$work/sequences.json" \
@@ -376,10 +300,6 @@ role_proof_relay_progress() {
   printf 'no frame came for the stored sequences %s (logs/listener.log, logs/receiver.log)\n' "$missing" >&2
 }
 
-# role_proof_notice_facts CASES INDEX prints the probe's facts document of the build numbered
-# INDEX: each case of CASES under the complete notice id
-# role-expired:<publication_prefix><INDEX in 8 digits><publication in 4 digits>:<nonce>, its copy
-# a message the sender published to the role.
 role_proof_notice_facts() {
   jq --argjson b "$2" '
     .role as $role | .sender_session as $sid | .publication_prefix as $prefix
@@ -396,10 +316,6 @@ role_proof_notice_facts() {
                      trace_id: ("trace-" + .copy.event_id)}})]}' "$1"
 }
 
-# role_proof_notice_record BUILD CASE AGENT RELAY STREAM_ID writes cases/BUILD/CASE.json and
-# cases/BUILD/CASE.envelope.json: the case's facts, the probe's line, the first frame the listener
-# relayed at the probe's sequence, and the envelope that frame carried, byte for byte, with the
-# record's checks.
 role_proof_notice_record() {
   local build=$1 name=$2 dir=$role_proof_out/cases/$1 fact probe sequence frames data
   fact=$(jq -c --arg n "$name" '.cases[] | select(.name == $n)' "$role_proof_out/facts/$build.json")
@@ -450,9 +366,6 @@ role_proof_notice_record() {
     >"$dir/$name.json"
 }
 
-# role_proof_helper_hashes prints, for each build, the SHA-256 of each non-test Go file of
-# internal/rolenotice that build compiled: the head's own file, or for a control the scratch copy
-# its patch changed, which go build -overlay put in the head's file's place.
 role_proof_helper_hashes() {
   local helper='{}' build file path compiled
   for build in "${role_proof_notice_builds[@]}"; do
@@ -470,16 +383,12 @@ role_proof_helper_hashes() {
   printf '%s\n' "$helper"
 }
 
-# role_proof_notice_write HEAD CASES SID AGENT RELAY STREAM_ID writes reader-input.json,
-# manifest.json and hashes.json from the records, or, where a record's check failed, the manifest
-# alone, marked incomplete, and exits 1 naming each failed check.
 role_proof_notice_write() {
   local head=$1 cases=$2 failures input_sum='' manifest_sum binary fault patches='{}'
   local -a binaries=()
   for binary in "$work"/bin/*; do
     binaries+=("${binary##*/}" "$(role_proof_sha256 "$binary")")
   done
-  # The patch hashes are read from the capture's own copies, which the run hashes again.
   for fault in "${role_proof_notice_builds[@]:1}"; do
     patches=$(jq -c --arg f "$fault" --arg s "$(role_proof_sha256 "$role_proof_out/patches/$fault.patch")" \
       '.[$f] = {path: "patches/\($f).patch", sha256: $s}' <<<"$patches")
@@ -584,11 +493,6 @@ role_proof_notice_meaning() {
   role_proof_notice_table "$head"
   printf 'roles-v-notice-meaning: head %s, capture %s, report %s, out %s\n' "$head" "$capture" "$report" "$role_proof_out"
 
-  # What the rows read of the files: the head's facts table, with its SHA-256 and the name of each
-  # case it holds, each file the manifest names, with its SHA-256 (null where it is missing or its
-  # path leaves the capture), each captured envelope as JSON (null where it is none), the transcript
-  # the report names, relative to the report's directory, and the hashes of the manifest, the reader
-  # input and the report.
   local path sum transcript transcript_sum=''
   local -a named=() envelopes=()
   mapfile -t named < <(jq -r '[((.cases[] | objects | .files // [] | .[] | objects | .path),
@@ -635,7 +539,7 @@ role_proof_notice_meaning() {
     --slurpfile files "$role_proof_out/logs/files.jsonl" --slurpfile envelopes "$role_proof_out/logs/envelopes.jsonl" \
     '{head: $head, capture: $capture, report: $report, report_sha256: $report_sum,
       manifest_sha256: $manifest_sum, reader_input_sha256: $input_sum,
-      facts_table: {path: $table_path, sha256: $table_sum, cases: [$table[0].cases[].name]},
+      facts_table: {path: $table_path, sha256: $table_sum, cases: $table[0].cases},
       files: ($files | map({key: .path, value: .sha256}) | from_entries),
       envelopes: ($envelopes | map({key: .path, value: .envelope}) | from_entries),
       transcript: {path: $transcript, sha256: (if $transcript_sum == "" then null else $transcript_sum end)}}' \
