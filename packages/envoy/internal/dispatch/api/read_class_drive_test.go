@@ -105,6 +105,8 @@ var readRowDrives = map[string]rowDrive{
 		statement: projectRowRead,
 		volatile:  []volatileMember{{"computed_at", readTime}},
 	},
+	"GET /api/v2/projects/{key}/labels": {target: "/api/v2/projects/$project/labels",
+		statement: statementOf(`\bcross\s+join\s+lateral\s+unnest\(i\.labels\)\s+with\s+ordinality\b`)},
 	"GET /api/v1/projects/{key}/related": {
 		target:    "/api/v1/projects/$relatedProject/related?title=Drive+every+row&text=The+issue+page+lists+every+open+ask",
 		statement: statementOf(`\btext_lexemes\s+as\s*\(`),
