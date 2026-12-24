@@ -511,6 +511,7 @@ go_test_part(
     services = [],
     shared = True,
     tags = ["x86_64"],
+    tools = ["jj"],
 )
 
 # keep
