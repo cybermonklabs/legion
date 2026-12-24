@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, describe, expect, jest, spyOn } from "bun:test";
+import { ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS } from "@legion/contracts/dispatch-api-constants";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
@@ -1577,6 +1578,46 @@ test("the row's filter panel turns Unclaimed on and the table narrows to it", as
   await waitFor(() => expect(screen.queryByRole("row", { name: "CORE-1 Work CORE-1" })).toBeNull());
   expect(screen.getByRole("row", { name: "CORE-2 Work CORE-2" })).toBeDefined();
   expect(within(listBar()).getByRole("button", { name: "Remove Unclaimed filter" })).toBeDefined();
+});
+
+test("an open Unclaimed filter follows claim and registry heartbeats in either order", async () => {
+  const lastSeen = Date.now() - ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS - 60_000;
+  const live = runningAgent({ session_id: "session-one", last_seen: lastSeen });
+  const claimed = issue("CORE-1", {
+    claim: { actor: { kind: "session", id: live.session_id }, at: "2026-09-24T06:00:00Z" },
+    claim_liveness: {
+      holder_state: "live",
+      last_seen: new Date(lastSeen).toISOString(),
+      takeable_at: null,
+    },
+  });
+  const unclaimed = issue("CORE-2");
+  const { client, registry } = table([claimed, unclaimed], "?unclaimed=1", {
+    agents: Promise.resolve([live]),
+  });
+  const claimedRow = () => screen.queryByRole("row", { name: "CORE-1 Work CORE-1" });
+  await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
+  await waitFor(() => expect(registry).toHaveBeenCalled());
+  expect(claimedRow()).toBeNull();
+
+  registry.mockImplementation(statesOf([{ ...live, state: "unresponsive" }]));
+  await act(() => client.refetchQueries({ queryKey: ["agent-states"] }));
+  await waitFor(() => expect(claimedRow()).not.toBeNull());
+
+  act(() => {
+    client.setQueryData(projectIssuesQuery("CORE", [], true).queryKey, [
+      {
+        ...claimed,
+        claim_liveness: {
+          holder_state: "live",
+          last_seen: new Date().toISOString(),
+          takeable_at: null,
+        },
+      },
+      unclaimed,
+    ]);
+  });
+  await waitFor(() => expect(claimedRow()).toBeNull());
 });
 
 test("Claimed by draws no count beside the values the agent registry decides until it answers, and Nobody's from the first", async () => {

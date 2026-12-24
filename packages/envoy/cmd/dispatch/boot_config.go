@@ -61,6 +61,7 @@ type bootConfig struct {
 	NATSDisabled               bool
 	NATSReplicas               int
 	TestHooksEnabled           bool
+	TestCutoverHoldDirectory   string
 	BlockIndexTestWake         bool
 	CursorFillBatchSize        int
 	SettleDelay                time.Duration
@@ -86,6 +87,7 @@ type bootConfig struct {
 	DeliveryStandbyReports     bool
 	RedeliveryInterval         time.Duration
 	DeliveryReconcileInterval  time.Duration
+	DeliveryReconcilePassDeadline clock.Deadline
 	ParentPullRequestReadEvery time.Duration
 	MaintenanceSweepInterval   time.Duration
 	HNSWFreezeThreshold        int64
@@ -106,6 +108,7 @@ type bootConfig struct {
 	ShutdownProbe              time.Duration
 	SearchFillReleaseTimeout   time.Duration
 	RateReadingBeforeReset     time.Duration
+	GitHubRatePublishPeriod    time.Duration
 	OIDCDiscoveryRetry         time.Duration
 	ListenerRosterUncached     bool
 	EmbedderOff                bool
@@ -124,6 +127,7 @@ type bootConfig struct {
 	OIDCIssuers               []oidc.NamedIssuer
 	OIDCAudience              string
 	ProjectRepositoryReaders  []api.ServiceSubject
+	SessionMoveConsumers      []api.ServiceSubject
 	ExclusionRosterReaders    map[string]string
 	AgentSecretsURL           string
 	AgentSecretsTokenFile     string

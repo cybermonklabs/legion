@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/fileerr"
@@ -330,6 +331,15 @@ type Config struct {
 	// start refuses the start. For the broker's local stack alone: refused with
 	// KUBERNETES_SERVICE_HOST set, and on a production start.
 	ProxyTestClockOffsetFile string
+	// BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE: a file holding a Go duration ("0s", "1s") the
+	// clock an introspection answer's valid_for is counted on (oauth.Config.IntrospectionNow) adds
+	// to the system's clock, read again at every reading of that clock as
+	// BROKER_PROXY_TEST_CLOCK_OFFSET_FILE's is, so a local check runs a broker whose clock is ahead
+	// of its holders' by writing the file. The OAuth library's own token-expiry checks keep the
+	// system's clock. A file that cannot be read or holds no duration at start refuses the start.
+	// For the broker's local stack alone: refused with KUBERNETES_SERVICE_HOST set, and on a
+	// production start.
+	IntrospectionTestClockOffsetFile string
 	// BROKER_PROXY_TEST_RENEWAL_MARGIN: how long before its intermediate's end a broker asks
 	// for the next one, a Go duration of 0 or more, in place of 2 days; check k27's negative
 	// control sets 0, where the pod asks only once its intermediate has ended. Needs
@@ -480,10 +490,8 @@ type Config struct {
 	// start. For the broker's local stack alone: a production start, one whose store
 	// (BROKER_SECRETS_STORE) is no development store, is refused naming it.
 	AirlockTestAzureAuthority string
-	// BROKER_JUDGE_MODEL_URL: the base URL the broker's model judge calls its model at, an
-	// absolute http(s) URL. Required with the rest of JudgeSettings, which are all-or-none:
-	// with none of the five set there is no judge, and every human-tier request waits for the
-	// person who decides it today.
+	// BROKER_JUDGE_MODEL_URL: the model endpoint's absolute HTTP(S) URL. The model settings
+	// are all-or-none. With none set, human-tier requests wait for a person.
 	JudgeModelURL string
 	// BROKER_JUDGE_MODEL: the id of the model the judge asks, as the endpoint at
 	// BROKER_JUDGE_MODEL_URL names it. Required with the rest of JudgeSettings.
@@ -491,10 +499,7 @@ type Config struct {
 	// BROKER_JUDGE_MODEL_PROTOCOL: the wire protocol that endpoint speaks, one of
 	// anthropic-messages (the default), openai-responses, openai-chat and azure-anthropic,
 	// which are agentloop's four Run kinds; any other value refuses the start naming the
-	// setting, the value and the four it takes. It is the one judge setting with a default, so
-	// it is never among the ones a half-configured judge is refused for; and because it says
-	// nothing on its own, setting it with the other five unset is refused as the same mistake,
-	// naming the five a judge needs, rather than read as a deployment that meant no judge.
+	// setting, the value and the choices. A value here requires the model settings.
 	JudgeModelProtocol string
 	// BROKER_JUDGE_MODEL_AUDIENCE: the audience of the Google identity token the broker
 	// presents to the endpoint at BROKER_JUDGE_MODEL_URL, minted for the broker's own machine
@@ -513,29 +518,18 @@ type Config struct {
 	// roles/iam.serviceAccountOpenIdTokenCreator on that account, and the account's project needs
 	// the IAM Service Account Credentials API (iamcredentials.googleapis.com) turned on.
 	//
-	// It is not one of JudgeSettings, so the five set without it start the judge as before. Set
-	// while none of the five is, it names a judge that was never configured, and the start is
-	// refused as a half-configured judge's is. Its value is one user-managed Google service
+	// It requires the model settings. Its value is one user-managed Google service
 	// account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, held to
 	// secrets.ValidServiceAccountEmail, and a Google-managed service agent is refused, as it is in
 	// BROKER_SERVICE_ACCOUNT_SECRETS: Google's own services run as those accounts and the broker
 	// must not be able to mint their tokens. Each refusal names the setting and the value.
 	JudgeModelAccount string
-	// BROKER_JUDGE_DISPATCH_URL: the base URL of the Dispatch the judge reads an issue from, an
-	// absolute http(s) URL. It makes GETs there — one for the issue a request's reason names,
-	// which answers that issue's key, title and status, one for the whole markdown of the issue's
-	// spec document, and one for the ask the reason cites — and writes nothing: no ask, no
-	// comment, no status. The broker also reads one issue there for a request a Legion pod makes
-	// for a shared human-tier secret: the issue its claim names, whose assignee alone is asked to
-	// decide it in their Dispatch Inbox. Required with the rest of JudgeSettings.
-	JudgeDispatchURL string
-	// BROKER_JUDGE_DISPATCH_TOKEN_FILE: the file holding the broker's own projected
-	// ServiceAccount token for the Dispatch at BROKER_JUDGE_DISPATCH_URL. Read when the judge
-	// calls Dispatch and not at boot, through the reader every other projected token in this
-	// binary goes through (ciphertoken.AccountToken), which reads the file again once what it
-	// last read is 30 seconds old, so a rotation reaches the judge without a restart.
-	// Required with the rest of JudgeSettings.
-	JudgeDispatchTokenFile string
+	// BROKER_JUDGE_DISPATCH_URL, BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE: the Dispatch base
+	// URL and the projected pod token file the broker trades for the judge's read credential.
+	JudgeDispatchSettings
+	// BROKER_JUDGE_DISPATCH_CHECK: optional startup read check, as KEY,UUID for a public issue
+	// and an answered ask on that issue. The judge and project access must use the same URL.
+	JudgeDispatchCheck *JudgeDispatchCheck
 	// BROKER_JUDGE_TEST_SKIP_CHECKS: with it true, the judge's checks before the model are off,
 	// so a request one of them would hold back is asked about anyway. It is the negative
 	// control of the check the judge belongs to. For the broker's local stack alone: a
@@ -799,6 +793,22 @@ type Config struct {
 	// it lapses, so taking an entry out stops that registrar's new registrations at once and its
 	// old ones within 24 hours.
 	PodRegistrars api.PodRegistrars
+	// BROKER_PANE_REGISTRARS: the machine identities whose box's daemon may register tmux pane
+	// sessions at POST /v1/oauth/exchange/pane-sessions, whitespace-separated accounts, each as
+	// BROKER_API_ACCOUNTS names one (a Kubernetes ServiceAccount subject,
+	// system:serviceaccount:<namespace>:<name>, or a Google service account's address), such as
+	// system:serviceaccount:legion-system:legion-daemon-legion. A tmux daemon logs in to the
+	// route with the machine subject token its own token exchange presents, and the route admits a
+	// registration only from an identity this lists, compared by the principal the exchange
+	// spells for it, and refuses every other one 403 PANE_REGISTRAR_NOT_LISTED, naming it. A
+	// registration lets the pane proving one key trade under one session name, the role's, with
+	// no machine token, as a sandbox session's trade gets it. Refused at start, naming the setting
+	// and the entry: an account of no form this build reads. An account given twice is listed
+	// once. Unset, the broker starts and the route admits no registration. The token exchange
+	// does not read it: a registration written while its entry stood is honoured until it lapses
+	// or its machine releases it, so taking an entry out stops that machine's new registrations
+	// at once and its old ones within 24 hours.
+	PaneRegistrars []identity.Account
 	// BROKER_POD_OPERATORS: the Kubernetes accounts whose pods act for a person,
 	// whitespace-separated <email>=system:serviceaccount:<namespace>:<name> entries, such as
 	// ada@example.com=system:serviceaccount:example-ns:ada. The email is the person, in lower
@@ -879,6 +889,14 @@ type Config struct {
 	// pod as it (personPodAccountRefusal). Unset, no pod acts for a person but by
 	// BROKER_POD_OPERATORS.
 	PersonRosters map[string]string
+	// BROKER_PERSON_POD_ATTESTED_AFTER: whitespace-separated namespace=RFC3339 entries of
+	// roster namespaces on the person pods' issuer. An entry starts Sandbox attestation for Pods
+	// created strictly after its cutoff, once controller-only admission of Pod owner references
+	// and watch-only admission of the Sandbox's recorded session are in force: the broker then
+	// reads the Pod's controller Sandbox (BROKER_PERSON_POD_ACCOUNT needs get on
+	// sandboxes.agents.x-k8s.io there) and attests its UID for a trade under the session the watch
+	// recorded on it (podperson.Persons.PersonOfPodForExchange). Unset, the broker attests nothing.
+	PersonPodAttestedAfter map[string]time.Time
 	// BROKER_PERSON_POD_ISSUER: the name, in BROKER_K8S_OIDC_ISSUER, of the issuer of the cluster
 	// a person's pods run on: an account of a namespace BROKER_PERSON_ROSTER_GROUPS names is a
 	// person's pod's only in a token of that issuer, since the same namespace in another cluster
@@ -1096,13 +1114,15 @@ type Config struct {
 	// signs ClickHouse's NATS user JWTs, whose seed the deployment holds: the service admits a JWT
 	// it signed, presented as the password of the CONNECT user clickhouse (natscred.ClickHouseUser),
 	// with ClickHouse's grant (natsgrant.ClickHouse) in the account BROKER_NATS_ACCOUNT names, until
-	// the JWT's expiry, at most 30 days after its issue. Changing the setting ends no connection
+	// the JWT's expiry, at most 30 days after its issue, or 900 seconds after the decision began,
+	// whichever comes first (natscallout's userLife). Changing the setting ends no connection
 	// already admitted, and from then every JWT the old key signed is refused, the reader's
 	// included: once the reader connects again or restarts, it is refused until a JWT the new key
 	// signed is in its Secret. To revoke a leaked JWT or the old key, take both steps. First, set
 	// the new key and have the deployment's job that mints the reader's JWTs write one the new key
 	// signed to the reader's Secret at once and restart the reader. Second, end the old JWT's live
-	// connections, each of which stays open until that JWT expires unless the hub's servers restart
+	// connections, each of which stays open until its user expires, at most 900 seconds after its
+	// decision began and no later than that JWT's expiry, unless the hub's servers restart
 	// in turn or the connection is kicked (nats-server's $SYS.REQ.SERVER.<id>.KICK); a connection
 	// ended either way connects again and is refused unless it presents a JWT the new key signed.
 	// Any value but an account public key, or the public key of BROKER_NATS_ISSUER_SEED_FILE's
@@ -1240,22 +1260,62 @@ var signInOffRefuses = append(slices.Clone(SignInSettings), "BROKER_SIGNIN_SESSI
 var caPoolName = regexp.MustCompile(`^projects/[^/\s]+/locations/[^/\s]+/caPools/[^/\s]+$`)
 
 const (
-	judgeModelURLSetting          = "BROKER_JUDGE_MODEL_URL"
-	judgeModelSetting             = "BROKER_JUDGE_MODEL"
-	judgeModelAudienceSetting     = "BROKER_JUDGE_MODEL_AUDIENCE"
-	judgeDispatchURLSetting       = "BROKER_JUDGE_DISPATCH_URL"
-	judgeDispatchTokenFileSetting = "BROKER_JUDGE_DISPATCH_TOKEN_FILE"
-	judgeModelProtocolSetting     = "BROKER_JUDGE_MODEL_PROTOCOL"
-	judgeModelAccountSetting      = "BROKER_JUDGE_MODEL_ACCOUNT"
+	judgeModelURLSetting             = "BROKER_JUDGE_MODEL_URL"
+	judgeModelSetting                = "BROKER_JUDGE_MODEL"
+	judgeModelAudienceSetting        = "BROKER_JUDGE_MODEL_AUDIENCE"
+	judgeDispatchURLSetting          = "BROKER_JUDGE_DISPATCH_URL"
+	judgeDispatchExchangeFileSetting = "BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE"
+	judgeDispatchCheckSetting        = "BROKER_JUDGE_DISPATCH_CHECK"
+	judgeModelProtocolSetting        = "BROKER_JUDGE_MODEL_PROTOCOL"
+	judgeModelAccountSetting         = "BROKER_JUDGE_MODEL_ACCOUNT"
 )
 
-var JudgeSettings = []string{judgeModelURLSetting, judgeModelSetting, judgeModelAudienceSetting, judgeDispatchURLSetting, judgeDispatchTokenFileSetting}
+// JudgeSettings are the required model settings, which are all-or-none.
+var JudgeSettings = []string{judgeModelURLSetting, judgeModelSetting, judgeModelAudienceSetting}
+
+type JudgeDispatchSettings struct {
+	JudgeDispatchURL               string
+	JudgeDispatchExchangeTokenFile string
+}
+
+// JudgeDispatchCheck names the public issue and answered ask read by the startup check.
+type JudgeDispatchCheck struct {
+	Issue string
+	Ask   string
+}
+
+// ValidJudgeDispatchCheckIDs reports whether issue is a Dispatch key and ask is a nonzero canonical UUID.
+func ValidJudgeDispatchCheckIDs(issue, ask string) bool {
+	if issue == "" || record.IssueKeyInReason(issue) != issue {
+		return false
+	}
+	id, err := uuid.Parse(ask)
+	return err == nil && id != uuid.Nil && id.String() == ask
+}
+
+// LoadJudgeDispatch reads the settings shared by the broker and its read-only diagnostic.
+func LoadJudgeDispatch(getenv func(string) string) (JudgeDispatchSettings, error) {
+	cfg := JudgeDispatchSettings{
+		JudgeDispatchURL:               strings.TrimRight(strings.TrimSpace(getenv(judgeDispatchURLSetting)), "/"),
+		JudgeDispatchExchangeTokenFile: strings.TrimSpace(getenv(judgeDispatchExchangeFileSetting)),
+	}
+	switch {
+	case cfg.JudgeDispatchURL == "" && cfg.JudgeDispatchExchangeTokenFile == "":
+		return cfg, nil
+	case cfg.JudgeDispatchURL == "" || cfg.JudgeDispatchExchangeTokenFile == "":
+		return JudgeDispatchSettings{}, fmt.Errorf("set both %s and %s to read Dispatch from the broker", judgeDispatchURLSetting, judgeDispatchExchangeFileSetting)
+	}
+	if err := httpURLSetting(judgeDispatchURLSetting, cfg.JudgeDispatchURL); err != nil {
+		return JudgeDispatchSettings{}, err
+	}
+	return cfg, nil
+}
 
 var judgeModelProtocols = []string{"anthropic-messages", "openai-responses", "openai-chat", "azure-anthropic"}
 
 const noUIToken = "the broker's approval routes take the calling service's own Kubernetes ServiceAccount token, verified against the issuer of BROKER_K8S_OIDC_ISSUER that the token names, so list that account in BROKER_API_ACCOUNTS instead of sharing a bearer with Dispatch's server"
 
-const noDispatchCredential = "the broker opens no Dispatch ask and issues nothing in Dispatch; it reads there with projected ServiceAccount tokens of its own, and writes nothing: its model judge, whether an issue is open and whom a Legion pod's issue is assigned to, at BROKER_JUDGE_DISPATCH_URL (BROKER_JUDGE_DISPATCH_TOKEN_FILE), whether a person may see a project at BROKER_PROJECT_ACCESS_URL (BROKER_PROJECT_ACCESS_TOKEN_FILE), and which repositories a project's issues resolve to at BROKER_PROJECT_REPOSITORIES_URL (BROKER_PROJECT_REPOSITORIES_TOKEN_FILE)"
+const noDispatchCredential = "the broker opens no Dispatch ask and issues nothing in Dispatch; its judge and assignee lookup read with a broker-issued token at BROKER_JUDGE_DISPATCH_URL, and its project access and repository readers use their own projected tokens (BROKER_PROJECT_ACCESS_TOKEN_FILE and BROKER_PROJECT_REPOSITORIES_TOKEN_FILE)"
 
 const noDatabasePassword = "the broker substitutes no password into BROKER_DATABASE_URL: on Amazon RDS it signs in by IAM token (https://cybermonklabs.github.io/legion/broker/operate/#signing-in-to-rds-by-iam-token), and any other database's password goes in the URL itself"
 
@@ -1452,6 +1512,27 @@ func parsePodRegistrars(setting, value string) (api.PodRegistrars, error) {
 			registrars = api.PodRegistrars{}
 		}
 		registrars[api.PodRegistrar{Registrar: registrar, Pod: pod}] = struct{}{}
+	}
+	return registrars, nil
+}
+
+// parsePaneRegistrars reads setting's whitespace-separated accounts, BROKER_PANE_REGISTRARS, each
+// as boot.ParseAccount reads a caller's account, and refuses, naming setting and the entry, an
+// account of no form this build reads. An account given twice is listed once, in the place it was
+// first given. No entries answer nil, as an unset setting does.
+func parsePaneRegistrars(setting, value string) ([]identity.Account, error) {
+	var registrars []identity.Account
+	for _, text := range strings.Fields(value) {
+		account, err := boot.ParseAccount(setting, text, text)
+		if errors.Is(err, boot.ErrAccountForm) {
+			return nil, fmt.Errorf("%s must be accounts, each %s, got %q", setting, strings.Join(boot.AccountForms(), " or "), text)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(registrars, account) {
+			registrars = append(registrars, account)
+		}
 	}
 	return registrars, nil
 }
@@ -1861,6 +1942,24 @@ func parsePersonPods(cfg *Config, getenv func(string) string) error {
 	if err != nil {
 		return err
 	}
+	const attestedSetting = "BROKER_PERSON_POD_ATTESTED_AFTER"
+	for entry := range strings.FieldsSeq(getenv("BROKER_PERSON_POD_ATTESTED_AFTER")) {
+		namespace, stamp, ok := strings.Cut(entry, "=")
+		if !ok || rosters[namespace] == "" {
+			return fmt.Errorf("%s entry %q must name a namespace in %s with namespace=RFC3339", attestedSetting, entry, podperson.RosterSetting)
+		}
+		cutoff, err := time.Parse(time.RFC3339, stamp)
+		if err != nil || cutoff.IsZero() {
+			return fmt.Errorf("%s needs an RFC3339 cutoff for %s, got %q", attestedSetting, namespace, stamp)
+		}
+		if _, duplicate := cfg.PersonPodAttestedAfter[namespace]; duplicate {
+			return fmt.Errorf("%s names %s more than once", attestedSetting, namespace)
+		}
+		if cfg.PersonPodAttestedAfter == nil {
+			cfg.PersonPodAttestedAfter = make(map[string]time.Time)
+		}
+		cfg.PersonPodAttestedAfter[namespace] = cutoff
+	}
 	issuer := strings.TrimSpace(getenv(issuerSetting))
 	api := strings.TrimSpace(getenv(apiSetting))
 	account := strings.TrimSpace(getenv(accountSetting))
@@ -2215,6 +2314,7 @@ func loadProxyChain(cfg *Config, margin string) error {
 		{"BROKER_PROXY_TEST_CA_URL", cfg.ProxyTestCAURL},
 		{"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE", cfg.ProxyTestClockOffsetFile},
 		{"BROKER_PROXY_TEST_RENEWAL_MARGIN", margin},
+		{"BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE", cfg.IntrospectionTestClockOffsetFile},
 	} {
 		if setting.value != "" && cfg.kubernetesServiceHost != "" {
 			return fmt.Errorf("%s is for the broker's local stack alone and KUBERNETES_SERVICE_HOST is set, so this broker runs in a cluster; take it out", setting.name)
@@ -2656,44 +2756,43 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	cfg := Config{
-		PolicyConfiguration:       inputs,
-		Secrets:                   storeConfig,
-		ServicesByAccount:         policyInputs.ServicesByAccount,
-		ServiceEnrollers:          policyInputs.ServiceEnrollers,
-		ListenAddr:                orDefault(getenv("BROKER_LISTEN_ADDR"), "127.0.0.1:13380"),
-		MetricsListenAddr:         orDefault(getenv("BROKER_METRICS_LISTEN_ADDR"), "127.0.0.1:13382"),
-		DatabaseURL:               getenv("BROKER_DATABASE_URL"),
-		PublicURL:                 getenv("BROKER_PUBLIC_URL"),
-		MachineLoginURL:           strings.TrimSpace(getenv("BROKER_MACHINE_LOGIN_URL")),
-		DispatchSignIn:            dispatchSignIn,
-		EdgeListenAddr:            strings.TrimSpace(getenv("BROKER_EDGE_LISTEN_ADDR")),
-		EdgeURL:                   strings.TrimSpace(getenv("BROKER_EDGE_URL")),
-		EdgeMachineLoginURL:       strings.TrimSpace(getenv("BROKER_EDGE_MACHINE_LOGIN_URL")),
-		ProfilesFile:              getenv("BROKER_PROFILES_FILE"),
-		AirlockListenAddr:         orDefault(getenv("BROKER_AIRLOCK_LISTEN_ADDR"), "127.0.0.1:13381"),
-		AirlockProxyURL:           strings.TrimSpace(getenv("BROKER_AIRLOCK_PROXY_URL")),
-		AirlockCACertFile:         strings.TrimSpace(getenv("BROKER_AIRLOCK_CA_CERT_FILE")),
-		AirlockCAKeyFile:          strings.TrimSpace(getenv("BROKER_AIRLOCK_CA_KEY_FILE")),
-		ProxyCAPool:               strings.TrimSpace(getenv("BROKER_PROXY_CA_POOL")),
-		ProxyReleaseRootsFile:     strings.TrimSpace(getenv("BROKER_PROXY_RELEASE_ROOTS_FILE")),
-		ProxyTestCAURL:            strings.TrimSpace(getenv("BROKER_PROXY_TEST_CA_URL")),
-		ProxyTestClockOffsetFile:  strings.TrimSpace(getenv("BROKER_PROXY_TEST_CLOCK_OFFSET_FILE")),
-		AirlockTestGitHubAPIBase:  strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_GITHUB_API_BASE")),
-		AirlockTestGoogleTokenURL: strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_GOOGLE_TOKEN_URL")),
-		AirlockTestUpstreamCAFile: strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE")),
-		JudgeModelURL:             strings.TrimSpace(getenv("BROKER_JUDGE_MODEL_URL")),
-		JudgeModel:                strings.TrimSpace(getenv("BROKER_JUDGE_MODEL")),
-		JudgeModelProtocol:        orDefault(getenv("BROKER_JUDGE_MODEL_PROTOCOL"), "anthropic-messages"),
-		JudgeModelAudience:        strings.TrimSpace(getenv("BROKER_JUDGE_MODEL_AUDIENCE")),
-		JudgeModelAccount:         strings.TrimSpace(getenv(judgeModelAccountSetting)),
-		JudgeDispatchURL:          strings.TrimSpace(getenv("BROKER_JUDGE_DISPATCH_URL")),
-		JudgeDispatchTokenFile:    strings.TrimSpace(getenv("BROKER_JUDGE_DISPATCH_TOKEN_FILE")),
-		ProjectAccessURL:          policyInputs.ProjectAccessURL,
-		ProjectAccessTokenFile:    strings.TrimSpace(getenv("BROKER_PROJECT_ACCESS_TOKEN_FILE")),
-		AzureTokenFile:            orDefault(getenv("BROKER_AZURE_TOKEN_FILE"), secrets.DefaultAzureTokenFile),
-		AzureIssuer:               strings.TrimSpace(getenv("BROKER_AZURE_ISSUER")),
-		EnvoyURL:                  getenv("BROKER_ENVOY_URL"),
-		TrustedProxyHeader:        getenv("BROKER_TRUSTED_PROXY_HEADER"),
+		PolicyConfiguration:              inputs,
+		Secrets:                          storeConfig,
+		ServicesByAccount:                policyInputs.ServicesByAccount,
+		ServiceEnrollers:                 policyInputs.ServiceEnrollers,
+		ListenAddr:                       orDefault(getenv("BROKER_LISTEN_ADDR"), "127.0.0.1:13380"),
+		MetricsListenAddr:                orDefault(getenv("BROKER_METRICS_LISTEN_ADDR"), "127.0.0.1:13382"),
+		DatabaseURL:                      getenv("BROKER_DATABASE_URL"),
+		PublicURL:                        getenv("BROKER_PUBLIC_URL"),
+		MachineLoginURL:                  strings.TrimSpace(getenv("BROKER_MACHINE_LOGIN_URL")),
+		DispatchSignIn:                   dispatchSignIn,
+		EdgeListenAddr:                   strings.TrimSpace(getenv("BROKER_EDGE_LISTEN_ADDR")),
+		EdgeURL:                          strings.TrimSpace(getenv("BROKER_EDGE_URL")),
+		EdgeMachineLoginURL:              strings.TrimSpace(getenv("BROKER_EDGE_MACHINE_LOGIN_URL")),
+		ProfilesFile:                     getenv("BROKER_PROFILES_FILE"),
+		AirlockListenAddr:                orDefault(getenv("BROKER_AIRLOCK_LISTEN_ADDR"), "127.0.0.1:13381"),
+		AirlockProxyURL:                  strings.TrimSpace(getenv("BROKER_AIRLOCK_PROXY_URL")),
+		AirlockCACertFile:                strings.TrimSpace(getenv("BROKER_AIRLOCK_CA_CERT_FILE")),
+		AirlockCAKeyFile:                 strings.TrimSpace(getenv("BROKER_AIRLOCK_CA_KEY_FILE")),
+		ProxyCAPool:                      strings.TrimSpace(getenv("BROKER_PROXY_CA_POOL")),
+		ProxyReleaseRootsFile:            strings.TrimSpace(getenv("BROKER_PROXY_RELEASE_ROOTS_FILE")),
+		ProxyTestCAURL:                   strings.TrimSpace(getenv("BROKER_PROXY_TEST_CA_URL")),
+		ProxyTestClockOffsetFile:         strings.TrimSpace(getenv("BROKER_PROXY_TEST_CLOCK_OFFSET_FILE")),
+		IntrospectionTestClockOffsetFile: strings.TrimSpace(getenv("BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE")),
+		AirlockTestGitHubAPIBase:         strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_GITHUB_API_BASE")),
+		AirlockTestGoogleTokenURL:        strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_GOOGLE_TOKEN_URL")),
+		AirlockTestUpstreamCAFile:        strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE")),
+		JudgeModelURL:                    strings.TrimSpace(getenv("BROKER_JUDGE_MODEL_URL")),
+		JudgeModel:                       strings.TrimSpace(getenv("BROKER_JUDGE_MODEL")),
+		JudgeModelProtocol:               orDefault(getenv("BROKER_JUDGE_MODEL_PROTOCOL"), "anthropic-messages"),
+		JudgeModelAudience:               strings.TrimSpace(getenv("BROKER_JUDGE_MODEL_AUDIENCE")),
+		JudgeModelAccount:                strings.TrimSpace(getenv(judgeModelAccountSetting)),
+		ProjectAccessURL:                 policyInputs.ProjectAccessURL,
+		ProjectAccessTokenFile:           strings.TrimSpace(getenv("BROKER_PROJECT_ACCESS_TOKEN_FILE")),
+		AzureTokenFile:                   orDefault(getenv("BROKER_AZURE_TOKEN_FILE"), secrets.DefaultAzureTokenFile),
+		AzureIssuer:                      strings.TrimSpace(getenv("BROKER_AZURE_ISSUER")),
+		EnvoyURL:                         getenv("BROKER_ENVOY_URL"),
+		TrustedProxyHeader:               getenv("BROKER_TRUSTED_PROXY_HEADER"),
 	}
 	cfg.AirlockTestAnthropicTokenURL = strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL"))
 	cfg.AirlockTestIAMCredentialsURL = strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL"))
@@ -2783,7 +2882,10 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, err
 		}
 	}
-	judgeValues := []string{cfg.JudgeModelURL, cfg.JudgeModel, cfg.JudgeModelAudience, cfg.JudgeDispatchURL, cfg.JudgeDispatchTokenFile}
+	if cfg.JudgeDispatchSettings, err = LoadJudgeDispatch(getenv); err != nil {
+		return Config{}, err
+	}
+	judgeValues := [...]string{cfg.JudgeModelURL, cfg.JudgeModel, cfg.JudgeModelAudience}
 	var judgeMissing []string
 	for i, setting := range JudgeSettings {
 		if judgeValues[i] == "" {
@@ -2799,13 +2901,11 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, fmt.Errorf("the broker's model judge needs %s; missing %s",
 			strings.Join(JudgeSettings, ", "), strings.Join(judgeMissing, ", "))
 	default:
-		for _, u := range []struct{ setting, value string }{
-			{judgeModelURLSetting, cfg.JudgeModelURL},
-			{judgeDispatchURLSetting, cfg.JudgeDispatchURL},
-		} {
-			if err := httpURLSetting(u.setting, u.value); err != nil {
-				return Config{}, err
-			}
+		if cfg.JudgeDispatchURL == "" {
+			return Config{}, fmt.Errorf("the broker's model judge also needs %s and %s", judgeDispatchURLSetting, judgeDispatchExchangeFileSetting)
+		}
+		if err := httpURLSetting(judgeModelURLSetting, cfg.JudgeModelURL); err != nil {
+			return Config{}, err
 		}
 		if !slices.Contains(judgeModelProtocols, cfg.JudgeModelProtocol) {
 			return Config{}, fmt.Errorf("%s must be one of %s, got %q",
@@ -2830,6 +2930,16 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, errors.New("BROKER_PROJECT_ACCESS_URL is set and BROKER_PROJECT_ACCESS_TOKEN_FILE is not: the broker presents its own projected ServiceAccount token from that file on every call to Dispatch, so set both or neither")
 	case cfg.ProjectAccessURL == "":
 		return Config{}, errors.New("BROKER_PROJECT_ACCESS_TOKEN_FILE is set and BROKER_PROJECT_ACCESS_URL is not: that URL names the Dispatch the broker asks about projects, so set both or neither")
+	}
+	if raw := strings.TrimSpace(getenv(judgeDispatchCheckSetting)); raw != "" {
+		issue, ask, ok := strings.Cut(raw, ",")
+		if !ok || !ValidJudgeDispatchCheckIDs(issue, ask) {
+			return Config{}, errors.New("BROKER_JUDGE_DISPATCH_CHECK must be KEY,UUID for a public issue and an answered ask")
+		}
+		if cfg.ProjectAccessURL == "" || cfg.ProjectAccessURL != cfg.JudgeDispatchURL {
+			return Config{}, errors.New("BROKER_JUDGE_DISPATCH_CHECK requires BROKER_PROJECT_ACCESS_URL and BROKER_JUDGE_DISPATCH_URL to name the same Dispatch URL")
+		}
+		cfg.JudgeDispatchCheck = &JudgeDispatchCheck{Issue: issue, Ask: ask}
 	}
 	cfg.ProjectRepositoriesURL = strings.TrimRight(strings.TrimSpace(getenv("BROKER_PROJECT_REPOSITORIES_URL")), "/")
 	cfg.ProjectRepositoriesTokenFile = strings.TrimSpace(getenv("BROKER_PROJECT_REPOSITORIES_TOKEN_FILE"))
@@ -2989,6 +3099,9 @@ func Load(getenv func(string) string) (Config, error) {
 		if err := cfg.Identity.PodsServed("BROKER_POD_REGISTRARS"); err != nil {
 			return Config{}, err
 		}
+	}
+	if cfg.PaneRegistrars, err = parsePaneRegistrars("BROKER_PANE_REGISTRARS", getenv("BROKER_PANE_REGISTRARS")); err != nil {
+		return Config{}, err
 	}
 	if cfg.PodOperators, err = parsePodOperators("BROKER_POD_OPERATORS", getenv("BROKER_POD_OPERATORS")); err != nil {
 		return Config{}, err

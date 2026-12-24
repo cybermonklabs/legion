@@ -548,17 +548,9 @@ test("each page's own parameters open the rows they name", async ({ page }) => {
   await page.goto("/?assignee=everyone&group=type");
   await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
   expect(await bandHeadings(page), "?group=type bands by type").toEqual(
-    valuesOf(rows, "type").map((value) => {
-      const plural = {
-        agent: "Agent messages",
-        approval: "Approvals",
-        comment: "Comments",
-        decision: "Decisions",
-        message: "Messages",
-        question: "Questions",
-      }[value];
-      return `${plural} (${rows.filter((row) => row.type === value).length})`;
-    })
+    valuesOf(rows, "type").map(
+      (value) => `${bandLabel("type", value)} (${countsOf(rows, "type").get(value)})`
+    )
   );
   await page.goto("/?section=needs-you");
   await expect(
@@ -839,7 +831,7 @@ const INBOX_FIELD_OPTIONS = {
   assignee: ["unassigned", "alice", "bob", "carol"],
   priority: ["P0", "P1", "P2", "P3", "none"],
   project: ["CORE", "MIRROR", "none"],
-  type: ["question", "decision", "approval", "comment", "message", "agent"],
+  type: ["question", "decision", "approval", "reply"],
   urgency: ["blocking", "high", "med", "low", "none"],
 } as const;
 
@@ -3925,7 +3917,7 @@ test("the Inbox's Type list draws no count for any type while the thread read is
     await openFilterPanel(page, main);
     await page.getByRole("button", { name: "Filter by type" }).click();
     const options = page.getByRole("listbox", { name: "Type options" }).getByRole("option");
-    await expect(options).toHaveCount(6);
+    await expect(options).toHaveCount(4);
     const names = await options.evaluateAll((elements) =>
       elements.map(
         (element) => element.getAttribute("aria-label") ?? element.textContent?.trim() ?? ""
@@ -3962,7 +3954,7 @@ test("the Inbox's Type list draws no count for any type while the thread read is
     await page.goto("/");
     await expect(rows).toHaveCount(4);
     expect(await typeOptions()).toEqual(
-      expect.arrayContaining(["Question, 2 rows", "Comment, 2 rows"])
+      expect.arrayContaining(["Question, 2 rows", "Threads, 2 rows"])
     );
   } finally {
     await page.unrouteAll({ behavior: "ignoreErrors" });
