@@ -106,6 +106,7 @@ go_test(
         "sha256_cache_sources_test.go",
         "sha256_repository_test.go",
         "sha256_review_test.go",
+        "sha256_work_read_test.go",
         "sha256_workspace_steps_test.go",
         "sharedclone_test.go",
         "stalelock_test.go",
