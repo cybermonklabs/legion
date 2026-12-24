@@ -1,10 +1,16 @@
 """The names and identity numbers of the per-spec browser targets of packages/dispatch/BUILD.bazel.
 
 A spec file `e2e/<path>.e2e.ts` runs in `//packages/dispatch:e2e_spec_<id>`, where `<id>` is
-`<path>` with every character other than `a-z` and `0-9` changed to `_`. A spec of
-E2E_SPEC_PARTS runs in that many targets, `e2e_spec_<id>_part_<k>`, each Playwright's `--shard`
-of its rows. Each target's `e2e-shard:` tag and its records' name carry spec_number.
+`<path>` with every character other than `a-z` and `0-9` changed to `_`; a `.multiprocess` or
+`.bus` ending of `<path>` is dropped, since the target's suffix names that way of running it. A
+spec of E2E_SPEC_PARTS runs in that many targets, `e2e_spec_<id>_part_<k>`, each Playwright's
+`--shard` of its rows. Each target's `e2e-shard:` tag and its records' name carry spec_number.
 """
+
+_MODE_ENDINGS = [
+    ".multiprocess",
+    ".bus",
+]
 
 _ID_CHARACTERS = "abcdefghijklmnopqrstuvwxyz0123456789"
 
@@ -49,11 +55,13 @@ E2E_SPEC_PARTS = {
 }
 
 def spec_id(path):
-    """The `<id>` of a spec file's targets: its path under e2e/, `.e2e.ts` dropped, each
-    character outside a-z and 0-9 changed to `_`."""
+    """The `<id>` of a spec file's targets: its path under e2e/, `.e2e.ts` and a mode ending
+    dropped, each character outside a-z and 0-9 changed to `_`."""
     if not path.startswith("e2e/") or not path.endswith(".e2e.ts"):
         fail("%s is no spec file under e2e/" % path)
     name = path[len("e2e/"):-len(".e2e.ts")]
+    for ending in _MODE_ENDINGS:
+        name = name.removesuffix(ending)
     return "".join([character if character in _ID_CHARACTERS else "_" for character in name.elems()])
 
 def spec_number(path, suffix):

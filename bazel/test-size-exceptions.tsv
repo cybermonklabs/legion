@@ -324,10 +324,7 @@
 //packages/dispatch:bun_test_web_main_root	medium	moderate	-	//packages/dispatch:bun_test_web_main_other
 //packages/dispatch:bun_test_web_main_theme	medium	moderate	-	//packages/dispatch:bun_test_web_main_shell
 //packages/dispatch:bun_test_web_wide	medium	moderate	-	//packages/dispatch:bun_test_web_main_shell
-//packages/dispatch:e2e_chromium_alone	medium	long	-
-//packages/dispatch:e2e_firefox_alone	medium	moderate	-
 //packages/dispatch:e2e_github_bodies	medium	moderate	59
-//packages/dispatch:e2e_multiprocess_witness	medium	eternal	-
 //packages/dispatch:e2e_spec_accessibility_part_1	medium	moderate	-	//packages/dispatch:e2e_full_shard_2001
 //packages/dispatch:e2e_spec_accessibility_part_2	medium	moderate	-	//packages/dispatch:e2e_full_shard_2002
 //packages/dispatch:e2e_spec_accessibility_part_3	medium	moderate	-	//packages/dispatch:e2e_full_shard_2003
@@ -356,7 +353,9 @@
 //packages/dispatch:e2e_spec_agent_view_part_2	medium	moderate	-	//packages/dispatch:e2e_full_shard_2007
 //packages/dispatch:e2e_spec_agent_view_settings	medium	moderate	-	//packages/dispatch:e2e_full_shard_1017
 //packages/dispatch:e2e_spec_agent_workspace	medium	moderate	-	//packages/dispatch:e2e_full_shard_1019
+//packages/dispatch:e2e_spec_agent_workspace_budget_alone	medium	long	-	//packages/dispatch:e2e_chromium_alone
 //packages/dispatch:e2e_spec_agent_workspace_state	medium	moderate	-	//packages/dispatch:e2e_full_shard_1018
+//packages/dispatch:e2e_spec_agent_workspace_timing_alone	medium	long	-	//packages/dispatch:e2e_chromium_alone
 //packages/dispatch:e2e_spec_agents	medium	moderate	-	//packages/dispatch:e2e_full_shard_1023
 //packages/dispatch:e2e_spec_agents_groups	medium	moderate	-	//packages/dispatch:e2e_full_shard_1020
 //packages/dispatch:e2e_spec_agents_search	medium	moderate	-	//packages/dispatch:e2e_full_shard_1021
@@ -423,7 +422,9 @@
 //packages/dispatch:e2e_spec_comment_edit_changed	medium	moderate	-	//packages/dispatch:e2e_full_shard_1042
 //packages/dispatch:e2e_spec_compose_wait	medium	moderate	-	//packages/dispatch:e2e_full_shard_1034
 //packages/dispatch:e2e_spec_composer_body_cap	medium	moderate	-	//packages/dispatch:e2e_full_shard_1015
+//packages/dispatch:e2e_spec_concurrent_witness_two_process	medium	eternal	-	//packages/dispatch:e2e_multiprocess_witness
 //packages/dispatch:e2e_spec_conversation	medium	moderate	-	//packages/dispatch:e2e_full_shard_1049
+//packages/dispatch:e2e_spec_conversation_large_alone	medium	long	-	//packages/dispatch:e2e_chromium_alone
 //packages/dispatch:e2e_spec_conversation_page_boundary	medium	moderate	-	//packages/dispatch:e2e_full_shard_1042
 //packages/dispatch:e2e_spec_conversation_refresh_retention	medium	moderate	-	//packages/dispatch:e2e_full_shard_1048
 //packages/dispatch:e2e_spec_copy_selected_cells	medium	moderate	-	//packages/dispatch:e2e_full_shard_1048
@@ -438,6 +439,7 @@
 //packages/dispatch:e2e_spec_decision_change_key	medium	moderate	-	//packages/dispatch:e2e_full_shard_1048
 //packages/dispatch:e2e_spec_decision_records	medium	moderate	-	//packages/dispatch:e2e_full_shard_1021
 //packages/dispatch:e2e_spec_decisions_view_defect_one	medium	moderate	-	//packages/dispatch:e2e_full_shard_1050
+//packages/dispatch:e2e_spec_deep_documents_alone	medium	long	-	//packages/dispatch:e2e_chromium_alone
 //packages/dispatch:e2e_spec_deep_links_part_1	medium	moderate	-	//packages/dispatch:e2e_full_shard_2044
 //packages/dispatch:e2e_spec_deep_links_part_2	medium	moderate	-	//packages/dispatch:e2e_full_shard_2045
 //packages/dispatch:e2e_spec_deep_links_part_3	medium	moderate	-	//packages/dispatch:e2e_full_shard_2046
@@ -488,6 +490,9 @@
 //packages/dispatch:e2e_spec_graph_store	medium	moderate	-	//packages/dispatch:e2e_full_shard_1060
 //packages/dispatch:e2e_spec_handoffs	medium	moderate	-	//packages/dispatch:e2e_full_shard_1024
 //packages/dispatch:e2e_spec_header_only_table	medium	moderate	-	//packages/dispatch:e2e_full_shard_1061
+//packages/dispatch:e2e_spec_heavy_bodies_alone	medium	long	-	//packages/dispatch:e2e_chromium_alone
+//packages/dispatch:e2e_spec_heavy_bodies_alone_firefox	medium	moderate	-	//packages/dispatch:e2e_firefox_alone
+//packages/dispatch:e2e_spec_heavy_bodies_alone_webkit	medium	moderate	-	//packages/dispatch:e2e_webkit_alone
 //packages/dispatch:e2e_spec_heavy_streamed_turn	medium	moderate	-	//packages/dispatch:e2e_full_shard_1030
 //packages/dispatch:e2e_spec_held_focus	medium	moderate	-	//packages/dispatch:e2e_full_shard_1048
 //packages/dispatch:e2e_spec_held_sends	medium	moderate	-	//packages/dispatch:e2e_full_shard_1021
@@ -632,8 +637,10 @@
 //packages/dispatch:e2e_spec_mention_reference	medium	moderate	-	//packages/dispatch:e2e_full_shard_1005
 //packages/dispatch:e2e_spec_mermaid	medium	moderate	-	//packages/dispatch:e2e_full_shard_1047
 //packages/dispatch:e2e_spec_message_agent	medium	moderate	-	//packages/dispatch:e2e_full_shard_1022
+//packages/dispatch:e2e_spec_model_aid_latency_alone	medium	long	-	//packages/dispatch:e2e_chromium_alone
 //packages/dispatch:e2e_spec_nav	medium	moderate	-	//packages/dispatch:e2e_full_shard_1022
 //packages/dispatch:e2e_spec_nav_stub	medium	moderate	-	//packages/dispatch:e2e_full_shard_3001
+//packages/dispatch:e2e_spec_nested_directive_alone	medium	long	-	//packages/dispatch:e2e_chromium_alone
 //packages/dispatch:e2e_spec_offline_edits	medium	moderate	-	//packages/dispatch:e2e_full_shard_1059
 //packages/dispatch:e2e_spec_outliner	medium	moderate	-	//packages/dispatch:e2e_full_shard_1008
 //packages/dispatch:e2e_spec_overlapping_marks	medium	moderate	-	//packages/dispatch:e2e_full_shard_1076
@@ -705,7 +712,6 @@
 //packages/dispatch:e2e_spec_scroll_box_names	medium	moderate	-	//packages/dispatch:e2e_full_shard_1082
 //packages/dispatch:e2e_spec_search	medium	moderate	-	//packages/dispatch:e2e_full_shard_1027
 //packages/dispatch:e2e_spec_search_stub	medium	moderate	-	//packages/dispatch:e2e_full_shard_3001
-//packages/dispatch:e2e_spec_search_tiers	medium	moderate	-	//packages/dispatch:e2e_full_shard_1083
 //packages/dispatch:e2e_spec_selection_in_view_boxes	medium	moderate	-	//packages/dispatch:e2e_full_shard_1068
 //packages/dispatch:e2e_spec_served_addresses	medium	moderate	-	//packages/dispatch:e2e_full_shard_1061
 //packages/dispatch:e2e_spec_settings	medium	moderate	-	//packages/dispatch:e2e_full_shard_1031
@@ -771,6 +777,7 @@
 //packages/dispatch:e2e_spec_text_typed_blocks_stub	medium	moderate	-	//packages/dispatch:e2e_full_shard_3002
 //packages/dispatch:e2e_spec_textarea_list_continue	medium	moderate	-	//packages/dispatch:e2e_full_shard_1051
 //packages/dispatch:e2e_spec_textarea_list_controls	medium	moderate	-	//packages/dispatch:e2e_full_shard_1036
+//packages/dispatch:e2e_spec_textarea_list_newline_timing_alone	medium	long	-	//packages/dispatch:e2e_chromium_alone
 //packages/dispatch:e2e_spec_textarea_list_tab_part_1	medium	moderate	-	//packages/dispatch:e2e_full_shard_2170
 //packages/dispatch:e2e_spec_textarea_list_tab_part_2	medium	moderate	-	//packages/dispatch:e2e_full_shard_2171
 //packages/dispatch:e2e_spec_textarea_list_tab_selection	medium	moderate	-	//packages/dispatch:e2e_full_shard_1045
@@ -805,7 +812,6 @@
 //packages/dispatch:e2e_spec_writing_surfaces_part_3	medium	moderate	-	//packages/dispatch:e2e_full_shard_2185
 //packages/dispatch:e2e_verified_github	medium	moderate	-
 //packages/dispatch:e2e_visual	medium	moderate	210
-//packages/dispatch:e2e_webkit_alone	medium	moderate	-
 //packages/dispatch:typecheck_e2e	medium	moderate	-
 //packages/dispatch:typecheck_test	medium	moderate	-
 //packages/envoy/cmd/cipher:cipher_test	small	short	-

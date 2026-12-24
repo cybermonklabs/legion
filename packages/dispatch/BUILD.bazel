@@ -616,6 +616,7 @@ _ALL_BROWSER_SPECS = glob(
     exclude = E2E_CLOCK_SPECS + E2E_OTHER_STEP_SPECS + [
         _STUB_ENGINE_SPEC,
         "e2e/**/*.multiprocess.e2e.ts",
+        "e2e/search-tiers.e2e.ts",
     ],
 )
 
@@ -847,36 +848,39 @@ _SEALED_BROWSER_ENV = [
     "LC_ALL",
 ]
 
-bun_script_test(
-    name = "e2e_chromium_alone",
-    timeout = "long",
-    before = _HOST_BROWSER_BEFORE,
-    command = [
-        "e2e/tools/dispatch-browser-built-inputs.sh",
-        "--web-dist",
-        "$(rlocationpath :web_dist)",
-        "--binaries",
-        "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
-        "--",
-        "e2e/sealed-browser-run.sh",
-        "chromium-alone",
-    ],
-    data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS,
-    directory = "packages/dispatch",
-    env_inherit = _SEALED_BROWSER_ENV,
-    overlay = API_GENERATED,
-    tags = [
-        "cpu:16",
-        "e2e-project:chromium-alone",
-        "exclusive-if-local",
-        "requires-userns",
-        "x86_64",
-    ],
-    tools = _HOST_BROWSER_TOOLS,
-)
+[
+    bun_script_test(
+        name = "e2e_spec_%s_alone" % spec_id(spec),
+        timeout = "long",
+        before = _HOST_BROWSER_BEFORE,
+        command = [
+            "e2e/tools/dispatch-browser-built-inputs.sh",
+            "--web-dist",
+            "$(rlocationpath :web_dist)",
+            "--binaries",
+            "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
+            "--",
+            "e2e/sealed-browser-run.sh",
+            "chromium-alone",
+        ],
+        data = _SEALED_BROWSER_DATA + [spec],
+        directory = "packages/dispatch",
+        env_inherit = _SEALED_BROWSER_ENV,
+        overlay = API_GENERATED,
+        tags = [
+            "cpu:16",
+            "e2e-project:chromium-alone",
+            "exclusive-if-local",
+            "requires-userns",
+            "x86_64",
+        ],
+        tools = _HOST_BROWSER_TOOLS,
+    )
+    for spec in _CLOCK_BROWSER_SPECS
+]
 
 bun_script_test(
-    name = "e2e_chromium_bus",
+    name = "e2e_spec_answer_parties_bus",
     size = "small",
     before = _HOST_BROWSER_BEFORE,
     command = [
@@ -904,7 +908,7 @@ bun_script_test(
 )
 
 bun_script_test(
-    name = "e2e_firefox_alone",
+    name = "e2e_spec_heavy_bodies_alone_firefox",
     timeout = "moderate",
     before = _HOST_BROWSER_BEFORE,
     command = [
@@ -917,7 +921,7 @@ bun_script_test(
         "e2e/sealed-browser-run.sh",
         "firefox-alone",
     ],
-    data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS,
+    data = _SEALED_BROWSER_DATA + ["e2e/heavy-bodies.e2e.ts"],
     directory = "packages/dispatch",
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
@@ -937,7 +941,7 @@ bun_script_test(
 )
 
 bun_script_test(
-    name = "e2e_webkit_alone",
+    name = "e2e_spec_heavy_bodies_alone_webkit",
     timeout = "moderate",
     before = _HOST_BROWSER_BEFORE,
     command = [
@@ -950,7 +954,7 @@ bun_script_test(
         "e2e/sealed-browser-run.sh",
         "webkit-alone",
     ],
-    data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS,
+    data = _SEALED_BROWSER_DATA + ["e2e/heavy-bodies.e2e.ts"],
     directory = "packages/dispatch",
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
@@ -970,7 +974,7 @@ bun_script_test(
 )
 
 bun_script_test(
-    name = "e2e_multiprocess_witness",
+    name = "e2e_spec_concurrent_witness_two_process",
     timeout = "eternal",
     before = _HOST_BROWSER_BEFORE,
     command = [
@@ -999,7 +1003,7 @@ bun_script_test(
 )
 
 bun_script_test(
-    name = "e2e_embedder",
+    name = "e2e_spec_search_tiers",
     size = "small",
     before = _HOST_BROWSER_BEFORE,
     command = [
@@ -1037,8 +1041,6 @@ _BUILT_RUNFILES = {
 
 _MULTIPROCESS_RELEASE = "//packages/envoy/scripts:dispatch_previous_release"
 
-_MULTIPROCESS_DASHBOARD_SHARDS = 12
-
 _MULTIPROCESS_DASHBOARD_SPECS = glob(
     ["e2e/**/*.multiprocess.e2e.ts"],
     exclude = [
@@ -1053,56 +1055,56 @@ _MULTIPROCESS_DASHBOARD_SPECS = glob(
     ],
 )
 
-_MULTIPROCESS_PHASES = [
+_MULTIPROCESS_TARGETS = [
     (
-        "dashboard_%d" % shard,
+        "e2e_spec_%s_two_process" % spec_id(spec),
         [
             "dashboard",
-            "--shard=%d/%d" % (shard, _MULTIPROCESS_DASHBOARD_SHARDS),
+            "--shard=1/1",
         ],
-        _MULTIPROCESS_DASHBOARD_SPECS + ["e2e/multiprocess-shard-weights.json"],
+        [
+            spec,
+            "e2e/multiprocess-shard-weights.json",
+        ],
     )
-    for shard in range(
-        1,
-        _MULTIPROCESS_DASHBOARD_SHARDS + 1,
-    )
+    for spec in _MULTIPROCESS_DASHBOARD_SPECS
 ] + [
     (
-        "define_recovery",
+        "e2e_spec_define_lost_answer_two_process",
         ["define-recovery"],
         ["e2e/define-lost-answer.multiprocess.e2e.ts"],
     ),
     (
-        "sign_in",
+        "e2e_spec_signin_two_process",
         ["sign-in"],
         ["e2e/signin.multiprocess.e2e.ts"],
     ),
 ] + [
     (
-        "two_builds_%d" % shard,
+        "e2e_spec_two_builds_two_process_part_%d" % part,
         [
             "two-builds",
-            "--shard=%d/3" % shard,
+            "--shard=%d/3" % part,
         ],
         [
             "e2e/two-builds.multiprocess.e2e.ts",
             _MULTIPROCESS_RELEASE,
         ],
     )
-    for shard in range(1, 4)
+    for part in range(1, 4)
 ]
 
 # If this test fails because it is brittle, delete it.
 [
     bun_script_test(
-        name = "e2e_multiprocess_" + phase,
+        name = name,
         size = "small",
         command = _BUILT + ["e2e/multiprocess-run.sh"] + args,
         data = _MULTIPROCESS_DATA + ["e2e/multiprocess-run.sh"] + inputs,
         directory = "packages/dispatch",
         env = _BUILT_RUNFILES | ({
             "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath %s)" % _MULTIPROCESS_RELEASE,
-        } if phase.startswith("two_builds_") else {}),
+        } if _MULTIPROCESS_RELEASE in inputs else {}),
         env_inherit = _SEALED_BROWSER_ENV,
         overlay = API_GENERATED,
         tags = [
@@ -1111,12 +1113,12 @@ _MULTIPROCESS_PHASES = [
         ],
         tools = _HOST_BROWSER_TOOLS + ["cc"],
     )
-    for phase, args, inputs in _MULTIPROCESS_PHASES
+    for name, args, inputs in _MULTIPROCESS_TARGETS
 ]
 
 test_suite(
     name = "e2e_multiprocess",
-    tests = [":e2e_multiprocess_" + phase for phase, _, _ in _MULTIPROCESS_PHASES],
+    tests = [":" + name for name, _, _ in _MULTIPROCESS_TARGETS],
 )
 
 bun_script_test(

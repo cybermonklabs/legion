@@ -259,8 +259,9 @@ does a computed import outside a callback Playwright runs in the browser (`page.
 `e2e_spec_<id>`, where `<id>` is the spec's path under `e2e/` with `.e2e.ts` dropped and each
 character outside `a-z0-9` changed to `_` (`e2e/spec-targets.bzl`). A spec listed in
 `E2E_SPEC_PARTS` runs in that many targets, `e2e_spec_<id>_part_<k>`, with two Playwright workers
-each; every other spec runs with one. Standalone targets such as
-`//packages/dispatch:e2e_chromium_bus` are declared separately in `BUILD.bazel`.
+each; every other spec runs with one. Each wall-clock spec runs alone in `e2e_spec_<id>_alone`, each
+two-process spec in `e2e_spec_<id>_two_process`, the bus spec in `e2e_spec_answer_parties_bus` and the
+embedder's spec in `e2e_spec_search_tiers`, where `<id>` drops a `.multiprocess` or `.bus` ending.
 
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
 starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a
@@ -948,7 +949,7 @@ Browser resource timing is not server time; a one-stack run writes the server's 
 From the repository root, run:
 
 ```bash
-bazel test --config=ci //packages/dispatch:e2e_multiprocess_witness
+bazel test --config=ci //packages/dispatch:e2e_spec_concurrent_witness_two_process
 ```
 
 ## The task-comment drawing rows
@@ -1229,7 +1230,7 @@ it builds into `packages/envoy/out/dispatch-e2e-bus`), whose address the stack c
 publishes (`GET /__fixture/bus-frames`, 409 on a listener started with no bus). A bus changes the
 server for every row of its stack, so the project sets `default: false`, `workers: 1` and
 `retries: 0`, and a run that names it beside another project is refused before anything starts.
-`bun run e2e:bus` runs it locally; the Bazel target is `//packages/dispatch:e2e_chromium_bus`.
+`bun run e2e:bus` runs it locally; the Bazel target is `//packages/dispatch:e2e_spec_answer_parties_bus`.
 `bun run e2e:install` installs all three browsers.
 
 ## The tools that measure the suite
@@ -1384,7 +1385,7 @@ beside the sign-in spec, and every other project ignores them, so none of their 
 skipped, in an ordinary profile.
 
 `twoProcessWitnessSpecs`:
-The two-process witness file runs only with `DISPATCH_E2E_TWO_PROCESS_WITNESS=1`, which `//packages/dispatch:e2e_multiprocess_witness` sets. A generic multiprocess run leaves it out.
+The two-process witness file runs only with `DISPATCH_E2E_TWO_PROCESS_WITNESS=1`, which `//packages/dispatch:e2e_spec_concurrent_witness_two_process` sets. A generic multiprocess run leaves it out.
 
 `refuseUnknownReuseServers`:
 `DISPATCH_E2E_REUSE_SERVERS=1` says the harness ports name servers that are already running:
