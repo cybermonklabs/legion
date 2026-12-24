@@ -26,7 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const statesReleaseBefore = "e6d6f70756c332e16af9e10268b509ab3ee97457"
+const statesReleaseBefore = "338a6aeafd137691d9bf6a79e80dad94b3a00865"
 
 const statesOldBoot = 90 * time.Second
 
@@ -48,6 +48,9 @@ func (r *statesProof) buildReleaseBefore() rankDaemonBuild {
 	rankRunLong(t, root, "bash", "-o", "pipefail", "-c", `git archive "$1" | tar -xf - -C "$2"`, "archive", statesReleaseBefore, tree)
 	build := rankDaemonBuild{legion: filepath.Join(work, "legion")}
 	rankGo(t, filepath.Join(tree, "packages", "daemon"), nil, "build", "-o", build.legion, "./cmd/legion")
+	if _, err := os.Stat(filepath.Join(tree, "packages", "daemon", "cmd", "legiond")); err == nil {
+		rankGo(t, filepath.Join(tree, "packages", "daemon"), nil, "build", "-o", filepath.Join(work, "legiond"), "./cmd/legiond")
+	}
 	build.contract = rankRun(t, tree, "bash", "scripts/daemon-contract.sh")
 	build.standin, build.seedRepo, build.seedSHA = rankStandinAndSeed(t, root, work)
 	r.note("archived %.12s into a checkout of its own, built its legion, which speaks daemon API contract %s, and this checkout's omp stand-in in %s",
