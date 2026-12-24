@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -313,6 +314,55 @@ func TestPushSubscriptionStorageErrorsDoNotDiscloseDeviceCredentials(t *testing.
 			t.Fatal("the returned storage error disclosed a device credential")
 		}
 	}
+}
+
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
+func TestAPushSubscriptionWriteRunsAgainAfterItsOwnConflictAndLogsNoDeviceCredential(t *testing.T) {
+	body := pushTestBody(pushTestEndpoint, "Phone")
+	keys := body["keys"].(map[string]string)
+	serve := func(t *testing.T) (http.Handler, *store.Store, *logBuffer) {
+		t.Helper()
+		logged := captureLog(t)
+		handler, database, _ := newTestServer(t, testServerOptions{testHooks: true, pushPublicKey: pushTestPublicKey, logger: slog.Default()})
+		return handler, database, logged
+	}
+	requireNoDeviceText := func(t *testing.T, logged *logBuffer) {
+		t.Helper()
+		for _, value := range []string{pushTestEndpoint, keys["p256dh"], keys["auth"]} {
+			if strings.Contains(logged.String(), value) {
+				t.Errorf("the log holds the device's text %q:\n%s", value, logged.String())
+			}
+		}
+	}
+	t.Run("POST registers on the next attempt", func(t *testing.T) {
+		handler, database, logged := serve(t)
+		id := armTestConflict(t, handler, http.MethodPost, pushSubscriptionsPath, "40001", 1, store.BeforeFirstWrite, 1, "")
+		response := pushTestRequest(t, handler, http.MethodPost, pushSubscriptionsPath, "alice", testServerURL, body)
+		trace := readTestAttempts(t, handler, http.MethodPost, pushSubscriptionsPath)
+		if response.Code != http.StatusOK || len(trace) != 2 || trace[0].CaseID != id || trace[0].SQLState != "40001" || trace[1].Status != http.StatusOK {
+			t.Fatalf("POST answered %d %s; attempts: %+v", response.Code, response.Body.String(), trace)
+		}
+		if got := pushEndpoints(t, database, "alice"); !slices.Equal(got, []string{pushTestEndpoint}) {
+			t.Errorf("stored endpoints = %v, want the registered one", got)
+		}
+		requireNoDeviceText(t, logged)
+	})
+	t.Run("DELETE answers WRITE_CONFLICT when every attempt conflicts", func(t *testing.T) {
+		handler, database, logged := serve(t)
+		requirePushAnswer(t, pushTestRequest(t, handler, http.MethodPost, pushSubscriptionsPath, "alice", testServerURL, body), http.StatusOK, "")
+		path := pushSubscriptionsPath + "/" + pushTestEndpointID
+		id := armTestConflict(t, handler, http.MethodDelete, path, "40P01", "every", store.BeforeFirstWrite, 1, "")
+		response := pushTestRequest(t, handler, http.MethodDelete, path, "alice", testServerURL, nil)
+		requireWriteConflict(t, response, "")
+		trace := readTestAttempts(t, handler, http.MethodDelete, path)
+		if len(trace) != maxWriteAttempts || slices.ContainsFunc(trace, func(a writeAttemptTrace) bool { return a.CaseID != id || a.SQLState != "40P01" }) {
+			t.Fatalf("DELETE attempts: %+v", trace)
+		}
+		if got := pushEndpoints(t, database, "alice"); !slices.Equal(got, []string{pushTestEndpoint}) {
+			t.Errorf("stored endpoints = %v, want the subscription every conflicted attempt left", got)
+		}
+		requireNoDeviceText(t, logged)
+	})
 }
 
 func TestPushSubscriptionCannotInheritTheGenerationThatRevokedItsCookie(t *testing.T) {
