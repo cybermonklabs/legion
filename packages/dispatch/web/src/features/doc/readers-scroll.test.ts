@@ -15,7 +15,13 @@ import {
   THE_READERS_CASES,
 } from "../../__tests__/readers-place-harness";
 import { keepTheReadersPlace, moveTheBox } from "./readers-place";
-import { aLinkMadeTheScroll, followThePress, movesTheReader, type WhatItDoes, whatItDoes } from "./readers-scroll";
+import {
+  aLinkMadeTheScroll,
+  followThePress,
+  movesTheReader,
+  type WhatItDoes,
+  whatItDoes,
+} from "./readers-scroll";
 
 holdThePagePortForEachRow();
 afterEach(restoreTheBrowser);

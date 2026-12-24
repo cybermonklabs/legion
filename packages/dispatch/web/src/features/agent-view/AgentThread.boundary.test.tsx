@@ -453,7 +453,10 @@ async function liveAndReplayed(frames: readonly unknown[]): Promise<RowRead[][]>
 const FAILED_REPLIES = [
   {
     runtime: "Oh My Pi",
-    frames: "pi-envoy/test/fixtures/failed-reply.frames.json",
+    frames: readFileSync(
+      join(import.meta.dir, "../../../../..", "pi-envoy/test/fixtures/failed-reply.frames.json"),
+      "utf8"
+    ),
     words: "Reading the failing test.",
     error: {
       body: "Error: Provider stream ended: socket hang up",
@@ -464,7 +467,14 @@ const FAILED_REPLIES = [
   },
   {
     runtime: "Codex",
-    frames: "claude-envoy/tests/fixtures/codex/failed-turn.frames.json",
+    frames: readFileSync(
+      join(
+        import.meta.dir,
+        "../../../../..",
+        "claude-envoy/tests/fixtures/codex/failed-turn.frames.json"
+      ),
+      "utf8"
+    ),
     words: "Still waiting for sleep 300 to finish.",
     error: {
       body: "Selected model is at capacity. Please try a different model.",
@@ -477,9 +487,7 @@ const FAILED_REPLIES = [
 
 for (const reply of FAILED_REPLIES) {
   test(`${reply.runtime}'s failed reply keeps its words and calls and draws its error after them under the runtime's name, live and after a reload, and an interrupted reply draws no error`, async () => {
-    const [live, replayed] = await liveAndReplayed(
-      JSON.parse(readFileSync(join(import.meta.dir, "../../../../..", reply.frames), "utf8"))
-    );
+    const [live, replayed] = await liveAndReplayed(JSON.parse(reply.frames));
     expect(replayed).toEqual(live);
     const isError = (row: RowRead): boolean => "source" in row && row.source === reply.error.source;
     expect(live.filter(isError)).toEqual([reply.error]);
