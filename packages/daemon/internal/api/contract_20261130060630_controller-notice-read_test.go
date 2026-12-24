@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// The test rows of the controller-notice-read entry (contract_20261130060630_controller-notice-read.go):
-// the one route it adds, which decodes a body the plugin sends, and the body of the one answer it
-// adds, whose notice is carried whole.
 func init() {
 	registerEntryTestRows(entryTestRows{
 		entry: controllerNoticeReadContract,

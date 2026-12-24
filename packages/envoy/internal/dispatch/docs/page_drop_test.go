@@ -14,19 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A browser's page that closes sends a close frame going away (1001) behind its last keystroke and
-// then drops its TCP connection at once, without waiting for the room's close. The room's read loop
-// may not have read that keystroke yet. The room may write to the page first, and that write fails.
-// The room must still read that keystroke and store it.
-//
-// The test forces that order. The room's observer of alice's first keystroke (afterCreditUpdate)
-// holds the read loop on her connection, so the room reads nothing more she sends until the test
-// lets it go. Her second keystroke, her close frame and her dropped connection (docspeer's
-// CloseLikeAPage) then wait unread behind the held loop. Then bob types until the room's relay of
-// his typing to her page fails (ygo's "write to peer failed" line), so the room has written to her,
-// and failed, before it reads her second keystroke. Only then does the test let the read loop go.
-// It waits for the room to let go of her socket, so the loop has read all it will ever read from
-// her, and for the room's appends to land, and the store must then hold her second keystroke.
 func TestAKeystrokeSentBeforeThePageDropsItsSocketIsStoredThoughTheRoomWritesToItFirst(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

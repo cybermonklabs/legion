@@ -7,9 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// RecordMachineLoginRevocation records, in a transaction of its own, that Dispatch owes the secrets
-// broker the revocation of email's machine logins (store.RecordMachineLoginRevocation), as a
-// removal that takes a restricted member off an access list naming them does in its own.
 func RecordMachineLoginRevocation(t testing.TB, database *store.Store, email string) {
 	t.Helper()
 	ctx := context.Background()

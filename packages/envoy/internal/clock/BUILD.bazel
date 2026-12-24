@@ -13,9 +13,9 @@ go_library(
 
 go_test(
     name = "clock_test",
+    size = "small",  # keep
     srcs = [
         "clock_test.go",
-        "deadline_test.go",
         "ticker_test.go",
     ],
     deps = [

@@ -1,16 +1,5 @@
 package events
 
-// eventWritersFrom lists the transactions holding RowExclusiveLock on this database's events,
-// over locks (one from-item with pg_locks's columns) and xmax (an xid8 expression). A test gives
-// it lock rows and an epoch boundary of its own. Every insert takes RowExclusiveLock even under
-// a stronger lock; another mode alone draws no event id. A prepared transaction retains the
-// preparing backend's virtualtransaction while its locks move and afterwards, so the same join
-// dates both backends and prepared transactions, without counting unrelated prepared writes.
-//
-// locks is materialized so every row comes from one read of pg_locks. Each transaction id is
-// widened before the least is taken: a subtransaction past 2^32 has low bits below its parent's.
-// A write lock with no id is kept as an undated writer, not silently discarded. next is
-// materialized too: pg_current_snapshot copies the running ids and need not run per lock row.
 func eventWritersFrom(locks, xmax string) string {
 	return `
 	next as materialized (
@@ -35,6 +24,4 @@ func eventWritersFrom(locks, xmax string) string {
 	)`
 }
 
-// oldestWriter is 0 when the lock table lists a writer it cannot date, which proves nothing,
-// and null when no writer is open. A caller widens every id before taking this aggregate.
 const oldestWriter = `case when bool_or(xid is null) then 0 else min(xid) end`

@@ -1,10 +1,3 @@
-// Command command-launch starts the command of one cmd line of scripts/red-at-base.sh, as that
-// script's header says: it enters the line's directory, starts the command there with no shell,
-// writes to the start record why the start failed (nothing when it started), and exits as the
-// command did. It observes Start, not a command's exit status or an interpreter's arguments. It
-// changes directory before PATH lookup, and permits relative PATH entries as a direct exec does.
-// The script builds it from a copy in its own directory under TMPDIR when its list holds a cmd
-// line.
 package main
 
 import (

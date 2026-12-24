@@ -1,40 +1,5 @@
 package refs
 
-// A cached answer that names the document each of its texts resolves against (ScopeColumn) is
-// keyed by what that document depends on, so that no cache answers one reader with a document
-// read before something it depends on moved, or with another reader's. The evidence below is
-// that key's part: for one reference source, every input ScopeOf reads to answer any reader, as
-// text, read inside the statement that already computes the key. It names no reader; the key
-// carries the reader beside it (VisibilityArg).
-//
-// It is read through the same expressions and the same walk as ScopeOf and ScopeColumn (askScope,
-// askScopeFrom, messageScopeFrom, commentScopeWalk), with no visibility test: a reader's walk of a
-// comment's chain stops at the first comment that reader may not see, which is a comment of the
-// chain the walk with no test reads, so the walk with no test reads every comment, document and
-// spec any reader's walk reads. Each node among them carries the store's evidence of who may see
-// it (visibilityEvidence), whether or not any reader's answer names it today, so an answer that
-// moves from a document to none, or from none to a document, moves the evidence too.
-
-// sourceEvidence is the evidence of the source of kind kind whose id is scope_source.id, the row
-// ScopeEvidence and ScopeEvidenceByKind name their source by: text, the kind and the id with what
-// the source's scope is read from, and null for a kind whose sources belong to no document. A
-// position the store holds nothing for - a source no row holds, a document no artifact row holds
-// - is a null in its place (a record's text spells a null as nothing and an empty text as ""),
-// so the evidence of a source that holds nothing differs from that of one that holds something.
-//
-//   - a document version: its id alone, the whole of what ScopeOf reads of it;
-//   - an ask: the ask, the document its scope names (askScope) with that document's address, and
-//     the visibility evidence of both, the two nodes ScopeOf tests;
-//   - a comment: one entry per comment of its chain, in order, as far as the walk with no test
-//     goes: the comment, the document it names itself, the comment it replies to and its
-//     visibility evidence; the document it names with that document's address and evidence; and,
-//     for a thread's root that names no document, the one comment whose answer its issue's spec
-//     decides, that spec with its address and evidence. Everything else a comment's scope is
-//     read from - its anchor, the document that owns it, the ask it replies to and that ask's
-//     block, anchor, owner and issue spec - reaches its answer only through the document it names
-//     itself (commentOwnScope), which is here;
-//   - an issue message: the message, its issue's spec with that spec's address, and the visibility
-//     evidence of both; none where its issue holds no spec, or where it is on no issue.
 func sourceEvidence(kind string) string {
 	switch kind {
 	case "artifact":
@@ -96,21 +61,6 @@ func ScopeEvidenceByKind(kind, id string) string {
 	return sourceByKind(kind, id, ``, sourceEvidence)
 }
 
-// A comment list a server keeps between reads (api's commentListCache) holds each row as one
-// reader's build wrote it, the documents the row names among it (ScopeColumn). The store's
-// triggers mark every comment whose scope reads a row or a visibility a write moved
-// (20261221224053_comment_list_scope_marks), so a kept row no mark names holds the documents a
-// build would read for its reader; what such a row cannot tell is whether another reader reads
-// other documents. sourceReaderBound tells it.
-
-// sourceReaderBound is whether the scope of the source of kind kind whose id is scope_source.id
-// can answer one reader otherwise than another: whether a node the walk with no test reads - the
-// source, each comment of its chain, and each ask, message and document its scope is read from -
-// is reserved for its author (reservedNode). A reader's walk is the walk with no test as far as
-// the first node that reader may not see, and a node no author reserved is one every reader sees,
-// so where the walk with no test passes no reserved node every reader's walk is that walk and
-// answers alike. It reads the nodes sourceEvidence reads the visibility of. A document version,
-// whose scope is its own id, and a kind whose sources belong to no document answer false.
 func sourceReaderBound(kind string) string {
 	switch kind {
 	case "ask":

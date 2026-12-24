@@ -3,13 +3,8 @@ import type { ReactNode } from "react";
 
 import { TruncatedText } from "./TruncatedText";
 
-/** A wrapping line that clips every item that does not fit on its first line. It wraps upward
- *  (`flex-wrap-reverse`, packed at its foot), so a hidden line's box stands above the first line,
- *  inside the strip's own 44 px. A hidden line below the first one would reach past the strip's
- *  foot, where the phone's rows count what holds still. */
 export const stripTextLine = "flex h-[1lh] flex-wrap-reverse content-start overflow-hidden";
 
-/** A sizing copy that supplies width without adding text to the label. */
 export function StripMeasure({ className, text }: { className: string; text: string }): ReactNode {
   return (
     <span
@@ -20,12 +15,6 @@ export function StripMeasure({ className, text }: { className: string; text: str
   );
 }
 
-/** Two invisible measurements set the minimum to the first letter plus an ellipsis and the
- *  maximum to the full text. The real text fills the grid cell without sizing it. A wrapping
- *  row packs this item at its minimum (its flex basis is its min-content, the first letter and
- *  the ellipsis), so it either draws at least a letter and an ellipsis or moves to the clipped
- *  line. Generated text keeps the measurements out of the DOM label. `className` holds the
- *  item's own type, which the measurements inherit, so each measures the text as it is drawn. */
 export function StripText({
   children,
   className = "",
@@ -47,20 +36,12 @@ export function StripText({
   );
 }
 
-/** A strip label's own width: zero, so the whole label stays out of the grid's min-content
- *  width, and a percentage minimum that fills the sized cell and overrides the link's 44 px touch
- *  floor. */
 export const stripTitleWidth = "w-0 min-w-full!";
 
-/** A strip label's floor: its first three characters and "…" ("INF…"). */
 export function stripPrefix(label: string): string {
   return `${label.slice(0, stepCharacters(label, 0, 3))}…`;
 }
 
-/** Two invisible copies size the title's grid cell. The minimum, the floor's first character
- *  and "…" without wrapping, sets its min-content width; the floor, which may break anywhere,
- *  sets its max-content width. The real label fills the cell without sizing it, and the
- *  generated text adds nothing to the label or its accessible name. */
 export function StripTitle({
   children,
   floor,

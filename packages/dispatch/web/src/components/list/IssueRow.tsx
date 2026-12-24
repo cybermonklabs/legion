@@ -7,20 +7,11 @@ import { borderDefault, listFocusRing, surfaceBg } from "../../theme/shell-class
 import { DataTableCells } from "../DataTable";
 import { heldPress } from "../held-press";
 
-/** What an issue's row reads of its table's item: the issue, and its place in Legion's queue
- *  where it has one, which offers its Start next. */
 export interface IssueRowItem {
   readonly issue: IssueSummary;
   readonly queue?: number;
 }
 
-/** One issue's row: its cells, and the Start next the reader reaches by hovering it, which is
- *  held while a table action is out (`busy`, `heldPress`) as a `StepButton` is, and for the same
- *  reason: from its own press until the list read again moves its issue up the queue and takes
- *  it away, so it keeps the focus while its write is out and its going is the press's doing. A
- *  row draws Start next only behind the head of Legion's queue, and waits for every issue of the
- *  listing (`allIn`). A table's item carries more than `IssueRowItem` (the issue table's `Item`),
- *  and TanStack's `Row` is invariant in its item, so the row takes any item that holds the two. */
 export function IssueRow<TItem extends IssueRowItem>({
   allIn,
   busy,
@@ -30,17 +21,11 @@ export function IssueRow<TItem extends IssueRowItem>({
   onStartNext,
   row,
 }: {
-  /** Whether every issue of the listing is in, which Start next waits for (the issue table's
-   *  `AllInContext`). */
   allIn: boolean;
   busy: boolean;
   index: number;
   measure: (element: Element | null) => void;
-  /** The issues this action has just changed, which the row shows until the next one. */
   moved: ReadonlySet<string>;
-  /** Starts the row's issue next: absent on a table that draws no row's actions - its listing
-   *  holds no issue in Legion's queue (`listsQueued`), or its layout leaves them out
-   *  (`rowActions`, `IssuesTable`) - which draws no cell for it. */
   onStartNext: ((key: string) => void) | undefined;
   row: Row<TItem>;
 }): ReactNode {
@@ -62,7 +47,6 @@ export function IssueRow<TItem extends IssueRowItem>({
         cellClass={(cell) => (row.depth > 0 && cell.column.id === "select" ? "pl-6" : "")}
         highlight={changed ? selectedCardBg : undefined}
         row={row}
-        // A table that offers no Start next (`onStartNext`) draws no cell after its columns.
         trailing={
           onStartNext === undefined ? undefined : allIn && queue !== undefined && queue > 1 ? (
             <button

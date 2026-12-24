@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// A LEGION_DAEMON_URL whose made-up password holds an unencoded "@" leaves the password's tail
-// where the host goes, and the resolver's error names that host: the line logging a report that
-// got no answer holds no part of the password, its tail in its ASCII form or in the `xn--` form a
-// tail that is not ASCII is dialed by.
 func TestAFailedTurnReportLogsNoPartOfThePassword(t *testing.T) {
 	passwordAt := "legion:madeuphead0123" + "@"
 	for name, tail := range map[string]string{

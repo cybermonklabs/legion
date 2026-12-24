@@ -18,13 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
-// routeCostRoutes are the rows `loadgen route-cost` reports, each "<method> <route>": the access
-// line's method and route field (the path template the server matched), with two refinements
-// the line's own fields cannot make. Dispatch logs no query string, so the references-to row
-// holds only the references reads whose user_agent is routeCostReferencesTo. And a GET-IF row
-// holds the reads of a GET-IF route that sent a retained ETag (user_agent conditionalAgent);
-// the plain GET row of the same route holds neither those nor the GET-IF route's unvalidated
-// reads (conditionalUnvalidatedAgent).
 var routeCostRoutes = []string{
 	"GET /api/v1/issues/{key}/events",
 	"GET /api/v1/inbox",
@@ -35,7 +28,6 @@ var routeCostRoutes = []string{
 	conditionalMethod + " /api/v1/issues/{key}/comments",
 }
 
-// routeCostLog is the step directory's Dispatch log, which run-step.sh has stack.sh reset write.
 const routeCostLog = "dispatch.log"
 
 const (
@@ -43,8 +35,6 @@ const (
 	routeCostReferencesFrom = "Go-http-client/1.1 loadgen-route-cost/references-from"
 )
 
-// routeCostTagReferences makes the two directions distinguishable in the server's existing
-// user_agent field. It changes neither the request path nor the route mix.
 func routeCostTagReferences(req *http.Request) {
 	if req.Method != http.MethodGet || req.URL.Path != "/api/v1/references" {
 		return
@@ -62,8 +52,6 @@ func routeCostTagReferences(req *http.Request) {
 	}
 }
 
-// routeCostReport is route-cost.json: the server's own time of each row of routeCostRoutes over
-// the step's measured window, from Dispatch's access lines.
 type routeCostReport struct {
 	Step           string           `json:"step"`
 	DispatchCommit string           `json:"dispatch_commit"`
@@ -74,11 +62,6 @@ type routeCostReport struct {
 	Routes         []routeCostRoute `json:"routes"`
 }
 
-// routeCostRoute is one row's requests that started inside the window: their count, how many
-// answered 304, how many answered another status outside 2xx, the p95 of their elapsed_ms (pct,
-// every status included), each status's count, and how many of them ended after the window.
-// OutsideWindow counts the row's lines that started outside it. Unvalidated is a GET-IF row's
-// reads that carried no ETag, in and outside the window: none of them is in Count or the p95.
 type routeCostRoute struct {
 	Route            string                `json:"route"`
 	Count            int                   `json:"count"`
@@ -96,7 +79,6 @@ type routeCostUnvalidated struct {
 	OutsideWindow int `json:"outside_window"`
 }
 
-// routeCostTally is a row while the log is read, with the elapsed times its p95 is taken over.
 type routeCostTally struct {
 	routeCostRoute
 	elapsed []float64
@@ -130,8 +112,6 @@ func runRouteCost(args []string) error {
 	return err
 }
 
-// routeCost is routeCostRows, refused when a row has no request in the window: a missing
-// measurement, a warm conditional one among them, is never a pass.
 func routeCost(dir string) (routeCostReport, error) {
 	report, missing, err := routeCostRows(dir)
 	if err != nil {
@@ -145,13 +125,6 @@ func routeCost(dir string) (routeCostReport, error) {
 	return report, nil
 }
 
-// routeCostRows reads the step directory's window from meta.json and every access line of its
-// Dispatch log, and reports each row of routeCostRoutes over the requests that started inside
-// the window: a line's time is when its request ended, so it started elapsed_ms before it, and a
-// request that started inside the window counts even when it ended after it. missing names each
-// row with no such request, which the report leaves out. It refuses, naming what, a step with no
-// window, a log that ends mid-line, an access line with no route, a references line with no
-// direction tag, and a line of a row that does not parse or was cut.
 func routeCostRows(dir string) (routeCostReport, []string, error) {
 	var meta metaFile
 	if err := readJSONFile(filepath.Join(dir, "meta.json"), &meta); err != nil {
@@ -165,7 +138,7 @@ func routeCostRows(dir string) (routeCostReport, []string, error) {
 	if err != nil {
 		return routeCostReport{}, nil, err
 	}
-	defer func() { _ = f.Close() }() // read only: Close reports nothing the read did not
+	defer func() { _ = f.Close() }()
 
 	rows := make(map[string]*routeCostTally, len(routeCostRoutes))
 	for _, name := range routeCostRoutes {
@@ -232,8 +205,6 @@ func routeCostRows(dir string) (routeCostReport, []string, error) {
 		if err != nil || ms < 0 || ms > int64((1<<63-1)/time.Millisecond) {
 			return routeCostReport{}, nil, fmt.Errorf("%s line %d (%s): elapsed_ms %q is not a count of milliseconds", path, n, name, fields["elapsed_ms"])
 		}
-		// Dispatch writes bytes right after elapsed_ms on every access line, so a line without it
-		// was cut at or before its elapsed_ms, whose digits may be short.
 		if _, ok := fields["bytes"]; !ok {
 			return routeCostReport{}, nil, fmt.Errorf("%s line %d (%s) has no bytes field, which Dispatch writes right after elapsed_ms: the line was cut", path, n, name)
 		}
@@ -288,9 +259,6 @@ func routeCostRows(dir string) (routeCostReport, []string, error) {
 	return report, missing, nil
 }
 
-// routeCostCheckLogfmt refuses a line with an incomplete field or a broken quoted string.
-// openDocsParseLogfmt deliberately tolerates malformed input, and a cost report cannot use that
-// tolerance, so every line passes this check before its parsed values are trusted.
 func routeCostCheckLogfmt(line string) error {
 	seen := make(map[string]bool)
 	for line = strings.TrimSpace(line); line != ""; line = strings.TrimSpace(line) {

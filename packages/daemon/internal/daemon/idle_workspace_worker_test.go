@@ -17,14 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A workspace check reads through the claim whose open stored run works an open step, where that
-// claim is live, and through the first live claim otherwise. Here key a's agent, implementer,
-// works the tester's step beside the tester's own claim, which works no step. The check
-// names the claim's role, and names the claim itself only where it is not that role's own token
-// (record.IssueWorkspaceCheck.Claim): key a's claim holding the implementer's role is that role's
-// own token and is named by its role alone, and key a's claim holding the tester's role is named
-// beside it, where the tester's role alone would reach the tester's own claim. Where key a's claim
-// is not live, the check falls back to the architect's own claim, the first live role's.
 func TestAWorkspaceCheckFallsBackOnlyWhenItsWorkerIsNotLive(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
@@ -41,11 +33,8 @@ func TestAWorkspaceCheckFallsBackOnlyWhenItsWorkerIsNotLive(t *testing.T) {
 		{"close", leftPodCloseRows},
 	} {
 		for _, test := range []struct {
-			name string
-			// role is the role key a's claim holds, "" where it is not live.
-			role claim.Role
-			// wantRole and wantNamed are the check's role and the claim it names, and want the claim
-			// those read back as (record.ClaimOrOwn).
+			name      string
+			role      claim.Role
 			wantRole  claim.Role
 			wantNamed claim.Token
 			want      claim.Token
@@ -88,11 +77,6 @@ func TestAWorkspaceCheckFallsBackOnlyWhenItsWorkerIsNotLive(t *testing.T) {
 	}
 }
 
-// A declined workspace check tells the claim the check read through that the release waits for
-// its push (roleDecline): here the implementer's stored run names key a's agent, tester,
-// live on the implementer's step, beside the implementer's own claim, which works no step. The
-// release's check names key a's claim (checkClaim), so its read and its decline's message go to
-// key a's claim, and the implementer's own claim is told nothing.
 func TestAStepWorkspaceDeclineReachesItsWorkerBesideAnOlderRoleClaim(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
@@ -147,9 +131,6 @@ func TestAStepWorkspaceDeclineReachesItsWorkerBesideAnOlderRoleClaim(t *testing.
 	}
 }
 
-// Each claim's work facts are read from its own stored run. A live worker of task b is selected
-// when a is held, or when a is open but its worker is not live; neither case falls back to the
-// architect or borrows task a's worker.
 func TestCheckClaimReadsTheTasksStepsAgent(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"

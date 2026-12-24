@@ -11,26 +11,15 @@ import (
 )
 
 const (
-	// conditionalMethod is the route-mix method of a conditional read (routes.go).
-	conditionalMethod = "GET-IF"
-	// conditionalAgent is the User-Agent of a GET-IF read that sends a retained ETag as
-	// If-None-Match. Dispatch's access line records it as user_agent, and route-cost counts only
-	// these reads as the route's warm conditional reads.
-	conditionalAgent = "dispatch-loadgen-conditional"
-	// conditionalUnvalidatedAgent is the User-Agent of a GET-IF read with no ETag to send: the
-	// first read of its reader and URL, which priming makes before the window, or one after an
-	// answer that carried no ETag. route-cost counts these apart and never as warm reads.
+	conditionalMethod           = "GET-IF"
+	conditionalAgent            = "dispatch-loadgen-conditional"
 	conditionalUnvalidatedAgent = "dispatch-loadgen-conditional-unvalidated"
 )
 
-// conditionalKey is what one retained ETag belongs to: a GET-IF route, the URL it rendered and
-// the person it read as ("" for the agent bearer of the api that holds it). Another reader, URL
-// or route never sends it.
 type conditionalKey struct {
 	route, path, person string
 }
 
-// conditionalReads are the ETags one api's GET-IF reads retained.
 type conditionalReads struct {
 	mu    sync.Mutex
 	etags map[conditionalKey]string
@@ -42,9 +31,6 @@ func (c *conditionalReads) validator(k conditionalKey) string {
 	return c.etags[k]
 }
 
-// retain keeps the ETag of the key's latest answer: a 2xx's ETag, or none when the 2xx carries
-// none; a 304's ETag when it names one, else the ETag it confirmed. A transport error or any
-// other status answered nothing about the resource and changes nothing.
 func (c *conditionalReads) retain(k conditionalKey, res callResult) {
 	if res.err != nil || (res.status/100 != 2 && res.status != http.StatusNotModified) {
 		return
@@ -62,10 +48,6 @@ func (c *conditionalReads) retain(k conditionalKey, res callResult) {
 	}
 }
 
-// sendRoute sends one read of a route-mix route as reader. A GET route sends a plain GET. A
-// GET-IF route sends the ETag of its reader's previous answer at the URL as If-None-Match, with
-// User-Agent conditionalAgent; with no ETag to send it sends no If-None-Match and
-// conditionalUnvalidatedAgent. It answers whether the read carried a validator.
 func (a *api) sendRoute(ctx context.Context, rt *route, path string, reader who) (callResult, bool) {
 	if !rt.Conditional {
 		return a.call(ctx, http.MethodGet, path, reader, nil), false
@@ -80,11 +62,6 @@ func (a *api) sendRoute(ctx context.Context, rt *route, path string, reader who)
 	return res, headers.ifNoneMatch != ""
 }
 
-// conditionalPrime is conditional-prime.json: the priming of the step's GET-IF reads, which
-// runs before the sessions register and before the load's clock starts, so nothing of it is
-// measured. Keys are the readers and URLs the step's GET-IF arrivals draw (the request stream's
-// own draws, made again from the seed). Each key is read twice, the passes one after the other:
-// the first with no ETag, the second with the ETag the first retained. No read is tried again.
 type conditionalPrime struct {
 	Keys              int                    `json:"keys"`
 	Passes            [2]conditionalPass     `json:"passes"`
@@ -92,7 +69,6 @@ type conditionalPrime struct {
 	Reads             []conditionalPrimeRead `json:"reads"`
 }
 
-// conditionalPass is one priming pass over every key.
 type conditionalPass struct {
 	Started         time.Time      `json:"started"`
 	Ended           time.Time      `json:"ended"`
@@ -101,9 +77,6 @@ type conditionalPass struct {
 	TransportErrors int            `json:"transport_errors"`
 }
 
-// conditionalPrimeRead is one key's two priming reads: each one's status (0 for a transport
-// error, which Errors names) and whether it carried a validator, then whether the key holds an
-// ETag for the load.
 type conditionalPrimeRead struct {
 	Route         string    `json:"route"`
 	Path          string    `json:"path"`
@@ -114,11 +87,6 @@ type conditionalPrimeRead struct {
 	Retained      bool      `json:"retained"`
 }
 
-// primeConditionalRoutes primes the step's GET-IF reads (conditionalPrime) with at most eight
-// reads at once, writes conditional-prime.json and logs its counts. A step whose route mix has
-// no GET-IF route primes nothing and writes no file. A failed read is recorded, not fatal: its
-// key then has no ETag, and its reads in the window go out unvalidated, which route-cost counts
-// apart. Only a context that ended or a file that could not be written is an error.
 func (a *api) primeConditionalRoutes(ctx context.Context, st *step) error {
 	type key struct {
 		rt *route

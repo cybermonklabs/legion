@@ -121,7 +121,6 @@ func TestKeysAreRefusedAsTodaysNamesWereBeforeAnythingIsWritten(t *testing.T) {
 		if _, ok := h.store.records[long]; ok || len(h.store.records) != 1 {
 			t.Fatalf("records %v; want only the 253-byte id's", h.store.records)
 		}
-		// Two 253-byte ids that share their first 250 bytes keep records and consumers of their own.
 		other := strings.Repeat("a", 250) + "bbb"
 		sel, _, err := names.Ensure(context.Background(), other, CreateRequest{Create: h.server.create(other), First: first(1)})
 		if err != nil {
@@ -186,7 +185,6 @@ func TestAKeyWithNoRecordStartsNoLaterThanTheBoundary(t *testing.T) {
 		if start := h.server.startOf(sel.Record.Current); start.Seq != 12 {
 			t.Fatalf("created at %d, want the boundary 12 below the first-create 500", start.Seq)
 		}
-		// Below the boundary the first-create rule stands.
 		h2 := newHarness()
 		h2.store.setState(t, func(s *StoreState) { s.Boundary = 12 })
 		sel, _, err = h2.names("p1").Ensure(context.Background(), "ses-1", CreateRequest{Create: h2.server.create("ses-1"), First: first(5)})
@@ -221,7 +219,6 @@ func TestANativeFirstCreateLostBeforeItsPublishIsCreatedAgainAtItsBoundary(t *te
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness()
 		h.server.lastSeq = 50
-		// The create is applied and its answer lost, and the consumer is then lost before any publish.
 		h.server.createFault = func(string) (bool, error) { return true, errAnswerLost }
 		names := h.names("p1")
 		names.cfg.Server = lostInfoServer{h.server}
@@ -259,7 +256,6 @@ func TestANativeFirstCreateLostBeforeItsPublishIsCreatedAgainAtItsBoundary(t *te
 	})
 }
 
-// lostInfoServer answers no info, as a server whose answers are lost does.
 type lostInfoServer struct{ *fakeServer }
 
 func (lostInfoServer) Info(_ context.Context, name string) (*jetstream.ConsumerInfo, error) {
@@ -378,7 +374,6 @@ func TestAnOpenCreateYoungerThanTheSettleAgeIsWaitedFor(t *testing.T) {
 		if _, err := h.server.create("ses-1")(context.Background(), "session~N", Start{Seq: 9}); err != nil {
 			t.Fatal(err)
 		}
-		// By the settle age p2 has adopted the candidate or retired it, whatever its poll.
 		synctest.Sleep(testSettleAge)
 		got := <-answer
 		if got.err != nil {
@@ -392,9 +387,6 @@ func TestAnOpenCreateYoungerThanTheSettleAgeIsWaitedFor(t *testing.T) {
 }
 
 func TestEveryReplacementInterruptionPointRecoversInAnotherProcess(t *testing.T) {
-	// Each point is where the replacing process stops; another process then calls Select, and
-	// the session ends with one current consumer that starts at the saved start, every other
-	// name retired, the predecessor deleted, and no name created twice.
 	const savedStart = 21
 	for _, point := range []string{"after the reservation", "after the create", "after the publish"} {
 		t.Run(point, func(t *testing.T) {
@@ -460,13 +452,12 @@ func TestEveryReplacementInterruptionPointRecoversInAnotherProcess(t *testing.T)
 	}
 }
 
-// deleteFails fails every delete with err, as a process killed before its delete leaves it.
 type deleteFails struct {
 	*fakeServer
 	err error
 }
 
-func (d deleteFails) Delete(context.Context, string) error { return d.err }
+func (d deleteFails) Delete(context.Context, string) (bool, error) { return false, d.err }
 
 func TestTwoCompetingCreatorsMakeOneCurrentAndNoNameTwice(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -555,7 +546,6 @@ func TestASavedLowerStartWinsOverAPredecessorThatStillExists(t *testing.T) {
 		if _, err := names.Replace(context.Background(), sel, 51, func(context.Context, string, Start) (*jetstream.ConsumerInfo, error) { return nil, killed }); !errors.Is(err, killed) {
 			t.Fatalf("Replace = %v, want the kill", err)
 		}
-		// The predecessor goes on to floor 100 while the candidate never landed.
 		h.server.setFloor(old, 100)
 		synctest.Sleep(3 * time.Second)
 		recovered, err := h.names("p2").Select(context.Background(), "ses-1", h.server.create("ses-1"))
@@ -647,8 +637,6 @@ func TestALastFloorOnAStreamWithNoIdentityDoesNotCount(t *testing.T) {
 // floor on this stream, as the session family keeps it.
 func TestAMissingCurrentIsCreatedByANativeFirstCreateRuleWithTheOption(t *testing.T) {
 	const key = "ses-1"
-	// The record proves 41; the stream's last sequence is 100, so the rule answers deliver policy
-	// new, with 101 to save.
 	record := Record{Current: "session~N", Start: 3, LastFloor: &Floor{Floor: 40, Name: "session~N", StreamID: "stream-1"}}
 	native := func(context.Context) (Start, error) { return Start{Seq: 101, Native: NativeNew}, nil }
 	setup := func(option bool) (*harness, *Names, *[]string) {
@@ -733,15 +721,17 @@ func TestDeleteRecordsTheFloorBeforeItDeletesAndKeepsTheStart(t *testing.T) {
 			t.Fatal(err)
 		}
 		h.server.setFloor(sel.Record.Current, 33)
-		floor, err := names.Delete(context.Background(), "ses-1", nil)
-		if err != nil || floor != 33 {
-			t.Fatalf("Delete = %d, %v; want floor 33", floor, err)
+		deleted, err := names.Delete(context.Background(), "ses-1", nil)
+		if err != nil || deleted.Floor != 33 {
+			t.Fatalf("Delete = %+v, %v; want floor 33", deleted, err)
+		}
+		if !deleted.Deleted || deleted.Info == nil || deleted.Info.Name != sel.Record.Current || deleted.Info.AckFloor.Stream != 33 {
+			t.Fatalf("Delete = %+v; want the deletion of %s answered with the info its floor 33 was read from", deleted, sel.Record.Current)
 		}
 		rec := h.store.record(t, "ses-1")
 		if rec.Current != "" || rec.Op != nil || rec.Start != 34 || h.server.holds(sel.Record.Current) || len(recorded) != 1 {
 			t.Fatalf("record %+v, held %t, recorded %v; want no current, start 34, the consumer gone and one floor recorded", rec, h.server.holds(sel.Record.Current), recorded)
 		}
-		// The next registration creates a fresh name at that start.
 		next, _, err := names.Ensure(context.Background(), "ses-1", CreateRequest{Create: h.server.create("ses-1"), First: first(90)})
 		if err != nil {
 			t.Fatal(err)
@@ -751,6 +741,175 @@ func TestDeleteRecordsTheFloorBeforeItDeletesAndKeepsTheStart(t *testing.T) {
 		}
 		h.server.createdTwice(t)
 	})
+}
+
+// Delete answers no deletion and no info for a current the server no longer holds. Neither a round
+// the record's conflict sends back after the server deleted the current, which finds no current to
+// delete, nor Step 0's finish of an earlier call's open delete hides the delete that took the
+// consumer: the call answers that delete's floor, its deletion and the info read before it.
+func TestDeleteAnswersTheRoundThatDeletedTheCurrent(t *testing.T) {
+	t.Run("a current the server no longer holds", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			h := newHarness()
+			names := h.names("p1")
+			sel, _, err := names.Ensure(context.Background(), "ses-1", CreateRequest{Create: h.server.create("ses-1"), First: first(1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if held, err := h.server.Delete(context.Background(), sel.Record.Current); err != nil || !held {
+				t.Fatalf("the outside delete of %s = %t, %v; want it deleted", sel.Record.Current, held, err)
+			}
+			deleted, err := names.Delete(context.Background(), "ses-1", nil)
+			if err != nil || deleted.Deleted || deleted.Info != nil {
+				t.Fatalf("Delete of a current the server no longer holds = %+v, %v; want no deletion and no info", deleted, err)
+			}
+			if rec := h.store.record(t, "ses-1"); rec.Current != "" || rec.Op != nil {
+				t.Fatalf("record %+v; want the current cleared", rec)
+			}
+		})
+	})
+	t.Run("a conflict after the delete", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			h := newHarness()
+			names := h.names("p1")
+			sel, _, err := names.Ensure(context.Background(), "ses-1", CreateRequest{Create: h.server.create("ses-1"), First: first(1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.server.setFloor(sel.Record.Current, 21)
+			refused := 0
+			h.store.beforeWrite = func(_ string, record Record) error {
+				if record.Current == "" && record.Op == nil && refused == 0 {
+					refused++
+					return fmt.Errorf("%w: a write between the delete and its clear", ErrConflict)
+				}
+				return nil
+			}
+			deleted, err := names.Delete(context.Background(), "ses-1", nil)
+			if err != nil || refused != 1 {
+				t.Fatalf("Delete = %+v, %v with %d clears refused; want it answered after the one refused clear", deleted, err, refused)
+			}
+			if !deleted.Deleted || deleted.Floor != 21 || deleted.Info == nil || deleted.Info.Name != sel.Record.Current {
+				t.Fatalf("Delete = %+v; want the round that deleted %s: floor 21, deleted, and its info", deleted, sel.Record.Current)
+			}
+			if rec := h.store.record(t, "ses-1"); rec.Current != "" || rec.Op != nil || rec.Start != 22 || h.server.holds(sel.Record.Current) {
+				t.Fatalf("record %+v, held %t; want no current, start 22 and the consumer gone", rec, h.server.holds(sel.Record.Current))
+			}
+		})
+	})
+	t.Run("an earlier call's open delete that Step 0 finishes", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			h := newHarness()
+			names := h.names("p1")
+			sel, _, err := names.Ensure(context.Background(), "ses-1", CreateRequest{Create: h.server.create("ses-1"), First: first(1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.server.setFloor(sel.Record.Current, 17)
+			unanswered := errors.New("the delete went unanswered")
+			earlier := h.names("p0")
+			earlier.cfg.Server = deleteFails{h.server, unanswered}
+			if _, err := earlier.Delete(context.Background(), "ses-1", nil); !errors.Is(err, unanswered) {
+				t.Fatalf("the earlier Delete = %v, want its delete's failure", err)
+			}
+			if rec := h.store.record(t, "ses-1"); rec.Op == nil || rec.Op.Kind != OpDelete || !rec.Op.FloorRecorded || !h.server.holds(sel.Record.Current) {
+				t.Fatalf("record %+v, held %t; want the delete open with its floor recorded and the consumer held", rec, h.server.holds(sel.Record.Current))
+			}
+			deleted, err := names.Delete(context.Background(), "ses-1", nil)
+			if err != nil || !deleted.Deleted || deleted.Floor != 17 || deleted.Info == nil || deleted.Info.Name != sel.Record.Current {
+				t.Fatalf("Delete = %+v, %v; want Step 0's delete of %s answered as this call's: floor 17, deleted, and its info", deleted, err, sel.Record.Current)
+			}
+			if rec := h.store.record(t, "ses-1"); rec.Current != "" || rec.Op != nil || rec.Start != 18 || h.server.holds(sel.Record.Current) {
+				t.Fatalf("record %+v, held %t; want no current, start 18 and the consumer gone", rec, h.server.holds(sel.Record.Current))
+			}
+		})
+	})
+	t.Run("control: a held current", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			h := newHarness()
+			names := h.names("p1")
+			sel, _, err := names.Ensure(context.Background(), "ses-1", CreateRequest{Create: h.server.create("ses-1"), First: first(1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.server.setFloor(sel.Record.Current, 21)
+			deleted, err := names.Delete(context.Background(), "ses-1", nil)
+			if err != nil || !deleted.Deleted || deleted.Floor != 21 || deleted.Info == nil {
+				t.Fatalf("Delete = %+v, %v; want floor 21, deleted, and its info", deleted, err)
+			}
+		})
+	})
+}
+
+// A Step 0 delete can succeed before the selection record's clear loses a conflict. Every
+// later error must still answer that performed delete, including a failed read and the last
+// allowed conflict. The retry sees an absent consumer and must not claim another deletion.
+func TestASettledDeleteSurvivesAReadFailureOrExhaustedClearConflicts(t *testing.T) {
+	for _, row := range []struct {
+		name     string
+		failRead bool
+	}{
+		{"the read after a clear conflict fails", true},
+		{"every clear conflicts", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHarness()
+				names := h.names("p1")
+				ctx := context.Background()
+				sel, _, err := names.Ensure(ctx, "ses-1", CreateRequest{Create: h.server.create("ses-1"), First: first(1)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				h.server.setFloor(sel.Record.Current, 17)
+				record := h.store.record(t, "ses-1")
+				record.Start = 18
+				record.Op = &Op{Kind: OpDelete, Old: record.Current, FloorRecorded: row.failRead, Owner: "p0", ReservedAt: time.Now()}
+				h.store.put("ses-1", record)
+				unreadable := errors.New("selection read failed after the server deleted")
+				clears, floorWrites := 0, 0
+				h.store.beforeWrite = func(_ string, next Record) error {
+					if !row.failRead && next.Op != nil && next.Op.Kind == OpDelete && next.Op.FloorRecorded {
+						floorWrites++
+						if floorWrites <= MaxConflicts {
+							return ErrConflict
+						}
+					}
+					if next.Current != "" || next.Op != nil {
+						return nil
+					}
+					clears++
+					if row.failRead {
+						h.store.mu.Lock()
+						h.store.missing = unreadable
+						h.store.mu.Unlock()
+					}
+					return ErrConflict
+				}
+				deleted, err := names.Delete(ctx, "ses-1", nil)
+				wantErr := error(ErrConflict)
+				if row.failRead {
+					wantErr = unreadable
+				}
+				if !errors.Is(err, wantErr) || !deleted.Deleted || deleted.Floor != 17 || deleted.Info == nil || deleted.Info.Name != sel.Record.Current {
+					t.Fatalf("Delete = %+v, %v; want the performed delete of %s at floor 17 with its info and %v", deleted, err, sel.Record.Current, wantErr)
+				}
+				if h.server.holds(sel.Record.Current) || clears == 0 {
+					t.Fatalf("the server holds the consumer %t after %d clear attempts, want it deleted", h.server.holds(sel.Record.Current), clears)
+				}
+				if !row.failRead && floorWrites != MaxConflicts+1 {
+					t.Fatalf("the delete's floor was saved on attempt %d, want the final allowed attempt %d", floorWrites, MaxConflicts+1)
+				}
+				h.store.mu.Lock()
+				h.store.missing, h.store.beforeWrite = nil, nil
+				h.store.mu.Unlock()
+				again, err := names.Delete(ctx, "ses-1", nil)
+				if err != nil || again.Deleted {
+					t.Fatalf("retry Delete = %+v, %v; want no second performed deletion", again, err)
+				}
+			})
+		})
+	}
 }
 
 func TestADeleteKilledBeforeItRecordedTheFloorIsFinishedFromTheConsumersInfo(t *testing.T) {
@@ -818,7 +977,6 @@ func TestAFullCapDeletesRetiredNamesThenThePredecessorWithNoCapUpdate(t *testing
 		}
 		old := sel.Record.Current
 		h.server.setFloor(old, 7)
-		// The cap is full: the predecessor holds the one slot.
 		h.server.capacity = 1
 		sel, err = names.Select(context.Background(), "ses-1", nil)
 		if err != nil {
@@ -918,7 +1076,6 @@ func TestADurableKeyIsADotKeyNoSessionHoldsAndTwoNamesNeverShare(t *testing.T) {
 		if err := CheckDurableKey(key); err != nil {
 			t.Errorf("CheckDurableKey(%q) = %v, want it accepted", key, err)
 		}
-		// No session key is a durable's: a session id holds no '.'.
 		if err := CheckKey(key); !errors.Is(err, ErrInvalidKey) {
 			t.Errorf("CheckKey(%q) = %v, want ErrInvalidKey", key, err)
 		}
@@ -946,7 +1103,6 @@ func TestAFamilysOwnKeyCheckReplacesTheSessionCheck(t *testing.T) {
 		if !strings.HasPrefix(sel.Record.Current, "session~") {
 			t.Fatalf("current %q", sel.Record.Current)
 		}
-		// Control: the session check refuses the same key.
 		if _, _, err := h.names("p1").Ensure(context.Background(), key, CreateRequest{Create: h.server.create(key), First: first(1)}); !errors.Is(err, ErrInvalidKey) {
 			t.Fatalf("Ensure of a durable key with the session check = %v, want ErrInvalidKey", err)
 		}
@@ -992,7 +1148,6 @@ func TestAPredecessorTheReplacementDeletedIsRetiredNoLonger(t *testing.T) {
 		if retired := h.store.record(t, "ses-1").Retired; len(retired) != 0 {
 			t.Fatalf("after five replacements whose predecessors were deleted the record retires %v, want none", retired)
 		}
-		// Control: a predecessor whose delete failed stays retired.
 		old := sel.Record.Current
 		names.cfg.Server = deleteFails{h.server, errors.New("the delete timed out")}
 		if _, err := names.Replace(context.Background(), sel, 1, h.server.create("ses-1")); err != nil {
@@ -1004,7 +1159,6 @@ func TestAPredecessorTheReplacementDeletedIsRetiredNoLonger(t *testing.T) {
 	})
 }
 
-// nativeNew is a first-create rule that keeps deliver policy new and reads no stream: the daemon's.
 func nativeNew(context.Context) (Start, error) { return Start{Native: NativeNew}, nil }
 
 // With Config.NativeFirstCreate, a logical name that never existed is created at deliver policy
@@ -1141,7 +1295,6 @@ func TestANativeFirstCreateThatNeverLandedIsCreatedNativelyAgain(t *testing.T) {
 	})
 }
 
-// countingServer counts, by name, the Info and Delete calls its fakeServer receives.
 type countingServer struct {
 	*fakeServer
 	mu    sync.Mutex
@@ -1162,7 +1315,7 @@ func (c *countingServer) Info(ctx context.Context, name string) (*jetstream.Cons
 	return c.fakeServer.Info(ctx, name)
 }
 
-func (c *countingServer) Delete(ctx context.Context, name string) error {
+func (c *countingServer) Delete(ctx context.Context, name string) (bool, error) {
 	c.count(name)
 	return c.fakeServer.Delete(ctx, name)
 }

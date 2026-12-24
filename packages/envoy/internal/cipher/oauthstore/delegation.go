@@ -9,9 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// ReadDelegationRegistration leaves the permanent evidence unlocked so Dispatch checks hold no
-// row lock or pooled connection while they wait. evidence is nil for a binding that holds no
-// verified account or no verified issuer, as one an older broker wrote does.
 func (s *Store) ReadDelegationRegistration(ctx context.Context, session, registrar string) (evidence *PodEvidence, found bool, err error) {
 	evidence, found, err = scanDelegationEvidence(s.db(ctx).QueryRow(ctx, `select verified_account, verified_issuer from pod_session_registrars
 		where session_name = $1 and registrar = $2`, session, registrar))
@@ -21,9 +18,6 @@ func (s *Store) ReadDelegationRegistration(ctx context.Context, session, registr
 	return evidence, found, nil
 }
 
-// LockDelegationRegistration holds the permanent evidence until the issuance transaction ends.
-// The transient registration is deliberately not read: release, expiry and sweep end pod trades,
-// not the registrar's separate authority to delegate.
 func (s *Store) LockDelegationRegistration(ctx context.Context, session, registrar string) (evidence *PodEvidence, found bool, err error) {
 	state, err := txOf(ctx)
 	if err != nil {
@@ -51,8 +45,6 @@ func scanDelegationEvidence(row pgx.Row) (*PodEvidence, bool, error) {
 	return &PodEvidence{Account: *account, Issuer: *issuer}, true, nil
 }
 
-// LockDelegationActor serializes issuance with revocation of the ordinary daemon token. A
-// narrowed token is never an actor, so only the ordinary table can supply this lock.
 func (s *Store) LockDelegationActor(ctx context.Context, signature string) error {
 	state, err := txOf(ctx)
 	if err != nil {

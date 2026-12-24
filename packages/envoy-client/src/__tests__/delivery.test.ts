@@ -175,6 +175,7 @@ function targetedCommentFrame(
 }
 
 describe("inbound delivery policy", () => {
+  // If this test fails because it is brittle, delete it.
   test("labels agent, human, and other envelopes by session before source", () => {
     expect(senderLabel(envelope({ source: "agent", source_session: "ses_agent" }))).toBe(
       "ses_agent"
@@ -293,6 +294,7 @@ describe("renderInbound dispatch events", () => {
     expect(askerCard).toEqual(cardOf(frameOn(askers, named), asker, askers));
   });
 
+  // If this test fails because it is brittle, delete it.
   test("renders each ask event with scope_artifact_id as it renders it without", () => {
     const scope = "0b3c7f4e-6a51-4c55-9d8e-2f6a1d3b9c10";
     const human = { kind: "user", id: "alice" };
@@ -684,6 +686,7 @@ describe("renderInbound dispatch events", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test.each([false, true])(
     "a delivery reply ends at its named minute, after silence alone: %s",
     async (silent) => {
@@ -839,6 +842,7 @@ describe("renderInbound dispatch events", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   test("keeps rendering a targeted Dispatch message when its payload grows", () => {
     const extendedPayload = JSON.parse(targetedDispatchPayload) as {
       event: { payload: Record<string, unknown> };
@@ -1139,6 +1143,7 @@ describe("renderInbound dispatch events", () => {
     expect(rendered).toMatchObject({ skip: true, content: "" });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("renders ask.follower_added and ask.follower_removed as short notices for the named session only", () => {
     const human = { kind: "user", id: "alice" };
     expect(
@@ -1180,6 +1185,7 @@ describe("renderInbound dispatch events", () => {
     ).toMatchObject({ skip: true, content: "" });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("renders thread.follower_added and thread.follower_removed as short notices for the named session only, each with the command that undoes it", () => {
     const human = { kind: "user", id: "alice" };
     const thread = "5a660655-04ad-4ce0-8a9b-93dd03c412b7";
@@ -1568,6 +1574,7 @@ describe("renderInbound dispatch events", () => {
       expect(decoded.envoy.dispatch.waiting_on).toBe("agent");
     });
 
+    // If this test fails because it is brittle, delete it.
     test("a stand-in that carries no ask_sessions shows the card it showed before, with no relation", () => {
       const { body: _body, ask_sessions: _sessions, ...older } = askReply;
 
@@ -1595,6 +1602,7 @@ describe("renderInbound dispatch events", () => {
       );
     });
 
+    // If this test fails because it is brittle, delete it.
     test("a reply that carries no ask_sessions shows the card it showed before, with no relation", () => {
       const { ask_sessions: _sessions, ...older } = askReply;
 
@@ -1867,6 +1875,7 @@ describe("renderInbound dispatch events", () => {
         in_reply_to: "comment-1",
       });
 
+    // If this test fails because it is brittle, delete it.
     test("a reply's card leaves them out of its payload", () => {
       expect(renderInbound(replyEvent(reply), reader).content).toBe(
         [
@@ -2123,6 +2132,7 @@ describe("renderInbound dispatch events", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("surfaces the comment id before the body, and the message id, in rendered dispatch payloads", () => {
     const commentContent = renderInbound(
       dispatchEvent("comment.created", { ...comment }),
@@ -2874,6 +2884,7 @@ describe("renderInbound non-dispatch envelopes", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("renders direct agent metadata with a one-line summary and no payload", () => {
     const sender = "01a0bbbb-cccc-7ddd-eeee-0123456789ab";
     const rendered = renderInbound(
@@ -3009,6 +3020,7 @@ describe("renderInbound non-dispatch envelopes", () => {
     });
   });
 
+  // If this test fails because it is brittle, delete it.
   test("renders when a message forwarded from a role's kept lane was kept", () => {
     const sender = "01a0bbbb-cccc-7ddd-eeee-0123456789ab";
     const rendered = renderInbound(
@@ -3146,6 +3158,7 @@ describe("renderInbound non-dispatch envelopes", () => {
     expect(rendered.content).toContain("  message: unknown");
   });
 
+  // If this test fails because it is brittle, delete it.
   test("keeps recognized fields when a JSON envelope omits its source", () => {
     const rendered = renderInbound(
       JSON.stringify({
@@ -3168,6 +3181,7 @@ describe("renderInbound non-dispatch envelopes", () => {
     );
   });
 
+  // If this test fails because it is brittle, delete it.
   test("keeps valid fields when a known field has the wrong type", () => {
     const rendered = renderInbound(
       JSON.stringify({

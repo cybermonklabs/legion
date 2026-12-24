@@ -25,8 +25,6 @@ const (
 	AskQuestionDocument = "ask_question_document"
 )
 
-// schemaRef is the prefix of every reference the documents hold: each names a schema of
-// components.schemas.
 const schemaRef = "#/components/schemas/"
 
 // Document is one decoded OpenAPI document: its operations by path and the schemas it declares.
@@ -54,26 +52,15 @@ func Read(raw []byte) (*Document, error) {
 
 // Object is one object an answer can hold.
 type Object struct {
-	// Path is where the answer holds the object, in the inventory's notation: one step per dot, a
-	// step naming an object's member; "[]" after a step for each element of the array it names,
-	// and "[]" alone for each element of an answer that is an array; "{}" after a step for each
-	// value of the map it names. The empty path is the answer itself. An alternative of a oneOf or
-	// an anyOf, and each arm of an allOf, stands at the path of the schema that holds it.
-	Path string
-	// Schema is the component schema the object was reached through, empty for one written in
-	// place.
-	Schema string
-	// Trees are the members that hold a display tree, sorted: each whose name ends in `_tree` or
-	// `_trees`, and an object member named `trees` (an event's, the trees of its payload's texts).
-	Trees []string
-	// QuestionDocument and AskQuestionDocument report whether it has that member.
+	Path                                  string
+	Schema                                string
+	Trees                                 []string
 	QuestionDocument, AskQuestionDocument bool
 }
 
 // HoldsTree reports whether the object has a member that holds a display tree.
 func (o Object) HoldsTree() bool { return len(o.Trees) > 0 }
 
-// names reports whether the object has member, QuestionDocument or AskQuestionDocument.
 func (o Object) names(member string) bool {
 	switch member {
 	case QuestionDocument:
@@ -126,19 +113,13 @@ func (d *Document) Answers(method, path string) (map[string][]Object, error) {
 	return answers, nil
 }
 
-// walker walks one answer's schema.
 type walker struct {
 	schemas map[string]any
-	// onPath are the component schemas entered on the way to the schema walked now.
-	onPath []string
-	// found is each object found, by path, schema and members.
-	found map[string]Object
-	err   error
+	onPath  []string
+	found   map[string]Object
+	err     error
 }
 
-// shape is a schema with its $refs followed and its allOf arms merged: the members of the object
-// it describes, the schemas of its elements and map values, its alternatives, and the component
-// schemas it entered.
 type shape struct {
 	name         string
 	members      map[string]any
@@ -148,7 +129,6 @@ type shape struct {
 	entered      []string
 }
 
-// walk records the object node describes at path, if it describes one, and walks what it holds.
 func (w *walker) walk(node any, path string) {
 	s := shape{members: map[string]any{}}
 	w.flatten(node, &s)
@@ -175,12 +155,9 @@ func (w *walker) walk(node any, path string) {
 	}
 }
 
-// flatten reads node into s: it follows a $ref to the schema it names, unless that schema is on
-// the walked path or already entered for s, and merges each allOf arm into s.
 func (w *walker) flatten(node any, s *shape) {
 	schema, ok := node.(map[string]any)
 	if !ok {
-		// `true` or `false`, which describe no object.
 		return
 	}
 	if ref, ok := schema["$ref"].(string); ok {
@@ -221,8 +198,6 @@ func (w *walker) flatten(node any, s *shape) {
 	}
 }
 
-// record adds the object s describes at path to what the walk found; names are its members,
-// sorted.
 func (w *walker) record(path string, s shape, names []string) {
 	object := Object{Path: path, Schema: s.name}
 	for _, name := range names {
@@ -236,8 +211,6 @@ func (w *walker) record(path string, s shape, names []string) {
 	w.found[key] = object
 }
 
-// isTree reports whether a member holds a display tree: a name ending in `_tree` (one text's
-// tree) or `_trees` (a list or map of them), or `trees` holding an object, as an event's does.
 func isTree(name string, member any) bool {
 	if strings.HasSuffix(name, "_tree") || strings.HasSuffix(name, "_trees") {
 		return true
@@ -255,7 +228,6 @@ func isTree(name string, member any) bool {
 	return false
 }
 
-// step is path with one step into the member name.
 func step(path, name string) string {
 	if path == "" {
 		return name

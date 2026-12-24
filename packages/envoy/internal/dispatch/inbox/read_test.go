@@ -589,7 +589,6 @@ func TestReadPriorityRank(t *testing.T) {
 		t.Fatalf("%d ask rows, want %d", len(page.Asks), len(want))
 	}
 	for _, row := range page.Asks {
-		// The row ends with the rank ID, rank title, rank, then the ask's document scope.
 		id, err := inbox.TextForTest(row.Row, -4)
 		if err != nil {
 			t.Fatal(err)

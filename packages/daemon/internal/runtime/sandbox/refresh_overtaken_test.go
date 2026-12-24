@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A same-role launch finishes after the refresh read the slot but before it writes. Both
-// operations use the same App, so the refresh's memo cannot tell the two leases apart.
 func TestARefreshALaunchOvertakesLeavesTheSlotOnTheLaunchesToken(t *testing.T) {
 	t.Parallel()
 	root := rootSpec(t)
@@ -55,9 +53,6 @@ func TestARefreshALaunchOvertakesLeavesTheSlotOnTheLaunchesToken(t *testing.T) {
 	}
 }
 
-// The launch changes the implementer slot to the review App as it starts a tester step. A tick
-// that read the old claim may have also read the slot's old Secret. Neither read lets the tick
-// write the implement App's credential after the launch.
 func TestARefreshALaunchOvertakesLeavesTheSlotOnTheLaunchesApp(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -132,8 +127,6 @@ func TestARefreshALaunchOvertakesLeavesTheSlotOnTheLaunchesApp(t *testing.T) {
 	}
 }
 
-// A tick uses the record only if it is at least as recent as the generation the tick read
-// from the store. Test records written directly and records written by an actual launch.
 func TestARefreshReadsTheLaunchRecordOnlyOfTheClaimsLatestGeneration(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -202,13 +195,6 @@ func TestForgettingASandboxDuringASlotLaunchDropsTheFenceAtRelease(t *testing.T)
 	}
 }
 
-// deleteRoleSecrets forgets everything the runtime holds of a slot it deletes (forgetSlotHeld), the
-// slot's launch fence among it. A launch into a kept pod leaves a fence behind once it ends, its
-// version no longer zero (dropIdleSlotFence). A replacement deletes the Secret of each slot the old
-// template named that the new pod's roles lack (relaunch), so a plan slot the plan no longer names
-// loses its fence with the pod that drops it. Here a pod is built with a plan-agent slot, that slot
-// is launched, the plan drops the agent, and the next launch replaces the pod and drops the slot.
-// The control is dropping the forget from forgetSlotHeld, which leaves the fence behind.
 func TestAReplacementThatDropsASlotForgetsItsLaunchFence(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer}))

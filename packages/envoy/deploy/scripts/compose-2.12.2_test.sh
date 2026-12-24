@@ -1,6 +1,4 @@
 # shellcheck shell=bash
-# Both deploy harnesses use real, pinned Compose binaries to resolve configuration. Their Docker
-# stand-ins handle container and image commands. A Compose binary gets no Docker daemon.
 
 make_test_compose() {
   local binary=$1 version=$2 wrapper=$3

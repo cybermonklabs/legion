@@ -180,8 +180,6 @@ export default defineConfig({
     rollupOptions: {
       output: {
         ...sourceMapOutput,
-        // Leave the modules shared with the lazy PR list out of the route's entry chunk.
-        // Otherwise their extra exports keep Rollup from using DeliveryPage as its facade.
         onlyExplicitManualChunks: true,
         manualChunks: (id) => (id === deliveryPage ? "DeliveryPage" : undefined),
       },

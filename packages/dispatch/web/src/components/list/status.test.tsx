@@ -10,9 +10,6 @@ import {
 import { StatusGlyph } from "./status";
 import { drawnInProgress, statusGlyphElement } from "./status-glyph";
 
-/** The rings set's icons, each shape as its tag and the attribute that tells it from the others:
- *  the ring's radius and dashes, a dot's radius, a pie's path, the icebox's bar, done's disc and
- *  its check. Written out here, so a status drawn with another set's shapes fails by name. */
 const DASHED = ["circle", "r=6.25", "dash=2.45 1.83"];
 const RING = ["circle", "r=6.25", "dash=none"];
 const RINGS: Readonly<Record<string, string[][]>> = {
@@ -30,8 +27,6 @@ const RINGS: Readonly<Record<string, string[][]>> = {
   ],
 };
 
-/** Each status's colour: yellow while the work moves and in its retro, green once done, grey
- *  before it starts. */
 const TONES: Readonly<Record<string, string>> = {
   triage: pageStatusIdleText,
   icebox: pageStatusIdleText,
@@ -44,7 +39,6 @@ const TONES: Readonly<Record<string, string>> = {
   done: pageStatusDoneText,
 };
 
-/** What a drawn mark shows a reader and assistive technology. */
 function markOf(svg: Element | null | undefined) {
   return {
     glyph: svg?.getAttribute("data-status-glyph"),
@@ -76,7 +70,6 @@ test("the rings table covers every status Dispatch knows, with no two icons alik
   );
 });
 
-// The one status component draws the rings icon for every status, in React and in the DOM.
 test("each status draws its rings icon in its colour, named by its words, in React and in the DOM", () => {
   for (const status of issueStatuses) {
     const expected = {
@@ -102,7 +95,6 @@ test("each status draws its rings icon in its colour, named by its words, in Rea
       );
       expect(built.namespaceURI).toBe("http://www.w3.org/2000/svg");
       expect({ status, ...markOf(built) }).toEqual({ status, ...expected });
-      // One markup for both, apart from the form naming the DOM builder rather than React.
       expect(built.outerHTML).toBe(
         view.container.innerHTML.replace('data-list-form="glyph"', 'data-list-form="dom-glyph"')
       );
@@ -138,9 +130,6 @@ test("a status Dispatch does not know draws the plain ring, named by the status 
   });
 });
 
-// The issue page's status pill, its Details row and its Status row write the status's words
-// beside the icon, so the icon there is decorative: hidden from assistive technology rather than
-// read twice, and in the colour of its slot, which the pill gives the status's tone.
 test("a decorative icon is hidden, names nothing and takes its slot's colour", () => {
   const view = render(<StatusGlyph decorative status="in_progress" />);
   try {
@@ -160,8 +149,6 @@ test("a decorative icon is hidden, names nothing and takes its slot's colour", (
   }
 });
 
-// The status mark and Dashboard's children's bar read one rule for the yellow, so a retro child is
-// yellow in both (`dashboard/ProgressTiles.tsx`).
 test("the yellow statuses are the moving ones and retro, the ones the mark draws yellow", () => {
   const yellow = issueStatuses.filter((status) => drawnInProgress(status));
   expect([...yellow].sort()).toEqual(["in_progress", "needs_review", "retro", "testing"]);

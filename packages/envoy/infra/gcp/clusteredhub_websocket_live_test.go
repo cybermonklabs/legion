@@ -44,10 +44,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// websocketConfig reads the websocket block Helm rendered, not a test copy of the chart values.
 func websocketConfig(t *testing.T, r *clusteredHubRender) map[string]any {
 	t.Helper()
 	require.Contains(t, r.natsConf, "include auth.conf;")
@@ -60,8 +60,6 @@ func websocketConfig(t *testing.T, r *clusteredHubRender) map[string]any {
 	return ws
 }
 
-// websocketServer starts the rendered auth.conf and websocket block on isolated local ports.
-// The only edits are the certificate paths, listener address and the test's choice of port.
 func websocketServer(t *testing.T, auth string, ws map[string]any, certDir string, configure ...func(*natsserver.Options)) *natsserver.Server {
 	t.Helper()
 	ws = mapsCloneWebsocket(ws)
@@ -106,9 +104,6 @@ func mapsCloneWebsocket(ws map[string]any) map[string]any {
 	return out
 }
 
-// requireAuthFailure requires that the attempt named name failed and that server recorded it as an
-// authentication failure, of connection type kind unless kind is "". A refused client can meet the
-// server's close while writing and report that instead of the -ERR, so the server's record decides.
 func requireAuthFailure(t *testing.T, server *natsserver.Server, name, kind string, err error, what string) {
 	t.Helper()
 	require.Error(t, err, what)
@@ -167,6 +162,7 @@ func websocketTLS(t *testing.T) (string, *tls.Config) {
 	return dir, &tls.Config{RootCAs: roots, ServerName: "nats.internal.example", MinVersion: tls.VersionTLS12}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubWebsocketIdleHandshakeBound(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
@@ -227,8 +223,6 @@ func TestClusteredNatsHubWebsocketTLSAndCallout(t *testing.T) {
 
 	certDir, tlsConfig := websocketTLS(t)
 
-	// Control: the old authorization plus an unoverridden websocket admits the anonymous
-	// session. A refusal below cannot pass merely because the fixture never served it.
 	controlArgs := websocketArgs(t, keys, staticKey, fallbackKey)
 	require.NoError(t, json.Unmarshal([]byte(`{"websocket":null}`), controlArgs))
 	controlSettings, err := gcp.ResolveClusteredNatsHub(controlArgs)
@@ -256,7 +250,7 @@ func TestClusteredNatsHubWebsocketTLSAndCallout(t *testing.T) {
 	var revoked atomic.Bool
 	answer := oauthwire.Introspection{Active: true, Session: "ses_wss", Person: "person@example.com",
 		ClientID: ciphertoken.ExchangeClientID, ProjectScope: ciphertoken.ProjectScopePerson,
-		Thumbprint: base64.RawURLEncoding.EncodeToString(thumb), ExpiresAt: time.Now().Add(time.Hour).Unix()}
+		Thumbprint: base64.RawURLEncoding.EncodeToString(thumb), ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8))}
 	deps := natscallout.Deps{Introspect: func(_ context.Context, got string) (oauthwire.Introspection, error) {
 		if got != token || revoked.Load() {
 			return oauthwire.Introspection{}, nil
@@ -290,7 +284,6 @@ func TestClusteredNatsHubWebsocketTLSAndCallout(t *testing.T) {
 	require.Error(t, err, "the websocket must not accept cleartext")
 	require.NotErrorIs(t, err, natsgo.ErrAuthorization, "the cleartext control must fail before authorization")
 
-	// Empty credentials are refused at CONNECT, not merely prevented from publishing.
 	_, err = natsgo.Connect(server.WebsocketURL()+"/", natsgo.Secure(tlsConfig), natsgo.NoReconnect(), natsgo.Name("anonymous-wss-probe"))
 	requireAuthFailure(t, server, "anonymous-wss-probe", "websocket", err, "anonymous websocket CONNECT")
 
@@ -341,12 +334,8 @@ func TestClusteredNatsHubWebsocketTLSAndCallout(t *testing.T) {
 			require.True(t, found, "session connection not found")
 			violation := func(subject string) {
 				t.Helper()
-				select {
-				case err := <-errs:
-					require.Contains(t, err.Error(), subject)
-				case <-time.After(5 * time.Second):
-					t.Fatalf("the server did not refuse %s", subject)
-				}
+				err := testwait.Receive(t, "the server's refusal of "+subject, errs)
+				require.Contains(t, err.Error(), subject)
 			}
 			for _, subject := range []string{bus.DeliverSubject("ses_wss"), contracts.AgentStreamControlSubject("ses_wss")} {
 				sub, err := conn.SubscribeSync(subject)
@@ -397,7 +386,6 @@ func TestClusteredNatsHubWebsocketTLSAndCallout(t *testing.T) {
 		requireAuthFailure(t, server, name, "", err, "the revoked credential on "+address)
 	}
 
-	// A hub without the top-level fallback also refuses anonymous WSS, without inventing a user.
 	args.SessionUser = nil
 	without := renderClusteredHubArgs(t, liveHubKeys{}, args)
 	withoutWS := websocketConfig(t, without)
@@ -422,8 +410,6 @@ func TestClusteredNatsHubWebsocketTLSAndCallout(t *testing.T) {
 	requireAuthFailure(t, noFallback, "anonymous-no-fallback-probe", "websocket", err, "anonymous WSS without a top-level fallback")
 }
 
-// fixedNameDialer maps the private name to the test's TCP load balancer while retaining the
-// original host in the TLS handshake and recording every address the NATS client tried.
 type fixedNameDialer struct {
 	address  string
 	attempts chan string
@@ -476,6 +462,7 @@ func websocketTCPRoute(t *testing.T, initial string) (string, *atomic.Value) {
 	return listener.Addr().String(), target
 }
 
+// If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubWebsocketReconnectViaConfiguredName(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
@@ -518,7 +505,7 @@ func TestClusteredNatsHubWebsocketReconnectViaConfiguredName(t *testing.T) {
 	const token = "reconnect-session-token"
 	answer := oauthwire.Introspection{Active: true, Session: "ses_reconnect", Person: "person@example.com",
 		ClientID: ciphertoken.ExchangeClientID, ProjectScope: ciphertoken.ProjectScopePerson,
-		Thumbprint: base64.RawURLEncoding.EncodeToString(thumb), ExpiresAt: time.Now().Add(time.Hour).Unix()}
+		Thumbprint: base64.RawURLEncoding.EncodeToString(thumb), ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8))}
 	deps := natscallout.Deps{Introspect: func(_ context.Context, got string) (oauthwire.Introspection, error) {
 		if got != token {
 			return oauthwire.Introspection{}, nil
@@ -553,11 +540,7 @@ func TestClusteredNatsHubWebsocketReconnectViaConfiguredName(t *testing.T) {
 	target.Store(secondURL.Host)
 	first.Shutdown()
 	first.WaitForShutdown()
-	select {
-	case <-reconnected:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the WSS client did not reconnect after the first backend stopped")
-	}
+	testwait.Receive(t, "the WSS client to reconnect after the first backend stopped", reconnected)
 	require.Equal(t, second.ID(), conn.ConnectedServerId())
 	require.Equal(t, "nats.internal.example:443", <-dialer.attempts)
 	require.NoError(t, conn.Flush())

@@ -3,7 +3,6 @@ import { type Mock, spyOn } from "bun:test";
 import { api } from "../api/client";
 import type { AskRead } from "../api/types";
 
-/** The ask a `#q2` names in the rows that answer it here, and the question that ask asks. */
 export const NAMED_ASK_ID = "2a7f1c90-1f4e-4a2b-9c3d-5e6f70819a2b";
 export const NAMED_ASK = `dispatch://CORE-1/ask/${NAMED_ASK_ID}`;
 export const NAMED_QUESTION = "Ship it?";
@@ -41,22 +40,9 @@ const namedAsk = {
   route_status_reason: null,
 } as unknown as AskRead;
 
-/** The document whose map declares the ask above as `q2`, which a read names for the record a
- *  row answers (`question_document`), and the document every other record is bound to, whose
- *  map declares nothing. */
 export const NAMED_DOCUMENT = "the-document";
 const OTHER_DOCUMENT = "another-document";
 
-/**
- * Answers the reads a `#q2` is named through, for the text of one record alone: that record's
- * text is bound to the document `NAMED_DOCUMENT`, whose map declares the ask above as `q2`, and
- * the ask's own read says what it asks. A text whose read named its document reads that
- * document's map alone; a text no read named reads the map of its source and then the map of the
- * document that read names (`useQuestionMap`), so the two answer the same map. Every other
- * record's text is bound to `OTHER_DOCUMENT`, whose map declares nothing, so a mount that hands
- * its construct the wrong record, or none, leaves `#q2` as the words written - which is what each
- * row that uses this tells apart. `questions` is the spied read, for a row that counts it.
- */
 export function answerQuestionOf(
   kind: string,
   id: string

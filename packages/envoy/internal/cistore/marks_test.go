@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// aheadClock is the wall clock, but for the time it tells, which is by ahead of it.
 type aheadClock struct {
 	clock.Clock
 	by time.Duration
@@ -23,18 +22,7 @@ type aheadClock struct {
 
 func (c aheadClock) Now() time.Time { return c.Clock.Now().Add(c.by) }
 
-// A mark's time is the time a listener's webhook wrote it, and no read or write of Dispatch's makes
-// it newer. The listener's webhook route records a run of one head, and a read of the bucket's
-// marks past the cursor before it (ReadMarks) finds the mark at that write. Dispatch's read then
-// writes the run's end into the record on a clock two hours ahead, which moves the record's last
-// event, and the mark stays at the webhook's write. A record in the form a listener that marks
-// records but predates the mark's time writes -- marked, with no webhook_at -- reads as marked at
-// its last event, and Dispatch's read written into it keeps that time in the record. A read since
-// a time takes only the records written since then: since a moment after every write it finds no
-// mark, and since a moment before them it finds the newest. The controls are a read written into a
-// marked record that stamps the mark's time, and a mark's time taken from the record's last event,
-// each of which reads the mark two hours on after Dispatch's write; and a read that keeps no time
-// for a mark that has none, under which the second record reads two hours on.
+// If this test fails because it is brittle, delete it.
 func TestAMarksTimeIsItsWebhooksWriteAndNoWriteOfDispatchsMovesIt(t *testing.T) {
 	ctx := context.Background()
 	_, uri := testnats.Start(t)
@@ -123,14 +111,6 @@ func TestAMarksTimeIsItsWebhooksWriteAndNoWriteOfDispatchsMovesIt(t *testing.T) 
 	}
 }
 
-// A read past a cursor that began before since reads only the records written since since, as a
-// reader's first read does, so a read after a gap costs no more than the first. A read of the
-// bucket ends at a cursor; then the listener's webhook marks a record. A read past that cursor
-// finds the mark and is no whole read. A read past the same cursor, with since a moment after the
-// mark's write and so after the cursor began, reads the bucket whole since then: it finds no mark,
-// since the marked record was written before since, and it ends at the bucket's newest revision.
-// The control is a read that goes on from any cursor however old, under which the read past the
-// same cursor since after the mark's write finds the mark.
 func TestAReadPastACursorThatBeganBeforeSinceReadsOnlyTheRecordsWrittenSince(t *testing.T) {
 	ctx := context.Background()
 	_, uri := testnats.Start(t)

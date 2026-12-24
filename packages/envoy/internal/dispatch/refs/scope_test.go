@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// insertScopeRow runs an insert returning one id and answers it as text.
 func insertScopeRow(t *testing.T, tx pgx.Tx, what, sql string, args ...any) string {
 	t.Helper()
 	var id string
@@ -68,8 +67,6 @@ func insertScopeAsk(t *testing.T, tx pgx.Tx, issueKey any, column string, value 
 
 func insertScopeBlockAsk(t *testing.T, tx pgx.Tx, issueKey any, artifactID, blockID string) string {
 	t.Helper()
-	// An ask has one owner (asks_one_owner): its issue, or for a project document's ask that
-	// document.
 	return insertScopeRow(t, tx, "block ask "+blockID, `
 		insert into asks (issue_key, artifact_id, author, question, block_id, block_artifact_id)
 		values ($1, case when $1::text is null then $3::uuid end, '{"kind":"user","id":"alice"}', 'Which?', $2, $3)
@@ -77,9 +74,6 @@ func insertScopeBlockAsk(t *testing.T, tx pgx.Tx, issueKey any, artifactID, bloc
 	`, issueKey, blockID, artifactID)
 }
 
-// One fixture of every shape ScopeOf names, each with the document it belongs to; ScopeSources of
-// each document lists exactly the sources ScopeOf puts in it, and a direct message, like a reply
-// whose thread loops back on itself before naming a document, belongs to none.
 func TestScopeOfAndScopeSourcesAgree(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -197,9 +191,6 @@ func TestScopeOfAndScopeSourcesAgree(t *testing.T) {
 	}
 }
 
-// scopeComment is one comment a scope fixture writes, named by the columns a comment's scope is
-// read from, each "" for a column the row leaves null: the issue it is on or the document that
-// owns it, the document its anchor names, the ask it replies to and the comment it replies to.
 type scopeComment struct {
 	issueKey, artifactID, anchor, askID, replyTo string
 }
@@ -215,8 +206,6 @@ func insertScopeComment(t *testing.T, tx pgx.Tx, comment scopeComment) string {
 	`, comment.issueKey, comment.artifactID, comment.anchor, comment.askID, comment.replyTo)
 }
 
-// insertScopeMessage writes a message of the issue issueKey, or, where issueKey is "", a direct
-// message to a session, which is on no issue.
 func insertScopeMessage(t *testing.T, tx pgx.Tx, issueKey string) string {
 	t.Helper()
 	return insertScopeRow(t, tx, "message", `
@@ -226,27 +215,6 @@ func insertScopeMessage(t *testing.T, tx pgx.Tx, issueKey string) string {
 	`, issueKey)
 }
 
-// The scope a read's own statement answers beside each of its rows (ScopeColumn,
-// ScopeColumnByKind) is the scope ScopeOf answers the same reader for the same source. The
-// fixture holds every shape TestScopeOfAndScopeSourcesAgree names, and beside them: each place a
-// comment's walk stops; a source no row holds; the sources of an issue that holds no document;
-// an anchor whose artifact_id is no uuid, on an ask and on a comment; chains of replies that
-// loop, or end at a parent no row holds; a direct message; and the sources read through a
-// comment, an ask, a message or a document reserved for its author, which that author is
-// answered and nobody else is.
-//
-// Each statement answers every source of the fixture at once, as a list read answers its rows,
-// and one of the two names its rows by the alias the expression's own read of that kind uses
-// (asks k, comments c, messages m, artifacts s). An expression that lost its row to such an
-// alias would answer one source's scope for another, or fail on more than one row, where a
-// statement asked about one source at a time could not tell the difference.
-//
-// The scopes a comment list reads in one pass over its rows (CommentScopes) are ScopeOf's too:
-// each stored comment's body, listed beside every other so a walk passes listed comments, and a
-// block of every source quoted by a comment listed beside them and by one listed alone, so a
-// walk reads each comment from comments. Each reader is read twice, with the fixture's nodes
-// reserved and once every node is its project's again, since CommentScopes tests no reader's
-// predicate where the store reserves no node a scope reads.
 func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -256,12 +224,6 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	// Three rows no write of this schema can make are written below as an earlier schema could
-	// have left them, in this transaction, which is rolled back: a comment, and an ask on no
-	// block, whose anchor's artifact_id is no uuid, which the index of each table over that
-	// anchor casts on every write and so refuses; and a reply whose parent no row holds, which
-	// the foreign key refuses. Each is lifted before the first row is written, so none waits on
-	// a pending trigger event.
 	for _, lifted := range []string{
 		`drop index comments_anchor_artifact`,
 		`drop index asks_anchor_artifact`,
@@ -273,11 +235,8 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 	}
 	const (
 		issue = "ACME-1"
-		// bare is an issue that holds no document, and secretIssue one whose spec is reserved
-		// for its author.
 		bare        = "ACME-2"
 		secretIssue = "ACME-3"
-		// missing is an id no row holds, and malformed an anchor's artifact_id that is no uuid.
 		missing   = "00000000-0000-4000-8000-0000000000ff"
 		malformed = "not-a-uuid"
 	)
@@ -298,7 +257,6 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 		reserveForAuthor(t, tx, "artifact", address)
 	}
 
-	// The shapes TestScopeOfAndScopeSourcesAgree names.
 	blockAsk := insertScopeBlockAsk(t, tx, issue, notes, "q1")
 	anchoredAsk := insertScopeAsk(t, tx, issue, "anchor", notes)
 	issueAsk := insertScopeAsk(t, tx, issue, "", nil)
@@ -319,9 +277,6 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 	issueMessage := insertScopeMessage(t, tx, issue)
 	directMessage := insertScopeMessage(t, tx, "")
 
-	// Where a comment's walk stops: at the first comment that names a document itself, through
-	// its anchor or the ask it replies to, however far up the chain that is, and before any
-	// comment above it.
 	askReplyReply := replyToOf(t, tx, askReply)
 	anchoredInThread := insertScopeComment(t, tx, scopeComment{issueKey: issue, anchor: notes, replyTo: issueComment})
 	deepReply := anchoredComment
@@ -329,8 +284,6 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 		deepReply = replyToOf(t, tx, deepReply)
 	}
 
-	// An issue that holds no document: its sources belong to none, but for a reply to an ask
-	// on no document in a thread whose root names one, which takes its parent's scope.
 	bareAsk := insertScopeAsk(t, tx, bare, "", nil)
 	bareComment := insertScopeComment(t, tx, scopeComment{issueKey: bare})
 	bareReply := insertScopeComment(t, tx, scopeComment{issueKey: bare, replyTo: bareComment})
@@ -339,10 +292,6 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 	anchoredOnBare := insertScopeComment(t, tx, scopeComment{issueKey: bare, anchor: notes})
 	bareAskReplyInThread := insertScopeComment(t, tx, scopeComment{issueKey: bare, askID: bareAsk, replyTo: anchoredOnBare})
 
-	// An anchor whose artifact_id is no uuid names no document, and the read goes on to the
-	// next thing the source's scope is read from. The ask beside a block's document is the one
-	// such row a write of this schema can still make (asks_anchor_artifact casts the anchor only
-	// where block_artifact_id is null).
 	malformedBlockAsk := insertAnchoredReferenceAsk(t, tx, "00000000-0000-4000-8000-0000000000a2", issue, malformed, &notes)
 	malformedIssueAsk := insertAnchoredReferenceAsk(t, tx, "00000000-0000-4000-8000-0000000000a3", issue, malformed, nil)
 	malformedAskReply := askReplyOf(t, tx, malformedIssueAsk)
@@ -350,8 +299,6 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 	malformedOwnerComment := insertScopeComment(t, tx, scopeComment{artifactID: project, anchor: malformed})
 	malformedReply := insertScopeComment(t, tx, scopeComment{issueKey: issue, anchor: malformed, replyTo: anchoredComment})
 
-	// Chains of replies that reach no document: two comments that reply to each other, a reply
-	// into that loop, and a reply whose parent no row holds, with a reply to it.
 	loopHead := createReferenceComment(t, tx, issue)
 	loopFoot := replyToOf(t, tx, loopHead)
 	if _, err := tx.Exec(ctx, `update comments set reply_to = $1 where id = $2`, loopFoot, loopHead); err != nil {
@@ -361,7 +308,6 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 	orphan := replyToOf(t, tx, missing)
 	orphanReply := replyToOf(t, tx, orphan)
 
-	// The sources read through a node reserved for its author.
 	privateComment := createReferenceComment(t, tx, issue)
 	privateCommentReply := replyToOf(t, tx, privateComment)
 	privateCommentNestedReply := replyToOf(t, tx, privateCommentReply)
@@ -391,11 +337,7 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 	shapes := []struct {
 		name string
 		Target
-		// scope is the document the source belongs to for a reader who may see every node
-		// of the fixture, "" for none.
 		scope string
-		// reserved is true where that scope is read through a node reserved for its author,
-		// who is answered scope where every other reader is answered none.
 		reserved bool
 	}{
 		{"the spec's version", Target{"artifact", spec}, spec, false},
@@ -471,7 +413,6 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 		{"an anchored comment of an issue whose spec is reserved for its author", Target{"comment", anchoredOnSecretIssue}, notes, false},
 	}
 
-	// scalar is the reference: ScopeOf, asked about one source.
 	scalar := func(t *testing.T, who model.Actor, source Target) string {
 		t.Helper()
 		scope, err := ScopeOf(ctx, tx, who, source.Kind, source.ID)
@@ -480,9 +421,6 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 		}
 		return scope.Document
 	}
-	// answered reads the rows of statement, each a source's kind, its id and its scope, into
-	// scopes, "" for a scope that is null. what names the statement where it fails: its text is
-	// the whole expression, some hundreds of lines, and the error names the part that failed.
 	answered := func(t *testing.T, scopes map[Target]string, what, statement string, args ...any) {
 		t.Helper()
 		rows, err := tx.Query(ctx, statement, args...)
@@ -512,8 +450,6 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 		kinds[index], ids[index] = shape.Kind, shape.ID
 		idsOfKind[shape.Kind] = append(idsOfKind[shape.Kind], shape.ID)
 	}
-	// everyKind is a list of sources of every kind, and ofKind the list of one kind's, its rows
-	// named by the alias the expression's own read of that kind uses.
 	everyKind := `
 		select source.kind, source.id::text, ` + ScopeColumnByKind(`source.kind`, `source.id`, `$3`) + `
 		from unnest($1::text[], $2::uuid[]) as source(kind, id)`
@@ -527,11 +463,6 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 		from unnest($1::uuid[]) as ` + alias + `(id)`
 	}
 
-	// stored is every comment of the fixture a row holds, as a read of comments holds it, its
-	// anchor decoded as api's scanComment decodes it (model.DecodeAnchor); quoting is, for each
-	// source of the fixture, a comment no row holds that quotes a block of that source. A list
-	// read binds such rows as CommentScopeArgs makes them, and CommentScopes answers each
-	// comment's body and quoted block from them.
 	var stored []model.Comment
 	rows, err := tx.Query(ctx, `
 		select id::text, issue_key, artifact_id::text, anchor, ask_id::text, reply_to::text, replies_to_block
@@ -573,9 +504,6 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 	}
 	quoting, quoter := quotingOf(sources)
 	listedStatement := `select scoped.id::text, scoped.body_scope, scoped.block_scope from ` + CommentScopes(1, `$8`) + ` scoped`
-	// listed answers CommentScopes over comments for the reader credential names: each comment's
-	// body scope and quoted block's scope by its id, "" for null. It fails unless it answers each
-	// distinct comment once.
 	listed := func(t *testing.T, what string, credential any, comments []model.Comment) (body, block map[string]string) {
 		t.Helper()
 		rows, err := tx.Query(ctx, listedStatement, append(CommentScopeArgs(comments), credential)...)
@@ -614,7 +542,6 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 		return body, block
 	}
 
-	// agree holds every column to ScopeOf for who, and ScopeOf to want of each shape.
 	agree := func(t *testing.T, who model.Actor, want func(scope string, reserved bool) string) {
 		t.Helper()
 		credential := VisibilityArg(who)
@@ -624,8 +551,6 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 		for kind, ids := range idsOfKind {
 			statement := ofKind(kind)
 			args := []any{ids}
-			// A document version's scope and a kind with none test nothing of the reader,
-			// and Postgres refuses a parameter that no part of a statement reads.
 			if strings.Contains(statement, `$2`) {
 				args = append(args, credential)
 			}
@@ -642,10 +567,6 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 				t.Errorf("%s answered %d rows for the %d sources of the fixture", column.name, len(column.scopes), len(shapes))
 			}
 		}
-		// The list holds every stored comment, the first of them twice, so each comment a
-		// comment's scope is read through is a comment of the list, and every quoting comment,
-		// whose block's holder is then a comment of the list too. Quoting alone, every comment is
-		// one no listed comment is, read from comments.
 		body, block := listed(t, "CommentScopes of the stored comments and the quoting ones", credential,
 			slices.Concat(stored, stored[:1], quoting))
 		_, alone := listed(t, "CommentScopes of the quoting comments alone", credential, quoting)
@@ -671,8 +592,6 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 			}
 		}
 	}
-	// anyReserved reads whether the store holds a node a scope reads that is not project, which
-	// decides whether CommentScopes tests a reader's predicates at all.
 	anyReserved := func(t *testing.T) bool {
 		t.Helper()
 		var held bool
@@ -684,7 +603,6 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 	readers := []struct {
 		name string
 		who  model.Actor
-		// author is true of the reader the fixture's reserved nodes are reserved for.
 		author bool
 	}{
 		{"the author", privateAuthor, true},
@@ -704,9 +622,6 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 			})
 		})
 	}
-	// Once no node is reserved, every reader may see every node, and is answered the scope the
-	// author was: the reads that skip the reader's predicates where nothing is reserved
-	// (CommentScopes) answer what those predicates would.
 	if _, err := tx.Exec(ctx, `update graph_nodes set visibility = $1 where visibility <> $1`, graphstore.VisibilityProject); err != nil {
 		t.Fatalf("give every node back to its project: %v", err)
 	}
@@ -719,8 +634,6 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 		})
 	}
 
-	// A read that holds its ids as text reads them through store.CastableUUID: a text that is
-	// no uuid names no source, and a uuid in another spelling the one ScopeOf reads it as.
 	t.Run("ids held as text", func(t *testing.T) {
 		spelled := []struct{ id, scope string }{
 			{"c1", ""},
@@ -735,7 +648,6 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 		answered(t, scopes, "the list of ids held as text", `
 		select source.kind, source.id, `+ScopeColumnByKind(`source.kind`, store.CastableUUID(`source.id`), `$3`)+`
 		from unnest($1::text[], $2::text[]) as source(kind, id)`, kinds, ids, VisibilityArg(model.Actor{}))
-		// A block's node names its holder as text too (replyBlockHolder).
 		written := make([]Target, len(spelled))
 		for index, source := range spelled {
 			written[index] = Target{"comment", source.id}
@@ -757,12 +669,6 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 	})
 }
 
-// Every shape a route can write, as the row ScopeOf reads and as the fields that row will hold
-// (PendingSource): the two must answer the same document, and that document must be the one
-// named here. A route's own row is only queued while it indexes the text it writes (INFRA-636),
-// so a `#id` in that text is resolved through PendingDocument; were the two to drift - a coalesce
-// order changed on one side, a field the pending shape stops carrying - the edges a new ask,
-// comment, reply or message stores would stop matching the ones its stored row says it should.
 func TestPendingScopeAgreesWithScopeOf(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -803,10 +709,8 @@ func TestPendingScopeAgreesWithScopeOf(t *testing.T) {
 		name    string
 		kind    string
 		pending PendingSource
-		// stored is the row whose fields pending names, written above, whose ScopeOf must be
-		// what the pending source's document answers.
-		stored string
-		scope  string
+		stored  string
+		scope   string
 	}{
 		{"an ask whose block is on a document", "ask",
 			PendingSource{IssueKey: &issue, BlockArtifactID: &notes}, blockAsk, notes},
@@ -858,14 +762,11 @@ func TestPendingScopeAgreesWithScopeOf(t *testing.T) {
 			t.Errorf("pending scope of %s = %q; the stored row's is %q", shape.name, pending, stored.Document)
 		}
 	}
-	// A document version is no pending source: every writer of one holds its id already, and
-	// a pending document takes the three kinds whose rows a route queues.
 	if got, err := NewPendingDocument("artifact", PendingSource{IssueKey: &issue}).Scope(ctx, tx); err != nil || got != "" {
 		t.Fatalf("pending scope of a kind it does not take = %q, %v; want none", got, err)
 	}
 }
 
-// ownerCommentOf is a comment the document artifactID owns, which is on no issue.
 func ownerCommentOf(t *testing.T, tx pgx.Tx, artifactID string) string {
 	t.Helper()
 	return insertScopeRow(t, tx, "owner-document comment", `
@@ -874,7 +775,6 @@ func ownerCommentOf(t *testing.T, tx pgx.Tx, artifactID string) string {
 	`, artifactID)
 }
 
-// askReplyOf is a reply of ACME-1 to the ask askID.
 func askReplyOf(t *testing.T, tx pgx.Tx, askID string) string {
 	t.Helper()
 	return insertScopeRow(t, tx, "ask reply", `
@@ -883,7 +783,6 @@ func askReplyOf(t *testing.T, tx pgx.Tx, askID string) string {
 	`, askID)
 }
 
-// replyToOf is a reply of ACME-1 to the comment parent.
 func replyToOf(t *testing.T, tx pgx.Tx, parent string) string {
 	t.Helper()
 	return insertScopeRow(t, tx, "thread reply", `
@@ -892,9 +791,6 @@ func replyToOf(t *testing.T, tx pgx.Tx, parent string) string {
 	`, parent)
 }
 
-// readQuestionMap is the whole question map of doc as who reads it: QuestionMap's statement, then
-// QuestionMapCopies' where that map holds a pending copy, on the same q, as GET
-// /api/v1/references/questions reads it.
 func readQuestionMap(t *testing.T, ctx context.Context, q store.Queryer, who model.Actor, doc string) map[string]text.Ref {
 	t.Helper()
 	meta, err := QuestionMap(ctx, q, who, doc, NewQuestionBlocksCache())
@@ -907,19 +803,6 @@ func readQuestionMap(t *testing.T, ctx context.Context, q store.Queryer, who mod
 	return meta.Questions
 }
 
-// A document's question map is the question blocks its latest version declares: a block settlement
-// made a row for, a copied block under the ask it was copied from, a block in a quote, a block
-// after a closed code fence, and a footnote's later block, four columns in; never a block not
-// settled yet, one whose copied_from names no ask, an id an older version alone declares, a `#`
-// inside an attribute's value, a directive inside fenced code - backticks or tildes, in a quote,
-// opened on a footnote's label line, one whose label holds an escaped bracket among them, a fence a
-// shorter run or the other character does not close, one nothing closes - a directive in indented
-// code, or a line of the front matter the document opens with, even one whose copied_from names an
-// ask that exists. An id is read as pmdoc reads a block's `#id` shortcut, to the first character
-// such an id cannot hold, so a block whose id holds one no bare `#id` in prose can name (`q:1`) is
-// mapped under the whole id its row carries. Each maps to the reference text.Extract reads from
-// that ask's dispatch:// address, which for a question of a project document is that document's
-// and not an issue's.
 func TestQuestionMapReadsTheLatestVersionsQuestionBlocks(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -946,12 +829,6 @@ func TestQuestionMapReadsTheLatestVersionsQuestionBlocks(t *testing.T) {
 	copiedFrom := func(id, ask string) string {
 		return `:::ask{#` + id + ` copied_from="` + ask + `"}` + "\n"
 	}
-	// q1's answer holds a ref-looking string in quotation marks, written with character
-	// references: both readers of a typed block's attributes decode those, where the
-	// backslash-escaped form this fixture used before holds no quotation mark for either of them
-	// - the browser editor's parser ends the value at the escaped quote and reads the whole line
-	// as a paragraph, so the document service refuses it by name rather than storing an ask no
-	// browser draws (packages/envoy/internal/dispatch/pmdoc, "A typed block's attributes").
 	insertScopeVersion(t, tx, spec, 2, "---\ntitle: Spec\n"+copiedFrom("fronted", source)+"--- \n\n# Spec\n\n"+
 		`:::ask{#q1 urgency="med" answer="see #fake and &quot;#q9&quot;" state="answered"}`+"\nWhich?\n:::\n\n"+
 		`:::ask{#q2 state="open" copied_from="`+source+`" copied_from_document="dispatch://ACME-1/artifact/record"}`+"\nWhich?\n:::\n\n"+
@@ -991,10 +868,6 @@ func TestQuestionMapReadsTheLatestVersionsQuestionBlocks(t *testing.T) {
 	}
 }
 
-// A block whose id holds a character no bare `#id` can name is written `id="…"`
-// (pmdoc.TypedBlockIDAttribute), and the question map reads that line as the document's own
-// parse does: the same parser reads both spellings (pmdoc.ParseTypedDirectiveOpen), so a
-// question written either way is in the map its `#id`s resolve against.
 func TestQuestionMapReadsABlockIDWrittenQuoted(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1022,9 +895,6 @@ func TestQuestionMapReadsABlockIDWrittenQuoted(t *testing.T) {
 	}
 }
 
-// queuedDocument is what one write has queued of one document and not written yet (Pending): the
-// markdown of the version it writes and the asks settlement makes for that version's new
-// question blocks. It answers for no other row.
 type queuedDocument struct {
 	id       string
 	markdown string
@@ -1058,15 +928,6 @@ func (q queuedDocument) PendingAsk(id string) (PendingBlockAsk, bool) {
 	return PendingBlockAsk{}, false
 }
 
-// A write that indexes a text reads the question map of its document for no person
-// (Reader.Questions) while the version it writes, and the asks settlement makes for that
-// version's blocks, are only queued (Pending). That read sends no statement for a queued text that
-// declares no question block, one for the blocks of a stored document, and two for a document
-// whose row the same write creates and whose text copies a block, whose ask is read from the
-// document it was copied from. A queued ask wins over the stored ask of its block, and an ask
-// counts only for a block the queued text declares and only on a document whose row is stored. A
-// read that answered nothing for a document with no stored row would lose the copy's ask, the
-// `#id` a new document's own text writes.
 func TestAQueuedVersionsQuestionMapSendsOnlyWhatItNeeds(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1146,13 +1007,6 @@ func TestAQueuedVersionsQuestionMapSendsOnlyWhatItNeeds(t *testing.T) {
 	}
 }
 
-// A copy's source is the ask its block node's copied_from tuple names before the one its opening
-// line names, since a stored version's line may be one the release before wrote. A version the
-// reading transaction has queued is read before that transaction claims its copies, so there a
-// line that names a source is the newer of the two. Over one text, in which the copy c names
-// the second source on its line and the copy d names none, and whose nodes' tuples both name the
-// first: the stored version maps both to the first source, and the queued one maps c to the
-// second and d to the first.
 func TestAQueuedVersionsCopyResolvesToTheSourceItsLineNames(t *testing.T) {
 	t.Parallel()
 	database := parentDatabase(t)
@@ -1204,8 +1058,6 @@ func TestAQueuedVersionsCopyResolvesToTheSourceItsLineNames(t *testing.T) {
 	}
 }
 
-// walkedCommentScope is an iterative walk of a comment's chain of parents, kept here as
-// the oracle the single recursive scope statement must agree with on every shape.
 func walkedCommentScope(ctx context.Context, q store.Queryer, who *model.Actor, id string) (string, error) {
 	seen := map[string]struct{}{}
 	for {
@@ -1250,15 +1102,6 @@ func walkedCommentScopeRow(ctx context.Context, q store.Queryer, who *model.Acto
 	return own, parent, spec, nil
 }
 
-// The recursive scope statement and the iterative walk answer the same document (or none)
-// for both alice and bob across every reply-chain shape: depths 1, 5 and 50 with no earlier own
-// scope; a document named at depth 3; a reply to an ask at the root; a reply to an ask naming no
-// document on an issue with no spec, below a comment that names a document; a middle comment and
-// an own document reserved for alice (where a hidden own document must stop the walk as none
-// rather than falling through to a visible ancestor); a cycle; a missing parent; an issue with no
-// spec; and cross-owner chains (a middle comment on another issue, and a reply to
-// an ask of another issue), where the statement also reports that the walk left the source's
-// owner. Each call sends exactly one statement.
 func TestTheCommentScopeStatementAgreesWithTheWalk(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1269,8 +1112,6 @@ func TestTheCommentScopeStatementAgreesWithTheWalk(t *testing.T) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	// Drop the reply_to FK inside this rolled-back transaction before inserting comments so the
-	// missing-parent shape below can point at a nonexistent comment without pending trigger events.
 	if _, err := tx.Exec(ctx, `alter table comments drop constraint comments_reply_to_fkey`); err != nil {
 		t.Fatalf("drop reply_to fk: %v", err)
 	}
@@ -1305,14 +1146,12 @@ func TestTheCommentScopeStatementAgreesWithTheWalk(t *testing.T) {
 		`, issueKey, anchor, askID, replyTo)
 	}
 
-	// 1. Plain reply chain of depth 50 with no earlier own scope (falls back to ACME-1's spec).
 	plainChain := make([]string, 51)
 	plainChain[0] = insertComment("ACME-1", nil, nil, nil)
 	for depth := 1; depth <= 50; depth++ {
 		plainChain[depth] = insertComment("ACME-1", nil, nil, &plainChain[depth-1])
 	}
 
-	// 2. Document named at depth 3 (above depth 3 resolves to spec; at/below resolves to notes).
 	midDocChain := make([]string, 6)
 	midDocChain[0] = insertComment("ACME-1", nil, nil, nil)
 	for depth := 1; depth <= 5; depth++ {
@@ -1323,19 +1162,15 @@ func TestTheCommentScopeStatementAgreesWithTheWalk(t *testing.T) {
 		midDocChain[depth] = insertComment("ACME-1", anchor, nil, &midDocChain[depth-1])
 	}
 
-	// 3. Reply to an ask at the root.
 	rootAsk := insertScopeBlockAsk(t, tx, "ACME-1", notes, "q-root")
 	askRoot := insertComment("ACME-1", nil, &rootAsk, nil)
 	askRootReply := insertComment("ACME-1", nil, nil, &askRoot)
 
-	// 4. Reply to an ask naming no document, on an issue with no spec, below a comment that names
-	// a document: the walk must go on past the ask to the parent comment's document.
 	nospecAsk := insertScopeAsk(t, tx, "NOSPEC-1", "", nil)
 	nospecRoot := insertComment("NOSPEC-1", &nospecDoc, nil, nil)
 	nospecPastAsk := insertComment("NOSPEC-1", nil, &nospecAsk, &nospecRoot)
 	nospecPastAskChild := insertComment("NOSPEC-1", nil, nil, &nospecPastAsk)
 
-	// 5. Middle comment reserved for alice (bob stops at it as none; alice reaches notes).
 	hiddenMidChain := make([]string, 5)
 	hiddenMidChain[0] = insertComment("ACME-1", &notes, nil, nil)
 	for depth := 1; depth <= 4; depth++ {
@@ -1343,13 +1178,10 @@ func TestTheCommentScopeStatementAgreesWithTheWalk(t *testing.T) {
 	}
 	reserveForAuthor(t, tx, "comment", hiddenMidChain[2])
 
-	// 6. Own document reserved for alice, below a visible ancestor naming notes: for bob the
-	// hidden own document must end the walk as none, never falling through to notes.
 	hiddenOwnRoot := insertComment("ACME-1", &notes, nil, nil)
 	hiddenOwnMid := insertComment("ACME-1", &secretDoc, nil, &hiddenOwnRoot)
 	hiddenOwnLeaf := insertComment("ACME-1", nil, nil, &hiddenOwnMid)
 
-	// 7. Cycles: self-loop and 2-node loop with a child pointing into it.
 	selfLoop := insertScopeRow(t, tx, "self-loop", `
 		insert into comments (id, issue_key, author, body, reply_to)
 		values ('6f1c1f39-3d43-4b8e-9d0a-2f0d6c5b7a11', 'ACME-1', '{"kind":"user","id":"alice"}', 'loop', '6f1c1f39-3d43-4b8e-9d0a-2f0d6c5b7a11')
@@ -1362,24 +1194,18 @@ func TestTheCommentScopeStatementAgreesWithTheWalk(t *testing.T) {
 	}
 	cycleTail := insertComment("ACME-1", nil, nil, &cycleB)
 
-	// 8. Missing parent (the FK was dropped above inside this rolled-back transaction).
 	ghostParent := "00000000-0000-4000-8000-0000000000ff"
 	missingParent := insertComment("ACME-1", nil, nil, &ghostParent)
 	missingParentChild := insertComment("ACME-1", nil, nil, &missingParent)
 
-	// 9. Issue with no spec and no own document anywhere in the chain.
 	nospecPlainRoot := insertComment("NOSPEC-1", nil, nil, nil)
 	nospecPlainReply := insertComment("NOSPEC-1", nil, nil, &nospecPlainRoot)
 
-	// 10. Cross-owner chains:
-	// (a) middle comment given another issue (BETA-1), root on ACME-1 anchored to notes.
 	crossMidRoot := insertComment("ACME-1", &notes, nil, nil)
 	crossMid := insertComment("BETA-1", nil, nil, &crossMidRoot)
 	crossMidLeaf := insertComment("ACME-1", nil, nil, &crossMid)
-	// (b) root on BETA-1 with no own scope (falls back to BETA-1's spec2), leaf on ACME-1.
 	crossRoot := insertComment("BETA-1", nil, nil, nil)
 	crossRootLeaf := insertComment("ACME-1", nil, nil, &crossRoot)
-	// (c) reply on ACME-1 to a block ask of BETA-1 (on notes2), and to a documentless ask of BETA-1 (spec2).
 	otherBlockAsk := insertScopeBlockAsk(t, tx, "BETA-1", notes2, "q-other")
 	otherIssueAsk := insertScopeAsk(t, tx, "BETA-1", "", nil)
 	crossBlockAskReply := insertComment("ACME-1", nil, &otherBlockAsk, nil)

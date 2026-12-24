@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// MarkKind identifies the Proof or Dispatch mark type written into a document tree.
 type MarkKind string
 
 const (
@@ -34,14 +33,12 @@ type MarkSpec struct {
 	Attrs *pmdoc.MarkAttrs
 }
 
-// MarkReply is a reply projected to Proof's stored-mark format.
 type MarkReply struct {
 	By   string `json:"by"`
 	Text string `json:"text"`
 	At   string `json:"at"`
 }
 
-// MarkRecord is the server-owned projection of a comment or suggestion for Proof.
 type MarkRecord struct {
 	Kind      string      `json:"kind"`
 	By        string      `json:"by"`
@@ -54,20 +51,13 @@ type MarkRecord struct {
 }
 
 var (
-	// ErrAnchorMissing reports a mark that did not appear before verification timed out.
-	ErrAnchorMissing = errors.New("anchor mark is not in the document")
-	// ErrAnchorOrphaned reports a suggestion mark that no longer exists.
-	ErrAnchorOrphaned = errors.New("anchor mark no longer exists")
-	// ErrRetiredDocumentKeepsText answers RejectDeletedCommentSuggestion for a suggestion in a
-	// retired document (RetireDocument): a retired document takes no new text, so the suggestion
-	// can never apply there, and its mark, an insert's words with it, stays in the frozen text.
-	// The reject writes nothing.
+	ErrAnchorMissing            = errors.New("anchor mark is not in the document")
+	ErrAnchorOrphaned           = errors.New("anchor mark no longer exists")
 	ErrRetiredDocumentKeepsText = errors.New("a retired document keeps the suggestion in its text")
 )
 
 type skippedAnchorRefreshKey struct{}
 
-// ActorRef returns the Proof actor reference for an actor.
 func ActorRef(actor model.Actor) string {
 	return actor.Kind + ":" + actor.ID
 }
@@ -84,16 +74,11 @@ func (m MarkSpec) pmMark() pmdoc.Mark {
 	return pmdoc.Mark{Type: string(m.Kind), Attrs: pmdoc.MarkAttrs{Core: core}}
 }
 
-// Anchored is what an inline mark anchors to: the text it covers and the stable block that
-// contains its full range — empty when the range spans top-level siblings, which have only
-// the document root in common.
 type Anchored struct {
 	Quote   string
 	BlockID string
 }
 
-// MarkQuote marks one matching quote and returns what the new mark anchors to. A comment mark
-// made under WithCommentMarks is written on a closed issue's document too; a suggestion's is not.
 func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpec, quote string, occurrence *int) (Anchored, error) {
 	if mark.Kind == MarkComment {
 		ctx = commentMarkOperation(ctx)
@@ -152,29 +137,6 @@ func markQuoteInTxn(txn *crdt.Transaction, fragment *crdt.YXmlFragment, doc *pmd
 	return range_, nil
 }
 
-// VerifyMark returns what a browser-written mark anchors to, now or after its next document
-// update. It subscribes to the room's updates inside the Apply that loads and holds the room: a
-// room looked up again once that Apply returned can have been evicted in between. The wait ends
-// with one last read rather than on the subscription alone, so a mark written into a room
-// instance that replaced the subscribed one - which another process's eviction can leave behind -
-// is still found. Each look reads docTree, which is never older than the stored head: a mark a
-// browser on another process placed and that process stored is found at once, from the store
-// while this room's catch-up has not applied it. One stored after a look wakes the next look
-// through the room's update, a catch-up batch (roomCatchUps) when another process stored it, or a
-// browser's update on this process. A comment mark read under WithCommentMarks is read on a
-// closed issue's document too.
-//
-// On a closed issue each look reads the stored document instead (closedIssueCommentAnchor): the
-// same tree the comment's anchor is pinned a version from (captureLiveTextAndAuthors) and
-// written on (readFork). The usual mark_id is one the browser wrote into the room itself, and on
-// a process that has not heard the close that browser is still writable, so its mark can be in
-// the room while the store will never take it - the gate refuses the update that carries it
-// (gateAppend). Verified from the room, such a comment was answered 201 with an anchor the next
-// refresh orphaned at once. Read from the store, a mark the store does not hold is
-// ErrAnchorMissing, which the browser's margin recovers from (closedIssueCommentAnchor says
-// how). A mark whose append is still in flight - one the room took inside closeMargin, which the
-// gate admits - is found by the same wait as any other, from the store it lands in; the version
-// pinned after it holds it, since this read comes first and the store only grows.
 func (s *Service) VerifyMark(ctx context.Context, artifactID string, kind MarkKind, id string) (Anchored, error) {
 	if kind == MarkComment {
 		ctx = commentMarkOperation(ctx)
@@ -257,8 +219,6 @@ func (s *Service) anchorTree(ctx context.Context, artifactID string, fromStore b
 	return s.docTree(ctx, artifactID)
 }
 
-// BlockForQuote returns the stable block that contains the one matching quote.
-// A quote spanning top-level siblings has no block identity.
 func (s *Service) BlockForQuote(ctx context.Context, artifactID, quote string) (string, error) {
 	tree, err := s.docTree(ctx, artifactID)
 	if err != nil {
@@ -271,9 +231,6 @@ func (s *Service) BlockForQuote(ctx context.Context, artifactID, quote string) (
 	return pmdoc.BlockIDForRange(tree, r)
 }
 
-// SuggestionKind returns the kind recorded on a verified browser or server suggestion mark. A
-// projection reads it under WithCommentMarks on a closed issue too: of its thread root, where
-// a reply projects, and of the comment's own mark, where its author's edit does.
 func (s *Service) SuggestionKind(ctx context.Context, artifactID, id string) (string, error) {
 	tree, err := s.docTree(commentMarkOperation(ctx), artifactID)
 	if err != nil {
@@ -286,42 +243,19 @@ func (s *Service) SuggestionKind(ctx context.Context, artifactID, id string) (st
 	return suggestionKind(attrs, id)
 }
 
-// AcceptSuggestion applies the replacement for a suggestion mark.
+// AcceptSuggestion applies the replacement for a suggestion mark. The replacement is the
+// suggestion's own, text the server already holds, so no count of deletes is judged for it
+// (withCallerContent).
 func (s *Service) AcceptSuggestion(ctx context.Context, artifactID, id, replaceWith string, actor model.Actor) error {
 	_, err := s.applySuggestion(context.WithValue(ctx, skippedAnchorRefreshKey{}, id), artifactID, id, replaceWith, actor, true)
 	return err
 }
 
-// RejectSuggestion removes a suggestion mark and its inserted text when necessary.
 func (s *Service) RejectSuggestion(ctx context.Context, artifactID, id string, actor model.Actor) error {
 	_, err := s.applySuggestion(context.WithValue(ctx, skippedAnchorRefreshKey{}, id), artifactID, id, "", actor, false)
 	return err
 }
 
-// RejectDeletedCommentSuggestion rejects the pending suggestion of a comment its author is
-// deleting: the mark goes and an insert suggestion's text goes with it, as RejectSuggestion
-// does. Its caller's joined transaction holds the document owner's lock and has decided under that
-// lock that the comment is its author's to delete - the same standing a comment's own anchor
-// writes have - and the caller marks the context it passes here as theirs (WithCommentMarks). So
-// this reject runs as those writes run, owner-verified under the caller's mark
-// (commentMarkOperation), and a closed issue's document takes it: a closed issue still takes the
-// delete of its comment, and the suggestion's replacement text is the comment's text too, so it
-// leaves the document with the body. Owner-verified, the write meets no closed refusal
-// (allowInject); a comment's mark write, it forks the stored document cold (closedIssueCommentMark,
-// readFork says why). RejectSuggestion is refused on a closed issue as it always was, and so is
-// this reject under a context no caller marked.
-//
-// It answers the kind the suggestion's mark recorded: "insert", "replace" or "delete"
-// (suggestionKind). Only an insert's mark wraps text the suggestion itself put in the document,
-// which this reject takes out again (rejectedInsert); a replace's and a delete's wrap document
-// text, which an accept would replace and a reject leaves. So only an insert's anchor quote, the
-// text its mark wrapped, is a copy of the comment's own text.
-//
-// A retired document (RetireDocument), read under its owner's lock as ProjectMark reads it
-// (retiredUnderOwnerLock), takes no new text, so its suggestion can never apply and stays in the
-// frozen text: the reject writes nothing and answers ErrRetiredDocumentKeepsText. A transaction
-// that holds its write to the document already read the document standing under that lock
-// (joinLiveWrite), so it reads nothing again.
 func (s *Service) RejectDeletedCommentSuggestion(ctx context.Context, artifactID, id string, actor model.Actor) (string, error) {
 	retired, err := retiredOutsideLiveWrite(ctx, artifactID)
 	if err != nil {
@@ -509,14 +443,6 @@ func suggestionKind(attrs pmdoc.MarkAttrs, id string) (string, error) {
 	}
 }
 
-// ProjectMark writes a comment or suggestion record for Proof's margin projection. Under
-// WithCommentMarks - a comment's own record, or its thread root's that a reply adds itself to -
-// it is written on a closed issue's document too. A document that is retired (RetireDocument),
-// read under its owner's lock (retiredUnderOwnerLock), is written nothing: a thread's resolve,
-// reopen, edit and reply change the thread's own rows, and the retired document, which takes no new
-// text, keeps the record it holds. A transaction that holds its write to the document already read
-// the document standing under that lock (joinLiveWrite), which no retirement passes before the
-// transaction ends, so it reads nothing again.
 func (s *Service) ProjectMark(ctx context.Context, artifactID, markID string, record MarkRecord, actor model.Actor) error {
 	if retired, err := retiredOutsideLiveWrite(ctx, artifactID); err != nil || retired {
 		return err

@@ -4,15 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { daemonContract } from "./daemon-contract";
 
-// A plugin's contract in each place its code runs (c-entry-numbers): a packed plugin's manifest
-// holds the field, a checkout counts its own fixtures, and an installed bundle that lacks the field
-// refuses to load. Each case runs in a scratch tree of its own outside the repository, so the
-// repository's own fixtures decide none of them.
-
 const scratch = mkdtempSync(join(tmpdir(), "daemon-contract-"));
 afterAll(() => rmSync(scratch, { force: true, recursive: true }));
 
-/** The cutover's `released-contracts.json`, in short: the frozen part of `SupportedContracts`. */
 const RELEASED = [46, 48, 228, 232];
 const NO_FIELD = { name: "@sjawhar/pi-legion" };
 
@@ -58,7 +52,6 @@ test("a name in contracts/ that is not <14-digit id>_<slug>.json is not counted"
 });
 
 test("a directory that is no checkout, with a manifest that holds no field, refuses", () => {
-  // An installed bundle: dist/ of a plugin under a directory no checkout holds.
   const installed = join(scratch, "install", "node_modules", "@sjawhar", "pi-legion", "dist");
   mkdirSync(installed, { recursive: true });
   expect(() => daemonContract(NO_FIELD, installed)).toThrow(

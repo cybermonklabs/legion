@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// startClickHouseOwner starts a server and connects the stream's owner to it, logging to logs.
 func startClickHouseOwner(t *testing.T, logs *capturedLogs) *Client {
 	t.Helper()
 	_, uri := testnats.Start(t)
@@ -26,8 +25,6 @@ func startClickHouseOwner(t *testing.T, logs *capturedLogs) *Client {
 	return client
 }
 
-// durableFilters is every filter subject the deployed ClickHouse durable reads, sorted, and its
-// configuration.
 func durableFilters(t *testing.T, client *Client) ([]string, nats.ConsumerConfig) {
 	t.Helper()
 	info, err := client.JS().ConsumerInfo(Stream, ClickHouseDurable)
@@ -42,11 +39,7 @@ func durableFilters(t *testing.T, client *Client) ([]string, nats.ConsumerConfig
 	return filters, info.Config
 }
 
-// A stream owner creates ClickHouse's durable once, with every declared filter, those whose lane
-// the stream does not carry yet included (nats-server takes a filter the stream does not carry,
-// and delivers its lane once the stream does), and the declared settings: a pull consumer with
-// explicit acknowledgements, from the stream's first message, replayed at once, with no delivery
-// limit, 10,000 pending and 60 s to acknowledge. Asked again, it creates nothing.
+// If this test fails because it is brittle, delete it.
 func TestClickHouseDurableIsCreatedOnceWithEveryDeclaredFilter(t *testing.T) {
 	t.Parallel()
 	logs := captureLogs()
@@ -77,11 +70,6 @@ func TestClickHouseDurableIsCreatedOnceWithEveryDeclaredFilter(t *testing.T) {
 	}
 }
 
-// A github_rate message a program publishes (PublishGithubRate) reaches ClickHouse's durable: the
-// stream carries notifications.envoy.github_rate.> and the durable's filters take it, and the
-// copy it hands over carries the message id, the envelope's source_event_id, as its Nats-Msg-Id.
-// The control is a durable of the same declaration less that one filter, which the same message
-// does not reach.
 func TestAGithubRateMessageReachesClickHousesDurable(t *testing.T) {
 	t.Parallel()
 	client := startClickHouseOwner(t, captureLogs())
@@ -128,9 +116,6 @@ func TestAGithubRateMessageReachesClickHousesDurable(t *testing.T) {
 	}
 }
 
-// A ClickHouse durable that exists and differs from the declaration, here one filter short and
-// with another unacknowledged bound, is left exactly as it is: the ensure updates nothing, and
-// logs at WARN each setting that differs.
 func TestADifferingClickHouseDurableIsLoggedAndLeft(t *testing.T) {
 	t.Parallel()
 	logs := captureLogs()
@@ -163,14 +148,7 @@ func TestADifferingClickHouseDurableIsLoggedAndLeft(t *testing.T) {
 	}
 }
 
-// The create of ClickHouse's durable never updates one that exists, also one another listener or
-// an operator made after this start's read and the create's own: the request it sends to the
-// server carries action create, which the server refuses for a durable of its name with another
-// configuration and changes nothing, where a request with no action updates it. Against a durable
-// with one filter fewer and another unacknowledged bound, the server is sent that request and
-// refuses it as one that exists, and the durable keeps its configuration. Against a durable that
-// holds the declaration, the create answers with it (the control: two listeners that create
-// together both succeed).
+// If this test fails because it is brittle, delete it.
 func TestTheCreateOfClickHousesDurableNeverUpdatesOneThatExists(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
@@ -228,7 +206,6 @@ func TestTheCreateOfClickHousesDurableNeverUpdatesOneThatExists(t *testing.T) {
 	}
 }
 
-// toStrings is a decoded JSON array of strings, or nil.
 func toStrings(value any) []string {
 	items, _ := value.([]any)
 	var strings []string

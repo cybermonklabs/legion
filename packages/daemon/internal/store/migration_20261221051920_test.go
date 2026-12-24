@@ -6,17 +6,8 @@ import (
 	"testing"
 )
 
-// verifyingWaitVersion is the migration that lets plan_tasks.step_wait hold 'verifying'.
 const verifyingWaitVersion = 20261221051920
 
-// 20261221051920 lets a held task wait for a verifying: a passed task, and a running task that
-// waited for its attestation, held for its claim or not. Its way back gives each wait back as the
-// earlier release's settle left it, before that release starts: the running task, and the task held
-// while it ran, wait for their attestation again, from the moment the verifying wait began, and the
-// passed task for nothing; a task that waited for its attestation all along keeps its wait and its
-// moment. The check is then the earlier one again, which refuses a verifying wait (SQLSTATE 23514).
-// The way back can run twice, and the roll forward admits the wait again. The control: before the
-// way back the check admits the verifying wait of each task.
 func TestTheVerifyingWaitsWayBackGivesEachHeldTaskItsEarlierWait(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
