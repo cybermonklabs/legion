@@ -14,6 +14,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"runtime/metrics"
 	"slices"
 	"strconv"
 	"strings"
@@ -846,11 +848,32 @@ func (b *responseWithRequest) RoundTrip(r *http.Request) (*http.Response, error)
 	return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Request: r}, err
 }
 
-func TestSuccessfulStreamDoesNotKeepTheTransportReplayReader(t *testing.T) {
-	base := &responseWithRequest{}
-	tr := &modelTransport{base: base, kind: AnthropicMessages,
-		token: func(context.Context) (string, error) { return "test", nil }}
-	req, err := http.NewRequest(http.MethodPost, "http://example.test/messages", strings.NewReader(`{"input":"hello"}`))
+// A streamed reply can run for minutes while the HTTP transport keeps the request it sent, with
+// its Body and GetBody. Neither may hold the request bytes then, whether the SDK's own reader went
+// out or the transport rewrote the body. Not parallel: it reads the process's live heap.
+func TestAStreamingReplyDoesNotHoldTheRequestBytes(t *testing.T) {
+	const size = 16 << 20
+	for _, final := range []json.RawMessage{nil, json.RawMessage(`{"type":"object"}`)} {
+		base := &responseWithRequest{}
+		tr := &modelTransport{base: base, kind: AnthropicMessages, final: final, log: slog.New(slog.DiscardHandler),
+			token: func(context.Context) (string, error) { return "test", nil }}
+		before := liveHeap()
+		resp := sendBytes(t, tr, size)
+		held := liveHeap() - before
+		if resp.Request == nil || resp.Request.URL.String() != "http://example.test/messages" || base.request.GetBody == nil {
+			t.Fatal("the stream lost its request origin, or the transport edited a request its sender owns")
+		}
+		_ = resp.Body.Close()
+		if held > size/4 {
+			t.Errorf("with final schema %s, the open response and the sent request held %d bytes of a %d-byte request", final, held, size)
+		}
+	}
+}
+
+func sendBytes(t *testing.T, tr *modelTransport, size int) *http.Response {
+	t.Helper()
+	payload := slices.Concat([]byte(`{"text":"`), bytes.Repeat([]byte("a"), size), []byte(`"}`))
+	req, err := http.NewRequest(http.MethodPost, "http://example.test/messages", bytes.NewReader(payload))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -858,14 +881,12 @@ func TestSuccessfulStreamDoesNotKeepTheTransportReplayReader(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
-	if resp.Request == nil || resp.Request.URL.String() != req.URL.String() || resp.Request.Method != http.MethodPost {
-		t.Fatal("the stream lost its request origin")
-	}
-	if resp.Request.Body != nil || resp.Request.GetBody != nil {
-		t.Fatal("the response still owns the sent body through the transport retry reader")
-	}
-	if base.request.GetBody == nil {
-		t.Fatal("the transport edited a request owned by the underlying sender")
-	}
+	return resp
+}
+
+func liveHeap() int64 {
+	runtime.GC()
+	sample := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
+	metrics.Read(sample)
+	return int64(sample[0].Value.Uint64())
 }

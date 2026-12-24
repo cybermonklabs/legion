@@ -21,6 +21,11 @@ func init() {
 		return
 	}
 	_, forced := os.Stat(filepath.Join(dir, "force-gc"))
+	if forced == nil {
+		// The companion's profiles attribute a few MiB per turn; the default 512 KiB
+		// sampling leaves too few samples of 64 KiB excerpts to tell their owners apart.
+		runtime.MemProfileRate = 16 << 10
+	}
 	pid := strconv.Itoa(os.Getpid())
 	policy := []metrics.Sample{{Name: "/gc/gogc:percent"}, {Name: "/gc/gomemlimit:bytes"}}
 	metrics.Read(policy)
