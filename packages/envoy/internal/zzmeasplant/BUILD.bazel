@@ -1,0 +1,139 @@
+load("@rules_go//go:def.bzl", rules_go_test_binary = "go_test_binary")
+load("@rules_itest//:itest.bzl", "service_test")
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("//bazel/go:defs.bzl", "anchored", "go_tagged_test", "go_test", "go_test_part")
+
+go_test(
+    name = "plant_test",
+    size = "small",
+    srcs = [
+        "plant_a_test.go",
+        "plant_b_test.go",
+        "plant_tagged_test.go",
+    ],
+    shared_inner = True,
+    tags = ["exclusive-if-local"],
+)
+
+go_test(
+    name = "plant_shards_test",
+    size = "small",
+    srcs = [
+        "plant_a_test.go",
+        "plant_b_test.go",
+    ],
+    shards = 2,
+    tags = ["exclusive-if-local"],
+)
+
+go_test(
+    name = "plant_tools_test",
+    size = "small",
+    srcs = ["plant_b_test.go"],
+    tags = ["exclusive-if-local"],
+    tools = ["go"],
+)
+
+go_test_part(
+    name = "plant_part_test",
+    of = "plant_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestPlantA2",
+            "TestPlantB1",
+        ]),
+    ],
+    shared = True,
+    tags = ["exclusive-if-local"],
+)
+
+go_tagged_test(
+    name = "plant_tagged_part_test",
+    of = "plant_test",
+    tag = "measplant",
+    args = [
+        "-test.skip",
+        anchored(["TestPlantTaggedSkipped"]),
+    ],
+    tags = ["exclusive-if-local"],
+)
+
+go_test(
+    name = "plant_jobservice_test",
+    size = "small",
+    srcs = ["plant_b_test.go"],
+    tags = ["job-service=postgres_pg_stat"],
+)
+
+go_test(
+    name = "plant_outside_test",
+    size = "small",
+    srcs = [
+        "plant_a_test.go",
+        "//packages/envoy/internal/zzmeasplant/other:plant_other_test.go",
+    ],
+    tags = ["exclusive-if-local"],
+)
+
+alias(
+    name = "pg_stat_server_alias",
+    actual = "//bazel/postgres:server_pg_stat",
+    testonly = True,
+)
+
+go_test(
+    name = "plant_data_test",
+    size = "small",
+    srcs = ["plant_b_test.go"],
+    data = ["//bazel/postgres:server_pg_stat"],
+)
+
+rules_go_test_binary(
+    name = "plant_alias_test_inner",
+    srcs = ["plant_alias_test.go"],
+    tags = ["ci-inner"],
+    testonly = True,
+)
+
+sh_binary(
+    name = "plant_alias_test_run",
+    srcs = ["//bazel/go:service-test-run.sh"],
+    data = [
+        ":plant_alias_test_inner",
+        "//bazel/casecap:check",
+        "//bazel/go:service-test-run.sh",
+        "//bazel/go:wrapper.sh",
+    ],
+    env = {
+        "LEGION_CASE_CAPS": "default",
+        "LEGION_CASE_CAP_CHECK": "$(rlocationpath //bazel/casecap:check)",
+        "LEGION_CASE_CAP_TARGET": "//packages/envoy/internal/zzmeasplant:plant_alias_test",
+        "SERVICE_TEST_INNER": "$(rlocationpath //bazel/go:wrapper.sh)",
+    },
+    tags = ["ci-service-inner"],
+    testonly = True,
+)
+
+service_test(
+    name = "plant_alias_test",
+    size = "small",
+    args = [
+        "$(rootpath :plant_alias_test_inner)",
+        "-test.run",
+        "^(TestPlantAlias1)$$",
+    ],
+    data = [
+        ":plant_alias_test_inner",
+        "//bazel/casecap:check",
+        "//bazel/go:service-test-run.sh",
+        "//bazel/go:wrapper.sh",
+    ],
+    env = {
+        "LEGION_CASE_CAPS": "default",
+        "LEGION_CASE_CAP_CHECK": "$(rlocationpath //bazel/casecap:check)",
+        "LEGION_CASE_CAP_TARGET": "//packages/envoy/internal/zzmeasplant:plant_alias_test",
+    },
+    services = [":pg_stat_server_alias"],
+    test = ":plant_alias_test_run",
+)
