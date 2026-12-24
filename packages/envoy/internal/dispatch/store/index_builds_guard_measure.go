@@ -93,16 +93,27 @@ type guardSettings struct {
 	path, schemas string
 }
 
-// resolvedGuardSchemas is the SQL text of the oids of the schemas search_path resolves to, in its
-// order, but the session's temporary schema. A SET ROLE leaves search_path's text as it was and can
-// still change what "$user" resolves to, so the guard compares these too. current_schemas lists the
-// temporary schema where search_path names pg_temp, from the moment a landed migration's own
-// temporary table brings it into being, so it is left out by its oid; what it holds is read by
-// temporaryShadow instead.
-const resolvedGuardSchemas = `(select coalesce(pg_catalog.array_agg(dispatch_measure_n.oid order by dispatch_measure_p.ord), array[]::pg_catalog.oid[])::pg_catalog.text
-	from pg_catalog.unnest(pg_catalog.current_schemas(false)) with ordinality dispatch_measure_p(name, ord)
-	join pg_catalog.pg_namespace dispatch_measure_n on dispatch_measure_n.nspname = dispatch_measure_p.name
-	where dispatch_measure_n.oid <> pg_catalog.pg_my_temp_schema())`
+// resolvedSchemas is the SQL text, from its from clause on, of a select of the schemas search_path
+// resolves to, in its order, each as dispatch_measure_n, its row of pg_namespace, but the session's
+// temporary schema: the schemas the guard judges an unqualified name in, which the runner requires
+// to be pg_catalog and then public at its start (refuseAnotherSchema) and the settings check
+// requires to stay as they were at the migration's start (resolvedGuardSchemas). It reads
+// current_schemas(true), which lists pg_catalog where the path leaves it implicit, so a path that
+// puts public before pg_catalog reads apart from one that does not; that implicit place follows
+// from the schemas the path names, so it moves only where they do. current_schemas lists the
+// temporary schema from the moment a temporary table brings it into being, as a landed migration's
+// own may, so it is left out by its oid; what it holds is read by temporaryShadow instead. Its
+// operators are named with pg_catalog, since the refusal reads it under a path it has yet to judge.
+const resolvedSchemas = `from pg_catalog.unnest(pg_catalog.current_schemas(true)) with ordinality dispatch_measure_p(name, ord)
+	join pg_catalog.pg_namespace dispatch_measure_n on dispatch_measure_n.nspname operator(pg_catalog.=) dispatch_measure_p.name
+	where dispatch_measure_n.oid operator(pg_catalog.<>) pg_catalog.pg_my_temp_schema()
+	order by dispatch_measure_p.ord`
+
+// resolvedGuardSchemas is the SQL text of the oids of the schemas the guard judges names in
+// (resolvedSchemas). A SET ROLE leaves search_path's text as it was and can still change what
+// "$user" resolves to, so the guard compares these too, by oid, which also moves where a schema of
+// the path is dropped or renamed and another takes its name.
+const resolvedGuardSchemas = `(array(select dispatch_measure_n.oid ` + resolvedSchemas + `)::pg_catalog.text)`
 
 // temporaryShadow is the SQL text of what a relation or a type of the session's temporary schema
 // shadows, null where none does: one that bears the name of a relation or a type of another schema

@@ -765,10 +765,10 @@ const migrationSchema = "public"
 // every migration's unqualified objects in, and refuses one that is not migrationSchema, a null
 // one included, so that nothing is applied in a schema where the set cannot be applied whole. It
 // also refuses a search_path that resolves to other schemas than pg_catalog and then
-// migrationSchema, the session's temporary schema aside: the large-table guard judges each
-// unqualified name of a migration as PostgreSQL resolves it in those two alone (searchPath), so
-// another schema on the path could hold the relation or the type a name resolves to, which the
-// guard does not read.
+// migrationSchema, the session's temporary schema aside (resolvedSchemas): the large-table guard
+// judges each unqualified name of a migration as PostgreSQL resolves it in those two alone
+// (searchPath), so another schema on the path could hold the relation or the type a name resolves
+// to, which the guard does not read.
 // tx must be pinned (pgmigrate.Pin) first, so that it reads the schema under the values every
 // migration is applied under: the values that RESET gives session_authorization, role and
 // search_path. A connection option, the login's default or the database's default can name
@@ -781,10 +781,7 @@ func refuseAnotherSchema(ctx context.Context, tx pgx.Tx) error {
 	var path string
 	var resolved []string
 	if err := tx.QueryRow(ctx, `select pg_catalog.current_schema(), pg_catalog.current_setting('search_path'),
-		array(select n.nspname::pg_catalog.text from pg_catalog.unnest(pg_catalog.current_schemas(true)) with ordinality p(name, ord)
-			join pg_catalog.pg_namespace n on n.nspname operator(pg_catalog.=) p.name
-			where n.oid operator(pg_catalog.<>) pg_catalog.pg_my_temp_schema()
-			order by p.ord)`).Scan(&schema, &path, &resolved); err != nil {
+		array(select dispatch_measure_n.nspname::pg_catalog.text `+resolvedSchemas+`)`).Scan(&schema, &path, &resolved); err != nil {
 		return fmt.Errorf("read the schema the migrations would be created in: %w", err)
 	}
 	const remedy = "give the connection a search_path that resolves to pg_catalog and then public alone, as search_path=public in " + DSNSetting + " does"
