@@ -286,6 +286,9 @@ func listingWithPerRowResolution(t *testing.T, sent speedStatement) speedStateme
 	return speedStatement{sql: perRow, arguments: sent.arguments}
 }
 
+// Base verdict: fails at the base commit (its own copy of this test builds the expected answer
+// with no claim_liveness, which its server writes on every claimed issue of the corpus).
+//
 // If this test fails because it is brittle, delete it.
 func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
 	t.Parallel()

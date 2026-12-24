@@ -925,9 +925,20 @@ func compareV1Refused(t *testing.T, pair *v1Pair, database *store.Store, row v1R
 	for _, c := range cuts {
 		repaired := pair.reader.read(t, pair.base, c.read)
 		rows := v1WholeIssues(c.head.body)
-		if repaired.status != http.StatusOK || repaired.cut != nil || !bytes.HasPrefix(repaired.body, c.head.body) || rows < v1CompareStreamBlock {
-			t.Errorf("%s: the head's cut body of %d bytes and %d whole issues is no prefix of at least one block of the base's listing once %s is repaired (%d, %d bytes, %v)",
-				c.read.name, len(c.head.body), rows, refused, repaired.status, len(repaired.body), repaired.cut)
+		head, headErr := c.head.momentless()
+		base, baseErr := repaired.momentless()
+		if err := errors.Join(headErr, baseErr); err != nil {
+			t.Errorf("%s: %v", c.read.name, err)
+			continue
+		}
+		if repaired.status != http.StatusOK || repaired.cut != nil || !bytes.HasPrefix(base, head) || rows < v1CompareStreamBlock {
+			at := 0
+			for at < min(len(head), len(base)) && head[at] == base[at] {
+				at++
+			}
+			t.Errorf("%s: the head's cut body of %d bytes and %d whole issues is no prefix of at least one block of the base's listing once %s is repaired (%d, %d bytes, %v): they first differ at byte %d: head %q, base %q",
+				c.read.name, len(c.head.body), rows, refused, repaired.status, len(repaired.body), repaired.cut,
+				at, head[max(at-60, 0):min(at+60, len(head))], base[max(at-60, 0):min(at+60, len(base))])
 			continue
 		}
 		t.Logf("R3's one exception, %s at %s after the first block: %s: the head's 200 body ends after %d bytes and %d whole issues (%v), its request line reads aborted=true and stream_end=database, and the base answers %d: %.200s",
