@@ -510,6 +510,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The attestation read keeps each source's pull request but can show a failure or a reviewer's read from another source whose attempt, then entry, is equal to or greater than the record's.
   Only a correction of that run withdraws its failure from other sources; a pass on a newer run does not.
   Once a writer uses the named route, do not roll Dispatch back to a build without it: that build cannot read named evidence or keep the runs that revoke earlier passes.
+
+- **Request members on existing routes.**
   An existing route may take such a member when the caller requests no other change and a server that ignores the member changes nothing.
   The caller must require an explicit acknowledgement of that member before reporting success, even when the requested change is a no-op.
   The blocker commands (`dispatch issue blocker add` and `dispatch issue blocker remove`) use this exception: their issue PATCH sends `needs_add` or `needs_remove` without other issue changes, and they require `needs_change` in the answer.

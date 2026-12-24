@@ -495,11 +495,18 @@ A deployment that holds no private project and no restricted member answers ever
 - `sightFiltered`: the handler's statements bind the viewer themselves: search, the search records, the search coverage and the answerer; or each member of a batch read runs its own route's gate.
 
 - `sightUntilPrivate`: no statement holds the route's rows to the viewer yet.
-  The gate admits every full member, whatever is private, and answers a restricted member `403 RESTRICTED_MEMBER`, so the class refuses no caller this deployment serves today and the route answers a full member as it did before the gate; what the route's own reads hold they still hold, such as the prefix layer's document clause.
+  The gate admits every full member, whatever is private, and answers a restricted member `403 RESTRICTED_MEMBER`, so the class refuses no caller this deployment serves today and the route answers a full member as it did before the gate;
+  what the route's own reads hold they still hold, such as the prefix layer's document clause.
   A later slice holds each of these rows to the projects its caller sees, which is what an outside collaborator needs and this class does not give.
   `GET /ws/live` and `GET /ws/doc/{room}` apply the same rule when the socket opens only, and refuse a restricted member there alone.
-  After that, the live socket's heartbeat re-checks the credential; the document socket's heartbeat re-checks its browser credential and whether its person still reads the room's document project (`signInStillReadsRoom`).
-  An access-change notification expires the live socket's cached viewer. The event feed discards queued frames from the old read and catches up from the last event sent; a replay whose log was reset ends with `behind` rather than using the replacement log's rows. Scoped delivery reads and agent replay retries use the renewed viewer. Document admission also renews its viewer if access changes during the room check. These steps do not change which rows the queries can read.
+  After that, the live socket's heartbeat re-checks the credential;
+  the document socket's heartbeat re-checks its browser credential and whether its person still reads the room's document project (`signInStillReadsRoom`).
+  An access-change notification expires the live socket's cached viewer.
+  The event feed discards queued frames from the old read and catches up from the last event sent;
+  a replay whose log was reset ends with `behind` rather than using the replacement log's rows.
+  Scoped delivery reads and agent replay retries use the renewed viewer.
+  Document admission also renews its viewer if access changes during the room check.
+  These steps do not change which rows the queries can read.
 
 - `sightOpenOnly`: `403 RESTRICTED_MEMBER` to a restricted member: the merge bot, the forward-merge read, GitHub's reads, the credential decisions but a personal token's mint and change, the revoke of a credential grant and the deployment's own writes.
   The GitHub proxy (`/api/github/rest/`) refuses a restricted member the same way.
@@ -507,7 +514,9 @@ A deployment that holds no private project and no restricted member answers ever
   Issue create also holds the project its body names to the caller: a project it does not see gets the 404 a project no row holds gets.
   The answerer request holds its body's project to no viewer: a question about a project the caller does not see is recorded and answered as one about a project no row holds, and the run reads only what the caller sees.
 
-- `sightProjectSettings`: a write of a project's settings. A full member is held as on a `sightPath` row. A restricted member gets `403 RESTRICTED_MEMBER` before any other check of the route, through a sign-in or a personal agent token, for any project that the path names or the token lists, and nothing is written.
+- `sightProjectSettings`: a write of a project's settings.
+  A full member is held as on a `sightPath` row.
+  A restricted member gets `403 RESTRICTED_MEMBER` before any other check of the route, through a sign-in or a personal agent token, for any project that the path names or the token lists, and nothing is written.
 
 - `sightOwn` and `sightDeployment`: the caller's own rows, and rows of no project or conversation.
 
