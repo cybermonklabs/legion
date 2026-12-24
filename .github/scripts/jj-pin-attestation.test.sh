@@ -40,7 +40,7 @@ digest=none
 [ ! -f "$file" ] || read -r digest _ < <(sha256sum -- "$file")
 printf '%s | %s\n' "${call[*]}" "$digest" >> "$work/gh-calls"
 shift 3
-repo='' identity='' signer='' ref='' json='' bundle='' root=''
+repo='' identity='' ref='' json='' bundle='' root=''
 while [ "$#" -gt 0 ]; do
   case $1 in
     --deny-self-hosted-runners) shift; continue ;;
@@ -48,7 +48,6 @@ while [ "$#" -gt 0 ]; do
     --custom-trusted-root) root=$2 ;;
     --repo) repo=$2 ;;
     --cert-identity) identity=$2 ;;
-    --signer-workflow) signer=$2 ;;
     --source-ref) ref=$2 ;;
     --format) [ "$2" = json ] || refuse "${call[@]}"; json=-json ;;
     *) refuse "${call[@]}" ;;
@@ -62,8 +61,6 @@ answer() {
   cat "$fixtures/$1.err" >&2
   exit "$(cat "$fixtures/$1.status")"
 }
-# Real gh answers an archive held to another archive's bundle in the words it answers a bundle
-# whose signature was changed with.
 [ "$(jq -r '."stand-in bundle of"' "$bundle")" = "sha256:$digest" ] || answer does-not-verify
 case $(jq -r .signature "$bundle") in
   genuine) ;;
@@ -79,9 +76,6 @@ esac
 made_by=$(jq -r '.[0].verificationResult.signature.certificate.subjectAlternativeName' "$fixtures/verified-json.out")
 made_on=$(jq -r '.[0].verificationResult.signature.certificate.sourceRepositoryRef' "$fixtures/verified-json.out")
 if [ -n "$identity" ] && [ "$identity" != "$made_by" ]; then
-  answer identity-mismatch
-fi
-if [ -n "$signer" ] && [[ $made_by != "https://github.com/$signer"* ]]; then
   answer identity-mismatch
 fi
 if [ -n "$ref" ] && [ "$ref" != "$made_on" ]; then
