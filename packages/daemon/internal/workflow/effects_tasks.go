@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -19,12 +20,188 @@ const reviewerVerdictLabel = "Reviewer's verdict"
 
 func startTaskOf(begun record.WaitedStart, issue record.Issue, at Standing) string {
 	if begun.StartTask != "" {
-		return begun.StartTask
+		return refreshBranchPreparation(issue, at, begun.StartTask)
 	}
 	if !begun.StartPull.Known {
 		at.own, at.pullNotes = "", ""
 	}
 	return taskReported(issue, at, begun.StartReport, begun.StartReason)
+}
+
+// UpgradeSavedBranchPreparation refreshes a queued start at the caller's resolved place.
+// It uses the plan and own pull request snapshots and does not read the repository.
+func UpgradeSavedBranchPreparation(issue record.Issue, stored *record.StoredPlan, taskID string, place record.TaskPlace, own *record.PullRequest, text string) (string, error) {
+	if stored == nil || text == "" {
+		return text, nil
+	}
+	row, ok := stored.TaskOf(taskID)
+	if !ok {
+		return text, nil
+	}
+	var workPhase phase.Phase
+	steps := stored.Steps[taskID]
+	switch place.Kind {
+	case record.PlaceStep:
+		step, ok := record.StepAt(steps, place)
+		if !ok {
+			return text, nil
+		}
+		workPhase = plan.RunsAs(step.Role)
+	case record.PlaceMerge, record.PlaceRetro:
+		workPhase = record.PhaseAt(nil, place, record.TaskRunning)
+	default:
+		return text, nil
+	}
+	w := Walk{Stored: true, Task: taskID, Branch: row.BranchOf(issue.Key), Steps: steps, Needs: row.Needs}
+	told, err := planToldOf(issue, stored, taskID)
+	if err != nil {
+		return "", err
+	}
+	told.keepIssueBranchDeleted = keepIssueBranchDeleted(issue, w.Branch, own)
+	told.hasOwnPull = own != nil
+	if !told.implements {
+		merging, _ := stored.MergingTask()
+		w.Merges = taskID == merging
+	}
+	at, err := taskBranchStanding(issue, workPhase, nil, w, place, told)
+	if err != nil {
+		return "", err
+	}
+	if at.offerKind == readInputsOffer {
+		if told.implements {
+			merging, _ := stored.MergingTask()
+			w.Merges = taskID == merging
+		}
+		w.RetroBesideMerge = stored.RetroBesideMerge
+		at.offerHeader = taskStepText(w, plan.Words(record.NamedSteps(steps)), place)
+	}
+	return refreshBranchPreparation(issue, at, text), nil
+}
+
+const noBranchInputsNote = "This start has no input commits to merge. Use the branch instructions above. Keep the rest of the saved brief."
+const replaceBranchInputsNote = "Use these branch and input instructions in place of the ones in the saved brief below."
+
+func refreshBranchPreparation(issue record.Issue, at Standing, saved string) string {
+	if at.offerCopy == "" {
+		return saved
+	}
+	line, body := "", saved
+	kind := noCopyOffer
+	name := at.offerCopy
+	if at.offerKind == readInputsOffer {
+		name = keptWorkingCopy(saved, issue.Key)
+		if name != at.offerCopy && name != issue.Key {
+			return saved
+		}
+	}
+	if start, end, ok := workingCopyLine(saved, name); ok && start == 0 && saved[end-1] == '.' {
+		offset := end + len(workingCopyEnd)
+		line = saved[:offset]
+		body, kind = pastCopyOffer(saved[offset:], name)
+	}
+	if at.offerKind == readInputsOffer {
+		return refreshInputReading(issue, at, saved, name, line, body, kind)
+	}
+	if at.offerKind == keepIssueBranchDeletedOffer {
+		if kind == branchPrepareOffer || kind == legacyCheckoutCopyOffer {
+			return line + body
+		}
+		return saved
+	}
+	if at.offerKind != branchPrepareOffer {
+		if kind != legacyCheckoutCopyOffer || !generatedContinue(body, issue.Key, at.phase) {
+			return saved
+		}
+		offer := at.offer
+		if offer == "" {
+			offer = preparedCopyOffer(claim.IssueBranch(at.offerCopy), at.offerCopy)
+		}
+		return line + offer + body
+	}
+	inputs := strings.TrimSpace(at.branchInputs)
+	if kind == branchPrepareOffer && strings.HasPrefix(saved[len(line):], at.offer) && strings.Contains(body, inputs) {
+		return saved
+	}
+	if !at.legacyJoin && kind == noCopyOffer {
+		if line == "" || !generatedContinue(body, issue.Key, at.phase) {
+			return saved
+		}
+		if inputs == "" {
+			return line + at.offer + body
+		}
+		return line + at.offer + inputs + workingCopyEnd + body
+	}
+	if line == "" {
+		line = at.workingCopy + workingCopyEnd
+	}
+	if inputs == "" {
+		return line + at.offer + noBranchInputsNote + workingCopyEnd + body
+	}
+	return line + at.offer + inputs + workingCopyEnd +
+		replaceBranchInputsNote + workingCopyEnd + body
+}
+
+var savedBranchInputs = regexp.MustCompile(
+	"^(?: Input revisions:(?: [^\\s`]+ at `[^`\\r\\n]+`\\.)+)?" +
+		"(?: For task [^\\s`]+, read its input commit with `git ls-remote --exit-code origin [^`\\r\\n]+`\\.)*" +
+		"(?:" + regexp.QuoteMeta(keepFirstInput) + ")?" +
+		"(?:" + regexp.QuoteMeta(mergeBranchInputs) +
+		"| Ask the architect for the missing input commits for tasks [^\\r\\n]+? before you prepare this branch\\." +
+		"|" + regexp.QuoteMeta(missingInputRevisions) + ")?")
+
+var legacyBranchInputs = regexp.MustCompile(
+	"^ This task starts from (?:the work of task |the joined work of tasks )[^.\\r\\n]+\\." +
+		"(?: GitHub could not (?:join the work of |merge the join branch )[^\\r\\n]*?" +
+		"(?: start your own work after it with `[^`\\r\\n]+ new`\\.|; your first commit on [^\\s]+ is from that join\\.))?")
+
+func refreshInputReading(issue record.Issue, at Standing, saved, name, line, body string, kind copyOfferKind) string {
+	if line == "" {
+		return saved
+	}
+	if kind == branchPrepareOffer {
+		if note, rest, ok := strings.Cut(body, workingCopyEnd); ok {
+			inputs := " " + note
+			if note == noBranchInputsNote || savedBranchInputs.FindString(inputs) == inputs {
+				body = strings.TrimPrefix(rest, replaceBranchInputsNote+workingCopyEnd)
+			}
+		}
+	}
+	view := viewSentence(issue)
+	if view != "" {
+		view = " " + view
+	}
+	rest, ok := generatedContinueTail(body, continuePhase(issue.Key, at.phase)+view+at.offerHeader)
+	if !ok {
+		return saved
+	}
+	previous := savedBranchInputs.FindString(rest)
+	if previous == "" {
+		previous = legacyBranchInputs.FindString(rest)
+	}
+	if name == issue.Key && kind == readInputsOffer && previous == at.branchInputs && strings.HasPrefix(saved[len(line):], at.offer) {
+		return saved
+	}
+	if name != issue.Key {
+		line = at.workingCopy + workingCopyEnd
+	}
+	return line + at.offer + body[:len(body)-len(rest)] + at.branchInputs + rest[len(previous):]
+}
+
+func generatedContinue(text, key string, at phase.Phase) bool {
+	_, ok := generatedContinueTail(text, continuePhase(key, at))
+	return ok
+}
+
+func generatedContinueTail(text, header string) (string, bool) {
+	line, _, _ := strings.Cut(text, workingCopyEnd)
+	if !strings.HasPrefix(line, continueOpening) {
+		return "", false
+	}
+	_, tail, ok := strings.Cut(line, header)
+	if !ok {
+		return "", false
+	}
+	return text[len(line)-len(tail):], true
 }
 
 func (e *Engine) keepStart(ctx context.Context, tx pgx.Tx, s TaskScope, begun record.WaitedStart) error {
@@ -172,11 +349,15 @@ func taskOpening(issue record.Issue, at Standing) string {
 const continueOpening = "Continue "
 
 func continueLine(issue record.Issue, at phase.Phase) string {
-	text := continueOpening + issue.Title + continueEnding(issue.Key) + string(at) + "."
+	text := continueOpening + issue.Title + continuePhase(issue.Key, at)
 	if view := viewSentence(issue); view != "" {
 		text += " " + view
 	}
 	return text
+}
+
+func continuePhase(key string, at phase.Phase) string {
+	return continueEnding(key) + string(at) + "."
 }
 
 func continueEnding(key string) string {
