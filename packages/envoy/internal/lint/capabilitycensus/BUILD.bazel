@@ -130,6 +130,8 @@ go_analysis_test(
         "@com_github_wasilibs_go_pgquery//:go-pgquery",
         "@org_golang_x_tools//go/analysis",
         "@org_golang_x_tools//go/analysis/analysistest",
+        "@org_golang_x_tools//go/analysis/checker",
+        "@org_golang_x_tools//go/packages",
     ],
 )
 

@@ -2197,7 +2197,7 @@ route POST /api/v2/artifacts/{id}/approval-requests specform.ExtractStoredDocume
 route POST /api/v2/artifacts/{id}/approval-requests specform.ExtractStoredDocument	caller api.specFormJudge.read	1
 route POST /api/v2/artifacts/{id}/approval-requests specform.ExtractStoredDocument	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 route POST /api/v2/artifacts/{id}/approval-requests specform.ExtractStoredDocument	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
-route POST /api/v2/artifacts/{id}/asks asks.PlannedFollow.Queue	caller the function literal #3 in api.server.openAsk	1
+route POST /api/v2/artifacts/{id}/asks asks.PlannedFollow.Queue	caller the function literal #2 in api.server.openAsk	1
 route POST /api/v2/artifacts/{id}/asks asks.PlannedFollow.Queue	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route POST /api/v2/artifacts/{id}/asks asks.PlannedFollow.Queue	graphstore.CheckVisibilityAdmitted 400 VISIBILITY_NOT_ADMITTED	1
 route POST /api/v2/artifacts/{id}/asks asks.PlannedFollow.Queue	graphstore.notInvokedBefore 400 INVALID_POINTER	1
@@ -2210,7 +2210,7 @@ route POST /api/v2/artifacts/{id}/asks asks.PlannedFollow.Queue	the function lit
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueCaused	caller asks.Settled.Queue	1
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueCaused	caller the function literal #1 in api.server.commitArtifactVersionEvent	1
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueCaused	caller the function literal #1 in docs.answerApprovalAsk	1
-route POST /api/v2/artifacts/{id}/asks graphstore.QueueCaused	caller the function literal #4 in api.server.openAsk	2
+route POST /api/v2/artifacts/{id}/asks graphstore.QueueCaused	caller the function literal #3 in api.server.openAsk	2
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueCaused	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueCaused	graphstore.notInvokedBefore 400 INVALID_POINTER	1
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueCaused	graphstore.pointerCheck.decide 400 VISIBILITY_WIDER_THAN_PARENT	1
@@ -2221,8 +2221,8 @@ route POST /api/v2/artifacts/{id}/asks graphstore.QueueCaused	graphstore.pointer
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueNodes	caller asks.Settled.Queue	1
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueNodes	caller refs.BlockIndexing.Queue	2
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueNodes	caller refs.DecisionIndexing.Queue	1
+route POST /api/v2/artifacts/{id}/asks graphstore.QueueNodes	caller the function literal #1 in api.server.openAsk	1
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueNodes	caller the function literal #1 in docs.queueRemovals	1
-route POST /api/v2/artifacts/{id}/asks graphstore.QueueNodes	caller the function literal #2 in api.server.openAsk	1
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueNodes	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueNodes	graphstore.CheckVisibilityAdmitted 400 VISIBILITY_NOT_ADMITTED	1
 route POST /api/v2/artifacts/{id}/asks graphstore.QueueNodes	the function literal #1 in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
@@ -2519,7 +2519,7 @@ route POST /api/v2/issues/{key}/artifacts graphstore.QueueCaused	graphstore.poin
 route POST /api/v2/issues/{key}/artifacts graphstore.QueueCaused	graphstore.pointerEnds.breach 400 INVALID_POINTER	1
 route POST /api/v2/issues/{key}/artifacts graphstore.QueueCaused	graphstore.pointerEnds.check 400 INVALID_POINTER	1
 route POST /api/v2/issues/{key}/artifacts graphstore.QueueCaused	graphstore.pointerEnds.inRetiredDocument 400 INVALID_POINTER	1
-route POST /api/v2/issues/{key}/asks asks.PlannedFollow.Queue	caller the function literal #3 in api.server.openAsk	1
+route POST /api/v2/issues/{key}/asks asks.PlannedFollow.Queue	caller the function literal #2 in api.server.openAsk	1
 route POST /api/v2/issues/{key}/asks asks.PlannedFollow.Queue	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route POST /api/v2/issues/{key}/asks asks.PlannedFollow.Queue	graphstore.CheckVisibilityAdmitted 400 VISIBILITY_NOT_ADMITTED	1
 route POST /api/v2/issues/{key}/asks asks.PlannedFollow.Queue	graphstore.notInvokedBefore 400 INVALID_POINTER	1
@@ -2532,7 +2532,7 @@ route POST /api/v2/issues/{key}/asks asks.PlannedFollow.Queue	the function liter
 route POST /api/v2/issues/{key}/asks graphstore.QueueCaused	caller asks.Settled.Queue	1
 route POST /api/v2/issues/{key}/asks graphstore.QueueCaused	caller the function literal #1 in api.server.commitArtifactVersionEvent	1
 route POST /api/v2/issues/{key}/asks graphstore.QueueCaused	caller the function literal #1 in docs.answerApprovalAsk	1
-route POST /api/v2/issues/{key}/asks graphstore.QueueCaused	caller the function literal #4 in api.server.openAsk	2
+route POST /api/v2/issues/{key}/asks graphstore.QueueCaused	caller the function literal #3 in api.server.openAsk	2
 route POST /api/v2/issues/{key}/asks graphstore.QueueCaused	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route POST /api/v2/issues/{key}/asks graphstore.QueueCaused	graphstore.notInvokedBefore 400 INVALID_POINTER	1
 route POST /api/v2/issues/{key}/asks graphstore.QueueCaused	graphstore.pointerCheck.decide 400 VISIBILITY_WIDER_THAN_PARENT	1
@@ -2543,8 +2543,8 @@ route POST /api/v2/issues/{key}/asks graphstore.QueueCaused	graphstore.pointerEn
 route POST /api/v2/issues/{key}/asks graphstore.QueueNodes	caller asks.Settled.Queue	1
 route POST /api/v2/issues/{key}/asks graphstore.QueueNodes	caller refs.BlockIndexing.Queue	2
 route POST /api/v2/issues/{key}/asks graphstore.QueueNodes	caller refs.DecisionIndexing.Queue	1
+route POST /api/v2/issues/{key}/asks graphstore.QueueNodes	caller the function literal #1 in api.server.openAsk	1
 route POST /api/v2/issues/{key}/asks graphstore.QueueNodes	caller the function literal #1 in docs.queueRemovals	1
-route POST /api/v2/issues/{key}/asks graphstore.QueueNodes	caller the function literal #2 in api.server.openAsk	1
 route POST /api/v2/issues/{key}/asks graphstore.QueueNodes	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
 route POST /api/v2/issues/{key}/asks graphstore.QueueNodes	graphstore.CheckVisibilityAdmitted 400 VISIBILITY_NOT_ADMITTED	1
 route POST /api/v2/issues/{key}/asks graphstore.QueueNodes	the function literal #1 in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
@@ -3359,10 +3359,9 @@ walk docs.Service.scheduleSettleAfterLocked	pmdoc.WriteBudget.RefusePlainText 41
 walk docs.Service.scheduleSettleAfterLocked	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 walk docs.Service.scheduleSettleAfterLocked	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 walk docs.Service.scheduleSettleAfterLocked	the function literal #1 in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
+walk pmdoc.ReadBodyReferences	caller api.answerPartiesOf	1
 walk pmdoc.ReadBodyReferences	caller api.bodyPersonMentions	1
-walk pmdoc.ReadBodyReferences	caller api.server.judgeAskAnswer	1
 walk pmdoc.ReadBodyReferences	caller api.server.judgeComment	1
-walk pmdoc.ReadBodyReferences	caller api.server.recordAnswer	1
 walk pmdoc.ReadBodyReferences	caller api.server.writeComment	1
 walk pmdoc.ReadBodyReferences	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 walk pmdoc.ReadBodyReferences	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2

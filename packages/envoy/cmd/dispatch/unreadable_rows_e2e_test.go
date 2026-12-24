@@ -62,7 +62,7 @@ type unreadableLiveRoute struct {
 	kind                    unreadableLiveKind
 	body, refused           string
 	ifMatch, person, acting bool
-	answer                  bool
+	answer, handsOn         bool
 }
 
 func (r unreadableLiveRoute) version() string {
@@ -73,6 +73,9 @@ func (r unreadableLiveRoute) version() string {
 }
 
 func (r unreadableLiveRoute) bodyFor(caller unreadableLiveCaller) string {
+	if r.handsOn && caller.restricted && !caller.gated() {
+		return `{"asked_of":"` + unreadableLiveRestricted + `"}`
+	}
 	if !r.acting || !caller.acting {
 		return r.body
 	}
@@ -129,7 +132,8 @@ func unreadableLiveRoutes() []unreadableLiveRoute {
 				refused: `{"selected":7,"expected_edited_at":null}`, person: true, answer: true},
 			unreadableLiveRoute{method: http.MethodPost, path: "/api/v1/asks/{id}/decline", kind: kind,
 				body: `{"note":"Declined by the unreadable rows check."}`, refused: `{"note":7}`, person: true},
-			unreadableLiveRoute{method: http.MethodPut, path: "/api/v1/asks/{id}/asked-of", kind: kind, body: askedOf, refused: `{"asked_of":7}`, person: true},
+			unreadableLiveRoute{method: http.MethodPut, path: "/api/v1/asks/{id}/asked-of", kind: kind, body: askedOf, refused: `{"asked_of":7}`, person: true,
+				handsOn: true},
 			unreadableLiveRoute{label: "question", method: http.MethodPatch, path: "/api/v2/asks/{id}", kind: kind, body: question,
 				refused: `{"question":7}`, acting: true},
 			unreadableLiveRoute{label: "asked_of", method: http.MethodPatch, path: "/api/v2/asks/{id}", kind: kind, body: askedOf, refused: `{"asked_of":7}`},

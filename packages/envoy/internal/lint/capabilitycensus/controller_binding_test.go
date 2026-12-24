@@ -53,6 +53,7 @@ func TestControllerAdmittedRoutesCannotRewriteTheirBinding(t *testing.T) {
 		name    string
 		edits   map[string][][2]string
 		want    []string
+		refuse  []string
 		unheld  bool
 		cleared []string
 	}{
@@ -230,6 +231,26 @@ func TestControllerAdmittedRoutesCannotRewriteTheirBinding(t *testing.T) {
 			{begun, refreshed},
 			{settings, "do $$ begin delete from project_controllers; end $$"},
 		}}},
+		{name: "an executor the route hands a readable read while another function hands it an unreadable statement",
+			want:   []string{`api\.otherSupplier sends a statement whose SQL the census cannot read, built from the call os\.Getenv`},
+			refuse: []string{`the controller rule admits it`, `store\.QueryRow`, `api\.refreshSettings`},
+			edits: map[string][][2]string{"controller.go": {
+				{begun, refreshed},
+				{sent, "\treturn store.QueryRow(ctx, tx, `select enabled from project_settings where project_key = 'project'`)"},
+				{helpers, helpers + "\n\nfunc otherSupplier(ctx context.Context, tx pgx.Tx) error {\n\treturn store.QueryRow(ctx, tx, os.Getenv(\"SQL\"))\n}"},
+				importing("os"),
+			}}},
+		{name: "an executor the route hands an unreadable statement",
+			want: reaches(`api\.refreshSettings, which at \S+ sends a statement whose SQL the census cannot read`), edits: map[string][][2]string{"controller.go": {
+				{begun, refreshed},
+				{sent, "\treturn store.QueryRow(ctx, tx, os.Getenv(\"SQL\"))"},
+				importing("os"),
+			}}},
+		{name: "an executor whose value is taken where no call supplies its statement",
+			want: []string{`store\.QueryRow sends a statement that is its parameter, which no call the census reads supplies, and its value is taken here`},
+			edits: map[string][][2]string{"controller.go": {
+				{helpers, helpers + "\n\nvar laterQuery = store.QueryRow"},
+			}}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -267,6 +288,11 @@ func TestControllerAdmittedRoutesCannotRewriteTheirBinding(t *testing.T) {
 			for _, want := range test.want {
 				if !slices.ContainsFunc(found, regexp.MustCompile(want).MatchString) {
 					t.Errorf("the guard reported no line matching %q after %s; findings:\n%s", want, test.name, strings.Join(found, "\n"))
+				}
+			}
+			for _, refused := range test.refuse {
+				if slices.ContainsFunc(found, regexp.MustCompile(refused).MatchString) {
+					t.Errorf("the guard reported a line matching %q after %s; findings:\n%s", refused, test.name, strings.Join(found, "\n"))
 				}
 			}
 		})

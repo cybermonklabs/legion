@@ -18,22 +18,26 @@ func (w *writesWalk) judgeStatements() {
 }
 
 type reading struct {
-	fn    *node
-	at    place
-	onTx  bool
-	text  string
-	known bool
-	texts []string
+	fn     *node
+	at     place
+	onTx   bool
+	text   string
+	known  bool
+	texts  []string
+	callee *node
+	arg    int
+	param  bool
+	holder *node
 }
 
 func (w *writesWalk) readings(statement writeStatement) []reading {
 	type state struct {
-		fn, named *node
-		recv, sql int
-		text      string
-		known     bool
-		texts     string
-		at        place
+		fn, named, callee, holder *node
+		recv, sql, arg            int
+		text                      string
+		known                     bool
+		texts                     string
+		at                        place
 	}
 	var out []reading
 	end := func(s state) {
@@ -41,10 +45,11 @@ func (w *writesWalk) readings(statement writeStatement) []reading {
 		if s.texts != "" {
 			texts = strings.Split(s.texts, "\n")
 		}
-		out = append(out, reading{fn: s.named, at: s.at, onTx: s.recv == onTx, text: s.text, known: s.known && s.sql < 0, texts: texts})
+		out = append(out, reading{fn: s.named, at: s.at, onTx: s.recv == onTx, text: s.text, known: s.known && s.sql < 0, texts: texts, callee: s.callee,
+			arg: s.arg, param: s.sql >= 0, holder: s.holder})
 	}
 	seen := map[state]bool{}
-	queue := []state{{fn: statement.fn, named: statement.fn, recv: statement.recv, sql: statement.sql, text: statement.text, known: statement.known,
+	queue := []state{{fn: statement.fn, named: statement.fn, recv: statement.recv, sql: statement.sql, arg: -1, text: statement.text, known: statement.known,
 		texts: strings.Join(statement.texts, "\n"), at: statement.at}}
 	for len(queue) > 0 {
 		s := queue[0]
@@ -72,6 +77,9 @@ func (w *writesWalk) readings(statement writeStatement) []reading {
 				if next.recv >= 0 {
 					next.recv = onOther
 				}
+				if s.sql >= 0 {
+					next.holder = site.caller
+				}
 				end(next)
 				continue
 			}
@@ -89,7 +97,7 @@ func (w *writesWalk) readings(statement writeStatement) []reading {
 			}
 			if s.sql >= 0 {
 				arg, ok := w.arg(site, s.sql)
-				next.named, next.at = site.caller, site.at
+				next.named, next.at, next.callee, next.arg = site.caller, site.at, s.fn, s.sql+site.shift
 				switch {
 				case !ok:
 					next.sql, next.text, next.known, next.texts = -1, "", false, ""
@@ -288,6 +296,7 @@ var readOnlyBuiltins = map[string]string{
 	"format":                    "its format argument with its other arguments put in, as text",
 	"gen_random_uuid":           "a version 4 UUID from the strong random source, which keeps no state a later call or session reads",
 	"generate_series":           "the rows of a series of values from a start to a stop by a step, computed from its arguments alone",
+	"get_byte":                  "the byte at an offset of its byte string argument",
 	"has_table_privilege":       "whether a role holds a privilege on a table, read from the catalogs",
 	"hashtext":                  "the 32-bit hash of its text argument, computed from it alone: pg_proc.dat declares it immutable, and no page of the documentation lists it",
 	"hashtextextended":          "the 64-bit hash of its text argument with a seed, computed from them alone: pg_proc.dat declares it immutable",
@@ -314,25 +323,27 @@ var readOnlyBuiltins = map[string]string{
 	"left":                      "the first characters of its text argument, as many as its count, or all but the last where the count is negative",
 	"length": "the length of its argument, computed from it alone: a text's characters, a byte or a bit string's bytes or bits, a geometric " +
 		"value's length, a tsvector's lexemes",
-	"lower":                     "its text argument in lower case",
-	"ltrim":                     "its text argument less the longest run of the given characters, or of spaces, at its start",
-	"make_interval":             "an interval of its arguments' parts",
-	"max":                       "an aggregate: the greatest of its rows' values",
-	"md5":                       "the MD5 hash of its argument, as hex text",
-	"min":                       "an aggregate: the least of its rows' values",
-	"now":                       "the start time of the statement's transaction, which it reads",
-	"numnode":                   "the count of the lexemes and operators of its tsquery argument",
-	"octet_length":              "the count of its argument's bytes",
-	"percentile_disc":           "an ordered-set aggregate: the first of its rows' values whose position in the order reaches the fraction",
-	"pg_backend_pid":            "the process id of the session's server process, which it reads",
-	"pg_char_to_encoding":       "the number of the encoding its argument names, computed from the name",
-	"pg_current_snapshot":       "the transaction's current snapshot, which it reads",
-	"pg_current_wal_insert_lsn": "the write-ahead log's current insert position, which it reads",
-	"pg_encoding_to_char":       "the name of the encoding its number numbers, computed from the number",
-	"pg_get_constraintdef":      "the definition of a constraint, read from the catalogs and written as text",
-	"pg_get_expr":               "an expression the catalogs keep, written as text",
-	"pg_get_indexdef":           "the definition of an index, read from the catalogs and written as text",
-	"pg_has_role":               "whether a role holds a privilege of another role, read from the catalogs",
+	"lower":                                "its text argument in lower case",
+	"ltrim":                                "its text argument less the longest run of the given characters, or of spaces, at its start",
+	"make_interval":                        "an interval of its arguments' parts",
+	"max":                                  "an aggregate: the greatest of its rows' values",
+	"md5":                                  "the MD5 hash of its argument, as hex text",
+	"min":                                  "an aggregate: the least of its rows' values",
+	"now":                                  "the start time of the statement's transaction, which it reads",
+	"numnode":                              "the count of the lexemes and operators of its tsquery argument",
+	"octet_length":                         "the count of its argument's bytes",
+	"percentile_disc":                      "an ordered-set aggregate: the first of its rows' values whose position in the order reaches the fraction",
+	"pg_backend_pid":                       "the process id of the session's server process, which it reads",
+	"pg_char_to_encoding":                  "the number of the encoding its argument names, computed from the name",
+	"pg_column_toast_chunk_id":             "the id of the TOAST chunk that holds a stored value, or null, which it reads",
+	"pg_current_snapshot":                  "the transaction's current snapshot, which it reads",
+	"pg_current_wal_insert_lsn":            "the write-ahead log's current insert position, which it reads",
+	"pg_database_collation_actual_version": "the version of a database's collation as the operating system's library gives it, which it reads",
+	"pg_encoding_to_char":                  "the name of the encoding its number numbers, computed from the number",
+	"pg_get_constraintdef":                 "the definition of a constraint, read from the catalogs and written as text",
+	"pg_get_expr":                          "an expression the catalogs keep, written as text",
+	"pg_get_indexdef":                      "the definition of an index, read from the catalogs and written as text",
+	"pg_has_role":                          "whether a role holds a privilege of another role, read from the catalogs",
 	"pg_input_is_valid": "whether its text argument is valid input for the type its second argument names, read by that type's input function in " +
 		"its soft-error mode: a built-in type's or an extension's (migrationExtensions), each of which computes from the text, or a domain's, " +
 		"whose check the migrations hold to what provenCall proves (TestViewCallsAreTheMigrations)",
@@ -392,7 +403,8 @@ var readOnlyFunctions = []string{
 	"ci_window_evidence_current", "ci_window_evidence_stamp", "decisions_documents", "issue_embedding_spec", "issue_embedding_text",
 	"meaning_vectors_owner", "meaning_vectors_partition_name", "merge_bot_claim_candidates", "merge_bot_claimed_heads", "merge_bot_claimed_issue",
 	"merge_bot_linked_issue", "owner_lock_fleet_read", "pull_request_head_in_repo", "pull_request_heads_moves_to", "search_coverage_issue_inputs",
-	"search_document_text", "search_items_bm25_config", "search_text", "session_clause_visible", "session_content_visible", "user_threads_login",
+	"search_document_text", "search_items_bm25_config", "search_items_bm25_min_bytes", "search_text", "session_clause_visible", "session_content_visible",
+	"user_threads_login",
 }
 
 func runtimeTable(fn *node, text string) bool {

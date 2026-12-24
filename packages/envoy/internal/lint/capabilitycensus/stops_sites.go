@@ -308,7 +308,7 @@ var unreadOrigins = map[string]string{
 		"end as it stands and any other error under ErrServiceUnavailable, and to the persistence adapter's LoadDoc, whose error ygo's Apply wraps " +
 		"back to its callers (docTree, VerifyMark, captureLiveTextAndAuthors, warmLiveDocument), where it is ErrDocumentUnloadable or carries no " +
 		"error a writer maps",
-	"call github.com/reearth/ygo/provider/websocket.Server.Apply": "ygo's own errors of the inject (inject.go:305): ctx.Err's context errors, " +
+	"call github.com/reearth/ygo/provider/websocket.Server.Apply": "ygo's own errors of the inject (inject.go:306): ctx.Err's context errors, " +
 		"ErrServerShutdown, ErrInvalidRoomName, ErrTooManyRooms, ErrNoChanges, ErrUpdateTooLarge, a merge error, and its wraps of a room load's " +
 		"failure; package api imports no ygo package, so no writer tests for them, and the errors of the module's functions it runs and wraps " +
 		"(its OnInject and OnLoadDocument fields, its persistence adapter's LoadDoc) are followed into those functions (program.ReadHook)",
@@ -442,6 +442,7 @@ var rowIndependent = map[string]string{
 	"text.ExtractAt":                  "it parses references and their offsets from the supplied text against configured origins, the request's shape",
 	"pmdoc.ReadBodyReferences":        "it parses references from the supplied markdown and excludes reference-image alt text against configured origins, the request's shape",
 	"api.retractionReasonRefusal":     "it refuses a retraction reason by its text, the request's shape",
+	"api.retractionReason":            "it rewrites the body's retraction reason with line feeds alone, trimmed, the request's shape",
 	"api.messageBody":                 "it refuses a blank or an over-bound message body by its text, the request's shape",
 	"api.rewordInputRefusal":          "it refuses an ask edit that names no field, the request's shape",
 	"api.personPodRequest":            "it reads whether the request's credential is a person's pod's token, the caller's class",
@@ -563,7 +564,7 @@ var builtStops = map[string]map[string]string{
 	"access.RecordedViewer": {"0ae3e990f5b6c325": "its statement is access.Resolve's VisibleProjectsSQL: its FROM is one VALUES row cross " +
 		"joined to a lateral select whose WITH reads one viewer row from selects with no FROM, and whose select over viewer, left-joined to " +
 		"projects, groups by viewer's columns alone, so it answers one row"},
-	"api.server.openAsk": {"25d67eaa4e64765e": "its select has no FROM: gen_random_uuid(), now() and refs.IssueSpec's scalar subselect, " +
+	"api.server.openAsk": {"a7e49ec2694235f1": "its select has no FROM: gen_random_uuid(), now() and refs.IssueSpec's scalar subselect, " +
 		"so it answers one row"},
 	"api.deferredCarryViewer": {"a2d13e596cd1efb7": "carryContributorsSQL selects two array(…) subselects, the limited authors among the carried " +
 		"version's and the projects each of them sees, with no FROM at its top, so it answers one row; the read before it, of the carried version's " +

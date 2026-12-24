@@ -48,3 +48,7 @@ func chainBeforeCommit(first, then BeforeCommit) BeforeCommit {
 		return then(ctx, tx)
 	}
 }
+
+func QueryRow(ctx context.Context, tx pgx.Tx, sql string) error {
+	return tx.Exec(ctx, sql)
+}

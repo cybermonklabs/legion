@@ -17,7 +17,7 @@ var callbacks = map[string]Callback{
 			"the function literal #6 in docs.Service.onLoadDocument": "9e70e2c6d7476861",
 		},
 		Reason: "Apply hands its callback transact, which runs the function it is handed inside the room's Doc.Transact (ygo " +
-			"provider/websocket inject.go:361), whose commit fires the observers registered on the room's live document: the two " +
+			"provider/websocket inject.go:362), whose commit fires the observers registered on the room's live document: the two " +
 			"onLoadDocument registers as the room loads; those VerifyMark, applyCaptured and applyRemoteBatch hold while they run, which a " +
 			"concurrent Apply's transaction meets since Apply holds no room lock across its callback, only signal a channel or copy the " +
 			"update, so no summary keeps them and the walk has nothing of theirs to run; and ygo's own, of which only the " +
@@ -360,7 +360,7 @@ const (
 	syncModule      = "golang.org/x/sync"
 	syncVersion     = "v0.25.0"
 	ygoModule       = "github.com/reearth/ygo"
-	ygoVersion      = "v1.55.1-legion.26"
+	ygoVersion      = "v1.55.1-legion.28"
 	joseModule      = "github.com/go-jose/go-jose/v4"
 	joseVersion     = "v4.1.6"
 	pgxModule       = "github.com/jackc/pgx/v5"

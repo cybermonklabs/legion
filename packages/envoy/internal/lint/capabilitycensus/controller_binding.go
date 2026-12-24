@@ -61,7 +61,8 @@ var controllerBinding = ControllerBinding{
 		"artifact_deletions_question_revisions", "artifact_review_carried_version", "artifact_review_content_sha256_insert",
 		"artifact_review_content_sha256_update", "artifact_review_named_version", "artifact_reviews_carries_version", "artifact_reviews_event_seq",
 		"artifact_reviews_own_row", "artifact_version_search", "artifact_version_text", "artifact_version_text_sha256", "artifact_versions_document_search",
-		"artifact_versions_issues_search", "artifact_versions_question_revisions", "artifact_versions_search", "artifact_versions_version_count",
+		"artifact_versions_file_text", "artifact_versions_issues_search", "artifact_versions_question_revisions", "artifact_versions_search",
+		"artifact_versions_version_count",
 		"artifacts_question_revisions", "artifacts_ref_key", "ask_search_suffix", "asks_approved_review_identity_readable",
 		"asks_default_approval_requested_version", "asks_normalize_approval_documents", "asks_normalize_approved_carries_version",
 		"asks_question_revisions", "asks_search", "asks_search_term_queue", "asks_written_version", "attribution_database_refusal", "attribution_keys",
@@ -78,12 +79,14 @@ var controllerBinding = ControllerBinding{
 		"ci_window_evidence_current", "ci_window_evidence_stamp", "comment_list_mark", "comment_list_marks_guard", "comment_side_table_watermark",
 		"comment_watermark_bump", "comment_watermarks_guard", "comments_question_revisions", "comments_search", "comments_search_term_queue",
 		"comments_watermark", "comments_written_version", "dashboard_builds_last_live", "decisions_documents", "delivery_change_log",
-		"delivery_change_log_pending", "delivery_changes_drain", "delivery_intents_notify", "delivery_pull_requests_changed", "delivery_rank_advance_issue",
+		"delivery_change_log_pending", "delivery_changes_drain", "delivery_forget_title_only_keys", "delivery_intents_notify",
+		"delivery_pull_requests_changed", "delivery_rank_advance_issue",
 		"delivery_rank_advance_project", "delivery_rank_issue_revision", "delivery_rank_link_revision", "delivery_rank_setting_revision",
 		"delivery_rank_visibility_revision", "delivery_run_jobs_changed", "delivery_runs_changed", "delivery_session_groups_changed",
 		"delivery_settings_changed", "document_block_versions_owe", "document_blocks_question_revisions", "document_edit_notices_notify",
 		"document_search_items_queue", "document_search_term_queue", "embeddings_enqueue", "embeddings_enqueue_issue", "embeddings_enqueue_issue_spec",
-		"embeddings_enqueue_window", "embeddings_label_project_key", "embeddings_owner_project_key", "events_issue_sessions_deleted",
+		"embeddings_enqueue_window", "embeddings_label_project_key", "embeddings_owner_project_key", "embeddings_write_counts_append",
+		"events_issue_sessions_deleted",
 		"events_issue_sessions_inserted", "events_issue_sessions_truncated", "events_issue_sessions_updated", "events_notify", "events_session_title",
 		"github_rate_limits_write", "github_read_attempts_notify", "graph_nodes_question_revisions", "graph_tuples_question_revisions",
 		"issue_components_issue_resolved", "issue_embedding_spec", "issue_embedding_text", "issue_facts_changed", "issue_filings_changed",
@@ -114,7 +117,8 @@ var controllerBinding = ControllerBinding{
 		"refs_store_forms_relay", "request_keys_wire_answer", "role_holders_mirror", "search_condition_words", "search_coverage_artifact_versions_refresh",
 		"search_coverage_artifacts_refresh", "search_coverage_count_embeddings", "search_coverage_count_rows", "search_coverage_issue_classes",
 		"search_coverage_issue_inputs", "search_coverage_issue_refresh", "search_coverage_issues_refresh", "search_coverage_truncated",
-		"search_document_text", "search_items_bm25_config", "search_items_queue_by_id", "search_items_queue_notify", "search_text", "search_vector",
+		"search_document_text", "search_items_bm25_config", "search_items_bm25_fieldnorm", "search_items_bm25_fingerprint", "search_items_bm25_min_bytes",
+		"search_items_bm25_terms_of", "search_items_bm25_terms_write", "search_items_queue_by_id", "search_items_queue_notify", "search_text", "search_vector",
 		"server_build_announcements_notify", "server_processes_membership_notify", "session_clause_visible", "session_content_visible",
 		"sync_route_roster_session_projects", "task_progress_owe", "title_lexemes", "user_agent_thread_dismissed_clear", "user_threads_ask",
 		"user_threads_comment", "user_threads_login", "user_threads_message", "user_threads_record",
@@ -137,8 +141,8 @@ func (r *run) controllerBindingFaults() []finding {
 	}
 	binding := r.carry.table.ControllerBinding
 	aside := r.aside()
-	writers, faults := aside.bindingWriters(binding)
-	faults = append(faults, aside.bindingValues(writers)...)
+	writers, orphans, faults := aside.bindingWriters(binding)
+	faults = append(faults, aside.bindingValues(writers, orphans)...)
 	return append(faults, aside.bindingRoutes(writers)...)
 }
 
@@ -174,7 +178,7 @@ type bindingUnread struct {
 	others map[*node]string
 }
 
-func (r *run) bindingWriters(binding ControllerBinding) (map[*node][]string, []finding) {
+func (r *run) bindingWriters(binding ControllerBinding) (map[*node][]string, map[*node]bool, []finding) {
 	w := r.c.newWritesWalk(r, r.carry.table, tablesWalk)
 	w.scanned = r.carry.scanned
 	for _, n := range r.c.all {
@@ -184,24 +188,29 @@ func (r *run) bindingWriters(binding ControllerBinding) (map[*node][]string, []f
 	}
 	w.settleRowReads()
 	writers := map[*node][]string{}
+	orphans := map[*node]bool{}
 	unread := map[SiteKey]bindingUnread{}
-	bound := map[*program.Text]boundRendering{}
+	cache := bindingCache{built: map[*program.Text]boundRendering{}, arguments: map[string]bindingJudgement{}}
 	for _, statement := range w.statements {
 		if !r.c.inProduction(statement.fn) {
 			continue
 		}
 		for _, at := range w.readings(statement) {
-			writes, why, hash := w.bindingRead(binding, statement, at, bound)
+			if at.param && at.holder == nil {
+				orphans[at.fn] = true
+				continue
+			}
+			fn, key, judged := w.bindingRead(binding, statement, at, cache)
 			switch {
-			case writes != "":
-				writers[at.fn] = append(writers[at.fn], "at "+r.placeOf(at.at)+" "+writes)
-			case why != "":
-				each, held := unread[statement.key]
+			case judged.writes != "":
+				writers[fn] = append(writers[fn], "at "+r.placeOf(at.at)+" "+judged.writes)
+			case judged.why != "":
+				each, held := unread[key]
 				if !held {
-					each = bindingUnread{fn: at.fn, at: at.at, why: why, hash: hash, others: map[*node]string{}}
+					each = bindingUnread{fn: fn, at: at.at, why: judged.why, hash: judged.hash, others: map[*node]string{}}
 				}
-				each.others[at.fn] = "at " + r.placeOf(at.at) + " " + why
-				unread[statement.key] = each
+				each.others[fn] = "at " + r.placeOf(at.at) + " " + judged.why
+				unread[key] = each
 			}
 		}
 	}
@@ -259,33 +268,86 @@ func (r *run) bindingWriters(binding ControllerBinding) (map[*node][]string, []f
 		slices.Sort(reasons)
 		reach[fn] = slices.Compact(reasons)
 	}
-	return reach, faults
+	return reach, orphans, faults
 }
 
-func (w *writesWalk) bindingRead(binding ControllerBinding, statement writeStatement, at reading, bound map[*program.Text]boundRendering) (writes, why, hash string) {
+type bindingJudgement struct {
+	writes, why, hash string
+}
+
+type bindingCache struct {
+	built     map[*program.Text]boundRendering
+	arguments map[string]bindingJudgement
+}
+
+func (w *writesWalk) bindingRead(binding ControllerBinding, statement writeStatement, at reading, cache bindingCache) (*node, SiteKey, bindingJudgement) {
 	switch statement.kind {
 	case begins, commits, rollsBack, sendsBatch:
-		return "", "", ""
+		return at.fn, statement.key, bindingJudgement{}
 	case copies:
-		return "", "sends a statement that copies rows into a table its SQL does not name", ""
+		return at.fn, statement.key, bindingJudgement{why: "sends a statement that copies rows into a table its SQL does not name"}
+	}
+	if at.holder != nil {
+		return at.holder, SiteKey{Function: at.holder.name, Form: "value of " + at.fn.name, Ordinal: 1}, bindingJudgement{why: "hands " + at.fn.function() +
+			" on as a value, so the census cannot read the statement a call through that value sends"}
 	}
 	texts := at.texts
 	if at.known {
 		texts = []string{at.text}
 	}
-	if len(texts) == 0 || at.fn == statement.fn && w.builder(statement, nil).read {
-		return w.bindingBuilt(binding, statement, at, bound)
+	if at.fn == statement.fn {
+		if len(texts) == 0 || w.builder(statement, nil).read {
+			return at.fn, statement.key, w.bindingBuilt(binding, statement, cache)
+		}
+		for _, text := range texts {
+			if writes, why := w.bindingText(binding, at, text); why == bindingUnparsed {
+				return at.fn, statement.key, w.bindingBuilt(binding, statement, cache)
+			} else if writes != "" || why != "" {
+				return at.fn, statement.key, bindingJudgement{writes: writes, why: why}
+			}
+		}
+		return at.fn, statement.key, bindingJudgement{}
+	}
+	key := SiteKey{Function: at.fn.name, Form: statement.key.Function + " " + statement.key.Form, Ordinal: statement.key.Ordinal}
+	if len(texts) == 0 {
+		return at.fn, key, w.bindingArgument(binding, at, cache)
 	}
 	for _, text := range texts {
-		writes, why := w.bindingText(binding, at, text)
-		if why == bindingUnparsed {
-			return w.bindingBuilt(binding, statement, at, bound)
-		}
-		if writes != "" || why != "" {
-			return writes, why, ""
+		if writes, why := w.bindingText(binding, at, text); why == bindingUnparsed {
+			return at.fn, key, w.bindingArgument(binding, at, cache)
+		} else if writes != "" || why != "" {
+			return at.fn, key, bindingJudgement{writes: writes, why: why}
 		}
 	}
-	return "", "", ""
+	return at.fn, key, bindingJudgement{}
+}
+
+func (w *writesWalk) bindingArgument(binding ControllerBinding, at reading, cache bindingCache) bindingJudgement {
+	const unread = "sends a statement whose SQL the census cannot read"
+	if w.c.code == nil {
+		w.c.code = newBuiltCode(w.c.prog)
+	}
+	in, callee := w.c.code.funcs[textName(at.fn)], textName(at.callee)
+	key := textName(at.fn) + "\x00" + callee + "\x00" + strconv.Itoa(at.arg)
+	if judged, held := cache.arguments[key]; held {
+		return judged
+	}
+	argument := &program.Text{Kind: program.TextAll}
+	if in != nil {
+		for _, call := range in.Calls {
+			if call.Kind == program.TextCall && call.Name == callee && at.arg >= 0 && at.arg < len(call.Of) {
+				argument.Of = append(argument.Of, call.Of[at.arg])
+			}
+		}
+	}
+	judged := bindingJudgement{why: unread + ", and the census holds no text of the argument it hands " + at.callee.function()}
+	if len(argument.Of) > 0 {
+		hash, others := w.c.code.closure(in, *argument)
+		pieces := slices.Concat(in.Pieces, w.c.code.builtJoins(in, argument))
+		judged = w.bindingJudge(binding, w.c.code.boundTexts(in, argument), others, pieces, hash)
+	}
+	cache.arguments[key] = judged
+	return judged
 }
 
 const bindingUnparsed = "sends a statement whose text Postgres's parser does not read"
@@ -491,56 +553,59 @@ func runtimeNames(text string) (names []runtimeName, why string) {
 	return names, ""
 }
 
-func (w *writesWalk) bindingBuilt(binding ControllerBinding, statement writeStatement, at reading, bound map[*program.Text]boundRendering) (writes, why, hash string) {
-	const unread = "sends a statement whose SQL the census cannot read"
+func (w *writesWalk) bindingBuilt(binding ControllerBinding, statement writeStatement, cache bindingCache) bindingJudgement {
 	built := w.builder(statement, nil)
 	if !built.read {
-		return "", unread, ""
+		return bindingJudgement{why: "sends a statement whose SQL the census cannot read"}
 	}
-	rendered, held := bound[built.text]
+	rendered, held := cache.built[built.text]
 	if !held {
 		rendered = w.c.code.boundTexts(built.in, built.text)
-		bound[built.text] = rendered
+		cache.built[built.text] = rendered
 	}
+	return w.bindingJudge(binding, rendered, built.others, slices.Concat(built.pieces, w.c.code.builtJoins(built.in, built.text)), built.hash)
+}
+
+func (w *writesWalk) bindingJudge(binding ControllerBinding, rendered boundRendering, others, pieces []string, hash string) bindingJudgement {
+	const unread = "sends a statement whose SQL the census cannot read"
 	data := slices.ContainsFunc(rendered.texts, func(text string) bool { return strings.Contains(text, strings.TrimSpace(builtPart)) })
 	switch {
-	case rendered.more && len(built.others) > 0:
-		return "", unread + ", built at run time into more than " + strconv.Itoa(maxBuiltTexts) + " texts", built.hash
+	case rendered.more && len(others) > 0:
+		return bindingJudgement{why: unread + ", built at run time into more than " + strconv.Itoa(maxBuiltTexts) + " texts", hash: hash}
 	case data:
 		leaves := rendered.data
 		if len(leaves) == 0 {
 			leaves = []string{"a part its code builds at run time"}
 		}
-		return "", unread + ", built from " + strings.Join(leaves, "; ") + ", which no constant holds", built.hash
+		return bindingJudgement{why: unread + ", built from " + strings.Join(leaves, "; ") + ", which no constant holds", hash: hash}
 	case !rendered.more:
 		judged := true
 		for _, text := range rendered.texts {
 			writes, why := w.bindingRendered(binding, text)
 			switch {
 			case writes != "":
-				return writes, "", ""
+				return bindingJudgement{writes: writes}
 			case why == bindingUnparsed:
 				judged = false
 			case why != "":
-				return "", why, built.hash
+				return bindingJudgement{why: why, hash: hash}
 			}
 		}
 		if judged {
-			return "", "", ""
+			return bindingJudgement{}
 		}
 	}
-	pieces := slices.Concat(built.pieces, w.c.code.builtJoins(built.in, built.text))
 	for _, name := range binding.named() {
 		pattern := regexp.MustCompile(sqltext.TablePattern(name))
 		if slices.ContainsFunc(pieces, pattern.MatchString) {
-			return unread + ", built from pieces that name " + name + " in texts Postgres's parser does not read", "", ""
+			return bindingJudgement{writes: unread + ", built from pieces that name " + name + " in texts Postgres's parser does not read"}
 		}
 	}
 	if unlisted := binding.unlisted(w.unprovenPieces(pieces)); len(unlisted) > 0 {
-		return "", unread + ", built from pieces that call " + strings.Join(unlisted, ", ") + ", which is neither a built-in the census lists as reading only nor a " +
-			"function of the migrations Census.ControllerBinding.Cleared names", built.hash
+		return bindingJudgement{why: unread + ", built from pieces that call " + strings.Join(unlisted, ", ") + ", which is neither a built-in the census lists as " +
+			"reading only nor a function of the migrations Census.ControllerBinding.Cleared names", hash: hash}
 	}
-	return "", "", ""
+	return bindingJudgement{}
 }
 
 func (binding ControllerBinding) named() []string {
@@ -670,15 +735,25 @@ func (r *run) bindingMembers(writers map[*node][]string) map[*node]*node {
 	return reaches
 }
 
-func (r *run) bindingValues(writers map[*node][]string) []finding {
-	if len(writers) == 0 {
+func (r *run) bindingValues(writers map[*node][]string, orphans map[*node]bool) []finding {
+	if len(writers) == 0 && len(orphans) == 0 {
 		return nil
 	}
 	members := r.bindingMembers(writers)
+	for n := range orphans {
+		if _, held := members[n]; !held {
+			members[n] = n
+		}
+	}
 	var faults []finding
 	fault := func(n *node, at place, how string) {
 		writes := "reaches " + members[n].function() + ", which writes " + controllerTable
-		if members[n] == n {
+		switch {
+		case members[n] == n && writers[n] == nil:
+			faults = append(faults, r.bindingFault(n, at, n.name+" sends a statement that is its parameter, which no call the census reads supplies, and "+how+
+				", where the census cannot read the statement a call through it hands it: call it by name"))
+			return
+		case members[n] == n:
 			writes = "writes " + controllerTable
 		}
 		faults = append(faults, r.bindingFault(n, at, n.name+" "+writes+", and "+how+", where the census cannot hold every call through it to a route the "+
