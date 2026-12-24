@@ -1,13 +1,6 @@
-// The one place a plugin here reaches Oh My Pi's `SessionHistoryNotLoadedError`: the fence a
-// session read from its newest compaction on puts on every read that needs older entries. A
-// reducer that can throw it takes `historyFence` as an argument, so its own module imports no host
-// module and its tests run without one. The host package stays external to each plugin's bundle,
-// and the class is read through the namespace, since a build before session reducers has none and
-// a named import of a missing export would fail the whole extension's load.
 import * as host from "@oh-my-pi/pi-coding-agent";
 import type { HistoryFence, SessionContext } from "./pi-types";
 
-/** The host's class of the fence, or undefined on a build before session reducers. */
 function fenceClass(): (new (operation: string, pastBound?: boolean) => Error) | undefined {
   const fence: typeof host.SessionHistoryNotLoadedError | undefined =
     host.SessionHistoryNotLoadedError;
@@ -43,7 +36,6 @@ export type HistoryManager = Pick<
   "isHistoryLoaded" | "loadHistory"
 >;
 
-/** Whether `error` is a fence this manager can lift by loading the session's older entries. */
 function liftable(manager: HistoryManager, error: unknown): boolean {
   return (
     isHistoryNotLoaded(error) &&

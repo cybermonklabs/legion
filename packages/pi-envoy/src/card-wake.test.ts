@@ -264,9 +264,6 @@ describe("a card the host folds into the context with no turn", () => {
     expect(host.sent).toEqual([]);
   });
 
-  // A session resumed from its newest compaction answers a read that needs its older entries only
-  // once they are loaded. The load lets the host move on, so the check acts on nothing it read
-  // before: it arms a check that reads everything again.
   test("wakes once, from a check after the load, for a card a partial session's read waited on", async () => {
     const host = cardWakeHarness({ partial: true });
     host.run();

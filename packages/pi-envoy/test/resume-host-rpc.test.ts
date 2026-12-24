@@ -15,7 +15,6 @@ test("RPC consumers receive split and adjacent frames in order and reject an uns
   const root = directories("frames");
   const binary = path.join(root, "rpc-peer");
   const text = "split-雪-".repeat(65_536);
-  // This peer exercises the transport only. Compiled-host proofs still run the supplied host.
   await writeFile(
     binary,
     `#!${process.execPath}

@@ -49,14 +49,10 @@ const CLI_ENTRY = path.resolve(import.meta.dir, "../../envoy-client/bin/dispatch
 const ENVOY_ENTRY = path.resolve(import.meta.dir, "../extensions/envoy.ts");
 const LEGION_ENTRY = path.resolve(import.meta.dir, "../../pi-legion/extensions/legion.ts");
 const CODEC = StringCodec();
-// The frozen prefix gate POSTs only to a loopback HTTP endpoint it names by host
-// (`127.0.0.1`, `localhost` or `[::1]`, `holdPrefix` in test/session/resume-host-trace.ts), so the
-// gate cannot sit on the stand-in's random 127/8 address and listens on this one alone.
 const GATE_HOST = "127.0.0.1";
 export const GATE_PATH = "/proof/hold-history";
 
-// Keep complete words and full rendered answer messages. This is deliberately not a short
-// stand-in for the former fixture's 2,000-character answer or 3,000-character ask.
+/** Keep complete words and full rendered answer messages. */
 export const ANSWER_WORDS = [
   "Keep the release on the tested revision. The session that resumes must recover the same current role, the same command receipts and the same answers that a complete transcript supplies. A transport acknowledgement is not an authorization to execute a command, and a newer record from an abandoned branch must not replace the role of the active branch.",
   "For the storage check, use only the disposable database made for this run. Read a transcript through the storage that owns it rather than through the filesystem. Keep the session header, the original request anchors and the exact words of every answer. Report the actual bytes returned by the backend, including the encoded reducer states and the entry identifier set.",
@@ -126,8 +122,6 @@ export async function jsonLinesFrom<T>(file: string, offset: number, end?: numbe
   if (!endsWhole(text)) throw new Error(`unfinished observation line in ${file}`);
   return writtenLines(text, "gone").map((line) => JSON.parse(line));
 }
-/** How many complete lines `file` holds now, read only past the bytes counted before: a cell's
- * host trace grows to many megabytes, and every stand-in answer stamps its position with this. */
 function lineCounter(file: string): () => number {
   let counted = 0;
   let lines = 0;
@@ -150,7 +144,6 @@ function lineCounter(file: string): () => number {
           if (count === 0) throw new Error(`${file} ended before its observed byte size`);
           received += count;
         }
-        // Only whole lines count: a line still being appended is the next one's position.
         const last = chunk.lastIndexOf(10);
         for (let at = chunk.indexOf(10); at !== -1 && at <= last; at = chunk.indexOf(10, at + 1))
           lines++;
@@ -247,15 +240,12 @@ export function customMessage(frame: object, customType: string): object | undef
     : undefined;
 }
 
-/** The host reports failed extension callbacks as frames instead of rejecting the RPC command.
- * A real plugin or observer failure cannot count as a successful partial startup. */
 function assertFixtureQuiet(proof: Pick<Proof, "frames" | "observer">) {
   const errors = proof.frames.filter(
     (frame) => "type" in frame && frame.type === "extension_error"
   );
   expect(errors, "an actual plugin or fixture callback failed inside the host").toEqual([]);
 }
-/** Run a fixture command and wait for its handler, not only its routing (`Rpc.prompt`). */
 async function fixtureCommand(
   proof: Pick<Proof, "frames" | "observer">,
   rpc: Rpc,
@@ -325,7 +315,6 @@ export interface RpcV2Transport {
   readonly chunked: WeakMap<object, ChunkedFrame>;
   readonly evidence: RpcV2Evidence;
 }
-/** The host's own limits (`rpc-frame.ts`): a decoder module that raised either is not its own. */
 const MAX_RPC_FRAME_BYTES = 1024 * 1024;
 const MAX_RPC_REASSEMBLED_BYTES = 64 * 1024 * 1024;
 let rpcV2: Promise<RpcV2Transport> | undefined;
@@ -359,7 +348,6 @@ async function loadRpcV2Transport(): Promise<RpcV2Transport> {
     decoderSourceSha256,
     "the decoder module must be built from the integrated host's own rpc-frame.ts"
   ).toBe(required("LEGION_TEST_OMP_RPC_DECODER_SOURCE_SHA256"));
-  // The packet names the module at run time; the plugin workspace installs no host SDK to import.
   const loaded: unknown = await import(decoderModule);
   if (typeof loaded !== "object" || loaded === null) {
     throw new Error("the RPC v2 decoder module exports nothing");
@@ -377,7 +365,6 @@ async function loadRpcV2Transport(): Promise<RpcV2Transport> {
       let chunks = 0;
       return {
         push(value) {
-          // The host's decoder checks every chunk; this only notes the ones it took.
           const frame = decoder.push(value);
           if (typeof value !== "object" || value === null) return frame;
           if (Reflect.get(value, "type") !== "rpc_chunk") return frame;
@@ -401,24 +388,16 @@ async function loadRpcV2Transport(): Promise<RpcV2Transport> {
   };
 }
 
-/** What every context-equivalence arm records of the `get_messages` it asked for on protocol v2. */
 interface RpcContextRead extends RpcV2Evidence {
-  /** The version the host answered this life's `negotiate_protocol` with. */
   readonly protocolVersion: number;
 }
-/** A `get_messages` reply the host sent whole. */
 interface RpcContextAnswer extends RpcContextRead {
-  /** The digest of the reply's message array. */
   readonly digest: ContextDigest;
-  /** The chunks that carried a reply larger than one physical frame. */
   readonly chunked?: ChunkedFrame;
-  /** The reply's UTF-8 byte size: its chunks' declared length, or that of the one frame it was. */
   readonly replyBytes: number;
   readonly refusal?: undefined;
 }
-/** A `get_messages` reply the host refused past its reassembly limit. */
 interface RpcContextRefusal extends RpcContextRead {
-  /** The host's refusal, with the id of the command it refused. */
   readonly refusal: { readonly id: string; readonly error: string };
   readonly digest?: undefined;
   readonly chunked?: undefined;
@@ -434,7 +413,6 @@ const RpcResponseSchema = z.object({
   error: z.string().optional(),
   data: z.unknown(),
 });
-/** This life's first RPC response to `command`, among its frames from `from` on. */
 function responseTo(proof: Proof, command: string, from = 0) {
   for (const frame of proof.frames.slice(from)) {
     const response = RpcResponseSchema.safeParse(frame);
@@ -481,7 +459,6 @@ export async function rpcContextDigest(
     ...read,
     digest: contextDigest(messages),
     ...(chunked === undefined ? {} : { chunked }),
-    // A reply that came unchunked fit one 1 MiB physical frame, so writing it again is small.
     replyBytes: chunked?.byteLength ?? Buffer.byteLength(JSON.stringify(reply)),
   };
 }
@@ -552,8 +529,6 @@ export async function relay(proof: Proof, envelope: string, gap = false) {
   const sid = sessionId(proof);
   const frameHeaders = headers();
   if (gap) frameHeaders.set(RelayHeader.gap, "true");
-  // The shared sender supplies the protocol headers. This NATS request waits past
-  // received/progress for the consumer's durable done, instead of mistaking admission for write.
   await sendRelayFrame({
     connection: {
       async request(subject, payload) {
@@ -565,8 +540,6 @@ export async function relay(proof: Proof, envelope: string, gap = false) {
         try {
           for await (const reply of replies) {
             const word = CODEC.decode(reply.data);
-            // The server's empty no-responders status, before the session subscribed its deliver
-            // subject: no answer at all, so the shared sender sends the frame again.
             if (word === "" && first === undefined)
               throw new Error("the session's deliver subject has no responder yet");
             if (word === "received") {
@@ -575,9 +548,6 @@ export async function relay(proof: Proof, envelope: string, gap = false) {
               continue;
             }
             if (word === "progress" && first !== undefined) continue;
-            // The session's own first word is the frame's answer (`relayFirstAnswers`): a frame it
-            // took answers `received` and is returned once its durable `done` came; a first word
-            // that took no frame is returned as it is, so the shared sender names what it means.
             if (first === undefined) return reply;
             if (word === "done") return first;
             if (word === "nak")
@@ -614,7 +584,6 @@ export async function send(proof: Proof, rpc: Rpc, label: string, body: string) 
 }
 export async function card(proof: Proof, rpc: Rpc, label: string) {
   const from = proof.pane.requests.length;
-  // Use the actual listener's role-envelope helper; only its event time is the fixture clock.
   const raw = JSON.parse(
     roleLaneEnvelope(
       roleTopic("legion-resume-proof-2-implementer"),
@@ -731,8 +700,6 @@ export async function startProof(options: {
     gate: Promise.withResolvers<void>(),
     held: Promise.withResolvers<void>(),
   };
-  // The host's real prefix gate: one POST per held load, answered only once the test has seen
-  // every external effect while the load was held and releases `services.gate`.
   const gateServer = Bun.serve({
     hostname: GATE_HOST,
     port: 0,
@@ -784,9 +751,6 @@ export async function startProof(options: {
       case "ask-subscribe":
         return [
           call("bash", {
-            // A quoted here-document in a double-quoted substitution: bash expands nothing in its
-            // body and strips the newline before the delimiter, so the CLI gets ASK_QUESTION's
-            // exact bytes, where `--question-file -` would post the body's final newline.
             command: `${dispatch} ask --issue PROOF-2 --question "$(cat <<'EOF'\n${ASK_QUESTION}\nEOF\n)"`,
           }),
           ...(mode === "ask-subscribe"
@@ -801,7 +765,6 @@ export async function startProof(options: {
         return [
           {
             type: "text",
-            // Repeated filler trips the host's loop guard and skips normal stop-time producers.
             text: services.askWaiting
               ? "I am waiting on a person to decide."
               : `${mode === "active" ? "The phase still needs work." : "WAITING: verification has been recorded."} The requested words remain intact.`,
@@ -1012,7 +975,6 @@ export async function startProof(options: {
   );
   assertFixtureQuiet(initialObservation);
   if (options.legion !== false) {
-    // The pane is a Legion role only once the daemon took its claim: registered, then ready.
     expect(
       pane.requests.some((request) => request.path === "/legion/v1/claims/register"),
       "the actual Legion claim must register"
@@ -1124,7 +1086,6 @@ export async function life(
   const observations: ObserverRow[] = [];
   const observe = async () => {
     const end = (await stat(proof.observations)).size;
-    // Every captured row keeps the host's exact counters: a missing recovery count fails here.
     const rows = await jsonLinesFrom<ObserverRow>(proof.observations, observationBytes, end);
     for (const row of rows) {
       observations.push(withHostHistoryCounts(row, `the observer's ${row.phase} row`));
@@ -1218,8 +1179,6 @@ export function assertPartial(
   expect(
     measured.filter((event) => event.event === "read.begin" && event.operation === "prefix")
   ).toEqual([]);
-  // Each actual entry by the path the host resolved it under: the driver and the observer are
-  // other modules, so a match on a package name alone would not show the plugin ran.
   const modules = proof.activeLegion
     ? [proof.entries.envoy, proof.entries.legion]
     : [proof.entries.envoy];
@@ -1306,7 +1265,6 @@ export async function privateSnapshot(proof: Proof, name: string) {
   };
 }
 export async function seedBytes(proof: Proof, bytes: number) {
-  // Measure display text, not backend stored bytes: SQL can project a title slot of a different size.
   let size = Buffer.byteLength(await textOf(proof));
   while (size < bytes) {
     await life(proof, async (rpc) => {
@@ -1392,8 +1350,10 @@ export function compactionRow(
     witnesses,
   };
 }
-// This inventory comes from the actual writer paths in envoy.ts/legion.ts, not their declaration
-// arrays. Each scenario separately requires its transport/model effect before collecting ids.
+/**
+ * This inventory comes from the actual writer paths in envoy.ts/legion.ts, not their declaration
+ * arrays. Each scenario separately requires its transport/model effect before collecting ids.
+ */
 export const PRODUCERS = {
   managed: ["legion-managed-session"],
   role: ["envoy-role-claim"],
@@ -1451,20 +1411,14 @@ export async function compare(
       "an independent record-build comparison needs the actual compaction's kept entry id"
     );
   }
-  // An empty keep id ended the original prefix at this compaction. Use its concrete boundary
-  // for the new builds so neither folds its comparison life's replies or timing state.
   const keep =
     previousCompaction.firstKeptEntryId === ""
       ? String(previousCompaction.id)
       : previousCompaction.firstKeptEntryId;
   const runAndBuild = async (rpc: Rpc) => {
     await run(rpc);
-    // The partial arm composes the actual previous record; the no-record full arm has to fold
-    // the original prefix from init. Both builds use the real appendCompaction path once.
     await cut(proof, rpc, keep);
   };
-  // Owned generated input, not a live session: retain the exact prefix witnesses and record so
-  // the measured partial manager never has to be opened again to inspect their raw bodies.
   const inputFile = path.join(proof.output, `${label}-input.jsonl`);
   await writeFile(inputFile, fixture);
   const resetPrivate = await privateSnapshot(proof, `${label}-private`);
@@ -1539,8 +1493,6 @@ export async function compare(
   ).toBeDefined();
   const composedRecord = JSON.stringify(partialBuiltRecord);
   const fullRecord = JSON.stringify(fullBuiltRecord);
-  // A failed equality's message cuts long strings, the encoded reducer states among them, so
-  // both complete records are kept, as written, before the assertion fails.
   if (composedRecord !== fullRecord) {
     await writeFile(path.join(proof.output, `${label}-composed-record.json`), composedRecord);
     await writeFile(path.join(proof.output, `${label}-full-record.json`), fullRecord);
@@ -1625,7 +1577,6 @@ export async function sourceManifest(root: string) {
       )
     )
   ).flat();
-  // Keep traversal/key order and at most four streaming hashes in flight.
   for (let at = 0; at < paths.length; at += 4) {
     const batch = paths.slice(at, at + 4);
     const hashes = await Promise.all(batch.map(fileDigest));

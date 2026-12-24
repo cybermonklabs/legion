@@ -1,5 +1,3 @@
-// External-only control of the genuine undeclared-reader pre-hook guard. Strict bad-state SDK
-// admission is tested separately and is not delayed: no state, I/O result or hook is invented.
 import { afterEach, expect, test } from "bun:test";
 import { writeFile } from "node:fs/promises";
 import * as path from "node:path";
@@ -145,8 +143,6 @@ test.skipIf(!enabled)(
         2
       )
     );
-    // The unchanged positive invariant MUST fail here on --late-admission: the scalar-only first
-    // real hook saw partial history. Subsequent reader answers/provider requests remain genuine.
     assertPrefixBeforeFirstHook(candidate.trace);
   },
   TWO_LIFE_GUARD_MS

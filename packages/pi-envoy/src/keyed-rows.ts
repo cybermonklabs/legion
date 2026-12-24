@@ -1,13 +1,3 @@
-/**
- * Keyed lookups into the rows a session reducer's state keeps in an array, which a fold over many
- * entries would otherwise search from the start for each one. The array stays the state, so JSON
- * keeps its order and every key as written, a prototype name or a numeric one included; each
- * index is a `Map` beside it, built from the array the first time a key function asks of it, and
- * kept in step by `pushRow`. An array a bound or a JSON round trip makes anew is indexed anew. A
- * row's key goes to its first place in the array, as a search from the start finds it. Rows are
- * added only through `pushRow` and replaced in place only by a row of the same keys.
- */
-
 type KeyOf<Row> = (row: Row) => string;
 
 const indexes = new WeakMap<readonly unknown[], Map<unknown, Map<string, number>>>();
@@ -30,7 +20,17 @@ function indexOf<Row>(rows: readonly Row[], keyOf: KeyOf<Row>): Map<string, numb
   return index;
 }
 
-/** The place in `rows` of the first row whose key (`keyOf`) is `key`, if any. */
+/**
+ * The place in `rows` of the first row whose key (`keyOf`) is `key`, if any.
+ *
+ * Keyed lookups into the rows a session reducer's state keeps in an array, which a fold over many
+ * entries would otherwise search from the start for each one. The array stays the state, so JSON
+ * keeps its order and every key as written, a prototype name or a numeric one included; each
+ * index is a `Map` beside it, built from the array the first time a key function asks of it, and
+ * kept in step by `pushRow`. An array a bound or a JSON round trip makes anew is indexed anew. A
+ * row's key goes to its first place in the array, as a search from the start finds it. Rows are
+ * added only through `pushRow` and replaced in place only by a row of the same keys.
+ */
 export function rowAt<Row>(
   rows: readonly Row[],
   keyOf: KeyOf<Row>,

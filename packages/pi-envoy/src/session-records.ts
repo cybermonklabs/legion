@@ -40,9 +40,6 @@ export function isRoleClaimEntry(entry: unknown): entry is RoleClaimEntry {
   if (!("data" in entry) || typeof entry.data !== "object" || entry.data === null) return false;
   if (!("role" in entry.data)) return false;
   if (!(entry.data.role === null || typeof entry.data.role === "string")) return false;
-  // Both are absent on a record written before they existed, and a record that carries either as
-  // something other than a string names neither session nor process: it records nothing this
-  // process can read, so it is no claim record at all.
   if ("session_id" in entry.data && typeof entry.data.session_id !== "string") return false;
   if ("client_instance_id" in entry.data && typeof entry.data.client_instance_id !== "string") {
     return false;
@@ -172,10 +169,8 @@ interface HandledState {
   dropped: string;
 }
 
-/** A handled state row's keys (`./keyed-rows`): its attempt, and the message it is of. */
 const attemptOf = (row: HandledState["attempts"][number]) => row[1];
 const messageOf = (row: HandledState["attempts"][number]) => row[0];
-/** The dropped-key filter's keys of an attempt and of a message. */
 const droppedAttempt = (key: string) => `attempt:${key}`;
 const droppedMessage = (id: string) => `message:${id}`;
 

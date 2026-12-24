@@ -1,22 +1,18 @@
-/** JSON-persisted reducer states and independent full folds for reader comparisons across cuts. */
 import { expect } from "bun:test";
 import type { HostEntry, SessionReducer } from "../src/pi-types";
 import { foldReducer } from "../src/session-reducers";
 
-/** The state a compaction's record stores for one reducer, and the entry its cut is at. */
 interface StoredState {
   readonly cut: string;
   readonly state: unknown;
 }
 
-/** The index in `entries` of the entry whose id is `id`; throws when there is none. */
 function indexOf(entries: readonly HostEntry[], id: string): number {
   const index = entries.findIndex((entry) => entry.id === id);
   if (index === -1) throw new Error(`no entry ${id}`);
   return index;
 }
 
-/** `state` through JSON, as the record stores it. */
 function throughJson(state: unknown): unknown {
   return JSON.parse(JSON.stringify(state)) as unknown;
 }
@@ -49,11 +45,6 @@ export function storedState<State>(
   return { cut, state: throughJson(bounded) };
 }
 
-/**
- * `reducer`'s answer for `query` at `now` as a session resumed from `stored` reads it: the stored
- * state, folded over the entries from its cut on, the branch's (`branch`, root first) for a `path`
- * reducer and every entry for a `file` one.
- */
 function resumedAnswer<State, Answer, Query>(
   reducer: SessionReducer<State, Answer, Query>,
   entries: readonly HostEntry[],

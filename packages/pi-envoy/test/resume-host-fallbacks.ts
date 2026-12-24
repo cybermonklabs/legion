@@ -94,8 +94,6 @@ export interface FullFallbackOptions {
   readonly rpc?: "equal" | "measure";
 }
 
-/** What a context-only arm read: its live context, the `get_messages` reply beside it when asked
- *  for, that reply's UTF-8 size, sent or refused, and the stored bytes its open covered. */
 interface ContextArm {
   live: ContextDigest;
   rpc?: RpcContextReply;
@@ -131,8 +129,6 @@ export async function compareFullFallback(
     const transport = options.rpc === undefined ? undefined : await rpcV2Transport();
     const contexts: ContextArm[] = [];
     const full = options.full ?? withoutResume(candidate);
-    // A failed equality's message cuts its values short, so the digests read so far are kept, as
-    // read, before a digest assertion below fails (`compare` keeps both records the same way).
     const keepContexts = () =>
       writeFile(
         path.join(proof.output, `${name}-contexts.json`),
@@ -149,9 +145,6 @@ export async function compareFullFallback(
         proof,
         async (rpc) => {
           if (contextOnly) {
-            // A complete 50 MiB uncompacted conversation need not fit the provider's context
-            // window, nor one v1 RPC frame. c-resume-reads requires the same open, not an
-            // over-budget provider call or reply: the driver digests the live array inside the host.
             const reply =
               transport === undefined
                 ? undefined
@@ -201,8 +194,6 @@ export async function compareFullFallback(
         read.coveredBytes = coverage.coveredBeforeAdmission;
         const reply = read.rpc;
         if (reply?.refusal !== undefined) {
-          // The host refuses a reply past its reassembly limit without naming its size: the reply
-          // it would have written is the live array inside `get_messages`' own envelope.
           const envelope = JSON.stringify({
             id: reply.refusal.id,
             type: "response",

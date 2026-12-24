@@ -84,8 +84,6 @@ describe.skipIf(!enabled || (process.env.LEGION_RESUME_BACKEND ?? "file") !== "f
                   .some((effect) => effect.path === "/anthropic/v1/messages")
               )
             );
-            // The actual consumer sees a retention gap and then a changed stream. Its duplicate ledger
-            // suppresses the already-delivered card, but both real gap producers run while the host is busy.
             proof.services.stream = "notice-recreated-stream";
             await relay(proof, delivered!, true);
             await flush(proof, rpc);
@@ -101,8 +99,6 @@ describe.skipIf(!enabled || (process.env.LEGION_RESUME_BACKEND ?? "file") !== "f
                   !Reflect.has(entry.data, "handed")
               )
             ).toBe(true);
-            // A real empty-kept compaction persists the interrupted turn and these held producer records.
-            // No hook or action is replayed; this same child is then killed before shutdown or a settled heartbeat.
             await cut(proof, rpc, "");
           },
           { crash: true, partial: true }
@@ -305,9 +301,6 @@ describe.skipIf(!enabled || (process.env.LEGION_RESUME_BACKEND ?? "file") !== "f
             rpc,
             "A person must decide the release question before work continues."
           );
-          // The prompt settles before the stop-time self-check runs (`checkAtSettle`, on the host's
-          // timer after the run ends), so the person's decision stays pending until the reminder
-          // its WAITING verdict steers is written and the turn that reminder starts has settled.
           await settled(
             "the actual stop-time self-check to deliver its ask reminder",
             until("a real ask reminder message", async () =>
@@ -357,9 +350,6 @@ describe.skipIf(!enabled || (process.env.LEGION_RESUME_BACKEND ?? "file") !== "f
               );
             })
           );
-          // The architect is told only once `architectAfter` (2 here) delivered reminders in a row
-          // changed nothing (`architectDue`, pi-shared's phase-reminder.ts), after the first
-          // reminder: the phase stays owed until that publication.
           await settled(
             "the actual phase stall to tell the architect",
             until("the real architect publication", () =>
@@ -414,8 +404,6 @@ describe.skipIf(!enabled || (process.env.LEGION_RESUME_BACKEND ?? "file") !== "f
             .filter((entry) => entry.customType === "legion-stall-watch")
             .map((entry) => entry.data as StallWatchRecord);
         await life(proof, async (rpc) => {
-          // Use the process tree's real wall clock while the actual watchdog judges real children.
-          // The completed fixture is frozen again for comparison; this user action is never replayed.
           await clock(proof, rpc, Date.now());
           proof.services.replies.push([WARM_CELL]);
           await prompt(proof, rpc, "Warm the real Python kernel before wedging another call.");
@@ -443,9 +431,7 @@ describe.skipIf(!enabled || (process.env.LEGION_RESUME_BACKEND ?? "file") !== "f
           cleanup.push(async () => {
             try {
               process.kill(childPid, "SIGKILL");
-            } catch {
-              // The first watchdog step ended it.
-            }
+            } catch {}
           });
           const firstStep = await settled(
             "the watchdog's first step to record evidence and end the child",

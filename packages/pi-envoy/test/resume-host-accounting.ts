@@ -1,5 +1,3 @@
-// External-only artifact check, after all six cells. Reads actual per-compaction evidence;
-// it does not open a manager, manufacture a missing row or replace a runtime observation.
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
@@ -15,7 +13,6 @@ if (!output || !path.resolve(output).startsWith(`${RESUME_PROOF_ROOT}/`)) {
 }
 const Count = z.number().int().nonnegative();
 const Digest = z.string().regex(/^[a-f0-9]{64}$/);
-// The host's exact counters: a missing recovery count, or one this schema does not name, fails.
 const Loads: z.ZodType<HostHistoryCounts> = z.strictObject({
   partial: Count,
   full: Count,
@@ -112,7 +109,6 @@ for (const cell of checks.recordAccounting.cells) {
       (sum, state) => sum + Buffer.from(state, "base64").byteLength,
       0
     );
-    // Validate first, but hash the original JSON member order, not the schema's projected object.
     const carriedDigest = createHash("sha256").update(JSON.stringify(stored.carried)).digest("hex");
     if (
       encodedBytes !== row.bytes ||

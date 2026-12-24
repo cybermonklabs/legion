@@ -1,24 +1,6 @@
 import { createHash } from "node:crypto";
 
-// The keys a session reducer's `bound` dropped, as a fixed-size Bloom filter in base64 text a
-// reducer state can hold through JSON. It answers "may have been dropped" for every key it holds
-// and for a few others, so a reducer that meets a key there cannot tell an older entry of that key
-// from none, and its `read` throws the fence (`HistoryFence`) for any answer that depends on it: a
-// false positive costs a full read of the session, never a wrong answer. It never grows. A reducer
-// asks it only for a key its own state does not hold, so a key it keeps costs nothing.
-//
-// A filter of `bits` bits (64 Ki unless a reducer sizes it) has each key set 7 of them: the first
-// seven big-endian 32-bit words of the SHA-256 of the key's UTF-8 bytes, each modulo `bits`. Each
-// position takes its own part of the digest, so a key's seven positions match another key's only
-// by chance in each; positions derived from fewer bits, as two words combined modulo a power of
-// two are, let two keys share all seven far more often. A standard digest makes a filter a record
-// stores read the same in every runtime and build. A filter's size is its byte length, so a read
-// needs no size.
-// At 64 Ki bits and 2,000 keys a key it never held reads as held about once in 100,000 asks.
-
-/** Bits of a filter no reducer sizes: 64 Ki, 8 KiB. */
 const DEFAULT_BITS = 1 << 16;
-/** Bits each key sets. */
 const HASHES = 7;
 
 /** The shape of a filter of `bits` bits. Each reducer that stores a filter puts it in its
@@ -31,17 +13,9 @@ export function droppedKeysFormat(bits: number = DEFAULT_BITS): string {
 /** `droppedKeysFormat` of a filter no reducer sizes. */
 export const DROPPED_KEYS_FORMAT = droppedKeysFormat();
 
-/**
- * The bytes of the filters decoded last, by their text, least recently asked first. A key is
- * checked against several filters in turn: the three reducers that keep time slices
- * (`pi-envoy/src/dropped-slices.ts`) each hold at most ten live filters, nine slices younger than
- * 72 hours and the slice of no time, and a host steps them entry by entry. Thirty-two filters keep
- * all of those decoded while a fold asks of them, at most 256 KiB of bytes for the largest filters.
- */
 const decoded = new Map<string, Uint8Array>();
 const DECODED_FILTERS = 32;
 
-/** The bytes of `filter`, a non-empty filter; the caller writes none of them. */
 function bytesOf(filter: string): Uint8Array {
   const held = decoded.get(filter);
   if (held !== undefined) {
@@ -58,10 +32,8 @@ function bytesOf(filter: string): Uint8Array {
   return bytes;
 }
 
-/** The digest of the key asked last: a check of one key asks each of several filters in turn. */
 let digested: { readonly key: string; readonly digest: Buffer } | undefined;
 
-/** The bits `key` sets in a filter of `bits` bits. */
 function positions(key: string, bits: number): number[] {
   if (digested?.key !== key) {
     digested = { key, digest: createHash("sha256").update(key, "utf8").digest() };
@@ -70,7 +42,26 @@ function positions(key: string, bits: number): number[] {
   return Array.from({ length: HASHES }, (_, word) => digest.readUInt32BE(word * 4) % bits);
 }
 
-/** Whether `filter` may hold `key`. */
+/**
+ * Whether `filter` may hold `key`.
+ *
+ * A filter holds the keys a session reducer's `bound` dropped, as a fixed-size Bloom filter in
+ * base64 text a reducer state can hold through JSON. It answers "may have been dropped" for every
+ * key it holds and for a few others, so a reducer that meets a key there cannot tell an older
+ * entry of that key from none, and its `read` throws the fence (`HistoryFence`) for any answer
+ * that depends on it: a false positive costs a full read of the session, never a wrong answer. It
+ * never grows. A reducer asks it only for a key its own state does not hold, so a key it keeps
+ * costs nothing.
+ *
+ * A filter of `bits` bits (64 Ki unless a reducer sizes it) has each key set 7 of them: the first
+ * seven big-endian 32-bit words of the SHA-256 of the key's UTF-8 bytes, each modulo `bits`. Each
+ * position takes its own part of the digest, so a key's seven positions match another key's only
+ * by chance in each; positions derived from fewer bits, as two words combined modulo a power of
+ * two are, let two keys share all seven far more often. A standard digest makes a filter a record
+ * stores read the same in every runtime and build. A filter's size is its byte length, so a read
+ * needs no size. At 64 Ki bits and 2,000 keys a key it never held reads as held about once in
+ * 100,000 asks.
+ */
 export function mayHaveDropped(filter: string, key: string): boolean {
   if (filter === "") return false;
   const bytes = bytesOf(filter);
@@ -249,8 +240,6 @@ export const NO_DROPPED_MESSAGE_KEYS: DroppedMessageKeys = {
 /** What a state that keeps `DroppedMessageKeys` puts in its `retains`. */
 export const DROPPED_MESSAGE_KEYS_FORMAT = `the least and greatest time the dropped message keys name, whether one named none, and ${DROPPED_KEYS_FORMAT} of them`;
 
-/** The time `key` names: the finite number whose text stands between its first `@` and the
- *  next `#`, as `String` writes it; undefined for any other key. Equal keys name the same time. */
 function keyTime(key: string): number | undefined {
   const at = key.indexOf("@");
   if (at === -1) return undefined;

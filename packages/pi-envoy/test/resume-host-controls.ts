@@ -1,5 +1,3 @@
-// External-only driver. Each child deliberately fails a semantic assertion; this driver succeeds
-// only when all five fail for their specified reason, not during import, setup or compilation.
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { writtenLines } from "@legion/test-fixtures/transcript-lines";
@@ -19,7 +17,6 @@ if (!output || !path.resolve(output).startsWith(`${RESUME_PROOF_ROOT}/`)) {
 }
 await mkdir(output, { recursive: true });
 const packageRoot = path.resolve(import.meta.dir, "..");
-/** The host's trace events in `file`, each with its exact history counters. */
 async function hostTrace(file: string): Promise<ResumeHostEvent[]> {
   return writtenLines(await readFile(file, "utf8"), "gone").map((line) => {
     const event: ResumeHostEvent = JSON.parse(line);
@@ -66,7 +63,6 @@ for (const control of controls) {
     LEGION_RESUME_BACKEND: "file",
     LEGION_RESUME_NEGATIVE_CONTROL: control.name,
   };
-  // Clear inherited store selectors by name; never open or copy the live store they may name.
   for (const name of Object.keys(env)) {
     if (name.startsWith("OMP_SESSION_") || name === "PI_CODING_AGENT_SESSION_DIR") delete env[name];
   }
@@ -104,8 +100,6 @@ for (const control of controls) {
   if (control.name === "omission" && semanticFailure) {
     const trace = await hostTrace(path.join(output, "omission-control/host.jsonl"));
     const lastAdmission = trace.findLastIndex((event) => event.event === "admission");
-    // A changed module digest that simply invalidated the record is not this control. Its record
-    // must first be admitted under the same omitted declarations, then the actual reader fences.
     semanticFailure =
       lastAdmission >= 0 &&
       trace[lastAdmission]!.loaded === false &&

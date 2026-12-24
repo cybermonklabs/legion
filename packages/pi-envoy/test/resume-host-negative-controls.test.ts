@@ -1,5 +1,3 @@
-// Each opt-in row deliberately retains the positive semantic answer and must exit 1. Run each
-// in its own process; a setup/import failure does not satisfy the mutation-control command.
 import { expect, test } from "bun:test";
 import { HANDLED_ATTEMPT_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
 import { fullAnswer, resumedAcross } from "@legion/pi-shared/test/session-reducers";

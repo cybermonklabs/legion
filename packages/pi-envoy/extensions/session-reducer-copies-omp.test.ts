@@ -11,9 +11,6 @@ import {
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
 
-// These cases give each copy its own bundled pi-shared and reducer objects. The wrappers call the actual plugin
-// factories and forward every registration/read to the actual host; none is a mock registry or
-// fold. The later copy must hand the host the first copy's object, not its local lookalike.
 const omp = process.env.LEGION_TEST_OMP;
 const onActions = process.env.GITHUB_ACTIONS === "true";
 const cleanup: Cleanup = [];
@@ -56,7 +53,6 @@ interface Registration {
   readonly id: string;
 }
 interface Attempt extends Registration {
-  /** Whether the copy handed the object the shared interface already held under the id. */
   readonly shared: boolean;
 }
 interface Refusal extends Registration {
@@ -83,23 +79,12 @@ interface Report extends RegistrationAudit {
 
 const envoyReducerIds = reducerIds.filter((id) => id.startsWith("pi-envoy."));
 
-/** How the host answers a copy's handoff of an object another owner registered. */
 type OtherOwner = "registered" | "refused";
 
-/**
- * A host with the join registers another owner's shared object for the copy that hands it; one
- * that predates the join refuses it, which the plugin catches. The pinned host decides which.
- */
 function otherOwnerOutcome(audit: RegistrationAudit): OtherOwner {
   return audit.refusals.length === 0 ? "registered" : "refused";
 }
 
-/**
- * One plugin copy's attempts in `audit` to register the reducers `ids` the shared interface
- * already held: it handed the host each held object, never its own lookalike. The host registers
- * them for the owner that registered them, and answers another owner as `otherOwner` says: a
- * refusal is the older host's uncoded ownership error for that id and nothing else.
- */
 function expectHandoff(
   audit: RegistrationAudit,
   copy: string,
@@ -128,7 +113,6 @@ function expectHandoff(
   ).toEqual(attempts.map(({ id }) => ({ id, code: null, owned: true })));
 }
 
-/** The first copy registered its own objects under every id, before the interface held any. */
 function expectFirstRegistrations(audit: RegistrationAudit): void {
   const own = audit.attempts.filter(({ copy }) => copy === "first");
   expect(own.map(({ id }) => id).sort()).toEqual(reducerIds);
@@ -138,16 +122,8 @@ function expectFirstRegistrations(audit: RegistrationAudit): void {
   );
 }
 
-/** At most this many host error records go into one failure, so a host that logs in a loop
- *  cannot flood the test log. */
 const HOST_ERRORS_SHOWN = 20;
 
-/**
- * The error records the child host logged under its own home (`<home>/.omp/logs`). When a probe
- * writes no report, they are the only trace of why it never ran, and the case's cleanup deletes
- * that home unless OMP_TEST_EVIDENCE_DIR keeps it (`ompRoot`), as CI does not. It never throws: a
- * log it cannot read is named as unavailable, so the case's own failure stays the one reported.
- */
 async function hostErrors(home: string): Promise<string> {
   const logs = path.join(home, ".omp", "logs");
   let files: string[];
@@ -196,7 +172,6 @@ async function hostErrors(home: string): Promise<string> {
   ].join("\n");
 }
 
-/** A probe's report file; a missing one fails with its own error and the host's records. */
 async function readProbeReport(file: string, home: string): Promise<string> {
   try {
     return await readFile(file, "utf8");
@@ -206,7 +181,6 @@ async function readProbeReport(file: string, home: string): Promise<string> {
   }
 }
 
-/** A probe compiled INTO each plugin copy, sharing that copy's real imports and read helper. */
 function copyEntry(): string {
   const source = (relative: string) => JSON.stringify(path.resolve(import.meta.dir, relative));
   return `
@@ -313,7 +287,6 @@ for (const copies of ["independent-bundles", "hard-linked-bundles"] as const) {
         "reducer-copies-omp-",
         cleanup
       );
-      // The bundle reads the actual checkout contract fixtures and shipped skills.
       await symlink(path.resolve(import.meta.dir, "../.."), path.join(root, "packages"), "dir");
       await symlink(
         path.resolve(import.meta.dir, "../../../skills"),
@@ -385,8 +358,6 @@ for (const copies of ["independent-bundles", "hard-linked-bundles"] as const) {
       if (first === undefined) {
         throw new Error(`The first plugin copy wrote no reducer report\n${await hostErrors(home)}`);
       }
-      // Checked BEFORE sending the later command: the double-registration control must fail on
-      // the host's duplicate-owner refusal, not on an unknown command or a missing later report.
       expect(first.loadErrors, "the actual host must load both plugin copies").toEqual([]);
       expect(first.factories).toEqual(["first", "later"]);
       expect(first.attempts).toHaveLength(2 * reducerIds.length);
@@ -410,7 +381,6 @@ for (const copies of ["independent-bundles", "hard-linked-bundles"] as const) {
         throw new Error(`The later plugin copy wrote no reducer report\n${await hostErrors(home)}`);
       }
       expect(later.copy).toBe("later");
-      // Distinct local objects prove that shared imports cannot make this equality pass.
       expect(later.localRoleIsCanonical).toBe(false);
       expect(later.localStallIsCanonical).toBe(false);
       expect(later.role).toEqual(role);
@@ -422,7 +392,6 @@ for (const copies of ["independent-bundles", "hard-linked-bundles"] as const) {
           { id: "pi-envoy.role-record", canonical: true },
           { id: "pi-legion.phase-stall", canonical: true },
         ]);
-        // A read registers nothing.
         expect(report.registrations).toEqual(first.registrations);
         expect(report.refusals).toEqual(first.refusals);
       }

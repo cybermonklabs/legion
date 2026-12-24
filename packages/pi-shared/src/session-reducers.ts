@@ -55,14 +55,8 @@ export function declareSessionReducers(
   }
 }
 
-/** The `code` of Oh My Pi's refusal of a reducer id another extension owns. */
 const SESSION_REDUCER_OWNED = "SESSION_REDUCER_OWNED";
 
-/**
- * Whether `error` is the host's refusal to register reducer `id` for this copy because another
- * extension owns it: by its `code` where the host gives the error one, else by the text a host
- * that predates the code throws for exactly that refusal.
- */
 function isOwnershipRefusal(error: unknown, id: string): boolean {
   if (!(error instanceof Error)) return false;
   if ("code" in error) return error.code === SESSION_REDUCER_OWNED;
@@ -76,7 +70,6 @@ export type ReducerManager = Pick<
   "readReducer" | "getBranch" | "getEntries"
 >;
 
-/** `entry`'s id, as the branch's ids are matched. */
 function entryId(entry: unknown): unknown {
   return typeof entry === "object" && entry !== null && "id" in entry ? entry.id : undefined;
 }

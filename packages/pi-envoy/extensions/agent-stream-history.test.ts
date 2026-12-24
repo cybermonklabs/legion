@@ -497,28 +497,17 @@ describe("envoy OMP extension", () => {
     }
   });
 
-  // A session Oh My Pi resumed from its newest compaction holds only the entries from that
-  // compaction's cut on: a raw walk of its branch throws the host's fence until the older entries
-  // load. Its start fills and names the stream from the reducers alone, and the older entries
-  // load once, for the arm a viewer's watch makes, before any raw read; a page, `/clear` and
-  // navigation then answer as on a host that holds every entry, and a restart keeps the
-  // conversation a navigation named.
   test("a partial OMP resume starts the stream from its reducers and loads older entries only for a viewer's arm", async () => {
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
-    // A fresh module reads this test's NATS fixture rather than a prior test's cached module.
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?agent-stream-partial-history"
     );
     const session = "ses_partial_history";
     const base = sessionContext(session);
-    // One origin for every transcript this test builds: the stream reads an entry's own stamp for
-    // a row such as the compaction's, so the whole and the resumed host must hold the same stamps.
     const origin = Date.now() - 60_000;
     const stamp = (at: number) => new Date(origin + at).toISOString();
     const preCut = (bodies: readonly string[]) =>
       bodies.filter((id) => id === "pre-reset" || id === "earlier");
-    // The record's cut is at `kept`: a `/clear`, a turn after it and a navigation marker lie
-    // before the cut; each body read is noted by its entry's id.
     const transcript = () => {
       const bodies: string[] = [];
       const turn = (id: string, parentId: string | null, at: number): HostEntry => ({
@@ -578,7 +567,6 @@ describe("envoy OMP extension", () => {
         counts.fenced += 1;
         throw new TestSessionHistoryNotLoadedError("read the entries before the cut");
       };
-      // A reducer host resumed from that cut: its reads fold the record's states and the tail.
       const fromCut = {
         isHistoryLoaded: () => loaded,
         loadHistory: async () => {
@@ -659,7 +647,6 @@ describe("envoy OMP extension", () => {
         .map(({ data }) => JSON.parse(decoder.decode(data)))
         .filter(({ changed, kind }) => changed === true && kind === "conversation");
 
-    // What a host that holds every entry answers: the stream read over its raw branch.
     const whole = host(transcript(), false);
     let fixture = await start(whole);
     let current = whole;
@@ -691,8 +678,6 @@ describe("envoy OMP extension", () => {
       expect(resumed.counts).toEqual({ fenced: 0, loads: 1 });
       await fixture.handlers.get("session_shutdown")?.({}, resumed.context);
 
-      // After another restart, a quiet `/clear` and the turn after it rebuild the stream from the
-      // reducers alone: the conversation becomes the `/clear`'s, with nothing earlier to page.
       const cleared = host(transcript(), true);
       current = cleared;
       fixture = await start(cleared);
@@ -711,8 +696,6 @@ describe("envoy OMP extension", () => {
       expect(reset.earlier).toBeNull();
       expect(messagesOf(reset.frames)).toMatchObject([{ id: "a50" }]);
 
-      // A tree navigation back before the `/clear` writes one marker and names its conversation
-      // to the watching viewer, who waits for the older entries its arm orders the ring against.
       const announced = notices().length;
       cleared.navigate("tail");
       await fixture.handlers.get("session_tree")?.({ newLeafId: "tail" }, cleared.context);
@@ -727,7 +710,6 @@ describe("envoy OMP extension", () => {
       expect(markersOf(fixture)).toBe(1);
       await fixture.handlers.get("session_shutdown")?.({}, cleared.context);
 
-      // A restart from the same cut names the conversation that navigation's marker named.
       const continued = host({ bodies: [], entries: cleared.entries }, true);
       current = continued;
       fixture = await start(continued);
@@ -742,15 +724,8 @@ describe("envoy OMP extension", () => {
     }
   });
 
-  // Oh My Pi moves its one session manager to another session before it dispatches the event that
-  // names the move. A branch refresh queued behind another's wait for a partial session's older
-  // entries, and a viewer's answer that waits on such a refresh, act only while that session is
-  // still the one open. Once the host is on a second session, none of them reads the second for
-  // the first, writes a navigation marker into the second, refills the first's ring or answers.
-  // A Stop is answered while the load waits, and a page's check of the branch reads no body.
   test("refreshes and answers queued behind a partial OMP session's history load act only while that session is open", async () => {
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
-    // A fresh module reads this test's NATS fixture rather than a prior test's cached module.
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?agent-stream-queued-owner"
     );
@@ -759,9 +734,6 @@ describe("envoy OMP extension", () => {
     const base = sessionContext(firstSession);
     const stamp = (at: number) => new Date(Date.now() - 60_000 + at).toISOString();
     const load = Promise.withResolvers<void>();
-    // One session of the host, whose turns note each body read by their entry's id. One resumed
-    // from its newest compaction (`cut`, the entry that compaction keeps first) holds the entries
-    // from there on, and its older entries load once `load` settles.
     const opened = (
       id: string,
       written: (
@@ -856,7 +828,6 @@ describe("envoy OMP extension", () => {
       turn("second-first", null, 100),
       turn("second-last", "second-first", 110),
     ]);
-    // The host's one session manager, on the first session until the host moves it.
     let open = first;
     const manager = {
       ...base.sessionManager,
@@ -892,16 +863,12 @@ describe("envoy OMP extension", () => {
     const messagesOf = (frames: readonly Record<string, unknown>[]) =>
       frames.filter(({ kind }) => kind === "message").map(({ message }) => message);
     try {
-      // A viewer's watch of the first session's ring, restored behind its cut, waits for its older
-      // entries; a replay the viewer asks for meanwhile, and a message the session starts, wait
-      // behind that watch.
       control(firstSession)?.push(JSON.stringify({ type: "watch", v: AGENT_STREAM_PROTOCOL }));
       await until("the first session's load", () => first.counts.loads === 1);
       control(firstSession)?.push(
         JSON.stringify({ type: "replay", v: AGENT_STREAM_PROTOCOL }),
         "inbox-queued-replay"
       );
-      // The pump goes on: a Stop sent after that replay is answered while the load waits.
       control(firstSession)?.push(
         JSON.stringify({ type: "interrupt", turnId: "no-turn", v: AGENT_STREAM_PROTOCOL }),
         "inbox-queued-stop"
@@ -924,8 +891,6 @@ describe("envoy OMP extension", () => {
         context
       );
 
-      // The host moves its manager to the second session, and the first session's load settles
-      // before the event that names the move.
       open = second;
       const released = natsState.published.length;
       load.resolve();
@@ -940,7 +905,6 @@ describe("envoy OMP extension", () => {
       expect(afterRelease.filter(({ subject }) => subject === firstFrames)).toEqual([]);
       expect(answerOn("inbox-queued-replay")).toBeUndefined();
 
-      // The event takes the second session up, and its stream holds its own conversation alone.
       await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
       const replay = await replayAnswer(secondSession, "inbox-queued-second");
       expect(replay.conversation?.id).toBe(`session:${secondSession}`);
@@ -948,9 +912,6 @@ describe("envoy OMP extension", () => {
       expect(markers).toBe(0);
       expect(answerOn("inbox-queued-replay")).toBeUndefined();
 
-      // A page's check of the branch the second session's ring observes reads its reducers'
-      // branch view, which reads no message body: a navigation no event has named yet leaves the
-      // page unanswered.
       const reads = second.counts.reads;
       const bodies = [...second.bodies];
       second.navigate("second-first");

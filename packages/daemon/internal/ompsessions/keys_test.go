@@ -13,10 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// idTable is the id table as the database's owner makes it on a shared session database
-// (INFRA-7950's statements), and refTables the blob and reference tables as Oh My Pi's store makes
-// them at the pinned release (createBlobsTable, createRefsTable and createRefsIndex,
-// sql-session-storage.ts). Legion makes none of them, so a test makes them as their owner would.
 var (
 	idTable = []string{
 		"CREATE TABLE IF NOT EXISTS public.omp_session_files_ids (path TEXT PRIMARY KEY, session_id TEXT NOT NULL)",
@@ -30,8 +26,6 @@ var (
 	}
 )
 
-// connectWithKeys is connectWithTables' database with statements, each of idTable or refTables,
-// run in it as their owner would.
 func connectWithKeys(t *testing.T, statements ...[]string) (*Conn, *pgx.Conn) {
 	t.Helper()
 	conn, dsn := connectWithTables(t)
@@ -44,7 +38,6 @@ func connectWithKeys(t *testing.T, statements ...[]string) (*Conn, *pgx.Conn) {
 	return conn, fixture
 }
 
-// idOf is path's row of the id table: the id it holds, and whether there is one.
 func idOf(t *testing.T, fixture *pgx.Conn, path string) (string, bool) {
 	t.Helper()
 	rows, err := fixture.Query(context.Background(), "SELECT session_id FROM omp_session_files_ids WHERE path = $1", path)
@@ -61,7 +54,6 @@ func idOf(t *testing.T, fixture *pgx.Conn, path string) (string, bool) {
 	return ids[0], true
 }
 
-// refsOf is each blob path's references name, in sha256 order.
 func refsOf(t *testing.T, fixture *pgx.Conn, path string) []string {
 	t.Helper()
 	rows, err := fixture.Query(context.Background(), "SELECT sha256 FROM omp_session_files_refs WHERE path = $1 ORDER BY sha256 COLLATE \"C\"", path)
@@ -75,13 +67,11 @@ func refsOf(t *testing.T, fixture *pgx.Conn, path string) []string {
 	return refs
 }
 
-// blobHash is the name of a blob whose bytes are content: its sha256 in lower-case hex.
 func blobHash(content string) string {
 	sum := sha256.Sum256([]byte(content))
 	return hex.EncodeToString(sum[:])
 }
 
-// putBlobs puts a row of the blob table for each of hashes, as the store lands a blob.
 func putBlobs(t *testing.T, fixture *pgx.Conn, hashes ...string) {
 	t.Helper()
 	for _, hash := range hashes {
@@ -92,8 +82,6 @@ func putBlobs(t *testing.T, fixture *pgx.Conn, hashes ...string) {
 	}
 }
 
-// imageLine is a message entry whose content holds an image for each of hashes, each by its blob
-// reference, as Oh My Pi persists an image it has put in its blob store.
 func imageLine(hashes ...string) string {
 	var images []string
 	for _, hash := range hashes {
@@ -102,13 +90,8 @@ func imageLine(hashes ...string) string {
 	return `{"type":"message","message":{"role":"user","content":[` + strings.Join(images, ",") + `]}}` + "\n"
 }
 
-// titleSlot is a title slot line as Oh My Pi writes it first in a session file.
 const titleSlot = `{"type":"title","v":1,"title":"Legion tester · INFRA-7923","source":"auto","updatedAt":"2026-12-05T00:00:00.000Z","pad":"   "}` + "\n"
 
-// The id Oh My Pi's store keeps for a file is the one its session header names, read by the
-// store's own rule (sessionHeaderIdInPrefix): the first line, or the line after a title slot,
-// whole up to its newline, a JSON object whose type is "session" and whose id is a string, each
-// key as written.
 func TestTheHeaderIDIsTheStoresRule(t *testing.T) {
 	for _, row := range []struct {
 		name, head, want string
@@ -134,11 +117,8 @@ func TestTheHeaderIDIsTheStoresRule(t *testing.T) {
 	}
 }
 
-// baseFindByID is FindByID's statement before it read the id table: the newest row whose path ends
-// in `_<id>.jsonl`, by its name alone. It is the controls' statement.
 const baseFindByID = "SELECT path FROM public.omp_session_files WHERE right(path, $1) = $2 ORDER BY mtime_ms DESC, path ASC LIMIT 1"
 
-// explain is the plan the server gives statement with arguments, one line of it per element.
 func explain(t *testing.T, fixture *pgx.Conn, statement string, arguments ...any) []string {
 	t.Helper()
 	rows, err := fixture.Query(context.Background(), "EXPLAIN (COSTS OFF) "+statement, arguments...)
@@ -152,15 +132,6 @@ func explain(t *testing.T, fixture *pgx.Conn, statement string, arguments ...any
 	return plan
 }
 
-// FindByID reads the id table through its index on session_id, then each candidate's first bytes:
-// it answers the newest file whose session header names the id, the lesser path of two written in
-// the same millisecond, and a file Import wrote whole in its row as one whose session is in its
-// parts. A newer file the id table names under the id, whose header names another session, is
-// passed over, and so is an id row whose file is gone. The id is compared in lower case, as the
-// store keeps it. Its company is 4000 files of other sessions, each with its id row, as a shared
-// store holds them, so the planner has a table to choose an index over. The controls are
-// FindByID's statement before the id table, on the same rows: it answers the newer file of another
-// session, and its plan reads the whole session table.
 func TestFindByIDReadsTheIDTableByItsIndexAndEachCandidatesHeader(t *testing.T) {
 	ctx := context.Background()
 	conn, fixture := connectWithKeys(t, idTable, refTables)
@@ -206,8 +177,6 @@ func TestFindByIDReadsTheIDTableByItsIndexAndEachCandidatesHeader(t *testing.T) 
 	}
 	finds(t, podSessionID, tieA)
 
-	// A newer file named for the session that holds another one, which the id table names under
-	// the session's id: a row the store's rule no longer holds, as an older build's move leaves it.
 	foreign := named("state-workspaces-cybermonklabs-legion-infra-4108", "23-12-27-829")
 	other := podSessionID[:30] + "28aa01"
 	if err := Replace(ctx, conn, foreign, Absent, []byte(header(other)), at(3)); err != nil {
@@ -264,12 +233,6 @@ func TestFindByIDReadsTheIDTableByItsIndexAndEachCandidatesHeader(t *testing.T) 
 	})
 }
 
-// Each write keeps the file's id row and its blob references as Oh My Pi's store would: a write
-// that sets the bytes from offset 0 (Import, Replace, an Append to an empty row) upserts the id its
-// session header names, past a title slot, in lower case, or deletes the row where it names none;
-// an Append past offset 0 leaves it. A reference is written for each blob the content names that
-// the blob table holds, and none for one it lacks; a whole write (Import, Replace) drops the
-// references the content no longer names, and an Append adds to them.
 func TestEachWriteKeepsTheIDRowAndTheReferences(t *testing.T) {
 	ctx := context.Background()
 	conn, fixture := connectWithKeys(t, idTable, refTables)
@@ -315,8 +278,6 @@ func TestEachWriteKeepsTheIDRowAndTheReferences(t *testing.T) {
 	}
 	keeps(t, "a whole write that names no session and no blob", path, "", nil)
 
-	// Import replaces what an earlier file at its path left: an id row and a reference of a
-	// session since deleted.
 	imported := podSessions + "/--keys--/2026-12-05T00-01-00-000Z_imported.jsonl"
 	for _, statement := range []string{
 		"INSERT INTO omp_session_files_ids (path, session_id) VALUES ($1, 'stale')",
@@ -366,12 +327,6 @@ func TestEachWriteKeepsTheIDRowAndTheReferences(t *testing.T) {
 	})
 }
 
-// A write's id row and references are written in the write's own transaction: where its COMMIT is
-// refused, here by a deferred constraint trigger on the reference table that raises at COMMIT once
-// the transaction wrote a reference, so the refusal itself shows that it did, the write leaves
-// neither, nor its row or parts. Each of Import, Replace and an Append at offset 0, which writes an
-// id row, is held to it. A refused COMMIT closes the client's connection, so the test reads the
-// tables on a connection of its own.
 func TestAWriteThatRollsBackLeavesNeitherTheIDRowNorTheReferences(t *testing.T) {
 	ctx := context.Background()
 	conn, inspect := connectWithKeys(t, idTable, refTables)

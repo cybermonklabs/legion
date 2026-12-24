@@ -7,12 +7,6 @@ import (
 	"time"
 )
 
-// The listing reads each session's path, title and title_source and nothing more: a login granted
-// SELECT on those three columns of omp_session_files alone, and nothing on the parts table, lists
-// every session the table holds, in path order, where a statement that read a row's content or a
-// part would be refused (42501). The row repairDatabase seeds, as Import writes one, has no title;
-// a row Oh My Pi wrote keeps its title in the columns and its bytes in a part; and a title with no
-// source lists with an empty one.
 func TestListReadsOnlyThePathAndTitleColumns(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -53,8 +47,6 @@ func TestListReadsOnlyThePathAndTitleColumns(t *testing.T) {
 	}
 }
 
-// A database no Oh My Pi has opened has no session table, and so holds no session, as Written and
-// Read answer.
 func TestListOfADatabaseWithoutTheTableIsEmpty(t *testing.T) {
 	t.Parallel()
 	conn, _ := connect(t)
@@ -63,10 +55,6 @@ func TestListOfADatabaseWithoutTheTableIsEmpty(t *testing.T) {
 	}
 }
 
-// DescribeHead reads the session the table holds at a path for its title slot and header, as Read
-// reads the session: a row Oh My Pi wrote keeps the session in its parts and none in its content.
-// It reads no role claim, which DescribeHead leaves to Describe over the whole content. A database
-// without the table and a path the table does not hold hold no session.
 func TestDescribeHeadReadsTheTitleAndHeaderOfASessionByItsPath(t *testing.T) {
 	t.Parallel()
 	conn, dsn := connect(t)

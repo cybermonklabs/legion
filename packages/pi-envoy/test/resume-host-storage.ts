@@ -41,8 +41,6 @@ export async function sqlTranscriptStorage(options: {
     dsn = (await readFile(supplied, "utf8")).trim();
     if (!/^postgres(?:ql)?:\/\//.test(dsn))
       throw new Error("the disposable PostgreSQL DSN must use postgres:// or postgresql://");
-    // The process uses the host's normal default tables, so require an empty database. Never
-    // drop an existing schema/table or infer that a database is disposable from its name.
     const inspect = new SQL(dsn, { max: 1 });
     try {
       const rows = await inspect.unsafe(
@@ -71,8 +69,6 @@ export async function sqlTranscriptStorage(options: {
   await writeFile(dsnFile, `${dsn}\n`, { mode: 0o600 });
   const client = new SQL(dsn, { max: 1 });
   cleanup.push(() => client.end());
-  // Runtime-selected: the integrated source checkout is an input of the run (LEGION_TEST_OMP_SOURCE),
-  // not a dependency of this package, so no static import can name it.
   const module: SqlStorageModule = await import(
     path.join(source, "packages/coding-agent/src/session/sql-session-storage.ts")
   );
@@ -81,7 +77,6 @@ export async function sqlTranscriptStorage(options: {
   return {
     config: ["session:", "  storage: sql", "  sql:", `    dsnFile: ${JSON.stringify(dsnFile)}`],
     async list(sessions) {
-      // This adapter is an unmeasured client of an isolated store, never the child's manager.
       await storage.refresh();
       const found: string[] = [];
       const visit = (dir: string) => {
@@ -92,15 +87,10 @@ export async function sqlTranscriptStorage(options: {
       return found.sort();
     },
     async read(file) {
-      // The store's index is this client's own load: a session a child wrote since then (a first
-      // life, a fork) is in it only after a refresh, and `readText` refuses a path it does not hold.
       await storage.refresh();
       return storage.readText(file);
     },
     async write(file, text) {
-      // Keep the actual append-shaped storage of both comparison arms, rather than making the
-      // full baseline a different one-row storage fixture. This is the host's SQL read fixture's
-      // writeText + openWriter path, including complete-line 64 KiB parts.
       await storage.refresh();
       const bytes = Buffer.from(text, "utf8");
       let at = 0;

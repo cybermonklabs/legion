@@ -1,9 +1,3 @@
-// External-only source control. Run on a PRIVATE assembled plugin tree, never the working copy:
-// bun packages/pi-envoy/test/session-reducer-copies-control.ts <private-tree> <new-output-dir>
-// Both paths must be under /legion/scratch/tmp. LEGION_TEST_OMP names the host binary and
-// LEGION_TEST_OMP_SHA256 its checksum; LEGION_TEST_OMP_ROW, where set, goes into the result.
-// This removes only the shared registration guard, runs the WHOLE new OMP file, restores the
-// exact source bytes, then runs the same whole file again. No host or existing test is changed.
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { mkdir, readdir, readFile, realpath, writeFile } from "node:fs/promises";
@@ -57,7 +51,6 @@ interface Input {
   readonly sha256: string;
 }
 
-/** Source inputs, including every existing test, guide, fixture and helper in all three plugins. */
 async function inventory(): Promise<Input[]> {
   const files: string[] = [];
   async function visit(relative: string): Promise<void> {
@@ -84,7 +77,6 @@ async function inventory(): Promise<Input[]> {
 
 const before = await inventory();
 await writeFile(path.join(output, "inputs-before.json"), `${JSON.stringify(before, null, 2)}\n`);
-// Stream the binary hash: the fixture's compiled host is hundreds of MiB.
 const hostHash = new Bun.CryptoHasher("sha256");
 for await (const chunk of Bun.file(binary).stream()) hostHash.update(chunk);
 const actualHostSha256 = hostHash.digest("hex");
@@ -133,8 +125,6 @@ async function run(arm: string): Promise<ArmResult> {
     TMPDIR: path.join(output, "tmp"),
     LEGION_REDUCER_COPIES_OUTPUT: directory,
   };
-  // The harness already starts the host with an isolated HOME and environment. Keep the test
-  // runner itself away from any live session storage or inherited transcript directory too.
   for (const name of Object.keys(env)) {
     if (name.startsWith("OMP_SESSION_") || name === "PI_CODING_AGENT_SESSION_DIR") {
       delete env[name];

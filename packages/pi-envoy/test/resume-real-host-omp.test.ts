@@ -72,13 +72,9 @@ import {
 } from "./resume-host-fixture";
 import { sqlTranscriptStorage } from "./resume-host-storage";
 
-// Opt-in because these are external-build proofs, not a new default whole-package workload.
-// Once selected, every input is mandatory; a missing integrated binary/seam/database fails.
 const enabled = process.env.LEGION_RESUME_PROOF === "1";
 const backend = process.env.LEGION_RESUME_BACKEND ?? "file";
 const cell = process.env.LEGION_RESUME_CELL;
-// The 1, 10 and 50 MiB SQL fixtures' no-compaction arms also read their complete context through
-// `get_messages` on protocol v2, in an output subtree of their own (resume-host-checks.json).
 const contextEquivalence = process.env.LEGION_RESUME_CONTEXT_EQUIVALENCE === "1";
 const contextDigestControl = process.env.LEGION_RESUME_NEGATIVE_CONTROL === "context-digest";
 if (enabled && !["file", "sqlite", "postgres"].includes(backend)) {
@@ -143,7 +139,6 @@ describe.skipIf(!enabled || backend !== "file")("real compiled host producer fam
               (await rpc.command({ type: "get_state" })).data
             );
             if (file === undefined) throw new Error("get_state supplied no session file");
-            // Storage inspection is outside the measured comparison life and not a manager accessor.
             const before = records(await proof.pane.storage.read(file));
             const anchor = before.findLast((entry) => entry.type === "message")!;
             await prompt(
@@ -241,7 +236,6 @@ describe.skipIf(!enabled || backend !== "file")("real compiled host producer fam
               rpc,
               "The file-wide replay ledger must remember the abandoned branch's delivery."
             );
-            // A real registration changes the stream; the actual consumer creates and hands a gap notice.
             proof.services.stream = "proof-recreated-stream";
             proof.services.gap = true;
             await prompt(
@@ -269,7 +263,6 @@ describe.skipIf(!enabled || backend !== "file")("real compiled host producer fam
               "Do the current phase's owed work without saying WAITING.",
               "active"
             );
-            // A persisted reminder count proves the daemon read owed=true before it is cleared.
             await settled(
               "the actual phase stall to record the owed phase's reminder",
               until("a real phase stall entry counting a reminder", async () =>
@@ -442,9 +435,6 @@ describe.skipIf(!enabled || backend !== "file")("real compiled host producer fam
           "!printf 'original execution\\n' >> foreign-command-count"
         );
         await flush(proof, rpc);
-        // The command's receipt is a custom entry written after the command's last message, so a
-        // fork at that message would leave it behind: a real turn after it puts the fork's
-        // message after the receipt, and the flush writes that turn before the leaf is read.
         await prompt(proof, rpc, "Go on after the executed command.");
         await flush(proof, rpc);
         const entries = writtenLines(await textOf(proof), "alive").map((line) => JSON.parse(line));
@@ -477,13 +467,6 @@ describe.skipIf(!enabled || backend !== "file")("real compiled host producer fam
       const text = await textOf(proof);
       compactionRow(text, 0, witnessesOf(text, ["command", "handled", "managed"]));
       await prepared(proof);
-      // The fork copied the parent's handled-attempt entry and command receipt (the witnesses
-      // above), and the handled-attempt guard reads the whole file: the child shows its parent's
-      // addressed command as a card, with no accept POST and no shell run. Each open relays the
-      // envelope once, after the comparison's own prompt, so the measured partial path to the
-      // first provider request is the one the comparison has without it. The relay returns once
-      // the frame is done, after any accept POST or command; the card's own turn, a wake's on an
-      // idle open, is awaited at the provider, as `card` awaits it, before the host is idle.
       const addressed = foreign!;
       const shown = z.object({
         content: z.unknown(),
@@ -542,7 +525,6 @@ describe.skipIf(!enabled || backend !== "file")("real compiled host producer fam
           "very-old-command",
           "!printf 'executed once\\n' >> duplicate-sensitive-shell"
         );
-        // Move the handled attempt outside the bounded recent set using actual accepted deliveries.
         for (let index = 0; index < 140; index++) {
           await clock(proof, rpc, proof.now + 1_000);
           await send(proof, rpc, `later-handled-${index}`, `Read later accepted message ${index}.`);
@@ -557,7 +539,6 @@ describe.skipIf(!enabled || backend !== "file")("real compiled host producer fam
       const oldCards = records(fixtureText)
         .filter((entry) => entry.customType === "envoy-message")
         .map((entry) => entry.id);
-      // The role this pane's claim boot takes in every life (the harness's claim token).
       const role = roleToken("resume", "PROOF-2", "implementer");
       const run = async (held: boolean) => {
         const effectsFrom = proof.services.effects.length;
@@ -569,11 +550,6 @@ describe.skipIf(!enabled || backend !== "file")("real compiled host producer fam
           proof,
           async (rpc) => {
             expect(old).toBeDefined();
-            // The claim boot readies the claim, then takes the role at the session's first turn or
-            // at the fixture's 100 ms bound, whichever is first (`claimRoleAtFirstTurn`): Envoy's
-            // bridge registers the session again and sets the role hard. That claim is this
-            // life's startup, not an effect of the old command, so the command is offered only
-            // once this life's ready, that registration and the hard claim have all landed.
             const { id: session } = await proof.pane.session();
             await settled(
               "this life's claim boot to ready its claim and take its role",
@@ -836,8 +812,6 @@ for (const partial of [true, false])
     TWO_LIFE_GUARD_MS
   );
 
-// Every scheduled cut has its own unchanged cold-pane bound. Running an entire multi-day cell
-// under one five-minute row would change the original timeout rather than keep it.
 for (const { days, cardsPerHour, records: requiredRecords } of checks.recordAccounting.cells) {
   const name = `${days}d-${cardsPerHour}cards`;
   describe.skipIf(!enabled || backend !== "file" || (cell !== undefined && cell !== name))(
@@ -886,7 +860,6 @@ for (const { days, cardsPerHour, records: requiredRecords } of checks.recordAcco
             await life(proof, async (rpc) => {
               for (let hour = firstHour; hour < firstHour + 4; hour++) {
                 for (let minute = 0; minute < 60; minute++) {
-                  // The clock is read at actions, not on a minute with no input or producer work.
                   if (minute % 15 !== 0 && (minute * cardsPerHour) % 60 >= cardsPerHour) continue;
                   await clock(proof, rpc, START + (hour + 1) * HOUR + minute * 60_000);
                   if (minute % 15 === 0) {
@@ -1002,7 +975,6 @@ for (const { days, cardsPerHour, records: requiredRecords } of checks.recordAcco
             for (const post of posts) expect(post.body.question).toBe(ASK_QUESTION);
             expect(cards).toBe(cut * 4 * cardsPerHour);
             expect(hourlyTurns).toBe(cut * 4 * 4);
-            // Every one of the 270 records is actually reopened and admitted by the compiled host.
             const admitted = await life(
               proof,
               async (rpc) => {
@@ -1063,8 +1035,6 @@ for (const sqlBackend of ["sqlite", "postgres"] as const)
       for (const megabytes of [1, 10, 50])
         describe(`${megabytes} MiB fixture`, () => {
           const fixtureCleanup: Cleanup = [];
-          // The equivalence lane requires the 1 and 10 MiB replies and measures the 50 MiB one,
-          // which may pass the host's 64 MiB reassembly limit.
           const equivalence = megabytes === 50 ? "measure" : "equal";
           let proof: Proof;
           beforeAll(async () => {
@@ -1082,8 +1052,6 @@ for (const sqlBackend of ["sqlite", "postgres"] as const)
           afterAll(async () => {
             for (const close of fixtureCleanup.reverse()) await close();
           }, COLD_GUARD_MS);
-          // Generation also retains the existing per-row cold-pane guard. A 50 MiB input is not
-          // silently shrunk or squeezed into a longer timeout for a single generation row.
           for (let chunk = 1; chunk <= megabytes; chunk++)
             test(
               `generate through MiB ${chunk}`,
@@ -1242,7 +1210,6 @@ describe.skipIf(!enabled || process.env.LEGION_RESUME_NEGATIVE_CONTROL !== "omis
           path.join(workspace, "packages/pi-envoy/node_modules"),
           path.join(copy, "node_modules")
         );
-        // The copied entry uses its supported adjacent layout to load the real repository skills.
         await symlink(path.join(workspace, "skills"), path.join(copy, "extensions/skills"));
         const entry = path.join(copy, "extensions/envoy.ts");
         const original = await readFile(entry, "utf8");
@@ -1270,8 +1237,6 @@ describe.skipIf(!enabled || process.env.LEGION_RESUME_NEGATIVE_CONTROL !== "omis
           await compact(proof, rpc);
         });
         await prepared(proof);
-        // Deliberately unchanged positive assertion: this isolated command must exit 1 here for the
-        // unexpected host fallback/wrong consumer result, never at an import or missing witness.
         await compare(proof, "omitted-live-reducer");
       },
       TWO_LIFE_GUARD_MS
@@ -1279,10 +1244,6 @@ describe.skipIf(!enabled || process.env.LEGION_RESUME_NEGATIVE_CONTROL !== "omis
   }
 );
 
-// One ASCII character of an old generated user message, far before the tail, changes in the
-// second arm alone. Both arms still hold as many messages and bytes and read the whole stored
-// history, so the comparison must fail on the digest itself; the same comparison of the exactly
-// restored input must then pass.
 describe.skipIf(!enabled || backend !== "file" || !contextDigestControl)(
   "actual-host context-digest semantic control",
   () => {
@@ -1321,7 +1282,6 @@ describe.skipIf(!enabled || backend !== "file" || !contextDigestControl)(
           failure = error;
         }
         expect(String(failure)).toContain(CONTEXT_DIGEST_DIFFERS);
-        // The two arms' digests, which the comparison kept before its digest assertion failed.
         const evidence = path.join(proof.output, "context-digest-changed-contexts.json");
         const arm = z.object({ live: ContextDigestSchema, coveredBytes: z.number() });
         const { contexts } = z
@@ -1333,7 +1293,6 @@ describe.skipIf(!enabled || backend !== "file" || !contextDigestControl)(
         expect(mutated.live.sha256).not.toBe(kept.live.sha256);
         expect(kept.coveredBytes).toBe(Buffer.byteLength(candidate));
         expect(mutated.coveredBytes).toBe(Buffer.byteLength(changed));
-        // The failed comparison put the session's own transcript back exactly as it found it.
         expect(digest(await textOf(proof))).toBe(digest(text));
         const restored = `${changed.slice(0, at)}A${changed.slice(at + 1)}`;
         await compareFullFallback(proof, "no-compaction", candidate, {

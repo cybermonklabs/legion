@@ -202,7 +202,6 @@ test("re-bound factories and copies hand the host the first copy's object and ad
   expect(envoyPluginInterface().sessionReducers.get(SUM.id)).toBe(SUM);
 });
 
-/** A later copy's declaration on a host whose `registerSessionReducer` throws `refusal`. */
 function declareLaterCopy(refusal: unknown): AnySessionReducer[] {
   declareSessionReducers({ registerSessionReducer: () => undefined }, [], [SUM]);
   const handed: AnySessionReducer[] = [];

@@ -1,5 +1,3 @@
-// Compare reducer answers, not copies of transcript entries, against independent full-history
-// readers. The 100-hour fixture includes an abandoned branch and reply-only return.
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import type { DedupeIdentity } from "@legion/envoy-client/delivery";
@@ -90,16 +88,6 @@ interface Session {
   readonly offBranch: ReadonlySet<unknown>;
 }
 
-/**
- * A role session of 100 hours: each hour a card with its delivery record and its ledger record and
- * an assistant reply; every 7th card's ledger record lost to a process that ended (its card alone
- * says it was written), every 11th card's delivery record lost, every 5th card's delivery recorded
- * again with a clock difference, a record of a frame known by its dedupe key alone each 13 hours, a
- * ledger state each 9 hours, and a replay notice held each 6 hours and handed 3 hours later but
- * for every 4th. `branched`: the hours from 60 to 80 were written on a branch the session then left
- * (`/tree` back to hour 59), and the hours from 80 to 90 back on the first branch hold replies
- * alone, so every kind's newest entry before the cut lies off the branch.
- */
 function session(branched: boolean): Session {
   let sequence = 0;
   const entries: HostEntry[] = [];
@@ -162,8 +150,6 @@ function session(branched: boolean): Session {
   return { entries, offBranch };
 }
 
-/** What the ledger keeps of a snapshot at `now` (`DeliveryLedger.restore`): the records of the
- *  last 72 hours that name a frame, by time; and the state. */
 function restored(snapshot: LedgerSnapshot, now: number) {
   return {
     state: snapshot.state,
@@ -178,7 +164,6 @@ function restored(snapshot: LedgerSnapshot, now: number) {
   };
 }
 
-/** A delivery ledger host that keeps nothing: these tests read only the ledger's answers. */
 const quietLedgerHost: DeliveryLedgerHost = {
   sessionID: () => "ses_ledger",
   followedSubjects: () => [],
@@ -188,8 +173,6 @@ const quietLedgerHost: DeliveryLedgerHost = {
   write: () => undefined,
 };
 
-/** Every frame `whole` holds, by its event and apart by its dedupe key, as a Dispatch frame names
- *  them, and two frames no entry names. */
 function framesOf(whole: LedgerSnapshot): DedupeIdentity[] {
   const frames = new Map<string, DedupeIdentity>();
   for (const entry of whole.ledger) {
@@ -205,9 +188,6 @@ function framesOf(whole: LedgerSnapshot): DedupeIdentity[] {
   return [...frames.values()];
 }
 
-/** What a delivery ledger restored at `now` from `read` answers for each of `frames`, a frame its
- *  omissions may hold once it loaded `whole` (`replayOmissions`): the answers, how many frames
- *  waited for the load, and how many loads ran. Every frame is asked before any load ends. */
 async function ledgerAnswers(
   read: ReplayRead,
   whole: LedgerSnapshot,
@@ -260,8 +240,6 @@ for (const branched of [false, true]) {
       const actual = await ledgerAnswers(read, whole, frames, RESUME);
       expect(actual.answers).toEqual(expected.answers);
       expect(read.state).toEqual(whole.state);
-      // Every seventh card's ledger record is lost, so its frame is held by its card alone, which a
-      // dropped record may name: those frames wait for one load of every entry.
       expect(actual.waited).toBeGreaterThan(0);
       expect(actual.loads).toBe(1);
       expect(expected.answers.filter(Boolean).length).toBeGreaterThan(branched ? 60 : 70);
@@ -313,7 +291,6 @@ const custom = (customType: string, data: unknown) => ({ type: "custom", customT
 
 const RETIRED_ANSWERS_ENTRY = "envoy-answers-sent";
 
-/** A card the host wrote for `event`, with card id `card`. */
 const envoyCardEntry = (event: string, card: string) => ({
   type: "custom_message",
   customType: ENVOY_MESSAGE,
@@ -369,7 +346,6 @@ test("attempts and command receipts have no former 72-hour expiry and keep file-
       attempt: 0,
       state: "spent",
     }),
-    // Hours 8 to 80: the attempts and receipts above are now older than the redelivery window.
     ...Array.from({ length: 73 }, () => ({
       type: "message",
       message: { role: "user", timestamp: 9 },
@@ -381,7 +357,6 @@ test("attempts and command receipts have no former 72-hour expiry and keep file-
   const branch = entries.filter((entry) => entry.id !== "m1" && entry.id !== "m6");
   const handled = handledAttemptsReducer(fence);
   const receipts = commandReceiptsReducer(fence);
-  // What every branch's full history answers: an attempt or a message handled at any age.
   const fullHandled = (query: HandledQuery) => ({
     attempts: new Set(query.attempts.filter((key) => handledAttempts(entries).has(key))),
     messages: new Set(query.messages.filter((id) => handledMessages(entries).has(id))),
@@ -393,7 +368,6 @@ test("attempts and command receipts have no former 72-hour expiry and keep file-
     messages: ["a", "bad", "r", "zz"],
   };
 
-  // A record built before the window passed holds every attempt and receipt.
   expect(resumedAcross(handled, entries, branch, everything, ["m8"], RESUME)).toEqual(
     fullHandled(everything)
   );
@@ -402,8 +376,6 @@ test("attempts and command receipts have no former 72-hour expiry and keep file-
   ).toEqual(fullReceipts("s", ["c#1", "r#1"]));
   expect(fullReceipts("s", ["c#1"]).get("c#1")?.state).toBe("answered");
 
-  // A record built after it holds the newer ones and answers them, and an older one that read
-  // needs throws the fence: never the absent answer the former 72-hour carry gave.
   const cuts = ["m8", "m82"];
   for (const query of [
     { attempts: ["r#1"], messages: ["r"] },
@@ -501,9 +473,6 @@ test("live context reads no pre-cut body and gives the same stream and picture c
   });
 });
 
-// A reader of the stream's branch alone (a refresh's branch decision, a page's check) reads no
-// message body, in the live context or before its cut. The pictures read each live body once,
-// when they are first read, and no body before the cut.
 test("live context reads a live body only for its pictures, once, and no pre-cut body", () => {
   const bodies: string[] = [];
   const said = (name: string, role: string, timestamp: number) => ({
@@ -541,8 +510,6 @@ test("live context reads a live body only for its pictures, once, and no pre-cut
   }
 });
 
-// The host writes an empty `firstKeptEntryId` for a compaction that keeps no entry (a killed
-// turn's cut), and its loaded cut is then the compaction itself; `liveContext` starts there.
 test("a compaction keeping no entry reads from itself; one keeping a pre-cut entry fences", () => {
   const rows = (firstKeptEntryId: string) =>
     history([
@@ -571,9 +538,6 @@ test("a compaction keeping no entry reads from itself; one keeping a pre-cut ent
   ).toThrow(Fence);
 });
 
-// The stream names its conversation from the navigation marker after the branch's latest
-// `/clear`, else from that `/clear`, and pages only behind a cut that hides a message after it.
-// A record keeps those of the entries before its cut as metadata, never their bodies.
 test("live context keeps the stream branch's latest reset and marker across cuts", () => {
   const said = (role: string, timestamp: number) => ({
     type: "message",
@@ -591,7 +555,6 @@ test("live context keeps the stream branch's latest reset and marker across cuts
     { type: "compaction", firstKeptEntryId: "m7", summary: "second" },
     said("assistant", 9),
   ];
-  // Every message before the second cut throws when its body is read.
   const cutAway = (entries: HostEntry[]): HostEntry[] => {
     for (const entry of entries.slice(0, 7)) {
       if (entry.type !== "message") continue;
@@ -616,7 +579,6 @@ test("live context keeps the stream branch's latest reset and marker across cuts
   });
   expect(across.branch.live).toEqual(entries.slice(7));
 
-  // A `/clear` in the loaded tail starts the view over: the marker before it names nothing.
   const cleared = cutAway(history([...rows, { type: "reset_boundary" }, said("user", 11)]));
   const restarted = resumedAcross(reducer, cleared, cleared, undefined, ["m5", "m7"], RESUME);
   expect(restarted.branch).toEqual(transcriptBranchView(cleared));
@@ -628,12 +590,9 @@ test("live context keeps the stream branch's latest reset and marker across cuts
     resetId: "reset:m10",
   });
 
-  // A state an earlier version stored carries no branch metadata: the host refuses it.
   expect(reducer.validate({ entries: [], bounded: true })).toBe(false);
 });
 
-// A projection of the view puts the newest Dispatch instructions entry after the latest `/clear`
-// first when the live context starts after it, so a record keeps that one entry of its cut.
 test("live context keeps the newest Dispatch instructions entry before its cut", () => {
   const said = (role: string, timestamp: number) => ({
     type: "message",
@@ -664,9 +623,6 @@ test("generated mixed histories preserve every reader answer or fence before ret
   const successes = new Map<string, number>();
   const checked = new Set<string>();
   const fences = new Map<string, number>();
-  // A burst of cards from the 150th entry to the 330th, six minutes apart and each of its own
-  // event: more events than card times keeps and more cards than card reads keeps, inside a day.
-  // Every other entry comes an hour after the one before.
   const inBurst = (index: number) => index >= 150 && index < 330;
   const timeOf = (index: number) =>
     START +
@@ -677,12 +633,8 @@ test("generated mixed histories preserve every reader answer or fence before ret
     const generated = generatedHistory(seed, 600, START, HOUR, (index, random) => {
       const at = timeOf(index);
       const id = random(32);
-      // A card's event and card id come within a day, and its ledger time at most a day before:
-      // the stream keeps a message 72 hours, so it shows a card again only within them.
       const card = `${Math.floor(index / 24)}-${id % 4}`;
       if (index % 97 === 0) return { type: "reset_boundary" };
-      // More than 32 valid anchored records must precede the later cuts, not merely malformed
-      // records or anchors absent from the final branch.
       if (index % 16 === 14) {
         return {
           type: "message",
@@ -697,8 +649,6 @@ test("generated mixed histories preserve every reader answer or fence before ret
         });
       }
       if (inBurst(index)) return burstCard(index);
-      // The burst's first events shown again after it, and in most seeds after the cut at 60%
-      // of the branch, within 72 hours of their first showing.
       if (index >= 362 && index < 380 && index % 3 === 0) return burstCard(150 + random(30));
       switch (random(20)) {
         case 0:
@@ -861,10 +811,6 @@ test("generated mixed histories preserve every reader answer or fence before ret
       restored(answer, now)
     );
     compare(heldNotices, undefined, heldReplayNotices(entries));
-    // The card readers ask about the cards of one request, or about those this process saw since
-    // its last check, which can come before the record's cut: card times about the cards from the
-    // newest cut on, card reads also about those of the 72 hours before it. Each run of records
-    // is built at its cuts' times, and again at `now`, long after them, as after an idle gap.
     const compareCards = <State, Answer, Query>(
       reducer: SessionReducer<State, Answer, Query>,
       before: number,
@@ -957,9 +903,6 @@ test("generated mixed histories preserve every reader answer or fence before ret
   expect(successes.size).toBeGreaterThanOrEqual(8);
   expect(fences.get("pi-envoy.handled-attempts")).toBeGreaterThan(0);
   expect(fences.get("pi-envoy.command-receipts")).toBeGreaterThan(0);
-  // The burst drops cards younger than 72 hours, so card reads fence for a dropped card a check
-  // asks about. Card times keep every event named in the last 72 hours, up to 1,536, so the
-  // burst's events a later card shows again answer with no fence.
   expect(successes.get("pi-envoy.card-reads")).toBeGreaterThan(0);
   expect(fences.get("pi-envoy.card-reads")).toBeGreaterThan(0);
   expect(successes.get("pi-envoy.card-times")).toBeGreaterThan(0);
@@ -1078,7 +1021,6 @@ test("card clock corrections answer exactly for a kept event, days old or not, a
         at,
         clock_offset: HOUR,
       });
-      // The delivery, a message 99 hours later, and, when displaced, 1,536 newer events.
       const entries = history([
         custom(CARD_DELIVERED_ENTRY, { event_id: "corrected", at: START }),
         { type: "message", message: { role: "user", content: "later" }, ...stamp(-1) },
@@ -1105,7 +1047,6 @@ test("card clock corrections answer exactly for a kept event, days old or not, a
       }
       expect(recordsAcross(reducer, entries, entries, cuts).refused).toBe(0);
       if (displaced) continue;
-      // A record built at its cut's time or long after it holds the same state.
       const onPath = new Set(entries.map((entry) => entry.id));
       for (const builtAt of [RESUME + 5 * HOUR, RESUME + 200 * HOUR]) {
         const whole = storedState(reducer, entries, onPath, "m7", builtAt);
@@ -1115,8 +1056,6 @@ test("card clock corrections answer exactly for a kept event, days old or not, a
   }
 });
 
-/** Card events `from` to `to`, a minute apart from START: each a card, a ledger record and a
- *  delivery with a clock difference, or a card alone. */
 function cardEvents(from: number, to: number, records: boolean): HostEntry[] {
   const rows: Record<string, unknown>[] = [];
   for (let index = from; index < to; index++) {
@@ -1134,8 +1073,6 @@ function cardEvents(from: number, to: number, records: boolean): HostEntry[] {
   return rows as HostEntry[];
 }
 
-/** `rows` as one branch, `m0` on, each a child of the one before, a cut entry after them, a card
- *  of `again` shown again an hour later, and another cut entry. */
 function shownAgain(rows: readonly HostEntry[], again: string): HostEntry[] {
   const last = Date.parse(String(rows.at(-1)?.timestamp));
   const stamp = (hours: number) => ({ timestamp: new Date(last + hours * HOUR).toISOString() });
@@ -1151,8 +1088,6 @@ function shownAgain(rows: readonly HostEntry[], again: string): HostEntry[] {
   }));
 }
 
-// Two Legion sessions held at most 996 card events younger than 72 hours at a compaction. A card a
-// replay shows again within 72 hours finds its event's row however many events came after it.
 test("card times answer a card shown again within 72 hours after hundreds of newer events, with no fence", () => {
   const entries = shownAgain(cardEvents(0, 400, true), "event-0");
   const reducer = cardTimesReducer(fence);
@@ -1164,9 +1099,6 @@ test("card times answer a card shown again within 72 hours after hundreds of new
   expect(recordsAcross(reducer, entries, entries, [cut, `m${entries.length - 1}`]).refused).toBe(0);
 });
 
-// Past its cap the state keeps the 1,536 events named most recently and puts each older one in a
-// slice: one of them shown again starts a row whose read fences, and the record built on the one
-// before is still the one built from every entry.
 test("card times past 1,536 events put the least recently named in slices, and one shown again fences with no record refused", () => {
   const entries = shownAgain(cardEvents(0, 1_600, false), "event-0");
   const reducer = cardTimesReducer(fence);
@@ -1185,8 +1117,6 @@ test("card times past 1,536 events put the least recently named in slices, and o
   expect(recordsAcross(reducer, entries, entries, [cut, `m${entries.length - 1}`]).refused).toBe(0);
 });
 
-// A record's card times do not depend on when it is built, so one built long after its cut, as
-// after an idle gap, forgets nothing the entries from its cut ask about.
 test("card times keep the event of a card written again after the cut when the record is built long after it", () => {
   const entries = history([
     envoyCardEntry("original", "card-original"),
@@ -1230,9 +1160,6 @@ test("card reads fence for a dropped card before the cut when the record is buil
   expect(() => resumedRead(reducer, entries, entries, stored, builtAt, query)).toThrow(Fence);
 });
 
-// A branch shows a card, a branch the session then left shows it again two days later, and a
-// record is built more than 72 hours after the branch's own showing. A read of that card at the
-// record must answer as the full read does or fence, never read the card as absent and unread.
 test("card reads fence for a card the branch showed more than 72 hours before the record, which a branch the session left showed again", () => {
   const at = (hours: number) => ({ timestamp: new Date(START + hours * HOUR).toISOString() });
   const reply = (hours: number) => ({
@@ -1290,7 +1217,6 @@ test("card reading bounds keep the newest duplicate ids rather than first insert
   expect(resumedAcross(reads, entries, entries, { cards, owed }, cuts, RESUME)).toBe(
     unreadCards(entries, cards, owed)
   );
-  // Dropped by the last record.
   const old = { cards: new Set([ids[333] ?? ""]), owed: new Set<string>() };
   expect(() => resumedAcross(reads, entries, entries, old, cuts, RESUME)).toThrow(Fence);
   expect(fullAnswer(reads, entries, entries, RESUME, old)).toBe(
@@ -1330,21 +1256,10 @@ test("first ledger times preserve null and non-finite semantics or fence after p
   }
 });
 
-/** The event id of card `card`: 32 hex digits, as Envoy mints them, so a state's size is the size
- *  of ids that do not compress. */
 function eventId(card: number): string {
   return createHash("sha256").update(`event-${card}`).digest("hex").slice(0, 32);
 }
 
-/**
- * A seeded session of `cards` Envoy cards, one each `minutes` minutes, on the branches
- * `generatedHistory` leaves: each card with its ledger record (every ninth lost to a process that
- * ended) and its delivery record, now and then with a clock difference; a replay notice held each
- * 30 cards and handed 10 cards later, and each 900 cards a hold of a notice handed 20 notices
- * before; a frame known by its dedupe key alone each 50 cards; a replay state each 70 cards; and
- * assistant replies. Every 397th card shows the event of 200 to 250 cards before again, and every
- * 389th card carries the card id of 300 cards before. A record is built each 240 branch entries.
- */
 function envoyTraffic(seed: number, cards: number, minutes: number) {
   const interval = (minutes * 60_000) / 4;
   const generated = generatedHistory(seed, cards * 4, START, interval, (index, random, at) => {
@@ -1420,8 +1335,6 @@ interface StoredRecord {
   readonly state: unknown;
 }
 
-/** `state` folded over `entries` from the entry `from` up to `to` (the end when undefined), the
- *  branch's alone for a `path` reducer. */
 function foldFrom<State>(
   reducer: SessionReducer<State, unknown, never>,
   state: State,
@@ -1439,13 +1352,6 @@ function foldFrom<State>(
   return state;
 }
 
-/**
- * The records a session stores for `reducer` at each of `cuts`, as Oh My Pi builds them: each on
- * the record before, folded over the entries between the two cuts and bounded, unless `exact`
- * refuses the folded state, when it is built from every entry. A record built on the one before
- * must be the one built from every entry. Each is built at its cut's time, or at `builtAt` when
- * given. Answers the newest record and how many `exact` refused.
- */
 function recordsAcross<State>(
   reducer: SessionReducer<State, unknown, never>,
   entries: readonly HostEntry[],
@@ -1474,7 +1380,6 @@ function recordsAcross<State>(
   return { stored, refused };
 }
 
-/** `reducer`'s answer for `query` at `now` as a session resumed from `stored` reads it. */
 function resumedRead<State, Answer, Query>(
   reducer: SessionReducer<State, Answer, Query>,
   entries: readonly HostEntry[],
@@ -1491,8 +1396,6 @@ function resumedRead<State, Answer, Query>(
 
 describe("records built on the record before are those built from every entry unless exact refuses them, and resumed reads answer as full reads", () => {
   const sessions = [1, 2, 3].map((seed) => envoyTraffic(seed, 3_000, 10));
-  /** Across every session: how many records `exact` refused, and how many resumed reads answered
-   *  (each equal to the full read's answer) rather than fenced. */
   const across = <State, Answer, Query>(
     reducer: SessionReducer<State, Answer, Query>,
     asked: (session: (typeof sessions)[number]) => { query: Query; expected: Answer }
@@ -1523,11 +1426,6 @@ describe("records built on the record before are those built from every entry un
     return { refusals, answered };
   };
 
-  // Held notices refuse no record: their window of handed ids moves in `step`, so a notice held or
-  // handed again changes a record built on the one before as it changes one built from every
-  // entry. An event shown again refuses nothing: card times move an event out of their rows only
-  // in `step`, and card reads' filter holds every card id shown,
-  // so the record built on the one before is the one built from every entry.
   test("held notices", () => {
     const { refusals } = across(heldNotices, ({ entries }) => ({
       query: undefined,
@@ -1596,10 +1494,6 @@ test("the replay state read answers the newest state where the whole read fences
   });
 });
 
-// A compaction's record holds the digest of the reducers it was built under, each one's version
-// among them, and Oh My Pi resumes from its states only under the same digest; under another it
-// reads every entry (`validReducerSnapshot` there). The replay reducer at version 3 parsed each
-// replay state with a schema that had no `unreleasedShortKeys`, so a record it stored dropped them.
 test("a replay record stored before the replay state kept its short keys is read from every entry, as a full open", () => {
   const storedVersion = 3;
   const short = "github.acme.widgets.pr.7";
@@ -1633,7 +1527,6 @@ test("a replay record stored before the replay state kept its short keys is read
       state: LedgerStateSchema.omit({ unreleasedShortKeys: true }).parse(entries[0]?.data),
     },
   };
-  /** Oh My Pi's answer to `reducer`'s state read on the session resumed from `record`. */
   const hostRead = (reducer: typeof ledger) =>
     record.version === reducer.version
       ? resumedRead(reducer, entries, entries, record, RESUME, "state")
@@ -1641,7 +1534,6 @@ test("a replay record stored before the replay state kept its short keys is read
   const full = fullAnswer(ledger, entries, entries, RESUME, "state");
   expect(full.state?.unreleasedShortKeys).toEqual([short, `${short}.>`]);
   expect(hostRead(ledger)).toEqual(full);
-  // The record served under the version it was built with answers without the keys.
   expect(hostRead({ ...ledger, version: storedVersion })).not.toEqual(full);
 });
 
@@ -1658,8 +1550,6 @@ test("card times displace whole events past the newest 1,536, keep one row of ea
       { ...custom(CARD_DELIVERED_ENTRY, { event_id: event, at }), ...stamp }
     );
   }
-  // The cut, then a clock difference measured later for the newest displaced event's delivery, at
-  // that delivery's own time: late, as a full read reads it.
   const builtAt = START + events * 60_000;
   rows.push({ type: "custom", customType: "cut", timestamp: new Date(builtAt).toISOString() });
   rows.push({
@@ -1828,23 +1718,18 @@ test("held-notice records built each on the one before equal those built from ev
   expect(fenced).toBeGreaterThan(0);
 });
 
-/** A state's size as the size tests count it: its JSON, compressed as a record stores it. */
 const encodedSize = (state: unknown) =>
   Buffer.from(Bun.zstdCompressSync(Buffer.from(JSON.stringify(state)))).toString("base64").length;
 
-/** The encoded size a card reads state stays under however long the session runs. */
 const CARD_READS_BOUND = 24 * 1024;
 
 test("encoded states stay under fixed bounds as a session grows tenfold", () => {
-  // Card times keep up to 1,536 events with a row each: their bound is what the largest record of
-  // the two replayed Legion sessions leaves under the host's 256 KiB cap, 84,580 bytes.
   const bounds: [SessionReducer<unknown, unknown, never>, number][] = [
     [replayLedgerReducer(fence), 48 * 1024],
     [heldNotices, 4 * 1024],
     [cardTimesReducer(fence), 80 * 1024],
     [cardReadsReducer(fence), CARD_READS_BOUND],
   ];
-  // Three days, then thirty, of a card each two minutes.
   for (const cards of [2_160, 21_600]) {
     const { entries, branch } = envoyTraffic(5, cards, 2);
     const onPath = new Set(branch.map((entry) => entry.id));
@@ -1859,12 +1744,6 @@ test("encoded states stay under fixed bounds as a session grows tenfold", () => 
   }
 });
 
-// Card reads forget no card id the branch showed, but their state holds only the newest ids and
-// slices of one fixed size: a slice older than 72 hours, or a card older than that at a record
-// built from every entry, goes into the slice of no time as its filter's bits and its count. A
-// month of cards stays under the bound with a record each day and with one built from every entry
-// at its end, and an old id that only the full slice of no time holds fences rather than reading
-// as unread.
 test("card reads over 30 days of cards stay within their bound, built each day or from every entry, and fence for an old card the slice of no time holds", () => {
   const reducer = cardReadsReducer(fence);
   const fullSlice = Buffer.byteLength(
@@ -1941,12 +1820,7 @@ test("card reads over 30 days of cards stay within their bound, built each day o
   expect(() => resumedRead(reducer, entries, branch, stored, now, query)).toThrow(Fence);
 });
 
-// A card the stream shows again is shown within 72 hours, so card times forget the keys in their
-// filters once those are 72 hours old: the keys a filter holds, and so how often a new event reads
-// as held, stay those of 72 hours of traffic however long the session runs. Card reads forget no
-// card the branch showed, which a read may ask about at any age, and still keep at most ten slices.
 test("card times hold the keys of 72 hours of traffic only, and card reads every card the branch showed", () => {
-  // Thirty days at 720 cards a day: 2,160 in 72 hours, more than card times keep before slices.
   const perDay = 720;
   const { entries, branch } = envoyTraffic(6, 30 * perDay, (24 * 60) / perDay);
   const onPath = new Set(branch.map((entry) => entry.id));
@@ -1958,8 +1832,6 @@ test("card times hold the keys of 72 hours of traffic only, and card reads every
     expect(state.slices.length).toBeLessThanOrEqual(10);
     return state.slices.reduce((sum, [, count]) => sum + count, 0);
   };
-  // 72 hours, the part of a slice that straddles their start, and an hour for a row dated before
-  // its card: at most the cards of the 82 hours before the record.
   const recent = branch.filter(
     (entry) =>
       entry.type === "custom_message" && Date.parse(String(entry.timestamp)) > builtAt - 82 * HOUR

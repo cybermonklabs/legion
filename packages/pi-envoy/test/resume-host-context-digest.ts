@@ -1,6 +1,3 @@
-// The digest of a session's whole message array as `get_messages` serializes it, which the
-// in-host driver takes of the live array and the outer proof of a parsed `get_messages` reply.
-// Pure, and importing node:crypto alone, since the driver loads it inside the compiled host.
 import { createHash } from "node:crypto";
 
 /** A message array's digest: its count, its text's UTF-8 bytes and that text's SHA-256. */

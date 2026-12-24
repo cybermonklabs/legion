@@ -1,7 +1,6 @@
 import { expect, mock, test } from "bun:test";
 import { hostAgentRegistryMock, TestSessionHistoryNotLoadedError } from "../test/host-registry";
 
-// The host package is supplied only by the binary; this test exercises its loading boundary.
 mock.module("@oh-my-pi/pi-coding-agent", () => hostAgentRegistryMock);
 const { historyFence, isHistoryNotLoaded, readHistory } = await import("./session-history");
 

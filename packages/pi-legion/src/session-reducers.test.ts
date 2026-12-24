@@ -26,8 +26,6 @@ import {
   WORKSPACE_RECREATED_MESSAGE,
 } from "./workspace-recreated";
 
-// `@legion/pi-shared/session-history` reads the fence's class from the Oh My Pi host, which only
-// the binary resolves; its import below must come after the mock.
 mock.module("@oh-my-pi/pi-coding-agent", () => ({
   copyToClipboard: async () => undefined,
   ...hostAgentRegistryMock,
@@ -109,7 +107,6 @@ test("generated phase-stall and workspace-notice answers survive repeated cuts a
   }
 });
 
-/** A branch of `rows`, one a minute from START. */
 function noticeBranch(rows: readonly Record<string, unknown>[]): HostEntry[] {
   return rows.map((row, index) => ({
     id: `w${index}`,
@@ -126,13 +123,11 @@ const workspaceNotice = (id: string) => ({
   content: `notice ${id}`,
 });
 
-/** A record's state of the workspace notices, and the entry its cut is at. */
 interface NoticeRecord {
   readonly cut: string;
   readonly state: unknown;
 }
 
-/** The ids `entries` notice, each once. */
 const noticeIds = (entries: readonly HostEntry[]) => [
   ...new Set(
     entries.flatMap(({ details }) =>
@@ -146,8 +141,6 @@ const noticeIds = (entries: readonly HostEntry[]) => [
   ),
 ];
 
-/** The answer for `id` of a session resumed from `stored`: its state folded over `branch` from its
- *  cut on. */
 function resumedNotice(branch: readonly HostEntry[], stored: NoticeRecord, id: string): boolean {
   const state = JSON.parse(JSON.stringify(stored.state));
   if (!workspaceNotices.validate(state)) throw new Error("workspace notices refused a record");
@@ -219,8 +212,6 @@ test("workspace-notice records built each on the one before equal those built fr
       if (random(3) !== 0) {
         return { type: "message", message: { role: "assistant", content: `reply ${index}` } };
       }
-      // A third of the notices name an earlier entry's notice: one the window keeps, one it
-      // displaced, or one an abandoned branch holds.
       return workspaceNotice(
         `notice-${random(3) === 0 ? Math.max(0, index - 1 - random(240)) : index}`
       );
@@ -330,10 +321,8 @@ test("a decoded stall state is read through the same normalization as a transcri
 class TrialFence extends Error {}
 const trialJournal = trialJournalReducer((operation) => new TrialFence(operation));
 
-/** An `experiments` entry journaling `data`. */
 const journal = (data: unknown) => ({ type: "custom", customType: "experiments", data });
 
-/** Arm `arm` of a root's launch trial, the record `hasPreparedTrialPolicy` counts. */
 const preparedRecord = (arm: number, text = `Read arm ${arm}.`) => ({
   v: 1,
   live: {
@@ -345,13 +334,11 @@ const preparedRecord = (arm: number, text = `Read arm ${arm}.`) => ({
   },
 });
 
-/** A Task child's record whose ancestry was not verified: no prepared policy. */
 const childRecord = (index: number) => ({
   v: 1,
   live: { issueKey: null, ancestry: "unverified", rootSessionId: `ses_root_${index}` },
 });
 
-/** Whether `branch` journals `record`, as the trial hooks decided before the reducer did. */
 const branchJournals = (branch: readonly HostEntry[], record: unknown) =>
   branch.some(
     (entry) =>
@@ -360,8 +347,6 @@ const branchJournals = (branch: readonly HostEntry[], record: unknown) =>
       Bun.deepEquals(entry.data, record)
   );
 
-/** `value` with each object's keys in reverse order and, where `unset`, a field held undefined:
- *  data `Bun.deepEquals` matches with `value`. */
 function reordered(value: unknown, unset: boolean): unknown {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
   return Object.fromEntries([
@@ -372,8 +357,6 @@ function reordered(value: unknown, unset: boolean): unknown {
   ]);
 }
 
-/** The answer for `query` of a session resumed from `stored`: its state folded over `branch` from
- *  its cut on. */
 function resumedTrial(
   branch: readonly HostEntry[],
   stored: { readonly cut: string; readonly state: unknown },
@@ -389,7 +372,6 @@ function resumedTrial(
 
 test("generated trial-journal answers equal the full read across repeated cuts and abandoned branches", () => {
   const prepared = Array.from({ length: 4 }, (_, arm) => preparedRecord(arm));
-  // Fewer than 16 distinct records, so the window displaces none.
   const unprepared = [
     ...Array.from({ length: 6 }, (_, index) => childRecord(index)),
     { v: 1, live: { ...preparedRecord(0).live, intendedArm: "arm-1" } },
@@ -411,7 +393,6 @@ test("generated trial-journal answers equal the full read across repeated cuts a
           case 2:
             return journal(reordered(unprepared[random(unprepared.length)], random(2) === 0));
           case 3:
-            // Half the sessions prepare no policy, and the rest prepare few.
             return seed % 2 === 0 && random(20) === 0
               ? journal(reordered(prepared[random(prepared.length)], random(2) === 0))
               : { type: "custom", customType: "experiments" };
@@ -489,8 +470,6 @@ test("trial-journal records built each on the one before equal those built from 
       if (random(3) !== 0) {
         return { type: "message", message: { role: "assistant", content: `reply ${index}` } };
       }
-      // A third of the records repeat an earlier entry's record: one the window keeps, one it
-      // displaced, or one an abandoned branch holds.
       return journal(childRecord(random(3) === 0 ? Math.max(0, index - 1 - random(240)) : index));
     });
     const onPath = new Set(branch.map((entry) => entry.id));
@@ -533,8 +512,6 @@ test("a record the saturated filter holds but the journal never did fences past 
   const { state } = storedState(reducer, entries, new Set(entries.map(({ id }) => id)), cut, START);
   if (!reducer.validate(state)) throw new Error("the trial journal refused a record");
   expect(state.keys).toHaveLength(16);
-  // The filter holds the 984 keys the window displaced, and about one key in fifty it was never
-  // given.
   let probe: unknown;
   for (let index = 0; probe === undefined && index < 10_000; index++) {
     const candidate = childRecord(1_000_000 + index);
@@ -590,7 +567,6 @@ test("the encoded trial-journal state stays under a fixed bound as a session gro
     const onPath = new Set(entries.map((entry) => entry.id));
     const last = String(entries.at(-1)?.id);
     const { state } = storedState(trialJournal, entries, onPath, last, START);
-    // Sixteen 64-character keys, the 1 KiB filter in base64, and the flag.
     expect(Buffer.byteLength(JSON.stringify(state))).toBeLessThan(3 * 1024);
   }
 });

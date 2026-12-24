@@ -36,11 +36,8 @@ import {
  */
 export type DroppedSlice = [through: number | null, count: number, filter: string];
 
-/** Bits of each slice's filter: 2 KiB. */
 const SLICE_BITS = 1 << 14;
 
-/** The span of each slice: an eighth of 72 hours, so at most nine slices cover a time younger
- *  than 72 hours. */
 const SLICE_MS = DELIVERY_LEDGER_TTL_MS / 8;
 
 /** What a state that keeps `DroppedSlice`s puts in its `retains`. */

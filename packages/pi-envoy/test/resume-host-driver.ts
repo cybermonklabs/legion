@@ -1,18 +1,10 @@
-// Loaded before the real plugins, with the frozen host observer loaded last. Beside node's own
-// modules it imports at run time only the pure digest beside it and, as its one SDK import, the
-// compiled host's own embedded `AgentRegistry`; only the context-digest action reads either. Every
-// other operation uses the manager and storage of the compiled host.
 import crypto from "node:crypto";
 import { appendFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import type { PiApi, SessionReducer } from "@legion/pi-shared/pi-types";
-// The namespace, not a named import: a host without the export answers the context-digest action
-// with a refusal rather than failing this driver's load, as in envoy.ts.
 import * as sdk from "@oh-my-pi/pi-coding-agent";
 import { type ContextDigest, contextDigest } from "./resume-host-context-digest";
 
-// Structural types only for the real compiled manager. The plugin workspace deliberately does
-// not install a second SDK; these members were read from the frozen host source.
 interface HostManager {
   getSessionId(): string;
   isHistoryLoaded(): boolean;
@@ -50,15 +42,6 @@ function requireHostManager(manager: unknown): asserts manager is HostManager {
   }
 }
 
-/**
- * The live message array of `session`: `session.messages` (the agent's own `state.messages`), the
- * array `get_messages` answers with, found in the actual host's process-wide roster as envoy.ts's
- * `liveAgentSession` finds it. The plugin workspace declares less of a live session than the host
- * holds, so each member read here is checked at run time. Refused on a host without the registry,
- * for a session it lists no live session or more than one under, and for a busy one: one that is
- * streaming or compacting, which `get_messages_page` refuses as `session_busy` too. Nothing is
- * loaded, built or changed: the array is the one the session already holds.
- */
 function liveMessages(session: string): readonly unknown[] {
   const member = (value: unknown, key: string): unknown =>
     typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
@@ -74,7 +57,6 @@ function liveMessages(session: string): readonly unknown[] {
   const found = new Set<object>();
   for (const ref of refs) {
     const candidate = member(ref, "session");
-    // A parked or aborted agent lists no live session.
     if (typeof candidate !== "object" || candidate === null) continue;
     const manager = member(candidate, "sessionManager");
     const getSessionId = member(manager, "getSessionId");
@@ -103,8 +85,6 @@ function liveMessages(session: string): readonly unknown[] {
 const NativeDate = Date;
 let now = Number(process.env.OMP_TEST_PROOF_NOW);
 if (!Number.isSafeInteger(now)) throw new Error("OMP_TEST_PROOF_NOW must be an epoch millisecond");
-// A deterministic wall clock, not fake timers. Network deadlines and timer callbacks retain their
-// real scheduling, exactly as the source fixture's setSystemTime does.
 globalThis.Date = new Proxy(NativeDate, {
   construct(target, args, newTarget) {
     return Reflect.construct(target, args.length === 0 ? [now] : args, newTarget);
@@ -215,8 +195,6 @@ export default function resumeHostDriver(pi: PiApi) {
       })}\n`
     );
   };
-  // The real reducer declaration above makes these hooks eligible for partial startup. Neither
-  // hook walks entries, changes context, or swallows a history fence.
   pi.on("session_start", async (_event, ctx) =>
     observe("before_plugin_startup", ctx.sessionManager)
   );
@@ -260,7 +238,6 @@ export default function resumeHostDriver(pi: PiApi) {
         );
         await manager.flush();
       } else if (input.action === "context-digest") {
-        // The command's own session as the host holds it now; no row of an earlier read is reused.
         context = contextDigest(liveMessages(manager.getSessionId()));
       } else if (input.action === "flush") {
         await manager.flush();

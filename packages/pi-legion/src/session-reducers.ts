@@ -27,7 +27,6 @@ export const LEGION_UNCARRIED = [
   PHASE_REMINDER_MESSAGE,
   STALL_WATCH_ENTRY,
   STALL_RESTART_MESSAGE,
-  // Older controllers wrote these notices; no subscription runtime or reader remains.
   "legion-watched-workflows",
   WORKSPACE_RECREATED_MESSAGE,
   "legion-controller-records-reread",
@@ -64,16 +63,12 @@ export const PHASE_STALL: SessionReducer<
       (typeof state.record === "object" && phaseStallEntryFrom(state.record) !== undefined)),
 };
 
-/** The notice ids the window of `workspaceNoticesReducer` keeps, and the bits of its filter of the
- *  ids that window displaced: 1 KiB. */
 const KEPT_NOTICES = 16;
 const NOTICE_BITS = 1 << 13;
 
 type WorkspaceNoticesState = {
   ids: string[];
   dropped: string;
-  /** Every id the window displaced, in a state folded from `init()` alone: `bound` leaves it out,
-   *  so a read past a record's bound answers from the full fold. */
   displaced?: string[];
 };
 
@@ -134,10 +129,6 @@ export function workspaceNoticesReducer(
   };
 }
 
-/** The record keys the window of `trialJournalReducer` keeps, and the bits of its filter of the
- *  keys that window displaced: 1 KiB beside 16 keys of 64 characters. A branch journals each
- *  record once, one for each arm of its session's trial, so the window holds every key of a session
- *  whose trial has 16 arms or fewer. */
 const KEPT_TRIAL_RECORDS = 16;
 const TRIAL_RECORD_BITS = 1 << 13;
 
@@ -145,8 +136,6 @@ type TrialJournalState = {
   prepared: boolean;
   keys: string[];
   dropped: string;
-  /** Every key the window displaced, in a state folded from `init()` alone: `bound` leaves it out,
-   *  so a read past a record's bound answers from the full fold. */
   displaced?: string[];
 };
 
@@ -154,7 +143,6 @@ type TrialJournalState = {
  *  `Bun.deepEquals` the one given. */
 export type TrialJournalQuery = { readonly prepared: true } | { readonly record: unknown };
 
-/** `value` with an object's keys in order, so records `Bun.deepEquals` matches write one text. */
 function sortedKeys(_key: string, value: unknown): unknown {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? Object.fromEntries(

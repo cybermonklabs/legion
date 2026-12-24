@@ -1,5 +1,3 @@
-// Deliberately has no reducer: the real host must complete history before ANY startup hook.
-// It reads actual older entries only after the first scalar-only probe has settled.
 import { createHash } from "node:crypto";
 import { appendFileSync } from "node:fs";
 import type { PiApi } from "@legion/pi-shared/pi-types";

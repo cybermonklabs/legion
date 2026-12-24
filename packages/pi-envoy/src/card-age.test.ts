@@ -1029,10 +1029,6 @@ describe("a card whose two clocks disagree", () => {
   });
 });
 
-// A compaction's record stores card times bounded: the 1,536 events an entry named most recently,
-// and the events displaced from them in time slices. A session that keeps naming displaced events
-// must never make each record rebuild from every entry, and no read may answer otherwise than the
-// full read does.
 describe("card times a compaction stores", () => {
   const HOUR = 3_600_000;
   const START = Date.parse("2026-12-01T00:00:00.000Z");
@@ -1062,7 +1058,6 @@ describe("card times a compaction stores", () => {
   });
   const reply = { type: "message", message: { role: "assistant", content: "reply" } };
 
-  /** `rows` as one branch, `m0` on, each the child of the one before. */
   const onOneBranch = (rows: readonly Record<string, unknown>[]): HostEntry[] =>
     rows.map((row, index) => ({
       id: `m${index}`,
@@ -1073,7 +1068,6 @@ describe("card times a compaction stores", () => {
     for (const entry of entries) reducer.step(state, entry, { onPath: true });
     return state;
   };
-  /** What a record stores of `state`, as its text. */
   const stored = (state: CardTimesState): string =>
     JSON.stringify(reducer.bound?.(state, START) ?? state);
   const decoded = (text: string): CardTimesState => {
@@ -1143,7 +1137,6 @@ describe("card times a compaction stores", () => {
 
   test("a busy session past 1,024 rows lets rows touched 72 hours before go, and keeps every younger row up to 1,536", () => {
     const rows: Record<string, unknown>[] = [];
-    /** `count` events from hour `from`, one each `minutes` minutes, each a card and its delivery. */
     const name = (prefix: string, count: number, from: number, minutes: number) => {
       for (let index = 0; index < count; index++) {
         const hours = from + (index * minutes) / 60;
@@ -1154,7 +1147,6 @@ describe("card times a compaction stores", () => {
         );
       }
     };
-    // 1,200 events in 10 hours; a message 90 hours after them; then 1,600 events in 7 hours.
     name("old", 1_200, 0, 0.5);
     rows.push({ ...reply, timestamp: stamp(100) });
     name("young", 1_600, 100, 0.25);
@@ -1192,8 +1184,6 @@ describe("card times a compaction stores", () => {
     }
   });
 
-  // The host can record a card's delivery before its card's message is written, as `CardAges`
-  // fixes a card's time when the card is written or first used.
   test("deliveries recorded after an idle gap, before any message dated after it, keep their rows past 1,024", () => {
     const entries = onOneBranch([
       { ...reply, timestamp: stamp(0) },
@@ -1212,8 +1202,6 @@ describe("card times a compaction stores", () => {
     }
   });
 
-  // `CardAges` records the first clock difference measured later for a card still in a request,
-  // with its delivery's time, however long after that delivery.
   test("a clock difference recorded after its delivery's event was forgotten fences its read, and a new event's first difference answers", () => {
     const rows: Record<string, unknown>[] = [
       { ...cardOf("event-0"), timestamp: stamp(0) },
@@ -1222,7 +1210,6 @@ describe("card times a compaction stores", () => {
         ...cardOf(`event-${index + 1}`),
         timestamp: stamp(1),
       })),
-      // event-0 leaves by age, and its slice is forgotten 72 hours after that.
       { ...reply, timestamp: stamp(100) },
       { type: "custom", customType: "cut", timestamp: stamp(100) },
       { ...reply, timestamp: stamp(200) },
@@ -1257,10 +1244,6 @@ describe("card times a compaction stores", () => {
     let returnedRows = 0;
     let atHardCap = 0;
     let atSoftCap = 0;
-    // 6,000 entries 10 seconds apart, about 1,800 events: past the hard cap. Then 3,000 entries 5
-    // minutes apart over 250 hours: rows 72 hours old go down to the soft cap. An idle gap of 100
-    // hours comes at the 7,000th entry, and the first entries after it record deliveries and ledger
-    // records of new events before any message or card.
     const timeOf = (index: number) =>
       START +
       Math.min(index, 6_000) * 10_000 +
@@ -1271,12 +1254,9 @@ describe("card times a compaction stores", () => {
       const first: number[] = [];
       let shownLately = 0;
       const delivered = new Map<string, number>();
-      // Events whose delivery or ledger record came before their card.
       const unwritten: string[] = [];
       const generated = generatedHistory(seed, 9_000, START, 60_000, (index, random) => {
         const at = timeOf(index);
-        // Cards and ledger records name an event only within 72 hours of its first showing, as
-        // the stream shows a card again only within them.
         while (shownLately < events && (first[shownLately] ?? at) <= at - 71 * HOUR) {
           shownLately += 1;
         }
@@ -1323,7 +1303,6 @@ describe("card times a compaction stores", () => {
               random(3) === 0 ? random(100) : undefined
             );
           case 11: {
-            // A clock difference recorded later, with the time of the delivery before it.
             const event = random(2) === 0 ? recent : lately;
             return deliver(event, delivered.get(event) ?? at, random(100));
           }
@@ -1335,8 +1314,6 @@ describe("card times a compaction stores", () => {
               ? ledgerOf(lately, at)
               : deliver(lately, delivered.get(lately) ?? at, random(2) === 0 ? 7 : undefined);
           case 15: {
-            // A clock difference measured for a card still in a request, any time after its
-            // event was first shown, with the time of its delivery.
             const event = `e${random(Math.max(1, shownLately))}`;
             return deliver(event, delivered.get(event) ?? at, random(100));
           }
@@ -1351,8 +1328,6 @@ describe("card times a compaction stores", () => {
         ])
       );
       const branch = generated.branch.map((entry) => retimed.get(entry.id) ?? entry);
-      // One state built from every entry, folded on from cut to cut, and the records each built on
-      // the record before.
       const whole = reducer.init();
       let record: string | undefined;
       let from = 0;

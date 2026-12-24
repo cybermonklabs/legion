@@ -1,5 +1,3 @@
-// Negative ordering control only. Loaded before the driver and real plugins. Its first genuine
-// startup hook reads scalar host metadata, never an older entry or a stored reducer state.
 import { appendFileSync } from "node:fs";
 import type { PiApi, SessionReducer } from "@legion/pi-shared/pi-types";
 

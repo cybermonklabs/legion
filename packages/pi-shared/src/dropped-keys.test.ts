@@ -52,11 +52,6 @@ test("a sized filter keeps its size, and a read takes the size from the filter i
   for (const key of keys) expect(mayHaveDropped(filter, key)).toBe(true);
 });
 
-// A replayed Legion session's densest card-times slices held 132 and 145 keys in 16,384 bits,
-// about 6% of the bits set. At that fill seven independent positions read a key never held as held
-// about 3 times in a billion asks, whatever the filter's size. The same fill in 1,024-bit filters
-// also shows positions taken from too few bits of the digest: there two keys share all seven
-// positions often enough to be counted.
 test("a filter at the measured densities reads a key it never held as held no more often than independent positions allow", () => {
   for (const [bits, sizes, asks] of [
     [16_384, [132, 145], 100_000],
@@ -94,7 +89,6 @@ test("dropped message keys ask their filter only for a key whose time lies in th
   expect(isDroppedMessageKeys(stepped)).toBe(true);
   expect([stepped.least, stepped.most, stepped.untimed]).toEqual([1000, 2000, true]);
   for (const key of keys) expect(mayHaveDroppedMessageKey(stepped, key)).toBe(true);
-  // A filter that holds a key outside the span is never asked for it.
   const gated: DroppedMessageKeys = { ...once, least: 1001, untimed: false };
   expect(mayHaveDroppedMessageKey(gated, "user@1000")).toBe(false);
   expect(mayHaveDroppedMessageKey(gated, "custom@undefined")).toBe(false);
