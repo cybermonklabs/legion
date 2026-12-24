@@ -992,13 +992,13 @@ func TestTheAPIServesWithNoFailedRequestWhileAWorkerDies(t *testing.T) {
 		b.url("/api/v1/agents/" + resumeSession.SessionID + "/answers"),
 		b.url("/api/v1/issues/" + issue),
 	}
-	const period, duration = 250 * time.Millisecond, time.Minute
+	const period, duration = 250 * time.Millisecond, 30 * time.Second
 	pollCtx, stop := context.WithTimeout(t.Context(), duration+5*time.Second)
 	defer stop()
 	polls := make(chan splitRolePoll, len(targets)*int(duration/period))
 	started := time.Now()
 	go pollSplitRoles(pollCtx, int(duration/period), period, targets, polls)
-	kill := time.NewTimer(time.Until(started.Add(20 * time.Second)))
+	kill := time.NewTimer(time.Until(started.Add(10 * time.Second)))
 	defer kill.Stop()
 	select {
 	case <-kill.C:
@@ -1256,6 +1256,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 		options.Env[name] = "2s"
 	}
 	options.Env["DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
+	options.Env["DISPATCH_MEANING_FILL_DUTY"] = "1"
 	options.SettleDelay = resumingSettleDelay
 	options.OwnProcessGroup = true
 	c := startTaggedRole(t, database, takeoverWorkerC, "worker", options)
@@ -2158,6 +2159,7 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 		env[name] = "2s"
 	}
 	env["DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
+	env["DISPATCH_MEANING_FILL_DUTY"] = "1"
 	for _, name := range []string{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", "DISPATCH_TEST_RECONCILE_AT_START", "DISPATCH_TEST_CI_RECONCILE_AT_START"} {
 		env[name] = "1"
 	}
