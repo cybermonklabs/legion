@@ -3030,7 +3030,7 @@ test.each([
     },
   ]);
   expect(declared).toEqual([]);
-  const clockOnly = { op: "declare_wait", waiting_on: "a deadline", wake_at: golden.wait.wakeAt };
+  const { waitId: _id, endsOn: _predicates, ...clockOnly } = params;
   for (const invalid of [
     clockOnly,
     { ...clockOnly, endsOn },
