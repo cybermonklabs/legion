@@ -185,7 +185,7 @@ func (a *Admission) architectTookNothing(ctx context.Context, tx pgx.Tx, root re
 	if !counted {
 		return false, nil
 	}
-	if now.Sub(floor.count(since)) <= workflow.NoTurnBound {
+	if now.Sub(floor.count(since)) <= workflow.StrandedReleaseWake {
 		return false, nil
 	}
 	return a.architectServed(ctx, tx, root, row, run)
@@ -233,10 +233,8 @@ func architectClaimUnreachable(root record.Issue, row record.PhaseEntry, run rec
 	if row.Entry == 0 || row.RaisedAt.IsZero() {
 		return false
 	}
-	return now.Sub(floor.count(row.RaisedAt)) > workflow.NoTurnBound
+	return now.Sub(floor.count(row.RaisedAt)) > workflow.StrandedReleaseWake
 }
-
-const ArchitectGateWake = 90 * time.Minute
 
 // A root can resume into admitted without a new admission row; the new entry restarts the deadline.
 func architectSlowBeforeGate(root record.Issue, gate record.TreeGate, requiresApproval bool, admittedAt time.Time, row record.PhaseEntry, run record.RoleRun,
@@ -260,7 +258,7 @@ func architectSlowBeforeGate(root record.Issue, gate record.TreeGate, requiresAp
 		held.Handshake.Generation == root.TreeRun() && held.Handshake.ConfirmedAt.After(from) {
 		from = held.Handshake.ConfirmedAt
 	}
-	if now.Sub(from) <= ArchitectGateWake {
+	if now.Sub(from) <= workflow.ArchitectGateWake {
 		return ""
 	}
 	next := "Use the `register_gate` tool to register only the current spec (the latest `spec.md` version). No approval is required."
@@ -270,5 +268,5 @@ func architectSlowBeforeGate(root record.Issue, gate record.TreeGate, requiresAp
 			"If you register both `verification.md` and `spec.md`, register `verification.md` first."
 	}
 	return fmt.Sprintf("%s has waited more than %d minutes (since %s) for you to register its design gate. %s",
-		root.Key, int(ArchitectGateWake.Minutes()), from.UTC().Format(time.RFC3339), next)
+		root.Key, int(workflow.ArchitectGateWake.Minutes()), from.UTC().Format(time.RFC3339), next)
 }

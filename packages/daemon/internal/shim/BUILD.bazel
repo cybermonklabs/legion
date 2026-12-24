@@ -44,6 +44,7 @@ go_test(
         "shim_test.go",
         "totals_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/shim/shim_test.tsv",
     data = [
         "//packages/daemon/internal/workspace:all_files",  # keep
     ],
@@ -58,7 +59,6 @@ go_test(
         "jj",
     ],  # keep
     deps = [
-        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
@@ -71,6 +71,7 @@ go_test(
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
+        "//packages/envoy/clock/clocktest",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

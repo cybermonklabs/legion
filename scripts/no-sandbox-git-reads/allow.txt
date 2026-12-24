@@ -59,9 +59,9 @@ packages/daemon/internal/store/migrations/20261213032308_outbox_lifecycle_pause_
 packages/daemon/internal/store/migrations/20261217084910_core_point_due_index.up.sql	*	historical migration
 packages/daemon/internal/store/migrations/20261224031636_daemon_task_writes_removed.up.sql	*	historical migration
 packages/daemon/internal/store/migrations/20261224031758_task_preparation_removed.up.sql	*	historical migration
-packages/daemon/internal/store/migrations/20261224054318_idle_release_removed.up.sql	*	retirement of the previous idle-release rows
-packages/daemon/internal/store/migrations/20261224062010_no_sandbox_check.up.sql	*	converts pending cleanup and removes the inspection schema
-docs/rollbacks/20261224062010_no_sandbox_check.md	*	rollback for this cutover
+packages/daemon/internal/store/migrations/20261224080631_idle_release_removed.up.sql	*	retirement of the previous idle-release rows
+packages/daemon/internal/store/migrations/20261224085850_no_sandbox_check.up.sql	*	converts pending cleanup and removes the inspection schema
+docs/rollbacks/20261224085850_no_sandbox_check.md	*	rollback for this cutover
 packages/claude-envoy/.changes/unreleased/pr6718-Changed-20261202-064316.yaml	*	shipped release note
 packages/contracts/.changes/unreleased/INFRA-8057-Added-20261206-031442.yaml	*	shipped release note
 packages/contracts/.changes/unreleased/pr7700-Added-20261207-043724.yaml	*	shipped release note
@@ -84,9 +84,8 @@ packages/pi-legion/.changes/unreleased/pr7700-Added-20261207-043725.yaml	*	shipp
 
 # Compatibility records and negative controls.
 packages/daemon/internal/store/deployment_roles_way_back_test.go	issue_bundle	role-layout rollback fixture for the old schema
-packages/daemon/internal/store/testdata/claims-statements-at-main.txt	*	historical SQL statement inventory
-packages/daemon/internal/store/migration_20261224054318_test.go	issue_bundle	seeds and checks a release before the sandbox cutover
-packages/daemon/internal/store/migration_20261224062010_test.go	*	seeds and checks removed rows on the earlier schema
+packages/daemon/internal/store/migration_20261224080631_test.go	issue_bundle	seeds and checks a release before the sandbox cutover
+packages/daemon/internal/store/migration_20261224085850_test.go	*	seeds and checks removed rows on the earlier schema
 packages/daemon/internal/store/migration_upgrade_from_main_test.go	issue_bundle	seeds the outbox of the older source release
 packages/daemon/internal/daemon/sandbox_cutover_upgrade_test.go	*	seeds and checks removed rows on the earlier schema
 packages/daemon/internal/daemon/kept_notice_controller_test.go	workspace-kept	negative control for an old listener report
@@ -122,9 +121,6 @@ packages/daemon/cmd/legion/gh_gitconfig_test.go	exec.Command("git", args...)	Git
 packages/daemon/cmd/legion/gh_printed_test.go	exec.Command("git", args...)	Git credential fixture
 packages/daemon/cmd/legion/git_test.go	exec.Command("git")	test comment about executable lookup
 packages/daemon/cmd/legion/leak_check_source_resolution_test.go	exec.CommandContext(testwait.Context(t), "git", "push", "origin", source+":refs/heads/result")	push in a leak check fixture
-packages/daemon/cmd/legion/legion_builds_test.go	exec.Command("git", "status")	Go source string in a build detection fixture
-packages/daemon/cmd/legion/legion_builds_test.go	exec.CommandContext(ctx, "git", "status")	Go source string in a build detection fixture
-packages/daemon/internal/daemon/architect_world_live_test.go	exec.Command("git", "--git-dir", repo.git.Dir(), "show", ref+":"+file)	reads a named commit in the test's Git server
 packages/daemon/internal/daemon/delivery_rank_base_live_test.go	exec.Command("git", "-C", p.root, "cat-file", "-e", rev+":"+reader)	locates a test revision
 packages/daemon/internal/daemon/delivery_rank_base_live_test.go	exec.Command("git", "-C", p.root, "show-ref", "--verify", "--quiet", main)	locates a test revision
 packages/daemon/internal/daemon/delivery_rank_fleet_live_test.go	exec.Command("git", "-C", b.root, "rev-parse", "--verify", "--quiet", "refs/tags/"+rankFloorTag)	locates a test revision
@@ -140,8 +136,6 @@ packages/daemon/internal/launcher/gitpack_test.go	exec.Command("git", append(arg
 packages/daemon/internal/launcher/reviewclonereplay/launch.go	exec.Command("git", "rev-parse", "HEAD")	identifies the replay tool's build inputs
 packages/daemon/internal/launcher/watchman_test.go	exec.Command("jj", append([]string{`--config=fsmonitor.backend="watchman"`, "--config=git.abandon-unreachable-commits=false"}, args...)...)	test client of the filesystem monitor
 packages/daemon/internal/leakguard/push_test.go	exec.Command("git", "update-ref", "--stdin")	prepares a test repository
-packages/daemon/internal/platform/pg/lock_boundary_test.go	exec.Command("git", append([]string{"grep", "-l", "-z", "-E", `pg_(try_)?advisory`}, productionPaths...)...)	searches source files in the test checkout
-packages/daemon/internal/platform/pg/lock_boundary_test.go	exec.Command("git", append([]string{"ls-files", "-z"}, productionPaths...)...)	lists source files in the test checkout
 packages/daemon/internal/daemon/barrier_census_test.go	exec.Command("git", append([]string{"ls-files", "-z"}, walkedPaths...)...)	lists source files in the test checkout
 packages/daemon/internal/repocache/server_test.go	exec.Command("git", "--git-dir="+gitDir, "cat-file", "-e", tagged)	checks a cache test's object store
 packages/daemon/internal/repocache/server_test.go	exec.Command("git", "show-index")	checks a cache test's pack index
@@ -149,7 +143,6 @@ packages/daemon/internal/repocache/verified_test.go	exec.Command("git", append([
 packages/daemon/internal/runtime/sandbox/boundary_test.go	exec.Command("git", "clone", "--bare", "--single-branch", "--no-tags", "--quiet", "--no-local", remote, clone)	prepares a provisioning test repository
 packages/daemon/internal/runtime/sandbox/manifest_test.go	exec.Command("git", "credential", "fill")	test client of the role's credential helper
 packages/daemon/internal/testbin/testbin.go	exec.CommandContext(ctx, "jj", "config", "list", "--include-defaults", "git.filter.enabled")	tests which features the host's Jujutsu supports
-packages/daemon/internal/textcheck/credential_argument_test.go	exec.Command("git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")	lists source files for a test
 packages/daemon/internal/workspace/bookmark_test.go	exec.Command("git", "--git-dir="+run.remote, "merge-base", "--is-ancestor", onMain, orphan)	checks ancestry in a provisioning fixture
 packages/daemon/internal/workspace/bookmark_test.go	exec.Command("git", "-C", other, "rev-parse", "--verify", "--quiet", "origin/"+branch)	checks a provisioned branch
 packages/daemon/internal/workspace/fetch_test.go	exec.Command("/usr/bin/git", "--git-dir="+cache, "gc", "--prune=now")	packs a test cache

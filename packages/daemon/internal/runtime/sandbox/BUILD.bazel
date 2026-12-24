@@ -52,7 +52,6 @@ go_library(
         "//packages/daemon/internal/capabilities",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
-        "//packages/daemon/internal/clock",
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
@@ -72,6 +71,7 @@ go_library(
         "//packages/daemon/internal/stream",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/clock",
         "//packages/envoy/githubrate",
         "//packages/envoy/natsurl",
         "@com_github_google_uuid//:uuid",
@@ -275,8 +275,6 @@ go_test(
         "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
-        "//packages/daemon/internal/clock",
-        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fault",
@@ -316,6 +314,8 @@ go_test(
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/githubrate",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testgo",
@@ -348,6 +348,7 @@ go_test(
         "@io_k8s_client_go//tools/clientcmd",
         "@io_k8s_client_go//util/flowcontrol",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/runtime/sandbox/sandbox_test.tsv",
 )
 
 # keep

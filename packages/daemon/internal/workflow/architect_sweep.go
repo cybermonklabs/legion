@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-const NoTurnBound = 10 * time.Minute
-
 func ArchitectAtWork(ctx context.Context, tx pgx.Tx, store record.Store, root record.Issue, entry record.PhaseEntry,
 	run record.RoleRun,
 ) (bool, error) {
@@ -85,7 +83,7 @@ func ArchitectRelaunchOf(run record.RoleRun, root record.Issue, floor, now time.
 			relaunch = RelaunchFailing
 			continue
 		}
-		if min(queued.Age, now.Sub(floor)) <= NoTurnBound {
+		if min(queued.Age, now.Sub(floor)) <= StrandedReleaseWake {
 			return RelaunchNext
 		}
 	}

@@ -451,15 +451,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		workflow.renameAtBoot(pg.Track(ctx, pg.ClassBoot), s.runtime)
 		plan.nats.log(log)
 		probing := pg.Track(ctx, pg.ClassBoot)
-		var err error
-		if cfg.StartPaused {
-			err = workflow.pauses.openStartPause(probing)
-		}
-		if err == nil {
-			opening, cancelOpening := context.WithTimeout(probing, bootTimeoutOf(probing))
-			err = workflow.openUncountedRuns(opening)
-			cancelOpening()
-		}
+		opening, cancelOpening := context.WithTimeout(probing, bootTimeoutOf(probing))
+		err := workflow.openUncountedRuns(opening)
+		cancelOpening()
 		if err == nil {
 			repairing, cancelRepairing := context.WithTimeout(probing, bootTimeoutOf(probing))
 			err = workflow.repairOpenChecks(repairing)

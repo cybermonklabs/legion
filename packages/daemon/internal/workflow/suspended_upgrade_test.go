@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-const claimSuspensionRemovedUpgrade = 20261224054322
+const claimSuspensionRemovedUpgrade = 20261224080635
 
 func TestTheUpgradeReleasesEverySuspendedClaimToItsStep(t *testing.T) {
 	t.Parallel()

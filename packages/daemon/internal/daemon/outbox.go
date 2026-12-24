@@ -356,12 +356,8 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 		if r.endsLeftover(ctx, row, err) {
 			return
 		}
-		if retryErr := r.retry(ctx, row, err); retryErr != nil {
-			r.log.Error("outbox row retry not recorded; it runs again when its lease expires", "row", row.ID, "error", retryErr)
-			return
-		}
-		if after := retryFollowUp(nil); errors.As(err, &after) {
-			after.afterRetry(ctx)
+		if err := r.retry(ctx, row, err); err != nil {
+			r.log.Error("outbox row retry not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
 		}
 		return
 	}
@@ -371,10 +367,6 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 	if err := r.finish(ctx, row); err != nil {
 		r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
 	}
-}
-
-type retryFollowUp interface {
-	afterRetry(ctx context.Context)
 }
 
 func (r *outbox) logWait(ctx context.Context, level slog.Level, row record.OutboxRow, text string) {
@@ -2958,11 +2950,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return r.owedRowDropped(ctx, issue.Key, payload)
 			}
 		}
-		if found && sessionWakeStale(payload, machine.Claim()) {
-			r.log.Info("outbox wake of a root architect whose session ended finds it running again; finished without acting", "row", row.ID,
-				"issue", issue.Key, "wake", payload.WakeKind, "detail", payload.WakeDetail, "state", machine.Claim().State)
-			return nil
-		}
 		if finished, err := r.startOnAnotherAgentsSession(ctx, row, issue, payload, machine, found); err != nil || finished {
 			return err
 		}
@@ -3245,7 +3232,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				"row", row.ID, "issue", issue.Key, "role", payload.Role, "phase", issue.Phase, "start-row", last)
 			return nil
 		}
-		end := supervise.RequestEnd{Claim: token, Reason: payload.Reason, PodUID: payload.PodUID, TurnStart: payload.TurnStart}
+		end := supervise.RequestEnd{Claim: token, Reason: payload.Reason, PodUID: payload.PodUID, TurnStart: payload.TurnStart, CutsTurn: payload.CutsTurn}
 		if err := machine.Handle(ctx, end); err != nil {
 			if errors.Is(err, supervise.ErrInTurn) {
 				return wait.Routine(fmt.Errorf("end claim %s: %w", token, err))

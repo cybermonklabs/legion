@@ -364,7 +364,7 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 		held = append(held, HeldIssue{Issue: keys[i%len(keys)], Reason: reason})
 	}
 	settings := apifixture.LoadSettings(t, settingsFixtureFile+sandboxSettingsBlock)
-	settings.DispatchTokenBroker, settings.StartPaused = true, true
+	settings.DispatchTokenBroker = true
 	settings.BlockerMergeEndsWait = true
 	both := AppInstallationsView{Implement: true, Review: true}
 	live := make([]LiveRepositoryView, 0, len(cacheWords))
