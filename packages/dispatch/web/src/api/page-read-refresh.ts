@@ -5,7 +5,10 @@ import type { DispatchEvent } from "./types";
 
 type PageReadRefresh = (event: DispatchEvent, viewer: string | undefined) => RefreshTarget[];
 
-const PAGE_READ_REFRESHES: readonly PageReadRefresh[] = [boardRefreshTargets, refreshChildIssuePages];
+const PAGE_READ_REFRESHES: readonly PageReadRefresh[] = [
+  boardRefreshTargets,
+  refreshChildIssuePages,
+];
 
 export function pageReadRefreshTargets(
   event: DispatchEvent,
