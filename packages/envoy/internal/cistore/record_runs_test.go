@@ -343,11 +343,11 @@ func TestANeutralRunIsNoSkippedRunForTheConcludedRun(t *testing.T) {
 			defer cleanup()
 			s := openStore(t, conn)
 			recordAll(t, s, order.first)
-			_, revision := recordRunsStored(t, s)
+			before, _ := recordRunsStored(t, s)
 			recordAll(t, s, order.second)
-			st, written := recordRunsStored(t, s)
-			if order.lateFailure && written != revision {
-				t.Fatalf("the failed run under the neutral run moved the record's revision from %d to %d", revision, written)
+			st, _ := recordRunsStored(t, s)
+			if order.lateFailure && (st.Hash() != before.Hash() || st.Generation != before.Generation || len(st.Runs["go-tests"]) != 1) {
+				t.Fatalf("the failed run under the neutral run moved the snapshot or the generation, or was not kept: before %+v, after %+v", before, st)
 			}
 			want := Check{Name: "go-tests", CheckRunID: 300, URL: neutral.URL, Status: "completed", Conclusion: "neutral", ObservedAt: neutral.ObservedAt}
 			if got := st.Checks["go-tests"]; got != want {
@@ -376,12 +376,15 @@ func TestAnOlderRunThatDidNotConcludeIsNoConcludedRun(t *testing.T) {
 			defer cleanup()
 			s := openStore(t, conn)
 			recordAll(t, s, concludedSkipped)
-			_, revision := recordRunsStored(t, s)
+			before, _ := recordRunsStored(t, s)
 			recordAll(t, s, tc.run)
-			st, written := recordRunsStored(t, s)
-			if written != revision || st.Checks["go-tests"].Concluded != (ConcludedRun{}) {
-				t.Fatalf("the %s run 200 moved the record's revision from %d to %d and left go-tests %+v; want no change",
-					tc.name, revision, written, st.Checks["go-tests"])
+			st, _ := recordRunsStored(t, s)
+			if st.Checks["go-tests"] != before.Checks["go-tests"] || st.Hash() != before.Hash() || st.Generation != before.Generation {
+				t.Fatalf("the %s run 200 changed go-tests from %+v to %+v; want no change of what the settlement reads",
+					tc.name, before.Checks["go-tests"], st.Checks["go-tests"])
+			}
+			if kept := st.Runs["go-tests"]; len(kept) != 1 || kept[0].CheckRunID != 200 {
+				t.Fatalf("the %s run 200 is kept as %+v, want it among the name's other runs", tc.name, kept)
 			}
 			if sum := SummaryOf(st); sum.ConcludedRuns != nil {
 				t.Fatalf("the settlement names concluded runs %+v, want none", sum.ConcludedRuns)
