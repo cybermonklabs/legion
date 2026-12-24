@@ -5,7 +5,12 @@ import {
   resetEnvoyPluginInterfaceForTests,
 } from "./interface";
 import type { AnySessionReducer, PiApi, SessionReducer } from "./pi-types";
-import { declareSessionReducers, type ReducerManager, readReducer } from "./session-reducers";
+import {
+  declareSessionReducers,
+  type ReducerManager,
+  readReducer,
+  readReducersAhead,
+} from "./session-reducers";
 
 const SUM: SessionReducer<{ sum: number }, number, number> = {
   id: "example.sum",
@@ -54,6 +59,27 @@ test("an older host's later read takes in what the session appended, and a branc
   branch.splice(1, 1, moved);
   expect(readReducer(manager, SUM, 0)).toBe(15);
   expect(readReducer(manager, path, 0)).toBe(10);
+});
+
+test("an older host's read-ahead folds the entries a read would fold, so the read after it steps none", async () => {
+  let steps = 0;
+  const counting: SessionReducer<{ sum: number }, number, number> = {
+    ...SUM,
+    id: "example.counting",
+    step(state, entry, context) {
+      steps += 1;
+      SUM.step(state, entry, context);
+    },
+  };
+  const entries = Array.from({ length: 5 }, (_, index) => ({ id: `e${index}`, value: index }));
+  const manager = { getEntries: () => entries, getBranch: () => entries };
+  await readReducersAhead(manager, [counting as AnySessionReducer]);
+  expect(steps).toBe(5);
+  expect(readReducer(manager, counting, 0)).toBe(10);
+  expect(steps).toBe(5);
+  const host = (() => 0) as unknown as NonNullable<ReducerManager["readReducer"]>;
+  await readReducersAhead({ ...manager, readReducer: host }, [counting as AnySessionReducer]);
+  expect(steps).toBe(5);
 });
 
 test("re-bound factories and copies hand the host the first copy's object and add no carry rule", () => {

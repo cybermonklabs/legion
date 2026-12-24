@@ -17,6 +17,12 @@ claude-envoy is the same design for Claude Code.
 
 - Registration and role state change only inside `src/registration-state.ts`: through its two serial queues, reconcile passes and role moves, or through a named operation it makes on purpose outside any queue, such as `refreshRegistration`.
   Each queued step goes through a handle that refuses it past the deadline or once its session is no longer open, so a pass the host left writes nothing.
+  Every registration goes through the extension's one `registrationLane` (`packages/envoy-client/ARCHITECTURE.md`).
+  A pass's registration is checked against its pass each time it is sent, so a pass that may no longer act sends nothing.
+  Each pass and its inbound-open state belong to the lane's visit, not the session id, so leaving and returning to an id reopens its relay and cannot revive an old pass.
+  A subscribe tool owns its visit's topics and registration answer; only state-only callers can move to another visit.
+  A tool follows its new topics at the call, tagged with its visit until a registration of that visit carrying them is accepted; the session-id change undoes every tagged topic in the same synchronous step, before the next visit's first registration reads the followed set.
+  The session file's record of followed topics leaves out a tagged topic until its tag ends, so returning to a session cannot restore one.
 
 - The session receives only from its durable consumer's relay subject, and answers `done` only once the host wrote the frame or skipped it on purpose.
   So a frame a stop or crash cut off comes back, and the session file's delivery ledger drops a repeat.
@@ -40,6 +46,8 @@ claude-envoy is the same design for Claude Code.
 - Every path that runs per model request, per watch or per history page follows pi-shared's read-once rule (`packages/pi-shared/ARCHITECTURE.md`): a typed turn's tag and a card's details are read once per process, and the projection of a card names the entry it wraps (`STORED_SOURCE`), so its readers share that read.
   A model request's card ages and a history page's turn origins read their session reducers, which fold only the entries the session gained since the last read: the host's own fold, or, on a host without session reducers, `readReducer`'s fallback fold (`packages/pi-shared/src/session-reducers.ts`).
   A history page's handled deliveries and history start are walked only over the entries the session gained since the last walk (pi-shared's grown fold).
+  Before a main-loop request reads its reducers, a host without session reducers has their fallback folds advanced over what the session gained in slices that yield the event loop, one request after another so each still decides in the order it came (`readReducersAhead`): the first request after a resume would otherwise fold every entry of a long session in one block.
+  A request whose host moved to another session while it waited on that walk writes nothing into the session the host moved to.
 
 - The agent stream's history source hands the same array of the active branch's messages, and only appends to it, while the branch only grows at its tip, as the publisher's page index needs; a branch move, a cut, or a runtime note that goes after a message it names hands a new array.
   The first watch's projection of the branch is made as the stream's walk of the whole transcript reads it, so the walk's slices of the event loop hold its work too.

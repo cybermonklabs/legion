@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { appendFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import {
   controllerToken,
@@ -465,19 +465,7 @@ interface DaemonController {
   state(): Promise<z.infer<typeof RpcStateSchema>>;
   abort(): Promise<void>;
   compact(): Promise<unknown>;
-  flush(): Promise<void>;
-  readonly extensionErrors: readonly object[];
-  restart(
-    args?: readonly string[],
-    options?: {
-      readonly environment?: Readonly<Record<string, string>>;
-      readonly stopped?: (paths: {
-        readonly root: string;
-        readonly home: string;
-        readonly state: string;
-      }) => Promise<void>;
-    }
-  ): Promise<void>;
+  restart(args?: readonly string[]): Promise<void>;
   transcriptLines(): Promise<string[]>;
   until<T>(what: string, probe: () => T | undefined | Promise<T | undefined>): Promise<T>;
 }
@@ -516,10 +504,8 @@ async function startDaemonController(
 
   const environment = (await launch.environment?.(base)) ?? {};
   const responses = new Map<string, PromiseWithResolvers<Record<string, unknown>>>();
-  const extensionErrors: object[] = [];
   const spawn = (
-    args: readonly string[],
-    overrides: Readonly<Record<string, string>> = {}
+    args: readonly string[]
   ): { readonly rpc: Rpc; readonly closed: { error?: unknown } } => {
     const closed: { error?: unknown } = {};
     const rpc = spawnRpc(
@@ -547,11 +533,9 @@ async function startDaemonController(
           ENVOY_URL: base,
           ENVOY_NATS_URL: nats,
           ...environment,
-          ...overrides,
         },
         args,
         onFrame: (frame) => {
-          if ("type" in frame && frame.type === "extension_error") extensionErrors.push(frame);
           if ("type" in frame && frame.type === "response" && "id" in frame) {
             responses.get(String(frame.id))?.resolve(frame as Record<string, unknown>);
           }
@@ -566,21 +550,11 @@ async function startDaemonController(
   };
   let life = spawn([]);
 
-  const assertNoExtensionErrors = async (): Promise<void> => {
-    if (extensionErrors.length === 0) return;
-    await recordProof({
-      when: "the actual host reported extension_error",
-      frames: extensionErrors,
-    });
-    throw new Error(`an actual extension failed: ${JSON.stringify(extensionErrors)}`);
-  };
-
   const waitFor = async <T>(
     what: string,
     probe: () => T | undefined | Promise<T | undefined>
   ): Promise<T> => {
     const answered = await until(what, async () => {
-      await assertNoExtensionErrors();
       if (life.closed.error !== undefined) throw life.closed.error;
       const fault = hooks.fault?.();
       if (fault !== undefined) throw fault;
@@ -596,7 +570,6 @@ async function startDaemonController(
     responses.set(id, waiting);
     life.rpc.send({ ...body, id });
     const response = await Promise.race([waiting.promise, life.rpc.closed]);
-    await assertNoExtensionErrors();
     if (response.success !== true) {
       throw new Error(`omp refused ${String(body.type)}: ${JSON.stringify(response)}`);
     }
@@ -606,7 +579,6 @@ async function startDaemonController(
   let taken = 0;
   return {
     turns,
-    extensionErrors,
     async nextTurn(what) {
       const turn = await waitFor(what, () => turns[taken]);
       taken += 1;
@@ -624,19 +596,11 @@ async function startDaemonController(
     async compact() {
       return (await command({ type: "compact" })).data;
     },
-    async flush() {
-      const result = await life.rpc.prompt("/controller-proof-flush");
-      await assertNoExtensionErrors();
-      if (result.type !== "prompt_result" || result.status !== "completed") {
-        throw new Error(`the actual host did not flush the proof: ${JSON.stringify(result)}`);
-      }
-    },
-    async restart(args = [], options = {}) {
+    async restart(args = []) {
       const { rpc } = life;
       process.kill(rpc.pid, "SIGKILL");
       await rpc.exited;
-      await options.stopped?.({ root, home, state });
-      life = spawn(args, options.environment);
+      life = spawn(args);
     },
     transcriptLines: () =>
       transcriptLines(sessions, life.closed.error === undefined ? "alive" : "gone"),
@@ -844,12 +808,6 @@ async function answerUntilWordsReachTheModel(
   );
 }
 
-async function recordProof(entry: Readonly<Record<string, unknown>>): Promise<void> {
-  const file = process.env.LEGION_TEST_CONTROLLER_REREAD_RECORD;
-  if (file === undefined || file === "") return;
-  await appendFile(file, `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`);
-}
-
 export type { ControllerFixture, ControllerSession, DaemonController, FixtureArgs, StandinHooks };
 export {
   answerTurnsUntil,
@@ -858,14 +816,12 @@ export {
   BUSY_FIRST_DELAY_MS,
   COLD_PANE_GUARD_MS,
   CONTROLLER_ARGS,
-  CONTROLLER_EXTENSIONS,
   conversation,
   createControllerFixture,
   isSettledOn,
   MessageEntrySchema,
   newHold,
   PROJECT,
-  recordProof,
   SLACK_CHANNEL,
   START_COMMAND,
   START_MESSAGE,

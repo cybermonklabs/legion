@@ -12,8 +12,8 @@ import {
   phaseStallEntryFrom,
 } from "@legion/pi-shared/phase-stall";
 import type { HistoryFence, SessionReducer } from "@legion/pi-shared/pi-types";
+import { readOnce } from "@legion/pi-shared/read-once";
 import { hasPreparedTrialPolicy } from "./arm-prompt-exposure";
-import { controllerRecordsReducer, REREAD_ENTRY } from "./controller-open-records";
 import { STALL_RESTART_MESSAGE } from "./stall-abort";
 import { STALL_WATCH_ENTRY } from "./stall-evidence";
 import {
@@ -30,7 +30,7 @@ export const LEGION_UNCARRIED = [
   // Older controllers wrote these notices; no subscription runtime or reader remains.
   "legion-watched-workflows",
   WORKSPACE_RECREATED_MESSAGE,
-  REREAD_ENTRY,
+  "legion-controller-records-reread",
 ] as const;
 
 /** The branch's newest readable stall record, normalized by the existing cross-host parser. */
@@ -172,6 +172,8 @@ export function trialRecordKey(record: unknown): string {
     .digest("hex");
 }
 
+const journalData = readOnce((entry) => ({ data: Reflect.get(entry, "data") as unknown }));
+
 /** The branch's `experiments` entries, which the trial hooks read on every root prompt and every
  *  provider request of a Task child. Intent deduplicates only on the active branch, which may
  *  retain the prepared policy, so an entry on an abandoned branch does not count. `step` keeps the
@@ -191,8 +193,11 @@ export function trialJournalReducer(
     init: () => ({ prepared: false, keys: [], dropped: "", displaced: [] }),
     step(state, entry) {
       if (entry.type !== "custom" || entry.customType !== "experiments") return;
-      if (hasPreparedTrialPolicy([entry])) state.prepared = true;
-      const key = trialRecordKey(entry.data);
+      const data = journalData(entry)?.data;
+      if (hasPreparedTrialPolicy([{ type: "custom", customType: "experiments", data }])) {
+        state.prepared = true;
+      }
+      const key = trialRecordKey(data);
       const at = state.keys.indexOf(key);
       if (at !== -1) state.keys.splice(at, 1);
       state.keys.push(key);
@@ -236,7 +241,6 @@ export function legionSessionReducers(fence: HistoryFence) {
   return {
     stall: PHASE_STALL,
     notices: workspaceNoticesReducer(fence),
-    controllerRecords: controllerRecordsReducer(fence),
     trialJournal: trialJournalReducer(fence),
   };
 }

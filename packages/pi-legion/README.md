@@ -87,7 +87,7 @@ declares no contract and the boot gate refuses it.
 
 ## Session history on resume
 
-The extension registers its phase-stall, workspace-notice, controller-record and trial-journal reducers synchronously at factory load on hosts with `registerSessionReducer`.
+The extension registers its phase-stall, workspace-notice and trial-journal reducers synchronously at factory load on hosts with `registerSessionReducer`.
 The first copy registers each id once per process and stores the registered object on interface version 12 in `@legion/pi-shared`.
 Later factory bindings and same-interface copies, including independent bundles, hand the host the first copy's object instead of registering their own, add no carry rule, and read through the first copy's objects with their own session managers.
 A copy that finds another interface version declares nothing; the existing interface refusal still decides whether a Legion pane may run.
@@ -95,14 +95,12 @@ Version-11 objects may lack the reducer contract; a version-11/version-12 pair i
 The host's owner and digest checks remain unchanged: it registers the object again for a later binding of its owner and, where it has the join, for a copy at another path; an older host refuses that copy, which catches only that refusal and keeps full-history admission, having registered no reducer.
 The stall reducer reads the branch's newest record this build understands, with legacy-state normalization and the existing report fields.
 The notice reducer keeps notice ids on the active branch, so recovery that leaves a copy on an abandoned branch still resends the current process's notice.
-The controller reducer keeps bounded message positions, anchored re-read records and the closed-record cursor.
-Its omitted-key filters fence reads that could depend on a dropped position, anchor, failed call or cursor.
 The trial-journal reducer answers whether the active branch journals a prepared trial policy and whether it journals a given `experiments` record; it keeps the SHA-256 keys of the 16 records journaled last and a filter of the keys that window displaced.
 A record whose key that filter may hold fences the read, so a false match in the filter never leaves a trial record unwritten.
 These readers do not walk pre-cut entries on a partial resume.
 A missing-history fence loads full history and retries only the pure read, before a claim or other effect.
 Older hosts use the same reducers over full history.
-Every Legion custom type but `experiments` declares the carry rule `none` when the host supports reducers, including the retired `legion-watched-workflows` notice so old notice bodies are not copied into new records; `experiments` entries stay in records.
+Every Legion custom type but `experiments` declares the carry rule `none` when the host supports reducers, including the retired `legion-watched-workflows` notice and `legion-controller-records-reread` re-read, so their old bodies are not copied into new records; `experiments` entries stay in records.
 `packages/pi-envoy/extensions/session-reducer-copies-omp.test.ts` runs both real plugins as independent and hard-linked bundles on the reducer host, checking that each later copy hands the host the first copy's objects and nonempty canonical reads from both copies.
 
 ## Development install
@@ -130,7 +128,7 @@ From this directory:
 ```sh
 bun run test
 bun test src/tools.test.ts   # one file
-bun run typecheck   # renders the Dispatch API types from the documents first, then tsc --noEmit
+bun run typecheck
 bunx biome check extensions/ src/ preload/
 ```
 

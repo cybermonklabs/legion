@@ -1,0 +1,25 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "clicmd",
+    srcs = [
+        "clicmd.go",
+        "controller.go",
+        "daemon.go",
+        "group.go",
+        "run.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/clicmd",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/api",
+        "//packages/daemon/internal/config",
+        "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/programbound",
+        "//packages/daemon/internal/redact",
+        "//packages/envoy/cipheraddr",
+        "//packages/envoy/cipherclient",
+        "//packages/envoy/tlstimeout",
+        "@com_github_spf13_cobra//:cobra",
+    ],
+)

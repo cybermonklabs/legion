@@ -46,7 +46,6 @@ const reducerIds = [
   "pi-envoy.replay-ledger",
   "pi-envoy.role-record",
   "pi-envoy.user-turn-origins",
-  "pi-legion.controller-records",
   "pi-legion.phase-stall",
   "pi-legion.trial-journal",
   "pi-legion.workspace-notices",

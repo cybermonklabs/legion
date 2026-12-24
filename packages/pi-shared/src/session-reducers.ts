@@ -1,4 +1,5 @@
 import { ENVOY_PLUGIN_INTERFACE_VERSION, envoyPluginInterface } from "./interface";
+import { LoopSlice } from "./loop-slice";
 import type {
   AnySessionReducer,
   HostEntry,
@@ -113,66 +114,103 @@ interface FallbackWalk {
   branchTip: unknown;
 }
 
+interface FallbackRead {
+  readonly walk: FallbackWalk;
+  readonly list: readonly unknown[];
+  readonly onPath: ReadonlySet<unknown> | undefined;
+}
+
 const fallbackWalks = new WeakMap<object, FallbackWalk>();
+
+function fallbackRead(
+  reducer: AnySessionReducer,
+  entries: readonly unknown[],
+  branch: readonly unknown[]
+): FallbackRead {
+  const list = reducer.scope === "path" ? branch : entries;
+  const known = fallbackWalks.get(reducer);
+  if (
+    known !== undefined &&
+    known.root === list[0] &&
+    known.entries <= list.length &&
+    (known.entries === 0 || list[known.entries - 1] === known.entryTip)
+  ) {
+    if (reducer.scope === "path") return { walk: known, list, onPath: undefined };
+    if (
+      known.branch <= branch.length &&
+      (known.branch === 0 || branch[known.branch - 1] === known.branchTip)
+    ) {
+      const added = new Set(list.slice(known.entries).map(entryId));
+      const onPath = new Set(branch.slice(known.branch).map(entryId));
+      if ([...onPath].every((id) => added.has(id))) return { walk: known, list, onPath };
+    }
+  }
+  const walk: FallbackWalk = {
+    state: reducer.init(),
+    root: list[0],
+    entries: 0,
+    entryTip: undefined,
+    branch: 0,
+    branchTip: undefined,
+  };
+  fallbackWalks.set(reducer, walk);
+  return {
+    walk,
+    list,
+    onPath: reducer.scope === "path" ? undefined : new Set(branch.map(entryId)),
+  };
+}
+
+function stepFallback(reducer: AnySessionReducer, { walk, list, onPath }: FallbackRead): void {
+  const entry = list[walk.entries];
+  if (typeof entry === "object" && entry !== null) {
+    reducer.step(walk.state, entry as HostEntry, {
+      onPath: onPath === undefined || onPath.has(entryId(entry)),
+    });
+  }
+  walk.entries += 1;
+  walk.entryTip = entry;
+}
 
 function grownState<State>(
   reducer: SessionReducer<State, unknown, never>,
   entries: readonly unknown[],
   branch: readonly unknown[]
 ): State {
-  const list = reducer.scope === "path" ? branch : entries;
-  const fresh = (): State => {
-    const state = foldReducer(reducer, entries, branch);
-    fallbackWalks.set(reducer, {
-      state,
-      root: list[0],
-      entries: list.length,
-      entryTip: list.at(-1),
-      branch: branch.length,
-      branchTip: branch.at(-1),
-    });
-    return state;
-  };
-  const walk = fallbackWalks.get(reducer);
-  if (
-    walk === undefined ||
-    walk.root !== list[0] ||
-    walk.entries > list.length ||
-    (walk.entries > 0 && list[walk.entries - 1] !== walk.entryTip)
-  ) {
-    return fresh();
-  }
-  const state = walk.state as State;
-  const added = list.slice(walk.entries);
-  if (reducer.scope === "path") {
-    for (const entry of added) {
-      if (typeof entry === "object" && entry !== null) {
-        reducer.step(state, entry as HostEntry, { onPath: true });
+  const any = reducer as AnySessionReducer;
+  const read = fallbackRead(any, entries, branch);
+  while (read.walk.entries < read.list.length) stepFallback(any, read);
+  read.walk.branch = branch.length;
+  read.walk.branchTip = branch.at(-1);
+  return read.walk.state as State;
+}
+
+export async function readReducersAhead(
+  manager: ReducerManager,
+  reducers: readonly AnySessionReducer[]
+): Promise<void> {
+  if (manager.readReducer !== undefined) return;
+  const slice = new LoopSlice();
+  for (const reducer of reducers) {
+    const branch = manager.getBranch?.() ?? [];
+    const read = fallbackRead(
+      reducer,
+      reducer.scope === "file" ? manager.getEntries() : [],
+      branch
+    );
+    while (read.walk.entries < read.list.length) {
+      if (slice.spent) {
+        const at = read.walk.entries;
+        await slice.next();
+        if (fallbackWalks.get(reducer) !== read.walk || read.walk.entries !== at) break;
       }
+      stepFallback(reducer, read);
     }
-  } else {
-    if (
-      walk.branch > branch.length ||
-      (walk.branch > 0 && branch[walk.branch - 1] !== walk.branchTip)
-    ) {
-      return fresh();
-    }
-    const addedIds = new Set(added.map(entryId));
-    const onPath = new Set(branch.slice(walk.branch).map(entryId));
-    for (const id of onPath) {
-      if (!addedIds.has(id)) return fresh();
-    }
-    for (const entry of added) {
-      if (typeof entry === "object" && entry !== null) {
-        reducer.step(state, entry as HostEntry, { onPath: onPath.has(entryId(entry)) });
-      }
+    if (fallbackWalks.get(reducer) === read.walk && read.walk.entries === read.list.length) {
+      read.walk.branch = branch.length;
+      read.walk.branchTip = branch.at(-1);
     }
   }
-  walk.entries = list.length;
-  walk.entryTip = list.at(-1);
-  walk.branch = branch.length;
-  walk.branchTip = branch.at(-1);
-  return state;
 }
 
 /**

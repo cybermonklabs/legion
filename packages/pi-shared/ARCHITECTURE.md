@@ -57,7 +57,7 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 - A reader that walks a session's entries on every model request or history page walks only the entries the session gained since it last walked that array (`src/grown-fold.ts`): in a tree of entries, an array that holds the entry a walk ended at, at the place it ended, holds every entry before it.
   A model request of a long session otherwise walks hundreds of thousands of entries for each such reader, and together they block the loop for most of a second.
   A session reducer read on a host without session reducers (upstream Oh My Pi, older builds, the test stand-ins) keeps the same bound: `readReducer` keeps one fold per reducer over the entry arrays it last folded, steps only the entries they gained, and folds from `init()` again on any change it cannot show is an append (`src/session-reducers.ts`).
-  That fold is the one reducer state pi-shared keeps rather than the host, since such a host keeps none.
+  That fold is the one reducer state pi-shared keeps rather than the host, since such a host keeps none; `readReducersAhead` advances it in slices of the event loop, so a reader that runs it before its reads does not fold a long session in one block.
 
 - While the history source hands the same array of messages, a page after the first reads only its own rows and the rows the array gained: the agent stream places the transcript's rows once, keeps them in place order and walks only the rows that array gains (`AgentStreamPublisher`'s page index); a source that hands a new array has its rows placed again.
 
