@@ -17,7 +17,7 @@ func podRegistries(t *testing.T) (a, b *SessionRegistry) {
 		t.Helper()
 		// No row here judges an age: the registry fixture has no TTL, which would let a record a
 		// row needs expire while a slow machine runs it.
-		reg := givenUpRegistry(t, givenUpClient(t))
+		reg := givenUpRegistry(t, givenUpClient(t), WithSessionTTL(time.Minute))
 		if err := reg.WaitForCacheReady(testwait.Context(t)); err != nil {
 			t.Fatalf("warm pod %s's session cache: %v", name, err)
 		}
