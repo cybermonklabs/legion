@@ -775,10 +775,7 @@ class BunTimeoutTest(TestCase):
             with (
                 patch.object(bun_timeouts, "tracked_files", lambda rev=None: set(base if rev else head)),
                 patch.object(bun_timeouts, "git_files", lambda rev, paths: {path: base[path] for path in paths}),
-                patch.object(bun_timeouts, "source_candidates", return_value={
-                    path for path, text in head.items()
-                    if bun_timeouts.SOURCE.search(path) and (DISCOVERY.search(path) or bun_timeouts.REGISTRATION.search(text))
-                }) as walk,
+                patch.object(bun_timeouts, "source_candidates", wraps=bun_timeouts.source_candidates) as walk,
                 patch.object(bun_timeouts, "timeout_compiler", compiler),
                 patch.object(subprocess, "check_output", command),
                 redirect_stderr(err), redirect_stdout(out),
