@@ -1832,7 +1832,12 @@
         },
         "deep": {
           "simulate": { "samples": 200000, "steps": 40, "module": "dispatch_intake_deep" },
-          "exhaustive": { "workers": 4, "heap": "4G", "module": "dispatch_intake_deep" }
+          "exhaustive": {
+            "workers": 4,
+            "heap": "4G",
+            "module": "dispatch_intake_deep",
+            "timeouts": { "fault": "15m", "transpile": "2m" }
+          }
         }
       },
       "inputs": []

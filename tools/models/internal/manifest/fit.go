@@ -383,7 +383,7 @@ func (s *schedule) run(m Model, depth string, stages []string, props []Property)
 	d := m.Depths[depth]
 	runs := func(stage string) bool { return stages == nil || slices.Contains(stages, stage) }
 	if m.Kind == "lean" {
-		s.lean(m, d, runs, props)
+		s.lean(m, depth, d, runs, props)
 	} else {
 		s.quint(m, depth, d, runs, props)
 	}
@@ -943,7 +943,7 @@ func (s *schedule) faultLane(m Model, d Depth, runs func(string) bool, o faults)
 
 // lean schedules a Lean model's run (runner/run.go, leanChecks): the build and its axioms, then the
 // Go tests on the pool, then the fuzz targets one at a time, then the faults on the pool.
-func (s *schedule) lean(m Model, d Depth, runs func(string) bool, props []Property) {
+func (s *schedule) lean(m Model, depth string, d Depth, runs func(string) bool, props []Property) {
 	goSelected := slices.ContainsFunc(props, func(p Property) bool { return p.GoTest != "" })
 	goTests := goSelected && runs("go-tests")
 	axioms := runs("axioms") && slices.ContainsFunc(props, func(p Property) bool { return p.Theorem != "" })
@@ -953,6 +953,13 @@ func (s *schedule) lean(m Model, d Depth, runs func(string) bool, props []Proper
 	}
 	named := func(test GoTest) bool {
 		return slices.ContainsFunc(props, func(p Property) bool { return p.GoTest == test.Name })
+	}
+	// A Cgo model's Go check first reads go env CGO_ENABLED (runner/tree.go, linkLeanBuild).
+	leanGoChecks := func(test GoTest, fuzz string) []time.Duration {
+		if m.Lean.Cgo {
+			return append([]time.Duration{checker.Timeout}, goChecks(test, fuzz)...)
+		}
+		return goChecks(test, fuzz)
 	}
 	var fuzzed []GoTest
 	for _, test := range m.GoTests {
@@ -977,8 +984,11 @@ func (s *schedule) lean(m Model, d Depth, runs func(string) bool, props []Proper
 			faultChecks = append(faultChecks, []time.Duration{FaultPatchBound, WarmLeanBuildBound, checker.Timeout})
 		case props[i].GoTest != "" && goTests:
 			var checks []time.Duration
-			if built && patchTouches(m, f.Patch, m.Dir) {
-				checks = append(checks, WarmLeanBuildBound)
+			if built && patchTouches(m, f.Patch, depth) {
+				checks = append(checks, FaultPatchBound, WarmLeanBuildBound)
+			}
+			if m.Lean.Cgo {
+				checks = append(checks, checker.Timeout)
 			}
 			test := m.GoTests[slices.IndexFunc(m.GoTests, func(t GoTest) bool { return t.Name == props[i].GoTest })]
 			faultChecks = append(faultChecks, goFaultChecks(test, checks))
@@ -993,7 +1003,7 @@ func (s *schedule) lean(m Model, d Depth, runs func(string) bool, props []Proper
 	fuzzing := func() {
 		var bounds []time.Duration
 		for _, test := range fuzzed {
-			bounds = append(bounds, goChecks(test, fuzz)...)
+			bounds = append(bounds, leanGoChecks(test, fuzz)...)
 		}
 		s.series(bounds, faulted)
 	}
@@ -1010,7 +1020,7 @@ func (s *schedule) lean(m Model, d Depth, runs func(string) bool, props []Proper
 		p := s.newPool(1, len(tests))
 		for _, test := range tests {
 			p.add(func(done func()) {
-				s.series(goChecks(test, ""), func() {
+				s.series(leanGoChecks(test, ""), func() {
 					done()
 					tested()
 				})
@@ -1020,9 +1030,11 @@ func (s *schedule) lean(m Model, d Depth, runs func(string) bool, props []Proper
 	s.series(build, testing)
 }
 
-// patchTouches reports whether a fault's patch changes a path under dir, so its Go check rebuilds
-// the Lean executable; a patch it cannot read counts as one that does.
-func patchTouches(m Model, patch, dir string) bool {
+// patchTouches reports whether a fault's patch changes a path under the model's directory or a
+// lean-source input of depth, or its link target, so its Go check rebuilds the Lean executable in a
+// copy of its own, which takes one more patch (runner/fault.go, goFault); a patch it cannot read
+// counts as one that does.
+func patchTouches(m Model, patch, depth string) bool {
 	if m.root == "" {
 		return true
 	}
@@ -1030,8 +1042,15 @@ func patchTouches(m Model, patch, dir string) bool {
 	if err != nil {
 		return true
 	}
+	var inputs []string
+	for _, input := range m.Inputs {
+		if input.Use == "lean-source" && InputAt(input.Depth, depth) {
+			inputs = append(inputs, filepath.Clean(input.Path))
+		}
+	}
+	inputs = append(inputs, m.LinkTargets(inputs)...)
 	for p := range paths {
-		if Within(dir, p) {
+		if Within(m.Dir, p) || slices.Contains(inputs, p) {
 			return true
 		}
 	}

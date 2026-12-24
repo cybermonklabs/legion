@@ -101,8 +101,10 @@ go_test(
             "TestActualNestedModelCommand",
             "TestBuildGoLeavesRunsGoTestNothingToCompile",
             "TestBuildGoStartsTestMainWithDeepInputsButRunsNoTest",
+            "TestLeanGoCheckCompilesAgainstLakeOutput",
         ] + MODEL_RUN_TESTS),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:tools/models/internal/runner/runner_test.tsv",
     # The catalog fit tests stay in the medium suite until worker timings
     # establish an appropriate small partition.
     data = glob(["testdata/**"]) + ["//tests/models:manifest.json"],  # keep
@@ -130,14 +132,16 @@ go_test(
         size = "small",
         timeout = "short",
         of = "runner_test",
-        args = ["-test.run", anchored(tests)],
+        args = [
+            "-test.run",
+            anchored(tests),
+        ],
         deadline = 59,
         shared = True,
     )
     for part, tests in MODEL_RUN_PARTS.items()
 ]
 
-# The model manifest names these files, not their enclosing packages.
 # keep
 filegroup(
     name = "manifest_source_paths",
@@ -215,4 +219,22 @@ go_test_part(
     ],
     deadline = 180,
     tools = ["go"],
+)
+
+# keep
+go_test_part(
+    name = "runner_linked_lean_test",
+    size = "small",
+    timeout = "short",
+    of = "runner_test",
+    args = [
+        "-test.run",
+        anchored(["TestLeanGoCheckCompilesAgainstLakeOutput"]),
+    ],
+    deadline = 60,
+    tools = [
+        "cc",
+        "git",
+        "go",
+    ],
 )

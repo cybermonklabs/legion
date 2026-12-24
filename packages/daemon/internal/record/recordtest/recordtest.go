@@ -93,15 +93,6 @@ func TaskOf(ctx context.Context, tx pgx.Tx, records record.Store, issue string, 
 	return none, fmt.Errorf("read task %s of %s at generation %d: the plan holds no such task", task, issue, generation)
 }
 
-// SeedHeldTask writes task, running or held, held at the place it stands for reason: "" for a
-// failed claim or record.HoldEscalated, as an earlier release's hold left the row. No writer of
-// this release holds a task, so a test that needs a held row writes it here: a held task takes the
-// new reason and keeps whether its hold's origin is unknown (record.PlanTask.HoldOriginUnknown). A
-// hold for the children (record.HoldForChildren) is refused: store migration
-// 20261223231252_obsolete_holds releases each, so no reader of this release meets one, and a test
-// of an earlier migration writes that row itself. The table refuses any other reason
-// (plan_tasks_hold_reason_check); a task that is not running or held, or that the plan does not
-// hold, is refused, naming it.
 func SeedHeldTask(ctx context.Context, tx pgx.Tx, task record.TaskID, reason record.HoldReason) error {
 	describe := fmt.Sprintf("seed task %s of %s at generation %d held for %q", task, task.Issue(), task.Generation(), reason)
 	if reason == record.HoldForChildren {

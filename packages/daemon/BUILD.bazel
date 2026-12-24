@@ -17,6 +17,11 @@ workspace_sources(
 )
 
 workspace_sources(
+    name = "go_validations",
+    kind = "go_validation",
+)
+
+workspace_sources(
     name = "go_import_tree",
     kind = "imports",
 )
