@@ -8,117 +8,56 @@ import (
 	"net"
 	"net/url"
 	"os"
-	"sort"
+	"regexp"
 	"strings"
 	"testing"
-
-	"gopkg.in/yaml.v3"
 )
 
 const (
-	ciImagesFile   = "../../../../.github/ci-images.yaml"
-	ciWorkflowFile = "../../../../.github/workflows/ci.yaml"
+	envoyGoMod     = "../../go.mod"
 	hubImageLoaded = "LEGION_TEST_NATS_HUB_IMAGE"
 )
 
-type imageRow struct {
-	Tag       string `yaml:"tag"`
-	Digest    string `yaml:"digest"`
-	Version   string `yaml:"version"`
-	GitCommit string `yaml:"git_commit"`
-}
+var (
+	natsServerRequire = regexp.MustCompile(`(?m)^\s*(?:require\s+)?github\.com/nats-io/nats-server/v2\s+v(\S+)\s*$`)
+	natsServerReplace = regexp.MustCompile(`(?m)^replace\s+github\.com/nats-io/nats-server/v2\s+=>\s+\S+\s+v\S+-([0-9a-f]{12})\s*$`)
+)
 
-func TestTheImagesAnnounceTheRowsCommit(t *testing.T) {
-	registry, rows := imageRows(t)
-	images := map[string]string{"testnats.HubImage": HubImage}
-	for name, ref := range servicesNATSImages(t) {
-		images[name] = ref
-	}
-	names := make([]string, 0, len(images))
-	for name := range images {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		ref := images[name]
-		t.Run(name, func(t *testing.T) {
-			_, digest, ok := strings.Cut(ref, "@")
-			if !ok {
-				t.Fatalf("%s is %s, which names no digest", name, ref)
-			}
-			row, ok := rows[digest]
-			if !ok {
-				t.Fatalf("%s is %s, and no row of %s holds %s", name, ref, ciImagesFile, digest)
-			}
-			if row.Version == "" || row.GitCommit == "" {
-				t.Fatalf("the row of %s in %s records version %q and git_commit %q; record what its server announces",
-					digest, ciImagesFile, row.Version, row.GitCommit)
-			}
-			version, commit := serverAnnounces(t, startImage(t, startable(t, registry, row), "port: 4222\n", nil))
-			if version != row.Version || commit != row.GitCommit {
-				t.Errorf("%s's server announces version %q and git_commit %q in its INFO, and its row in %s records version %q and git_commit %q",
-					name, version, commit, ciImagesFile, row.Version, row.GitCommit)
-			}
-		})
+func TestTheHubImageAnnouncesTheReplacedRelease(t *testing.T) {
+	version, commit := replacedRelease(t)
+	announcedVersion, announcedCommit := serverAnnounces(t, startImage(t, hubImage(t), "port: 4222\n", nil))
+	if announcedVersion != version || announcedCommit != commit[:7] {
+		t.Errorf("%s's server announces version %q and git_commit %q in its INFO; %s requires nats-server v%s and replaces it with the fork at %s",
+			HubImage, announcedVersion, announcedCommit, envoyGoMod, version, commit)
 	}
 }
 
-func imageRows(t *testing.T) (string, map[string]imageRow) {
+func replacedRelease(t *testing.T) (version, commit string) {
 	t.Helper()
-	data, err := os.ReadFile(ciImagesFile)
+	data, err := os.ReadFile(envoyGoMod)
 	if err != nil {
-		t.Fatalf("read the CI images: %v", err)
+		t.Fatalf("read Envoy's go.mod: %v", err)
 	}
-	var document struct {
-		Registry string     `yaml:"registry"`
-		Images   []imageRow `yaml:"images"`
+	requires := natsServerRequire.FindAllSubmatch(data, -1)
+	replaces := natsServerReplace.FindAllSubmatch(data, -1)
+	if len(requires) != 1 || len(replaces) != 1 {
+		t.Fatalf("%s holds %d requires of nats-server and %d replaces of it by a pseudo-version; want one of each", envoyGoMod, len(requires), len(replaces))
 	}
-	if err := yaml.Unmarshal(data, &document); err != nil {
-		t.Fatalf("parse %s: %v", ciImagesFile, err)
-	}
-	rows := map[string]imageRow{}
-	for _, row := range document.Images {
-		rows[row.Digest] = row
-	}
-	return document.Registry, rows
+	return string(requires[0][1]), string(replaces[0][1])
 }
 
-func servicesNATSImages(t *testing.T) map[string]string {
-	t.Helper()
-	data, err := os.ReadFile(ciWorkflowFile)
-	if err != nil {
-		t.Fatalf("read the CI workflow: %v", err)
-	}
-	var workflow struct {
-		Jobs map[string]struct {
-			Services map[string]struct {
-				Image string `yaml:"image"`
-			} `yaml:"services"`
-		} `yaml:"jobs"`
-	}
-	if err := yaml.Unmarshal(data, &workflow); err != nil {
-		t.Fatalf("parse %s: %v", ciWorkflowFile, err)
-	}
-	images := map[string]string{}
-	for job, spec := range workflow.Jobs {
-		if service, ok := spec.Services["nats"]; ok {
-			images["ci.yaml "+job+" services.nats"] = service.Image
-		}
-	}
-	if len(images) == 0 {
-		t.Fatalf("no job of %s runs a services.nats image", ciWorkflowFile)
-	}
-	return images
-}
-
-func startable(t *testing.T, registry string, row imageRow) string {
+func hubImage(t *testing.T) string {
 	t.Helper()
 	loaded := os.Getenv(hubImageLoaded)
 	if loaded == "" {
-		return registry + "@" + row.Digest
+		return HubImage
 	}
-	if want := registry + ":" + row.Tag; loaded != want {
-		t.Fatalf("%s names %s, the image this target loads, and the row of %s is tagged %s: load that row's image", hubImageLoaded, loaded, row.Digest, want)
+	_, digest, ok := strings.Cut(HubImage, "@sha256:")
+	if !ok || len(digest) < 8 {
+		t.Fatalf("HubImage is %s, which names no sha256 digest", HubImage)
+	}
+	if !strings.Contains(loaded, digest[:8]) {
+		t.Fatalf("%s names %s, the image this target loads, and its tag lacks %s, the start of HubImage's digest: load the pull of that digest", hubImageLoaded, loaded, digest[:8])
 	}
 	return loaded
 }

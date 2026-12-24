@@ -177,7 +177,6 @@ go_test(
     deps = [
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
-        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
 
@@ -188,23 +187,10 @@ go_tagged_test(
     name = "testnats_natslive_test",
     size = "small",
     of = "testnats_test",
-    data = [
-        "//:.github/ci-images.yaml",
-        "//:.github/workflows/ci.yaml",
-    ],
+    data = ["//packages/envoy:go.mod"],
     deadline = 60,
     env = {"LEGION_TEST_NATS_HUB_IMAGE": IMAGE_TAGS[_HUB_IMAGE]},
     images = [_HUB_IMAGE],
     tag = "natslive",
     tags = ["requires-docker"],
-)
-
-# keep
-exports_files(
-    [
-        "nats.go",
-    ],
-    visibility = [
-        "//.github/scripts:__pkg__",
-    ],
 )
