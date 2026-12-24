@@ -21,9 +21,8 @@
 #     of the same job (checkout_paths) is this repository's own action at another commit, so
 #     the file READ is this tree's `<rest>/action.yml`. A second checkout of this same
 #     repository holds this same repository's actions, and it can introduce no image builder
-#     this check does not already read at `<rest>`, because `<rest>` is where every other
-#     caller uses it; `.github/workflows/tool-fallback.yaml#tool-fallback` job runs the merge base's
-#     seven installs that way. A step counts only where it checks out this same repository:
+#     this check does not already read at `<rest>`, where the other callers use it.
+#     A step counts only where it checks out this same repository:
 #     one that names no `repository:`, or names this one. A checkout of another repository writes that
 #     repository's tree at `<dir>`, and the action it holds there is one this check never
 #     reads, so `./<dir>/<rest>` under it is refused as any other unknown path is. The rule
@@ -37,9 +36,8 @@
 #     — which the trigger would then owe, so an unlisted key is refused. `cache-from` is
 #     listed but also read, since `type=local,src=…` is a local tree.
 #   * A file COMPUTED INTO a build's inputs is DATA (COMPUTED_BUILD_INPUTS). A `with:` value
-#     may be a job's output rather than a literal — `.github/workflows/ci-image-build.yaml#labels:`
-#     uses the recipe hash its prepare job computes — and the file that computes it decides the bytes the
-#     build pushes while no `COPY` names it and no key of the step holds its path. Such a file
+#     may be a job's output rather than a literal. The file that computes it decides the bytes
+#     the build pushes while no `COPY` names it and no key of the step holds its path. Such a file
 #     is listed by (workflow, job, path, the argument for it) and then read like a file of the
 #     context: the trigger owes it coverage, and the reverse check below does not call it a
 #     path no image build reads. Nothing is inferred — a file no entry names is not read — and
@@ -157,8 +155,7 @@
 # read green locally.
 #
 # Run from anywhere: .github/scripts/check-image-trigger-paths.sh
-# CI runs it through .github/scripts/graph-checks.sh, whose header says where, and its tests as
-# //.github/scripts:check_image_trigger_paths_test.
+# Bazel runs the retained workflow route as //:check_image_trigger_paths.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -437,55 +434,6 @@ NOT_A_BUILD_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
 PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
     # (workflow file, job id, the gate term's exact text, the argument for it)
     (
-        ".github/workflows/ci-image-build.yaml",
-        "build",
-        "needs.prepare.outputs.publish == 'true'",
-        "the prepare job reads the amd64 config at the digest .github/scripts/ci_images.py's "
-        "build_outputs names — the digest .github/ci-images.yaml's row for the called "
-        "Dockerfile pins, or, on a push to the source ref of a row that names one, the image "
-        "ci_images.recipe_tag names for this recipe where the package holds one — and compares "
-        "the label .github/scripts/ci_images.py's "
-        "BUILT_IMAGES registers for it with the sha256 of this build's whole recipe as this "
-        "tree holds it — the Dockerfile's path, every file of its build context directory, "
-        ".github/workflows/ci-image-build.yaml and the registered platforms, hashed by "
-        ".github/scripts/ci_images.py's recipe_sha256 — and the term is false only where the "
-        "two are equal, that is, only where the package already serves, under the digest it "
-        "read, an image built from this very recipe; each consumer that must run that "
-        "image pins that digest, and the push that moves the row moves those pins. Its caller, "
-        ".github/workflows/image-publish.yaml, runs on every push to main with no path filter, "
-        "so every change to a recipe input reaches this comparison. "
-        "The caller supplies the Dockerfile, context and job name; the shared workflow holds "
-        "the build step, its labels, outputs, platforms, provenance, build arguments and the "
-        "pins of the action and BuildKit image. The recipe hash includes that workflow and "
-        "every file of the registered context, so the comparison covers those build inputs. "
-        "What the trigger exists to guarantee, that a change "
-        "to a build input produces the image of that recipe, is therefore already true wherever "
-        "the build is skipped, and this gate cannot hide a changed input, because the hash of "
-        "every input is the thing it reads. The other half of the argument is rule 10 of "
-        ".github/scripts/check-ci-images.sh: it refuses a `built:` row if any registered "
-        "platform is missing or carries any other sha256 than the tree's recipe, but at the "
-        "digest the change base pins for a row only its source ref builds, which waits there "
-        "for a change of its own that moves it onto the image that ref built. A head "
-        "whose recipe moved while its build was skipped is refused rather than merging quietly. "
-        "A failed read of the recipe tag falls back to the row's digest, and a failed read of "
-        "the config leaves the term true and the build runs.",
-    ),
-    (
-        ".github/workflows/image-publish.yaml",
-        "tar-build-image",
-        "github.ref == 'refs/heads/main'",
-        "the term reads the ref the run is for. The one trigger of this workflow this check "
-        "reads is its push to main, where the ref is refs/heads/main on every run, so the term "
-        "is false on no run of it and narrows no change that reaches the build. It is false only "
-        "on a dispatch of another ref, which this check reads as no trigger, and there "
-        ".github/scripts/ci_images.py's build_outputs, which the called workflow's prepare job "
-        "runs, refuses the tar-build image anyway, because only main builds and attests it "
-        "(ci_images.BUILT_IMAGES' source_ref). The term only keeps such a dispatch, which "
-        "builds the browser and pgvector-textsearch images, from ending in that refusal. "
-        "Rule 10 of .github/scripts/check-ci-images.sh is the gate behind it: a tar-build row "
-        "that moves off the change base's digest must carry this tree's recipe.",
-    ),
-    (
         ".github/workflows/worker-image.yaml",
         "build",
         "steps.kept.outputs.digest == ''",
@@ -539,14 +487,6 @@ gate_matches: dict[tuple[str, str, str, str], set[str]] = {}
 # of a build only where a reviewer wrote down which build computes what from it, and an entry
 # naming no build of a tree that holds its workflow fails rather than rotting.
 COMPUTED_BUILD_INPUTS: list[tuple[str, str, str, str]] = [
-    (
-        ".github/workflows/ci-image-build.yaml",
-        "build",
-        ".github/scripts/ci_images.py",
-        "the prepare job runs this file to choose the matrix platforms and compute the "
-        "label name and recipe hash every leg writes. The platform list is also part "
-        "of the recipe hash, so changing it cannot make the publish gate reuse an old digest.",
-    ),
     (
         ".github/workflows/worker-image.yaml",
         "build",
@@ -1845,7 +1785,5 @@ for problem in problems:
 if problems:
     print(f"::error::{len(problems)} image trigger problem(s)", file=sys.stderr)
     raise SystemExit(1)
-print(
-    f"every image trigger covers every input its build reads ({len(builds)} image build(s))"
-)
+print(f"every image trigger covers every input its build reads ({len(builds)} workflow image build(s))")
 PY

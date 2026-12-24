@@ -41,8 +41,8 @@
 #    packages workflow calls both other publishers with the successful intake's pin,
 #    only their existing scopes, and exactly the release Environment secrets their jobs read,
 #    each passed by its own name (an Environment secret a call does not pass is an empty string
-#    in the called job). The separate intake can read main and CI, never an
-#    Environment, secret, triggering checkout, cache or artifact.
+#    in the called job). The separate intake reads publisher receipts without checking out code,
+#    and has no Environment, secrets, cache or artifacts.
 # 5. A job's `if:` that calls `always()` tests `needs.<X>.result` for every X whose
 #    `needs.<X>.outputs` it reads; one that calls no `always()` belongs to a job with no skippable
 #    ancestor — no job upstream of it through `needs`, at any distance, carrying an `if:` of its
@@ -1076,13 +1076,11 @@ def check_production() -> None:
                 or any(re.search(r"(?<![\w./-])secrets\b", text, re.I) for _, _, text in texts_of(doc))):
             problem(TREE, line, "production intake must be read-only without an Environment, secrets, or cache access")
         steps = job.get("steps") or []
-        actions = [step for step in steps if isinstance(step, Mapping) and "uses" in step]
-        if (len(actions) != 1 or not is_checkout(actions[0]) or actions[0].get("with") != {
-                "ref": "${{ github.sha }}", "sparse-checkout": ".github", "persist-credentials": False}):
-            problem(TREE, line, "production intake checkout must pin the receiving run source and use no cache or artifacts")
+        if any(isinstance(step, Mapping) and "uses" in step for step in steps):
+            problem(TREE, line, "production intake must not use checkout, cache or artifact actions")
         if (not steps or not isinstance(steps[0], Mapping) or steps[0].get("run") != """[ "$GITHUB_REF" = refs/heads/main ]"""
                 or "if" in steps[0] or "continue-on-error" in steps[0]):
-            problem(TREE, line, "production intake must check the exact main ref before checkout")
+            problem(TREE, line, "production intake must check the exact main ref before reading receipts")
 
 
 check_production()

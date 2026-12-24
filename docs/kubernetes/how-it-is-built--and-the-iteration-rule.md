@@ -3,7 +3,7 @@
 `.github/workflows/worker-image.yaml` builds on the GitHub-hosted runner with `docker/setup-buildx-action` and `docker/build-push-action` (the pair `release-envoy-listener.yaml` uses).
 Its layer cache is the GitHub Actions cache under the image's own scope (`cache-from: type=gha,scope=worker-image`).
 Only a build on `main` writes it, only the final image's layers (`cache-to: type=gha,mode=min,scope=worker-image,ignore-error=true`);
-a merge group's or a branch's build reads what main wrote and writes none, and GitHub never lets a `main` run restore a branch's entries, so no build off `main` can put a layer into the attested release build (`.github/ci-notes/ci-job-worker-image.md`, "Why only main writes the layer cache").
+a branch's build reads what main wrote and writes none, so it cannot add layers to the attested build's cache.
 The image is pushed with the workflow's own `GITHUB_TOKEN`: no third-party builder, no project variable, no extra credential.
 It runs in two ways:
 
@@ -13,11 +13,8 @@ It runs in two ways:
 2. `gh workflow run worker-image.yaml --ref <ref>` builds that ref's head, pushes its `sha-` tag
    and attests it when no tag exists, or keeps the image an existing tag names and attests nothing, including on `main`.
 
-`e2e.yaml`'s `head-worker-image` job makes that dispatch on the e2e run's branch before each kind proof that reads its own head's image.
 Builds of one commit share one concurrency group, and no run cancels a build that has started.
-The [worker image's build group](../../.github/ci-notes/ci-job-worker-image.md#why-the-build-is-grouped-by-commit-and-never-cancelled) keeps pending builds of one commit separate from the production release queue.
-`ci.yaml` does not build the worker image.
-The `Worker Image` workflow runs the Dockerfile's probes.
+The worker-image build group is separate from the production release queue.
 To check a branch without publishing an image, run `gh workflow run worker-image.yaml --ref <branch> -f publish=false`.
 The files the image builds from are every context source `worker.Dockerfile` copies:
 the root manifest, lockfile, patches and each root workspace's `package.json` (the frozen install);
@@ -29,7 +26,7 @@ Both must pass before the workflow publishes the image.
 The Go build inputs are `go.work`, `go.work.sum`, and `packages/envoy` (copied whole for the `agent-secrets` binary the image also builds), plus `tools/go.mod`, `tools/go.sum`, `tools/moves/cmd` and `tools/moves/internal` for `legion-carry`.
 The build context leaves out tools' `_test.go` files, every `testdata` directory, and the test-only packages `tools/moves/internal/testrepo` and `tools/moves/internal/splittest`.
 The image compiles these binaries at `go.work`'s Go version.
-No pull request or merge group run calls `worker-image.yaml`, so none holds the `packages: write`, `id-token` or `attestations` scopes its jobs declare (`.github/ci-notes/ci-job-worker-image.md`, "Why the workflow declares these permissions").
+Only the release and image workflows declare write scopes to publish or attest the image.
 
 The hosted build retries selected downloads without changing their integrity checks.
 If a required download still fails after its retries, the build fails.
@@ -44,8 +41,9 @@ The scan streams ELF reads over the finite image tree and fails the build on a d
 It inspects the merged root filesystem, not bytes hidden in deleted lower layers; the Dockerfile therefore downloads Chrome in no stage and never installs Debian's `chromium` package.
 The image returns to uid 1000 afterward.
 A failed assertion fails the build, so the workflow publishes no such image.
-Iterate on a branch by dispatching the build there (trigger 2, `gh workflow run worker-image.yaml --ref <branch>`), not by pushing to a pull request, whose run builds no image;
-check the Dockerfile and workflow statically (`hadolint`, and actionlint with the command in `.github/ci-notes/README.md`, which runs the actionlint, the shellcheck and the severity that CI runs) and run `bun test` for the TypeScript.
+Iterate on a branch with `gh workflow run worker-image.yaml --ref <branch> -f publish=false`.
+Check the Dockerfile with `hadolint` and the workflow with `actionlint`.
+Run `bun test` for the TypeScript.
 Test the `chromium` launcher without building the image with `packages/daemon/docker/chromium/smoke.sh`: it runs the launcher from source in its own user, mount and PID namespace, with a private `/opt` and `/legion` under `TMPDIR`, and downloads the pinned archive twice.
 It needs Linux user and mount namespaces, `unshare`, `mount`, `curl`, `unzip`, `flock`, `setsid`, Chrome's shared libraries and a set `TMPDIR`; inside the namespace it runs as root, so it does not prove a launch as the built image's uid 1000.
 A branch's dispatch builds and pushes the `sha-` tag of the branch's head only where no tag exists, and that build's attestation names the branch, so the verify command in [Pin by digest, never by tag](pin-by-digest-never-by-tag.md#pin-by-digest-never-by-tag) refuses it:
@@ -53,8 +51,8 @@ pin a deployment only to a digest a run on `main` built.
 A second dispatch at the same head keeps the tagged image and attests nothing, even when its only attestation names a branch.
 Pulling and running the published image locally is fine.
 Read a failed build's log before you run it again.
-A dispatched or `release.yaml` build that failed for a cause outside the change, such as a lost runner (`docs/testing/a-ci-job-that-failed-with-no-log-at-all.md`, "A CI job that failed with no log at all") or a download that still failed after its retries, is re-run once with `gh run rerun <run-id> --failed`;
-a failure the change caused needs a fix and a new build.
+A dispatched or `release.yaml` build that failed for a cause outside the change, such as [a lost runner](../testing/a-ci-job-that-failed-with-no-log-at-all.md) or a download that still failed after its retries, can be retried with `gh run rerun <run-id> --failed`.
+A failure the change caused needs a fix and a build of the new commit.
 In a `release.yaml` run, `--failed` keeps the build jobs' recorded outputs, and a failed `publish` reruns whole, each step safe to repeat:
 npm reuses a published version, the tag step accepts its own tag, and the release step reuses a published release.
 A dispatch or whole-run rerun skips builds only if a different run completed all three publishers for the exact same commit.

@@ -7,24 +7,39 @@
 # file CI runs.
 #
 # Run from anywhere: .github/scripts/check-image-trigger-paths.test.sh
-# CI runs it as //.github/scripts:check_image_trigger_paths_test.
+# CI runs it as //:check_image_trigger_paths_test.
 set -euo pipefail
 shopt -s inherit_errexit
+
+part=${1:-all}
+build_shape_parts=(build-shapes-1 build-shapes-2 build-shapes-3 build-shapes-4)
+parts=(path-rules caller-gates job-gates workflow-policy "${build_shape_parts[@]}"
+  listable-commands command-pins command-remedies workflow-graph directory-inputs)
+if [[ $part == --parts ]]; then
+  printf '%s\n' "${parts[@]}"
+  exit 0
+fi
+if [[ $part != all ]]; then
+  known=false
+  for name in "${parts[@]}"; do
+    if [[ $part == "$name" ]]; then known=true; break; fi
+  done
+  if [[ $known == false ]]; then
+    printf 'Unknown image trigger test part: %s\n' "$part" >&2
+    exit 2
+  fi
+fi
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 check_script="$script_dir/check-image-trigger-paths.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# shellcheck source=.github/scripts/test-lib.sh
-source "$script_dir/test-lib.sh"
+# shellcheck source=bazel/sh/test-lib.sh
+source "$script_dir/../../bazel/sh/test-lib.sh"
 
-fixture() {
-  local root="$work/$1"
-  if [ -e "$root" ]; then
-    echo "  FAIL: the fixture name '$1' is already taken by an earlier case" >&2
-    return 1
-  fi
+make_fixture_template() {
+  local root=$1
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/docker" \
     "$root/packages/app/src/deep" "$root/packages/app/dist" "$root/packages/other"
   ln -s "$check_script" "$root/.github/scripts/check-image-trigger-paths.sh"
@@ -65,6 +80,17 @@ jobs:
           context: .
           file: docker/Dockerfile
 YAML
+}
+
+make_fixture_template "$work/template"
+
+fixture() {
+  local root="$work/$1"
+  if [ -e "$root" ]; then
+    echo "  FAIL: the fixture name '$1' is already taken by an earlier case" >&2
+    return 1
+  fi
+  cp -RP "$work/template" "$root"
   echo "$root"
 }
 
@@ -85,6 +111,91 @@ drop_path() {
   mv "$root/tmp.yaml" "$file"
 }
 
+# Use a synthetic path so these generic caller cases do not claim a production workflow's pinned gates.
+callers() {
+  local root=$1
+  sed -i 's|^  workflow_dispatch:$|  workflow_call:|; /^  push:$/,/^  workflow_call:$/{/^  workflow_call:$/!d}' \
+    "$root/.github/workflows/image.yaml"
+  cat > "$root/.github/workflows/caller.yaml" <<YAML
+name: Caller
+on:
+  push:
+    branches: [main]
+    paths:
+      - "**"
+  workflow_dispatch:
+jobs:
+  image:
+    uses: ./.github/workflows/image.yaml
+YAML
+}
+run_step() {
+  local root=$1 body=$2
+  python3 - "$root/.github/workflows/image.yaml" "$body" <<'PYEOF'
+import sys
+path, body = sys.argv[1], sys.argv[2]
+indented = "\n".join("          " + line for line in body.replace("\\n", "\n").splitlines())
+text = open(path).read()
+head, _, _ = text.partition("      - uses: docker/build-push-action@v6")
+open(path, "w").write(f"{head}      - name: Build\n        run: |\n{indented}\n")
+PYEOF
+}
+
+# call_modes <root> <docker job if line> <calling job if line> [extra caller.yaml on: line]:
+# makes image.yaml a called workflow declaring one workflow_call input, mode, beside a
+# pull_request trigger of its own, whose paths drop the dist the .dockerignore drops so they match
+# only files the build reads, and adds a caller.yaml whose push covers everything and calls it
+# twice, the way release.yaml calls worker-image.yaml: build with mode unset, then attest with
+# mode: attest. An empty line argument leaves that if: out.
+call_modes() {
+  local root=$1 docker_if=$2 caller_if=$3 caller_on=${4:-}
+  cat > "$root/.github/workflows/image.yaml" <<YAML
+name: Image
+on:
+  workflow_call:
+    inputs:
+      mode:
+        type: string
+        required: false
+        default: ""
+  pull_request:
+    paths:
+      - "package.json"
+      - "packages/app/**"
+      - "!packages/app/dist/**"
+      - "docker/**"
+      - ".dockerignore"
+      - ".github/workflows/image.yaml"
+jobs:
+  docker:
+    $docker_if
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+YAML
+  cat > "$root/.github/workflows/caller.yaml" <<YAML
+name: Caller
+on:
+  push:
+    branches: [main]
+    paths:
+      - "**"
+$caller_on
+jobs:
+  build:
+    $caller_if
+    uses: ./.github/workflows/image.yaml
+  attest:
+    needs: build
+    uses: ./.github/workflows/image.yaml
+    with:
+      mode: attest
+YAML
+}
+if [[ $part == all || $part == path-rules ]]; then
 echo "case: every input is covered"
 root=$(fixture green)
 run_check "$root"
@@ -390,26 +501,11 @@ sed -i 's|docker/build-push-action@v6|actions/checkout@v5|' "$root/.github/workf
 run_check "$root"
 check "no image build at all fails" "$(is "$status" 1)"
 check "says it proves nothing" "$(contains "$out" 'proves nothing')"
+fi
+
+if [[ $part == all || $part == caller-gates ]]; then
 
 echo "case: a called workflow is covered by its caller's trigger and the gates of the call"
-# Use a synthetic path so these generic caller cases do not claim a production workflow's pinned gates.
-callers() {
-  local root=$1
-  sed -i 's|^  workflow_dispatch:$|  workflow_call:|; /^  push:$/,/^  workflow_call:$/{/^  workflow_call:$/!d}' \
-    "$root/.github/workflows/image.yaml"
-  cat > "$root/.github/workflows/caller.yaml" <<YAML
-name: Caller
-on:
-  push:
-    branches: [main]
-    paths:
-      - "**"
-  workflow_dispatch:
-jobs:
-  image:
-    uses: ./.github/workflows/image.yaml
-YAML
-}
 
 root=$(fixture called-green)
 callers "$root"
@@ -450,15 +546,25 @@ check "quotes the term" "$(contains "$out" "jobs.image builds or calls an image,
 echo "case: the tested-source gate keeps the production push's coverage"
 root=$(fixture called-release-pin)
 callers "$root"
-mv "$root/.github/workflows/caller.yaml" "$root/.github/workflows/release.yaml"
+release="$root/.github/workflows/release.yaml"
+mv "$root/.github/workflows/caller.yaml" "$release"
 cat > "$root/.github/workflows/release-tree-tested.yaml" <<'YAML'
 name: Release tree check
 on: workflow_call
 jobs: {}
 YAML
-sed -i "s|^  image:$|  tree_tested:\n    uses: ./.github/workflows/release-tree-tested.yaml\n    permissions: {actions: read, checks: read, contents: read}\n  worker_image_attest:\n    needs: [tree_tested, worker_image]\n    if: always() \\&\\& needs.tree_tested.result == 'success' \\&\\& needs.tree_tested.outputs.release_sha != '' \\&\\& needs.worker_image.outputs.digest != ''|" \
-  "$root/.github/workflows/release.yaml"
-cat >> "$root/.github/workflows/release.yaml" <<'YAML'
+sed -i '/^  image:$/,$d' "$release"
+cat >> "$release" <<'YAML'
+  tree_tested:
+    uses: ./.github/workflows/release-tree-tested.yaml
+    permissions: {actions: read, checks: read, contents: read}
+  worker_image_attest:
+    needs: [tree_tested, worker_image, publish]
+    if: >-
+      always() && needs.tree_tested.result == 'success' && needs.tree_tested.outputs.release_sha != '' &&
+      needs.worker_image.result == 'success' && needs.worker_image.outputs.digest != '' &&
+      (needs.publish.result == 'success' || needs.publish.result == 'failure')
+    uses: ./.github/workflows/image.yaml
   worker_image:
     runs-on: ubuntu-24.04
     outputs:
@@ -466,75 +572,32 @@ cat >> "$root/.github/workflows/release.yaml" <<'YAML'
     steps:
       - id: digest
         run: echo 'value=fixture' >> "$GITHUB_OUTPUT"
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo publish
 YAML
 run_check "$root"
 check "pin and full push coverage pass together" "$(is "$status" 0)"
 check "the main push still owes the build's inputs" "$(contains "$out" 'release.yaml on.push.paths (jobs.worker_image_attest)')"
-sed -i 's|^      - "\*\*"$|      - "docker/**"|' "$root/.github/workflows/release.yaml"
+check "the digest conjunct is still used" \
+  "$(has_line "$out" "listed in PINNED_IMAGE_GATES: .github/workflows/release.yaml: jobs.worker_image_attest if: \`needs.worker_image.outputs.digest != ''\`")"
+sed -i 's|^      - "\*\*"$|      - "docker/**"|' "$release"
 run_check "$root"
 check "the pin does not excuse missing inputs" "$(is "$status" 1)"
 check "names the production push's missing input" "$(contains "$out" 'release.yaml on.push.paths (jobs.worker_image_attest) does not cover')"
-sed -i 's|^      - "docker/\*\*"$|      - "**"|; s|checks: read|checks: write|' \
-  "$root/.github/workflows/release.yaml"
-run_check "$root"
-check "a similarly named write-capable gate is not a trusted release intake" "$(is "$status" 1)"
-check "names the rejected pin condition" "$(contains "$out" "jobs.worker_image_attest builds or calls an image, and its if: is narrowed by \`needs.tree_tested.outputs.release_sha != ''\`")"
+sed -i 's|^      - "docker/\*\*"$|      - "**"|' "$release"
+for permissions in 'actions: write, checks: read, contents: read' \
+  'actions: read, checks: write, contents: read' \
+  'actions: read, contents: read' \
+  'actions: read, checks: read, contents: read, statuses: read'; do
+  sed -i "s|^    permissions: .*|    permissions: {$permissions}|" "$release"
+  run_check "$root"
+  check "release intake with {$permissions} is not trusted" "$(is "$status" 1)"
+  check "names the rejected pin condition" "$(contains "$out" "jobs.worker_image_attest builds or calls an image, and its if: is narrowed by \`needs.tree_tested.outputs.release_sha != ''\`")"
+done
 
 echo "case: a workflow_call input tested == '' is a call mode, not a path filter"
-# call_modes <root> <docker job if line> <calling job if line> [extra caller.yaml on: line]:
-# makes image.yaml a called workflow declaring one workflow_call input, mode, beside a
-# pull_request trigger of its own, whose paths drop the dist the .dockerignore drops so they match
-# only files the build reads, and adds a caller.yaml whose push covers everything and calls it
-# twice, the way release.yaml calls worker-image.yaml: build with mode unset, then attest with
-# mode: attest. An empty line argument leaves that if: out.
-call_modes() {
-  local root=$1 docker_if=$2 caller_if=$3 caller_on=${4:-}
-  cat > "$root/.github/workflows/image.yaml" <<YAML
-name: Image
-on:
-  workflow_call:
-    inputs:
-      mode:
-        type: string
-        required: false
-        default: ""
-  pull_request:
-    paths:
-      - "package.json"
-      - "packages/app/**"
-      - "!packages/app/dist/**"
-      - "docker/**"
-      - ".dockerignore"
-      - ".github/workflows/image.yaml"
-jobs:
-  docker:
-    $docker_if
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: docker/Dockerfile
-YAML
-  cat > "$root/.github/workflows/caller.yaml" <<YAML
-name: Caller
-on:
-  push:
-    branches: [main]
-    paths:
-      - "**"
-$caller_on
-jobs:
-  build:
-    $caller_if
-    uses: ./.github/workflows/image.yaml
-  attest:
-    needs: build
-    uses: ./.github/workflows/image.yaml
-    with:
-      mode: attest
-YAML
-}
 
 root=$(fixture call-mode-green)
 call_modes "$root" "if: inputs.mode == ''" ""
@@ -682,6 +745,7 @@ for shape in "inputs.mode" "contains(inputs.mode, 'attest')" "inputs.mode == git
   check "if: $shape is refused" "$(is "$status" 1)"
   check "  and quotes the term" "$(contains "$out" "is narrowed by \`$shape\`")"
 done
+fi
 
 # gate_probe <root> <docker job header> [<job before it>]: replaces the first two lines of
 # image.yaml's docker job with <docker job header>, and puts <job before it> ahead of that job.
@@ -717,6 +781,7 @@ needed_if() {
 }
 push_checked="against .github/workflows/image.yaml on.push.paths"
 
+if [[ $part == all || $part == job-gates ]]; then
 echo "case: the terms that do not narrow by path stay accepted"
 # `!cancelled()` and a bare `!github…` need quoting or ${{ }}: bare, YAML reads them as tags.
 # The draft and closed event terms are true on every event that builds a pinnable image (push,
@@ -831,6 +896,9 @@ check "result == 'Success' is read like 'success'" "$(contains "$out" "$inherite
 result_gate gate-result-capital-skipped "always() && needs.gatekeeper.result != 'FAILURE'"
 check "result != 'FAILURE' still admits skipped" "$(is "$status" 1)"
 check "  so the named job's gate is not pulled in" "$(is "$(contains "$out" 'jobs.gatekeeper.if')" false)"
+fi
+
+if [[ $part == all || $part == workflow-policy ]]; then
 
 echo "case: the draft term is admitted only under pull request triggers that list ready_for_review"
 # A draft's head that the draft term skips is built once the draft is marked ready only by a
@@ -958,17 +1026,6 @@ draft_on draft-types-string-other "on:
 check "a string types: opened is refused" "$(is "$status" 1)"
 check "  and names on.pull_request" "$(contains "$out" 'image.yaml on.pull_request, which runs it, does not list ready_for_review')"
 
-run_step() {
-  local root=$1 body=$2
-  python3 - "$root/.github/workflows/image.yaml" "$body" <<'PYEOF'
-import sys
-path, body = sys.argv[1], sys.argv[2]
-indented = "\n".join("          " + line for line in body.replace("\\n", "\n").splitlines())
-text = open(path).read()
-head, _, _ = text.partition("      - uses: docker/build-push-action@v6")
-open(path, "w").write(f"{head}      - name: Build\n        run: |\n{indented}\n")
-PYEOF
-}
 
 echo "case: a build step's own if: is a gate too, and is allowlisted the same way"
 step_if() {
@@ -1079,10 +1136,8 @@ check "  and the entry that excused nothing fails too" \
   "$(contains "$out" "PINNED_IMAGE_GATES names .github/workflows/other.yaml job docker term")"
 
 echo "case: a file computed into a build's inputs is data, and then read like the context"
-# The live shape: ci-image-build.yaml's build leg writes `labels:` using the recipe hash
-# its prepare job computes with .github/scripts/ci_images.py. That file also selects the
-# platforms, while no `COPY` names it and no key of the build step holds its path. The hatch is
-# an entry in COMPUTED_BUILD_INPUTS, keyed to the workflow and the job that builds.
+# A value computed outside the Docker build can affect its output without appearing in
+# a COPY or in a build step's paths. COMPUTED_BUILD_INPUTS names the source for that job.
 #
 # computed_input <root> <workflow file> <job id> <path>: replaces the symlinked checker with a
 # copy whose COMPUTED_BUILD_INPUTS names one file - the reviewed edit this hatch asks for, as
@@ -1274,6 +1329,7 @@ root=$(fixture tripwire-not-a-build)
 run_step "$root" 'docker pull debian:trixie-slim'
 run_check "$root"
 check "a run step that does not build is not flagged" "$(contains "$out" 'this check covered 0 image builds')"
+fi
 
 extra_step() {
   local root=$1 body=$2
@@ -1330,15 +1386,18 @@ allowlist() {
 # building only.
 plumbing_reason="the fixture pins it as plumbing of the image build"
 
+if [[ $part == all || $part == build-shapes-* ]]; then
 echo "case: every build shape is refused, and only a listed step is excused"
-# Put each shape in a separately named step so one checker run can exercise the entire table.
-# A refusal for one step cannot satisfy another step's assertions. Escaped newlines still make
-# multi-line run bodies, including builds after a command that only inspects.
-root=$(fixture build-shapes)
+# One checker run per part. Each named step must produce its own exact diagnostic.
+root=$(fixture "build-shapes-$part")
 declare -a build_labels=()
 declare -A build_kinds=() build_diagnostics=()
+shape_index=0
 while IFS='|' read -r label certain body; do
   [ -n "$label" ] || continue
+  shape_part=${build_shape_parts[shape_index % ${#build_shape_parts[@]}]}
+  shape_index=$((shape_index + 1))
+  [[ $part == all || $part == "$shape_part" ]] || continue
   if [[ -v 'build_kinds[$label]' ]]; then
     echo "duplicate build shape: $label" >&2
     exit 1
@@ -1498,6 +1557,9 @@ for label in "${build_labels[@]}"; do
   fi
 done
 
+fi
+
+if [[ $part == all || $part == "${build_shape_parts[0]}" ]]; then
 # The continuation form cannot go in the table: its body spans two lines.
 root=$(fixture build-continuation)
 run_step "$root" 'docker \
@@ -1505,6 +1567,9 @@ run_step "$root" 'docker \
 run_check "$root"
 check "build shape continuation is refused" "$(is "$status" 1)"
 check "  and names the step" "$(contains "$out" "Build builds an image in a run step")"
+fi
+
+if [[ $part == all || $part == listable-commands ]]; then
 
 echo "case: a step that runs a build word without building is refused until it is listed"
 # The detector is broad on purpose, so a step that runs a build word without building an image
@@ -1542,6 +1607,9 @@ docker-run-v-pwd|'docker run -v $PWD:/w -w /w golang go build ./...'|docker run 
 docker-build-help|'docker build --help'|docker build --help
 docker-buildx-build-check-3|'docker buildx build --check -f docker/Dockerfile .'|docker buildx build --check -f docker/Dockerfile .
 FALSEPOSITIVES
+fi
+
+if [[ $part == all || $part == command-pins ]]; then
 
 echo "case: a false positive the anchored layer calls certain cannot be listed at all"
 # What these build is not in the step: a compose verb builds what its compose file says, and
@@ -1737,6 +1805,9 @@ root=$(fixture pinned-not-deduplicated)
 extra_step "$root" 'docker run --rm golang go build ./...\ndocker run --rm golang go build ./...'
 run_check "$root"
 check "both lines are printed" "$(contains "$out" "('docker run --rm golang go build ./...', 'docker run --rm golang go build ./...')")"
+fi
+
+if [[ $part == all || $part == command-remedies ]]; then
 
 echo "case: P2 - a certain build cannot be listed, whatever its entry says"
 root=$(fixture unlistable-buildx-load)
@@ -1841,7 +1912,7 @@ open(path, "w").write(
 PYEOF
 run_check "$root"
 check "a call: check step is accepted" "$(is "$status" 0)"
-check "  and is read as a build, not waved through" "$(contains "$out" "2 image build(s)")"
+check "  and is read as a build, not waved through" "$(contains "$out" "2 workflow image build(s)")"
 
 root=$(fixture build-action-call-check-uncovered)
 python3 - "$root/.github/workflows/image.yaml" <<'PYEOF'
@@ -1986,7 +2057,9 @@ root=$(fixture compose-exec-run)
 extra_step "$root" "docker compose exec app go run ./cmd/x"
 run_check "$root"
 check "compose exec running a go program is not a build" "$(is "$status" 0)"
+fi
 
+if [[ $part == all || $part == workflow-graph ]]; then
 echo "case: a local action is read, not trusted"
 local_action() {
   local root=$1 body=$2
@@ -2023,7 +2096,7 @@ runs:
         file: docker/Dockerfile"
 run_check "$root"
 check "a build-push-action inside a composite is READ as the build" "$(is "$status" 0)"
-check "  and counts as one" "$(contains "$out" '(1 image build(s))')"
+check "  and counts as one" "$(contains "$out" '(1 workflow image build(s))')"
 
 root=$(fixture local-action-container)
 local_action "$root" "name: Local
@@ -2125,7 +2198,7 @@ root=$(fixture base-checkout-action)
 base_action "$root" base ./base/.github/actions/builder
 run_check "$root"
 check "a uses under the job's checkout at base is read as this tree's action" "$(is "$status" 0)"
-check "  and its build counts" "$(contains "$out" '(1 image build(s))')"
+check "  and its build counts" "$(contains "$out" '(1 workflow image build(s))')"
 check "  and its image inputs are checked" "$(contains "$out" 'docker/Dockerfile: checked 5 inputs')"
 drop_path "$root" "packages/app/**"
 run_check "$root"
@@ -2453,6 +2526,9 @@ printf 'packages/app/{src,dist}\n' > "$root/.dockerignore"
 run_check "$root"
 check "a .dockerignore brace drops nothing, as Docker reads it" "$(is "$status" 1)"
 check "  so the sources stay owed" "$(contains "$out" "does not cover packages/app (docker/Dockerfile:3): packages/app/[a-z/.]* and 2 more are built")"
+fi
+
+if [[ $part == all || $part == directory-inputs ]]; then
 
 # copied_file <root> <directory> <path>...: the Dockerfile's web stage copies <directory>, on its
 # line 3, and the tree holds each <path>.
@@ -2509,5 +2585,6 @@ two_builds context-lists-warning-across-builds '**/dist\n[[a]\n' '**/dist\n[[b]\
 check "pass" "$(is "$status" 0)"
 check "  printing their shared warning once" "$(is "$(warnings)" 1)"
 check "  with the whole output of the builds where only the first pattern warns" "$(is "$out" "$one_warning")"
+fi
 
 summary "check-image-trigger-paths.sh"

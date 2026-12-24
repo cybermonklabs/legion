@@ -1,8 +1,8 @@
 load("@gazelle//:def.bzl", "gazelle")
 load("@legion_workspace_packages//:gazelle_paths.bzl", "GAZELLE_PATHS")  # keep
-load("//bazel:ci_tools_excerpt.bzl", "ci_tools_excerpt")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_gazelle_test", "workspace_sources")  # keep
+load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 
 # gazelle:go_naming_convention import
 # gazelle:map_kind go_binary go_binary //bazel/go:defs.bzl
@@ -11,9 +11,125 @@ load("//bazel/go:workspace_sources.bzl", "workspace_gazelle_test", "workspace_so
 # gazelle:exclude **/testdata/**/*.go
 # gazelle:exclude **/node_modules
 # gazelle:exclude docs/research
-# gazelle:exclude .github/scripts
 gazelle(name = "gazelle")
 
+# keep
+tool_harness_test(
+    name = "check_release_credentials",
+    size = "small",
+    src = ".github/scripts/check-release-credentials.sh",
+    data = [
+        ".github/actions/private-names-packed-plugin/action.yml",
+        ".github/actions/private-names-release-notes/action.yml",
+        ".github/scripts/shell_commands.py",
+        ".github/scripts/workflow_conditions.py",
+        ".github/workflows/dispatch-grant-backfill.yaml",
+        ".github/workflows/image-candidate.yaml",
+        ".github/workflows/release.yaml",
+        ".github/workflows/release-envoy-infra.yaml",
+        ".github/workflows/release-envoy-listener.yaml",
+        ".github/workflows/release-tree-tested.yaml",
+    ],
+    tools = ["pyyaml"],
+)
+
+# keep
+tool_harness_test(
+    name = "check_release_credentials_test",
+    size = "medium",
+    src = ".github/scripts/check-release-credentials.test.sh",
+    data = [
+        ".github/scripts/check-release-credentials.sh",
+        ".github/scripts/shell_commands.py",
+        ".github/scripts/workflow_conditions.py",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tools = ["pyyaml"],
+)
+
+# keep
+tool_harness_test(
+    name = "check_private_names_terms_test",
+    size = "small",
+    src = ".github/scripts/check-private-names-terms.test.sh",
+    data = [
+        ".github/scripts/check-pr-text.sh",
+        ".github/scripts/check-private-names.sh",
+        ".github/scripts/gh-read.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+    tools = ["jq"],
+)
+
+# keep
+tool_harness_test(
+    name = "check_image_trigger_paths",
+    size = "small",
+    src = ".github/scripts/check-image-trigger-paths.sh",
+    data = [
+        ".github/actions/install-changie/action.yml",
+        ".github/actions/private-names-packed-plugin/action.yml",
+        ".github/actions/private-names-release-notes/action.yml",
+        ".github/actions/setup-bun/action.yml",
+        ".github/scripts/workflow_paths.py",
+        ".github/workflows/frontdoor-tailscale-image.yaml",
+        ".github/workflows/release.yaml",
+        ".github/workflows/release-envoy-listener.yaml",
+        ".github/workflows/release-tree-tested.yaml",
+        ".github/workflows/worker-image.yaml",
+        "//packages/daemon:release_worker_image_inputs",
+        "//packages/envoy:release_envoy_image_inputs",
+        "//packages/envoy/infra:frontdoor_tailscale_image_inputs",
+        "//scripts:daemon-contract-order.sh",
+    ],
+    tools = ["pyyaml"],
+)
+
+# keep
+tool_harness_test(
+    name = "check_image_trigger_paths_test",
+    size = "small",
+    src = ".github/scripts/check-image-trigger-paths.test.sh",
+    data = [
+        ".github/scripts/check-image-trigger-paths.sh",
+        ".github/scripts/workflow_paths.py",
+        "//bazel/sh:test-lib.sh",
+    ],
+    parts = "--parts",
+    shard_count = 13,
+    tools = ["pyyaml"],
+)
+
+# keep
+tool_harness_test(
+    name = "release_push_test",
+    size = "medium",
+    timeout = "long",
+    src = ".github/scripts/release-push.test.sh",
+    data = [
+        ".github/ci-tools.yaml",
+        ".github/private-names.toml",
+        ".github/scripts/ci-tools.sh",
+        ".github/scripts/gh-read.sh",
+        ".github/scripts/release-bump.sh",
+        ".github/scripts/release-push.sh",
+        ".github/scripts/workflow_conditions.py",
+        ".github/workflows/release.yaml",
+        ".github/workflows/release-envoy-listener.yaml",
+        "//bazel/sh:test-lib.sh",
+        "//packages/pi-legion:.changie.yaml",
+    ],
+    tools = [
+        "changie",
+        "git",
+        "jq",
+        "pyyaml",
+        "tar",
+    ],
+)
+
+# keep
 workspace_gazelle_test(
     name = "gazelle_test",
     size = "small",
@@ -112,14 +228,7 @@ filegroup(
     srcs = [
         ".gitignore",
         "biome.json",
-        ":biome_sleep_plugin",
     ],
-    visibility = ["//visibility:public"],
-)
-
-filegroup(
-    name = "biome_sleep_plugin",
-    srcs = [".github/biome/no-test-sleep.grit"],
     visibility = ["//visibility:public"],
 )
 
@@ -179,64 +288,9 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# keep
-filegroup(
-    name = "github_docker",
-    srcs = glob([".github/docker/**"]),
-    visibility = ["//visibility:public"],
-)
-
-# keep
 filegroup(
     name = "dispatch_browser_runtime_inputs",
-    srcs = [
-        ".github/ci-images.yaml",
-        ".github/docker/browser.Dockerfile",
-        ":dispatch_browser_ci_tools_excerpt",
-        "//.github/actions/setup-bazel:non_build_files",
-        "//.github/actions/setup-bun:non_build_files",
-        "//.github/scripts:ci-tools.sh",
-    ],
-    visibility = ["//visibility:public"],
-)
-
-ci_tools_excerpt(
-    name = "dispatch_browser_ci_tools_excerpt",
-    ci_tools = ".github/ci-tools.yaml",
-    rows = [
-        "bazelisk",
-        "bazel",
-        "bazel-remote",
-        "bun-linux-x64",
-        "bun-linux-x64-baseline",
-    ],
-)
-
-# keep
-filegroup(
-    name = "github_pgvector_textsearch",
-    srcs = glob([".github/pgvector-textsearch/**"]),
-    visibility = ["//visibility:public"],
-)
-
-# keep
-filegroup(
-    name = "github_tar_build",
-    srcs = glob([".github/tar-build/**"]),
-    visibility = ["//visibility:public"],
-)
-
-# keep
-filegroup(
-    name = "github_runner_image",
-    srcs = glob([".github/runner-image/**"]),
-    visibility = ["//visibility:public"],
-)
-
-# keep
-filegroup(
-    name = "github_workflows",
-    srcs = glob([".github/workflows/**"]),
+    srcs = [".bun-version"],
     visibility = ["//visibility:public"],
 )
 

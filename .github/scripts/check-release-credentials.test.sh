@@ -30,8 +30,8 @@ check_script="$script_dir/check-release-credentials.sh"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# shellcheck source=.github/scripts/test-lib.sh
-source "$script_dir/test-lib.sh"
+# shellcheck source=bazel/sh/test-lib.sh
+source "$script_dir/../../bazel/sh/test-lib.sh"
 
 # fixture <name>: a tree with the script and its two modules linked in and the five green workflows
 # written. Echoes its root.
@@ -339,7 +339,7 @@ jobs:
       DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
 YAML
   cat > "$dir/release-tree-tested.yaml" <<'YAML'
-name: Release tree check
+name: Release source
 on: workflow_call
 permissions: {}
 jobs:
@@ -354,13 +354,10 @@ jobs:
     cache-mode: none
     steps:
       - run: '[ "$GITHUB_REF" = refs/heads/main ]'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ github.sha }}
-          sparse-checkout: .github
-          persist-credentials: false
-      - id: check
-        run: .github/scripts/release-tree-check.sh >> "$GITHUB_OUTPUT"
+      - id: coverage
+        env:
+          RELEASE_SHA: ${{ github.sha }}
+        run: printf 'release_sha=%s\n' "$RELEASE_SHA" >> "$GITHUB_OUTPUT"
 YAML
   cat > "$dir/release-envoy-listener.yaml" <<'YAML'
 name: Release Envoy Listener
@@ -1094,10 +1091,10 @@ check "refuses cache access in the intake" "$(contains "$out" 'production intake
 
 echo "case: run the CI completion head's code in the intake"
 root=$(fixture intake-head)
-mutate "$root/$TREE" 'ref: ${{ github.sha }}' 'ref: ${{ github.event.workflow_run.head_sha }}'
+mutate "$root/$TREE" $'      - id: coverage\n' $'      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          ref: ${{ github.event.workflow_run.head_sha }}\n          persist-credentials: false\n      - id: coverage\n'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "refuses a triggering-head checkout" "$(contains "$out" 'production intake checkout must pin the receiving run source')"
+check "refuses a triggering-head checkout" "$(contains "$out" 'production intake must not use checkout, cache or artifact actions')"
 
 echo "case: no release_publish"
 root=$(fixture no-release-publish)

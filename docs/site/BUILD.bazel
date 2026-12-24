@@ -34,18 +34,26 @@ bun_script_test(
 
 bun_script_test(
     name = "build",
+    size = "medium",
     timeout = "long",
     command = [
         "bash",
         "docs/site/scripts/bazel-build.sh",
     ],
-    data = glob([
-        "generators/**",
-        "media/*/journey.ts",
-        "media/*/shots.config.ts",
-        "public/**",
-        "src/**",
-    ]) + [
+    data = glob(
+        [
+            "generators/**",
+            "media/*/journey.ts",
+            "media/*/shots.config.ts",
+            "public/**",
+            "src/**",
+        ],
+        exclude = [
+            "public/media/dispatch/**",
+            "public/media/legion/**",
+            "src/content/docs/*/reference/**",
+        ],
+    ) + [
         "astro.config.mjs",
         "media/harness.ts",
         "media/shot-runner.ts",
@@ -58,16 +66,16 @@ bun_script_test(
         "tsconfig.json",
         ":broker_reference",
         ":reference_binaries",
+        "//:.github/scripts/repo-paths.sh",
         "//:deploy_kubernetes",
-        "//.github/scripts:dispatch-browser-built-inputs.sh",
-        "//.github/scripts:repo-paths.sh",
         "//packages/contracts:api_documents",
         "//packages/contracts:srcs",
         "//packages/daemon/internal/config:keytable.go",
-        "//packages/dispatch:e2e_files",
+        "//packages/dispatch:docs_screenshot_inputs",
+        "//packages/dispatch:e2e/package.json",
         "//packages/dispatch:web_dist",
         "//packages/envoy:dispatch_e2e_binaries",
-        "//packages/envoy-client:srcs",
+        "//packages/envoy-client:docs_reference_inputs",
         "//packages/envoy/cmd/dispatch:go_files",
         "//packages/envoy/internal/dispatch/api:go_files",
         "//packages/envoy/internal/dispatch/delivery:go_files",
@@ -84,13 +92,17 @@ bun_script_test(
     deadline = 800,
     directory = ".",
     env = {
+        "ASTRO_TELEMETRY_DISABLED": "1",
         "BUN_RUNNER_RUNFILE_ONLY_DOCS_BROKER_REFERENCE": "$(rlocationpath :broker_reference)",
         "BUN_RUNNER_RUNFILE_ONLY_DOCS_REFERENCE_BINARIES": "$(rlocationpath :reference_binaries)",
         "BUN_RUNNER_RUNFILE_ONLY_E2E_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
         "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath //packages/dispatch:web_dist)",
+        "DISPATCH_E2E_REAL_BROKER": "0",
     },
     git_index = "ids",
+    overlay = API_GENERATED,
     services = ["postgres_bun"],
+    store_in_copy = True,
     tags = [
         "resources:memory:3800",
         "x86_64",
@@ -99,7 +111,7 @@ bun_script_test(
         "git",
         "node",
         "playwright_chromium",
-        "postgresql",
+        "postgresql_server",
     ],
 )
 
