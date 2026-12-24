@@ -272,6 +272,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEST_INDEX_BUILD_RETRY":            {"61s", nil},
 	"DISPATCH_TEST_INDEX_BUILD_OVERDUE":          {"6h1s", nil},
 	"DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY":    {"1h1s", nil},
+	"DISPATCH_TEST_SMALL_INDEX_BUILD_BUDGET":     {"31s", nil},
 	"DISPATCH_TEST_NO_LONGER_OWED_INDEXES":       {"invalid-secret", nil},
 	"DISPATCH_TEST_HTTP_DRAIN":                   {"543s", nil},
 	"DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT":       {"2345ms", nil},

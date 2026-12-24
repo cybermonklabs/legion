@@ -92,6 +92,18 @@ func WithIndexBuildBudget() OpenOption {
 	}
 }
 
+// WithSmallIndexBuildBudget gives each migration run of the store the given budget for its marked
+// builds of tables at or below the store's bound, in place of SmallIndexBuildBudget, so a test's
+// stalled small build spends it in seconds. A later WithIndexBuildBudget gives SmallIndexBuildBudget
+// back, so cmd/dispatch passes it after that option, and only from a test setting under
+// DISPATCH_TEST_HOOKS=1, which no deployment sets. A budget that is not positive is refused.
+func WithSmallIndexBuildBudget(budget time.Duration) OpenOption {
+	return func(options *openOptions) {
+		options.indexBuildBudget = budget
+		options.hasSmallIndexBuildBudget = true
+	}
+}
+
 // WithNoLongerOwedIndexes adds names to NoLongerOwedIndexes for this store alone, each an index's
 // schema and name as the catalog spells them, unquoted, joined by a dot, so a test process stops
 // owing a marked build of its own. cmd/dispatch passes it only from a test setting under
@@ -106,6 +118,13 @@ func WithNoLongerOwedIndexes(names ...string) OpenOption {
 // as in a store opened without it and in a Store literal.
 func (s *Store) LargeTableBytes() int64 {
 	return cmp.Or(s.largeTableBytes, LargeTableBytes)
+}
+
+// IndexBuildBudget is the budget each migration run of the store gives its marked builds of tables
+// at or below the store's bound: the one WithIndexBuildBudget or WithSmallIndexBuildBudget gave
+// Open, or none, 0, as in a store opened with neither and in a Store literal.
+func (s *Store) IndexBuildBudget() time.Duration {
+	return s.budget
 }
 
 func tableSize(ctx context.Context, q pgmigrate.Querier, table string) (bytes int64, kind string, err error) {

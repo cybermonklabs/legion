@@ -26,6 +26,9 @@ import (
 
 func storeOpenOptions(boot bootConfig) []store.OpenOption {
 	opts := []store.OpenOption{store.WithIndexBuildBudget()}
+	if boot.SmallIndexBuildBudget > 0 {
+		opts = append(opts, store.WithSmallIndexBuildBudget(boot.SmallIndexBuildBudget))
+	}
 	if boot.LargeTableBytes > 0 {
 		opts = append(opts, store.WithLargeTableBytes(boot.LargeTableBytes))
 	}

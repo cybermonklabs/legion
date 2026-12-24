@@ -415,6 +415,16 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY": func(t *testing.T) {
 		requireBoundedTestDuration(t, "DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY", api.IndexBuildOverdueEvery, func(boot bootConfig) time.Duration { return boot.IndexBuildOverdueEvery })
 	},
+	"DISPATCH_TEST_SMALL_INDEX_BUILD_BUDGET": func(t *testing.T) {
+		const name = "DISPATCH_TEST_SMALL_INDEX_BUILD_BUDGET"
+		requireBoundedTestDuration(t, name, store.SmallIndexBuildBudget, func(boot bootConfig) time.Duration { return boot.SmallIndexBuildBudget })
+		databaseURL := databaseURLOf(t, storetest.Open(t))
+		for raw, want := range map[string]time.Duration{"6s": 6 * time.Second, "": store.SmallIndexBuildBudget} {
+			if got := openedServerStore(t, databaseURL, map[string]string{name: raw}).IndexBuildBudget(); got != want {
+				t.Errorf("%s=%q: the server's store gives each migration run the budget %v, want %v", name, raw, got, want)
+			}
+		}
+	},
 	"DISPATCH_TEST_NO_LONGER_OWED_INDEXES": func(t *testing.T) {
 		const name = "DISPATCH_TEST_NO_LONGER_OWED_INDEXES"
 		if boot := resolveWith(t, nil); boot.NoLongerOwedIndexes != nil {

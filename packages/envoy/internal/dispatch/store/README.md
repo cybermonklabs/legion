@@ -119,7 +119,7 @@ The selector, [`squawk-migrations.sh`](../../../scripts/squawk-migrations.sh), u
 A finding fails CI.
 The root [`.squawk.toml`](../../../../../.squawk.toml) owns the rules and disabled-rule reasons.
 A reviewed statement-local exception uses Squawk's `-- squawk-ignore <rule>` comment beside that statement.
-Each Dispatch migration a change adds is held to the rule of `//packages/envoy/internal/dispatch/store:added_migrations_test`, a Postgres-backed target with a moderate timeout that each pull request's own CI run reaches, not only the merge group: its tests share the name prefix `TestAddedMigrations`, which `store_test` skips.
+Each Dispatch migration a change adds is held to the rule of `//packages/envoy/internal/dispatch/store:added_migrations_test`, a small Postgres-backed target with a short timeout that each pull request's own CI run reaches, not only the merge group: its tests share the name prefix `TestAddedMigrations`, which `store_test` skips.
 It migrates a fresh database through the change base's set (`@dispatch_migrations_base`, which CI fills from `LEGION_BASE_SHA`), writes a row into every table, records each relation's oid, and applies the change's migrations through the runner and the guard at the store's real bound, one top-level statement at a time, reading the catalog after each, so PostgreSQL resolves each name and each fact the rule judges; cipherd's migrations are not judged.
 Each statement's kind comes from the statement reader, and only its effect from the catalog.
 A relation of the base is one whose oid the base's database held before the change, whatever name or schema the change gives it, and an index counts with its table.
@@ -436,7 +436,7 @@ After a roll back onto an earlier build that has the job, that build's check rep
 After a roll back to a build from before the job, which has no job and no overdue check, every index a later build recorded as owed stays unbuilt with no line, so the operator runs each owed marked migration's statement by hand, as [Migration guardrails](#migration-guardrails) says of an index a down file dropped.
 
 **Tests set the bound and the job's times.**
-Under `DISPATCH_TEST_HOOKS=1`, `cmd/dispatch`'s settings table takes `DISPATCH_TEST_LARGE_TABLE_BYTES` (`store.WithLargeTableBytes`), `DISPATCH_TEST_MIGRATIONS` (`store.WithExtraMigrations`) and `DISPATCH_TEST_NO_LONGER_OWED_INDEXES` (`store.WithNoLongerOwedIndexes`), which reach the store as options, since the store reads no environment, and `DISPATCH_TEST_INDEX_BUILD_RETRY`, `DISPATCH_TEST_INDEX_BUILD_OVERDUE`, `DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY` and `DISPATCH_TEST_INDEX_BUILD_JOB_OFF`, which reach the job's loop and the overdue check or switch the job off.
+Under `DISPATCH_TEST_HOOKS=1`, `cmd/dispatch`'s settings table takes `DISPATCH_TEST_LARGE_TABLE_BYTES` (`store.WithLargeTableBytes`), `DISPATCH_TEST_SMALL_INDEX_BUILD_BUDGET` (`store.WithSmallIndexBuildBudget`, which shortens `store.SmallIndexBuildBudget`), `DISPATCH_TEST_MIGRATIONS` (`store.WithExtraMigrations`) and `DISPATCH_TEST_NO_LONGER_OWED_INDEXES` (`store.WithNoLongerOwedIndexes`), which reach the store as options, since the store reads no environment, and `DISPATCH_TEST_INDEX_BUILD_RETRY`, `DISPATCH_TEST_INDEX_BUILD_OVERDUE`, `DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY` and `DISPATCH_TEST_INDEX_BUILD_JOB_OFF`, which reach the job's loop and the overdue check or switch the job off.
 A store test shortens the job's lock bounds through the store's unexported fields.
 
 ## Rolling releases

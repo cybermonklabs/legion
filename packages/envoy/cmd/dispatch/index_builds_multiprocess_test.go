@@ -34,6 +34,18 @@ var thingsKind = markedIndexBuild("ib_things_kind", "ib_things (kind)")
 
 const largeBuildOwedLine = "dispatch: recorded an index build on a large table as owed; the background job builds it"
 
+const smallIndexBuildBudgetSetting = "DISPATCH_TEST_SMALL_INDEX_BUILD_BUDGET"
+
+// smallIndexBuildBudget is B, the small-build budget smallIndexBuildBudgetSetting gives the runs of
+// c-index-builds part (6) and c-index-give-way part (1) in place of the 30 s default, so that their
+// windows, B to 2B and a scan past 3B, fit a test case well inside the case cap.
+const smallIndexBuildBudget = 6 * time.Second
+
+func withSmallIndexBuildBudget(env map[string]string) map[string]string {
+	env[smallIndexBuildBudgetSetting] = smallIndexBuildBudget.String()
+	return env
+}
+
 func indexBuildMigrations(t *testing.T, statements ...string) string {
 	t.Helper()
 	files := make(map[string]string, len(statements))
@@ -602,14 +614,15 @@ func TestIndexBuildAProcessThatRunsNoBuildJobWritesTheOverdueLine(t *testing.T) 
 	}
 }
 
-// c-index-builds part (6). At the store's own bound, with H holding an older snapshot, one migrate
-// run of three marked builds of small tables spends the step's one budget
-// (store.SmallIndexBuildBudget) on the first build, which waits for H, and records all three as
-// owed: it exits 0 at least 30 s and at most 60 s after its start, none valid. A job process builds
-// the three within a minute of H's end; then, with no transaction held, a fourth marked build of a
-// small table is valid when its migrate run exits.
+// c-index-builds part (6), at B. At the store's own bound, with H holding an older snapshot and the
+// small-build budget shortened to B (smallIndexBuildBudget) by its setting, one migrate run of three
+// marked builds of small tables spends the run's one budget on the first build, which waits for H,
+// and records all three as owed: it exits 0 at least B and at most 2B after its start, none valid.
+// A job process builds the three within a minute of H's end; then, with no transaction held, a
+// fourth marked build of a small table, at B too, is valid when its migrate run exits.
 func TestIndexBuildThreeStalledSmallBuildsSpendTheStepsBudget(t *testing.T) {
-	// Not parallel: bounded by wall time, migrate's exit 30 s to 60 s after its start.
+	// Not parallel: bounded by wall time, migrate's exit B to 2B after its start.
+	t.Logf("B, which %s sets, is %s", smallIndexBuildBudgetSetting, smallIndexBuildBudget)
 	rig := newIndexBuildRig(t)
 	tables := `create table ib_small_a (k integer);
 create table ib_small_b (k integer);
@@ -621,9 +634,9 @@ insert into ib_small_c select generate_series(1, 10);
 	builds := []string{tables, markedIndexBuild("ib_small_a_k", "ib_small_a (k)"), markedIndexBuild("ib_small_b_k", "ib_small_b (k)"), markedIndexBuild("ib_small_c_k", "ib_small_c (k)")}
 	rig.mustMigrate(t, rig.env(indexBuildMigrations(t, tables), 0))
 	release := holdOlderSnapshot(t, rig.database)
-	env := rig.env(indexBuildMigrations(t, builds...), 0)
+	env := withSmallIndexBuildBudget(rig.env(indexBuildMigrations(t, builds...), 0))
 	code, output, took := rig.migrate(t, env)
-	requireMigrateRan(t, code, output, took, store.SmallIndexBuildBudget, 2*store.SmallIndexBuildBudget)
+	requireMigrateRan(t, code, output, took, smallIndexBuildBudget, 2*smallIndexBuildBudget)
 	requireVersionsRecorded(t, rig.database, indexBuildVersion(2), indexBuildVersion(3), indexBuildVersion(4))
 	small := []string{"ib_small_a_k", "ib_small_b_k", "ib_small_c_k"}
 	for _, index := range small {
@@ -637,13 +650,34 @@ insert into ib_small_c select generate_series(1, 10);
 	for _, index := range small {
 		awaitValidIndexWithin(t, rig.database, index, ended, time.Minute)
 	}
-	fourth := rig.env(indexBuildMigrations(t, append(builds,
+	fourth := withSmallIndexBuildBudget(rig.env(indexBuildMigrations(t, append(builds,
 		"create table ib_small_d (k integer);\ninsert into ib_small_d select generate_series(1, 10);\n",
-		markedIndexBuild("ib_small_d_k", "ib_small_d (k)"))...), 0)
+		markedIndexBuild("ib_small_d_k", "ib_small_d (k)"))...), 0))
 	rig.mustMigrate(t, fourth)
 	if _, valid, _ := indexState(t, rig.database, "ib_small_d_k"); !valid {
 		t.Error("ib_small_d_k is not valid once its migrate run has exited; want it built in the step")
 	}
+}
+
+// c-index-builds part (6), at the default budget. On a database of its own, with H holding an older
+// snapshot from before the build and the budget's setting unset, one migrate run makes ib_dflt, a
+// small table of rows, and its marked build of ib_dflt_k, which waits for H: the run spends the
+// default budget on it and records it as owed, exiting 0 at least 30 s and at most 40 s after its
+// start, with the index not valid. The bounds are the check's numbers rather than
+// store.SmallIndexBuildBudget, so a default under 30 s or over 40 s fails, and a run with no budget
+// waits for H until the test gives up.
+func TestIndexBuildAStalledSmallBuildSpendsTheDefaultBudget(t *testing.T) {
+	// Not parallel: bounded by wall time, migrate's exit 30 s to 40 s after its start.
+	t.Logf("%s unset; B, the budget of part (6)'s other runs, is %s", smallIndexBuildBudgetSetting, smallIndexBuildBudget)
+	rig := newIndexBuildRig(t)
+	holdOlderSnapshot(t, rig.database)
+	env := rig.env(indexBuildMigrations(t,
+		"create table ib_dflt (k integer);\ninsert into ib_dflt select generate_series(1, 10);\n",
+		markedIndexBuild("ib_dflt_k", "ib_dflt (k)")), 0)
+	code, output, took := rig.migrate(t, env)
+	requireMigrateRan(t, code, output, took, 30*time.Second, 40*time.Second)
+	requireVersionsRecorded(t, rig.database, indexBuildVersion(1), indexBuildVersion(2))
+	requireNotValid(t, rig.database, "ib_dflt_k", "once migrate has exited")
 }
 
 // c-index-builds part (7). On ib_things, a table of rows its migration made at the store's own
@@ -699,23 +733,35 @@ func TestIndexBuildAServerThatMigratesInItsStartServesBeforeALargeBuildEnds(t *t
 	awaitValidIndex(t, rig.database, "ib_things_kind")
 }
 
-// c-index-give-way part (1). At bound 1, a job process builds ib_slow_p, a partial index of
-// ib_slow whose predicate sleeps for each row while its build scans the table
-// (ib_scan_sleep), so the scan runs for about two minutes. While it scans, migrate applies a marked
-// partial build of ib_small, which holds no row and counts as small: that build waits in its last
-// phase for the job's scan, which is no relation lock of its table, so the step cancels its own
-// build at the budget's end and records it owed rather than cancel the job's. migrate exits 0
-// 30 s to 60 s after its start with ib_small_p's version recorded and its index not valid, while
-// the job's backend still builds ib_slow_p, alone. The test then replaces the job process, which
-// lacks ib_small_p's migration, by one that has it: that one waits for the job's key, which the
-// build's backend holds past its process, and once the scan has run past 90 s after migrate's
-// start and the build has ended, builds ib_small_p; both indexes read valid.
+// c-index-give-way part (1). At bound 1, with the small-build budget shortened to B
+// (smallIndexBuildBudget) by its setting, a job process builds ib_slow_p, a partial index of ib_slow
+// whose predicate sleeps for each row while its build scans the table (ib_scan_sleep), until the
+// moment one row of ib_scan_until holds, 'infinity' at first. The predicate reads that row through
+// ib_scan_end, a volatile function, since a volatile function takes a fresh snapshot for each query
+// while an immutable one reads with the build's own, which the test's later update does not reach.
+// Once the scan runs, the test sets that moment to 3.5B past now and starts migrate, so the scan's
+// end is the test's and depends neither on when the scan began nor on the per-row sleep's pace
+// under load. migrate applies a marked partial build of ib_small, which holds no row and counts as
+// small: that build waits in its last phase for the job's scan, which is no relation lock of its
+// table, so the step cancels its own build at the budget's end and records it owed rather than
+// cancel the job's. migrate exits 0 B to 2B after its start with ib_small_p's version recorded and
+// its index not valid, while the job's backend still builds ib_slow_p, alone. The test then
+// replaces the job process, which lacks ib_small_p's migration, by one that has it: that one waits
+// for the job's key, which the build's backend holds past its process, and once the scan has run
+// past 3B after migrate's start and the build has ended, builds ib_small_p; both indexes read valid.
 func TestIndexBuildASmallBuildBehindTheJobsPartialBuildIsRecordedOwed(t *testing.T) {
-	// Not parallel: bounded by wall time, migrate's exit 30 s to 60 s after its start.
+	// Not parallel: bounded by wall time, migrate's exit B to 2B after its start.
+	t.Logf("B, which %s sets, is %s", smallIndexBuildBudgetSetting, smallIndexBuildBudget)
 	rig := newIndexBuildRig(t)
-	tables := `create function ib_scan_sleep(i integer) returns boolean language plpgsql immutable as $$
+	tables := `create table ib_scan_until (until timestamptz not null);
+insert into ib_scan_until values ('infinity');
+create function ib_scan_end() returns timestamptz language plpgsql volatile as $$
 begin
-	if exists (select from pg_stat_progress_create_index where pid = pg_backend_pid() and phase = 'building index: scanning table') then
+	return (select until from public.ib_scan_until);
+end $$;
+create function ib_scan_sleep(i integer) returns boolean language plpgsql immutable as $$
+begin
+	if clock_timestamp() < public.ib_scan_end() and exists (select from pg_stat_progress_create_index where pid = pg_backend_pid() and phase = 'building index: scanning table') then
 		perform pg_sleep(0.004);
 	end if;
 	return true;
@@ -737,18 +783,14 @@ create table ib_small (a integer, b integer);
 		phase := buildPhase(t, rig.database, pid)
 		return phase, phase == "building index: scanning table"
 	})
-	scanning := time.Now()
-	second := rig.env(indexBuildMigrations(t, tables, slow,
-		"-- pgmigrate:non-transactional\ncreate index concurrently if not exists ib_small_p on ib_small (a) where b > 0;\n"), 1)
+	second := withSmallIndexBuildBudget(rig.env(indexBuildMigrations(t, tables, slow,
+		"-- pgmigrate:non-transactional\ncreate index concurrently if not exists ib_small_p on ib_small (a) where b > 0;\n"), 1))
 	second["DISPATCH_TEST_INDEX_BUILD_RETRY"] = "200ms"
+	scanFor := 3*smallIndexBuildBudget + smallIndexBuildBudget/2
+	migrateSQL(t, rig.database, `update ib_scan_until set until = clock_timestamp() + make_interval(secs => $1)`, scanFor.Seconds())
 	migrating := time.Now()
-	since := migrating.Sub(scanning)
-	t.Logf("migrate starts %s after the job's scan of ib_slow began", since.Round(time.Millisecond))
-	if since >= 30*time.Second {
-		t.Fatalf("migrate starts %s after the scan began; want less than 30s", since.Round(time.Millisecond))
-	}
 	code, output, took := rig.migrate(t, second)
-	requireMigrateRan(t, code, output, took, store.SmallIndexBuildBudget, 2*store.SmallIndexBuildBudget)
+	requireMigrateRan(t, code, output, took, smallIndexBuildBudget, 2*smallIndexBuildBudget)
 	requireVersionsRecorded(t, rig.database, indexBuildVersion(3))
 	requireNotValid(t, rig.database, "ib_small_p", "once migrate has exited")
 	requireBuilds(t, rig.database, "ib_slow_p", pid, "once migrate has exited")
@@ -763,8 +805,8 @@ create table ib_small (a integer, b integer);
 	})
 	scanned := time.Since(migrating)
 	t.Logf("the job's scan of ib_slow ended %s after migrate's start", scanned.Round(time.Millisecond))
-	if scanned <= 90*time.Second {
-		t.Errorf("the scan of ib_slow ended %s after migrate's start; want more than 90s", scanned.Round(time.Millisecond))
+	if scanned <= 3*smallIndexBuildBudget {
+		t.Errorf("the scan of ib_slow ended %s after migrate's start; want more than %s, 3B", scanned.Round(time.Millisecond), 3*smallIndexBuildBudget)
 	}
 	awaitValidIndex(t, rig.database, "ib_slow_p")
 	replaced.awaitLog(t, `msg="`+owedIndexBuildingLine+`"`, " index=public.ib_small_p ")

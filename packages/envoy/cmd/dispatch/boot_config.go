@@ -110,6 +110,7 @@ type bootConfig struct {
 	SearchIndexBackground         bool
 	SearchIndexRetry              time.Duration
 	LargeTableBytes               int64
+	SmallIndexBuildBudget         time.Duration
 	ExtraMigrations               string
 	IndexBuildJobOff              bool
 	IndexBuildRetry               time.Duration

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -16,13 +17,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Open refuses a large-table bound that is not positive, and extra migrations holding a file of a
-// version the embedded set carries, a file of an embedded file's name among them: the runner records
-// a migration by its version, so it would apply only one of the two. Each refusal comes before
-// anything connects, so the URL names no server. The options it accepts reach the store: a positive
-// bound, the extra files joined to the embedded set in version order, the step's budget and the
-// names no longer owed; a store opened without them, and a Store literal, read LargeTableBytes and
-// the embedded set, with no budget.
+// Open refuses a large-table bound and a small-build budget that are not positive, and extra
+// migrations holding a file of a version the embedded set carries, a file of an embedded file's name
+// among them: the runner records a migration by its version, so it would apply only one of the two.
+// Each refusal comes before anything connects, so the URL names no server. The options it accepts
+// reach the store: a positive bound, the extra files joined to the embedded set in version order,
+// the step's budget, a shorter one in its place, and the names no longer owed; a store opened
+// without them, and a Store literal, read LargeTableBytes and the embedded set, with no budget.
 func TestOpenRefusesABoundThatIsNotPositiveAndAMigrationNameInBothSets(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -30,6 +31,11 @@ func TestOpenRefusesABoundThatIsNotPositiveAndAMigrationNameInBothSets(t *testin
 	for _, bad := range []int64{0, -1} {
 		if _, err := Open(ctx, unreachable, WithLargeTableBytes(bad)); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("store.WithLargeTableBytes(%d)", bad)) {
 			t.Errorf("Open with WithLargeTableBytes(%d): %v; want the refusal naming the option and its bound", bad, err)
+		}
+	}
+	for _, bad := range []time.Duration{0, -time.Second} {
+		if _, err := Open(ctx, unreachable, WithIndexBuildBudget(), WithSmallIndexBuildBudget(bad)); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("store.WithSmallIndexBuildBudget(%s)", bad)) {
+			t.Errorf("Open with WithSmallIndexBuildBudget(%s): %v; want the refusal naming the option and its budget", bad, err)
 		}
 	}
 	embedded, err := embeddedMigrations()
@@ -74,8 +80,18 @@ func TestOpenRefusesABoundThatIsNotPositiveAndAMigrationNameInBothSets(t *testin
 	if got := opened.LargeTableBytes(); got != 1 {
 		t.Errorf("a store opened with WithLargeTableBytes(1) reads the bound %d; want 1", got)
 	}
-	if opened.budget != SmallIndexBuildBudget {
-		t.Errorf("a store opened with WithIndexBuildBudget has the budget %v; want %v", opened.budget, SmallIndexBuildBudget)
+	if got := opened.IndexBuildBudget(); got != SmallIndexBuildBudget {
+		t.Errorf("a store opened with WithIndexBuildBudget has the budget %v; want %v", got, SmallIndexBuildBudget)
+	}
+	shorter, err := Open(ctx, databaseURL, WithIndexBuildBudget(), WithSmallIndexBuildBudget(6*time.Second))
+	if err != nil {
+		t.Fatalf("Open with a shorter small-build budget: %v", err)
+	}
+	t.Cleanup(func() {
+		testwait.Returns(t, "every connection of the shorter budget's store's pool to come back, so the pool closes", shorter.Pool.Close)
+	})
+	if got := shorter.IndexBuildBudget(); got != 6*time.Second {
+		t.Errorf("a store opened with WithSmallIndexBuildBudget(6s) has the budget %v; want 6s", got)
 	}
 	if want := []string{"public.extra_open_id", "public.extra_open_note"}; !slices.Equal(opened.noLongerOwed, want) {
 		t.Errorf("a store opened with WithNoLongerOwedIndexes lists %q as no longer owed; want %q", opened.noLongerOwed, want)
@@ -102,8 +118,8 @@ func TestOpenRefusesABoundThatIsNotPositiveAndAMigrationNameInBothSets(t *testin
 		if got := s.LargeTableBytes(); got != LargeTableBytes {
 			t.Errorf("%s reads the bound %d; want LargeTableBytes, %d", what, got, LargeTableBytes)
 		}
-		if s.budget != 0 || s.noLongerOwed != nil {
-			t.Errorf("%s has the budget %v and lists %q as no longer owed; want no budget and none", what, s.budget, s.noLongerOwed)
+		if s.IndexBuildBudget() != 0 || s.noLongerOwed != nil {
+			t.Errorf("%s has the budget %v and lists %q as no longer owed; want no budget and none", what, s.IndexBuildBudget(), s.noLongerOwed)
 		}
 		set, err := s.migrationSet()
 		if err != nil || len(set) != len(embedded) || &set[0] != &embedded[0] {

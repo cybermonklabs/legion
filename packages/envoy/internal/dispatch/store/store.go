@@ -83,16 +83,17 @@ const DSNSetting = "DATABASE_URL"
 type OpenOption func(*openOptions)
 
 type openOptions struct {
-	budget             int
-	hasBudget          bool
-	maxConnIdleTime    time.Duration
-	hasMaxConnIdleTime bool
-	largeTableBytes    int64
-	hasLargeTableBytes bool
-	extraMigrations    fs.FS
-	indexBuildBudget   time.Duration
-	noLongerOwed       []string
-	admitted           pgmigrate.AdmittedTexts
+	budget                   int
+	hasBudget                bool
+	maxConnIdleTime          time.Duration
+	hasMaxConnIdleTime       bool
+	largeTableBytes          int64
+	hasLargeTableBytes       bool
+	extraMigrations          fs.FS
+	indexBuildBudget         time.Duration
+	hasSmallIndexBuildBudget bool
+	noLongerOwed             []string
+	admitted                 pgmigrate.AdmittedTexts
 }
 
 func WithPoolBudget(budget int) OpenOption {
@@ -135,6 +136,9 @@ func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, 
 	}
 	if options.hasLargeTableBytes && options.largeTableBytes <= 0 {
 		return nil, fmt.Errorf("store.WithLargeTableBytes(%d): the large-table bound is a positive count of bytes", options.largeTableBytes)
+	}
+	if options.hasSmallIndexBuildBudget && options.indexBuildBudget <= 0 {
+		return nil, fmt.Errorf("store.WithSmallIndexBuildBudget(%s): the small-build budget is a positive duration", options.indexBuildBudget)
 	}
 	var migrations []pgmigrate.Migration
 	if options.extraMigrations != nil {
