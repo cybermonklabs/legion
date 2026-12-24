@@ -19,6 +19,7 @@ go_test(
     srcs = ["contract_test.go"],
     data = ["//packages/contracts:files_fixtures_engine_any"],  # keep
     embed = [":engineevent"],
+    deps = ["@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema"],
 )
 
 filegroup(
