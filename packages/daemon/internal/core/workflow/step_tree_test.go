@@ -53,7 +53,7 @@ func TestAnArchitectWaitingOnChildrenIsNotToldToDetachThem(t *testing.T) {
 				t.Fatalf("the request on a waiting parent = %s, want WAITING_ON_CHILDREN", encoded(effects))
 			}
 			words := effects[0].Refuse.Words
-			const advice = "Ask an authorized person or the project controller to move a child outside this tree or remove its parent in Dispatch."
+			const advice = "Do not detach a child or give it away yourself. Ask an authorized person or the project controller to move a child outside this tree or remove its parent in Dispatch."
 			if !strings.Contains(words, advice) || strings.Contains(words, "Or move one out from under") {
 				t.Errorf("the refusal does not leave redistribution to authorized people and the controller: %q", words)
 			}

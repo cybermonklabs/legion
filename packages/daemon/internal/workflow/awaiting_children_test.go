@@ -622,7 +622,7 @@ func TestABackwardMoveAndASignOffOfAWaitingParentAreRefused(t *testing.T) {
 	seedMirrorChild(t, pool, cwChild, "in_progress", cwParent)
 	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 	back := fmt.Sprintf(cwBackAsTesting, phase.Reviewing)
-	const architectAdvice = "Ask an authorized person or the project controller to move a child outside this tree or remove its parent in Dispatch."
+	const architectAdvice = "Do not detach a child or give it away yourself. Ask an authorized person or the project controller to move a child outside this tree or remove its parent in Dispatch."
 	workers := "The architect of " + cwParent + " acts on its children; tell it what you found."
 
 	for _, tc := range []struct {
@@ -638,7 +638,9 @@ func TestABackwardMoveAndASignOffOfAWaitingParentAreRefused(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			message := refusedWith(t, apply(tc.name, tc.fact), waitingOnChildren, cwChild+" (in_progress)")
-			if !strings.Contains(message, "this "+tc.act+" changed nothing; once no child under it is open, "+cwParent+" "+back+".") {
+			wantStart := cwParent + " waits in awaiting_children on these open Dispatch children of it: " + cwChild + " (in_progress). " +
+				"It stands in no phase that " + tc.act + " acts on, so this " + tc.act + " changed nothing; once no child under it is open, " + cwParent + " " + back + ". "
+			if !strings.HasPrefix(message, wantStart) {
 				t.Errorf("the refusal omits the wait and return: %q", message)
 			}
 			if !tc.architect {
@@ -647,8 +649,8 @@ func TestABackwardMoveAndASignOffOfAWaitingParentAreRefused(t *testing.T) {
 				}
 				return
 			}
-			for _, want := range []string{"register its plan with register_plan, then set it to todo in Dispatch.", architectAdvice,
-				"its own architect or a person moves it.", testChildCloseAdvice, testChildStatusDeliveryAdvice} {
+			for _, want := range []string{"Act on the children.", "register its plan with register_plan, then set it to todo in Dispatch.", architectAdvice,
+				"A child of another project is not yours to end:", "its own architect or a person moves it.", testChildCloseAdvice, testChildStatusDeliveryAdvice} {
 				if !strings.Contains(message, want) {
 					t.Errorf("the architect's refusal %q does not say %q", message, want)
 				}
