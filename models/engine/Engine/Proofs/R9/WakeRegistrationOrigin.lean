@@ -1,6 +1,7 @@
 import Engine.Contracts
 import Engine.Proofs.R9.WakeCurrentFrame
 import Engine.Proofs.R9.WakeLedgerFrame
+import Engine.Proofs.R9.WaitRetentionFrame
 import Engine.Proofs.R9.HeldWorkingSlot
 import Engine.Proofs.Outbox.IssueBasis
 
@@ -277,5 +278,51 @@ theorem registeredWaitHasAdmittedSlot (r : Runner Original) (boot : Boots r) (li
 #print axioms registeredWaitHasAdmittedSlot
 #print axioms acceptedWaitHasWriter
 #print axioms sameCurrentAcross
+
+/-- A new value in the accepted wait table comes from the selected
+acceptance of that issue, not from a declaration or a cutover. -/
+theorem changedRegistrationHasAcceptance (r : Runner Original) (n issue ask : Nat)
+    (changed : (world (r.state n)).daemon.personWaits issue ≠ some ask)
+    (saved : (world (r.state (n + 1))).daemon.personWaits issue = some ask) :
+    Seen r n (accepts issue) ∧ (world (r.state n)).daemon.personWaits issue = none := by
+  have selected : Seen r n (accepts issue) := by
+    cases sender : r.senderEvent n with
+    | some action =>
+      rw [((r.senderMoveAt n action).mp sender).2.1] at saved
+      exact (changed saved).elim
+    | none =>
+      have valid := r.valid n
+      rw [sender] at valid
+      have actual : RuleRunner.Step Original (r.state n) (r.owner n) (r.event n) (r.state (n + 1)) :=
+        by simpa only [Runner.policy, ite_self] using valid.1
+      exact (nativeOrigin actual issue ask saved).resolve_left changed
+  refine ⟨selected, ?_⟩
+  cases pre : (world (r.state n)).daemon.personWaits issue with
+  | none => rfl
+  | some earlier =>
+    have retained := registrationStaysWithoutWake r n issue earlier pre (fun wake => by
+      have labels := Option.some.inj (selected.symm.trans wake)
+      cases labels)
+    have same := Option.some.inj (retained.symm.trans saved)
+    exact (changed (same ▸ pre)).elim
+
+/-- The selected configured acceptance reads a committed ask whose run
+is current in its prestate. -/
+theorem selectedWaitAcceptanceFrame (r : Runner Original) (n issue ask : Nat) (limits : Limits)
+    (configured : (r.state n).native.limits = some limits)
+    (seen : Seen r n (accepts issue))
+    (saved : (world (r.state (n + 1))).daemon.personWaits issue = some ask) :
+    ∃ payload, (world (r.state n)).dispatch.personAsks ask = some payload ∧
+      payload.key.issue = issue ∧ (timed (r.state n)).current payload.key := by
+  have actual := r.nativeStepAt n (r.event n) rfl (by intro _ bad; rw [bad] at seen; cases seen)
+  have uniform : r.policy n = Original := by simp [Runner.policy]
+  rw [uniform] at actual
+  obtain ⟨other, payload, committed, scope, accepted, current, _⟩ := acceptedSlotAt actual seen limits configured
+  have same := Option.some.inj (accepted.symm.trans saved)
+  subst other
+  exact ⟨payload, committed, scope, current⟩
+
+#print axioms changedRegistrationHasAcceptance
+#print axioms selectedWaitAcceptanceFrame
 
 end Engine.V7.Contracts.Proofs.R9
