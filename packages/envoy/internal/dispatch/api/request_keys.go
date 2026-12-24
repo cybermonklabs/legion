@@ -161,6 +161,7 @@ type requestKeyClaim struct {
 	login   string
 	key     string
 	attempt int
+	holder  int64
 }
 
 type requestKeyClaimKey struct{}
@@ -398,8 +399,8 @@ func (s *server) renewRequestKey(claim requestKeyClaim) bool {
 	defer cancel()
 	tag, err := s.deps.Store.Pool.Exec(ctx, `
 		update request_keys set leased_at = now()
-		where login = $1 and idempotency_key = $2 and attempt = $3 and status is null and leased_at is not null
-	`, claim.login, claim.key, claim.attempt)
+		where login = $1 and idempotency_key = $2 and attempt = $3 and holder = $4 and status is null and leased_at is not null
+	`, claim.login, claim.key, claim.attempt, claim.holder)
 	if err != nil {
 		slog.Warn("dispatch: renew a keyed request's lease", "error", err)
 		return true
@@ -653,6 +654,7 @@ type heldRequestKey struct {
 	method           string
 	path             string
 	attempt          int
+	holder           *int64
 	status           *int
 	headers          http.Header
 	linkValues       map[string][]string
@@ -762,8 +764,8 @@ func (s *server) claimRequestKey(
 			insert into request_keys (login, idempotency_key, request_digest, method, path)
 			values ($1, $2, $3, $4, $5)
 			on conflict do nothing
-			returning attempt
-		`, login, key, digest, r.Method, r.URL.Path).Scan(&claim.attempt)
+			returning attempt, holder
+		`, login, key, digest, r.Method, r.URL.Path).Scan(&claim.attempt, &claim.holder)
 		if err == nil {
 			return claim, false
 		}
@@ -794,14 +796,13 @@ func (s *server) claimRequestKey(
 			continue
 		}
 		recovery = held.recovery
-		tag, err := s.takeOverRequestKey(ctx, login, key, held.attempt, route.resumes)
+		taken, ok, err := s.takeOverRequestKey(ctx, login, key, held, route.resumes)
 		if err != nil {
 			s.refuseKeyed(w, r, route, fmt.Errorf("take over an idempotency key: %w", err), nil)
 			return claim, true
 		}
-		if tag.RowsAffected() == 1 {
-			claim.attempt = held.attempt + 1
-			return claim, false
+		if ok {
+			return taken, false
 		}
 	}
 	s.writeKeyInFlight(w, r, route, key, recovery)
@@ -1139,9 +1140,9 @@ func (s *server) settleRequestKey(
 		}
 	}
 	if _, err := s.deps.Store.Pool.Exec(bookkeeping, `
-		update request_keys set status = $4, headers = $5, response = $6, leased_at = null
-		where login = $1 and idempotency_key = $2 and attempt = $3 and status is null
-	`, claim.login, claim.key, claim.attempt, status, headers, response); err != nil {
+		update request_keys set status = $5, headers = $6, response = $7, leased_at = null
+		where login = $1 and idempotency_key = $2 and attempt = $3 and holder = $4 and status is null
+	`, claim.login, claim.key, claim.attempt, claim.holder, status, headers, response); err != nil {
 		slog.Error("dispatch: store a keyed request's answer", "status", status, "error", err)
 	}
 }
@@ -1157,11 +1158,11 @@ func markRequestKeyCommitted(claim requestKeyClaim, running *atomic.Bool) store.
 				select txid_current_if_assigned() is not null as yes
 			), marked as (
 				update request_keys set committed_at = coalesce(committed_at, now())
-				where login = $1 and idempotency_key = $2 and attempt = $3 and (select yes from wrote)
+				where login = $1 and idempotency_key = $2 and attempt = $3 and holder = $4 and (select yes from wrote)
 				returning 1
 			)
 			select (select yes from wrote), exists (select 1 from marked)
-		`, claim.login, claim.key, claim.attempt).Scan(&wrote, &marked); err != nil {
+		`, claim.login, claim.key, claim.attempt, claim.holder).Scan(&wrote, &marked); err != nil {
 			return fmt.Errorf("mark an idempotency key committed: %w", err)
 		}
 		store.RecordTransactionWrote(ctx, wrote)

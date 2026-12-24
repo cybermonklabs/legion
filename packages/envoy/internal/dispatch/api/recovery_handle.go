@@ -100,8 +100,8 @@ const recoveryPointRead = `recovery || coalesce((
 		having count(*) > 0), '{}')`
 
 const requestKeyRecoveryUpdate = `
-	update request_keys set recovery = $4
-	where login = $1 and idempotency_key = $2 and attempt = $3 and status is null and recovery is null
+	update request_keys set recovery = $5
+	where login = $1 and idempotency_key = $2 and attempt = $3 and holder = $4 and status is null and recovery is null
 `
 
 func (recoveryHandle[T]) bindArgs(ctx context.Context, point T) ([]any, error) {
@@ -113,7 +113,7 @@ func (recoveryHandle[T]) bindArgs(ctx context.Context, point T) ([]any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("encode a recovery point: %w", err)
 	}
-	return []any{claim.login, claim.key, claim.attempt, encoded}, nil
+	return []any{claim.login, claim.key, claim.attempt, claim.holder, encoded}, nil
 }
 
 func (handle recoveryHandle[T]) bind(ctx context.Context, tx pgx.Tx, point T) error {
@@ -148,8 +148,9 @@ func (handle recoveryHandle[T]) queue(ctx context.Context, b *store.WriteBatch, 
 func readRequestKeyRecovery(ctx context.Context, pool *store.Pool, claim requestKeyClaim) (json.RawMessage, error) {
 	var raw json.RawMessage
 	err := pool.QueryRow(ctx, `
-		select `+recoveryPointRead+` from request_keys where login = $1 and idempotency_key = $2 and attempt = $3
-	`, claim.login, claim.key, claim.attempt).Scan(&raw)
+		select `+recoveryPointRead+` from request_keys
+		where login = $1 and idempotency_key = $2 and attempt = $3 and holder = $4
+	`, claim.login, claim.key, claim.attempt, claim.holder).Scan(&raw)
 	return raw, err
 }
 
@@ -196,31 +197,41 @@ func (s *server) requestKeyAnswersItself(ctx context.Context, login, key string)
 	return answers, nil
 }
 
-func (s *server) takeOverRequestKey(ctx context.Context, login, key string, attempt int, resumes bool) (pgconn.CommandTag, error) {
+func (s *server) takeOverRequestKey(ctx context.Context, login, key string, held heldRequestKey, resumes bool) (requestKeyClaim, bool, error) {
+	var row pgx.Row
 	if resumes {
-		return s.deps.Store.Pool.Exec(ctx, `
-			update request_keys set attempt = attempt + 1, leased_at = now()
-			where login = $1 and idempotency_key = $2 and attempt = $3 and status is null
+		row = s.deps.Store.Pool.QueryRow(ctx, `
+			update request_keys set attempt = attempt + 1, holder = default, leased_at = now()
+			where login = $1 and idempotency_key = $2 and attempt = $3 and holder is not distinct from $4 and status is null
 			  and (recovery is null or not coalesce((recovery->>'`+pointFinished+`')::boolean, false))
-		`, login, key, attempt)
+			returning attempt, holder
+		`, login, key, held.attempt, held.holder)
+	} else {
+		row = s.deps.Store.Pool.QueryRow(ctx, `
+			update request_keys set attempt = attempt + 1, holder = default, leased_at = now()
+			where login = $1 and idempotency_key = $2 and attempt = $3 and holder is not distinct from $4
+			  and status is null and recovery is null and committed_at is null
+			returning attempt, holder
+		`, login, key, held.attempt, held.holder)
 	}
-	return s.deps.Store.Pool.Exec(ctx, `
-		update request_keys set attempt = attempt + 1, leased_at = now()
-		where login = $1 and idempotency_key = $2 and attempt = $3
-		  and status is null and recovery is null and committed_at is null
-	`, login, key, attempt)
+	claim := requestKeyClaim{login: login, key: key}
+	err := row.Scan(&claim.attempt, &claim.holder)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return claim, false, nil
+	}
+	return claim, err == nil, err
 }
 
 func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (held heldRequestKey, found bool, err error) {
 	err = s.deps.Store.Pool.QueryRow(ctx, `
-		select request_digest, method, path, attempt, status, headers, response,
+		select request_digest, method, path, attempt, holder, status, headers, response,
 		       response is not null, `+recoveryPointRead+`, coalesce((recovery->>'`+pointFinished+`')::boolean, false),
 		       committed_at is not null,
 		       leased_at is null or leased_at < now() - make_interval(secs => $3),
 		       created_at < now() - make_interval(secs => $4)
 		from request_keys where login = $1 and idempotency_key = $2
 	`, login, key, s.keyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds()).Scan(
-		&held.digest, &held.method, &held.path, &held.attempt, &held.status, &held.headers,
+		&held.digest, &held.method, &held.path, &held.attempt, &held.holder, &held.status, &held.headers,
 		&held.response, &held.kept, &held.recovery, &held.finished, &held.committed, &held.lapsed, &held.expired,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -257,13 +268,13 @@ func (s *server) releaseRequestKey(ctx context.Context, claim requestKeyClaim) {
 	if _, err := s.deps.Store.Pool.Exec(bookkeeping, `
 		with released as (
 			update request_keys set leased_at = null
-			where login = $1 and idempotency_key = $2 and attempt = $3 and status is null
+			where login = $1 and idempotency_key = $2 and attempt = $3 and holder = $4 and status is null
 			  and (recovery is not null or committed_at is not null)
 		)
 		delete from request_keys
-		where login = $1 and idempotency_key = $2 and attempt = $3 and status is null
+		where login = $1 and idempotency_key = $2 and attempt = $3 and holder = $4 and status is null
 		  and recovery is null and committed_at is null
-	`, claim.login, claim.key, claim.attempt); err != nil {
+	`, claim.login, claim.key, claim.attempt, claim.holder); err != nil {
 		slog.Error("dispatch: release a keyed request's key", "error", err)
 	}
 }
@@ -278,9 +289,9 @@ func markStatusChangeFinished(_ recoveryHandle[statusChangeRecovery], ctx contex
 		return fmt.Errorf("mark a status change finished: %w", err)
 	}
 	tag, err := tx.Exec(ctx, `
-		update request_keys set recovery = recovery || jsonb_build_object('`+pointFinished+`', true, '`+pointIssue+`', $4::jsonb)
-		where login = $1 and idempotency_key = $2 and attempt = $3 and status is null
-	`, claim.login, claim.key, claim.attempt, encoded)
+		update request_keys set recovery = recovery || jsonb_build_object('`+pointFinished+`', true, '`+pointIssue+`', $5::jsonb)
+		where login = $1 and idempotency_key = $2 and attempt = $3 and holder = $4 and status is null
+	`, claim.login, claim.key, claim.attempt, claim.holder, encoded)
 	if err != nil {
 		return fmt.Errorf("mark a status change finished: %w", err)
 	}
@@ -309,22 +320,22 @@ func queueStatusChangeStep(
 	b.Queue("write the recovery point of a status change", `
 		with named as (
 			select coalesce(array_agg(id order by id), '{}') as ids from events
-			where $4 and issue_key = $5 and seq > $6
+			where $5 and issue_key = $6 and seq > $7
 		), head as (
 			update request_keys set recovery = jsonb_build_object(
 				'`+pointEvents+`', coalesce(recovery -> '`+pointEvents+`', '[]') || to_jsonb(named.ids),
-				'`+pointWithdrawn+`', coalesce(recovery -> '`+pointWithdrawn+`', '[]') || coalesce(to_jsonb($8::text[]), '[]'))
+				'`+pointWithdrawn+`', coalesce(recovery -> '`+pointWithdrawn+`', '[]') || coalesce(to_jsonb($9::text[]), '[]'))
 			from named
-			where login = $1 and idempotency_key = $2 and attempt = $3 and status is null
+			where login = $1 and idempotency_key = $2 and attempt = $3 and holder = $4 and status is null
 			returning named.ids
 		), step as (
 			insert into request_key_steps (login, idempotency_key, entry, moved)
-			select $1, $2, e.entry, case when e.ord = 1 then $9::jsonb end
-			from head, jsonb_array_elements($7::jsonb) with ordinality as e(entry, ord)
+			select $1, $2, e.entry, case when e.ord = 1 then $10::jsonb end
+			from head, jsonb_array_elements($8::jsonb) with ordinality as e(entry, ord)
 			order by e.ord
 		)
 		select ids from head
-	`, claim.login, claim.key, claim.attempt, holdsNamed, step.named, namedLastSeq, encoded, withdrawn, encodedMove,
+	`, claim.login, claim.key, claim.attempt, claim.holder, holdsNamed, step.named, namedLastSeq, encoded, withdrawn, encodedMove,
 	).QueryRow(func(row pgx.Row) error {
 		err := row.Scan(events)
 		if errors.Is(err, pgx.ErrNoRows) {
