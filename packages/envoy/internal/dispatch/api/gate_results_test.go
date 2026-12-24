@@ -1101,7 +1101,7 @@ func testGateServingSwitch(t *testing.T) {
 
 	cieventstest.ServeForTest(t, pool)
 	requireWrongMode("after the switch, a head the window read in legacy mode")
-	pr.EventCIEvidence = true
+	snapshot.EventCIEvidence = true
 	require("after the switch, a pass in the listener's record but no stored proof", false, "k1")
 	run := completedRun(81, "go-checks", "success")
 	run["started_at"] = ciTime(t, ciRunCompletedAt).Add(-time.Minute).Format(time.RFC3339)
@@ -1122,7 +1122,7 @@ func testGateServingSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireWrongMode("after rollback, a head the window read in event mode")
-	pr.EventCIEvidence = false
+	snapshot.EventCIEvidence = false
 	require("after rollback, the pass in the listener's record", true)
 }
 

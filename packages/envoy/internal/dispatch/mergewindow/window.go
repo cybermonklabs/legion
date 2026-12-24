@@ -29,9 +29,8 @@ import (
 // writes rank text for every reader of a public repository (rankText). EventCIEvidence is whether
 // the read took the repository's CI evidence in the event serving mode (ci_lane_serving): that mode
 // is one for the whole read, so a repository with no pull request, or none whose facts were read,
-// carries it too, and each pull request with facts carries the same (PullRequest.EventCIEvidence).
-// Bot is the merge bot's facts of a repository whose bot mode is not off (BotView.Facts), nil for
-// any other; the evaluator fills it too.
+// carries it too. Bot is the merge bot's facts of a repository whose bot mode is not off
+// (BotView.Facts), nil for any other; the evaluator fills it too.
 type Snapshot struct {
 	Repo, DefaultBranch, BaseSHA string
 	RequiredChecks               []string

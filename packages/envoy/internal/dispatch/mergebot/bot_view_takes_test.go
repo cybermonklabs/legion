@@ -21,9 +21,11 @@ import (
 
 // The bot's view keeps each WouldTake answer that read every fact (mergebot.TakeCache), so a pass
 // that judges the repository again with nothing of #1 changed reads none of #1's results, and a
-// change of #1's issue reads them again. An event of the issue's conversation (a comment) moves
-// no input, so the window judges nothing. A view that keeps no answer reads #1's results at every
-// judging pass; a revision that counts every event judges the repository at the comment.
+// change of #1's issue reads them again, as does a change of the CI serving mode the snapshot was
+// read in (Snapshot.EventCIEvidence), whose reads take another record. An event of the issue's
+// conversation (a comment) moves no input, so the window judges nothing. A view that keeps no
+// answer reads #1's results at every judging pass; a revision that counts every event judges the
+// repository at the comment.
 func TestMergeBotViewReadsAPullRequestsResultsOnlyWhenTheirInputsMove(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -56,6 +58,18 @@ func TestMergeBotViewReadsAPullRequestsResultsOnlyWhenTheirInputsMove(t *testing
 	w.requireHooked(t, "the pass after a result", 3)
 	if got := asked(); got != 2 {
 		t.Fatalf("the pass after #1's result read #1's results %d times in all; want 2", got)
+	}
+
+	load := w.h.Evaluator.Load
+	w.h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+		s, err := load(ctx, repo, now)
+		s.EventCIEvidence = false
+		return s, err
+	}
+	w.h.Pass()
+	w.requireHooked(t, "the pass read in the legacy serving mode", 4)
+	if got := asked(); got != 3 {
+		t.Fatalf("the pass read in the legacy serving mode read #1's results %d times in all; want 3, no answer kept from the event mode", got)
 	}
 }
 
@@ -313,7 +327,7 @@ func TestMergeBotViewCompletesNoPassBeforeItsRecordWatchAttaches(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			factsRead := slices.ContainsFunc(s.PullRequests, func(pr mergewindow.PullRequest) bool { return pr.EventCIEvidence })
+			factsRead := slices.ContainsFunc(s.PullRequests, func(pr mergewindow.PullRequest) bool { return pr.FactsHead != "" })
 			if !s.EventCIEvidence || factsRead {
 				t.Fatalf("precondition: an event snapshot with no pull request facts; got EventCIEvidence %t over %d pull requests, one with facts read %t",
 					s.EventCIEvidence, len(s.PullRequests), factsRead)
@@ -343,9 +357,6 @@ func takesWindow(t *testing.T, records ...string) (*botWindow, *fakeRevisions) {
 		s, err := attributor.LoadEveryWindowSnapshot(ctx, w.h.Store.Pool, repo, now)
 		if len(records) > 0 {
 			s.EventCIEvidence = false
-			for i := range s.PullRequests {
-				s.PullRequests[i].EventCIEvidence = false
-			}
 		}
 		return s, err
 	}

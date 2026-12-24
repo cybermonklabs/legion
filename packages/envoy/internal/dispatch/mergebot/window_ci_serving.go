@@ -1,15 +1,11 @@
 package mergebot
 
-import (
-	"context"
-
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-)
+import "context"
 
 type windowCIServingKey struct{}
 
-func withWindowCIServing(ctx context.Context, pull mergewindow.PullRequest) context.Context {
-	return context.WithValue(ctx, windowCIServingKey{}, pull.EventCIEvidence)
+func withWindowCIServing(ctx context.Context, event bool) context.Context {
+	return context.WithValue(ctx, windowCIServingKey{}, event)
 }
 
 // WindowCIServingOf is whether the merge bot's read of a pull request that ctx carries read its head
