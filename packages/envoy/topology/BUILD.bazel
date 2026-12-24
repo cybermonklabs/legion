@@ -7,6 +7,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 go_library(
     name = "topology",
     srcs = [
+        "fanout_state_header.go",
         "fixed_infra-7053.go",
         "fixed_infra-8632.go",
         "fixed_infra-8633.go",
@@ -31,6 +32,7 @@ go_test(
         "fixed_infra-8632_test.go",
         "fixed_infra-8633_live_test.go",
         "fixed_infra-8633_test.go",
+        "fixed_infra-8633_value_limit_live_test.go",
         "stored_size_live_test.go",
         "topology_test.go",
     ],
@@ -39,6 +41,7 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fanout/store",
+        "//packages/envoy/internal/id",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/topology",
         "//packages/envoy/listenerwire",

@@ -1,0 +1,18 @@
+Control slot-token-width-from-bound: listenerwire.FanoutMaxPartitions rises to 10,000,000, so the
+largest partition number, 9999999, has more digits than router, and FanoutStateBatchHeader's owner
+key subject, read from that bound, grows with it, and envoy_fanout's value limit with it, past the
+contract test's limit under the router slot's owner key.
+It must fail TestFanoutStateFixedSettingsContract:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestFanoutStateFixedSettingsContract$' ./topology/
+
+--- a/packages/envoy/listenerwire/listenerwire.go
++++ b/packages/envoy/listenerwire/listenerwire.go
+@@ -549,7 +549,7 @@
+ 	return size
+ }
+ 
+-const FanoutMaxPartitions = 256
++const FanoutMaxPartitions = 10_000_000 // Control slot-token-width-from-bound: the largest partition number outgrows router.
+ 
+ type DurableLag struct {
+ 	NumAckPending int    `json:"num_ack_pending"`
