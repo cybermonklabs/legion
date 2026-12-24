@@ -135,7 +135,6 @@
 ["TestRunRoutesDocumentEventsToTheDocumentTopicAndTheirAuthor"]	300
 ["TestRunRoutesHumanAnsweredReplyToRouteAndMessageAuthor"]	300
 ["TestRunRoutesHumanReplyToCommentAuthor"]	300
-["TestRunSettlesAReferencesPublishedEventWithoutASend"]	300
 ["TestRunStandInKeepsTheDocumentOfADocumentAsksReplyWholeThroughNATS"]	300
 ["TestRunSummarizesAnEditByItsNewBodyAndADeleteByNoText"]	300
 ["TestScanPublishesTheEventBehindAnUnreadableRow"]	300
