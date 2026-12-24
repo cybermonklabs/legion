@@ -8,12 +8,12 @@ It must fail TestTheMarginLaddersAddedSourcesKeepTheProfilesFamilyMixAndRecipien
 diff --git a/packages/envoy/loadtest/envoyload/workload_native.go b/packages/envoy/loadtest/envoyload/workload_native.go
 --- a/packages/envoy/loadtest/envoyload/workload_native.go
 +++ b/packages/envoy/loadtest/envoyload/workload_native.go
-@@ -1029,7 +1029,7 @@ type nativePlan struct {
+@@ -1048,7 +1048,7 @@
  }
  
  // marginSubjects are the subjects the margin ladder draws its added sources from, in turn.
 -func (p *nativePlan) marginSubjects() []string { return p.raised }
 +func (p *nativePlan) marginSubjects() []string { return p.routed }
  
- // planNative lays out schedule's step: the context universe is each session's contexts, context k
- // of the person scope of nativeContextProjects(k), then one context of each absent session. Each
+ // planNative lays out schedule's step in whole sessions, as production's histogram counts each
+ // message's recipient sessions and every context of a recipient session takes the message: a draw
