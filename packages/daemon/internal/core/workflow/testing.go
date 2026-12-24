@@ -333,9 +333,6 @@ func (st *stepping) failedOnMain(t Task, row Row) ([]string, bool) {
 // that is already on main (the task's own, or its failed inputs), which therefore moves nothing.
 func (st *stepping) tellTestingOnMain(t Task, row Row, entry Run, move testingMove, failed []string) {
 	told := Told{Kind: ToldTestingOnMain, Key: testingReportKey(st.s, t, row)}
-	if slices.Contains(st.s.Told, told) {
-		return
-	}
 	st.s.Told = putTold(st.s.Told, told)
 	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticePhaseFinished, Task: t.ID, Place: t.At, Role: row.Role,
 		Phase: standing(t), Summary: row.Summary, Why: testingOnMainWords(st.s.Issue, t.ID, failed, move), Head: move.Head, Failing: move.Failing}})
