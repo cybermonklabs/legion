@@ -11,8 +11,8 @@ legion merge-history-report --config <legion.yaml> --project <PROJECT> --repo <o
 Each issue is in one class, which the command derives from the rows at each run, and which no row stores:
 
 - `ANSWERED`: a row proves the merge.
-  The issue's merge snapshot, the merged row of its own pull request or a production check
-  that names its merged pull request can prove the merge. The destination branch does not decide it.
+  The issue's merge snapshot, the merged row of its own pull request or a production check that names its merged pull request can prove the merge.
+  The destination branch does not decide it.
 
 - `PARTIAL`: rows name the issue, and none proves a merge.
   They are an unmerged pull request row, a clock that a clear kept, a production check of pull request 0, or a production check of another issue's pull request.
@@ -45,17 +45,24 @@ For `config`, `connect` and `read` the error goes to stderr, and `empty` writes 
 
 - `empty`: the selection holds no issue.
 
-With `--read-candidates` the command does more than count the record: after it prints the counts, it reads the merge candidates of each `PARTIAL` and `NONE` issue over Dispatch and GitHub, and applies nothing.
+With `--read-candidates` the command does more than count the record:
+after it prints the counts, it reads the merge candidates of each `PARTIAL` and `NONE` issue over Dispatch and GitHub, and applies nothing.
 It writes neither the record nor an outbox row, and its reads take the database's one merge read slot, so they stand one at a time with every other reader of it.
 It reads each issue's links and results from Dispatch and each candidate pull request from GitHub, through the file's `dispatch_url`, `dispatch_token_file` and `github_apps`.
 The read uses the pull request that answers for the issue, regardless of its merge destination.
 `--progress` names the private file (`0600`) the reads save their progress in and resume from, and is required with `--read-candidates`.
 The file holds a header of the project, the database the `postgres_dsn` names (its host, port and database name, and no credential) and the repository selection, and a resume refuses a file whose header differs, naming each field that differs and both values, as a file read against another database, project or selection would.
-On the first resume of a file written before merge reads stopped checking the destination, the command reads again any merged pull request the old file marked ineligible. It keeps other answers. For a progress version it does not know, it starts the selected reads again.
-`--max-gets` bounds how many of the candidate reads' GET attempts one run makes, at most one pass's eight, which is also the default; a run that stops short resumes from the progress file at its next run.
-A count, in `--max-gets` and in `gets`, is one attempt, saved before it is sent: a links read against a Dispatch that does not serve the issue row read sends up to three GETs for that one attempt, the row read and then the issue's `/api/v2` and `/api/v1` detail reads.
-`token_requests` counts the token leases the candidate reads asked for, which the mint mostly serves from its cache; neither it nor `gets` counts the mint's own requests to GitHub, which are counted nowhere.
-`--github-api` is GitHub's REST root the reads ask, `https://api.github.com` by default; a root whose scheme is not `https` is refused, except on a loopback host, so the App's tokens never cross a plain-HTTP hop.
+On the first resume of a file written before merge reads stopped checking the destination, the command reads again any merged pull request the old file marked ineligible.
+It keeps other answers.
+For a progress version it does not know, it starts the selected reads again.
+`--max-gets` bounds how many of the candidate reads' GET attempts one run makes, at most one pass's eight, which is also the default;
+a run that stops short resumes from the progress file at its next run.
+A count, in `--max-gets` and in `gets`, is one attempt, saved before it is sent:
+a links read against a Dispatch that does not serve the issue row read sends up to three GETs for that one attempt, the row read and then the issue's `/api/v2` and `/api/v1` detail reads.
+`token_requests` counts the token leases the candidate reads asked for, which the mint mostly serves from its cache;
+neither it nor `gets` counts the mint's own requests to GitHub, which are counted nowhere.
+`--github-api` is GitHub's REST root the reads ask, `https://api.github.com` by default;
+a root whose scheme is not `https` is refused, except on a loopback host, so the App's tokens never cross a plain-HTTP hop.
 The candidate reads print, for `PARTIAL`, `NONE` and their total, the `candidates`, those `answering`, those completed and `unread`, and those `unfinished` (`unfinished_active` where their automatic retries go on, `unfinished_wait` where they stopped), and a `read_cost` line of the `gets`, `retries`, `uncertain` attempts, `passes` and their `passes_lower_bound`, `token_requests`, and `dispatch_downstream`, Dispatch's downstream work the daemon cannot see, which is always `UNKNOWN`.
 The `read_cost` line's `gets`, `retries`, `uncertain`, `passes` and `token_requests` are the running totals of every run that wrote the progress file, not this run's alone, while the `candidates` counts cover only this run's selection.
 The command prints these candidate lines only after it has read the counts, so a `config`, `connect`, `read` or `empty` failure prints the counts' `unknown` line and no `read_*` line.

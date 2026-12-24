@@ -80,7 +80,8 @@ bun_script_test(
     command = [
         "bun",
         "x",
-        "tsc",
+        "--no-install",
+        "tsgo",
         "--noEmit",
     ],
     data = [":typecheck_files"],

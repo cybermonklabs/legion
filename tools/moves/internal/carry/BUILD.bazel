@@ -35,9 +35,15 @@ go_test(
         "split_test.go",
         "typescript_test.go",
     ],
-    data = ["//tools/moves/cmd/legion-carry"],  # keep
+    data = [
+        "//tools/moves/cmd/legion-carry",
+        "//tools/moves/internal/splittest:programs",
+    ],  # keep
     deadline = 300,  # keep
-    env = {"LEGION_CARRY_BINARY": "$(rlocationpath //tools/moves/cmd/legion-carry)"},  # keep
+    env = {
+        "LEGION_CARRY_BINARY": "$(rlocationpath //tools/moves/cmd/legion-carry)",
+        "SPLITTEST_PROGRAMS": "$(rlocationpaths //tools/moves/internal/splittest:programs)",
+    },  # keep
     shards = 6,  # keep
     tags = [
         "no-sandbox",

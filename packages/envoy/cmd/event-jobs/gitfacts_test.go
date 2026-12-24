@@ -117,7 +117,7 @@ func TestGitFactsRunsAfterTheBackfillAskGitHubNothing(t *testing.T) {
 		}
 	}
 	items, _ := h.store.pullItems(context.Background(), survivalRepo)
-	if got := runList(items, nil); len(got) != 0 {
+	if got := runList(items, nil, nil); len(got) != 0 {
 		t.Fatalf("control: a list from the stored items alone = %+v, want none", got)
 	}
 }
@@ -246,7 +246,7 @@ func TestGitFactsReadsACloseTheStoreHeldOnlyAfterTheRunThatMissedIt(t *testing.T
 	for i := range byRun {
 		byRun[i].StateMillis = millisOf(t, missed)
 	}
-	if got := runList(items, byRun); !slices.ContainsFunc(got, func(p pullState) bool { return p.number == 2 && p.state == "open" }) {
+	if got := runList(items, byRun, nil); !slices.ContainsFunc(got, func(p pullState) bool { return p.number == 2 && p.state == "open" }) {
 		t.Fatalf("control: runList against the newest run's run_at = %+v, want #2 open", got)
 	}
 
@@ -277,7 +277,7 @@ func TestGitFactsKeepsABackfilledStateAgainstAnOlderItemStoredLater(t *testing.T
 	}
 	h.store.items = append(h.store.items, prItem(2, "open", factsAt(2.9)))
 	items, _ := h.store.pullItems(context.Background(), survivalRepo)
-	if got := runList(items, nil); len(got) != 1 || got[0].number != 2 || got[0].state != "open" {
+	if got := runList(items, nil, nil); len(got) != 1 || got[0].number != 2 || got[0].state != "open" {
 		t.Fatalf("control: a list from the stored items alone = %+v, want #2 open", got)
 	}
 	for _, day := range []float64{4, 4.4} {
@@ -294,7 +294,8 @@ func TestGitFactsKeepsABackfilledStateAgainstAnOlderItemStoredLater(t *testing.T
 
 // TestGitFactsRunListComparesAnItemWithTheSourceOfTheRunsState holds runList to its rule: an item
 // replaces the state of a pull request's newest git_pr_runs row only when the listener sent it
-// after that state's source, the row's state_at, and an open row keeps its state_at.
+// after that state's source, the row's state_at, and an open row keeps its state_at, as does a row
+// of a pull request with a review that the store holds no fact of.
 func TestGitFactsRunListComparesAnItemWithTheSourceOfTheRunsState(t *testing.T) {
 	at := func(ms int64) time.Time { return time.UnixMilli(ms).UTC() }
 	for _, row := range []struct {
@@ -318,9 +319,14 @@ func TestGitFactsRunListComparesAnItemWithTheSourceOfTheRunsState(t *testing.T) 
 		{"an open row with no item", nil, []prRun{{PR: 6, StateMillis: 3000, State: "open"}},
 			[]pullState{{number: 6, state: "open", stateAt: at(3000)}}},
 	} {
-		if got := runList(row.items, row.runs); !slices.Equal(got, row.want) {
+		if got := runList(row.items, row.runs, nil); !slices.Equal(got, row.want) {
 			t.Errorf("%s: runList = %+v, want %+v", row.name, got, row.want)
 		}
+	}
+	runs := []prRun{{PR: 2, StateMillis: 2000, State: "merged"}, {PR: 3, StateMillis: 1000, State: "closed"}}
+	want := []pullState{{number: 2, state: "merged", stateAt: at(2000)}}
+	if got := runList(nil, runs, map[uint64]bool{2: true, 4: true}); !slices.Equal(got, want) {
+		t.Errorf("rows of #2, with a review the store holds no fact of, #3 and no row of the reviewed #4: runList = %+v, want %+v", got, want)
 	}
 }
 
@@ -799,6 +805,55 @@ func TestGitFactsReadsAClosedPullRequestAgainWhenItsLastFactsWereRefused(t *test
 	}
 	if got, ok := h.store.fixRow(stamp, 21); !ok || got.NextSHA != fixed {
 		t.Fatalf("the fix after review 21 at the next run = %+v, %v; want it to end at the fixed head %s", got, ok, fixed)
+	}
+}
+
+func TestGitFactsReadsAClosedPullRequestAgainForAReviewStoredAfterItsLastRun(t *testing.T) {
+	t.Parallel()
+	x := newFactsFixture(t)
+	r := x.remote
+	c0 := r.commit(factsAt(-20), "base", map[string]string{"base.txt": "base\n"})
+	r.push(c0)
+	h0 := r.commitOn(c0, factsAt(0.2), "initial", map[string]string{"code.go": "package x\nfunc a() {}\n"})
+	h1 := r.commit(factsAt(0.3), "fix", map[string]string{"code.go": "package x\nfunc a() { return }\n"})
+	h2 := r.commit(factsAt(0.35), "test", map[string]string{"code_test.go": "package x\n"})
+	r.pull(5, h2)
+	x.github.addPull(5, factsAt(0.2), "closed")
+	x.store.items = []storedItem{prItem(5, "closed", factsAt(1))}
+	backfill := x.run(3)
+	if got := x.store.runsAt(backfill)[5]; got.State != "closed" || got.HeadSHA != h2 || len(x.store.fixes) != 0 {
+		t.Fatalf("control: the backfill's row of #5 = %+v with fixes %+v, want #5 read closed at %s with no fix", got, x.store.fixes, h2)
+	}
+	late := func(item storedItem, received float64) storedItem {
+		item.received = factsAt(received)
+		return item
+	}
+
+	x.store.items = append(x.store.items, late(reviewOf(5, 51, "submitted", "changes_requested", h0, reviewerLogin, factsAt(0.25)), 3.5))
+	stamp := x.run(4)
+	if got := x.store.runsAt(stamp)[5]; got.State != "closed" || got.HeadSHA != h2 || got.StateAt != backfill {
+		t.Fatalf("#5's row at the run after the late review = %+v, want it read closed at %s as of %s", got, h2, backfill)
+	}
+	if got, ok := x.store.fixRow(stamp, 51); !ok || got.NextSHA != h2 || got.Production != 2 || got.Tests != 1 {
+		t.Fatalf("the fix after the late review 51 = %+v, %v; want it to end at the head %s with 2 production lines and 1 test line", got, ok, h2)
+	}
+
+	x.store.items = append(x.store.items, late(reviewOf(5, 52, "submitted", "approved", h1, reviewerLogin, factsAt(0.32)), 4.5))
+	approved := x.run(5)
+	if got, ok := x.store.fixRow(approved, 51); !ok || got.NextSHA != h1 || got.Production != 2 || got.Tests != 0 {
+		t.Fatalf("the fix after review 51 at the run after the late approval 52 = %+v, %v; want it to end at the approval's commit %s", got, ok, h1)
+	}
+	if got := x.store.firstApproval(survivalRepo, 5); got != 52 {
+		t.Fatalf("#5's first approval = %d, want the late 52", got)
+	}
+
+	x.store.items = append(x.store.items,
+		late(reviewOf(5, 53, "submitted", "commented", h2, reviewerLogin, factsAt(0.4)), 5.5),
+		late(reviewOf(5, 54, "submitted", "changes_requested", h1, "someone-else", factsAt(0.4)), 5.5))
+	for _, day := range []float64{6, 7} {
+		if got := x.store.runsAt(x.run(day)); len(got) != 0 {
+			t.Fatalf("the run at day %v read %v, want none: #5 has no review that a fix counts and the store lacks", day, slices.Sorted(maps.Keys(got)))
+		}
 	}
 }
 

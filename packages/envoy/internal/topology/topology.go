@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 type Requester interface {
@@ -69,6 +71,21 @@ func IsMomentary(err error) bool {
 }
 
 const requestTimeout = 5 * time.Second
+
+func write(ctx context.Context, conn Requester, subject string, body []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	bounded, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
+	defer cancel()
+	err := request(bounded, conn, subject, body, nil)
+	var answer *APIError
+	if err == nil || errors.As(err, &answer) || bus.RequestUnsent(err) ||
+		errors.Is(err, bus.ErrPublishDenied) || errors.Is(err, nats.ErrNoResponders) {
+		return err
+	}
+	return fmt.Errorf("request %s unanswered or unusable; the write may have been applied: %w", subject, err)
+}
 
 func request(ctx context.Context, conn Requester, subject string, body []byte, answer any) error {
 	msg, err := conn.RequestWithContext(ctx, subject, body)

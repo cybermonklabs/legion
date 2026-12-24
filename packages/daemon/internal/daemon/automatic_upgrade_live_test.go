@@ -240,9 +240,7 @@ func newUpgradeRun(t *testing.T) *upgradeRun {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(r.st.Close)
-	if _, err := r.st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate the store: %v", err)
-	}
+	migrateTestStore(t, ctx, r.dsn, r.st)
 	r.project = "U" + strings.ToUpper(upgradeHex(t, 4))
 	if r.ptoken, err = claim.ProjectToken(r.project); err != nil {
 		t.Fatal(err)

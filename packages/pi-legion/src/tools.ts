@@ -90,7 +90,6 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "stop_task",
     "release_children",
     "request_backward_move",
-    "retry_or_escalate",
     "escalate",
     "sign_off",
     "report_defect",
@@ -138,7 +137,6 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   register_plan: ["issue", "artifactId", "version"],
   stop_task: ["issue", "task"],
   release_children: ["issues"],
-  retry_or_escalate: ["issue", "decision", "reason", "task"],
   escalate: ["reason"],
   sign_off: ["issue", "task"],
   withdraw_defect: ["issue", "defect", "reason"],
@@ -510,17 +508,16 @@ function toolSchema(pi: PiApi): unknown {
     task: z
       .string()
       .describe(
-        "stop_task's task: the id of its plan_task block in the plan Legion runs for the issue, default for the project's default steps. sign_off, retry_or_escalate and request_backward_move take it too, naming the task of the plan the call is of: retry_or_escalate needs it when two or more tasks are held, and sign_off and request_backward_move need it when two or more tasks of the issue each have a step that started and has not ended, or two or more stand in accepting"
+        "stop_task's task: the id of its plan_task block in the plan Legion runs for the issue, default for the project's default steps. sign_off and request_backward_move take it too, naming the task of the plan the call is of: sign_off and request_backward_move need it when two or more tasks of the issue each have a step that started and has not ended, or two or more stand in accepting"
       )
       .optional(),
     to: phaseOp.to,
     reason: z
       .string()
       .describe(
-        "close_root's and request_backward_move's why, retry_or_escalate's optional why, escalate's evidence, withdraw_defect's why, the controller's pause's why, set_p0_bound's and clear_p0_bound's why, confirm_pod_release's why, register_gate's reason for its basis, and discard_give_up's why, which it requires. No other operation takes it, replay_give_up included. rerun_child takes only issue: say why in a dispatch comment on the child"
+        "close_root's and request_backward_move's why, escalate's evidence, withdraw_defect's why, the controller's pause's why, set_p0_bound's and clear_p0_bound's why, confirm_pod_release's why, register_gate's reason for its basis, and discard_give_up's why, which it requires. No other operation takes it, replay_give_up included. rerun_child takes only issue: say why in a dispatch comment on the child"
       )
       .optional(),
-    decision: z.enum(["retry", "escalate"]).optional(),
     summary: phaseOp.summary,
     verdict: phaseOp.verdict,
     wake_at: phaseOp.wake_at,
@@ -828,12 +825,8 @@ export function createLegionTool(deps: {
         "legion label and is not accepted, and the version is that document's latest, approved by a person or asked of one in an " +
         "open request, and refuses any other with a code that names what Dispatch shows; the tool refuses one while your " +
         "document holds an open ask block, as dispatch request-approval does. " +
-        "retry_or_escalate decides a task the daemon holds after its worker failed (issue, decision, and task where two or more " +
-        "tasks of the issue are held, TASK_REQUIRED where it names none): retry puts the task back in the phase it was held from " +
-        "and starts that phase's worker again, escalate leaves it held for the controller, and an optional reason says why you " +
-        "decided as you did: a retry writes it into the restarted worker's task and the daemon's own log line for the release, " +
-        "and an escalation sends it to the controller with the hold. The issue is held with the task only where no other task " +
-        "of it runs. " +
+        "When a worker fails, the daemon does not put its task on hold: the task stays at the step it stood at. If the daemon's " +
+        "notice says the worker reached its restart limit, fix the cause, then retry the worker with legion claims retry. " +
         "escalate (reason) asks the controller of your project for what only the controller does: an action on an agent, " +
         "or a move of a tree to the backlog. reason names the agent or the tree, the action and the evidence. The daemon " +
         "queues it for the controller as an architect-escalation notice on your own issue, which the controller is sent " +
@@ -890,7 +883,7 @@ export function createLegionTool(deps: {
         "held until a later version of the plan, given with register_plan, changes it, or replaces it where it has no implementation work, " +
         "or, on a root held for the stop, a person sets the root todo; the task then starts at its first step (a task that never started waits for its " +
         "gate and its line, as any task does before its first step), unless a step of it names a role of the plan on a model the " +
-        "deployment no longer lists, whose stop stands; retry_or_escalate does not start it again (TASK_STOPPED). The tasks " +
+        "deployment no longer lists, whose stop stands. The tasks " +
         "that need it wait for it, and each other task goes on: the issue is held, `holdReason` task-stopped, only where no other task " +
         "of it runs. On an " +
         "issue whose first step has not run, the stop first settles the plan that step would walk, then stops its task: its " +
@@ -951,16 +944,13 @@ export function createLegionTool(deps: {
         "When the daemon set the move back, write it again. " +
         "A status that you wrote and that the daemon has not taken yet does not count until read_record shows it. " +
         "When a child can neither finish nor take one of these moves, ask the person. Hold the acceptance until they answer. " +
-        "Past that refusal the daemon refuses it while a root whose design-gate step rests on the issue's approval is still " +
-        "in the workflow (SIGNOFF_RESTING_ROOT_IN_WORKFLOW, naming each one): that root's own architect, or a person, " +
-        "moves it, and you sign off again once each one is done or out of the workflow. " +
         "Last, it refuses it while a Dispatch child of the issue is open, one that runs as a tree of its own included " +
         "(SIGNOFF_CHILD_OPEN, naming each one with its Dispatch status): run each one to done, or end one by the same rules, " +
         "and the parent waits for them as it waits for an issue beneath it. " +
         "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own " +
         "project, once it has the legion label, and its own architect or a person moves it. " +
-        "close_root is refused the same way, with the same three codes in the same order, while an issue beneath the root " +
-        "is still in the workflow, a root rests on its approval or a Dispatch child of it is open, since closing it would " +
+        "close_root is refused the same way, with the same two codes in the same order, while an issue beneath the root " +
+        "is still in the workflow or a Dispatch child of it is open, since closing it would " +
         "stop that work mid-turn or leave it undone. Answer that refusal the same way. " +
         "A sign_off that accepts the issue, and every close_root, writes retro or done in Dispatch before the daemon records it, " +
         "and records nothing where that write is refused or not made: 409 SIGNOFF_CHILD_OPEN, 409 ISSUE_CHANGED, " +
@@ -1491,26 +1481,6 @@ export function createLegionTool(deps: {
             }
             const grantId = await mintClaimGrant(client, active);
             return jsonSuccess(await client.waveRelease({ grantId, issues }));
-          }
-          case "retry_or_escalate": {
-            const decision = parameters.decision;
-            if (decision !== "retry" && decision !== "escalate") {
-              throw new Error("retry_or_escalate requires decision retry or escalate");
-            }
-            const reason =
-              parameters.reason === undefined
-                ? {}
-                : { reason: requiredString(parameters, operation, "reason") };
-            const task = namedTask(parameters, operation);
-            const grantId = await mintClaimGrant(client, active);
-            await client.phaseRetry({
-              grantId,
-              issue: requiredString(parameters, operation, "issue"),
-              decision,
-              ...reason,
-              ...task,
-            });
-            return jsonSuccess({});
           }
           case "escalate": {
             const reason = requiredString(parameters, operation, "reason");

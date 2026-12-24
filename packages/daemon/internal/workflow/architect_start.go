@@ -33,7 +33,6 @@ type ArchitectStart struct {
 	Served        uint64
 	ServedEntry   int64
 	MembersRun    bool
-	Resting       string
 	Decided       string
 	Requested     bool
 }
@@ -51,9 +50,6 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, rename
 		return ArchitectStart{}, err
 	}
 	if start.Served, start.ServedEntry, err = store.ArchitectServed(ctx, tx, project, root.Tree); err != nil {
-		return ArchitectStart{}, err
-	}
-	if start.Resting, err = restingRootsTask(ctx, tx, store, root.Key); err != nil {
 		return ArchitectStart{}, err
 	}
 	if start.Requested, err = changeCarriesRequest(ctx, tx, store, root); err != nil {
@@ -84,14 +80,13 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, rename
 }
 
 func ArchitectStartTask(start ArchitectStart) string {
-	lead := architectLead(start)
 	carried := start.Carried && start.Root.Phase != phase.Admitted
 	if !start.Requested && start.Root.Phase != phase.Admitted && !carried {
-		return lead
+		return start.Decided
 	}
 	var task strings.Builder
-	if lead != "" {
-		task.WriteString(lead)
+	if start.Decided != "" {
+		task.WriteString(start.Decided)
 		task.WriteString("\n\n")
 	}
 	switch {
@@ -114,16 +109,6 @@ func ArchitectStartTask(start ArchitectStart) string {
 		writeFreshTree(&task, start)
 	}
 	return task.String()
-}
-
-func architectLead(start ArchitectStart) string {
-	switch {
-	case start.Decided == "":
-		return start.Resting
-	case start.Resting == "":
-		return start.Decided
-	}
-	return start.Decided + "\n\n" + start.Resting
 }
 
 func changeCarriesRequest(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue) (bool, error) {
@@ -253,9 +238,9 @@ func gatedDocuments(steps []record.DesignStep) string {
 }
 
 func NarrowRootTask(start ArchitectStart, entry int64, decided string) string {
-	start.Decided = decided
 	if entry == 0 {
-		return architectLead(start)
+		return decided
 	}
+	start.Decided = decided
 	return ArchitectStartTask(start)
 }

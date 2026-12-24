@@ -57,11 +57,11 @@ func refuseOnce(t *testing.T, standIn *sessionStandIn, frame relayedFrame) relay
 
 func refuseOnceAs(t *testing.T, standIn *sessionStandIn, frame relayedFrame, class string) relayedFrame {
 	t.Helper()
-	standIn.reply(frame, relayReplyReceived)
+	standIn.reply(frame, bus.RelayReplyReceived)
 	if class != "" {
 		standIn.reply(frame, "refused:"+class)
 	}
-	standIn.reply(frame, relayReplyNak)
+	standIn.reply(frame, bus.RelayReplyNak)
 	again := standIn.receive(t, 1)[0]
 	if again.seq != frame.seq || again.item.EventID != frame.item.EventID {
 		t.Fatalf("the frame after the nak of %d:%s carries %d:%s, want the refused message again", frame.seq, frame.item.EventID, again.seq, again.item.EventID)
@@ -135,8 +135,8 @@ func TestARefusedFrameTakenOnALaterDeliveryIsLoggedOnceWithItsNaks(t *testing.T)
 				frame = refuseOnce(t, standIn, frame)
 				fake.Advance(step)
 			}
-			standIn.reply(frame, relayReplyReceived)
-			standIn.reply(frame, relayReplyDone)
+			standIn.reply(frame, bus.RelayReplyReceived)
+			standIn.reply(frame, bus.RelayReplyDone)
 
 			lines := awaitLines(t, rig, refusedFrameEndLine, sessionID, 1)
 			if len(lines) != 1 {
@@ -162,15 +162,15 @@ func TestAFrameTakenAtItsFirstDeliveryWritesNoRefusedFrameLine(t *testing.T) {
 	taken, takenSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 	frame := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{frame}, taken)
-	standIn.reply(frame, relayReplyReceived)
-	standIn.reply(frame, relayReplyDone)
+	standIn.reply(frame, bus.RelayReplyReceived)
+	standIn.reply(frame, bus.RelayReplyDone)
 
 	marker, markerSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 	refused := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{refused}, marker)
 	refused = refuseOnce(t, standIn, refused)
 	fake.Advance(300 * time.Millisecond)
-	standIn.reply(refused, relayReplyDone)
+	standIn.reply(refused, bus.RelayReplyDone)
 
 	lines := awaitLines(t, rig, refusedFrameEndLine, sessionID, 1)
 	if len(lines) != 1 || lines[0]["stream_seq"] != float64(markerSeq) {
@@ -332,8 +332,8 @@ func TestARefusedMessageTheRelayCopiesToItsRolesKeptLaneIsLoggedThen(t *testing.
 	frame := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{frame}, roleMessage)
 	claimRoles(t, rig.relays.registry, "ses_refused_role_holder_"+id.New(), role)
-	standIn.reply(frame, relayReplyReceived)
-	standIn.reply(frame, relayReplyNak)
+	standIn.reply(frame, bus.RelayReplyReceived)
+	standIn.reply(frame, bus.RelayReplyNak)
 	kept := awaitLines(t, rig, refusedFrameEndLine, sessionID, 1)
 	if len(kept) != 1 {
 		t.Fatalf("%d refused-frame lines name session %s once its role message was copied, want 1:\n%v", len(kept), sessionID, kept)
@@ -413,8 +413,8 @@ func TestARefusedMessageKeepsItsRefusalsAcrossANewEpoch(t *testing.T) {
 	requireFrames(t, []relayedFrame{again}, stored)
 	taken := refuseOnceAs(t, standIn, again, "busy")
 	fake.Advance(500 * time.Millisecond)
-	standIn.reply(taken, relayReplyReceived)
-	standIn.reply(taken, relayReplyDone)
+	standIn.reply(taken, bus.RelayReplyReceived)
+	standIn.reply(taken, bus.RelayReplyDone)
 
 	lines := awaitLines(t, rig, refusedFrameEndLine, sessionID, 1)
 	if len(lines) != 1 {
@@ -469,7 +469,7 @@ func TestARefusalSummaryOnAFrameTheRelayAwaitsIsLoggedWithEveryField(t *testing.
 		t.Fatalf("after a refusal summary the relay answered the consumer %d acks, %d naks and %d in-progress, want none", acks, naks, inProgress)
 	}
 
-	standIn.reply(frame, relayReplyDone)
+	standIn.reply(frame, bus.RelayReplyDone)
 	token := frame.msg.Reply[strings.LastIndexByte(frame.msg.Reply, '.')+1:]
 	testwait.Until(t, "the done after the summary to acknowledge the message and end the frame", func() (string, bool) {
 		rig.relays.framesMu.Lock()
@@ -553,7 +553,7 @@ func TestARefusalSummaryTheRelayCannotTieToOneAwaitedFrameWritesNoLine(t *testin
 func TestARelaySocketForwardsARefusalSummaryOnlyWhenItParses(t *testing.T) {
 	t.Parallel()
 	for _, body := range []string{
-		relayReplyDone,
+		bus.RelayReplyDone,
 		"refusal:taken:0:0:1:busy",
 		"refusal:taken:3500:1200:4:switch+other",
 		"refusal:closed:9999999999:9999999999:9999999999:busy+switch+shutdown+claim_release+startup_deferral+other",
@@ -663,7 +663,7 @@ func TestARefusedClassReplyMarksItsMessageAndLeavesItsFrame(t *testing.T) {
 	}
 
 	fake.Advance(250 * time.Millisecond)
-	replyUnit(m, sessionID, token, relayReplyNak)
+	replyUnit(m, sessionID, token, bus.RelayReplyNak)
 	m.framesMu.Lock()
 	refused = m.refusals[sessionID][key]
 	m.framesMu.Unlock()
@@ -711,12 +711,12 @@ func TestALateReplyOfAnOldRunLeavesTheRefusedMessageWithItsReplacement(t *testin
 	heldUnitFrame(m, old, "TOKENOFTHEOLDRUNSFRAME000010", "stream-1", 10, 1)
 	heldUnitFrame(m, old, "TOKENOFTHEOLDRUNSFRAMELATE10", "stream-1", 10, 1)
 	heldUnitFrame(m, old, "TOKENOFTHEOLDRUNSFRAMELATE11", "stream-1", 11, 1)
-	replyUnit(m, sessionID, "TOKENOFTHEOLDRUNSFRAME000010", relayReplyNak)
+	replyUnit(m, sessionID, "TOKENOFTHEOLDRUNSFRAME000010", bus.RelayReplyNak)
 	m.pruneRefusals(replacement, bus.SessionConsumerStart{StreamID: "stream-1"})
 	heldUnitFrame(m, replacement, "TOKENOFTHENEWRUNSFRAME000011", "stream-1", 11, 1)
-	replyUnit(m, sessionID, "TOKENOFTHENEWRUNSFRAME000011", relayReplyNak)
+	replyUnit(m, sessionID, "TOKENOFTHENEWRUNSFRAME000011", bus.RelayReplyNak)
 
-	replyUnit(m, sessionID, "TOKENOFTHEOLDRUNSFRAMELATE10", relayReplyNak)
+	replyUnit(m, sessionID, "TOKENOFTHEOLDRUNSFRAMELATE10", bus.RelayReplyNak)
 	replyUnit(m, sessionID, "TOKENOFTHEOLDRUNSFRAMELATE11", "refused:busy")
 	m.framesMu.Lock()
 	owners := map[uint64]*relayRun{10: m.refusals[sessionID][relayRefusal{streamID: "stream-1", seq: 10}].owner, 11: m.refusals[sessionID][relayRefusal{streamID: "stream-1", seq: 11}].owner}
@@ -751,11 +751,11 @@ func TestARefusedClassWithNoNakEndsWithNoLine(t *testing.T) {
 	heldUnitFrame(m, run, "TOKENOFTHECLASSNAKED00000009", "stream-1", 9, 1)
 	heldUnitFrame(m, run, "TOKENOFTHECLASSNAKEDTAKEN009", "stream-1", 9, 2)
 	replyUnit(m, sessionID, "TOKENOFTHECLASSTAKEN00000007", "refused:shutdown")
-	replyUnit(m, sessionID, "TOKENOFTHECLASSTAKEN00000007", relayReplyDone)
+	replyUnit(m, sessionID, "TOKENOFTHECLASSTAKEN00000007", bus.RelayReplyDone)
 	replyUnit(m, sessionID, "TOKENOFTHECLASSLEFT000000008", "refused:switch")
 	replyUnit(m, sessionID, "TOKENOFTHECLASSNAKED00000009", "refused:busy")
-	replyUnit(m, sessionID, "TOKENOFTHECLASSNAKED00000009", relayReplyNak)
-	replyUnit(m, sessionID, "TOKENOFTHECLASSNAKEDTAKEN009", relayReplyDone)
+	replyUnit(m, sessionID, "TOKENOFTHECLASSNAKED00000009", bus.RelayReplyNak)
+	replyUnit(m, sessionID, "TOKENOFTHECLASSNAKEDTAKEN009", bus.RelayReplyDone)
 	gone, cancel := context.WithCancelCause(context.Background())
 	cancel(relayCancelSessionGone)
 	m.settleRefusals(gone, run, false, relayCancelUnknown)
@@ -786,13 +786,13 @@ func TestAnOldRunsSettleLeavesTheRefusedMessagesItsReplacementOwns(t *testing.T)
 		old, replacement := &relayRun{sessionID: sessionID, startID: 1}, &relayRun{sessionID: sessionID, startID: 2}
 		heldUnitFrame(m, old, "TOKENOFTHEOLDRUNSFRAME000010", "stream-1", 10, 1)
 		heldUnitFrame(m, old, "TOKENOFTHEOLDRUNSFRAME000011", "stream-1", 11, 1)
-		replyUnit(m, sessionID, "TOKENOFTHEOLDRUNSFRAME000010", relayReplyNak)
-		replyUnit(m, sessionID, "TOKENOFTHEOLDRUNSFRAME000011", relayReplyNak)
+		replyUnit(m, sessionID, "TOKENOFTHEOLDRUNSFRAME000010", bus.RelayReplyNak)
+		replyUnit(m, sessionID, "TOKENOFTHEOLDRUNSFRAME000011", bus.RelayReplyNak)
 
 		m.pruneRefusals(replacement, bus.SessionConsumerStart{StreamID: "stream-1"})
 		fake.Advance(time.Second)
 		heldUnitFrame(m, replacement, "TOKENOFTHENEWRUNSFRAME000010", "stream-1", 10, 1)
-		replyUnit(m, sessionID, "TOKENOFTHENEWRUNSFRAME000010", relayReplyNak)
+		replyUnit(m, sessionID, "TOKENOFTHENEWRUNSFRAME000010", bus.RelayReplyNak)
 		gone, cancel := context.WithCancelCause(context.Background())
 		cancel(relayCancelNotOurs)
 		m.settleRefusals(gone, old, false, relayCancelUnknown)
@@ -801,7 +801,7 @@ func TestAnOldRunsSettleLeavesTheRefusedMessagesItsReplacementOwns(t *testing.T)
 		}
 
 		heldUnitFrame(m, replacement, "TOKENOFTHENEWRUNSFRAMETAKEN0", "stream-1", 10, 1)
-		replyUnit(m, sessionID, "TOKENOFTHENEWRUNSFRAMETAKEN0", relayReplyDone)
+		replyUnit(m, sessionID, "TOKENOFTHENEWRUNSFRAMETAKEN0", bus.RelayReplyDone)
 		lost, cancelLost := context.WithCancelCause(context.Background())
 		cancelLost(relayCancelBindingLost)
 		if !m.lines.wait(testwait.Context(t)) {
@@ -821,7 +821,7 @@ func TestAnOldRunsSettleLeavesTheRefusedMessagesItsReplacementOwns(t *testing.T)
 		const sessionID = "ses_refused_unadopted"
 		old, replacement := &relayRun{sessionID: sessionID, startID: 1}, &relayRun{sessionID: sessionID, startID: 2}
 		heldUnitFrame(m, old, "TOKENOFTHEOLDRUNSFRAME000020", "stream-1", 20, 1)
-		replyUnit(m, sessionID, "TOKENOFTHEOLDRUNSFRAME000020", relayReplyNak)
+		replyUnit(m, sessionID, "TOKENOFTHEOLDRUNSFRAME000020", bus.RelayReplyNak)
 		epoch, cancel := context.WithCancelCause(context.Background())
 		cancel(relayCancelNewEpoch)
 		m.settleRefusals(epoch, old, false, relayCancelUnknown)
@@ -840,7 +840,7 @@ func TestAnOldRunsSettleLeavesTheRefusedMessagesItsReplacementOwns(t *testing.T)
 		const sessionID = "ses_refused_returned_replacement"
 		old, replacement, next := &relayRun{sessionID: sessionID, startID: 1}, &relayRun{sessionID: sessionID, startID: 2}, &relayRun{sessionID: sessionID, startID: 3}
 		heldUnitFrame(m, old, "TOKENOFTHEOLDRUNSFRAME000030", "stream-1", 30, 1)
-		replyUnit(m, sessionID, "TOKENOFTHEOLDRUNSFRAME000030", relayReplyNak)
+		replyUnit(m, sessionID, "TOKENOFTHEOLDRUNSFRAME000030", bus.RelayReplyNak)
 		m.pruneRefusals(replacement, bus.SessionConsumerStart{StreamID: "stream-1"})
 		epoch, cancelEpoch := context.WithCancelCause(context.Background())
 		cancelEpoch(relayCancelNewEpoch)
@@ -878,7 +878,7 @@ func TestARefusalPastTheCapLogsTheMessageItEvicts(t *testing.T) {
 	m.refusals = map[string]map[relayRefusal]relayRefused{sessionID: full}
 	fake.Advance(5000 * time.Second)
 	heldUnitFrame(m, run, "TOKENOFTHEFRAMEPASTTHECAP001", "stream-1", 5000, 1)
-	replyUnit(m, sessionID, "TOKENOFTHEFRAMEPASTTHECAP001", relayReplyNak)
+	replyUnit(m, sessionID, "TOKENOFTHEFRAMEPASTTHECAP001", bus.RelayReplyNak)
 	if !m.lines.wait(testwait.Context(t)) {
 		t.Fatal("the relay is still writing its lines off the reply callback")
 	}
@@ -927,7 +927,7 @@ func TestTheRelaysRefusalMeasurementLinesDoNotHoldTheReplyCallback(t *testing.T)
 	m.refusals = map[string]map[relayRefusal]relayRefused{sessionID: {{streamID: "stream-1", seq: 7}: {owner: run, naks: 1, delivered: 1}}}
 
 	for _, reply := range []struct{ token, body string }{
-		{"TOKENOFTHEFRAMETAKEN00000001", relayReplyDone},
+		{"TOKENOFTHEFRAMETAKEN00000001", bus.RelayReplyDone},
 		{"TOKENOFTHEFRAMESUMMED0000001", "refusal:taken:10:5:2:busy"},
 	} {
 		returned := make(chan struct{})
@@ -976,8 +976,8 @@ func TestARefusedRoleMessageTheRelayGivesBackKeepsItsEntry(t *testing.T) {
 	frame := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{frame}, roleMessage)
 	refuseClaimReads.Store(true)
-	standIn.reply(frame, relayReplyReceived)
-	standIn.reply(frame, relayReplyNak)
+	standIn.reply(frame, bus.RelayReplyReceived)
+	standIn.reply(frame, bus.RelayReplyNak)
 	awaitLines(t, rig, "listener session relay gave a role message back to the server: its role's claim could not be read", sessionID, 1)
 	fake.Advance(600 * time.Millisecond)
 	rig.relays.setOwned(false)

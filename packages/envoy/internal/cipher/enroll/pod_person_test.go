@@ -289,10 +289,6 @@ func TestNoCallerStatesAPersonsPodsSessionName(t *testing.T) {
 	}
 }
 
-// TestAnEnrolmentStatingAnUnusableSessionNameIsRefused: an enrolment refuses, ErrSessionInvalid,
-// a session name the token exchange refuses (exchange.ValidSession): one holding U+202E, a format
-// character that writes nothing visible, one holding whitespace and one holding a wildcard. The
-// control: the same box states a usable name and enrols.
 func TestAnEnrolmentStatingAnUnusableSessionNameIsRefused(t *testing.T) {
 	r := newPodPersonRig(t)
 	ctx := context.Background()

@@ -17,7 +17,16 @@ type firstPlanChoice struct {
 	plan    *record.StoredPlan
 	group   record.Assignment
 	passed  []record.PlanVersion
+	refused []record.PlanVersion
 	kept    []plan.Refusal
+}
+
+func (c *firstPlanChoice) refuses(stored *record.StoredPlan, generation uint64) bool {
+	if stored == nil || stored.Version.Generation == generation || record.CanCarryPlan(stored, false) {
+		return false
+	}
+	c.refused = append(c.refused, stored.Version)
+	return true
 }
 
 func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.Issue, pending bool, work *issueWork) (firstPlanChoice, error) {
@@ -52,6 +61,9 @@ func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.I
 		if choice.plan, err = e.ownersPlanForFirstStep(ctx, tx, *issue); err != nil {
 			return firstPlanChoice{}, err
 		}
+		if choice.refuses(choice.plan, issue.Generation) {
+			choice.plan = nil
+		}
 	}
 	if record.OnNextChange(*issue) || !slices.ContainsFunc(choice.passed, func(v record.PlanVersion) bool { return v.Generation != 0 }) {
 		return choice, nil
@@ -66,6 +78,7 @@ func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.I
 		}
 	}
 	var retained *record.StoredPlan
+	var keptWork []uint64
 	pass := choice.passed[:0]
 	for _, version := range choice.passed {
 		stored := choice.current
@@ -93,8 +106,14 @@ func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.I
 				omitted = append(omitted, reason)
 			}
 		}
-		if !hasWork {
+		if len(omitted) != 0 && choice.refuses(stored, issue.Generation) {
+			continue
+		}
+		if len(omitted) == 0 {
 			pass = append(pass, version)
+			if hasWork {
+				keptWork = append(keptWork, version.Generation)
+			}
 		}
 		if len(omitted) != 0 && (retained == nil || version.Generation > retained.Version.Generation) {
 			retained, choice.kept = stored, omitted
@@ -107,7 +126,7 @@ func (e *Engine) selectFirstPlan(ctx context.Context, tx pgx.Tx, issue *record.I
 			choice.plan = choice.current
 		}
 		choice.passed = slices.DeleteFunc(choice.passed, func(version record.PlanVersion) bool {
-			return version.Generation == choice.plan.Version.Generation
+			return version.Generation == choice.plan.Version.Generation || slices.Contains(keptWork, version.Generation)
 		})
 	}
 	return choice, nil

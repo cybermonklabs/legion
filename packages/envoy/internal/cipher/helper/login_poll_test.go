@@ -273,10 +273,6 @@ func TestALoginThatLapsesAfterUnansweredPollsNamesThem(t *testing.T) {
 	}
 }
 
-// TestALoginPollsWaitEndsAtTheCodesLifetime: no wait passes the code's lifetime. With 2 s of it
-// left, a 503 that grows the interval to 6 s waits what is left, and a code that lapses in that
-// wait is polled no more and records the outage before it.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // its code lapses 2 s of the wall clock after its first wait, and pollLogin reads the wall clock again before the one poll it makes then, so a stall of the process past 2 s between the two leaves no poll, and the row asserts exactly one; the package's parallel tests beside it make such a stall likelier.
@@ -292,13 +288,6 @@ func TestALoginPollsWaitEndsAtTheCodesLifetime(t *testing.T) {
 	}
 }
 
-// TestALoginPollHoldsTheBrokersIntervalAndTheCodesLifetime: the poll starts at the broker's
-// interval, 1 s at least and 5 s where it names none, and the code lives at most an hour, so long
-// where the broker names no lifetime, as the TypeScript device login holds them. A negative
-// interval would poll as fast as the broker answers authorization_pending. A longer interval is
-// waited whole, as RFC 8628 section 3.5 has it. x/oauth2 reads an interval or a lifetime of 0 as
-// none.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // its 890 s row asserts two whole waits of 890 s on a code of 900 s, and pollLogin waits min(interval, what is left of the code), so a stall of the process past 10 s before the second wait shortens it; the package's parallel tests beside it make such a stall likelier.
@@ -342,16 +331,6 @@ func TestALoginPollHoldsTheBrokersIntervalAndTheCodesLifetime(t *testing.T) {
 	}
 }
 
-// TestALoginWhoseCodeLapsesBeforeItsFirstPollIsRefused: a code that lapses no later than its first
-// poll, the broker's interval on, could never be polled, so Login refuses it at once, before any
-// code is returned, starts no poll and records no login, rather than wait the code out and record
-// it expired; one that had already lapsed is refused so too. The line names the interval the
-// broker named, or none, with the one used where the bounds set it, and what ends the code
-// first: the broker's lifetime, the hour this machine polls a code at most where the broker names
-// a longer lifetime or none, or the answer's round trip, which x/oauth2 takes off the lifetime.
-// It names what must change at the broker, worded from that cause, not asking again, which would
-// meet the same answer, but where the round trip ended the code, which a faster answer cures.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // its wrapped-lifetime rows read x/oauth2's own wall-clock dating of the device authorization against testLoginNow's readings, inside a window of about 210 ms, which the package's parallel tests can take from it.

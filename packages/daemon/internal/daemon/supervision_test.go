@@ -1323,9 +1323,7 @@ func putClaim(t *testing.T, cfg config.Config, c supervise.Claim) {
 		t.Fatalf("open the store: %v", err)
 	}
 	defer st.Close()
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateTestStore(t, ctx, cfg.PostgresDSN, st)
 	if _, err := st.OpenTreeLifecycle(ctx, c.Project, c.Tree, treelifecycle.AuthorityOperator); err != nil {
 		t.Fatalf("admit the tree of %s: %v", c.Token, err)
 	}

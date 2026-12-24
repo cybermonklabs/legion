@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 func cutMainMeaningQuery(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope) string {
@@ -829,7 +830,7 @@ func cutReadsChangeEvery(t *testing.T, database *store.Store, every int) {
 		where hashtext(id) % $1 = 0 and body not like '% (then)'`, every); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Pool.Exec(t.Context(), "vacuum analyze public.search_text_versions"); err != nil {
+	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum analyze public.search_text_versions"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -856,7 +857,7 @@ func cutReadsFewItems(t *testing.T, database *store.Store, few bool) {
 			}
 		}
 	}
-	if _, err := database.Pool.Exec(t.Context(), "vacuum analyze public.graph_nodes"); err != nil {
+	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, "vacuum analyze public.graph_nodes"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1681,7 +1682,7 @@ func cutReadsCutNow(t *testing.T, database *store.Store) asof.Cut {
 	}
 	cut := asof.CutAt(now)
 	fillTextVersionsPast(t, database, cut)
-	if _, err := database.Pool.Exec(ctx, "vacuum analyze"); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze"); err != nil {
 		t.Fatal(err)
 	}
 	return cut

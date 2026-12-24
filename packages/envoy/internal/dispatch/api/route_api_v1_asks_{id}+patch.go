@@ -36,9 +36,10 @@ var _ = declareRoute(routeDecl{
 		fmt.Sprintf("Markdown larger than before and larger than %d MiB, or heavier than before and heavier than %s ",
 			pmdoc.MaxDocumentBytes>>20, routeDescriptionNumbers.Sprintf("%d", pmdoc.MaxDocumentElements)) +
 		"weighted elements. The ask text stays unchanged.",
-	Handler:    (*server).editAsk,
-	Successor:  successorIs(http.MethodPatch, "/asks/{id}"),
-	WriteClass: scopeProject,
-	ID:         &idRoute{Kind: "ask", NotFound: apicode.NotFound},
-	Shape:      routeShape{Status: http.StatusOK, Response: shapedAsk{}, Request: editAskInput{}},
+	Handler:       (*server).editAsk,
+	Successor:     successorIs(http.MethodPatch, "/asks/{id}"),
+	WriteClass:    scopeProject,
+	WritesContent: true,
+	ID:            &idRoute{Kind: "ask", NotFound: apicode.NotFound},
+	Shape:         routeShape{Status: http.StatusOK, Response: shapedAsk{}, Request: editAskInput{}},
 })

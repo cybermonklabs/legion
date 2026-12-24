@@ -43,7 +43,7 @@ func owedOn(ctx context.Context, tx pgx.Tx, project, issue string, kept []workfl
 		if !ok {
 			return nil, fmt.Errorf("open obligation %s episode %d has no kept owed-task detail", entry.ID.Subject, entry.ID.Episode)
 		}
-		if subject := fmt.Sprintf("%s/%s/%d/%s/%d", issue, o.Task, o.Place, o.Role, o.Entry); subject != entry.ID.Subject {
+		if subject := workflow.SubjectOf(issue, o.Task, o.Place, o.Role, o.Entry); subject != entry.ID.Subject {
 			return nil, fmt.Errorf("owed-task detail %d names %s, but its open obligation is %s", effect, subject, entry.ID.Subject)
 		}
 		owed = append(owed, workflow.Owed{Effect: effect, Claim: o.Claim, Task: o.Task, Place: o.Place, Role: o.Role, Entry: o.Entry})

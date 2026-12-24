@@ -121,15 +121,25 @@ func walkEveryChainWith(t *testing.T, token limitedToken) {
 		walked++
 	}
 
-	socketOpened := 0
-	live := rig.served.liveSocketHandler(func(http.ResponseWriter, *http.Request) { socketOpened++ })
-	response := httptest.NewRecorder()
-	live.ServeHTTP(response, caller.presenting(t, http.MethodGet, liveSocketPattern, presented, nil))
-	if socketOpened != 0 {
-		t.Errorf("GET %s opened the socket %d times for %s, want none", liveSocketPattern, socketOpened, token.kind)
-	}
-	if why := notTheGatesRefusal(response, token.refusal, ""); why != "" {
-		t.Errorf("GET %s %s for %s, want 403 %s", liveSocketPattern, why, token.kind, token.refusal)
+	room := "/ws/doc/00000000-0000-0000-0000-000000000001"
+	for _, socket := range []struct {
+		path  string
+		chain func(http.HandlerFunc) http.Handler
+	}{
+		{liveSocketPattern, rig.served.liveSocketHandler},
+		{room, func(serve http.HandlerFunc) http.Handler {
+			return rig.served.documentSocketHandler(socketStandIn(serve))
+		}},
+	} {
+		socketOpened := 0
+		response := httptest.NewRecorder()
+		socket.chain(func(http.ResponseWriter, *http.Request) { socketOpened++ }).ServeHTTP(response, caller.presenting(t, http.MethodGet, socket.path, presented, nil))
+		if socketOpened != 0 {
+			t.Errorf("GET %s opened the socket %d times for %s, want none", socket.path, socketOpened, token.kind)
+		}
+		if why := notTheGatesRefusal(response, token.refusal, ""); why != "" {
+			t.Errorf("GET %s %s for %s, want 403 %s", socket.path, why, token.kind, token.refusal)
+		}
 	}
 
 	if mounted := len(rig.served.routeIndex) + len(rig.served.routeIndexV2); walked == 0 || walked != mounted {

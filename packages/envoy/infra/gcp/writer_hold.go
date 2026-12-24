@@ -7,7 +7,9 @@ import (
 
 const skipAwaitAnnotation = "pulumi.com/skipAwait"
 
+var heldReplacementStrategy = dispatchStrategy{strategyType: dispatchStrategyRecreate}
+
 func heldReplacement(meta *metav1.ObjectMetaArgs) dispatchStrategy {
 	meta.Annotations = pulumi.StringMap{skipAwaitAnnotation: pulumi.String("true")}
-	return dispatchStrategy{strategyType: dispatchStrategyRecreate}
+	return heldReplacementStrategy
 }

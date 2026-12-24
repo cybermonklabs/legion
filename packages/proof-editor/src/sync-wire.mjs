@@ -13,6 +13,67 @@ const DERIVED_ATTRIBUTES = {
 };
 
 /**
+ * Whether the editor derives attribute `key` of a `nodeName` element (`DERIVED_ATTRIBUTES`), so
+ * that no person's change writes it; with no `nodeName`, whether it derives `key` of any element.
+ *
+ * @param {string | undefined} nodeName
+ * @param {string} key
+ * @returns {boolean}
+ */
+export function derivesAttribute(nodeName, key) {
+  if (nodeName === undefined) {
+    return Object.values(DERIVED_ATTRIBUTES).some((keys) => keys.includes(key));
+  }
+  return Object.hasOwn(DERIVED_ATTRIBUTES, nodeName) && DERIVED_ATTRIBUTES[nodeName].includes(key);
+}
+
+/**
+ */
+const STAMPED_ATTRIBUTE = "blockId";
+
+/**
+ * Whether the editor stamps attribute `key` on a block (`STAMPED_ATTRIBUTE`).
+ *
+ * @param {string} key
+ * @returns {boolean}
+ */
+export function stampsAttribute(key) {
+  return key === STAMPED_ATTRIBUTE;
+}
+
+/**
+ * The attribute values the editor writes as a schema's default where the stored node has none, by
+ * the node that carries them: a table cell whose column aligns nowhere holds "none", which this
+ * editor writes on a cell it edits and on its column's header cell (`./table-cell-alignment.ts`).
+ * Every reader treats the default as the attribute's absence, so neither is a person's change.
+ *
+ * @type {Record<string, Readonly<Record<string, unknown>>>}
+ */
+const DEFAULT_ATTRIBUTES = {
+  table_cell: { alignment: "none" },
+  table_header: { alignment: "none" },
+};
+
+/**
+ * Whether `value` of attribute `key` of a `nodeName` element is the default the editor writes for
+ * it (`DEFAULT_ATTRIBUTES`); with no `nodeName`, whether it is that default for any element.
+ *
+ * @param {string | undefined} nodeName
+ * @param {string} key
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+export function writesDefault(nodeName, key, value) {
+  const tables =
+    nodeName === undefined
+      ? Object.values(DEFAULT_ATTRIBUTES)
+      : Object.hasOwn(DEFAULT_ATTRIBUTES, nodeName)
+        ? [DEFAULT_ATTRIBUTES[nodeName]]
+        : [];
+  return tables.some((defaults) => Object.hasOwn(defaults, key) && defaults[key] === value);
+}
+
+/**
  * @param {Y.Transaction} transaction
  * @returns {boolean}
  */
@@ -21,15 +82,11 @@ export function changesOnlyDerived(transaction) {
     return false;
   }
   for (const [type, keys] of transaction.changed) {
-    const attributes =
-      type instanceof Y.XmlElement && Object.hasOwn(DERIVED_ATTRIBUTES, type.nodeName)
-        ? DERIVED_ATTRIBUTES[type.nodeName]
-        : undefined;
-    if (attributes === undefined) {
+    if (!(type instanceof Y.XmlElement)) {
       return false;
     }
     for (const key of keys) {
-      if (key === null || !attributes.includes(key)) {
+      if (key === null || !derivesAttribute(type.nodeName, key)) {
         return false;
       }
     }

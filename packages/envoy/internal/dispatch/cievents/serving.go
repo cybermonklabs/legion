@@ -41,7 +41,7 @@ func SetServing(ctx context.Context, pool *store.Pool, generation int64, event b
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, laneControlLock); err != nil {
+	if err := lockLaneControls(ctx, tx); err != nil {
 		return err
 	}
 	var current int64

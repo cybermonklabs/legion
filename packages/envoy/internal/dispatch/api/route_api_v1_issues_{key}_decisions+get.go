@@ -13,5 +13,9 @@ var _ = declareRoute(routeDecl{
 	Handler:     (*server).getIssueDecisions,
 	Successor:   successorIs(http.MethodGet, "/issues/{key}/decisions"),
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory, WriteNote: docsCompactionNote},
-	Shape:       routeShape{Status: http.StatusOK, Response: issueDecisions{}},
+	Shape:       routeShape{Status: http.StatusOK, Response: issueDecisions{}, Params: issueDecisionsViewQuery{}},
 })
+
+type issueDecisionsViewQuery struct {
+	View string `query:"view" enum:"spec-marks" description:"Read only decisions that shaped blocks in the issue's primary document, without duplicate compatibility members or open questions."`
+}
