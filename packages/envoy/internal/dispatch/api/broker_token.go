@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -34,6 +35,28 @@ func (s *server) decideBrokerToken(handler http.HandlerFunc) http.HandlerFunc {
 		timed.stop()
 		decided := resolvedCaller{actor: actor, human: human, err: err}
 		handler(w, r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, decided)))
+	}
+}
+
+func isDispatchJudge(r *http.Request) bool {
+	caller, ok := r.Context().Value(resolvedCallerKey{}).(resolvedCaller)
+	return ok && caller.err == nil && caller.actor.Kind == "session" &&
+		caller.actor.Service != nil && *caller.actor.Service == oauthwire.DispatchJudge
+}
+
+func servesDispatchJudge(r *http.Request, name string) bool {
+	credential := resolvedCredential(r.Context())
+	if r.Method != http.MethodGet || credential == nil || !credential.ReadOnly ||
+		credential.ProjectScope != ciphertoken.ProjectScopeNone || len(credential.Projects) != 0 {
+		return false
+	}
+	switch name {
+	case "GET /api/v1/issues/{key}", "GET /api/v1/asks/{id}":
+		return true
+	case "GET /api/v1/issues/{key}/artifacts/{slug}/text":
+		return r.PathValue("slug") == "spec"
+	default:
+		return false
 	}
 }
 
@@ -114,46 +137,6 @@ func (s *server) brokerTokenLiveFrom(r *http.Request, kept *brokerSocketKept, fr
 	return err
 }
 
-// brokerTokenLiveAtUpgrade admits a socket's upgrade whose broker-issued token's kept answer, the
-// one its verification read (brokerTokenActor), had ended by the time the upgrade resolved its
-// caller, as where the proof's spend outlasted it, only on the broker's fresh answer. The live
-// socket's sight gate (liveSocketViewer) and the document socket's caller
-// (decideDocumentSocketCaller) wait for it before anything admits the upgrade and before the
-// socket's checks start, so the checks ask nothing again for the end that passed.
-//
-// It is one ask of the broker's answer alone, as a check's (brokerTokenLiveFrom), so the spent
-// proof is never presented again. The upgrade waits on it to resolve its caller, so it is a span
-// of the upgrade's time on authentication (authTime). It waits for the broker CredentialCheck from
-// now on the server's clock, and within socketCheckBound on the real clock (startBoundedCheck). A
-// live answer moves the kept end on and admits the upgrade; the broker's refusal, or its prompt
-// failure (503 BROKER_UNAVAILABLE with its Retry-After), is what a request with the token gets
-// (brokerTokenRefusal), and no answer in time is errCheckPastBound, which both sockets answer
-// 500 INTERNAL (socketCheckRefusal).
-//
-// Where nothing has ended it asks nothing and admits the upgrade: r carries no kept end
-// (brokerSocketKept), its end is the zero time, or its end is still to come. An end still to come
-// can pass before the upgrade is answered, as during the live socket's viewer read. The socket's
-// first check then wakes at that end and, as for any open socket, closes it by that end plus one
-// CredentialCheck unless the broker answers it live (brokerTokenStillLive).
-func (s *server) brokerTokenLiveAtUpgrade(r *http.Request) error {
-	kept, _ := r.Context().Value(brokerSocketKeptKey{}).(*brokerSocketKept)
-	if kept == nil {
-		return nil
-	}
-	until, now := kept.get(), s.clock().Now()
-	if until.IsZero() || until.After(now) {
-		return nil
-	}
-	timed := authTimeOf(r.Context())
-	timed.start()
-	err := <-s.startBoundedCheck(r, func(r *http.Request) error { return s.brokerTokenLiveFrom(r, kept, now) })
-	timed.stop()
-	if err != nil {
-		return socketCheckRefusal(err)
-	}
-	return nil
-}
-
 func errNoBrokerConfigured() *apiError {
 	return errorf(apicode.Unauthorized, "invalid bearer token")
 }
@@ -174,32 +157,11 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	if s.deps.BrokerTokens == nil {
 		return model.Actor{}, false, errNoBrokerConfigured()
 	}
-	caller, keptUntil, err := s.deps.BrokerTokens.VerifyKeptUntil(r.Context(), r)
-	// A socket keeps the end of the answer its upgrade's verification read, passed or not: a read
-	// of the verifier's cache once the proof is spent finds none where that end passed during the
-	// spend, and the upgrade would be admitted with no fresh answer (brokerTokenLiveAtUpgrade).
-	if kept, ok := r.Context().Value(brokerSocketKeptKey{}).(*brokerSocketKept); ok {
-		kept.set(keptUntil)
+	verified, err := s.deps.BrokerTokens.VerifyHeld(r.Context(), r)
+	if err != nil {
+		return model.Actor{}, false, s.verifyRefusal(err)
 	}
-	if refusal, refused := brokerTokenRefusal(err); refused {
-		return model.Actor{}, false, refusal
-	}
-	switch {
-	case err == nil:
-	case errors.Is(err, ciphertoken.ErrRateLimited):
-		wait := s.deps.BrokerTokens.RetryAfter()
-		refusal := errorf(apicode.BrokerTokenRateLimited,
-			"too many access tokens checked from this address; try again in %s", wait)
-		refusal.retryAfter = ratelimit.RetryAfterSeconds(wait)
-		return model.Actor{}, false, refusal
-	default:
-		slog.Warn("dispatch: the DPoP proof store could not record a proof", "reason", proofStoreFault(err))
-		refusal := errorf(apicode.ProofStoreUnavailable,
-			"Dispatch's DPoP proof store could not record this request's proof, so the request did nothing; try again in a second")
-		refusal.retryAfter = 1
-		return model.Actor{}, false, refusal
-	}
-	if caller.PersonPod && caller.Session != "" {
+	if caller := verified.Caller; caller.PersonPod && caller.Session != "" {
 		current, err := currentSessionMove(r.Context(), s.deps.Store.Pool, caller.Session)
 		if err != nil {
 			return model.Actor{}, false, fmt.Errorf("read the session's current Sandbox assignment: %w", err)
@@ -209,9 +171,19 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 				"the secrets broker did not attest this pod's token to the session's current owner and Sandbox")
 		}
 	}
-	if err := s.recordSessionToken(r.Context(), caller); err != nil {
+	if err := s.recordSessionToken(r.Context(), verified.Caller); err != nil {
 		return model.Actor{}, false, err
 	}
+
+	caller, keptUntil, err := s.deps.BrokerTokens.Recheck(r.Context(), r, verified)
+	if err != nil {
+		return model.Actor{}, false, s.verifyRefusal(err)
+	}
+
+	if kept, ok := r.Context().Value(brokerSocketKeptKey{}).(*brokerSocketKept); ok {
+		kept.set(keptUntil)
+	}
+
 	// refuseLimitedToken holds it to the routes that state ApproveOnly (routeDecl.ApproveOnly),
 	oneProject := (caller.ProjectScope == ciphertoken.ProjectScopeNamed || caller.ResultsOnly) && len(caller.Projects) == 1
 	var scopes []string
@@ -279,18 +251,10 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 }
 
 // brokerTokenRefusal maps a verifier's token refusal or broker failure to the HTTP answer for
-// that cause. Initial verification and a socket upgrade use the same mapping so a broker's
-// retry interval is not lost when a check ends the upgrade before its 101.
+// that cause. A verification (verifyRefusal) and a socket check that ends an upgrade before its
+// 101 (socketCheckRefusal) use the same mapping, so a broker's retry interval is not lost there.
 func brokerTokenRefusal(err error) (*apiError, bool) {
 	switch {
-	case errors.Is(err, ciphertoken.ErrBrokerUnreachable):
-		slog.Warn("dispatch: the secrets broker could not be reached to check an access token", "error", err)
-		refusal := errorf(apicode.BrokerUnavailable,
-			"the secrets broker cannot be reached; try again in a minute")
-		if wait, named := ciphertoken.RetryAfter(err); named {
-			refusal.retryAfter = ratelimit.RetryAfterSeconds(wait)
-		}
-		return refusal, true
 	case errors.Is(err, ciphertoken.ErrNotActive):
 		return errorf(apicode.BrokerTokenNotActive, "the secrets broker does not hold this access token as live"), true
 	case errors.Is(err, ciphertoken.ErrKeyMismatch):
@@ -300,8 +264,34 @@ func brokerTokenRefusal(err error) (*apiError, bool) {
 	case errors.Is(err, ciphertoken.ErrNotASession):
 		return errorf(apicode.BrokerTokenNotASession,
 			"this access token is not a session's credential: the secrets broker names no session for it"), true
+	case errors.Is(err, ciphertoken.ErrBrokerUnreachable):
+		slog.Warn("dispatch: the secrets broker could not be reached to check an access token", "error", err)
+		refusal := errorf(apicode.BrokerUnavailable,
+			"the secrets broker cannot be reached; try again in a minute")
+		if wait, named := ciphertoken.RetryAfter(err); named {
+			refusal.retryAfter = ratelimit.RetryAfterSeconds(wait)
+		}
+		return refusal, true
 	}
 	return nil, false
+}
+
+func (s *server) verifyRefusal(err error) error {
+	if refusal, refused := brokerTokenRefusal(err); refused {
+		return refusal
+	}
+	if errors.Is(err, ciphertoken.ErrRateLimited) {
+		wait := s.deps.BrokerTokens.RetryAfter()
+		refusal := errorf(apicode.BrokerTokenRateLimited,
+			"too many access tokens checked from this address; try again in %s", wait)
+		refusal.retryAfter = ratelimit.RetryAfterSeconds(wait)
+		return refusal
+	}
+	slog.Warn("dispatch: the DPoP proof store could not record a proof", "reason", proofStoreFault(err))
+	refusal := errorf(apicode.ProofStoreUnavailable,
+		"Dispatch's DPoP proof store could not record this request's proof, so the request did nothing; try again in a second")
+	refusal.retryAfter = 1
+	return refusal
 }
 
 const brokerResultsWriterPrefix = "ci-results:"

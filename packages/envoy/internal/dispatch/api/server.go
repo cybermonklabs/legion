@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -96,14 +97,11 @@ type AgentPublisher interface {
 	PublishReportingDuplicateWithin(context.Context, contracts.Envelope) (bool, error)
 }
 
-// CIRecords is delivery.CIRecords, the read of the listener's CI record bucket that
-// Deps.CIRecords and DepsInput.CIRecords hold, named in this package for package routes, which
-// builds DepsInput: routes names the type here, and imports neither delivery nor cistore.
-type CIRecords = delivery.CIRecords
-
 // WriteDestinationResolver reads destinations for stored events without publishing them.
 // It can return partial destinations with an error.
 type WriteDestinationResolver func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error)
+
+type CIRecords = delivery.CIRecords
 
 // Deps are the API's application dependencies.
 type Deps struct {
@@ -384,16 +382,21 @@ type Deps struct {
 	// row), so a test that changes the listener's sessions sees the change at its next read. A
 	// deployment leaves it false.
 	ListenerRosterUncached bool
-	// CIRecords is the read interface of the listener's CI record bucket the check states settler
-	// reads each head's CI from (checkStatesCIAt): a cistore.Reader opened WithSettlerLookup, and
-	// nil where the process runs with no NATS, where each check CI proves reads unknown for
-	// read_failed. It writes nothing, and no other route reads it.
+	// CIEvidence reads Dispatch's CI record, which only the CI-lane intake writes, for the check
+	// states settler (checkStatesCIAt), the results routes and the merge bot gate (readCIRecordAt).
+	// It writes nothing. Nil reads the record in Store (ciEvidence), as every deployment does; a test
+	// sets it to see or fail the reads.
+	CIEvidence cievents.Reader
+	StagedCI bool
+	// CIRecords reads the listener's CI bucket for the check states settler before the cutover and
+	// after rollback. It is nil where the process has no NATS, and is never written by the settler.
 	CIRecords delivery.CIRecords
-	// CheckStatesCurrentHeadExpiry is on in a process that runs no CI reconcile pass (NATS on and
-	// no GitHub App key), so no pass reads a current head again once its record expires: the
-	// settler then wakes itself when the record of a current head leaves the bucket, as it does for
-	// a former head (recordCIExpiry).
 	CheckStatesCurrentHeadExpiry bool
+	// DispatchChecks is the check runs Dispatch writes itself (cievents.DispatchChecks, which the
+	// server builds from DISPATCH_VERDICT_APP_ID and the merge window's approval check), which the
+	// results routes, the settler and the merge bot gate never count as CI evidence (ciSelect). The
+	// zero value still lists the merge window's own runs by name, and no verdict or approval run.
+	DispatchChecks cievents.DispatchChecks
 	// Metrics is the process's registry, which register adds the API's own gauges and counters
 	// to; nil adds none, as this package's tests run.
 	Metrics *metrics.Registry
@@ -497,15 +500,16 @@ const defaultStreamHeartbeat = 15 * time.Second
 
 // defaultCredentialCheck is CredentialCheck when DepsInput leaves it zero: one second
 // (defaultSocketCheckBound says what that gives a sign-in and a personal token). A broker token's
-// live socket and document socket close later: the answer each check reuses
-// (ciphertoken.AffirmativeCacheTTL, five seconds) can start up to ciphertoken's introspectTimeout,
-// five seconds, after the revoke, and the check at that answer's end asks the broker again
-// (ciphertoken.Verifier.LiveKeptUntil) and waits for it at most one second more: a not-live answer
-// closes the socket as a revoke, and no answer by then closes it for a reopen, which asks the
-// broker afresh (brokerTokenStillLive). So it closes within about six seconds of the revoke when
-// the broker answers at once, and at most about 11 seconds after it. An upgrade the live socket's
-// sight gate holds in its viewer read is checked so too, since its checks run from its resolution
-// on, beside that read (liveSocketViewer): the gate's wait adds nothing to either figure.
+// live socket and document socket close later: the answer each check reuses holds until its
+// introspection's send plus the validity the broker stated (ciphertoken.ValidFor, at most eight
+// seconds), and that send comes no later than the revoke. The check at that answer's end asks the
+// broker again (ciphertoken.Verifier.LiveKeptUntil) and waits for it at most one second more: a
+// not-live answer closes the socket as a revoke, and no answer by then closes it for a reopen,
+// which asks the broker afresh (brokerTokenStillLive). So it closes within about eight seconds of
+// the revoke when the broker answers at once, and at most about nine seconds after it. An upgrade
+// the live socket's sight gate holds in its viewer read is checked so too, since its checks run
+// from its resolution on, beside that read (liveSocketViewer): the gate's wait adds nothing to
+// either figure.
 const defaultCredentialCheck = time.Second
 
 // defaultSocketCheckBound is how long one check of a socket's credential, and one read of a
@@ -704,10 +708,14 @@ type DepsInput struct {
 	// ListenerRosterUncached is for end-to-end test processes only; see
 	// Deps.ListenerRosterUncached.
 	ListenerRosterUncached bool
+	// CIEvidence is the reader of Dispatch's CI record; see Deps.CIEvidence.
+	CIEvidence cievents.Reader
+	StagedCI bool
 	// CIRecords is the settler's reader of the listener's CI record; see Deps.CIRecords.
 	CIRecords delivery.CIRecords
-	// CheckStatesCurrentHeadExpiry; see Deps.CheckStatesCurrentHeadExpiry.
 	CheckStatesCurrentHeadExpiry bool
+	// DispatchChecks is the check runs Dispatch writes itself; see Deps.DispatchChecks.
+	DispatchChecks cievents.DispatchChecks
 	// Metrics is the process's metrics registry; see Deps.Metrics.
 	Metrics *metrics.Registry
 	// AnswersLatency times the answers reads for the keyword fill's pause; see
@@ -876,7 +884,11 @@ func NewDeps(input DepsInput) (Deps, error) {
 		HorizonStallAfter:        input.HorizonStallAfter,
 		HorizonWarnEvery:         input.HorizonWarnEvery,
 		ListenerRosterUncached:   input.ListenerRosterUncached,
+		CIEvidence:               input.CIEvidence,
+		StagedCI:                 input.StagedCI,
 		CIRecords:                input.CIRecords,
+		CheckStatesCurrentHeadExpiry: input.CheckStatesCurrentHeadExpiry,
+		DispatchChecks:           input.DispatchChecks,
 		Metrics:                  input.Metrics,
 		AnswersLatency:           input.AnswersLatency,
 		DashboardEntry:           input.DashboardEntry,
@@ -887,13 +899,20 @@ func NewDeps(input DepsInput) (Deps, error) {
 		ParentStatusRule:         input.ParentStatusRule,
 		Telemetry:                input.Telemetry,
 		Logger:                   input.Logger,
-
-		CheckStatesCurrentHeadExpiry: input.CheckStatesCurrentHeadExpiry,
 	}
 	if input.Store != nil {
 		deps.MergeBot = mergebotstore.New(input.Store.Pool)
 	}
 	return deps, nil
+}
+
+// ciEvidence is the reader of Dispatch's CI record (Deps.CIEvidence): the one deps holds, else the
+// record in deps' database.
+func (d Deps) ciEvidence() cievents.Reader {
+	if d.CIEvidence != nil || d.Store == nil {
+		return d.CIEvidence
+	}
+	return cievents.StoreReader{Queryer: d.Store.Pool}
 }
 
 // RefuseMixedGitHubCredentials keeps the results-only token out of the App client's jobs.
@@ -1795,16 +1814,16 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 //
 // A broker-issued token's socket carries the end of the verifier's kept answer on its context
 // (trackBrokerSocketKept, outside whileCallerResolves so the check's copy shares it), set by the
-// upgrade's verification (brokerTokenActor), which bounds each check's wait for the broker. An
-// upgrade whose kept answer has ended by the time the sight gate has resolved its caller is
-// admitted only on the broker's fresh answer, which the gate waits for before anything else
-// (brokerTokenLiveAtUpgrade, liveSocketViewer); one whose answer ends later is held to that end
-// plus one check by its checks, as any open socket is. Every live socket's first check waits for
-// the upgrade's own resolution of its caller, which the sight gate makes before it reads the
-// caller's viewer (awaitLiveUpgrade, liveSocketViewer), so no check joins and cancels the read that
-// resolution waits on. The checks then run beside the gate's viewer read, as the document socket's
-// do, and a check that closes the socket while that read waits cancels it on purpose and refuses
-// the upgrade with its own answer.
+// upgrade's verification (brokerTokenActor), which bounds each check's wait for the broker. That
+// verification asks the broker again for an answer that ended while it spent the proof or
+// recorded the session (ciphertoken.Verifier.VerifyHeld, Recheck), so the end it keeps is still to
+// come as it returns; an end that passes later is held to that end plus one check by the socket's
+// checks, as any open socket's is. Every live socket's first check waits for the upgrade's own
+// resolution of its caller, which the sight gate makes before it reads the caller's viewer
+// (awaitLiveUpgrade, liveSocketViewer), so no check joins and cancels the read that resolution
+// waits on. The checks then run beside the gate's viewer read, as the document socket's do, and a
+// check that closes the socket while that read waits cancels it on purpose and refuses the upgrade
+// with its own answer.
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 	admitted := s.refuseLimitedToken(liveSocketRoute, apiRoute{},
 		trackTransactions(s.holdUntilPrivate("GET "+liveSocketPattern, s.liveSocketViewer, s.writeAuthenticationError,
@@ -1814,13 +1833,10 @@ func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 }
 
 // liveSocketViewer is the live socket's viewer read for its sight gate (holdUntilPrivate). It
-// resolves the caller first, with a store or without one. A broker-issued token whose kept answer
-// has ended by then is asked of the broker afresh (brokerTokenLiveAtUpgrade), and its refusal
-// refuses the upgrade before the socket's checks start; timeAuth observes that upgrade as the
-// request ends. Otherwise it observes the upgrade's time on authentication there, that ask
-// included, since nothing behind it resolves the caller again, signals the resolution
-// (liveUpgradeResolved), whatever the resolution answered, so the socket's checks start, and reads
-// the viewer (liveSocketViewerOf), which reads the resolution the request carries.
+// resolves the caller first, with a store or without one, and there observes the upgrade's time on
+// authentication, since nothing behind it resolves the caller again. It then signals the
+// resolution (liveUpgradeResolved), whatever the resolution answered, so the socket's checks
+// start, and reads the viewer (liveSocketViewerOf), which reads the resolution the request carries.
 //
 // A check that closes the socket while that read waits cancels the read with the socket's context
 // (whileCallerResolves). The upgrade then answers what the check found (socketCheckRefusal), not
@@ -1829,11 +1845,6 @@ func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 func (s *server) liveSocketViewer(r *http.Request) (*http.Request, model.Viewer, bool, error) {
 	if _, decided := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); !decided {
 		r = s.withResolvedCaller(r)
-	}
-	if _, _, err := s.optionalActor(r); err == nil {
-		if err := s.brokerTokenLiveAtUpgrade(r); err != nil {
-			return r, model.Viewer{}, false, err
-		}
 	}
 	authTimeOf(r.Context()).observe()
 	liveUpgradeResolved(r)
@@ -1847,8 +1858,7 @@ func (s *server) liveSocketViewer(r *http.Request) (*http.Request, model.Viewer,
 }
 
 // socketCheckRefusal is the answer to an upgrade whose socket's check ended with ended before
-// the upgrade was admitted, or whose broker-issued token's fresh ask at the upgrade did
-// (brokerTokenLiveAtUpgrade): what a request with the same credential is answered where the check
+// the upgrade was admitted: what a request with the same credential is answered where the check
 // judged it, and a fault of the server's where it had no answer in time. A check past its bound
 // or its own broker deadline is errCheckPastBound, which is 500 INTERNAL, not a token refusal.
 // A prompt broker failure keeps its 503 and retry interval; an established socket uses that
@@ -2001,13 +2011,8 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 // returned. Neither read's wait so adds anything to how long a revoked credential's socket
 // outlives it. The document socket's checks start inside its credential rule, once its caller is
 // resolved. A broker token's socket's first check falls at the end of the kept answer its
-// upgrade's verification read (brokerTokenActor) where that end comes first. Where that end has
-// passed by the time the upgrade has resolved its caller, as where the proof's spend outlasted it,
-// the upgrade is admitted only on the broker's fresh answer, asked before the checks start
-// (brokerTokenLiveAtUpgrade: the live socket's sight gate waits for it before it signals the
-// resolution, and the document socket's caller before it hands the request on), so the first
-// check falls one CredentialCheck after that fresh answer, or at its end where that comes first,
-// and asks nothing again for the end that passed (wakeAtKeptEnd).
+// upgrade's verification read (brokerTokenActor) where that end comes first, and at once where
+// that end has passed by the time the checks start (wakeAtKeptEnd).
 //
 // For a live socket whose upgrade spans a revocation, the ten seconds a revoked credential's
 // socket may outlive it rest on the identity cache, not on the socket's own clock: the upgrade's
@@ -2075,11 +2080,10 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 				// socket would close for a reopen whenever the broker's answer took longer than
 				// what remained of that second. An end that has already passed is checked at
 				// once when no check has begun since it: the check after one that began before
-				// the end and returned after it, and a first check whose end passed after its
-				// upgrade's fresh ask looked at it (brokerTokenLiveAtUpgrade). An end at or before
-				// the last check's start is one that check took and did not refresh, as where a
-				// test replaces brokerTokenCheck, and it waits for the next check rather than
-				// re-arm the timer at once on every pass.
+				// the end and returned after it, and a first check whose end passed before the
+				// checks started. An end at or before the last check's start is one that check
+				// took and did not refresh, as where a test replaces brokerTokenCheck, and it
+				// waits for the next check rather than re-arm the timer at once on every pass.
 				until := kept.get()
 				if until.IsZero() || !until.Before(next) {
 					return
@@ -2949,6 +2953,9 @@ func (s *server) refuseLimitedToken(name string, route apiRoute, next http.Handl
 	// closure holds no apiRoute (routeHandler), with read, refusesACut and noPastAnswer; a request
 	// it does not refuse answers the zero code.
 	limitedTokenRefusal := func(r *http.Request) (code apicode.Code, message string, refused bool) {
+		if isDispatchJudge(r) && !servesDispatchJudge(r, name) {
+			return apicode.Unauthorized, "invalid bearer token", true
+		}
 		if legionPublisherRequest(r) && (readOnlyCredential(r.Context()) == nil ||
 			r.Method != http.MethodGet || r.URL.EscapedPath() != "/api/v2/merge-bot/staging") {
 			return apicode.ReadOnlyToken, legionPublisherReadRefusal, true

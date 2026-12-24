@@ -297,16 +297,17 @@ func TestASocketUpgradeIsTimedOnceAndItsChecksAreNot(t *testing.T) {
 	}
 }
 
-// A broker token's socket upgrade whose kept answer ended before it resolved its caller waits for
-// the broker's fresh answer (brokerTokenLiveAtUpgrade), and its one observation holds that wait:
-// the live socket's and the document socket's upgrade spends its proof while the server's clock
-// moves half a check past the end of the answer its verification read (heldProofStore), then asks
-// the broker afresh, and the broker holds that ask for half a second of the real clock, which
-// authTime reads (slowIntrospectTransport). The upgrade is answered 101 and observed once, under
-// broker_token, with at least that half second.
+// A broker token's socket upgrade whose kept answer ended while it spent its proof waits for the
+// broker's fresh answer (ciphertoken.Verifier.VerifyHeld), and its one observation holds that
+// wait: the live socket's and the document socket's upgrade spends its proof while the server's
+// clock moves half a check past the end of the answer its verification read (heldProofStore),
+// then asks the broker again, and the broker holds that ask for half a second of the real clock,
+// which authTime reads (slowIntrospectTransport). The upgrade is answered 101 and observed once,
+// under broker_token, with at least that half second.
 //
-// Control: brokerTokenLiveAtUpgrade asking with no span of authTime leaves the held ask out of
-// both upgrades' observations, and both subtests fail at the observed time.
+// Control: decideBrokerToken ending its span before the verification (brokerTokenActor) runs
+// leaves the held ask out of both upgrades' observations, and both subtests fail at the observed
+// time.
 func TestABrokerUpgradesFreshAskIsInItsObservedAuthTime(t *testing.T) {
 	t.Parallel()
 	const check, hold = time.Second, 500 * time.Millisecond
@@ -340,7 +341,7 @@ func TestABrokerUpgradesFreshAskIsInItsObservedAuthTime(t *testing.T) {
 			upgrade := dialHeld(t, "ws"+strings.TrimPrefix(rig.server.URL, "http")+path,
 				presentedHeaders(caller.presenting(t, http.MethodGet, path, token, nil)))
 			testwait.Receive(t, "the upgrade's spend of its proof", spends.entered)
-			fake.Set(opened.Add(ciphertoken.AffirmativeCacheTTL + check/2))
+			fake.Set(opened.Add(brokerAnswerHolds() + check/2))
 			started, release := transport.hold(t)
 			releaseSpend()
 			testwait.Receive(t, "the upgrade's fresh ask of the broker", started)

@@ -17,6 +17,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -385,11 +386,12 @@ func TestALiveSocketOpenedByABrokerTokenResolvesThatTokenOnEveryHeartbeat(t *tes
 	rig := newDocumentSocketTokenRig(t, heartbeat, fake)
 	caller := newBrokerCaller(t)
 	const token = "a-token-holding-the-live-socket-open"
-	rig.broker.Says(token, liveNamedToken(caller.jkt))
+	answer := liveNamedToken(caller.jkt)
+	rig.broker.Says(token, answer)
 	presented := caller.presenting(t, http.MethodGet, "/ws/live", token, nil)
 	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(rig.server.URL, "http")+"/ws/live", presentedHeaders(presented)).read()
 	asked := rig.broker.Count()
-	lapsed := opened.Add(ciphertoken.AffirmativeCacheTTL)
+	lapsed := opened.Add(time.Duration(*answer.ValidFor) * time.Second)
 
 	resolve := func(at time.Time) time.Time {
 		t.Helper()
@@ -467,10 +469,11 @@ func TestADocumentSocketClosesWhenTheBrokerRevokesItsToken(t *testing.T) {
 	rig.createSpec(t)
 	caller := newBrokerCaller(t)
 	const token = "a-token-the-broker-revokes"
-	rig.broker.Says(token, liveNamedToken(caller.jkt))
+	answer := liveNamedToken(caller.jkt)
+	rig.broker.Says(token, answer)
 	peer := rig.openDocument(t, rig.artifactID, false, presentingAt(t, caller, rig.artifactID, token))
 	asked := rig.broker.Count()
-	lapsed := opened.Add(ciphertoken.AffirmativeCacheTTL)
+	lapsed := opened.Add(time.Duration(*answer.ValidFor) * time.Second)
 
 	resolve := func(at time.Time) time.Time {
 		t.Helper()
@@ -532,7 +535,7 @@ func TestATokenSocketOutlivesAnEmptiedAddressBucket(t *testing.T) {
 		o.AddressLimit = ratelimit.Limit{Every: time.Hour, Burst: 1}
 		o.Now = func() time.Time {
 			beats := fake.Now().Sub(opened) / heartbeat
-			return from.Add(beats * (ciphertoken.AffirmativeCacheTTL + time.Second))
+			return from.Add(beats * (oauthwire.MaxValidFor + time.Second))
 		}
 	}))
 	rig.createSpec(t)

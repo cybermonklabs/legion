@@ -118,10 +118,6 @@ func (s *server) decideDocumentSocketCaller(next http.HandlerFunc) http.HandlerF
 			s.writeAuthenticationError(w, r, err)
 			return
 		}
-		if err := s.brokerTokenLiveAtUpgrade(r); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
 		noted := r
 		if caller.Owner == nil || *caller.Owner == "" {
 			noted = r.WithContext(accesslog.Detached(r.Context()))

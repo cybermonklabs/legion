@@ -11,8 +11,6 @@ import (
 	"testing"
 	"time"
 
-	gws "github.com/gorilla/websocket"
-
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -38,7 +36,17 @@ func holdBrokerSocketAnswer(t *testing.T, rig *documentSocketTokenRig, token str
 	return started, release
 }
 
-func TestABrokerInitialUpgradeRefusesAnAnswerDeliveredAtOrAfterExpiry(t *testing.T) {
+// A broker token's initial upgrade whose active answer runs out on its way is refused before any
+// 101 and spends no proof: the broker writes the answer's validity to end at least a second before
+// the token's expiry (oauthwire's valid_for), here one second for an expiry two seconds after the
+// send, and holds the answer until the clock reaches that expiry, or a quarter second past it. The
+// verifier holds each caller to the send plus that validity (ciphertoken.Exhausted), so the upgrade
+// is answered 503 BROKER_UNAVAILABLE after one introspection, and its caller comes back to the
+// broker's own answer.
+//
+// Control: Verifier.live with no check of the answer's deadline admits both upgrades, and each
+// subtest fails at its refusal.
+func TestABrokerInitialUpgradeRefusesAnAnswerThatExpiredOnItsWay(t *testing.T) {
 	t.Parallel()
 	const check = 4 * time.Second
 	for _, document := range []bool{false, true} {
@@ -70,8 +78,8 @@ func TestABrokerInitialUpgradeRefusesAnAnswerDeliveredAtOrAfterExpiry(t *testing
 					if document {
 						answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
 					}
-					expires := opened.Add(time.Second)
-					answer.ExpiresAt = expires.Unix()
+					expires := opened.Add(2 * time.Second)
+					answer.ExpiresAt, answer.ValidFor = expires.Unix(), new(int64(1))
 					started, release := holdBrokerSocketAnswer(t, rig, token, answer)
 					header := presentedHeaders(caller.presenting(t, http.MethodGet, path, token, nil))
 					header.Set(socketHeader, "expired-initial-upgrade")
@@ -83,7 +91,7 @@ func TestABrokerInitialUpgradeRefusesAnAnswerDeliveredAtOrAfterExpiry(t *testing
 					fake.Set(expires.Add(boundary.past))
 					release()
 					testwait.Receive(t, "the initial upgrade's answer after its token expired", upgrade.answered)
-					requireUpgradeRefused(t, rig.served, upgrade, http.StatusUnauthorized, "BROKER_TOKEN_NOT_ACTIVE", "the initial upgrade whose active answer arrived at or after expiry")
+					requireUpgradeRefused(t, rig.served, upgrade, http.StatusServiceUnavailable, "BROKER_UNAVAILABLE", "the initial upgrade whose active answer ran out on its way")
 					testwait.Receive(t, "the refused initial upgrade's handler to finish", rig.sockets.done("expired-initial-upgrade"))
 					if got := spends.Load(); got != 0 {
 						t.Fatalf("the initial upgrade spent its proof %d times after its token expired, want 0", got)
@@ -97,7 +105,15 @@ func TestABrokerInitialUpgradeRefusesAnAnswerDeliveredAtOrAfterExpiry(t *testing
 	}
 }
 
-func TestABrokerFreshUpgradeRefusesAnAnswerDeliveredAtOrAfterExpiry(t *testing.T) {
+// A broker token's upgrade whose kept answer ended during its spend, and whose second answer runs
+// out on its way, is refused 503 BROKER_UNAVAILABLE before any 101, as the initial upgrade in
+// TestABrokerInitialUpgradeRefusesAnAnswerThatExpiredOnItsWay is: the upgrade is held in its
+// second ask (upgradeAskingAfresh), the broker's answer holds one second of an expiry at least two
+// seconds after the send, and the broker holds it until the clock reaches that expiry, or a
+// quarter second past it.
+//
+// Control: Verifier.live with no check of the answer's deadline admits both upgrades.
+func TestABrokerFreshUpgradeRefusesAnAnswerThatExpiredOnItsWay(t *testing.T) {
 	t.Parallel()
 	const check = 4 * time.Second
 	for _, document := range []bool{false, true} {
@@ -111,25 +127,24 @@ func TestABrokerFreshUpgradeRefusesAnAnswerDeliveredAtOrAfterExpiry(t *testing.T
 				past time.Duration
 			}{{"at expiry", 0}, {"past expiry", 250 * time.Millisecond}} {
 				t.Run(boundary.name, func(t *testing.T) {
-					held := upgradeAskingAfresh(t, check, document)
+					held := upgradeAskingAfresh(t, check, document, check/2)
 					asked := held.rig.broker.Count()
 					answer := liveNamedTokenAt(held.caller.jkt, held.resolved)
 					if document {
 						answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
 					}
-					expires := held.resolved.Truncate(time.Second).Add(time.Second)
-					answer.ExpiresAt = expires.Unix()
+					expires := held.resolved.Truncate(time.Second).Add(3 * time.Second)
+					answer.ExpiresAt, answer.ValidFor = expires.Unix(), new(int64(1))
 					started, release := holdBrokerSocketAnswer(t, held.rig, held.token, answer)
 					held.answer()
 					testwait.Receive(t, "the broker to hold the fresh upgrade's active answer", started)
-					awaitArmedAt(t, held.fake, "the fresh ask's actual deadline", held.resolved.Add(check))
 					held.fake.Set(expires.Add(boundary.past))
 					if ended(held.upgrade.answered) {
-						t.Fatalf("the fresh upgrade was answered %s while the broker held its answer before the check deadline", held.upgrade.answer())
+						t.Fatalf("the fresh upgrade was answered %s while the broker held its answer", held.upgrade.answer())
 					}
 					release()
 					testwait.Receive(t, "the fresh upgrade's answer after its token expired", held.upgrade.answered)
-					requireUpgradeRefused(t, held.rig.served, held.upgrade, http.StatusUnauthorized, "BROKER_TOKEN_NOT_ACTIVE", "the fresh upgrade whose active answer arrived at or after expiry")
+					requireUpgradeRefused(t, held.rig.served, held.upgrade, http.StatusServiceUnavailable, "BROKER_UNAVAILABLE", "the fresh upgrade whose active answer ran out on its way")
 					if got := held.rig.broker.Count() - asked; got != 1 {
 						t.Fatalf("the fresh upgrade sent %d introspections after its proof spend, want 1", got)
 					}
@@ -139,7 +154,16 @@ func TestABrokerFreshUpgradeRefusesAnAnswerDeliveredAtOrAfterExpiry(t *testing.T
 	}
 }
 
-func TestABrokerEstablishedSocketRefusesAnAnswerDeliveredAtOrAfterExpiry(t *testing.T) {
+// A broker token's open socket whose check at its kept end gets an active answer that ran out on
+// its way closes for a reopen, as on any broker failure, and writes no frame: the check's answer
+// holds one second of an expiry two seconds after its send (the broker's valid_for), and the broker
+// holds it until the clock reaches that expiry, or a quarter second past it, still inside the
+// check's own deadline. The live socket closes 4001 and the document socket 4412, and the reopened
+// upgrade asks the broker afresh.
+//
+// Control: Verifier.live with no check of the answer's deadline keeps both sockets open on that
+// answer.
+func TestABrokerEstablishedSocketReopensOnAnAnswerThatExpiredOnItsWay(t *testing.T) {
 	t.Parallel()
 	const check = 4 * time.Second
 	for _, document := range []bool{false, true} {
@@ -172,7 +196,7 @@ func TestABrokerEstablishedSocketRefusesAnAnswerDeliveredAtOrAfterExpiry(t *test
 					if document {
 						answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
 					}
-					expires := opened.Add(6 * time.Second)
+					expires := opened.Add(brokerAnswerHolds() + check/2)
 					answer.ExpiresAt = expires.Unix()
 					rig.broker.Says(token, answer)
 					var client *socketClient
@@ -192,9 +216,11 @@ func TestABrokerEstablishedSocketRefusesAnAnswerDeliveredAtOrAfterExpiry(t *test
 					if err := testwait.Receive(t, "the established socket's cache-hit check result", results); err != nil {
 						t.Fatalf("the established socket's cache-hit check: %v, want no refusal", err)
 					}
-					keptEnd := opened.Add(ciphertoken.AffirmativeCacheTTL)
+					keptEnd := opened.Add(brokerAnswerHolds())
 					awaitArmedAt(t, fake, "the established socket's check at its kept end", keptEnd)
-					started, release := holdBrokerSocketAnswer(t, rig, token, answer)
+					late := answer
+					late.ValidFor = new(int64(1))
+					started, release := holdBrokerSocketAnswer(t, rig, token, late)
 					fake.Set(keptEnd)
 					testwait.Receive(t, "the broker to hold the established socket's active answer", started)
 					awaitArmedAt(t, fake, "the established check's actual deadline", keptEnd.Add(check))
@@ -207,18 +233,17 @@ func TestABrokerEstablishedSocketRefusesAnAnswerDeliveredAtOrAfterExpiry(t *test
 						t.Fatal("the live socket closed while the broker held its answer before the check deadline")
 					}
 					release()
-					if err := testwait.Receive(t, "the established socket's result for the expired active answer", results); !errors.Is(err, ciphertoken.ErrNotActive) {
-						t.Fatalf("the established socket's check answered %v for an active answer delivered at or after expiry, want ErrNotActive before its deadline", err)
+					if err := testwait.Receive(t, "the established socket's result for the answer that ran out on its way", results); !errors.Is(err, ciphertoken.ErrBrokerUnreachable) {
+						t.Fatalf("the established socket's check answered %v for an active answer that ran out on its way, want ErrBrokerUnreachable before its deadline", err)
 					}
 					if document {
-						testwait.Receive(t, "the document socket to refuse the active answer delivered at or after expiry", peer.connection().Ended)
-						testwait.Receive(t, "the refused document socket's handler to finish", rig.sockets.done(peer.socketID))
-						dropped, err := peer.connection().DroppedWithoutCloseFrame()
-						if code := peer.connection().CloseFrame(); code != 0 || !dropped {
-							t.Fatalf("the expired document socket ended with close code %d and dropped=%v (%v), want no close frame and a transport disconnect", code, dropped, err)
+						testwait.Receive(t, "the document socket to close for a reopen", peer.connection().Ended)
+						testwait.Receive(t, "the document socket's handler to finish", rig.sockets.done(peer.socketID))
+						if code := peer.connection().CloseFrame(); code != contracts.DocumentAdmissionRevokedCloseCode {
+							t.Fatalf("the document socket closed with %d, want %d for a reopen", code, contracts.DocumentAdmissionRevokedCloseCode)
 						}
-					} else if code, messages := client.closeCode(t); code != gws.ClosePolicyViolation || messages != 0 {
-						t.Fatalf("the expired live socket closed with %d after %d frames, want 1008 after 0 frames", code, messages)
+					} else if code, messages := client.closeCode(t); code != contracts.LiveSocketMaxAgeClose || messages != 0 {
+						t.Fatalf("the live socket closed with %d after %d frames, want %d after 0 frames for a reopen", code, messages, contracts.LiveSocketMaxAgeClose)
 					}
 					if got := spends.Load(); got != 1 {
 						t.Fatalf("the established socket spent its proof %d times, want only its upgrade's 1 spend", got)
@@ -247,7 +272,7 @@ func TestABrokerFreshUpgradeKeepsAPrompt503AndRetryAfter(t *testing.T) {
 					name = "without Retry-After"
 				}
 				t.Run(name, func(t *testing.T) {
-					held := upgradeAskingAfresh(t, check, document)
+					held := upgradeAskingAfresh(t, check, document, check/2)
 					asked := held.rig.broker.Count()
 					held.rig.broker.Answers(held.token, func(w http.ResponseWriter) {
 						if retryAfter != "" {
@@ -307,7 +332,7 @@ func TestABrokerEstablishedSocketReconnectsOnAPrompt503(t *testing.T) {
 			checked := rig.served.heartbeatChecks.Load()
 			fake.Set(opened.Add(check))
 			checksReturn(t, rig.served, "the established socket's first cache-hit check to finish", checked, 1, nil)
-			keptEnd := opened.Add(ciphertoken.AffirmativeCacheTTL)
+			keptEnd := opened.Add(brokerAnswerHolds())
 			awaitArmedAt(t, fake, "the established socket's check at its kept end", keptEnd)
 			rig.broker.Answers(token, func(w http.ResponseWriter) {
 				w.Header().Set("Retry-After", "90")
@@ -365,7 +390,7 @@ func TestABrokerLiveUpgradeKeepsAPrompt503WhileItsReadWaits(t *testing.T) {
 			} else {
 				upgrade, release = liveUpgradeHeld(t, rig, caller, token)
 			}
-			keptEnd := opened.Add(ciphertoken.AffirmativeCacheTTL)
+			keptEnd := opened.Add(brokerAnswerHolds())
 			awaitArmedAt(t, fake, "the waiting live upgrade's first cache-hit check", opened.Add(check))
 			checked := rig.served.heartbeatChecks.Load()
 			fake.Set(opened.Add(check))
@@ -393,7 +418,7 @@ func TestABrokerLiveUpgradeKeepsAPrompt503WhileItsReadWaits(t *testing.T) {
 	}
 }
 
-func TestABrokerFreshUpgradeKeepsAnIntrospectionTimeoutDistinctFromItsOwnDeadline(t *testing.T) {
+func TestABrokerFreshUpgradeAnswersATimedOutIntrospection503(t *testing.T) {
 	t.Parallel()
 	const check = 4 * time.Second
 	for _, document := range []bool{false, true} {
@@ -403,11 +428,11 @@ func TestABrokerFreshUpgradeKeepsAnIntrospectionTimeoutDistinctFromItsOwnDeadlin
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			held := upgradeAskingAfresh(t, check, document)
+			held := upgradeAskingAfresh(t, check, document, check/2)
 			held.transport.failWith(context.DeadlineExceeded)
 			held.answer()
-			testwait.Receive(t, "the fresh upgrade's answer to an introspection timeout before its own deadline", held.upgrade.answered)
-			requireUpgradeRefused(t, held.rig.served, held.upgrade, http.StatusServiceUnavailable, "BROKER_UNAVAILABLE", "the fresh upgrade whose introspection timed out before the check")
+			testwait.Receive(t, "the fresh upgrade's answer to a timed-out introspection", held.upgrade.answered)
+			requireUpgradeRefused(t, held.rig.served, held.upgrade, http.StatusServiceUnavailable, "BROKER_UNAVAILABLE", "the fresh upgrade whose introspection timed out")
 			if got := held.upgrade.response.Header.Get("Retry-After"); got != "" {
 				t.Fatalf("the introspection timeout's Retry-After = %q, want none", got)
 			}

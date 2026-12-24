@@ -27,23 +27,19 @@ body: |-
   check past the end of the verifier's kept answer, however late the check starts: a not-live
   answer closes `/ws/live` `1008` and `/ws/doc/{room}` with no close frame, and no answer by then
   closes them `4001` and `4412`, on which the client reopens them. Such a socket's next check comes
-  at once when the kept answer a check left has ended. An upgrade on a broker token whose kept
-  answer has ended by the time it has resolved its caller (as where its proof's spend outlasted
-  it) is opened only once the broker answers afresh, within one check and before any `101` or
-  frame: a not-live answer refuses it as a request is refused (`401 BROKER_TOKEN_NOT_ACTIVE` and
-  the like), and no answer by then with `500 INTERNAL`. An active introspection received at or
-  after its token's expiry is refused too, including each caller joined to the same read; a live
-  answer that cache capacity prevented keeping still admits its caller. A prompt broker failure
-  before upgrade remains `503 BROKER_UNAVAILABLE`, with the broker's `Retry-After` when present,
-  including while the viewer or build read waits. Established sockets keep their reconnect close
-  on broker failure. Only the check's own elapsed deadline is treated as a check timeout.
+  at once when the kept answer a check left has ended, and its first check at once when the answer
+  its upgrade's verification kept has ended by the time its checks start. A prompt broker failure
+  while an upgrade is verified is `503 BROKER_UNAVAILABLE`, with the broker's `Retry-After` when
+  present, and on `/ws/live` so is one that a check meets while the viewer or build read waits.
+  Established sockets keep their reconnect close on broker failure. Only the check's own elapsed
+  deadline is treated as a check timeout.
   A check with no answer within 3 s, whatever it waits on, closes its socket for a reopen the
   same way, and a document socket's read
   of its project, once each 15 s, runs beside the checks under the same bound, so neither waits
   for the other. A live socket's first check starts only once its upgrade has resolved its caller,
   so no check cuts a slow read of that caller; the upgrade's own read can still refuse it (a second
   read answered as late as the first, or a read past its 10 s bound).
-  The checks run beside the viewer gate's read and the following read of the page's build, so a
+  The live socket's checks run beside the viewer gate's read and the following read of the page's build, so a
   check that refuses while either read waits refuses the upgrade with the refusal a request gets
   (`401 NO_IDENTITY`, `TOKEN_REVOKED`, `BROKER_TOKEN_NOT_ACTIVE` and the like), and one with no
   answer in time (within 3 s, or by a broker check's deadline) with `500 INTERNAL`. A joined
@@ -69,7 +65,7 @@ body: |-
   `Retry-After: 1` (logging the failure class alone) instead of `503 BROKER_UNAVAILABLE`.
   `/metrics` now serves the histogram `envoy_dispatch_auth_duration_seconds{credential}` timing
   each request's and socket upgrade's credential resolution and access gates by credential kind,
-  including a broker token's fresh introspection before its upgrade is admitted,
+  including a second introspection that a broker token's verification asks for,
   on the route table, `GET /auth/whoami`, `POST /auth/logout`, the RUM forward and the GitHub proxy;
   a request that resolves no credential and runs no gate is not observed.
 time: 2026-12-02T14:01:38Z
