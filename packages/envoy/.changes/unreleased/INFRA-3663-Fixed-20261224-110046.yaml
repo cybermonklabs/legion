@@ -9,21 +9,31 @@ body: |-
     the one the last completed pass read through to the last kept message. It keeps each copy that
     no lane's cursor has passed by its exact sequence, so a copy that waits, or that no drain ends,
     no longer makes a pass start its reads at that copy.
-  - Each completed pass writes its state on `notifications.envoy.kept.sweep` (`bus.KeptSweepStart`:
-    the stream's identity, the sequence the pass read through with that message's store time, and
-    each lane's held copies by sequence, store time and keep window). A listener's first pass reads
-    it with `last_by_subj` and starts from it when the stream has the same identity and still holds
-    that message at that sequence with that store time.
+  - Each completed pass writes its state on `notifications.envoy.kept.sweep` (`bus.KeptSweepStart`,
+    form `version` 2: the stream's identity, the sequence the pass read through with that message's
+    store time, and each lane's held copies by sequence, store time and keep window, or its open
+    stretch). A listener's first pass reads it and starts from it when the stream has the same
+    identity and still holds that message at that sequence with that store time. A state larger
+    than the server's `max_payload` keeps the copies of its largest lanes as one stretch each; the
+    record is not written again while the held state is unchanged, for up to an hour; and
+    `envoy_role_kept_sweep_record_failures_total` counts the writes that fail.
   - A first pass that finds no record (the first deploy, a new stream, or a stream whose sequences
     went back) does not read the kept prefix from the stream's start. It lists the kept lanes from
-    the stream's per-subject index (a filtered `STREAM.INFO`), reads each lane's last copy and
-    cursor by subject, and reads a lane by subject from its cursor only when the lane holds a copy
-    past it. A lane whose head no read decodes is read from its first copy. Past the scan bound, a
-    lane keeps an open stretch, which drains read by subject until the lane's cursor passes it.
+    the stream's per-subject index (a filtered `STREAM.INFO`, which loads no message block) and
+    holds each lane as an unseen stretch.
+  - Each pass spends at most 300 stored-message reads on the lanes' stretches, one every 200 ms,
+    and leaves the rest for the next pass: for an unseen lane its last copy and its cursor, then up
+    to the scan bound of copies by subject, after which the stretch starts past the last copy it
+    named. So no pass reads one part of a stretch twice. A drain's read of a stretch no pass named
+    waits its turn on the same spacing. Each pass logs `listener kept role sweep pass` with its
+    lanes, stretch reads, copies, open stretches and unseen lanes, and
+    `envoy_role_kept_sweep_stretch_reads_total` counts the stretch reads.
   - The bound is soft. A read by subject from a lane's cursor still loads the blocks between the
-    cursor's copy and the lane's next copy, as a drain did before this change; with no record, the
-    first pass makes that read once for each lane that holds a copy past its cursor. Every copy
-    is still ended, with its dead letter or its Dispatch expiry notice, however long it waits.
+    cursor's copy and the lane's next copy, as a drain did before this change: the budget bounds how
+    many such reads a pass makes and how close together, not how long one is. Every copy is still
+    ended, with its dead letter or its Dispatch expiry notice, however long it waits.
+  - A walk that fails part way keeps every kept message it read, so the next pass reads on from
+    there.
   - A drain, and the scan that decides whether a lane's copies wake its role, read the lane's held
     copies at their sequences, an open stretch by subject, and past the sequence the pass read
     through by subject from there. They use the listener's last pass while the stream has that
