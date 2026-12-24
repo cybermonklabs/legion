@@ -1,26 +1,3 @@
-// The driver of scripts/e2e/dispatch-session-settings.sh (INFRA-195): it owns every Oh My Pi
-// process of the run, each in `--mode rpc` as a Legion pane runs it, and one held-open Chromium
-// page signed in to Dispatch as alice, and runs the checks in order. Each check prints
-// `== <name>`, what it observed, and `ok <name>`, and keeps a screenshot of the page in
-// <evidence>/checks; the first failure prints `FAIL <name>: <why>` and exits 1.
-//
-//   bun scripts/e2e/lib/dispatch-session-settings.ts run <rig.json>
-//     the checks; rig.json is the setup the shell script wrote (no secret is in it: the provider
-//     keys reach each Oh My Pi from this process's environment, and nothing else)
-//
-// The script starts the listener and Dispatch itself, each on a port it holds from the kernel's
-// choice until the service serves on it (lib/rig.sh's start_held); this driver picks no port.
-//
-// What the page shows is never its own oracle. The session's model is RPC `get_state`'s; the
-// models it lists are `get_available_models`'; its thinking level and the levels it offers are the
-// `Thinking:` and `Available:` lines an `/effort` prompt prints (RPC `command_output`); turns and
-// switches are its session file's entries; and who sent a switch is Dispatch's stored message.
-//
-// This file holds the setup, the checks (one function each, run in order from `checks`) and the
-// commands. The parts they drive are its siblings: session-settings-omp.ts (Oh My Pi in
-// `--mode rpc`), session-settings-services.ts (Dispatch, the listener and the bus),
-// session-settings-browser.ts (the held-open page), session-settings-session-file.ts (the session
-// file's entries) and session-settings-common.ts (the rig, the transcript and the waits).
 import { cpSync, existsSync, readdirSync, readFileSync } from "node:fs";
 import { agentStreamControlSubject } from "../../../packages/contracts/src/agent-stream";
 import { Browser, type Header, headerText } from "./session-settings-browser";
@@ -67,10 +44,6 @@ import {
 
 const [command, ...args] = process.argv.slice(2);
 
-// The caller's provider keys, taken off this process's environment at once: Oh My Pi gets them
-// (`Omp.start` is handed them), and nothing else the driver starts inherits them (Chromium,
-// launched by Playwright, inherits `process.env`). The imports above load before this line runs;
-// none of them starts a process when it loads.
 const PROVIDER_KEYS: Readonly<Record<string, string>> = Object.fromEntries(
   ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"].flatMap((key) => {
     const value = process.env[key];
@@ -88,49 +61,35 @@ const OTHER_PERSON = "bob";
 const BROKEN_MODEL = "rig-broken/broken-model";
 const NO_ANSWER =
   "No answer came from the session within 30 seconds. The header shows the model and thinking level the session last reported.";
-/** A1's bound: a change made anywhere but the header shows within this long. */
 const SHOWN_WITHIN_MS = 20_000;
 
-// ---- what the checks share ------------------------------------------------------------------------
-
-/** Starts an Oh My Pi the run stops, and keeps the evidence of, however it ends. */
 type StartOmp = (
   label: string,
   extension: string | null,
   extra?: readonly string[]
 ) => Promise<Omp>;
 
-/** The model and level a session reports through RPC alone. */
 interface Reading {
   readonly effort: Effort;
   readonly model: string | undefined;
   readonly state: SessionState;
 }
 
-/** What the setup hands every check, and what one check hands the checks after it. */
 interface Context {
   readonly rig: Rig;
   readonly services: Services;
   readonly startOmp: StartOmp;
-  /** The page held open across the checks, on the main session's live view between them. */
   readonly page: Browser;
-  /** The two models the caller's keys serve: the profile's default and fallback target first. */
   readonly A: string;
   readonly B: string;
-  /** What `/effort` offered on A and on B at the preflight. */
   readonly lists: Readonly<Record<string, Effort>>;
-  /** The main session's id. */
   readonly S: string;
-  /** The other session, started before every switch, its id, and what it reported at its start. */
   readonly other: Omp;
   readonly O: string;
   readonly otherStart: Reading;
-  /** The main session's Oh My Pi: the one the setup started, until resume-keeps-switch ends it
-   *  and relaunches the session with --resume; the last process it relaunched from then on. */
   main: Omp;
 }
 
-/** Waits until the session `omp` runs is on the listener, seen at or after `since`. */
 async function registers(services: Services, omp: Omp, since = 0): Promise<string> {
   const { sessionId } = await omp.state();
   await until(
@@ -141,14 +100,12 @@ async function registers(services: Services, omp: Omp, since = 0): Promise<strin
   return sessionId;
 }
 
-/** The model and level `omp` reports through RPC alone. */
 async function oracle(omp: Omp): Promise<Reading> {
   const state = await omp.state();
   const effort = await omp.effort();
   return { effort, model: state.model, state };
 }
 
-/** Waits until the session runs no turn and none is owed. */
 async function idle(omp: Omp, limitMs = 240_000): Promise<SessionState> {
   return until(`${omp.label} to settle`, limitMs, async () => {
     const state = await omp.state();
@@ -156,13 +113,10 @@ async function idle(omp: Omp, limitMs = 240_000): Promise<SessionState> {
   });
 }
 
-/** The user messages in the session file of the session `omp` runs. */
 async function userCount(omp: Omp): Promise<number> {
   return userMessages((await omp.state()).sessionFile).length;
 }
 
-/** A pick from the header and the session's answer to it, shown on the page's switch line: the
- *  stored message it is, and the answer quoted. */
 async function pickAndAnswer(
   { page, services }: Context,
   session: string,
@@ -174,8 +128,6 @@ async function pickAndAnswer(
   const pickedAt = Date.now();
   if (kind === "model") await page.pickModel(value);
   else await page.pickThinking(value);
-  // The switch is a stored message whose reply is the session's answer; only then is the
-  // switch line read, so a line an earlier switch left cannot stand in for this one's.
   const body = kind === "model" ? `/model ${value}` : `/effort ${value}`;
   const stored = await newMessage(services, session, body, before);
   const reply = await sessionReply(services, session, stored.message.id, 60_000);
@@ -192,9 +144,6 @@ async function pickAndAnswer(
   return { status: header.status ?? "", stored, tookMs: Date.now() - pickedAt };
 }
 
-/** The person's prompt from the composer to the open session `omp` runs, and the assistant
- *  turns the session ran for it, read from its session file once the run has settled: the
- *  turns after the user message pi-envoy tagged with the prompt's Dispatch id. */
 async function promptFromPage(
   { page, services }: Context,
   omp: Omp,
@@ -225,16 +174,11 @@ async function promptFromPage(
   return { id: sent.message.id, turns: turns() };
 }
 
-// ---- the setup ------------------------------------------------------------------------------------
-
-/** What the run launched, which it stops, and keeps the evidence of, however it ends. */
 interface Launched {
   readonly omps: Omp[];
   browser: Browser | undefined;
 }
 
-/** A bare session's check that both models answer under the caller's keys, the broken model is
- *  listed and the unkeyed one is not; answers what `/effort` offers on each model. */
 async function preflight(rig: Rig, startOmp: StartOmp): Promise<Record<string, Effort>> {
   const [A, B] = rig.models;
   stage("preflight");
@@ -274,15 +218,15 @@ async function preflight(rig: Rig, startOmp: StartOmp): Promise<Record<string, E
   return lists;
 }
 
-/** The preflight, then the main and the other session, and the page on the main one's live view. */
 async function setUp(
   rig: Rig,
   services: Services,
   startOmp: StartOmp,
-  launched: Launched
+  launched: Launched,
+  onlyLateSend: boolean
 ): Promise<Context> {
   const [A, B] = rig.models;
-  const lists = await preflight(rig, startOmp);
+  const lists = onlyLateSend ? {} : await preflight(rig, startOmp);
   stage("sessions");
   const main = await startOmp("main", rig.plugin);
   const other = await startOmp("other", rig.plugin);
@@ -303,8 +247,6 @@ async function setUp(
   note(`first replay: ${firstReplay.map((frame) => frame.kind).join(", ")}`);
   return { A, B, lists, main, O, other, otherStart, page, rig, S, services, startOmp };
 }
-
-// ---- the checks -----------------------------------------------------------------------------------
 
 async function headerBeforeAnyTurn({ main, page, S }: Context): Promise<void> {
   const { effort, model } = await oracle(main);
@@ -496,8 +438,6 @@ async function pickerLevelAfterModel(context: Context): Promise<void> {
     startState.model === B && effortLevel(startState.effort) === level,
     `the main session starts at ${startState.model}, ${effortText(startState.effort)}`
   );
-  // The twin: a second session of the same profile, brought to the same model and level
-  // through RPC, then sent `/model <A>` as a person's message through Dispatch.
   const twin = await startOmp("twin", rig.plugin);
   const T = await registers(services, twin);
   const [provider, ...id] = B.split("/");
@@ -561,7 +501,12 @@ async function pickerDuringTurn(context: Context): Promise<void> {
     const state = await main.state();
     const running = entries(file)
       .slice(startAt)
-      .some((entry) => entry.type === "message" && entry.message?.role === "assistant");
+      .some(
+        (entry) =>
+          entry.type === "message" &&
+          entry.message?.role === "assistant" &&
+          entry.message.stopReason === "toolUse"
+      );
     return state.isStreaming && running ? true : undefined;
   });
   const before = await storedIds(services, S);
@@ -578,35 +523,57 @@ async function pickerDuringTurn(context: Context): Promise<void> {
   );
   await main.settled(prompt, 300_000);
   await idle(main);
-  // Oh My Pi chooses the route that serves a run once, at the run boundary: a model picked while
-  // the run streams serves the next run. So every request of the long prompt's run is on the old
-  // model, the requests the session started after it answered the switch (the run's continuation
-  // once the command returned) included, and the next prompt runs on the picked one.
-  const answeredAt = pickedAt + answeredMs;
-  const run = entries(file)
-    .slice(startAt)
-    .filter((entry) => entry.type === "message" && entry.message?.role === "assistant");
-  const later = run.filter((entry) => (entry.message?.timestamp ?? 0) > answeredAt);
+  const prompted = entries(file).slice(startAt);
+  const switchedAt = Date.parse(
+    prompted.find((entry) => entry.type === "model_change" && entry.model === B)?.timestamp ?? ""
+  );
+  if (Number.isNaN(switchedAt))
+    fail(`the session file records no change to ${B} during the long prompt`);
+  const requests = prompted.filter(
+    (entry) => entry.type === "message" && entry.message?.role === "assistant"
+  );
+  const results = prompted.filter(
+    (entry) => entry.type === "message" && entry.message?.role === "toolResult"
+  );
+  const startedAfter = (entry: Entry) => {
+    const at = entry.message?.timestamp;
+    if (at === undefined)
+      fail(`a request of the long prompt on ${turnModel(entry)} has no start time`);
+    return at > switchedAt;
+  };
+  const earlier = requests.filter((entry) => !startedAfter(entry));
+  const later = requests.filter(startedAfter);
   note(
-    `the long prompt's run: ${run.map((entry) => `${turnModel(entry)} (${entry.message?.stopReason}, started ${(entry.message?.timestamp ?? 0) > answeredAt ? "after" : "before"} the answer)`).join(", ")}`
+    `the long prompt's requests: ${requests.map((entry) => `${turnModel(entry)} (${entry.message?.stopReason}, started ${startedAfter(entry) ? "after" : "before"} the switch)`).join(", ")}; its command results: ${results.map((entry) => (entry.message?.isError ? "error" : "ok")).join(", ") || "none"}`
   );
   expect(
-    turnModel(run[0] as Entry) === A,
-    `the running turn started on ${turnModel(run[0] as Entry)}, want ${A}`
+    earlier.length > 0 && earlier.every((entry) => turnModel(entry) === A),
+    `a request started before the session recorded the switch ran on ${earlier.map(turnModel).join(", ") || "nothing"}, want each on ${A}`
+  );
+  expect(
+    results.length > 0 && results.every((entry) => entry.message?.isError === false),
+    `the long prompt's tool results: ${results.map((entry) => `${entry.message?.toolName} ${entry.message?.isError === false ? "ok" : `error: ${text(entry.message?.content).slice(0, 200)}`}`).join("; ") || "none"}, want at least one and each with no error`
+  );
+  const commandResultAt = results[0]?.message?.timestamp;
+  expect(
+    commandResultAt !== undefined && switchedAt < commandResultAt,
+    `the session recorded the switch at ${new Date(switchedAt).toISOString()} and the command's result at ${commandResultAt === undefined ? "no time" : new Date(commandResultAt).toISOString()}, want the switch while the command ran`
   );
   expect(
     later.length > 0,
-    "the long prompt's run started no request after the switch's answer, so nothing shows which model the run's continuation used"
+    "the long prompt started no request after the session recorded the switch, so nothing shows which model its next turn used"
   );
   expect(
-    run.every((entry) => turnModel(entry) === A),
-    `a request of the running turn ran on ${run.map(turnModel).join(", ")}, want each on ${A}: the route is chosen at the run boundary`
+    later.every((entry) => turnModel(entry) === B) && later.at(-1)?.message?.stopReason !== "error",
+    `a request started after the session recorded the switch ran on ${later.map((entry) => `${turnModel(entry)} (${entry.message?.stopReason})`).join(", ")}, want each on ${B} and the last with no error`
   );
   const body = "Reply with the one word: bravo";
   const next = await promptFromPage(context, main, body);
   expect(
-    next.turns.length > 0 && next.turns.every((turn) => turnModel(turn) === B),
-    `the next turn ran on ${next.turns.map(turnModel).join(", ")}, want ${B}`
+    next.turns.length > 0 &&
+      next.turns.every((turn) => turnModel(turn) === B) &&
+      next.turns.at(-1)?.message?.stopReason !== "error",
+    `the next turn ran on ${next.turns.map((turn) => `${turnModel(turn)} (${turn.message?.stopReason})`).join(", ")}, want each on ${B} and the last with no error`
   );
   await page.shot("picker-during-turn");
   note(`the next prompt, "${body}", ran on ${next.turns.map(turnModel).join(", ")}`);
@@ -782,6 +749,71 @@ async function otherSessionUnchanged({ O, other, otherStart, page }: Context): P
   );
 }
 
+async function lateDirectSend({ main, page, S, services }: Context): Promise<void> {
+  const file = (await main.state()).sessionFile;
+  for (const delayed of [false, true]) {
+    const body = `Please reply once to ${delayed ? "late-send" : "fresh-send"}-${crypto.randomUUID()}.`;
+    const prior = await storedIds(services, S);
+    await idle(main);
+    if (delayed) main.signal("SIGSTOP");
+    let sent: StoredRead;
+    try {
+      await page.send(body);
+      sent = await newMessage(services, S, body, prior);
+      if (delayed) {
+        const storedAt = Date.parse(sent.message.created_at);
+        const hold = storedAt + 65_000 - Date.now();
+        if (hold > 0) await sleep(hold);
+        expect(
+          !userMessages(file).some((entry) => entry.message?.tag === sent.message.id),
+          "the session wrote the delayed Send before it resumed"
+        );
+        note(
+          `held the session for ${Date.now() - storedAt} ms after Dispatch stored ${sent.message.id}`
+        );
+      }
+    } finally {
+      if (delayed) main.signal("SIGCONT");
+    }
+    const id = sent.message.id;
+    await until(`Send ${id} to reach the session as a user turn`, 120_000, () => {
+      if (cards(entries(file), body).length > 0) fail(`Send ${id} arrived as a card`);
+      return userMessages(file).find((entry) => entry.message?.tag === id);
+    });
+    await idle(main);
+    const delivered = (await services.thread(S)).find((read) => read.message.id === id);
+    const accepted = delivered?.message.deliveries.filter((row) => row.accepted_as === "user_turn");
+    const turns = userMessages(file).filter((entry) => entry.message?.tag === id);
+    expect(
+      accepted?.length === 1,
+      `Dispatch recorded ${accepted?.length ?? 0} acceptances for ${id}`
+    );
+    expect(
+      turns.length === 1 && text(turns[0]?.message?.content).trim() === body,
+      `the session recorded ${turns.length} user turns for ${id}, want its stored body once`
+    );
+    const checkView = async () => {
+      await until(`the page to show Send ${id} as one turn`, 30_000, async () => {
+        const rows = await page.sendRows(body);
+        return rows.turns === 1 && rows.held === 0 && rows.cards === 0 ? rows : undefined;
+      });
+    };
+    await checkView();
+    if (delayed) {
+      const delivery = accepted?.[0];
+      const age = delivery?.accepted_at
+        ? Date.parse(delivery.accepted_at) - Date.parse(delivery.created_at)
+        : Number.NaN;
+      expect(age > 60_000, `Dispatch accepted the delayed attempt at age ${age} ms, want >60000`);
+      note(`Dispatch accepted the delayed attempt at age ${age} ms`);
+      await page.reload();
+      await checkView();
+      await page.shot("late-direct-send");
+    }
+    note(`${delayed ? "delayed" : "fresh"} Send ${id}: one accepted turn, no pending row or card`);
+  }
+}
+
 async function noAnswer({ A, B, main, page, rig, S, services }: Context): Promise<void> {
   const before = await oracle(main);
   const shown = await page.header();
@@ -792,8 +824,6 @@ async function noAnswer({ A, B, main, page, rig, S, services }: Context): Promis
   const pickedAt = Date.now();
   await page.pickModel(target);
   const stored = await newMessage(services, S, `/model ${target}`, storedBefore);
-  // Dispatch commits the message before it asks the listener for the target and records the
-  // attempt, so a read can hold the message with no attempt yet: wait for the attempt.
   const attempt = await until(
     `Dispatch to record an attempt to deliver message ${stored.message.id}`,
     30_000,
@@ -831,9 +861,6 @@ async function noAnswer({ A, B, main, page, rig, S, services }: Context): Promis
       ? true
       : undefined;
   });
-  // The session logs Dispatch's refusal of its accept by the refusal's own text, which
-  // Dispatch writes only with ACCEPT_STALE (message_delivery.go); the same accept, asked again
-  // with the session's bearer, answers the code itself.
   const logs = readdirSync(`${rig.home}/.omp/logs`).filter((name) =>
     name.endsWith(`.${main.pid}.log`)
   );
@@ -869,9 +896,6 @@ async function noAnswer({ A, B, main, page, rig, S, services }: Context): Promis
   );
 }
 
-/** Waits up to SHOWN_WITHIN_MS for the page held open across the relaunches to show `what`.
- *  On a timeout it reloads the page, to tell a page that missed the report from a session
- *  that never made it, and fails naming `step`. */
 function heldShows(
   page: Browser,
   step: string,
@@ -896,8 +920,6 @@ function heldShows(
     });
 }
 
-/** Ends the main session's Oh My Pi and relaunches the session with --resume, twice; leaves the
- *  last relaunched process in `context.main`. */
 async function resumeKeepsSwitch(context: Context): Promise<void> {
   const { A, B, main, page, rig, S, services, startOmp } = context;
   const before = await oracle(main);
@@ -905,8 +927,6 @@ async function resumeKeepsSwitch(context: Context): Promise<void> {
   const picked = before.model;
   if (picked === undefined) fail(`get_state of ${S} reports no model`);
 
-  // The switch stays (A2): the session relaunched with --resume is at the model and level
-  // picked last.
   note("step 1, the switch stays:");
   await main.stop();
   note(`ended Oh My Pi pid ${main.pid} at ${picked}, ${effortText(before.effort)}`);
@@ -926,10 +946,6 @@ async function resumeKeepsSwitch(context: Context): Promise<void> {
     `relaunched with --resume ${file} (pid ${first.pid}), registered ${registeredAt - relaunched} ms after the launch: session ${state.sessionId}; get_state ${after.model}, /effort ${effortText(after.effort)}`
   );
 
-  // Numbering: the page stays open across the relaunch, as a person's does when a session is
-  // relaunched under it. Once the relay's watch has reached the resumed process, a change it
-  // makes at its own terminal shows within 20 s with no reload (A1), as it did before the
-  // relaunch: its frames number above the earlier process's.
   note("step 2, numbering:");
   const subject = agentStreamControlSubject(S);
   const subscribedAt = Date.now();
@@ -967,9 +983,6 @@ async function resumeKeepsSwitch(context: Context): Promise<void> {
     `RPC set_thinking_level ${level}: the held page showed it ${backTookMs} ms after the RPC answer`
   );
 
-  // Arming: a relaunch onto the other model, with no change after it, shows on the held page
-  // within 20 s of registering: the relay's watch arms the new process, which publishes its
-  // settings as they stand.
   note("step 3, arming:");
   const other = picked === A ? B : A;
   await first.stop();
@@ -1072,9 +1085,6 @@ async function fallback(context: Context): Promise<void> {
   const before = await storedIds(services, S);
   await page.send(body);
   await newMessage(services, S, body, before);
-  // Oh My Pi chooses the route that serves a run at the run boundary, so a fallback writes a
-  // model-cooldown for the failed route and a retryRecovery naming the model that served the
-  // retry, and no model_change with role fallback.
   const { cooldown, patch, served } = await until(
     `a model-cooldown of ${BROKEN_MODEL} and a retryRecovery that names the model that served the retry`,
     240_000,
@@ -1116,8 +1126,6 @@ async function fallback(context: Context): Promise<void> {
     "a user turn ran between the fallback and the header showing it"
   );
   await idle(main);
-  // What each request of the prompt's run did, the retry on the fallback model included: the
-  // check holds on the header, and the retry's own outcome is the host's, reported as seen.
   const turns = entries(file)
     .slice(startAt)
     .filter((entry) => entry.type === "message" && entry.message?.role === "assistant");
@@ -1168,7 +1176,6 @@ async function attribution({ A, B, main, page, S, services }: Context): Promise<
   );
 }
 
-/** The checks, in the order they run; each prints `== <name>` before it and `ok <name>` after. */
 const checks: readonly { name: string; run: (context: Context) => Promise<void> }[] = [
   { name: "header-before-any-turn", run: headerBeforeAnyTurn },
   { name: "terminal-set-model", run: terminalSetModel },
@@ -1184,6 +1191,7 @@ const checks: readonly { name: string; run: (context: Context) => Promise<void> 
   { name: "forged-switch-changes-nothing", run: forgedSwitchChangesNothing },
   { name: "agent-token-refused", run: agentTokenRefused },
   { name: "other-session-unchanged", run: otherSessionUnchanged },
+  { name: "late-direct-send", run: lateDirectSend },
   { name: "no-answer", run: noAnswer },
   { name: "resume-keeps-switch", run: resumeKeepsSwitch },
   { name: "new-session-defaults", run: newSessionDefaults },
@@ -1191,9 +1199,7 @@ const checks: readonly { name: string; run: (context: Context) => Promise<void> 
   { name: "attribution", run: attribution },
 ];
 
-// ---- the run --------------------------------------------------------------------------------------
-
-async function run(rigFile: string): Promise<void> {
+async function run(rigFile: string, onlyLateSend: boolean): Promise<void> {
   const rig = JSON.parse(readFileSync(rigFile, "utf8")) as Rig;
   const services = new Services(rig);
   const launched: Launched = { browser: undefined, omps: [] };
@@ -1205,8 +1211,9 @@ async function run(rigFile: string): Promise<void> {
   const runStarted = Date.now();
 
   try {
-    const context = await setUp(rig, services, startOmp, launched);
+    const context = await setUp(rig, services, startOmp, launched, onlyLateSend);
     for (const check of checks) {
+      if (onlyLateSend && check.run !== lateDirectSend && check.run !== noAnswer) continue;
       begin(check.name);
       await check.run(context);
       pass();
@@ -1223,8 +1230,6 @@ async function run(rigFile: string): Promise<void> {
     }
     process.exitCode = 1;
   } finally {
-    // Each session's file and every Oh My Pi log go to the evidence before the work directory
-    // is removed. Two sessions can share a file (a resumed one), so each is kept under its label.
     for (const omp of launched.omps) {
       await omp.stop().catch(() => undefined);
       if (omp.sessionFile !== undefined && existsSync(omp.sessionFile)) {
@@ -1239,9 +1244,8 @@ async function run(rigFile: string): Promise<void> {
 }
 
 if (command === "run") {
-  if (args[0] === undefined) refuse("usage: run <rig.json>");
-  await run(args[0]);
-  // A request's or a stop's deadline timer would otherwise hold the process for minutes after the
-  // last check.
+  if (args[0] === undefined || (args[1] !== undefined && args[1] !== "late-direct-send"))
+    refuse("usage: run <rig.json> [late-direct-send]");
+  await run(args[0], args[1] === "late-direct-send");
   process.exit(process.exitCode ?? 0);
 } else refuse(`unknown command ${command ?? "(none)"}: run`);

@@ -1,0 +1,16 @@
+on: [pull_request, merge_group]
+jobs:
+  targets:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo targets
+  test-arm64:
+    needs: [targets]
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        leg: ${{ fromJSON(needs.targets.outputs.legs) }}
+    steps:
+      - name: first leg
+        if: matrix.leg == 1
+        run: echo first

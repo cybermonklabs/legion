@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Handoff completion and update readiness use the working copy and branch of the step the session is running.
+  If the record has no task for the session, they still use the issue's working copy and branch.
+time: 2026-12-04T15:57:17Z
+custom:
+    Issue: pr6145

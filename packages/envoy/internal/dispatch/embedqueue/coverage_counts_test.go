@@ -416,9 +416,9 @@ func deltaRows(t *testing.T, database *store.Store) int64 {
 	return rows
 }
 
-// requirePoolWriteKept is requireWriteKept for a write of this package that sends its one
-// statement on the pool itself (scanPending, claimRenewal.renew, commitEmbeddings, retryRows), so
-// that the test holds no transaction of it: each is one update of rows of embeddings, which writes
+// requirePoolWriteKept is requireWriteKept for a write of this package that sends its statements
+// on the pool itself (scanPending, claimRenewal.renew, commitEmbeddings, retryRows), so that the
+// test holds no transaction of them: each is an update of rows of embeddings, which writes
 // no other counted table, so the rows it changed are the rows it answers (run's answer), and the
 // delta rows it inserted are how many more search_coverage_deltas holds after it, since nothing in
 // the test folds or recounts. It answers those delta rows.
@@ -617,7 +617,7 @@ func TestEveryWriteKeepsTheCounts(t *testing.T) {
 		mustExec(t, tx, `update artifacts set issue_key = 'EVRY-2', is_primary = true where id = $1`, spec)
 		return 0
 	})
-	requireWriteKept(t, database, "a primary document's removal, its versions first (api/artifact_removal.go)", func(tx pgx.Tx) int64 {
+	requireWriteKept(t, database, "a primary document's removal, its versions first, in the statements a build before the deleted mark removes a document with", func(tx pgx.Tx) int64 {
 		for _, table := range []string{"artifact_versions", "doc_updates", "doc_snapshots", "doc_checkpoints", "document_search",
 			"doc_compaction_owed", "search_term_queue", "user_threads"} {
 			mustExec(t, tx, `delete from `+table+` where artifact_id = $1`, spec)
@@ -1746,9 +1746,9 @@ func requireBackoffWaits(t *testing.T, waits []time.Duration, drawn []float64) {
 // loop logs each failure at ERROR and waits after it the injected fraction of its bound, the first
 // bound 10 s and each later one twice the one before up to 10 minutes, never past them; no fold
 // runs while no fill has ended.
+//
+//nolint:paralleltest // it makes every fill fail (FailCoverageFillsForTest, a count the whole process reads) and swaps the default logger (logtest.SetDefault).
 func TestTheFillBacksOffExponentiallyWithFullJitter(t *testing.T) {
-	// Not parallel: it makes every fill fail (FailCoverageFillsForTest, a count the whole process
-	// reads) and swaps the default logger (logtest.SetDefault).
 	database := storetest.Open(t)
 	FailCoverageFillsForTest(1000)
 	t.Cleanup(func() { FailCoverageFillsForTest(0) })

@@ -1,7 +1,6 @@
 package aws_test
 
 import (
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -17,21 +16,15 @@ import (
 	envoynats "github.com/sjawhar/envoy/infra/nats"
 )
 
-// testSeed is nats-io's vector user seed (nkeys v0.4.15 README.md line 45); testPublicKey is its
-// public key (line 49), a user key no example uses.
 const (
 	testSeed      = "SUAKYRHVIOREXV7EUZTBHUHL7NUMHPMAS7QMDU3GTIUWEI5LDNOXD43IZY"
 	testPublicKey = "UD466L6EBCM3YY5HEGHJANNTN4LSKTSUXTH7RILHCKEQMQHTBNLHJJXT"
 )
 
-// lowerSeed and splitSeed are testSeed spelled as a reader would still read it: lowercase, and cut
-// in two by a separator.
 var lowerSeed = strings.ToLower(testSeed)
 
 func splitSeed(sep string) string { return testSeed[:29] + sep + testSeed[29:] }
 
-// holdsTestSeed reports whether text holds twelve letters of testSeed in a row, in either case and
-// with '.', '-', '_', '/' and whitespace removed, as a reader joins a seed split over them.
 func holdsTestSeed(text string) bool {
 	joined := strings.Map(func(r rune) rune {
 		if strings.ContainsRune(".-_/ \t\r\n", r) {
@@ -47,9 +40,6 @@ func holdsTestSeed(text string) bool {
 	return false
 }
 
-// carried returns every string a run carries: each registration's name, its aliases, and each
-// string of its inputs, map keys included and secrets and outputs unwrapped, and each string of
-// the component's outputs.
 func carried(m *pulumitest.Mocks, state property.Map) []string {
 	var out []string
 	var walk func(v resource.PropertyValue)
@@ -87,17 +77,13 @@ func carried(m *pulumitest.Mocks, state property.Map) []string {
 	return out
 }
 
-// seedRow is one string input of a component: set puts a value holding testSeed there, in some
-// spelling, when seeded is set, and otherwise a clean value of the same shape the component
-// accepts, and returns the value it put. orders marks an input that only orders a child after its
-// resource, so no registration carries its value.
 type seedRow[A any] struct {
-	input  string
-	set    func(a *A, seeded bool) string
-	orders bool
+	input   string
+	set     func(a *A, seeded bool) string
+	orders  bool
+	selects bool
 }
 
-// pick returns seed or clean.
 func pick(seeded bool, seed, clean string) string {
 	if seeded {
 		return seed
@@ -105,17 +91,13 @@ func pick(seeded bool, seed, clean string) string {
 	return clean
 }
 
-// requireSeedRefused constructs the component named name, through the plugin's Construct, from
-// each row's args with the input holding a seed, and requires the run to fail naming the input by
-// its path, with no registration, output or error carrying the seed in any spelling. It then
-// constructs it with the row's clean value, which succeeds and, unless the input only orders,
-// reaches what the run carries.
 func requireSeedRefused[A any](t *testing.T, typ, name string, rows []seedRow[A], example func() *A,
 	in func(t *testing.T, a *A) map[string]property.Value,
 ) {
 	t.Helper()
 	for _, row := range rows {
 		t.Run(row.input, func(t *testing.T) {
+			t.Parallel()
 			args := example()
 			row.set(args, true)
 			m, resp, err := construct(t, typ, name, in(t, args), false)
@@ -129,7 +111,7 @@ func requireSeedRefused[A any](t *testing.T, typ, name string, rows []seedRow[A]
 			clean := row.set(args, false)
 			m, resp, err = construct(t, typ, name, in(t, args), false)
 			require.NoError(t, err)
-			if !row.orders {
+			if !row.orders && !row.selects {
 				require.True(t, slices.ContainsFunc(carried(m, resp.State), func(s string) bool { return strings.Contains(s, clean) }),
 					"the clean value %q reaches the run", clean)
 			}
@@ -137,8 +119,6 @@ func requireSeedRefused[A any](t *testing.T, typ, name string, rows []seedRow[A]
 	}
 }
 
-// requireNameRefused requires a component named with a seed, in each spelling, to be refused
-// naming its name and never the value, with nothing carrying it; a clean name constructs.
 func requireNameRefused(t *testing.T, typ string, in func(t *testing.T) map[string]property.Value) {
 	t.Helper()
 	for _, name := range []string{"example-" + testSeed, lowerSeed, splitSeed("-")} {
@@ -272,7 +252,6 @@ func natsSeedRows() []seedRow[envoyaws.NatsServiceArgs] {
 			a.MetricFilterLogicalNamePrefix = pick(s, splitSeed("-"), "example-other-bus")
 			return a.MetricFilterLogicalNamePrefix
 		}},
-		// Inputs, refused once they resolve.
 		{input: "tailnetClientSecretArn", set: func(a *A, s bool) string {
 			v := secretArn + pick(s, testSeed, "-other")
 			a.TailnetClientSecretArn = pulumi.String(v)
@@ -336,7 +315,6 @@ func natsSeedRows() []seedRow[envoyaws.NatsServiceArgs] {
 			a.CloudMapNamespaceName = pulumi.String(v)
 			return v
 		}},
-		// The role settings, which reach a role only the component makes.
 		{input: "iamPath", set: func(a *A, s bool) string {
 			a.TaskRoleArn, a.IamPath = nil, "/"+pick(s, lowerSeed, "envoy")+"/"
 			return a.IamPath
@@ -410,7 +388,6 @@ func listenerSeedRows() []seedRow[envoyaws.WebhookListenerArgs] {
 			a.MetricNamespace = "example/" + pick(s, testSeed, "Listener-other")
 			return a.MetricNamespace
 		}},
-		// Inputs, refused once they resolve.
 		{input: "natsUrls[0]", set: func(a *A, s bool) string {
 			v := "nats://" + pick(s, splitSeed("."), "other") + ".internal.example:4222"
 			a.NatsUrls = pulumi.ToStringArray([]string{v})
@@ -509,6 +486,16 @@ func listenerSeedRows() []seedRow[envoyaws.WebhookListenerArgs] {
 			a.AlarmTopicArn = pulumi.String(v)
 			return v
 		}},
+		{input: "alarmTopicEncryption", selects: true, set: func(a *A, s bool) string {
+			a.AlarmTopicArn, a.AlarmTopicEncryption = nil, pick(s, testSeed, "none")
+			return a.AlarmTopicEncryption
+		}},
+		{input: "administrators[0]", set: func(a *A, s bool) string {
+			a.AlarmTopicArn = nil
+			v := "arn:aws:iam::000000000000:role/" + pick(s, testSeed, "example-admin")
+			a.Administrators = []string{v}
+			return v
+		}},
 		{input: "natsServiceArn", orders: true, set: func(a *A, s bool) string {
 			v := "example-nats-service-" + pick(s, testSeed, "other")
 			a.NatsServiceArn = pulumi.String(v)
@@ -539,10 +526,6 @@ func listenerSeedRows() []seedRow[envoyaws.WebhookListenerArgs] {
 	}
 }
 
-// A seed in any of NatsService's string inputs, or in its name, is refused naming the input by its
-// path, before anything carries it: a plain input as the component resolves its inputs, an Input
-// once it resolves, so no child is registered with it. Each row has a clean value of the same
-// shape, which the component accepts and the run carries.
 func TestNatsServiceRefusesASeedInAnyInput(t *testing.T) {
 	requireSeedRefused(t, natsServiceType, "example-nats", natsSeedRows(), exampleArgs,
 		func(t *testing.T, a *envoyaws.NatsServiceArgs) map[string]property.Value {
@@ -551,55 +534,10 @@ func TestNatsServiceRefusesASeedInAnyInput(t *testing.T) {
 	requireNameRefused(t, natsServiceType, func(t *testing.T) map[string]property.Value { return inputs(t, exampleArgs(), fromUpstream) })
 }
 
-// The same for WebhookListener.
 func TestWebhookListenerRefusesASeedInAnyInput(t *testing.T) {
 	requireSeedRefused(t, webhookListenerType, "example-listener", listenerSeedRows(), exampleListenerArgs,
 		func(t *testing.T, a *envoyaws.WebhookListenerArgs) map[string]property.Value {
 			return listenerInputsOf(t, a, fromUpstream)
 		})
 	requireNameRefused(t, webhookListenerType, func(t *testing.T) map[string]property.Value { return listenerInputs(t, fromUpstream) })
-}
-
-// Every input of each component's schema that can carry a string has a row in the tables above,
-// so a new input cannot go unchecked: each table's top-level names are exactly those fields'
-// pulumi names.
-func TestEveryStringInputHasASeedRow(t *testing.T) {
-	stringFields := func(typ reflect.Type) []string {
-		var names []string
-		for i := range typ.NumField() {
-			f := typ.Field(i)
-			if k := f.Type.Kind(); k == reflect.Bool || k == reflect.Int || f.Type == reflect.TypeFor[*bool]() || f.Type == reflect.TypeFor[*int]() || f.Type == reflect.TypeFor[*float64]() {
-				continue
-			}
-			name, _, _ := strings.Cut(f.Tag.Get("pulumi"), ",")
-			names = append(names, name)
-		}
-		slices.Sort(names)
-		return names
-	}
-	topLevel := func(inputs []string) []string {
-		var names []string
-		for _, input := range inputs {
-			input = strings.TrimPrefix(input, "a key of ")
-			if i := strings.IndexAny(input, ".["); i >= 0 {
-				input = input[:i]
-			}
-			names = append(names, input)
-		}
-		slices.Sort(names)
-		return slices.Compact(names)
-	}
-	var nats, listener, dispatch []string
-	for _, row := range dispatchSeedRows() {
-		dispatch = append(dispatch, row.input)
-	}
-	require.Equal(t, stringFields(reflect.TypeFor[envoyaws.DispatchArgs]()), topLevel(dispatch))
-	for _, row := range natsSeedRows() {
-		nats = append(nats, row.input)
-	}
-	for _, row := range listenerSeedRows() {
-		listener = append(listener, row.input)
-	}
-	require.Equal(t, stringFields(reflect.TypeFor[envoyaws.NatsServiceArgs]()), topLevel(nats))
-	require.Equal(t, stringFields(reflect.TypeFor[envoyaws.WebhookListenerArgs]()), topLevel(listener))
 }

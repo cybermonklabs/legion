@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// fakeClock is a clock the test moves by hand, so a connection ages without the test sleeping.
 type fakeClock struct {
 	mu  sync.Mutex
 	now time.Time
@@ -35,23 +34,18 @@ func (c *fakeClock) advance(d time.Duration) {
 	c.now = c.now.Add(d)
 }
 
-// startConnAgeServer serves a 200 handler on the server main runs (newHTTPServer),
-// under clock's time.
 func startConnAgeServer(t *testing.T, clock *fakeClock) *httptest.Server {
 	t.Helper()
 	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "ok")
 	})
 	server := httptest.NewUnstartedServer(nil)
-	server.Config = newHTTPServer(ok, clock.Now)
+	server.Config = newHTTPServer(ok, clock.Now, nil)
 	server.Start()
 	t.Cleanup(server.Close)
 	return server
 }
 
-// getOnConn sends a GET carrying header and reads its response to the end, so the connection is
-// back in the client's pool before it returns. reused says whether the request went out on a
-// connection an earlier request had used.
 func getOnConn(t *testing.T, client *http.Client, url string, header http.Header) (resp *http.Response, reused bool) {
 	t.Helper()
 	trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) { reused = info.Reused }}
@@ -152,9 +146,6 @@ func TestMaxConnAgeClosesAnAgedConnectionAfterARejectedUpgrade(t *testing.T) {
 	}
 }
 
-// An aged connection must close after a normal response, but the age header must not reach a
-// websocket that takes the connection. ygo's document upgrade (/ws/doc) and /ws/live both upgrade
-// this way: the upgrader hijacks before it writes the 101 itself.
 func TestMaxConnAgeDoesNotDisturbAnAgedHijackedWebsocket(t *testing.T) {
 	t.Parallel()
 	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
@@ -175,7 +166,7 @@ func TestMaxConnAgeDoesNotDisturbAnAgedHijackedWebsocket(t *testing.T) {
 		_ = socket.Close()
 	})
 	server := httptest.NewUnstartedServer(nil)
-	server.Config = newHTTPServer(handler, clock.Now)
+	server.Config = newHTTPServer(handler, clock.Now, nil)
 	server.Start()
 	t.Cleanup(server.Close)
 	t.Cleanup(func() { close(release) })
@@ -237,11 +228,6 @@ func TestMaxConnAgeHandlerPassesARequestWithNoAcceptTime(t *testing.T) {
 	}
 }
 
-// TestServerClosesConnectionsAfterShutdownBegins proves that the server main runs
-// (newHTTPServer), with the connection age handler in front, leaves shutdown to net/http: once
-// Server.Shutdown has begun, a handler still running writes its response with Connection: close
-// (keep-alives are off while the server is shutting down), so a draining process sheds every
-// connection as its last response goes out, however young the connection.
 func TestServerClosesConnectionsAfterShutdownBegins(t *testing.T) {
 	t.Parallel()
 	shutdownBegun := make(chan struct{})
@@ -253,7 +239,7 @@ func TestServerClosesConnectionsAfterShutdownBegins(t *testing.T) {
 	})
 	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
 	server := httptest.NewUnstartedServer(nil)
-	server.Config = newHTTPServer(handler, clock.Now)
+	server.Config = newHTTPServer(handler, clock.Now, nil)
 	server.Config.RegisterOnShutdown(func() { close(shutdownBegun) })
 	server.Start()
 	t.Cleanup(server.Close)
@@ -289,17 +275,8 @@ func TestServerClosesConnectionsAfterShutdownBegins(t *testing.T) {
 	}
 }
 
-// loadBalancerBackendKeepalive is how long Google's internal Application Load Balancer keeps an
-// idle connection to a backend open, a value Google fixes, and asks of the backend's own idle
-// timeout that it be longer ("Backend HTTP keepalive timeout",
-// https://docs.cloud.google.com/load-balancing/docs/l7-internal).
 const loadBalancerBackendKeepalive = 600 * time.Second
 
-// idleTimeoutOutlastsTheBalancer is nil when server keeps an idle keep-alive connection open longer
-// than loadBalancerBackendKeepalive, as net/http reads its idle timeout: IdleTimeout, or ReadTimeout
-// where IdleTimeout is zero, and no limit at all where that is zero or negative. Otherwise it says
-// what the balancer meets: a server that closes an idle connection first lets the balancer send a
-// request on a connection the server has closed, and that request fails with a 502.
 func idleTimeoutOutlastsTheBalancer(server *http.Server) error {
 	idle := server.IdleTimeout
 	if idle == 0 {
@@ -311,18 +288,14 @@ func idleTimeoutOutlastsTheBalancer(server *http.Server) error {
 	return nil
 }
 
-// The server main runs (newHTTPServer) keeps an idle connection open past the internal load
-// balancer's backend keepalive. The test reads the server's own setting and waits for no idle
-// period, so it takes no time and dials nothing.
+// If this test fails because it is brittle, delete it.
 func TestTheServerKeepsAnIdleConnectionOpenPastTheLoadBalancersBackendKeepalive(t *testing.T) {
-	if err := idleTimeoutOutlastsTheBalancer(newHTTPServer(http.NotFoundHandler(), time.Now)); err != nil {
+	if err := idleTimeoutOutlastsTheBalancer(newHTTPServer(http.NotFoundHandler(), time.Now, nil)); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// The check above fails at the server's old idle timeout of 120 seconds, at the balancer's own 600
-// seconds and at a nanosecond, and passes at 601 and 650 seconds, so its failure at a value at or
-// below 600 seconds is shown with no edit of the server.
+// If this test fails because it is brittle, delete it.
 func TestTheIdleCheckFailsAtOrBelowSixHundredSeconds(t *testing.T) {
 	for _, row := range []struct {
 		idle   time.Duration

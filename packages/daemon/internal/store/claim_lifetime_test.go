@@ -29,7 +29,6 @@ func TestHolderClaimsReadOnlyTheCurrentProcessAndStartLifetime(t *testing.T) {
 		{"an earlier writer suspended the claim", "state = 'suspended'", true, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			// These rows share one claim and run in order, each overwriting it from the same seed.
 			read, _ := putSlotsReadingClaim(t, st, claim.RoleImplementer, supervise.StateWorking, func(c *supervise.Claim) {
 				c.Locator = tmuxClaim(c.Token).Locator
 				c.ProcessEnded = supervise.EndedProcess{At: at(2), Generation: c.Generation,
@@ -39,7 +38,7 @@ func TestHolderClaimsReadOnlyTheCurrentProcessAndStartLifetime(t *testing.T) {
 			if row.change != "" {
 				execAll(t, st, "update claims set "+row.change)
 				if err := Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-					cs, err := record.NewStore().HolderClaims(ctx, tx, "acme")
+					cs, err := record.NewStore().HolderClaims(ctx, tx, "acme", "ACME")
 					if err == nil {
 						read = cs[0]
 					}
@@ -86,14 +85,12 @@ func TestAClaimsProcessLifetimeAndQueuedStartRoundTripIndependently(t *testing.T
 	}
 }
 
-// The upgrade knows no historic observation or queue time. The way back drops all eight new
-// columns before an earlier writer runs; rolling forward never reuses a process or start fact
-// that writer could not have cleared.
+const claimProcessLifetimeVersion = 20261207224058
+
 func TestTheClaimsProcessLifetimeUpgradeAndWayBackInventNoHistoricTimes(t *testing.T) {
 	t.Parallel()
-	const version = 20261207224058
 	st := emptyStore(t)
-	migrateThrough(t, st, version-1)
+	migrateThrough(t, st, claimProcessLifetimeVersion-1)
 	execAll(t, st, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak, death_charged, last_turn_start, last_turn_end)
 		values ('legion-legion-legion-208-architect', 'legion', 'LEGION-208', 'LEGION-208', 'architect', 1, '', '', 'working',
@@ -112,14 +109,13 @@ func TestTheClaimsProcessLifetimeUpgradeAndWayBackInventNoHistoricTimes(t *testi
 	}
 	execAll(t, st, `update claims set process_ended_at = now(), process_ended_generation = 1, process_ended_incarnation = 'process-1',
 		process_turn_start = now(), process_turn_closed_at = now(), process_turn_end_before = now(), start_owed_since = now(), start_owed_generation = 1`)
-	block := wayBackOf(t, version, "the release that records process and start lifetimes")
+	block := wayBackOf(t, claimProcessLifetimeVersion, "the release that records process and start lifetimes")
 	for _, run := range []string{"first", "second"} {
 		execAll(t, st, block)
 		if got := rowsAsText(t, st, columns); !reflect.DeepEqual(got, []string{"0"}) {
 			t.Fatalf("the %s way back left lifetime columns: %v", run, got)
 		}
 	}
-	// An earlier writer can still update the old row after the way back.
 	execAll(t, st, `update claims set generation = 2, state = 'launching'`)
 	if applied, err := st.Migrate(t.Context()); err != nil || applied != 1 {
 		t.Fatalf("roll forward applied %d migrations, %v, want this one alone", applied, err)

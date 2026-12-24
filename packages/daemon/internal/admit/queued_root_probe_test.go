@@ -12,36 +12,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The reviewer's probe of round 4, driven through a real admission pass rather than through
-// decideAwait alone: a root re-admitted and never promoted holds no slot, and the architect of
-// the generation before it handed a question back in is still on the record until the linger's
-// suspend runs, so the hand-back makes the mark non-zero again. Such a root must not enter
-// awaiting_person — only a root that holds its slot waits on a person (record.CanWaitOnPerson),
-// and this root holds none — and it must
-// not be taken out of the workflow either, since it is waiting in the line for its first slot.
-//
-// The architect's claim is seeded as the old generation leaves it — suspended, holding the task
-// it took and confirmed — so that every later rule of decideAwait is satisfied: its architect
-// owes it nothing (rule 5 reads owed, which a claim that has taken its task answers no for), its
-// tree has no other member, and it could resume. Rule 0 is then the only rule standing between
-// this root and the wait, which is what this test is for.
-//
-// What the pass must leave: the root at admitted, with no wait recorded, its status untouched,
-// no slot, and its place in the line.
 func TestAReadmittedRootWithAHandBackNeitherWaitsOnAPersonNorLeavesTheWorkflow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	const root, running = "LEGION-100", "LEGION-RUN"
 
-	// The cap's one slot is taken, so the queued root is not promoted in this pass.
 	seedSlotted(t, pool, running, "A")
 
-	// The re-admitted root: a new generation at admitted, todo, with no slot row, no tree
-	// lifecycle and no gate, and a hand-back its old architect declared. The hand-back is
-	// written through record.Store.Declare, which owns declared_seq and declared_at: PutIssue
-	// writes neither, so a root seeded with them alone carries no hand-back at all and
-	// ReconcileAwaiting never reads it.
 	putIssue(t, pool, record.Issue{Key: root, Tree: root, Repo: "acme/widgets", DefaultBranch: "main",
 		GitHubRepo: "acme/widgets", Project: testProject, Title: root, Phase: phase.Admitted,
 		Generation: 2, Status: "todo", DispatchStatus: "todo", Rank: "B", HandedOver: true})
@@ -75,11 +53,6 @@ func TestAReadmittedRootWithAHandBackNeitherWaitsOnAPersonNorLeavesTheWorkflow(t
 	assertWaiting(t, pool, []string{root})
 }
 
-// seedSuspendedArchitect records the architect claim of root's generation as the close of that
-// generation leaves it: suspended by the daemon, holding the task it was given and confirmed,
-// which is the one state in which its root owes it nothing (workflow's owed, decideAwait's rule
-// 5). The claim is keyed by project, issue and role alone, so the generation names the task's
-// run rather than the row.
 func seedSuspendedArchitect(t *testing.T, pool *pgxpool.Pool, root string, generation uint64) {
 	t.Helper()
 	token := awaitingArchitect(t, root)

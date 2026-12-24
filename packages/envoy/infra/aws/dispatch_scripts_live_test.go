@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -29,6 +30,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The images aws:Dispatch's scripts run in, as the CI package holds them (.github/ci-images.yaml).
@@ -40,6 +42,18 @@ const PgvectorImage = "ghcr.io/cybermonklabs/legion/ci@sha256:7b822b0aac60967beb
 const PostgresClientImage = "ghcr.io/cybermonklabs/legion/ci@sha256:4327b9fd295502f326f44153a1045a7170ddbfffed1c3829798328556cfd09e2"
 
 const AWSCLIImage = "ghcr.io/cybermonklabs/legion/ci@sha256:bdb0dd07c54dfc7fe6526387dcf23eaab269875a20d647ae4de8196ea04d6bd4"
+
+func dispatchScriptImage(t *testing.T, variable, pin string) string {
+	t.Helper()
+	tag := os.Getenv(variable)
+	if tag == "" && os.Getenv("GO_TEST_RUN_FROM_BAZEL") == "" {
+		return pin
+	}
+	repo, digest, _ := strings.Cut(pin, "@sha256:")
+	require.True(t, strings.HasPrefix(tag, repo+":") && strings.HasSuffix(tag, "-"+digest[:8]),
+		"%s must name the loaded tag of %s, got %q", variable, pin, tag)
+	return tag
+}
 
 // imagePath is the PATH each script runs under: the stand-ins of /work/bin first, then the
 // image's own directories.
@@ -166,7 +180,9 @@ func newRigOn(t *testing.T, serverImage, clientImage, prepare, initSQL string) *
 	}, false)
 	// Cleanups run last first, so the client started first is removed after the other and removes
 	// the volumes once no container mounts them.
-	r.awscli = start(testcontainers.ContainerRequest{Image: AWSCLIImage, Entrypoint: idle, Mounts: mounts}, true)
+	r.awscli = start(testcontainers.ContainerRequest{
+		Image: dispatchScriptImage(t, "DISPATCH_TEST_AWS_CLI_IMAGE", AWSCLIImage), Entrypoint: idle, Mounts: mounts,
+	}, true)
 	r.client = start(testcontainers.ContainerRequest{Image: clientImage, Entrypoint: idle, Mounts: mounts}, false)
 	r.run(t, r.client, []string{"/bin/sh", "-ec", "mkdir -p /work/bin /work/s3"}, nil)
 	require.NoError(t, r.client.CopyToContainer(ctx, []byte(ca.ca), "/work/test-ca.pem", 0o644))
@@ -186,7 +202,9 @@ func newRig(t *testing.T) *rig {
 	for _, r := range connectRoles {
 		fmt.Fprintf(&roles, "CREATE ROLE %s LOGIN PASSWORD '%s';\n", r, r)
 	}
-	r := newRigOn(t, PgvectorImage, PostgresClientImage,
+	r := newRigOn(t,
+		dispatchScriptImage(t, "DISPATCH_TEST_PGVECTOR_IMAGE", PgvectorImage),
+		dispatchScriptImage(t, "DISPATCH_TEST_POSTGRES_CLIENT_IMAGE", PostgresClientImage),
 		"echo 'trusted = true' >> /usr/share/postgresql/16/extension/vector.control", roles.String())
 	r.stub(t, "psql", verifiedThroughTestCA("psql"))
 	return r
@@ -259,21 +277,24 @@ func (r *rig) sql(t *testing.T, db, statements string) string {
 	return strings.TrimSpace(out)
 }
 
-// credentials is the login the oracle's credentials secret holds, with the host it names replaced
-// by the rig's server and TLS off: its username, its password and its percent-encoded URL.
+// credentials is the rendered login, with the database host replaced by the rig's server.
 type credentials struct{ username, password, url string }
 
 func renderedCredentials(t *testing.T, children map[string]pulumitest.Registration) credentials {
 	t.Helper()
-	secret, _ := plainValue(t, "secretString", children["dispatch-database-credentials-value"].Inputs["secretString"]).(string)
+	secret := children["dispatch-database-credentials-value"].Inputs["secretString"]
+	if secret.IsSecret() {
+		secret = secret.SecretValue().Element
+	}
+	require.True(t, secret.IsString(), "the database credentials hold a JSON string")
 	var c struct {
 		Username, Password string
 		URL                string `json:"database_url"`
 	}
-	require.NoError(t, json.Unmarshal([]byte(secret), &c))
+	require.NoError(t, json.Unmarshal([]byte(secret.StringValue()), &c))
 	host := regexp.MustCompile(`@[^:/]+:5432/`)
 	require.Regexp(t, host, c.URL)
-	url := strings.Replace(host.ReplaceAllString(c.URL, "@pg:5432/"), "sslmode=require", "sslmode=disable", 1)
+	url := host.ReplaceAllString(c.URL, "@pg:5432/")
 	return credentials{username: c.Username, password: c.Password, url: url}
 }
 
@@ -417,6 +438,7 @@ func newDataRig(t *testing.T) *dataRig {
 		restore:     renderedContainerOf(t, children, "dispatch-restore-task", "dispatch-restore"),
 		assetSource: renderedContainerOf(t, children, "dispatch-asset-copy-task", "dispatch-asset-source"),
 		assetUpload: renderedContainerOf(t, children, "dispatch-asset-copy-task", "dispatch-asset-copy"),
+		assetBucket: children["dispatch-asset-store-bucket"].Inputs["bucket"].StringValue(),
 	}
 	requireRenderedImage(t, children, d.dump, PostgresClientImage)
 	requireRenderedImage(t, children, d.restore, PostgresClientImage)
@@ -581,14 +603,17 @@ func TestTheRestoreAsRendered(t *testing.T) {
 
 	t.Run("another role's session", func(t *testing.T) {
 		const held = "SELECT pg_sleep(120)"
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithCancel(testwait.Context(t))
 		defer cancel()
-		go func() { _, _, _ = d.server.Exec(ctx, []string{"psql", "-U", "postgres", "-d", "dispatch", "-c", held}) }()
-		deadline := time.Now().Add(30 * time.Second)
-		for d.sql(t, "dispatch", "SELECT count(*) FROM pg_stat_activity WHERE query = '"+held+"'") != "1" {
-			require.True(t, time.Now().Before(deadline), "the held session never connected")
-			time.Sleep(200 * time.Millisecond)
-		}
+		done := make(chan string, 1)
+		go func() {
+			code, _, err := d.server.Exec(ctx, []string{"psql", "-U", "postgres", "-d", "dispatch", "-c", held})
+			done <- fmt.Sprintf("exit %d, error %v", code, err)
+		}()
+		testwait.UntilBeforeAnswer(t, "the other role's session in pg_stat_activity", "psql", done, func() (string, bool) {
+			count := d.sql(t, "dispatch", "SELECT count(*) FROM pg_stat_activity WHERE query = '"+held+"'")
+			return count, count == "1"
+		})
 		migrated := d.state(t)
 		code, out := d.restoreFrom(t, "nightly.dump")
 		d.sql(t, "dispatch", "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE query = '"+held+"'")
@@ -635,9 +660,9 @@ func TestTheAssetCopyAsRendered(t *testing.T) {
 	require.Zero(t, code, out)
 	calls := d.awsCalls(t)
 	require.Len(t, calls, 1)
-	require.Regexp(t, `^s3 cp --recursive /assets s3://[^ ]+/assets --no-progress$`, calls[0])
-	bucket := strings.TrimSuffix(strings.Fields(calls[0])[4], "/assets")
-	_, uploaded := d.run(t, d.client, []string{"/bin/sh", "-c", "cd /work/s3/" + strings.TrimPrefix(bucket, "s3://") + "/assets && find . -type f | sort"}, nil)
+	require.NotEmpty(t, d.assetBucket)
+	require.Equal(t, "s3 cp --recursive /assets s3://"+d.assetBucket+"/assets --no-progress", calls[0])
+	_, uploaded := d.run(t, d.client, []string{"/bin/sh", "-c", "cd /work/s3/" + d.assetBucket + "/assets && find . -type f | sort"}, nil)
 	require.Equal(t, listed, uploaded)
 
 	d.run(t, d.client, []string{"touch", "/work/s3-fails"}, nil)
@@ -658,8 +683,14 @@ cat "$file"
 
 const curlStub = `n=$(( $(cat /work/tr/count 2>/dev/null || echo 0) + 1 )); echo "$n" > /work/tr/count
 printf '%s\n' "$*" >> /work/tr/calls
-out=; prev=
-for a in "$@"; do [ "$prev" = -o ] && out=$a; prev=$a; done
+out=; header=; prev=
+for a in "$@"; do
+  if [ "$prev" = -o ]; then out=$a; fi
+  if [ "$prev" = -H ] && [ "${a#@}" != "$a" ]; then header=${a#@}; fi
+  prev=$a
+done
+[ -n "$header" ] && [ "$(cat "$header")" = "Authorization: Bearer eks-bearer" ] ||
+  { echo "the TokenRequest has the wrong bearer" >&2; exit 22; }
 file=/work/tr/$n.json; [ -e "$file" ] || file=$(ls /work/tr/*.json | sort -V | tail -1)
 cp "$file" "$out"; status=${file%.json}.status
 cat "$status"
@@ -681,13 +712,12 @@ func TestTheBrokerCallerLoopAsRendered(t *testing.T) {
 	}
 	r.stub(t, "aws", brokerStubs)
 	r.stub(t, "curl", curlStub)
+	r.stub(t, "sleep", "printf '%s\\n' \"$1\" >&3\nIFS= read -r permit <&4\n")
 	token := func(v string) string { return `{"status":{"token":` + v + `}}` }
 
-	// run starts the loop as rendered, with REFRESH_SECONDS and RETRY_SECONDS shortened so that
-	// within seconds is one rule and the other cannot be taken for it, waits seconds, sends TERM,
-	// and returns the loop's exit code, its output, the token Dispatch reads and the
-	// TokenRequests sent.
-	run := func(t *testing.T, env map[string]string, seconds int) (string, string, string, []string) {
+	// Each reported sleep marks a completed attempt. Release it to run another
+	// attempt, or send TERM while the loop is waiting, without waiting on a clock.
+	run := func(t *testing.T, env map[string]string, rounds int, wantPause string) (string, string, string, []string) {
 		t.Helper()
 		all := loop.env()
 		all["REFRESH_SECONDS"], all["RETRY_SECONDS"] = "60", "1"
@@ -699,18 +729,57 @@ func TestTheBrokerCallerLoopAsRendered(t *testing.T) {
 		for k, v := range all {
 			pairs += k + "=" + shellQuote(v) + " "
 		}
-		driver := fmt.Sprintf(`mkdir -p /work/token && chmod 0700 /work/token
+		driver := fmt.Sprintf(`set -eu
+mkdir -p /work/token
+chmod 0700 /work/token
+mkfifo /work/sleep-called /work/sleep-release
+exec 3<>/work/sleep-called 4<>/work/sleep-release
 env %s %s %s &
-pid=$!; sleep %d; kill -TERM $pid; wait $pid; echo "exit=$?"
+pid=$!
+trap 'if [[ -n $pid ]]; then kill -TERM "$pid" 2>/dev/null || :; fi; printf "\n" >&4; rm -f /work/sleep-called /work/sleep-release' EXIT
+for ((attempt=1; attempt<=%d; attempt++)); do
+  if ! IFS= read -r -t 20 pause <&3; then
+    echo "broker loop did not request its sleep on attempt $attempt" >&2
+    exit 1
+  fi
+  echo "pause=$pause"
+  if [[ $attempt -eq 1 && -f /work/token/token ]]; then
+    exec 5</work/token/token
+    first=$(cat /work/token/token)
+    echo "first-token=$first"
+  fi
+  if [[ $attempt -eq 2 && -n ${first-} ]]; then
+    retained=$(cat <&5)
+    [[ $retained == "$first" ]] || { echo "refresh overwrote the old token inode" >&2; exit 1; }
+  fi
+  if [[ $attempt -lt %d ]]; then printf '\n' >&4; fi
+done
+kill -TERM "$pid"
+status=0
+wait "$pid" || status=$?
+pid=
+echo "exit=$status"
 echo "mode=$(stat -c %%a /work/token) $(stat -c %%a /work/token/token 2>/dev/null)"
-echo "token=$(cat /work/token/token 2>/dev/null)"`, pairs, shellQuote(loop.EntryPoint[0]), shellQuote(loop.EntryPoint[1])+" "+shellQuote(loop.Command[0]), seconds)
-		_, out := r.run(t, r.awscli, []string{"/bin/bash", "-c", driver}, nil)
+echo "token=$(cat /work/token/token 2>/dev/null)"`, pairs, shellQuote(loop.EntryPoint[0]), shellQuote(loop.EntryPoint[1])+" "+shellQuote(loop.Command[0]), rounds, rounds)
+		code, out := r.run(t, r.awscli, []string{"/bin/bash", "-c", driver}, nil)
+		require.Zero(t, code, out)
 		_, calls := r.run(t, r.client, []string{"/bin/sh", "-c", "cat /work/tr/calls 2>/dev/null; rm -rf /work/tr/calls /work/tr/count /work/eks/count"}, nil)
-		var tokenLine string
+		var exitCode, tokenLine string
+		var pauses []string
 		for _, line := range strings.Split(out, "\n") {
 			if v, ok := strings.CutPrefix(line, "token="); ok {
 				tokenLine = v
 			}
+			if v, ok := strings.CutPrefix(line, "pause="); ok {
+				pauses = append(pauses, v)
+			}
+			if v, ok := strings.CutPrefix(line, "exit="); ok {
+				exitCode = v
+			}
+		}
+		require.Len(t, pauses, rounds, out)
+		for _, pause := range pauses {
+			require.Equal(t, wantPause, pause, out)
 		}
 		var requests []string
 		for _, c := range strings.Split(strings.TrimSpace(calls), "\n") {
@@ -718,21 +787,32 @@ echo "token=$(cat /work/token/token 2>/dev/null)"`, pairs, shellQuote(loop.Entry
 				requests = append(requests, c)
 			}
 		}
-		return out, regexp.MustCompile(`exit=(\d+)`).FindStringSubmatch(out)[1], tokenLine, requests
+		return out, exitCode, tokenLine, requests
 	}
 	ca := "Q0EgQlVORExF"
 
 	t.Run("a mint", func(t *testing.T) {
 		r.run(t, r.client, []string{"/bin/sh", "-c", "rm -rf /work/eks /work/tr /work/token; mkdir -p /work/eks /work/tr"}, nil)
 		writeFile("/work/eks/1.json", token(`"eks-bearer"`))
-		writeFile("/work/tr/1.json", token(`"sa-token-1"`))
+		writeFile("/work/tr/1.json", token(`"sa-token-initial"`))
 		writeFile("/work/tr/1.status", "201")
-		out, code, got, requests := run(t, map[string]string{"EKS_CLUSTER_CA_DATA": ca}, 3)
+		writeFile("/work/tr/2.json", token(`"sa-token-1"`))
+		writeFile("/work/tr/2.status", "201")
+		out, code, got, requests := run(t, map[string]string{"EKS_CLUSTER_CA_DATA": ca}, 2, "60")
 		require.Equal(t, "0", code, out)
 		require.Equal(t, "sa-token-1", got, out)
+		require.Contains(t, out, "first-token=sa-token-initial\n")
 		require.Contains(t, out, "mode=755 644", "Dispatch's user reads the token")
 		require.Contains(t, out, "dispatch-broker-caller: token written")
-		require.Len(t, requests, 1, "the next mint waits REFRESH_SECONDS: %s", out)
+		pattern := dispatchFilter(t, children, "broker-caller-token-written-filter")
+		var counted []string
+		for _, line := range strings.Split(out, "\n") {
+			if cloudWatchMatches(t, pattern, line) {
+				counted = append(counted, line)
+			}
+		}
+		require.Equal(t, []string{"dispatch-broker-caller: token written", "dispatch-broker-caller: token written"}, counted)
+		require.Len(t, requests, 2, "one mint for each released REFRESH_SECONDS wait: %s", out)
 		require.Contains(t, requests[0], "-H @/")
 		require.Contains(t, requests[0], `"audiences":["`+loop.env()["TOKEN_AUDIENCE"]+`"],"expirationSeconds":`+loop.env()["TOKEN_SECONDS"])
 		require.Contains(t, requests[0], loop.env()["EKS_CLUSTER_ENDPOINT"]+"/api/v1/namespaces/"+loop.env()["TOKEN_NAMESPACE"]+
@@ -744,12 +824,16 @@ echo "token=$(cat /work/token/token 2>/dev/null)"`, pairs, shellQuote(loop.Entry
 		writeFile("/work/eks/1.json", token(`"eks-bearer"`))
 		writeFile("/work/tr/1.json", `{"kind":"Status","message":"forbidden"}`)
 		writeFile("/work/tr/1.status", "403")
-		out, code, got, requests := run(t, map[string]string{"EKS_CLUSTER_CA_DATA": ca}, 4)
+		out, code, got, requests := run(t, map[string]string{"EKS_CLUSTER_CA_DATA": ca}, 2, "1")
 		require.Equal(t, "0", code, out)
 		require.Equal(t, "sa-token-1", got, "the token of the earlier mint stays")
 		require.Contains(t, out, "dispatch-broker-caller: the TokenRequest answered HTTP 403; retrying in 1 s")
 		require.GreaterOrEqual(t, len(requests), 2, "a failure retries after RETRY_SECONDS: %s", out)
 		require.NotContains(t, out, "token written")
+		pattern := dispatchFilter(t, children, "broker-caller-token-written-filter")
+		for _, line := range strings.Split(out, "\n") {
+			require.False(t, cloudWatchMatches(t, pattern, line), "a failed attempt must not count: %s", line)
+		}
 	})
 
 	t.Run("a null EKS token", func(t *testing.T) {
@@ -757,7 +841,7 @@ echo "token=$(cat /work/token/token 2>/dev/null)"`, pairs, shellQuote(loop.Entry
 		writeFile("/work/eks/1.json", token("null"))
 		writeFile("/work/tr/1.json", token(`"never"`))
 		writeFile("/work/tr/1.status", "201")
-		out, code, got, requests := run(t, map[string]string{"EKS_CLUSTER_CA_DATA": ca}, 3)
+		out, code, got, requests := run(t, map[string]string{"EKS_CLUSTER_CA_DATA": ca}, 2, "1")
 		require.Equal(t, "0", code, out)
 		require.Contains(t, out, "dispatch-broker-caller: aws eks get-token returned no token; retrying in 1 s")
 		require.Empty(t, requests, "no TokenRequest is sent without a token")
@@ -769,12 +853,12 @@ echo "token=$(cat /work/token/token 2>/dev/null)"`, pairs, shellQuote(loop.Entry
 		writeFile("/work/eks/1.json", token(`"eks-bearer"`))
 		writeFile("/work/tr/1.json", token(`"sa-token-2"`))
 		writeFile("/work/tr/1.status", "201")
-		out, code, got, _ := run(t, map[string]string{"EKS_CLUSTER_CA_DATA": "not base64!"}, 3)
+		out, code, got, _ := run(t, map[string]string{"EKS_CLUSTER_CA_DATA": "not base64!"}, 2, "1")
 		require.Equal(t, "0", code, out)
 		require.Contains(t, out, "dispatch-broker-caller: the cluster CA did not decode; retrying in 1 s")
 		require.GreaterOrEqual(t, strings.Count(out, "the cluster CA did not decode"), 2, "the loop retries rather than exit: %s", out)
 		require.Equal(t, "sa-token-1", got)
-		out, code, got, _ = run(t, map[string]string{"EKS_CLUSTER_CA_DATA": ca}, 3)
+		out, code, got, _ = run(t, map[string]string{"EKS_CLUSTER_CA_DATA": ca}, 1, "60")
 		require.Equal(t, "0", code, out)
 		require.Equal(t, "sa-token-2", got)
 	})

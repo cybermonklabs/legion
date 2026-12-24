@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The descriptions of `PUT /api/v1/projects/{key}/controller` in `schemas/dispatch-openapi.json`
+  and of `PUT /api/v2/projects/{key}/controller` in `schemas/dispatch-openapi-v2.json` say that
+  only the project's daemon and a person can clear the controller binding, and that a null
+  `session` from any other credential that may write the project is 403 `ROLE_HOLDER_FORBIDDEN`.
+time: 2026-12-15T01:24:11Z
+custom:
+  Issue: pr9576

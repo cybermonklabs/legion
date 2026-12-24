@@ -1,0 +1,5 @@
+kind: Fixed
+body: The legion-pr-state skill records a failed live result at the merge commit for missing deploy evidence only for a production or graph check, which Dispatch reads as not known. For any other check, missing deploy evidence is no result, and the role records only what it observed.
+time: 2026-12-18T00:29:43.655644165Z
+custom:
+    Issue: pr10243

@@ -1,10 +1,12 @@
 package workflow
 
 import (
+	"context"
 	"reflect"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -13,24 +15,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// One merge of one head has one asked role at a time. An ask of the implementer made in
-// implementing covers implementing alone, so an implementer that completes at the conflicting head
-// without the merge leaves the merge to the next phase. Where no step of the task runs before the
-// merge, the move into the retro asks nobody: the merge comes next, so the implementer is told
-// once that the merge is no longer its work (record.MergeForwardWithdrawn) and its ask is
-// delivered no more (leftMergeForwardAt). The move into merging then asks the merger, with no
-// second withdrawal, and the merger waits for no landing. An implementer that pushes a merge after
-// that pushes a new head, which the merger's ask follows as any landing does: the merger is told
-// the old head and the new one. The control is an ask of the implementer made after implementing,
-// in reviewing, which the implementer keeps into merging: the merger is held, the implementer is
-// told nothing more, and its ask is still delivered.
 func TestTheMergersAskEndsTheImplementersAskOfTheSameHead(t *testing.T) {
 	t.Parallel()
 	requiresCI := &record.BaseRules{Required: []string{"ci"}}
 	left := func(t *testing.T, pool *pgxpool.Pool, role claim.Role) string {
 		t.Helper()
 		pr := recordedPR(t, pool, "LEGION-208")
-		return leftMergeForwardAt(storedIssue(t, pool, "LEGION-208"), false, &pr, readsAfter(0).cfg.Deployment, role, record.MergeForwardAsk, conflictHead)
+		engine := readsAfter(0)
+		var why string
+		onStored(t, pool, engine, "LEGION-208", func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+			s, err := engine.standingScope(ctx, tx, issue)
+			if err != nil {
+				return err
+			}
+			why = leftMergeForwardAt(issue, s.standsAt(), false, &pr, role, record.MergeForwardAsk, conflictHead, withdrawnAt{})
+			return nil
+		})
+		return why
 	}
 	retroCompletes := func(t *testing.T, pool *pgxpool.Pool) {
 		t.Helper()
@@ -71,7 +72,6 @@ func TestTheMergersAskEndsTheImplementersAskOfTheSameHead(t *testing.T) {
 			t.Errorf("the merger's ask is undelivered (%s), want it delivered", why)
 		}
 
-		// The implementer pushes its merge anyway: a new head, which the merger's ask follows.
 		landsMergeForward(t, pool)
 		if got := toldWho(mergeForwardMessages(t, pool)[len(asked):]); !reflect.DeepEqual(got, []string{"merger landed"}) {
 			t.Errorf("the implementer's push after the merger was asked queued %v, want the merger told the new head", got)

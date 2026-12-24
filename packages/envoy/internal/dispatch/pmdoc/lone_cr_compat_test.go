@@ -11,26 +11,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// TestLoneCRCompatibility reads every text of this package's fixtures and corpora, the CR LF rows,
-// the fallback rows and each text of loneCRCases with its lone CRs and with them taken out, with
-// each reader of loneCRReaders, and holds a revision's readings to another's through a baseline
-// file. It uses only what the package held before lone CRs ended lines, so the same file runs at
-// both revisions:
-//
-//	PMDOC_LONE_CR_BASELINE_OUT=<file> writes one JSON line per text: its id, the SHA-256 of its
-//	bytes, whether it holds a lone CR, and each reader's reading (tree with its block ids, offsets,
-//	refusal by the errors it is and its text), as String writes it out.
-//	PMDOC_LONE_CR_BASELINE=<file> compares this revision's readings with that file's: a text with
-//	no lone CR reads the same, reading for reading; a text holding a lone CR that a reader takes
-//	there is taken here; and where this revision refuses such a text's line-feed reading, it reads
-//	the text as the file's revision did.
-//
-// Either, both or neither may be set. With neither, it holds what one revision can show: each text
-// reads alike in the readers that share a parse - Parse and ParseWithSourceStarts, ParseRendering
-// and ParseRenderingWithBlockIDs, and RenderingOutline's refusal and ParseRendering's - and each
-// CR LF row's blocks start where its stored bytes place them.
 func TestLoneCRCompatibility(t *testing.T) {
 	t.Cleanup(func() { SetBlockIDGenerator(nil) })
 	inputs := loneCRCompatibilityInputs(t)
@@ -78,7 +62,7 @@ func TestLoneCRCompatibility(t *testing.T) {
 		case strings.Contains(input.markdown, "\r\n"):
 			withCRLF++
 		}
-		if why := loneCRReadersDisagree(readings); why != "" {
+		if why := loneCRReadersDisagree(input.markdown, readings); why != "" {
 			failures.add("readers that share a parse read a text otherwise", input.id+": "+why)
 		}
 		if out != nil {
@@ -161,7 +145,6 @@ const (
 	loneCRBaselineVariable    = "PMDOC_LONE_CR_BASELINE"
 )
 
-// loneCRObservation is one line of a baseline file: one text and what each reader read it as.
 type loneCRObservation struct {
 	ID       string           `json:"id"`
 	SHA256   string           `json:"sha256"`
@@ -169,7 +152,6 @@ type loneCRObservation struct {
 	Readings []loneCRObserved `json:"readings"`
 }
 
-// loneCRObserved is one reader's reading of a text, written out (loneCRReading.String).
 type loneCRObserved struct {
 	Reader  string `json:"reader"`
 	Refused bool   `json:"refused"`
@@ -178,10 +160,6 @@ type loneCRObserved struct {
 
 type loneCRInput struct{ id, markdown string }
 
-// loneCRCompatibilityInputs is every text TestLoneCRCompatibility reads, each under an id of its
-// own: the fixtures, the documents of testdata/corpus, corpus-errors and corpus-display, the CR LF
-// rows, the fallback rows that spend little, and each text of loneCRCases with its lone CRs and
-// with them taken out.
 func loneCRCompatibilityInputs(t *testing.T) []loneCRInput {
 	t.Helper()
 	var inputs []loneCRInput
@@ -229,13 +207,17 @@ func loneCRDigest(markdown string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// loneCRReadersDisagree is how readings, by reader name, part where two readers share one parse:
-// Parse and ParseWithSourceStarts read one tree, ParseRendering and ParseRenderingWithBlockIDs read
-// one tree, and RenderingOutline refuses what ParseRendering refuses, as it refuses it. It is ""
-// where they agree.
-func loneCRReadersDisagree(readings map[string]loneCRReading) string {
+func loneCRReadersDisagree(markdown string, readings map[string]loneCRReading) string {
+	parse := readings["Parse"]
+	if strings.HasPrefix(markdown, text.ByteOrderMark) {
+		parse = loneCRReader{name: "Parse, the mark kept", read: func(markdown string) loneCRReading {
+			SetBlockIDGenerator(counterBlockIDs())
+			tree, err := parseStamped(markdown, keepLeadingMark, NewWriteBudget())
+			return loneCRReading{tree: tree, err: err}
+		}}.of(markdown)
+	}
 	switch {
-	case !loneCRSameTree(readings["Parse"], readings["ParseWithSourceStarts"]):
+	case !loneCRSameTree(parse, readings["ParseWithSourceStarts"]):
 		return "Parse and ParseWithSourceStarts read it otherwise"
 	case !loneCRSameTree(readings["ParseRendering"], readings["ParseRenderingWithBlockIDs"]):
 		return "ParseRendering and ParseRenderingWithBlockIDs read it otherwise"
@@ -246,7 +228,6 @@ func loneCRReadersDisagree(readings map[string]loneCRReading) string {
 	return ""
 }
 
-// loneCRSameTree reports whether two readings refuse alike or read one tree with the same block ids.
 func loneCRSameTree(a, b loneCRReading) bool {
 	if loneCRRefusal(a) != loneCRRefusal(b) || (a.tree == nil) != (b.tree == nil) {
 		return false
@@ -295,8 +276,6 @@ func readLoneCRBaseline(t *testing.T, path string) map[string]loneCRObservation 
 	return observations
 }
 
-// loneCRFailures counts each kind of failure and keeps the first few of each, so a run that fails
-// on thousands of texts says how many and shows a handful.
 type loneCRFailures struct {
 	kinds    []string
 	counts   map[string]int

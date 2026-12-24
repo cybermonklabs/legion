@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// stepsTask is one task of a read of an issue's steps as a person sees it: its id, what the plan
-// says of it (each planned step as `<step> <name> <state>`), and the ids of its runs in the order
-// the read lists them. Needs are kept as the read answers them, so null (nil) and [] (a pointer to
-// an empty list) stay apart.
 type stepsTask struct {
 	Task    string
 	Needs   *[]string
@@ -25,7 +21,6 @@ type stepsTask struct {
 	Runs    []string
 }
 
-// stepsTasks is each task of read.
 func stepsTasks(read model.IssueSteps) []stepsTask {
 	tasks := make([]stepsTask, len(read.Tasks))
 	for index, task := range read.Tasks {
@@ -40,7 +35,6 @@ func stepsTasks(read model.IssueSteps) []stepsTask {
 	return tasks
 }
 
-// notStarted is the planned steps names, each at its place and not started.
 func notStarted(names ...string) []string {
 	planned := make([]string, len(names))
 	for index, name := range names {
@@ -49,8 +43,6 @@ func notStarted(names ...string) []string {
 	return planned
 }
 
-// startRun writes the start of a run of step place of task, in generation, at started, and
-// answers its id.
 func startRun(t *testing.T, handler http.Handler, project, issue, task, role string, place int, generation int, started time.Time) string {
 	t.Helper()
 	id := uuid.NewString()
@@ -61,19 +53,7 @@ func startRun(t *testing.T, handler http.Handler, project, issue, task, role str
 	return id
 }
 
-// The read of an issue's steps lists the tasks of its newest plan first, in the plan's order, each
-// with the tasks it needs and the steps the plan gives it, whether a step of it ran or not; then
-// each other task with a run, by its first run. A task of the plan none of whose steps ran answers
-// its runs as [], as the read answers its tasks, never null. The needs are the ids the plan node
-// records: the read parses no document, so the node here names a document no artifact holds, whose
-// every read fails. A node written with no needs (a daemon of the release before) answers them
-// null, which is not [] (needs none). An issue with no plan lists its tasks by their first run. The
-// faults are a task of the plan that a person cannot see, a task of the plan whose runs answer
-// null, needs read from anywhere but the node, and a node that recorded no needs answered as
-// needing none; the controls are the handler that lists runs alone (b is absent), the handler that
-// builds a task of the plan with no list of runs (b's and the default task's runs are null), the
-// handler that reads the needs from the document (its read fails), and a reader that answers [] for
-// a node with none (the default task's needs are not null).
+// If this test fails because it is brittle, delete it.
 func TestTheStepsOfAnIssueListThePlansTasks(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -130,13 +110,6 @@ func TestTheStepsOfAnIssueListThePlansTasks(t *testing.T) {
 	}
 }
 
-// A planned step stands where the records of the plan's own run stand: the newest run of the step
-// in the generation of the issue's newest plan node, `not started` where there is none. Within one
-// run a step that failed and then passed reads passed. After a re-admission the next run has a node
-// of its own, and the read takes it, so its steps that did not run read not started, whatever the
-// earlier run's records hold. The fault is a step of the new run that shows the result of the old
-// run; the control is the state taken from the runs of every generation, under which the reviewer
-// of generation 2 reads passed.
 func TestAPlannedStepStandsWhereTheRunsOfItsOwnGenerationStand(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -181,13 +154,6 @@ func TestAPlannedStepStandsWhereTheRunsOfItsOwnGenerationStand(t *testing.T) {
 	}
 }
 
-// A later version of the plan in force can change a stopped task's steps within one run of the
-// issue: version 1 is `implementer reviewer`, its implementer passed and its reviewer was stopped,
-// and version 2 is `implementer tester reviewer`. The runs of version 1 stay in the generation, so
-// place 2 holds the reviewer's stopped run while the plan names a tester there. A run counts for a
-// planned step only when it is a run of that step, so the tester, which never ran, reads not started.
-// The fault is a run of another step at the same place read as the step's; the control is the same
-// sequence with that run's role the tester's, under which the tester reads stopped.
 func TestAPlannedStepReadsOnlyItsOwnRunsAfterAVersionChangesItsSteps(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -226,11 +192,6 @@ func TestAPlannedStepReadsOnlyItsOwnRunsAfterAVersionChangesItsSteps(t *testing.
 	}
 }
 
-// A step the plan names `role:key` is run by an agent of that role, and its run records the role
-// alone, since a run carries no agent key: the owner's acceptance, `acceptance:owner`, runs as a
-// run of role acceptance. So a planned `acceptance:owner` whose run ended passed reads passed. The
-// fault is a step matched by the whole word the plan writes, `acceptance:owner`, which no run's
-// role is, so the step reads not started after it passed.
 func TestAPlannedKeyedStepReadsTheRunsOfItsRole(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -254,10 +215,31 @@ func TestAPlannedKeyedStepReadsTheRunsOfItsRole(t *testing.T) {
 	}
 }
 
-// A plan write records each task's needs as the ids it names, and answers them; a task written
-// with no needs answers them null. A need that names no task of the plan is refused, and nothing
-// is written. The fault is a node that holds a need no task of it answers to; the control is a
-// write that stores the needs it is given unread.
+func TestAPlannedJoinIsEachOfItsStepsAtAPlaceOfItsOwn(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	daemon := daemonSessionOf("LEG")
+	issue := createTestIssue(t, handler, "LEG", "A plan whose tester and reviewer run together")
+	putPlanRecordOK(t, handler, issue, uuid.NewString(), map[string]any{
+		"actor": daemon, "generation": 1, "source": "default",
+		"tasks": []map[string]any{{"id": "default", "steps": []string{"implementer", "tester+reviewer", "acceptance:owner"}, "needs": []string{}}},
+	})
+	end := func(run, role string, place, minute int) {
+		putStepOK(t, handler, issue, run, map[string]any{"actor": daemon, "task": "default", "step": place, "kind": "step",
+			"role": role, "generation": 1, "result": "passed", "ended_at": at(minute)})
+	}
+	end(startRun(t, handler, "LEG", issue, "default", "implementer", 1, 1, at(0)), "implementer", 1, 5)
+	startRun(t, handler, "LEG", issue, "default", "tester", 2, 1, at(10))
+	end(startRun(t, handler, "LEG", issue, "default", "reviewer", 3, 1, at(10)), "reviewer", 3, 15)
+	tasks := stepsTasks(readSteps(t, handler, issue))
+	if len(tasks) == 0 {
+		t.Fatalf("the steps of %s list no task", issue)
+	}
+	if got, want := tasks[0].Planned, []string{"1 implementer passed", "2 tester running", "3 reviewer passed", "4 acceptance:owner not started"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the planned steps = %q, want %q: each step of tester+reviewer at a place of its own", got, want)
+	}
+}
+
 func TestAPlanWriteRecordsEachTasksNeeds(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

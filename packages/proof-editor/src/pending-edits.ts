@@ -1,79 +1,205 @@
-/**
- * The edits a browser made to a live document that the server has not yet said it applied, kept
- * in IndexedDB so a reload does not lose them. One database for every document, one object store
- * of rows keyed `[artifactId, clientId, seq]`: each tab writes under its own document's client id,
- * so no tab overwrites another's rows, and `seq` counts that client's edits in the order it made
- * them. `pending-sync.ts` decides what is recorded and when a row is cleared.
- */
+import { committed, settled } from "./indexed-db";
+import { PendingCount } from "./pending-count";
+import { announce, type Follower, listen } from "./pending-notices";
 
 const DATABASE = "dispatch-pending-edits";
 const STORE = "edits";
 
-export type PendingKey = [artifactId: string, clientId: number, seq: number];
+const NEW_FORM = "\u0001";
+
+export type PendingKey = [storedId: string, clientId: number, seq: number];
+
+export function newFormKey(artifactId: string, clientId: number, seq: number): PendingKey {
+  return [NEW_FORM + artifactId, clientId, seq];
+}
+
+export interface RowDocument {
+  issue: string | null;
+  slug: string;
+  name: string;
+}
+
+export interface RowWriter {
+  login: string | undefined;
+  document: RowDocument | undefined;
+}
+
+export type PendingRowKind = "recovery";
 
 interface PendingRow {
   artifactId: string;
   clientId: number;
   seq: number;
   update: Uint8Array;
-  /** When the edit was recorded, in milliseconds since the epoch. */
   at: number;
+  kind?: PendingRowKind;
+  deletes?: number;
+  login?: string;
+  document?: RowDocument;
+  parked?: true;
 }
 
 export interface RestoredEdit {
-  /** The exact persisted row key to delete only after this update is handled. */
   key: PendingKey;
-  /** The Yjs update this one row holds. */
   update: Uint8Array;
-  /** When this row was recorded, in milliseconds since the epoch. */
   at: number;
+  kind?: PendingRowKind;
+}
+
+interface NewPendingRow {
+  update: Uint8Array;
+  kind?: PendingRowKind;
+}
+
+export interface KeptRow {
+  key: PendingKey;
+  clientId: number;
+  seq: number;
+  update: Uint8Array;
+  at: number;
+  deletes: number | undefined;
+  login: string | undefined;
+  document: RowDocument | undefined;
+  parked: boolean;
+}
+
+export interface PendingTally {
+  count: number;
+  kept: number;
+  oldestAt: number | undefined;
 }
 
 export interface PendingEdits {
-  /** Appends `update` as this client's next row. The sequence number is assigned at once;
-   * `written` settles when the row is stored. */
   record(update: Uint8Array): { seq: number; written: Promise<void> };
-  /** Deletes this client's row at exactly `seq`. */
   clear(seq: number): Promise<void>;
-  /** Deletes this client's rows at `seq` and below. */
   clearThrough(seq: number): Promise<void>;
-  /** Every row this document holds, from any client, in IndexedDB key order. */
   restoreRows(): Promise<readonly RestoredEdit[]>;
-  /** Deletes exactly the rows `keys` names. */
   drop(keys: readonly PendingKey[]): Promise<void>;
-  /** How many rows this document holds, from every client. */
-  count(): Promise<number>;
-  /** When the oldest row this document holds, from any client, was recorded, in milliseconds
-   * since the epoch; `undefined` when it holds none. */
-  oldestAt(): Promise<number | undefined>;
+  replace(change: { park: readonly PendingKey[]; add: readonly NewPendingRow[] }): Promise<void>;
+  park(keys: readonly PendingKey[]): Promise<void>;
+  adopt(keys: readonly PendingKey[]): Promise<(PendingKey | undefined)[]>;
+  tally(): Promise<PendingTally>;
+  refresh(): void;
+  onChangedElsewhere(listener: () => void): () => void;
   close(): void;
 }
 
-function settled<T>(request: IDBRequest<T>): Promise<T> {
-  const { promise, resolve, reject } = Promise.withResolvers<T>();
-  request.onsuccess = () => resolve(request.result);
-  request.onerror = () => reject(request.error);
-  return promise;
+function documentRanges(artifactId: string): IDBKeyRange[] {
+  return [NEW_FORM + artifactId, artifactId].map((storedId) =>
+    IDBKeyRange.bound([storedId], [storedId, []])
+  );
 }
 
-function committed(transaction: IDBTransaction): Promise<void> {
-  const { promise, resolve, reject } = Promise.withResolvers<void>();
-  transaction.oncomplete = () => resolve();
-  transaction.onerror = () => reject(transaction.error);
-  transaction.onabort = () => reject(transaction.error ?? new Error("IndexedDB aborted a write"));
-  return promise;
+function visibleTo(row: PendingRow, login: string | undefined): boolean {
+  return row.login === undefined || row.login === login;
 }
 
-/** Every key of one document: an array key sorts before any longer array that extends it, and
- * an array sorts after every number, so `[artifactId, []]` follows every `[artifactId, n, m]`. */
-function documentRange(artifactId: string): IDBKeyRange {
-  return IDBKeyRange.bound([artifactId], [artifactId, []]);
+export function rowParks(row: { parked?: boolean }): boolean {
+  return row.parked === true;
+}
+
+export function rowBelowDeleteCount(
+  row: { deletes?: number | undefined },
+  deleteCount: number | undefined
+): boolean {
+  return deleteCount !== undefined && (row.deletes ?? 0) < deleteCount;
+}
+
+function keptUnsent(
+  row: { parked?: boolean; deletes?: number | undefined },
+  deleteCount: number | undefined
+): boolean {
+  return rowParks(row) || rowBelowDeleteCount(row, deleteCount);
+}
+
+function keptRow(row: PendingRow): KeptRow {
+  return {
+    at: row.at,
+    clientId: row.clientId,
+    deletes: row.deletes,
+    document: row.document,
+    key: [row.artifactId, row.clientId, row.seq],
+    login: row.login,
+    parked: row.parked === true,
+    seq: row.seq,
+    update: row.update,
+  };
+}
+
+function restored(row: PendingRow): RestoredEdit {
+  const edit: RestoredEdit = {
+    at: row.at,
+    key: [row.artifactId, row.clientId, row.seq],
+    update: row.update,
+  };
+  if (row.kind !== undefined) {
+    edit.kind = row.kind;
+  }
+  return edit;
+}
+
+function newRow(
+  [artifactId, clientId, seq]: PendingKey,
+  update: Uint8Array,
+  kind: PendingRowKind | undefined,
+  deleteCount: number | undefined,
+  writer: RowWriter
+): PendingRow {
+  return {
+    artifactId,
+    at: Date.now(),
+    clientId,
+    seq,
+    update,
+    ...(kind === undefined ? {} : { kind }),
+    ...(deleteCount === undefined ? {} : { deletes: deleteCount }),
+    ...(writer.login === undefined ? {} : { login: writer.login }),
+    ...(writer.document === undefined ? {} : { document: writer.document }),
+  };
+}
+
+function eachStoredRow(
+  store: IDBObjectStore,
+  keys: readonly PendingKey[],
+  each: (row: PendingRow, key: PendingKey, index: number) => void
+): void {
+  keys.forEach((key, index) => {
+    const found = store.get(key);
+    found.onsuccess = () => {
+      const row = found.result as PendingRow | undefined;
+      if (row !== undefined) {
+        each(row, key, index);
+      }
+    };
+  });
+}
+
+function moveToNewForm(store: IDBObjectStore, key: PendingKey, row: PendingRow): PendingKey {
+  store.delete(key);
+  store.add({ ...row, artifactId: NEW_FORM + row.artifactId });
+  return newFormKey(row.artifactId, row.clientId, row.seq);
+}
+
+function parkRows(store: IDBObjectStore, keys: readonly PendingKey[]): void {
+  eachStoredRow(store, keys, (row, key) => {
+    if (row.artifactId.startsWith(NEW_FORM)) {
+      store.put({ ...row, parked: true });
+      return;
+    }
+    moveToNewForm(store, key, { ...row, parked: true });
+  });
+}
+
+async function readDocumentRows(database: IDBDatabase, artifactId: string): Promise<PendingRow[]> {
+  const store = database.transaction(STORE, "readonly").objectStore(STORE);
+  const forms = await Promise.all(
+    documentRanges(artifactId).map((range) => settled(store.getAll(range)))
+  );
+  return forms.flat() as PendingRow[];
 }
 
 const REFUSED = "Edits typed in a document will not survive a reload: IndexedDB refused";
 
-/** The database, or `undefined` when this browser has no IndexedDB or refuses to open it (a
- * private window, a storage policy, a quota error). */
 function openDatabase(): Promise<IDBDatabase | undefined> {
   const factory: IDBFactory | undefined = globalThis.indexedDB;
   if (factory === undefined) {
@@ -98,109 +224,518 @@ function openDatabase(): Promise<IDBDatabase | undefined> {
   return promise;
 }
 
+async function withDatabase<T>(none: T, use: (database: IDBDatabase) => Promise<T>): Promise<T> {
+  const database = await openDatabase();
+  if (database === undefined) {
+    return none;
+  }
+  try {
+    return await use(database);
+  } finally {
+    database.close();
+  }
+}
+
+function keyText([storedId, clientId, seq]: PendingKey): string {
+  return `${storedId}\u0000${clientId}\u0000${seq}`;
+}
+
 export async function openPendingEdits(
   artifactId: string,
-  clientId: number
+  clientId: number,
+  deleteCount?: number,
+  writer: RowWriter = { document: undefined, login: undefined }
 ): Promise<PendingEdits | undefined> {
   const database = await openDatabase();
   if (database === undefined) {
     return undefined;
   }
+  const storedId = NEW_FORM + artifactId;
   const last = await settled(
     database
       .transaction(STORE, "readonly")
       .objectStore(STORE)
       .openKeyCursor(
-        IDBKeyRange.bound([artifactId, clientId, 0], [artifactId, clientId, Number.MAX_VALUE]),
+        IDBKeyRange.bound([storedId, clientId, 0], [storedId, clientId, Number.MAX_VALUE]),
         "prev"
       )
   );
   let seq = last === null ? 0 : (last.primaryKey as PendingKey)[2];
 
-  const write = (change: (store: IDBObjectStore) => void): Promise<void> => {
+  const write = async (change: (store: IDBObjectStore) => void): Promise<void> => {
     const transaction = database.transaction(STORE, "readwrite");
-    change(transaction.objectStore(STORE));
-    return committed(transaction);
+    const done = committed(transaction);
+    try {
+      change(transaction.objectStore(STORE));
+    } catch (error) {
+      done.catch(() => {});
+      transaction.abort();
+      throw error;
+    }
+    return done;
+  };
+  const nextRow = (update: Uint8Array, kind?: PendingRowKind): PendingRow => {
+    seq += 1;
+    return newRow([storedId, clientId, seq], update, kind, deleteCount, writer);
+  };
+  const readable = async (): Promise<PendingRow[]> =>
+    (await readDocumentRows(database, artifactId)).filter((row) => visibleTo(row, writer.login));
+
+  let count: PendingCount | undefined;
+  let reading: Promise<PendingCount> | undefined;
+  let readStale = false;
+  let sinceRead: ((counted: PendingCount) => void)[] | undefined;
+  let lowestOwn = 1;
+  const changedElsewhere = new Set<() => void>();
+  const forget = (): void => {
+    count = undefined;
+    lowestOwn = 1;
+    if (reading !== undefined) readStale = true;
+  };
+  const change = (apply: (counted: PendingCount) => void): void => {
+    if (count !== undefined) apply(count);
+    else sinceRead?.push(apply);
+  };
+  const follower: Follower = {
+    forget,
+    notify: () => {
+      for (const listener of changedElsewhere) listener();
+    },
+  };
+  const stopListening = listen(artifactId, follower);
+  const written = (done: Promise<void>): Promise<void> => {
+    announce(artifactId, follower, done);
+    return done.catch((error: unknown) => {
+      forget();
+      throw error;
+    });
+  };
+  const read = (): Promise<PendingCount> => {
+    reading ??= (async () => {
+      for (;;) {
+        readStale = false;
+        sinceRead = [];
+        const rows = readable();
+        const keptInMemory = memoryDocumentRows(artifactId).filter((row) =>
+          keptUnsent(row, deleteCount)
+        );
+        const stored = await rows;
+        const fresh = new PendingCount();
+        for (const row of withMemoryRows(stored, keptInMemory, writer.login)) {
+          fresh.add(keyText([row.artifactId, row.clientId, row.seq]), {
+            at: row.at,
+            kept: keptUnsent(row, deleteCount),
+          });
+        }
+        const heldOldForm = stored.some((row) => !row.artifactId.startsWith(NEW_FORM));
+        for (const apply of sinceRead) apply(fresh);
+        sinceRead = undefined;
+        if (!readStale) {
+          if (!heldOldForm) count = fresh;
+          return fresh;
+        }
+      }
+    })().finally(() => {
+      reading = undefined;
+    });
+    return reading;
   };
 
   return {
     record(update) {
-      seq += 1;
-      const row: PendingRow = { artifactId, at: Date.now(), clientId, seq, update };
-      return { seq, written: write((store) => store.add(row)) };
+      const row = nextRow(update);
+      const key = keyText([storedId, clientId, row.seq]);
+      change((counted) => counted.add(key, { at: row.at, kept: keptUnsent(row, deleteCount) }));
+      return { seq: row.seq, written: written(write((store) => store.add(row))) };
     },
     clear(at) {
-      return write((store) => store.delete([artifactId, clientId, at]));
+      change((counted) => counted.remove(keyText([storedId, clientId, at])));
+      return written(write((store) => store.delete([storedId, clientId, at])));
     },
     clearThrough(through) {
-      return write((store) =>
-        store.delete(IDBKeyRange.bound([artifactId, clientId, 0], [artifactId, clientId, through]))
+      const from = lowestOwn;
+      lowestOwn = Math.max(lowestOwn, through + 1);
+      change((counted) => {
+        for (let at = from; at <= through; at += 1) {
+          counted.remove(keyText([storedId, clientId, at]));
+        }
+      });
+      return written(
+        write((store) =>
+          store.delete(IDBKeyRange.bound([storedId, clientId, 0], [storedId, clientId, through]))
+        )
       );
     },
     async restoreRows() {
-      const rows = (await settled(
-        database.transaction(STORE, "readonly").objectStore(STORE).getAll(documentRange(artifactId))
-      )) as PendingRow[];
-      return rows.map(
-        (row): RestoredEdit => ({
-          at: row.at,
-          key: [row.artifactId, row.clientId, row.seq],
-          update: row.update,
+      return (await readable())
+        .filter(
+          (row) =>
+            !keptUnsent(row, deleteCount) &&
+            (deleteCount === undefined || (row.deletes ?? 0) === deleteCount)
+        )
+        .map(restored);
+    },
+    drop(keys) {
+      forget();
+      return written(
+        write((store) => {
+          for (const key of keys) {
+            store.delete(key);
+          }
         })
       );
     },
-    drop(keys) {
-      return write((store) => {
-        for (const key of keys) {
-          store.delete(key);
-        }
-      });
-    },
-    count() {
-      return settled(
-        database.transaction(STORE, "readonly").objectStore(STORE).count(documentRange(artifactId))
+    replace({ add, park }) {
+      forget();
+      return written(
+        write((store) => {
+          parkRows(store, park);
+          for (const { kind, update } of add) {
+            store.add(nextRow(update, kind));
+          }
+        })
       );
     },
-    oldestAt() {
-      // A client's rows are recorded in the order of their sequence numbers, so its first row in
-      // key order is its oldest: the cursor reads that one row of each client and skips the rest,
-      // `[artifactId, clientId, []]` following every `[artifactId, clientId, seq]`.
-      const { promise, resolve, reject } = Promise.withResolvers<number | undefined>();
-      const request = database
-        .transaction(STORE, "readonly")
-        .objectStore(STORE)
-        .openCursor(documentRange(artifactId));
-      let oldest: number | undefined;
-      request.onsuccess = () => {
-        const cursor = request.result;
-        if (cursor === null) {
-          resolve(oldest);
-          return;
-        }
-        const row = cursor.value as PendingRow;
-        oldest = oldest === undefined ? row.at : Math.min(oldest, row.at);
-        cursor.continue([artifactId, row.clientId, []]);
+    park(keys) {
+      forget();
+      return written(write((store) => parkRows(store, keys)));
+    },
+    async adopt(keys) {
+      forget();
+      const held: (PendingKey | undefined)[] = keys.map(() => undefined);
+      await written(
+        write((store) =>
+          eachStoredRow(store, keys, (row, key, index) => {
+            if (rowParks(row)) {
+              return;
+            }
+            held[index] = row.artifactId.startsWith(NEW_FORM)
+              ? key
+              : moveToNewForm(store, key, row);
+          })
+        )
+      );
+      return held;
+    },
+    async tally() {
+      const counted = count ?? (await read());
+      return { count: counted.count, kept: counted.kept, oldestAt: counted.oldestAt() };
+    },
+    refresh: forget,
+    onChangedElsewhere(listener) {
+      changedElsewhere.add(listener);
+      return () => {
+        changedElsewhere.delete(listener);
       };
-      request.onerror = () => reject(request.error);
-      return promise;
     },
     close() {
+      stopListening();
       database.close();
     },
   };
 }
 
-/** Deletes every row a document holds, from every client: the server said the document is gone. */
-export async function deletePendingEdits(artifactId: string): Promise<void> {
-  const database = await openDatabase();
-  if (database === undefined) {
-    return;
+const memoryRows = new Map<string, PendingRow[]>();
+
+const copiesOfStored = new Set<string>();
+
+function sameKey(row: PendingRow, [storedId, clientId, seq]: PendingKey): boolean {
+  return row.artifactId === storedId && row.clientId === clientId && row.seq === seq;
+}
+
+function documentOf(storedId: string): string {
+  return storedId.startsWith(NEW_FORM) ? storedId.slice(NEW_FORM.length) : storedId;
+}
+
+function editText([storedId, clientId, seq]: PendingKey): string {
+  return keyText([documentOf(storedId), clientId, seq]);
+}
+
+export function keepInMemory(
+  artifactId: string,
+  rows: readonly { key: PendingKey; update: Uint8Array; kind?: PendingRowKind }[],
+  deleteCount: number | undefined,
+  writer: RowWriter
+): Promise<void> {
+  const kept = memoryRows.get(artifactId) ?? [];
+  const held = new Set(kept.map((row) => editText([row.artifactId, row.clientId, row.seq])));
+  for (const { key, update, kind } of rows) {
+    if (held.has(editText(key))) {
+      continue;
+    }
+    held.add(editText(key));
+    copiesOfStored.add(editText(key));
+    kept.push({ ...newRow(key, update, kind, deleteCount, writer), parked: true });
   }
-  try {
+  memoryRows.set(artifactId, kept);
+  const done = Promise.resolve();
+  announce(artifactId, undefined, done);
+  return done;
+}
+
+export function parkedInMemory(artifactId: string): PendingKey[] {
+  return (memoryRows.get(artifactId) ?? [])
+    .filter(rowParks)
+    .map((row) => [row.artifactId, row.clientId, row.seq]);
+}
+
+interface RecoveryInMemory {
+  update: Uint8Array;
+  deletes: number | undefined;
+  login: string | undefined;
+}
+
+const recoveriesInMemory = new Map<string, RecoveryInMemory[]>();
+
+export function keepRecoveryInMemory(
+  artifactId: string,
+  update: Uint8Array,
+  deleteCount: number | undefined,
+  writer: RowWriter
+): void {
+  const kept = recoveriesInMemory.get(artifactId) ?? [];
+  kept.push({ deletes: deleteCount, login: writer.login, update });
+  recoveriesInMemory.set(artifactId, kept);
+}
+
+export function takeRecoveriesInMemory(
+  artifactId: string,
+  deleteCount: number | undefined,
+  login: string | undefined
+): Uint8Array[] {
+  const kept = recoveriesInMemory.get(artifactId) ?? [];
+  const taken = kept.filter(
+    (recovery) =>
+      recovery.deletes === deleteCount && (recovery.login === undefined || recovery.login === login)
+  );
+  recoveriesInMemory.set(
+    artifactId,
+    kept.filter((recovery) => !taken.includes(recovery))
+  );
+  return taken.map((recovery) => recovery.update);
+}
+
+export function memoryPendingEdits(
+  artifactId: string,
+  clientId: number,
+  deleteCount?: number,
+  writer: RowWriter = { document: undefined, login: undefined }
+): PendingEdits {
+  const rowsOf = (): PendingRow[] => {
+    let rows = memoryRows.get(artifactId);
+    if (rows === undefined) {
+      rows = [];
+      memoryRows.set(artifactId, rows);
+    }
+    return rows;
+  };
+  const keep = (matches: (row: PendingRow) => boolean): void => {
+    memoryRows.set(artifactId, rowsOf().filter(matches));
+  };
+  const parkIn = (keys: readonly PendingKey[]): void => {
+    memoryRows.set(
+      artifactId,
+      rowsOf().map((row) =>
+        keys.some((key) => sameKey(row, key)) ? { ...row, parked: true } : row
+      )
+    );
+  };
+  const readable = (): PendingRow[] =>
+    memoryDocumentRows(artifactId).filter((row) => visibleTo(row, writer.login));
+  let seq = 0;
+  for (const row of rowsOf()) {
+    if (row.clientId === clientId) {
+      seq = Math.max(seq, row.seq);
+    }
+  }
+  const append = (update: Uint8Array, kind?: PendingRowKind): number => {
+    seq += 1;
+    rowsOf().push(newRow(newFormKey(artifactId, clientId, seq), update, kind, deleteCount, writer));
+    return seq;
+  };
+  const own = (row: PendingRow): boolean =>
+    row.artifactId === NEW_FORM + artifactId && row.clientId === clientId;
+  const changedElsewhere = new Set<() => void>();
+  const follower: Follower = {
+    forget: () => {},
+    notify: () => {
+      for (const listener of changedElsewhere) listener();
+    },
+  };
+  const stopListening = listen(artifactId, follower);
+  const changed = (): Promise<void> => {
+    const done = Promise.resolve();
+    announce(artifactId, follower, done);
+    return done;
+  };
+  return {
+    record(update) {
+      const at = append(update);
+      return { seq: at, written: changed() };
+    },
+    clear(at) {
+      keep((row) => !(own(row) && row.seq === at));
+      return changed();
+    },
+    clearThrough(through) {
+      keep((row) => !(own(row) && row.seq <= through));
+      return changed();
+    },
+    async restoreRows() {
+      return readable()
+        .filter(
+          (row) =>
+            !keptUnsent(row, deleteCount) &&
+            (deleteCount === undefined || (row.deletes ?? 0) === deleteCount)
+        )
+        .map(restored);
+    },
+    drop(keys) {
+      keep((row) => !keys.some((key) => sameKey(row, key)));
+      return changed();
+    },
+    replace({ add, park }) {
+      parkIn(park);
+      for (const { kind, update } of add) {
+        append(update, kind);
+      }
+      return changed();
+    },
+    park(keys) {
+      parkIn(keys);
+      return changed();
+    },
+    async adopt(keys) {
+      return keys.map((key) =>
+        rowsOf().some((row) => sameKey(row, key) && !rowParks(row)) ? key : undefined
+      );
+    },
+    async tally() {
+      let count = 0;
+      let kept = 0;
+      let oldestAt: number | undefined;
+      for (const row of readable()) {
+        if (keptUnsent(row, deleteCount)) {
+          kept += 1;
+        } else {
+          count += 1;
+          oldestAt = Math.min(oldestAt ?? row.at, row.at);
+        }
+      }
+      return { count, kept, oldestAt };
+    },
+    refresh() {},
+    onChangedElsewhere(listener) {
+      changedElsewhere.add(listener);
+      return () => {
+        changedElsewhere.delete(listener);
+      };
+    },
+    close() {
+      stopListening();
+    },
+  };
+}
+
+function memoryDocumentRows(artifactId: string): PendingRow[] {
+  return [...(memoryRows.get(artifactId) ?? [])].sort(
+    (left, right) => left.clientId - right.clientId || left.seq - right.seq
+  );
+}
+
+function withMemoryRows(
+  stored: readonly PendingRow[],
+  inMemory: readonly PendingRow[],
+  login: string | undefined
+): PendingRow[] {
+  const editOf = (row: PendingRow): string => editText([row.artifactId, row.clientId, row.seq]);
+  const unmatched = new Map(inMemory.map((row) => [editOf(row), row]));
+  const merged = stored.map((row) => {
+    const edit = editOf(row);
+    const copy = unmatched.get(edit);
+    if (copy === undefined) {
+      return row;
+    }
+    unmatched.delete(edit);
+    return rowParks(copy) && !rowParks(row) ? { ...row, parked: true as const } : row;
+  });
+  return [...merged, ...unmatched.values()].filter((row) => visibleTo(row, login));
+}
+
+export async function listKeptDocuments(
+  login: string | undefined
+): Promise<{ artifactId: string; rows: KeptRow[] }[]> {
+  const stored = await withDatabase<PendingRow[]>(
+    [],
+    async (database) =>
+      (await settled(
+        database.transaction(STORE, "readonly").objectStore(STORE).getAll()
+      )) as PendingRow[]
+  );
+  const inMemory = [...memoryRows.keys()].flatMap(memoryDocumentRows);
+  const byDocument = new Map<string, KeptRow[]>();
+  for (const row of withMemoryRows(stored, inMemory, login)) {
+    const artifactId = documentOf(row.artifactId);
+    const listed = byDocument.get(artifactId);
+    if (listed === undefined) {
+      byDocument.set(artifactId, [keptRow(row)]);
+    } else {
+      listed.push(keptRow(row));
+    }
+  }
+  return [...byDocument].map(([artifactId, kept]) => ({ artifactId, rows: kept }));
+}
+
+export async function readKeptRows(
+  artifactId: string,
+  login: string | undefined
+): Promise<KeptRow[]> {
+  const stored = await withDatabase<PendingRow[]>([], (database) =>
+    readDocumentRows(database, artifactId)
+  );
+  return withMemoryRows(stored, memoryDocumentRows(artifactId), login).map(keptRow);
+}
+
+export function discardPendingEdits(keys: readonly PendingKey[]): Promise<void> {
+  const documents = new Set(keys.map(([storedId]) => documentOf(storedId)));
+  const named = new Set(keys.map(editText));
+  const done = withDatabase(false, async (database) => {
     const transaction = database.transaction(STORE, "readwrite");
-    transaction.objectStore(STORE).delete(documentRange(artifactId));
+    const store = transaction.objectStore(STORE);
+    for (const key of keys) {
+      const [storedId, clientId, seq] = key;
+      if (!storedId.startsWith(NEW_FORM)) {
+        const held = store.getKey(key);
+        held.onsuccess = () => {
+          if (held.result === undefined) {
+            store.delete(newFormKey(storedId, clientId, seq));
+          }
+        };
+      }
+      store.delete(key);
+    }
     await committed(transaction);
-  } finally {
-    database.close();
+    return true;
+  }).then((deleted) => {
+    if (!deleted && [...named].some((edit) => copiesOfStored.has(edit))) {
+      throw new Error("IndexedDB refused to open.");
+    }
+    for (const edit of named) {
+      copiesOfStored.delete(edit);
+    }
+    for (const artifactId of documents) {
+      const rows = memoryRows.get(artifactId) ?? [];
+      const left = rows.filter(
+        (row) => !named.has(editText([row.artifactId, row.clientId, row.seq]))
+      );
+      if (left.length < rows.length) {
+        memoryRows.set(artifactId, left);
+        announce(artifactId, undefined, Promise.resolve());
+      }
+    }
+  });
+  for (const artifactId of documents) {
+    announce(artifactId, undefined, done);
   }
+  return done;
 }

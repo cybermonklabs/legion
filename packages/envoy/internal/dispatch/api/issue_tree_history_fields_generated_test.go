@@ -276,5 +276,7 @@ var historicalTreeShapes = map[string]historicalTreeShape{
 		"token_id":       {class: contracts.HistoricalTreeMemberInapplicable},
 		"token_name":     {class: contracts.HistoricalTreeMemberInapplicable},
 		"scopes":         {class: contracts.HistoricalTreeMemberInapplicable},
+		"agent":          {class: contracts.HistoricalTreeMemberInapplicable},
+		"run":            {class: contracts.HistoricalTreeMemberInapplicable},
 	}},
 }

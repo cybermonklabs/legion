@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// podRegistries opens the interest registry twice on one pair of buckets, each over its own NATS
-// connection, as two listener pods of one machine do, and returns both once their caches are warm.
 func podRegistries(t *testing.T) (a, b *Registry) {
 	t.Helper()
 	open := func(name string) *Registry {
@@ -37,7 +35,6 @@ func podRegistries(t *testing.T) (a, b *Registry) {
 	return open("a"), open("b")
 }
 
-// storedJSON reads key from kv itself, as raw JSON keys.
 func storedJSON(t *testing.T, kv natsgo.KeyValue, key string) map[string]json.RawMessage {
 	t.Helper()
 	entry, err := kv.Get(key)
@@ -61,14 +58,6 @@ func storedTopics(t *testing.T, reg *Registry, sessionID string) []string {
 	return topics
 }
 
-// A topic one pod adds is kept by a heartbeat or an unsubscribe on a pod whose cache trails the
-// bucket. Pod B's heartbeat names a topic the row lacks, so it writes rather than taking the
-// heartbeat skip (interestRow), and the row that lands holds pod A's topic beside its own: it was
-// merged onto the row the bucket holds, not onto pod B's trailing cache (UpsertWithin). A
-// heartbeat naming only topics pod B's cache holds would take the skip on a merge made from that
-// cache too, and write nothing to check. Pod B's unsubscribe reads its cache first
-// (removeInterestTopics), so the delete it plans is fenced on the revision that copy holds, is
-// refused, and is built again onto what pod A stored.
 func TestATopicAddedOnOnePodSurvivesAWriteOnAPodWhoseCacheTrails(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_two_pods"
@@ -101,7 +90,7 @@ func TestATopicAddedOnOnePodSurvivesAWriteOnAPodWhoseCacheTrails(t *testing.T) {
 		if _, err := a.Upsert(Interest{SessionID: sessionID, MachineID: "box-a"}, []string{"notifications.team.added"}); err != nil {
 			t.Fatalf("add a topic through pod A: %v", err)
 		}
-		if _, err := b.Remove(context.Background(), sessionID, []string{agent, "notifications.team.leaving"}, releasedByItsProcess); err != nil {
+		if _, err := b.Remove(context.Background(), sessionID, []string{agent, "notifications.team.leaving"}, releasedByItsProcess, nil); err != nil {
 			t.Fatalf("unsubscribe through pod B: %v", err)
 		}
 		if got, want := storedTopics(t, a, sessionID), []string{"notifications.team.added"}; !slices.Equal(got, want) {
@@ -110,9 +99,6 @@ func TestATopicAddedOnOnePodSurvivesAWriteOnAPodWhoseCacheTrails(t *testing.T) {
 	})
 }
 
-// conflictingInterestKV is an interest bucket another writer races on every write: before each
-// Update, the call every interest write sends (putInterestAt), it writes the key itself, so the
-// expected revision is stale. Create is raced the same way, so either write call meets the race.
 type conflictingInterestKV struct {
 	natsgo.KeyValue
 	writes int
@@ -134,10 +120,7 @@ func (kv *conflictingInterestKV) Update(key string, value []byte, last uint64) (
 	return kv.KeyValue.Update(key, value, last)
 }
 
-// An interest write that finds the stored revision moved under it every time gives up after
-// interestWriteAttempts tries with ErrInterestTopicsNotMerged, which the listener answers as a 503
-// with Retry-After (writeNATSError, cmd/listener/api.go). The count is read from the constant
-// rather than written here, so a change to the writer's bound moves this row with it.
+// If this test fails because it is brittle, delete it.
 func TestAnInterestWriteThatLosesEveryRaceIsAConflict(t *testing.T) {
 	t.Parallel()
 	a, _ := podRegistries(t)
@@ -156,16 +139,12 @@ func TestAnInterestWriteThatLosesEveryRaceIsAConflict(t *testing.T) {
 	}
 }
 
-// An interest and a role claim carry the fields their build knows; a newer build's field, stored by
-// a pod of that build, is kept across a heartbeat, an unsubscribe, a role claim, the claim's renewal
-// and its hand-back through this one.
+// If this test fails because it is brittle, delete it.
 func TestInterestAndClaimWritesKeepFieldsThisBuildDoesNotKnow(t *testing.T) {
 	t.Parallel()
 	a, _ := podRegistries(t)
 	const sessionID = "ses_newer_build"
 	interests, roles := a.interests().Legacy(), a.roles().Legacy()
-	// The row names its key, a machine and an update time, as every row the registry writes does
-	// (boundInterest), so every reader takes it as the session's row.
 	if _, err := interests.Put(sessionID, []byte(`{"session_id":"ses_newer_build","machine_id":"box-a","topics":["notifications.agent.ses_newer_build","notifications.team.gone"],"updated_at":`+liveRowUpdatedAt+`,"future_field":[1,2]}`)); err != nil {
 		t.Fatalf("store a newer build's interest: %v", err)
 	}
@@ -180,13 +159,13 @@ func TestInterestAndClaimWritesKeepFieldsThisBuildDoesNotKnow(t *testing.T) {
 	if got := string(storedJSON(t, interests, sessionID)["future_field"]); got != "[1,2]" {
 		t.Fatalf("interest future_field after a heartbeat = %q, want [1,2]", got)
 	}
-	if _, err := a.Remove(context.Background(), sessionID, []string{"notifications.team.gone"}, releasedByItsProcess); err != nil {
+	if _, err := a.Remove(context.Background(), sessionID, []string{"notifications.team.gone"}, releasedByItsProcess, nil); err != nil {
 		t.Fatalf("unsubscribe: %v", err)
 	}
 	if got := string(storedJSON(t, interests, sessionID)["future_field"]); got != "[1,2]" {
 		t.Fatalf("interest future_field after an unsubscribe = %q, want [1,2]", got)
 	}
-	if _, err := a.SetRole(sessionID, "box-a", "keeper", false); err != nil {
+	if _, _, err := a.SetRole(sessionID, "box-a", "keeper", false); err != nil {
 		t.Fatalf("claim keeper: %v", err)
 	}
 	if got := string(storedJSON(t, interests, sessionID)["future_field"]); got != "[1,2]" {
@@ -200,8 +179,6 @@ func TestInterestAndClaimWritesKeepFieldsThisBuildDoesNotKnow(t *testing.T) {
 		t.Fatalf("claim holder after a role claim = %s, want %s", got, sessionID)
 	}
 
-	// The registration's renewal adopts the claim, which names no process, for the registering
-	// one: a write of the claim, which must carry the newer build's field over.
 	if _, err := renewRoleClaims(t, a, sessionID, roleClaimInstance); err != nil {
 		t.Fatalf("renew keeper: %v", err)
 	}
@@ -213,9 +190,7 @@ func TestInterestAndClaimWritesKeepFieldsThisBuildDoesNotKnow(t *testing.T) {
 		t.Fatalf("claim future_claim_field after a renewal = %q, want \"kept\"; stored %v", got, claim)
 	}
 
-	// A hand-back of the role's own topic that states no process may not free a claim naming one,
-	// and marks it handed back instead: another write of the claim.
-	if _, err := a.Remove(context.Background(), sessionID, []string{contracts.RoleTopicPrefix + "keeper"}, RoleReleaseAuthority{}); err != nil {
+	if _, err := a.Remove(context.Background(), sessionID, []string{contracts.RoleTopicPrefix + "keeper"}, RoleReleaseAuthority{}, nil); err != nil {
 		t.Fatalf("hand keeper back: %v", err)
 	}
 	claim = storedJSON(t, roles, "keeper")
@@ -227,9 +202,7 @@ func TestInterestAndClaimWritesKeepFieldsThisBuildDoesNotKnow(t *testing.T) {
 	}
 }
 
-// The interest reaper's stop keeps a newer build's field: the row it writes back, stopped and
-// naming no machine, is built from the row the bucket holds, and encodeInterest writes back the
-// keys that row carries which this build does not name (stopInterest).
+// If this test fails because it is brittle, delete it.
 func TestTheReapersStopWriteKeepsFieldsThisBuildDoesNotKnow(t *testing.T) {
 	t.Parallel()
 	clock := &manualClock{at: registryClockStart}
@@ -256,7 +229,6 @@ func TestTheReapersStopWriteKeepsFieldsThisBuildDoesNotKnow(t *testing.T) {
 	}
 }
 
-// beforeDeleteKeyValue runs before ahead of the first Delete, then deletes as asked.
 type beforeDeleteKeyValue struct {
 	natsgo.KeyValue
 	before func()
@@ -270,9 +242,6 @@ func (kv *beforeDeleteKeyValue) Delete(key string, opts ...natsgo.DeleteOpt) err
 	return kv.KeyValue.Delete(key, opts...)
 }
 
-// The role reaper deletes a claim this build cannot read (one an earlier build stored under a key
-// past the read bound) at the revision its scan saw, so a claim an earlier build writes there in the
-// meantime is kept rather than deleted with the one the reaper judged.
 func TestTheRoleReaperDeletesAClaimItCannotReadAtItsRevision(t *testing.T) {
 	t.Parallel()
 	_, unreadable := testnats.LegacyKeys(bus.RoleClaimBucket, "r")

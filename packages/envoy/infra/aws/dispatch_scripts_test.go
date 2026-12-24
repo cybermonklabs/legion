@@ -11,20 +11,18 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// renderedDispatch is what the oracle's aws:Dispatch registers, by logical name: every script these
-// tests run is read from it, as the component renders it, never copied.
 func renderedDispatch(t *testing.T) map[string]pulumitest.Registration {
 	t.Helper()
 	m := newDispatchMocks(t, "oracle/dispatch.values.json")
-	c := dispatchArgsFromValues(t, "oracle/dispatch.values.json")
-	require.NoError(t, runDispatch(t, m, c.args, true))
+	args := dispatchArgsFromValues(t, "oracle/dispatch.values.json")
+	require.NoError(t, runDispatch(t, m, args, true))
 	return componentChildren(t, m)
 }
 
-// renderedContainer is one container of a task definition aws:Dispatch registers.
 type renderedContainer struct {
 	Name        string   `json:"name"`
 	Image       string   `json:"image"`
@@ -37,7 +35,6 @@ type renderedContainer struct {
 	} `json:"environment"`
 }
 
-// env is the container's environment as a map.
 func (c renderedContainer) env() map[string]string {
 	out := map[string]string{}
 	for _, e := range c.Environment {
@@ -46,7 +43,6 @@ func (c renderedContainer) env() map[string]string {
 	return out
 }
 
-// renderedContainerOf is the container named name of the task definition task registers.
 func renderedContainerOf(t *testing.T, children map[string]pulumitest.Registration, task, name string) renderedContainer {
 	t.Helper()
 	r, ok := children[task]
@@ -62,12 +58,6 @@ func renderedContainerOf(t *testing.T, children map[string]pulumitest.Registrati
 	return renderedContainer{}
 }
 
-// fakeAWS is a stand-in `aws` on PATH for a script the component runs on the operator's machine
-// under /bin/bash -c: it appends each call's arguments to calls, one line a call, and answers ECS
-// as the files of its directory say. describe-tasks prints exit_code; list-tasks prints
-// running-<family> (0 when absent), or fails as a refused read when list-fails exists;
-// describe-services prints desired, or fails when describe-fails exists; run-task prints a task
-// ARN; update-service prints 1; get-log-events prints the census's report.
 const fakeAWS = `#!/bin/sh
 dir=$(dirname "$0")
 printf '%s\n' "$*" >> "$dir/calls"
@@ -78,12 +68,7 @@ for arg in "$@"; do
   previous=$arg
 done
 case "$1 $2" in
-"ecs run-task") echo arn:aws:ecs:us-west-2:000000000000:task/example/0123456789abcdef ;;
-"ecs wait") ;;
-"logs get-log-events") echo "census: 3 issues need a migration" ;;
-"ecs describe-tasks") cat "$dir/exit_code" ;;
 "ecs list-tasks")
-  if [ -e "$dir/list-fails" ]; then echo "An error occurred (AccessDeniedException) when calling the ListTasks operation" >&2; exit 254; fi
   if [ -e "$dir/running-$family" ]; then cat "$dir/running-$family"; else echo 0; fi ;;
 "ecs describe-services")
   if [ -e "$dir/describe-fails" ]; then echo "An error occurred (ClusterNotFoundException)" >&2; exit 254; fi
@@ -93,9 +78,6 @@ case "$1 $2" in
 esac
 `
 
-// operatorRun runs script under /bin/bash -c, as the component's local.Command runs it, with a
-// fake aws whose answer files files writes, and returns its exit code, its output and the aws
-// calls it made.
 func operatorRun(t *testing.T, script string, files map[string]string) (int, string, []string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -103,7 +85,7 @@ func operatorRun(t *testing.T, script string, files map[string]string) (int, str
 	for name, content := range files {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content+"\n"), 0o600))
 	}
-	cmd := exec.Command("/bin/bash", "-c", script)
+	cmd := exec.CommandContext(testwait.Context(t), "/bin/bash", "-c", script)
 	cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"))
 	out, err := cmd.CombinedOutput()
 	code := 0
@@ -119,7 +101,6 @@ func operatorRun(t *testing.T, script string, files map[string]string) (int, str
 	return code, string(out), strings.Split(strings.TrimRight(string(calls), "\n"), "\n")
 }
 
-// callsTo are the calls whose first two arguments are service and operation.
 func callsTo(calls []string, service, operation string) []string {
 	var out []string
 	for _, call := range calls {
@@ -130,56 +111,11 @@ func callsTo(calls []string, service, operation string) []string {
 	return out
 }
 
-// The census's run (censusReportOnly, as the oracle sets it) passes a refusal, exit 1, only while
-// no task of Dispatch's family runs: a planned stop. A refusal while Dispatch runs, or when the
-// task list cannot be read, still fails the apply, and so does any other non-zero exit. Each run
-// prints the census's report before it decides.
-func TestTheCensusPassesItsRefusalOnlyWhileNoDispatchTaskRuns(t *testing.T) {
-	children := renderedDispatch(t)
-	script := children["dispatch-census"].Inputs["create"].StringValue()
-	const family = "running-example-dispatch"
-	for _, row := range []struct {
-		name  string
-		files map[string]string
-		code  int
-		said  string
-	}{
-		{"a refusal while no Dispatch task runs", map[string]string{"exit_code": "1", family: "0"}, 0,
-			"dispatch-census exited 1 while no Dispatch task runs: this run reports it and passes"},
-		{"a refusal while a Dispatch task runs", map[string]string{"exit_code": "1", family: "1"}, 1,
-			"dispatch-census exited 1, which passes only while no Dispatch task runs"},
-		{"a refusal when the task list cannot be read", map[string]string{"exit_code": "1", "list-fails": ""}, 1,
-			"dispatch-census exited 1, which passes only while no Dispatch task runs"},
-		{"an exit it does not pass", map[string]string{"exit_code": "2", family: "0"}, 1,
-			"dispatch-census exited 2; container output: aws logs tail '/ecs/example-dispatch-census'"},
-		{"a census that passes", map[string]string{"exit_code": "0", family: "1"}, 0, ""},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			code, out, calls := operatorRun(t, script, row.files)
-			require.Equal(t, row.code, code, out)
-			require.Contains(t, out, "census: 3 issues need a migration", "the report is printed before the census decides")
-			if row.said != "" {
-				require.Contains(t, out, row.said)
-			}
-			require.Len(t, callsTo(calls, "ecs", "run-task"), 1)
-			lists := callsTo(calls, "ecs", "list-tasks")
-			if row.files["exit_code"] == "1" {
-				require.Len(t, lists, 1, "a refusal reads whether Dispatch runs")
-				require.Contains(t, lists[0], "--family example-dispatch ")
-			} else {
-				require.Empty(t, lists, "only a refusal reads whether Dispatch runs")
-			}
-		})
-	}
-}
-
-// The start command starts Dispatch with a new deployment only when someone scaled it to zero,
-// and refuses while a restore or a backup task runs; it fails, starting nothing, when it cannot
-// read the count (with aws's own exit code when aws refuses the read, under set -e).
 func TestTheStartCommandStartsOnlyAStoppedDispatchWithNothingHoldingIt(t *testing.T) {
 	children := renderedDispatch(t)
-	script := children["dispatch-start-if-stopped"].Inputs["create"].StringValue()
+	start, ok := children["dispatch-start-if-stopped"]
+	require.True(t, ok, "aws:Dispatch registers its start-if-stopped command")
+	script := start.Inputs["create"].StringValue()
 	for _, row := range []struct {
 		name    string
 		files   map[string]string

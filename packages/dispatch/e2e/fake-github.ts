@@ -1,20 +1,44 @@
+import { createHash } from "node:crypto";
+
+import {
+  accessToken,
+  addHold,
+  authorizeDecision,
+  authorizePage,
+  changeUser,
+  credentialOf,
+  expireAccessTokens,
+  fixtureResponse,
+  installationRateHeaders,
+  listHolds,
+  type OAuthSeed,
+  oauthState,
+  providerFixture,
+  type RepositoryArrival,
+  recordArrival,
+  releaseHold,
+  revoke,
+  seedOAuth,
+  setRate,
+  spendInstallationGraphql,
+  spendUserCore,
+  spendUserGraphql,
+  userAnswer,
+  userMayRead,
+  userOfToken,
+  userRateHeaders,
+  waitForHolds,
+} from "./fake-github-oauth";
 import { harnessPorts } from "./harness-ports";
 
-// Minimal GitHub App API for the architecture-source access check, the
-// architecture importer, the delivery reconcile, the issue header's GitHub link and a
-// reference card: the installation lookup, the installation-token mint, the repository read
-// that proves the minted token works, the exact branch read a source's save makes, the
-// commit/tree/blob reads a sync walks, the commits read whose 422 says a repository
-// holds no such commit, empty delivery listings, and a seeded pull request, read as a pull
-// request and as the issue GitHub also answers it as, with its head's check runs and workflow
-// runs. Tests seed per-repository state through
-// /__fixture/repos and read how many times the server asked for each commit's check runs
-// through /__fixture/requests; the server reaches this via DISPATCH_GITHUB_API_BASE.
-
+const DISPATCH_DIR = ".dispatch";
 const ARCHITECTURE_DIR = ".dispatch/architecture";
 
-/** A pull request the GitHub link reads: its title, state and head commit, and the branch,
- *  base and body Dispatch's pull-request head tracking attributes it by. */
+const GRAPHQL_TEXT_LIMIT = 512_000;
+
+const publicAnswer = providerFixture("graphql/public-text-at-branch.live.json");
+const notVisible = providerFixture("graphql/private-not-visible-to-token.live.json");
+
 interface FakePull {
   readonly head_sha: string;
   readonly merged?: boolean;
@@ -22,24 +46,20 @@ interface FakePull {
   readonly title: string;
   readonly body?: string;
   readonly head_ref?: string;
-  /** The repository the head branch lives in, as GitHub's `head.repo.full_name`; the pull
-   *  request's own repository when unset. Dispatch compares a check's results with a pull
-   *  request's head only when the two are the same, so a fork's name here is how a fixture
-   *  describes a pull request that attributes nobody. */
   readonly head_repo?: string;
+  readonly base_repo?: string;
   readonly base_ref?: string;
   readonly updated_at?: string;
   readonly merge_commit_sha?: string;
   readonly merged_at?: string;
+  readonly author?: string;
+  readonly created_at?: string;
+  readonly labels?: readonly string[];
+  readonly messages?: readonly string[];
 }
 
-/** One check run of a commit, in the check suite `check_suite_id` names. GitHub always answers
- *  `completed_at`, `html_url` and `output`, so the fake does too: a run that leaves
- *  `completed_at` unset answers null, as a run not yet completed does, one that leaves
- *  `html_url` unset answers the run's page on github.com, and one that leaves `output` unset
- *  answers a null title and summary, as a GitHub Actions job does. */
 interface FakeCheckRun {
-  readonly app_id?: number;
+  readonly app_id?: number | null;
   readonly check_suite_id: number;
   readonly completed_at?: string | null;
   readonly conclusion: string | null;
@@ -48,13 +68,48 @@ interface FakeCheckRun {
   readonly name: string;
   readonly output?: { readonly title: string | null; readonly summary: string | null };
   readonly status: string;
+  readonly pull_requests?: readonly number[];
+  readonly pull_requests_base?: string;
 }
 
-/** What the check-runs read of one commit does in place of answering at once: answers `status`
- *  with GitHub's error body, or waits `hold_ms` milliseconds and then answers as it would have. */
+interface FakeCheckSuite {
+  readonly id: number;
+  readonly status: string;
+  readonly conclusion: string | null;
+  readonly app_id?: number;
+  readonly head_branch?: string | null;
+  readonly pull_requests?: readonly number[];
+  readonly pull_requests_base?: string;
+  readonly latest_check_runs_count?: number;
+  readonly updated_at?: string;
+}
+
+function listedPulls(
+  own: string,
+  numbers: readonly number[] | undefined,
+  base: string | undefined
+) {
+  const baseName = base ?? own;
+  return (numbers ?? []).map((number) => ({
+    base: {
+      ref: "main",
+      repo: {
+        name: baseName.split("/")[1] ?? baseName,
+        url: `https://api.github.com/repos/${baseName}`,
+      },
+    },
+    head: {
+      ref: `topic-${number}`,
+      repo: { name: own.split("/")[1] ?? own, url: `https://api.github.com/repos/${own}` },
+    },
+    id: number,
+    number,
+    url: `https://api.github.com/repos/${baseName}/pulls/${number}`,
+  }));
+}
+
 type FakeCheckRunFault = { readonly status: number } | { readonly hold_ms: number };
 
-/** One workflow run of a commit: its workflow's name, its triggering event and its check suite. */
 interface FakeWorkflowRun {
   readonly check_suite_id: number;
   readonly event: string;
@@ -62,90 +117,131 @@ interface FakeWorkflowRun {
   readonly name: string;
 }
 
-/** GitHub's page of a list: `per_page` (default 30, at most 100) items from page `page`. */
 function pageOf<T>(items: readonly T[], url: URL): T[] {
   const perPage = Math.min(Number(url.searchParams.get("per_page") ?? 30), 100);
   const page = Number(url.searchParams.get("page") ?? 1);
   return items.slice((page - 1) * perPage, page * perPage);
 }
 
+function pullResponse(fullName: string, number: number, pull: FakePull) {
+  return {
+    base: {
+      ref: pull.base_ref ?? "main",
+      repo: { archived: false, full_name: pull.base_repo ?? fullName },
+    },
+    body: pull.body ?? "",
+    created_at: pull.created_at ?? "2026-01-01T00:00:00Z",
+    head: {
+      ref: pull.head_ref ?? `branch-${number}`,
+      repo: { full_name: pull.head_repo ?? fullName },
+      sha: pull.head_sha,
+    },
+    html_url: `https://github.com/${fullName}/pull/${number}`,
+    labels: (pull.labels ?? []).map((name) => ({ name })),
+    merged: pull.merged ?? false,
+    merge_commit_sha: pull.merge_commit_sha ?? null,
+    merged_at: pull.merged_at ?? null,
+    number,
+    state: pull.state,
+    title: pull.title,
+    updated_at: pull.updated_at ?? "2026-01-01T00:00:00Z",
+    user: { login: pull.author ?? "octocat" },
+  };
+}
+
+type CommitPull = number | string;
+
+function commitPullOf(
+  fullName: string,
+  entry: CommitPull
+): { readonly repo: string; readonly number: number } | undefined {
+  if (typeof entry === "number") return { number: entry, repo: fullName };
+  const named = /^([^/#]+\/[^/#]+)#(\d+)$/.exec(entry);
+  if (named === null) return undefined;
+  return { number: Number(named[2]), repo: named[1] ?? "" };
+}
+
 interface FakeRepo {
-  /** Contents permission the installation reports: "read", "write", "none". */
   readonly contents: string;
-  /** Actions and Pull-requests permissions a delivery reconcile needs. */
   readonly actions?: string;
   readonly pull_requests?: string;
   readonly installation_id: number;
-  /** Markdown files inside .dispatch/architecture/, keyed by file name. The
-   *  branch commit is derived from their content, so a re-seed with different
-   *  files moves the commit exactly like a push would. */
   readonly files?: Record<string, string>;
-  /** The repository's branches, every one at the commit `files` derives; `["main"]` when
-   *  unset, GitHub's default branch. The exact branch read answers 404 for any other name. */
   readonly branches?: readonly string[];
-  /** Pull requests keyed by number; a number not here answers a server error, as before. */
   readonly pulls?: Record<string, FakePull>;
-  /** Check runs keyed by commit sha, in any order. The read pages them as GitHub does
-   *  (`pageOf`), so a commit of 101 runs answers 100 on page 1 and one on page 2. */
   readonly check_runs?: Record<string, readonly FakeCheckRun[]>;
-  /** What the check-runs read of a commit does instead of answering at once, keyed by commit
-   *  sha; a commit not here answers at once. */
+  readonly check_suites?: Record<string, readonly FakeCheckSuite[]>;
   readonly check_run_faults?: Record<string, FakeCheckRunFault>;
-  /** Workflow runs keyed by head sha. */
   readonly workflow_runs?: Record<string, readonly FakeWorkflowRun[]>;
-  /** The repository's default branch; "main" when unset. */
   readonly default_branch?: string;
-  /** The pull request numbers GitHub names for a commit, keyed by commit sha: what
-   *  `GET /repos/{o}/{r}/commits/{sha}/pulls` answers, read from `pulls`. */
-  readonly commit_pulls?: Record<string, readonly number[]>;
-  /** The commits each branch holds, keyed by branch name: what the compare read answers
-   *  `behind` (or `identical`, for the last of them) about, and `diverged` about any other. */
+  readonly commit_pulls?: Record<string, readonly CommitPull[]>;
   readonly branch_commits?: Record<string, readonly string[]>;
-  /** Commits the repository holds with nothing else attached to them: what the commits read
-   *  answers 200 for beside the commits the fields above imply. A fixture that wants a commit
-   *  refused simply leaves it out of every one of them. */
   readonly commits?: readonly string[];
-  /** A repository Dispatch's App is not installed on: every read of it answers, but the
-   *  installation lookup is GitHub's 404, so the server can reach no token for it. */
+  readonly gone_commits?: readonly string[];
+  readonly fork?: boolean;
   readonly installation_missing?: boolean;
+  readonly installation_events?: readonly string[];
+  readonly source_files?: Record<string, string>;
+  readonly binary_files?: readonly string[];
+  readonly visibility?: "PUBLIC" | "PRIVATE" | "INTERNAL" | "omit" | "null";
+  readonly database_id?: number;
+  readonly node_id?: string;
+  readonly parent?: string;
 }
 
-/** Deterministic commit sha for a repository's current files. */
+function databaseIdOf(fullName: string, repo: FakeRepo): number {
+  if (repo.database_id !== undefined) return repo.database_id;
+  const digest = createHash("sha256").update(fullName).digest();
+  return 100_000_000 + (digest.readUInt32BE(0) % 900_000_000);
+}
+
+function nodeIdOf(fullName: string, repo: FakeRepo): string {
+  return repo.node_id ?? `R_e2e${createHash("sha256").update(fullName).digest("hex").slice(0, 12)}`;
+}
+
 function commitFor(repo: FakeRepo): string {
   const hasher = new Bun.CryptoHasher("sha1");
   hasher.update(JSON.stringify(repo.files ?? {}));
   return hasher.digest("hex");
 }
 
-/** Every commit a repository holds, which the commits read answers 200 for: each commit the
- *  fixture attaches something to — the pull requests GitHub names for a commit, each pull
- *  request's head, the commits a branch holds, and the commits check runs and workflow runs
- *  hang off — the commit `files` derives, and the bare `commits` the fixture names. */
 function heldCommits(repo: FakeRepo): Set<string> {
-  return new Set([
+  const held = new Set([
     commitFor(repo),
-    ...Object.keys(repo.commit_pulls ?? {}),
+    ...Object.entries(repo.commit_pulls ?? {})
+      .filter(([, pulls]) => pulls.length === 0 || pulls.some((pull) => typeof pull === "number"))
+      .map(([sha]) => sha),
     ...Object.values(repo.pulls ?? {}).map((pull) => pull.head_sha),
     ...Object.values(repo.branch_commits ?? {}).flat(),
     ...Object.keys(repo.check_runs ?? {}),
+    ...Object.keys(repo.check_suites ?? {}),
     ...Object.keys(repo.workflow_runs ?? {}),
     ...(repo.commits ?? []),
   ]);
+  for (const gone of repo.gone_commits ?? []) held.delete(gone);
+  return held;
 }
 
-/** The permissions an installation reports for a repository, in both installation answers. */
 function permissionsOf(repo: FakeRepo): Record<string, string | undefined> {
   return { actions: repo.actions, contents: repo.contents, pull_requests: repo.pull_requests };
 }
 
-// "owner/repo" → its installation; a missing repository answers 404 (App not
-// installed).
+function eventsOf(repo: FakeRepo): readonly string[] {
+  return repo.installation_events ?? ["repository"];
+}
+
+function hiddenFromInstallation(repo: FakeRepo | undefined, request: Request): boolean {
+  return (
+    repo?.installation_missing === true &&
+    repo.visibility !== "PUBLIC" &&
+    credentialOf(request.headers.get("Authorization")).token === "installation"
+  );
+}
+
 let repos = new Map<string, FakeRepo>();
 
-// "owner/repo" → commit sha → how many check-runs reads (one a page) the fake has answered for
-// that commit since the last seed, faulted ones included. GET /__fixture/requests answers it as
-// `{check_runs: {"owner/repo": {"<sha>": <count>}}}`, and every PUT /__fixture/repos empties it.
 let checkRunReads = new Map<string, Map<string, number>>();
+let pathReads: Record<string, number> = {};
 
 function countCheckRunRead(repo: string, sha: string): void {
   const commits = checkRunReads.get(repo) ?? new Map<string, number>();
@@ -153,38 +249,697 @@ function countCheckRunRead(repo: string, sha: string): void {
   checkRunReads.set(repo, commits);
 }
 
-// FAKE_GITHUB_PORT, or with it unset port 0, so the OS chooses; the line at the end reports the
-// port bound, which e2e/harness-start.ts reads.
-const server = Bun.serve({
-  hostname: "127.0.0.1",
-  port: harnessPorts().fakeGithub.port,
-  async fetch(request, server) {
+let snippetReads = new Map<string, Map<string, number>>();
+
+function countSnippetRead(variables: Record<string, string>): void {
+  const repo = `${variables.owner}/${variables.name}`;
+  const blob = `${variables.e0}/${variables.p0}`;
+  const blobs = snippetReads.get(repo) ?? new Map<string, number>();
+  blobs.set(blob, (blobs.get(blob) ?? 0) + 1);
+  snippetReads.set(repo, blobs);
+}
+
+function readsOf(reads: Map<string, Map<string, number>>): Record<string, Record<string, number>> {
+  return Object.fromEntries([...reads].map(([repo, counts]) => [repo, Object.fromEntries(counts)]));
+}
+
+let previewReads: RepositoryArrival[] = [];
+
+let bootstrap = { installation_lookup: 0, installations_list: 0, token_mint: 0 };
+
+const readThroughURL = readThroughEndpoint(process.env.DISPATCH_E2E_GITHUB_READ_THROUGH_URL);
+
+function readThroughEndpoint(value: string | undefined): string | null {
+  if (value === undefined || value === "") return null;
+  const port = /^http:\/\/127\.0\.0\.1:(\d{1,5})\/graphql$/.exec(value)?.[1];
+  if (port === undefined || Number(port) < 1 || Number(port) > 65_535) {
+    const wanted = "http://127.0.0.1:<port>/graphql";
+    throw new Error(
+      `DISPATCH_E2E_GITHUB_READ_THROUGH_URL must be ${wanted}, got ${JSON.stringify(value)}`
+    );
+  }
+  return value;
+}
+
+async function readThrough(endpoint: string, body: string, signal: AbortSignal): Promise<Response> {
+  const answer = await fetch(endpoint, {
+    body,
+    headers: { "Content-Type": "application/json" },
+    method: "POST",
+    signal,
+  });
+  return new Response(await answer.arrayBuffer(), {
+    headers: { "Content-Type": answer.headers.get("Content-Type") ?? "application/json" },
+    status: answer.status,
+  });
+}
+
+function snippetCommit(repo: FakeRepo, ref: string): string | null {
+  if (/^[0-9a-f]{40}$/.test(ref)) return heldCommits(repo).has(ref) ? ref : null;
+  return (repo.branches ?? ["main"]).includes(ref) ? commitFor(repo) : null;
+}
+
+function selectedFields(query: string): { id: boolean; databaseId: boolean; visibility: boolean } {
+  const selection = query.slice(query.indexOf("repository("));
+  return {
+    databaseId: /\bdatabaseId\b/.test(selection),
+    id: /[{\s]id[\s}]/.test(selection),
+    visibility: /\bvisibility\b/.test(selection),
+  };
+}
+
+function notVisibleAnswer(fullName: string, rate: Readonly<Record<string, string>>): Response {
+  const body = notVisible.body as { errors: { message: string }[] };
+  return fixtureResponse(
+    notVisible,
+    {
+      ...body,
+      errors: body.errors.map((error) => ({
+        ...error,
+        message: `Could not resolve to a Repository with the name '${fullName}'.`,
+      })),
+    },
+    rate
+  );
+}
+
+function repositoryAnswer(
+  fullName: string,
+  repo: FakeRepo,
+  query: string,
+  variables: Record<string, string>,
+  rate: Readonly<Record<string, string>>
+): Response {
+  const fields = selectedFields(query);
+  const found: Record<string, unknown> = {};
+  if (fields.id) found.id = nodeIdOf(fullName, repo);
+  if (fields.databaseId) found.databaseId = databaseIdOf(fullName, repo);
+  if (fields.visibility && repo.visibility !== undefined && repo.visibility !== "omit") {
+    found.visibility = repo.visibility === "null" ? null : repo.visibility;
+  }
+  const errors: unknown[] = [];
+  for (let index = 0; `e${index}` in variables; index++) {
+    const alias = `c${index}`;
+    const commit = snippetCommit(repo, variables[`e${index}`] ?? "");
+    if (commit === null) {
+      found[alias] = null;
+      continue;
+    }
+    const path = variables[`p${index}`] ?? "";
+    const text = repo.source_files?.[path];
+    if (text === undefined) {
+      errors.push({
+        message: `Could not resolve file for path '${path}'.`,
+        path: ["repository", alias, "file"],
+        type: "NOT_FOUND",
+      });
+    }
+    const byteSize = text === undefined ? 0 : Buffer.byteLength(text);
+    const binary = repo.binary_files?.includes(path) ?? false;
+    found[alias] = {
+      file:
+        text === undefined
+          ? null
+          : {
+              object: {
+                byteSize,
+                isBinary: binary,
+                isTruncated: !binary && byteSize > GRAPHQL_TEXT_LIMIT,
+                text: binary
+                  ? null
+                  : Buffer.from(text).subarray(0, GRAPHQL_TEXT_LIMIT).toString("utf8"),
+              },
+            },
+      oid: commit,
+    };
+  }
+  const body =
+    errors.length === 0 ? { data: { repository: found } } : { data: { repository: found }, errors };
+  return fixtureResponse(publicAnswer, body, rate);
+}
+
+async function repositoryRead(
+  request: Request,
+  query: string,
+  variables: Record<string, string>,
+  body: string
+): Promise<Response> {
+  const fullName = `${variables.owner}/${variables.name}`;
+  const fileRead = query.includes("object(expression:");
+  const authorization = request.headers.get("Authorization");
+  const credential = credentialOf(authorization);
+  const arrival = recordArrival({
+    ...credential,
+    blob: fileRead ? `${variables.e0}/${variables.p0}` : undefined,
+    kind: fileRead ? "file" : credential.user_id === undefined ? "visibility" : "proof",
+    outcome: "answered",
+    repo: fullName,
+    transport: "graphql",
+  });
+  previewReads.push(arrival);
+  const snippetQuery = query.startsWith("query GitHubSnippet(");
+  if (snippetQuery) countSnippetRead(variables);
+  if (snippetQuery && readThroughURL !== null)
+    return readThrough(readThroughURL, body, request.signal);
+  const answer = repositoryAnswerFor(fullName, query, variables, authorization, arrival);
+  server.timeout(request, 0);
+  await waitForHolds("repository", { login: credential.login, repo: fullName });
+  return answer;
+}
+
+function repositoryAnswerFor(
+  fullName: string,
+  query: string,
+  variables: Record<string, string>,
+  authorization: string | null,
+  arrival: RepositoryArrival
+): Response {
+  const user = arrival.token === "installation" ? undefined : userOfToken(authorization);
+  if (arrival.token !== "installation" && user === undefined) {
+    arrival.outcome = "bad_credentials";
+    return Response.json(
+      { documentation_url: "https://docs.github.com/graphql", message: "Bad credentials" },
+      { status: 401 }
+    );
+  }
+  const repo = repos.get(fullName);
+  const limited =
+    user !== undefined
+      ? spendUserGraphql(user.state)
+      : repo === undefined
+        ? undefined
+        : spendInstallationGraphql(repo.installation_id);
+  if (limited !== undefined) {
+    arrival.outcome = "rate_limited";
+    return limited;
+  }
+  const rate =
+    user !== undefined
+      ? userRateHeaders(user.state, "graphql")
+      : repo === undefined
+        ? {}
+        : installationRateHeaders(repo.installation_id);
+  const readable =
+    repo !== undefined &&
+    (user === undefined
+      ? repo.installation_missing !== true
+      : repo.visibility === "PUBLIC" ||
+        (repo.installation_missing !== true && userMayRead(user.state, fullName)));
+  if (!readable) {
+    arrival.outcome = "not_visible";
+    return notVisibleAnswer(fullName, rate);
+  }
+  return repositoryAnswer(fullName, repo, query, variables, rate);
+}
+
+function restRepositoryAnswer(
+  fullName: string,
+  authorization: string | null,
+  arrival: RepositoryArrival
+): Response {
+  if (arrival.token === "unknown" || arrival.token === "none") {
+    arrival.outcome = "requires_authentication";
+    return Response.json({ message: "Requires authentication" }, { status: 401 });
+  }
+  const reader = arrival.token === "installation" ? undefined : userOfToken(authorization);
+  if (arrival.token !== "installation" && reader === undefined) {
+    arrival.outcome = "bad_credentials";
+    return Response.json(
+      { documentation_url: "https://docs.github.com/rest", message: "Bad credentials" },
+      { status: 401 }
+    );
+  }
+  if (reader !== undefined) {
+    const limited = spendUserCore(reader.state);
+    if (limited !== undefined) {
+      arrival.outcome = "rate_limited";
+      return limited;
+    }
+  }
+  const repo = repos.get(fullName);
+  const rate = reader === undefined ? {} : userRateHeaders(reader.state, "core");
+  const readable =
+    repo !== undefined &&
+    (repo.visibility === "PUBLIC" ||
+      (repo.installation_missing !== true &&
+        (reader === undefined || userMayRead(reader.state, fullName))));
+  if (!readable) {
+    arrival.outcome = "not_visible";
+    return Response.json({ message: "Not Found" }, { headers: rate, status: 404 });
+  }
+  const visible =
+    repo.visibility !== undefined && repo.visibility !== "omit" && repo.visibility !== "null";
+  return Response.json(
+    {
+      default_branch: repo.default_branch ?? "main",
+      fork: repo.parent !== undefined || repo.fork === true,
+      full_name: fullName,
+      id: databaseIdOf(fullName, repo),
+      node_id: nodeIdOf(fullName, repo),
+      ...(reader === undefined ? {} : { permissions: { pull: true } }),
+      ...(repo.parent === undefined ? {} : { parent: { full_name: repo.parent } }),
+      ...(visible
+        ? { private: repo.visibility !== "PUBLIC", visibility: repo.visibility?.toLowerCase() }
+        : {}),
+    },
+    { headers: rate }
+  );
+}
+
+interface RequestKey {
+  readonly route: string;
+  readonly key: string;
+  readonly page: number;
+}
+
+function requestKeyOf(method: string, url: URL): RequestKey {
+  const path = url.pathname;
+  const page = Math.max(1, Number(url.searchParams.get("page") ?? 1) || 1);
+  const app = path.match(/^\/app\/installations\/(\d+)(\/access_tokens)?$/);
+  if (app !== null) {
+    const route = app[2] === undefined ? "installation_grant" : "access_token";
+    return { key: app[1] ?? "", page: 1, route };
+  }
+  if (path === "/app/installations") return { key: "app", page: 1, route: "installations" };
+  if (path === "/installation/repositories") {
+    return { key: "token", page, route: "installation_repositories" };
+  }
+  if (method === "POST" && path === "/graphql")
+    return { key: "graphql", page: 1, route: "graphql" };
+  const repository = path.match(/^\/repos\/([^/]+)\/([^/]+)(\/.*)?$/);
+  if (repository === null) return { key: path, page: 1, route: "other" };
+  const repo = `${repository[1]}/${repository[2]}`;
+  const rest = repository[3] ?? "";
+  const rules: readonly [RegExp, string, (match: RegExpMatchArray) => string, boolean][] = [
+    [/^\/installation$/, "installation", () => repo, false],
+    [/^\/actions\/workflows\/([^/]+)\/runs$/, "workflow_runs", (m) => `${repo}:${m[1]}`, true],
+    [
+      /^\/actions\/runs$/,
+      "commit_workflow_runs",
+      () => `${repo}@${url.searchParams.get("head_sha") ?? ""}`,
+      true,
+    ],
+    [/^\/pulls\/(\d+)\/commits$/, "pull_commits", (m) => `${repo}#${m[1]}`, true],
+    [/^\/pulls\/(\d+)$/, "pull", (m) => `${repo}#${m[1]}`, false],
+    [/^\/issues\/(\d+)$/, "issue", (m) => `${repo}#${m[1]}`, false],
+    [/^\/commits\/([^/]+)\/check-runs$/, "check_runs", (m) => `${repo}@${m[1]}`, true],
+    [/^\/commits\/([^/]+)\/check-suites$/, "check_suites", (m) => `${repo}@${m[1]}`, true],
+    [/^\/commits\/([^/]+)\/pulls$/, "commit_pulls", (m) => `${repo}@${m[1]}`, false],
+    [/^\/compare\/(.+)$/, "compare", (m) => `${repo}:${decodeURIComponent(m[1] ?? "")}`, false],
+    [
+      /^\/git\/ref\/heads\/([^/]+)$/,
+      "branch_ref",
+      (m) => `${repo}:${decodeURIComponent(m[1] ?? "")}`,
+      false,
+    ],
+    [/^\/commits\/([^/]+)$/, "commit", (m) => `${repo}@${decodeURIComponent(m[1] ?? "")}`, false],
+    [/^\/git\/trees\/([^/]+)$/, "tree", (m) => `${repo}:${decodeURIComponent(m[1] ?? "")}`, false],
+    [/^\/git\/blobs\/([^/]+)$/, "blob", (m) => `${repo}:${m[1]}`, false],
+    [/^$/, "repository", () => repo, false],
+  ];
+  for (const [pattern, route, keyOf, paged] of rules) {
+    const match = rest.match(pattern);
+    if (match !== null) return { key: keyOf(match), page: paged ? page : 1, route };
+  }
+  return { key: `${repo}${rest}`, page: 1, route: "other" };
+}
+
+type GatePhase = "before" | "fired" | "held" | "after_release";
+
+interface AnsweredRequest {
+  readonly seq: number;
+  readonly method: string;
+  readonly route: string;
+  readonly key: string;
+  readonly page: number;
+  readonly attempt: number;
+  readonly installation: number | null;
+  readonly t0: number;
+  readonly delay_ms: number;
+  readonly gate: GatePhase | null;
+  status: number;
+  t1: number;
+  fault: boolean;
+  aborted: boolean;
+}
+
+interface KeyCounts {
+  requests: number;
+  fetches: number;
+  statuses: Record<string, number>;
+  pages: Record<string, number>;
+  most_attempts: number;
+}
+
+interface FakeFault {
+  readonly route: string;
+  readonly key?: string;
+  readonly repo?: string;
+  readonly status: number;
+  readonly count: number;
+  readonly body?: unknown;
+  readonly headers?: Record<string, string>;
+}
+
+interface FakeGate {
+  readonly installation: number;
+  readonly route: string;
+  readonly status: number;
+  readonly body?: unknown;
+  readonly headers?: Record<string, string>;
+}
+
+const answeredLogLimit = 50_000;
+let answeredLog: AnsweredRequest[] = [];
+let answeredDropped = 0;
+let answeredSeq = 0;
+let keyCounts = new Map<string, Map<string, KeyCounts>>();
+let lastAnswers = new Map<string, AnsweredRequest>();
+const inFlight = new Map<string, number>();
+let peakInFlight = new Map<string, number>();
+
+let delays = new Map<string, number>();
+let faults: readonly FakeFault[] = [];
+let faultsSpent = new Map<string, number>();
+let gate:
+  | {
+      readonly spec: FakeGate;
+      fired: { readonly key: string; readonly at: number } | null;
+      released: boolean;
+      readonly release: () => void;
+      readonly opened: Promise<void>;
+    }
+  | undefined;
+
+function forgetRequests(): void {
+  checkRunReads = new Map();
+  snippetReads = new Map();
+  previewReads = [];
+  bootstrap = { installation_lookup: 0, installations_list: 0, token_mint: 0 };
+  pathReads = {};
+  answeredLog = [];
+  answeredDropped = 0;
+  keyCounts = new Map();
+  lastAnswers = new Map();
+  peakInFlight = new Map(inFlight);
+}
+
+function now(): number {
+  return performance.timeOrigin + performance.now();
+}
+
+function spendFault(at: RequestKey): FakeFault | undefined {
+  for (const [index, fault] of faults.entries()) {
+    if (fault.route !== at.route) continue;
+    if (fault.key !== undefined && fault.key !== at.key) continue;
+    if (
+      fault.repo !== undefined &&
+      at.key !== fault.repo &&
+      !["@", "#", ":"].some((mark) => at.key.startsWith(`${fault.repo}${mark}`))
+    ) {
+      continue;
+    }
+    const spent = faultsSpent.get(`${index} ${at.key}`) ?? 0;
+    if (spent >= fault.count) continue;
+    faultsSpent.set(`${index} ${at.key}`, spent + 1);
+    return fault;
+  }
+  return undefined;
+}
+
+function bump(counts: Map<string, number>, name: string, by: number): number {
+  const next = (counts.get(name) ?? 0) + by;
+  counts.set(name, next);
+  return next;
+}
+
+async function answerCounted(
+  request: Request,
+  server: { timeout(request: Request, seconds: number): void },
+  answer: () => Promise<Response>
+): Promise<Response> {
+  const url = new URL(request.url);
+  const at = requestKeyOf(request.method, url);
+  const token = request.headers.get("Authorization")?.match(/^Bearer ghs_fake_(\d+)$/)?.[1];
+  const installation = token === undefined ? null : Number(token);
+  const last = lastAnswers.get(`${at.route} ${at.key} ${at.page}`);
+  const retried =
+    last !== undefined &&
+    last.t1 > 0 &&
+    (last.status === 502 || last.status === 504 || last.aborted);
+  const delay = delays.get(at.route) ?? 0;
+  let phase: GatePhase | null = null;
+  if (gate !== undefined && installation === gate.spec.installation) {
+    if (gate.released) phase = "after_release";
+    else if (gate.fired !== null) phase = "held";
+    else if (at.route === gate.spec.route) phase = "fired";
+    else phase = "before";
+    if (phase === "fired") gate.fired = { at: now(), key: at.key };
+  }
+  const record: AnsweredRequest = {
+    aborted: false,
+    attempt: retried && last !== undefined ? last.attempt + 1 : 1,
+    delay_ms: delay,
+    fault: false,
+    gate: phase,
+    installation,
+    key: at.key,
+    method: request.method,
+    page: at.page,
+    route: at.route,
+    seq: ++answeredSeq,
+    status: 0,
+    t0: now(),
+    t1: 0,
+  };
+  lastAnswers.set(`${at.route} ${at.key} ${at.page}`, record);
+  if (answeredLog.length < answeredLogLimit) answeredLog.push(record);
+  else answeredDropped++;
+  const routes = keyCounts.get(at.route) ?? new Map<string, KeyCounts>();
+  keyCounts.set(at.route, routes);
+  const counts = routes.get(at.key) ?? {
+    fetches: 0,
+    most_attempts: 0,
+    pages: {},
+    requests: 0,
+    statuses: {},
+  };
+  routes.set(at.key, counts);
+  counts.requests++;
+  if (at.page === 1 && record.attempt === 1) counts.fetches++;
+  counts.pages[String(at.page)] = (counts.pages[String(at.page)] ?? 0) + 1;
+  counts.most_attempts = Math.max(counts.most_attempts, record.attempt);
+  for (const name of ["*", at.route]) {
+    const open = bump(inFlight, name, 1);
+    peakInFlight.set(name, Math.max(peakInFlight.get(name) ?? 0, open));
+  }
+  let response: Response;
+  try {
+    if (delay > 0 || phase === "held") server.timeout(request, 0);
+    if (delay > 0) await Bun.sleep(delay);
+    const faulted = phase === "fired" ? gate?.spec : spendFault(at);
+    if (faulted !== undefined) {
+      record.fault = true;
+      response = Response.json(faulted.body ?? { message: "Server Error" }, {
+        headers: faulted.headers,
+        status: faulted.status,
+      });
+    } else {
+      if (phase === "held" && gate !== undefined) await gate.opened;
+      response = await answer();
+    }
+  } finally {
+    for (const name of ["*", at.route]) bump(inFlight, name, -1);
+  }
+  record.status = response.status;
+  record.aborted = request.signal.aborted;
+  record.t1 = now();
+  counts.statuses[String(response.status)] = (counts.statuses[String(response.status)] ?? 0) + 1;
+  return response;
+}
+
+function answeredRequests(): Record<string, unknown> {
+  const routes: Record<string, Record<string, KeyCounts>> = {};
+  const totals: Record<string, { requests: number; fetches: number; keys: number }> = {};
+  let requests = 0;
+  let fetches = 0;
+  for (const [route, keys] of keyCounts) {
+    routes[route] = Object.fromEntries(keys);
+    const total = { fetches: 0, keys: keys.size, requests: 0 };
+    for (const counts of keys.values()) {
+      total.requests += counts.requests;
+      total.fetches += counts.fetches;
+    }
+    totals[route] = total;
+    requests += total.requests;
+    fetches += total.fetches;
+  }
+  return {
+    delays_ms: Object.fromEntries(delays),
+    faults,
+    gate: gate === undefined ? null : { ...gate.spec, fired: gate.fired, released: gate.released },
+    log: answeredLog,
+    log_dropped: answeredDropped,
+    peak_in_flight: Object.fromEntries(peakInFlight),
+    routes,
+    totals: { fetches, requests, routes: totals },
+  };
+}
+
+const fake = {
+  async answer(
+    request: Request,
+    server: { timeout(request: Request, seconds: number): void }
+  ): Promise<Response> {
     const url = new URL(request.url);
     if (request.method === "PUT" && url.pathname === "/__fixture/repos") {
       const seeded = (await request.json()) as Record<string, FakeRepo>;
       repos = new Map(Object.entries(seeded));
-      checkRunReads = new Map();
+      forgetRequests();
+      return Response.json({ ok: true });
+    }
+
+    const changed = url.pathname.match(/^\/__fixture\/repos\/([^/]+)\/([^/]+)$/);
+    if ((request.method === "PATCH" || request.method === "DELETE") && changed !== null) {
+      const fullName = `${changed[1]}/${changed[2]}`;
+      const repo = repos.get(fullName);
+      if (repo === undefined) {
+        return Response.json({ error: `no seeded repository ${fullName}` }, { status: 404 });
+      }
+      if (request.method === "DELETE") repos.delete(fullName);
+      else repos.set(fullName, { ...repo, ...((await request.json()) as Partial<FakeRepo>) });
+      return Response.json({ ok: true });
+    }
+
+    if (request.method === "POST" && url.pathname === "/__fixture/repos/rename") {
+      const { from, to } = (await request.json()) as { from: string; to: string };
+      const repo = repos.get(from);
+      if (repo === undefined)
+        return Response.json({ error: `no seeded repository ${from}` }, { status: 404 });
+      repos.delete(from);
+      repos.set(to, {
+        ...repo,
+        database_id: databaseIdOf(from, repo),
+        node_id: nodeIdOf(from, repo),
+      });
       return Response.json({ ok: true });
     }
 
     if (request.method === "GET" && url.pathname === "/__fixture/requests") {
       return Response.json({
-        check_runs: Object.fromEntries(
-          [...checkRunReads].map(([repo, commits]) => [repo, Object.fromEntries(commits)])
+        bootstrap,
+        check_runs: readsOf(checkRunReads),
+        previews: previewReads,
+        repositories: Object.fromEntries(
+          [...repos].map(([fullName, repo]) => [
+            fullName,
+            { database_id: databaseIdOf(fullName, repo), node_id: nodeIdOf(fullName, repo) },
+          ])
         ),
+        snippets: readsOf(snippetReads),
+        ...answeredRequests(),
+        paths: pathReads,
       });
+    }
+
+    if (request.method === "PUT" && url.pathname === "/__fixture/requests") {
+      forgetRequests();
+      return Response.json({ ok: true });
+    }
+
+    if (request.method === "PUT" && url.pathname === "/__fixture/delays") {
+      delays = new Map(Object.entries((await request.json()) as Record<string, number>));
+      return Response.json({ ok: true });
+    }
+
+    if (request.method === "PUT" && url.pathname === "/__fixture/faults") {
+      faults = (await request.json()) as FakeFault[];
+      faultsSpent = new Map();
+      return Response.json({ ok: true });
+    }
+
+    if (request.method === "PUT" && url.pathname === "/__fixture/gate") {
+      gate?.release();
+      const spec = (await request.json()) as FakeGate | null;
+      const { promise: opened, resolve: release } = Promise.withResolvers<void>();
+      gate = spec === null ? undefined : { fired: null, opened, release, released: false, spec };
+      return Response.json({ ok: true });
+    }
+
+    if (request.method === "POST" && url.pathname === "/__fixture/gate/release") {
+      if (gate === undefined) return Response.json({ message: "no gate is set" }, { status: 409 });
+      gate.released = true;
+      gate.release();
+      return Response.json({ fired: gate.fired, ok: true });
+    }
+
+    if (request.method === "POST" && url.pathname === "/__fixture/oauth/expire") {
+      const { login } = (await request.json()) as { login: string };
+      return Response.json({ expired: expireAccessTokens(login) });
+    }
+
+    if (url.pathname === "/__fixture/oauth") {
+      if (request.method === "PUT") {
+        seedOAuth((await request.json()) as OAuthSeed | undefined);
+        return Response.json({ ok: true });
+      }
+      if (request.method === "GET") return Response.json(oauthState());
+    }
+
+    const user = url.pathname.match(/^\/__fixture\/github\/users\/([^/]+)$/);
+    if (request.method === "PATCH" && user !== null) {
+      const refused = changeUser(decodeURIComponent(user[1] ?? ""), await request.json());
+      return refused === undefined
+        ? Response.json({ ok: true })
+        : Response.json({ error: refused }, { status: 404 });
+    }
+
+    if (request.method === "PATCH" && url.pathname === "/__fixture/rate") {
+      const refused = setRate(await request.json());
+      return refused === undefined
+        ? Response.json({ ok: true })
+        : Response.json({ error: refused }, { status: 400 });
+    }
+
+    if (url.pathname === "/__fixture/holds") {
+      if (request.method === "POST") return Response.json({ id: addHold(await request.json()).id });
+      if (request.method === "GET") return Response.json(listHolds());
+    }
+    const released = url.pathname.match(/^\/__fixture\/holds\/([^/]+)\/release$/);
+    if (request.method === "POST" && released !== null) {
+      return releaseHold(released[1] ?? "")
+        ? new Response(null, { status: 204 })
+        : Response.json({ error: "no such hold" }, { status: 404 });
+    }
+
+    if (url.pathname === "/login/oauth/authorize") {
+      if (request.method === "GET") return authorizePage(url, request);
+      if (request.method === "POST") return authorizeDecision(request);
+    }
+    if (request.method === "POST" && url.pathname === "/login/oauth/access_token") {
+      server.timeout(request, 0);
+      return accessToken(request);
+    }
+    if (request.method === "GET" && url.pathname === "/user") return userAnswer(request);
+    const revocation = url.pathname.match(/^\/applications\/([^/]+)\/(token|grant)$/);
+    if (request.method === "DELETE" && revocation !== null) {
+      return revoke(
+        request,
+        decodeURIComponent(revocation[1] ?? ""),
+        revocation[2] as "token" | "grant"
+      );
     }
 
     const installation = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/installation$/);
     if (request.method === "GET" && installation !== null) {
+      bootstrap.installation_lookup++;
       const repo = repos.get(`${installation[1]}/${installation[2]}`);
-      // A repository nobody seeded, and one seeded as not installed on: both are GitHub's 404,
-      // the answer the Go client reads as ErrNoInstallation.
       if (repo === undefined || repo.installation_missing === true) {
         return Response.json({ message: "Not Found" }, { status: 404 });
       }
       return Response.json({
         app_slug: "dispatch-e2e",
+        events: eventsOf(repo),
         id: repo.installation_id,
         permissions: permissionsOf(repo),
       });
@@ -194,6 +949,7 @@ const server = Bun.serve({
       request.method === "POST" &&
       /^\/app\/installations\/\d+\/access_tokens$/.test(url.pathname)
     ) {
+      bootstrap.token_mint++;
       return Response.json(
         {
           expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
@@ -204,12 +960,14 @@ const server = Bun.serve({
     }
 
     if (request.method === "GET" && url.pathname === "/app/installations") {
+      bootstrap.installations_list++;
       const installations = new Map<number, FakeRepo>();
       for (const repo of repos.values()) installations.set(repo.installation_id, repo);
       return Response.json(
         [...installations.values()].map((repo) => ({
           account: { login: "acme" },
           app_slug: "dispatch-e2e",
+          events: eventsOf(repo),
           id: repo.installation_id,
           permissions: permissionsOf(repo),
         }))
@@ -228,6 +986,11 @@ const server = Bun.serve({
     }
 
     if (request.method === "POST" && url.pathname === "/graphql") {
+      const body = await request.text();
+      const read = JSON.parse(body) as { query?: string; variables?: Record<string, string> };
+      if (read.query?.includes("repository(") === true) {
+        return repositoryRead(request, read.query, read.variables ?? {}, body);
+      }
       return Response.json({
         data: {
           search: { issueCount: 0, nodes: [], pageInfo: { endCursor: "", hasNextPage: false } },
@@ -245,8 +1008,6 @@ const server = Bun.serve({
       return Response.json({ total_count: 0, workflow_runs: [] });
     }
 
-    // A commit's workflow runs (`actions/runs?head_sha=`), which the GitHub link joins to the
-    // check runs by check suite for each run's workflow name and event.
     const commitWorkflowRuns = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/actions\/runs$/);
     if (request.method === "GET" && commitWorkflowRuns !== null) {
       const repo = repos.get(`${commitWorkflowRuns[1]}/${commitWorkflowRuns[2]}`);
@@ -261,37 +1022,42 @@ const server = Bun.serve({
       });
     }
 
-    // A seeded pull request answers as GitHub does. A stored pull request's attribution read is
-    // skipped on a server error, leaving the row as seeded, so an unseeded one answers 500: a 404
-    // would mark it unfetchable and change the delivery data under the test.
     const pull = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)$/);
     if (request.method === "GET" && pull !== null) {
-      const seeded = repos.get(`${pull[1]}/${pull[2]}`)?.pulls?.[pull[3] ?? ""];
+      const pullRepo = repos.get(`${pull[1]}/${pull[2]}`);
+      if (hiddenFromInstallation(pullRepo, request)) {
+        return Response.json({ message: "Not Found" }, { status: 404 });
+      }
+      const seeded = pullRepo?.pulls?.[pull[3] ?? ""];
       if (seeded === undefined) {
         return Response.json({ message: "fixture has no pull request" }, { status: 500 });
       }
-      return Response.json({
-        base: { ref: seeded.base_ref ?? "main" },
-        body: seeded.body ?? "",
-        head: {
-          ref: seeded.head_ref ?? `branch-${pull[3]}`,
-          repo: { full_name: seeded.head_repo ?? `${pull[1]}/${pull[2]}` },
-          sha: seeded.head_sha,
-        },
-        merged: seeded.merged ?? false,
-        merge_commit_sha: seeded.merge_commit_sha ?? null,
-        merged_at: seeded.merged_at ?? null,
-        number: Number(pull[3]),
-        state: seeded.state,
-        title: seeded.title,
-        updated_at: seeded.updated_at ?? "2026-01-01T00:00:00Z",
-      });
+      return Response.json(pullResponse(`${pull[1]}/${pull[2]}`, Number(pull[3]), seeded));
     }
 
-    // GitHub's issues read answers for a pull request too, as the issue every pull request is,
-    // with a `pull_request` member that says so: a reference card asks it for a pull request's
-    // address (`web/src/features/refs/Unfurl.tsx`) and reads its title and body. A seeded pull
-    // request answers here; any other number falls through to the 404 at the end.
+    const pullCommits = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)\/commits$/);
+    if (request.method === "GET" && pullCommits !== null) {
+      const pullRepo = repos.get(`${pullCommits[1]}/${pullCommits[2]}`);
+      const seeded = hiddenFromInstallation(pullRepo, request)
+        ? undefined
+        : pullRepo?.pulls?.[pullCommits[3] ?? ""];
+      if (seeded === undefined) {
+        return Response.json({ message: "Not Found" }, { status: 404 });
+      }
+      return Response.json(
+        pageOf(
+          (seeded.messages ?? []).map((message, index) => ({
+            commit: {
+              author: { date: seeded.created_at ?? "2026-01-01T00:00:00Z" },
+              message,
+            },
+            sha: `${Number(pullCommits[3]).toString(16).padStart(32, "0")}${(index + 1).toString(16).padStart(8, "0")}`,
+          })),
+          url
+        )
+      );
+    }
+
     const issue = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)$/);
     if (request.method === "GET" && issue !== null) {
       const fullName = `${issue[1]}/${issue[2]}`;
@@ -330,67 +1096,98 @@ const server = Bun.serve({
         return Response.json({ message: "Server Error" }, { status: fault.status });
       }
       if (fault !== undefined) {
-        // Bun.serve closes a connection idle for 10 s, as long as Dispatch's own read deadline:
-        // a held request lifts that bound, so Dispatch's deadline is what ends the wait.
         server.timeout(request, 0);
         await Bun.sleep(fault.hold_ms);
       }
       const runs = repo.check_runs?.[sha] ?? [];
       return Response.json({
         check_runs: pageOf(runs, url).map(
-          ({ app_id, check_suite_id, completed_at, html_url, output, ...run }) => ({
+          ({
+            app_id,
+            check_suite_id,
+            completed_at,
+            html_url,
+            output,
+            pull_requests,
+            pull_requests_base,
+            ...run
+          }) => ({
             ...run,
-            app: { id: app_id ?? 15368, slug: "github-actions" },
+            app: app_id === null ? null : { id: app_id ?? 15368, slug: "github-actions" },
             check_suite: { id: check_suite_id },
             completed_at: completed_at ?? null,
+            head_sha: sha,
             html_url: html_url ?? `https://github.com/${fullName}/runs/${run.id}`,
             output: output ?? { summary: null, title: null },
+            pull_requests: listedPulls(fullName, pull_requests, pull_requests_base),
           })
         ),
         total_count: runs.length,
       });
     }
 
-    // The pull requests GitHub names for a commit, which Dispatch reads through when a result
-    // names a commit that is the head of no pull request it has an event for. It must match
-    // before the bare `commits/{ref}` route below.
-    const commitPulls = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/commits\/([^/]+)\/pulls$/);
-    if (request.method === "GET" && commitPulls !== null) {
-      const repo = repos.get(`${commitPulls[1]}/${commitPulls[2]}`);
+    const checkSuites = url.pathname.match(
+      /^\/repos\/([^/]+)\/([^/]+)\/commits\/([^/]+)\/check-suites$/
+    );
+    if (request.method === "GET" && checkSuites !== null) {
+      const fullName = `${checkSuites[1]}/${checkSuites[2]}`;
+      const sha = checkSuites[3] ?? "";
+      const repo = repos.get(fullName);
       if (repo === undefined) {
         return Response.json({ message: "Not Found" }, { status: 404 });
       }
-      const numbers = repo.commit_pulls?.[commitPulls[3] ?? ""] ?? [];
-      return Response.json(
-        numbers.flatMap((number) => {
-          const seeded = repo.pulls?.[String(number)];
-          if (seeded === undefined) return [];
-          return [
-            {
-              base: { ref: seeded.base_ref ?? "main" },
-              body: seeded.body ?? "",
-              head: {
-                ref: seeded.head_ref ?? `branch-${number}`,
-                repo: { full_name: seeded.head_repo ?? `${commitPulls[1]}/${commitPulls[2]}` },
-                sha: seeded.head_sha,
-              },
-              html_url: `https://github.com/${commitPulls[1]}/${commitPulls[2]}/pull/${number}`,
-              merged: seeded.merged ?? false,
-              merge_commit_sha: seeded.merge_commit_sha ?? null,
-              merged_at: seeded.merged_at ?? null,
-              number,
-              state: seeded.state,
-              title: seeded.title,
-              updated_at: seeded.updated_at ?? "2026-01-01T00:00:00Z",
+      const suites = repo.check_suites?.[sha] ?? [];
+      return Response.json({
+        check_suites: pageOf(suites, url).map(
+          ({
+            app_id,
+            head_branch,
+            latest_check_runs_count,
+            pull_requests,
+            pull_requests_base,
+            updated_at,
+            ...suite
+          }) => ({
+            ...suite,
+            app: {
+              id: app_id ?? 15368,
+              slug: app_id === undefined || app_id === 15368 ? "github-actions" : `app-${app_id}`,
             },
-          ];
+            head_branch: head_branch ?? null,
+            head_sha: sha,
+            latest_check_runs_count: latest_check_runs_count ?? 0,
+            pull_requests: listedPulls(fullName, pull_requests, pull_requests_base),
+            repository: { full_name: fullName },
+            updated_at: updated_at ?? "2026-01-01T00:00:00Z",
+          })
+        ),
+        total_count: suites.length,
+      });
+    }
+
+    const commitPulls = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/commits\/([^/]+)\/pulls$/);
+    if (request.method === "GET" && commitPulls !== null) {
+      const fullName = `${commitPulls[1]}/${commitPulls[2]}`;
+      const repo = repos.get(fullName);
+      if (repo === undefined) {
+        return Response.json({ message: "Not Found" }, { status: 404 });
+      }
+      const sha = commitPulls[3] ?? "";
+      if (repo.gone_commits?.includes(sha)) {
+        return Response.json({ message: `No commit found for SHA: ${sha}` }, { status: 422 });
+      }
+      const entries = repo.commit_pulls?.[sha] ?? [];
+      return Response.json(
+        entries.flatMap((entry) => {
+          const named = commitPullOf(fullName, entry);
+          const seeded =
+            named === undefined ? undefined : repos.get(named.repo)?.pulls?.[String(named.number)];
+          if (named === undefined || seeded === undefined) return [];
+          return [pullResponse(named.repo, named.number, seeded)];
         })
       );
     }
 
-    // `compare/{base}...{head}`, of which Dispatch decodes only `status`: a branch that holds
-    // the commit is `behind` it (`identical` when it is the branch's last commit), and one that
-    // does not is `diverged`.
     const compare = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/compare\/(.+)$/);
     if (request.method === "GET" && compare !== null) {
       const repo = repos.get(`${compare[1]}/${compare[2]}`);
@@ -405,9 +1202,6 @@ const server = Bun.serve({
       });
     }
 
-    // The exact branch read a source's save makes (`git/ref/heads/{branch}`, a `/` in the name
-    // percent-encoded by the Go client): a branch the repository was seeded with answers its ref
-    // at the commit the commits read answers, and any other name 404, as GitHub does.
     const branchRef = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/git\/ref\/heads\/([^/]+)$/);
     if (request.method === "GET" && branchRef !== null) {
       const repo = repos.get(`${branchRef[1]}/${branchRef[2]}`);
@@ -421,11 +1215,6 @@ const server = Bun.serve({
       });
     }
 
-    // As GitHub does: the bare sha for `Accept: application/vnd.github.sha` (what the Go
-    // client's Ref asks for), the commit's JSON otherwise, and `422 No commit found for SHA`
-    // for a commit the repository does not hold — the one answer HasCommit reads as absence.
-    // Only a 40-hex ref can be refused: any other ref is a commit-ish, which a branch read asks
-    // this route for, and answers the repository's head as it always has.
     const commit = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/commits\/([^/]+)$/);
     if (request.method === "GET" && commit !== null) {
       const repo = repos.get(`${commit[1]}/${commit[2]}`);
@@ -444,19 +1233,24 @@ const server = Bun.serve({
       return Response.json({ sha });
     }
 
-    // The architecture directory's subtree at a commit
-    // (`git/trees/{sha}:.dispatch/architecture`, the ":" and "/" percent-encoded
-    // by the Go client); a repository without the directory is GitHub's 404.
     const tree = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/git\/trees\/([^/]+)$/);
     if (request.method === "GET" && tree !== null) {
       const repo = repos.get(`${tree[1]}/${tree[2]}`);
       const dir = decodeURIComponent(tree[3] ?? "").split(":", 2)[1];
-      if (repo === undefined || dir !== ARCHITECTURE_DIR) {
+      if (repo === undefined || (dir !== DISPATCH_DIR && dir !== ARCHITECTURE_DIR)) {
         return Response.json({ message: "Not Found" }, { status: 404 });
+      }
+      const archTreeSha = `tree-${commitFor(repo)}`;
+      if (dir === DISPATCH_DIR) {
+        return Response.json({
+          sha: `dispatch-${commitFor(repo)}`,
+          truncated: false,
+          tree: [{ path: "architecture", mode: "040000", type: "tree", sha: archTreeSha }],
+        });
       }
       const files = repo.files ?? {};
       return Response.json({
-        sha: `tree-${commitFor(repo)}`,
+        sha: archTreeSha,
         truncated: false,
         tree: Object.keys(files).map((name) => ({
           path: name,
@@ -482,20 +1276,38 @@ const server = Bun.serve({
 
     const repository = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)$/);
     if (request.method === "GET" && repository !== null) {
-      if (!request.headers.get("Authorization")?.startsWith("Bearer ghs_fake_")) {
-        return Response.json({ message: "Requires authentication" }, { status: 401 });
-      }
-      if (!repos.has(`${repository[1]}/${repository[2]}`)) {
-        return Response.json({ message: "Not Found" }, { status: 404 });
-      }
-      return Response.json({
-        default_branch: repos.get(`${repository[1]}/${repository[2]}`)?.default_branch ?? "main",
-        full_name: `${repository[1]}/${repository[2]}`,
+      const fullName = `${repository[1]}/${repository[2]}`;
+      const authorization = request.headers.get("Authorization");
+      const credential = credentialOf(authorization);
+      const arrival = recordArrival({
+        ...credential,
+        kind: credential.user_id === undefined ? "visibility" : "proof",
+        outcome: "answered",
+        repo: fullName,
+        transport: "rest",
       });
+      previewReads.push(arrival);
+      const answer = restRepositoryAnswer(fullName, authorization, arrival);
+      server.timeout(request, 0);
+      await waitForHolds("repository", { login: credential.login, repo: fullName });
+      return answer;
     }
 
     if (url.pathname === "/healthz") return Response.json({ ok: true });
     return new Response("not found", { status: 404 });
+  },
+};
+
+const server = Bun.serve({
+  hostname: "127.0.0.1",
+  port: harnessPorts().fakeGithub.port,
+  fetch(request, server) {
+    const path = new URL(request.url).pathname;
+    if (request.method === "GET" && !path.startsWith("/__fixture/")) {
+      pathReads[path] = (pathReads[path] ?? 0) + 1;
+    }
+    if (path.startsWith("/__fixture/") || path === "/healthz") return fake.answer(request, server);
+    return answerCounted(request, server, () => fake.answer(request, server));
   },
 });
 

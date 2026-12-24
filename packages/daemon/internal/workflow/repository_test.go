@@ -16,12 +16,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// fixedRepositories is a project's repositories as the daemon would hold them: each repository an
-// issue is recorded on by its default branch, and every repository GitHub leaves out with its
-// reason. A repository neither names is one no preparation has read GitHub for, which the daemon
-// answers as unread (its lookup).
 type fixedRepositories struct {
 	served  map[string]string
 	leftOut map[string]string
@@ -37,17 +34,14 @@ func (r fixedRepositories) ResolveRepository(resolved string) (Resolution, error
 	return Resolution{Refusal: "GitHub has not been read for " + resolved + " yet", Unread: true}, nil
 }
 
-// testRepositories serves every repository the workflow tests record issues on, and leaves out
-// acme/gadgets, whose review App is not installed.
 var testRepositories = fixedRepositories{
 	served:  map[string]string{"sjawhar/legion": "main", "acme/widgets": "main", "acme/tools": "release/v7.1"},
 	leftOut: map[string]string{"acme/gadgets": "the review App is not installed on acme/gadgets"},
 }
 
-// openTree seeds a running root with an open gate, under which a todo child is recorded.
 func openTree(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Planning)
 	seedGate(t, pool, record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 1, ApprovedVersion: new(1)})
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
 }
@@ -56,17 +50,11 @@ func childTodo(seq int64, resolved string) intake.DispatchIssue {
 	return intake.DispatchIssue{Key: "LEGION-209", Seq: seq, Type: "issue.updated", Status: "todo", Title: "child", Parent: "LEGION-208", Rank: "V", ResolvedRepo: resolved}
 }
 
-// readAt is fact carrying the read the daemon's preparation made of GitHub for the repository a
-// recorded issue's resolution moves it onto (intake.DispatchIssue.RepositoryRead): GitHub's own
-// name for it and its default branch, both role Apps answered installed. A correction writes
-// that read and nothing the daemon keeps (correctionResolution).
 func readAt(fact intake.DispatchIssue, name, branch string) intake.DispatchIssue {
 	fact.RepositoryRead = &ghbranch.Repository{Name: ghrepo.MustParse(name), DefaultBranch: branch}
 	return fact
 }
 
-// A child is recorded on the repository its event resolves to, at that repository's default
-// branch, whatever the branch is named.
 func TestAChildIsRecordedOnItsResolvedRepositoryAndItsDefaultBranch(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -74,7 +62,6 @@ func TestAChildIsRecordedOnItsResolvedRepositoryAndItsDefaultBranch(t *testing.T
 	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 
 	apply("child-todo", childTodo(1, "acme/tools"))
-	// The release records the child; the waiting line is what starts its first phase.
 	startUnblockedChildren(t, pool, testEngine(config.DesignGateRootIssues, nil))
 	child := issueRecord(t, pool, "LEGION-209")
 	if child == nil || child.Repo != "acme/tools" || child.DefaultBranch != "release/v7.1" || child.Phase != phase.Planning {
@@ -82,9 +69,6 @@ func TestAChildIsRecordedOnItsResolvedRepositoryAndItsDefaultBranch(t *testing.T
 	}
 }
 
-// A child whose repository resolves to none, or to one GitHub does not answer for as a repository
-// a role App reaches, is not recorded: the daemon says why on the child and tells the architect that
-// owns its parent, once for one resolution, so a repeated event says nothing again.
 func TestAChildOnARepositoryLegionDoesNotServeIsNotRecordedAndSaysWhy(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -120,21 +104,13 @@ func TestAChildOnARepositoryLegionDoesNotServeIsNotRecordedAndSaysWhy(t *testing
 	}
 }
 
-// A recorded issue's repository follows the one Dispatch resolves it to: an event naming another
-// repository, which the daemon's preparation read both Apps installed on and GitHub's name and
-// default branch of, corrects the record onto that read, keeps the repository the issue left with
-// the moment of the correction, and says nothing on the issue, since there is nothing for anyone
-// to do. A child set back to todo re-enters its tree on the corrected repository: its re-entry
-// writes the record from a copy read before the correction and moves no repository back
-// (record.Store.PutIssue). The read the daemon keeps for admissions (fixedRepositories, at main)
-// is not what the correction writes: the preparation's read, at trunk, is.
 func TestARecordedIssuesRepositoryFollowsDispatchToARepositoryLegionServes(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	openTree(t, pool)
 	parent := "LEGION-208"
-	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/tools", DefaultBranch: "release/v7.1", GitHubRepo: "acme/tools", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
-		Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "V", LastDispatchSeq: 2})
+	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/tools", DefaultBranch: "release/v7.1", GitHubRepo: "acme/tools", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
+		Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "V", LastDispatchSeq: 2}, phase.Done)
 	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 	apply("child-back-to-todo-elsewhere", readAt(childTodo(3, "acme/widgets"), "acme/widgets", "trunk"))
 	edited := childTodo(4, "acme/widgets")
@@ -152,15 +128,6 @@ func TestARecordedIssuesRepositoryFollowsDispatchToARepositoryLegionServes(t *te
 	}
 }
 
-// A recorded issue whose Dispatch resolution is now its repository's rename partner is told
-// nothing and corrected in nothing: the record keeps sjawhar/legion, Dispatch resolves the issue
-// to cybermonklabs/legion, and a configured rename makes the two one repository, so re-pointing
-// every open issue at the repository a transfer moved to — the step the transfer takes in
-// Dispatch — writes nothing on any of them. With no pair configured the same resolution is a
-// repository change like any other, onto a repository no mapping of this project names, which the
-// daemon's preparation reads from GitHub and refuses here for a role App not installed on it
-// (intake.DispatchIssue.RepositoryRefusal): the record keeps sjawhar/legion, the issue is told
-// once, and the change waits on the record with that refusal.
 func TestARecordedIssueSaysNothingWhenItsResolutionIsItsRenamePartner(t *testing.T) {
 	t.Parallel()
 	const refusal = "the review App is not installed on cybermonklabs/legion"
@@ -178,8 +145,8 @@ func TestARecordedIssueSaysNothingWhenItsResolutionIsItsRenamePartner(t *testing
 			pool := migratedPool(t)
 			openTree(t, pool)
 			parent := "LEGION-208"
-			seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
-				Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 2})
+			seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
+				Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 2}, phase.Implementing)
 			apply := applyFacts(t, pool, renamedEngine(tc.renames))
 			repointed := childTodo(3, "cybermonklabs/legion")
 			repointed.Status, repointed.Title, repointed.RepositoryRefusal = "in_progress", "child", tc.refusal
@@ -216,17 +183,13 @@ func TestARecordedIssueSaysNothingWhenItsResolutionIsItsRenamePartner(t *testing
 	}
 }
 
-// A recorded issue Dispatch resolves to no repository at all is told so, and leaves no change
-// waiting on the record: there is no repository to change to, so the change a refused resolution
-// wrote is cleared rather than written again with an empty repository beside a reason
-// (record.Issue.RepoChange). The record keeps the repository it has.
 func TestARecordedIssueResolvedToNoRepositoryIsToldAndLeavesNoChangeWaiting(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	openTree(t, pool)
 	parent := "LEGION-208"
-	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
-		Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 2})
+	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
+		Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 2}, phase.Implementing)
 	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 	leftOut := childTodo(3, "acme/gadgets")
 	leftOut.Status, leftOut.RepositoryRefusal, leftOut.RepositoryRefusalKind = "in_progress", "the review App is not installed on acme/gadgets", intake.RefusedByGitHub
@@ -251,23 +214,13 @@ func TestARecordedIssueResolvedToNoRepositoryIsToldAndLeavesNoChangeWaiting(t *t
 	}
 }
 
-// A record written before records carried their repository holds none (record.Issue.Unfilled),
-// and the backfill fills it (the daemon's fillRepositories), with checks a correction makes none
-// of. A correction is no fill: an event resolving such a record to a repository writes nothing on
-// the record — no repository, no repository it left, no moment of a correction, no change
-// waiting — and says nothing on the issue, whether its preparation carries GitHub's read of the
-// repository or GitHub's refusal of it. The backfill's own write still fills the record. Control:
-// with ApplyRepositoryChange correcting such a record, the first event fills it onto acme/widgets
-// through the correction.
 func TestACorrectionLeavesARecordWithNoRepositoryToTheBackfill(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	openTree(t, pool)
 	parent := "LEGION-208"
-	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/tools", DefaultBranch: "release/v7.1", GitHubRepo: "acme/tools", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
-		Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 2})
-	// The record store refuses to write a record with no repository, so the row is made the way
-	// the migration that added the columns left every earlier row: empty.
+	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/tools", DefaultBranch: "release/v7.1", GitHubRepo: "acme/tools", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
+		Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 2}, phase.Implementing)
 	if _, err := pool.Exec(t.Context(), "update issues set repo = '', default_branch = '', github_repo = '' where key = 'LEGION-209'"); err != nil {
 		t.Fatalf("empty the repository of LEGION-209: %v", err)
 	}
@@ -302,13 +255,6 @@ func TestACorrectionLeavesARecordWithNoRepositoryToTheBackfill(t *testing.T) {
 	}
 }
 
-// A recorded issue whose change waits on a repository Legion cannot work is told what a person
-// can do and when Legion moves it, which differ with what Dispatch named. An App can be installed
-// on a repository, so the note asks for that or another repository. A name that is no
-// <owner>/<name> (the preparation's parse refusal, which it carries as intake.RefusedName beside
-// its reason) is no repository any App can be installed on, so the note asks only for a
-// repository. Either ends with the passes that apply the change, the issue's next event or the
-// next boot: since dispatch://INFRA-4401 nothing else reads the repository again.
 func TestARecordedIssueWhoseChangeWaitsIsToldWhatAPersonCanDo(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -327,8 +273,8 @@ func TestARecordedIssueWhoseChangeWaitsIsToldWhatAPersonCanDo(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			openTree(t, pool)
-			seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: new("LEGION-208"),
-				Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 2})
+			seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: new("LEGION-208"),
+				Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 2}, phase.Implementing)
 			changed := childTodo(3, tc.resolved)
 			changed.Status, changed.RepositoryRefusal, changed.RepositoryRefusalKind = "in_progress", tc.refusal, tc.kind
 			applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))("changed", changed)
@@ -344,18 +290,13 @@ func TestARecordedIssueWhoseChangeWaitsIsToldWhatAPersonCanDo(t *testing.T) {
 	}
 }
 
-// A note stored under a configured pair's `to` is the note said for its `from`: the daemon's
-// one-time rename pass writes the `to` over the `from` a note was stored under
-// (record.RenameIssueRepository), while Dispatch still resolves the issue to the `from`, so the
-// next event resolving it there says nothing again on the issue. Control: with noteOnce comparing
-// the stored resolution exactly, the second event posts the note again.
 func TestARepositoryNoteTheRenamePassRewroteIsNotSaidAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	openTree(t, pool)
 	parent := "LEGION-208"
-	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/tools", DefaultBranch: "release/v7.1", GitHubRepo: "acme/tools", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
-		Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 2})
+	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/tools", DefaultBranch: "release/v7.1", GitHubRepo: "acme/tools", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
+		Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 2}, phase.Implementing)
 	apply := applyFacts(t, pool, renamedEngine(renamedLegion))
 	moved := func(seq int64) intake.DispatchIssue {
 		event := childTodo(seq, "sjawhar/legion")
@@ -380,15 +321,6 @@ func TestARepositoryNoteTheRenamePassRewroteIsNotSaidAgain(t *testing.T) {
 	}
 }
 
-// The rename pass and the correction are two writers of a record's repository, and they cannot
-// undo each other. Once the pass has written a configured pair's `to` over the `from` a record
-// held (record.RenameIssueRepository), Dispatch can still resolve the issue to the `from`, which
-// it does until its own repository moves (dispatch://INFRA-4412): the issue's next event, even one
-// whose preparation read GitHub for the `from`, reads the pair as one repository
-// (sameRepository) and writes nothing. The record stays on the `to`, no correction is recorded,
-// so no task names a repository the issue left and no pod is replaced for it, nothing waits, and
-// nothing is said. Control: with no pair configured, the same event moves the record back onto
-// the `from`.
 func TestAnEventNamingTheOldNameAfterTheRenamePassCorrectsNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -403,8 +335,8 @@ func TestAnEventNamingTheOldNameAfterTheRenamePassCorrectsNothing(t *testing.T) 
 			pool := migratedPool(t)
 			openTree(t, pool)
 			parent := "LEGION-208"
-			seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
-				Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 2})
+			seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
+				Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 2}, phase.Implementing)
 			seedRecord(t, pool, func(tx pgx.Tx) error {
 				_, err := record.RenameIssueRepository(context.Background(), tx, "LEGION-209", "sjawhar/legion", "cybermonklabs/legion")
 				return err
@@ -435,17 +367,13 @@ func TestAnEventNamingTheOldNameAfterTheRenamePassCorrectsNothing(t *testing.T) 
 	}
 }
 
-// A retained event names no repository (ResolvedRepoMissing). A recorded issue's is applied with
-// its record's repository, so it says nothing of a repository change; an unrecorded issue's is
-// refused, so the event is retried until its repository is read, and nothing is recorded on a
-// repository nobody read.
 func TestARetainedEventIsAppliedWithTheRecordsRepositoryAndNeverRecordsAnUnreadOne(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	openTree(t, pool)
 	parent := "LEGION-208"
-	seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/tools", DefaultBranch: "release/v7.1", GitHubRepo: "acme/tools", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
-		Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "V", LastDispatchSeq: 2})
+	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/tools", DefaultBranch: "release/v7.1", GitHubRepo: "acme/tools", Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
+		Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "V", LastDispatchSeq: 2}, phase.Done)
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	retained := childTodo(3, "")
 	retained.ResolvedRepoMissing = true
@@ -458,7 +386,7 @@ func TestARetainedEventIsAppliedWithTheRecordsRepositoryAndNeverRecordsAnUnreadO
 	}
 
 	unrecorded := intake.DispatchIssue{Key: "LEGION-210", Seq: 1, Type: "issue.updated", Status: "todo", Title: "new child", Parent: "LEGION-208", Rank: "W", ResolvedRepoMissing: true}
-	if _, err := intake.ApplyFact(context.Background(), pool, "api", "retained-new-child", unrecorded, engine, admissionStub{}); err == nil ||
+	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "retained-new-child", unrecorded, engine, admissionStub{}); err == nil ||
 		!strings.Contains(err.Error(), "predates Dispatch's resolved_repo") {
 		t.Fatalf("applying a retained event of an unrecorded child = %v, want it refused for retry", err)
 	}

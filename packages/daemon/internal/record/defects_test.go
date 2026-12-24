@@ -1,4 +1,4 @@
-package record
+package record_test
 
 import (
 	"context"
@@ -11,14 +11,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A defect of the change is recorded, read back while it is open, withdrawn by the owner with a
-// reason, and carried by the change of a generation: the carry keeps it open until that change
-// merges, and the merge ends it. A withdrawal needs a reason, ends only a reported defect, and ends
-// it once. A check's reason cannot be withdrawn: only a new approved version of the Verification
-// document changes a check. Another issue's defects are never read.
 func TestADefectRoundTrips(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -32,8 +29,8 @@ func TestADefectRoundTrips(t *testing.T) {
 		Result: "result-7", ReportedAt: at.Add(time.Minute)}
 	var reportedID, failedID int64
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
-		must(t, records.PutIssue(ctx, tx, other))
+		seedAt(t, tx, issue, issue.Phase)
+		seedAt(t, tx, other, other.Phase)
 		var err error
 		reportedID, err = records.PutDefect(ctx, tx, reported)
 		must(t, err)
@@ -93,10 +90,8 @@ func TestADefectRoundTrips(t *testing.T) {
 		t.Fatalf("the withdrawn defect holds %v and %q, want the withdrawal's time and reason", row.at, row.reason)
 	}
 
-	// The change of generation 4 carries the check's reason: it stays open until that change
-	// merges, and an end of another generation's change ends nothing of it.
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.CarryDefects(ctx, tx, issue.Key, 4, []int64{failedID}))
+		must(t, records.CarryDefects(ctx, tx, issue.Key, 4, "", []int64{failedID}))
 		must(t, records.MergeDefects(ctx, tx, issue.Key, 5, at.Add(2*time.Hour)))
 	})
 	failed.CarriedBy = 4
@@ -111,11 +106,8 @@ func TestADefectRoundTrips(t *testing.T) {
 	}
 }
 
-// ClearWaitWithdrawals takes out of the stored wait only the withdrawals a stored version already
-// said, matched by id and time, and leaves the rest of the wait whole. A wait holds three
-// withdrawals: one shown by its id and its time goes, one shown by its id at another time stays,
-// and one named in no shown withdrawal stays; the wait's entry and its checks are untouched.
-func TestClearWaitWithdrawalsRemovesOnlyTheShownWithdrawals(t *testing.T) {
+func TestClearWaitShownRemovesOnlyTheShownWithdrawals(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -132,14 +124,14 @@ func TestClearWaitWithdrawalsRemovesOnlyTheShownWithdrawals(t *testing.T) {
 		},
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		seedAt(t, tx, issue, issue.Phase)
 		encoded, err := json.Marshal(stored)
 		must(t, err)
 		_, err = tx.Exec(ctx, "update issues set close_wait = $2 where key = $1", issue.Key, encoded)
 		must(t, err)
 	})
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.ClearWaitWithdrawals(ctx, tx, issue.Key, []WaitWithdrawal{{ID: 1, At: first}, {ID: 2, At: third}}))
+		must(t, records.ClearWaitShown(ctx, tx, issue.Key, StoredWait{Withdrawn: []WaitWithdrawal{{ID: 1, At: first}, {ID: 2, At: third}}}))
 	})
 	var got StoredWait
 	inTx(t, st, func(tx pgx.Tx) {
@@ -162,12 +154,8 @@ func TestClearWaitWithdrawalsRemovesOnlyTheShownWithdrawals(t *testing.T) {
 	}
 }
 
-// A person's done closes the issue whatever holds it (D16, door 6), and each defect still open
-// then is ended as closed by that person, with the moment of the done: a reported defect and a
-// check's reason alike. A defect a withdrawal already ended keeps its own reason and time, one a
-// merged change carried stays merged and not withdrawn, and another issue's defects stay open.
-// The answer counts the defects the done ended, so a second done ends none.
 func TestAPersonsDoneEndsEachOpenDefectAsClosedByThatPerson(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -186,12 +174,21 @@ func TestAPersonsDoneEndsEachOpenDefectAsClosedByThatPerson(t *testing.T) {
 		Head: head, ReportedAt: at}
 	ids := map[string]int64{}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
-		must(t, records.PutIssue(ctx, tx, other))
-		for name, defect := range map[string]Defect{"reported": reported, "failed": failed, "withdrawn": withdrawn, "merged": merged, "others": others} {
-			id, err := records.PutDefect(ctx, tx, defect)
+		seedAt(t, tx, issue, issue.Phase)
+		seedAt(t, tx, other, other.Phase)
+		for _, row := range []struct {
+			name   string
+			defect Defect
+		}{
+			{"reported", reported},
+			{"failed", failed},
+			{"withdrawn", withdrawn},
+			{"merged", merged},
+			{"others", others},
+		} {
+			id, err := records.PutDefect(ctx, tx, row.defect)
 			must(t, err)
-			ids[name] = id
+			ids[row.name] = id
 		}
 	})
 	withdrawnAt, mergedAt, doneAt := at.Add(time.Hour), at.Add(2*time.Hour), at.Add(3*time.Hour)
@@ -199,17 +196,18 @@ func TestAPersonsDoneEndsEachOpenDefectAsClosedByThatPerson(t *testing.T) {
 		if ok, err := records.WithdrawDefect(ctx, tx, issue.Key, ids["withdrawn"], "same as 9", withdrawnAt); err != nil || !ok {
 			t.Fatalf("the owner's withdrawal = %t, %v, want it taken", ok, err)
 		}
-		must(t, records.CarryDefects(ctx, tx, issue.Key, 4, []int64{ids["merged"]}))
+		must(t, records.CarryDefects(ctx, tx, issue.Key, 4, "", []int64{ids["merged"]}))
 		must(t, records.MergeDefects(ctx, tx, issue.Key, 4, mergedAt))
 	})
 
 	inTx(t, st, func(tx pgx.Tx) {
-		closed, err := records.CloseDefectsByPerson(ctx, tx, issue.Key, doneAt)
-		if err != nil || closed != 2 {
-			t.Fatalf("the person's done ended %d defects, %v, want the 2 still open: the reported defect and the check's reason", closed, err)
+		ended, left, err := records.CloseDefectsByPerson(ctx, tx, issue.Key, "alice", doneAt)
+		if want := []int64{ids["reported"], ids["failed"]}; err != nil || !reflect.DeepEqual(ended, want) || len(left) != 0 {
+			t.Fatalf("the person's done ended %v and left %+v open, %v, want the 2 still open ended, %v, and none left: the reported defect and the check's reason",
+				ended, left, err, want)
 		}
-		if again, err := records.CloseDefectsByPerson(ctx, tx, issue.Key, doneAt.Add(time.Minute)); err != nil || again != 0 {
-			t.Fatalf("a second done ended %d defects, %v, want none", again, err)
+		if again, left, err := records.CloseDefectsByPerson(ctx, tx, issue.Key, "alice", doneAt.Add(time.Minute)); err != nil || len(again) != 0 || len(left) != 0 {
+			t.Fatalf("a second done ended %v and left %+v open, %v, want none of either", again, left, err)
 		}
 	})
 
@@ -247,10 +245,85 @@ func TestAPersonsDoneEndsEachOpenDefectAsClosedByThatPerson(t *testing.T) {
 	})
 }
 
-// A read of the checks' states is the issue's newest read: a later read replaces it, and a read
-// that began before the stored one, which finished after it, does not. A read holds Dispatch's
-// answer or says why it failed.
+func TestAPersonsDoneEndsARequestOfAPersonOnlyAsItsAsker(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	at := time.Date(2026, 11, 24, 10, 0, 0, 0, time.UTC)
+	issue := issueFixture("ACME-1")
+	request := func(role claim.Role, person, text string) Defect {
+		return Defect{Issue: issue.Key, Generation: 3, Kind: DefectKindRequest, Text: text, Role: role, Person: person, ReportedAt: at}
+	}
+	ids := map[string]int64{}
+	inTx(t, st, func(tx pgx.Tx) {
+		seedAt(t, tx, issue, issue.Phase)
+		for _, row := range []struct {
+			name   string
+			defect Defect
+		}{
+			{"named", request(RequesterPerson, "alice", "alice asked")},
+			{"unnamed", request(RequesterPerson, "", "the listing asked")},
+			{"controller", request(claim.RoleController, "", "the controller asked")},
+		} {
+			id, err := records.PutDefect(ctx, tx, row.defect)
+			must(t, err)
+			ids[row.name] = id
+		}
+		if _, err := records.PutDefect(ctx, tx, request(claim.RoleController, "alice", "the controller asked for alice")); err == nil {
+			t.Fatalf("a request of the controller that names a person was recorded, want it refused")
+		}
+		open, err := records.OpenDefects(ctx, tx, issue.Key)
+		must(t, err)
+		if len(open) != 3 || open[0].ID != ids["named"] || open[0].Person != "alice" || open[1].Person != "" || open[2].Person != "" {
+			t.Fatalf("the open requests = %+v, want the three with alice kept on the first alone", open)
+		}
+	})
+	openOnes := func() []int64 {
+		t.Helper()
+		var ids []int64
+		inTx(t, st, func(tx pgx.Tx) {
+			open, err := records.OpenDefects(ctx, tx, issue.Key)
+			must(t, err)
+			for _, defect := range open {
+				ids = append(ids, defect.ID)
+			}
+		})
+		return ids
+	}
+	for _, step := range []struct {
+		name, person string
+		ends         []int64
+		open         []int64
+	}{
+		{name: "a session's done", ends: []int64{ids["controller"]}, open: []int64{ids["named"], ids["unnamed"]}},
+		{name: "another person's done", person: "bob", ends: []int64{ids["unnamed"]}, open: []int64{ids["named"]}},
+		{name: "the asker's own done", person: "alice", ends: []int64{ids["named"]}},
+	} {
+		inTx(t, st, func(tx pgx.Tx) {
+			ended, left, err := records.CloseDefectsByPerson(ctx, tx, issue.Key, step.person, at.Add(time.Hour))
+			if err != nil || !reflect.DeepEqual(ended, step.ends) {
+				t.Fatalf("%s ended the requests %v, %v, want %v", step.name, ended, err, step.ends)
+			}
+			var leftIDs []int64
+			for _, request := range left {
+				if request.Kind != DefectKindRequest || request.Role != RequesterPerson || !request.Open() {
+					t.Fatalf("%s left %+v open, want only open requests of a person", step.name, request)
+				}
+				leftIDs = append(leftIDs, request.ID)
+			}
+			if !reflect.DeepEqual(leftIDs, step.open) {
+				t.Fatalf("%s left the requests %v open, want %v", step.name, leftIDs, step.open)
+			}
+		})
+		if got := openOnes(); !reflect.DeepEqual(got, step.open) {
+			t.Fatalf("the open requests after %s = %v, want %v", step.name, got, step.open)
+		}
+	}
+}
+
 func TestTheNewestCheckReadStands(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -259,7 +332,7 @@ func TestTheNewestCheckReadStands(t *testing.T) {
 	answer := json.RawMessage(`{"checks": [{"id": "c-done", "answer": "yes"}]}`)
 	newest := CheckRead{Issue: issue.Key, Generation: 3, ReadAt: at.Add(time.Minute), Answer: answer, RecordedAt: at.Add(2 * time.Minute)}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		seedAt(t, tx, issue, issue.Phase)
 		if read, err := records.NewestCheckRead(ctx, tx, issue.Key); err != nil || read != nil {
 			t.Fatalf("the newest read before any = %+v, %v, want none", read, err)
 		}

@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  The daemon's `github_rate_reading` and `github_rate_conflict` lines carry `process_started_at`,
+  when the daemon's process started, so a reader tells a restarted daemon from the one before it
+  under the same host name. The daemon's code paths that call GitHub and counted as `other` now
+  each name a caller kind: `boot_links` (the boot's read of the pull requests the running issues
+  link), `launch` (a launch's spec and credentials, a reviewer's base read among them),
+  `project_visibility`, `attestation` (a completion's read of its inputs' ancestry),
+  `repository_refresh` (the refresher's jobs), `intake_prepare` (an intake fact's preparation),
+  `app_logins` and `app_key_proof` (the boot's reads under each App's own credential),
+  `boot_rename` (the boot's rename pass), `controller_credential` (the API's build of an
+  operator-run controller's GitHub credential), `credential_refresh` (the runtimes' refresh of
+  their processes' credentials), `orphan_sweep` (the cache pass after boot and on each orphan
+  sweep tick), `close_root_read` (the root close check), and `pod_update` (the update round's
+  workspace reads). The first counted GitHub call
+  of each code path that still counts under `other` logs one `github_call_untagged` line naming that path.
+time: 2026-12-16T16:00:00Z
+custom:
+  Issue: pr9916

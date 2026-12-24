@@ -5,17 +5,23 @@
   a deployment's plan guidance reaches the launch of an owner and of no other agent, driven against the real Dispatch server this checkout builds and the whole daemon booted with `dispatch_url` at it and `plan_guidance` naming a file of planted text, over the package's fake runtime:
   the architect of a person's issue is launched with the guidance after its addressing, the planner with none, the daemon's settings serve the file's path, and `legion config check` names it;
   the control, run first, is the same run with `plan_guidance` unset.
-  No GitHub, no cluster
+  No GitHub API, no cluster or model route
 
 ```sh
-LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
-  [LEGION_E2E_NATS_BIN=<nats-server>] bash scripts/e2e/plan-guidance.sh     # → "plan guidance control e2e: PASS in <n>s", then "plan guidance e2e: PASS in <n>s", exit 0
-LEGION_TEST_PG_DSN=… bash scripts/e2e/plan-guidance.sh --control           # the control alone → "plan guidance control e2e: PASS in <n>s", exit 0
+LEGION_OMP_PATH=/absolute/path/to/pinned/omp \
+  LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+  bash scripts/e2e/plan-guidance.sh             # → "plan guidance control e2e: PASS in <n>s", then "plan guidance e2e: PASS in <n>s", exit 0
+LEGION_OMP_PATH=/absolute/path/to/pinned/omp LEGION_TEST_PG_DSN=… \
+  bash scripts/e2e/plan-guidance.sh --control   # the control alone → "plan guidance control e2e: PASS in <n>s", exit 0
 ```
 
 The live proof that a deployment's plan guidance (`plan_guidance` in `legion.yaml`) reaches the launch of an owner and of no other agent.
-It runs where [`handoff-records.sh`](./handoff-records.md#handoff-recordssh) runs, with the same inputs and refusals but `bun`, which it does not need:
-`go`, `git`, `jj` 0.38 or later, `awk` and `python3`, and a loopback `LEGION_TEST_PG_DSN` whose role may create and drop Dispatch's database, on a server that offers `pgvector`.
+It needs `go`, native `git`, `gh`, `tmux` and `jj` 0.38 or later, `awk` and `python3`, and a loopback `LEGION_TEST_PG_DSN` whose role may create and drop Dispatch's database, on a server that offers `pgvector`.
+It needs no `bun`.
+`LEGION_OMP_PATH` must name the real Oh My Pi build `.omp-pin` pins, not a launcher script or mise shim.
+The hosted registry row sets `omp: true`, so `.github/actions/install-omp` installs the pinned, digest-checked build as `LEGION_TEST_OMP`, and `.github/workflows/e2e.yaml` passes that path as `LEGION_OMP_PATH`.
+The script uses [`lib/process-tree.sh`](./lib/process-tree.md#libprocess-treesh)'s `native_program` for that path and `first_native` for `git`, `jj`, `gh` and `tmux`, exporting the native tools as `LEGION_<TOOL>_PATH`.
+`LEGION_E2E_NATS_BIN` may name a `nats-server`; otherwise the shared driver builds its pinned version.
 It makes [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s run twice, each with its own broker:
 first the control, a test binary of `TestPlanGuidanceControlLive`, then the proof, one of `TestPlanGuidanceLive` (both in `internal/daemon/plan_guidance_live_test.go`, `-tags e2e`).
 The control is the script again, run as a shell of its own with `--control`, so that run's exit trap and end mark are its own ([`lib/run-verdict.sh`](./lib/run-verdict.md#librun-verdictsh)), and a control that fails ends the script with its status before the proof starts.
@@ -33,8 +39,14 @@ The runtime is the package's fake one, which records each launch's spec, and eac
 | `settings-serve-the-key` | `GET /legion/v1/state`, the route `legion state --json` prints, serves `settings.plan_guidance`, the guidance file's path |
 | `check-config-names-it` | `legion config check`, built from this checkout, on a `legion.yaml` that names the same file, exits 0 and prints `plan_guidance: <path> — each owner's system prompt carries this guidance after its addressing; Legion requires none of it` |
 
+The config-check child uses `tmuxBootEnviron` with the same `state_dir` that its YAML names, so its own launcher directory leads its `PATH`.
+It inherits the real OMP and native tool paths that the script supplied and keeps the daemon's config validation unchanged.
+
 The control prints each step as `control-<step>`:
 with `plan_guidance` unset, `owner-has-guidance`, `settings-serve-the-key` and `check-config-names-it` must fail and `worker-has-none` must hold, so each of the three checks that need the key fails the control when it would hold whatever the deployment sets.
+Both the guided and unset-guidance config checks must exit 0.
+The control's successful command prints no `plan_guidance` line, which fails that check's guidance assertion as required.
+A nonzero config-check exit fails the whole test in either arm, rather than satisfying the unset-guidance control.
 The live proof cannot show `worker-has-none` failing, since no deployment it runs gives a worker the guidance:
 the unit test `TestOnlyAnOwnersPromptHoldsThePlanGuidance` holds that fault.
 What the proof stands in for:

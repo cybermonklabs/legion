@@ -1,4 +1,7 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")
+
+# gazelle:build_tags natslive
 
 go_library(
     name = "aws",
@@ -14,12 +17,16 @@ go_library(
         "dispatch_service.go",
         "dispatch_storage.go",
         "dispatch_tasks.go",
+        "eventstore.go",
+        "eventstore_host.go",
+        "eventstore_logins.go",
         "fargate.go",
         "metricfilter.go",
         "namespace.go",
         "natsservice.go",
         "network.go",
         "oncetask.go",
+        "providerversion.go",
         "role.go",
         "secretsbroker.go",
         "secretsbroker_iam.go",
@@ -27,6 +34,7 @@ go_library(
         "secretsbroker_storage.go",
         "securitygroup.go",
         "seeds.go",
+        "taskalarm.go",
         "taskparts.go",
         "token.go",
         "topic.go",
@@ -40,14 +48,17 @@ go_library(
     importpath = "github.com/sjawhar/envoy/infra/aws",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/infra/aws-provider",
         "//packages/envoy/infra/aws/rendering",
         "//packages/envoy/infra/core",
+        "//packages/envoy/infra/eventstore",
         "//packages/envoy/infra/internal/providers",
         "//packages/envoy/infra/nats",
         "//packages/envoy/internal/bus",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/cloudwatch",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/cognito",
+        "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/ebs",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/ec2",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/ecs",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/efs",
@@ -59,17 +70,24 @@ go_library(
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/secretsmanager",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/servicediscovery",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/sns",
+        "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/ssm",
         "@com_github_pulumi_pulumi_command_sdk//go/command/local",
         "@com_github_pulumi_pulumi_go_provider//infer",
         "@com_github_pulumi_pulumi_random_sdk_v4//go/random",
+        "@com_github_pulumi_pulumi_sdk_v3//go/common/resource",
+        "@com_github_pulumi_pulumi_sdk_v3//go/common/tokens",
         "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
+        "@com_github_pulumi_pulumi_sdk_v3//go/pulumi/internals",
+        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
 
 go_test(
     name = "aws_test",
+    size = "small",  # keep
     srcs = [
         "dispatch_defaults_test.go",
+        "dispatch_eventstore_test.go",
         "dispatch_log_filters_test.go",
         "dispatch_master_secret_test.go",
         "dispatch_oracle_test.go",
@@ -78,45 +96,49 @@ go_test(
         "dispatch_seeds_test.go",
         "dispatch_tls_test.go",
         "ecsexec_test.go",
+        "eventstore_test.go",
         "export_test.go",
+        "images_test.go",
         "ingress_test.go",
-        "legacy_test.go",
         "natsservice_callout_test.go",
+        "natsservice_clickhouse_test.go",
         "natsservice_defaults_test.go",
         "natsservice_test.go",
         "oncetask_test.go",
+        "providerversion_test.go",
         "rdsbundle_test.go",
         "secretsbroker_defaults_test.go",
         "secretsbroker_oracle_test.go",
         "seeds_test.go",
+        "taskalarm_test.go",
         "taskparts_test.go",
+        "topic_test.go",
+        "webhooklistener_alarms_test.go",
         "webhooklistener_defaults_test.go",
         "webhooklistener_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        # TestTheComponentsBundleIsTheImagesBundle compares the embedded bundle with the image's.
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
+        "//packages/envoy/infra:go.mod",  # keep
     ],
+    deadline = 60,  # keep
     embed = [":aws"],
-    # Under --config=natslive its live tests start PostgreSQL and the scripts' images through
-    # testcontainers.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
     deps = [
+        "//packages/envoy/infra/aws-provider",
         "//packages/envoy/infra/aws/rendering",
         "//packages/envoy/infra/core",
+        "//packages/envoy/infra/eventstore",
         "//packages/envoy/infra/internal/pulumitest",
         "//packages/envoy/infra/nats",
+        "//packages/envoy/infra/render",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/logtest",
-        "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/poolguard",
         "//packages/envoy/testexec",
         "@com_github_docker_docker//api/types/container",
-        "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/ec2",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/secretsmanager",
@@ -136,14 +158,33 @@ go_test(
     ],
 )
 
-# The image pins of the Dispatch script tests, which the envoy-infra-go job's pull-test-images step
-# reads (its consts input), for its step target (//.github/ci/jobs).
+_AWS_CLI_IMAGE = "//bazel/images:ci_dispatch_aws_cli"
+_PGVECTOR_IMAGE = "//bazel/images:ci_dispatch_pgvector"
+_POSTGRES_CLIENT_IMAGE = "//bazel/images:ci_dispatch_postgres_client"
+
+# keep
+go_tagged_test(
+    name = "aws_natslive_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "aws_test",
+    deadline = 240,
+    env = {
+        "DISPATCH_TEST_AWS_CLI_IMAGE": IMAGE_TAGS[_AWS_CLI_IMAGE],
+        "DISPATCH_TEST_PGVECTOR_IMAGE": IMAGE_TAGS[_PGVECTOR_IMAGE],
+        "DISPATCH_TEST_POSTGRES_CLIENT_IMAGE": IMAGE_TAGS[_POSTGRES_CLIENT_IMAGE],
+    },
+    images = [
+        _AWS_CLI_IMAGE,
+        _PGVECTOR_IMAGE,
+        _POSTGRES_CLIENT_IMAGE,
+    ],
+    tag = "natslive",
+    tags = ["requires-docker"],
+)
+
 # keep
 exports_files(
-    [
-        "dispatch_scripts_live_test.go",
-    ],
-    visibility = [
-        "//.github/ci/jobs:__pkg__",
-    ],
+    ["dispatch_scripts_live_test.go"],
+    visibility = ["//.github/scripts:__pkg__"],
 )

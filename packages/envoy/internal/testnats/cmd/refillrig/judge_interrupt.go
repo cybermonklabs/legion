@@ -9,9 +9,6 @@ import (
 	"time"
 )
 
-// judgeInterrupt judges a read of a recreated bucket the rig interrupted (proof P2): the read must
-// have been under way at the interruption, end incomplete, remove nothing, and be followed by a
-// complete read the listener began itself, which then sweeps.
 func judgeInterrupt(args []string) (verdict, error) {
 	flags := flag.NewFlagSet("judge interrupt", flag.ContinueOnError)
 	path := flags.String("log", "", "listener log")
@@ -56,7 +53,6 @@ func judgeInterrupt(args []string) (verdict, error) {
 	if line, ok := firstLine(lines, begin.at, func(l logLine) bool { return l.msg == *registry+" watcher stopped" }); ok {
 		outcomes = append(outcomes, fmt.Sprintf("the watcher ended before its scan did at +%s", ms(line.at-begin.at)))
 	}
-	// The bus logs through the default logger, whose time is to the second.
 	if line, ok := firstLine(lines, begin.at-int64(time.Second), func(l logLine) bool { return strings.Contains(l.msg, "envoy nats disconnected") }); ok {
 		outcomes = append(outcomes, fmt.Sprintf("the connection was lost at +%ds (the disconnect hook stopped the copy following; the reconnect hook read again)", (line.at-begin.at)/int64(time.Second)))
 	}
@@ -67,8 +63,6 @@ func judgeInterrupt(args []string) (verdict, error) {
 	}
 	completed, ok := firstLine(lines, *interrupted, warmUpLine(*registry, "completed"))
 	if !ok {
-		// No read completed after the interruption, so every poll of the run must still hold the
-		// whole old copy: judge that too, so the verdict also says what the listener removed.
 		judgeList(&v, *registry, obs, e, begin.at, math.MaxInt64, math.MaxInt64, 0)
 		seen := strings.Join(outcomes, "; ")
 		if seen == "" {
@@ -101,6 +95,9 @@ func judgeInterrupt(args []string) (verdict, error) {
 		case afterSweep == 0:
 			v.invalid = "no poll came after the sweep"
 		}
+	}
+	if line, ok := selfHealthInterference(lines); ok {
+		v.invalid = fmt.Sprintf("self-health took part in the observation: %q", line.msg)
 	}
 	v.notes = append(v.notes,
 		fmt.Sprintf("interrupted by %s at +%s into the read: %s", *mode, ms(*interrupted-begin.at), strings.Join(outcomes, "; ")),

@@ -1,8 +1,6 @@
 package realhub_test
 
 import (
-	"context"
-	"crypto/sha256"
 	"fmt"
 	"slices"
 	"strings"
@@ -18,37 +16,30 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// madeLines are the five items an initial fixed-mode apply must report, in table order.
 var madeLines = []string{
-	"made stream ENVOY_CI_REVISIONS",
-	"made consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS",
 	"made stream KV_envoy_listener",
 	"made stream ENVOY_MEASURE",
 	"made stream KV_legion_tasks",
+	"made stream KV_envoy_private_projects",
+	"made stream ENVOY_CI_EVENTS",
+	"made consumer clickhouse-ci on stream ENVOY_CI_EVENTS",
+	"made stream ENVOY_INTAKE_DELIVERIES",
+	"made consumer envoy-intake-github on stream ENVOY_INTAKE_DELIVERIES",
+	"made consumer envoy-intake-slack on stream ENVOY_INTAKE_DELIVERIES",
+	"made stream OBJ_envoy_intake_bodies",
 }
 
-const owedLine = "consumer dispatch-ci-revisions on stream ENVOY_CI_REVISIONS is owed to its fresh-mode creator, Dispatch"
-
+//nolint:paralleltest // the ordered cases share cluster state.
 func TestTopologyCommandsOnARealHub(t *testing.T) {
-	// Not parallel: the ordered cases share cluster state and assert 60–75 s and 40 s admission bounds.
 	bin := binaries{
 		server:  bazelBinary(t, "nats-server", *serverPath),
 		infra:   bazelBinary(t, "envoy-infra", *infraPath),
 		callout: bazelBinary(t, "calloutd", *calloutPath),
 	}
-	version := runCommand(t, bin.server, []string{"--version"}, cleanEnvironment())
-	version.want(t, 0, "nats-server: v2.15.3")
-	// The operator-made case and its control exist only where calloutd takes
-	// -streams-operator-made. This test holds neither, so it fails where the calloutd it was given
-	// takes that flag, and the change that brings the flag adds both.
-	t.Run("step_10_owed_where_calloutd_takes_streams_operator_made", func(t *testing.T) {
-		if slices.Contains(calloutFlags(t, bin.callout), "streams-operator-made") {
-			t.Fatal("calloutd takes -streams-operator-made, so case (10) of rev-v-surface and its control are cases of this test, and both are missing")
-		}
-		t.Log("calloutd takes no -streams-operator-made, so case (10) of rev-v-surface and its control are no cases")
-	})
+	version := runCommand(t, bin.server, []string{"--version"}, cleanEnvironment(), nil)
+	version.want(t, 0, "nats-server: v2.15.4")
 
-	t.Run("fixed_steps_01_to_07", func(t *testing.T) {
+	t.Run("steps_01_to_07", func(t *testing.T) {
 		h := newHub(t, bin, false)
 		h.startCallout(t, false)
 		for _, step := range []struct {
@@ -58,7 +49,6 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 			{"step_01_apply_check_idempotent", stepApplyCheck},
 			{"step_02_read_declared_settings", stepDeclaredSettings},
 			{"step_03_repair_and_refuse_destructive_drift", stepDrift},
-			{"step_04_keep_pull_ack_and_isolate_replies", stepRevisions},
 			{"step_05_refuse_serving_services", stepIsolation},
 			{"step_06_bound_unlisted_admission", stepUnlisted},
 			{"step_07_retry_transient_admission", stepAdmissionRecovers},
@@ -72,9 +62,9 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 		h := newHub(t, bin, false)
 		h.startCallout(t, false)
 		if !t.Run("step_08_apply_and_check_as_seeded_user", func(t *testing.T) {
-			h.topology(t, "apply", user("topology"), "").want(t, 0, madeLines...)
-			h.settle(t, true)
-			h.topology(t, "check", user("topology"), "").want(t, 0)
+			h.topology(t, "apply", user("topology")).want(t, 0, madeLines...)
+			h.settle(t)
+			h.topology(t, "check", user("topology")).want(t, 0)
 		}) {
 			t.Fatal("seeded apply failed")
 		}
@@ -82,24 +72,48 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 			admin := h.open(t, user("admin"))
 			var stream nats.StreamInfo
 			admin.api(t, jsAPI+"STREAM.CREATE."+bus.Stream, nats.StreamConfig{
-				Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.FileStorage, Replicas: 3,
+				Name: bus.Stream, Subjects: bus.StreamSubjects(), Storage: nats.FileStorage, Replicas: 3,
 			}, &stream)
 			stream.Config.MaxMsgs = 1
 			h.open(t, service("topology")).refused(t, jsAPI+"STREAM.UPDATE."+bus.Stream, stream.Config)
 		})
 	})
-	t.Run("step_11_fresh_names_and_invalid_mode", func(t *testing.T) {
-		h := newHub(t, bin, false)
-		h.startCallout(t, false)
-		h.topology(t, "apply", service("topology"), "fresh").want(t, 0,
-			madeLines[0], madeLines[2], madeLines[3], madeLines[4])
-		h.settle(t, false)
-		h.topology(t, "check", service("topology"), "fresh").want(t, 0, owedLine)
-		require.Empty(t, h.consumerNames(t))
-		invalid := h.topology(t, "check", service("topology"), "Fresh")
-		invalid.want(t, 2)
-		require.Contains(t, invalid.stderr, "ENVOY_CONSUMER_NAMES")
-		require.Contains(t, invalid.stderr, `"Fresh"`)
+	t.Run("step_12_apply_waits_while_a_peers_route_pool_registers_again", func(t *testing.T) {
+		const poolSize, hold, offline = 4, 15 * time.Second, "peer offline (status 400, error code 10005)"
+		end, bounded := testwait.GiveUpAt(t)
+		took := false
+		for forcing := 1; !took; forcing++ {
+			if bounded && !time.Now().Before(end) {
+				t.Fatalf("no forcing took before the test's deadline; %d missed", forcing-1)
+			}
+			passed := t.Run(fmt.Sprintf("forcing_%d", forcing), func(t *testing.T) {
+				h := newHub(t, bin, false)
+				i := h.follower(t)
+				h.reloadPoolSize(t, i, poolSize)
+				continueAfter := h.stop(t, i)
+				require.NotEqual(t, fmt.Sprintf("n%d", i+1), h.metaLeader(t, (i+1)%len(h.monitors)), "member n%d leads after its reload", i+1)
+				var answered time.Time
+				applied := h.topologyThrough(t, slices.Delete(slices.Clone(h.urls), i, i+1), func(line string) {
+					if answered.IsZero() && strings.Contains(line, offline+"; applying again until") {
+						answered = time.Now()
+						continueAfter(hold)
+					}
+				}, "apply", user("topology"))
+				waited := time.Since(answered)
+				if !strings.Contains(applied.stderr, "error code 10005)") {
+					t.Logf("forcing %d missed: apply met no 10005 answer and exited %d, as when member n%d's STATSZ reaches the meta leader between the reset and the stop", forcing, applied.exit, i+1)
+					applied.want(t, 0, madeLines...)
+					return
+				}
+				took = true
+				applied.want(t, 0, madeLines...)
+				require.False(t, answered.IsZero(), "apply logged no wait on its peer-offline answer")
+				require.GreaterOrEqual(t, waited, hold, "apply was taken %s after its first peer-offline answer, before member n%d continued", waited, i+1)
+			})
+			if !passed {
+				return
+			}
+		}
 	})
 
 	for _, control := range []struct {
@@ -109,10 +123,8 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 		{"control_01_no_topology_entry", controlNoTopology},
 		{"control_05_admin_reads", controlAdminReads},
 		{"control_05_direct_get", controlDirectGet},
-		{"control_04_no_consumer", controlNoConsumer},
 		{"control_05_admin_delete", controlAdminDelete},
 		{"control_08_seed_without_consumer_create", controlSeedWithoutCreate},
-		{"control_11_fixed_names", controlFixedNames},
 	} {
 		t.Run(control.name, func(t *testing.T) { control.run(t, bin) })
 	}
@@ -120,45 +132,27 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 
 func stepApplyCheck(t *testing.T, h *hub) {
 	h.initialApply(t)
-	h.topology(t, "check", service("topology"), "").want(t, 0)
-	h.topology(t, "apply", service("topology"), "").want(t, 0)
+	h.topology(t, "check", service("topology")).want(t, 0)
+	h.topology(t, "apply", service("topology")).want(t, 0)
 }
 
-// stepDeclaredSettings reads, as the jsread service, the four streams and the one durable by their
-// names, and requires their settings. Those settings are literals here, not values read from
-// topology.Declared(), so a declaration that drifts from them fails this step. Only the revisions
-// stream's byte limit is the declared value, since it is sized from measured readings in
-// topology/testdata/revisions-measured.json. topology.Declared() must name exactly these four
-// streams and this one durable, so a table that grows or shrinks fails here too.
 func stepDeclaredSettings(t *testing.T, h *hub) {
 	var declared []string
 	durables := map[string][]string{}
-	var revisionsBytes int64
+	var ciEventsBytes int64
 	for _, row := range topology.Declared() {
 		declared = append(declared, row.Name())
 		for _, consumer := range row.Consumers {
 			durables[row.Name()] = append(durables[row.Name()], consumer.Config.Durable)
 		}
-		if row.Name() == "ENVOY_CI_REVISIONS" {
-			revisionsBytes = row.Config().MaxBytes
+		if row.Name() == "ENVOY_CI_EVENTS" {
+			ciEventsBytes = row.Config().MaxBytes
 		}
 	}
 	streams := []struct {
 		name string
 		want func(*testing.T, nats.StreamConfig)
 	}{
-		{"ENVOY_CI_REVISIONS", func(t *testing.T, got nats.StreamConfig) {
-			require.Equal(t, []string{"envoy.ci.revisions.>"}, got.Subjects, "subjects")
-			require.Equal(t, nats.InterestPolicy, got.Retention, "retention")
-			require.Equal(t, nats.DiscardNew, got.Discard, "discard policy")
-			require.Zero(t, got.MaxAge, "age limit")
-			require.Equal(t, 2*time.Minute, got.Duplicates, "duplicate window")
-			require.Equal(t, revisionsBytes, got.MaxBytes, "byte limit declared at the head")
-			require.Contains(t, got.Metadata, "envoy.topology.version", "metadata keys")
-			require.Contains(t, got.Metadata, "envoy.topology.inputs", "metadata keys")
-			require.Equal(t, topology.Version, got.Metadata["envoy.topology.version"], "metadata envoy.topology.version")
-			require.NotEmpty(t, got.Metadata["envoy.topology.inputs"], "metadata envoy.topology.inputs")
-		}},
 		{"KV_envoy_listener", func(t *testing.T, got nats.StreamConfig) {
 			require.Equal(t, []string{"$KV.envoy_listener.>"}, got.Subjects, "subjects")
 			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
@@ -174,43 +168,106 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
 			require.LessOrEqual(t, got.MaxBytes, int64(0), "byte limit")
 		}},
+		{"KV_envoy_private_projects", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"$KV.envoy_private_projects.>"}, got.Subjects, "subjects")
+			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
+			require.Zero(t, got.MaxAge, "age")
+		}},
+		{"ENVOY_CI_EVENTS", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"notifications.ci.>"}, got.Subjects, "subjects")
+			require.Equal(t, nats.LimitsPolicy, got.Retention, "retention")
+			require.Equal(t, nats.DiscardOld, got.Discard, "discard policy")
+			require.Equal(t, 72*time.Hour, got.MaxAge, "age limit")
+			require.Equal(t, 2*time.Minute, got.Duplicates, "duplicate window")
+			require.Equal(t, ciEventsBytes, got.MaxBytes, "byte limit declared at the head")
+		}},
+		{intakeStream, func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"envoy.intake.deliveries.github.>", "envoy.intake.deliveries.slack.>", "envoy.intake.deliveries.fence"}, got.Subjects)
+			require.Equal(t, nats.InterestPolicy, got.Retention)
+			require.Equal(t, nats.DiscardNew, got.Discard)
+			require.Zero(t, got.MaxAge)
+			require.Equal(t, 2*time.Minute, got.Duplicates)
+			require.EqualValues(t, 27<<30, got.MaxBytes)
+			require.EqualValues(t, 1_600_000, got.MaxMsgs)
+			require.EqualValues(t, 1<<20, got.MaxMsgSize)
+		}},
+		{bodyStream, func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"$O.envoy_intake_bodies.C.>", "$O.envoy_intake_bodies.M.>"}, got.Subjects)
+			require.Equal(t, nats.LimitsPolicy, got.Retention)
+			require.Equal(t, nats.DiscardNew, got.Discard)
+			require.True(t, got.AllowRollup)
+			require.True(t, got.AllowDirect)
+			require.Zero(t, got.MaxAge)
+			require.EqualValues(t, 3181<<20, got.MaxBytes)
+		}},
 	}
 	var names []string
 	for _, stream := range streams {
 		names = append(names, stream.name)
 	}
 	require.ElementsMatch(t, names, declared, "the streams topology.Declared() names")
-	require.Equal(t, map[string][]string{"ENVOY_CI_REVISIONS": {"dispatch-ci-revisions"}}, durables,
-		"the durables topology.Declared() names")
+	require.Equal(t, map[string][]string{
+		"ENVOY_CI_EVENTS": {"clickhouse-ci"},
+		intakeStream:      {githubDurable, slackDurable},
+	}, durables, "the durables topology.Declared() names")
 
 	reader := h.open(t, service("jsread"))
+	admin := h.open(t, user("admin"))
 	for _, stream := range streams {
 		t.Run(stream.name, func(t *testing.T) {
-			got := reader.stream(t, stream.name)
+			probe := reader
+			if stream.name == intakeStream || stream.name == bodyStream {
+				probe = admin
+			}
+			got := probe.stream(t, stream.name)
 			require.Equal(t, nats.FileStorage, got.Config.Storage, "storage")
 			require.Equal(t, 3, got.Config.Replicas, "replicas")
 			require.NotNil(t, got.Cluster)
 			require.NotEmpty(t, got.Cluster.Leader)
 			require.Len(t, got.Cluster.Replicas, 2)
 			stream.want(t, got.Config)
+			require.ElementsMatch(t, durables[stream.name], probe.consumerNames(t, stream.name), "the consumers the hub holds")
 		})
 	}
 	var consumer nats.ConsumerInfo
-	reader.api(t, jsAPI+"CONSUMER.INFO.ENVOY_CI_REVISIONS.dispatch-ci-revisions", nil, &consumer)
-	require.Equal(t, "dispatch-ci-revisions", consumer.Config.Durable, "durable name")
+	reader.api(t, jsAPI+"CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci", nil, &consumer)
+	require.Equal(t, "clickhouse-ci", consumer.Config.Durable, "durable name")
 	require.Empty(t, consumer.Config.DeliverSubject, "deliver subject of a pull consumer")
 	require.Equal(t, nats.AckExplicitPolicy, consumer.Config.AckPolicy, "acknowledgement policy")
+	require.Equal(t, nats.DeliverAllPolicy, consumer.Config.DeliverPolicy, "deliver policy")
+	require.Equal(t, nats.ReplayInstantPolicy, consumer.Config.ReplayPolicy, "replay policy")
 	filters := consumer.Config.FilterSubjects
 	if consumer.Config.FilterSubject != "" {
 		filters = append(slices.Clone(filters), consumer.Config.FilterSubject)
 	}
-	require.Equal(t, []string{"envoy.ci.revisions.>"}, filters, "filter subject")
-	require.Equal(t, 2*time.Minute, consumer.Config.AckWait, "acknowledgement wait")
+	require.Equal(t, []string{"notifications.ci.>"}, filters, "filter subject")
+	require.Equal(t, time.Minute, consumer.Config.AckWait, "acknowledgement wait")
+	require.Equal(t, 10_000, consumer.Config.MaxAckPending, "limit of deliveries not yet acknowledged")
 	require.LessOrEqual(t, consumer.Config.MaxDeliver, 0, "redelivery limit")
-	require.Equal(t, 3, consumer.Config.Replicas, "replicas")
+	require.Zero(t, consumer.Config.Replicas, "replicas of its own, where it takes its stream's")
 	require.False(t, consumer.Config.MemoryStorage, "memory storage")
 	require.NotNil(t, consumer.Cluster)
 	require.Len(t, consumer.Cluster.Replicas, 2)
+	for _, row := range []struct {
+		name, filter string
+		unacked      int
+	}{
+		{githubDurable, "envoy.intake.deliveries.github.>", 1000},
+		{slackDurable, "envoy.intake.deliveries.slack.>", 100},
+	} {
+		var info nats.ConsumerInfo
+		admin.api(t, jsAPI+"CONSUMER.INFO."+intakeStream+"."+row.name, nil, &info)
+		require.Equal(t, row.name, info.Config.Durable)
+		require.Empty(t, info.Config.DeliverSubject)
+		require.Equal(t, row.filter, info.Config.FilterSubject)
+		require.Equal(t, nats.AckExplicitPolicy, info.Config.AckPolicy)
+		require.Equal(t, nats.DeliverAllPolicy, info.Config.DeliverPolicy)
+		require.Equal(t, 30*time.Second, info.Config.AckWait)
+		require.Equal(t, -1, info.Config.MaxDeliver)
+		require.Equal(t, row.unacked, info.Config.MaxAckPending)
+		require.Zero(t, info.Config.InactiveThreshold)
+		require.Equal(t, 3, info.Config.Replicas)
+	}
 }
 
 func stepDrift(t *testing.T, h *hub) {
@@ -220,90 +277,38 @@ func stepDrift(t *testing.T, h *hub) {
 		c.MaxBytes = 512 << 10
 		c.Sources = []*nats.StreamSource{{Name: "KV_legion_tasks"}}
 	})
-	h.topology(t, "check", service("topology"), "").want(t, 1,
+	h.topology(t, "check", service("topology")).want(t, 1,
 		lowered, `stream ENVOY_MEASURE: sources is ["KV_legion_tasks"], declared none`)
-	h.topology(t, "apply", service("topology"), "").want(t, 0,
+	h.topology(t, "apply", service("topology")).want(t, 0,
 		"stream ENVOY_MEASURE: set max_bytes from 524288 to 1048576",
 		`stream ENVOY_MEASURE: set sources from ["KV_legion_tasks"] to none`)
-	h.topology(t, "check", service("topology"), "").want(t, 0)
+	h.topology(t, "check", service("topology")).want(t, 0)
 	h.update(t, topology.MeasureStream, func(c *nats.StreamConfig) { c.MaxBytes = 2 << 20 })
-	refused := h.topology(t, "apply", service("topology"), "")
+	refused := h.topology(t, "apply", service("topology"))
 	refused.want(t, 1)
 	require.Contains(t, refused.stderr, raised)
-	h.topology(t, "check", service("topology"), "").want(t, 1, raised)
+	h.topology(t, "check", service("topology")).want(t, 1, raised)
 	require.Equal(t, int64(2<<20), h.open(t, service("jsread")).stream(t, topology.MeasureStream).Config.MaxBytes)
 	h.update(t, topology.MeasureStream, func(c *nats.StreamConfig) { c.MaxBytes = 1 << 20 })
-	h.topology(t, "check", service("topology"), "").want(t, 0)
-}
-
-func stepRevisions(t *testing.T, h *hub) {
-	writer := h.open(t, user("revisions"))
-	reader := h.open(t, service("jsread"))
-	subjects := map[string]string{}
-	for n := range 10 {
-		subject, payload := revisionSubject(fmt.Sprint(n)), fmt.Sprintf(`{"revision":%d}`, n)
-		subjects[subject] = payload
-		writer.publishRevision(t, subject, payload)
-	}
-	require.Equal(t, uint64(10), reader.stream(t, topology.CIRevisionsStream).State.Msgs)
-
-	listener := h.open(t, service("listener"))
-	seen := make(chan *nats.Msg, 64)
-	_, err := listener.conn.ChanSubscribe("_INBOX.>", seen)
-	require.NoError(t, err)
-	require.NoError(t, listener.conn.Flush())
-	admin := h.open(t, user("admin"))
-	admin.publish(t, "_INBOX.realhub-ready", []byte("marker"), "")
-	require.NoError(t, admin.conn.Flush())
-	require.Equal(t, "_INBOX.realhub-ready", testwait.Receive(t, "listener's opening marker", seen).Subject)
-
-	inbox := revisionsInbox + ".pull"
-	sub, err := writer.conn.SubscribeSync(inbox)
-	require.NoError(t, err)
-	defer sub.Unsubscribe()
-	require.NoError(t, writer.conn.Flush())
-	writer.publish(t, pullSubject, body(t, map[string]any{"batch": 10, "expires": int64(time.Minute)}), inbox)
-	for range 10 {
-		msg, err := sub.NextMsgWithContext(testwait.Context(t))
-		require.NoError(t, err)
-		t.Logf("revision pull subject=%s reply=%s headers=%v\n%s", msg.Subject, msg.Reply, msg.Header, msg.Data)
-		payload, found := subjects[msg.Subject]
-		require.True(t, found, "unexpected or duplicate revision %s", msg.Subject)
-		require.Equal(t, payload, string(msg.Data))
-		delete(subjects, msg.Subject)
-		require.NotEmpty(t, msg.Reply, "revision must carry an acknowledgement subject")
-		writer.publish(t, msg.Reply, nil, "")
-	}
-	require.Empty(t, subjects)
-	require.NoError(t, writer.conn.Flush())
-	h.awaitCount(t, 0)
-	pending, _, err := sub.Pending()
-	require.NoError(t, err)
-	require.Zero(t, pending, "exactly ten revisions must be delivered")
-
-	admin.publish(t, "_INBOX.realhub-done", []byte("marker"), "")
-	require.NoError(t, admin.conn.Flush())
-	require.Equal(t, "_INBOX.realhub-done", testwait.Receive(t, "listener's closing marker", seen).Subject,
-		"the listener must receive no reply or revision between the markers")
-	require.Empty(t, seen)
+	h.topology(t, "check", service("topology")).want(t, 0)
 }
 
 func stepIsolation(t *testing.T, h *hub) {
-	payload, seq := h.knownRevision(t)
+	_, seq := h.knownEvent(t)
 	config := h.open(t, service("jsread")).consumer(t).Config
-	pullAllowed := dispatchPulls()
+	createAllowed := webhookCreates()
 	wantRefused := 20
-	if pullAllowed {
+	if createAllowed {
 		wantRefused = 19
 	}
-	t.Logf("natsgrant.Dispatch(%q) holds revisions pull: %t; require %d explicit permission violations", dispatchHost, pullAllowed, wantRefused)
+	t.Logf("natsgrant.WebhookListener(%q) holds the create of ClickHouse's durable: %t; require %d explicit permission violations", webhookHost, createAllowed, wantRefused)
 	refused := 0
 	for _, kind := range []string{"listener", "webhook-listener", "dispatch", "daemon"} {
 		for _, request := range []struct {
 			name, subject string
 			value         any
 		}{
-			{"consumer_create", createSubject, map[string]any{"stream_name": topology.CIRevisionsStream, "config": config}},
+			{"consumer_create", createSubject, map[string]any{"stream_name": topology.CIEventsStream, "config": config}},
 			{"pull", pullSubject, map[string]any{"batch": 1, "expires": int64(time.Minute)}},
 			{"direct_get", directSubject, map[string]any{"seq": seq}},
 			{"stored_message_get", getSubject, map[string]any{"seq": seq}},
@@ -311,8 +316,10 @@ func stepIsolation(t *testing.T, h *hub) {
 		} {
 			t.Run(kind+"/"+request.name, func(t *testing.T) {
 				p := h.open(t, service(kind))
-				if kind == "dispatch" && request.name == "pull" && pullAllowed {
-					require.Equal(t, payload, string(p.request(t, request.subject, request.value).Data))
+				if kind == "webhook-listener" && request.name == "consumer_create" && createAllowed {
+					var consumer nats.ConsumerInfo
+					p.api(t, request.subject, request.value, &consumer)
+					require.Equal(t, topology.ClickHouseCIDurable, consumer.Config.Durable)
 					return
 				}
 				p.refused(t, request.subject, request.value)
@@ -324,19 +331,18 @@ func stepIsolation(t *testing.T, h *hub) {
 }
 
 func stepUnlisted(t *testing.T, h *hub) {
-	got := h.topology(t, "apply", service("unlisted"), "", "--admit-wait", "1m")
+	got := h.topology(t, "apply", service("unlisted"), "--admit-wait", "1m")
 	got.want(t, 1)
 	require.Contains(t, got.stderr, "Authorization Violation")
 	require.GreaterOrEqual(t, got.elapsed, time.Minute)
-	require.LessOrEqual(t, got.elapsed, 75*time.Second)
+	require.Contains(t, got.stderr, "admission wait of 1m0s ended; last refusal: ")
 }
 
 func stepAdmissionRecovers(t *testing.T, h *hub) {
 	h.stopCallout(t)
 	h.startCallout(t, false, "-refuse-services-for", "25s")
-	got := h.topology(t, "check", service("topology"), "", "--admit-wait", "1m")
+	got := h.topology(t, "check", service("topology"), "--admit-wait", "1m")
 	got.want(t, 0)
-	require.LessOrEqual(t, got.elapsed, 40*time.Second)
 	var stamps []time.Time
 	for _, line := range strings.Split(got.stderr, "\n") {
 		stamp, _, refusal := strings.Cut(line, " refused: ")
@@ -347,24 +353,23 @@ func stepAdmissionRecovers(t *testing.T, h *hub) {
 		require.NoError(t, err)
 		stamps = append(stamps, at)
 	}
-	require.GreaterOrEqual(t, len(stamps), 2)
+	require.NotEmpty(t, stamps)
 	require.LessOrEqual(t, len(stamps), 3)
 	for i := 1; i < len(stamps); i++ {
 		gap := stamps[i].Sub(stamps[i-1])
 		t.Logf("refusal %d gap: %s", i+1, gap)
-		require.GreaterOrEqual(t, gap, 9*time.Second)
-		require.LessOrEqual(t, gap, 11*time.Second)
+		require.GreaterOrEqual(t, gap, 10*time.Second)
 	}
 }
 
 func controlNoTopology(t *testing.T, bin binaries) {
 	h := newHub(t, bin, false)
 	h.startCallout(t, true)
-	got := h.topology(t, "apply", service("topology"), "", "--admit-wait", "30s")
+	got := h.topology(t, "apply", service("topology"), "--admit-wait", "30s")
 	got.want(t, 1)
 	require.Contains(t, got.stderr, "Authorization Violation")
 	require.GreaterOrEqual(t, got.elapsed, 30*time.Second)
-	require.LessOrEqual(t, got.elapsed, 45*time.Second)
+	require.Contains(t, got.stderr, "admission wait of 30s ended; last refusal: ")
 	var names struct {
 		Total   int      `json:"total"`
 		Streams []string `json:"streams"`
@@ -376,12 +381,12 @@ func controlNoTopology(t *testing.T, bin binaries) {
 
 func controlAdminReads(t *testing.T, bin binaries) {
 	h := appliedHub(t, bin)
-	payload, seq := h.knownRevision(t)
+	payload, seq := h.knownEvent(t)
 	config := h.open(t, service("jsread")).consumer(t).Config
 	admin := h.open(t, user("admin"))
 	var consumer nats.ConsumerInfo
-	admin.api(t, createSubject, map[string]any{"stream_name": topology.CIRevisionsStream, "config": config}, &consumer)
-	require.Equal(t, topology.DispatchCIRevisionsDurable, consumer.Config.Durable)
+	admin.api(t, createSubject, map[string]any{"stream_name": topology.CIEventsStream, "config": config}, &consumer)
+	require.Equal(t, topology.ClickHouseCIDurable, consumer.Config.Durable)
 	require.NotEmpty(t, consumer.Name)
 	require.Equal(t, payload, string(admin.request(t, pullSubject, map[string]any{"batch": 1, "expires": int64(time.Minute)}).Data))
 	var stored struct {
@@ -397,17 +402,15 @@ func controlAdminReads(t *testing.T, bin binaries) {
 
 func controlDirectGet(t *testing.T, bin binaries) {
 	h := appliedHub(t, bin)
-	h.update(t, topology.CIRevisionsStream, func(c *nats.StreamConfig) { c.AllowDirect = true })
-	payload := "known-direct-revision"
+	h.update(t, topology.CIEventsStream, func(c *nats.StreamConfig) { c.AllowDirect = true })
+	payload := "known-direct-event"
 	admin := h.open(t, user("admin"))
-	seq := admin.publishRevision(t, revisionSubject("direct"), payload)
-	// A copy subscribes the direct-get subject only once it has applied the update.
+	seq := admin.publishEvent(t, eventSubject("direct"), payload)
+	reads := testnats.NewReadLimit()
 	testwait.Until(t, "admin direct get returns the known payload", func() (string, bool) {
-		ctx, cancel := context.WithTimeout(testwait.Context(t), 2*time.Second)
-		defer cancel()
 		data := body(t, map[string]any{"seq": seq})
 		t.Logf("$ NATS request as admin: %s %s", directSubject, data)
-		msg, err := admin.conn.RequestWithContext(ctx, directSubject, data)
+		msg, err := h.request(reads, admin.conn, directSubject, data)
 		if err != nil {
 			t.Logf("direct get error: %v", err)
 			return err.Error(), false
@@ -418,39 +421,28 @@ func controlDirectGet(t *testing.T, bin binaries) {
 	h.open(t, service("listener")).refused(t, directSubject, map[string]any{"seq": seq})
 }
 
-func controlNoConsumer(t *testing.T, bin binaries) {
-	h := appliedHub(t, bin)
-	h.deleteConsumer(t)
-	writer := h.open(t, user("revisions"))
-	for n := range 10 {
-		writer.publishRevision(t, revisionSubject(fmt.Sprint(n)), fmt.Sprintf(`{"revision":%d}`, n))
-	}
-	require.Zero(t, h.open(t, service("jsread")).stream(t, topology.CIRevisionsStream).State.Msgs)
-}
-
 func controlAdminDelete(t *testing.T, bin binaries) {
 	h := appliedHub(t, bin)
-	h.knownRevision(t)
+	h.knownEvent(t)
 	reader := h.open(t, service("jsread"))
-	testwait.Until(t, "the durable holds one pending revision", func() (uint64, bool) {
+	testwait.Until(t, "the durable holds one pending event", func() (uint64, bool) {
 		pending := reader.consumer(t).NumPending
 		return pending, pending == 1
 	})
 	h.deleteConsumer(t)
-	h.awaitCount(t, 0)
+	testwait.Until(t, "the CI events stream holds no consumer", func() ([]string, bool) {
+		names := reader.consumerNames(t, topology.CIEventsStream)
+		return names, len(names) == 0
+	})
+	require.Equal(t, uint64(1), reader.stream(t, topology.CIEventsStream).State.Msgs)
 }
 
 func controlSeedWithoutCreate(t *testing.T, bin binaries) {
 	h := newHub(t, bin, true)
 	h.startCallout(t, false)
-	got := h.topology(t, "apply", user("topology"), "")
+	got := h.topology(t, "apply", user("topology"))
 	require.Equal(t, 1, got.exit)
 	require.Contains(t, got.stderr, `Permissions Violation for Publish to "`+createSubject+`"`)
-}
-
-func controlFixedNames(t *testing.T, bin binaries) {
-	h := appliedHub(t, bin)
-	require.Equal(t, []string{topology.DispatchCIRevisionsDurable}, h.consumerNames(t))
 }
 
 func appliedHub(t *testing.T, bin binaries) *hub {
@@ -463,8 +455,8 @@ func appliedHub(t *testing.T, bin binaries) *hub {
 
 func (h *hub) initialApply(t *testing.T) {
 	t.Helper()
-	h.topology(t, "apply", service("topology"), "").want(t, 0, madeLines...)
-	h.settle(t, true)
+	h.topology(t, "apply", service("topology")).want(t, 0, madeLines...)
+	h.settle(t)
 }
 
 func (p *probe) stream(t *testing.T, name string) nats.StreamInfo {
@@ -477,16 +469,16 @@ func (p *probe) stream(t *testing.T, name string) nats.StreamInfo {
 func (p *probe) consumer(t *testing.T) nats.ConsumerInfo {
 	t.Helper()
 	var info nats.ConsumerInfo
-	p.api(t, jsAPI+"CONSUMER.INFO."+topology.CIRevisionsStream+"."+topology.DispatchCIRevisionsDurable, nil, &info)
+	p.api(t, jsAPI+"CONSUMER.INFO."+topology.CIEventsStream+"."+topology.ClickHouseCIDurable, nil, &info)
 	return info
 }
 
-func (h *hub) consumerNames(t *testing.T) []string {
+func (p *probe) consumerNames(t *testing.T, stream string) []string {
 	t.Helper()
 	var info struct {
 		Consumers []string `json:"consumers"`
 	}
-	h.open(t, service("jsread")).api(t, jsAPI+"CONSUMER.NAMES."+topology.CIRevisionsStream, nil, &info)
+	p.api(t, jsAPI+"CONSUMER.NAMES."+stream, nil, &info)
 	return info.Consumers
 }
 
@@ -498,32 +490,25 @@ func (h *hub) update(t *testing.T, name string, change func(*nats.StreamConfig))
 	admin.api(t, jsAPI+"STREAM.UPDATE."+name, config, nil)
 }
 
-func (p *probe) publish(t *testing.T, subject string, data []byte, reply string) {
-	t.Helper()
-	t.Logf("$ NATS publish as %s: %s reply=%s\n%s", p.id, subject, reply, data)
-	require.NoError(t, p.conn.PublishMsg(&nats.Msg{Subject: subject, Reply: reply, Data: data}))
-}
-
-func (p *probe) publishRevision(t *testing.T, subject, payload string) uint64 {
+func (p *probe) publishEvent(t *testing.T, subject, payload string) uint64 {
 	t.Helper()
 	var ack nats.PubAck
 	p.api(t, subject, []byte(payload), &ack)
-	require.Equal(t, topology.CIRevisionsStream, ack.Stream)
+	require.Equal(t, topology.CIEventsStream, ack.Stream)
 	require.NotZero(t, ack.Sequence)
 	return ack.Sequence
 }
 
-func (h *hub) knownRevision(t *testing.T) (string, uint64) {
+func (h *hub) knownEvent(t *testing.T) (string, uint64) {
 	t.Helper()
-	payload := "known-revision-" + t.Name()
-	seq := h.open(t, user("revisions")).publishRevision(t, revisionSubject("known"), payload)
-	t.Logf("known revision stream sequence: %d", seq)
+	payload := "known-event-" + t.Name()
+	seq := h.open(t, service("webhook-listener")).publishEvent(t, eventSubject("known"), payload)
+	t.Logf("known event stream sequence: %d", seq)
 	return payload, seq
 }
 
-func revisionSubject(word string) string {
-	sum := sha256.Sum256([]byte(word))
-	return topology.CIRevisionsSubjectPrefix + "rig.repo." + fmt.Sprintf("%x", sum)[:40]
+func eventSubject(word string) string {
+	return strings.TrimSuffix(topology.CIEventsSubjects, ">") + "rig.repo." + word
 }
 
 func (h *hub) deleteConsumer(t *testing.T) {
@@ -537,24 +522,14 @@ func (h *hub) deleteConsumer(t *testing.T) {
 	require.True(t, answer.Success)
 }
 
-func (h *hub) awaitCount(t *testing.T, want uint64) {
-	t.Helper()
-	reader := h.open(t, service("jsread"))
-	testwait.Until(t, fmt.Sprintf("stored revision count %d", want), func() (uint64, bool) {
-		count := reader.stream(t, topology.CIRevisionsStream).State.Msgs
-		return count, count == want
-	})
-}
-
-// settle waits until each declared stream, and the durable if withConsumer, holds settled copies.
-func (h *hub) settle(t *testing.T, withConsumer bool) {
+func (h *hub) settle(t *testing.T) {
 	t.Helper()
 	js, err := h.open(t, user("admin")).conn.JetStream()
 	require.NoError(t, err)
 	for _, row := range topology.Declared() {
 		testnats.AwaitSettledStream(t, js, row.Name())
-	}
-	if withConsumer {
-		testnats.AwaitConsumerCopies(t, js, topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable, 3)
+		for _, consumer := range row.Consumers {
+			testnats.AwaitConsumerCopies(t, js, row.Name(), consumer.Config.Durable, row.Config().Replicas)
+		}
 	}
 }

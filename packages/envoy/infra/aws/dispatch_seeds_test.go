@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// constructDispatch constructs aws:Dispatch named name from args through the plugin's Construct,
-// with an aws, a command and a random provider.
 func constructDispatch(t *testing.T, name string, args *envoyaws.DispatchArgs) (*pulumitest.Mocks, p.ConstructResponse, error) {
 	t.Helper()
 	m := defaultDispatchMocks(t)
@@ -29,8 +27,6 @@ func constructDispatch(t *testing.T, name string, args *envoyaws.DispatchArgs) (
 	return m, resp, err
 }
 
-// seedDispatchArgs are listenerDispatchArgs with every optional object input set: a database
-// server, a peer and a GitHub App, so each nested input reaches a child.
 func seedDispatchArgs() *envoyaws.DispatchArgs {
 	args := listenerDispatchArgs()
 	args.ExistingDatabaseServer = &envoyaws.DispatchDatabaseServerArgs{
@@ -43,7 +39,6 @@ func seedDispatchArgs() *envoyaws.DispatchArgs {
 	return args
 }
 
-// dispatchSeedRows is one row per string input of aws:Dispatch, nested inputs by their path.
 func dispatchSeedRows() []seedRow[envoyaws.DispatchArgs] {
 	type A = envoyaws.DispatchArgs
 	str := func(input string, set func(a *A, v string), seed, clean string) seedRow[A] {
@@ -57,6 +52,9 @@ func dispatchSeedRows() []seedRow[envoyaws.DispatchArgs] {
 		str("natsUrl", func(a *A, v string) { a.NatsUrl = pulumi.String(v) }, "nats://"+splitSeed(".")+".internal.example:4222", "nats://other.internal.example:4222"),
 		str("envoyUrl", func(a *A, v string) { a.EnvoyUrl = pulumi.String(v) }, "http://"+lowerSeed+".internal.example:9020", "http://other.internal.example:9020"),
 		str("envoyApiTokenSecretArn", func(a *A, v string) { a.EnvoyApiTokenSecretArn = pulumi.String(v) }, secretArn+testSeed, secretArn+"-other-token"),
+		str("eventStore.url", func(a *A, v string) { eventStoreOf(a).Url = pulumi.String(v) }, "http://"+lowerSeed+".internal.example:8123", "http://other-store.internal.example:8123"),
+		str("eventStore.schemaUser", func(a *A, v string) { eventStoreOf(a).SchemaUser = pulumi.String(v) }, lowerSeed, "other_schema"),
+		str("eventStore.schemaPasswordSecretArn", func(a *A, v string) { eventStoreOf(a).SchemaPasswordSecretArn = pulumi.String(v) }, secretArn+testSeed, secretArn+"-other-schema-password"),
 		str("namePrefix", func(a *A, v string) { a.NamePrefix = v }, lowerSeed+"-", "other-"),
 		str("secretNamePrefix", func(a *A, v string) { a.SecretNamePrefix = v }, testSeed+"/", "other/dispatch/"),
 		str("iamPath", func(a *A, v string) { a.IamPath = v }, "/"+lowerSeed+"/", "/other/"),
@@ -68,7 +66,6 @@ func dispatchSeedRows() []seedRow[envoyaws.DispatchArgs] {
 		str("environment", func(a *A, v string) { a.Environment = v }, lowerSeed, "other-environment"),
 		str("permissionsBoundaryArn", func(a *A, v string) { a.PermissionsBoundaryArn = pulumi.String(v) }, exampleBoundary+"-"+testSeed, exampleBoundary+"-other"),
 		str("secretDeployers[0]", func(a *A, v string) { a.SecretDeployers = []string{v} }, "arn:aws:iam::000000000000:role/"+testSeed, "arn:aws:iam::000000000000:role/other-deployer"),
-		// With a deployer, which administrators need (TestDispatchRefusals).
 		str("secretAdministrators[0]", func(a *A, v string) {
 			a.SecretDeployers, a.SecretAdministrators = []string{"arn:aws:iam::000000000000:role/other-deployer"}, []string{v}
 		}, "arn:aws:iam::000000000000:role/"+lowerSeed, "arn:aws:iam::000000000000:role/other-admin"),
@@ -96,6 +93,7 @@ func dispatchSeedRows() []seedRow[envoyaws.DispatchArgs] {
 			a.ExistingDatabaseServer = nil
 			a.DatabaseMasterSecretProtection = v
 		}, testSeed, "policy"),
+		str("databaseClientImage", func(a *A, v string) { a.DatabaseClientImage = v }, "example.registry/"+lowerSeed+":16", "example.registry/other:16"),
 		str("listener.listenerArn", func(a *A, v string) { a.Listener.ListenerArn = pulumi.String(v) },
 			"arn:aws:elasticloadbalancing:us-west-2:000000000000:listener/"+testSeed, "arn:aws:elasticloadbalancing:us-west-2:000000000000:listener/other"),
 		str("listener.loadBalancerArnSuffix", func(a *A, v string) { a.Listener.LoadBalancerArnSuffix = pulumi.String(v) }, "app/"+lowerSeed+"/1", "app/other/1"),
@@ -130,18 +128,21 @@ func dispatchSeedRows() []seedRow[envoyaws.DispatchArgs] {
 		str("broker.eksClusterEndpoint", func(a *A, v string) { a.Broker.EksClusterEndpoint = pulumi.String(v) }, "https://"+lowerSeed+".internal.example", "https://other-eks.internal.example"),
 		str("broker.eksClusterCaData", func(a *A, v string) { a.Broker.EksClusterCaData = pulumi.String(v) }, testSeed, "other-ca-data"),
 		str("alarmTopicArn", func(a *A, v string) { a.AlarmTopicArn = pulumi.String(v) }, alarmTopicArn+"-"+testSeed, alarmTopicArn+"-other"),
+		{input: "alarmTopicEncryption", selects: true, set: func(a *A, s bool) string {
+			a.AlarmTopicEncryption = pick(s, testSeed, "none")
+			return a.AlarmTopicEncryption
+		}},
 		str("backupSchedule", func(a *A, v string) { a.BackupSchedule = v }, "cron("+testSeed+")", "cron(0 1 * * ? *)"),
 		str("taskSecurityGroupDescription", func(a *A, v string) { a.TaskSecurityGroupDescription = v }, "tasks "+testSeed, "other task group text"),
 		str("backupScheduleBoundaryDescription", func(a *A, v string) { a.BackupScheduleBoundaryDescription = v }, "boundary "+testSeed, "other boundary text"),
 	}
 }
 
-// A seed in any of Dispatch's string inputs, nested inputs included, or in its name, is refused
-// naming the input by its path, with nothing carrying it; each row's clean value constructs.
 func TestDispatchRefusesASeedInAnyInput(t *testing.T) {
 	const name = "dispatch"
 	for _, row := range dispatchSeedRows() {
 		t.Run(row.input, func(t *testing.T) {
+			t.Parallel()
 			args := seedDispatchArgs()
 			row.set(args, true)
 			m, resp, err := constructDispatch(t, name, args)
@@ -155,7 +156,7 @@ func TestDispatchRefusesASeedInAnyInput(t *testing.T) {
 			clean := row.set(args, false)
 			m, resp, err = constructDispatch(t, name, args)
 			require.NoError(t, err)
-			if !row.orders {
+			if !row.orders && !row.selects {
 				require.True(t, slices.ContainsFunc(carried(m, resp.State), func(s string) bool { return strings.Contains(s, clean) }),
 					"the clean value %q reaches the run", clean)
 			}
@@ -170,14 +171,13 @@ func TestDispatchRefusesASeedInAnyInput(t *testing.T) {
 	})
 }
 
-// With startService false, Construct returns the component with the service's outputs empty.
 func TestDispatchStartServiceFalseLeavesTheServiceOutputsUnset(t *testing.T) {
 	args := seedDispatchArgs()
 	off := false
 	args.StartService = &off
 	_, resp, err := constructDispatch(t, "dispatch", args)
 	require.NoError(t, err)
-	for _, output := range []string{"serviceName", "censusReport", "backupTaskDefinitionArn", "backupLogGroupName", "backupAlarmName"} {
+	for _, output := range []string{"serviceName", "backupTaskDefinitionArn", "backupLogGroupName", "backupAlarmName"} {
 		require.Equal(t, "", resp.State.Get(output).AsString(), "%s is empty", output)
 	}
 	require.Equal(t, "https://dispatch.internal.example", resp.State.Get("url").AsString())

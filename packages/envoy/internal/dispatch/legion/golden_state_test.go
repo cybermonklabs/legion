@@ -114,7 +114,7 @@ func TestTheDecodeReadsTheStateDocumentTheDaemonWrote(t *testing.T) {
 			if state.Daemon.StateSeq == nil || *state.Daemon.StateSeq == 0 {
 				t.Fatalf("daemon.stateSeq = %v, want the state sequence the state reflects: a whole read of a state without one is no starting point", state.Daemon.StateSeq)
 			}
-			read := fetchWhole(t.Context(), Settings{Project: state.Daemon.Project, StateURL: server.URL}, time.Now(), time.Now)
+			read := fetchWhole(t.Context(), Settings{Project: state.Daemon.Project, StateURL: server.URL}, StateReaders{}, time.Now(), time.Now)
 			if read.failure != nil || !read.observed || read.stateSeq == nil || *read.stateSeq != *state.Daemon.StateSeq {
 				t.Errorf("a whole read of the golden for project %s = failure %v, observed %v, stateSeq %v; want a good read at stateSeq %d",
 					state.Daemon.Project, read.failure, read.observed, read.stateSeq, *state.Daemon.StateSeq)
@@ -148,7 +148,7 @@ func TestTheDecodeReadsTheStateDocumentTheDaemonWrote(t *testing.T) {
 				}
 			}
 
-			// The role of the running step of an issue at step, a role the deployment defines, which
+			// The role of the running step of an issue at step, a role the issue's plan defines, which
 			// metric 2 puts that step's hours on: each golden's LEGION-240 stands at the checker's
 			// step, and LEGION-241 is held from it, its step's role kept. An issue at no such step
 			// observes none.

@@ -1,7 +1,6 @@
 package aws
 
 import (
-	awssdk "github.com/pulumi/pulumi-aws/sdk/v7/go/aws"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ec2"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/iam"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/kms"
@@ -12,18 +11,10 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// auroraEngineVersion is the Aurora PostgreSQL the database the component makes runs: 16, the
-// major the Dispatch tasks' client image is built for.
 const auroraEngineVersion = "16.11"
 
-// auroraMasterUsername is the master login of the database the component makes.
 const auroraMasterUsername = "dispatch_admin"
 
-// newAurora registers the database Dispatch runs on when the operator names none: <name>-db, an
-// Aurora PostgreSQL Serverless v2 cluster on the task's private subnets alone (<name>-db-subnets),
-// behind its own group <name>-db-sg, storage encrypted, the master's password in a secret RDS
-// manages, seven days of backups and a final snapshot on delete, deletion-protected and protected
-// under deletionProtection; and its one writer, <name>-db-writer.
 func (b *dispatchBuild) newAurora() (databaseServer, error) {
 	s := b.s
 	tags := b.tags("-db")
@@ -40,18 +31,7 @@ func (b *dispatchBuild) newAurora() (databaseServer, error) {
 		return databaseServer{}, err
 	}
 	mode := b.args.DatabaseMasterSecretProtection
-	var ids pulumi.AnyOutput
-	if mode != "none" {
-		caller := awssdk.GetCallerIdentityOutput(b.ctx, awssdk.GetCallerIdentityOutputArgs{}, b.invoke)
-		ids = pulumi.All(caller.AccountId(), caller.Arn(), b.region).ApplyT(func(v []any) brokerIDs {
-			account, arn, region := v[0].(string), v[1].(string), v[2].(string)
-			admins := b.secretAdministrators()
-			if len(admins) == 0 {
-				admins = callerAdministrators(account, arn)
-			}
-			return brokerIDs{account: account, region: region, admins: admins}
-		}).(pulumi.AnyOutput)
-	}
+	ids := b.ids
 	readers := func(id brokerIDs) []string {
 		return id.rolePatterns(s.iamPath, s.physical(dispatchBootstrapExecutionRole))
 	}
@@ -70,10 +50,7 @@ func (b *dispatchBuild) newAurora() (databaseServer, error) {
 			}}, managedSecretGrants(id)...)
 			return keyPolicy(id, s.base+"-database-master-key-policy", grants, append(readers(id), rotation...), nil, "")
 		}).(pulumi.StringOutput)
-		window := 30
-		if s.disposable {
-			window = 7
-		}
+		window := keyDeletionWindow(s.disposable)
 		masterKey, err = kms.NewKey(b.ctx, s.logical("database-master-key"), &kms.KeyArgs{
 			Description: pulumi.String("Dispatch database master secret"), EnableKeyRotation: pulumi.Bool(true), Policy: policy, Tags: tags,
 			DeletionWindowInDays: pulumi.Int(window),
@@ -137,7 +114,6 @@ func (b *dispatchBuild) newAurora() (databaseServer, error) {
 	if err != nil {
 		return databaseServer{}, err
 	}
-	// RDS creates the managed master secret with the cluster; its value is JSON with the password.
 	secret := cluster.MasterUserSecrets.Index(pulumi.Int(0)).SecretArn().Elem()
 	var secretPolicy *secretsmanager.SecretPolicy
 	if mode != "none" {
@@ -152,7 +128,6 @@ func (b *dispatchBuild) newAurora() (databaseServer, error) {
 			return databaseServer{}, err
 		}
 	}
-	// The bootstrap connects once the writer exists.
 	endpoint := pulumi.All(cluster.Endpoint, writer.ID()).ApplyT(func(v []any) string { return v[0].(string) }).(pulumi.StringOutput)
 	if secretPolicy != nil {
 		endpoint = pulumi.All(endpoint, secretPolicy.ID()).ApplyT(func(v []any) string { return v[0].(string) }).(pulumi.StringOutput)
