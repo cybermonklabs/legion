@@ -60,8 +60,10 @@ func TestClaimRefusesAHolderTheLiveListDroppedButTheStoreStillHolds(t *testing.T
 	if body.Code != "ISSUE_CLAIMED" {
 		t.Fatalf("code = %q, want ISSUE_CLAIMED: %s", body.Code, body.Error)
 	}
-	if !strings.Contains(body.Error, "worker session-one") {
-		t.Fatalf("the refusal must name the live holder by the title its record carries: %q", body.Error)
+	// The holder's live title is a current field; a roster that does not list the holder cannot
+	// show it to this caller, so the refusal names the holder alone.
+	if !strings.Contains(body.Error, "session session-one") || strings.Contains(body.Error, "worker session-one") {
+		t.Fatalf("the refusal must name the holder and no current field the roster does not list: %q", body.Error)
 	}
 	if holder := currentHolder(t, handler, key); holder != "session-one" {
 		t.Fatalf("the working session keeps its claim: holder = %q", holder)

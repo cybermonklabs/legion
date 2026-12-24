@@ -56,6 +56,15 @@ type SessionState string
 
 const SessionSuspended SessionState = "suspended"
 
+// SuspendedListingHeader answers a session list asked to include suspended sessions: its value
+// is SuspendedListingComplete only when the list omits no standing mark the listener read, so a
+// reader may take a session missing from it as one with no registration and no mark.
+const SuspendedListingHeader = "Envoy-Suspended-Listing"
+
+const SuspendedListingComplete = "complete"
+
+const SuspendedListingPartial = "partial"
+
 type RoleState string
 
 type TmuxPlace struct {

@@ -29,7 +29,8 @@ var knownSessionsStatement = `
 		       entry->>'session_id' as id, nullif(entry->>'title', '') as title,
 		       entry->>'state' as state, entry->>'marked_at' as marked_at, entry->'projects' as projects
 		from route_roster roster, jsonb_array_elements(roster.sessions) entry
-		where entry->>'state' is distinct from 'suspended' or jsonb_typeof(entry->'projects') = 'array'
+		where coalesce(case when roster.marks_sent_at = roster.sent_at then roster.marks end, '') = any($3::text[])
+		  and (entry->>'state' is distinct from 'suspended' or jsonb_typeof(entry->'projects') = 'array')
 		order by entry->>'session_id'
 	)
 	select asked.id, case when current_fields.visible then listed.title end,
@@ -101,7 +102,7 @@ func (s *server) knownSessionsOf(r *http.Request, asked []string) ([]knownSessio
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.deps.Store.Pool.Query(r.Context(), knownSessionsStatement, ids, access.VisibilityArgument(viewer))
+	rows, err := s.deps.Store.Pool.Query(r.Context(), knownSessionsStatement, ids, access.VisibilityArgument(viewer), s.rosterMarksAccepted())
 	if err != nil {
 		return nil, err
 	}

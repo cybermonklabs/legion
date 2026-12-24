@@ -589,6 +589,7 @@ GROUPS = [
         "TestTheSuccessorsRouteFollowsAChainOfOnePrincipal",
         "TestTheSuccessorsRouteNamesNoneWhileTheKnownSessionBucketIsNotOpen",
         "TestTheSuccessorsRouteNamesThePrincipalToDispatchAlone",
+        "TestTheSuspendedListingSaysWhetherItLeftOutAStandingMark",
         "TestTheSweepCountsEachPassItCompletes",
         "TestTheSweepHandsOverALaneNoHandoverIsDraining",
         "TestTheTakeoverCopysBoundsHoldTogether",

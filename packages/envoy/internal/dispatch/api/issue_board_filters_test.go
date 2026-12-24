@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -231,9 +232,24 @@ func TestIssueListClaimTakeableFollowsTheTakeRule(t *testing.T) {
 		{SessionID: "at-grace", State: envoy.StateUnresponsive, LastSeen: now.Add(-grace).UnixMilli()},
 		{SessionID: "past-grace", State: envoy.StateUnresponsive, LastSeen: now.Add(-grace - time.Second).UnixMilli()},
 	})
-	blocked := roster.blockingClaimHolders(now)
-	slices.Sort(blocked)
-	if want := []string{"active", "at-grace"}; !slices.Equal(blocked, want) {
-		t.Errorf("sessions whose claims cannot be taken = %v; want %v", blocked, want)
+	encoded, err := roster.takeableClaimFilter(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var filter claimFilterArgument
+	if err := json.Unmarshal(encoded, &filter); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(filter.Blocked)
+	slices.Sort(filter.Listed)
+	if want := []string{"active", "at-grace"}; !slices.Equal(filter.Blocked, want) {
+		t.Errorf("sessions whose claims cannot be taken = %v; want %v", filter.Blocked, want)
+	}
+	if want := []string{"active", "at-grace", "past-grace"}; !slices.Equal(filter.Listed, want) || !filter.UnlistedTakeable {
+		t.Errorf("listed %v, unlisted takeable %t; want %v and a holder the full list does not name taken as gone", filter.Listed, filter.UnlistedTakeable, want)
+	}
+	roster.marks = envoy.MarksPartial
+	if encoded, err = roster.takeableClaimFilter(now); err != nil || json.Unmarshal(encoded, &filter) != nil || filter.UnlistedTakeable {
+		t.Errorf("a list that may leave out a standing mark: %s, %v; want an unlisted holder's claim kept", encoded, err)
 	}
 }
