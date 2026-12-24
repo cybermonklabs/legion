@@ -213,7 +213,7 @@ The patches in [`faults/`](faults/) change `protocol.qnt` or `agentsession.qnt`.
 | `end-after-first-result` | The driver ends the turn as soon as the turn-ending call returns. | `endsTurnTwoResults` before the last result |
 | `extra-model-call` | The driver calls the model again after emitting `turn_ended`. | `endsTurnTwoResults` after the last result |
 
-Each patch in [`proof-controls/`](proof-controls/), applied alone, must make its own inductive obligation fail with a counterexample. The dedicated Job runs the solver for these controls. In CI, `//tests/models:agentsession_proof_controls_apply` checks only that each control applies and that every registered fault patch still applies afterward.
+Each patch in [`proof-controls/`](proof-controls/), applied alone, must make its own inductive obligation fail with a counterexample. The dedicated Job runs the solver for these controls. In CI, `//tests/models:agentsession_proof_controls_apply` checks only that each control applies, that every registered fault patch still applies afterward, and that each hunk of either that `git apply` places away from its stated line lands in the scope its hunk header names: the nearest line above that starts with a letter, `_` or `$`, the line git writes as the header. A hunk with no header may not move at all. `agentsession.qnt` opens `agentsessionSim`, `agentsessionTlc` and `agentsessionInd` with the same lines, so the `inductive-log` control's context reaches `pure val EPOCHS`, which only `agentsessionInd` holds.
 
 Each of the twelve faults on a property also breaks `IndInv`.
 The runner applies each test-stage patch and reruns its named scripted run, which must fail.

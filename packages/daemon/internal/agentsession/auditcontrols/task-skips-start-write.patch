@@ -1,7 +1,7 @@
 diff --git a/packages/daemon/internal/agentsession/driver/effects.go b/packages/daemon/internal/agentsession/driver/effects.go
 --- a/packages/daemon/internal/agentsession/driver/effects.go
 +++ b/packages/daemon/internal/agentsession/driver/effects.go
-@@ -227,6 +227,10 @@
+@@ -240,6 +240,10 @@ var errDriverToolCancelled = errors.New("the turn cancelled the driver tool befo
  // tool_started, as the executor starts its own, so a driver that dies while it runs leaves the
  // call started with no result, which the next driver shows as may-have-run rather than run again.
  func (s *session) runDriverTool(plan event.ToolPlanned) error {

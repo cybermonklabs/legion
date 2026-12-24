@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/reqctx/compact.go
 +++ b/packages/daemon/internal/agentsession/reqctx/compact.go
-@@ -160,5 +160,5 @@
+@@ -165,5 +165,5 @@ func Soft(ctx context.Context, w Window, coversTo int64, maxInputTokens int, sum
  	const prefix = "The conversation to summarize:\n\n"
  	text := transcript.String()
 -	if maxInputTokens > 0 && modelcall.TextTokens(summaryInstructions)+modelcall.TextTokens(prefix)+modelcall.TextTokens(text) > maxInputTokens {
