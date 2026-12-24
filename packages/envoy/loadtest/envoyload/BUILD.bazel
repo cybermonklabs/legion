@@ -1,6 +1,9 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
+# The spike's slow subscriber is a program spike.sh builds by its file name, outside every package.
+# gazelle:exclude spike/slow.go
+
 go_library(
     name = "envoyload",
     srcs = [
@@ -193,7 +196,7 @@ go_srcs(
     ],
 )
 
-# The files part units of //packages/envoy/loadtest:cluster_test reads to check nats/render.sh:
+# The files part render of //packages/envoy/loadtest:cluster_test reads to check nats/render.sh:
 # its refusal of a changed chart archive, and its render against the committed nats.conf.tmpl.
 # keep
 filegroup(

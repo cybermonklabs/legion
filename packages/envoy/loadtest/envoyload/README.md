@@ -22,7 +22,7 @@ It says what each command and file does, not that a command ran.
 - **The counters it proves come from two other changes.**
   This README calls them the delivery change (delivery outcomes, refusals, consumer and restart counts, the relay log records, the probe and the alert rules) and the traffic change (the `eventline` lines of each delivery, durable acknowledgement, webhook delivery, session start and end, deregistration, role send and JetStream API error, and the subject families).
   The harness binds to the names in the code at its head, never to the names this README gives them.
-  So it does for the settings this README names as theirs: the delivery change's relay log setting `ENVOY_RELAY_LOG`, its rules files under `packages/envoy/alerts/` and its `promtool` row of `.github/ci-tools.yaml`, and the traffic change's inbox prefix settings `ENVOY_INBOX_PREFIX` and `DISPATCH_NATS_INBOX_PREFIX` and its `eventline.SubjectFamily`.
+  So it does for the settings this README names as theirs: the delivery change's relay log setting `ENVOY_RELAY_LOG`, its rules files under `packages/envoy/alerts/` and its `promtool` row of `.github/ci-tools.yaml`, and the traffic change's `eventline.SubjectFamily`.
 
 - **R1 to R10 are the requirements of the harness's specification.**
   R3 is the events, counts and planted faults, R4 the NATS memory and latency reads, R5 the durable results, R7 the webhook replay, R8 the drive events and R10 the JetStream API audit tally.
@@ -434,7 +434,8 @@ Every measured process generation has identities of its own, set before its firs
 - **`instance_id`**, unique in the run and free of whitespace; a listener takes it as `ENVOY_INSTANCE_ID` and names its main bus connection `envoy-listener <ENVOY_INSTANCE_ID>`, before the build and privacy suffix that `internal/bus` adds.
   A duplicate is refused.
 - **`address`**, a loopback address of its own.
-- **`inbox_prefix`**, used by every one of its connections: `ENVOY_INBOX_PREFIX` for a listener and `DISPATCH_NATS_INBOX_PREFIX` for Dispatch.
+- **`inbox_prefix`**, the generation's reply inbox prefix, which its grant and the observer's tap hold.
+  The harness passes it as `ENVOY_INBOX_PREFIX` to a listener and `DISPATCH_NATS_INBOX_PREFIX` to Dispatch, for a build that reads them; at the head neither program reads either, so a non-edge listener's and Dispatch's connections keep nats.go's own `_INBOX.` inboxes.
   An edge generation gets a fresh machine id and the grant-compatible inbox prefix family of the edge, and the record keeps the prefix it actually used.
 - **`nats_user`**, a NATS user of its own with its program's grants (the `natsgrant` sets `Listener`, `Edge`, `Dispatch` and `Session`).
   A measured generation without a user of its own is refused.
@@ -499,7 +500,7 @@ Each account but `AUDIT` exports `$JS.EVENT.ADVISORY.API` to `AUDIT`.
 Each `loadgen envoy-node` fills its server's name, loopback ports, routes and store directory into that template, and supervises its server: it kills, stops, continues, starts and reloads it, and reads R4's container files, its container's `memory.max` and `memory.events`, and the `GOMEMLIMIT` of its server's `/proc/<pid>/environ`.
 
 Other work that changes the cluster (a NATS exporter, a file store, more accounts) changes `nats/values.yaml`, runs `nats/render.sh` and commits the new `nats/nats.conf.tmpl`.
-A row of `loadtest/cluster/cluster.test.sh` part `units` holds the committed render equal to a fresh one.
+`loadtest/cluster/cluster.test.sh` part `render` holds the committed render equal to a fresh one, and checks that `nats/render.sh` refuses a changed archive.
 
 ## The session driver
 
@@ -633,9 +634,9 @@ The phase's whole transcripts remain the source for whole-population comparisons
 
 Each frame record keeps two observations apart: `ListenerInstance`, the listener the harness assigned the session to when the frame came, and `ReplySubject`, the reply subject the frame carried, with `ReplyInbox`, that subject without its last token.
 The harness reads no listener or process from the reply subject, and the assignment does not show which process sent the frame.
-A non-edge listener puts the reply subjects of its relay frames and connection probes under a fresh `_INBOX.` inbox, apart from its generation's `inbox_prefix` (`sessionReplyInbox` in `cmd/listener/session_relay.go`).
+A non-edge listener puts the reply subjects of its relay frames and connection probes under a fresh `_INBOX.` inbox of its connection (`startSessionRelays` in `cmd/listener/session_relay.go`).
 An edge listener puts them under its machine's receipt family.
-API requests are still attributed to a generation by its `inbox_prefix`, but relay frames and connection probes are not.
+An edge generation's API requests carry its `inbox_prefix`; at the head, neither a non-edge generation's API requests nor any relay frame or connection probe names its generation by prefix.
 
 The kill and the rolling restart run the hooks registered before a kill and before a `SIGTERM`.
 Side A registers none; side B's kill fence scrapes the victim and snapshots its taps there.

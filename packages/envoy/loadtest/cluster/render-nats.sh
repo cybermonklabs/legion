@@ -8,12 +8,12 @@
 # copy of the chart's archive in the repository, which the infra provider embeds and
 # ../envoyload/nats/render.sh renders from too. It refuses that archive, naming it, before helm
 # reads it when its sha256 is not b209c627…58cc1, the digest the chart index at
-# https://nats-io.github.io/k8s/helm/charts/ and the GitHub release both publish. It renders it
-# with `helm template --skip-tests` at the helm version HELM names below and nats-values.yaml,
-# with each image pinned to the digest a registry manifest read gives its tag, and refuses a render
-# that holds a kind the load-test Role cannot write or an image not pinned by digest. The output
-# keeps the placeholders __NAMESPACE__, __STORAGE_CLASS__, __RUN_ID__ and __OMP_SESSION__, which
-# cluster.sh fills.
+# https://nats-io.github.io/k8s/helm/charts/ and the GitHub release both publish (the value
+# INFRA-549 records). It renders it with `helm template --skip-tests` at the helm version HELM
+# names below and nats-values.yaml, with each image pinned to the digest a registry manifest read
+# gives its tag, and refuses a render that holds a kind the load-test Role cannot write or an image
+# not pinned by digest. The output keeps the placeholders __NAMESPACE__, __STORAGE_CLASS__,
+# __RUN_ID__ and __OMP_SESSION__, which cluster.sh fills.
 #
 # It needs sha256sum, and one of two helms. Where the helm on PATH answers that version to
 # `helm version --template '{{.Version}}'`, it runs that helm: CI's .github/actions/install-helm

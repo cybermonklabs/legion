@@ -47,8 +47,8 @@ session_assignment:
 observer_server: nats-0
 dispatch: on
 corpus:
-  name: fixtures-73d3ef7edd78b50cb8db90006a4a3dc2fb119f61f7e71d76f7e002b76e73bf73
-  manifest_sha256: 5ccf9ceba25061fa5f80f2b7043d1a4cfb50ac4f6c39b87755f0e68c23a17510
+  name: fixtures-ea0093ba8dcec959294374276f9ad0811307d79a34dd2064f377a06ad9be3398
+  manifest_sha256: ca79fdc2b98012cf580f2a4c253e1b89da6aae4c5fd611a22a1c7a340d997ed8
 phases:
   - name: replay
     profile: provisional-measure-2026-12-01

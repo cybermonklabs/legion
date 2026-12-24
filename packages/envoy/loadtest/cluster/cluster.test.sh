@@ -25,7 +25,7 @@ fi
 # Rendering needs no Kubernetes, registry, or download. The fixture root has the same
 # package and tool paths as the checkout, but its fetch command can only return our Helm.
 part_render() (
-  local here repo cluster natschart tools helm tool out key
+  local here repo cluster natschart envoyload tools helm tool out key
   local -a chart
   here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
   helm=$(command -v helm) || { printf 'FAIL: render needs the pinned Helm on PATH\n' >&2; exit 1; }
@@ -33,11 +33,13 @@ part_render() (
   trap 'rm -rf -- "$repo"' EXIT
   cluster=$repo/packages/envoy/loadtest/cluster
   natschart=$repo/packages/envoy/infra/internal/natschart
+  envoyload=$repo/packages/envoy/loadtest/envoyload/nats
   tools=$repo/bin
   out=$repo/nats.yaml
-  mkdir -p "$cluster" "$natschart" "$tools" "$repo/.github/scripts"
+  mkdir -p "$cluster" "$natschart" "$envoyload" "$tools" "$repo/.github/scripts"
   cp -- "$here/../common.sh" "$cluster/.."
   cp -- "$here"/{cluster.sh,render-nats.sh,nats-values.yaml} "$cluster/"
+  cp -- "$here"/../envoyload/nats/{render.sh,values.yaml} "$envoyload/"
   cp -- "$here"/../../infra/internal/natschart/nats-*.tgz "$natschart/"
   chart=("$natschart"/nats-*.tgz)
   if ((${#chart[@]} != 1)) || [[ ! -f ${chart[0]} ]]; then
@@ -75,6 +77,15 @@ EOF
     fail_render 'render did not diagnose the changed chart'
   [[ ! -e $RENDER_FETCH_LOG && ! -e $out && ! -e $out.tmp ]] ||
     fail_render 'render fetched Helm or wrote output before the chart check'
+  # The harness's render refuses the same changed archive before it fetches Helm or writes.
+  if PATH=$tools "$BASH" "$envoyload/render.sh" --out "$repo/refused.conf" >"$repo/render.log" 2>&1; then
+    fail_render 'envoyload/nats/render.sh accepted a changed chart'
+  fi
+  grep -Fq "/infra/internal/natschart/${chart[0]##*/} has sha256 " "$repo/render.log" &&
+    grep -qE 'has sha256 [0-9a-f]{64}, not [0-9a-f]{64}; refusing it' "$repo/render.log" ||
+    fail_render 'envoyload/nats/render.sh did not diagnose the changed chart'
+  [[ ! -e $RENDER_FETCH_LOG && ! -e $repo/refused.conf && ! -e $repo/refused.conf.tmp ]] ||
+    fail_render 'envoyload/nats/render.sh fetched Helm or wrote output before the chart check'
   cp -- "$here/../../infra/internal/natschart/${chart[0]##*/}" "${chart[0]}"
 
   # Without Helm, only the fixture's fetch command can supply it. Reject a fetch that
@@ -107,7 +118,7 @@ EOF
     fail_render 'envoyload/nats/render.sh failed'
   cmp -s "$here/../envoyload/nats/nats.conf.tmpl" "$repo/nats.conf.tmpl" ||
     fail_render 'envoyload/nats/nats.conf.tmpl differs from a fresh render; run envoyload/nats/render.sh and commit it'
-  printf 'PASS: the NATS chart archive renders offline, and a changed chart or wrong Helm is refused; the harness'"'"'s nats.conf.tmpl is its fresh render\n'
+  printf 'PASS: the NATS chart archive renders offline; both renders refuse a changed chart and render-nats.sh a wrong Helm; the harness'"'"'s nats.conf.tmpl is its fresh render\n'
 )
 
 if [[ $cluster_test_part == render ]]; then
