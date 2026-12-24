@@ -128,7 +128,6 @@ go_library(
         "testhooks_block_work.go",
         "testhooks_commit_clock.go",
         "testhooks_hold_verdicts.go",
-        "testhooks_late_publication.go",
         "testhooks_layout.go",
         "testhooks_read_point.go",
         "testhooks_rooms.go",
