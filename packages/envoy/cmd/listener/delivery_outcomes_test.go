@@ -187,7 +187,7 @@ type relayView struct {
 	id, owner                string
 	started, reading         bool
 	boundary, priorDelivered uint64
-	open, awaiting, sends    int
+	open, sends              int
 	identities, kept         []uint64
 	done                     []seqRange
 	pending                  relayConsumerFloor
@@ -196,7 +196,7 @@ type relayView struct {
 
 func viewOf(record *relayRecord) relayView {
 	view := relayView{id: record.id, started: record.started, reading: record.endFloorRead != nil,
-		open: record.open, awaiting: record.awaiting, pending: record.pending, generation: record.generation}
+		open: record.open, pending: record.pending, generation: record.generation}
 	for _, position := range record.positions {
 		view.boundary = max(view.boundary, position.boundary)
 		view.priorDelivered = max(view.priorDelivered, position.priorDelivered)
@@ -2054,7 +2054,7 @@ func (r *floorRig) frame(streamID string, seq uint64) *relayFrame {
 	r.relays.framesMu.Lock()
 	r.relays.frameRecordedLocked(frame, bus.SessionMessage{Subject: "notifications.agent.ses_floor", StreamSeq: seq, Delivered: 1, StoredAt: presenceStoredAt(seq)})
 	r.relays.framesMu.Unlock()
-	r.relays.framePublished(frame)
+	r.relays.framePublished(frame, true)
 	return frame
 }
 

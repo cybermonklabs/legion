@@ -119,18 +119,18 @@ func (m *sessionRelays) presenceSweep(streamID string, firstSeq uint64) []uint64
 	var owed []uint64
 	removed := 0
 	m.framesMu.Lock()
+	unseen := m.unseenLocked()
 	for record := range m.records {
 		for key, identity := range record.identities {
 			switch {
 			case key.streamID != streamID:
 				m.retireLocked(record, identity)
-			case identity.settled:
-				if key.seq < firstSeq {
+			case !owedNow(identity, unseen):
+				if identity.settled && key.seq < firstSeq {
 					m.dropIdentityLocked(record, identity)
 				}
-			case identity.sends == 0:
 			case key.seq < firstSeq:
-				m.settleLocked(record, identity, false)
+				m.removedLocked(record, identity)
 				removed++
 			default:
 				owed = append(owed, key.seq)
@@ -152,9 +152,17 @@ func (m *sessionRelays) presenceRemoved(streamID string, seq uint64) {
 	key := relayIdentityKey{streamID: streamID, seq: seq}
 	removed := 0
 	m.framesMu.Lock()
+	var unseen map[*relayIdentity]bool
 	for record := range m.records {
-		if identity := record.identities[key]; identity != nil && identity.sends > 0 && !identity.settled {
-			m.settleLocked(record, identity, false)
+		identity := record.identities[key]
+		if identity == nil {
+			continue
+		}
+		if unseen == nil {
+			unseen = m.unseenLocked()
+		}
+		if owedNow(identity, unseen) {
+			m.removedLocked(record, identity)
 			removed++
 		}
 	}

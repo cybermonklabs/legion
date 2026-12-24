@@ -598,6 +598,7 @@ func (o *orderOracle) consumerAnswer(frame *orderFrame, live bool, reply string)
 		frame.probeReply = reply
 		if reply == bus.RelayReplyDone && o.roleOwed {
 			o.roleOwed, frame.probeReceipt = false, true
+			o.drop()
 		}
 	case reply == bus.RelayReplyNak:
 		o.counts.consumerNaks++
@@ -631,7 +632,6 @@ func (o *orderOracle) settleProbe() error {
 		o.counts.acks++
 		if frame.probeReceipt {
 			o.counts.roleReceipts++
-			o.drop()
 		}
 	case bus.RelayReplyNak:
 		o.counts.consumerNaks++

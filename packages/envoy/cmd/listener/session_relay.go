@@ -262,19 +262,19 @@ type sessionRelays struct {
 
 	restarts chan struct{}
 
-	framesMu                       sync.Mutex
-	frames                         map[string]*relayFrame
-	noticeFrames                   map[string]string
-	refusedLoggedAt                time.Time
-	refusedHeld                    int
-	proofs                         map[string]*relaySessionProofs
-	receiptBinding                 uint64
-	records                        map[*relayRecord]struct{}
-	forgotten                      map[string]relayReceipt
-	openReceipts, awaitingReceipts int
-	refusals                       map[string]map[relayRefusal]relayRefused
-	lines                          inflight
-	runStarts                      uint64
+	framesMu        sync.Mutex
+	frames          map[string]*relayFrame
+	noticeFrames    map[string]string
+	refusedLoggedAt time.Time
+	refusedHeld     int
+	proofs          map[string]*relaySessionProofs
+	receiptBinding  uint64
+	records         map[*relayRecord]struct{}
+	forgotten       map[string]relayReceipt
+	openReceipts    int
+	refusals        map[string]map[relayRefusal]relayRefused
+	lines           inflight
+	runStarts       uint64
 
 	gaps                 gapNotices
 	beforeReconnectWait  func(sessionID string)
@@ -714,6 +714,7 @@ type relayFrame struct {
 	answered       bool
 	replyAnswered  bool
 	noticeAnswered bool
+	wholeSent      bool
 	proofReply     string
 	proofEpoch     string
 	summaryHeard   bool
@@ -2160,13 +2161,14 @@ func (m *sessionRelays) sendProbe(ctx, callCtx context.Context, run *relayRun, f
 	m.framesMu.Unlock()
 	m.endGiveBacks(run.sessionID, verdict)
 	msg.Data = verdict.data(msg.Data)
-	if err := m.sendFrame(callCtx, run, msg, frame); err != nil {
+	whole, err := m.sendFrame(callCtx, run, msg, frame)
+	if err != nil {
 		return time.Time{}, relayRewindSendFailed, false
 	}
 	if notice {
 		m.gaps.frameSent(run.sessionID, true)
 	}
-	m.framePublished(frame)
+	m.framePublished(frame, whole)
 	if owed != "" {
 		m.repositoryGapSent(ctx, run.sessionID, owed)
 	}
@@ -2530,17 +2532,17 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	frame.relay = run.relay
 	m.frameRecordedLocked(frame, msg)
 	m.framesMu.Unlock()
-	err := m.sendFrame(ctx, run, msg, frame)
+	whole, err := m.sendFrame(ctx, run, msg, frame)
 	if err != nil {
 		m.framePublishFailed(frame)
 		return err
 	}
 	m.gaps.frameSent(run.sessionID, gap)
-	m.framePublished(frame)
+	m.framePublished(frame, whole)
 	return nil
 }
 
-func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, frame *relayFrame) error {
+func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, frame *relayFrame) (bool, error) {
 	header := bus.RelayFrameHeader(msg.Subject, msg.StreamSeq, frame.streamID, msg.Delivered, msg.StoredAt, frame.gap, frame.gapReason)
 	if frame.proofReply != "" {
 		header.Set(relayHeaderFirstHandling, frame.proofEpoch)
@@ -2555,22 +2557,22 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 	err := m.delivery.publishRelayFrame(ctx, out)
 	var tooLarge *bus.MessageTooLargeError
 	if !errors.As(err, &tooLarge) {
-		return err
+		return err == nil, err
 	}
 	if frame.proofReply != "" {
 		header.Del(relayHeaderFirstHandling)
 		header.Del(relayHeaderFirstHandlingReply)
 		if err := m.delivery.publishRelayFrame(ctx, out); !errors.As(err, &tooLarge) {
-			return err
+			return err == nil, err
 		}
 	}
 	noticeReply, fresh, wasPending := m.noticeReply(run, frame.reply, frame.streamID, msg)
 	out.Reply = noticeReply
 	if err := m.publishTooLargeNotice(ctx, run.sessionID, out, msg, frame.streamID, tooLarge); err != nil {
 		m.noticeUnsent(run, frame.reply, frame.streamID, msg, fresh, wasPending)
-		return err
+		return false, err
 	}
-	return nil
+	return false, nil
 }
 
 func (m *sessionRelays) noticeReply(run *relayRun, reply, streamID string, msg bus.SessionMessage) (string, bool, bool) {

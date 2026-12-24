@@ -124,7 +124,7 @@ func (r *presenceRig) owe(sessionID, streamID string, seqs ...uint64) {
 		r.relays.framesMu.Lock()
 		r.relays.frameRecordedLocked(frame, bus.SessionMessage{Subject: "notifications.agent." + sessionID, StreamSeq: seq, Delivered: 1, StoredAt: presenceStoredAt(seq)})
 		r.relays.framesMu.Unlock()
-		r.relays.framePublished(frame)
+		r.relays.framePublished(frame, true)
 	}
 }
 

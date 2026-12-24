@@ -36,7 +36,7 @@ const (
 var orderData = sync.OnceValue(func() []byte {
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+orderRole, "publish.k")
 	item.SourceSession = receiptDaemon
-	item.Payload = `{"pad":"` + strings.Repeat("p", 4096) + `"}`
+	item.Payload = `{"pad":"` + strings.Repeat("p", 640) + `"}`
 	data, _ := json.Marshal(item)
 	return data
 })
@@ -831,22 +831,8 @@ type orderGroup struct {
 
 type orderRun struct {
 	mu     sync.Mutex
-	seen   map[uint64]bool
 	groups map[string]*orderGroup
-	orders int
 	failed int
-}
-
-func (r *orderRun) first(s orderSequence) bool {
-	key := s.key()
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.seen[key] {
-		return false
-	}
-	r.seen[key] = true
-	r.orders++
-	return true
 }
 
 func (r *orderRun) record(failure *orderFailure) {
@@ -868,16 +854,12 @@ func (r *orderRun) record(failure *orderFailure) {
 	}
 }
 
-func (r *orderRun) walk(scope orderScope, message orderMessage) error {
+func (r *orderRun) check(sequences []orderSequence) {
 	var previous []orderEvent
 	var failure *orderFailure
-	return walkOrders(scope, message, func(events []orderEvent) {
-		s := orderSequence{message: message, hostless: scope.hostless, events: slices.Clone(events)}
-		if !r.first(s) {
-			return
-		}
+	for _, s := range sequences {
 		shared := 0
-		for shared < min(len(previous), len(events)) && previous[shared] == events[shared] {
+		for shared < min(len(previous), len(s.events)) && previous[shared] == s.events[shared] {
 			shared++
 		}
 		if failure != nil && failure.step < shared {
@@ -889,36 +871,50 @@ func (r *orderRun) walk(scope orderScope, message orderMessage) error {
 		}
 		previous = s.events
 		r.record(failure)
-	})
+	}
 }
+
+const orderRunLength = 128
 
 func checkOrderScope(t *testing.T, scope orderScope) {
 	t.Helper()
-	type unit struct {
-		copies []orderCopy
-		role   bool
-	}
-	layouts := scope.layouts()
-	units := make(chan unit, len(layouts)*len(scope.roles))
-	for _, copies := range layouts {
-		for _, role := range scope.roles {
-			units <- unit{copies: copies, role: role}
-		}
-	}
-	close(units)
-	run := &orderRun{seen: map[uint64]bool{}, groups: map[string]*orderGroup{}}
+	runs := make(chan []orderSequence, runtime.GOMAXPROCS(0))
+	run := &orderRun{groups: map[string]*orderGroup{}}
 	var wg sync.WaitGroup
 	for range runtime.GOMAXPROCS(0) {
 		wg.Go(func() {
-			for u := range units {
-				if err := run.walk(scope, orderMessage{role: u.role, age: time.Hour, copies: u.copies}); err != nil {
-					t.Errorf("walk the orders of %s: %v", orderLayoutText(u.copies), err)
-				}
+			for sequences := range runs {
+				run.check(sequences)
 			}
 		})
 	}
+	seen := map[uint64]bool{}
+	layouts := scope.layouts()
+	for _, copies := range layouts {
+		for _, role := range scope.roles {
+			message := orderMessage{role: role, age: time.Hour, copies: copies}
+			var sequences []orderSequence
+			err := walkOrders(scope, message, func(events []orderEvent) {
+				s := orderSequence{message: message, hostless: scope.hostless, events: slices.Clone(events)}
+				if key := s.key(); !seen[key] {
+					seen[key] = true
+					if sequences = append(sequences, s); len(sequences) == orderRunLength {
+						runs <- sequences
+						sequences = nil
+					}
+				}
+			})
+			if err != nil {
+				t.Errorf("walk the orders of %s: %v", orderLayoutText(copies), err)
+			}
+			if len(sequences) > 0 {
+				runs <- sequences
+			}
+		}
+	}
+	close(runs)
 	wg.Wait()
-	t.Logf("%d orders of %d layouts; %d fail, in %d groups", run.orders, len(layouts), run.failed, len(run.groups))
+	t.Logf("%d orders of %d layouts; %d fail, in %d groups", len(seen), len(layouts), run.failed, len(run.groups))
 	causes := make([]string, 0, len(run.groups))
 	for cause := range run.groups {
 		causes = append(causes, cause)
@@ -944,9 +940,9 @@ func checkOrderScope(t *testing.T, scope orderScope) {
 // frames; the presence observer can find the message removed; and each order ends at the relay's
 // end. The relay's own functions count each order in process, with no NATS, and after every step
 // each count, gauge and acknowledgement matches the oracle. A failure names the step, the series,
-// the oracle's value and the relay's, and the shortest order of each cause. The tests of two and
-// three copies walk fewer of their orders under the race detector or -short, to keep each case
-// inside its time cap.
+// the oracle's value and the relay's, and the shortest order of each cause. The tests of two copies
+// under one or two frames and of three copies walk fewer of their orders under the race detector or
+// -short, to keep each case inside its time cap.
 func TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes(t *testing.T) {
 	t.Parallel()
 	checkOrderScope(t, orderScope{copies: 1, plain: true, firstHandling: true, extras: 3, breaks: 2, features: orderAll,
@@ -1016,7 +1012,7 @@ func TestTheRelayCountsEveryOrderOfThreeFirstHandlingCopiesUnderTwoFramesAsTheOr
 	t.Parallel()
 	scope := orderScope{copies: 3, frames: 2, firstHandling: true, extras: 1, breaks: 1, features: orderRemoving, roles: []bool{true}}
 	if raceEnabled || testing.Short() {
-		scope.layout, scope.features = []orderCopy{{frame: 0, notice: true}, {frame: 1}, {frame: 1, notice: true}}, 0
+		scope.layout, scope.features = []orderCopy{{frame: 0, notice: true}, {frame: 0}, {frame: 1}}, 0
 	}
 	checkOrderScope(t, scope)
 }

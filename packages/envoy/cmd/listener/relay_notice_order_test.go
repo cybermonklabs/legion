@@ -110,7 +110,7 @@ func resendUnderFrame(t *testing.T, rig *relayRig, session *sessionStandIn, unde
 	if gap {
 		reason = bus.RelayGapRepositoryWithheld
 	}
-	if err := rig.relays.sendFrame(ctx, run, msg, &relayFrame{streamID: streamID, gap: gap, gapReason: reason, reply: reply}); err != nil {
+	if _, err := rig.relays.sendFrame(ctx, run, msg, &relayFrame{streamID: streamID, gap: gap, gapReason: reason, reply: reply}); err != nil {
 		t.Fatalf("send the message again under the frame's token, gap mark %t: %v", gap, err)
 	}
 	return session.receive(t, 1)[0]
