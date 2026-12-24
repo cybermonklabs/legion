@@ -12,9 +12,9 @@ transcript_to "$evidence/transcript.log"
 # shellcheck source-path=SCRIPTDIR source=lib/tar-pin-verdict.sh
 . "$root/scripts/e2e/lib/tar-pin-verdict.sh"
 
-tar_build_image=ghcr.io/cybermonklabs/legion/ci@sha256:50cf277aa7cece98e4b857322b723a7f6d258da610edadb5cc8d65dc67c38ec5
-ubuntu_image=ghcr.io/cybermonklabs/legion/ci@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
-debian_image=ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4
+alpine_loader=//bazel/images:ci_alpine_3_24_4
+ubuntu_loader=//bazel/images:ci_ubuntu_26_04
+debian_loader=//bazel/images:base_debian_trixie_slim
 
 dockerfile=$root/packages/daemon/docker/worker.Dockerfile
 tar_check=/repo/packages/daemon/docker/tar/tar-check.sh
@@ -35,6 +35,22 @@ fail() {
   exit 1
 }
 indent() { sed 's/^/   | /' "$1"; }
+
+loaded=
+load_image() {
+  local label=$1 out=$work/load.out tags
+  if ! (cd "$root" && bazel run --noshow_progress "$label") > "$out" 2>> "$evidence/images.log"; then
+    cat "$out" >> "$evidence/images.log"
+    indent "$evidence/images.log"
+    fail "bazel run $label did not load its image; the log is above"
+  fi
+  cat "$out" >> "$evidence/images.log"
+  mapfile -t tags < <(sed -n 's/^Loaded image: //p' "$out")
+  [ "${#tags[@]}" -eq 1 ] ||
+    fail "bazel run $label printed ${#tags[@]} 'Loaded image:' lines, where the oci_load of a bazel/images loader prints one; read images.log"
+  loaded=${tags[0]}
+  note "$label: $loaded"
+}
 
 cleanup() {
   local status=$?
@@ -85,6 +101,7 @@ control() {
 begin prerequisites
 [ "$(uname -m)" = x86_64 ] || fail "the report runs on amd64 (x86_64) only, since openat2-enosys filters the x86_64 system call table; this host is $(uname -m)"
 command -v docker >/dev/null || fail "docker is not on PATH"
+command -v bazel >/dev/null || fail "bazel is not on PATH, and the report loads its three images with bazel run of their bazel/images loaders"
 mapfile -t inputs < <(tar_pin_inputs)
 for input in "${inputs[@]}"; do
   [ ! -e "$evidence/$input" ] ||
@@ -95,12 +112,22 @@ read -r pin_version pin_orig pin_debian <<<"$pin"
 note "the pin of packages/daemon/docker/worker.Dockerfile: tar $pin_version, orig SHA-256 $pin_orig, debian SHA-256 $pin_debian"
 pass
 
+begin images
+: > "$evidence/images.log"
+load_image "$alpine_loader"
+alpine_image=$loaded
+load_image "$ubuntu_loader"
+ubuntu_image=$loaded
+load_image "$debian_loader"
+debian_image=$loaded
+pass
+
 begin wrapper
-docker run --rm --network none --cpus 1 --memory 1g -v "$root:/repo:ro" -v "$work:/work" "$tar_build_image" \
-  sh -c 'gcc --version | sed -n 1p && gcc -static -O2 -Wall -Wextra -Werror -o /work/openat2-enosys /repo/packages/daemon/docker/tar/openat2-enosys.c && chown "$1:$2" /work/openat2-enosys' \
+docker run --rm --cpus 1 --memory 1g -v "$root:/repo:ro" -v "$work:/work" "$alpine_image" \
+  sh -c 'apk add --no-cache build-base linux-headers && gcc --version | sed -n 1p && gcc -static -O2 -Wall -Wextra -Werror -o /work/openat2-enosys /repo/packages/daemon/docker/tar/openat2-enosys.c && chown "$1:$2" /work/openat2-enosys' \
   sh "$(id -u)" "$(id -g)" > "$evidence/wrapper.log" 2>&1 || {
   indent "$evidence/wrapper.log"
-  fail "the tar-build image did not compile packages/daemon/docker/tar/openat2-enosys.c; its log is above"
+  fail "the tar stage's Alpine did not install build-base and linux-headers, or did not compile packages/daemon/docker/tar/openat2-enosys.c; its log is above"
 }
 indent "$evidence/wrapper.log"
 pass

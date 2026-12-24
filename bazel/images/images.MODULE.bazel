@@ -18,6 +18,15 @@ oci.pull(
     ],
 )
 oci.pull(
+    name = "ci_alpine_3_24_4",
+    digest = "sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf",
+    image = "docker.io/library/alpine",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64/v8",
+    ],
+)
+oci.pull(
     name = "ci_busybox",
     digest = "sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec",
     image = "docker.io/library/busybox",
@@ -125,6 +134,15 @@ oci.pull(
         "linux/arm64/v8",
     ],
 )
+oci.pull(
+    name = "ci_ubuntu_26_04",
+    digest = "sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db",
+    image = "docker.io/library/ubuntu",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64/v8",
+    ],
+)
 use_repo(
     oci,
     "base_debian_bookworm_slim",
@@ -133,6 +151,9 @@ use_repo(
     "base_debian_trixie_slim",
     "base_debian_trixie_slim_linux_amd64",
     "base_debian_trixie_slim_linux_arm64_v8",
+    "ci_alpine_3_24_4",
+    "ci_alpine_3_24_4_linux_amd64",
+    "ci_alpine_3_24_4_linux_arm64_v8",
     "ci_busybox",
     "ci_busybox_linux_amd64",
     "ci_busybox_linux_arm64_v8",
@@ -169,6 +190,9 @@ use_repo(
     "ci_ubuntu_24_04",
     "ci_ubuntu_24_04_linux_amd64",
     "ci_ubuntu_24_04_linux_arm64_v8",
+    "ci_ubuntu_26_04",
+    "ci_ubuntu_26_04_linux_amd64",
+    "ci_ubuntu_26_04_linux_arm64_v8",
 )
 
 debian_image_debs = use_repo_rule("//bazel/images:debian.bzl", "debian_image_debs")

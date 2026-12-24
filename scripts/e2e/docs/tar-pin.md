@@ -12,16 +12,18 @@ bash scripts/e2e/tar-pin.sh     # → "tar pin e2e: PASS in <n>s (evidence: <dir
 The report that keeps the worker image's GNU tar on Ubuntu's newest security fix, and says when the custom tar can go.
 `packages/daemon/docker/worker.Dockerfile` builds the image's `/usr/bin/tar` from Ubuntu's tar source package at the version its three lines `ARG TAR_VERSION`, `ARG TAR_ORIG_SHA256` and `ARG TAR_DEBIAN_SHA256` pin, and a tar this repository builds takes no security update by itself.
 Run this proof when changing the tar source, recipe or runtime dependencies.
-It runs on an amd64 (x86_64) Linux host with `docker`, the GitHub-hosted `ubuntu-24.04` runner among them, and needs no Go, no PostgreSQL, no secret and no image of the checkout's own commit.
+It runs on an amd64 (x86_64) Linux host with `docker` and `bazel`, and needs no Go, no PostgreSQL, no secret and no image of the checkout's own commit.
+It is no Bazel test: its containers read Ubuntu's, Debian's and Alpine's live archives, which the Docker of a `requires-docker` test closes to them (`docs/testing/bazel-test-containers.md`), and its verdict changes when an archive changes, with no input of its own changed.
 
-The proof pins three container images by digest and mounts the checkout read-only in each:
-the pinned reference builder compiles `packages/daemon/docker/tar/openat2-enosys.c` statically into the run's work directory, the one mount a container may write, without network;
-ubuntu 26.04 and debian trixie-slim mount that directory read-only, and run every check but `--imports` as uid 1000 through `setpriv`.
+The proof loads three container images, each by `bazel run` of its loader of `bazel/images`, which pins its digest, and mounts the checkout read-only in each:
+`//bazel/images:ci_alpine_3_24_4`, the Alpine of the worker image's tar stage, installs the stage's compiler from Alpine's archive and compiles `packages/daemon/docker/tar/openat2-enosys.c` statically into the run's work directory, the one mount a container may write;
+`//bazel/images:ci_ubuntu_26_04`, ubuntu 26.04, and `//bazel/images:base_debian_trixie_slim`, the debian trixie-slim of the worker image's runtime, mount that directory read-only, and run every check but `--imports` as uid 1000 through `setpriv`.
 
 |check|what it holds|
 |:---|:---|
-|`prerequisites`|an amd64 host and `docker`; an evidence directory that holds no file the verdict reads; the pin, the three `ARG TAR_` lines of `worker.Dockerfile`, each once, read by `lib/tar-pin-verdict.sh`'s `tar_pin_parse`|
-|`wrapper`|the tar-build image compiles `openat2-enosys` with the tar stage's `gcc -static` command, under `--network none`; it is the ENOSYS profile every check of the image's tar runs under|
+|`prerequisites`|an amd64 host, `docker` and `bazel`; an evidence directory that holds no file the verdict reads; the pin, the three `ARG TAR_` lines of `worker.Dockerfile`, each once, read by `lib/tar-pin-verdict.sh`'s `tar_pin_parse`|
+|`images`|`bazel run` of each loader, which loads its image into `docker` under the tag `bazel/images/tags.bzl` gives it; the run starts each image by the one tag its loader printed (`Loaded image:`), and keeps the loads' output in `images.log`|
+|`wrapper`|the tar stage's Alpine installs `build-base` and `linux-headers` with `apk add --no-cache`, then compiles `openat2-enosys` with the tar stage's `gcc -static` command; it is the ENOSYS profile every check of the image's tar runs under|
 |`ubuntu-apt`|ubuntu 26.04 turns `deb-src` on and runs `apt-get update -o Acquire::Retries=3`, which checks each `InRelease` against the image's archive keyring, then prints `apt-get indextargets --format '$(SUITE) $(COMPONENT) $(FILENAME)' 'Identifier: Sources'`|
 |`index`|the `Package: tar` stanzas of the `resolute-security main` and `resolute-updates main` Sources files those lines name, printed with `/usr/lib/apt/apt-helper cat-file`, and, for each pocket, the answer of the container's `dpkg --compare-versions`: the newest version, and how it stands to the pin|
 |`ubuntu-tar`|ubuntu 26.04 upgrades its stock tar from the archive and installs `binutils`, and prints both versions and `apt-cache policy tar`; then `tar-check.sh --imports /usr/bin/tar` (`ubuntu-imports`), and `tar-check.sh` with `openat2` answering (`ubuntu-kernel`) and under `openat2-enosys` (`ubuntu-enosys`)|
@@ -51,4 +53,4 @@ The pin moves in one commit: paste the three lines a failed run prints over the 
 The same commit sets `ARG UBUNTU_SNAPSHOT` to that commit's UTC time, the Snapshot ID at which the tar stage's second address fetches the two files of the new version.
 The tar stage's `sha256sum --check --strict` fails a commit that moves one of the three `ARG TAR_` lines without the other two.
 
-`TAR_PIN_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, or `/tmp`, kept and printed) keeps the transcript, the compile and apt logs, and every file the verdict reads, as the header of `lib/tar-pin-verdict.sh` names them.
+`TAR_PIN_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, or `/tmp`, kept and printed) keeps the transcript, the image, compile and apt logs, and every file the verdict reads, as the header of `lib/tar-pin-verdict.sh` names them.
