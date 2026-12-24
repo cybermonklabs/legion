@@ -159,7 +159,26 @@ func (r *releaseOneRoll) startBase(t *testing.T, more ...map[string]string) *dis
 		t.Logf("phase=base boot elapsed=%s", time.Since(started))
 		r.actionsAt = time.Now()
 	}()
-	return r.startPrevious(t, r.baseEnv(more...))
+	return r.logOnFailure(t, "the base", r.startPrevious(t, r.baseEnv(more...)))
+}
+
+// logOnFailure has the test log, once it has failed, the last WARN and ERROR lines p logged and its
+// embedding queue's lines, so a row that gave up waiting on a pass of p shows what p refused or
+// left, and answers p.
+func (r *releaseOneRoll) logOnFailure(t *testing.T, name string, p *dispatchProcess) *dispatchProcess {
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		var lines []string
+		for line := range strings.Lines(p.Output.String()) {
+			if strings.Contains(line, "level=ERROR") || strings.Contains(line, "level=WARN") || strings.Contains(line, "embed") {
+				lines = append(lines, strings.TrimSpace(line))
+			}
+		}
+		t.Logf("%s's last WARN and ERROR lines (%d in all):\n%s", name, len(lines), strings.Join(lines[max(0, len(lines)-40):], "\n"))
+	})
+	return p
 }
 
 // startHead starts a process of this tree and returns once it is ready. On the base's database
@@ -180,7 +199,7 @@ func (r *releaseOneRoll) startHead(t *testing.T, more ...map[string]string) *dis
 		t.Logf("phase=head boot elapsed=%s", time.Since(started))
 		r.actionsAt = time.Now()
 	}()
-	return r.startCurrent(t, r.headEnv(more...))
+	return r.logOnFailure(t, "release 1", r.startCurrent(t, r.headEnv(more...)))
 }
 
 // makeIssue makes the row's project and issue through p, once.

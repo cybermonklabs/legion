@@ -1484,7 +1484,8 @@ go_tagged_inner(
 
 # keep
 RELEASE_ONE_TWOBUILD = [
-    "TestTheBaseFailsAndDoublesNoReleaseOnePost",
+    "TestTheBaseFailsAndDoublesNoReleaseOnePostWhileItHoldsThePublisher",
+    "TestTheBaseDoublesNoReleaseOnePostOnceReleaseOneHoldsThePublisherAndAfterARollback",
     "TestABaseWriteAfterTheMigrationShowsAtOnceOnReleaseOne",
     "TestABaseDeliveryIsNotHeldBehindAReleaseOneIntentInBackOff",
     "TestTheBaseRelaysAReleaseOneReplyInAMovedIssueThreadOnce",

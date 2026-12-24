@@ -305,9 +305,15 @@ type seededAttempt struct {
 	broadcast      bool
 }
 
+// actor is an actor as the base's writers store it: a person's carries proven, since the base
+// stores the actor its header identity resolves to, which is proven (api/server.go at the base pin).
 func (w *shapeWriter) actor(kind, id string) string {
 	w.t.Helper()
-	encoded, err := json.Marshal(map[string]string{"kind": kind, "id": id})
+	actor := map[string]any{"kind": kind, "id": id}
+	if kind == "user" {
+		actor["proven"] = true
+	}
+	encoded, err := json.Marshal(actor)
 	if err != nil {
 		w.t.Fatalf("encode the actor %s %s: %v", kind, id, err)
 	}

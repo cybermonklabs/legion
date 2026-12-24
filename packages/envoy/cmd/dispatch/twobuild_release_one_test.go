@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -179,42 +180,98 @@ func releaseOneSideQuestion(t *testing.T, database *store.Store, ask string) str
 	})
 }
 
+// releaseOneDirectPosts writes count of alice's direct posts to session on p, eight at a time, the
+// one numbered i with fmt.Sprintf(format, i) as its body, and answers their ids in that order: more
+// than a sweep batch of posts written one after another runs past a row's budget, and no row reads
+// the order of their writes.
+func releaseOneDirectPosts(t *testing.T, p *dispatchProcess, session, format string, count int) []string {
+	t.Helper()
+	bodies := make([]string, count)
+	for index := range count {
+		bodies[index] = jsonBody(t, map[string]any{"body": fmt.Sprintf(format, index), "delivery": "steer"})
+	}
+	ids, failures := make([]string, count), make([]string, count)
+	turns := make(chan struct{}, 8)
+	var written sync.WaitGroup
+	for index := range count {
+		written.Add(1)
+		turns <- struct{}{}
+		go func() {
+			defer written.Done()
+			defer func() { <-turns }()
+			header := asReleaseOneKeyed(uuid.NewString())
+			header.Set("Content-Type", "application/json")
+			answer, err := p.trySend(http.MethodPost, "/api/v1/agents/"+session+"/comments", bodies[index], header)
+			var read struct {
+				ID string `json:"id"`
+			}
+			switch {
+			case err != nil:
+				failures[index] = err.Error()
+			case answer.status != http.StatusCreated || json.Unmarshal(answer.body, &read) != nil || read.ID == "":
+				failures[index] = fmt.Sprintf("%s", answer)
+			default:
+				ids[index] = read.ID
+			}
+		}()
+	}
+	written.Wait()
+	for index, failure := range failures {
+		if failure != "" {
+			t.Fatalf("alice's direct post %d to %s: %s, want 201 naming its id", index, session, failure)
+		}
+	}
+	return ids
+}
+
 // ───── (1) the base fails and doubles no release-1 post ────────────────────
 
-// TestTheBaseFailsAndDoublesNoReleaseOnePost: release 1 writes a direct post, a broadcast copy and
-// an Ask Rewrite side question while a base process holds the publisher and runs its sweep. The
-// base's sweep logs no error over them, and still settles a real undeliverable attempt (a comment
-// attempt whose mention its comment no longer holds) queued behind more than one sweep batch
-// (deliverySweepBatch, 100) of release-1 attempts read as owed. A later direct message the base
-// writes to S and a later issue mention of S each reach S once and on time. The base publishes no
-// copy of a direct post's event to the session and sends none of release 1's posts; once a
-// release-1 process holds the publisher, each release-1 post is delivered once and none reads
-// failed. Then, after a rollback to the base alone, the same holds: the base sends no release-1
-// post again, logs no error over them, and delivers its own direct message once and on time.
-func TestTheBaseFailsAndDoublesNoReleaseOnePost(t *testing.T) {
+// releaseOneBaseHolds is the start of row (1)'s two parts: a base process holding the publisher,
+// release 1 beside it, and release 1's direct post to S, broadcast copies to S and another session,
+// and Ask Rewrite side question to the writer, all written while the base holds the publisher.
+type releaseOneBaseHolds struct {
+	base, head       *dispatchProcess
+	issue, s, other  string
+	direct, question string
+	copies           map[string]string
+	posts            []string
+}
+
+func startReleaseOneBaseHolds(t *testing.T, roll *releaseOneRoll) releaseOneBaseHolds {
+	t.Helper()
+	dispatchSlots.reserve(t, 2)
+	held := releaseOneBaseHolds{base: roll.startBase(t)}
+	awaitReleaseOnePublisher(t, held.base, "the base")
+	held.head = roll.startHead(t)
+	held.issue = roll.makeIssue(t, held.base, "RBF")
+	held.s, held.other = releaseOneSessionID(), releaseOneSessionID()
+	held.direct = releaseOneDirectPost(t, held.head, held.s, "A release-1 direct post the base must leave alone.", "steer", nil)
+	_, held.copies = releaseOneBroadcast(t, held.head, "A release-1 broadcast the base must leave alone.", held.s, held.other)
+	ask := releaseOneWriterAsk(t, held.head, held.issue, "Should the store keep the drafts for a week?")
+	releaseOneRewrite(t, held.head, ask)
+	held.question = releaseOneSideQuestion(t, roll.database, ask)
+	held.posts = []string{held.direct, held.copies[held.s], held.copies[held.other], held.question}
+	return held
+}
+
+// TestTheBaseFailsAndDoublesNoReleaseOnePostWhileItHoldsThePublisher: release 1 writes a direct
+// post, a broadcast copy and an Ask Rewrite side question while a base process holds the publisher
+// and runs its sweep. The base's sweep logs no error over them, and still settles a real
+// undeliverable attempt (a comment attempt whose mention its comment no longer holds) queued behind
+// more than one sweep batch (deliverySweepBatch, 100) of release-1 attempts read as owed. A later
+// direct message the base writes to S and a later issue mention of S each reach S once and on
+// time. The base publishes no copy of a direct post's event to the session and sends none of
+// release 1's posts.
+func TestTheBaseFailsAndDoublesNoReleaseOnePostWhileItHoldsThePublisher(t *testing.T) {
 	t.Parallel()
 	roll := newReleaseOneRoll(t, true)
 	defer roll.logActions(t)
-	dispatchSlots.reserve(t, 2)
-	base := roll.startBase(t)
-	awaitReleaseOnePublisher(t, base, "the base")
-	head := roll.startHead(t)
-	issue := roll.makeIssue(t, base, "RBF")
-	s, other, crowd := releaseOneSessionID(), releaseOneSessionID(), releaseOneSessionID()
+	held := startReleaseOneBaseHolds(t, roll)
+	base, s := held.base, held.s
 
-	direct := releaseOneDirectPost(t, head, s, "A release-1 direct post the base must leave alone.", "steer", nil)
-	_, copies := releaseOneBroadcast(t, head, "A release-1 broadcast the base must leave alone.", s, other)
-	ask := releaseOneWriterAsk(t, head, issue, "Should the store keep the drafts for a week?")
-	releaseOneRewrite(t, head, ask)
-	question := releaseOneSideQuestion(t, roll.database, ask)
-	posts := []string{direct, copies[s], copies[other], question}
-
-	var crowded []string
-	for index := range 101 {
-		crowded = append(crowded, releaseOneDirectPost(t, head, crowd, fmt.Sprintf("Release-1 post %d ahead of the undeliverable attempt.", index), "steer", nil))
-	}
+	crowded := releaseOneDirectPosts(t, held.head, releaseOneSessionID(), "Release-1 post %d ahead of the undeliverable attempt.", 101)
 	ageReleaseOneAttempts(t, roll.database, crowded...)
-	comment := releaseOneMention(t, base, issue, "A comment whose mention an edit removed.")
+	comment := releaseOneMention(t, base, held.issue, "A comment whose mention an edit removed.")
 	undeliverable := releaseOneSessionID()
 	releaseOneExec(t, roll.database, "write the attempt whose mention is gone", `
 		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at)
@@ -226,49 +283,65 @@ func TestTheBaseFailsAndDoublesNoReleaseOnePost(t *testing.T) {
 		t.Errorf("the undeliverable attempt settled %q, want failed: %+v", settled.State, settled)
 	}
 	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the sweeps over release 1's posts while the base held the publisher")
-	for _, post := range append(slices.Clone(posts), crowded...) {
+	every := append(slices.Clone(held.posts), crowded...)
+	for _, post := range every {
 		if sends := roll.listener.sendsOf(post, ""); len(sends) > 0 {
 			t.Errorf("release-1 post %s was sent while the base held the publisher: %+v", post, sends)
 		}
 	}
-	requireReleaseOneNoFailedAttempt(t, roll.database, "while the base held the publisher", append(slices.Clone(posts), crowded...)...)
-	if lines := releaseOneErrorLines(base, append(slices.Clone(posts), crowded...)...); len(lines) > 0 {
+	requireReleaseOneNoFailedAttempt(t, roll.database, "while the base held the publisher", every...)
+	if lines := releaseOneErrorLines(base, every...); len(lines) > 0 {
 		t.Errorf("the base's sweep logged errors over release 1's posts:\n%s", strings.Join(lines, "\n"))
 	}
-	for _, post := range []string{direct, copies[s]} {
+	for _, post := range []string{held.direct, held.copies[s]} {
 		if copied := releaseOneOutboxCopies(t, roll, s, post); len(copied) > 0 {
 			t.Errorf("the base published %d copies of %s's event to %s: %v", len(copied), post, s, copied)
 		}
 	}
 
 	later := releaseOneDirectMessage(t, base, s, "The base's later direct message.", "steer", nil)
-	mention := releaseOneMention(t, base, issue, "The base's later mention of S.", "session:"+s)
+	mention := releaseOneMention(t, base, held.issue, "The base's later mention of S.", "session:"+s)
 	requireReleaseOneDeliveredOnce(t, roll, later, s, releaseOneOnTime, "the base's later direct message")
 	requireReleaseOneDeliveredOnce(t, roll, mention, s, releaseOneOnTime, "the base's later issue mention")
+	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
+}
 
-	stop(t, base)
-	awaitReleaseOnePublisher(t, head, "release 1")
-	for target, post := range map[string]string{s: direct, other: copies[other]} {
+// TestTheBaseDoublesNoReleaseOnePostOnceReleaseOneHoldsThePublisherAndAfterARollback: release 1
+// writes a direct post, a broadcast copy and an Ask Rewrite side question while a base process
+// holds the publisher; once a release-1 process holds the publisher, each release-1 post is
+// delivered once and none reads failed. Then, after a rollback to the base alone, the base sends no
+// release-1 post again, logs no error over them, and delivers its own direct message once and on
+// time.
+func TestTheBaseDoublesNoReleaseOnePostOnceReleaseOneHoldsThePublisherAndAfterARollback(t *testing.T) {
+	t.Parallel()
+	roll := newReleaseOneRoll(t, true)
+	defer roll.logActions(t)
+	held := startReleaseOneBaseHolds(t, roll)
+	s, posts := held.s, held.posts
+
+	stop(t, held.base)
+	awaitReleaseOnePublisher(t, held.head, "release 1")
+	for target, post := range map[string]string{s: held.direct, held.other: held.copies[held.other]} {
 		requireReleaseOneDeliveredOnce(t, roll, post, target, releaseOneRelayWait, "release 1's own post")
 	}
-	requireReleaseOneDeliveredOnce(t, roll, copies[s], s, releaseOneRelayWait, "release 1's broadcast copy")
-	requireReleaseOneDeliveredOnce(t, roll, question, releaseOneWriter, releaseOneRelayWait, "release 1's side question")
+	requireReleaseOneDeliveredOnce(t, roll, held.copies[s], s, releaseOneRelayWait, "release 1's broadcast copy")
+	requireReleaseOneDeliveredOnce(t, roll, held.question, releaseOneWriter, releaseOneRelayWait, "release 1's side question")
 	requireReleaseOneNoFailedAttempt(t, roll.database, "once release 1 held the publisher", posts...)
 
 	sentBefore := len(roll.listener.sends())
-	stop(t, head)
+	stop(t, held.head)
 	rolledBack := roll.startBase(t)
 	awaitReleaseOnePublisher(t, rolledBack, "the base after the rollback")
 	again := releaseOneDirectMessage(t, rolledBack, s, "The base's direct message after the rollback.", "steer", nil)
 	requireReleaseOneDeliveredOnce(t, roll, again, s, releaseOneOnTime, "the base's direct message after the rollback")
 	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the base's sweeps after the rollback")
 	for _, send := range roll.listener.sends()[sentBefore:] {
-		if slices.Contains(posts, send.post()) || slices.Contains(crowded, send.post()) {
+		if slices.Contains(posts, send.post()) {
 			t.Errorf("after the rollback the base sent release-1 post %s again: %+v", send.post(), send)
 		}
 	}
 	requireReleaseOneNoFailedAttempt(t, roll.database, "after the rollback", posts...)
-	if lines := releaseOneErrorLines(rolledBack, append(slices.Clone(posts), crowded...)...); len(lines) > 0 {
+	if lines := releaseOneErrorLines(rolledBack, posts...); len(lines) > 0 {
 		t.Errorf("after the rollback the base logged errors over release 1's posts:\n%s", strings.Join(lines, "\n"))
 	}
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
@@ -366,13 +439,15 @@ func TestABaseWriteAfterTheMigrationShowsAtOnceOnReleaseOne(t *testing.T) {
 		t.Errorf("release 1 does not read the base's delete at once: %v", comment)
 	}
 	requireReleaseOneDeliveredOnce(t, roll, sent, s, releaseOneOnTime, "the base's direct message")
-	requireReleaseOneStatus(t, "S answers the base's message on the base", releaseOneCall(t, base, http.MethodPost, "/api/v1/messages/"+sent+"/reply",
+	answered := releaseOneID(t, "S answers the base's message on the base", releaseOneCall(t, base, http.MethodPost, "/api/v1/messages/"+sent+"/reply",
 		releaseOneSessionAnswer(s, "S answers the base's message.", 1), agentBearer()), http.StatusCreated)
 	if attempts := releaseOneAttempts(t, roll.database, sent); len(attempts) == 0 || attempts[0].Reply == nil {
 		t.Errorf("release 1 does not read S's answer on the base as the attempt's reply at once: %+v", attempts)
 	}
+	// The base's dismissal names what the page drew in the thread: its newest session reply and
+	// the replies it drew as unread (planMessageMark in api/v2_me.go at the base pin).
 	requireReleaseOneStatus(t, "alice dismisses the direct thread on the base", releaseOneCall(t, base, http.MethodPatch, "/api/v2/me/marks/message/"+sent,
-		map[string]any{"dismissed": true}, asReleaseOnePerson()), http.StatusOK)
+		map[string]any{"dismissed": true, "newest_reply": answered, "unread_replies": []string{answered}}, asReleaseOnePerson()), http.StatusOK)
 	if releaseOneCount(t, roll.database, "read the comment side of the dismissal",
 		`select count(*) from user_agent_comment_thread_dismissed where login = $1 and comment_id = $2::uuid`, dispatchTestLogin, sent) != 1 {
 		t.Errorf("release 1 does not hold the base's dismissal of %s at once", sent)
@@ -479,10 +554,11 @@ type releaseOneCarried struct {
 	strandedTo string
 }
 
-// strandReleaseOneCarried writes releaseOneCarried on roll's database, which the base alone has
-// migrated, and leaves no base process running. The shapes are written with no process serving,
-// so no relay takes their attempts before the row's own processes start.
-func strandReleaseOneCarried(t *testing.T, roll *releaseOneRoll, prefix string) releaseOneCarried {
+// seedReleaseOneCarried writes releaseOneCarried but its stranded attempt on roll's database, which
+// the base alone has migrated, and leaves no process running: the shapes are written with no
+// process serving, so no relay takes their attempts before the row's own processes start, and the
+// pending attempt is left with no intent.
+func seedReleaseOneCarried(t *testing.T, roll *releaseOneRoll, prefix string) releaseOneCarried {
 	t.Helper()
 	base := roll.startBase(t)
 	carried := releaseOneCarried{
@@ -495,9 +571,25 @@ func strandReleaseOneCarried(t *testing.T, roll *releaseOneRoll, prefix string) 
 	carried.pending = carried.shapes[storetest.ShapePendingDirect][0]
 	releaseOneExec(t, roll.database, "leave the carried attempt with no intent",
 		`delete from delivery_intents where post_id = $1::uuid`, carried.pending)
+	return carried
+}
 
+// releaseOneLapseClaims puts the pending attempts of posts and their claims five minutes back,
+// past model.DeliveryClaimLapse.
+func releaseOneLapseClaims(t *testing.T, database *store.Store, posts ...string) {
+	t.Helper()
+	releaseOneExec(t, database, "lapse the attempts' claims", `
+		update message_deliveries set claimed_at = now() - interval '5 minutes', created_at = created_at - interval '5 minutes'
+		where message_id = any($1::uuid[]) and state = 'pending'`, posts)
+}
+
+// strandReleaseOneCarried is seedReleaseOneCarried with its stranded attempt: a base message whose
+// send a killed base process left claimed, its claim put back past the lapse.
+func strandReleaseOneCarried(t *testing.T, roll *releaseOneRoll, prefix string) releaseOneCarried {
+	t.Helper()
+	carried := seedReleaseOneCarried(t, roll, prefix)
 	hold := roll.listener.hold(func(sender, _ string) bool { return sender == releaseOneBaseSender })
-	base = roll.startBase(t)
+	base := roll.startBase(t)
 	awaitReleaseOnePublisher(t, base, "the base")
 	carried.stranded = releaseOneDirectMessage(t, base, carried.strandedTo, "A base message whose send a kill strands.", "steer", nil)
 	roll.listener.awaitArrival(t, releaseOneRelayWait, "the base's send to strand", func(a releaseOneArrival) bool {
@@ -505,9 +597,7 @@ func strandReleaseOneCarried(t *testing.T, roll *releaseOneRoll, prefix string) 
 	})
 	killReleaseOneProcess(t, base)
 	hold.Release()
-	releaseOneExec(t, roll.database, "lapse the carried and the stranded attempts' claims", `
-		update message_deliveries set claimed_at = now() - interval '5 minutes', created_at = created_at - interval '5 minutes'
-		where message_id = any($1::uuid[]) and state = 'pending'`, []string{carried.pending, carried.stranded})
+	releaseOneLapseClaims(t, roll.database, carried.pending, carried.stranded)
 	return carried
 }
 
@@ -615,7 +705,10 @@ func TestAKilledHeadsSendsAreFinishedOnceAfterARollback(t *testing.T) {
 	t.Parallel()
 	roll := newReleaseOneRoll(t, false)
 	defer roll.logActions(t)
-	carried := strandReleaseOneCarried(t, roll, "RKH")
+	// No base process is killed here: release 1 leaves what a live base process may send to it, and
+	// a killed one stays live in the registry until its window lapses, which this row does not test.
+	carried := seedReleaseOneCarried(t, roll, "RKH")
+	releaseOneLapseClaims(t, roll.database, carried.pending)
 	retried := carried.shapes[storetest.ShapeDirectFollowUp][0]
 	s := releaseOneSessionID()
 	hold := roll.listener.hold(func(sender, _ string) bool { return sender == releaseOneHeadSender })
@@ -726,13 +819,19 @@ func TestABaseMessageRetryOfAMovedPostIsPublishedOnceUnderOneKey(t *testing.T) {
 
 	taken := releaseOneDirectMessage(t, base, s, "A base attempt release 1 retries.", "steer", nil)
 	requireReleaseOneDeliveredOnce(t, roll, taken, s, releaseOneOnTime, "the base attempt")
+	resumed := releaseOneDirectMessage(t, base, s, "A pending attempt release 1 opens and the base resumes.", "steer", nil)
+	requireReleaseOneDeliveredOnce(t, roll, resumed, s, releaseOneOnTime, "the message whose retry the base resumes")
+	// Release 1 relays a carried post's comment-kind intent only as the outbox's holder (its intent
+	// pass runs under the publisher's hold), and the guard keeps the base off such an intent: the
+	// base hands the publisher to release 1 and serves on beside it.
+	stop(t, base)
+	awaitReleaseOnePublisher(t, head, "release 1")
+	base = roll.startBase(t)
 	count := len(roll.listener.sendsOf(taken, ""))
 	requireReleaseOneStatus(t, "release 1's Retry of the base attempt", releaseOneCall(t, head, http.MethodPost, "/api/v1/comments/"+taken+"/deliveries",
 		map[string]any{"delivery": "steer", "target": "session:" + s}, asReleaseOnePerson()), http.StatusCreated)
 	requireReleaseOneRetryOnce(t, roll, taken, count, releaseOneHeadSender, taken+":steer", "release 1's Retry of a base attempt")
 
-	resumed := releaseOneDirectMessage(t, base, s, "A pending attempt release 1 opens and the base resumes.", "steer", nil)
-	requireReleaseOneDeliveredOnce(t, roll, resumed, s, releaseOneOnTime, "the message whose retry the base resumes")
 	count = len(roll.listener.sendsOf(resumed, ""))
 	hold := roll.listener.hold(func(sender, key string) bool { return strings.HasPrefix(key, resumed) })
 	requireReleaseOneStatus(t, "release 1's Retry that opens a pending attempt", releaseOneCall(t, head, http.MethodPost, "/api/v1/comments/"+resumed+"/deliveries",
@@ -837,11 +936,13 @@ func TestAnIntentPastItsBoundIsFailedAndNeverSent(t *testing.T) {
 // ───── reads under the session rule ─────────────────────────────────────────
 
 // releaseOneReader is a caller a row reads a post as: the person scope, an open viewer (the shared
-// agent bearer naming no session), or a session (that bearer naming it).
+// agent bearer naming no session), a session (that bearer naming it), or a session token (token,
+// the headers a request to path presents one with).
 type releaseOneReader struct {
 	name    string
 	header  http.Header
 	session string
+	token   func(t *testing.T, path string) http.Header
 }
 
 func releaseOnePersonReader() releaseOneReader {
@@ -856,6 +957,18 @@ func releaseOneSessionReader(session string) releaseOneReader {
 	return releaseOneReader{name: "session " + session, header: agentBearer(), session: session}
 }
 
+// releaseOneTokenReader is session under a session token: a broker token proving session, scoped
+// to project (releaseOneProjectToken), which a process started with releaseOneBrokerEnv(broker)
+// checks. The credential that releaseOneSessionReader presents proves no session, and a reference read
+// admits a session only where its credential proves it (refs.directPostReader).
+func releaseOneTokenReader(broker *ciphertokentest.StubBroker, caller *ciphertokentest.Caller, session, project string) releaseOneReader {
+	return releaseOneReader{name: "session " + session + "'s token", token: func(t *testing.T, path string) http.Header {
+		t.Helper()
+		target, _, _ := strings.Cut(path, "?")
+		return releaseOneProjectToken(t, broker, caller, session, project, http.MethodGet, target)
+	}}
+}
+
 // releaseOneReadStatuses is the status p answers reader for post read by id, by an id prefix and by
 // reference, by read.
 func releaseOneReadStatuses(t *testing.T, p *dispatchProcess, issue, post string, reader releaseOneReader) map[string]int {
@@ -867,10 +980,14 @@ func releaseOneReadStatuses(t *testing.T, p *dispatchProcess, issue, post string
 	}
 	statuses := map[string]int{}
 	for read, path := range paths {
-		if reader.session != "" {
+		header := reader.header
+		switch {
+		case reader.token != nil:
+			header = reader.token(t, path)
+		case reader.session != "":
 			path = releaseOneAs(path, reader.session)
 		}
-		statuses[read] = releaseOneCall(t, p, http.MethodGet, path, nil, reader.header).status
+		statuses[read] = releaseOneCall(t, p, http.MethodGet, path, nil, header).status
 	}
 	return statuses
 }
@@ -979,7 +1096,9 @@ func TestAnAnswerThatMeetsABaseProcessReachesReleaseOne(t *testing.T) {
 		if got.status != http.StatusNotFound || !strings.HasPrefix(refusal.Error, "no route for ") {
 			break
 		}
-		if !response.Close || !strings.EqualFold(response.Header.Get("Connection"), "close") {
+		// net/http's client takes a Connection: close out of the answer's header and reports it as
+		// response.Close (shouldClose in net/http/transfer.go), so the header never holds it here.
+		if !response.Close {
 			t.Errorf("the base's no-route answer to try %d left the connection open: %s %v", try, got, response.Header)
 		}
 	}
@@ -1002,13 +1121,14 @@ func TestAnAnswerThatMeetsABaseProcessReachesReleaseOne(t *testing.T) {
 // ───── (10) a base plugin's answer to a direct post is refused on the base ──
 
 // releaseOneProjectToken is a broker token the stub broker answers as one scoped to project that
-// proves session, bound to caller's key, and the headers a request presents it with to path: its
-// Authorization and a fresh DPoP proof of it.
+// proves session, acting for alice, bound to caller's key, and the headers a request presents it
+// with to path: its Authorization and a fresh DPoP proof of it. Both builds refuse a token whose
+// introspection names neither a person nor a service as no session's (ciphertoken's Verify).
 func releaseOneProjectToken(t *testing.T, broker *ciphertokentest.StubBroker, caller *ciphertokentest.Caller, session, project, method, path string) http.Header {
 	t.Helper()
 	token := "project-" + session
 	broker.Says(token, ciphertoken.Introspection{
-		Active: true, Session: session, ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{project},
+		Active: true, Session: session, Person: dispatchTestLogin, ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{project},
 		Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: ciphertoken.ExchangeClientID,
 		Thumbprint: caller.JKT(),
 	})
@@ -1758,8 +1878,10 @@ func TestABaseTakesTheRoleHoldersAnswerToAMovedReplyAfterARollback(t *testing.T)
 	if attempts := releaseOneAttempts(t, roll.database, reply); len(attempts) == 0 || attempts[0].Reply == nil {
 		t.Errorf("H's answer is not the attempt's reply: %+v", attempts)
 	}
+	// An answer's comment names the post it answers in answers and its thread's head, the root, in
+	// reply_to (20261223091103_messages_mirror's rules).
 	if replies := releaseOneCount(t, roll.database, "count H's answers",
-		`select count(*) from comments where reply_to = $1::uuid and author->>'id' = $2`, reply, holder); replies != 1 {
+		`select count(*) from comments where answers = $1::uuid and author->>'id' = $2`, reply, holder); replies != 1 {
 		t.Errorf("the thread holds %d answers of H, want one", replies)
 	}
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
@@ -1806,22 +1928,38 @@ func TestABasePluginHoldersAnswerToAnOwnerlessRolePostIsStored(t *testing.T) {
 // ───── (13) a base-written role message takes its owner on reach ────────────
 
 // releaseOneRoleMessage writes, by SQL as the base's writer leaves one, alice's message with no
-// issue to role, its attempt 1 pending and its delivery intent, and answers its id: the base
-// serves no route that writes such a message, and a base relay sends it.
-func releaseOneRoleMessage(t *testing.T, database *store.Store, role, body string) string {
+// issue to role, its attempt 1 pending with no session, which the base writes as the empty string
+// (api/messages.go at the base pin), and its delivery intent, and answers its id: the base serves
+// no route that writes such a message, and a base relay sends it. With held, the intent is written
+// in back-off, so no relay takes it until releaseOneEndBackOff: either build's relay writes the
+// holder it resolves onto the attempt when it takes the intent, before it sends, and the mirror
+// then makes that holder the post's owner.
+func releaseOneRoleMessage(t *testing.T, database *store.Store, role, body string, held bool) string {
 	t.Helper()
 	var id string
 	releaseOneScan(t, database, "write alice's message to the role", `
 		with written as (
-			insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', $2, 'role:' || $1) returning id
+			insert into messages (author, body, target) values ('{"kind":"user","id":"alice","proven":true}', $2, 'role:' || $1) returning id
 		), attempt as (
-			insert into message_deliveries (message_id, attempt, delivery, state, requested_by)
-			select id, 1, 'steer', 'pending', '{"kind":"user","id":"alice"}' from written
+			insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
+			select id, 1, 'steer', '', 'pending', '{"kind":"user","id":"alice","proven":true}' from written
 		)
-		insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery, dedupe_id)
-		select 'message', id, 'role:' || $1, 1, 'agent:' || $1, $1, 'direct', 'steer', id::text || ':steer' from written
-		returning post_id::text`, []any{role, body}, &id)
+		insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery, dedupe_id, next_attempt_at)
+		select 'message', id, 'role:' || $1, 1, 'agent:' || $1, $1, 'direct', 'steer', id::text || ':steer',
+		       case when $3::boolean then now() + interval '1 hour' end
+		from written
+		returning post_id::text`, []any{role, body, held}, &id)
 	return id
+}
+
+// releaseOneEndBackOff ends the back-off of post's pending intents and wakes the intent pass of
+// the process holding the outbox, which armed its timer at the back-off's end: an update notifies
+// nothing, so this sends the notice an intent's insert sends (delivery_intents_notify).
+func releaseOneEndBackOff(t *testing.T, database *store.Store, post string) {
+	t.Helper()
+	releaseOneExec(t, database, "end the back-off of "+post+"'s intent", `
+		update delivery_intents set next_attempt_at = null where post_id = $1::uuid and state = 'pending'`, post)
+	releaseOneExec(t, database, "wake the intent pass", `select pg_notify('dispatch_delivery_intents', '')`)
 }
 
 // requireReleaseOneParties fails the test unless the node of post holds parties.
@@ -1861,33 +1999,35 @@ func testBaseWrittenRoleMessageTakesItsOwnerOnReach(t *testing.T, headPublishes,
 		if !kept {
 			roll.listener.setRole(role, holder)
 		}
+		broker := ciphertokentest.NewStubBroker(t)
 		var base, head *dispatchProcess
 		if headPublishes {
-			head = roll.startHead(t)
+			head = roll.startHead(t, releaseOneBrokerEnv(t, broker))
 			awaitReleaseOnePublisher(t, head, "release 1")
 			base = roll.startBase(t)
 		} else {
 			base = roll.startBase(t)
 			awaitReleaseOnePublisher(t, base, "the base")
-			head = roll.startHead(t)
+			head = roll.startHead(t, releaseOneBrokerEnv(t, broker))
 		}
 		issue := roll.makeIssue(t, base, "ROW")
+		hToken := releaseOneTokenReader(broker, ciphertokentest.NewCaller(t), holder, roll.project)
+		alice := graphstore.PartyPerson(dispatchTestLogin)
 		releaseCensus := holdWorkerLeases(t, "the census ticks", roll.database, []string{docs.BlockIndexLease}, base, head)
-		hold := roll.listener.hold(func(_, key string) bool { return true })
-		post := releaseOneRoleMessage(t, roll.database, role, "A base message to the role.")
+		post := releaseOneRoleMessage(t, roll.database, role, "A base message to the role.", true)
 		if owner, carriedRole := releaseOneOwner(t, roll.database, post); owner != "" || carriedRole == "" {
 			t.Fatalf("the carried comment of the role message has owner %q and mark %q, want no owner and the role's mark", owner, carriedRole)
 		}
 		requireReleaseOneReads(t, head, issue, post, releaseOneOpenViewer(), false, "with no owner")
-		requireReleaseOneReads(t, head, issue, post, releaseOneSessionReader(holder), false, "with no owner")
+		requireReleaseOneReads(t, head, issue, post, hToken, false, "with no owner")
 		requireReleaseOneReads(t, head, issue, post, releaseOnePersonReader(), true, "with no owner")
 		runReleaseOneCensusTick(t, roll.database)
-		requireReleaseOneParties(t, roll.database, post, []string{"user:alice", "role:" + role}, "with no owner")
+		requireReleaseOneParties(t, roll.database, post, []string{alice, "role:" + role}, "with no owner")
 
 		if headPublishes {
 			stop(t, base)
 		}
-		hold.Release()
+		releaseOneEndBackOff(t, roll.database, post)
 		if kept {
 			testwait.Until(t, "the listener to keep the role message's attempt", func() ([]releaseOneSend, bool) {
 				sends := roll.listener.sendsOf(post, "")
@@ -1905,22 +2045,25 @@ func testBaseWrittenRoleMessageTakesItsOwnerOnReach(t *testing.T, headPublishes,
 		})
 		releaseOneNamedH := headPublishes || kept
 		if releaseOneNamedH {
-			requireReleaseOneParties(t, roll.database, post, []string{"user:alice", "session:" + holder}, "before the next census tick, release 1 having named H")
+			requireReleaseOneParties(t, roll.database, post, []string{alice, "session:" + holder}, "before the next census tick, release 1 having named H")
 		} else {
-			requireReleaseOneReads(t, head, issue, post, releaseOneSessionReader(holder), true, "the base's relay having named H")
-			requireReleaseOneParties(t, roll.database, post, []string{"user:alice", "role:" + role}, "before release 1's next census tick, the base having named H")
+			requireReleaseOneReads(t, head, issue, post, hToken, true, "the base's relay having named H")
+			requireReleaseOneParties(t, roll.database, post, []string{alice, "role:" + role}, "before release 1's next census tick, the base having named H")
 			runReleaseOneCensusTick(t, roll.database)
-			requireReleaseOneParties(t, roll.database, post, []string{"user:alice", "session:" + holder}, "after release 1's census tick")
+			requireReleaseOneParties(t, roll.database, post, []string{alice, "session:" + holder}, "after release 1's census tick")
 		}
 		releaseCensus()
 		if !kept {
+			// A post to a role names its attempt by the role's mention, so the answer names it.
+			answer := releaseOneSessionAnswer(holder, "H answers the role message.", 1)
+			answer["target"] = "role:" + role
 			requireReleaseOneStatus(t, "H's answer on release 1", releaseOneCall(t, head, http.MethodPost, "/api/v1/comments/"+post+"/direct-replies",
-				releaseOneSessionAnswer(holder, "H answers the role message.", 1), agentBearer()), http.StatusCreated)
+				answer, agentBearer()), http.StatusCreated)
 		}
 		if attempts := releaseOneAttempts(t, roll.database, post); len(attempts) == 0 || attempts[0].Reply == nil {
 			t.Errorf("H's answer is not the attempt's reply: %+v", attempts)
 		}
-		requireReleaseOneReads(t, head, issue, post, releaseOneSessionReader(holder), true, "after H's answer")
+		requireReleaseOneReads(t, head, issue, post, hToken, true, "after H's answer")
 	})
 	readings.require(t, 1)
 }
@@ -2048,16 +2191,18 @@ func TestABaseNodedDirectPostResolvesOnTheHeadBeforeAndAfterTheCensus(t *testing
 		t.Logf("the base's node of %s holds parties %v", post, parties)
 	}
 	releaseCensus := holdWorkerLeases(t, "the census ticks", roll.database, []string{docs.BlockIndexLease}, base)
-	head = roll.startHead(t)
+	broker := ciphertokentest.NewStubBroker(t)
+	caller := ciphertokentest.NewCaller(t)
+	head = roll.startHead(t, releaseOneBrokerEnv(t, broker))
 	for _, id := range []string{post, written} {
-		requireReleaseOneReads(t, head, issue, id, releaseOneSessionReader(s), true, "before release 1's census tick")
-		requireReleaseOneReads(t, head, issue, id, releaseOneSessionReader(other), false, "before release 1's census tick")
+		requireReleaseOneReads(t, head, issue, id, releaseOneTokenReader(broker, caller, s, roll.project), true, "before release 1's census tick")
+		requireReleaseOneReads(t, head, issue, id, releaseOneTokenReader(broker, caller, other, roll.project), false, "before release 1's census tick")
 		requireReleaseOneReads(t, head, issue, id, releaseOnePersonReader(), true, "before release 1's census tick")
 	}
 	runReleaseOneCensusTick(t, roll.database)
 	releaseCensus()
 	for _, id := range []string{post, written} {
-		requireReleaseOneParties(t, roll.database, id, []string{"user:alice", "session:" + s}, "after release 1's census tick")
+		requireReleaseOneParties(t, roll.database, id, []string{graphstore.PartyPerson(dispatchTestLogin), "session:" + s}, "after release 1's census tick")
 		var state, author string
 		releaseOneScan(t, roll.database, "read the node of "+id,
 			`select state, coalesce(made_by->>'id', '') from graph_nodes where kind = 'comment' and id = $1`, []any{id}, &state, &author)
@@ -2120,7 +2265,8 @@ func releaseOneEmbedderEnv(fake *azureEmbeddingsFake, sender string) map[string]
 // answers the word-hash vector, so a query sharing a word with the post would find it by meaning
 // where a base read let it through. The base's by-id, reference and prefix reads, and its PUT
 // /api/v2/comments/{id}/state with the present state, refuse a direct post with no text of it, and
-// its event log gives at most the first 32,000 units of a direct post's body.
+// its event log gives at most the first 32,000 units of a direct post's body, one of 42,000 units
+// and more in three blocks, each within the block cap (contracts.DispatchBlockUnits).
 func TestTheBaseSearchAndReadsGiveNoTextOfADirectPost(t *testing.T) {
 	t.Parallel()
 	roll := newReleaseOneRoll(t, true)
@@ -2135,7 +2281,7 @@ func TestTheBaseSearchAndReadsGiveNoTextOfADirectPost(t *testing.T) {
 	word := "zygomorphic" + strings.ToLower(uniqueProjectKey(t, "W"))
 	moved := releaseOneDirectMessage(t, base, s, "A moved direct post the base must not find: "+word+".", "steer", nil)
 	fresh := releaseOneDirectPost(t, head, s, "A new direct post the base must not find: "+word+".", "steer", nil)
-	long := releaseOneDirectPost(t, head, s, strings.Repeat("A long direct post. ", 2100), "steer", nil)
+	long := releaseOneDirectPost(t, head, s, strings.Join(slices.Repeat([]string{strings.Repeat("A long direct post. ", 700)}, 3), "\n\n"), "steer", nil)
 	sentinel := releaseOneMention(t, base, issue, "The sentinel the base's queue indexes after the direct posts: "+word+".")
 	countRows := func() int {
 		return releaseOneCount(t, roll.database, "count the direct posts' search rows",
@@ -2256,9 +2402,15 @@ func TestTheCarriedHistoryReadsOnTheHeadAlone(t *testing.T) {
 
 	rolePost := shapes[storetest.ShapeRoleNoSession][0]
 	roll.listener.setRole(role, sessions[0])
-	hold := roll.listener.hold(func(_, key string) bool { return strings.HasPrefix(key, rolePost) })
+	// Release 1's relay writes the holder it resolves onto the attempt, and so makes it the post's
+	// owner, when it takes the intent and before it sends (recordCommentIntentResolution); the
+	// intent's own back-off keeps it from taking the intent until the ownerless reads are done.
+	releaseOneExec(t, roll.database, "keep the role post's intent in back-off", `
+		update delivery_intents set next_attempt_at = now() + interval '1 hour' where post_id = $1::uuid and state = 'pending'`, rolePost)
 	releaseCensus := holdWorkerLeases(t, "the census ticks", roll.database, []string{docs.BlockIndexLease})
-	head := roll.startHead(t, releaseOneEmbedderEnv(fake, releaseOneHeadSender))
+	broker := ciphertokentest.NewStubBroker(t)
+	head := roll.startHead(t, releaseOneEmbedderEnv(fake, releaseOneHeadSender), releaseOneBrokerEnv(t, broker))
+	sToken := releaseOneTokenReader(broker, ciphertokentest.NewCaller(t), sessions[0], roll.project)
 	testwait.Until(t, "release 1 to announce its build", func() (int, bool) {
 		announced := releaseOneCount(t, roll.database, "read the announcements", `select count(*) from server_build_announcements where commit = $1`, roll.executable.stamp)
 		return announced, announced > 0
@@ -2275,35 +2427,43 @@ func TestTheCarriedHistoryReadsOnTheHeadAlone(t *testing.T) {
 			t.Errorf("the comment of the deleted message %s is not deleted", message.ID)
 		}
 	}
-	requireReleaseOneReads(t, head, issue, rolePost, releaseOneSessionReader(sessions[0]), false, "the role post with no owner")
+	if owner, _ := releaseOneOwner(t, roll.database, rolePost); owner != "" {
+		t.Fatalf("the role post took owner %q before its ownerless reads", owner)
+	}
+	alice := graphstore.PartyPerson(dispatchTestLogin)
+	requireReleaseOneReads(t, head, issue, rolePost, sToken, false, "the role post with no owner")
 	requireReleaseOneReads(t, head, issue, rolePost, releaseOnePersonReader(), true, "the role post with no owner")
 	runReleaseOneCensusTick(t, roll.database)
-	requireReleaseOneParties(t, roll.database, rolePost, []string{"user:alice", "role:" + role}, "the role post with no owner")
-	hold.Release()
+	requireReleaseOneParties(t, roll.database, rolePost, []string{alice, "role:" + role}, "the role post with no owner")
+	releaseOneEndBackOff(t, roll.database, rolePost)
 	requireReleaseOneDeliveredOnce(t, roll, rolePost, sessions[0], releaseOneRelayWait, "the role post's attempt to S")
 	testwait.Until(t, "the role post's owner to become S", func() (string, bool) {
 		owner, _ := releaseOneOwner(t, roll.database, rolePost)
 		return owner, owner == sessions[0]
 	})
-	for read, status := range releaseOneReadStatuses(t, head, issue, rolePost, releaseOneSessionReader(sessions[0])) {
+	for read, status := range releaseOneReadStatuses(t, head, issue, rolePost, sToken) {
 		if read != "by prefix" && status != http.StatusOK {
 			t.Errorf("S's read of the role post %s answered %d, want 200", read, status)
 		}
 	}
 	runReleaseOneCensusTick(t, roll.database)
-	requireReleaseOneParties(t, roll.database, rolePost, []string{"user:alice", "session:" + sessions[0]}, "after release 1's relay named S and a census tick")
+	requireReleaseOneParties(t, roll.database, rolePost, []string{alice, "session:" + sessions[0]}, "after release 1's relay named S and a census tick")
 	releaseCensus()
 
 	cited := shapes[storetest.ShapeCitesMessage][1]
 	citing := shapes[storetest.ShapeCitesMessage][0]
-	for _, at := range []string{"", cut} {
-		path := "/api/v1/references?" + url.Values{"to": {"dispatch://" + issue + "/message/" + cited}}.Encode()
-		if at != "" {
-			path += "&as_of=" + url.QueryEscape(at)
-		}
-		answer := requireReleaseOneStatus(t, "the reference read at "+cmpOr(at, "the present"), releaseOneCall(t, head, http.MethodGet, path, nil, asReleaseOnePerson()), http.StatusOK)
-		if !strings.Contains(string(answer.body), citing) {
-			t.Errorf("the reference read of %s at %s does not name the citing post %s: %s", cited, cmpOr(at, "the present"), citing, answer)
+	references := requireReleaseOneStatus(t, "the reference read", releaseOneCall(t, head, http.MethodGet,
+		"/api/v1/references?"+url.Values{"to": {"dispatch://" + issue + "/message/" + cited}}.Encode(), nil, asReleaseOnePerson()), http.StatusOK)
+	if !strings.Contains(string(references.body), citing) {
+		t.Errorf("the reference read of %s does not name the citing post %s: %s", cited, citing, references)
+	}
+	// GET /api/v1/references keeps no history (asOfNoHistory); the reference's own address,
+	// dispatch://<issue>/message/<id>, is read at a cut through the route it names.
+	for id, holds := range map[string]string{cited: "The cited message.", citing: cited} {
+		at := requireReleaseOneStatus(t, "the read of "+id+" at the cut before the migrations", releaseOneCall(t, head, http.MethodGet,
+			"/api/v1/issues/"+issue+"/messages/"+id+"?as_of="+url.QueryEscape(cut), nil, asReleaseOnePerson()), http.StatusOK)
+		if !strings.Contains(string(at.body), holds) {
+			t.Errorf("the reference dispatch://%s/message/%s read at %s does not hold %q: %s", issue, id, cut, holds, at)
 		}
 	}
 
