@@ -246,14 +246,6 @@ func TestAPayloadNamesTheClaimItsProducerHolds(t *testing.T) {
 			roundTrip: UpdateAsk{Role: claim.RoleTester, Round: "r1", Text: "Push.", Claim: keyed},
 		},
 		{
-			name:      "the controller's provider-errors notice",
-			kind:      OutboxKindControllerNotice,
-			named:     `{"kind":"provider-errors","role":"tester","reason":"` + reason + `","claim":"` + string(keyed) + `"}`,
-			unnamed:   `{"kind":"provider-errors","role":"tester","reason":"` + reason + `"}`,
-			claimOf:   func(p OutboxPayload) claim.Token { return p.(ControllerNotice).Claim },
-			roundTrip: ControllerNotice{Kind: ProviderErrorsNotice, Role: claim.RoleTester, Claim: keyed, Reason: reason},
-		},
-		{
 			name:      "a phase-ended message",
 			kind:      OutboxKindPhaseEnded,
 			named:     `{"role":"tester","from":"testing","to":"awaiting_children","reason":"` + children + `","claim":"` + string(keyed) + `"}`,
@@ -310,9 +302,6 @@ func TestAPayloadRefusesAClaimThatIsNoClaimToken(t *testing.T) {
 		}},
 		{"a hook prompt", func(named claim.Token) OutboxPayload {
 			return HookPrompt{Hook: "back", Role: claim.RoleTester, Claim: named, From: phase.Testing, To: phase.Implementing, Count: 1, Prompt: "Read it."}
-		}},
-		{"the controller's provider-errors notice", func(named claim.Token) OutboxPayload {
-			return ControllerNotice{Kind: ProviderErrorsNotice, Role: claim.RoleTester, Claim: named, Reason: "6 turns in a row ended in a provider error"}
 		}},
 		{"a phase-ended message", func(named claim.Token) OutboxPayload {
 			return PhaseEnded{Role: claim.RoleTester, Claim: named, From: phase.Testing, To: phase.AwaitingChildren,

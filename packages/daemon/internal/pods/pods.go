@@ -50,7 +50,6 @@ type IdleClaim struct {
 	ActivityAt         time.Time
 	ActivityBackground bool
 	ActivityKinds      []string
-	UpdatedAt          time.Time
 }
 
 func (c IdleClaim) Live() bool {
@@ -240,7 +239,6 @@ type IdleView struct {
 	RoleStopQueued       bool
 	IssueSuspendQueued   bool
 	CheckLookOpen        bool
-	Releasing            bool
 	WorkspaceCheckQueued bool
 	Declined             IdleDecline
 	PodUID               string
@@ -280,16 +278,6 @@ func InWorkflowNotLingering(issue, root Standing, outOfWorkflow func(status stri
 
 func (s Standing) live(outOfWorkflow func(status string) bool) bool {
 	return s.InWorkflow(outOfWorkflow) && !s.Lingers
-}
-
-func (v IdleView) QuietSince() (time.Time, bool) {
-	var newest time.Time
-	for _, c := range v.Claims {
-		if c.UpdatedAt.After(newest) {
-			newest = c.UpdatedAt
-		}
-	}
-	return newest, !newest.IsZero()
 }
 
 func (v IdleView) NewestTurnStart() time.Time {

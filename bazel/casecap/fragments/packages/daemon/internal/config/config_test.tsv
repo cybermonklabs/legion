@@ -93,10 +93,6 @@
 ["TestHashExperimentRequiresAnIssueUnit"]	300
 ["TestHashExperimentRequiresUTCWholeSecondStart"]	300
 ["TestHashExperimentValidatesOptionalEnd"]	300
-["TestIdleMinutesZeroTurnsReleaseOff"]	300
-["TestIdleReleaseIsOnByDefaultForEveryKubernetesDeployment"]	300
-["TestIdleReleaseRefusals"]	300
-["TestIdleReleaseSettlesEachMemberTheFileLeavesOut"]	300
 ["TestIndependentHashExperimentsCanOverlap"]	300
 ["TestKubernetesAudienceDefaultsToCipher"]	300
 ["TestLingerHoursRefuses"]	300

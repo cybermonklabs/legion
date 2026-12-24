@@ -23,7 +23,7 @@ const idleRigPasses = 6
 func (r *idleRig) passes(t *testing.T, n int) {
 	t.Helper()
 	for range n {
-		r.w.releaseUnownedPods(context.Background())
+		r.w.closeLeftPods(context.Background())
 		r.drain(t)
 	}
 }
@@ -51,11 +51,10 @@ func roleMessages(publisher *outboxPublisher, token string) []string {
 	return messages
 }
 
-func TestAnUnownedPodWhoseDeclineNamesUnpushedWorkIsKept(t *testing.T) {
+func TestALeftPodWhoseDeclineNamesUnpushedWorkIsKept(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	rig := newIdleRig(t)
-	rig.stoppedImplementer(t, false)
+	rig, _ := noRoleRig(t, true)
 	rig.rt.ScriptIssuePod(rig.issue.Key, "pod-a")
 	rig.rt.ScriptWorkspaceWork(rig.issue.Key, idleRigUnpushed)
 	rig.passes(t, 1)
@@ -66,25 +65,23 @@ func TestAnUnownedPodWhoseDeclineNamesUnpushedWorkIsKept(t *testing.T) {
 		t.Fatalf("the decline = start row %d in pod %q (%v), want one for unpushed work read in pod-a", started, pod, err)
 	}
 
-	releases := rig.sequenceValue(t, "issue_releases")
+	rows := rig.sequenceValue(t, "outbox")
 	rig.passes(t, idleRigPasses)
 	if asked := rig.rt.teardownsAsked(); len(asked) != 0 {
 		t.Fatalf("teardowns asked = %v, want none: the pod's disk holds work origin does not", asked)
 	}
-	if after := rig.sequenceValue(t, "issue_releases"); after != releases || rig.marked(t) {
-		t.Fatalf("the unowned passes marked a release (the mark sequence moved from %d to %d, marked now %t), want none",
-			releases, after, rig.marked(t))
+	if after := rig.sequenceValue(t, "outbox"); after != rows {
+		t.Fatalf("the passes queued outbox rows (the sequence moved from %d to %d), want none: the decline holds the pod", rows, after)
 	}
 	if reads := launcherReads(rig); reads != 1 {
-		t.Fatalf("the launcher read the workspace %d times, want only the declined release's read: the decline holds the pod", reads)
+		t.Fatalf("the launcher read the workspace %d times, want only the declined close's read: the decline holds the pod", reads)
 	}
 	if held := holdsOf(t, rig, workflow.IdleHoldUnownedUnpushedWork); len(held) != 1 || held[0].Passes < 2 {
-		t.Fatalf("holds = %+v, want one %s streak the unowned passes counted on", rig.records(t).Holds, workflow.IdleHoldUnownedUnpushedWork)
+		t.Fatalf("holds = %+v, want one %s streak the passes counted on", rig.records(t).Holds, workflow.IdleHoldUnownedUnpushedWork)
 	}
 
-	if _, err := rig.pool.Exec(ctx, `update claims set last_start_row = $2, updated_at = now() - interval '30 minutes'
-		where token = $1`, string(rig.token), started+1); err != nil {
-		t.Fatalf("record a start of the implementer after the decline: %v", err)
+	if _, err := rig.pool.Exec(ctx, `update claims set last_start_row = $2 where token = $1`, string(rig.token), started+1); err != nil {
+		t.Fatalf("record a start of the planner after the decline: %v", err)
 	}
 	rig.passes(t, idleRigPasses)
 	if reads := launcherReads(rig); reads != 2 {
@@ -97,12 +94,12 @@ func TestAnUnownedPodWhoseDeclineNamesUnpushedWorkIsKept(t *testing.T) {
 
 	rig.rt.ScriptIssuePod(rig.issue.Key, "pod-b")
 	rig.rt.ScriptWorkspaceWork(rig.issue.Key, runtime.WorkspaceWork{Head: idleRigUnpushed.Head})
-	if queued := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(ctx) }); !slices.Equal(queued, []string{"issue_bundle", "issue_release"}) {
-		t.Fatalf("the pass after the pod was made again queued %v, want the unowned release's launcher check and its teardown", queued)
+	if queued := rig.queuedBy(t, func() { rig.w.closeLeftPods(ctx) }); !slices.Equal(queued, []string{"issue_bundle"}) {
+		t.Fatalf("the pass after the pod was made again queued %v, want the close's launcher check", queued)
 	}
 	rig.drain(t)
-	if asked := rig.rt.teardownsAsked(); !slices.Equal(asked, []string{"ReleaseIssue"}) {
-		t.Fatalf("teardowns asked = %v, want the release of the pod no claim owns", asked)
+	if asked := rig.rt.teardownsAsked(); !slices.Equal(asked, []string{"SuspendIssue"}) {
+		t.Fatalf("teardowns asked = %v, want the close of the pod no role runs in", asked)
 	}
 }
 
@@ -149,8 +146,7 @@ func (r *readClockRuntime) WorkspaceWork(ctx context.Context, issue string, toke
 
 func TestADeclineIsStampedWithTheMomentItsReadBegan(t *testing.T) {
 	t.Parallel()
-	rig := newIdleRig(t)
-	rig.stoppedImplementer(t, false)
+	rig, _ := noRoleRig(t, true)
 	rig.rt.ScriptWorkspaceWork(rig.issue.Key, idleRigUnpushed)
 	t1 := time.Now().Add(time.Minute).UTC().Truncate(time.Microsecond)
 	t2 := t1.Add(10 * time.Second)
@@ -173,7 +169,7 @@ func TestADeclineIsStampedWithTheMomentItsReadBegan(t *testing.T) {
 	rig.passes(t, 1)
 
 	if reads := launcherReads(rig); reads != 1 {
-		t.Fatalf("the launcher read the workspace %d times, want the unowned release's one read", reads)
+		t.Fatalf("the launcher read the workspace %d times, want the close's one read", reads)
 	}
 	var declined, checked time.Time
 	if err := rig.pool.QueryRow(context.Background(), `select declined_at, checked_at from idle_release_declines where issue = $1`,
@@ -188,8 +184,7 @@ func TestADeclineIsStampedWithTheMomentItsReadBegan(t *testing.T) {
 
 func TestADeclineInAReplacedPodEndsWithThePod(t *testing.T) {
 	t.Parallel()
-	rig := newIdleRig(t)
-	rig.stoppedImplementer(t, false)
+	rig, _ := noRoleRig(t, true)
 	rig.rt.ScriptIssuePod(rig.issue.Key, "pod-a")
 	rig.rt.ScriptWorkspaceWork(rig.issue.Key, idleRigUnpushed)
 	rig.passes(t, 1+idleRigPasses)
@@ -204,10 +199,10 @@ func TestADeclineInAReplacedPodEndsWithThePod(t *testing.T) {
 	rig.rt.ScriptWorkspaceWork(rig.issue.Key, runtime.WorkspaceWork{})
 	rig.passes(t, 1)
 	if _, suspended := rig.rt.reads(); launcherReads(rig) != 2 || suspended != 1 {
-		t.Fatalf("after the pod was replaced the workspace was read %d times in all and %d pods were taken, want one more read and the release of pod-b",
+		t.Fatalf("after the pod was replaced the workspace was read %d times in all and %d pods were taken, want one more read and the close of pod-b",
 			launcherReads(rig), suspended)
 	}
-	if asked := rig.rt.teardownsAsked(); !slices.Equal(asked, []string{"ReleaseIssue"}) {
-		t.Fatalf("teardowns asked = %v, want the release's", asked)
+	if asked := rig.rt.teardownsAsked(); !slices.Equal(asked, []string{"SuspendIssue"}) {
+		t.Fatalf("teardowns asked = %v, want the close's", asked)
 	}
 }

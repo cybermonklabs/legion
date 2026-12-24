@@ -11,7 +11,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -198,12 +197,7 @@ func (r *sandboxTeardowns) SuspendIssue(ctx context.Context, issue, tree string,
 	return r.sandboxes.SuspendIssue(ctx, issue, tree, authorize, settle...)
 }
 
-func (r *sandboxTeardowns) ReleaseIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error),
-	writing func(context.Context) error) (bool, error) {
-	return r.sandboxes.ReleaseIssue(ctx, issue, tree, authorize, writing)
-}
-
-func TestAReleaseKeepsAKeptVolumesSandbox(t *testing.T) {
+func TestACloseDeletesAKeptVolumesSandbox(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	overSandbox := func(t *testing.T, kept bool) (*idleRig, *issueSandboxAPI, string) {
@@ -227,123 +221,6 @@ func TestAReleaseKeepsAKeptVolumesSandbox(t *testing.T) {
 			t.Fatalf("the runtime sent %d PVC requests, want none", api.pvcRequests)
 		}
 	}
-	for _, release := range []struct {
-		name  string
-		queue func(t *testing.T, rig *idleRig)
-	}{
-		{"the release of a pod no claim owns", func(t *testing.T, rig *idleRig) {
-			rig.stoppedImplementer(t, false)
-			rig.w.releaseUnownedPods(ctx)
-		}},
-	} {
-		t.Run(release.name+" keeps a kept volume's Sandbox", func(t *testing.T) {
-			rig, api, name := overSandbox(t, true)
-			if queued := rig.queuedBy(t, func() { release.queue(t, rig) }); !slices.Contains(queued, "issue_release") {
-				t.Fatalf("queued rows = %v, want the release's teardown among them", queued)
-			}
-			rig.drain(t)
-			if rig.marked(t) {
-				t.Fatal("the release left its mark behind, so its teardown never finished")
-			}
-			if got := api.mode(name); got != "Suspended" {
-				t.Fatalf("the kept volume's Sandbox after the release is %s, want it kept, Suspended", got)
-			}
-			if got := api.uid(name); got != "sandbox-uid" {
-				t.Fatalf("the kept volume's Sandbox after the release has uid %q, want sandbox-uid kept", got)
-			}
-			if options, deleted := api.deleted(name); deleted {
-				t.Fatalf("the release deleted the kept volume's Sandbox (%+v), want it kept", options)
-			}
-			served(t, api)
-		})
-		t.Run(release.name+" deletes a Sandbox with an ephemeral volume", func(t *testing.T) {
-			rig, api, name := overSandbox(t, false)
-			if queued := rig.queuedBy(t, func() { release.queue(t, rig) }); !slices.Contains(queued, "issue_release") {
-				t.Fatalf("queued rows = %v, want the release's teardown among them", queued)
-			}
-			rig.drain(t)
-			if rig.marked(t) {
-				t.Fatal("the release left its mark behind, so its teardown never finished")
-			}
-			if got := api.mode(name); got != "deleted" {
-				t.Fatalf("the Sandbox with an ephemeral volume after the release is %s, want it deleted", got)
-			}
-			if options, deleted := api.deleted(name); !deleted || options.PropagationPolicy == nil || *options.PropagationPolicy != metav1.DeletePropagationForeground {
-				t.Fatalf("the Sandbox's delete = %+v (requested %t), want foreground propagation", options, deleted)
-			}
-			served(t, api)
-		})
-		t.Run(release.name+" that finds the Sandbox already gone", func(t *testing.T) {
-			rig, api, name := overSandbox(t, false)
-			var logs syncBuffer
-			rig.runner.log = jsonLogger(&logs)
-			var ended []string
-			rig.runner.podEnded = func(_ context.Context, issues []string) { ended = append(ended, issues...) }
-			if queued := rig.queuedBy(t, func() { release.queue(t, rig) }); !slices.Contains(queued, "issue_release") {
-				t.Fatalf("queued rows = %v, want the release's teardown among them", queued)
-			}
-			api.mu.Lock()
-			api.deleteLocked("sandboxes", name)
-			api.mu.Unlock()
-
-			rig.drain(t)
-
-			if rig.marked(t) {
-				t.Fatal("the release left its mark behind, so its teardown never finished")
-			}
-			if releases := rig.records(t).Releases; len(releases) != 0 {
-				t.Fatalf("releases recorded = %+v, want none: the release took nothing", releases)
-			}
-			if got := loggedMessages(t, logs.String(), idleRigUnownedTeardown); len(got) != 0 {
-				t.Fatalf("the teardown logged %d lines %q, want none", len(got), idleRigUnownedTeardown)
-			}
-			nothing := loggedMessages(t, logs.String(), idleRigUnownedFoundNothing)
-			if len(nothing) != 1 || nothing[0]["issue"] != rig.issue.Key {
-				t.Fatalf("the teardown's lines saying it found no Sandbox to release = %v, want one for %s", nothing, rig.issue.Key)
-			}
-			if options, deleted := api.deleted(name); deleted {
-				t.Fatalf("the runtime sent a delete of the Sandbox another hand took (%+v), want none", options)
-			}
-			if !slices.Equal(ended, []string{rig.issue.Key}) {
-				t.Fatalf("the end of the pod ran for %v, want %s once: the pod is gone whoever took it", ended, rig.issue.Key)
-			}
-			served(t, api)
-		})
-	}
-	t.Run("the release of a pod no claim owns releases a kept volume's Sandbox once", func(t *testing.T) {
-		rig, api, name := overSandbox(t, true)
-		pods := rig.sup.deps.Runtime.(*sandboxTeardowns).sandboxes
-		rig.w.idleRuntime = pods
-		idleRigEventually(t, "the runtime's store to hold the running kept Sandbox", func() bool {
-			got, present := pods.IssueSandbox(rig.issue.Key)
-			return present && got == name
-		})
-		release := make(chan struct{})
-		let := sync.OnceFunc(func() { close(release) })
-		t.Cleanup(let)
-		api.holdWatches(release, heldReleaseRecord)
-		rig.stoppedImplementer(t, false)
-		if queued := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(ctx) }); !slices.Contains(queued, "issue_release") {
-			t.Fatalf("queued rows = %v, want the release's teardown among them", queued)
-		}
-		rig.drain(t)
-		if got := api.mode(name); got != "Suspended" {
-			t.Fatalf("the kept volume's Sandbox after the release is %s, want it kept, Suspended", got)
-		}
-
-		if queued := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(ctx) }); slices.Contains(queued, "issue_release") {
-			t.Fatalf("the pass after the release queued %v, want no second release of the kept Sandbox it released", queued)
-		}
-		let()
-		rig.drain(t)
-		if releases := rig.records(t).Releases; len(releases) != 1 {
-			t.Fatalf("releases recorded = %+v, want the one release of the kept Sandbox", releases)
-		}
-		if rig.marked(t) {
-			t.Fatal("a release's mark is left behind")
-		}
-		served(t, api)
-	})
 	t.Run("a close deletes a kept volume's Sandbox", func(t *testing.T) {
 		rig, api, name := overSandbox(t, true)
 		engine := workflow.New(rig.issues, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),

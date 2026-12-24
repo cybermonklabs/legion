@@ -270,11 +270,6 @@ type IssueSuspender interface {
 		settle ...func(context.Context, ActRead) error) error
 }
 
-type IssueReleaser interface {
-	ReleaseIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error),
-		writing func(context.Context) error) (released bool, err error)
-}
-
 type IssueVolumeReader interface {
 	IssueKeepsVolume(issue string, since time.Time) bool
 }

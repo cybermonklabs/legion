@@ -92,15 +92,15 @@ func TestTwoIssuePodsStartLive(t *testing.T) {
 	fmt.Printf("ok pod %s's claim %s is bound to volume %s\n", first.Name, firstClaim, firstVolume)
 	refuseOutOfMemory(ctx, roots)
 
-	released := time.Now()
+	closed := time.Now()
 	authorize := func(context.Context) (bool, error) { return true, nil }
-	if took, err := roots.rt.ReleaseIssue(ctx, firstIssue, firstIssue, authorize, nil); err != nil || !took {
-		t.Fatalf("release %s, whose pod is %s: %v (released %t)", firstIssue, first.Name, err, took)
+	if err := roots.rt.SuspendIssue(ctx, firstIssue, firstIssue, authorize); err != nil {
+		t.Fatalf("close %s, whose pod is %s: %v", firstIssue, first.Name, err)
 	}
 	if _, err := roots.clients.CoreV1().Pods(first.Namespace).Get(ctx, first.Name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
-		t.Fatalf("pod %s after the release of %s: %v, want it gone", first.Name, firstIssue, err)
+		t.Fatalf("pod %s after the close of %s: %v, want it gone", first.Name, firstIssue, err)
 	}
-	fmt.Printf("ok ended pod %s through the runtime's release of %s in %s\n", first.Name, firstIssue, time.Since(released).Round(time.Second))
+	fmt.Printf("ok ended pod %s through the runtime's close of %s in %s\n", first.Name, firstIssue, time.Since(closed).Round(time.Second))
 	if err := os.WriteFile(env["LEGION_E2E_FIRST_ENDED"], []byte(first.Namespace+"/"+first.Name+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

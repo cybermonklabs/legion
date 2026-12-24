@@ -147,11 +147,6 @@ type outboxNotices interface {
 type outboxTrees interface {
 	Pool() *store.Pool
 	IssueSuspension(ctx context.Context, project string, closing store.IssueClose, outOfWorkflow func(status string) bool) (bool, error)
-	IssueRelease(ctx context.Context, project string, release store.IssueReleased, outOfWorkflow func(status string) bool) (store.ReleaseDecision, error)
-	CommitIssueRelease(ctx context.Context, project string, release store.IssueReleased, outOfWorkflow func(status string) bool) (store.ReleaseDecision, error)
-	IssueReleaseCheck(ctx context.Context, project, issue string, row int64) (store.ReleaseDecision, error)
-	CancelIssueRelease(ctx context.Context, project, issue string) (store.ReleaseCancelled, error)
-	DeclineIssueRelease(ctx context.Context, project, issue string, decline store.IdleReleaseDecline) (store.ReleaseCancelled, error)
 	ForgetIdleDecline(ctx context.Context, project, issue string) error
 	MergedHeads(ctx context.Context, project, issue string) ([]string, error)
 	DeclineLeftPodClose(ctx context.Context, project, issue string, decline store.IdleReleaseDecline) (bool, error)
@@ -159,9 +154,7 @@ type outboxTrees interface {
 	PodReleaseConfirmationNow(ctx context.Context, project, issue, pod string) (store.PodReleaseConfirmation, bool, error)
 	UsePodReleaseConfirmation(ctx context.Context, project, issue, pod string, id int64, act store.PodReleaseAct, at time.Time) (bool, error)
 	ReleaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issue string, decide store.IdleReleaseDecide) (bool, error)
-	ClearIssueRelease(ctx context.Context, project, issue string) error
 	DeleteIssuePodDisks(ctx context.Context, issue string) error
-	NoteReleaseTeardown(ctx context.Context, project, issue string, release int64, teardown store.ReleaseTeardown) error
 	StoredClaimMayRun(ctx context.Context, token claim.Token, row int64) (bool, error)
 	StoredClaimMayRunIn(ctx context.Context, token claim.Token, tree string) (bool, error)
 	ReserveWorkflowTreeCleanup(ctx context.Context, project, tree string, rootGeneration uint64) (treelifecycle.Lifecycle, bool, error)
@@ -919,8 +912,6 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.suspendIssue(ctx, row, value)
 	case record.IssueWorkspaceCheck:
 		return r.checkIssueWorkspace(ctx, row, value)
-	case record.IssueRelease:
-		return r.releaseIssue(ctx, row, value)
 	case record.WorkspaceRemove:
 		return r.removeWorkspace(ctx, row, value)
 	case record.RoleMessage:
@@ -3606,122 +3597,6 @@ func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value r
 		r.endPods(ctx, row.Issue)
 	}
 	return nil
-}
-
-func (r *outbox) releaseIssue(ctx context.Context, row record.OutboxRow, payload record.IssueRelease) error {
-	if r.supervisor == nil {
-		return errors.New("issue release executor has no claim supervisor")
-	}
-	releaser, ok := r.supervisor.deps.Runtime.(runtime.IssueReleaser)
-	if !ok {
-		return nil
-	}
-	releasing := store.IssueReleased{Issue: row.Issue, Tree: payload.Tree, IssueGeneration: payload.Generation,
-		TreeGeneration: payload.TreeGeneration, Row: row.ID}
-	first, err := r.trees.IssueRelease(ctx, r.project, releasing, record.OutOfWorkflow)
-	if err != nil {
-		return err
-	}
-	switch first.Act {
-	case store.ReleaseOver:
-		r.log.Info("outbox release teardown finished without acting: the pod's release is over",
-			"row", row.ID, "issue", row.Issue)
-		return nil
-	case store.ReleaseCancel:
-		hold, why := releaseHold(first.Cause)
-		return r.cancelRelease(ctx, row.Issue, hold, why)
-	}
-	decision := first
-	authorize := func(ctx context.Context) (bool, error) {
-		gone := payload.PodUID != "" && !r.holdsPod(row.Issue, payload.PodUID)
-		read := r.trees.CommitIssueRelease
-		if gone {
-			read = r.trees.IssueRelease
-		}
-		inner, err := read(ctx, r.project, releasing, record.OutOfWorkflow)
-		if err != nil {
-			return false, err
-		}
-		if gone && inner.Act == store.ReleaseActs && !inner.Committed && !inner.PodTaken {
-			r.log.Info("outbox: the pod the release was marked over is no longer the issue's pod; the teardown takes nothing and the release is cancelled",
-				"issue", row.Issue, "readPod", payload.PodUID)
-			inner.Act, inner.Cause = store.ReleaseCancel, store.ReleaseCauseOvertaken
-		}
-		decision = inner
-		return inner.Act == store.ReleaseActs, nil
-	}
-	sandboxName := r.issueSandboxName(row.Issue)
-	claims, err := r.trees.ClaimStatesIn(ctx, r.project, row.Issue)
-	if err != nil {
-		return err
-	}
-	records := first.PodTaken
-	if !first.PodTaken {
-		recordsAnyway := first.Teardown == store.TeardownReached
-		var writing func(context.Context) error
-		if !recordsAnyway {
-			writing = func(ctx context.Context) error {
-				return r.trees.NoteReleaseTeardown(ctx, r.project, row.Issue, decision.Release, store.TeardownReached)
-			}
-		}
-		released, err := releaser.ReleaseIssue(ctx, row.Issue, payload.Tree, authorize, writing)
-		if err != nil {
-			return err
-		}
-		switch decision.Act {
-		case store.ReleaseOver:
-			r.log.Info("outbox release teardown finished without acting: the pod's release was over when the runtime asked",
-				"row", row.ID, "issue", row.Issue)
-			return nil
-		case store.ReleaseCancel:
-			hold, why := releaseHold(decision.Cause)
-			return r.cancelRelease(ctx, row.Issue, hold, why)
-		}
-		records = recordsAnyway || released
-	}
-	if records {
-		wrote, err := r.recordPodRelease(ctx, row.Issue, decision.Release, payload.Generation)
-		if err != nil {
-			return err
-		}
-		if wrote {
-			r.log.Info("outbox: released the pod of an issue no role can use; the release suspended no role",
-				"issue", row.Issue, "tree", payload.Tree, "generation", payload.Generation,
-				"sandbox", sandboxName, "claims", claims)
-		}
-	}
-	r.endPods(ctx, row.Issue)
-	if !records {
-		r.log.Info("outbox: the release found no Sandbox of the issue to release and released nothing",
-			"issue", row.Issue, "tree", payload.Tree, "generation", payload.Generation, "claims", claims)
-	}
-	return r.trees.ClearIssueRelease(ctx, r.project, row.Issue)
-}
-
-func (r *outbox) issueSandboxName(issue string) string {
-	podRuntime, ok := r.supervisor.deps.Runtime.(issuePods)
-	if !ok {
-		return ""
-	}
-	name, _ := podRuntime.IssueSandbox(issue)
-	return name
-}
-
-func (r *outbox) cancelRelease(ctx context.Context, issue string, hold workflow.IdleHold, why string) error {
-	return store.TransactScoped(ctx, r.trees.Pool(), "cancel an issue release", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := r.trees.CancelIssueRelease(ctx, r.project, issue); err != nil {
-			return err
-		}
-		if err := store.RecordPodHoldTx(ctx, tx, store.PodHold{Project: r.project, Issue: issue,
-			Reason: hold.String(), At: r.now().UTC()}); err != nil {
-			return err
-		}
-		pg.OnCommit(ctx, func() {
-			r.log.Info("outbox: the release of an issue's pod that no role can use did not finish; the pod stands with every claim of it as it was",
-				"issue", issue, "hold", hold.String(), "reason", why)
-		})
-		return nil
-	})
 }
 
 func (r *outbox) podsProvision() bool { return r.supervisor.deps.Runtime.ProvisionsWorkspaces() }

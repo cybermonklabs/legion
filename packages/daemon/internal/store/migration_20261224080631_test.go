@@ -4,7 +4,6 @@ import (
 	"context"
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -52,9 +51,7 @@ func TestTheUpgradeFinishesACommittedIdleReleaseAndWakesEachClaimOfAnUncommitted
 		`insert into pod_releases (project, issue, generation, roles, at, issue_release_id, claims)
 		select 'legion', 'LEGION-3', 1, 'implementer', now(), id, 'legion-legion-legion-3-implementer' from issue_releases where issue = 'LEGION-3'`)
 
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("upgrade the store: %v", err)
-	}
+	migrateThrough(t, st, unownedReleaseRemovedVersion-1)
 
 	if got, want := rowsAsText(t, st, `select issue from issue_releases order by issue`), []string{"LEGION-1", "LEGION-3"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("after the upgrade the release marks are those of %q, want %q: the committed and the recorded release's, and not the uncommitted one's", got, want)
@@ -88,44 +85,6 @@ func TestTheUpgradeFinishesACommittedIdleReleaseAndWakesEachClaimOfAnUncommitted
 	}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("after the upgrade the kept teardowns are %q, want %q: each without the scope and the confirmation of its check's read", got, want)
 	}
-	decodeEveryOutboxRow(t, st)
-
-	released := func(issue string, row int64) IssueReleased {
-		return IssueReleased{Issue: issue, Tree: issue, IssueGeneration: 1, TreeGeneration: 1, Row: row}
-	}
-	for _, tc := range []struct {
-		issue               string
-		row                 int64
-		podTaken, committed bool
-	}{{"LEGION-1", 3, false, true}, {"LEGION-3", 10, true, false}} {
-		first, err := st.IssueRelease(ctx, "legion", released(tc.issue, tc.row), record.OutOfWorkflow)
-		if err != nil {
-			t.Fatalf("the teardown of %s reads its release: %v", tc.issue, err)
-		}
-		if first.Act != ReleaseActs || first.PodTaken != tc.podTaken || first.Committed != tc.committed {
-			t.Fatalf("the teardown of %s read %+v, want it to act on its release (taken %t, committed %t): the runtime may have taken the pod",
-				tc.issue, first, tc.podTaken, tc.committed)
-		}
-		if !first.PodTaken {
-			inner, err := st.CommitIssueRelease(ctx, "legion", released(tc.issue, tc.row), record.OutOfWorkflow)
-			if err != nil || inner.Act != ReleaseActs {
-				t.Fatalf("the runtime's read of the release of %s = %+v, %v; want it to act", tc.issue, inner, err)
-			}
-		}
-		if _, _, err := st.RecordPodRelease(ctx, PodRelease{Project: "legion", Issue: tc.issue, Generation: 1, At: time.Now().UTC(), Release: first.Release}); err != nil {
-			t.Fatalf("record the release of %s: %v", tc.issue, err)
-		}
-		if err := st.ClearIssueRelease(ctx, "legion", tc.issue); err != nil {
-			t.Fatalf("clear the release mark of %s: %v", tc.issue, err)
-		}
-		again, err := st.IssueRelease(ctx, "legion", released(tc.issue, tc.row), record.OutOfWorkflow)
-		if err != nil || again.Act != ReleaseOver {
-			t.Fatalf("the finished teardown of %s read again = %+v, %v; want its release over", tc.issue, again, err)
-		}
-	}
-	if got, want := rowsAsText(t, st, `select issue || ' ' || count(*) from pod_releases group by issue order by issue`), []string{"LEGION-1 1", "LEGION-3 1"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the records of the finished teardowns are %q, want %q: one release each", got, want)
-	}
 
 	const claims = `select token || ' ' || state || ' ' || (locator is null)::text || ' ' || session from claims order by token`
 	var want []string
@@ -147,6 +106,10 @@ func TestTheUpgradeFinishesACommittedIdleReleaseAndWakesEachClaimOfAnUncommitted
 	}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("after the upgrade the queued starts of each claim are %q, want %q: one for each claim an uncommitted and the cancelled release stopped, none for a claim whose release keeps its teardown", got, want)
 	}
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("upgrade the store to the last migration: %v", err)
+	}
+	decodeEveryOutboxRow(t, st)
 }
 
 func decodeEveryOutboxRow(t *testing.T, st *Store) {

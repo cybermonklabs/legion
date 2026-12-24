@@ -38,7 +38,7 @@ func holdRows(t *testing.T, st *Store, issue string) []struct {
 	return out
 }
 
-func TestAPodsHoldStreakEndsWhenItIsReleasedOrItsReasonChanges(t *testing.T) {
+func TestAPodsHoldStreakEndsWhenItsPodClosesOrItsReasonChanges(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
@@ -58,14 +58,13 @@ func TestAPodsHoldStreakEndsWhenItIsReleasedOrItsReasonChanges(t *testing.T) {
 		t.Fatalf("after two passes of one reason the holds are %+v, want one running streak of two passes", rows)
 	}
 
-	if _, _, err := st.RecordPodRelease(ctx, PodRelease{Project: "legion", Issue: rootIssue, Generation: 1,
-		At: at.Add(2 * time.Minute)}); err != nil {
-		t.Fatalf("record the release: %v", err)
+	if err := st.EndPodHoldStreaks(ctx, "legion", rootIssue); err != nil {
+		t.Fatalf("end the streaks at the pod's close: %v", err)
 	}
 	hold("image", 3)
 	rows := holdRows(t, st, rootIssue)
 	if len(rows) != 2 {
-		t.Fatalf("after the release and a later hold the holds are %+v, want two streaks", rows)
+		t.Fatalf("after the close and a later hold the holds are %+v, want two streaks", rows)
 	}
 	if !rows[0].Ended || rows[0].Passes != 2 || !rows[0].FirstAt.Equal(at) {
 		t.Fatalf("the first streak is %+v, want it ended at two passes from %s", rows[0], at)

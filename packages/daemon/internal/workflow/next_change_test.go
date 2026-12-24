@@ -2102,11 +2102,6 @@ func TestARootsNextChangeKeepsEachMembersFences(t *testing.T) {
 	rig.seedChild(waitChild, phase.Implementing, "in_progress")
 	rig.seedChild(leftDone, phase.Done, "done")
 	st := openStore(t, rig)
-	if _, err := rig.pool.Exec(t.Context(), `insert into issue_releases
-		(project, issue, generation, first_row, boundary_row, last_row, started_row, role, kind, marked_at)
-		values ('legion', $1, $2, 5, 6, 10, 0, '', 'unowned', now())`, waitChild, waitGeneration); err != nil {
-		t.Fatalf("mark the release of %s: %v", waitChild, err)
-	}
 	putMemberClaim(t, st, waitChild, supervise.StateQueued)
 	putMemberClaim(t, st, leftDone, supervise.StateQueued)
 	rig.mergeRoot()
@@ -2114,11 +2109,6 @@ func TestARootsNextChangeKeepsEachMembersFences(t *testing.T) {
 
 	fences := func(when string) {
 		t.Helper()
-		release, err := st.IssueRelease(t.Context(), "legion", store.IssueReleased{Issue: waitChild, Tree: waitRoot, IssueGeneration: waitGeneration,
-			TreeGeneration: treeRun, Row: 10}, record.OutOfWorkflow)
-		if err != nil || release.Act != store.ReleaseActs {
-			t.Errorf("%s: the release of %s = %s (%s), %v; want it to tear the pod down", when, waitChild, release.Act, release.Cause, err)
-		}
 		act, err := st.IssueSuspension(t.Context(), "legion", store.IssueClose{Issue: leftDone, Tree: waitRoot, IssueGeneration: waitGeneration,
 			TreeGeneration: treeRun, Row: 10}, record.OutOfWorkflow)
 		if err != nil || !act {

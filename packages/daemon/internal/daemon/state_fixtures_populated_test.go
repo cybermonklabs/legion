@@ -464,9 +464,6 @@ func populatedClaims(s *seeding, rows populatedRows) {
 	} {
 		s.claimAt(stopped[c.Token], c)
 	}
-	_, _, err := s.st.RecordPodRelease(s.ctx, store.PodRelease{Project: "legion", Issue: "LEGION-211", Generation: 2,
-		At: at(22, 8, 55, 0)})
-	s.must("the release of LEGION-211's pod", err)
 
 	report := capabilities.Report{
 		Claim: implementer208, Generation: 3, Locator: *implementerLocator,

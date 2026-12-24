@@ -11,7 +11,6 @@ import (
 
 var (
 	idleNow      = time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
-	idlePeriod   = 10 * time.Minute
 	idleContract = 47
 )
 
@@ -27,11 +26,10 @@ func idleChild() pods.IdleView {
 				Token: "legion-legion-legion-209-implementer", Role: claim.RoleImplementer,
 				State:      supervise.StateIdle,
 				LastTurnAt: idleNow.Add(-20 * time.Minute),
-				ActivityAt: idleNow.Add(-15 * time.Minute), UpdatedAt: idleNow.Add(-15 * time.Minute),
+				ActivityAt: idleNow.Add(-15 * time.Minute),
 			},
 			{
 				Token: "legion-legion-legion-209-tester", Role: claim.RoleTester, State: supervise.StateQueued,
-				UpdatedAt: idleNow.Add(-40 * time.Minute),
 			},
 		},
 	}

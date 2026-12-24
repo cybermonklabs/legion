@@ -122,21 +122,11 @@ func TestARootsNextChangeKeepsEachMembersFences(t *testing.T) {
 	if _, err := st.OpenTreeLifecycle(ctx, "acme", runRoot, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatalf("open the lifecycle of %s: %v", runRoot, err)
 	}
-	if _, err := st.Pool().Exec(ctx, `insert into issue_releases
-		(project, issue, generation, first_row, boundary_row, last_row, started_row, role, marked_at)
-		values ('acme', $1, 1, 5, 6, 10, 0, 'architect', now())`, runMember); err != nil {
-		t.Fatalf("mark the release of %s: %v", runMember, err)
-	}
 	putRunClaim(t, st, runMember)
 	putRunClaim(t, st, runLeftDone)
 
 	fences := func(when string) {
 		t.Helper()
-		release, err := st.IssueRelease(ctx, "acme", IssueReleased{Issue: runMember, Tree: runRoot, IssueGeneration: 1, TreeGeneration: 1, Row: 10},
-			record.OutOfWorkflow)
-		if err != nil || release.Act != ReleaseActs {
-			t.Errorf("%s: the idle release of %s = %s (%s), %v; want it to tear the pod down", when, runMember, release.Act, release.Cause, err)
-		}
 		act, err := st.IssueSuspension(ctx, "acme", IssueClose{Issue: runLeftDone, Tree: runRoot, IssueGeneration: 1, TreeGeneration: 1, Row: 10},
 			record.OutOfWorkflow)
 		if err != nil || !act {

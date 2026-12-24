@@ -104,7 +104,7 @@ go_library(
 
 go_test(
     name = "sandbox_test",
-    size = "medium",  # keep
+    size = "small",  # keep
     srcs = [
         "account_drift_test.go",
         "act_read_test.go",
@@ -146,7 +146,6 @@ go_test(
         "kept_overlays_paths_test.go",
         "kept_overlays_test.go",
         "kept_pod_record_test.go",
-        "kept_release_end_test.go",
         "kept_reset_interrupted_test.go",
         "kept_round_volume_test.go",
         "launch_baseline_test.go",
@@ -221,6 +220,7 @@ go_test(
         "relaunch_deleted_pod_test.go",
         "relaunch_test.go",
         "release_settle_test.go",
+        "released_kept_fixture_test.go",
         "repocache_test.go",
         "restage_test.go",
         "resume_by_id_test.go",
@@ -262,6 +262,7 @@ go_test(
         "LEGION_TEST_SANDBOX_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
     },  # keep
     services = ["postgres"],  # keep
+    shards = 4,  # keep
     tags = [
         "resources:memory:2100",
         "x86_64",
@@ -356,7 +357,6 @@ go_test(
         "@io_k8s_client_go//tools/clientcmd",
         "@io_k8s_client_go//util/flowcontrol",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/runtime/sandbox/sandbox_test.tsv",
 )
 
 # keep

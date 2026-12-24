@@ -94,7 +94,7 @@ func (s *Postgres) QueuedConflictNotice(ctx context.Context, tx pgx.Tx, issue st
 
 func outboxDueArgs(now time.Time, own ...any) []any {
 	return append([]any{now, string(OutboxKindDispatchStatus), string(OutboxKindSupervise),
-		lifecycleKindNames, string(OutboxKindIssueRelease), stateKindNames}, own...)
+		lifecycleKindNames, stateKindNames}, own...)
 }
 
 func kindNames(kinds []OutboxKind) []string {

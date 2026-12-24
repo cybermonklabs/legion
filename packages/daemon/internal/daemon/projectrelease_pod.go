@@ -529,7 +529,7 @@ func (r *projectReleaser) hold(ctx context.Context, run *releaseRun, held, other
 			defer wg.Done()
 			ctx := pg.Worker(ctx, pg.ClassSupervise)
 			if holds {
-				r.stopHeld(ctx, m, token, run.bound, run.heldRefused)
+				r.stopHeld(ctx, m, token, run.heldRefused)
 			}
 			if round := m.View().UpdateRound; round != "" {
 				if err := m.Handle(ctx, supervise.PodUpdateEnded{Claim: token, Round: round}); err != nil {

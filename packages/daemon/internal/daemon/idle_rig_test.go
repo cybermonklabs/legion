@@ -976,28 +976,6 @@ func (r *idleWakeRig) roleToken(issue idleRigIssue, role claim.Role) claim.Token
 	return token
 }
 
-func (r *idleWakeRig) quiet() {
-	r.t.Helper()
-	if _, err := r.pool.Exec(context.Background(),
-		`update claims set updated_at = now() - interval '30 minutes'
-		 where project = $1`, r.project); err != nil {
-		r.t.Fatalf("back-date the project's claims: %v", err)
-	}
-}
-
-func (r *idleWakeRig) quietIssues(issues ...idleRigIssue) {
-	r.t.Helper()
-	keys := make([]string, 0, len(issues))
-	for _, issue := range issues {
-		keys = append(keys, issue.key)
-	}
-	if _, err := r.pool.Exec(context.Background(),
-		`update claims set updated_at = now() - interval '30 minutes'
-		 where project = $1 and issue = any($2)`, r.project, keys); err != nil {
-		r.t.Fatalf("back-date the claims of %v: %v", keys, err)
-	}
-}
-
 func (r *idleWakeRig) awaitReported(token claim.Token, kinds string) {
 	r.t.Helper()
 	idleRigEventually(r.t, fmt.Sprintf("the report of %s naming background work %q", token, kinds), func() bool {
@@ -1016,50 +994,6 @@ func (r *idleWakeRig) awaitReported(token claim.Token, kinds string) {
 	})
 }
 
-func (r *idleWakeRig) claimLines(issue idleRigIssue) []string {
-	r.t.Helper()
-	var lines []string
-	for _, c := range r.api.claims() {
-		if c.Issue != issue.key {
-			continue
-		}
-		task := ""
-		if c.Pending != nil {
-			task = c.Pending.ID
-		}
-		lines = append(lines, fmt.Sprintf("%s: %s, session %q, process %t, task %q",
-			c.Token, c.State, c.Session, c.Locator != nil, task))
-	}
-	slices.Sort(lines)
-	return lines
-}
-
-func (r *idleWakeRig) awaitUnownedReleased(issue idleRigIssue) {
-	r.t.Helper()
-	before := r.claimLines(issue)
-	seen := "never read"
-	defer func() {
-		if r.t.Failed() {
-			r.t.Logf("the pod of %s, as the wait last read it: %s", issue.key, seen)
-			r.t.Log(r.diagnose())
-		}
-	}()
-	var quieted time.Time
-	idleRigEventually(r.t, "the pod of "+issue.key+" released with every claim of it left as it was", func() bool {
-		if time.Since(quieted) > 2*time.Second {
-			quieted = time.Now()
-			r.quiet()
-		}
-		if got := r.claimLines(issue); !slices.Equal(got, before) {
-			r.t.Fatalf("the claims of %s read\n  %s\nwant the ones it stood at\n  %s\nthis release stops no role and changes no claim",
-				issue.key, strings.Join(got, "\n  "), strings.Join(before, "\n  "))
-		}
-		pod, sandbox, disk := r.kube.pod(issue.pod), r.kube.sandbox(issue.pod) != nil, r.kube.disk(issue.pod)
-		seen = fmt.Sprintf("pod %t, sandbox %t, disk %t", pod, sandbox, disk)
-		return !pod && !sandbox && !disk
-	})
-}
-
 func (r *idleWakeRig) awaitResumed(issue idleRigIssue, registrations int) {
 	r.t.Helper()
 	token := r.token(issue)
@@ -1067,16 +1001,6 @@ func (r *idleWakeRig) awaitResumed(issue idleRigIssue, registrations int) {
 		return r.agents.role(issue.key, string(issue.role)).Registered >= registrations &&
 			idleRigWorking(r.api.claim(token))
 	})
-}
-
-func (r *idleWakeRig) retry(issue idleRigIssue, fresh bool) {
-	r.t.Helper()
-	token := r.token(issue)
-	status, body := r.api.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry",
-		api.RetryRequest{FreshSession: fresh}, true)
-	if status != http.StatusOK && status != http.StatusAccepted {
-		r.t.Fatalf("the operator's retry of %s = %d %s", token, status, body)
-	}
 }
 
 func (r *idleWakeRig) publish(subject, source, eventID, payload string) {
@@ -1148,4 +1072,36 @@ func idleRigWaiting(t *testing.T, what string, pace time.Duration, condition fun
 func idleRigEventually(t *testing.T, what string, condition func() bool) {
 	t.Helper()
 	idleRigWaiting(t, what, idleRigPoll, condition)
+}
+
+func (r *idleWakeRig) stopRole(issue idleRigIssue) {
+	r.t.Helper()
+	token := r.token(issue)
+	status, body := r.api.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil, true)
+	if status != http.StatusOK && status != http.StatusAccepted {
+		r.t.Fatalf("the operator's stop of %s = %d %s", token, status, body)
+	}
+	idleRigEventually(r.t, "the stopped role of "+issue.key+" recording no process", func() bool {
+		stopped := r.api.claim(token)
+		return claimHeldIn(stopped, supervise.StateQueued, nil) && stopped.Locator == nil
+	})
+	if !r.kube.pod(issue.pod) || r.kube.sandbox(issue.pod) == nil {
+		r.t.Fatalf("the pod of %s reads pod %t and sandbox %t after its role was stopped, want the pod a stop leaves standing with nobody in it",
+			issue.key, r.kube.pod(issue.pod), r.kube.sandbox(issue.pod) != nil)
+	}
+}
+
+func watchedLog() (*syncBuffer, *slog.Logger) {
+	logs := &syncBuffer{}
+	return logs, slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
+}
+
+func releaseLogLines(logs *syncBuffer, message string) []string {
+	var found []string
+	for _, line := range strings.Split(logs.String(), "\n") {
+		if strings.Contains(line, `msg="`+message+`"`) {
+			found = append(found, line)
+		}
+	}
+	return found
 }

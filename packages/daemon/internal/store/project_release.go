@@ -48,10 +48,6 @@ type ProjectRelease struct {
 
 func (r ProjectRelease) Runs() bool { return r.FinishedAt.IsZero() && r.EndedAt.IsZero() }
 
-type TakenOverIdleRelease struct {
-	Issue string
-}
-
 type ProjectReleaseClaim struct {
 	Token   claim.Token
 	Tree    string
@@ -61,25 +57,24 @@ type ProjectReleaseClaim struct {
 	State   supervise.ClaimState
 }
 
-func (s *Store) StartProjectRelease(ctx context.Context, dispatchProject string, now func() time.Time, bound time.Duration) (ProjectRelease, []TakenOverIdleRelease, []ProjectReleaseClaim, error) {
+func (s *Store) StartProjectRelease(ctx context.Context, dispatchProject string, now func() time.Time, bound time.Duration) (ProjectRelease, []ProjectReleaseClaim, error) {
 	project, err := claim.ProjectToken(dispatchProject)
 	if err != nil {
-		return ProjectRelease{}, nil, nil, fmt.Errorf("a project release needs its project: %w", err)
+		return ProjectRelease{}, nil, fmt.Errorf("a project release needs its project: %w", err)
 	}
 	if now == nil {
-		return ProjectRelease{}, nil, nil, fmt.Errorf("a project release of %s needs a clock to read its start from", project)
+		return ProjectRelease{}, nil, fmt.Errorf("a project release of %s needs a clock to read its start from", project)
 	}
 	if bound < 0 {
-		return ProjectRelease{}, nil, nil, fmt.Errorf("a project release of %s needs a bound that is not negative, not %s", project, bound)
+		return ProjectRelease{}, nil, fmt.Errorf("a project release of %s needs a bound that is not negative, not %s", project, bound)
 	}
 	var (
-		release   ProjectRelease
-		takenOver []TakenOverIdleRelease
-		stop      []ProjectReleaseClaim
+		release ProjectRelease
+		stop    []ProjectReleaseClaim
 	)
 	err = pg.UntilCommitted(ctx, pg.RetryDaemonStore, s.pool, func(ctx context.Context, _ int) error {
 		return TransactScoped(ctx, s.pool, "start a project release", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-			takenOver, stop = nil, nil
+			stop = nil
 			if err := releasePauseRefusal(ctx, tx, project, dispatchProject); err != nil {
 				return err
 			}
@@ -90,7 +85,7 @@ func (s *Store) StartProjectRelease(ctx context.Context, dispatchProject string,
 			if err != nil {
 				return fmt.Errorf("record the release: %w", err)
 			}
-			if takenOver, err = takeOverIdleReleases(ctx, tx, project); err != nil {
+			if err = finishQueuedCloseChecks(ctx, tx, project); err != nil {
 				return err
 			}
 			stop, err = projectReleaseStopSet(ctx, tx, project)
@@ -98,9 +93,9 @@ func (s *Store) StartProjectRelease(ctx context.Context, dispatchProject string,
 		})
 	})
 	if err != nil {
-		return ProjectRelease{}, nil, nil, fmt.Errorf("start the project release of %s: %w", project, err)
+		return ProjectRelease{}, nil, fmt.Errorf("start the project release of %s: %w", project, err)
 	}
-	return release, takenOver, stop, nil
+	return release, stop, nil
 }
 
 type ProjectPausedError struct {
@@ -138,44 +133,12 @@ func runningProjectReleaseTx(ctx context.Context, tx pgx.Tx, project string) (Pr
 	return release, true, nil
 }
 
-func takeOverIdleReleases(ctx context.Context, tx pgx.Tx, project string) ([]TakenOverIdleRelease, error) {
-	rows, err := tx.Query(ctx, `with taken as (delete from issue_releases where project = $1
-		returning issue, first_row, last_row)
-		select issue, first_row, last_row from taken order by issue`, project)
-	if err != nil {
-		return nil, fmt.Errorf("take over the releases of %s: %w", project, err)
-	}
-	type takenMark struct {
-		issue string
-		mark  releaseMark
-	}
-	var marks []takenMark
-	for rows.Next() {
-		var taken takenMark
-		if err := rows.Scan(&taken.issue, &taken.mark.first, &taken.mark.last); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("take over the releases of %s: %w", project, err)
-		}
-		marks = append(marks, taken)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("take over the releases of %s: %w", project, err)
-	}
-	takenOver := make([]TakenOverIdleRelease, 0, len(marks))
-	for _, taken := range marks {
-		if _, err := tx.Exec(ctx, `delete from outbox where issue = $1 and id between $2 and $3
-			and kind in ('issue_bundle', 'issue_release')`,
-			taken.issue, taken.mark.first, taken.mark.last); err != nil {
-			return nil, fmt.Errorf("finish the rows of the release of %s: %w", taken.issue, err)
-		}
-		takenOver = append(takenOver, TakenOverIdleRelease{Issue: taken.issue})
-	}
+func finishQueuedCloseChecks(ctx context.Context, tx pgx.Tx, project string) error {
 	if _, err := tx.Exec(ctx, `delete from outbox where kind = 'issue_bundle'
 		and lower(split_part(issue, '-', 1)) = $1`, project); err != nil {
-		return nil, fmt.Errorf("finish the queued close checks of %s: %w", project, err)
+		return fmt.Errorf("finish the queued close checks of %s: %w", project, err)
 	}
-	return takenOver, nil
+	return nil
 }
 
 func (s *Store) ProjectReleaseStopSet(ctx context.Context, project string) ([]ProjectReleaseClaim, error) {

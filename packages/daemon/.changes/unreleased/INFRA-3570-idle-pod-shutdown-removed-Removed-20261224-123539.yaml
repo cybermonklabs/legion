@@ -1,0 +1,15 @@
+kind: Removed
+body: >-
+  The daemon no longer shuts down an issue's pod for idle time. The release of a pod no claim owns
+  (the `issue_release` outbox kind, the `issue_releases`, `issue_release_worker_sessions` and
+  `pod_releases` tables, and the holds `unowned_claim_live`, `unowned_no_claim`, `unowned_releasing`,
+  `unowned_tree_not_live`, `unowned_sandbox_gone`, `unowned_not_idle`, `unowned_delivery_waiting`,
+  `verifying`, `overtaken` and `unauthorized`) is gone, so no pod is torn down between the looks of a
+  production check. The close of a left pod has no 10-minute quiet period: the first idle pass closes
+  it, after the same workspace read. Migration `20261224115059_unowned_release_removed` deletes every
+  queued `issue_release` row and every queued workspace check that is not a left pod's close, and
+  drops the three tables; its header holds the way back. A project release no longer takes over an
+  idle release.
+time: 2026-12-24T12:35:39Z
+custom:
+    Issue: INFRA-3570

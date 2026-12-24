@@ -32,7 +32,6 @@ type outboxExactCounts struct {
 	Pauses     int    `json:"project_pauses"`
 	Slots      int    `json:"slots"`
 	Deliveries int    `json:"pending_task_deliveries"`
-	Releases   int    `json:"issue_releases"`
 }
 
 func readOutboxProductionProfile(t testing.TB) *outboxProductionProfile {
@@ -63,8 +62,8 @@ func readOutboxProductionProfile(t testing.TB) *outboxProductionProfile {
 		if read.Outbox < 3 || read.Claims <= 0 || read.Issues <= read.Slots || read.LiveClaims < 0 || read.LiveClaims > read.Claims || read.Pauses < 1 {
 			t.Fatalf("invalid production counts: %+v", read)
 		}
-		if read.Slots < 2 || read.Deliveries <= 0 || read.Releases <= 0 {
-			t.Fatal("production profile needs positive estimates for slots, pending deliveries and issue releases")
+		if read.Slots < 2 || read.Deliveries <= 0 {
+			t.Fatal("production profile needs positive estimates for slots and pending deliveries")
 		}
 	}
 	t.Logf("production profile: %s", raw)
@@ -110,9 +109,6 @@ func (p *outboxProductionProfile) seed(ctx context.Context, db *pgxpool.Pool, pr
 		{`insert into project_pauses (project, began_at, by_kind, reason, ended_at, ended_by_kind, ended_by_session)
 		 select $2, now() - interval '1 day', 'operator', 'fixture', now(), 'operator', ''
 		 from generate_series(1, $1::int) i`, []any{size.Pauses - 1, project}},
-		{`insert into issue_releases (project, issue, generation, boundary_row, started_row, role, first_row, last_row)
-		 select lower($2), $2 || '-' || (100000 + i), 1, 1, 0, 'implementer', 1, 1 from generate_series(1, $1::int) i`,
-			[]any{size.Releases, project}},
 	}
 	for _, q := range queries {
 		if _, err := db.Exec(ctx, q.sql, q.args...); err != nil {
@@ -139,7 +135,6 @@ func (p *outboxProductionProfile) requirePlanCensus(t testing.TB, capture *outbo
 		"project_pauses":          selected.Pauses,
 		"slots":                   selected.Slots,
 		"pending_task_deliveries": selected.Deliveries,
-		"issue_releases":          selected.Releases,
 	}
 	counts := map[string]int64{}
 	for _, relation := range capture.relations {

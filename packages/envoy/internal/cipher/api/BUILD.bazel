@@ -197,6 +197,7 @@ go_test(
         "unreadable_key_set_answers_test.go",
         "unreadable_key_set_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/api/api_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = ["testdata/unreadable-key-set-answers.json"],  # keep
     embed = [":api"],
@@ -271,7 +272,6 @@ go_test(
         "@org_golang_google_grpc//codes",
         "@org_golang_x_oauth2//:oauth2",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cipher/api/api_test.tsv",
 )
 
 # keep

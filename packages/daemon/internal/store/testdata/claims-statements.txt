@@ -105,8 +105,6 @@ internal/store Store.ShownClaimsTx 1 shown
 internal/store Store.StoredClaimMayRun 1 token
 internal/store Store.StoredClaimMayRunIn 1 token
 internal/store Store.TreeLiveClaims 1 tree-live
-internal/store Store.UnownedPods 1 issue-probe
-internal/store Store.issueRelease 1 issue
 internal/store UnappliedLaunchesTx 1 launch-replay
 internal/store advancePhaseWork 1 token
 internal/store advancePhaseWork 2 token
@@ -132,7 +130,6 @@ internal/store recordDecline 2 issue
 internal/store recordDecline 3 issue
 internal/store recordDecline 4 issue
 internal/store recordedNames 1 shown
-internal/store releaseOvertaken 1 issue
 internal/store tellKeptDecisions 1 token
 internal/store upsertClaim 1 upsert
 internal/store writePhaseCompletion 1 token

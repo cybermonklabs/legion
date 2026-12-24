@@ -368,9 +368,9 @@ func releaseStopTiming() (*clocktest.Fake, projectReleaseTiming) {
 	return bound, projectReleaseTiming{boundClock: bound, settleOnBoundClock: true, reread: idleRigTick}
 }
 
-func TestProjectReleaseWaitsForTheControllersTurnToTheBound(t *testing.T) {
+func TestProjectReleaseCutsTheControllersTurnAtOnce(t *testing.T) {
 	t.Parallel()
-	bound, timing := releaseStopTiming()
+	_, timing := releaseStopTiming()
 	rig := newIdleRigWith(t, idleRigOptions{
 		configure: func(cfg *config.Config) {
 			cfg.ControllerLaunch = config.ControllerLaunchDaemon
@@ -390,7 +390,7 @@ func TestProjectReleaseWaitsForTheControllersTurnToTheBound(t *testing.T) {
 		return rig.api.claim(rig.token(clean)).LastTurnEnd != nil
 	})
 
-	started := rig.startRelease("2m")
+	rig.startRelease("2m")
 	idleRigEventually(t, "the clean pod ended", func() bool {
 		release, _ := rig.readRelease()
 		line, listed := releaseLineNow(release, clean.pod)
@@ -400,24 +400,11 @@ func TestProjectReleaseWaitsForTheControllersTurnToTheBound(t *testing.T) {
 		t.Fatalf("the clean pod's line is %s, want it ended with no role asked: the controller's stop is asked as it ends, "+
 			"and this test needs that well before the bound", lineJSON(releaseLine(t, release, clean.pod)))
 	}
-	idleRigEventually(t, "the project release's end to reach the controller in its turn and leave that turn running", func() bool {
-		return rig.logged("supervise: the daemon's end reached a claim in a turn; it cuts off no turn and changes nothing",
-			map[string]string{"claim": string(controller), "reason": "the project release stops it to delete its pod"}) > 0
-	})
-	pending := bound.AwaitArmed(t, "the release's controller settlement deadline", 1)
-	if want := started.BoundAt.Add(rig.cfg.WorkerStopTimeout); len(pending) != 1 || !pending[0].Equal(want) {
-		t.Fatalf("controller settlement timers: %v, want only %s", pending, want)
-	}
-	bound.Advance(rig.cfg.WorkerStopTimeout + 5*time.Second)
-	if release, _ := rig.readRelease(); release.FinishedAt != nil {
-		t.Fatalf("the release finished while the controller's turn ran before the bound, with the lines %+v", release.Result.Sandboxes)
-	}
-	if c := rig.claimsByToken()[controller]; !claimHeldIn(c, supervise.StateWorking, nil) {
-		t.Fatalf("the controller stands %s (in a turn %t) before its turn ended, want running in a turn", c.State, c.InTurn)
-	}
-	rig.agents.setPlan(idleRigControllerPod, string(claim.RoleController), idleRigPlan{TakeTurn: true})
-
 	release, _ := rig.awaitReleaseFinished()
+	if rig.logged("supervise: the daemon's end reached a claim in a turn; it cuts off no turn and changes nothing",
+		map[string]string{"claim": string(controller), "reason": "the project release stops it to delete its pod"}) > 0 {
+		t.Fatalf("the project release's end left the controller's turn running, want the turn cut at once")
+	}
 	if line := releaseLine(t, release, clean.pod); line.Outcome != api.ReleaseDeletedClean {
 		t.Errorf("the clean pod's line is %+v, want deleted_clean", line)
 	}
@@ -434,7 +421,7 @@ func TestProjectReleaseWaitsForTheControllersTurnToTheBound(t *testing.T) {
 		t.Errorf("the controller's Sandbox %s is still there", line.Name)
 	}
 	if release.FinishedAt.After(release.BoundAt) {
-		t.Errorf("the release finished at %s, after the bound %s: the controller's turn was cut, not waited for", release.FinishedAt, release.BoundAt)
+		t.Errorf("the release finished at %s, after the bound %s, want it before: the controller's turn is cut at once", release.FinishedAt, release.BoundAt)
 	}
 	if ended := releaseClaimLine(t, release, controller); ended.Ended != api.ReleasedClaimStopped || !ended.BootStarts {
 		t.Errorf("the controller's claim line is %+v, want it ended project_release, which the next boot starts", ended)

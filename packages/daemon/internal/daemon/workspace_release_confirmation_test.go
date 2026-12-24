@@ -62,24 +62,24 @@ func wantUnused(t *testing.T, st *store.Store, issue string, id int64) {
 	}
 }
 
-func TestNoReaderConfirmationAllowsTheUnownedRelease(t *testing.T) {
+func TestNoReaderConfirmationAllowsTheLauncherClose(t *testing.T) {
 	t.Parallel()
-	rig, out := unownedReleaseOverRead(t, readsNoReader)
-	wantNoReaderKept(t, out, readerPod, store.PodReleaseIdleRelease)
+	rig, out := launcherCloseOverRead(t, readsNoReader)
+	wantNoReaderKept(t, out, readerPod, store.PodReleaseLeftPodClose)
 	confirmed := confirmRelease(t, rig.st, rig.issue.Key, readerPod)
 
-	rig.w.releaseUnownedPods(context.Background())
+	idlePasses(rig)
 	rig.drain(t)
 	if suspended := suspendedPods(rig); suspended != 1 {
 		t.Fatalf("Sandbox teardowns = %d after the confirmation, want one", suspended)
 	}
-	if asked := rig.rt.teardownsAsked(); !slices.Equal(asked, []string{"ReleaseIssue"}) {
-		t.Fatalf("teardowns asked = %v, want the release's", asked)
+	if asked := rig.rt.teardownsAsked(); !slices.Equal(asked, []string{"SuspendIssue"}) {
+		t.Fatalf("teardowns asked = %v, want the close's", asked)
 	}
 	if reads := launcherReads(rig); reads != 2 {
-		t.Fatalf("the workspace was read %d times, want twice: the release reads before it goes on, the confirmation notwithstanding", reads)
+		t.Fatalf("the workspace was read %d times, want twice: the close reads before it goes on, the confirmation notwithstanding", reads)
 	}
-	wantUsed(t, rig.st, rig.issue.Key, confirmed.ID, store.PodReleaseIdleRelease)
+	wantUsed(t, rig.st, rig.issue.Key, confirmed.ID, store.PodReleaseLeftPodClose)
 }
 
 func TestNoReaderConfirmationAllowsLeftPodClose(t *testing.T) {
@@ -159,18 +159,18 @@ func TestPodReleaseConfirmationCannotAuthorizeLaterWorkOrAnotherPod(t *testing.T
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rig, out := unownedReleaseOverRead(t, readsNoReader)
-			wantNoReaderKept(t, out, readerPod, store.PodReleaseIdleRelease)
+			rig, out := launcherCloseOverRead(t, readsNoReader)
+			wantNoReaderKept(t, out, readerPod, store.PodReleaseLeftPodClose)
 			confirmed := confirmRelease(t, rig.st, rig.issue.Key, readerPod)
 			tc.after(t, rig)
-			rig.w.releaseUnownedPods(context.Background())
+			idlePasses(rig)
 			rig.drain(t)
 			if reads := launcherReads(rig); reads != 2 {
 				t.Fatalf("the workspace was read %d times, want twice: the pass after the change reads the pod again", reads)
 			}
 			out = readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, suspendedPods(rig) > 0)
 			if out.acted {
-				t.Fatal("the release took the pod by a confirmation that no longer holds")
+				t.Fatal("the close took the pod by a confirmation that no longer holds")
 			}
 			wantUnused(t, rig.st, rig.issue.Key, confirmed.ID)
 			if tc.check != nil {
@@ -187,22 +187,22 @@ func TestPodReleaseConfirmationCannotAuthorizeLaterWorkOrAnotherPod(t *testing.T
 
 func TestNoReaderConfirmationPreservesThePausesFence(t *testing.T) {
 	t.Parallel()
-	rig, _ := unownedReleaseOverRead(t, readsNoReader)
+	rig, _ := launcherCloseOverRead(t, readsNoReader)
 	confirmed := confirmRelease(t, rig.st, rig.issue.Key, readerPod)
 	pause := openLegionPause(t, rig.pool, time.Now().UTC())
-	rig.w.releaseUnownedPods(context.Background())
+	idlePasses(rig)
 	rig.drain(t)
 	if suspended := suspendedPods(rig); suspended != 0 {
 		t.Fatalf("Sandbox teardowns while the project is paused = %d, want none", suspended)
 	}
 	wantUnused(t, rig.st, rig.issue.Key, confirmed.ID)
 	endLegionPause(t, rig.pool, pause, time.Now().UTC())
-	rig.w.releaseUnownedPods(context.Background())
+	idlePasses(rig)
 	rig.drain(t)
 	if suspended := suspendedPods(rig); suspended != 1 {
 		t.Fatalf("Sandbox teardowns once the pause ended = %d, want one", suspended)
 	}
-	wantUsed(t, rig.st, rig.issue.Key, confirmed.ID, store.PodReleaseIdleRelease)
+	wantUsed(t, rig.st, rig.issue.Key, confirmed.ID, store.PodReleaseLeftPodClose)
 }
 
 func holdPodSwap(rig *idleRig) {
@@ -226,25 +226,22 @@ func wantPodSwapSpared(t *testing.T, rig *idleRig, baseline int) {
 
 func TestAWorkspaceReleaseProofCannotDeleteAPodThatArrivedAfterTheCheck(t *testing.T) {
 	t.Parallel()
-	t.Run("unowned_release_after_a_clean_fallback_read", func(t *testing.T) {
+	t.Run("launcher_close_after_a_clean_fallback_read", func(t *testing.T) {
 		t.Parallel()
-		rig, _ := noRoleRig(t, false)
+		rig, _ := noRoleRig(t, true)
 		rig.rt.ScriptIssuePod(rig.issue.Key, readerPod)
 		readsClean(rig.rt.Runtime, rig.issue.Key, readerPod)
 		holdPodSwap(rig)
-		rig.w.releaseUnownedPods(context.Background())
+		idlePasses(rig)
 		rig.drain(t)
 		wantPodSwapSpared(t, rig, 0)
-		if rig.marked(t) {
-			t.Fatal("the release's mark outlived its cancelled teardown")
-		}
 	})
-	t.Run("unowned_release_by_a_confirmation", func(t *testing.T) {
+	t.Run("launcher_close_by_a_confirmation", func(t *testing.T) {
 		t.Parallel()
-		rig, _ := unownedReleaseOverRead(t, readsNoReader)
+		rig, _ := launcherCloseOverRead(t, readsNoReader)
 		confirmRelease(t, rig.st, rig.issue.Key, readerPod)
 		holdPodSwap(rig)
-		rig.w.releaseUnownedPods(context.Background())
+		idlePasses(rig)
 		rig.drain(t)
 		wantPodSwapSpared(t, rig, 0)
 	})

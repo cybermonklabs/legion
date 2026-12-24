@@ -169,14 +169,6 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 		if stopping != 0 {
 			t.Fatalf("%s: stopping rows = %d, want none for open issues that are working", stage, stopping)
 		}
-		var marked int
-		if err := pool.QueryRow(ctx, `select count(*) from issue_releases where issue = any($1)`,
-			[]string{root, forward, backward, running, checking}).Scan(&marked); err != nil {
-			t.Fatalf("%s: count release marks: %v", stage, err)
-		}
-		if marked != 0 {
-			t.Fatalf("%s: release marks = %d, want none: no pod of this tree is idle", stage, marked)
-		}
 	}
 
 	apply("ask", intake.DispatchAskOpened{Key: root, Ask: "ask-person", Kind: record.AskQuestion, AuthorSession: "ses-architect", Mark: record.EventMark{Seq: 10}})
@@ -242,7 +234,6 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 	}
 	pass := &workflowRuntime{pool: pool, projectID: "legion", dispatchProject: "LEGION", log: quietLogger(), idleStore: trees,
 		idleRuntime: &releaseRuntime{Runtime: fake.NewRuntime()}}
-	pass.releaseUnownedPods(ctx)
 	pass.closeLeftPods(ctx)
 	assertOpen("a pass of the pod pass over working pods")
 }

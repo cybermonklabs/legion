@@ -82,19 +82,8 @@ func TestTheIdleViewReadsTheStoredActivityReportAndTheQueuedRows(t *testing.T) {
 	if claim.ReadSessionWork(got.ActivityAt, got.LastTurnAt, got.ActivityBackground) == claim.WorkUnreported {
 		t.Fatalf("claim %+v reads as unreported, though its report is newer than its turn", got)
 	}
-	if since, ok := got.ActivityAt, got.UpdatedAt.IsZero(); ok || got.UpdatedAt.Before(since) {
-		t.Fatalf("updated_at = %s, want it at or after the report at %s", got.UpdatedAt, since)
-	}
 	if !view.Waiting {
 		t.Fatal("the view reads nothing waiting, though a start of the pod's tester is queued")
-	}
-	if view.Releasing {
-		t.Fatal("the view reports a release in progress with no mark written")
-	}
-
-	markRelease(t, st, 30, 31, 32, 0)
-	if marked := idleViewOf(t, st, rootIssue); !marked.Releasing {
-		t.Fatalf("view after the mark = %+v, want it releasing", marked.Releasing)
 	}
 }
 
@@ -119,10 +108,9 @@ func TestTheIdleViewReadsTheDeclinedReleaseTheTurnStartAndTheRunningHoldStreak(t
 		t.Fatalf("claims = %+v, want the architect's turn start %s", view.Claims, turn)
 	}
 
-	markRelease(t, st, 18, 20, 22, 12)
-	if declined, err := st.DeclineIssueRelease(ctx, "legion", rootIssue, IdleReleaseDecline{At: now, Role: claim.RoleArchitect,
-		Reason: pods.DeclineUnpushedWork, Head: "abc", Commits: 1, PodUID: "pod-a"}); err != nil || !declined.Declined {
-		t.Fatalf("decline the release of %s = %+v, %v; want it declined", rootIssue, declined, err)
+	if _, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, IdleReleaseDecline{At: now, Role: claim.RoleArchitect,
+		Reason: pods.DeclineUnpushedWork, Head: "abc", Commits: 1, PodUID: "pod-a"}); err != nil {
+		t.Fatalf("decline the close of %s: %v", rootIssue, err)
 	}
 	if err := st.RecordPodHold(ctx, PodHold{Project: "legion", Issue: rootIssue, Reason: "unpushed_work", At: now}); err != nil {
 		t.Fatalf("record a hold of %s: %v", rootIssue, err)
@@ -132,9 +120,6 @@ func TestTheIdleViewReadsTheDeclinedReleaseTheTurnStartAndTheRunningHoldStreak(t
 	if !view.Declined.At.Equal(want.At) || !view.Declined.CheckedAt.Equal(want.CheckedAt) || view.Declined.Reason != want.Reason ||
 		view.Declined.StartedRow != want.StartedRow || view.Declined.PodUID != want.PodUID || view.PodUID != "" || !view.Holding {
 		t.Fatalf("view = %+v, want the decline %+v, no pod of the runtime's (the daemon's pass reads that), and the running streak", view, want)
-	}
-	if view.Releasing {
-		t.Fatal("the view reads a release in progress after its decline deleted the mark")
 	}
 
 	if err := st.EndPodHoldStreaks(ctx, "legion", rootIssue); err != nil {
@@ -187,7 +172,7 @@ func TestAClaimWriteAfterAReportLeavesTheReportStanding(t *testing.T) {
 	}
 }
 
-func TestReleaseIdleIssueWritesItsRowsAndItsMarkTogether(t *testing.T) {
+func TestReleaseIdleIssueWritesTheRowsItsDecisionNames(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
@@ -202,82 +187,40 @@ func TestReleaseIdleIssueWritesItsRowsAndItsMarkTogether(t *testing.T) {
 		return IdleReleaseMark{}, nil
 	}, nil)
 	if err != nil || kept {
-		t.Fatalf("a decision that releases nothing = %t, %v; want no release", kept, err)
+		t.Fatalf("a decision that closes nothing = %t, %v; want no close", kept, err)
 	}
 	var rows int
 	if err := st.Pool().QueryRow(ctx, `select count(*) from outbox where issue = $1`, rootIssue).Scan(&rows); err != nil {
 		t.Fatal(err)
 	}
 	if rows != 0 {
-		t.Fatalf("outbox rows = %d, want none written by a decision that released nothing", rows)
+		t.Fatalf("outbox rows = %d, want none written by a decision that closed nothing", rows)
 	}
 
-	teardown := IdleReleaseRow{Kind: "issue_release", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`), Boundary: true}
 	var seen pods.IdleView
-	marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
+	closed, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
 		seen = view
-		return IdleReleaseMark{Generation: view.Generation, Rows: []IdleReleaseRow{
-			{Kind: "issue_bundle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"launcher":true}`)},
-			teardown,
+		return IdleReleaseMark{Rows: []IdleReleaseRow{
+			{Kind: "issue_bundle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"launcher":true,"close":true}`)},
 		}}, nil
 	}, nil)
-	if err != nil || !marked {
-		t.Fatalf("ReleaseIdleIssue = %t, %v; want the release marked", marked, err)
+	if err != nil || !closed {
+		t.Fatalf("ReleaseIdleIssue = %t, %v; want the close's check queued", closed, err)
 	}
 	if len(seen.Claims) != 1 || seen.Claims[0].Role != claim.RoleImplementer {
 		t.Fatalf("the decision saw %+v, want the issue's one claim", seen.Claims)
 	}
-
-	var ids []int64
 	var kinds []string
-	queued, err := st.Pool().Query(ctx, `select id, kind from outbox where issue = $1 order by id`, rootIssue)
+	queued, err := st.Pool().Query(ctx, `select kind from outbox where issue = $1 order by id`, rootIssue)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for queued.Next() {
-		var id int64
-		var kind string
-		if err := queued.Scan(&id, &kind); err != nil {
-			t.Fatal(err)
-		}
-		ids, kinds = append(ids, id), append(kinds, kind)
-	}
-	queued.Close()
-	if len(kinds) != 2 || kinds[0] != "issue_bundle" || kinds[1] != "issue_release" || ids[1] <= ids[0] {
-		t.Fatalf("queued rows = %v (%v), want the workspace check, then the teardown", kinds, ids)
-	}
-	var first, boundary, last, generation int64
-	var role, kind string
-	if err := st.Pool().QueryRow(ctx, `select first_row, boundary_row, last_row, generation, role, kind from issue_releases
-		where project='legion' and issue=$1`, rootIssue).Scan(&first, &boundary, &last, &generation, &role, &kind); err != nil {
+	kinds, err = pgx.CollectRows(queued, pgx.RowTo[string])
+	if err != nil {
 		t.Fatal(err)
 	}
-	if first != ids[0] || boundary != ids[1] || last != ids[1] || generation != 1 || role != "" || kind != "unowned" {
-		t.Fatalf("mark = rows %d..%d boundary %d, generation %d, role %q, kind %q; want the rows %v, no role and the unowned kind",
-			first, last, boundary, generation, role, kind, ids)
-	}
-
-	again, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
-		if !view.Releasing {
-			t.Error("the second decision was handed a view that does not report the release in progress")
-		}
-		return IdleReleaseMark{Generation: 1, Rows: []IdleReleaseRow{teardown}}, nil
-	}, nil)
-	if err != nil || again {
-		t.Fatalf("a second release = %t, %v; want none", again, err)
-	}
-	if err := st.Pool().QueryRow(ctx, `select count(*) from outbox where issue = $1`, rootIssue).Scan(&rows); err != nil {
-		t.Fatal(err)
-	}
-	if rows != 2 {
-		t.Fatalf("outbox rows = %d, want the first release's two alone", rows)
-	}
-
-	if err := st.ClearIssueRelease(ctx, "legion", rootIssue); err != nil {
-		t.Fatal(err)
-	}
-	if cleared := idleViewOf(t, st, rootIssue); cleared.Releasing {
-		t.Fatalf("view after the mark was cleared = %t, want no release in progress", cleared.Releasing)
+	if !slices.Equal(kinds, []string{"issue_bundle"}) {
+		t.Fatalf("queued rows = %v, want the close's workspace check", kinds)
 	}
 }
 
@@ -287,154 +230,29 @@ func TestTheIdleReleaseQueuesNoRowOfAnotherProjectsIssue(t *testing.T) {
 	ctx := context.Background()
 	const theirs = "OTHERPROJECT-9"
 	marked, err := st.ReleaseIdleIssue(ctx, "legion", theirs, func(pods.IdleView) (IdleReleaseMark, error) {
-		return IdleReleaseMark{Generation: 1, Rows: []IdleReleaseRow{
-			{Kind: "issue_bundle", Payload: []byte(`{"tree":"OTHERPROJECT-9","generation":1,"treeGeneration":1,"role":"architect"}`)},
-			{Kind: "issue_release", Payload: []byte(`{"tree":"OTHERPROJECT-9","generation":1,"treeGeneration":1}`), Boundary: true},
+		return IdleReleaseMark{Rows: []IdleReleaseRow{
+			{Kind: "issue_bundle", Payload: []byte(`{"tree":"OTHERPROJECT-9","generation":1,"treeGeneration":1,"launcher":true,"close":true}`)},
 		}}, nil
 	}, nil)
 	if !errors.Is(err, claim.ErrKeyOfAnotherProject) || marked {
-		t.Errorf("the release of %s = %t, %v; want it refused with claim.ErrKeyOfAnotherProject: its rows are keyed by OTHERPROJECT's issue",
+		t.Errorf("the close of %s = %t, %v; want it refused with claim.ErrKeyOfAnotherProject: its rows are keyed by OTHERPROJECT's issue",
 			theirs, marked, err)
 	}
-	var rows, marks int
-	if err := st.Pool().QueryRow(ctx, `select (select count(*) from outbox where issue = $1),
-		(select count(*) from issue_releases where issue = $1)`, theirs).Scan(&rows, &marks); err != nil {
+	var rows int
+	if err := st.Pool().QueryRow(ctx, `select count(*) from outbox where issue = $1`, theirs).Scan(&rows); err != nil {
 		t.Fatal(err)
 	}
-	if rows != 0 || marks != 0 {
-		t.Errorf("after the release of %s the outbox holds %d rows keyed by it and %d marks of it, want none", theirs, rows, marks)
+	if rows != 0 {
+		t.Errorf("after the close of %s the outbox holds %d rows keyed by it, want none", theirs, rows)
 	}
-	releaseThroughTheStore(t, st, rootIssue)
-}
-
-func TestAReleaseThatSuspendsNoRoleMarksItsKindAndNamesNoRole(t *testing.T) {
-	t.Parallel()
-	st := migratedStore(t)
-	ctx := context.Background()
 	openRunningTree(t, st)
-	teardown := IdleReleaseRow{Kind: "issue_release",
-		Payload:  []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`),
-		Boundary: true}
-
-	marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
-		return IdleReleaseMark{Generation: view.Generation, Rows: []IdleReleaseRow{teardown}}, nil
+	ours, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(pods.IdleView) (IdleReleaseMark, error) {
+		return IdleReleaseMark{Rows: []IdleReleaseRow{
+			{Kind: "issue_bundle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"launcher":true,"close":true}`)},
+		}}, nil
 	}, nil)
-	if err != nil || !marked {
-		t.Fatalf("ReleaseIdleIssue = %t, %v; want the release of the pod no role can use marked", marked, err)
-	}
-	var kind, role string
-	var last int64
-	if err := st.Pool().QueryRow(ctx, `select kind, role, last_row from issue_releases
-		where project = 'legion' and issue = $1`, rootIssue).Scan(&kind, &role, &last); err != nil {
-		t.Fatal(err)
-	}
-	if kind != "unowned" || role != "" {
-		t.Fatalf("mark = kind %q role %q, want the unowned kind and no role: that release suspends none", kind, role)
-	}
-
-	decision, err := st.IssueRelease(ctx, "legion",
-		IssueReleased{Issue: rootIssue, Tree: rootIssue, IssueGeneration: 1, TreeGeneration: 1, Row: last},
-		record.OutOfWorkflow)
-	if err != nil || decision.Act != ReleaseActs {
-		t.Fatalf("the teardown's decision = %+v, %v; want the unowned release authorized", decision, err)
-	}
-
-	if _, err := st.CancelIssueRelease(ctx, "legion", rootIssue); err != nil {
-		t.Fatalf("the cancel of the release that suspends no role: %v", err)
-	}
-}
-
-func TestTheCandidateAnswerForIssuesWithNoLiveClaim(t *testing.T) {
-	t.Parallel()
-	const (
-		lingeringRoot  = "LEGION-300"
-		unowned        = "LEGION-301"
-		underLinger    = "LEGION-302"
-		phaseDone      = "LEGION-303"
-		closedLongAgo  = "LEGION-304"
-		stillLive      = "LEGION-305"
-		retroRoot      = "LEGION-306"
-		retroOpen      = "LEGION-307"
-		retroEnded     = "LEGION-308"
-		retroJustDone  = "LEGION-309"
-		checkRunsAgain = "LEGION-310"
-		checkVerifying = "LEGION-311"
-		checkClosed    = "LEGION-312"
-		checkParked    = "LEGION-313"
-	)
-	st := migratedStore(t)
-	ctx := context.Background()
-	soon := time.Now().Add(time.Hour)
-	for _, seeded := range []record.Issue{
-		{Key: lingeringRoot, Tree: lingeringRoot, Title: "a tree lingering after its close", Phase: phase.Done, Status: "done", Rank: "A", LingerUntil: &soon},
-		{Key: unowned, Tree: unowned, Title: "a pod whose claims have all stopped", Phase: phase.Implementing, Status: "in_progress", Rank: "B"},
-		{Key: underLinger, Tree: lingeringRoot, Title: "a member of the lingering tree", Phase: phase.Implementing, Status: "in_progress", Rank: "C"},
-		{Key: phaseDone, Tree: phaseDone, Title: "an issue whose own phase is done", Phase: phase.Done, Status: "in_progress", Rank: "D"},
-		{Key: closedLongAgo, Tree: closedLongAgo, Title: "an issue closed long ago", Phase: phase.Done, Status: "done", Rank: "E"},
-		{Key: stillLive, Tree: stillLive, Title: "a pod a live claim still holds", Phase: phase.Implementing, Status: "in_progress", Rank: "F"},
-		{Key: retroRoot, Tree: retroRoot, Title: "a lingering root whose child's retro after its close is open", Phase: phase.Done, Status: "done", Rank: "G",
-			LingerUntil: &soon},
-		{Key: retroOpen, Tree: retroRoot, Title: "a closed child whose retro after its close is open", Phase: phase.Done, Status: "done", Rank: "H"},
-		{Key: retroEnded, Tree: retroEnded, Title: "an issue whose retro after its close ended over an hour ago", Phase: phase.Done, Status: "done", Rank: "I"},
-		{Key: retroJustDone, Tree: retroJustDone, Title: "a lingering root whose own retro after its close ended a minute ago", Phase: phase.Done, Status: "done",
-			Rank: "J", LingerUntil: &soon},
-		{Key: checkRunsAgain, Tree: lingeringRoot, Title: "a member of the lingering tree running again with its earlier check open", Phase: phase.Implementing,
-			Generation: 2, Status: "in_progress", Rank: "K"},
-		{Key: checkVerifying, Tree: lingeringRoot, Title: "a member of the lingering tree verifying with its check open", Phase: phase.Verifying,
-			Status: "in_progress", Rank: "L"},
-		{Key: checkClosed, Tree: checkClosed, Title: "an issue closed with its check open", Phase: phase.Done, Status: "done", Rank: "M"},
-		{Key: checkParked, Tree: checkParked, Title: "an issue moved to backlog while it ran again, its check open", Phase: phase.Implementing,
-			Generation: 2, Status: "backlog", Rank: "N"},
-	} {
-		seeded.Project, seeded.Generation, seeded.LastDispatchSeq = "LEGION", max(seeded.Generation, 1), 1
-		putRunIssue(t, st, seeded)
-	}
-	if _, err := st.Pool().Exec(ctx, `insert into run_retros
-		(issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent, ended_at, outcome, ended_by) values
-		($1, 1, $2, now() - interval '2 hours', now() - interval '1 hour', now() - interval '1 hour', now() + interval '23 hours',
-			'legion-legion-legion-307-implementer', null, '', ''),
-		($3, 1, $3, now() - interval '4 hours', now() - interval '3 hours', now() - interval '3 hours', now() + interval '21 hours',
-			'legion-legion-legion-308-implementer', now() - interval '2 hours', 'passed', 'report'),
-		($4, 1, $4, now() - interval '2 hours', now() - interval '1 hour', now() - interval '1 hour', now() + interval '23 hours',
-			'legion-legion-legion-309-implementer', now() - interval '1 minute', 'passed', 'report')`,
-		retroOpen, retroRoot, retroEnded, retroJustDone); err != nil {
-		t.Fatalf("seed the retros after a close: %v", err)
-	}
-	if _, err := st.Pool().Exec(ctx, `insert into production_checks (issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at) values
-		($1, 'LEGION', $4, 'acme/widgets', 310, 'a310', now(), now() + interval '336 hours'),
-		($2, 'LEGION', $4, 'acme/widgets', 311, 'a311', now(), now() + interval '336 hours'),
-		($3, 'LEGION', $3, 'acme/widgets', 312, 'a312', now(), now() + interval '336 hours'),
-		($5, 'LEGION', $5, 'acme/widgets', 313, 'a313', now(), now() + interval '336 hours')`,
-		checkRunsAgain, checkVerifying, checkClosed, lingeringRoot, checkParked); err != nil {
-		t.Fatalf("seed the open production checks: %v", err)
-	}
-	for _, c := range []supervise.Claim{
-		{Token: claim.Token("legion-legion-legion-301-implementer"), Issue: unowned, Tree: unowned, Role: claim.RoleImplementer, State: supervise.StateFailed},
-		{Token: claim.Token("legion-legion-legion-301-tester"), Issue: unowned, Tree: unowned, Role: claim.RoleTester, State: supervise.StateQueued},
-		{Token: claim.Token("legion-legion-legion-302-implementer"), Issue: underLinger, Tree: lingeringRoot, Role: claim.RoleImplementer, State: supervise.StateQueued},
-		{Token: claim.Token("legion-legion-legion-303-implementer"), Issue: phaseDone, Tree: phaseDone, Role: claim.RoleImplementer, State: supervise.StateQueued},
-		{Token: claim.Token("legion-legion-legion-304-implementer"), Issue: closedLongAgo, Tree: closedLongAgo, Role: claim.RoleImplementer, State: supervise.StateQueued},
-		{Token: claim.Token("legion-legion-legion-305-implementer"), Issue: stillLive, Tree: stillLive, Role: claim.RoleImplementer, State: supervise.StateIdle},
-		{Token: claim.Token("legion-legion-legion-306-architect"), Issue: retroRoot, Tree: retroRoot, Role: claim.RoleArchitect, State: supervise.StateQueued},
-		{Token: claim.Token("legion-legion-legion-307-implementer"), Issue: retroOpen, Tree: retroRoot, Role: claim.RoleImplementer, State: supervise.StateQueued},
-		{Token: claim.Token("legion-legion-legion-308-implementer"), Issue: retroEnded, Tree: retroEnded, Role: claim.RoleImplementer, State: supervise.StateQueued},
-		{Token: claim.Token("legion-legion-legion-309-architect"), Issue: retroJustDone, Tree: retroJustDone, Role: claim.RoleArchitect, State: supervise.StateQueued},
-		{Token: claim.Token("legion-legion-legion-310-tester"), Issue: checkRunsAgain, Tree: lingeringRoot, Role: claim.RoleTester, State: supervise.StateQueued},
-		{Token: claim.Token("legion-legion-legion-311-tester"), Issue: checkVerifying, Tree: lingeringRoot, Role: claim.RoleTester, State: supervise.StateQueued},
-		{Token: claim.Token("legion-legion-legion-312-tester"), Issue: checkClosed, Tree: checkClosed, Role: claim.RoleTester, State: supervise.StateQueued},
-		{Token: claim.Token("legion-legion-legion-313-tester"), Issue: checkParked, Tree: checkParked, Role: claim.RoleTester, State: supervise.StateQueued},
-	} {
-		c.Project, c.TreeEpoch, c.Generation = "legion", 1, 1
-		if _, err := st.PutClaim(ctx, c); err != nil {
-			t.Fatal(err)
-		}
-	}
-	candidates, err := st.UnownedPods(ctx, "LEGION", "legion", record.OutOfWorkflowStatuses)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{unowned, retroRoot, retroOpen, retroJustDone, checkVerifying, checkClosed, checkParked}; !slices.Equal(candidates, want) {
-		t.Fatalf("the candidates = %v, want %v: the pod no claim owns under a tree the workflow still runs, the two pods an open retro after a close holds, the root whose own retro ended within the hour, and the verifying, closed and parked issues whose open check the gate counts", candidates, want)
+	if err != nil || !ours {
+		t.Fatalf("the close of the project's own %s = %t, %v; want it queued", rootIssue, ours, err)
 	}
 }
 

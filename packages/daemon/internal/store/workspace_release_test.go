@@ -158,7 +158,7 @@ func TestNoReaderObservationQueuesEachRecipientAtomically(t *testing.T) {
 		t.Fatalf("the notices after the concurrent reads of pod-c = %v, want two pairs", got)
 	}
 
-	if told, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-d", at.Add(4*time.Hour), PodReleaseIdleRelease)); err != nil || !told {
+	if told, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-d", at.Add(4*time.Hour), PodReleaseLeftPodClose)); err != nil || !told {
 		t.Fatalf("the first read of the new pod pod-d = %t, %v; want its notices queued", told, err)
 	}
 	if got := observedPods(releaseRecordsOf(t, st)); !slices.Equal(got, []string{"pod-d", "pod-c", "pod-a"}) {
@@ -209,14 +209,14 @@ func TestALaterNoReaderReadOfAnObservedPodIsItsLastRead(t *testing.T) {
 			got, lastAt, later.NoReader.Evidence)
 	}
 
-	if told, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-a", at.Add(30*time.Minute), PodReleaseIdleRelease)); err != nil || told {
+	if told, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-a", at.Add(30*time.Minute), PodReleaseLeftPodClose)); err != nil || told {
 		t.Fatalf("a read of pod-a that began before its last read = %t, %v; want nothing queued", told, err)
 	}
 	if got := observation("pod-a"); !got.LastReadAt.Equal(lastAt) || !slices.Equal(got.LastEvidence, later.NoReader.Evidence) {
 		t.Fatalf("the observation after a read of pod-a that began before its last read = %+v; want the last read at %s kept", got, lastAt)
 	}
 
-	if told, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-b", at.Add(2*time.Hour), PodReleaseIdleRelease)); err != nil || !told {
+	if told, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-b", at.Add(2*time.Hour), PodReleaseLeftPodClose)); err != nil || !told {
 		t.Fatalf("the first read of pod-b = %t, %v; want its notices queued", told, err)
 	}
 	if got := observation("pod-b"); !got.LastReadAt.IsZero() || got.LastEvidence != nil {
@@ -236,7 +236,7 @@ func TestAReadThatBeganBeforeAnObservedPodsFirstReadIsNotItsLastRead(t *testing.
 	ctx := context.Background()
 	openRunningTree(t, st)
 	at := time.Now().UTC().Truncate(time.Microsecond)
-	if told, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-a", at, PodReleaseIdleRelease)); err != nil || !told {
+	if told, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-a", at, PodReleaseLeftPodClose)); err != nil || !told {
 		t.Fatalf("the first read of pod-a = %t, %v; want its notices queued", told, err)
 	}
 	earlier := noReaderDecline(t, "pod-a", at.Add(-30*time.Minute), PodReleaseUpdateRound)
@@ -295,14 +295,14 @@ func TestWorkspaceReleaseConsentIsFencedAndSurvivesItsPod(t *testing.T) {
 	}
 
 	refused("no read of the pod found that no path can read it", operator("pod-a"), ErrPodReleaseNotNoReader)
-	decline("the read of pod-a that no path can read", noReaderDecline(t, "pod-a", at, PodReleaseIdleRelease))
+	decline("the read of pod-a that no path can read", noReaderDecline(t, "pod-a", at, PodReleaseLeftPodClose))
 	decline("an ordinary failed read of pod-a since", IdleReleaseDecline{At: at.Add(time.Minute), Role: claim.RoleArchitect,
 		Reason: pods.DeclineWorkspaceUnread, PodUID: "pod-a"})
 	refused("the decline on record is an ordinary failed read", operator("pod-a"), ErrPodReleaseNotNoReader)
 	decline("a read of pod-a that found work", IdleReleaseDecline{At: at.Add(2 * time.Minute), Role: claim.RoleArchitect,
 		Reason: pods.DeclineUnpushedWork, Head: "abc", Commits: 1, PodUID: "pod-a"})
 	refused("the decline on record is a read that found work", operator("pod-a"), ErrPodReleaseNotNoReader)
-	decline("the read of pod-b that no path can read", noReaderDecline(t, "pod-b", at.Add(3*time.Minute), PodReleaseIdleRelease))
+	decline("the read of pod-b that no path can read", noReaderDecline(t, "pod-b", at.Add(3*time.Minute), PodReleaseLeftPodClose))
 	refused("the decline names another pod", operator("pod-a"), ErrPodReleasePodMismatch)
 	controller := PodReleaseRequest{Issue: rootIssue, PodUID: "pod-b", By: PauseActor{Kind: PauseByController, Session: "ses_controller"},
 		ConfirmedBy: "a person", Source: "dispatch://ACME-1115/ask/7", Reason: "The person answered the ask and lets the workspace go."}
@@ -361,7 +361,7 @@ func TestWorkspaceReleaseConsentIsFencedAndSurvivesItsPod(t *testing.T) {
 	if _, holds, err := st.PodReleaseConfirmationNow(ctx, "legion", rootIssue, "pod-b"); err != nil || holds {
 		t.Fatalf("the confirmation after a later turn holds = %t, %v; want it expired", holds, err)
 	}
-	if used, err := st.UsePodReleaseConfirmation(ctx, "legion", rootIssue, "pod-b", first.ID, PodReleaseIdleRelease, at.Add(time.Hour)); err != nil || used {
+	if used, err := st.UsePodReleaseConfirmation(ctx, "legion", rootIssue, "pod-b", first.ID, PodReleaseLeftPodClose, at.Add(time.Hour)); err != nil || used {
 		t.Fatalf("the use of the confirmation after a later turn = %t, %v; want none", used, err)
 	}
 	view = idleViewOf(t, st, rootIssue)
@@ -380,7 +380,7 @@ func TestWorkspaceReleaseConsentIsFencedAndSurvivesItsPod(t *testing.T) {
 		t.Fatalf("the controller's confirmation after the turn = %+v, recorded %t, %v; want a new record at the new fence", second, recorded, err)
 	}
 	usedAt := at.Add(2 * time.Hour)
-	if used, err := st.UsePodReleaseConfirmation(ctx, "legion", rootIssue, "pod-b", second.ID, PodReleaseIdleRelease, usedAt); err != nil || !used {
+	if used, err := st.UsePodReleaseConfirmation(ctx, "legion", rootIssue, "pod-b", second.ID, PodReleaseLeftPodClose, usedAt); err != nil || !used {
 		t.Fatalf("the use of the second confirmation = %t, %v; want it used", used, err)
 	}
 	claimMoved(4, at.Add(time.Minute))
@@ -396,7 +396,7 @@ func TestWorkspaceReleaseConsentIsFencedAndSurvivesItsPod(t *testing.T) {
 		t.Fatalf("the observations after the decline's delete = %v, want pod-b and pod-a", got)
 	}
 	if got := records.Confirmations; len(got) != 2 || got[0].ID != second.ID || got[1].ID != first.ID ||
-		!got[0].UsedAt.Equal(usedAt) || got[0].UsedAct != PodReleaseIdleRelease || got[1].ConfirmedBy != "operator" {
+		!got[0].UsedAt.Equal(usedAt) || got[0].UsedAct != PodReleaseLeftPodClose || got[1].ConfirmedBy != "operator" {
 		t.Fatalf("the confirmations after the decline's delete = %+v, want the second, used, then the first, the operator's", got)
 	}
 }
@@ -503,7 +503,7 @@ func TestAWorkFoundBeforeANoReaderReadOfThePodSurvivesIt(t *testing.T) {
 		t.Fatal("the work hold stands after a turn since the read, want the turn to end it")
 	}
 
-	if _, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-a", at.Add(2*time.Minute), PodReleaseIdleRelease)); err != nil {
+	if _, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-a", at.Add(2*time.Minute), PodReleaseLeftPodClose)); err != nil {
 		t.Fatalf("the launcher's read that found no reader: %v", err)
 	}
 	if reason, head, commits := declineRow(t, st); reason != pods.DeclineWorkspaceNoReader || head != commitC || commits != 1 {
@@ -536,7 +536,7 @@ func TestAWorkFoundBeforeANoReaderReadOfThePodSurvivesIt(t *testing.T) {
 	if _, holds, err := st.PodReleaseConfirmationNow(ctx, "legion", rootIssue, "pod-a"); err != nil || holds {
 		t.Fatalf("the confirmation an act over pod-a reads holds = %t, %v; want none while the decline keeps C", holds, err)
 	}
-	if used, err := st.UsePodReleaseConfirmation(ctx, "legion", rootIssue, "pod-a", onFile, PodReleaseIdleRelease, at.Add(time.Hour)); err != nil || used {
+	if used, err := st.UsePodReleaseConfirmation(ctx, "legion", rootIssue, "pod-a", onFile, PodReleaseLeftPodClose, at.Add(time.Hour)); err != nil || used {
 		t.Fatalf("the use of the confirmation on file = %t, %v; want none while the decline keeps C", used, err)
 	}
 	if v := view(); v.Declined.Confirmed(v) || !v.Declined.Stands(v, at.Add(time.Hour)) {
@@ -550,7 +550,7 @@ func TestAWorkFoundBeforeANoReaderReadOfThePodSurvivesIt(t *testing.T) {
 	if err := st.ForgetIdleDecline(ctx, "legion", rootIssue); err != nil {
 		t.Fatalf("a read that finds C gone forgets the decline: %v", err)
 	}
-	if _, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-a", at.Add(4*time.Minute), PodReleaseIdleRelease)); err != nil {
+	if _, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-a", at.Add(4*time.Minute), PodReleaseLeftPodClose)); err != nil {
 		t.Fatalf("the next read that found no reader: %v", err)
 	}
 	if result, err := st.ConfirmPodRelease(ctx, "legion", operator); err != nil || !result.Recorded {
@@ -583,7 +583,7 @@ func TestAConfirmationIsRefusedWhileARoleOfTheIssueIsInATurn(t *testing.T) {
 		rootIssue, at.Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-a", at, PodReleaseIdleRelease)); err != nil {
+	if _, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-a", at, PodReleaseLeftPodClose)); err != nil {
 		t.Fatal(err)
 	}
 	operator := PodReleaseRequest{Issue: rootIssue, PodUID: "pod-a", By: PauseActor{Kind: PauseByOperator},
@@ -649,7 +649,7 @@ func TestATurnThatStartsAsAConfirmationIsTakenEndsIt(t *testing.T) {
 		string(architect), t0, t0.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-a", at, PodReleaseIdleRelease)); err != nil {
+	if _, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-a", at, PodReleaseLeftPodClose)); err != nil {
 		t.Fatal(err)
 	}
 	turnStarted := false
@@ -676,7 +676,7 @@ func TestATurnThatStartsAsAConfirmationIsTakenEndsIt(t *testing.T) {
 		if now, holds, err := st.PodReleaseConfirmationNow(ctx, "legion", rootIssue, "pod-a"); err != nil || holds {
 			t.Errorf("%s: the confirmation an act over pod-a reads = %+v, holds %t, %v; want none to hold: the turn that started as it was taken ends it", when, now, holds, err)
 		}
-		if used, err := st.UsePodReleaseConfirmation(ctx, "legion", rootIssue, "pod-a", confirmed.ID, PodReleaseIdleRelease, at.Add(time.Hour)); err != nil || used {
+		if used, err := st.UsePodReleaseConfirmation(ctx, "legion", rootIssue, "pod-a", confirmed.ID, PodReleaseLeftPodClose, at.Add(time.Hour)); err != nil || used {
 			t.Errorf("%s: the use of confirmation %d = %t, %v; want none", when, confirmed.ID, used, err)
 		}
 	}

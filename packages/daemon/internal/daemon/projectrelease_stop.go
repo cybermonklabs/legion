@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -78,52 +77,21 @@ func (r *projectReleaser) endClaims(ctx context.Context, run *releaseRun, tokens
 			refused.set(token, releaseNoMachine)
 			continue
 		}
-		go r.endClaim(pg.Worker(ctx, pg.ClassSupervise), m, token, request, run.bound, refused)
+		go r.endClaim(pg.Worker(ctx, pg.ClassSupervise), m, token, request, refused)
 	}
 	return refused
 }
 
-func (r *projectReleaser) endClaim(ctx context.Context, m *supervise.Machine, token claim.Token, request supervise.RequestEnd,
-	bound time.Time, refused *refusals) {
-	request.Claim, bound = token, r.wallBound(bound)
-	for {
-		request.CutsTurn = !time.Now().Before(bound)
-		err := m.Handle(ctx, request)
-		if err == nil {
-			return
-		}
-		if !errors.Is(err, supervise.ErrInTurn) || request.CutsTurn {
-			refused.set(token, err.Error())
-			return
-		}
-		select {
-		case <-ctx.Done():
-			refused.set(token, err.Error())
-			return
-		case <-time.After(min(r.poll, time.Until(bound))):
-		}
+func (r *projectReleaser) endClaim(ctx context.Context, m *supervise.Machine, token claim.Token, request supervise.RequestEnd, refused *refusals) {
+	request.Claim, request.CutsTurn = token, true
+	if err := m.Handle(ctx, request); err != nil {
+		refused.set(token, err.Error())
 	}
 }
 
-func (r *projectReleaser) stopHeld(ctx context.Context, m *supervise.Machine, token claim.Token, bound time.Time, refused *refusals) {
-	bound = r.wallBound(bound)
-	for {
-		var err error
-		if time.Now().Before(bound) && m.View().State == supervise.StateWorking {
-			err = supervise.ErrInTurn
-		} else if err = m.Handle(ctx, supervise.RequestStop{Claim: token, By: supervise.AskedByDaemon}); err == nil {
-			return
-		}
-		if !errors.Is(err, supervise.ErrInTurn) || !time.Now().Before(bound) {
-			refused.set(token, err.Error())
-			return
-		}
-		select {
-		case <-ctx.Done():
-			refused.set(token, err.Error())
-			return
-		case <-time.After(min(r.poll, time.Until(bound))):
-		}
+func (r *projectReleaser) stopHeld(ctx context.Context, m *supervise.Machine, token claim.Token, refused *refusals) {
+	if err := m.Handle(ctx, supervise.RequestStop{Claim: token, By: supervise.AskedByDaemon}); err != nil {
+		refused.set(token, err.Error())
 	}
 }
 
