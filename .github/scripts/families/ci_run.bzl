@@ -498,9 +498,9 @@ def ci_run_targets():
     # Job test-arm64: stamped_binaries.py, which graph-checks.sh runs on the checkout, over a scratch
     # repository whose main packages reach a stand-in nativeclient, a stand-in status command and a
     # --rules graph: a go_binary's x_defs key, and each Dockerfile, script and workflow build that
-    # the go on PATH builds and go version -m reads, stamped or not, a package with no build, the
+    # the declared Go builds and go version -m reads, stamped or not, a package with no build, the
     # status command's failures and a failed query.
-    harness_test(
+    tool_harness_test(
         name = "stamped_binaries_test",
         size = "small",
         src = "stamped-binaries.test.sh",
@@ -509,6 +509,7 @@ def ci_run_targets():
             "test-lib.sh",
             "//bazel:bazel_patterns.py",
         ],
+        tools = ["go_sdk"],
     )
 
     # Job test-arm64: graph_inputs.py over a scratch checkout and a stand-in Bazel.
