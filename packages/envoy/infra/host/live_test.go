@@ -19,8 +19,13 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+=======
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -131,7 +136,7 @@ func TestLiveListenerRunsAHealthyListenerWithTheExplicitProvider(t *testing.T) {
 	t.Parallel()
 	image := pulumitest.HeldPortImage(t)
 	_, natsURL := testnats.Start(t)
-	bustest.ProvisionURL(t, natsURL, 1)
+	testnats.Provisioned(t, natsURL, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
 	port := holdListenerPort(t)
 	name := containerName(t)
 
@@ -180,6 +185,7 @@ func TestLiveAdoptionPreviewsClean(t *testing.T) {
 	t.Parallel()
 	image := pulumitest.HeldPortImage(t)
 	_, natsURL := testnats.Start(t)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	bustest.ProvisionURL(t, natsURL, 1)
 	// The container renders the host role, whose listener owns no stream and ends its start on a
 	// server without one, so a client that owns the stream makes it first, as a hub's own listener
@@ -187,6 +193,11 @@ func TestLiveAdoptionPreviewsClean(t *testing.T) {
 	owner, err := bus.ConnectOwningStream([]string{natsURL}, bus.WithReplicas(1))
 	require.NoError(t, err, "make %s", bus.Stream)
 	owner.Close()
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	bustest.ProvisionURL(t, natsURL, 1)
+=======
+	testnats.Provisioned(t, natsURL, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	port := holdListenerPort(t)
 	name := containerName(t)
 	healthURL := fmt.Sprintf("http://127.0.0.1:%d/healthz", port)
@@ -285,10 +296,25 @@ func TestLiveSeedReachesNATS(t *testing.T) {
 	image := pulumitest.HeldPortImage(t)
 	seed, public := testnats.User(t)
 	natsURL := testnats.StartNkeyAuthorized(t, public)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	// No listener creates a bucket it copies, so the server holds them before the seeded listener
 	// starts, which waits for them and answers 503 meanwhile. The server admits only the seed's
 	// user, so the provisioning connection presents the seed too.
 	bustest.ProvisionURL(t, natsURL, 1, bus.WithEnvironment(testnats.SeedOnly(seed)))
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	// No listener creates a bucket it copies, so the server holds them before the seeded listener
+	// starts, which waits for them and answers 503 meanwhile. The server admits only the seed's
+	// user, so the provisioning connection presents the seed too.
+	bustest.ProvisionURL(t, natsURL, 1, testnats.SeedOption(t, seed))
+=======
+	// No listener creates a bucket it copies, so the table is applied before the seeded listener
+	// starts, which waits for its stores and answers 503 meanwhile. The server admits only the
+	// seed's user, which holds every permission there (no permissions block), so the provisioning
+	// connection presents the seed too, as a user that may make every store.
+	provisioning := testnats.Connect(t, natsURL, testnats.SeedOption(t, seed))
+	testnats.ProvisionedConn(t, provisioning, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	provisioning.Close()
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	ports := []int{holdListenerPort(t), holdListenerPort(t)}
 	seeded, unseeded := containerName(t), containerName(t)
 

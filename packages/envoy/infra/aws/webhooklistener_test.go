@@ -161,7 +161,29 @@ var listenerSignals = []struct {
 	},
 	{
 		alarm: "bucket-missing", metric: "BucketsMissing",
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 		filters: []string{"bucket-missing-filter"},
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+		filters: [][2]string{
+			{"bucket-missing-filter", `{ ($.level = "ERROR" && $.msg = "listener KV bucket is missing") || ($.level = "WARN" && $.msg = "listener KV bucket is missing; *") || ($.level = "WARN" && $.msg = "the known-session bucket is not open; *" && $.error = "*bucket is missing*") }`},
+		},
+		description: "ERROR `listener KV bucket is missing`: writes that need the bucket return 503; " +
+			"`/healthz` lists `missing_buckets` and returns 503 `waiting` at startup. " +
+			"For `envoy_known_sessions`, the listener serves without it and logs a missing WARN once per start; " +
+			"the alarm clears after one five-minute period even if it is still missing. " +
+			"Run `envoy-infra buckets create`, with `--break-glass` until the auth service's cutover, " +
+			"as described in packages/envoy/infra/README.md#envoy-infra-buckets. Read /ecs/envoy-listener for the bucket.",
+=======
+		filters: [][2]string{
+			{"bucket-missing-filter", `{ ($.level = "ERROR" && $.msg = "listener KV bucket is missing") || ($.level = "WARN" && $.msg = "listener KV bucket is missing; *") || ($.level = "WARN" && $.msg = "the known-session bucket is not open; *" && $.error = "*bucket is missing*") }`},
+		},
+		description: "ERROR `listener KV bucket is missing`: writes that need the bucket return 503; " +
+			"`/healthz` lists `missing_buckets` and returns 503 `waiting` at startup. " +
+			"For `envoy_known_sessions`, the listener serves without it and logs a missing WARN once per start; " +
+			"the alarm clears after one five-minute period even if it is still missing. " +
+			"Run `envoy-infra topology apply` against the NATS service (`--no-credential` without `authorization`, else `--seed-file` as its topology user), " +
+			"as described in packages/envoy/infra/README.md#a-missing-bucket-on-each-hub-kind. Read /ecs/envoy-listener for the bucket.",
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	},
 }
 

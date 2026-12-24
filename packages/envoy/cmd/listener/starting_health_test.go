@@ -24,13 +24,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// startingSentinelRig is a fresh-mode listener's main client over a server with the stream and a
-// selection bucket whose sentinel sentinel leaves as it is (no bucket at all for a nil sentinel),
-// and a plain connection.
+// startingSentinelRig is a fresh-mode listener's main client over a server provisioned with the
+// stream (preCutStore) and a selection bucket whose sentinel sentinel leaves as it is (no bucket at
+// all for a nil sentinel), and a plain connection.
 func startingSentinelRig(t *testing.T, sentinel func(t *testing.T, conn *natsgo.Conn)) (*bus.Client, *natsgo.Conn) {
 	t.Helper()
 	_, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithConsumerNames(consumernames.ModeFresh))
+	testnats.Provisioned(t, uri, preCutStore()...)
+	client, err := bus.Connect([]string{uri}, bus.WithConsumerNames(consumernames.ModeFresh))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +45,7 @@ func startingSentinelRig(t *testing.T, sentinel func(t *testing.T, conn *natsgo.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := js.CreateKeyValue(context.Background(), consumernames.SessionBucketConfig(1)); err != nil {
+	if _, err := js.CreateStream(context.Background(), consumernames.SessionBucketConfig(1)); err != nil {
 		t.Fatal(err)
 	}
 	sentinel(t, conn)

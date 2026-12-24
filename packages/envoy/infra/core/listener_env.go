@@ -36,13 +36,15 @@ type ListenerConfig struct {
 	// (cmd/listener/apiauth.go, servesHost); an entry is rendered as written, since the listener
 	// normalizes what it reads.
 	AllowedHosts []string
-	// NATSReplicas is the copies JetStream keeps of every stream and bucket the listener creates,
-	// ENVOY_NATS_REPLICAS, at most bus.MaxReplicas. 0 leaves the variable unset, and the listener
-	// then keeps one copy (internal/config/config.go).
+	// NATSReplicas is ENVOY_NATS_REPLICAS, at most bus.MaxReplicas. 0 leaves the variable unset.
+	// The setting is retired in a serving program: the listener makes no stream or bucket, logs a
+	// set value once as retired and changes nothing (cmd/listener's warnRetiredSettings); the
+	// provisioning step holds every store's copies. It is still rendered, so a deployed config that
+	// sets it renders what it rendered.
 	NATSReplicas int
-	// StreamMaxBytes is the byte limit of the notification stream the listener owns
-	// (bus.ConnectOwningStream), ENVOY_STREAM_MAX_BYTES. 0 leaves the variable unset, and the
-	// listener keeps its own default.
+	// StreamMaxBytes is ENVOY_STREAM_MAX_BYTES. 0 leaves the variable unset. It is retired in a
+	// serving program as NATSReplicas is: logged once as retired, changing nothing; the provisioning
+	// step holds the notification stream's byte limit.
 	StreamMaxBytes int
 	// NotificationsRetention is the retention the listener holds the notification stream it owns
 	// to, ENVOY_NOTIFICATIONS_RETENTION: "limits", which leaves a deployed stream's retention as it
@@ -73,6 +75,23 @@ type ListenerConfig struct {
 	AgentSecretsURL      string
 	AgentSecretsAudience string
 	PublicURL            string
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	// StreamsOperatorMade is bus.StreamsOperatorMadeEnvVar: true renders
+	// ENVOY_STREAMS_OPERATOR_MADE=1, for a listener beside the NATS auth service, which, once its
+	// broker's BROKER_NATS_STREAMS_OPERATOR_MADE is true, answers no client but the operator with a
+	// stream create or update, so the listener's start reads its streams and makes none (the
+	// operator's envoy-infra streams update makes them). False leaves the variable unset, and the
+	// listener makes and reconciles its streams as before.
+	StreamsOperatorMade bool
+=======
+	// StreamsOperatorMade is bus.StreamsOperatorMadeEnvVar: true renders
+	// ENVOY_STREAMS_OPERATOR_MADE=1, false leaves the variable unset. The setting is retired: no
+	// listener makes or changes a stream or a bucket, so both are the one mode there is, and the
+	// listener logs a set 1 once as retired (bus.CheckStreamsOperatorMade, cmd/listener's
+	// warnRetiredSettings).
+	StreamsOperatorMade bool
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	// HostListener renders ENVOY_LISTENER_ROLE=host (bus.ListenerRoleEnvVar): the listener of a
 	// host, connecting as the NATS user that host's sessions share (HostPermissions), which runs
 	// fixed consumer names for good and reads no cutover marker its user may not read. host:Listener

@@ -64,6 +64,7 @@ import (
 // Keys or ListKeys through a KeyValue, and a call to one does not compile. A legacy handle cannot
 // name the connection it was opened on, so every constructor takes it.
 //
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // A handle whose connection a client owns waits for each request it makes beside that client's
 // watch of the connection (watched, watchedOn): Get, GetRevision, Put, PutString, Create, Update,
 // Delete, Purge, Status, ReadStreamState, tooLarge's read of the stream, the open of the jetstream
@@ -83,6 +84,25 @@ import (
 // a write under its caller's context (CreateWithin, UpdateWithin, PutWithin, DeleteWithin) goes
 // through the jetstream handle, so a test that wraps the legacy handle alone misses every such
 // write. A zero KeyValue has none of them and is a programming error: every call on it panics.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// EnsureKeyValue and OpenKeyValue are how the listener and Dispatch open every bucket, and
+// WrapKeyValue pairs a legacy handle a caller already holds with its connection. A test that
+// injects faults builds its handle with NewKeyValue, from the legacy handle (Legacy), the jetstream
+// one (WatchHandle) and the jetstream context (Streams) it wraps. A write fault goes into both
+// handles: a write under its caller's context (CreateWithin, UpdateWithin, PutWithin,
+// DeleteWithin) goes through the jetstream handle, so a test that wraps the legacy handle alone
+// misses every such write. A zero KeyValue has none of them and is a programming error: every call
+// on it panics.
+=======
+// OpenKeyValueAtStart and OpenKeyValue are how the listener and Dispatch open every bucket, and
+// WrapKeyValue pairs a legacy handle a caller already holds with its connection. A test that
+// injects faults builds its handle with NewKeyValue, from the legacy handle (Legacy), the jetstream
+// one (WatchHandle) and the jetstream context (Streams) it wraps. A write fault goes into both
+// handles: a write under its caller's context (CreateWithin, UpdateWithin, PutWithin,
+// DeleteWithin) goes through the jetstream handle, so a test that wraps the legacy handle alone
+// misses every such write. A zero KeyValue has none of them and is a programming error: every call
+// on it panics.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 type KeyValue struct {
 	// legacy is the bucket's legacy handle, which every checked read goes through, and every write
 	// a caller does not bound by its context. It is not embedded, so none of its watcher calls is
@@ -135,8 +155,8 @@ func (kv KeyValue) DefaultWait() time.Duration {
 // with, so a read moved off the legacy handle waits no longer than it did there, and no less,
 // whatever MaxWait the legacy handle carries. A start that sends a request again because the
 // server left it unanswered takes that bound once per send (sentAgain, wrapKeyValue for a
-// start's caller), so the bound is one send's and not one step's: what a step of EnsureKeyValue
-// costs is counted in that function's doc. A deadline the bus arms from it runs on the clock of
+// start's caller), so the bound is one send's and not one step's: what a step of
+// OpenKeyValueAtStart costs is counted in that function's doc. A deadline the bus arms from it runs on the clock of
 // the client that owns the connection (WithClock, clientOwning), through clock.WithShownTimeout so
 // nats.go still reads a deadline, and on the wall clock for a connection no client owns. A client
 // that set WithBucketReadTimeout bounds each such send by that bound instead
@@ -161,6 +181,7 @@ func WithBucketReadTimeout(d time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.bucketReadTimeout = d })
 }
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // WithJetStreamDefaultTimeout has every jetstream handle the bus opens on the client's connection,
 // the one a KV handle's watches and its calls under a context go through (wrapKeyValue, so
 // EnsureKeyValue's, OpenKeyValue's and WrapKeyValue's), take d as nats.go's default timeout
@@ -205,6 +226,15 @@ func (c *Client) jetStreamOptions() []jetstream.JetStreamOpt {
 // OpenKeyValue opens the existing KV bucket named bucket on conn, through js, and creates nothing,
 // as a rebuild does. It raises nothing either: the start that opened the bucket with EnsureKeyValue
 // did that. Both of its requests end when ctx does: the jetstream handle's open is made under ctx,
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// OpenKeyValue opens the existing KV bucket named bucket on conn, through js, and creates nothing,
+// as a rebuild does. It raises nothing either: the start that opened the bucket with EnsureKeyValue
+// did that. Both of its requests end when ctx does: the jetstream handle's open is made under ctx,
+=======
+// OpenKeyValue opens the existing KV bucket named bucket on conn, through js, and creates and
+// raises nothing, as a rebuild does: the provisioning step made it. Both of its requests end when
+// ctx does: the jetstream handle's open is made under ctx,
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 // and the legacy lookup (js.KeyValue, whose STREAM.INFO nats.go gives no context: the call takes
 // none and reads js's MaxWait alone) is waited for only until ctx ends, its answer then dropped
 // (Bounded; the lookup changes nothing, so a dropped one leaves nothing behind). A reconnect hook
@@ -213,7 +243,7 @@ func (c *Client) jetStreamOptions() []jetstream.JetStreamOpt {
 // (Bounded), or a lookup nats.go refused (namedJetStream).
 //
 // A lookup the server refuses under the connection's grant ends with that refusal as soon as the
-// server reports it, as EnsureKeyValue's lookup does (readsRefusals): an error naming
+// server reports it, as OpenKeyValueAtStart's lookup does (readsRefusals): an error naming
 // ErrPublishDenied and the subject, `bus: NATS denied the publish to
 // "$JS.API.STREAM.INFO.KV_<bucket>": ...`, where the server's silence would otherwise read as a
 // bare timeout at the end of js's MaxWait. So a caller that opens a bucket its grant may not cover
@@ -249,16 +279,22 @@ func openExisting(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext
 	if err != nil {
 		return KeyValue{}, err
 	}
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	return wrapKeyValue(ctx, conn, kv, false, oneSend, opts...)
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	return wrapKeyValue(ctx, conn, kv, false, oneSend)
+=======
+	return wrapKeyValue(ctx, conn, kv, oneSend)
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 }
 
 // WrapKeyValue pairs kv, a legacy handle opened on conn, with the jetstream handle of the same
 // bucket on conn that its watches go through. Opening that handle is one STREAM.INFO, bounded by
 // RequestTimeout, and one send of it. The bucket is read as it is: a caller that holds a handle
-// on it has had an answer for it already. A start opens its handles through EnsureKeyValue
+// on it has had an answer for it already. A start opens its handles through OpenKeyValueAtStart
 // instead, which sends its handle open again (wrapKeyValue).
 func WrapKeyValue(conn *nats.Conn, kv nats.KeyValue) (KeyValue, error) {
-	return wrapKeyValue(context.Background(), conn, kv, false, oneSend)
+	return wrapKeyValue(context.Background(), conn, kv, oneSend)
 }
 
 // startSendsAgain and oneSend are wrapKeyValue's sendAgain, named at the call so the two readings
@@ -269,6 +305,7 @@ const (
 	oneSend         = false
 )
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // wrapKeyValue is WrapKeyValue, with two things its callers choose, under ctx, which bounds the
 // handle's open as well as RequestTimeout does, and the options its jetstream handle is made with
 // (OpenKeyValueWaiting's wait). Its lines, the WARNs of a wait on the member and of an open sent
@@ -276,30 +313,33 @@ const (
 // the owning client's default timeout (WithJetStreamDefaultTimeout), and that client's request
 // wait where it sets none, which a connection no client owns waits too (jetStreamOptions); a wait
 // among opts, set after it, wins.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// wrapKeyValue is WrapKeyValue, with two things its callers choose, under ctx, which bounds the
+// handle's open as well as RequestTimeout does. Its lines, the WARNs of a wait on the member and
+// of an open sent again, go where the client owning conn writes (loggerOwning).
+=======
+// wrapKeyValue is WrapKeyValue, with what its callers choose, under ctx, which bounds the handle's
+// open as well as RequestTimeout does. Its lines, the WARNs of an open sent again, go where the
+// client owning conn writes (loggerOwning).
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 //
-// created says this start has just created the bucket, so the STREAM.INFO that opens the
-// jetstream handle is taken again until the member answering has applied that create
-// (awaitBucketApplied): the create's own answer came from the metadata group, and this read goes
-// to whichever member conn is on, which may not have applied it yet.
-//
-// sendAgain says the caller is EnsureKeyValue, so each send of that read is sent again when the
-// server leaves it unanswered (readAgain), which a member whose meta leader is changing does. It
-// is the caller and not created that decides this: a start whose buckets are already there
-// creates nothing, which is every restart of a deployment, and it loses an answer exactly as the
-// start that creates them does.
-//
-// A bucket missing and a request unanswered are two different answers and are waited out
-// differently: the first is a member that has not applied the create and is read again until it
-// has, the second is a request that drew nothing and is sent again. So a start's send is waited
-// for up to its read limit, 630 ms first and twice that after each send left unanswered, up to
-// RequestTimeout (readAgain); a start's waits, on the member and on an answer, last as long as its
-// ctx, which EnsureKeyValue bounds by the start's hang guard (startHangGuard, unless
+// sendAgain says the caller is OpenKeyValueAtStart, so each send of that read is sent again when
+// the server leaves it unanswered (readAgain), which a member whose meta leader is changing does.
+// So a start's send is waited for up to its read limit, 630 ms first and twice that after each
+// send left unanswered, up to RequestTimeout (readAgain); a start's waits last as long as its
+// ctx, which OpenKeyValueAtStart bounds by the start's hang guard (startHangGuard, unless
 // WithStartHangGuard set another); and any other caller is one send, bounded by RequestTimeout as a
 // lone read is. One send is right there because such a caller waits on a budget of its own:
 // roles.Buckets.bucket, for one, opens a bucket again for a read whose caller waits two seconds for
 // it, and an open that kept sending would leave that read and every one after it unanswered rather
 // than save a start.
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, created, sendAgain bool, opts ...jetstream.JetStreamOpt) (KeyValue, error) {
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, created, sendAgain bool) (KeyValue, error) {
+=======
+func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, sendAgain bool) (KeyValue, error) {
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	// Its lines go where the client owning conn writes, and where slog.Default() points at each
 	// line when no client owns it: every caller of this function wants that one reading.
 	logger := loggerOwning(conn)
@@ -332,12 +372,7 @@ func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, create
 		send := open
 		open = func() (jetstream.KeyValue, error) { return readAgain(ctx, logger, request, readLimitOf(ctx), send) }
 	}
-	var watch jetstream.KeyValue
-	if created {
-		watch, err = awaitBucketApplied(ctx, logger, kv.Bucket(), BucketMissing, open)
-	} else {
-		watch, err = open()
-	}
+	watch, err := open()
 	if err != nil {
 		return KeyValue{}, fmt.Errorf("open the jetstream handle of KV bucket %s: %w", kv.Bucket(), err)
 	}
@@ -608,22 +643,36 @@ func (kv KeyValue) tooLarge(key string, value int, err error) error {
 		ErrTooLarge, value, key, bucket, stream.CachedInfo().Config.MaxMsgSize, err)
 }
 
+// full names a write the bucket refused because it holds its byte limit as the kind of
+// ErrStoreFull that names the bucket (bucketFull), and returns any other error, nil among them, as
+// it is. Put, PutString, Create, Update, Delete and Purge each answer through it, and so do the
+// writes under a caller's context, CreateWithin, UpdateWithin, PutWithin and DeleteWithin, whose
+// server answer legacyAnswer names as the *nats.APIError bucketFull reads: a delete or a purge is
+// a marker the bucket stores as a message, which a full bucket refuses as it refuses a value
+// (nats-server's DiscardNew), unless it replaces a larger record of the same key.
+func (kv KeyValue) full(err error) error {
+	if err == nil {
+		return nil
+	}
+	return bucketFull(kv.Bucket(), err)
+}
+
 // Get reads key's latest value from the bucket.
 //
 // The read is a direct get, as every read of this build's buckets is but an edge listener's, which
 // is a get from the stream's leader (WithStreamMessageReads): nats.go sends a KV get
 // to the stream's $JS.API.DIRECT.GET subject whenever that stream carries AllowDirect, and every
-// bucket here carries it. A start creates its buckets with AllowDirect set, as nats.go's
-// CreateKeyValue does (bucketStreamConfig), and nats.KeyValueConfig holds no field that unsets it;
+// bucket here carries it. The provisioning step makes every bucket with AllowDirect set, as
+// nats.go's CreateKeyValue does, and nats.KeyValueConfig holds no field that unsets it;
 // mapStreamToKVS, which both CreateKeyValue and KeyValue return a handle through, reads that
 // stream's AllowDirect back as the handle's useDirect (readsDirect); and kvs.get passes
 // nats.DirectGet to the GetLastMsg behind every read that flag is
 // set on. Neither KV surface takes a per-read option for it: the legacy nats.KeyValue.Get takes a
 // key alone and jetstream.KeyValue.Get a context and a key, and the jetstream side builds the
 // same read (prepareKeyValueConfig sets AllowDirect, its own mapStreamToKVS sets useDirect, and
-// stream.getMsg sends the direct get an AllowDirect stream asks for). So with ENVOY_NATS_REPLICAS
-// above 1 a copy answers the read, one the queue group hands it at 90% caught up rather than when
-// it is current (EnsureKeyValue above), and what it answers stands up to one write behind the
+// stream.getMsg sends the direct get an AllowDirect stream asks for). So with a bucket of more
+// than one copy a copy answers the read, one the queue group hands it at 90% caught up rather than
+// when it is current, and what it answers stands up to one write behind the
 // bucket's leader. No test here reads a lagging copy: that takes a cluster, and these tests run
 // one server.
 //
@@ -1306,16 +1355,32 @@ func (kv KeyValue) Put(key string, value []byte) (uint64, error) {
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	revision, err := writtenOn(kv, key, watched(kv, func() (uint64, error) { return kv.legacy.Put(key, value) }))
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, err))
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	revision, err := writtenOn(kv, kv.keySubjects(key), func() (uint64, error) { return kv.legacy.Put(key, value) })
+	return revision, kv.tooLarge(key, len(value), kvAnswer(key, err))
+=======
+	revision, err := writtenOn(kv, kv.keySubjects(key), func() (uint64, error) { return kv.legacy.Put(key, value) })
+	return revision, kv.full(kv.tooLarge(key, len(value), kvAnswer(key, err)))
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 }
 
 func (kv KeyValue) PutString(key string, value string) (uint64, error) {
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	revision, err := writtenOn(kv, key, watched(kv, func() (uint64, error) { return kv.legacy.PutString(key, value) }))
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, err))
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	revision, err := writtenOn(kv, kv.keySubjects(key), func() (uint64, error) { return kv.legacy.PutString(key, value) })
+	return revision, kv.tooLarge(key, len(value), kvAnswer(key, err))
+=======
+	revision, err := writtenOn(kv, kv.keySubjects(key), func() (uint64, error) { return kv.legacy.PutString(key, value) })
+	return revision, kv.full(kv.tooLarge(key, len(value), kvAnswer(key, err)))
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 }
 
 // Create writes value under key when the bucket holds no value for it. A key whose newest entry is
@@ -1331,12 +1396,20 @@ func (kv KeyValue) Create(key string, value []byte) (uint64, error) {
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	create := func() (uint64, error) { return kv.legacy.Create(key, value) }
 	if kv.sends != nil {
 		create = func() (uint64, error) { return kv.legacyCreateOverMarker(key, value) }
 	}
 	revision, err := writtenOn(kv, key, watched(kv, create))
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, err))
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	revision, err := writtenOn(kv, kv.keySubjects(key), func() (uint64, error) { return kv.legacy.Create(key, value) })
+	return revision, kv.tooLarge(key, len(value), kvAnswer(key, err))
+=======
+	revision, err := writtenOn(kv, kv.keySubjects(key), func() (uint64, error) { return kv.legacy.Create(key, value) })
+	return revision, kv.full(kv.tooLarge(key, len(value), kvAnswer(key, err)))
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 }
 
 // legacyCreateOverMarker is the legacy handle's Create made of its own two writes: an Update at
@@ -1368,8 +1441,16 @@ func (kv KeyValue) Update(key string, value []byte, last uint64) (uint64, error)
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	revision, err := writtenOn(kv, key, watched(kv, func() (uint64, error) { return kv.legacy.Update(key, value, last) }))
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, existsOnMismatch(err)))
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	revision, err := writtenOn(kv, kv.keySubjects(key), func() (uint64, error) { return kv.legacy.Update(key, value, last) })
+	return revision, kv.tooLarge(key, len(value), kvAnswer(key, existsOnMismatch(err)))
+=======
+	revision, err := writtenOn(kv, kv.keySubjects(key), func() (uint64, error) { return kv.legacy.Update(key, value, last) })
+	return revision, kv.full(kv.tooLarge(key, len(value), kvAnswer(key, existsOnMismatch(err))))
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 }
 
 // existsOnMismatch is an Update's refusal matching nats.ErrKeyExists whichever wrong-last-sequence
@@ -1435,11 +1516,19 @@ func (kv KeyValue) CreateWithin(ctx context.Context, key string, value []byte) (
 	create := func(sends context.Context) (uint64, error) {
 		return watchedOn(sends, kv.owner, kv.Conn(), func() (uint64, error) { return kv.watch.Create(sends, key, value) })
 	}
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	if kv.readsFromLeader() || kv.sends != nil {
 		create = func(sends context.Context) (uint64, error) { return kv.createOverMarker(sends, key, value) }
 	}
 	revision, err := writtenWithin(kv, ctx, key, create)
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, legacyAnswer(err)))
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	revision, err := writtenWithin(kv, ctx, kv.keySubjects(key), create)
+	return revision, kv.tooLarge(key, len(value), kvAnswer(key, legacyAnswer(err)))
+=======
+	revision, err := writtenWithin(kv, ctx, kv.keySubjects(key), create)
+	return revision, kv.full(kv.tooLarge(key, len(value), kvAnswer(key, legacyAnswer(err))))
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 }
 
 // createOverMarker is the jetstream handle's Create under ctx, made of its own two writes: a write
@@ -1505,10 +1594,18 @@ func (kv KeyValue) UpdateWithin(ctx context.Context, key string, value []byte, l
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	revision, err := writtenWithin(kv, ctx, key, func(sends context.Context) (uint64, error) {
 		return watchedOn(sends, kv.owner, kv.Conn(), func() (uint64, error) { return kv.watch.Update(sends, key, value, last) })
 	})
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, existsOnMismatch(legacyAnswer(err))))
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	revision, err := writtenWithin(kv, ctx, kv.keySubjects(key), func(sends context.Context) (uint64, error) { return kv.watch.Update(sends, key, value, last) })
+	return revision, kv.tooLarge(key, len(value), kvAnswer(key, existsOnMismatch(legacyAnswer(err))))
+=======
+	revision, err := writtenWithin(kv, ctx, kv.keySubjects(key), func(sends context.Context) (uint64, error) { return kv.watch.Update(sends, key, value, last) })
+	return revision, kv.full(kv.tooLarge(key, len(value), kvAnswer(key, existsOnMismatch(legacyAnswer(err)))))
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 }
 
 // PutWithin is Put under ctx, made through the bucket's jetstream handle as GetWithin is Get's: a
@@ -1520,10 +1617,18 @@ func (kv KeyValue) PutWithin(ctx context.Context, key string, value []byte) (uin
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	revision, err := writtenWithin(kv, ctx, key, func(sends context.Context) (uint64, error) {
 		return watchedOn(sends, kv.owner, kv.Conn(), func() (uint64, error) { return kv.watch.Put(sends, key, value) })
 	})
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, legacyAnswer(err)))
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	revision, err := writtenWithin(kv, ctx, kv.keySubjects(key), func(sends context.Context) (uint64, error) { return kv.watch.Put(sends, key, value) })
+	return revision, kv.tooLarge(key, len(value), kvAnswer(key, legacyAnswer(err)))
+=======
+	revision, err := writtenWithin(kv, ctx, kv.keySubjects(key), func(sends context.Context) (uint64, error) { return kv.watch.Put(sends, key, value) })
+	return revision, kv.full(kv.tooLarge(key, len(value), kvAnswer(key, legacyAnswer(err))))
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 }
 
 // readsFromLeader reports whether kv's legacy handle states that it reads every key from the
@@ -1625,8 +1730,16 @@ func (kv KeyValue) Delete(key string, opts ...nats.DeleteOpt) error {
 	if err := kv.deleteCheck(key); err != nil {
 		return err
 	}
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	_, err := writtenOn(kv, key, watched(kv, func() (struct{}, error) { return struct{}{}, kv.legacy.Delete(key, opts...) }))
 	return kvAnswer(key, err)
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	_, err := writtenOn(kv, kv.keySubjects(key), func() (struct{}, error) { return struct{}{}, kv.legacy.Delete(key, opts...) })
+	return kvAnswer(key, err)
+=======
+	_, err := writtenOn(kv, kv.keySubjects(key), func() (struct{}, error) { return struct{}{}, kv.legacy.Delete(key, opts...) })
+	return kv.full(kvAnswer(key, err))
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 }
 
 // DeleteWithin is Delete under ctx, made through the bucket's jetstream handle as GetWithin is
@@ -1653,7 +1766,7 @@ func (kv KeyValue) DeleteWithin(ctx context.Context, key string, opts ...jetstre
 			return struct{}{}, kv.watch.Delete(sends, key, opts...)
 		})
 	})
-	return kvAnswer(key, legacyAnswer(err))
+	return kv.full(kvAnswer(key, legacyAnswer(err)))
 }
 
 // ReadStored is key's newest record, read by a direct get and read again from the stream's leader
@@ -1810,8 +1923,16 @@ func (kv KeyValue) Purge(key string, opts ...nats.DeleteOpt) error {
 	if err := kv.check(key, putOverhead(kv.Bucket())); err != nil {
 		return err
 	}
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	_, err := writtenOn(kv, key, watched(kv, func() (struct{}, error) { return struct{}{}, kv.legacy.Purge(key, opts...) }))
 	return kvAnswer(key, err)
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	_, err := writtenOn(kv, kv.keySubjects(key), func() (struct{}, error) { return struct{}{}, kv.legacy.Purge(key, opts...) })
+	return kvAnswer(key, err)
+=======
+	_, err := writtenOn(kv, kv.keySubjects(key), func() (struct{}, error) { return struct{}{}, kv.legacy.Purge(key, opts...) })
+	return kv.full(kvAnswer(key, err))
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 }
 
 // Status reads the bucket's status through the legacy handle, which waits out that handle's
@@ -1847,8 +1968,8 @@ func (kv KeyValue) Status() (nats.KeyValueStatus, error) {
 // made during a handshake under a ctx that ends sooner answers once ConnLockWait has passed. A read
 // left running when Bounded returns ends when nats.go lets the lock go, and changes nothing.
 //
-// A start's waits on the cluster pass a nil conn (sentAgain, limitedRead, updateStream and the
-// stream ensure's migrate and purge): their requests go through a JetStream context that names a
+// A start's waits on the cluster pass a nil conn (sentAgain, limitedRead): their requests go
+// through a JetStream context that names a
 // send nats.go refuses while it reconnects (namedRequests), so such a send fails at once as
 // ErrReconnecting, and the step ends on that answer as it ends on any answer that is not a silence
 // (unanswered). A call that waits for its client's connection itself passes a nil conn too: a send

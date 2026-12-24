@@ -61,6 +61,7 @@ func newSweepRig(t *testing.T) *sweepRig { return newSweepRigKeeping(t, sweepRec
 // put the pass in front of a session its copy reads gone whose record the bucket still holds.
 func newSweepRigKeeping(t *testing.T, ttl time.Duration) *sweepRig {
 	t.Helper()
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	url := testnats.URL(t)
 	return newSweepRigVia(t, url, url, ttl, &stateClock{})
 }
@@ -91,6 +92,17 @@ func newSweepRigVia(t *testing.T, url, deliveryURL string, ttl time.Duration, no
 func sweepSessionOptions(ttl time.Duration) []session.SessionRegistryOption {
 	return []session.SessionRegistryOption{
 		session.WithSessionTTL(ttl),
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	now := &stateClock{}
+	rig := newSessionConsumerRig(t,
+		session.WithSessionTTL(ttl),
+		session.WithSessionClock(now.Now),
+=======
+	now := &stateClock{}
+	rig := newSessionConsumerRig(t,
+		withSessionBucketAge(t, ttl),
+		session.WithSessionClock(now.Now),
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 		session.WithSessionLiveWindow(sweepSessionWindow),
 		session.WithSessionGoneHorizon(sweepSessionWindow),
 	}

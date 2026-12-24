@@ -325,8 +325,24 @@ harness_test(
     tags = ["x86_64"],
 )
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 # Job test-x86_64: the isolation test for store-live-check.sh (a stub go; no live store and no
 # network).
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the isolation test for
+# store-live-check.sh (a stub go; no live store and no network).
+=======
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the verdict test for
+# selection-ttl-cutoff.sh (fakes kubectl, curl and gh; no cluster or hub).
+harness_test(
+    name = "selection_ttl_cutoff_test",
+    src = "selection-ttl-cutoff.test.sh",
+    data = [":files"],
+)
+
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the isolation test for
+# store-live-check.sh (a stub go; no live store and no network).
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 harness_test(
     name = "store_live_check_test",
     src = "store-live-check.test.sh",
@@ -642,6 +658,7 @@ exports_files(
         "fixtures/pg-url.json",
         "lib/ca-policy.jq",
         "lib/legacy-subjects-gate-callout-publishers.json",
+        "lib/selection-ttl-cutoff-writer-kinds.json",
     ],
     visibility = [
         "//packages/envoy/cmd/cipherd:__pkg__",
@@ -657,6 +674,7 @@ exports_files(
     visibility = ["//packages/envoy/internal/dispatch/processes:__pkg__"],
 )
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 # The forced-order runs copy nats-server from the Go module cache, patch it with
 # internal/testnats/testdata/hooked and run `go test -tags odatrace -race` against the copy.
 # Every forced-order run uses the declared Go and jq tools, with the declared module proxy as go's
@@ -669,7 +687,29 @@ exports_files(
 # A run that names no -server hooks the nats-server the workspace links, 2.15.4, which the
 # clustered hub runs: when go.mod moves to a version testdata/hooked has no hooks for, the script
 # refuses it and the run fails until the hooks are ported.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+# The forced-order runs of daemon-go (legs) and envoy-go-race (its forced-order unit):
+# forced-order.sh copies nats-server out of the module cache, patches it with
+# internal/testnats/testdata/hooked and runs the host go's `go test -tags odatrace -race` of the
+# packages against the copy, in the checkout: no-sandbox, requires-network. It fails a package
+# whose forced-order tests all skipped. Each holds what that go test compiles (go_srcs, and the
+# packages' own files, whose odatrace files no default build compiles) and the hooks.
+# A run that names no -server hooks the nats-server the workspace links, 2.15.1, which the VM hub
+# runs: when go.mod moves to a version testdata/hooked has no hooks for, the script refuses it and
+# the run fails until the hooks are ported. The v2.15.3 runs hook the clustered hub's server.
+=======
+# The forced-order runs of daemon-go (legs) and envoy-go-race (its forced-order unit):
+# forced-order.sh copies nats-server out of the module cache, patches it with
+# internal/testnats/testdata/hooked and runs the host go's `go test -tags odatrace -race` of the
+# packages against the copy, in the checkout: no-sandbox, requires-network. It fails a package
+# whose forced-order tests all skipped. Each holds what that go test compiles (go_srcs, and the
+# packages' own files, whose odatrace files no default build compiles) and the hooks.
+# A run that names no -server hooks the nats-server the workspace links, 2.15.3, which the clustered
+# hub runs: when go.mod moves to a version testdata/hooked has no hooks for, the script refuses it
+# and the run fails until the hooks are ported. The v2.15.1 runs hook the VM hub's server.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 # The daemon refuses nats:2.10's server (envoy's natsversion.Refusal), so it has no v2.10.29 run.
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 # envoy's run on the linked server takes the hooks' own tests (hooktest), the session consumers'
 # rows (internal/bus), the forced-order rig's own rows (internal/forcedorder), the naming
 # protocol's rows (consumernames), the listener durable's (cmd/listener), the Legion intake's
@@ -677,6 +717,25 @@ exports_files(
 # 10-minute GO_TEST_TIMEOUT the target sets (env). Most of internal/bus's rows, and two of
 # consumernames', run on one copy, an R1 cluster and R3. Each package's timeout runs from that
 # package's own start.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+# envoy's runs on the linked server and on v2.15.3 take the hooks' own tests (hooktest), the
+# session consumers' rows (internal/bus), the naming protocol's rows (consumernames) and the
+# listener durable's (cmd/listener), and the linked run also the consumer remake's row
+# (internal/topology), with go test's -timeout at 12 minutes, since every row of
+# internal/bus and consumernames runs on one copy, an R1 cluster and R3: internal/bus took 409 s
+# on the linked server and 392 s on v2.15.3 in run 48123142241 (job 147684657931). A 12-minute
+# package deadline fits the target's 900-second bound when compilation and listing take at most
+# three minutes. If they take longer, Bazel can end the target before Go prints its timeout dump.
+=======
+# envoy's runs on the linked server and on v2.15.1 take the hooks' own tests (hooktest), the
+# session consumers' rows (internal/bus), the naming protocol's rows (consumernames) and the
+# listener durable's (cmd/listener), and the linked run also the consumer remake's row
+# (internal/topology), with go test's -timeout at 12 minutes, since every row of
+# internal/bus and consumernames runs on one copy, an R1 cluster and R3: internal/bus took 409 s
+# on the linked server and 392 s on v2.15.3 in run 48123142241 (job 147684657931). A 12-minute
+# package deadline fits the target's 900-second bound when compilation and listing take at most
+# three minutes. If they take longer, Bazel can end the target before Go prints its timeout dump.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 # The v2.10.29 run takes hooktest and consumernames alone: the session consumers and the listener
 # refuse 2.10.29 (natsversion.Refusal), and cmd/listener's row also holds the hooked server where
 # a stream update has re-armed its purge of remembered duplicate ids and not stored the new window
@@ -732,14 +791,32 @@ with_tools_test(
 # peaked at 1,518,848 KiB, and it reserves that and a tenth more, with cpu:2 as the tests that
 # compile with go do (.github/ci-notes/ci-job-test-arm64.md) (INFRA-6469).
 # keep
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 with_tools_test(
     name = "forced_order_intake_test",
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+harness_test(
+    name = "forced_order_daemon_v2_15_3_test",
+=======
+harness_test(
+    name = "forced_order_daemon_v2_15_1_test",
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
     timeout = "long",
     args = [
         "packages/envoy/scripts/forced-order.sh",
         "-C",
         "packages/daemon",
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
         "./internal/intake/",
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+        "-server",
+        "2.15.3",
+        "./internal/testnats/",
+=======
+        "-server",
+        "2.15.1",
+        "./internal/testnats/",
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
     ],
     data = [
         "forced-order.sh",
@@ -808,11 +885,81 @@ with_tools_test(
         "cpu:2",
         "resources:memory:3300",
     ],
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
     test = "//bazel/sh:checkout.sh",
     tools = [
         "go",
         "jq",
         "source_tree",
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+)
+
+# keep
+harness_test(
+    name = "forced_order_v2_15_3_test",
+    timeout = "long",
+    src = "forced-order.sh",
+    args = [
+        "-C",
+        "packages/envoy",
+        "-server",
+        "2.15.3",
+        "-timeout",
+        "12m",
+        "./internal/testnats/hooktest/",
+        "./internal/bus/",
+        "./consumernames/",
+        "./cmd/listener/",
+    ],
+    checkout = True,
+    data = [
+        ":files",
+        ":forced_order_go_srcs",
+        "//:go_work",
+        "//packages/envoy/cmd/listener:all_files",
+        "//packages/envoy/consumernames:all_files",
+        "//packages/envoy/internal/bus:all_files",
+        "//packages/envoy/internal/testnats:all_files",
+        "//packages/envoy/internal/testnats/hooktest:all_files",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+=======
+)
+
+# keep
+harness_test(
+    name = "forced_order_v2_15_1_test",
+    timeout = "long",
+    src = "forced-order.sh",
+    args = [
+        "-C",
+        "packages/envoy",
+        "-server",
+        "2.15.1",
+        "-timeout",
+        "12m",
+        "./internal/testnats/hooktest/",
+        "./internal/bus/",
+        "./consumernames/",
+        "./cmd/listener/",
+    ],
+    checkout = True,
+    data = [
+        ":files",
+        ":forced_order_go_srcs",
+        "//:go_work",
+        "//packages/envoy/cmd/listener:all_files",
+        "//packages/envoy/consumernames:all_files",
+        "//packages/envoy/internal/bus:all_files",
+        "//packages/envoy/internal/testnats:all_files",
+        "//packages/envoy/internal/testnats/hooktest:all_files",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
     ],
 )
 

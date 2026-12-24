@@ -160,6 +160,7 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 	return settings, nil
 }
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // loadNATSHold reads the writer hold's switch and signing keys (Config.NATS documents both) into
 // settings. BROKER_NATS_HOLD_READ is true, false or unset, which is false, and nothing else: a
 // misspelled value must refuse the start rather than leave the rule off. Each entry of
@@ -169,6 +170,30 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 // auth service's others: the hold's routes verify every write against the keys whether or not
 // the auth service reads the row, and the switch is refused without its operator and its keys by
 // the broker's start, which reads the operator from BROKER_NATS_SERVICES (cmd/cipherd).
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// loadNATSHold reads the writer hold's switch and signing keys, and the switch of the auth
+// service's narrowing, BROKER_NATS_STREAMS_OPERATOR_MADE (Config.NATS documents each), into
+// settings. Each switch is true, false or unset, which is false, and nothing else (natsSwitch).
+// Each entry of BROKER_NATS_HOLD_SIGNING_KEYS, parted by whitespace or commas, is the unpadded
+// base64url of a 32-byte Ed25519 public key, and one that is not is refused by its place in the
+// list, never by its text, since text pasted there in error may be the private half. None of them
+// needs the auth service's other settings: the hold's routes verify every write against the keys
+// whether or not the auth service reads the row, and the hold's switch is refused without its
+// operator and its keys by the broker's start, which reads the operator from BROKER_NATS_SERVICES
+// (cmd/cipherd).
+=======
+// loadNATSHold reads the writer hold's switch and signing keys, the switch of the auth service's
+// narrowing, BROKER_NATS_STREAMS_OPERATOR_MADE, and the switch of its selection-ttl word,
+// BROKER_NATS_REQUIRE_SELECTION_TTL (Config.NATS documents each), into settings. Each switch is
+// true, false or unset, which is false, and nothing else (natsSwitch).
+// Each entry of BROKER_NATS_HOLD_SIGNING_KEYS, parted by whitespace or commas, is the unpadded
+// base64url of a 32-byte Ed25519 public key, and one that is not is refused by its place in the
+// list, never by its text, since text pasted there in error may be the private half. None of them
+// needs the auth service's other settings: the hold's routes verify every write against the keys
+// whether or not the auth service reads the row, and the hold's switch is refused without its
+// operator and its keys by the broker's start, which reads the operator from BROKER_NATS_SERVICES
+// (cmd/cipherd).
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 func loadNATSHold(getenv func(string) string, settings *NATSCallout) error {
 	switch value := strings.TrimSpace(getenv("BROKER_NATS_HOLD_READ")); value {
 	case "", "false":
@@ -176,6 +201,9 @@ func loadNATSHold(getenv func(string) string, settings *NATSCallout) error {
 		settings.HoldRead = true
 	default:
 		return fmt.Errorf("BROKER_NATS_HOLD_READ must be true or false, got %q", value)
+	}
+	if settings.RequireSelectionTTL, err = natsSwitch(getenv, "BROKER_NATS_REQUIRE_SELECTION_TTL"); err != nil {
+		return err
 	}
 	keys, err := signedrecord.ParsePublicKeys("BROKER_NATS_HOLD_SIGNING_KEYS", getenv("BROKER_NATS_HOLD_SIGNING_KEYS"))
 	if err != nil {

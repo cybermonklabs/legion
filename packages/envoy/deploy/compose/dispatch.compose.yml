@@ -66,9 +66,19 @@ services:
       DISPATCH_AGENT_TOKEN: ${DISPATCH_AGENT_TOKEN:?set DISPATCH_AGENT_TOKEN}
       DISPATCH_SERVER_URL: ${DISPATCH_SERVER_URL:?set DISPATCH_SERVER_URL (the browser origin)}
       NATS_URLS: ${NATS_URLS:?set NATS_URLS}
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
       # The Envoy listener provisions ENVOY_NOTIFICATIONS on the shared NATS server. Start the
       # listener first and wait for its /readyz to answer 200 before starting Dispatch. Bus
       # connections to a server outside this host require ENVOY_ALLOW_REMOTE_NATS.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+      # This server owns ENVOY_NOTIFICATIONS on the NATS above, which is the shared server rather
+      # than this host's. Every connect refuses a NATS that is not the machine's own without this
+      # (packages/envoy/internal/bus/reach.go).
+=======
+      # This server uses ENVOY_NOTIFICATIONS on the shared NATS rather than this host's.
+      # Every connect refuses a NATS that is not the machine's own without this setting
+      # (packages/envoy/internal/bus/reach.go).
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
       ENVOY_ALLOW_REMOTE_NATS: "1"
       DISPATCH_SIGNIN_ISSUER: ${DISPATCH_SIGNIN_ISSUER:-}
       DISPATCH_SIGNIN_CLIENT_ID: ${DISPATCH_SIGNIN_CLIENT_ID:-}

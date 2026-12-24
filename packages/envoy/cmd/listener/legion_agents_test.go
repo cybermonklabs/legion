@@ -46,14 +46,14 @@ func newLegionAgentRegistry(store *legionagents.Store) *legionAgentRegistry {
 // bucket.
 func newLegionListener(t *testing.T, client *bus.Client) *legionListener {
 	t.Helper()
-	sessions, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(client.Conn), session.WithSessionReplicas(1))
+	sessions, err := openSessionRegistry(t, t.Context(), bustest.Fixture(client.Conn))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
 	if err := sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("warm the session cache: %v", err)
 	}
-	agents, err := legionagents.Open(t.Context(), client.Conn, legionagents.WithReplicas(1))
+	agents, err := legionagents.Open(t.Context(), client.Conn)
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
@@ -408,7 +408,7 @@ func TestLegionAgentsSurviveAListenerRestart(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
 	connect := func() *bus.Client {
-		client, err := bus.Connect([]string{uri}, bus.WithReplicas(1))
+		client, err := bus.Connect([]string{uri})
 		if err != nil {
 			t.Fatalf("connect: %v", err)
 		}
@@ -464,7 +464,7 @@ func TestABatchFailureAnswersItsOwnStatusWithWhatItWrote(t *testing.T) {
 		{"a write the bucket did not answer", errors.New("nats: timeout"), http.StatusServiceUnavailable, "1"},
 	} {
 		recorder := httptest.NewRecorder()
-		writeLegionAgentError(recorder, &legionagents.PartialWriteError{Written: 2, Total: 3, Err: &legionagents.BatchError{Index: 2, Err: tc.cause}})
+		writeLegionAgentError(context.Background(), recorder, &legionagents.PartialWriteError{Written: 2, Total: 3, Err: &legionagents.BatchError{Index: 2, Err: tc.cause}})
 		failure := decodeLegion[legionAgentBatchFailure](t, recorder.Body.String())
 		if recorder.Code != tc.status || recorder.Header().Get("Retry-After") != tc.retry {
 			t.Fatalf("%s: %d (Retry-After %q) %s, want %d (Retry-After %q)", tc.name, recorder.Code, recorder.Header().Get("Retry-After"), recorder.Body.String(), tc.status, tc.retry)
@@ -495,18 +495,26 @@ authorization {
 // open. The connection logs `envoy nats async error` at WARN once per bucket and request kind,
 // until the server answers a request of that kind for that bucket. Once the server applies the
 // grant and the listener reconnects, its reconnect hook wakes the retry, which opens the bucket
-// and the routes serve.
+// and the routes serve. Until then the topology report names that bucket unreadable and health
+// is degraded, while the non-registry routes remain available.
 func TestAListenerWithoutTheRegistryGrantServesAndAnswersItsRoutes503(t *testing.T) {
 	t.Parallel()
 	bucket := "KV_" + bus.LegionAgentBucket
-	server, uri := testnats.StartConfig(t, listenerGrant(
+	server, uri := testnats.StartConfig(t, listenerGrant(), []string{"-js"}, false)
+	uri = asListenerUser(t, uri)
+	provisionListenerServer(t, uri, nil)
+	server.Restart(t, listenerGrant(
 		"$JS.API.STREAM.*."+bucket, "$JS.API.STREAM.*.*."+bucket,
 		"$JS.API.CONSUMER.*."+bucket, "$JS.API.CONSUMER.*."+bucket+".>",
 		"$JS.API.DIRECT.GET."+bucket+".>", "$KV."+bus.LegionAgentBucket+".>",
-	), []string{"-js"}, false)
-	uri = asListenerUser(t, uri)
-	listener := startListenerProcess(t, promptListenerBinary(t), uri, "no-registry-grant")
-	listener.waitHealthy(t)
+	))
+	listener := startListenerProcessAsIs(t, promptListenerBinary(t), uri, "no-registry-grant")
+	// Topology can report degraded before the caches warm and the route gate opens.
+	listener.WaitForOutput(t, "envoy-listener /v1 open")
+	listener.waitHealth(t, "degraded with only the registry bucket unreadable", func(health healthzReport) bool {
+		return health.Status == "degraded" && len(health.Topology.Missing) == 1 &&
+			health.Topology.Missing[0].Store == bucket && health.Topology.Missing[0].Reason == "unreadable"
+	})
 	ctx := testwait.Context(t)
 
 	if status, answer := callListenerWithinTest(t, ctx, listener.port, http.MethodGet, "/v1/sessions", ""); status != http.StatusOK {
@@ -623,7 +631,7 @@ func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest
 	t.Cleanup(latest.Close)
 
 	firstStore := l.deps.legionAgents.store()
-	latestStore, err := legionagents.Open(testwait.Context(t), latest, legionagents.WithReplicas(1))
+	latestStore, err := legionagents.Open(testwait.Context(t), latest)
 	if err != nil {
 		t.Fatalf("open the registry bucket on the latest connection: %v", err)
 	}

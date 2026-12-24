@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/bus"
+	reconcile "github.com/sjawhar/envoy/internal/topology"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // clusteredHubType is the component's token. pulumi-go-provider derives the same one from the
@@ -33,8 +35,7 @@ const (
 	// JetStream keeps of a stream there: it refuses a stream with more replicas than servers.
 	clusteredHubServers = 3
 
-	defaultClusteredHubDiskSizeGb = 10
-	defaultClusteredHubNatsCPU    = "1"
+	defaultClusteredHubNatsCPU = "1"
 	// defaultClusteredHubNatsMemoryGi is nats-server's memory in Gi without streamMaxBytes, and
 	// the least its default is with it.
 	defaultClusteredHubNatsMemoryGi    = 2
@@ -56,12 +57,22 @@ const (
 	clusteredHubReloaderMemory = "64Mi"
 	clusteredHubExporterCPU    = "50m"
 	clusteredHubExporterMemory = "128Mi"
+
+	// The fixed size, request and limit, of each hub pod's start gate, the init container that
+	// runs startgate.Script before nats-server (clusteredHubStartGate): BusyBox sh, find, tr and
+	// sed reading the store directory once and two small files once a second, so it needs only
+	// enough to run. Its request equals its limit, as every other container's of the pod does, so
+	// the pod stays in the Guaranteed QoS class. Kubernetes counts an init container in the pod's
+	// effective request only where it is larger than the sum of the app containers
+	// (autopilotPodSize), which the gate is not, so it adds nothing to the hub pod's request.
+	clusteredHubStartGateCPU    = "50m"
+	clusteredHubStartGateMemory = "64Mi"
 )
 
-// The sizes measured for the session listener's notification stream, from which the hub
-// sizes JetStream's file store and nats-server's memory for a given streamMaxBytes (hubSizing):
-// sjawhar/legion#2362's description, section "Sizing of ENVOY_STREAM_MAX_BYTES", over the window
-// 2026-10-27 02:35:54Z to 03:55:54Z.
+// The sizes measured for the session listener's notification stream, from which the hub sizes
+// nats-server's memory for a given streamMaxBytes (hubSizing): sjawhar/legion#2362's description,
+// section "Sizing of ENVOY_STREAM_MAX_BYTES", over the window 2026-10-27 02:35:54Z to 03:55:54Z.
+// The file store and the volume follow the topology table instead.
 var (
 	// clusteredHubMeanMessageBytes is a stored message's mean size, B / M: 16,823 B/s of stored
 	// bytes over 8.09 messages/s, kept exact as 1682300/809 bytes.
@@ -70,13 +81,12 @@ var (
 	// Nats-Msg-Id, its entry in the stream's duplicate map: 172.9 B (nats-server v2.10.29, 100,000
 	// messages in-process).
 	clusteredHubMessageIDBytes = big.NewRat(1729, 10)
-	// clusteredHubKVBytes is the KV buckets' budget in the file store: 1 GiB (the live session
-	// registry is 460 KB for 487 sessions).
-	clusteredHubKVBytes = new(big.Rat).SetInt64(1 << 30)
-	// clusteredHubRaftHeadroom is the Raft log's headroom in the file store, as a fraction of the
-	// byte limit: 10%.
-	clusteredHubRaftHeadroom = big.NewRat(1, 10)
 )
+
+// clusteredHubStoreShare is the most of each hub pod's volume that JetStream's file store may
+// take: 70%. The capacity rule each hub server is held to keeps 30% of its volume free beside the
+// stores' byte limits and their Raft headroom.
+var clusteredHubStoreShare = big.NewRat(7, 10)
 
 var (
 	// clusteredHubIdleMemory is nats-server's own memory beside the duplicate map: 38,486,016 B,
@@ -136,9 +146,11 @@ type ClusteredNatsHubArgs struct {
 	// tailnet.listener), which alone takes it. Unset, the variable is unset.
 	NatsReplicas *int `pulumi:"natsReplicas,optional"`
 	// The byte limit of the session listener's notification stream, ENVOY_STREAM_MAX_BYTES, at
-	// least 1. Unset, the variable is unset. Set, it sizes maxFileStoreGb, diskSizeGb and
-	// natsMemory: their defaults and the least maxFileStoreGb and natsMemory may be (hubSizing).
+	// least 1. Unset, the variable is unset. Set, it sizes natsMemory: its default and the least it
+	// may be (hubSizing). It sizes neither maxFileStoreGb nor diskSizeGb, which follow the topology
+	// table.
 	StreamMaxBytes *int `pulumi:"streamMaxBytes,optional"`
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	// The retention of the session listener's notification stream, ENVOY_NOTIFICATIONS_RETENTION:
 	// "limits", which leaves the stream's deployed retention as it is, or "interest", which has the
 	// listener switch the stream to interest retention once its retention durable exists. Refused
@@ -149,9 +161,40 @@ type ClusteredNatsHubArgs struct {
 	// JetStream's max_file_store in whole GiB, below diskSizeGb. With streamMaxBytes, at least S,
 	// the stream at that limit, the KV buckets' 1 GiB and the Raft log's 10% of the limit, in GiB,
 	// and ⌈S⌉ by default; without it, ⌊0.9 × diskSizeGb⌋ (at least 1) by default.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	// Whether the hub's streams are the operator's to make, as they are beside the NATS auth
+	// service once its broker's BROKER_NATS_STREAMS_OPERATOR_MADE is true, when it answers no
+	// client but the operator with a stream create or update: true
+	// renders ENVOY_STREAMS_OPERATOR_MADE=1 on the session listener, so its start reads its streams
+	// and makes none, and the operator's `envoy-infra streams update` makes them; and beside
+	// authCallout it renders every static user but the auth service's without a stream create,
+	// update, delete or restore (core.Authorization.StreamsOperatorMade). Refused with neither a
+	// session listener nor authCallout, where nothing takes it. Unset or false, the variable is
+	// unset and every static user renders the rules it holds, callout or not: the render is as
+	// before. The deployment's apply sets it together with the callout.
+	StreamsOperatorMade *bool `pulumi:"streamsOperatorMade,optional"`
+	// JetStream's max_file_store in whole GiB, below diskSizeGb. With streamMaxBytes, at least S,
+	// the stream at that limit, the KV buckets' 1 GiB and the Raft log's 10% of the limit, in GiB,
+	// and ⌈S⌉ by default; without it, ⌊0.9 × diskSizeGb⌋ (at least 1) by default.
+=======
+	// Whether the hub's streams are the operator's to make, as they are beside the NATS auth
+	// service once its broker's BROKER_NATS_STREAMS_OPERATOR_MADE is true, when it answers no
+	// client but the operator with a stream create or update: true
+	// renders ENVOY_STREAMS_OPERATOR_MADE=1 on the session listener, so its start reads its streams
+	// and makes none, and the operator's `envoy-infra streams update` makes them; and beside
+	// authCallout it renders every static user but the auth service's without a stream create,
+	// update, delete or restore (core.Authorization.StreamsOperatorMade). Refused with neither a
+	// session listener nor authCallout, where nothing takes it. Unset or false, the variable is
+	// unset and every static user renders the rules it holds, callout or not: the render is as
+	// before. The deployment's apply sets it together with the callout.
+	StreamsOperatorMade *bool `pulumi:"streamsOperatorMade,optional"`
+	// JetStream's max_file_store in whole GiB, at least the file store the topology table's byte
+	// limits need on each hub server (internal/topology.FileStore of topology.Declared()), and that
+	// rounded up to a whole GiB by default.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	MaxFileStoreGb *int `pulumi:"maxFileStoreGb,optional"`
-	// Each pod's volume size in whole GiB, above maxFileStoreGb. With streamMaxBytes,
-	// ⌈maxFileStoreGb / 0.9⌉ and at least maxFileStoreGb + 1 by default; without it, 10.
+	// Each pod's volume size in whole GiB, of which maxFileStoreGb takes at most 70%:
+	// ⌈maxFileStoreGb / 0.7⌉ by default.
 	DiskSizeGb *int `pulumi:"diskSizeGb,optional"`
 	// The volumes' StorageClass; the cluster's default class when unset.
 	StorageClassName *string `pulumi:"storageClassName,optional"`
@@ -188,6 +231,14 @@ type ClusteredNatsHubArgs struct {
 	// (clusteredHubRoute). Unset, routes carry no credential and any server that reaches the route
 	// port joins the cluster, as before this input existed.
 	RouteAuthorization *ClusteredHubRouteAuthorizationArgs `pulumi:"routeAuthorization,optional"`
+	// The start gate's bootstrap release, empty by default. Set, it is the chart ConfigMap's key
+	// bootstrap-release, which every hub pod's start gate reads, so a server whose store holds no
+	// data passes the gate with it as its recovery id. A new hub's first apply sets it, as
+	// bootstrap-<UTC time, RFC 3339>, so its three empty servers start and form the cluster, and an
+	// apply after they have formed removes it. Empty, the key is absent and the gate holds a server
+	// whose store holds no data until its own pod's envoy-start-gate-release annotation releases
+	// it (clusteredHubStartGate).
+	StartGateBootstrapRelease string `pulumi:"startGateBootstrapRelease,optional"`
 	// The session listener the hub runs as a workload of its own, declared outside the tailnet
 	// entry: with tailnet the entry's hosts forward the Tailscale Service's port 9020 to it, as
 	// they do to tailnet.listener, and its render is tailnet.listener's but for the listener
@@ -399,7 +450,14 @@ type clusteredHubSettings struct {
 	// privateProjects is the input of that name: the chart waits on the hub pods' NetworkPolicy
 	// beside it (newClusteredHubKubernetes).
 	privateProjects bool
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	websocket       *ClusteredHubWebsocketArgs
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+=======
+	// startGateBootstrapRelease is the input of that name, "" when unset: the chart ConfigMap's
+	// bootstrap-release key, absent when it is "" (clusteredHubChartValues).
+	startGateBootstrapRelease string
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	// route is the resolved route credential, nil without routeAuthorization.
 	route    *clusteredHubRoute
 	tailnet  *clusteredHubTailnet
@@ -442,6 +500,7 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 	fields := []field{
 		{"namespace", args.Namespace}, {"name", args.Name}, {"serviceName", args.ServiceName},
 		{"natsImage", args.NatsImage}, {"reloaderImage", args.ReloaderImage}, {"exporterImage", args.ExporterImage},
+		{"startGateBootstrapRelease", args.StartGateBootstrapRelease},
 	}
 	opt := func(path string, value *string) {
 		if value != nil {
@@ -512,11 +571,12 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 	return "", false
 }
 
-// newClusteredHubSettings validates args and renders what the plain inputs alone decide. Every
-// refusal is a core.InputError naming the input, a seed in any plain string input first. Beside
-// privateProjects a session listener in the token mode that serves /v1 with no credential is
-// refused (openListenerBesidePrivateProjects), as the monitoring port open to a namespace is.
-func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, error) {
+// newClusteredHubSettings validates args and renders what the plain inputs and rows, the topology
+// table the hub's file store holds (topology.Declared() in NewClusteredNatsHub), alone decide.
+// Every refusal is a core.InputError naming the input, a seed in any plain string input first.
+// Beside privateProjects a session listener in the token mode that serves /v1 with no credential
+// is refused (openListenerBesidePrivateProjects), as the monitoring port open to a namespace is.
+func newClusteredHubSettings(args *ClusteredNatsHubArgs, rows []topology.Store) (clusteredHubSettings, error) {
 	if input, ok := clusteredHubSeededInput(args); ok {
 		return clusteredHubSettings{}, core.InputErrorf(seedInput(input), "%w", core.SeedRefusal(input))
 	}
@@ -541,10 +601,11 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 		}
 	}
 	s := clusteredHubSettings{
-		name:        args.Name,
-		namespace:   args.Namespace,
-		serviceName: args.ServiceName,
-		serviceURL:  fmt.Sprintf("nats://%s:%d", clusterLocal(args.ServiceName, args.Namespace), natsPort),
+		name:                      args.Name,
+		namespace:                 args.Namespace,
+		serviceName:               args.ServiceName,
+		serviceURL:                fmt.Sprintf("nats://%s:%d", clusterLocal(args.ServiceName, args.Namespace), natsPort),
+		startGateBootstrapRelease: args.StartGateBootstrapRelease,
 	}
 	s.images.nats, s.images.reloader, s.images.exporter = args.NatsImage, args.ReloaderImage, args.ExporterImage
 	if w := args.Websocket; w != nil {
@@ -579,7 +640,7 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 		s.notificationsRetention = *args.NotificationsRetention
 	}
 	var err error
-	if s.size, err = hubSizing(args); err != nil {
+	if s.size, err = hubSizing(args, rows); err != nil {
 		return clusteredHubSettings{}, err
 	}
 	if args.StorageClassName != nil {
@@ -679,70 +740,67 @@ func openListenerBesidePrivateProjects() error {
 }
 
 // hubSizing resolves each hub pod's volume (diskSizeGb), JetStream's file store within it
-// (maxFileStoreGb), nats-server's container size (natsCpu, natsMemory) and its GOMEMLIMIT. The
-// file store stays below the volume, which the filesystem's own overhead takes part of. A store at
-// or above the volume is refused naming both inputs: maxFileStoreGb when it was given, diskSizeGb
-// when the store is its default. The container's size is refused where Autopilot would not run
-// the pod as rendered (clusteredHubPod).
+// (maxFileStoreGb), nats-server's container size (natsCpu, natsMemory) and its GOMEMLIMIT.
 //
-// Without streamMaxBytes, the volume is 10 GiB, the store ⌊0.9 × diskSizeGb⌋ and at least 1, and
-// nats-server's memory 2Gi. With streamMaxBytes, which newClusteredHubSettings has checked is at
-// least 1, the sizes follow the measurement above:
-//   - the store holds S (clusteredHubStoreBytes), the stream at its limit, the KV buckets' budget
-//     and the Raft log's headroom: ⌈S⌉ GiB by default, and an explicit maxFileStoreGb below S is
-//     refused naming it and streamMaxBytes, since JetStream refuses to create a stream past
-//     max_file_store;
-//   - the volume is ⌈maxFileStoreGb / 0.9⌉ GiB by default, and at least maxFileStoreGb + 1;
-//   - nats-server's memory holds F (clusteredHubMemoryFloor), the duplicate window's message ids
-//     at the limit and the server's idle memory under its GOMEMLIMIT: ⌈F⌉ in whole Gi by default,
-//     never below 2Gi, and an explicit natsMemory below F is refused naming it and
-//     streamMaxBytes.
-func hubSizing(args *ClusteredNatsHubArgs) (clusteredHubSize, error) {
+// The file store holds every store of rows, the topology table, at its byte limit:
+// internal/topology.FileStore(rows), each row's limit once with the streams' Raft headroom, which
+// each hub server needs whole, since every server holds a copy of each store. Its default is that
+// rounded up to a whole GiB, and an explicit maxFileStoreGb below it is refused naming both, since
+// JetStream refuses to create a stream past max_file_store. The volume keeps 30% of itself free
+// beside the store (clusteredHubStoreShare): ⌈maxFileStoreGb / 0.7⌉ GiB by default, and a store
+// above 70% of the volume is refused naming both inputs, maxFileStoreGb when it was given and
+// diskSizeGb when the store is its default. streamMaxBytes sizes neither.
+//
+// nats-server's memory is 2Gi without streamMaxBytes. With streamMaxBytes, which
+// newClusteredHubSettings has checked is at least 1, it holds F (clusteredHubMemoryFloor), the
+// duplicate window's message ids at that limit and the server's idle memory under its GOMEMLIMIT,
+// from the measurement above: ⌈F⌉ in whole Gi by default, never below 2Gi, and an explicit
+// natsMemory below F is refused naming it and streamMaxBytes. The container's size is refused
+// where Autopilot would not run the pod as rendered (clusteredHubPod).
+func hubSizing(args *ClusteredNatsHubArgs, rows []topology.Store) (clusteredHubSize, error) {
 	defaultMemoryGi := int64(defaultClusteredHubNatsMemoryGi)
-	var limit, storeGiB, memoryFloor, memoryFloorGiB *big.Rat // streamMaxBytes, S in GiB, F in bytes and in GiB; nil without streamMaxBytes
-	var storeGb int                                           // ⌈S⌉
+	var limit, memoryFloor, memoryFloorGiB *big.Rat // streamMaxBytes, F in bytes and in GiB; nil without streamMaxBytes
 	if args.StreamMaxBytes != nil {
 		limit = new(big.Rat).SetInt64(int64(*args.StreamMaxBytes))
-		storeGiB = new(big.Rat).Quo(clusteredHubStoreBytes(limit), gibibyte)
-		storeGb = int(ceilRat(storeGiB).Int64())
 		memoryFloor = clusteredHubMemoryFloor(limit)
 		memoryFloorGiB = new(big.Rat).Quo(memoryFloor, gibibyte)
 		defaultMemoryGi = max(defaultMemoryGi, ceilRat(memoryFloorGiB).Int64())
 	}
-	size := clusteredHubSize{diskSizeGb: defaultClusteredHubDiskSizeGb}
-	if args.DiskSizeGb != nil {
-		size.diskSizeGb = *args.DiskSizeGb
-	}
-	storeDefault := "its default for this volume"
-	switch {
-	case args.MaxFileStoreGb != nil:
+	required := reconcile.FileStore(rows)
+	requiredGiB := new(big.Rat).Quo(new(big.Rat).SetInt64(required), gibibyte)
+	// A whole number of GiB holds required bytes exactly when it is at least ⌈required ÷ 1 GiB⌉, so
+	// comparing maxFileStoreGb with tableGb loses nothing to rounding.
+	tableGb := int(ceilRat(requiredGiB).Int64())
+	var size clusteredHubSize
+	if args.MaxFileStoreGb != nil {
 		size.maxFileStoreGb = *args.MaxFileStoreGb
 		if size.maxFileStoreGb < 1 {
 			return clusteredHubSize{}, core.InputErrorf("maxFileStoreGb", "maxFileStoreGb %d must be at least 1", size.maxFileStoreGb)
 		}
-		if storeGiB != nil && new(big.Rat).SetInt64(int64(size.maxFileStoreGb)).Cmp(storeGiB) < 0 {
-			return clusteredHubSize{}, core.InputErrorf("maxFileStoreGb", "maxFileStoreGb %d is below the %s GiB that streamMaxBytes %d needs: the stream at that limit, the KV buckets' 1 GiB and the Raft log's 10%% of the limit, and JetStream refuses to create a stream past max_file_store; leave it unset for %d",
-				size.maxFileStoreGb, ceilDecimals(storeGiB, 1), *args.StreamMaxBytes, storeGb)
+		if size.maxFileStoreGb < tableGb {
+			return clusteredHubSize{}, core.InputErrorf("maxFileStoreGb", "maxFileStoreGb %d is below the %s GiB, %d bytes, that the topology table's stores need on each hub server: every store's byte limit and %d%% above them for the streams' Raft logs, and JetStream refuses to create a stream past max_file_store; leave it unset for %d",
+				size.maxFileStoreGb, ceilDecimals(requiredGiB, 1), required, int64(reconcile.RaftHeadroom*100), tableGb)
 		}
-	case storeGiB != nil:
-		size.maxFileStoreGb = storeGb
-		storeDefault = fmt.Sprintf("its default for streamMaxBytes %d", *args.StreamMaxBytes)
-	default:
-		size.maxFileStoreGb = max(1, ninetyPercent(size.diskSizeGb))
+	} else {
+		size.maxFileStoreGb = tableGb
 	}
-	if storeGiB != nil && args.DiskSizeGb == nil {
-		var ok bool
-		if size.diskSizeGb, ok = tenNinths(size.maxFileStoreGb); !ok {
-			return clusteredHubSize{}, core.InputErrorf("maxFileStoreGb", "maxFileStoreGb %d leaves no int for diskSizeGb's default, ⌈maxFileStoreGb / 0.9⌉", size.maxFileStoreGb)
+	store := new(big.Rat).SetInt64(int64(size.maxFileStoreGb))
+	leastDisk := ceilRat(new(big.Rat).Quo(store, clusteredHubStoreShare))
+	if args.DiskSizeGb != nil {
+		size.diskSizeGb = *args.DiskSizeGb
+	} else {
+		if !leastDisk.IsInt64() || leastDisk.Int64() > math.MaxInt {
+			return clusteredHubSize{}, core.InputErrorf("maxFileStoreGb", "maxFileStoreGb %d leaves no int for diskSizeGb's default, ⌈maxFileStoreGb / 0.7⌉", size.maxFileStoreGb)
 		}
+		size.diskSizeGb = int(leastDisk.Int64())
 	}
-	if size.maxFileStoreGb >= size.diskSizeGb {
+	if room := new(big.Rat).Mul(new(big.Rat).SetInt64(int64(size.diskSizeGb)), clusteredHubStoreShare); store.Cmp(room) > 0 {
 		if args.MaxFileStoreGb != nil {
-			return clusteredHubSize{}, core.InputErrorf("maxFileStoreGb", "maxFileStoreGb %d must be below diskSizeGb %d: the filesystem takes part of the volume, so a store as large as the volume fills it before JetStream's limit holds",
-				size.maxFileStoreGb, size.diskSizeGb)
+			return clusteredHubSize{}, core.InputErrorf("maxFileStoreGb", "maxFileStoreGb %d is above 70%% of diskSizeGb %d, %s GiB: JetStream's file store takes at most 70%% of each hub pod's volume, which keeps 30%% of it free; give diskSizeGb at least %d, or leave it unset for that",
+				size.maxFileStoreGb, size.diskSizeGb, room.FloatString(1), leastDisk)
 		}
-		return clusteredHubSize{}, core.InputErrorf("diskSizeGb", "diskSizeGb %d must be above maxFileStoreGb %d, %s: the filesystem takes part of the volume, so a store as large as the volume fills it before JetStream's limit holds",
-			size.diskSizeGb, size.maxFileStoreGb, storeDefault)
+		return clusteredHubSize{}, core.InputErrorf("diskSizeGb", "diskSizeGb %d holds at most %s GiB of file store at 70%%, below maxFileStoreGb %d, its default for the topology table: JetStream's file store takes at most 70%% of each hub pod's volume, which keeps 30%% of it free; give diskSizeGb at least %d, or leave it unset for that",
+			size.diskSizeGb, room.FloatString(1), size.maxFileStoreGb, leastDisk)
 	}
 	var err error
 	if size.natsCPU, size.natsMemory, err = clusteredHubPod(args, fmt.Sprintf("%dGi", defaultMemoryGi)); err != nil {
@@ -757,13 +815,6 @@ func hubSizing(args *ClusteredNatsHubArgs) (clusteredHubSize, error) {
 	}
 	size.goMemLimit = clusteredHubGoMemLimit(memory)
 	return size, nil
-}
-
-// clusteredHubStoreBytes is S, the file store a stream of byte limit limit needs, in bytes: the
-// limit, the KV buckets' budget and the Raft log's headroom on the limit.
-func clusteredHubStoreBytes(limit *big.Rat) *big.Rat {
-	store := new(big.Rat).Mul(limit, clusteredHubRaftHeadroom)
-	return store.Add(store, limit).Add(store, clusteredHubKVBytes)
 }
 
 // clusteredHubMemoryFloor is F, the least memory nats-server's container takes for a stream of
@@ -804,32 +855,10 @@ func ceilDecimals(r *big.Rat, decimals int) string {
 	return new(big.Rat).SetFrac(scaled, scale).FloatString(decimals)
 }
 
-// ninetyPercent is ⌊0.9 × n⌋ for n ≥ 0, n − ⌈n / 10⌉, computed without overflow. A negative n gives
-// a negative result, which the caller raises to 1.
-func ninetyPercent(n int) int {
-	tenth := n / 10
-	if n%10 > 0 {
-		tenth++
-	}
-	return n - tenth
-}
-
-// tenNinths is ⌈n / 0.9⌉ for n ≥ 1, n + ⌈n / 9⌉, and so at least n + 1: false when it exceeds an
-// int.
-func tenNinths(n int) (int, bool) {
-	ninth := n / 9
-	if n%9 > 0 {
-		ninth++
-	}
-	if n > math.MaxInt-ninth {
-		return 0, false
-	}
-	return n + ninth, true
-}
-
 // clusteredHubPod resolves natsCpu and natsMemory, nats-server's request and limit, natsMemory
 // defaultMemory when unset, and refuses a size at which Autopilot would not run the hub pod as
-// rendered, with the reloader's and the exporter's fixed sizes beside it (autopilotPodSize).
+// rendered, with the reloader's and the exporter's fixed sizes beside it and the start gate's
+// before it (autopilotPodSize).
 func clusteredHubPod(args *ClusteredNatsHubArgs, defaultMemory string) (cpu, memory string, err error) {
 	return autopilotPodSize(autopilotPod{
 		name:     "the hub pod",
@@ -837,9 +866,12 @@ func clusteredHubPod(args *ClusteredNatsHubArgs, defaultMemory string) (cpu, mem
 		cpu: args.NatsCpu, memory: args.NatsMemory,
 		defaultCPU: defaultClusteredHubNatsCPU, defaultMemory: defaultMemory,
 		memoryExamples: "2Gi or 4096Mi",
-		sidecars: []autopilotSidecar{
+		sidecars: []autopilotContainer{
 			{name: "the reloader", cpu: clusteredHubReloaderCPU, memory: clusteredHubReloaderMemory},
 			{name: "the exporter", cpu: clusteredHubExporterCPU, memory: clusteredHubExporterMemory},
+		},
+		initContainers: []autopilotContainer{
+			{name: "the start gate", cpu: clusteredHubStartGateCPU, memory: clusteredHubStartGateMemory},
 		},
 	})
 }
@@ -932,7 +964,7 @@ func NewClusteredNatsHub(ctx *pulumi.Context, name string, args *ClusteredNatsHu
 	if bus.HoldsSeed(name) {
 		return nil, fmt.Errorf("%s: %w", clusteredHubType, core.SeedRefusal("the component's name"))
 	}
-	s, err := newClusteredHubSettings(args)
+	s, err := newClusteredHubSettings(args, topology.Declared())
 	if err != nil {
 		return nil, fmt.Errorf("%s %s: %w", clusteredHubType, name, err)
 	}

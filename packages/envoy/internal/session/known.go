@@ -150,12 +150,27 @@ var knownSessionKeys = store.JSONKeys(reflect.TypeFor[KnownSession]())
 type KnownSessionsOption func(*knownSessionsOpts)
 
 type knownSessionsOpts struct {
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	replicas int
 	log      *slog.Logger
 	now      func() time.Time
 	// clock arms the background repair's waits and each attempt's deadline, and the sweep and
 	// marker-pass ticks (repairUntilStopped, retryRepair, sweepUntilStopped): the wall clock unless
 	// a test sets a fake (WithKnownSessionTimers).
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	replicas int
+	log      *slog.Logger
+	now      func() time.Time
+	// clock arms the background repair's waits and the sweep and marker-pass ticks
+	// (repairUntilStopped, sweepUntilStopped): the wall clock unless a test sets a fake
+	// (WithKnownSessionTimers).
+=======
+	log *slog.Logger
+	now func() time.Time
+	// clock arms the background repair's waits and the sweep and marker-pass ticks
+	// (repairUntilStopped, sweepUntilStopped): the wall clock unless a test sets a fake
+	// (WithKnownSessionTimers).
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	clock envoyclock.Clock
 	// retryFirst and retryMax are the waits between the background repair's attempts,
 	// knownBucketRetryFirst and knownBucketRetryMax unless a test shortens them
@@ -185,13 +200,6 @@ type knownSessionsOpts struct {
 	// repairs is told each background repair attempt's end (WithKnownSessionRepairs). No
 	// deployment sets it.
 	repairs func(error)
-}
-
-// WithKnownSessionReplicas sets the copies the bucket is created with, as the deployment's replica
-// count says (bus.EnsureKeyValue). The listener's keeper raises an existing bucket's copies
-// (bus.ListenerBuckets).
-func WithKnownSessionReplicas(n int) KnownSessionsOption {
-	return func(o *knownSessionsOpts) { o.replicas = n }
 }
 
 // WithKnownSessionLogger sets the logger the store and its cache watcher write through. The
@@ -363,13 +371,10 @@ type KnownSessions struct {
 	// (repairUntilStopped, retryRepair, sweepUntilStopped).
 	clock envoyclock.Clock
 	log   *slog.Logger
-	// replicas is the copies the bucket is created with, kept for the attempts that follow a
-	// bucket that did not open, openWait the wait of each attempt's request for the bucket, and
-	// serveWait the wait of every bucket call through the handle an attempt opens; retryFirst and
+	// openWait is the wait of each attempt's request for the bucket, and serveWait the wait of every bucket call through the handle an attempt opens; retryFirst and
 	// retryMax are the waits between the attempts, and watchOptions what a test adds to the
 	// watcher's options. chunkBarrierWait bounds how long collectChunks waits for the copy to catch
 	// up with the bucket's stream; zero uses kvchunk.WriteBound, and only tests set it.
-	replicas         int
 	openWait         time.Duration
 	serveWait        time.Duration
 	retryFirst       time.Duration
@@ -496,7 +501,6 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 		now:          opts.now,
 		clock:        opts.clock,
 		log:          opts.log,
-		replicas:     opts.replicas,
 		openWait:     opts.openWait,
 		serveWait:    opts.serveWait,
 		retryFirst:   opts.retryFirst,
@@ -665,9 +669,17 @@ func (s *KnownSessions) repairUntilStopped(wait time.Duration) {
 // retryRepair is the background retry's attempt (attemptRepair), which retires the retry when it
 // found nothing left to repair. The retirement is made in the same hold as that reading, so no
 // second retry is armed between this goroutine's last attempt and its end, and no attempt of
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // another caller's lands between them either. The attempt ends repairAttemptTimeout after it
 // began, on the store's clock, or when the store stops (untilStopped), so a stalled bucket lookup,
 // create or watcher move releases repairMu without waiting for the store's lifetime to end.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// another caller's lands between them either. The attempt runs until the store stops
+// (untilStopped), so a stop ends an open that waits on the cluster (bus.EnsureKeyValue).
+=======
+// another caller's lands between them either. The attempt runs until the store stops
+// (untilStopped), so a stop ends an open that waits on the cluster (openKnownBucket).
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 func (s *KnownSessions) retryRepair() (repairResult, error) {
 	s.repairMu.Lock()
 	defer s.repairMu.Unlock()

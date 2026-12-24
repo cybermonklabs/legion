@@ -55,6 +55,35 @@ func SnapshotStream(ctx context.Context, conn *natsgo.Conn, stream string) (Stre
 	}
 }
 
+// WithMetadata is s with key set to value in its configuration's metadata, every other field and
+// key kept: what a restore request that carries a configuration of its own restores, as
+// `envoy-infra store restore` restores a stream under a new stream identity
+// (bus.StreamIDMetadataKey) with no update after it.
+func (s StreamSnapshot) WithMetadata(key, value string) (StreamSnapshot, error) {
+	var config map[string]json.RawMessage
+	if err := json.Unmarshal(s.config, &config); err != nil {
+		return StreamSnapshot{}, fmt.Errorf("read the snapshot's configuration: %w", err)
+	}
+	metadata := map[string]string{}
+	if raw, ok := config["metadata"]; ok {
+		if err := json.Unmarshal(raw, &metadata); err != nil {
+			return StreamSnapshot{}, fmt.Errorf("read the snapshot's metadata: %w", err)
+		}
+	}
+	metadata[key] = value
+	raw, err := json.Marshal(metadata)
+	if err != nil {
+		return StreamSnapshot{}, err
+	}
+	config["metadata"] = raw
+	changed, err := json.Marshal(config)
+	if err != nil {
+		return StreamSnapshot{}, err
+	}
+	s.config = changed
+	return s, nil
+}
+
 // RestoreStream restores snap as stream on conn through the raw JetStream API
 // ($JS.API.STREAM.RESTORE), each request waiting until ctx ends; the caller sets that bound. It
 // returns an error unless the server answers the end of the data with none: a restore the server

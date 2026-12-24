@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -39,7 +40,8 @@ const (
 func newLostLaneRig(t *testing.T) *relayRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
+	testnats.Provisioned(t, url, preCutStore()...)
+	client, err := bus.Connect([]string{url}, heldClient(t)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}

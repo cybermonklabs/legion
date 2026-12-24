@@ -227,6 +227,7 @@ readonly nats_url="$started_url"
 (cd "${repo_root}/packages/envoy" && go build -o "${workdir}/envoy-listener" ./cmd/listener &&
   go build -o "${workdir}/fixturebuckets" ./internal/testnats/cmd/fixturebuckets) ||
   fail "the Envoy listener or fixturebuckets did not build"
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 # No listener creates a bucket it copies: the smoke provisions its own server with
 # them before the listener starts.
 "${workdir}/fixturebuckets" -url "$nats_url" >"${workdir}/fixturebuckets.log" 2>&1 ||
@@ -234,6 +235,57 @@ readonly nats_url="$started_url"
 start_listener "${workdir}/envoy-listener" "$nats_url" listener
 readonly envoy_url="$started_url"
 printf 'nats-server on %s and an Envoy listener built from this tree on %s\n' "${nats_url#nats://}" "${envoy_url#http://}"
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+# No listener creates a bucket it copies: the smoke provisions its own server with
+# them before the listener starts.
+"${workdir}/fixturebuckets" -url "nats://${nats_host}:${nats_port}" >"${workdir}/fixturebuckets.log" 2>&1 ||
+  fail "fixturebuckets could not provision the smoke's nats-server: $(cat "${workdir}/fixturebuckets.log")"
+env PORT=0 ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID=session-title-smoke \
+  NATS_URLS="nats://${nats_host}:${nats_port}" \
+  "${workdir}/envoy-listener" >"${workdir}/listener.log" 2>&1 &
+listener_pid=$!
+listener_addr=""
+for _ in $(seq 60); do
+  listener_addr="$(jq -Rr 'fromjson? | select(.msg == "envoy-listener listening") | .addr' "${workdir}/listener.log")"
+  [[ -n "$listener_addr" ]] && break
+  kill -0 "$listener_pid" 2>/dev/null || fail "the listener exited at startup: $(cat "${workdir}/listener.log")"
+  sleep 0.5
+done
+[[ -n "$listener_addr" ]] || fail "the listener reported no address within 30s: $(cat "${workdir}/listener.log")"
+readonly envoy_url="http://${listener_addr}"
+printf 'nats-server on %s and an Envoy listener built from this tree on %s\n' "${nats_host}:${nats_port}" "$listener_addr"
+for _ in $(seq 60); do
+  [[ "$(curl -fsS --max-time 2 "${envoy_url}/healthz" 2>/dev/null)" == *healthy* ]] && break
+  sleep 0.5
+done
+[[ "$(curl -fsS --max-time 2 "${envoy_url}/healthz" 2>/dev/null)" == *healthy* ]] ||
+  fail "the listener was not healthy within 30s: $(cat "${workdir}/listener.log")"
+=======
+# No listener creates a bucket it copies: the smoke applies the topology table to its own server
+# before the listener starts, its byte limits capped, since the server sets no file store limit.
+"${workdir}/fixturebuckets" -url "nats://${nats_host}:${nats_port}" -max-bytes-cap $((256 << 20)) >"${workdir}/fixturebuckets.log" 2>&1 ||
+  fail "fixturebuckets could not apply the topology table to the smoke's nats-server: $(cat "${workdir}/fixturebuckets.log")"
+env PORT=0 ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID=session-title-smoke \
+  NATS_URLS="nats://${nats_host}:${nats_port}" \
+  "${workdir}/envoy-listener" >"${workdir}/listener.log" 2>&1 &
+listener_pid=$!
+listener_addr=""
+for _ in $(seq 60); do
+  listener_addr="$(jq -Rr 'fromjson? | select(.msg == "envoy-listener listening") | .addr' "${workdir}/listener.log")"
+  [[ -n "$listener_addr" ]] && break
+  kill -0 "$listener_pid" 2>/dev/null || fail "the listener exited at startup: $(cat "${workdir}/listener.log")"
+  sleep 0.5
+done
+[[ -n "$listener_addr" ]] || fail "the listener reported no address within 30s: $(cat "${workdir}/listener.log")"
+readonly envoy_url="http://${listener_addr}"
+printf 'nats-server on %s and an Envoy listener built from this tree on %s\n' "${nats_host}:${nats_port}" "$listener_addr"
+for _ in $(seq 60); do
+  [[ "$(curl -fsS --max-time 2 "${envoy_url}/healthz" 2>/dev/null)" == *healthy* ]] && break
+  sleep 0.5
+done
+[[ "$(curl -fsS --max-time 2 "${envoy_url}/healthz" 2>/dev/null)" == *healthy* ]] ||
+  fail "the listener was not healthy within 30s: $(cat "${workdir}/listener.log")"
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 
 # The session's own scratch world: the envoy.json Claude Code's rule picks
 # (`$CLAUDE_CONFIG_DIR/envoy.json`), the plugin state directory the hook records titles in, the

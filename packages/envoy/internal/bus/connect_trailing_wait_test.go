@@ -17,7 +17,7 @@ import (
 
 // A connect that no server answers dials connectTries times and waits connectRetryWait after each
 // dial that fails, the last one included, before it returns the last dial's error: every caller of
-// Connect, ConnectOwningStream without a credential wait, Dial and a client's recovery keeps that
+// Connect without a credential wait, Dial and a client's recovery keeps that
 // start as it was before the listener's credential wait came in. The server here accepts each dial,
 // records it and closes it at once, so each dial fails as soon as it is made.
 //

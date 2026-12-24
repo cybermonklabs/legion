@@ -183,8 +183,19 @@ var settingRoles = map[string]settingRole{
 	"BROKER_NATS_URLS":            givesNone("the NATS hub's URLs"),
 	// loadNATSHold's: the operator BROKER_NATS_HOLD_READ needs is a BROKER_NATS_SERVICES entry, which
 	// that setting's row marks.
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	"BROKER_NATS_HOLD_READ":         givesNone("a switch"),
 	"BROKER_NATS_HOLD_SIGNING_KEYS": givesNone("public keys"),
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	"BROKER_NATS_HOLD_READ":             givesNone("a switch"),
+	"BROKER_NATS_STREAMS_OPERATOR_MADE": givesNone("a switch"),
+	"BROKER_NATS_HOLD_SIGNING_KEYS":     givesNone("public keys"),
+=======
+	"BROKER_NATS_HOLD_READ":             givesNone("a switch"),
+	"BROKER_NATS_STREAMS_OPERATOR_MADE": givesNone("a switch"),
+	"BROKER_NATS_REQUIRE_SELECTION_TTL": givesNone("a switch"),
+	"BROKER_NATS_HOLD_SIGNING_KEYS":     givesNone("public keys"),
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	// Load's int.
 	"BROKER_NATS_HOLD_POOL_SIZE":    givesNone("a number of connections"),
 	"BROKER_NATS_ACCOUNT":           givesNone("the hub account admitted clients are placed in"),

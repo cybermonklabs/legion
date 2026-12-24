@@ -183,8 +183,15 @@ func TestAnExpiryRecordWaitingOnTheOwnerLockKeepsThePublisherHold(t *testing.T) 
 	ctx := testwait.Context(t)
 	fake := clocktest.New(time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC))
 	_, url := testnats.Start(t)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	client, err := bus.Connect([]string{url}, bus.WithWindowClock(fake))
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	client, err := bus.ConnectOwningStream([]string{url}, bus.WithWindowClock(fake))
+=======
+	testnats.Provisioned(t, url, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{url}, bus.WithWindowClock(fake))
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	if err != nil {
 		t.Fatalf("connect the outbox's NATS client: %v", err)
 	}

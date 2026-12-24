@@ -17,7 +17,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -47,7 +46,14 @@ func TestTheV1APIIsServedWhileAnotherTaskHoldsTheDurable(t *testing.T) {
 		role      = "bind-window-role"
 	)
 	uri := testnats.URL(t)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	client, err := bus.ConnectOwningStream([]string{uri}, append([]bus.ConnectOption{bus.WithReplicas(1)}, eventPublisherBounds(t)...)...)
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+=======
+	testnats.Provisioned(t, uri, preCutStore()...)
+	client, err := bus.Connect([]string{uri})
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	if err != nil {
 		t.Fatalf("connect bus: %v", err)
 	}
@@ -181,7 +187,14 @@ func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T
 		role      = "two-tasks-role"
 		messages  = 64
 	)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, append([]bus.ConnectOption{bus.WithReplicas(1)}, eventPublisherBounds(t)...)...)
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+=======
+	testnats.Provisioned(t, testnats.URL(t), preCutStore()...)
+	client, err := bus.Connect([]string{testnats.URL(t)})
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	if err != nil {
 		t.Fatalf("connect bus: %v", err)
 	}
@@ -444,7 +457,8 @@ func logRecords(logs, name string, match func(map[string]any) bool) int {
 // keep every listener from starting.
 func TestTheListenerStartsOverKeysAnEarlierListenerStored(t *testing.T) {
 	t.Parallel()
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	testnats.Provisioned(t, testnats.URL(t), preCutStore()...)
+	client, err := bus.Connect([]string{testnats.URL(t)})
 	if err != nil {
 		t.Fatalf("connect bus: %v", err)
 	}
@@ -471,8 +485,11 @@ func TestTheListenerStartsOverKeysAnEarlierListenerStored(t *testing.T) {
 		}
 	}
 	now := time.Now().UnixMilli()
+	// The CI bucket keeps its row's week (topology), as an earlier listener made it: the harness
+	// applies the table before the listener starts, and Apply refuses to set an age on a bucket
+	// that keeps its records with none.
 	roles, interests := bucket(bus.RoleClaimBucket, 0), bucket(bus.InterestBucket, 0)
-	sessions, records := bucket(bus.SessionBucket, 5*time.Minute), bucket(bus.CIStateBucket, 0)
+	sessions, records := bucket(bus.SessionBucket, 5*time.Minute), bucket(bus.CIStateBucket, 7*24*time.Hour)
 	put(roles, "reviewer", store.RoleClaim{HolderSessionID: "ses_live", ClaimedAt: now})
 	put(interests, "ses_live", store.Interest{SessionID: "ses_live", MachineID: "startup-legacy", Topics: []string{contracts.LegacyAgentSubject("ses_live")}, UpdatedAt: now})
 	// Written straight to the bucket as an earlier build's listener wrote it, serving port and
@@ -510,17 +527,15 @@ func TestTheListenerStartsOverKeysAnEarlierListenerStored(t *testing.T) {
 // githubWebhookEnv mounts the listener's GitHub webhook route, the one route that uses the CI store.
 var githubWebhookEnv = []string{"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET=ci-route-secret", "ENVOY_REVIEWER_APP_ID=1"}
 
-// seedDueCIRecord creates the CI bucket as `envoy-infra buckets` creates a deployment's
-// (bus.CopiedBucketConfig at one copy), on a server the listener has not started on, so the
-// harness's provisioning finds it there and leaves it as it is, and stores one commit of
+// seedDueCIRecord opens the CI bucket the fixture provisioned and stores one commit of
 // owner/repo#number at sha whose checks finished a minute ago and have not settled, so any
 // summary loop reading the bucket settles it at its first pass after the record reaches its
 // cache, on the next tick of the loop's grid. It returns the bucket and the record's key.
 func seedDueCIRecord(t *testing.T, client *bus.Client, owner, repo, number, sha string) (natsgo.KeyValue, string) {
 	t.Helper()
-	kv, err := client.JS().CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.CIStateBucket, Replicas: 1, Storage: natsgo.FileStorage, TTL: 7 * 24 * time.Hour})
+	kv, err := client.JS().KeyValue(bus.CIStateBucket)
 	if err != nil {
-		t.Fatalf("create the CI bucket: %v", err)
+		t.Fatalf("open the CI bucket: %v", err)
 	}
 	key := cistore.Key(owner, repo, number, sha)
 	record := `{"owner":"` + owner + `","repo":"` + repo + `","number":"` + number + `","sha":"` + sha + `",` +
@@ -691,12 +706,13 @@ func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
 	const machineID = "logger-split"
 	const instance = "logger-split-pod"
 	server, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	testnats.Provisioned(t, uri, preCutStore()...)
+	client, err := bus.Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect bus: %v", err)
 	}
 	t.Cleanup(client.Close)
-	registry, err := store.Open(t.Context(), bustest.Fixture(client.Conn), store.WithReplicas(1))
+	registry, err := store.Open(t.Context(), client.Conn)
 	if err != nil {
 		t.Fatalf("open the registry: %v", err)
 	}
@@ -778,11 +794,12 @@ func listenerJSONRecord(t *testing.T, p *listenerProcess, name string) map[strin
 }
 
 // bucketGrant is the publish grant a NATS user needs to open a KV bucket, watch it and write it.
+// It holds no create or update of the bucket's stream, as no listener's grant does: the topology
+// makes the bucket (provisionTopology).
 func bucketGrant(bucket string) []string {
 	stream := "KV_" + bucket
 	return []string{
 		"$JS.API.STREAM.INFO." + stream,
-		"$JS.API.STREAM.CREATE." + stream,
 		"$JS.API.DIRECT.GET." + stream + ".>",
 		"$JS.API.STREAM.MSG.GET." + stream,
 		"$KV." + bucket + ".>",
@@ -790,6 +807,27 @@ func bucketGrant(bucket string) []string {
 		"$JS.API.CONSUMER.DELETE." + stream + ".>",
 		"$JS.FC." + stream + ".>",
 	}
+}
+
+// provisionedMaxBytes caps each store's byte limit when provisionTopology applies the table: a test
+// server's file store takes 75% of its disk's free space, which on a small disk is less than the
+// table's limits add up to, and nats-server refuses a stream whose limit it cannot reserve.
+const provisionedMaxBytes = 8 << 20
+
+// provisionTopology applies the topology to the test's own server at uri
+// (testnats.ProvisionedConn), as the user whose seed is seed while that user's grant is still
+// everything, through a connection of its own that it closes before it returns: no listener's
+// grant makes or changes a stream or a bucket's stream, so the notification stream and every
+// bucket are there before the grant narrows to a listener's, as the deployment's provisioning makes
+// them before its first listener starts. Each store's byte limit is capped at provisionedMaxBytes.
+func provisionTopology(t *testing.T, uri, seed string) {
+	t.Helper()
+	conn, err := testnats.ConnectSeed(t, uri, seed)
+	if err != nil {
+		t.Fatalf("connect to %s to apply the topology: %v", uri, err)
+	}
+	defer conn.Close()
+	testnats.ProvisionedConn(t, conn, testnats.WithMaxBytesCap(provisionedMaxBytes), testnats.WithoutSessionConsumersBucket())
 }
 
 // grantBeforeKnownSessions is the grant of a listener whose hub's grant does not carry the
@@ -813,8 +851,9 @@ const v1OpenWithoutTheBucket = 9000
 // A listener whose NATS user may not open the known-session bucket opens /v1 without waiting the
 // bucket out, keeps running, and opens the bucket itself once the grant arrives - the order
 // production applies them in - with no restart. The bucket is there before the listener starts, as
-// `envoy-infra buckets` leaves it: the harness provisions the server while the user's grant
-// carries everything, and the grant is then narrowed to the listener's before it starts.
+// the topology's provisioning leaves it: the harness applies the topology and provisions the server
+// while the user's grant carries everything, and the grant is then narrowed to the listener's
+// before it starts.
 func TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
@@ -822,6 +861,7 @@ func TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet(t *testing.T) {
 	// The provisioning and the child take the seed from env; nothing reads this process's
 	// environment for it.
 	env := []string{"NATS_NKEY_SEED=" + seed}
+	provisionTopology(t, grant.URL, seed)
 	provisionListenerServer(t, grant.URL, env)
 	grant.Grant(t, grantBeforeKnownSessions()...)
 	// This build retries a grant refusal after 100 ms rather than ten minutes. The test waits
@@ -861,7 +901,7 @@ func TestTheListenerServesWithoutTheTaskBucketsReads(t *testing.T) {
 	grant := testnats.ListenerGrant(t, machineID)
 	seed, public := testnats.User(t)
 	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant})
-	bustest.ProvisionURL(t, granted.AdminURL, 1)
+	provisionListenerServer(t, granted.AdminURL, nil)
 	// The child takes its seed in its own environment; nothing in this process reads it.
 	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), granted.URL(), machineID, "NATS_NKEY_SEED="+seed)
 	t.Cleanup(func() {

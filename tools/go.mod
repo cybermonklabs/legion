@@ -3,8 +3,20 @@ module github.com/sjawhar/legion/tools
 go 1.27.3
 
 require (
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	github.com/bazelbuild/buildtools v0.0.0-20260211083412-859bfffeef82
 	github.com/klauspost/compress v1.21.0
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	github.com/aws/aws-sdk-go-v2 v1.47.4
+	github.com/aws/aws-sdk-go-v2/service/s3 v1.113.4
+	github.com/aws/smithy-go v1.28.6
+	github.com/klauspost/compress v1.20.1
+=======
+	github.com/aws/aws-sdk-go-v2 v1.47.4
+	github.com/aws/aws-sdk-go-v2/service/s3 v1.113.4
+	github.com/aws/smithy-go v1.28.6
+	github.com/klauspost/compress v1.20.4
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	github.com/sjawhar/envoy v0.0.0
 	github.com/spf13/cobra v1.10.2
 	google.golang.org/protobuf v1.36.12

@@ -62,7 +62,15 @@ func TestAFixedModeReconnectMakesNoConsumerCallUntilItReadsTheMarker(t *testing.
 			if _, err := consumernames.CreateSessionBucket(ctx, admin, ConnRequester{Conn: admin}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
 				t.Fatal(err)
 			}
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 			owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+			owner, err := ConnectOwningStream([]string{uri})
+=======
+			// The test made the selection bucket with its sentinel, so the provisioning leaves it out.
+			testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap), testnats.WithoutSessionConsumersBucket())
+			owner, err := Connect([]string{uri})
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -324,7 +332,15 @@ func TestACreatePublishedWhileCutOffNeverReachesTheServerAfterTheReconnect(t *te
 			if _, err := consumernames.CreateSessionBucket(ctx, admin, ConnRequester{Conn: admin}, 1, consumernames.StoreState{Boundary: 1}); err != nil {
 				t.Fatal(err)
 			}
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 			owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+			owner, err := ConnectOwningStream([]string{uri})
+=======
+			// The test made the selection bucket with its sentinel, so the provisioning leaves it out.
+			testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap), testnats.WithoutSessionConsumersBucket())
+			owner, err := Connect([]string{uri})
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 			if err != nil {
 				t.Fatal(err)
 			}

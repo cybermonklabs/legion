@@ -19,13 +19,32 @@ func TestMain(m *testing.M) {
 }
 
 // startCheckoutListener runs this checkout's listener rather than the pinned release. The
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // listener does not create copied buckets, so the test provisions its server before startup.
 // The server is the in-process pool's, which runs in the test's own process.
 func startCheckoutListener(t *testing.T) *testenvoy.Listener {
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// listener does not create copied buckets, so the test provisions its server before startup.
+func startCheckoutListener(t *testing.T, options testenvoy.Options) *testenvoy.Listener {
+=======
+// listener creates no bucket it copies, so the test applies the table to its server before startup
+// (testbuild.ProvisionFixtureBuckets, with provision's flags).
+func startCheckoutListener(t *testing.T, options testenvoy.Options, provision ...testbuild.FixtureOption) *testenvoy.Listener {
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	t.Helper()
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	url := testnats.InProcessURL(t)
 	testbuild.ProvisionFixtureBuckets(t, url)
 	return testenvoy.Start(t, testbuild.EnvoyBinary(t, "./cmd/listener"), url, testenvoy.Options{})
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	url := testnats.URL(t)
+	testbuild.ProvisionFixtureBuckets(t, url)
+	return testenvoy.Start(t, testbuild.EnvoyBinary(t, "./cmd/listener"), url, options)
+=======
+	url := testnats.URL(t)
+	testbuild.ProvisionFixtureBuckets(t, url, provision...)
+	return testenvoy.Start(t, testbuild.EnvoyBinary(t, "./cmd/listener"), url, options)
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 }
 
 // The rig runs a real Envoy listener, not the stand-in the daemon's other live proofs read their
@@ -60,6 +79,79 @@ func TestAStartedListenerAnswersItsHealthAndItsSessionList(t *testing.T) {
 	}
 }
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// The session age the caller names reaches the listener, so the rig runs the age production sets
+// rather than whatever the listener's own default is.
+func TestTheSessionAgeTheCallerNamesReachesTheListener(t *testing.T) {
+	t.Parallel()
+	listener := startCheckoutListener(t, testenvoy.Options{
+		SessionAge: 10 * time.Minute,
+	})
+
+	health := get(t, listener, "/healthz")
+	if got := health["session_max_age"]; got != "10m0s" {
+		t.Errorf("session_max_age = %v, want the 10m0s the caller asked for", got)
+	}
+}
+
+// The daemon reads the listener's bearer from a file (`envoy_token_file`), so the helper writes
+// one: a live proof names it in the daemon's configuration rather than carrying the token about,
+// and the listener answers a call that carries what the file holds.
+func TestTheTokenFileHoldsTheBearerTheListenerTakes(t *testing.T) {
+	t.Parallel()
+	listener := startCheckoutListener(t, testenvoy.Options{})
+
+	path := listener.TokenFile(t)
+	held, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the token file: %v", err)
+	}
+	if string(held) != listener.Token() {
+		t.Errorf("the token file holds %d bytes that are not the listener's bearer", len(held))
+	}
+	getRaw(t, listener, "/v1/sessions?include=unresponsive", string(held))
+	if second := listener.TokenFile(t); second != path {
+		t.Errorf("TokenFile wrote a second file %s; one listener has one token file", second)
+	}
+}
+
+=======
+// The session age the caller names reaches the listener, so the rig runs the age production sets
+// rather than whatever the table's own default is: the caller names it to the table's apply, which
+// sets the bucket's age before the listener starts, as a deployment's provisioning step does.
+func TestTheSessionAgeTheCallerNamesReachesTheListener(t *testing.T) {
+	t.Parallel()
+	listener := startCheckoutListener(t, testenvoy.Options{}, testbuild.FixtureSessionMaxAge(10*time.Minute))
+
+	health := get(t, listener, "/healthz")
+	if got := health["session_max_age"]; got != "10m0s" {
+		t.Errorf("session_max_age = %v, want the 10m0s the caller asked for", got)
+	}
+}
+
+// The daemon reads the listener's bearer from a file (`envoy_token_file`), so the helper writes
+// one: a live proof names it in the daemon's configuration rather than carrying the token about,
+// and the listener answers a call that carries what the file holds.
+func TestTheTokenFileHoldsTheBearerTheListenerTakes(t *testing.T) {
+	t.Parallel()
+	listener := startCheckoutListener(t, testenvoy.Options{})
+
+	path := listener.TokenFile(t)
+	held, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the token file: %v", err)
+	}
+	if string(held) != listener.Token() {
+		t.Errorf("the token file holds %d bytes that are not the listener's bearer", len(held))
+	}
+	getRaw(t, listener, "/v1/sessions?include=unresponsive", string(held))
+	if second := listener.TokenFile(t); second != path {
+		t.Errorf("TokenFile wrote a second file %s; one listener has one token file", second)
+	}
+}
+
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 func get(t *testing.T, listener *testenvoy.Listener, path string) map[string]any {
 	t.Helper()
 	var body map[string]any

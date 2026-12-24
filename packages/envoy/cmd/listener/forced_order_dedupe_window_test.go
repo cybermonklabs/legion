@@ -38,9 +38,7 @@ func TestForcedOrderARepeatIsStoredThoughThePurgeRanAtTheCut(t *testing.T) {
 	if ok, why := testnats.DedupeReset.Exists(); !ok {
 		t.Skipf("nats-server %s has no %s: %s", natsserver.VERSION, testnats.DedupeReset, why)
 	}
-	// The keeper is held off for the reason TestARepeatAfterTheStreamForgetsTheIdStoresANewCopy
-	// holds it off: a pass of it between the cut and the forget would put the deployed window back.
-	rig, server := newSenderLimitRigOnServer(t, bus.WithKeepInterval(backgroundReadsHeld))
+	rig, server := newSenderLimitRigOnServer(t)
 	hooks := testnats.Hook(t)
 	js := rig.harness.client.JS()
 	const sender = "ses_forced_forgotten_id"

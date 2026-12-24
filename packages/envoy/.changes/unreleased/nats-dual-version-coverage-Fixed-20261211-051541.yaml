@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  CI's alternate writer-hold and buckets race run and forced-order runs use nats-server 2.15.1,
+  beside the linked 2.15.3 runs, instead of testing 2.15.3 twice. The race runner replaces every
+  required nats-server version in temporary module files and checks the effective replacement.
+  The 2.10.29 forced-order baseline and both deployed-server runtime-exclusion runs are unchanged.
+time: 2026-12-11T05:15:41Z

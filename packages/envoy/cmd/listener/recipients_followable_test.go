@@ -87,7 +87,8 @@ func TestTheCountAndTheFilterJudgeAStoredTopicByOneRule(t *testing.T) {
 		for _, store := range []string{"interest row", "known-session record"} {
 			t.Run(row.name+", in its "+store, func(t *testing.T) {
 				url := testnats.URL(t)
-				client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), bus.WithStreamSubjectsRefresh(100*time.Millisecond))
+				testnats.Provisioned(t, url, preCutStore()...)
+				client, err := bus.Connect([]string{url}, bus.WithStreamSubjectsRefresh(100*time.Millisecond))
 				if err != nil {
 					t.Fatalf("connect the listener: %v", err)
 				}
@@ -254,8 +255,16 @@ func transportRowClient(t *testing.T, dial string, options ...bus.ConnectOption)
 // and the stream holds nothing on the topic. The row pins the helpers only: it drives them in the
 // route's order with one decision handed to both, so a route that decided twice would pass it;
 // TestThePublishRouteCountsAndSendsOnItsOneDecisionOfTheTransport drives the route itself. The
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // client (transportRowClient) holds off its periodic reads of the subjects, so the row's own reads
 // are the only ones, and waits for each of them to be answered.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// client holds off its periodic reads of the subjects (bus.WithStreamSubjectsRefresh,
+// bus.WithKeepInterval), so the row's own reads are the only ones.
+=======
+// client holds off its periodic reads of the subjects (bus.WithStreamSubjectsRefresh), so the
+// row's own reads are the only ones.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 //
 // A count that judged the transport again on the subjects the client last held
 // (bus.Client.UsesCoreTransport) counted the session that follows the topic, recipients 1 for a
@@ -271,7 +280,23 @@ func TestAPublishCountsItsRecipientsByTheTransportItsSendTakes(t *testing.T) {
 		t.Fatalf("UNKNOWN: this build compiles a subject capturing %s; the row needs a topic only %s captures", topic, rollNewerSubject)
 	}
 	url := testnats.URL(t)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	client := transportRowClient(t, url)
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1),
+		bus.WithKeepInterval(backgroundReadsHeld), bus.WithStreamSubjectsRefresh(backgroundReadsHeld))
+	if err != nil {
+		t.Fatalf("connect the listener: %v", err)
+	}
+	t.Cleanup(client.Close)
+=======
+	testnats.Provisioned(t, url, preCutStore()...)
+	client, err := bus.Connect([]string{url}, bus.WithStreamSubjectsRefresh(backgroundReadsHeld))
+	if err != nil {
+		t.Fatalf("connect the listener: %v", err)
+	}
+	t.Cleanup(client.Close)
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	rig := newKnownSessionRigOn(t, client, url)
 	waitForRegistry(t, rig.harness.registry)
 	conn := testnats.Connect(t, url)
@@ -377,7 +402,27 @@ func TestThePublishRouteCountsAndSendsOnItsOneDecisionOfTheTransport(t *testing.
 		captured = !client.AskDeployedSubjects().Uncaptured(t.Context(), topic) && !client.UsesCoreTransport(topic)
 		retireStreamSubject(t, js, rollNewerSubject)
 	}
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	client = transportRowClient(t, relay.URL(), bus.WithAfterPublishTransport(between))
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	client, err = bus.ConnectOwningStream([]string{relay.URL()}, bus.WithReplicas(1),
+		bus.WithKeepInterval(backgroundReadsHeld), bus.WithStreamSubjectsRefresh(backgroundReadsHeld),
+		bus.WithAfterPublishTransport(between))
+	if err != nil {
+		t.Fatalf("connect the listener: %v", err)
+	}
+	t.Cleanup(client.Close)
+=======
+	// The server behind the relay is provisioned directly: the relay leaves the stream's info read
+	// unanswered.
+	testnats.Provisioned(t, url, preCutStore()...)
+	client, err = bus.Connect([]string{relay.URL()}, bus.WithStreamSubjectsRefresh(backgroundReadsHeld),
+		bus.WithAfterPublishTransport(between))
+	if err != nil {
+		t.Fatalf("connect the listener: %v", err)
+	}
+	t.Cleanup(client.Close)
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	rig := newKnownSessionRigOn(t, client, url)
 	rig.stillClock()
 	waitForRegistry(t, rig.harness.registry)

@@ -137,6 +137,10 @@ trap cleanup EXIT
 # The base-only control runs unmodified. Before a mixed run, give an older archived rig the same
 # provisioning step as the current rig. Its EnvoyBinary builds fixturebuckets from this checkout
 # through LEGION_E2E_REPO_ROOT, and the rig passes the URL of the server it just started or reset.
+# That fixturebuckets applies the whole topology table, whose byte limits the test's NATS, with no
+# file store limit of its own, cannot reserve; an archived rig passes it no -max-bytes-cap, so
+# run_subtest gives it the cap in FIXTUREBUCKETS_MAX_BYTES_CAP (fixture_max_bytes_cap), which the
+# current rig's own -max-bytes-cap overrides.
 provision_in_archived_rig() {
   local rig=packages/daemon/internal/daemon/idle_rig_listener_test.go
   if grep -Fxq $'\ttestbuild.ProvisionFixtureBuckets(t, natsURL)' "$work/base/$rig"; then
@@ -160,6 +164,10 @@ PATCH
     fail "could not add NATS provisioning to the archived idle listener rig"
 }
 
+# fixture_max_bytes_cap is the byte limit cap an archived rig's fixturebuckets takes, 256 MiB, the
+# one the current rig passes (testbuild's fixtureMaxBytesCap).
+fixture_max_bytes_cap=$((256 << 20))
+
 # run_subtest TREE LISTENER LOG runs the subtest from TREE's packages/daemon with the listener
 # built from LISTENER's packages/envoy, writing `go test -v`'s output to LOG, and prints the
 # subtest's result:
@@ -174,8 +182,8 @@ run_subtest() {
   local tree=$1 listener=$2 log=$3 status=0
   (
     cd "$tree/packages/daemon"
-    LEGION_E2E_REPO_ROOT=$listener go test -v -count=1 -timeout 30m \
-      -run "^TestIdleReleaseAndWake\$/^$subtest\$" ./internal/daemon/
+    FIXTUREBUCKETS_MAX_BYTES_CAP=$fixture_max_bytes_cap LEGION_E2E_REPO_ROOT=$listener \
+      go test -v -count=1 -timeout 30m -run "^TestIdleReleaseAndWake\$/^$subtest\$" ./internal/daemon/
   ) >"$log" 2>&1 || status=$?
   if grep -q -E -- "^[[:blank:]]*--- SKIP: TestIdleReleaseAndWake( |/$subtest )" "$log"; then
     echo SKIP

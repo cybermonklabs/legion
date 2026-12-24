@@ -524,7 +524,7 @@ const edgeReleaseFailedPrefix = "envoy: a role claim of a project the session's 
 // with Retry-After: 1 as well, since another listener may rewrite or free the claim meanwhile.
 func writeEdgeReleaseRefusal(ctx context.Context, w http.ResponseWriter, err error) {
 	if !storeAnswered(ctx, err) {
-		writeBusUnavailable(w, err)
+		writeBusUnavailable(ctx, w, err)
 		return
 	}
 	w.Header().Set("Retry-After", "1")

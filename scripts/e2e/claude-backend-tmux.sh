@@ -1326,11 +1326,21 @@ while IFS= read -r line; do note "$line"; done <<<"$built"
 start_postgres
 start_nats
 note "Postgres: $rig_postgres, on 127.0.0.1:$port_pg; NATS: $rig_nats, on $nats_host:$port_nats"
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 # No listener creates a bucket it copies: the run provisions its own server with them
 # before the listener starts.
 provision_fixture_buckets "$work/fixturebuckets" "nats://$nats_host:$port_nats"
 # The fake broker runs this checkout's fake-broker.ts, which needs its node_modules.
 (cd "$root" && bun install --frozen-lockfile --ignore-scripts >/dev/null)
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+# No listener creates a bucket it copies: the run provisions its own server with them
+# before the listener starts.
+provision_fixture_buckets "$work/fixturebuckets" "nats://$nats_host:$port_nats"
+=======
+# No listener creates a bucket it copies: the run applies the topology table to its own server
+# before the listener starts, its byte limits capped, since the server sets no file store limit.
+provision_fixture_buckets "$work/fixturebuckets" "nats://$nats_host:$port_nats" "" -max-bytes-cap $((256 << 20))
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 dispatch_identity_start
 dispatch_broker_start
 start_listener

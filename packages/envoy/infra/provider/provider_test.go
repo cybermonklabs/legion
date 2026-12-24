@@ -192,7 +192,13 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 		"kubeconfig", "namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage",
 		"natsReplicas", "streamMaxBytes", "notificationsRetention", "maxFileStoreGb", "diskSizeGb", "storageClassName", "natsCpu", "natsMemory",
 		"priorityClassName", "clientNamespaces", "monitorNamespaces", "metricsNamespaces", "users", "sessionUser",
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 		"authCallout", "websocket", "privateProjects", "routeAuthorization", "listener", "tailnet", "tailnetAuthKey", "tailnetIdentity",
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+		"authCallout", "privateProjects", "routeAuthorization", "listener", "tailnet", "tailnetAuthKey", "tailnetIdentity",
+=======
+		"authCallout", "privateProjects", "routeAuthorization", "startGateBootstrapRelease", "listener", "tailnet", "tailnetAuthKey", "tailnetIdentity",
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	}, slices.Collect(maps.Keys(hub.InputProperties)))
 	require.ElementsMatch(t, []string{
 		"kubeconfig", "namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage", "clientNamespaces",
@@ -203,10 +209,18 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	for _, input := range []string{"natsReplicas", "streamMaxBytes", "maxFileStoreGb", "diskSizeGb"} {
 		require.Equal(t, "integer", hub.InputProperties[input].Type, input)
 	}
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	// The stream's retention is an optional plain string, "limits" or "interest", which a
 	// consumer's stack values give.
 	require.Equal(t, "string", hub.InputProperties["notificationsRetention"].Type)
 	require.True(t, hub.InputProperties["notificationsRetention"].Plain)
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	require.Equal(t, "boolean", hub.InputProperties["streamsOperatorMade"].Type)
+=======
+	require.Equal(t, "boolean", hub.InputProperties["streamsOperatorMade"].Type)
+	// The start gate's bootstrap release is a plain string, optional and empty by default.
+	require.Equal(t, "string", hub.InputProperties["startGateBootstrapRelease"].Type)
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	require.Equal(t, "#/types/envoy-infra:gcp:NatsUser", hub.InputProperties["users"].Items.Ref)
 	require.Equal(t, "#/types/envoy-infra:gcp:SessionUser", hub.InputProperties["sessionUser"].Ref)
 	require.Equal(t, "#/types/envoy-infra:nats:AuthCallout", hub.InputProperties["authCallout"].Ref)

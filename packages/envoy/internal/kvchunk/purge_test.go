@@ -7,12 +7,16 @@ import (
 	"testing"
 
 	"github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+=======
+	"github.com/sjawhar/envoy/internal/testnats"
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 )
 
 // malformedChunkKeys are keys under the chunk prefix that no write of this build makes, and that any
@@ -42,7 +46,8 @@ func TestAMalformedChunkKeyIsRefusedAndPurgesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	kv, err := bus.EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: "kvchunk_purge", Storage: nats.MemoryStorage})
+	testnats.CreateKeyValueOn(t, conn, &nats.KeyValueConfig{Bucket: "kvchunk_purge", Storage: nats.MemoryStorage})
+	kv, err := bus.OpenKeyValueAtStart(t.Context(), conn, js, "kvchunk_purge")
 	if err != nil {
 		t.Fatalf("create the bucket: %v", err)
 	}

@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  `envoy-infra store restore` and `envoy-infra store new-epoch` run `--as operator` now run inside
+  the writer hold, in its new workflow `store-recovery`: they take the hold's flags, `--hold <id>`
+  and `--reason`, prepare and set a hold of their own when given no `--hold`, reach the hub as
+  `envoy-infra hold` does, and write their intent, done or stop entries to the hold's journal (a
+  restore's names the store, the archive's bucket, object and generation, and both stream ids). A
+  done restore completes the record, and the next store's restore is admitted after it; `store
+  new-epoch` completes it once. `--servers` and `--seed-file` are refused with `--as operator`, and
+  the hold's flags with `--as topology`, the rehearsal's identity, which is unchanged. The broker
+  that serves the hold routes must carry the new workflow table before a held restore runs: an
+  older broker refuses the workflow's commands. A restore that stops after it changed the hub
+  names what it left (the empty store it deleted, a stream its stopped restore may have made).
+time: 2026-12-10T16:00:00Z
+custom:
+    Issue: INFRA-7052

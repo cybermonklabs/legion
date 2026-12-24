@@ -287,7 +287,14 @@ func startExpiryPassRow(t *testing.T, name string, call expiryPassCall, fake *cl
 	}, bus.WithWindowClock(row.window), bus.WithPublishAcknowledgementClock(clocktest.New(time.Time{})))
 	waitFor(t, "the first process taking the publisher hold", row.held.outbox.Publishing)
 	row.working = startProcess(t, "working", storetest.SecondProcess(t, row.database), url, row.counter)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	reader, err := bus.Connect([]string{url})
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	reader, err := bus.ConnectOwningStream([]string{url})
+=======
+	// The processes provisioned the server, so the row's own client connects to what it holds.
+	reader, err := bus.Connect([]string{url})
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	if err != nil {
 		t.Fatalf("connect the row's own NATS client: %v", err)
 	}

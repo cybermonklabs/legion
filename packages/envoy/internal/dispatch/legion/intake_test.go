@@ -20,7 +20,13 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+=======
+
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -427,6 +433,7 @@ func newIntakeRig(t *testing.T) *intakeRig {
 	logs := &logtest.Buffer{}
 	logger := slog.New(slog.NewJSONHandler(signalledLog{logs: logs, changes: changes}, nil))
 	database := storetest.Open(t)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	urls := []string{testnats.URL(t)}
 	bustest.ProvisionStream(t, urls, testnatsstream.Settings{})
 	publisher, err := bus.Connect(urls)
@@ -434,6 +441,15 @@ func newIntakeRig(t *testing.T) *intakeRig {
 		t.Fatalf("connect the publisher: %v", err)
 	}
 	t.Cleanup(publisher.Close)
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	publisher, err := bus.ConnectOwningStream([]string{testnats.URL(t)})
+	if err != nil {
+		t.Fatalf("connect the publisher: %v", err)
+	}
+	t.Cleanup(publisher.Close)
+=======
+	publisher := bustest.ProvisionedWith(t, testnats.URL(t), []testnats.ProvisionOption{testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap)})
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	callers, err := database.Pool.Leases()
 	if err != nil {
 		t.Fatalf("open the lease pool: %v", err)
@@ -526,7 +542,14 @@ func (r *intakeRig) startHandingBackOnNATS() (delays func() []time.Duration) {
 // (Intake.handBackAfter), and wraps the take-over hook set leaves.
 func (r *intakeRig) begin(source timeSource, set func(*Intake)) {
 	r.t.Helper()
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	client, err := bus.Connect([]string{testnats.URL(r.t)})
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(r.t)})
+=======
+	// newIntakeRig provisioned the test's account, so the intake connects to the stream it holds.
+	client, err := bus.Connect([]string{testnats.URL(r.t)})
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	if err != nil {
 		r.t.Fatalf("connect the intake: %v", err)
 	}

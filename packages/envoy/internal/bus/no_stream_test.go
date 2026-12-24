@@ -536,13 +536,14 @@ func (p *countedPublisher) messages() []uint64 {
 	return slices.Clone(p.sent)
 }
 
-// countedClient is a client owning the notification stream on the test's own server, whose stored
-// path sends through the counting publisher it returns. Its keeper and its own read of the
-// deployed stream's subjects run only every hour, so neither puts back nor reads a change a row
-// makes to the stream.
+// countedClient is a client on the test's own account of the shared server, whose notification
+// stream the provisioning step made (provisionedOnSharedServer), and whose stored path sends
+// through the counting publisher it returns. The client makes and changes no stream, so nothing
+// puts back a change a row makes to the stream, and its own read of the deployed stream's subjects
+// runs only every hour, so it reads no such change either.
 func countedClient(t *testing.T) (*Client, *countedPublisher) {
 	t.Helper()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
+	client, err := Connect([]string{provisionedOnSharedServer(t)}, WithStreamSubjectsRefresh(time.Hour))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -734,15 +735,31 @@ func (c *afterReconnectDeadline) Deadline() (time.Time, bool) {
 }
 
 // The stored path's send again after a reconnect starts under the loop's rule, read once the
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // reconnect is done: not within noStreamMargin of the publish's deadline. Here the first send, made
 // under a message id so that it may be sent again, closes the client's connection and answers the
 // loss of that connection, sendStored dials a new one (Reconnected), and the deadline turns 99 ms
 // away only once the new one is in place: the call fails with the first send's answer, nothing is
 // sent again and nothing is stored. A rule read before the reconnect, while the deadline was still
 // an hour away, sends again and stores the message.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// reconnect is done: not within noStreamMargin of the publish's deadline. Here the first send
+// closes the client's connection and answers that it closed, sendStored dials a new one, and the
+// deadline turns 99 ms away only once the new one is in place: the call fails with the first send's
+// answer, nothing is sent again and nothing is stored. A rule read before the reconnect, while the
+// deadline was still an hour away, sends again and stores the message.
+=======
+// reconnect is done: not within noStreamMargin of the publish's deadline. Here the first send
+// closes the client's connection and answers that it closed, sendStored dials a new one, and the
+// deadline turns 99 ms away only once the new one is in place: the call fails with the first send's
+// answer, nothing is sent again and nothing is stored. A rule read before the reconnect, while the
+// deadline was still an hour away, sends again and stores the message. The provisioning step makes
+// the stream (provisionedOnSharedServer), and the client makes and changes none, so nothing but the
+// publish writes to the stream during the row.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 func TestAStoredPublishIsNotSentAgainWhenItsReconnectBringsItsDeadlineNear(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithKeepInterval(time.Hour))
+	client, err := Connect([]string{provisionedOnSharedServer(t)})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -873,7 +890,10 @@ func TestABucketWriteToADeletedStreamWithStreamNamesRefusedIsSentOnceAndLogsOnce
 
 // A stored publish to a deleted notification stream by a client whose grant lacks
 // $JS.API.STREAM.NAMES falls back to stopping as gone: one send, nothing stored, and one WARN line
-// logged across two such publishes on one client.
+// logged across two such publishes on one client. The admin provisions the server first, at one
+// copy (testnats.ProvisionedConn), as the provisioning step makes the stream the client then finds;
+// the client makes and changes no stream, and its own read of the deployed stream's subjects runs
+// only every hour, so it reads no change the row makes to the stream.
 func TestAStoredPublishToADeletedStreamWithStreamNamesRefusedIsSentOnce(t *testing.T) {
 	t.Parallel()
 	server, seed := listenerWithoutStreamNames(t)
@@ -886,17 +906,16 @@ func TestAStoredPublishToADeletedStreamWithStreamNamesRefusedIsSentOnce(t *testi
 	if err != nil {
 		t.Fatalf("open admin JetStream: %v", err)
 	}
+	testnats.ProvisionedConn(t, admin, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap), testnats.WithReplicas(1))
 
 	logs := captureLogs()
-	client, err := ConnectOwningStream([]string{server.URL()},
+	client, err := Connect([]string{server.URL()},
 		WithEnvironment(testnats.SeedOnly(seed)),
 		WithLogger(logs.logger),
-		WithReplicas(1),
-		WithKeepInterval(time.Hour),
 		WithStreamSubjectsRefresh(time.Hour),
 	)
 	if err != nil {
-		t.Fatalf("connect granted client owning stream: %v", err)
+		t.Fatalf("connect granted client: %v", err)
 	}
 	t.Cleanup(client.Close)
 

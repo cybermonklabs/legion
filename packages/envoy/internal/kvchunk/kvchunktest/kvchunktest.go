@@ -25,6 +25,7 @@ import (
 const MaxPayload = 64 << 10
 
 // SmallPayloadNATS starts a NATS server of the test's own, with JetStream, whose max payload is
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // MaxPayload (SmallPayloadURL), and connects to it through a held bus client
 // (bustest.HeldClient), which closes at the test's end: each deadline the bus arms itself for a
 // bucket call on the connection (bus.RequestTimeout's 10 s, for a handle's open, a stream read and
@@ -36,6 +37,14 @@ const MaxPayload = 64 << 10
 // owns waits on the wall clock. The connection is a fixture's (bustest.Fixture),
 // so a store opened on it creates the copied bucket it finds missing, since no listener creates
 // one.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// MaxPayload (SmallPayloadURL), and connects to it. The connection is a fixture's
+// (bustest.Fixture), so a store opened on it creates the copied bucket it finds missing,
+// since no listener creates one.
+=======
+// MaxPayload (SmallPayloadURL), and connects to it. The connection is a fixture's
+// (bustest.Fixture), so a store opened on it finds its provisioned bucket.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 func SmallPayloadNATS(t *testing.T) *natsgo.Conn {
 	t.Helper()
 	conn := bustest.Fixture(bustest.HeldClient(t, SmallPayloadURL(t)).Connection())

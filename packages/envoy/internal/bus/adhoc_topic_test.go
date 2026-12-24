@@ -161,14 +161,57 @@ func TestThePublishPathOfEachTopicKind(t *testing.T) {
 	})
 }
 
-// StreamCaptures reads each stream subject as a literal prefix and `.>`; a subject of any other
-// shape needs a matcher that splits tokens.
-func TestEveryStreamSubjectIsALiteralPrefixAndWildcard(t *testing.T) {
+func TestStoreServiceLanesAreCarriedButNotDeliveredOrRegistered(t *testing.T) {
 	t.Parallel()
-	for _, subject := range streamCarriedSubjects {
-		prefix, ok := strings.CutSuffix(subject, ".>")
-		if !ok || prefix == "" || strings.ContainsAny(prefix, "*>") {
-			t.Errorf("stream subject %q is not a literal prefix followed by .>", subject)
+	for _, topic := range []string{
+		"notifications.envoy.fanout.owner.0",
+		"notifications.envoy.context.ses_a.ctx_a",
+		"notifications.envoy.authority.repository.acme.widgets",
+		"notifications.envoy.authority.pass",
+		"notifications.envoy.deadletter.ses_a.ctx_a",
+		"notifications.envoy.writer.role-service.0",
+		"notifications.envoy.retire.ses_a",
+		"notifications.envoy.agentinput.cut",
+	} {
+		t.Run(topic, func(t *testing.T) {
+			if !StreamCaptures(topic) || !subjectsCapture(StreamCarriedSubjects(), topic) {
+				t.Fatal("the stream does not capture the store-service record")
+			}
+			if subjectsCapture(StreamSubjects(), topic) {
+				t.Fatal("a notification consumer filter takes the store-service record")
+			}
+			if StoreServiceLaneOf(topic) == "" {
+				t.Fatal("the publish refusal names no store-service lane")
+			}
+		})
+	}
+	for _, topic := range []string{
+		"notifications.envoy.agentinput",
+		"notifications.envoy.agentinput.cu",
+		"notifications.envoy.agentinput.cut.extra",
+		"notifications.envoy.agentinput.cutaway",
+		"notifications.envoy.fanout.owner",
+		"notifications.envoy.fanout.owner.",
+		"notifications.envoy.mailbox.ses_a.ctx_a",
+		"notifications.envoy.retire",
+		"notifications.envoy.retire.",
+		"notifications.envoy.retire.ses_a.extra",
+		"notifications.envoy.unrelated.record",
+	} {
+		if StreamCaptures(topic) {
+			t.Errorf("the stream captures the control subject %s", topic)
+		}
+	}
+	for _, topic := range []string{
+		"notifications.envoy.agentinput.cut.extra",
+		"notifications.envoy.agentinput.cutaway",
+		"notifications.envoy.mailbox.ses_a.ctx_a",
+		"notifications.envoy.retire",
+		"notifications.envoy.retire.",
+		"notifications.envoy.retire.ses_a.extra",
+	} {
+		if lane := StoreServiceLaneOf(topic); lane != "" {
+			t.Errorf("%s is in store-service lane %s, want none", topic, lane)
 		}
 	}
 }
@@ -180,7 +223,8 @@ func TestEveryStreamSubjectIsALiteralPrefixAndWildcard(t *testing.T) {
 func TestAnAdHocTopicIsPublishedOverCoreNATSAndReachesItsSubscriber(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	client, err := ConnectOwningStream([]string{uri})
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

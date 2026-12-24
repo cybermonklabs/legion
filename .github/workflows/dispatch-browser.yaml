@@ -16,6 +16,162 @@ env:
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+  # why: .github/ci-notes/dispatch-browser.md#binaries
+  binaries:
+    if: inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null || inputs.lane == 'pull-request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['references'] != null || inputs.lane == 'full' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['alone'] != null
+    runs-on: ubuntu-24.04
+    # why: .github/ci-notes/dispatch-browser.md#binaries-budget
+    timeout-minutes: 10
+    outputs:
+      connections: ${{ steps.connections.outputs.connections }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      # why: .github/ci-notes/dispatch-browser.md#binaries-cache
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-browser-binaries-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-browser-binaries-{0}-{1}-', runner.os, runner.arch) }}
+      # why: .github/ci-notes/dispatch-browser.md#static-binaries
+      - name: Build the binaries the browser suite runs
+        run: |
+          mkdir -p "$RUNNER_TEMP/dispatch-e2e-bin"
+          CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
+          CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/broker" ./cmd/cipherd
+        working-directory: packages/envoy
+      # why: .github/ci-notes/dispatch-browser.md#postgres-connections
+      - name: Read the connections each stack's Postgres must allow
+        id: connections
+        run: |
+          connections=$(go run ./internal/dispatch/store/cmd/connections)
+          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
+          echo "connections=$connections" >> "$GITHUB_OUTPUT"
+        working-directory: packages/envoy
+      # why: .github/ci-notes/dispatch-browser.md#binaries-artifact
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ inputs.job }}-binaries
+          path: ${{ runner.temp }}/dispatch-e2e-bin
+          if-no-files-found: error
+
+  # why: .github/ci-notes/dispatch-browser.md#dashboard
+  dashboard:
+    if: inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['embedder'] != null || inputs.lane == 'pull-request' && (fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['references'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['ask-card'] != null) || inputs.lane == 'full' && (fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['alone'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['multiprocess'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['visual'] != null)
+    runs-on: ubuntu-24.04
+    # why: .github/ci-notes/dispatch-browser.md#dashboard-budget
+    timeout-minutes: 6 # 110 s + 220 s for Bun (2 × (105 s + 5 s)) = 330 s < 360 s.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - name: Run bun install --frozen-lockfile
+        run: .github/scripts/install-frozen-bun.sh 105
+      # why: .github/ci-notes/dispatch-browser.md#dashboard
+      - name: Build dispatch dashboard
+        run: |
+          bun run build:web
+          ls -l web/dist/THIRD_PARTY_NOTICES.txt
+        working-directory: packages/dispatch
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ inputs.job }}-dashboard
+          path: packages/dispatch/web/dist
+          if-no-files-found: error
+
+=======
+  # why: .github/ci-notes/dispatch-browser.md#binaries
+  binaries:
+    if: inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null || inputs.lane == 'pull-request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['references'] != null || inputs.lane == 'full' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['alone'] != null
+    runs-on: ubuntu-24.04
+    # why: .github/ci-notes/dispatch-browser.md#binaries-budget
+    timeout-minutes: 10
+    outputs:
+      connections: ${{ steps.connections.outputs.connections }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      # why: .github/ci-notes/dispatch-browser.md#binaries-cache
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-browser-binaries-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-browser-binaries-{0}-{1}-', runner.os, runner.arch) }}
+      # why: .github/ci-notes/dispatch-browser.md#static-binaries
+      - name: Build the binaries the browser suite runs
+        run: |
+          mkdir -p "$RUNNER_TEMP/dispatch-e2e-bin"
+          CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets
+          CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/broker" ./cmd/cipherd
+        working-directory: packages/envoy
+      # why: .github/ci-notes/dispatch-browser.md#postgres-connections
+      - name: Read the connections each stack's Postgres must allow
+        id: connections
+        run: |
+          connections=$(go run ./internal/dispatch/store/cmd/connections)
+          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
+          echo "connections=$connections" >> "$GITHUB_OUTPUT"
+        working-directory: packages/envoy
+      # why: .github/ci-notes/dispatch-browser.md#binaries-artifact
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ inputs.job }}-binaries
+          path: ${{ runner.temp }}/dispatch-e2e-bin
+          if-no-files-found: error
+
+  # why: .github/ci-notes/dispatch-browser.md#dashboard
+  dashboard:
+    if: inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['embedder'] != null || inputs.lane == 'pull-request' && (fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['references'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['ask-card'] != null) || inputs.lane == 'full' && (fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['alone'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['multiprocess'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['visual'] != null)
+    runs-on: ubuntu-24.04
+    # why: .github/ci-notes/dispatch-browser.md#dashboard-budget
+    timeout-minutes: 6 # 110 s + 220 s for Bun (2 × (105 s + 5 s)) = 330 s < 360 s.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - name: Run bun install --frozen-lockfile
+        run: .github/scripts/install-frozen-bun.sh 105
+      # why: .github/ci-notes/dispatch-browser.md#dashboard
+      - name: Build dispatch dashboard
+        run: |
+          bun run build:web
+          ls -l web/dist/THIRD_PARTY_NOTICES.txt
+        working-directory: packages/dispatch
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ inputs.job }}-dashboard
+          path: packages/dispatch/web/dist
+          if-no-files-found: error
+
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
   shard:
     name: shard-share (${{ matrix.shard }})
     runs-on: ubuntu-24.04

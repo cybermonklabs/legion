@@ -113,8 +113,9 @@ type FileStoreLimit int64
 // reservation on each member.
 const LargeFileStoreLimit FileStoreLimit = 1 << 40
 
-// noFileStoreLimit is the limit of a cluster StartCluster, StartClusterConfig or
-// StartClusterWithCallout starts: its members' configurations name none, as `jetstream {}`.
+// noFileStoreLimit is the limit of a cluster StartCluster, StartClusterConfig,
+// StartClusterRouteAuth or StartClusterWithCallout starts: its members' configurations name none,
+// as `jetstream {}`.
 const noFileStoreLimit FileStoreLimit = 0
 
 // StartCluster is StartCluster with each member taking l as its file store limit.

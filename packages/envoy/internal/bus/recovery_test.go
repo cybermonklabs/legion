@@ -18,6 +18,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
@@ -265,7 +266,8 @@ func subscribeAllNotifications(client *bus.Client, handler natsgo.MsgHandler, op
 func TestSubOK_NoSubscription(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -306,8 +308,9 @@ func TestPublishBoundsReconnectWhenNATSUnavailable(t *testing.T) {
 			start := time.Now()
 			clock := clocktest.New(start)
 			dialClock := clocktest.New(start)
+			testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
 			client, err := bus.CallOnDialClock(t, dialClock, "the constructor", func() (*bus.Client, error) {
-				return bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithClock(clock), bus.WithPublishAcknowledgementClock(clock), bus.WithDialClock(dialClock))...)
+				return bus.Connect([]string{uri}, bus.Answered(t, bus.WithClock(clock), bus.WithPublishAcknowledgementClock(clock), bus.WithDialClock(dialClock))...)
 			})
 			if err != nil {
 				t.Fatalf("connect: %v", err)
@@ -359,7 +362,8 @@ func TestPublishBoundsReconnectWhenNATSUnavailable(t *testing.T) {
 func TestCoreSubscriptionRestoresAfterConnectionRecovery(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -441,7 +445,8 @@ func TestCoreSubOKReportsTheReplacementAfterTheClientReplacesAClosedConnection(t
 func TestACoreSubscriptionRecoversWhileTheJetStreamOneCannotBind(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -497,7 +502,8 @@ func TestReconnectHooksRunWhileTheDurableCannotBind(t *testing.T) {
 			clientLogs := captureBusLogs()
 			start := time.Now()
 			clock := clocktest.New(start)
-			client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithLogger(clientLogs.logger), bus.WithClock(clock))...)
+			testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+			client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithLogger(clientLogs.logger), bus.WithClock(clock))...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
@@ -562,7 +568,8 @@ func TestReconnectHooksRunOneAtATimeOnceForEachEventBetweenRuns(t *testing.T) {
 	clientLogs := captureBusLogs()
 	start := time.Now()
 	clock := clocktest.New(start)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithLogger(clientLogs.logger), bus.WithClock(clock))...)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithLogger(clientLogs.logger), bus.WithClock(clock))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -647,7 +654,8 @@ func TestReconnectHooksRunOneAtATimeOnceForEachEventBetweenRuns(t *testing.T) {
 func TestAFailedRunOfTheReconnectHooksRunsAgainWithoutAnotherConnectionEvent(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -707,7 +715,8 @@ func TestAConnectionThatClosesAsARecoveryEndsIsRecovered(t *testing.T) {
 	_, uri := startNATS(t)
 	closes := make(chan uint64, 4)
 	clock := clocktest.New(time.Now())
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithClosedHook(func() { closes <- goroutinetest.ID() }), bus.WithClock(clock))...)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithClosedHook(func() { closes <- goroutinetest.ID() }), bus.WithClock(clock))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -771,11 +780,12 @@ func TestAConnectionThatClosesAsARecoveryEndsIsRecovered(t *testing.T) {
 func TestAnInPlaceReconnectDoesNotWaitForABindInFlight(t *testing.T) {
 	t.Parallel()
 	srv, uri := startNATS(t)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
 	proxy := startRelayProxy(t, uri)
 	sent := startSentRecorder(t, proxy.url())
 	clientLogs := captureBusLogs()
 	clock := clocktest.New(time.Now())
-	client, err := bus.ConnectOwningStream([]string{sent.url()}, bus.Answered(t, bus.WithLogger(clientLogs.logger), bus.WithClock(clock), bus.WithReconnectWait(shortReconnectWait))...)
+	client, err := bus.Connect([]string{sent.url()}, bus.Answered(t, bus.WithLogger(clientLogs.logger), bus.WithClock(clock), bus.WithReconnectWait(shortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -1014,12 +1024,13 @@ func waitOutHeldDurable(t *testing.T, client *bus.Client, uri string) {
 func TestCoreSubscriptionsShareQueueGroup(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
-	first, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	first, err := bus.Connect([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect first client: %v", err)
 	}
 	defer first.Close()
-	second, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
+	second, err := bus.Connect([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect second client: %v", err)
 	}
@@ -1062,7 +1073,8 @@ func TestCoreSubscriptionsShareQueueGroup(t *testing.T) {
 func TestSubOK_AfterSubscribe(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -1087,7 +1099,8 @@ func TestSubOK_AfterSubscribe(t *testing.T) {
 func TestRecovery_ClosedTriggersWithoutPublish(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -1139,7 +1152,8 @@ func TestRecovery_AtMostOneSubscription(t *testing.T) {
 	t.Parallel()
 	srv, uri := startNATS(t)
 	clock := clocktest.New(time.Now())
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithClock(clock))...)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithClock(clock))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -1203,7 +1217,8 @@ func TestRecovery_ConcurrentRecoverySerializes(t *testing.T) {
 	t.Parallel()
 	srv, uri := startNATS(t)
 	clock := clocktest.New(time.Now())
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithClock(clock))...)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithClock(clock))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -1266,7 +1281,8 @@ func TestStreamSubjectsIncludesDispatchEvents(t *testing.T) {
 func TestConnectedReportsLiveConnection(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -1280,7 +1296,8 @@ func TestConnectedReportsLiveConnection(t *testing.T) {
 func TestReconnectHookRunsAfterReconnect(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -1305,7 +1322,8 @@ func TestReconnectHookRunsAfterReconnect(t *testing.T) {
 func TestDisconnectHookRunsBeforeTheReconnectHook(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -1330,7 +1348,8 @@ func TestDisconnectHookRunsBeforeTheReconnectHook(t *testing.T) {
 func TestJetStreamPublishDeduplicatesAStableEnvelopeDestination(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -1373,7 +1392,8 @@ func TestJetStreamPublishDeduplicatesAStableEnvelopeDestination(t *testing.T) {
 func TestJetStreamPublishRetainsLegionIssueNotices(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -1472,13 +1492,14 @@ func closedConnectionIsReplacedOnce(t *testing.T, through func(uri string) []bus
 	}
 
 	logs := captureBusLogs()
-	options := bus.Answered(t, bus.WithReplicas(1), bus.WithName(name), bus.WithLogger(logs.logger))
+	options := bus.Answered(t, bus.WithName(name), bus.WithLogger(logs.logger))
 	if through != nil {
 		options = append(options, through(uri)...)
 	} else {
 		options = append(options, bus.WithEnvironment(lookupOf(nil)))
 	}
-	client, err := bus.ConnectOwningStream([]string{uri}, options...)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri}, options...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -1560,9 +1581,8 @@ func closedConnectionIsReplacedOnce(t *testing.T, through func(uri string) []bus
 // client stopped and dials nothing. A replacement it dialled would be held by no one, connected
 // until its server went and then, with MaxReconnect -1, reconnecting for the rest of the process,
 // logging `envoy nats reconnect attempt failed` once a minute into whatever then holds the default
-// logger: TestAStuckDeliveryStillEndsTheKVWatchers failed on the ones TestARefusedRaiseNamesTheReplicaSetting
-// and TestACreateAtFiveCopiesOnThreeServersFailsNamingTheSetting left. A single server refuses
-// a create at three copies. The server lists a connection the client closed until its read loop
+// logger: TestAStuckDeliveryStillEndsTheKVWatchers once failed on the ones refused starts left. A
+// server that holds no notification stream fails the start check (StreamPresent). The server lists a connection the client closed until its read loop
 // sees the close, so the test polls its connection list rather than reading it once: on main the
 // replacement stays listed for good, and the poll runs out.
 func TestARefusedStartLeavesNoConnectionOpen(t *testing.T) {
@@ -1571,10 +1591,11 @@ func TestARefusedStartLeavesNoConnectionOpen(t *testing.T) {
 	connections := serverConnections(t, srv)
 	logs := captureBusLogs()
 	const name = "refused-start"
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithReplicas(3), bus.WithName(name), bus.WithLogger(logs.logger))...)
+	check := bus.WithStartCheck(func(client *bus.Client) error { return bus.StreamPresent(client, clock.Real(), bus.RequestTimeout) })
+	client, err := bus.Connect([]string{uri}, bus.Answered(t, check, bus.WithName(name), bus.WithLogger(logs.logger))...)
 	if err == nil {
 		client.Close()
-		t.Fatal("a single server took the stream at three copies")
+		t.Fatal("a start on a server that holds no stream started")
 	}
 	// The recovery ends at once either way: cancelled, or successful once it has installed the
 	// replacement it dialled.

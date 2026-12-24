@@ -46,12 +46,14 @@ func TestADrainEndsTheKVWatchersBeforeTheConnection(t *testing.T) {
 			logs := captureBusLogs()
 
 			name := t.Name()
-			client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), bus.WithName(name), bus.WithLogger(logs.logger))
+			testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+			client, err := bus.Connect([]string{uri}, bus.WithName(name), bus.WithLogger(logs.logger))
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
 			t.Cleanup(client.Close)
-			kv, err := bus.EnsureKeyValue(t.Context(), client.Conn, client.JS(), &natsgo.KeyValueConfig{Bucket: "drain_kv_watcher"})
+			testnats.CreateKeyValueOn(t, client.Conn, &natsgo.KeyValueConfig{Bucket: "drain_kv_watcher"})
+			kv, err := bus.OpenKeyValueAtStart(t.Context(), client.Conn, client.JS(), "drain_kv_watcher")
 			if err != nil {
 				t.Fatalf("create bucket: %v", err)
 			}
@@ -112,7 +114,8 @@ func TestADrainEndsTheKVWatchersBeforeTheConnection(t *testing.T) {
 func TestDrainRunsItsHooksWhileTheConnectionCarriesRequests(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -162,6 +165,55 @@ func TestDrainRunsItsHooksWhileTheConnectionCarriesRequests(t *testing.T) {
 	}
 }
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// warnOrErrorRecords takes a client that has logged nothing yet: a healthy client of these tests
+// first logs in its close's records (`envoy nats disconnected`, `envoy nats connection closed`,
+// `envoy nats recovery cancelled`), which nats.go reports from its own callbacks after the drain
+// has returned. In 20 measured drains of TestAStuckDeliveryStillEndsTheKVWatchers' shape, 4 had no
+// such record when Drain returned, the first landing 1.6 to 2.3 ms later, and that test reads the
+// records with no wait of its own.
+func TestWarnOrErrorRecordsTakesAClientThatHasLoggedNothing(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	logs := captureBusLogs()
+
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), bus.WithName(t.Name()), bus.WithLogger(logs.logger))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+
+	if got := warnOrErrorRecords(t, logs); len(got) != 0 {
+		t.Fatalf("the records of a client that has logged nothing = %q, want none", got)
+	}
+}
+
+=======
+// warnOrErrorRecords takes a client that has logged nothing yet: a healthy client of these tests
+// first logs in its close's records (`envoy nats disconnected`, `envoy nats connection closed`,
+// `envoy nats recovery cancelled`), which nats.go reports from its own callbacks after the drain
+// has returned. In 20 measured drains of TestAStuckDeliveryStillEndsTheKVWatchers' shape, 4 had no
+// such record when Drain returned, the first landing 1.6 to 2.3 ms later, and that test reads the
+// records with no wait of its own.
+func TestWarnOrErrorRecordsTakesAClientThatHasLoggedNothing(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	logs := captureBusLogs()
+
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri}, bus.WithName(t.Name()), bus.WithLogger(logs.logger))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+
+	if got := warnOrErrorRecords(t, logs); len(got) != 0 {
+		t.Fatalf("the records of a client that has logged nothing = %q, want none", got)
+	}
+}
+
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 // consumerNames lists the stream's consumers through admin. A listing that fails fails the test
 // (jetstream's lister reports its error, where nats.go's older one closes its channel and says
 // nothing), so a listing that read nothing is never taken for a stream that carries nothing.

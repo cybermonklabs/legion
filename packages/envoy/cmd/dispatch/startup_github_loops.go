@@ -57,7 +57,13 @@ func (startup *startupState) startGitHubLoops() {
 		go gitHubReadCopy.Run(ctx, attempts.All, gitHubReadsWake, slog.Default())
 	}
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	sweeper, err := webhookSweeper(natsClient, database, appCfg, boot.GitHubAPIBase, boot.NATSReplicas, boot.RedeliveryHook, 0, gitHubCalls)
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	sweeper, err := webhookSweeper(natsClient, database, appCfg, boot.GitHubAPIBase, boot.NATSReplicas)
+=======
+	sweeper, err := webhookSweeper(natsClient, database, appCfg, boot.GitHubAPIBase)
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	if err != nil {
 		slog.Error("dispatch: open webhook redelivery", "error", err)
 		os.Exit(1)
@@ -66,10 +72,20 @@ func (startup *startupState) startGitHubLoops() {
 	if boot.RedeliveryInterval > 0 {
 		redeliveryInterval = boot.RedeliveryInterval
 	}
+	// Registered whether or not the sweep runs, so /metrics names the counter the refusal alert
+	// reads on every Dispatch process.
+	storeFullRefusals := newStoreFullRefusals(startup.met)
 	if sweeper != nil {
 		sweeper.GitHubReads = recordGitHubRead
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 		slog.Info("dispatch: redelivering the GitHub App webhook's failed deliveries", "client_id", appCfg.ClientID, "interval", redeliveryInterval, "hook", sweeper.Hook)
 		// Timer that stays.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+		slog.Info("dispatch: redelivering the GitHub App webhook's failed deliveries", "client_id", appCfg.ClientID, "interval", redeliveryInterval)
+=======
+		sweeper.StoreFullRefusals = storeFullRefusals
+		slog.Info("dispatch: redelivering the GitHub App webhook's failed deliveries", "client_id", appCfg.ClientID, "interval", redeliveryInterval)
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 		go sweeper.Run(ctx, redeliveryInterval, redeliverLeases)
 	} else {
 		slog.Info("dispatch: webhook redelivery off: it needs NATS and the GitHub App private key")

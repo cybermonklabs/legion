@@ -27,7 +27,7 @@ const unreadableLegionRecord = "not a registry record"
 func TestALegionRegistryRecordThatDoesNotDecodeIsAServerError(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
-	client, err := bus.Connect([]string{uri}, bus.WithReplicas(1))
+	client, err := bus.Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

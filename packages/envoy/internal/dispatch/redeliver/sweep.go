@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 const (
@@ -67,11 +68,11 @@ type GitHub interface {
 	Redeliver(ctx context.Context, deliveryID int64) error
 }
 
-// OpenState opens the sweep's KV bucket on conn, through js, creating it on first use with
-// replicas copies, the deployment's ENVOY_NATS_REPLICAS, and raising a bucket found with fewer
-// (bus.EnsureKeyValue), for as long as ctx, the sweep's, lasts.
-func OpenState(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, replicas int) (bus.KeyValue, error) {
-	kv, err := bus.EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{Bucket: bus.WebhookRedeliveryBucket, TTL: retention, Storage: nats.FileStorage, Replicas: replicas})
+// OpenState opens the sweep's KV bucket the provisioning step made on conn, through js, for as
+// long as ctx, the sweep's, lasts (bus.OpenKeyValueAtStart). It makes and changes nothing: a bucket
+// the server does not hold is bus.ErrBucketMissing.
+func OpenState(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext) (bus.KeyValue, error) {
+	kv, err := bus.OpenKeyValueAtStart(ctx, conn, js, bus.WebhookRedeliveryBucket)
 	if err != nil {
 		return bus.KeyValue{}, fmt.Errorf("open %s KV bucket: %w", bus.WebhookRedeliveryBucket, err)
 	}
@@ -244,10 +245,24 @@ type Sweeper struct {
 	Pace time.Duration
 	// MaxRequests caps redelivery requests per sweep; zero is 300.
 	MaxRequests int
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	// MaxDecisions caps the deliveries a running sweep decides before it stops at the end of a
 	// page and leaves the rest of its listing to the next sweep; zero is 10,000 (defaultDecisions).
 	MaxDecisions int
 	GitHubReads  githubreads.Recorder
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	GitHubReads githubreads.Recorder
+=======
+	GitHubReads githubreads.Recorder
+	// StoreFullRefusals counts each write of the sweep's state that its full bucket refused
+	// (bus.ErrStoreFull: envoy_webhook_redelivery at its byte limit, which refuses a delete too,
+	// since a delete writes a marker), under the store bus.FullStoreName names
+	// (KV_envoy_webhook_redelivery): cmd/dispatch's envoy_dispatch_store_full_refusals_total. The
+	// sweep logs each such write once, naming the store, in place of the line its failure logs
+	// otherwise, and the sweep after it decides the delivery again (fullStoreOf). Nil counts
+	// nothing.
+	StoreFullRefusals *metrics.Counter
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 
 	// state is the bucket Open opened, the zero KeyValue until a sweep has opened it (openState).
 	// Every read and write of the sweep's state goes to it.
@@ -784,6 +799,9 @@ func (s *Sweeper) undoClaim(guid string, before record, claim record, claimRevis
 		return
 	}
 	attrs := append(s.attrs(decision), "claim_expires_at", claim.claimEndsAt().Format(time.RFC3339))
+	if store := s.fullStoreOf(err); store != "" {
+		attrs = append(attrs, "store", store)
+	}
 	if err != nil {
 		attrs = append(attrs, "error", err)
 	}

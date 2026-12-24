@@ -9,7 +9,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -47,15 +46,13 @@ func TestSenderStampNamesTheCurrentRegistration(t *testing.T) {
 		frozen    = "ses_stamp_whose_interest_read_does_not_answer"
 		title     = "the sender's title"
 	)
+	testnats.Provisioned(t, testnats.URL(t), preCutStore()...)
 	relay := startListenerRelay(t, testnats.URL(t))
-	client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1))
+	client, err := bus.Connect([]string{relay.relayed})
 	if err != nil {
 		t.Fatalf("connect the listener's bus through the relay: %v", err)
 	}
 	t.Cleanup(client.Close)
-	// The test's own server: its stores create the copied buckets they find missing, as a
-	// fixture's do, since no listener creates one.
-	bustest.Fixture(client.Conn)
 	// Each stamp below reads the role claim view (senderStamp), so the listener's own startup gate
 	// is taken before the freeze (openStampRig).
 	rig := openStampRig(t, client)
@@ -154,7 +151,7 @@ func TestTheSenderStampReadsTheInterestRecordBeforeTheSessionEntry(t *testing.T)
 	endCtx := testwait.Context(t)
 	registry.EndWatch(endCtx)
 	sessions.EndWatch(endCtx)
-	writer, err := store.Open(t.Context(), setupPublishTestClient(t).Conn, store.WithReplicas(1))
+	writer, err := store.Open(t.Context(), setupPublishTestClient(t).Conn)
 	if err != nil {
 		t.Fatalf("open the writing listener's registry: %v", err)
 	}
@@ -346,7 +343,13 @@ type stampRig struct {
 // role claim view, which refuses until it is complete.
 func openStampRig(t *testing.T, client *bus.Client, options ...store.OpenOption) stampRig {
 	t.Helper()
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	registry, sessions := openRouteTestRegistries(t, client, append([]store.OpenOption{store.WithReplicas(1)}, options...))
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	registry, sessions := openRouteTestRegistries(t, client, append([]store.OpenOption{store.WithReplicas(1)}, options...)...)
+=======
+	registry, sessions := openRouteTestRegistries(t, client, append([]store.OpenOption{}, options...)...)
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	interests, err := client.JS().KeyValue(bus.InterestBucket)
 	if err != nil {
 		t.Fatalf("open the interest bucket: %v", err)

@@ -236,9 +236,9 @@ func TestAPassKeepsALapsedClaimThatNamesNoProcessWhileItsHolderIsAlive(t *testin
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	raw, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Replicas: 1, Storage: natsgo.FileStorage})
+	raw, err := js.KeyValue(bus.RoleClaimBucket)
 	if err != nil {
-		t.Fatalf("create the role bucket: %v", err)
+		t.Fatalf("open the role bucket: %v", err)
 	}
 	roles, err := bus.WrapKeyValue(conn, raw)
 	if err != nil {
@@ -275,14 +275,14 @@ func restoredRoleClaimRegistry(t *testing.T, seed func(roles natsgo.KeyValue, st
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	raw, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Replicas: 1, Storage: natsgo.FileStorage})
+	raw, err := js.KeyValue(bus.RoleClaimBucket)
 	if err != nil {
-		t.Fatalf("create the role bucket: %v", err)
+		t.Fatalf("open the role bucket: %v", err)
 	}
 	start := time.Date(2026, 11, 6, 9, 30, 0, 0, time.UTC)
 	seed(raw, start)
 	fake := clocktest.New(start)
-	reg, err := openOnScanClock(t, t.Context(), conn, WithReplicas(1), WithClock(fake.Now))
+	reg, err := openOnScanClock(t, t.Context(), conn, WithClock(fake.Now))
 	if err != nil {
 		t.Fatalf("open a registry over the stored claims: %v", err)
 	}
@@ -420,9 +420,9 @@ func TestTheRoleClaimReaperGoesPastAClaimItCouldNotRead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	raw, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.RoleClaimBucket, Replicas: 1, Storage: natsgo.FileStorage})
+	raw, err := js.KeyValue(bus.RoleClaimBucket)
 	if err != nil {
-		t.Fatalf("create the role bucket: %v", err)
+		t.Fatalf("open the role bucket: %v", err)
 	}
 	roleKV, err := bus.WrapKeyValue(conn, raw)
 	if err != nil {

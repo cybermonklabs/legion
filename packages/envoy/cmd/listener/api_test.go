@@ -874,15 +874,21 @@ func trailingListenersOn(t *testing.T, sessionClock *clocktest.Fake, clientOptio
 	deliveryClock := clocktest.New(time.Now())
 	open := func(name string) *listenerDeps {
 		t.Helper()
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 		// The interest registry runs on the session registry's clock, as a listener runs both on
 		// the wall clock, so a claim the routes stamp with a registration time is judged on the
 		// clock that stamped it; stores may still give it a clock of its own.
 		registry, err := store.Open(t.Context(), client.Conn, append([]store.OpenOption{store.WithReplicas(1), store.WithClock(sessionClock.Now)}, stores...)...)
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+		registry, err := store.Open(t.Context(), client.Conn, append([]store.OpenOption{store.WithReplicas(1)}, stores...)...)
+=======
+		registry, err := store.Open(t.Context(), client.Conn, append([]store.OpenOption{}, stores...)...)
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 		if err != nil {
 			t.Fatalf("open the %s's interest registry: %v", name, err)
 		}
 		waitForRegistry(t, registry)
-		sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionClock(sessionClock.Now))
+		sessions, err := openSessionRegistry(t, t.Context(), client.Conn, session.WithSessionClock(sessionClock.Now))
 		if err != nil {
 			t.Fatalf("open the %s's session registry: %v", name, err)
 		}
@@ -890,7 +896,7 @@ func trailingListenersOn(t *testing.T, sessionClock *clocktest.Fake, clientOptio
 		// Every listener serves the Legion agent registry's routes, empty until a daemon writes
 		// (main.go's openLegionAgentRegistry); a Dispatch in front of this one asks them for a
 		// session it delivers to, and a registry left nil would panic on that read.
-		agents, err := legionagents.Open(t.Context(), client.Conn, legionagents.WithReplicas(1))
+		agents, err := legionagents.Open(t.Context(), client.Conn)
 		if err != nil {
 			t.Fatalf("open the %s's legion agent registry: %v", name, err)
 		}
@@ -1445,7 +1451,7 @@ func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 		var err error
 		// The claimant is another listener of the harness's machine, so it stamps on the harness's
 		// session clock.
-		if claimant.sessions, err = session.OpenSessionRegistry(t.Context(), harness.client.Conn, session.WithSessionReplicas(1), session.WithSessionClock(harness.sessionClock.Now)); err != nil {
+		if claimant.sessions, err = openSessionRegistry(t, t.Context(), harness.client.Conn, session.WithSessionClock(harness.sessionClock.Now)); err != nil {
 			t.Fatalf("open the claimant's session registry: %v", err)
 		}
 		harness.sessions.StopWatch()
@@ -1672,13 +1678,12 @@ func TestRoleClaimRestoresWhileHolderIsLiveAndDropsAfterTTL(t *testing.T) {
 		sessionTTL = stagedAhead
 	)
 	sessionClock := clocktest.New(time.Now())
-	firstRegistry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	firstRegistry, err := store.Open(t.Context(), client.Conn)
 	if err != nil {
 		t.Fatalf("open first role registry: %v", err)
 	}
-	firstSessions, err := session.OpenSessionRegistry(t.Context(), client.Conn,
-		session.WithSessionReplicas(1),
-		session.WithSessionTTL(sessionTTL),
+	firstSessions, err := openSessionRegistry(t, t.Context(), client.Conn,
+		withSessionBucketAge(t, sessionTTL),
 		session.WithSessionClock(sessionClock.Now))
 	if err != nil {
 		t.Fatalf("open first session registry: %v", err)
@@ -1711,11 +1716,11 @@ func TestRoleClaimRestoresWhileHolderIsLiveAndDropsAfterTTL(t *testing.T) {
 	var elapsed atomic.Int64
 	opened := time.Now()
 	clock := func() time.Time { return opened.Add(time.Duration(elapsed.Load())) }
-	restoredRegistry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithClock(clock))
+	restoredRegistry, err := store.Open(t.Context(), client.Conn, store.WithClock(clock))
 	if err != nil {
 		t.Fatalf("restore role registry: %v", err)
 	}
-	restoredSessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionClock(sessionClock.Now))
+	restoredSessions, err := openSessionRegistry(t, t.Context(), client.Conn, session.WithSessionClock(sessionClock.Now))
 	if err != nil {
 		t.Fatalf("restore session registry: %v", err)
 	}
@@ -2588,16 +2593,16 @@ func TestSubscribeHandlerDoesNotBlockOnUnwiredRepositoryCheck(t *testing.T) {
 func TestSubscribeHandlerFailsWhenSessionRegistryPutFails(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	registry, err := store.Open(t.Context(), client.Conn)
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}
-	routeClient, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	routeClient, err := bus.Connect([]string{testnats.URL(t)})
 	if err != nil {
 		t.Fatalf("open session registry connection: %v", err)
 	}
 	t.Cleanup(func() { bustest.Close(t, routeClient) })
-	sessions, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(routeClient.Conn), session.WithSessionReplicas(1))
+	sessions, err := openSessionRegistry(t, t.Context(), routeClient.Conn)
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
@@ -3020,7 +3025,7 @@ func TestTheSenderStampReadsAnInterestTheCacheMissedThroughToTheBucket(t *testin
 			client := setupPublishTestClient(t)
 			registry, sessions := setupSessionsTest(t, nil, []string{target})
 			registry.EndWatch(testwait.Context(t))
-			writer, err := store.Open(t.Context(), setupPublishTestClient(t).Conn, store.WithReplicas(1))
+			writer, err := store.Open(t.Context(), setupPublishTestClient(t).Conn)
 			if err != nil {
 				t.Fatalf("open the writing listener's registry: %v", err)
 			}
@@ -3104,7 +3109,7 @@ func TestTheSenderStampReadsATitleTheCacheMissedThroughToTheBucket(t *testing.T)
 			sessionClock := clocktest.New(time.Now())
 			registry, sessions := setupSessionsTestAt(t, testnats.URL(t), sessionClock, nil, []string{target})
 			sessions.EndWatch(testwait.Context(t))
-			writer, err := session.OpenSessionRegistry(t.Context(), setupPublishTestClient(t).Conn, session.WithSessionReplicas(1), session.WithSessionClock(sessionClock.Now))
+			writer, err := openSessionRegistry(t, t.Context(), setupPublishTestClient(t).Conn, session.WithSessionClock(sessionClock.Now))
 			if err != nil {
 				t.Fatalf("open the writing listener's session registry: %v", err)
 			}
@@ -3447,25 +3452,25 @@ func TestAMessageNATSCannotTakeWholeIs413BeforeTheBusIsAskedWhateverIsLeftOfTheD
 // NATS cannot take, and the connection stays up.
 func TestV1RoutesAnswerAKeyNATSWouldRefuseWith4xx(t *testing.T) {
 	t.Parallel()
-	client, err := bus.Connect([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	client, err := bus.Connect([]string{testnats.URL(t)})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	bustest.Fixture(client.Conn)
 	t.Cleanup(func() { bustest.Close(t, client) })
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	registry, err := store.Open(t.Context(), client.Conn)
 	if err != nil {
 		t.Fatalf("open registry: %v", err)
 	}
 	// ses_live, the claimant of a long role, stays live on a clock that stands still.
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionClock(clocktest.New(time.Now()).Now))
+	sessions, err := openSessionRegistry(t, t.Context(), client.Conn, session.WithSessionClock(clocktest.New(time.Now()).Now))
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
 	if err := sessions.Put("ses_live", session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine"}); err != nil {
 		t.Fatalf("register ses_live: %v", err)
 	}
-	legionAgents, err := legionagents.Open(t.Context(), client.Conn, legionagents.WithReplicas(1))
+	legionAgents, err := legionagents.Open(t.Context(), client.Conn)
 	if err != nil {
 		t.Fatalf("open legion agent registry: %v", err)
 	}
@@ -4312,6 +4317,7 @@ func TestSubscribeHandlerKeepsAnUncapturedNotificationTopicAndWarns(t *testing.T
 	}
 }
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // Which warning a topic a registration names earns, sentence for sentence. A wildcard such as
 // notifications.> is both uncaptured (no stream subject captures it, read literally) and a reach
 // into every session's inbox, and what it earns is the private one, which also leaves it out of
@@ -4356,6 +4362,58 @@ func TestSubscribeHandlerNamesThePrivateRuleBeforeTheUncapturedOne(t *testing.T)
 	}
 }
 
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// Which warning a topic a registration names earns, sentence for sentence. A wildcard such as
+// notifications.> is both uncaptured (no stream subject captures it, read literally) and a reach
+// into every session's inbox, and what it earns is the private one, which also leaves it out of
+// the row: the uncaptured sentence tells its caller to follow a notifications.team.<name> topic,
+// which is no answer to a wildcard over every private subject there is.
+func TestSubscribeHandlerNamesThePrivateRuleBeforeTheUncapturedOne(t *testing.T) {
+	t.Parallel()
+	registry, sessions := setupSessionsTest(t, nil, nil)
+	handler := subscribeHandler(onStillClock(&listenerDeps{registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil)}, clocktest.New(time.Now())), "test-machine", logging.New("test"))
+	private := func(topic, sessionID string) string {
+		return fmt.Sprintf("%s was not registered: it reaches a private stream subject (another session's inbox, a failed-delivery lane, or a Legion controller notice lane), and of those a session registers only its own agent subject, %s, and the notice lane of a project whose controller role it holds",
+			topic, contracts.LegacyAgentSubject(sessionID))
+	}
+	for index, tc := range []struct {
+		topic string
+		want  func(topic, sessionID string) string
+	}{
+		{topic: "notifications.>", want: private},
+		{topic: "notifications.*.x", want: private},
+		{topic: "notifications.agent.ses_other", want: private},
+		{topic: "notifications.lxspec.probe.all", want: listenerwire.UncapturedTopicWarning},
+		{topic: "notifications.teamx.deploy", want: listenerwire.UncapturedTopicWarning},
+	} {
+		t.Run(tc.topic, func(t *testing.T) {
+			sessionID := fmt.Sprintf("ses_warned_%d", index)
+			encoded, err := json.Marshal(map[string]any{
+				"session_id": sessionID, "topics": []string{"notifications.team.kept", tc.topic},
+				"self_subscribed": true, "delivery": map[string]any{"consumer": true, "epoch": "e"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(string(encoded))))
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200; body = %s", recorder.Code, recorder.Body.String())
+			}
+			var answer interestSubscribeAnswer
+			if err := json.NewDecoder(recorder.Body).Decode(&answer); err != nil {
+				t.Fatalf("decode the answer: %v", err)
+			}
+			want := tc.want(tc.topic, sessionID)
+			if len(answer.Warnings) != 1 || answer.Warnings[0] != want {
+				t.Fatalf("warnings = %q, want only %q", answer.Warnings, want)
+			}
+		})
+	}
+}
+
+=======
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 // interestSession is the session the three registration tests below register topics for, and
 // interestIssueTopic a Dispatch issue topic it follows.
 const (
@@ -4463,6 +4521,13 @@ func TestInterestSubscribeLeavesOutEveryPrivateStreamSubject(t *testing.T) {
 		bus.ExceptionTopicPrefix + own,
 		"notifications.legion.ACME.controller",
 		"notifications.envoy.>",
+		"notifications.envoy.fanout.owner.0",
+		"notifications.envoy.context.ses_a.ctx_a",
+		"notifications.envoy.authority.repository.acme.widgets",
+		"notifications.envoy.authority.pass",
+		"notifications.envoy.deadletter.ses_a.ctx_a",
+		"notifications.envoy.writer.role-service.0",
+		"notifications.envoy.agentinput.cut",
 	}
 	answer := subscribeInterest(t, rig.mux, append([]string{githubTopic, teamTopic, own}, refused...))
 
@@ -4902,14 +4967,14 @@ func decodeRegistrationView(t *testing.T, recorder *httptest.ResponseRecorder) l
 func registrationViewDeps(t *testing.T) *listenerDeps {
 	t.Helper()
 	client := setupPublishTestClient(t)
-	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	registry, err := store.Open(t.Context(), client.Conn)
 	if err != nil {
 		t.Fatalf("open the interest registry: %v", err)
 	}
 	t.Cleanup(registry.StopWatch)
 	waitForRegistry(t, registry)
 	// Each row reads its session live on a clock that stands still, however long it takes.
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionClock(clocktest.New(time.Now()).Now))
+	sessions, err := openSessionRegistry(t, t.Context(), client.Conn, session.WithSessionClock(clocktest.New(time.Now()).Now))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}

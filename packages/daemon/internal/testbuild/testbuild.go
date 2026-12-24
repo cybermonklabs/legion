@@ -280,14 +280,59 @@ func envoyModule() (string, error) {
 	return module, nil
 }
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // ProvisionFixtureBuckets runs Envoy's fixturebuckets command (EnvoyBinary) on
 // the NATS server at natsURL, which then holds every bucket a listener copies.
 // No listener creates one, so a test's own server is given them before a listener
 // starts on it; the command leaves a server it already provisioned as it is.
 func ProvisionFixtureBuckets(t testing.TB, natsURL string) {
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// ProvisionFixtureBuckets runs envoy's fixturebuckets command, built once per test process
+// (EnvoyBinary), on the NATS server at natsURL, which then holds every bucket a listener copies.
+// No listener creates one, so a test's own server is given them before a listener
+// starts on it; the command leaves a server it already provisioned as it is.
+func ProvisionFixtureBuckets(t testing.TB, natsURL string) {
+=======
+// fixtureMaxBytesCap is the largest byte limit a row keeps on a server ProvisionFixtureBuckets
+// provisions (fixturebuckets -max-bytes-cap), 256 MiB. The package's NATS containers, the external
+// LEGION_TEST_NATS_URL and the rig's nats-server set no file store limit, so each reserves the
+// rows' byte limits from 75% of its disk's free space, which the table's own limits exceed, and
+// nats-server refuses a store whose limit it cannot reserve; natsd's 1 TiB holds them either way.
+// Each test holds its server alone (testnats.URL), so one table's reservations are all it holds.
+const fixtureMaxBytesCap = 256 << 20
+
+// FixtureOption is a flag of the fixturebuckets run ProvisionFixtureBuckets makes.
+type FixtureOption func(args []string) []string
+
+// FixtureSessionMaxAge applies the table for the session age d (-session-max-age), the table's one
+// input, in place of its 2 hours: the session bucket keeps a registration record for d. A listener
+// no longer writes the age, so a test that wants one gives it here, before the listener starts.
+func FixtureSessionMaxAge(d time.Duration) FixtureOption {
+	return func(args []string) []string { return append(args, "-session-max-age", d.String()) }
+}
+
+// FixtureSeedFile provisions the server as the user whose nkey seed the file at path holds
+// (-seed-file): a server with users is provisioned by one that may make and update every store, an
+// admin, never the listener's own user.
+func FixtureSeedFile(path string) FixtureOption {
+	return func(args []string) []string { return append(args, "-seed-file", path) }
+}
+
+// ProvisionFixtureBuckets runs envoy's fixturebuckets command, built once per test process
+// (EnvoyBinary), on the NATS server at natsURL, with each option's flag: it applies the topology
+// table there, every row's byte limit under fixtureMaxBytesCap, at the server's count of copies,
+// and marks the server as a fixture's. No listener creates a store it opens, so a test's own server
+// is given them before a listener starts on it. The command applies the table on every run, which
+// changes nothing of a server it already provisioned with the same options.
+func ProvisionFixtureBuckets(t testing.TB, natsURL string, options ...FixtureOption) {
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	t.Helper()
 	binary := EnvoyBinary(t, "./internal/testnats/cmd/fixturebuckets")
-	if output, err := exec.Command(binary, "-url", natsURL).CombinedOutput(); err != nil {
-		t.Fatalf("fixturebuckets could not provision %s with the buckets a listener copies: %v\n%s", natsURL, err, output)
+	args := []string{"-url", natsURL, "-max-bytes-cap", fmt.Sprint(fixtureMaxBytesCap)}
+	for _, option := range options {
+		args = option(args)
+	}
+	if output, err := exec.Command(binary, args...).CombinedOutput(); err != nil {
+		t.Fatalf("fixturebuckets could not apply the topology table to %s: %v\n%s", natsURL, err, output)
 	}
 }

@@ -68,7 +68,13 @@ go_test(
         "callout_test.go",
         "clickhouse_test.go",
         "close_report_test.go",
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
         "consumer_drill_test.go",
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+=======
+        "cutoff_connz_test.go",
+        "cutoff_writers_test.go",
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
         "deadline_test.go",
         "decide_test.go",
         "deny_test.go",
@@ -81,6 +87,7 @@ go_test(
         "issuers_test.go",
         "jsread_test.go",
         "liveness_test.go",
+        "name_words_test.go",
         "open_image_test.go",
         "open_test.go",
         "operator_held_test.go",
@@ -116,6 +123,7 @@ go_test(
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = [
         "//packages/envoy/scripts:lib/legacy-subjects-gate-callout-publishers.json",  # keep
+        "//packages/envoy/scripts:lib/selection-ttl-cutoff-writer-kinds.json",  # keep
     ],
     deadline = 1800,  # keep
     embed = [":natscallout"],

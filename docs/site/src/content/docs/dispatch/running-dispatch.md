@@ -66,10 +66,47 @@ If NATS confirms it is missing, Dispatch exits with an error before binding a po
 If Dispatch cannot connect or cannot read the stream, it logs the problem and starts serving.
 It checks again after connecting and while connected, and the outbox retries unpublished events once the stream is available.
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 Dispatch uses `ENVOY_NATS_REPLICAS` only for its webhook redelivery bucket.
 It creates the bucket or raises its replica count when the sweep opens it.
 Set `ENVOY_STREAM_MAX_BYTES` on the listener alone.
 Dispatch ignores the setting and warns at startup if it is set.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+With `ENVOY_STREAMS_OPERATOR_MADE` unset or `0` (the default), Dispatch creates and reconciles
+`ENVOY_NOTIFICATIONS` as the Envoy listener does.
+The webhook redelivery sweep opens or creates its bucket on its first connected sweep, not during boot.
+Give Dispatch the listener's `ENVOY_NATS_REPLICAS` and `ENVOY_STREAM_MAX_BYTES`
+([Running the listener](/legion/dispatch/envoy/#running-the-listener)).
+It creates the stream and bucket at that replica count and raises either when it finds fewer copies.
+For `ENVOY_NOTIFICATIONS`, a set byte limit raises a smaller limit, or none, to its value.
+With no byte limit set, Dispatch creates the stream with no byte limit and keeps the limit an existing stream has.
+A start never writes fewer copies or a smaller limit than it reads, but a concurrent start with other settings can overwrite a raise.
+Every 30 seconds, the client's keeper restores the stream's copies and configured byte limit and raises the redelivery bucket's copies.
+Set both settings alike in every listener and Dispatch server of a clustered deployment
+([Keeping the stream](/legion/dispatch/envoy/#keeping-the-stream)).
+
+With `ENVOY_STREAMS_OPERATOR_MADE=1`, Dispatch reads the existing stream and redelivery bucket configuration instead of creating or reconciling them.
+It raises neither and runs no keeper.
+Provision both first with the held operator's `envoy-infra streams update` workflow, using the deployment's replica count and notification-stream byte limit.
+Then start Dispatch with `ENVOY_STREAMS_OPERATOR_MADE=1`.
+Set the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE=true` only after every program beside the NATS auth service starts in this mode.
+The auth service then removes stream create, update, delete and restore permissions from every non-operator client's grant.
+The operator procedures and deployment order are in `packages/envoy/infra/README.md`, under `envoy-infra streams`.
+
+Neither missing stream ends Dispatch's boot in operator-made mode.
+The publisher connects in the background, and a missing `ENVOY_NOTIFICATIONS` fails its client's reconnect hook, which the client's recovery retries.
+A missing redelivery bucket fails the sweep's open, and the next sweep tries again.
+Each error names the missing stream and `envoy-infra streams update`; Dispatch creates neither while it waits.
+=======
+Dispatch's server, like the Envoy listener, makes and changes no stream or bucket.
+The provisioning step makes `ENVOY_NOTIFICATIONS` and the webhook redelivery bucket.
+A bus that answers that the notification stream does not exist ends Dispatch's start, naming it.
+`ENVOY_NATS_REPLICAS` and `ENVOY_STREAM_MAX_BYTES` are retired: each one set is logged once at start and changes nothing.
+`ENVOY_STREAMS_OPERATOR_MADE=1`, or unset, selects the only serving mode; `0` or any other value refuses startup.
+A missing redelivery bucket fails the sweep's open, and the next sweep tries again.
+Each error names the missing stream; Dispatch creates neither while it waits.
+The operator procedures and deployment order are in `packages/envoy/infra/README.md`, under `envoy-infra streams` and `envoy-infra topology`.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 
 People sign in through a Cognito sign-in pool or with Google directly by default, and Dispatch
 names each person by their lowercase email. `DISPATCH_IDENTITY=iap` names people from the

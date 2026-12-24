@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
+
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -48,7 +49,7 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 	)
 	url := testnats.URL(t)
 	deployNewerBuildsStream(t, url, newer)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), bus.WithPromptReconnect())
+	client, err := bus.Connect([]string{url}, bus.WithPromptReconnect())
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -420,17 +421,19 @@ func TestANarrowingFilterNamesTheMessagesItPassesOver(t *testing.T) {
 	})
 }
 
-// readDeployedCaptureAfterReconnect drives the owning client's subject read instead of waiting
-// for its periodic refresh. The completed hooks include the owning client's stream reconcile.
+// readDeployedCaptureAfterReconnect reconnects the client, waits for its hooks, and asks about
+// notifications.>, which no notification stream captures as a whole. That ask drives a fresh
+// read of the deployed subjects: a non-owning client's reconnect hooks need not read them.
 func readDeployedCaptureAfterReconnect(t *testing.T, client *bus.Client, captures bool, topics ...string) {
 	t.Helper()
 	before := client.HookedConnectionEvents()
 	if err := client.Connection().ForceReconnect(); err != nil {
 		t.Fatalf("reconnect the listener to read the deployed subjects: %v", err)
 	}
-	testwait.Eventually(t, "the listener's reconnect hooks to read the deployed subjects", func() bool {
+	testwait.Eventually(t, "the listener's reconnect hooks to complete", func() bool {
 		return client.HookedConnectionEvents() > before
 	})
+	client.AskDeployedSubjects().Uncaptured(testwait.Context(t), "notifications.>")
 	for _, topic := range topics {
 		if got := client.DeployedStreamCaptures(topic); got != captures {
 			t.Fatalf("the listener read deployed capture of %s as %t, want %t", topic, got, captures)

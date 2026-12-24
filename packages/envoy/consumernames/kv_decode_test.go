@@ -79,7 +79,7 @@ func TestDecodeKVValueIsTheKVStoresDecode(t *testing.T) {
 			var data []byte
 			var err error
 			for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-				if data, _, err = live.store.last(ctx, row.key); err == nil && string(data) == row.value || time.Now().After(deadline) {
+				if data, _, _, err = live.store.last(ctx, row.key); err == nil && string(data) == row.value || time.Now().After(deadline) {
 					break
 				}
 			}

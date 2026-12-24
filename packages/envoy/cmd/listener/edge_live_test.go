@@ -3,14 +3,15 @@
 package main
 
 // The edge listener under its rendered grant, on the hub's NATS image: every user of these servers
-// is an nkey user held to a grant of natsgrant's, as a hub renders its static users (natsgrant.Edge
-// for the edge listener; infra/core.EdgePermissions wraps the same lists, and
-// TestEdgePermissionsAreTheEdgeGrant there holds the two equal), and no client is admitted without
-// a credential.
+// but the operator, which applies the topology before the others connect, is an nkey user held to a
+// grant of natsgrant's, as a hub renders its static users (natsgrant.Edge for the edge listener;
+// infra/core.EdgePermissions wraps the same lists, and TestEdgePermissionsAreTheEdgeGrant there
+// holds the two equal), and no client is admitted without a credential.
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -25,6 +26,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -46,6 +48,9 @@ const (
 	// edgeLiveRole is the role the edge session claims: a Legion role of the edge's project, in
 	// the new form, which the claim route takes (contracts.RoleProject).
 	edgeLiveRole = "PRIV.legion-priv-reviewer"
+	// edgeLiveOperator is the name of each hub's operator, the one user whose grant is everything,
+	// which applies the topology (edgeLiveHub.provision).
+	edgeLiveOperator = "operator"
 )
 
 // edgeServerViolation matches a permissions violation nats-server logs, capturing its kind and
@@ -63,8 +68,17 @@ func edgeLiveGrant(t *testing.T) natsgrant.Permissions {
 }
 
 // edgeLiveHub is one hub-image server whose only users are nkey users, each held to a grant of
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // natsgrant's as a hub renders its static users, with each user's seed, and the client of
 // Dispatch's user on it, which the fixture uses to provision the stream before the edge starts.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// natsgrant's as a hub renders its static users, with each user's seed, and the client of
+// Dispatch's user on it, which created the stream as Dispatch's server does.
+=======
+// natsgrant's as a hub renders its static users but the operator (edgeLiveOperator), with each
+// user's seed, and the client of Dispatch's user on it, which connects to the stream the topology
+// made as Dispatch's server does.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 type edgeLiveHub struct {
 	server interface {
 		Logs(context.Context) (io.ReadCloser, error)
@@ -74,6 +88,7 @@ type edgeLiveHub struct {
 	dispatch *bus.Client
 }
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // startEdgeLiveHub starts a server whose users are grants, by name. The user dispatch names
 // provisions the stream for the test and makes buckets: the edge's grant creates and
 // raises no bucket's stream, so an edge listener finds each bucket made before it starts: a
@@ -81,6 +96,23 @@ type edgeLiveHub struct {
 // listeners at their start. Dispatch's user, whose grant holds each one's create, makes them here
 // before any listener starts, so a shared listener starts on the server as the rig left it
 // (startShared).
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// startEdgeLiveHub starts a server whose users are grants, by name. The user dispatch names
+// creates the stream, as Dispatch's server does, and makes buckets: the edge's grant creates and
+// raises no bucket's stream, so an edge listener finds each bucket made before it starts: a
+// deployment's copied buckets by the operator's `envoy-infra buckets`, the others by the shared
+// listeners at their start. Dispatch's user, whose grant holds each one's create, makes them here
+// before any listener starts, so a shared listener starts on the server as the rig left it
+// (startShared).
+=======
+// startEdgeLiveHub starts a server whose users are grants, by name, and the operator
+// (edgeLiveOperator). The operator applies the topology before any other user connects
+// (provision): no grant of a listener's or of Dispatch's makes or changes the stream or a bucket's
+// stream, so every listener finds the stream and each bucket made before it starts, as the
+// deployment's provisioning makes them before its first listener starts. The operator then deletes
+// each listener bucket that buckets does not name, so a row can start a listener on a server that
+// lacks one. The user dispatch names connects last, as Dispatch's server does.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 func startEdgeLiveHub(t *testing.T, grants map[string]natsgrant.Permissions, dispatch string, buckets []string) edgeLiveHub {
 	t.Helper()
 	hub := edgeLiveHub{seeds: map[string]string{}}
@@ -91,20 +123,54 @@ func startEdgeLiveHub(t *testing.T, grants map[string]natsgrant.Permissions, dis
 		grant := grants[name]
 		static = append(static, testnats.StaticUser{NKey: public, Publish: grant.Publish, Subscribe: grant.Subscribe})
 	}
+	operatorSeed, operatorPublic := testnats.User(t)
+	hub.seeds[edgeLiveOperator] = operatorSeed
+	static = append(static, testnats.StaticUser{NKey: operatorPublic, Publish: []string{">"}, Subscribe: []string{">"}})
 	hub.server, hub.uri = testnats.StartImageConfig(t, testnats.HubImage, testnats.GrantedUsersConfig(static...), []string{"-js"}, false)
+	hub.provision(t)
+	if missing := slices.DeleteFunc(bus.ListenerBuckets(), func(bucket string) bool { return slices.Contains(buckets, bucket) }); len(missing) > 0 {
+		operator, err := testnats.ConnectSeed(t, hub.uri, operatorSeed)
+		if err != nil {
+			t.Fatalf("connect as the operator: %v", err)
+		}
+		defer operator.Close()
+		js, err := operator.JetStream(testnats.MaxWait(t))
+		if err != nil {
+			t.Fatalf("open JetStream as the operator: %v", err)
+		}
+		for _, bucket := range missing {
+			if err := js.DeleteKeyValue(bucket); err != nil {
+				t.Fatalf("the operator deletes the %s bucket a row leaves out: %v", bucket, err)
+			}
+		}
+	}
 	dispatchSeed := hub.seeds[dispatch]
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	client, err := bus.ConnectOwningStream([]string{hub.uri}, append([]bus.ConnectOption{bus.WithName(dispatch), bus.WithEnvironment(testnats.SeedOnly(dispatchSeed))}, eventPublisherBounds(t)...)...)
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	client, err := bus.ConnectOwningStream([]string{hub.uri}, bus.WithName(dispatch), bus.WithEnvironment(testnats.SeedOnly(dispatchSeed)))
+=======
+	client, err := bus.Connect([]string{hub.uri}, bus.WithName(dispatch), bus.WithEnvironment(testnats.SeedOnly(dispatchSeed)))
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	if err != nil {
-		t.Fatalf("Dispatch's user creates the stream: %v", err)
+		t.Fatalf("Dispatch's user connects to the stream the topology made: %v", err)
 	}
 	t.Cleanup(client.Close)
 	hub.dispatch = client
-	for _, bucket := range buckets {
-		if _, err := client.JS().CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bucket, Storage: natsgo.FileStorage}); err != nil {
-			t.Fatalf("Dispatch's user makes the %s bucket: %v", bucket, err)
-		}
-	}
 	return hub
+}
+
+// provision applies the topology to the hub as its operator (testnats.ProvisionedConn), through a
+// connection of its own that it closes before it returns: every store the server lacks, each
+// store's byte limit capped at provisionedMaxBytes.
+func (h edgeLiveHub) provision(t *testing.T) {
+	t.Helper()
+	conn, err := testnats.ConnectSeed(t, h.uri, h.seeds[edgeLiveOperator])
+	if err != nil {
+		t.Fatalf("connect as the operator to apply the topology: %v", err)
+	}
+	defer conn.Close()
+	testnats.ProvisionedConn(t, conn, testnats.WithMaxBytesCap(provisionedMaxBytes), testnats.WithoutSessionConsumersBucket())
 }
 
 // violations is every permissions violation the server has logged, as kind and subject.
@@ -139,17 +205,26 @@ type edgeLiveRig struct {
 }
 
 // newEdgeLiveRig starts a server whose users are the edge listener's, holding edge (natsgrant.Edge
-// unless a row changes it), Dispatch's, a shared listener's (natsgrant.ListenerHost) and the edge
+// unless a row changes it), Dispatch's, a shared listener's (natsgrant.ListenerHost), the edge
 // session's observer, which reads the session's relay subject and answers its frames as the
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // relay socket would. Dispatch's user provisions the stream for the test, and every listener
 // bucket. The broker says the edge session's token is a named token of the edge's project.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// relay socket would. Dispatch's user creates the stream, as Dispatch's server does, and every
+// listener bucket. The broker says the edge session's token is a named token of the edge's project.
+=======
+// relay socket would, and the operator, which applies the topology: the stream and every listener
+// bucket (startEdgeLiveHub). The broker says the edge session's token is a named token of the
+// edge's project.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 func newEdgeLiveRig(t *testing.T, edge natsgrant.Permissions) *edgeLiveRig {
 	t.Helper()
 	return newEdgeLiveRigWithBuckets(t, edge, bus.ListenerBuckets())
 }
 
-// newEdgeLiveRigWithBuckets is newEdgeLiveRig with Dispatch's user making buckets alone of the
-// listener buckets, so a row can leave one for a shared listener's start to make.
+// newEdgeLiveRigWithBuckets is newEdgeLiveRig whose server holds buckets alone of the listener
+// buckets, so a row can start a listener on a server that lacks one.
 func newEdgeLiveRigWithBuckets(t *testing.T, edge natsgrant.Permissions, buckets []string) *edgeLiveRig {
 	t.Helper()
 	rig := &edgeLiveRig{binary: cmdtest.Build(t, "envoy-listener")}
@@ -415,6 +490,7 @@ func edgeRoleEnvelope(topic, summary string) contracts.Envelope {
 	}
 }
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // A shared listener that takes no broker tokens makes the spent-proof bucket at its start, so an
 // edge listener, whose grant creates no bucket, starts against it. The rig's Dispatch user makes
 // every listener bucket but that one; the shared listener starts first, with no broker URL, and
@@ -423,19 +499,54 @@ func edgeRoleEnvelope(topic, summary string) contracts.Envelope {
 // spentProofRetention as its age. The edge then starts, and registers its session under a broker
 // token, which records the token's proof in that bucket.
 func TestASharedListenerMakesTheSpentProofBucketAnEdgeListenerStartsAgainst(t *testing.T) {
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// A shared listener that takes no broker tokens makes the spent-proof bucket at its start, so an
+// edge listener, whose grant creates no bucket, starts against it. The rig's Dispatch user makes
+// every listener bucket but that one; the shared listener starts first, with no broker URL, and
+// leaves bus.DPoPProofBucket in place at the configuration a broker-token listener makes
+// (ensureSpentProofBucket): file storage, one copy at this rig's count, one value per key and
+// ciphertoken.SpentProofRetention as its age. The edge then starts, and registers its session under a broker
+// token, which records the token's proof in that bucket.
+func TestASharedListenerMakesTheSpentProofBucketAnEdgeListenerStartsAgainst(t *testing.T) {
+=======
+// No listener makes the spent-proof bucket an edge listener starts against: the topology's
+// provisioning makes it, as it makes every bucket. The rig's operator leaves that one bucket out;
+// a shared listener that takes no broker tokens then ends its start naming the missing
+// bus.DPoPProofBucket (openSpentProofBucket, bus.ErrBucketMissing), creating nothing, and the
+// server still holds no such bucket. The operator applies the topology again, which makes the
+// bucket at its row's configuration: file storage, one copy at this rig's count, one value per key and
+// ciphertoken.SpentProofRetention as its age. The shared listener then starts, and so does the
+// edge, which registers its session under a broker token, recording the token's proof in that
+// bucket.
+func TestNoListenerMakesTheSpentProofBucketAnEdgeListenerStartsAgainst(t *testing.T) {
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	t.Parallel()
 	buckets := slices.DeleteFunc(bus.ListenerBuckets(), func(bucket string) bool { return bucket == bus.DPoPProofBucket })
 	rig := newEdgeLiveRigWithBuckets(t, edgeLiveGrant(t), buckets)
+	refused := rig.startShared(t)
+	refused.WaitExit(t, "its start, on a server with no "+bus.DPoPProofBucket+" bucket")
+	output := refused.Output.String()
+	if code := refused.Cmd.ProcessState.ExitCode(); code != 1 {
+		t.Fatalf("the shared listener exited %d on a server with no %s bucket, want 1:\n%s", code, bus.DPoPProofBucket, output)
+	}
+	if missing := "KV_" + bus.DPoPProofBucket + " STREAM.INFO: bucket is missing"; !strings.Contains(output, missing) {
+		t.Fatalf("the shared listener's start did not end naming the missing bucket (%q):\n%s", missing, output)
+	}
+	if _, err := rig.dispatch.JS().StreamInfo("KV_" + bus.DPoPProofBucket); !errors.Is(err, natsgo.ErrStreamNotFound) {
+		t.Fatalf("the %s bucket after the shared listener's refused start: %v, want not found", bus.DPoPProofBucket, err)
+	}
+
+	rig.provision(t)
 	shared := rig.startShared(t)
 	shared.waitHealthy(t)
 	info, err := rig.dispatch.JS().StreamInfo("KV_" + bus.DPoPProofBucket)
 	if err != nil {
-		t.Fatalf("the shared listener's start left no %s bucket: %v\n%s", bus.DPoPProofBucket, err, shared.Output.String())
+		t.Fatalf("the topology left no %s bucket: %v", bus.DPoPProofBucket, err)
 	}
 	got := fmt.Sprintf("storage %s, %d copies, %d per key, max age %s", info.Config.Storage, info.Config.Replicas, info.Config.MaxMsgsPerSubject, info.Config.MaxAge)
 	want := fmt.Sprintf("storage %s, 1 copies, 1 per key, max age %s", natsgo.FileStorage, spentProofRetention)
 	if got != want {
-		t.Fatalf("the %s bucket the shared listener made is %s, want %s", bus.DPoPProofBucket, got, want)
+		t.Fatalf("the %s bucket the topology made is %s, want %s", bus.DPoPProofBucket, got, want)
 	}
 
 	edge := rig.startEdge(t)

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -27,37 +28,36 @@ func startTriesOf(t *testing.T, server *testnats.Server, name string) int {
 	return tries
 }
 
-// A start that waits out refusals of its credential (WithCredentialWait) ends at once on an ensure
-// of the stream that failed for any other reason, as a start without the wait does: here a single
-// server refusing three copies of the stream, as the deployment's ENVOY_NATS_REPLICAS=3 is refused
-// by a hub that is no cluster. Trying again cannot change that answer, and the start's hang guard
-// (startHangGuard), the other way an ensure fails, has already waited out its whole bound. So the
-// server takes one connection of the start, the start reports no refusal to its caller, and its
-// error names the ensure's own failure and not the credential wait. The start once tried such an
-// ensure again a second later, ten times, and ended saying the credential wait ran out.
-func TestAnEnsureThatFailsForAnotherReasonEndsTheStartAtItsFirstTry(t *testing.T) {
+// A start that waits out refusals of its credential (WithCredentialWait) ends at once on a start
+// check that failed for any other reason, as a start without the wait does: here a server that holds
+// no notification stream (StreamPresent, ErrStreamMissing), which no serving program makes. Trying
+// again cannot change that answer: the provisioning step makes the stream. So the server takes one
+// connection of the start, the start reports no refusal to its caller, and its error names the
+// check's own failure and not the credential wait.
+func TestAStartCheckThatFailsForAnotherReasonEndsTheStartAtItsFirstTry(t *testing.T) {
 	t.Parallel()
 	server, uri := testnats.Start(t)
-	name := "ensure-fails-" + t.Name()
+	name := "check-fails-" + t.Name()
 	var refused atomic.Int32
 	started := time.Now()
-	client, err := ConnectOwningStream([]string{uri}, WithName(name), WithReplicas(3),
+	check := WithStartCheck(func(client *Client) error { return StreamPresent(client, clock.Real(), RequestTimeout) })
+	client, err := Connect([]string{uri}, WithName(name), check,
 		WithCredentialWait(time.Minute, func(error) { refused.Add(1) }, nil))
 	took := time.Since(started)
 	if client != nil {
 		client.Close()
-		t.Fatalf("a start whose ensure the server refused for its replica count started, after %s", took)
+		t.Fatalf("a start whose server holds no %s stream started, after %s", Stream, took)
 	}
 	tries := startTriesOf(t, server, name)
 	t.Logf("the start ended %s after it began, after %d tries: %v", took, tries, err)
-	if err == nil || !strings.Contains(err.Error(), "ENVOY_NATS_REPLICAS=3") {
-		t.Fatalf("the start ended with %v, want the ensure's own failure, naming ENVOY_NATS_REPLICAS=3", err)
+	if !errors.Is(err, ErrStreamMissing) {
+		t.Fatalf("the start ended with %v, want the check's own failure, %v", err, ErrStreamMissing)
 	}
 	if strings.Contains(err.Error(), "credential wait") || credentialRefusal(err) {
 		t.Fatalf("the start ended with %q, which names the credential wait or reads as a refusal of the credential, though nothing refused it", err)
 	}
 	if tries != 1 {
-		t.Fatalf("the server took %d connections of the start, want 1: the ensure's failure ends the start at its first try", tries)
+		t.Fatalf("the server took %d connections of the start, want 1: the check's failure ends the start at its first try", tries)
 	}
 	if n := refused.Load(); n != 0 {
 		t.Fatalf("the start reported %d refusals of its credential, want none", n)

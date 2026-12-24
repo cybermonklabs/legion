@@ -45,7 +45,14 @@ func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			uri := testnats.URL(t)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 			client, err := ConnectOwningStream([]string{uri}, answered(t)...)
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+			client, err := ConnectOwningStream([]string{uri})
+=======
+			testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+			client, err := Connect([]string{uri})
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
@@ -134,7 +141,15 @@ func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 // confirms.
 func TestAPublishConfirmedWithASpentDeadlinePublishesNothing(t *testing.T) {
 	t.Parallel()
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t)...)
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	client, err := ConnectOwningStream([]string{testnats.URL(t)})
+=======
+	uri := testnats.URL(t)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := Connect([]string{uri})
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

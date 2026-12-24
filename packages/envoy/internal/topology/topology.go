@@ -1,3 +1,4 @@
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // Package topology reconciles a hub's JetStream stores and consumers with the declaration in
 // github.com/sjawhar/envoy/topology. Apply makes missing stores and updates existing settings
 // without deleting data or lowering limits; Check compares every key of each store's and
@@ -6,6 +7,21 @@
 // declaration rows and a consumer-name mode: in fresh mode Apply creates no declared consumer that
 // its creator names afresh (topology.Consumer.FreshlyNamed), and Check reports such a consumer the
 // hub lacks as owed to its creator.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// Package topology reconciles a hub's JetStream stores and consumers with the declaration in
+// github.com/sjawhar/envoy/topology. Apply makes missing stores and updates existing settings
+// without deleting data or lowering limits; Check compares every key of each store's and
+// consumer's configuration with the declaration and changes nothing. Both send the JetStream API's
+// requests themselves (Requester) and read the raw configuration nats-server returns. Both take
+// declaration rows and a consumer-name mode: in fresh mode Apply creates no declared consumer, and
+// Check reports a missing consumer as owed to its creator.
+=======
+// Package topology reconciles every declared stream, bucket, object store and consumer with its
+// row in github.com/sjawhar/envoy/topology. Apply refuses overlapping subjects before sending a
+// request, creates missing stores and updates existing settings without deleting data. Check
+// compares every raw configuration key and changes nothing. Rows takes the connected hub's
+// copies. In fresh-name mode only Dispatch's durable is left to its creator.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 package topology
 
 import (
@@ -16,6 +32,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // Requester sends one request of the JetStream API and returns its answer, as *nats.Conn's
@@ -27,6 +44,10 @@ type Requester interface {
 
 // jsAPI is the prefix of every JetStream API subject.
 const jsAPI = "$JS.API."
+
+// RecoveryMetadataPrefix begins each restored stream's recovery record key. The suffix is the
+// new stream identity. Reconciliation keeps every record so later restores retain the full chain.
+const RecoveryMetadataPrefix = "envoy_recovery."
 
 // APIError is the error object of a JetStream API answer: its status code, nats-server's error
 // code (server/errors.json) and its description.
@@ -184,29 +205,40 @@ func (e *UnansweredRead) Unwrap() error { return e.Err }
 var errReadBound = errors.New("the read's bound passed")
 
 // readConfig reads the config object of the info answer on subject, a stream's or a consumer's,
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // bounded by requestTimeout within ctx, and reports false, with no error, where the answer is the
 // error code missing: a stream or a consumer the hub lacks. A read that bound ends while ctx lasts
 // returns an UnansweredRead.
 func readConfig(ctx context.Context, conn Requester, subject string, missing uint16) (rawConfig, bool, error) {
 	bounded, cancel := context.WithTimeoutCause(ctx, requestTimeout, errReadBound)
 	defer cancel()
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// and reports false, with no error, where the answer is the error code missing: a stream or a
+// consumer the hub lacks.
+func readConfig(ctx context.Context, conn Requester, subject string, missing uint16) (rawConfig, bool, error) {
+=======
+// and reports false, with no error, where the answer is the error code missing: a stream or a
+// consumer the hub lacks.
+func readConfig(ctx context.Context, conn Requester, subject string, missing uint16) (rawConfig, uint64, bool, error) {
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	var answer struct {
-		Config rawConfig `json:"config"`
+		Config rawConfig        `json:"config"`
+		State  nats.StreamState `json:"state"`
 	}
 	err := request(bounded, conn, subject, nil, &answer)
 	if isAPIError(err, missing) {
-		return nil, false, nil
+		return nil, 0, false, nil
 	}
 	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil && context.Cause(bounded) == errReadBound {
 		return nil, false, &UnansweredRead{Err: err}
 	}
 	if err != nil {
-		return nil, false, err
+		return nil, 0, false, err
 	}
 	if answer.Config == nil {
-		return nil, false, fmt.Errorf("the answer on %s holds no config", subject)
+		return nil, 0, false, fmt.Errorf("the answer on %s holds no config", subject)
 	}
-	return answer.Config, true, nil
+	return answer.Config, answer.State.Bytes, true, nil
 }
 
 // legacyConfig is held decoded as nats.go's legacy configuration type C, the type streamFields,
@@ -254,9 +286,10 @@ func consumerCreateSubject(stream, durable string, config nats.ConsumerConfig) s
 	return subject
 }
 
-// consumerRequest is the body of a consumer's create or update: the action "create" refuses a
-// consumer that exists with another configuration, and "update" one the hub lacks.
-type consumerRequest struct {
+// ConsumerRequest is the body of a consumer's create or update: the action "create" refuses a
+// consumer that exists with another configuration, and "update" one the hub lacks. Apply sends
+// it, and so does envoy-infra streams update for a consumer source's first epoch's consumer.
+type ConsumerRequest struct {
 	Stream string `json:"stream_name"`
 	Config any    `json:"config"`
 	Action string `json:"action"`
@@ -272,6 +305,7 @@ const (
 	// FixedNames is the mode in which a consumer keeps one name for ever: Apply makes each
 	// declared consumer the hub lacks under its declared name.
 	FixedNames ConsumerNames = false
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	// FreshNames is the mode in which a creator gives a consumer a fresh name each time it makes
 	// it, and never makes a consumer again under its old name. Dispatch then makes its durable
 	// itself, as topology.DispatchCIRevisionsDurable~<nuid> with its selection record, so Apply
@@ -279,6 +313,18 @@ const (
 	// existing one in place, never recreating one that vanishes. Check owes such a consumer the hub
 	// lacks to Dispatch (Owed) rather than counting it a difference. A declared consumer not so
 	// marked keeps its declared name, and Apply and Check take it as in FixedNames.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	// FreshNames is the mode in which a creator gives a consumer a fresh name each time it makes
+	// it, and never makes a consumer again under its old name. Dispatch then makes its durable
+	// itself, as topology.DispatchCIRevisionsDurable~<nuid> with its selection record, so Apply
+	// makes no declared consumer. It only updates an existing one in place, never recreating one
+	// that vanishes. Check owes a declared consumer the hub lacks to Dispatch (Owed) rather than
+	// counting it a difference.
+=======
+	// FreshNames leaves Dispatch's durable to its creator, under a fresh name. Other declared
+	// consumers keep their fixed names and are created in either mode. An existing consumer is
+	// updated only in place, never recreated after it vanishes.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	FreshNames ConsumerNames = true
 )
 
@@ -288,4 +334,9 @@ func (m ConsumerNames) String() string {
 		return "fresh"
 	}
 	return "fixed"
+}
+
+// freshNamed reports whether the consumer's creator selects a fresh durable name.
+func freshNamed(stream string, consumer topology.Consumer) bool {
+	return stream == topology.CIRevisionsStream && consumer.Config.Durable == topology.DispatchCIRevisionsDurable
 }

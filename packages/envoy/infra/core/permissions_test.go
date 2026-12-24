@@ -20,6 +20,7 @@ import (
 
 // listenerBasePublish is the publish grant every user that runs a listener holds for
 // example-host-a, written out by hand from Envoy's names as they stand: every notification topic
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // (the stream's subjects, the role lanes, every exception lane and any ad-hoc topic) but the two
 // lanes listenerDeny names, the stream (its stored-message get, `bus.Client.NextStoredMessage`),
 // its own durable, JetStream's account info and stream names (`$JS.API.STREAM.NAMES`), then each
@@ -32,11 +33,35 @@ import (
 // (withoutStreamCalls); the edge set (EdgePermissions) and the auth service's edge answers
 // (natsgrant.Edge) hold both purges too. TestSessionPermissions's exact list holds none of it: no
 // session gets the stored-message read or a consumer.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// (the stream's subjects, the role lanes, every exception lane and any ad-hoc topic) but the two
+// lanes listenerDeny names, the stream (its stored-message get, `bus.Client.NextStoredMessage`),
+// its own durable, JetStream's account info and stream names (`$JS.API.STREAM.NAMES`), then each
+// bucket in turn, then the listener state bucket's stream info,
+// create and update and its reads and writes of the machine's own lease, hand-back marks and
+// ledger alone, then the last-seen bucket's stream info, create and update and its reads and
+// writes of every session's last-seen record, then the interest bucket's purge and the
+// known-session bucket's. HostPermissions and DispatchPermissions are built on it, so neither
+// holds a session consumer's call; the edge set (EdgePermissions) and the auth service's edge
+// answers (natsgrant.Edge) hold both purges too. TestSessionPermissions's exact list holds none of
+// it: no session gets the stored-message read or a consumer.
+=======
+// (the stream's subjects, the role lanes, every exception lane and any ad-hoc topic) but the
+// lanes listenerDeny names, the stream (its info and its stored-message get,
+// `bus.Client.NextStoredMessage`), its own durable, JetStream's account info and stream names
+// (`$JS.API.STREAM.NAMES`), then each bucket in turn, then the listener state bucket's stream info
+// and its reads and writes of the machine's own lease, hand-back marks and ledger alone, then the
+// last-seen bucket's stream info and its reads and writes of every session's last-seen record,
+// then the interest bucket's purge and the known-session bucket's. It holds no create or update of
+// the stream or of any bucket's stream: the topology's provisioning makes each of them.
+// HostPermissions and DispatchPermissions are built on it, so neither
+// holds a session consumer's call; the edge set (EdgePermissions) and the auth service's edge
+// answers (natsgrant.Edge) hold both purges too. TestSessionPermissions's exact list holds none of
+// it: no session gets the stored-message read or a consumer.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 var listenerBasePublish = []string{
 	"notifications.>",
 	"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
-	"$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS",
-	"$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS",
 	"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
 	"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.listener-example-host-a",
 	"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-host-a",
@@ -44,8 +69,6 @@ var listenerBasePublish = []string{
 	"$JS.API.INFO",
 	"$JS.API.STREAM.NAMES",
 	"$JS.API.STREAM.INFO.KV_envoy_interests",
-	"$JS.API.STREAM.CREATE.KV_envoy_interests",
-	"$JS.API.STREAM.UPDATE.KV_envoy_interests",
 	"$JS.API.DIRECT.GET.KV_envoy_interests.>",
 	"$JS.API.STREAM.MSG.GET.KV_envoy_interests",
 	"$KV.envoy_interests.>",
@@ -53,8 +76,6 @@ var listenerBasePublish = []string{
 	"$JS.API.CONSUMER.DELETE.KV_envoy_interests.>",
 	"$JS.FC.KV_envoy_interests.>",
 	"$JS.API.STREAM.INFO.KV_envoy_roles",
-	"$JS.API.STREAM.CREATE.KV_envoy_roles",
-	"$JS.API.STREAM.UPDATE.KV_envoy_roles",
 	"$JS.API.DIRECT.GET.KV_envoy_roles.>",
 	"$JS.API.STREAM.MSG.GET.KV_envoy_roles",
 	"$KV.envoy_roles.>",
@@ -62,8 +83,6 @@ var listenerBasePublish = []string{
 	"$JS.API.CONSUMER.DELETE.KV_envoy_roles.>",
 	"$JS.FC.KV_envoy_roles.>",
 	"$JS.API.STREAM.INFO.KV_envoy_sessions",
-	"$JS.API.STREAM.CREATE.KV_envoy_sessions",
-	"$JS.API.STREAM.UPDATE.KV_envoy_sessions",
 	"$JS.API.DIRECT.GET.KV_envoy_sessions.>",
 	"$JS.API.STREAM.MSG.GET.KV_envoy_sessions",
 	"$KV.envoy_sessions.>",
@@ -71,8 +90,6 @@ var listenerBasePublish = []string{
 	"$JS.API.CONSUMER.DELETE.KV_envoy_sessions.>",
 	"$JS.FC.KV_envoy_sessions.>",
 	"$JS.API.STREAM.INFO.KV_envoy_known_sessions",
-	"$JS.API.STREAM.CREATE.KV_envoy_known_sessions",
-	"$JS.API.STREAM.UPDATE.KV_envoy_known_sessions",
 	"$JS.API.DIRECT.GET.KV_envoy_known_sessions.>",
 	"$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions",
 	"$KV.envoy_known_sessions.>",
@@ -80,8 +97,6 @@ var listenerBasePublish = []string{
 	"$JS.API.CONSUMER.DELETE.KV_envoy_known_sessions.>",
 	"$JS.FC.KV_envoy_known_sessions.>",
 	"$JS.API.STREAM.INFO.KV_legion_agents",
-	"$JS.API.STREAM.CREATE.KV_legion_agents",
-	"$JS.API.STREAM.UPDATE.KV_legion_agents",
 	"$JS.API.DIRECT.GET.KV_legion_agents.>",
 	"$JS.API.STREAM.MSG.GET.KV_legion_agents",
 	"$KV.legion_agents.>",
@@ -89,8 +104,6 @@ var listenerBasePublish = []string{
 	"$JS.API.CONSUMER.DELETE.KV_legion_agents.>",
 	"$JS.FC.KV_legion_agents.>",
 	"$JS.API.STREAM.INFO.KV_envoy_ci_state",
-	"$JS.API.STREAM.CREATE.KV_envoy_ci_state",
-	"$JS.API.STREAM.UPDATE.KV_envoy_ci_state",
 	"$JS.API.DIRECT.GET.KV_envoy_ci_state.>",
 	"$JS.API.STREAM.MSG.GET.KV_envoy_ci_state",
 	"$KV.envoy_ci_state.>",
@@ -107,8 +120,6 @@ var listenerBasePublish = []string{
 	"$JS.API.CONSUMER.DELETE.KV_envoy_merge_state.>",
 	"$JS.FC.KV_envoy_merge_state.>",
 	"$JS.API.STREAM.INFO.KV_envoy_dpop_proofs",
-	"$JS.API.STREAM.CREATE.KV_envoy_dpop_proofs",
-	"$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs",
 	"$JS.API.DIRECT.GET.KV_envoy_dpop_proofs.>",
 	"$JS.API.STREAM.MSG.GET.KV_envoy_dpop_proofs",
 	"$KV.envoy_dpop_proofs.>",
@@ -116,8 +127,6 @@ var listenerBasePublish = []string{
 	"$JS.API.CONSUMER.DELETE.KV_envoy_dpop_proofs.>",
 	"$JS.FC.KV_envoy_dpop_proofs.>",
 	"$JS.API.STREAM.INFO.KV_envoy_listener",
-	"$JS.API.STREAM.CREATE.KV_envoy_listener",
-	"$JS.API.STREAM.UPDATE.KV_envoy_listener",
 	"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.lease.listener-example-host-a",
 	"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.handback.listener-example-host-a.*",
 	"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.delivery.listener-example-host-a.*.*",
@@ -125,8 +134,6 @@ var listenerBasePublish = []string{
 	"$KV.envoy_listener.handback.listener-example-host-a.*",
 	"$KV.envoy_listener.delivery.listener-example-host-a.*.*",
 	"$JS.API.STREAM.INFO.KV_envoy_last_seen",
-	"$JS.API.STREAM.CREATE.KV_envoy_last_seen",
-	"$JS.API.STREAM.UPDATE.KV_envoy_last_seen",
 	"$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.*",
 	"$KV.envoy_last_seen.seen.*",
 	"$JS.API.STREAM.PURGE.KV_envoy_interests",
@@ -180,6 +187,7 @@ var listenerPublish = slices.Concat(listenerBasePublish, mergeStatePurge, sessio
 // role lanes in the machine's queue group and in the one every listener shares.
 var listenerSubscribe = []string{"_INBOX.>", "notifications.role.> envoy-listener-example-host-a", "notifications.role.> envoy-roles"}
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // listenerDeny is the publish deny of every set built on the base grant: Dispatch's lane, which
 // Dispatch's user alone publishes, and GitHub's lane and the CI lane, which the user of the
 // listener that receives GitHub's webhook alone publishes. Each of those sets takes its own lanes
@@ -189,6 +197,30 @@ var listenerDeny = []string{"notifications.dispatch.>", "notifications.github.>"
 // listenerSubscribeDeny is the subscribe deny of every set built on the base grant, the CI lane,
 // which no program reads but through JetStream.
 var listenerSubscribeDeny = []string{"notifications.ci.>"}
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// listenerDeny is the publish deny of every set built on the base grant: Dispatch's lane, which
+// Dispatch's user alone publishes, and GitHub's lane, which the user of the listener that receives
+// GitHub's webhook alone publishes. Each of those two sets takes its own lane off.
+var listenerDeny = []string{"notifications.dispatch.>", "notifications.github.>"}
+=======
+// The base grant denies the two publisher-owned lanes and every store-service record.
+// Store-service denies remain on Dispatch's and the webhook listener's grants too.
+var storeServiceDeny = []string{
+	"notifications.envoy.fanout.owner.>",
+	"notifications.envoy.context.>",
+	"notifications.envoy.authority.>",
+	"notifications.envoy.deadletter.>",
+	"notifications.envoy.writer.>",
+	"notifications.envoy.retire.*",
+	"notifications.envoy.agentinput.cut",
+}
+
+// catchupDelete is the delete of the catch-up service's durable on the notification stream, by its
+// exact name, which every set's publish deny begins with: every grant natsgrant builds denies it.
+const catchupDelete = "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-retirements"
+
+var listenerDeny = slices.Concat([]string{catchupDelete, "notifications.dispatch.>", "notifications.github.>"}, storeServiceDeny, []string{"notifications.ci.>"})
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 
 func TestListenerPermissions(t *testing.T) {
 	t.Parallel()
@@ -218,10 +250,18 @@ func TestListenerHostPermissions(t *testing.T) {
 func TestWebhookListenerHostPermissions(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, core.Permissions{
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 		Publish: core.Rules{Allow: append(slices.Clone(listenerPublish), "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS", "$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS",
 			"$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci", "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci", "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci.>"),
 			Deny: []string{"notifications.dispatch.>"}},
 		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...), "notifications.>"), Deny: listenerSubscribeDeny},
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+		Publish:   core.Rules{Allow: listenerPublish, Deny: []string{"notifications.dispatch.>"}},
+		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...), "notifications.>")},
+=======
+		Publish:   core.Rules{Allow: listenerPublish, Deny: slices.Concat([]string{catchupDelete, "notifications.dispatch.>"}, storeServiceDeny, []string{"notifications.ci.>"})},
+		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...), "notifications.>")},
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	}, core.WebhookListenerHostPermissions("example-host-a"))
 }
 
@@ -316,11 +356,12 @@ func TestEdgePermissionsAreTheEdgeGrant(t *testing.T) {
 
 // A session subscribes to its own relay subject and its agent stream's control subject, and to no
 // notification topic that carries a message: a notification reaches it as a relay frame of its own
-// consumer, which the listener owning the session publishes there, or not at all.
+// consumer, which the listener owning the session publishes there, or not at all. Its publish deny
+// is every set's, the delete of the catch-up service's durable.
 func TestSessionPermissions(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, core.Permissions{
-		Publish: core.Rules{Allow: []string{"_INBOX.>", "agentstream.*.frames"}},
+		Publish: core.Rules{Allow: []string{"_INBOX.>", "agentstream.*.frames"}, Deny: []string{catchupDelete}},
 		Subscribe: core.Rules{Allow: []string{
 			"notifications.envoy.deliver.*",
 			"agentstream.*.control",
@@ -379,11 +420,22 @@ func admitsInbox(entry string) bool {
 // call: a listener connecting as it keeps its own durable alone. Its notifications.> subscribe is
 // the set's own, and it admits the session's relay subject, which is why the union adds no entry
 // for it. It keeps the base grant's publish deny, so no session on the host publishes directly on
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // Dispatch's lane, GitHub's or the CI lane, and its subscribe denies the CI lane, so no session on
 // the host receives a workflow_job through a subscription or answers the webhook listener's CI
 // publish. It holds none of the base grant's stream creates and updates (withoutStreamCalls), so no
 // session on the host can have a message stored under a lane by a stream's subject transform or
 // republish either.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// Dispatch's lane or GitHub's. A session on the host can still have a message stored under either
+// lane, by a stream update that adds a subject transform, until the host's sessions connect
+// through the auth service (dispatch://INFRA-840); this test checks the deny alone.
+=======
+// Dispatch's lane or GitHub's, and it holds no create or update of the stream, so no session on the
+// host can have a message stored under either lane by a stream update that adds a subject
+// transform. A request's reply still can (natsgrant's dispatchLane comment), until the host's
+// sessions connect through the auth service (dispatch://INFRA-840); this test checks the lists.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 func TestHostPermissionsAreTheListenersThenTheSessions(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, core.Permissions{
@@ -472,8 +524,6 @@ func TestDispatchPermissions(t *testing.T) {
 		"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-state-events",
 		"$JS.ACK.ENVOY_NOTIFICATIONS.legion-state-events.>",
 		"$JS.API.STREAM.INFO.KV_envoy_webhook_redelivery",
-		"$JS.API.STREAM.CREATE.KV_envoy_webhook_redelivery",
-		"$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery",
 		"$JS.API.DIRECT.GET.KV_envoy_webhook_redelivery.>",
 		"$JS.API.STREAM.MSG.GET.KV_envoy_webhook_redelivery",
 		"$KV.envoy_webhook_redelivery.>",
@@ -487,7 +537,7 @@ func TestDispatchPermissions(t *testing.T) {
 	// pin mover moves the broker only to a release whose Dispatch grant contains every serving
 	// Dispatch build's, which a new subscribe deny breaks (natsgrant.Dispatch).
 	want := core.Permissions{
-		Publish: core.Rules{Allow: dispatchPublish, Deny: []string{"notifications.github.>", "notifications.envoy.resume.>"}},
+		Publish: core.Rules{Allow: dispatchPublish, Deny: slices.Concat([]string{catchupDelete, "notifications.github.>"}, storeServiceDeny, []string{"notifications.ci.>", "notifications.envoy.resume.>"})},
 		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...),
 			"agentstream.*.frames",
 			"dispatch.rooms.>",
@@ -617,7 +667,7 @@ func TestASetIsTheCallersToChange(t *testing.T) {
 	first.Subscribe.Allow[0] = "edited"
 	second := core.HostPermissions("example-host-a")
 	require.Equal(t, "notifications.>", second.Publish.Allow[0])
-	require.Equal(t, "notifications.dispatch.>", second.Publish.Deny[0])
+	require.Equal(t, catchupDelete, second.Publish.Deny[0])
 	require.Equal(t, "_INBOX.>", second.Subscribe.Allow[0])
 	session := core.SessionPermissions()
 	session.Publish.Allow[0] = "edited"
@@ -633,7 +683,7 @@ func TestASetIsTheCallersToChange(t *testing.T) {
 	dispatch.Subscribe.Allow[0] = "edited"
 	again := core.DispatchPermissions("example-host-a")
 	require.Equal(t, "notifications.>", again.Publish.Allow[0])
-	require.Equal(t, []string{"notifications.github.>", "notifications.envoy.resume.>"}, again.Publish.Deny)
+	require.Equal(t, slices.Concat([]string{catchupDelete, "notifications.github.>"}, storeServiceDeny, []string{"notifications.ci.>", "notifications.envoy.resume.>"}), again.Publish.Deny)
 	require.Equal(t, "_INBOX.>", again.Subscribe.Allow[0])
 	listenerHost := core.ListenerHostPermissions("example-host-a")
 	listenerHost.Publish.Allow[0] = "edited"
@@ -647,7 +697,7 @@ func TestASetIsTheCallersToChange(t *testing.T) {
 	// next call of either listener-host set still has its whole deny.
 	webhook := core.WebhookListenerHostPermissions("example-host-a")
 	webhook.Publish.Deny[0] = "edited"
-	require.Equal(t, []string{"notifications.dispatch.>"}, core.WebhookListenerHostPermissions("example-host-a").Publish.Deny)
+	require.Equal(t, slices.Concat([]string{catchupDelete, "notifications.dispatch.>"}, storeServiceDeny, []string{"notifications.ci.>"}), core.WebhookListenerHostPermissions("example-host-a").Publish.Deny)
 	require.Equal(t, listenerDeny, core.ListenerHostPermissions("example-host-a").Publish.Deny)
 }
 
@@ -678,7 +728,7 @@ func TestDaemonPermissions(t *testing.T) {
 			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>",
 			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.>",
 			"$JS.ACK.ENVOY_NOTIFICATIONS.>",
-		}},
+		}, Deny: []string{catchupDelete}},
 		Subscribe: core.Rules{Allow: []string{
 			"notifications.envoy.exceptions.notifications.role.>",
 			"_INBOX.>",

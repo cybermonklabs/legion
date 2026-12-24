@@ -1814,6 +1814,7 @@ start_listener() {
   await_start listener "$listener_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the Envoy listener to answer /v1/sessions" listener_answers
 }
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 # A prebuilt program belongs to one state of the current checkout, not a later changed tree.
 current_prebuilt() {
   local key
@@ -1860,7 +1861,19 @@ rig_program() {
 
 # listener_up builds or selects the Envoy listener and fixturebuckets from this checkout, provisions
 # the batch's NATS, makes the batch's two tokens, and starts the listener.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+# listener_up builds the Envoy listener and fixturebuckets from this checkout, provisions the
+# batch's NATS with every bucket a listener copies, makes the batch's two tokens, and starts the
+# listener (start_listener) on the NATS nats_url names. services_up sets nats_url and nats_at, the
+# host and port nats_endpoint read or the container's.
+=======
+# listener_up builds the Envoy listener and fixturebuckets from this checkout, applies the topology
+# table to the batch's NATS, makes the batch's two tokens, and starts the listener (start_listener)
+# on the NATS nats_url names. services_up sets nats_url and nats_at, the host and port
+# nats_endpoint read or the container's.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 listener_up() {
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
   local fixture_binary
   listener_binary=$(rig_program SKILL_SCENARIOS_PREBUILT_LISTENER "$root" "$S/envoy-listener" ./cmd/listener)
   fixture_binary=$(rig_program SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS "$root" "$S/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
@@ -1870,6 +1883,27 @@ listener_up() {
   # by its host and port, and fixturebuckets names it in its log without the URL's user info.
   FIXTUREBUCKETS_URL=$nats_url "$fixture_binary" >"$S/logs/fixturebuckets.log" 2>&1 ||
     fail "fixturebuckets could not provision the NATS at $nats_at with the buckets a listener copies; see $S/logs/fixturebuckets.log"
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+  (cd "$root/packages/envoy" && go build -o "$S/envoy-listener" ./cmd/listener &&
+    go build -o "$S/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
+  # No listener creates a bucket it copies: the batch provisions its own NATS with them before the
+  # listener starts. A given NATS's URL can carry a password or a token, so fixturebuckets takes it
+  # in its environment (FIXTUREBUCKETS_URL), out of the process list, the failure names the server
+  # by its host and port, and fixturebuckets names it in its log without the URL's user info.
+  FIXTUREBUCKETS_URL=$nats_url "$S/fixturebuckets" >"$S/logs/fixturebuckets.log" 2>&1 ||
+    fail "fixturebuckets could not provision the NATS at $nats_at with the buckets a listener copies; see $S/logs/fixturebuckets.log"
+=======
+  (cd "$root/packages/envoy" && go build -o "$S/envoy-listener" ./cmd/listener &&
+    go build -o "$S/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
+  # No listener creates a bucket it copies: the batch applies the topology table to its own NATS
+  # before the listener starts, its byte limits capped, since neither the container nor a given
+  # NATS is known to set a file store limit that holds the table's. A given NATS's URL can carry a
+  # password or a token, so fixturebuckets takes it in its environment (FIXTUREBUCKETS_URL), out of
+  # the process list, the failure names the server by its host and port, and fixturebuckets names
+  # it in its log without the URL's user info.
+  FIXTUREBUCKETS_URL=$nats_url "$S/fixturebuckets" -max-bytes-cap $((256 << 20)) >"$S/logs/fixturebuckets.log" 2>&1 ||
+    fail "fixturebuckets could not apply the topology table to the NATS at $nats_at; see $S/logs/fixturebuckets.log"
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
   openssl rand -hex 24 | owner_only "$S/envoy-token"
   printf 'e2e-token\n' | owner_only "$S/dispatch-token"
   start_listener

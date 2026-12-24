@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -70,9 +71,10 @@ const (
 	// outcomeDeliveryFailed is the publish route's role send answered 504 (confirmed.go): its
 	// window ended with no forward the stream stored for the holder.
 	outcomeDeliveryFailed requestOutcome = "delivery_failed"
-	// outcomeStreamFull is a send or publish the stream refused because it holds its byte limit
-	// (bus.ErrStreamFull). It is not outcomeBusUnavailable: the bus answered, that the stream is
-	// full, so an operator reading the record looks at the stream's size, not for an outage.
+	// outcomeStreamFull is a send or publish a full store refused (bus.ErrStoreFull: the stream,
+	// bus.ErrStreamFull, at its byte or message limit). It is not outcomeBusUnavailable: the bus
+	// answered, that the store is full, so an operator reading the record looks at the store's
+	// size, not for an outage.
 	outcomeStreamFull requestOutcome = "stream_full"
 	// outcomeStoredCopyUnreadable is a send, a topic publish or a role send whose message id the
 	// stream already knows, when the listener read no stored copy to answer (errStoredCopyUnread
@@ -135,6 +137,10 @@ type requestRecord struct {
 	// refused for the rate, and no other line of the listener carries it.
 	charge  *senderCharge
 	refused *senderRefusal
+	// storeFull is envoy_listener_store_full_refusals_total, as the request's context carried it
+	// when the record started (storeFullRefusalsOf), which a refusal of a full store is counted in
+	// (refuseBusUnavailable); nil counts nothing.
+	storeFull *metrics.Counter
 }
 
 type requestRecordKey struct{}
@@ -146,6 +152,7 @@ func requestRecordOf(r *http.Request) *requestRecord {
 
 func (rec *requestRecord) start(r *http.Request, logger *logging.Logger, route string) {
 	rec.logger, rec.route, rec.requestID, rec.peer = logger, route, id.New(), r.RemoteAddr
+	rec.storeFull = storeFullRefusalsOf(r.Context())
 	if route == sendRoute {
 		rec.line, rec.laneKey = "listener send", "target_session"
 	} else {
@@ -263,20 +270,21 @@ func (rec *requestRecord) refuseWith(w http.ResponseWriter, status int, outcome 
 // will not take however often it is sent, 403 the publish this listener's own grant denies, and
 // anything else the bus not answering. The status is read back from the write rather than
 // classified a second time here, so the pair cannot drift, with five exceptions that share their
-// 503 with the bus not answering, so the error tells them apart: a full stream (bus.ErrStreamFull),
-// a stored copy that could not be read back (errStoredCopyUnread), a late frame whose withdrawal
-// could not be settled (errLateFrameUnsettled), a request that ended while an earlier publish
-// under its message id was still in process (earlierAttemptInProcess), and a message the bus
-// refused before it sent anything (notSent).
+// 503 with the bus not answering, so the error tells them apart: a full store (bus.ErrStoreFull,
+// which the write counts in the record's storeFull), a stored copy that could not be read back
+// (errStoredCopyUnread), a late frame whose withdrawal could not be settled
+// (errLateFrameUnsettled), a request that ended while an earlier publish under its message id was
+// still in process (earlierAttemptInProcess), and a message the bus refused before it sent
+// anything (notSent).
 func (rec *requestRecord) refuseBusUnavailable(w http.ResponseWriter, err error) {
-	status := writeBusUnavailable(w, err)
+	status := answerBusUnavailable(w, err, rec.storeFull)
 	outcome := outcomeBusUnavailable
 	switch {
 	case errors.Is(err, errLateFrameUnsettled):
 		outcome = outcomeLateFrameUnsettled
 	case errors.Is(err, errStoredCopyUnread):
 		outcome = outcomeStoredCopyUnreadable
-	case errors.Is(err, bus.ErrStreamFull):
+	case errors.Is(err, bus.ErrStoreFull):
 		outcome = outcomeStreamFull
 	case status == http.StatusRequestEntityTooLarge:
 		outcome = outcomeTooLarge

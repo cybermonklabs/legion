@@ -14,6 +14,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
+
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -69,11 +71,7 @@ type verdictDeployment struct {
 func newVerdictDeployment(t *testing.T) *verdictDeployment {
 	t.Helper()
 	_, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
-	if err != nil {
-		t.Fatalf("bus connect: %v", err)
-	}
-	t.Cleanup(client.Close)
+	client := bustest.ProvisionedWith(t, uri, []testnats.ProvisionOption{testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap)})
 	fake := clocktest.New(time.Date(2026, 11, 20, 3, 0, 0, 0, time.UTC))
 	t.Cleanup(func() { fake.Advance(time.Hour) })
 	return &verdictDeployment{t: t, client: client, fake: fake}

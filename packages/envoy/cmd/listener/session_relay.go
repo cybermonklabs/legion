@@ -240,6 +240,13 @@ const (
 	// failed restarts at the ack floor; it doubles from the first to the max.
 	relayRetryFirst = time.Second
 	relayRetryMax   = 30 * time.Second
+	// relayIdentityEvery is how often a running relay reads the stream's identity again
+	// (sessionRelays.streamReplaced): a new epoch (`envoy-infra store new-epoch`) stamps a new
+	// stream id in place and keeps every consumer, so no restart follows it, and frames would carry
+	// the old id, whose sequences the new writes reuse, until one did. So a frame goes out under
+	// an identity at most this old. A restore needs no read: it deletes every consumer, and the
+	// restart that follows reads the restored stream's id.
+	relayIdentityEvery = 10 * time.Second
 	// relayPruneInterval is how often the relay drops lapsed session entries from the cache
 	// (session.SessionRegistry.PruneLapsed), so a session that stopped registering stops being
 	// relayed: a lapse has no watch event.
@@ -332,10 +339,20 @@ const (
 	// whether its delivery still stands (probeUnknown, or its stored filter unread). The relay
 	// probes only that frame after the backoff, or at once at a later registration or role claim.
 	relayPaused
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	// relayRewind: a paused session answered, its remembered delivery is no longer valid, or the
 	// filter changed since the run last restarted. The normal restart must precede every further
 	// pull, including unseen prefetched messages.
 	relayRewind
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+=======
+	// relayStreamReplaced: the stream carries another identity than the one the run's restart
+	// read, as after a new epoch, which keeps the session's consumer (sessionRelays.streamReplaced).
+	// The relay restarts at the ack floor at once, with no wait, so the restart reads the new
+	// identity and every frame after it carries it; the message pulled and not sent is delivered
+	// again from the floor.
+	relayStreamReplaced
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 )
 
 // relayRewindCause is why a paused run leaves its probe for the full restart at the ack floor
@@ -436,6 +453,9 @@ type sessionRelays struct {
 	pauseFirst  time.Duration
 	pauseMax    time.Duration
 	receiptWait time.Duration
+	// identityEvery is how often a running relay reads the stream's identity again
+	// (relayIdentityEvery). Set before the first relay starts and read-only after.
+	identityEvery time.Duration
 	// clock times the consumer list and restart budgets, retry and pause waits, frame receipts,
 	// gap-mark writes and refused-reply log throttle; nil is the wall clock.
 	// nakDelay is the first rung of the nak ladder.
@@ -990,7 +1010,8 @@ const (
 	// gone horizon leaves that cache before a pass of it judges the session gone. A bucket
 	// `envoy-infra buckets` creates keeps a record for 2 hours (session.BucketMaxAge), past the
 	// default horizon (session.GoneHorizon), but one an older build created keeps a record five
-	// minutes until ENVOY_SESSION_MAX_AGE raises it.
+	// minutes until the provisioning step raises it
+	// (`envoy-infra topology apply --session-max-age`).
 	// The sweep is what ends such a consumer, one pass after the record left the bucket
 	// (sessionConsumerSweep), and the stream's inactive threshold
 	// (bus.SessionConsumerInactiveThreshold) is the backstop behind the sweep; until one of them
@@ -1117,6 +1138,10 @@ type relayRun struct {
 	// pauses, so the pause reads whether the session answered anything since the last one: the
 	// backoff starts again from the first wait and the pause is logged as a new episode.
 	answered atomic.Bool
+	// identityAt is when the run last read the stream's identity, on the relay's clock: its
+	// restart's read, then each read streamReplaced makes. Only the run's own goroutine reads or
+	// writes it.
+	identityAt time.Time
 	// listed is the session's consumer as the burst that started the run listed it
 	// (sessionRelays.listed), which its first restart keeps without a call when it can
 	// (bus.SessionConsumers.KeepListed); nil for a run started alone, and after that first restart.
@@ -1393,6 +1418,7 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 		delivery.consumers.SetMaxAckPending(relayEdgeInFlight)
 	}
 	m := &sessionRelays{
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 		delivery:      delivery,
 		checkCounters: delivery.checkCounters,
 		cfg:           cfg,
@@ -1413,6 +1439,48 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 		relays:        map[string]*relayRun{},
 		restarts:      make(chan struct{}, relayRestartLimit),
 		frames:        map[string]*relayFrame{},
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+		delivery:     delivery,
+		cfg:          cfg,
+		registry:     cfg.registry,
+		sessions:     cfg.sessions,
+		machineID:    cfg.machineID,
+		logger:       cfg.logger,
+		inbox:        inbox,
+		replyPrefix:  inbox + ".",
+		pauseFirst:   relayPauseFirst,
+		nakDelay:     relayNakDelay,
+		pauseMax:     relayPauseMax,
+		receiptWait:  relayReceiptWait,
+		handOverWait: bus.SessionPullDrainWait,
+		loopDone:     make(chan struct{}),
+		events:       map[string]relayNotice{},
+		wake:         make(chan struct{}, 1),
+		relays:       map[string]*relayRun{},
+		restarts:     make(chan struct{}, relayRestartLimit),
+		frames:       map[string]*relayFrame{},
+=======
+		delivery:      delivery,
+		cfg:           cfg,
+		registry:      cfg.registry,
+		sessions:      cfg.sessions,
+		machineID:     cfg.machineID,
+		logger:        cfg.logger,
+		inbox:         inbox,
+		replyPrefix:   inbox + ".",
+		pauseFirst:    relayPauseFirst,
+		nakDelay:      relayNakDelay,
+		pauseMax:      relayPauseMax,
+		receiptWait:   relayReceiptWait,
+		identityEvery: relayIdentityEvery,
+		handOverWait:  bus.SessionPullDrainWait,
+		loopDone:      make(chan struct{}),
+		events:        map[string]relayNotice{},
+		wake:          make(chan struct{}, 1),
+		relays:        map[string]*relayRun{},
+		restarts:      make(chan struct{}, relayRestartLimit),
+		frames:        map[string]*relayFrame{},
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	}
 	m.reMark = m.reMarkWithheldGap
 	if err := delivery.consumers.SubscribeReplies(inbox+".>", m.onReply); err != nil {
@@ -1842,6 +1910,7 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 			}
 			return
 		case relayReconnected:
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 			if m.beforeReconnectWait != nil {
 				m.beforeReconnectWait(run.sessionID)
 			}
@@ -1860,6 +1929,13 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 				return
 			}
 			retry = min(retry*2, relayRetryMax)
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+			retry = relayRetryFirst
+=======
+			retry = relayRetryFirst
+		case relayStreamReplaced:
+			// The restart reads the stream's new identity at once: nothing failed.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 		case relayPaused:
 			if run.answered.Swap(false) {
 				// The session answered a frame since the last pause: this one is a new episode.
@@ -2153,6 +2229,50 @@ func (m *sessionRelays) recordLastFloor(ctx context.Context, sessionID string, s
 		m.logger.Warn("session relay could not record the consumer's last floor; its record's start stands",
 			slog.String("session_id", sessionID), slog.String("consumer", start.Name), slog.String("error", err.Error()))
 		return
+	}
+}
+
+// relayRecordRenewEvery is how often a relay whose pull runs asks the session's selection record
+// to be renewed (renewWhilePulling): a day, so a record is renewed within a day of passing
+// consumernames.RecordRenewAge, 15 days, long before its consumernames.RecordTTL of 30 ends it. A
+// read that finds the record younger writes nothing.
+const relayRecordRenewEvery = 24 * time.Hour
+
+// renewWhilePulling renews, in the fresh mode, sessionID's selection record every
+// relayRecordRenewEvery while the run's pull runs (bus.SessionConsumers.RenewRecord), until the
+// stop it answers is called or ctx ends: a pull can run for weeks with no restart, and a restart's
+// floor write (recordLastFloor) is then the record's only other renewal. An edge listener renews
+// nothing, since its grant writes no session's record. A renewal that fails is logged and tried
+// again the next day. Its ticker is the real clock's, never the relay's: a day is no wait a test
+// moves, and a fake clock's waits count no ticker of its.
+func (m *sessionRelays) renewWhilePulling(ctx context.Context, sessionID string) (stop func()) {
+	if m.repositories != nil || !m.delivery.consumers.Fresh() {
+		return func() {}
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(relayRecordRenewEvery)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				callCtx, callCancel := context.WithTimeout(ctx, sessionConsumerCallTimeout)
+				err := m.delivery.consumers.RenewRecord(callCtx, sessionID)
+				callCancel()
+				if err != nil && ctx.Err() == nil {
+					m.logger.Warn("session relay could not renew the session's selection record; it tries again in a day",
+						slog.String("session_id", sessionID), slog.String("error", err.Error()))
+				}
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
 	}
 }
 
@@ -2643,9 +2763,15 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	if pull == nil {
 		return outcome
 	}
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	recordCtx, cancelRecord := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 	m.recordLastFloor(recordCtx, sessionID, start)
 	cancelRecord()
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+=======
+	// A pull can run for weeks with no restart, so the session's record is renewed while it runs.
+	defer m.renewWhilePulling(ctx, sessionID)()
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	// A pull that itself ended (relayRun.lost) is given up once a restart has started this one:
 	// this pull has published nothing yet, so every frame the run holds is the ended pull's, and
 	// the restart at the ack floor delivers their messages again. A restart that failed, and the
@@ -2742,8 +2868,17 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	// mark a frame of this run carried, which the run does not take from the copy again: the copy
 	// can trail the clear, and the session would be sent the same gap notice twice.
 	streamID, gap, gapReason, owed, carried := start.StreamID, start.Gap, "", "", ""
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	// The start read the consumer's ack floor, so the passed and refused messages the consumer
 	// cannot hand back any more leave their sets here (relayPassedSet.prune, pruneRefusals).
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	// The start read the consumer's ack floor, so the passed messages the consumer cannot hand
+	// back any more leave the set here (relayPassedSet.prune).
+=======
+	run.identityAt = m.clk().Now()
+	// The start read the consumer's ack floor, so the passed messages the consumer cannot hand
+	// back any more leave the set here (relayPassedSet.prune).
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	m.passed.prune(sessionID, start)
 	m.pruneRefusals(run, start)
 	for {
@@ -2825,6 +2960,9 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			}
 		}
 		m.endGiveBacks(sessionID, verdict)
+		if m.streamReplaced(ctx, run, streamID) {
+			return relayStreamReplaced
+		}
 		if err := m.publishFrame(ctx, run, msg, streamID, gap, gapReason, owed); err != nil {
 			// A frame too large to relay is passed even when the run is ending, so its message is
 			// acknowledged and not left unsettled.
@@ -3134,6 +3272,27 @@ func (m *sessionRelays) pullEnded(run *relayRun, err error) relayOutcome {
 	}
 	m.logger.Warn("session relay pull ended; restarting at the ack floor", slog.String("session_id", run.sessionID), slog.String("error", err.Error()))
 	return relayRetry
+}
+
+// streamReplaced reports whether the stream carries another identity than streamID, the one the
+// run's restart read: as after a new epoch, which stamps a new stream id in place and keeps the
+// session's consumer, so the run would otherwise send every later frame under the old id. It reads
+// the identity once the run's last read is identityEvery old, on the relay's clock, through the
+// stream read every call of the listener shares (bus.SessionConsumers.StreamID). A read that fails,
+// or a stream that carries no identity, says nothing, and the run goes on.
+func (m *sessionRelays) streamReplaced(ctx context.Context, run *relayRun, streamID string) bool {
+	now := m.clk().Now()
+	if now.Sub(run.identityAt) < m.identityEvery {
+		return false
+	}
+	run.identityAt = now
+	current, err := m.delivery.consumers.StreamID(ctx)
+	if err != nil || current == streamID {
+		return false
+	}
+	m.logger.Info("session relay found the stream under another identity than its restart read, as after a new epoch; restarting at the ack floor at once",
+		slog.String("session_id", run.sessionID), slog.String("stream_id", streamID), slog.String("current_stream_id", current))
+	return true
 }
 
 // publishFrame publishes msg as a frame on the session's relay subject. Its reply subject is one

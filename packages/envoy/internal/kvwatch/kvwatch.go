@@ -311,10 +311,18 @@ type Watcher struct {
 // lines and its terminal error ("<name> watcher stopped"). Every watcher it installs is a read of
 // the whole bucket (Cache): the cache keeps its entries through the read and removes what the read
 // did not find only once it completes. New watches nothing until Start. kv is a bus.KeyValue, the
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // handle bus.EnsureKeyValue (or bus.OpenKeyValueWaiting) opens, and each Rewatch opens its
 // replacement with bus.OpenKeyValue, or with bus.OpenKeyValueWaiting at the same wait for a handle
 // that has one (bus.KeyValue.DefaultWait), so every handle the store reads and writes through
 // checks its keys.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// handle bus.EnsureKeyValue opens, and each Rewatch opens its replacement with bus.OpenKeyValue,
+// so every handle the store reads and writes through checks its keys.
+=======
+// handle bus.OpenKeyValueAtStart opens, and each Rewatch opens its replacement with bus.OpenKeyValue,
+// so every handle the store reads and writes through checks its keys.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 func New(name string, kv bus.KeyValue, cache Cache, options ...Option) *Watcher {
 	w := &Watcher{
 		name:            name,

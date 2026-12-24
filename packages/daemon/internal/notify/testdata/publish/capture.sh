@@ -25,14 +25,14 @@
 # .github/scripts/fetch-ci-tool.sh). Every listener and NATS server it starts listens on loopback
 # alone.
 #
-# A listener of a commit whose tree holds packages/envoy/internal/testnats/cmd/fixturebuckets
-# creates none of the buckets it copies, and keeps its /v1 shut until its NATS server holds them.
-# For such a commit the script builds that command too, in the listener's worktree, from the same
-# commit, and runs it on each NATS server before the first listener there (provision_buckets); it
-# needs nothing but go to build. A listener of an older commit, such as either above, creates its
-# buckets itself and its tree holds no fixturebuckets: the script builds none for it and starts its
-# listeners on bare servers. The command is never built from this checkout for
-# another commit's listener, and a failed build or provisioning fails the run.
+# Before the first listener on each NATS server it starts, the script applies the topology table to
+# that server with fixturebuckets, built from this checkout (apply_table), as a deployment's
+# provisioning step applies it, whatever the listener's commit; fixturebuckets needs nothing but go
+# to build. A listener of a commit whose tree holds
+# packages/envoy/internal/testnats/cmd/fixturebuckets creates none of the buckets it copies, and
+# keeps its /v1 shut until its NATS server holds them. A listener of an older commit, such as
+# either above, creates its buckets where it finds none, and keeps a stream the table stamped as it
+# is. A failed build or apply fails the run.
 #
 # Environment:
 #   CAPTURE_RUN   required: what each fixture's run holds, a placeholder for the run that made it
@@ -208,6 +208,7 @@ until_true() {
 echo "capture.sh: listener $listener_commit, capture program at $base_commit, answers: ${wanted[*]}"
 git -C "$repo" worktree add --quiet --detach --force "$work/listener" "$listener_commit"
 (cd "$work/listener/packages/envoy" && go build -o "$bin/listener" ./cmd/listener)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 # The listener commit's own fixturebuckets, where its tree holds one (provision_buckets); empty
 # for an older commit, whose listener creates its buckets itself.
 fixturebuckets=
@@ -220,9 +221,32 @@ nats_server_version=$(cd "$work/listener/packages/envoy" && GOWORK=off go list -
 source "$repo/scripts/e2e/lib/nats-server.sh"
 build_nats_server "$work/listener/packages/envoy" "$nats_server_version" "$bin/nats-server"
 "$repo/.github/scripts/fetch-ci-tool.sh" natscli "$bin/nats"
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+# The listener commit's own fixturebuckets, where its tree holds one (provision_buckets); empty
+# for an older commit, whose listener creates its buckets itself.
+fixturebuckets=
+if [ -d "$work/listener/packages/envoy/internal/testnats/cmd/fixturebuckets" ]; then
+	(cd "$work/listener/packages/envoy" && go build -o "$bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
+	fixturebuckets=$bin/fixturebuckets
+fi
+nats_server_version=$(cd "$work/listener/packages/envoy" && go list -m -f '{{.Version}}' github.com/nats-io/nats-server/v2)
+(cd "$work" && GOBIN="$bin" go install "github.com/nats-io/nats-server/v2@$nats_server_version")
+(cd "$work" && GOBIN="$bin" go install github.com/nats-io/natscli/nats@v0.5.2)
+=======
+nats_server_version=$(cd "$work/listener/packages/envoy" && go list -m -f '{{.Version}}' github.com/nats-io/nats-server/v2)
+(cd "$work" && GOBIN="$bin" go install "github.com/nats-io/nats-server/v2@$nats_server_version")
+(cd "$work" && GOBIN="$bin" go install github.com/nats-io/natscli/nats@v0.5.2)
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 (cd "$repo/packages/daemon" && go build -o "$bin/capture" ./internal/notify/publishcapture)
 (cd "$repo/packages/daemon" && go test -c -o "$bin/notify.test" ./internal/notify)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 echo "capture.sh: built the listener${fixturebuckets:+ and its fixturebuckets}, nats-server $nats_server_version, the capture program and the notify test binary, and fetched natscli v0.5.2"
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+echo "capture.sh: built the listener${fixturebuckets:+ and its fixturebuckets}, nats-server $nats_server_version, natscli v0.5.2, the capture program and the notify test binary"
+=======
+(cd "$repo/packages/envoy" && go build -o "$bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
+echo "capture.sh: built the listener, nats-server $nats_server_version, natscli v0.5.2, the capture program, the notify test binary and fixturebuckets"
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 
 # --- NATS and the listener -----------------------------------------------------------------------
 
@@ -246,34 +270,31 @@ nats_login_url() {
 	printf '@127.0.0.1:%s' "$3"
 }
 
-# provision_buckets <server> <NATS URL> creates on that server, before the first listener starts
-# on it, the buckets a listener copies, in one copy each, the copies of every listener this script
-# starts (none sets ENVOY_NATS_REPLICAS), and the marker of a fixture's server, with the
-# fixturebuckets built at the listener's commit. A listener of that commit creates none of them and
-# opens no /v1 without them; where the commit's tree holds no fixturebuckets, its listener creates
-# them itself, and nothing is run. fixturebuckets acts once per server, so each later listener on
-# the server, a restart included, finds the buckets as the run left them. The URL can carry a
-# login, so fixturebuckets reads it through FIXTUREBUCKETS_URL in its environment, never in its arguments.
-# A subshell attempts to unset each exported variable listed by compgen -e and ignores failures.
-# It then exports FIXTUREBUCKETS_URL and PATH=/usr/bin:/bin and execs the command.
-# Readonly exported variables and exported functions can remain. This does not guarantee an empty environment.
-# Its output goes to logs/<server>.fixturebuckets.log. A failure stops the run with that output,
-# where fixturebuckets names only the server's host and port. A
-# fixturebuckets that reads no FIXTUREBUCKETS_URL answers its usage, `usage: fixturebuckets -url`,
-# with no mention of the variable: the run then stops saying so, since it puts no server's URL in
-# any fixturebuckets' arguments, and builds no other fixturebuckets for that commit.
-provision_buckets() {
-	[ -n "$fixturebuckets" ] || return 0
-	local name=$1 url=$2 binary=$fixturebuckets log=$logs/$1.fixturebuckets.log var
+# apply_table <server> <NATS URL> [flag...] is each NATS server's provisioning step, run before the
+# first listener starts on it: fixturebuckets, built from this checkout, applies this checkout's
+# topology table to the server at the URL with each flag, as a deployment's provisioning step
+# applies it, and leaves the marker of a fixture's server (ENVOY_TEST_FIXTURE). It runs whatever
+# the listener's commit: a listener of a commit whose tree holds fixturebuckets creates none of the
+# buckets it copies and opens no /v1 without them, and the listener commits this script captures
+# with keep a stream the table stamped as it is. No server here sets a file store limit that holds
+# the table's byte limits, so each is capped at 256 MiB; a flag's own row limit wins over the cap.
+# The run calls it once per server, so each later listener on the server, a restart included, finds
+# the stores as the run left them. The URL can carry a login, so fixturebuckets reads it through
+# FIXTUREBUCKETS_URL in its environment, never in its arguments. A subshell attempts to unset each
+# exported variable listed by compgen -e and ignores failures, then exports FIXTUREBUCKETS_URL and
+# PATH=/usr/bin:/bin and execs the command. Readonly exported variables and exported functions can
+# remain; this does not guarantee an empty environment. Its output goes to
+# logs/<server>.fixturebuckets.log. A failure stops the run with that output, where fixturebuckets
+# names only the server's host and port.
+apply_table() {
+	local name=$1 url=$2 binary=$bin/fixturebuckets log=$logs/$1.fixturebuckets.log var
+	shift 2
 	if ! (
 		while IFS= read -r var; do unset -v "$var" 2>/dev/null || true; done < <(compgen -e)
 		export PATH=/usr/bin:/bin FIXTUREBUCKETS_URL="$url"
-		exec "$binary" -replicas 1
+		exec "$binary" -max-bytes-cap $((256 << 20)) "$@"
 	) >"$log" 2>&1; then
-		if grep -qF 'usage: fixturebuckets -url' "$log" && ! grep -qF FIXTUREBUCKETS_URL "$log"; then
-			die "fixturebuckets did not provision $name: the fixturebuckets of listener commit $listener_commit cannot read FIXTUREBUCKETS_URL, and this script gives no fixturebuckets a server's URL in its arguments, where a URL's login is open to every user of the machine; capture a listener commit whose fixturebuckets reads FIXTUREBUCKETS_URL (its output, kept in $log: $(cat "$log"))"
-		fi
-		die "fixturebuckets did not provision $name with the buckets a listener copies: $(cat "$log")"
+		die "fixturebuckets could not apply the topology table to $name: $(cat "$log")"
 	fi
 }
 
@@ -434,8 +455,8 @@ main_nats() { "$bin/nats" --server nats://127.0.0.1:4221 --user admin --password
 
 # main_open starts the main NATS server and listener and puts every role the main answers read in
 # its state. The listener connects as a user the server denies one holder's agent subject
-# (403-publish-denied); the CLI connects as an admin, and so does fixturebuckets, where the commit
-# has one, which provisions the server before the listener starts.
+# (403-publish-denied); the CLI connects as an admin, and so does fixturebuckets, which applies the
+# topology table to the server before the listener starts (apply_table).
 main_open() {
 	nats_server main-nats "server_name: capture-main
 listen: 127.0.0.1:4221
@@ -449,7 +470,7 @@ authorization {
 }"
 	main_nats_pid=$started
 	until_true 60 "the main NATS server answering" "$logs/main-nats.log" nats_healthy 8221
-	provision_buckets main-nats "$(nats_login_url admin capture-admin 4221)"
+	apply_table main-nats "$(nats_login_url admin capture-admin 4221)"
 	listener main "$main_port" NATS_URLS="$(nats_login_url listener capture-listener 4221)" ENVOY_API_TOKEN="$token"
 	main_pid=$started
 	await_v1 "$main_port" "$logs/main.log"
@@ -676,14 +697,14 @@ cluster_act() {
 }
 
 # placed is whether the cluster holds the listener's stream in three current copies led by n1, and
-# each of its buckets in one copy on n1, moving each there where it is not. A bucket's read is a
+# each other store in one copy on n1, moving each there where it is not. A bucket's read is a
 # direct get, which any copy may answer, so only a bucket held on n1 alone is read while n2 and n3
-# are stopped; the stream's forward needs copies the stopped servers hold. The listener runs with
-# one copy of each (no ENVOY_NATS_REPLICAS), and keeps the stream's three, since it only raises a
-# stream's copies. A bucket on another server is raised to three copies, led by n1, and lowered to
-# one again, which a scale down keeps on the leader (nats-server's sortScaleDownPeers). Every other
-# stream is placed as a bucket is: the marker stream fixturebuckets leaves on a server it
-# provisioned (provision_buckets) is moved to n1 too.
+# are stopped; the stream's forward needs copies the stopped servers hold. The table is applied at
+# one copy of each store (apply_table, -replicas 1), the listener runs with one copy (no
+# ENVOY_NATS_REPLICAS), and keeps the stream's three, since it only raises a stream's copies. A
+# store on another server is raised to three copies, led by n1, and lowered to one again, which a
+# scale down keeps on the leader (nats-server's sortScaleDownPeers). The marker stream
+# fixturebuckets leaves on a server it provisioned (apply_table) is placed as a bucket is, on n1.
 placed() {
 	local stream info replicas current leader placed=0
 	for stream in $(cluster_nats stream ls --names); do
@@ -737,7 +758,7 @@ cluster { name: capture, listen: 127.0.0.1:623$i, routes: [ $routes ] }"
 	for i in 1 2 3; do
 		until_true 120 "n$i's JetStream answering" "$logs/n$i.log" nats_healthy "823$i"
 	done
-	provision_buckets n1 nats://127.0.0.1:4231
+	apply_table n1 nats://127.0.0.1:4231 -replicas 1
 	listener cluster 19030 NATS_URLS=nats://127.0.0.1:4231 ENVOY_API_TOKEN="$token"
 	local cluster_listener=$started
 	await_v1 19030 "$logs/cluster.log"
@@ -776,16 +797,16 @@ full_url=http://127.0.0.1:$full_port
 full_nats() { "$bin/nats" --server nats://127.0.0.1:4241 "$@"; }
 
 full_listener() {
-	listener full "$full_port" NATS_URLS=nats://127.0.0.1:4241 ENVOY_STREAM_MAX_BYTES=1048576 ENVOY_API_TOKEN="$token"
+	listener full "$full_port" NATS_URLS=nats://127.0.0.1:4241 ENVOY_API_TOKEN="$token"
 	full_pid=$started
 	await_v1 "$full_port" "$logs/full.log"
 }
 
-# fill fills the listener's stream to its byte limit (ENVOY_STREAM_MAX_BYTES, which it refuses
-# past, keeping what it holds) with messages on a team topic, each size until one is refused. Each
-# body goes to the nats CLI on its standard input, since one argument of 256 KiB is past the bound
-# Linux puts on a single argument (MAX_ARG_STRLEN, 128 KiB), and the refusal that ends each size is
-# kept in logs/fill.log.
+# fill fills the listener's stream to its byte limit (1 MiB, its row's limit the full server's
+# apply sets, which it refuses past, keeping what it holds) with messages on a team topic, each
+# size until one is refused. Each body goes to the nats CLI on its standard input, since one
+# argument of 256 KiB is past the bound Linux puts on a single argument (MAX_ARG_STRLEN, 128 KiB),
+# and the refusal that ends each size is kept in logs/fill.log.
 fill() {
 	local size n
 	for size in 262144 16384 1024 64 1; do
@@ -810,7 +831,7 @@ http: 127.0.0.1:8241
 jetstream { store_dir: \"$work/full-nats\" }"
 	local full_nats_pid=$started
 	until_true 60 "the full NATS server answering" "$logs/full-nats.log" nats_healthy 8241
-	provision_buckets full-nats nats://127.0.0.1:4241
+	apply_table full-nats nats://127.0.0.1:4241 -row-max-bytes ENVOY_NOTIFICATIONS=1048576
 	full_listener
 	register "$full_port" ses_capture_full_a
 	register "$full_port" ses_capture_full_b
@@ -863,7 +884,7 @@ http: 127.0.0.1:8251
 jetstream { store_dir: \"$work/receipt-nats\" }"
 	local receipt_nats_pid=$started
 	until_true 60 "the receipt NATS server answering" "$logs/receipt-nats.log" nats_healthy 8251
-	provision_buckets receipt-nats nats://127.0.0.1:4251
+	apply_table receipt-nats nats://127.0.0.1:4251
 	listener receipt 19050 NATS_URLS=nats://127.0.0.1:4251 ENVOY_API_TOKEN="$token"
 	local receipt_pid=$started
 	await_v1 19050 "$logs/receipt.log"

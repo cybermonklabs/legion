@@ -33,7 +33,7 @@ func millisText(d time.Duration) string {
 // no WithSessionLiveWindow resolves the package's own declaration.
 func TestSESSIONTESTTheRegistryResolvesTheDeclaredWindows(t *testing.T) {
 	t.Parallel()
-	registry, err := OpenSessionRegistry(t.Context(), setupNATS(t).Conn)
+	registry, err := openTestRegistry(t, t.Context(), setupNATS(t).Conn)
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}

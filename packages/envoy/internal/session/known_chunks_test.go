@@ -103,9 +103,17 @@ func newMarkerRig(t *testing.T, deny ...string) markerRig {
 	clock := &knownClock{at: time.Now()}
 	timers := clocktest.New(clock.Now())
 	logs := &logtest.Buffer{}
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	known, err := OpenKnownSessions(testwait.Context(t), conn, WithKnownSessionReplicas(1), WithKnownSessionClock(clock.Now),
 		WithKnownSessionTimers(timers), WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))),
 		WithKnownSessionOpenWait(testwait.UntilGiveUp(t)), WithKnownSessionServeWait(testwait.UntilGiveUp(t)))
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	known, err := OpenKnownSessions(t.Context(), conn, WithKnownSessionReplicas(1), WithKnownSessionClock(clock.Now),
+		WithKnownSessionTimers(timers), WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))))
+=======
+	known, err := OpenKnownSessions(t.Context(), conn, WithKnownSessionClock(clock.Now),
+		WithKnownSessionTimers(timers), WithKnownSessionLogger(slog.New(slog.NewTextHandler(logs, nil))))
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	if err != nil {
 		t.Fatalf("open the known-session store: %v", err)
 	}
@@ -347,9 +355,17 @@ func TestTheChunkMarkerPassLeavesARecordsOwnMarker(t *testing.T) {
 // client neither ends before the give-up. An extra option can set other waits.
 func openKnownOn(t *testing.T, conn *nats.Conn, now func() time.Time, extra ...KnownSessionsOption) *KnownSessions {
 	t.Helper()
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	options := append([]KnownSessionsOption{WithKnownSessionReplicas(1), WithKnownSessionClock(now),
 		WithKnownSessionOpenWait(testwait.UntilGiveUp(t)), WithKnownSessionServeWait(testwait.UntilGiveUp(t))}, extra...)
 	known, err := OpenKnownSessions(testwait.Context(t), conn, options...)
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	options := append([]KnownSessionsOption{WithKnownSessionReplicas(1), WithKnownSessionClock(now)}, extra...)
+	known, err := OpenKnownSessions(t.Context(), conn, options...)
+=======
+	options := append([]KnownSessionsOption{WithKnownSessionClock(now)}, extra...)
+	known, err := OpenKnownSessions(t.Context(), conn, options...)
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	if err != nil {
 		t.Fatalf("open the known-session store: %v", err)
 	}
@@ -649,7 +665,13 @@ func TestAKnownSessionChunkCollectionBehindTheBucketSkipsAndWarns(t *testing.T) 
 	logs := &logtest.Buffer{}
 	log := slog.New(slog.NewTextHandler(logs, nil))
 	known := newKnownSessions(conn, knownSessionsOpts{now: clock.Now, log: log})
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	kv, err := openKnownBucket(ctx, conn, 1, testwait.UntilGiveUp(t), testwait.UntilGiveUp(t))
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	kv, err := openKnownBucket(ctx, conn, 1, knownBucketOpenWait, knownBucketServeWait)
+=======
+	kv, err := openKnownBucket(ctx, conn, knownBucketOpenWait, knownBucketServeWait)
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,0 +1,8 @@
+kind: Changed
+body: |
+  The catch-up storage row counts a predecessor progress key at its full stored size: the
+  161-byte value, 94-byte subject, 121-byte conditional-write headers and 34-byte file-store
+  overhead. Its retained-key count remains unresolved, so this row still provisions no store.
+time: 2026-12-13T16:41:00Z
+custom:
+  Issue: INFRA-8632

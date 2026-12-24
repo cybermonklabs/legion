@@ -51,13 +51,14 @@ type knownSessionRig struct {
 	clock *listenerClock
 }
 
-// newKnownSessionRig is the rig on the test's account of the shared server, with options on the
-// listener's client, whose JetStream requests wait to the shared give-up (answeredRequests) unless
-// options set a wait of their own.
+// newKnownSessionRig is the rig on the test's account of the shared server, which it provisions
+// (preCutStore), with options on the listener's client, whose JetStream requests wait to the shared
+// give-up (answeredRequests) unless options set a wait of their own.
 func newKnownSessionRig(t *testing.T, options ...bus.ConnectOption) *knownSessionRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, append([]bus.ConnectOption{bus.WithReplicas(1), answeredRequests(t)}, options...)...)
+	testnats.Provisioned(t, url, preCutStore()...)
+	client, err := bus.Connect([]string{url}, append([]bus.ConnectOption{answeredRequests(t)}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -109,9 +110,8 @@ const backgroundReadsHeld = time.Hour
 //     spaces by as much the reads the gate on delivered records may send; the completed read's own
 //     check is its last. The role claim watcher's scheduled read of its bucket, a minute after each
 //     read, is left out.
-//   - the bus client reads the event stream's info every 30 s (its keeper) and every 60 s (its read
-//     of the deployed subjects), which bus.WithKeepInterval and bus.WithStreamSubjectsRefresh hold
-//     off.
+//   - the bus client reads the event stream's info every 60 s (its read of the deployed
+//     subjects), which bus.WithStreamSubjectsRefresh holds off.
 //
 // Production's intervals are unchanged. One request no rig can hold: nats.go re-creates a
 // watcher's ordered consumer (a CONSUMER.CREATE) when neither a record nor a heartbeat reached it
@@ -130,8 +130,9 @@ func newQuietKnownSessionRig(t *testing.T, options ...bus.ConnectOption) *knownS
 func newQuietKnownSessionRigWith(t *testing.T, options, deliveryOptions []bus.ConnectOption) *knownSessionRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, heldClient(t, append([]bus.ConnectOption{bus.WithReplicas(1),
-		bus.WithKeepInterval(backgroundReadsHeld), bus.WithStreamSubjectsRefresh(backgroundReadsHeld)}, options...)...)...)
+	testnats.Provisioned(t, url, preCutStore()...)
+	client, err := bus.Connect([]string{url}, heldClient(t, append([]bus.ConnectOption{
+		bus.WithStreamSubjectsRefresh(backgroundReadsHeld)}, options...)...)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -163,7 +164,6 @@ func newQuietKnownSessionRigWith(t *testing.T, options, deliveryOptions []bus.Co
 func openKnownSessionsOn(t *testing.T, conn *natsgo.Conn, clock func() time.Time, options ...session.KnownSessionsOption) *session.KnownSessions {
 	t.Helper()
 	known, err := session.OpenKnownSessions(t.Context(), bustest.Fixture(conn), append([]session.KnownSessionsOption{
-		session.WithKnownSessionReplicas(1),
 		session.WithKnownSessionClock(clock),
 		session.WithKnownSessionOpenWait(untilGiveUp(t)),
 		session.WithKnownSessionServeWait(untilGiveUp(t)),
@@ -484,7 +484,8 @@ func TestASendAnswersConnectedWhenTheListenerMayNotProbe(t *testing.T) {
 	// the record's write and the holder reads stay margins in this row. The listener client's own timers and its bound on an acknowledgement are
 	// held to the give-up (heldToTheGiveUp), so no bucket call or publish the row needs answered ends
 	// at a bound of the bus's on the machine's clock.
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
+	testnats.Provisioned(t, uri, preCutStore()...)
+	client, err := bus.Connect([]string{uri}, answeredRequests(t), startGuardAtGiveUp(t),
 		bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect the listener's user: %v", err)
@@ -920,8 +921,7 @@ func wakeNamed(report wakeReport, kind, name string) bool {
 // newRigWakeReporter is the wake reporter a rig's routes raise their reports through
 // (listenerDeps.wakes), over a client of its own: a second connection, as the rig listener's user,
 // to the server url names. It is a plain client (bus.Connect), which reads the deployed stream's
-// subjects and leaves the stream to the rig's own client, so no keeper of its own puts back what a
-// row changed on the stream. Each report's budget, its attempts' bounds and the waits between them
+// subjects and changes nothing on the stream, as no client does. Each report's budget, its attempts' bounds and the waits between them
 // (publishWakeReport), and that client's bound on the stream's acknowledgement of each attempt
 // (bus.WithPublishAcknowledgementClock), are held to the give-up on one clock (heldToTheGiveUp),
 // so a report is one attempt that ends when the stream answers it, however late: the stream stores

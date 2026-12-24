@@ -1100,6 +1100,588 @@ def check_fill_restores(where: str, caches: dict, refilled: set, problems: list)
                                          f"that fills this one would be skipped, leaving the key empty"))
 
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+# ------------------------------------------------- the fill that runs a reader's build step
+# Rule 17's table, ci-caches.yaml's fill of the go-browser-binaries family: each entry is (the
+# fill's job, the workflow and the job whose restore it fills, the directory both run in, and the
+# step pairs, each (the reader's step, the fill's step, the text both run)). The binaries job of
+# dispatch-browser.yaml builds the Go binaries the browser legs run, since the shard and alone
+# jobs run them in a container with no Go (that file says why), and the fill runs the same texts,
+# which the cache keys of the objects both make are computed from. TABLE, the file this table is
+# in, is what a refusal about an entry names.
+TABLE = ".github/scripts/ci_workflow_rules.py"
+BINARIES_FILL_JOB = "browser-binaries"
+BROWSER_SITE = ".github/workflows/dispatch-browser.yaml"
+BROWSER_BINARIES = "binaries"
+BROWSER_BINARIES_DIR = "packages/envoy"
+BROWSER_BINARIES_STEP = "Build the binaries the browser suite runs"
+BROWSER_BINARIES_SCRIPT = """\
+mkdir -p "$RUNNER_TEMP/dispatch-e2e-bin"
+CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
+CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/broker" ./cmd/cipherd"""
+# The step that reads the stacks' connection limit before a browser step starts its stacks
+# (e2e/harness-postgres.ts takes it as DISPATCH_E2E_PG_CONNECTIONS), for the shard and alone jobs.
+BROWSER_CONNECTIONS_STEP = "Read the connections each stack's Postgres must allow"
+BROWSER_CONNECTIONS_SCRIPT = """\
+connections=$(go run ./internal/dispatch/store/cmd/connections)
+[[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
+echo "connections=$connections" >> "$GITHUB_OUTPUT\""""
+BINARIES_FILLS = [(BINARIES_FILL_JOB, BROWSER_SITE, BROWSER_BINARIES, BROWSER_BINARIES_DIR, [
+    (BROWSER_BINARIES_STEP, f"{BROWSER_BINARIES_STEP}, as the binaries job does", BROWSER_BINARIES_SCRIPT),
+    (BROWSER_CONNECTIONS_STEP, f"{BROWSER_CONNECTIONS_STEP}, as the binaries job does", BROWSER_CONNECTIONS_SCRIPT),
+])]
+
+
+# What a step of a rule 17 pair may not carry, beside what around_reason already refuses. GOCACHE
+# is the directory go writes its objects into, and GOPROXY where it fetches modules from: neither
+# enters an object's cache key, but for this rule they are not alike. A GOCACHE on the fill's
+# build step sends every object somewhere the cache/save step's `~/.cache/go-build` does not hold,
+# and go-cache-working-set.sh's end then deletes what the restore brought, so the fill saves an
+# empty entry while every text matches; on the reader's step it sends the objects the restore
+# brought somewhere the build does not read. GOPROXY is left alone (GO_ENV_ALLOWED): both files set
+# it in their workflow env, and where a module comes from changes no key. A step's `if:` is refused
+# for the same reason as GOCACHE: a step that does not run compiles nothing, and the rule would say
+# the fill runs what the job runs.
+def binaries_step_reason(document: dict, job: dict, step: dict) -> str:
+    if step.get("if") is not None:
+        return f"it runs under `if: {if_spelt(step)}`, so it may run nothing at all"
+    for where, env in (("the workflow's", document.get("env")), ("the job's", job.get("env")),
+                       ("its own", step.get("env"))):
+        if isinstance(env, dict) and "GOCACHE" in env:
+            return (f"{where} env sets GOCACHE, which moves go's build cache off the ~/.cache/go-build the "
+                    "family is saved from and restored into")
+    return around_reason(document, job_up_to(job, step, including=False), [step])
+
+
+def spelt(value) -> str:
+    """A value as the workflow spells it: YAML reads an unquoted true or false as a boolean, which
+    str() would name True or False."""
+    return str(value).lower() if isinstance(value, bool) else str(value).strip()
+
+
+def if_spelt(step: dict) -> str:
+    return spelt(step["if"])
+
+
+# The inputs of actions/setup-go that choose the Go a job builds with: go-version-file and
+# go-version, its version; go-download-base-url, the distribution setup-go downloads it from -
+# another distribution's toolchain has another build ID, so every object misses; and architecture,
+# the architecture whose Go setup-go installs - that Go's default GOARCH changes the key of every
+# object, and the readers' restore-keys carry only runner.arch. Rule 17 holds them alike on both
+# sides of an entry before each paired step, since the readers' restore-keys carry no Go version.
+# A setup-go step with an `if:` of its own may install no Go at all, so the rule refuses it; one
+# that gives neither go-version-file nor go-version installs none, so it counts as no setup-go
+# step.
+SETUP_GO_INPUTS = ("go-version-file", "go-version", "go-download-base-url", "architecture")
+
+
+def setup_go_for(job: dict, step: dict) -> dict | None:
+    """The last actions/setup-go step of `job` before `step` that gives a go-version-file or a
+    go-version, or None: one that gives neither installs no Go, so it counts as none."""
+    for earlier in reversed(job_up_to(job, step, including=False)["steps"]):
+        earlier = earlier or {}
+        given = setup_go_given(earlier)
+        if (str(earlier.get("uses", "")).split("@")[0] == "actions/setup-go"
+                and (given["go-version-file"] or given["go-version"])):
+            return earlier
+    return None
+
+
+def setup_go_given(step: dict) -> dict:
+    given = step.get("with") if isinstance(step.get("with"), dict) else {}
+    return {name: "" if given.get(name) is None else str(given[name]) for name in SETUP_GO_INPUTS}
+
+
+def setup_go_shown(given: dict) -> str:
+    return "`" + ", ".join(f"{name}: {value}" for name, value in given.items() if value) + "`"
+
+
+def check_binaries_fill(fills: list, problems: list) -> None:
+    """Rule 17. Each entry of `fills` (BINARIES_FILLS) is (the fill's job of ci-caches.yaml, the workflow and the
+    job whose cache family it fills, the directory both run in, and the step pairs, each (the
+    reader's step, the fill's step, the text both run)). An object of Go's build cache is kept
+    under a key computed from the command that made it - the compiler's flags, CGO_ENABLED and
+    the other GO* variables that enter the build, and the source it compiles - so a fill whose
+    steps drift from the reader's saves an entry with which the reader compiles again each package
+    whose key the drift changes, and nothing fails: with a cgo drift, the binaries job's build step
+    compiles again 427 of the 1,034 packages of its whole build closure on every run, as measured
+    on a go-envoy-test entry, a family filled with cgo on; with another Go, every package.
+
+    So each step of a pair, the fill's and the reader's, must exist and run the entry's text
+    (pin_difference: the whole text, nothing parsed), in the entry's directory (step_workdir),
+    with nothing around it that can move what its go commands compile or whether they run at all
+    (binaries_step_reason: the step's own `if:`, a GOCACHE, and around_reason's own - an env: name
+    outside GO_ENV_ALLOWED, an earlier step writing $GITHUB_ENV or $GITHUB_PATH or running `go env
+    -w`, a shell or a container). Holding whole texts rather than the go commands read out of them
+    leaves no shape of a command this rule cannot read: a `GOFLAGS=` prefix, a `time`, a continued
+    line and an `export` each make the text another one, named by its first line that differs. A
+    missing job or step of
+    either side fails, each in its own words, and so does an entry that names no step pair, or a
+    text that is empty, or a workflow the repository does not have: each would hold the fill to
+    nothing.
+
+    Both jobs must set Go up alike before each pair: the last actions/setup-go step before each
+    paired step (setup_go_for) must give the same SETUP_GO_INPUTS - go-version-file, go-version,
+    go-download-base-url and architecture - on both sides, each compared as text, an absent one as
+    empty, or the error names the fill's file, its job, the paired step and both setups. A side
+    with no such step fails, naming its file, its job and the paired step, since that step then
+    builds on whatever Go the runner carries; a setup-go step that gives neither go-version-file
+    nor go-version installs no Go, so it counts as none, and one with an `if:` of its own is
+    refused, since it may install no Go at all. The remedy a side with none is given is to set Go
+    up there as the other side's job does where the other side's last setup-go before its step
+    installs Go, and else to set both jobs' Go up from one go-version-file, such as the go.mod of
+    the entry's directory. Go keys every object on the toolchain that compiled it -
+    go-download-base-url chooses the distribution setup-go downloads, and another distribution's
+    toolchain has another build ID; architecture chooses the architecture whose Go setup-go
+    installs, and that Go's default GOARCH changes the key of every object - and the readers'
+    restore-keys carry no Go version and, of the architecture, only runner.arch, so an entry a
+    fill on another Go saved is restored, and every object of it misses. And each step of
+    the reader's job whose run: holds a go command (go_lines) must be the reader's step of a pair:
+    the fill does not run any other, so the job restores the entry and that step's own packages
+    miss on every run, with nothing failing.
+
+    What this rule does not compare: a job's `if:` - the fill job's is
+    `(inputs.only || 'all') == 'all'`, the selection every fill job of ci-caches.yaml but the
+    Bazel and Dispatch build ones carries, and no rule holds a fill job's `if:` for any family;
+    the runner, whose OS and architecture the readers' restore-keys carry too, so an entry another
+    OS or architecture filled is never restored - the binaries job then compiles everything, and
+    its restore step shows the miss as "Cache not found" - and no rule holds the runner of any
+    other fill family either; and GOPROXY, which decides where a module comes from and enters no
+    key. A tree with no ci-caches.yaml fills nothing, and so has nothing to hold, and one with
+    neither the fill job nor the reader's workflow holds neither side of the pair.
+
+    The table is an argument, so a test can hold the rule to an entry of its own; check() passes
+    BINARIES_FILLS."""
+    workflows = directory_workflows()
+    if CACHE_WORKFLOW not in workflows:
+        return
+    caches = workflows[CACHE_WORKFLOW]
+    for fill_job, reader_path, reader_job, workdir, pairs in fills:
+        if fill_job not in caches.get("jobs", {}) and reader_path not in workflows and not (REPO / reader_path).is_file():
+            continue
+        if not pairs or any(not str(text).strip() for _, _, text in pairs):
+            problems.append(error(TABLE, f"BINARIES_FILLS' entry for job {fill_job} names no step pair, or a pair "
+                                         f"whose text is empty, so rule 17 would hold that fill to nothing; give each "
+                                         f"pair the text both its steps run"))
+            continue
+        if reader_path not in workflows and not (REPO / reader_path).is_file():
+            problems.append(error(TABLE, f"BINARIES_FILLS' entry for job {fill_job} names {reader_path}, which this "
+                                         f"repository does not have, so rule 17 would hold that fill to nothing; name "
+                                         f"the workflow whose job restores the family, or drop the entry with the fill"))
+            continue
+        reader = workflows[reader_path] if reader_path in workflows else (load_repository_yaml(REPO / reader_path) or {})
+        directory = clean_dir(workdir)
+        # What a step on another Go costs, and where a go-version-file both jobs can share is.
+        why = (f"the restore-keys of {reader_path}'s {reader_job} job carry no Go version, so that job restores an "
+               f"entry a fill on another Go saved, and every object of it misses, with nothing failing")
+        go_mod = "go.mod" if directory == "." else f"{directory}/go.mod"
+        sides = [
+            (CACHE_WORKFLOW, caches, fill_job,
+             f"so nothing fills the family {reader_path}'s {reader_job} job restores and that job compiles its "
+             f"binaries from nothing on every run"),
+            (reader_path, reader, reader_job,
+             f"so the family job {fill_job} of {CACHE_WORKFLOW} fills is restored by no job, and the fill saves an "
+             f"entry nothing reads"),
+        ]
+        jobs = [(document.get("jobs") or {}).get(job_id) for _, document, job_id, _ in sides]
+        for (path, _, job_id, absent), job in zip(sides, jobs):
+            if not isinstance(job, dict):
+                problems.append(error(path, f"this workflow has no job {job_id}, which {TABLE}'s BINARIES_FILLS "
+                                            f"names, {absent}; name the job there, or drop the entry"))
+        if not all(isinstance(job, dict) for job in jobs):
+            continue
+        for reader_step, fill_step, text in pairs:
+            text = str(text)
+            found = []
+            for (path, document, job_id, _), job, name, other in zip(sides, jobs,
+                                                                     (fill_step, reader_step),
+                                                                     (reader_step, fill_step)):
+                step = next((s for s in job.get("steps") or [] if str((s or {}).get("name", "")) == name), None)
+                found.append(step)
+                if step is None:
+                    problems.append(error(path, f"job {job_id} has no step \"{name}\", which {TABLE}'s BINARIES_FILLS "
+                                                f"pairs with \"{other}\" of the other side, so that pair is "
+                                                f"held to nothing; rename the step in both files and in the table"))
+                    continue
+                ran_in = step_workdir(document, job, step)
+                drift = [d for d in (pin_difference(str(step.get("run", "")), text),
+                                     "" if ran_in == directory else f"it runs in {ran_in}, the pair's in {directory}",
+                                     binaries_step_reason(document, job, step)) if d]
+                if drift:
+                    problems.append(error(path, f"job {job_id}'s step \"{name}\" is not what {TABLE}'s BINARIES_FILLS "
+                                                f"gives its pair: {'; '.join(drift)}. The fill's objects are kept under "
+                                                f"the keys of the commands that made them, so a fill that runs another "
+                                                f"text, elsewhere, under another environment or not at all saves an entry "
+                                                f"with which {reader_path}'s {reader_job} job compiles again each package "
+                                                f"whose key the drift changes or whose object it leaves out, with nothing "
+                                                f"failing; make both steps run the pair's text there again, or change "
+                                                f"the table with both"))
+            if None in found:
+                continue
+            setups = [setup_go_for(job, step) for job, step in zip(jobs, found)]
+            installs = [setup is not None and setup.get("if") is None for setup in setups]
+            for (path, _, job_id, _), setup, name, other_installs in zip(sides, setups, (fill_step, reader_step),
+                                                                          installs[::-1]):
+                if setup is None:
+                    fix = ("set Go up there as the other side's job does" if other_installs else
+                           f"set both jobs' Go up from one go-version-file, such as {go_mod}")
+                    problems.append(error(path, f"job {job_id} has no actions/setup-go step that gives a go-version-file "
+                                                f"or go-version before \"{name}\", a step {TABLE}'s BINARIES_FILLS "
+                                                f"pairs, so that step builds on whatever Go the runner carries: {why}; "
+                                                f"{fix}"))
+                elif setup.get("if") is not None:
+                    problems.append(error(path, f"job {job_id}'s last actions/setup-go step before \"{name}\", a step "
+                                                f"{TABLE}'s BINARIES_FILLS pairs, has an `if:` of its own: it runs under "
+                                                f"`if: {if_spelt(setup)}`, so it may install no Go at all, and that step "
+                                                f"then builds on whatever Go the runner carries: {why}; set Go up there "
+                                                f"with no `if:`"))
+            if all(installs):
+                given = [setup_go_given(setup) for setup in setups]
+                if given[0] != given[1]:
+                    problems.append(error(CACHE_WORKFLOW, f"job {fill_job}'s last actions/setup-go step before "
+                                                          f"\"{fill_step}\" gives {setup_go_shown(given[0])}, where "
+                                                          f"{reader_path}'s {reader_job} job's last before "
+                                                          f"\"{reader_step}\", the step {TABLE}'s BINARIES_FILLS pairs "
+                                                          f"with it, gives {setup_go_shown(given[1])}: {why}; give both "
+                                                          f"jobs' actions/setup-go steps the same "
+                                                          f"{', '.join(SETUP_GO_INPUTS[:-1])} and {SETUP_GO_INPUTS[-1]}"))
+        paired = {str(reader_step) for reader_step, _, _ in pairs}
+        for step in jobs[1].get("steps") or []:
+            step = step or {}
+            commands = go_lines(str(step.get("run", "")))
+            if commands and str(step.get("name", "")) not in paired:
+                problems.append(error(reader_path, f"job {reader_job}'s step \"{step_label(step)}\" runs `{commands[0]}`, "
+                                                   f"and no pair of {TABLE}'s BINARIES_FILLS names it: job {fill_job} of "
+                                                   f"{CACHE_WORKFLOW} does not run that step, so this job restores the "
+                                                   f"entry and that step's own packages miss on every run, with nothing "
+                                                   f"failing; add it to BINARIES_FILLS and run its text in the fill, or "
+                                                   f"move it out of this job"))
+
+
+# ------------------------------------------------- the one workflow a merge group runs
+MERGE_GROUP = "merge_group"
+
+
+def check_one_merge_group_workflow(problems: list) -> None:
+    """ci.yaml is the only workflow of this repository that runs on a merge group.
+
+    What holds it there is ci-ok-report.sh: it POSTs the failing ci-ok of a merge-group run the
+    reporting job's own result decides, rather than waiting for the ci-ok job, so the queue
+    learns the group is doomed while the rest of the run is still going. A POSTed check run
+    joins the Actions App's first check suite at that commit rather than the posting run's
+    (measured on pull request #2860 at 57182d42), and a ci-ok in a suite the queue does not read
+    is a ci-ok the queue does not have: #2847 was refused with `Required status check "ci-ok" is
+    expected` while a green ci-ok sat in PR Title's suite. That POST therefore lands where the
+    queue reads it only because ci.yaml is
+    the one workflow a merge group starts, which makes its suite the first one. A second
+    merge_group workflow puts the early POST back in another suite, and nothing in ci.yaml would
+    say so: the workflow that broke it is the new file. So the rule is about every other
+    workflow, and names the file it found."""
+    for name, document in directory_workflows().items():
+        if name == WORKFLOW or MERGE_GROUP not in events(document):
+            continue
+        problems.append(error(name, f"{name} runs on {MERGE_GROUP}, which only {WORKFLOW} may: "
+                                    f"ci-ok-report.sh POSTs the failing ci-ok of a merge-group run the reporting job's own "
+                                    f"result decides, and a POSTed check run joins the Actions App's first check suite at that "
+                                    f"commit rather than the posting run's, so a second {MERGE_GROUP} workflow can hold that "
+                                    f"first suite and the queue never reads the POST - measured on pull request #2847, which "
+                                    f"the queue refused to enqueue with `Required status check \"ci-ok\" is expected` while a "
+                                    f"green ci-ok sat in another workflow's check suite. Run this work on pull_request, or "
+                                    f"move it into {WORKFLOW}"))
+
+
+=======
+# ------------------------------------------------- the fill that runs a reader's build step
+# Rule 17's table, ci-caches.yaml's fill of the go-browser-binaries family: each entry is (the
+# fill's job, the workflow and the job whose restore it fills, the directory both run in, and the
+# step pairs, each (the reader's step, the fill's step, the text both run)). The binaries job of
+# dispatch-browser.yaml builds the Go binaries the browser legs run, since the shard and alone
+# jobs run them in a container with no Go (that file says why), and the fill runs the same texts,
+# which the cache keys of the objects both make are computed from. TABLE, the file this table is
+# in, is what a refusal about an entry names.
+TABLE = ".github/scripts/ci_workflow_rules.py"
+BINARIES_FILL_JOB = "browser-binaries"
+BROWSER_SITE = ".github/workflows/dispatch-browser.yaml"
+BROWSER_BINARIES = "binaries"
+BROWSER_BINARIES_DIR = "packages/envoy"
+BROWSER_BINARIES_STEP = "Build the binaries the browser suite runs"
+BROWSER_BINARIES_SCRIPT = """\
+mkdir -p "$RUNNER_TEMP/dispatch-e2e-bin"
+CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets
+CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/broker" ./cmd/cipherd"""
+# The step that reads the stacks' connection limit before a browser step starts its stacks
+# (e2e/harness-postgres.ts takes it as DISPATCH_E2E_PG_CONNECTIONS), for the shard and alone jobs.
+BROWSER_CONNECTIONS_STEP = "Read the connections each stack's Postgres must allow"
+BROWSER_CONNECTIONS_SCRIPT = """\
+connections=$(go run ./internal/dispatch/store/cmd/connections)
+[[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
+echo "connections=$connections" >> "$GITHUB_OUTPUT\""""
+BINARIES_FILLS = [(BINARIES_FILL_JOB, BROWSER_SITE, BROWSER_BINARIES, BROWSER_BINARIES_DIR, [
+    (BROWSER_BINARIES_STEP, f"{BROWSER_BINARIES_STEP}, as the binaries job does", BROWSER_BINARIES_SCRIPT),
+    (BROWSER_CONNECTIONS_STEP, f"{BROWSER_CONNECTIONS_STEP}, as the binaries job does", BROWSER_CONNECTIONS_SCRIPT),
+])]
+
+
+# What a step of a rule 17 pair may not carry, beside what around_reason already refuses. GOCACHE
+# is the directory go writes its objects into, and GOPROXY where it fetches modules from: neither
+# enters an object's cache key, but for this rule they are not alike. A GOCACHE on the fill's
+# build step sends every object somewhere the cache/save step's `~/.cache/go-build` does not hold,
+# and go-cache-working-set.sh's end then deletes what the restore brought, so the fill saves an
+# empty entry while every text matches; on the reader's step it sends the objects the restore
+# brought somewhere the build does not read. GOPROXY is left alone (GO_ENV_ALLOWED): both files set
+# it in their workflow env, and where a module comes from changes no key. A step's `if:` is refused
+# for the same reason as GOCACHE: a step that does not run compiles nothing, and the rule would say
+# the fill runs what the job runs.
+def binaries_step_reason(document: dict, job: dict, step: dict) -> str:
+    if step.get("if") is not None:
+        return f"it runs under `if: {if_spelt(step)}`, so it may run nothing at all"
+    for where, env in (("the workflow's", document.get("env")), ("the job's", job.get("env")),
+                       ("its own", step.get("env"))):
+        if isinstance(env, dict) and "GOCACHE" in env:
+            return (f"{where} env sets GOCACHE, which moves go's build cache off the ~/.cache/go-build the "
+                    "family is saved from and restored into")
+    return around_reason(document, job_up_to(job, step, including=False), [step])
+
+
+def spelt(value) -> str:
+    """A value as the workflow spells it: YAML reads an unquoted true or false as a boolean, which
+    str() would name True or False."""
+    return str(value).lower() if isinstance(value, bool) else str(value).strip()
+
+
+def if_spelt(step: dict) -> str:
+    return spelt(step["if"])
+
+
+# The inputs of actions/setup-go that choose the Go a job builds with: go-version-file and
+# go-version, its version; go-download-base-url, the distribution setup-go downloads it from -
+# another distribution's toolchain has another build ID, so every object misses; and architecture,
+# the architecture whose Go setup-go installs - that Go's default GOARCH changes the key of every
+# object, and the readers' restore-keys carry only runner.arch. Rule 17 holds them alike on both
+# sides of an entry before each paired step, since the readers' restore-keys carry no Go version.
+# A setup-go step with an `if:` of its own may install no Go at all, so the rule refuses it; one
+# that gives neither go-version-file nor go-version installs none, so it counts as no setup-go
+# step.
+SETUP_GO_INPUTS = ("go-version-file", "go-version", "go-download-base-url", "architecture")
+
+
+def setup_go_for(job: dict, step: dict) -> dict | None:
+    """The last actions/setup-go step of `job` before `step` that gives a go-version-file or a
+    go-version, or None: one that gives neither installs no Go, so it counts as none."""
+    for earlier in reversed(job_up_to(job, step, including=False)["steps"]):
+        earlier = earlier or {}
+        given = setup_go_given(earlier)
+        if (str(earlier.get("uses", "")).split("@")[0] == "actions/setup-go"
+                and (given["go-version-file"] or given["go-version"])):
+            return earlier
+    return None
+
+
+def setup_go_given(step: dict) -> dict:
+    given = step.get("with") if isinstance(step.get("with"), dict) else {}
+    return {name: "" if given.get(name) is None else str(given[name]) for name in SETUP_GO_INPUTS}
+
+
+def setup_go_shown(given: dict) -> str:
+    return "`" + ", ".join(f"{name}: {value}" for name, value in given.items() if value) + "`"
+
+
+def check_binaries_fill(fills: list, problems: list) -> None:
+    """Rule 17. Each entry of `fills` (BINARIES_FILLS) is (the fill's job of ci-caches.yaml, the workflow and the
+    job whose cache family it fills, the directory both run in, and the step pairs, each (the
+    reader's step, the fill's step, the text both run)). An object of Go's build cache is kept
+    under a key computed from the command that made it - the compiler's flags, CGO_ENABLED and
+    the other GO* variables that enter the build, and the source it compiles - so a fill whose
+    steps drift from the reader's saves an entry with which the reader compiles again each package
+    whose key the drift changes, and nothing fails: with a cgo drift, the binaries job's build step
+    compiles again 427 of the 1,034 packages of its whole build closure on every run, as measured
+    on a go-envoy-test entry, a family filled with cgo on; with another Go, every package.
+
+    So each step of a pair, the fill's and the reader's, must exist and run the entry's text
+    (pin_difference: the whole text, nothing parsed), in the entry's directory (step_workdir),
+    with nothing around it that can move what its go commands compile or whether they run at all
+    (binaries_step_reason: the step's own `if:`, a GOCACHE, and around_reason's own - an env: name
+    outside GO_ENV_ALLOWED, an earlier step writing $GITHUB_ENV or $GITHUB_PATH or running `go env
+    -w`, a shell or a container). Holding whole texts rather than the go commands read out of them
+    leaves no shape of a command this rule cannot read: a `GOFLAGS=` prefix, a `time`, a continued
+    line and an `export` each make the text another one, named by its first line that differs. A
+    missing job or step of
+    either side fails, each in its own words, and so does an entry that names no step pair, or a
+    text that is empty, or a workflow the repository does not have: each would hold the fill to
+    nothing.
+
+    Both jobs must set Go up alike before each pair: the last actions/setup-go step before each
+    paired step (setup_go_for) must give the same SETUP_GO_INPUTS - go-version-file, go-version,
+    go-download-base-url and architecture - on both sides, each compared as text, an absent one as
+    empty, or the error names the fill's file, its job, the paired step and both setups. A side
+    with no such step fails, naming its file, its job and the paired step, since that step then
+    builds on whatever Go the runner carries; a setup-go step that gives neither go-version-file
+    nor go-version installs no Go, so it counts as none, and one with an `if:` of its own is
+    refused, since it may install no Go at all. The remedy a side with none is given is to set Go
+    up there as the other side's job does where the other side's last setup-go before its step
+    installs Go, and else to set both jobs' Go up from one go-version-file, such as the go.mod of
+    the entry's directory. Go keys every object on the toolchain that compiled it -
+    go-download-base-url chooses the distribution setup-go downloads, and another distribution's
+    toolchain has another build ID; architecture chooses the architecture whose Go setup-go
+    installs, and that Go's default GOARCH changes the key of every object - and the readers'
+    restore-keys carry no Go version and, of the architecture, only runner.arch, so an entry a
+    fill on another Go saved is restored, and every object of it misses. And each step of
+    the reader's job whose run: holds a go command (go_lines) must be the reader's step of a pair:
+    the fill does not run any other, so the job restores the entry and that step's own packages
+    miss on every run, with nothing failing.
+
+    What this rule does not compare: a job's `if:` - the fill job's is
+    `(inputs.only || 'all') == 'all'`, the selection every fill job of ci-caches.yaml but the
+    Bazel and Dispatch build ones carries, and no rule holds a fill job's `if:` for any family;
+    the runner, whose OS and architecture the readers' restore-keys carry too, so an entry another
+    OS or architecture filled is never restored - the binaries job then compiles everything, and
+    its restore step shows the miss as "Cache not found" - and no rule holds the runner of any
+    other fill family either; and GOPROXY, which decides where a module comes from and enters no
+    key. A tree with no ci-caches.yaml fills nothing, and so has nothing to hold, and one with
+    neither the fill job nor the reader's workflow holds neither side of the pair.
+
+    The table is an argument, so a test can hold the rule to an entry of its own; check() passes
+    BINARIES_FILLS."""
+    workflows = directory_workflows()
+    if CACHE_WORKFLOW not in workflows:
+        return
+    caches = workflows[CACHE_WORKFLOW]
+    for fill_job, reader_path, reader_job, workdir, pairs in fills:
+        if fill_job not in caches.get("jobs", {}) and reader_path not in workflows and not (REPO / reader_path).is_file():
+            continue
+        if not pairs or any(not str(text).strip() for _, _, text in pairs):
+            problems.append(error(TABLE, f"BINARIES_FILLS' entry for job {fill_job} names no step pair, or a pair "
+                                         f"whose text is empty, so rule 17 would hold that fill to nothing; give each "
+                                         f"pair the text both its steps run"))
+            continue
+        if reader_path not in workflows and not (REPO / reader_path).is_file():
+            problems.append(error(TABLE, f"BINARIES_FILLS' entry for job {fill_job} names {reader_path}, which this "
+                                         f"repository does not have, so rule 17 would hold that fill to nothing; name "
+                                         f"the workflow whose job restores the family, or drop the entry with the fill"))
+            continue
+        reader = workflows[reader_path] if reader_path in workflows else (load_repository_yaml(REPO / reader_path) or {})
+        directory = clean_dir(workdir)
+        # What a step on another Go costs, and where a go-version-file both jobs can share is.
+        why = (f"the restore-keys of {reader_path}'s {reader_job} job carry no Go version, so that job restores an "
+               f"entry a fill on another Go saved, and every object of it misses, with nothing failing")
+        go_mod = "go.mod" if directory == "." else f"{directory}/go.mod"
+        sides = [
+            (CACHE_WORKFLOW, caches, fill_job,
+             f"so nothing fills the family {reader_path}'s {reader_job} job restores and that job compiles its "
+             f"binaries from nothing on every run"),
+            (reader_path, reader, reader_job,
+             f"so the family job {fill_job} of {CACHE_WORKFLOW} fills is restored by no job, and the fill saves an "
+             f"entry nothing reads"),
+        ]
+        jobs = [(document.get("jobs") or {}).get(job_id) for _, document, job_id, _ in sides]
+        for (path, _, job_id, absent), job in zip(sides, jobs):
+            if not isinstance(job, dict):
+                problems.append(error(path, f"this workflow has no job {job_id}, which {TABLE}'s BINARIES_FILLS "
+                                            f"names, {absent}; name the job there, or drop the entry"))
+        if not all(isinstance(job, dict) for job in jobs):
+            continue
+        for reader_step, fill_step, text in pairs:
+            text = str(text)
+            found = []
+            for (path, document, job_id, _), job, name, other in zip(sides, jobs,
+                                                                     (fill_step, reader_step),
+                                                                     (reader_step, fill_step)):
+                step = next((s for s in job.get("steps") or [] if str((s or {}).get("name", "")) == name), None)
+                found.append(step)
+                if step is None:
+                    problems.append(error(path, f"job {job_id} has no step \"{name}\", which {TABLE}'s BINARIES_FILLS "
+                                                f"pairs with \"{other}\" of the other side, so that pair is "
+                                                f"held to nothing; rename the step in both files and in the table"))
+                    continue
+                ran_in = step_workdir(document, job, step)
+                drift = [d for d in (pin_difference(str(step.get("run", "")), text),
+                                     "" if ran_in == directory else f"it runs in {ran_in}, the pair's in {directory}",
+                                     binaries_step_reason(document, job, step)) if d]
+                if drift:
+                    problems.append(error(path, f"job {job_id}'s step \"{name}\" is not what {TABLE}'s BINARIES_FILLS "
+                                                f"gives its pair: {'; '.join(drift)}. The fill's objects are kept under "
+                                                f"the keys of the commands that made them, so a fill that runs another "
+                                                f"text, elsewhere, under another environment or not at all saves an entry "
+                                                f"with which {reader_path}'s {reader_job} job compiles again each package "
+                                                f"whose key the drift changes or whose object it leaves out, with nothing "
+                                                f"failing; make both steps run the pair's text there again, or change "
+                                                f"the table with both"))
+            if None in found:
+                continue
+            setups = [setup_go_for(job, step) for job, step in zip(jobs, found)]
+            installs = [setup is not None and setup.get("if") is None for setup in setups]
+            for (path, _, job_id, _), setup, name, other_installs in zip(sides, setups, (fill_step, reader_step),
+                                                                          installs[::-1]):
+                if setup is None:
+                    fix = ("set Go up there as the other side's job does" if other_installs else
+                           f"set both jobs' Go up from one go-version-file, such as {go_mod}")
+                    problems.append(error(path, f"job {job_id} has no actions/setup-go step that gives a go-version-file "
+                                                f"or go-version before \"{name}\", a step {TABLE}'s BINARIES_FILLS "
+                                                f"pairs, so that step builds on whatever Go the runner carries: {why}; "
+                                                f"{fix}"))
+                elif setup.get("if") is not None:
+                    problems.append(error(path, f"job {job_id}'s last actions/setup-go step before \"{name}\", a step "
+                                                f"{TABLE}'s BINARIES_FILLS pairs, has an `if:` of its own: it runs under "
+                                                f"`if: {if_spelt(setup)}`, so it may install no Go at all, and that step "
+                                                f"then builds on whatever Go the runner carries: {why}; set Go up there "
+                                                f"with no `if:`"))
+            if all(installs):
+                given = [setup_go_given(setup) for setup in setups]
+                if given[0] != given[1]:
+                    problems.append(error(CACHE_WORKFLOW, f"job {fill_job}'s last actions/setup-go step before "
+                                                          f"\"{fill_step}\" gives {setup_go_shown(given[0])}, where "
+                                                          f"{reader_path}'s {reader_job} job's last before "
+                                                          f"\"{reader_step}\", the step {TABLE}'s BINARIES_FILLS pairs "
+                                                          f"with it, gives {setup_go_shown(given[1])}: {why}; give both "
+                                                          f"jobs' actions/setup-go steps the same "
+                                                          f"{', '.join(SETUP_GO_INPUTS[:-1])} and {SETUP_GO_INPUTS[-1]}"))
+        paired = {str(reader_step) for reader_step, _, _ in pairs}
+        for step in jobs[1].get("steps") or []:
+            step = step or {}
+            commands = go_lines(str(step.get("run", "")))
+            if commands and str(step.get("name", "")) not in paired:
+                problems.append(error(reader_path, f"job {reader_job}'s step \"{step_label(step)}\" runs `{commands[0]}`, "
+                                                   f"and no pair of {TABLE}'s BINARIES_FILLS names it: job {fill_job} of "
+                                                   f"{CACHE_WORKFLOW} does not run that step, so this job restores the "
+                                                   f"entry and that step's own packages miss on every run, with nothing "
+                                                   f"failing; add it to BINARIES_FILLS and run its text in the fill, or "
+                                                   f"move it out of this job"))
+
+
+# ------------------------------------------------- the one workflow a merge group runs
+MERGE_GROUP = "merge_group"
+
+
+def check_one_merge_group_workflow(problems: list) -> None:
+    """ci.yaml is the only workflow of this repository that runs on a merge group.
+
+    What holds it there is ci-ok-report.sh: it POSTs the failing ci-ok of a merge-group run the
+    reporting job's own result decides, rather than waiting for the ci-ok job, so the queue
+    learns the group is doomed while the rest of the run is still going. A POSTed check run
+    joins the Actions App's first check suite at that commit rather than the posting run's
+    (measured on pull request #2860 at 57182d42), and a ci-ok in a suite the queue does not read
+    is a ci-ok the queue does not have: #2847 was refused with `Required status check "ci-ok" is
+    expected` while a green ci-ok sat in PR Title's suite. That POST therefore lands where the
+    queue reads it only because ci.yaml is
+    the one workflow a merge group starts, which makes its suite the first one. A second
+    merge_group workflow puts the early POST back in another suite, and nothing in ci.yaml would
+    say so: the workflow that broke it is the new file. So the rule is about every other
+    workflow, and names the file it found."""
+    for name, document in directory_workflows().items():
+        if name == WORKFLOW or MERGE_GROUP not in events(document):
+            continue
+        problems.append(error(name, f"{name} runs on {MERGE_GROUP}, which only {WORKFLOW} may: "
+                                    f"ci-ok-report.sh POSTs the failing ci-ok of a merge-group run the reporting job's own "
+                                    f"result decides, and a POSTed check run joins the Actions App's first check suite at that "
+                                    f"commit rather than the posting run's, so a second {MERGE_GROUP} workflow can hold that "
+                                    f"first suite and the queue never reads the POST - measured on pull request #2847, which "
+                                    f"the queue refused to enqueue with `Required status check \"ci-ok\" is expected` while a "
+                                    f"green ci-ok sat in another workflow's check suite. Run this work on pull_request, or "
+                                    f"move it into {WORKFLOW}"))
+
+
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 # ------------------------------------------------- the jobs that run the results action
 # Rule 18: a job of any workflow that runs the results action runs go test only as one of the
 # lines of REPORT_FORMS.

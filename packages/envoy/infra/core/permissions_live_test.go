@@ -23,8 +23,13 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+=======
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -250,13 +255,14 @@ func TestListenerAndCredentialFreeSessionsOnRealServers(t *testing.T) {
 	}
 }
 
-// A user holding ListenerPermissions alone opens the listener state bucket, creating it on first
-// use with one value per key and a 10 minute age, finds it on a second open, and takes, renews
-// and releases its machine's lease key there: each write read back by key, a direct get on the
-// key's subject, at the revision it wrote. It also opens the last-seen bucket and writes and
-// reads back a session's last-seen record there. A write to another machine's lease key is
-// refused, on each image of testnats.Images. Every allowed operation comes first, so the refused
-// publish after them is the only violation the server logs.
+// A user holding ListenerPermissions alone opens the listener state bucket as a start opens it
+// (bus.OpenKeyValueAtStart): the topology makes it (provisionAsOperator) with one value per key and
+// an age above the 10 minutes a listener asks for, and the open sends neither a create nor a raise,
+// which the grant does not hold. It takes, renews and releases its machine's lease key there: each
+// write read back by key, a direct get on the key's subject, at the revision it wrote. It also opens
+// the last-seen bucket and writes and reads back a session's last-seen record there. A write to
+// another machine's lease key is refused, on each image of testnats.Images. Every allowed operation
+// comes first, so the refused publish after them is the only violation the server logs.
 func TestListenerPermissionsOpenTheListenerStateBucketOnRealServers(t *testing.T) {
 	t.Parallel()
 	for _, image := range testnats.Images {
@@ -270,6 +276,7 @@ func TestListenerPermissionsOpenTheListenerStateBucketOnRealServers(t *testing.T
 			held := bustest.HeldClient(t, uri, bus.WithEnvironment(testnats.SeedOnly(seed)))
 			js, err := held.Connection().JetStream(testnats.MaxWait(t))
 			require.NoError(t, err)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 			config := &natsgo.KeyValueConfig{
 				Bucket: bus.ListenerStateBucket, History: 1, TTL: 10 * time.Minute, Storage: natsgo.FileStorage,
 			}
@@ -277,6 +284,18 @@ func TestListenerPermissionsOpenTheListenerStateBucketOnRealServers(t *testing.T
 			require.NoError(t, err, "create the %s bucket", bus.ListenerStateBucket)
 			kv, err := bus.EnsureKeyValue(t.Context(), held.Connection(), js, config)
 			require.NoError(t, err, "open the existing %s bucket", bus.ListenerStateBucket)
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+			config := &natsgo.KeyValueConfig{
+				Bucket: bus.ListenerStateBucket, History: 1, TTL: 10 * time.Minute, Storage: natsgo.FileStorage,
+			}
+			_, err = bus.EnsureKeyValue(t.Context(), conn, js, config)
+			require.NoError(t, err, "create the %s bucket", bus.ListenerStateBucket)
+			kv, err := bus.EnsureKeyValue(t.Context(), conn, js, config)
+			require.NoError(t, err, "open the existing %s bucket", bus.ListenerStateBucket)
+=======
+			kv, err := bus.OpenKeyValueAtStart(t.Context(), conn, js, bus.ListenerStateBucket)
+			require.NoError(t, err, "open the %s bucket the topology made", bus.ListenerStateBucket)
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 
 			lease := "lease." + bus.ListenerDurable(liveMachineID)
 			readBack := func(revision uint64, what string) {
@@ -294,10 +313,20 @@ func TestListenerPermissionsOpenTheListenerStateBucketOnRealServers(t *testing.T
 			released, err := kv.Update(lease, []byte(`{"holder":"box-a","boot":"0123456789abcdef","released":true}`), renewed)
 			require.NoError(t, err, "release the lease")
 			readBack(released, "releasing it")
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 			lastSeen, err := bus.EnsureKeyValue(t.Context(), held.Connection(), js, &natsgo.KeyValueConfig{
 				Bucket: bus.LastSeenBucket, History: 1, TTL: 4 * time.Hour, Storage: natsgo.FileStorage,
 			})
 			require.NoError(t, err, "create the %s bucket", bus.LastSeenBucket)
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+			lastSeen, err := bus.EnsureKeyValue(t.Context(), conn, js, &natsgo.KeyValueConfig{
+				Bucket: bus.LastSeenBucket, History: 1, TTL: 4 * time.Hour, Storage: natsgo.FileStorage,
+			})
+			require.NoError(t, err, "create the %s bucket", bus.LastSeenBucket)
+=======
+			lastSeen, err := bus.OpenKeyValueAtStart(t.Context(), conn, js, bus.LastSeenBucket)
+			require.NoError(t, err, "open the %s bucket the topology made", bus.LastSeenBucket)
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 			recorded, err := lastSeen.Put(bus.LastSeenPrefix+liveSession, []byte(`{"at":1}`))
 			require.NoError(t, err, "record a session's last-seen time")
 			entry, err := lastSeen.Get(bus.LastSeenPrefix + liveSession)
@@ -521,6 +550,7 @@ func startGrantServer(t *testing.T, image string, grant core.Permissions, extra 
 	return seed, server, uri
 }
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // startHostGrantServer runs image as startGrantServer does, with one user more, a listener's own
 // holding ListenerPermissions of liveHubMachineID, and runs the listener binary as that user until it
 // is healthy and then stops it, so the notification stream and the buckets a listener opens are
@@ -543,6 +573,15 @@ func startHostGrantServer(t *testing.T, image, listener string, grant core.Permi
 // liveOperator is the operator of a test's hub: an nkey user granted everything, as the
 // credentials `envoy-infra buckets` runs with are, and its seed. No listener or session connects as
 // it.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// liveOperator is the operator of a test's hub: an nkey user granted everything, as the
+// credentials `envoy-infra buckets` runs with are, and its seed. No listener or session connects as
+// it.
+=======
+// liveOperator is the operator of a test's hub: an nkey user granted everything, a superset of the
+// topology identity's grant (natsgrant.Topology) that `envoy-infra topology apply` runs with, and
+// its seed. No listener or session connects as it.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 func liveOperator(t *testing.T) (string, core.User) {
 	t.Helper()
 	seed, public := testnats.User(t)
@@ -550,11 +589,13 @@ func liveOperator(t *testing.T) (string, core.User) {
 	return seed, core.User{Name: "example-operator", NKey: public, Publish: &everything, Subscribe: &everything, HasSeed: true}
 }
 
-// provisionAsOperator creates, on the test's hub at uri, the buckets a listener copies and the
-// marker that says the hub is a fixture's (bustest.Provision), as the operator, whose seed is seed,
-// does with `envoy-infra buckets` before a hub's first listener starts: no listener creates one,
-// and one started without them waits at its start. The listener then runs with the environment its
-// config renders, and nothing else.
+// provisionAsOperator applies the topology table to the test's hub at uri
+// (testnats.ProvisionedConn) as the operator, whose seed is seed, as a deployment's provisioning
+// step applies it before a hub's first listener or Dispatch starts: the notification stream and
+// every bucket either opens, since no grant of theirs makes or changes a stream, each byte limit
+// capped at testnats.FixtureMaxBytesCap for a hub with no file store limit of its own. No listener
+// creates a bucket it copies, and one started without them waits at its start. The listener then
+// runs with the environment its config renders, and nothing else.
 func provisionAsOperator(t *testing.T, uri, seed string) {
 	t.Helper()
 	conn, err := testnats.ConnectSeed(t, uri, seed)
@@ -562,11 +603,21 @@ func provisionAsOperator(t *testing.T, uri, seed string) {
 	defer conn.Close()
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	testwait.Until(t, fmt.Sprintf("JetStream to answer the operator on %s", uri), func() (error, bool) {
 		_, err := js.AccountInfo()
 		return err, err == nil
 	})
 	require.NoError(t, bustest.Provision(conn, 1), "provision %s with the buckets a listener copies", uri)
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	require.Eventually(t, func() bool { _, err := js.AccountInfo(); return err == nil }, 30*time.Second, 100*time.Millisecond,
+		"JetStream did not answer the operator on %s", uri)
+	require.NoError(t, bustest.Provision(conn, 1), "provision %s with the buckets a listener copies", uri)
+=======
+	require.Eventually(t, func() bool { _, err := js.AccountInfo(); return err == nil }, 30*time.Second, 100*time.Millisecond,
+		"JetStream did not answer the operator on %s", uri)
+	testnats.ProvisionedConn(t, conn, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap), testnats.WithoutSessionConsumersBucket())
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 }
 
 // startListener runs the listener binary as machine liveMachineID against uri, with the environment
@@ -811,7 +862,8 @@ func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
 		t.Run(image.Name, func(t *testing.T) {
 			t.Parallel()
 			seed, server, uri := startSplitServer(t, image.Ref)
-			// The listener's user, as its bus clients read it from their environment.
+			// The listener's user, as its bus clients read it from their environment. The server is
+			// provisioned already (startSplitServer), so the owner connects to the stream it holds.
 			environment := bus.WithEnvironment(func(name string) (string, bool) {
 				switch name {
 				case "NATS_NKEY_SEED":
@@ -821,12 +873,18 @@ func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
 				}
 				return os.LookupEnv(name)
 			})
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 			// Each bus client's requests and start wait to the test's give-up (bustest.Answered), not
 			// to the bus's own 10 s and 36 s, which a loaded runner can pass. The owner publishes
 			// too, so its clock and its acknowledgement clock are held to the give-up as well
 			// (bustest.Held, bus.WithPublishAcknowledgementClock), past the bus's 5 s publish bound.
 			owner, err := bus.ConnectOwningStream([]string{uri}, append(bustest.Held(t, environment),
 				bus.WithPublishAcknowledgementClock(bustest.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+			owner, err := bus.ConnectOwningStream([]string{uri}, environment)
+=======
+			owner, err := bus.Connect([]string{uri}, environment)
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 			require.NoError(t, err)
 			t.Cleanup(owner.Close)
 			consumers, err := bus.ConnectSessionConsumers([]string{uri}, 0, nil, bustest.Answered(t, environment)...)

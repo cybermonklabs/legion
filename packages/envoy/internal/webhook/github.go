@@ -125,10 +125,24 @@ var (
 // App is the signed body's check_suite.app.id, never the delivery's target headers: the signature
 // does not cover them, and one signed suite can reach the listener through several Apps' webhooks
 // or a repository's, so the webhook that delivered it cannot say whose suite it is. Each handler
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // remembers the failed deliveries it has logged (failedDeliveries).
 func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *bodybudget.BodyBudget, opts ...GitHubOption) http.HandlerFunc {
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// remembers the failed deliveries it has logged (failedDeliveries).
+func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *BodyBudget) http.HandlerFunc {
+=======
+// remembers the failed deliveries it has logged (failedDeliveries), and answers one a full store
+// refused as opts say (WithStoreFullAnswer); no other option reaches it.
+func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *BodyBudget, opts ...HandlerOption) http.HandlerFunc {
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	failures := newFailedDeliveries(githubFailuresKept, githubFailureAge)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	options := githubHandlerOptions(opts)
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+=======
+	failures.storeFull = webhookWaits(opts).storeFull
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusOK)

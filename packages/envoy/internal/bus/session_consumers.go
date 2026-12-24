@@ -34,7 +34,7 @@ const (
 	SessionConsumerMaxAckPending = 1024
 	// SessionConsumerInactiveThreshold is how long a session consumer outlives its last pull
 	// before the server removes it: the backstop for a consumer no listener deletes, not the
-	// bound on how long one holds a slot of the stream's consumer cap (streamMaxConsumers). A
+	// bound on how long one holds a slot of the stream's consumer cap (the topology row's MaxConsumers). A
 	// listener deletes a session's consumer when the session's registration ends and when its
 	// sweep finds a session gone (SessionConsumers.Delete), and this threshold covers only the
 	// consumer neither of those reached.
@@ -552,12 +552,20 @@ type SessionConsumerStart struct {
 	// Gap is set when StartSeq is below the stream's first sequence: messages the consumer would
 	// have delivered from StartSeq have aged out of the stream or been discarded.
 	Gap bool
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	// Clamped is set when create moved a start past the sequence after the stream's last to the
 	// stream's first sequence. An Ensure or a restart answers it only once the server confirmed the
 	// create, when create writes the WARN line of that clamp; a create Prepare plans carries it on
 	// its planned answer (SessionConsumerCreate.Start) before it is sent, and writes that line only
 	// once the server confirms it.
 	Clamped bool
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+=======
+	// Clamped is set when create moved a start past the sequence after the stream's last to the
+	// stream's first sequence. It is set only once the server confirmed the create, when create
+	// writes the WARN line of that clamp.
+	Clamped bool
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	// StreamID is the stream's identity (StreamIDMetadataKey) as the call read it, when it created
 	// the consumer; "" when the stream carries none.
 	StreamID string
@@ -1043,7 +1051,7 @@ func (state sessionStreamState) firstStart() uint64 {
 }
 
 // Delete removes sessionID's consumer, so it holds a slot of the stream's consumer cap
-// (streamMaxConsumers) no longer: the listener deletes a session's consumer when the session's
+// (the topology row's MaxConsumers) no longer: the listener deletes a session's consumer when the session's
 // registration ends, when its sweep finds a session the registry no longer holds, and from the
 // session reaper for each record that pass deleted (session.ReapSessions). listed is the
 // consumer's info when the caller holds it already, as a sweep over the consumer list does
@@ -1864,6 +1872,7 @@ type consumerStart struct {
 // (resumeFloor).
 //
 // Whatever its source, the start is never past the sequence after the stream's last: a start past
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // the end of the read it was fixed from is held to later reads, made until one catches it up or
 // the wait's bound has passed (pastStreamEnd), and is set to the last read's first sequence
 // (firstStart) only when it is past that read's end too. A restart's start that its keep check
@@ -1872,6 +1881,20 @@ type consumerStart struct {
 // StreamID come from. A start that is not past the stream's real end is never moved. A clamped
 // create reports the moved start as StartSeq, the sequence before it as AckFloor, and Clamped
 // true, for which a registration is answered gap: true (cmd/listener consumerFor).
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// the end of the read it was fixed from is held to a second read (pastStreamEnd), and is set to
+// that read's first sequence (firstStart) only when it is past that read's end too. The read
+// pastStreamEnd returns is the one the answer's Gap and StreamID come from. So a start that is not
+// past the stream's real end is never moved, and the answer's StartSeq and AckFloor are the
+// clamped start and the sequence before it.
+=======
+// the end of the read it was fixed from is held to a second read (pastStreamEnd), and is set to
+// that read's first sequence (firstStart) only when it is past that read's end too. The read
+// pastStreamEnd returns is the one the answer's Gap and StreamID come from. A start that is not
+// past the stream's real end is never moved. A clamped create reports the moved start as StartSeq,
+// the sequence before it as AckFloor, and Clamped true, for which a registration is answered
+// gap: true (cmd/listener consumerFor).
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 //
 // The clamp's target is the stream's first sequence, as Kafka's earliest reset policy starts a
 // consumer whose offset is out of range, because a client reports only sequences the server
@@ -2045,9 +2068,15 @@ func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart,
 			slog.String("stream_id", c.bound.id),
 			slog.Uint64("consumer_start", c.Start.StartSeq))
 	}
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	start := c.Start
 	start.CreatedAt = info.Created
 	return start, nil
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	return SessionConsumerStart{Name: name, Created: true, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, StreamID: bound.id, AckFloor: startSeq - 1}, nil
+=======
+	return SessionConsumerStart{Name: name, Created: true, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, Clamped: clamped, StreamID: bound.id, AckFloor: startSeq - 1}, nil
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 }
 
 // firstOwnMessage is the first sequence the stream holds on sessionID's own agent subject, in

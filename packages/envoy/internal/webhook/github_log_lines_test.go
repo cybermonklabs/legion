@@ -21,7 +21,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	"github.com/sjawhar/envoy/internal/contracts"
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+=======
+
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -45,12 +50,13 @@ func publishedLine(topic, targetID, result string) string {
 func TestAResendWhoseFirstTryWasStoredLogsStored(t *testing.T) {
 	logged := captureLog(t)
 	_, uri := testnats.Start(t)
-	direct, err := connectOwningStream(t, []string{uri}, bus.WithReplicas(1))
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	direct, err := connectWithOwnLog(t, []string{uri})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	proxy := testnats.StartProxy(t, uri)
-	reconnecting, err := connectOwningStream(t, []string{proxy.URL()}, bus.WithReplicas(1))
+	reconnecting, err := connectWithOwnLog(t, []string{proxy.URL()})
 	if err != nil {
 		t.Fatalf("connect through the reply gate: %v", err)
 	}

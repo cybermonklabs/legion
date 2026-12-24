@@ -220,14 +220,28 @@ func startLiveDispatch(t *testing.T, binary, image string, grant core.Permission
 // dispatchSeeds are the nkey seeds of the four users the live server holds.
 type dispatchSeeds struct{ dispatch, client, session, listener string }
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // startDispatchServer runs image with separate users for Dispatch, the test client, the session
 // and the listener. Only the listener's user provisions the notification stream. It returns the
 // four seeds, the server and its client URL.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// startDispatchServer runs image with three users: Dispatch's, holding grant with its seed, the
+// test client's, holding testClientPermissions with a seed of its own, and the session's, holding
+// SessionPermissions with a third, as a session on a deployment holds it. It returns the three
+// seeds, the server and its client URL.
+=======
+// startDispatchServer runs image with three users: Dispatch's, holding grant with its seed, the
+// test client's, holding testClientPermissions with a seed of its own, and the session's, holding
+// SessionPermissions with a third, as a session on a deployment holds it; beside them the operator,
+// who applies the topology before Dispatch starts (provisionAsOperator), since Dispatch's grant
+// makes no stream and no bucket. It returns the three seeds, the server and its client URL.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 func startDispatchServer(t *testing.T, image string, grant core.Permissions) (dispatchSeeds, natsServer, string) {
 	t.Helper()
 	dispatchSeed, dispatchKey := testnats.User(t)
 	clientSeed, clientKey := testnats.User(t)
 	sessionSeed, sessionKey := testnats.User(t)
+	operatorSeed, operator := liveOperator(t)
 	client, session := testClientPermissions(), core.SessionPermissions()
 	const listenerMachineID = "example-dispatch-test-listener"
 	listenerSeed, listenerKey := testnats.User(t)
@@ -236,11 +250,23 @@ func startDispatchServer(t *testing.T, image string, grant core.Permissions) (di
 		{Name: dispatchMachineID, NKey: dispatchKey, Publish: &grant.Publish, Subscribe: &grant.Subscribe, HasSeed: true},
 		{Name: testClientMachineID, NKey: clientKey, Publish: &client.Publish, Subscribe: &client.Subscribe, HasSeed: true},
 		{Name: dispatchSessionUser, NKey: sessionKey, Publish: &session.Publish, Subscribe: &session.Subscribe, HasSeed: true},
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 		{Name: listenerMachineID, NKey: listenerKey, Publish: &listener.Publish, Subscribe: &listener.Subscribe, HasSeed: true},
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+=======
+		operator,
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	}}.Render(nil)
 	require.NoError(t, err)
 	server, uri := testnats.StartImageConfig(t, image, config, hubServerArgs, false)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	return dispatchSeeds{dispatch: dispatchSeed, client: clientSeed, session: sessionSeed, listener: listenerSeed}, server, uri
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	return dispatchSeeds{dispatch: dispatchSeed, client: clientSeed, session: sessionSeed}, server, uri
+=======
+	provisionAsOperator(t, uri, operatorSeed)
+	return dispatchSeeds{dispatch: dispatchSeed, client: clientSeed, session: sessionSeed}, server, uri
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 }
 
 // testClientPermissions is the grant of the live test's own NATS user: HostPermissions for a
@@ -254,7 +280,8 @@ func startDispatchServer(t *testing.T, image string, grant core.Permissions) (di
 // own entry and it can create or delete none of the consumers it inspects. Added to the host's
 // set are the exact calls its checks make, so it leans on nothing of Dispatch's grant: each
 // Dispatch durable's consumer info and the redelivery bucket's reads, writes and watch — not the
-// bucket's create or the update that raises its copies, which are Dispatch's to make. It also
+// bucket's create or the update that raises its copies, which no serving grant holds: the topology
+// makes the bucket (provisionAsOperator). It also
 // plays the listener that receives GitHub's webhook, since requireDurablesAcknowledge publishes a
 // GitHub event, so GitHub's lane is taken off the host set's publish deny.
 func testClientPermissions() core.Permissions {

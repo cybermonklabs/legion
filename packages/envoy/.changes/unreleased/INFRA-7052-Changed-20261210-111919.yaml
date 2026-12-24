@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  The `fixturebuckets` test command applies the whole topology table on every run, through
+  `internal/topology`'s apply in the fixed consumer-name mode at the server's count of copies
+  (`testnats.Provision`), and then marks the server as a fixture's: every stream, bucket and object
+  store a listener opens, not only the buckets it copies. A run with the same flags changes
+  nothing, a longer `-session-max-age` raises the session bucket's age and stamps the new inputs'
+  digest, and a shorter one is refused, since the apply never lowers an age. Its new flags are
+  `-session-max-age`, `-max-bytes-cap` (or `FIXTUREBUCKETS_MAX_BYTES_CAP`) for a server with no file
+  store limit of its own, `-row-max-bytes NAME=B` and `-seed-file`; `-replicas` now defaults to the
+  fixture's own count. `natsd -callout-keys` applies the same table as its admin user, and the
+  end-to-end scripts, dev stacks, load-test stacks and Go harnesses that start a listener on their
+  own NATS server apply it first, giving the session age and a row's byte limit to the apply in
+  place of the listener's `ENVOY_SESSION_MAX_AGE` and `ENVOY_STREAM_MAX_BYTES`.
+time: 2026-12-10T11:19:19Z
+custom:
+    Issue: INFRA-7052

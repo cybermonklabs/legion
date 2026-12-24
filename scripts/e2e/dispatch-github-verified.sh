@@ -703,9 +703,17 @@ listener_build() {
 static_binaries() {
   set -euo pipefail
   mkdir -p "$dgv_static_dir"
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
   static_dispatch "$dgv_static_dir/"
   static_build "$dgv_static_dir/" ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
   static_build "$dgv_static_dir/broker" ./cmd/cipherd
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+  CGO_ENABLED=0 go build -ldflags='-s -w' -o "$dgv_static_dir/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
+  CGO_ENABLED=0 go build -ldflags='-s -w' -o "$dgv_static_dir/broker" ./cmd/cipherd
+=======
+  CGO_ENABLED=0 go build -ldflags='-s -w' -o "$dgv_static_dir/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets
+  CGO_ENABLED=0 go build -ldflags='-s -w' -o "$dgv_static_dir/broker" ./cmd/cipherd
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
   (cd "$dgv_static_dir" && sha256sum ./*)
 }
 

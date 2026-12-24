@@ -168,8 +168,16 @@ func TestABackedOffEventHoldsBackOnlyItsDestination(t *testing.T) {
 func holdsBackASessionRouteTheStreamRefuses(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	capturing := bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	client, err := bus.Connect([]string{url})
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	// The stream is narrowed by hand below, so the client holds its keeper off (keeperHeld).
+	client, err := bus.ConnectOwningStream([]string{url}, bus.WithKeepInterval(keeperHeld))
+=======
+	testnats.Provisioned(t, url, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{url})
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
@@ -405,8 +413,18 @@ func TestASessionTakesAnOwnersEventsInOrderThroughAFailedTopicPublish(t *testing
 	t.Run("control both events on the session subject", keepsTheOrderOnTheSessionsOwnSubject)
 }
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // sessionOrderRig is an outbox's stream with a reader of it, its original subjects, which refuse
 // narrows and captureAgain puts back, and issue T-1, whose route is S.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// sessionOrderRig is an outbox's stream with a reader of it, the stream's configuration as it
+// started, which refuse narrows and captureAgain puts back, and issue T-1, whose route is S. The
+// outbox's client holds its keeper off (keeperHeld), so a narrowed stream stays narrowed.
+=======
+// sessionOrderRig is an outbox's stream with a reader of it, the stream's configuration as it
+// started, which refuse narrows and captureAgain puts back, and issue T-1, whose route is S. No
+// client makes or changes a stream, so a narrowed stream stays narrowed.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 type sessionOrderRig struct {
 	client    *bus.Client
 	reader    *natsgo.Conn
@@ -419,8 +437,15 @@ type sessionOrderRig struct {
 func newSessionOrderRig(t *testing.T) sessionOrderRig {
 	t.Helper()
 	_, url := testnats.Start(t)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	capturing := bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	client, err := bus.Connect([]string{url})
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	client, err := bus.ConnectOwningStream([]string{url}, bus.WithKeepInterval(keeperHeld))
+=======
+	testnats.Provisioned(t, url, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{url})
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
@@ -976,7 +1001,14 @@ func TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded(t *testing.T) {
 		server, url := testnats.Start(t)
 		bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 		ack := clocktest.New(time.Time{})
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 		client, err := bus.Connect([]string{url}, bus.WithPublishAcknowledgementClock(ack))
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+		client, err := bus.ConnectOwningStream([]string{url}, bus.WithPublishAcknowledgementClock(ack))
+=======
+		testnats.Provisioned(t, url, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+		client, err := bus.Connect([]string{url}, bus.WithPublishAcknowledgementClock(ack))
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 		if err != nil {
 			t.Fatalf("connect: %v", err)
 		}
@@ -1004,7 +1036,12 @@ func TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded(t *testing.T) {
 	t.Run("a lost connection", func(t *testing.T) {
 		t.Parallel()
 		_, url := testnats.Start(t)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 		bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+=======
+		testnats.Provisioned(t, url, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 		proxy := testnats.StartProxy(t, url)
 		windows := clocktest.New(time.Time{})
 		client, err := bus.Connect([]string{proxy.URL()}, bus.WithPromptReconnect(), bus.WithWindowClock(windows))

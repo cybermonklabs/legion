@@ -114,9 +114,25 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 	if boot.MaxDocConnections, err = positiveSetting(env, "DISPATCH_MAX_DOC_CONNECTIONS"); err != nil {
 		return bootConfig{}, err
 	}
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	if boot.NATSReplicas, err = bus.ParseNATSReplicas(env.get(bus.ReplicasEnvVar)); err != nil {
 		return bootConfig{}, err
 	}
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	if boot.NATSReplicas, err = bus.ParseNATSReplicas(env.get(bus.ReplicasEnvVar)); err != nil {
+		return bootConfig{}, err
+	}
+	if boot.StreamMaxBytes, err = bus.ParseStreamMaxBytes(env.get(bus.StreamMaxBytesEnvVar)); err != nil {
+		return bootConfig{}, err
+	}
+=======
+	// ENVOY_STREAMS_OPERATOR_MADE=0 asked for the retired owning mode, which no build runs
+	// (bus.CheckStreamsOperatorMade); the other retired settings are only logged
+	// (warnRetiredSettings).
+	if err := bus.CheckStreamsOperatorMade(env.get(bus.StreamsOperatorMadeEnvVar)); err != nil {
+		return bootConfig{}, err
+	}
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	if boot.RoleHolderWindows, err = roleHolderWindows(env); err != nil {
 		return bootConfig{}, err
 	}

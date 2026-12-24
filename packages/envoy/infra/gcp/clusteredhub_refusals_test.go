@@ -1,6 +1,7 @@
 package gcp_test
 
 import (
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -13,6 +14,8 @@ import (
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/testnats"
+	reconcile "github.com/sjawhar/envoy/internal/topology"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // clusteredRefusal is one invalid input: edit makes it of clusteredArgs, and the resolver refuses
@@ -101,6 +104,9 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 		a.StreamMaxBytes = pulumi.IntRef(infra546StreamMaxBytes)
 		return a
 	}
+	// The table's file store and the least volume that holds it at 70%, for the storage rows.
+	store := tableStore(topology.Declared())
+	volume := volumeFor(store)
 	requireClusteredRefusals(t, []clusteredRefusal{
 		{"no kubeconfig", func(a *A) { a.Kubeconfig = nil }, "kubeconfig", []string{"kubeconfig is required"}},
 
@@ -132,22 +138,19 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 			[]string{`notificationsRetention "Interest" must be "limits" or "interest"`}},
 
 		{"maxFileStoreGb 0", func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(0) }, "maxFileStoreGb", []string{"maxFileStoreGb 0 must be at least 1"}},
-		{"maxFileStoreGb equal to the default disk", func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(10) }, "maxFileStoreGb",
-			[]string{"maxFileStoreGb 10 must be below diskSizeGb 10"}},
-		{"maxFileStoreGb above diskSizeGb", func(a *A) { a.DiskSizeGb, a.MaxFileStoreGb = pulumi.IntRef(20), pulumi.IntRef(21) }, "maxFileStoreGb",
-			[]string{"maxFileStoreGb 21 must be below diskSizeGb 20"}},
-		{"diskSizeGb 1, at its default store", func(a *A) { a.DiskSizeGb = pulumi.IntRef(1) }, "diskSizeGb",
-			[]string{"diskSizeGb 1 must be above maxFileStoreGb 1"}},
-		{"diskSizeGb 0", func(a *A) { a.DiskSizeGb = pulumi.IntRef(0) }, "diskSizeGb", []string{"diskSizeGb 0 must be above maxFileStoreGb 1"}},
-		{"diskSizeGb at an explicit store", func(a *A) { a.DiskSizeGb, a.MaxFileStoreGb = pulumi.IntRef(5), pulumi.IntRef(5) }, "maxFileStoreGb",
-			[]string{"maxFileStoreGb 5 must be below diskSizeGb 5"}},
-		// The measured limit needs S = 46.1 GiB of store and F ≈ 4.31 GiB (4409.4 MiB) of memory
-		// (TestClusteredNatsHubSizingFollowsStreamMaxBytes, whose acceptance rows at 47, 4410Mi
-		// and 4.5Gi these rows bound).
-		{"maxFileStoreGb below S", func(a *A) { limit(a).MaxFileStoreGb = pulumi.IntRef(46) }, "maxFileStoreGb",
-			[]string{"maxFileStoreGb 46 is below the 46.1 GiB that streamMaxBytes 44023414784 needs", "leave it unset for 47"}},
-		{"diskSizeGb at the store streamMaxBytes needs", func(a *A) { limit(a).DiskSizeGb = pulumi.IntRef(47) }, "diskSizeGb",
-			[]string{"diskSizeGb 47 must be above maxFileStoreGb 47, its default for streamMaxBytes 44023414784"}},
+		{"maxFileStoreGb equal to diskSizeGb", func(a *A) { a.DiskSizeGb, a.MaxFileStoreGb = pulumi.IntRef(volume), pulumi.IntRef(volume) }, "maxFileStoreGb",
+			[]string{fmt.Sprintf("maxFileStoreGb %d is above 70%% of diskSizeGb %d", volume, volume)}},
+		{"maxFileStoreGb above diskSizeGb", func(a *A) { a.DiskSizeGb, a.MaxFileStoreGb = pulumi.IntRef(store), pulumi.IntRef(store+1) }, "maxFileStoreGb",
+			[]string{fmt.Sprintf("maxFileStoreGb %d is above 70%% of diskSizeGb %d", store+1, store)}},
+		{"diskSizeGb a GiB below the volume of its default store", func(a *A) { a.DiskSizeGb = pulumi.IntRef(volume - 1) }, "diskSizeGb",
+			[]string{fmt.Sprintf("diskSizeGb %d holds at most ", volume-1), fmt.Sprintf("below maxFileStoreGb %d, its default for the topology table", store)}},
+		{"diskSizeGb 0", func(a *A) { a.DiskSizeGb = pulumi.IntRef(0) }, "diskSizeGb",
+			[]string{fmt.Sprintf("diskSizeGb 0 holds at most 0.0 GiB of file store at 70%%, below maxFileStoreGb %d", store)}},
+		{"diskSizeGb at the table's store, beside streamMaxBytes", func(a *A) { limit(a).DiskSizeGb = pulumi.IntRef(store) }, "diskSizeGb",
+			[]string{fmt.Sprintf("diskSizeGb %d holds at most ", store), fmt.Sprintf("below maxFileStoreGb %d, its default for the topology table", store)}},
+		// The measured limit needs F ≈ 4.31 GiB (4409.4 MiB) of memory
+		// (TestClusteredNatsHubSizingFollowsStreamMaxBytes, whose acceptance rows at 4410Mi and 4.5Gi
+		// these rows bound).
 		{"natsMemory 4Gi below F", func(a *A) { limit(a).NatsMemory = str("4Gi") }, "natsMemory",
 			[]string{`natsMemory "4Gi" is below the 4.31 GiB that streamMaxBytes 44023414784 needs`, "21170387 messages", "172.9 B each", "leave it unset for 5Gi"}},
 		{"natsMemory a MiB below F", func(a *A) { limit(a).NatsMemory = str("4409Mi") }, "natsMemory",
@@ -363,6 +366,37 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 	})
 }
 
+// An explicit maxFileStoreGb below the file store the topology table's byte limits need on each
+// hub server (internal/topology.FileStore of topology.Declared()) is refused, naming it and the
+// table's need, since JetStream refuses to create a stream past max_file_store: 500 GiB, which the
+// table outgrew once it held the CI evidence bucket, and a GiB below the table's whole-GiB ceiling,
+// each on a volume that would hold the ceiling. The ceiling itself is taken, on the volume that
+// holds it at 70% and beside the measured streamMaxBytes, whose memory it leaves as it was.
+func TestClusteredNatsHubRefusesAnExplicitFileStoreBelowTheTablesSum(t *testing.T) {
+	t.Parallel()
+	required := reconcile.FileStore(topology.Declared())
+	ceiling := tableStore(topology.Declared())
+	require.Greater(t, required, int64(500)<<30, "the table needs no more than 500 GiB, so 500 GiB is no store below it")
+	for _, below := range []int{500, ceiling - 1} {
+		args := clusteredArgs()
+		args.MaxFileStoreGb, args.DiskSizeGb = pulumi.IntRef(below), pulumi.IntRef(volumeFor(ceiling))
+		_, err := gcp.ResolveClusteredNatsHub(args)
+		requireInputError(t, err, "maxFileStoreGb")
+		require.ErrorContains(t, err, fmt.Sprintf("maxFileStoreGb %d is below the ", below))
+		require.ErrorContains(t, err, fmt.Sprintf(" GiB, %d bytes, that the topology table's stores need on each hub server", required))
+		require.ErrorContains(t, err, "JetStream refuses to create a stream past max_file_store")
+		require.ErrorContains(t, err, fmt.Sprintf("leave it unset for %d", ceiling))
+	}
+
+	args := clusteredArgs()
+	args.StreamMaxBytes = pulumi.IntRef(infra546StreamMaxBytes)
+	args.MaxFileStoreGb, args.DiskSizeGb = pulumi.IntRef(ceiling), pulumi.IntRef(volumeFor(ceiling))
+	s, err := gcp.ResolveClusteredNatsHub(args)
+	require.NoError(t, err)
+	require.Equal(t, []any{volumeFor(ceiling), ceiling, "1", "5Gi"}, []any{s.DiskSizeGb, s.MaxFileStoreGb, s.NatsCPU, s.NatsMemory})
+	t.Logf("the table needs %d bytes on each hub server: maxFileStoreGb %d on diskSizeGb %d", required, ceiling, volumeFor(ceiling))
+}
+
 // clusteredSeedRow is one string input holding a seed: edit puts it there, path is where the
 // refusal's message says the seed is, and input is the input its core.InputError names: an entry of
 // a list of strings by the list's own name, as gcp:NatsHub, gcp:Dispatch and core.CheckAllowedHosts
@@ -482,6 +516,9 @@ func clusteredSeedRows() []clusteredSeedRow {
 		{"routeAuthorization.stage", "routeAuthorization.stage", "routeAuthorization.stage", func(a *A, s string) {
 			a.RouteAuthorization = routeAuthorization("env")
 			a.RouteAuthorization.Stage = s
+		}},
+		{"startGateBootstrapRelease", "startGateBootstrapRelease", "startGateBootstrapRelease", func(a *A, s string) {
+			a.StartGateBootstrapRelease = "bootstrap-" + s
 		}},
 		// core's refusals, passed on: a seed in a name names the user; a seed as an nkey is refused
 		// as no public key, without quoting it. Their messages are core's, so path is unused.

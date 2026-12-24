@@ -17,6 +17,29 @@
 // server's configuration (nats.conf); a later start on the same dir keeps them, so a restarted
 // server still answers to the brokers that read them.
 //
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// Behind the callout it also makes every protected stream of the declared set (internal/streamset;
+// each copied bucket with its own KV create, the rest with EnsureStreams) once it accepts
+// connections, as an admin user of its own that only this process holds: the configuration names
+// the admin's public key, made at each start, and its seed never leaves this process's memory. The
+// dev stack's brokers answer no client but the operator with a stream create or update
+// (BROKER_NATS_STREAMS_OPERATOR_MADE=true, natsgrant.ForCallout), and its listener and Dispatch run
+// beside them with ENVOY_STREAMS_OPERATOR_MADE=1 and only read their streams, so the streams exist
+// before any of them connects, as the operator's update makes them in a deployment. The admin's
+// connection closes once they are made.
+//
+=======
+// Behind the callout it also applies the topology table (testnats.Provision, the apply
+// cmd/fixturebuckets runs) once it accepts connections, as an admin user of its own that only this
+// process holds: the configuration names the admin's public key, made at each start, and its seed
+// never leaves this process's memory. The dev stack's brokers answer no client but the operator
+// with a stream create or update (BROKER_NATS_STREAMS_OPERATOR_MADE=true, natsgrant.ForCallout),
+// and its listener and Dispatch run beside them with ENVOY_STREAMS_OPERATOR_MADE=1 and only read
+// their streams, so every store exists before any of them connects, as the provisioning step makes
+// them in a deployment. The admin's connection closes once the table is applied.
+//
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 // It is a test fixture, not a product. Nothing deployed runs it: it listens on loopback only, has
 // no users but the callout's, keeps its JetStream store wherever the caller says and never cleans
 // it up, and lives under internal/testnats so nothing outside this module can import it. The
@@ -107,6 +130,11 @@ func run(args []string) error {
 	}
 	testnats.ListenOn(opts, host)
 	opts.JetStream = true
+	if opts.JetStreamMaxStore <= 0 {
+		// The declared rows reserve the table's byte limits, past a small disk's free space, and
+		// nats-server takes an explicit limit as given, with no read of the disk.
+		opts.JetStreamMaxStore = int64(testnats.LargeFileStoreLimit)
+	}
 	opts.NoSigs = true
 	srv, err := natsserver.NewServer(opts)
 	if err != nil {
@@ -197,6 +225,99 @@ func listenHost(requested string, claimFor int) (string, func(), error) {
 // calloutSeeds are the files -callout-keys keeps the three keys in.
 var calloutSeeds = [3]string{"service.seed", "issuer.seed", "xkey.seed"}
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// adminUser is the admin user's grant behind the callout: the JetStream API, which making the
+// declared streams calls, and the reply inboxes its answers come to.
+func adminUser(nkey string) testnats.StaticUser {
+	return testnats.StaticUser{NKey: nkey, Publish: []string{"$JS.API.>"}, Subscribe: []string{"_INBOX.>"}}
+}
+
+// makeStreamsWait bounds making the declared streams.
+const makeStreamsWait = time.Minute
+
+// makeStreams makes every protected stream of the declared set on the server at url as admin, at
+// one copy with no byte limit and the session bucket's own age, the settings the dev stack's
+// programs run with, and closes its connection. A copied bucket (streamset.Stream.Copied) it
+// creates directly, with the admin's own KV create and only when the server has none, as the
+// writer hold's bucket workflows do: no program of a deployment creates one, so
+// streamset.EnsureStreams, which opens it, is never what creates it.
+func makeStreams(url string, admin nkeys.KeyPair) error {
+	adminKey, err := admin.PublicKey()
+	if err != nil {
+		return err
+	}
+	conn, err := nats.Connect(url, nats.Nkey(adminKey, admin.Sign), nats.Name("natsd-admin"))
+	if err != nil {
+		return fmt.Errorf("connect as the admin user: %w", err)
+	}
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), makeStreamsWait)
+	defer cancel()
+	js, err := conn.JetStream(nats.Context(ctx))
+	if err != nil {
+		return err
+	}
+	for _, stream := range streamset.Declared(streamset.Settings{}) {
+		if !stream.Copied {
+			continue
+		}
+		if _, err := js.KeyValue(stream.Bucket.Bucket); !errors.Is(err, nats.ErrBucketNotFound) {
+			if err != nil {
+				return fmt.Errorf("read the copied bucket %s as the admin user: %w", stream.Name, err)
+			}
+			continue
+		}
+		if _, err := js.CreateKeyValue(stream.Bucket); err != nil {
+			return fmt.Errorf("create the copied bucket %s as the admin user: %w", stream.Name, err)
+		}
+	}
+	if err := streamset.EnsureStreams(ctx, conn, streamset.Settings{}); err != nil {
+		return fmt.Errorf("make the declared streams as the admin user: %w", err)
+	}
+	fmt.Println("natsd: made the declared streams as its admin user")
+	return nil
+}
+
+=======
+// adminUser is the admin user's grant behind the callout: the JetStream API, which the table's
+// apply calls, a superset of the topology identity's (natsgrant.Topology), and the reply inboxes its
+// answers come to.
+func adminUser(nkey string) testnats.StaticUser {
+	return testnats.StaticUser{NKey: nkey, Publish: []string{"$JS.API.>"}, Subscribe: []string{"_INBOX.>"}}
+}
+
+// makeStreamsWait bounds the table's apply.
+const makeStreamsWait = time.Minute
+
+// makeStreams applies the table on the server at url as admin (testnats.Provision), at one copy
+// with the table's byte limits and session age, the settings the dev stack's programs run with,
+// and closes its connection.
+// It leaves out the session consumers' selection bucket, as cmd/fixturebuckets does: a pre-cut
+// fixed-mode listener runs without it but waits at startup on a bucket with no cutover sentinel.
+// Apply makes each remaining store the server lacks and moves each one it holds toward its row,
+// so a restart on the same store changes nothing.
+func makeStreams(url string, admin nkeys.KeyPair) error {
+	adminKey, err := admin.PublicKey()
+	if err != nil {
+		return err
+	}
+	conn, err := nats.Connect(url, nats.Nkey(adminKey, admin.Sign), nats.Name("natsd-admin"))
+	if err != nil {
+		return fmt.Errorf("connect as the admin user: %w", err)
+	}
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), makeStreamsWait)
+	defer cancel()
+	if _, err := testnats.Provision(ctx, conn, testnats.WithReplicas(1), testnats.WithoutSessionConsumersBucket()); err != nil {
+		return fmt.Errorf("apply the table as the admin user: %w", err)
+	}
+	// scripts/lib/callout-stack.sh waits for this line before it starts what reads the stores.
+	fmt.Println("natsd: made the declared streams as its admin user")
+	return nil
+}
+
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 // calloutConfig returns the path of the callout server's configuration in dir, written from the
 // keys dir holds: made and written there the first time, when dir holds none of the three seeds,
 // and read back on every start after, so the keys a broker read stay the server's. A dir holding

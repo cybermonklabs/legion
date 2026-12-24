@@ -74,7 +74,13 @@ func TestAnInterestReadFailingWithARawSocketErrorIsTheBusNotAnswering(t *testing
 	t.Parallel()
 	const missed = "ses_interest_read_broken_pipe"
 	client := setupPublishTestClient(t)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	registry, sessions := openRouteTestRegistries(t, client, []store.OpenOption{store.WithReplicas(1)})
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	registry, sessions := openRouteTestRegistries(t, client, store.WithReplicas(1))
+=======
+	registry, sessions := openRouteTestRegistries(t, client)
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	ctx := testwait.Context(t)
 	if _, _, err := sessions.PutWithin(ctx, missed, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Dir: "/test/" + missed}, nil); err != nil {
 		t.Fatalf("register %s before breaking the interest reads: %v", missed, err)

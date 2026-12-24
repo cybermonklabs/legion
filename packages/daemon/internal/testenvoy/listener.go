@@ -49,7 +49,9 @@ const stopTimeout = 10 * time.Second
 const runMarkEnv = "LEGION_E2E_RUN"
 
 // Options are what a test asks of the listener it starts. Every zero value leaves the helper's or
-// the listener's own default.
+// the listener's own default. The session bucket's age is no option of the listener's: the table's
+// apply sets it before the listener starts (testbuild.FixtureSessionMaxAge), and Start gives the
+// listener no ENVOY_SESSION_MAX_AGE, which this checkout's listener no longer reads.
 type Options struct {
 	// MachineID is ENVOY_MACHINE_ID, the machine this listener says it serves; "testenvoy" by
 	// default.
@@ -58,11 +60,18 @@ type Options struct {
 	// listener connects as, which a server with production's grants requires (the listener's own
 	// user, holding core.ListenerHostPermissions). Empty connects with no credential.
 	NATSSeedFile string
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	// SessionAge is ENVOY_SESSION_MAX_AGE: how long the session bucket keeps a registration
 	// record at all. Zero leaves the bucket's own maximum age.
 	SessionAge time.Duration
 	// Env holds the listener settings needed by a proof.
 	Env []string
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	// SessionAge is ENVOY_SESSION_MAX_AGE: how long the session bucket keeps a registration
+	// record at all. Zero leaves the bucket's own maximum age.
+	SessionAge time.Duration
+=======
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 }
 
 // Listener is a running Envoy listener of one test: one process, started by Start and stopped by
@@ -142,10 +151,17 @@ func Start(t testing.TB, binary, natsURL string, options Options) *Listener {
 	if options.NATSSeedFile != "" {
 		environment = append(environment, "NATS_NKEY_SEED_FILE="+options.NATSSeedFile)
 	}
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	if options.SessionAge > 0 {
 		environment = append(environment, "ENVOY_SESSION_MAX_AGE="+options.SessionAge.String())
 	}
 	environment = append(environment, options.Env...)
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	if options.SessionAge > 0 {
+		environment = append(environment, "ENVOY_SESSION_MAX_AGE="+options.SessionAge.String())
+	}
+=======
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	if run := os.Getenv(runMarkEnv); run != "" {
 		environment = append(environment, runMarkEnv+"="+run)
 	}

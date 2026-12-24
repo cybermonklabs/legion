@@ -117,10 +117,21 @@ type bootConfig struct {
 	SignInGroup        string
 	SignInDomain       string
 	NATSDisabled       bool
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	// NATSReplicas is ENVOY_NATS_REPLICAS, the deployment's replica count for the webhook
 	// redelivery bucket (bus.ParseNATSReplicas).
 	NATSReplicas     int
 	TestHooksEnabled bool
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	// NATSReplicas is ENVOY_NATS_REPLICAS, the deployment's replica count for the stream and the
+	// webhook redelivery bucket, and StreamMaxBytes is ENVOY_STREAM_MAX_BYTES, the stream's byte
+	// limit or 0 for none set (bus.ParseNATSReplicas, bus.ParseStreamMaxBytes).
+	NATSReplicas     int
+	StreamMaxBytes   int64
+	TestHooksEnabled bool
+=======
+	TestHooksEnabled   bool
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	// SettleDelay is how long a document waits after a live change before it settles, zero for the
 	// document service's own default; only DISPATCH_TEST_SETTLE_DELAY, under the test hooks, sets it.
 	SettleDelay time.Duration

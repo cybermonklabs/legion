@@ -28,7 +28,7 @@ func TestARegistrationWriteLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
 		t.Fatalf("connect through the relay: %v", err)
 	}
 	t.Cleanup(client.Close)
-	sessions, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(client.Conn), session.WithSessionReplicas(1))
+	sessions, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(client.Conn))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
@@ -61,8 +61,14 @@ func registeredBehindALeaderReadRelay(t *testing.T, sessionID string) (*testnats
 		t.Fatalf("connect through the relay: %v", err)
 	}
 	t.Cleanup(client.Close)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	ctx := testwait.Context(t)
 	sessions, err := session.OpenSessionRegistry(ctx, bustest.Fixture(client.Conn), session.WithSessionReplicas(1))
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	sessions, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(client.Conn), session.WithSessionReplicas(1))
+=======
+	sessions, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(client.Conn))
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
@@ -119,7 +125,41 @@ func TestARegistrationWritesLeaderReadLostWithItsConnectionFailsAtTheDrop(t *tes
 func TestASessionRefreshFromTheLeaderLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_refresh_leader_read_lost"
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	relay, client, sessions, _ := registeredBehindALeaderReadRelay(t, sessionID)
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.MSG.GET.KV_"+bus.SessionBucket)
+	client, err := bus.Connect([]string{relay.URL()})
+	if err != nil {
+		t.Fatalf("connect through the relay: %v", err)
+	}
+	t.Cleanup(client.Close)
+	sessions, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(client.Conn), session.WithSessionReplicas(1))
+	if err != nil {
+		t.Fatalf("open the session registry: %v", err)
+	}
+	t.Cleanup(sessions.StopWatch)
+	entry := session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/" + sessionID, Title: sessionID}
+	if err := sessions.PutWithin(t.Context(), sessionID, entry); err != nil {
+		t.Fatalf("register %s: %v", sessionID, err)
+	}
+=======
+	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.MSG.GET.KV_"+bus.SessionBucket)
+	client, err := bus.Connect([]string{relay.URL()})
+	if err != nil {
+		t.Fatalf("connect through the relay: %v", err)
+	}
+	t.Cleanup(client.Close)
+	sessions, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(client.Conn))
+	if err != nil {
+		t.Fatalf("open the session registry: %v", err)
+	}
+	t.Cleanup(sessions.StopWatch)
+	entry := session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/" + sessionID, Title: sessionID}
+	if err := sessions.PutWithin(t.Context(), sessionID, entry); err != nil {
+		t.Fatalf("register %s: %v", sessionID, err)
+	}
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 
 	relay.RequireLost(t, client.Connection(), "a refresh of a session's record from the leader", bus.ErrRequestLostWithConnection, func(ctx context.Context) error {
 		_, err := sessions.RefreshFromLeader(ctx, sessionID)

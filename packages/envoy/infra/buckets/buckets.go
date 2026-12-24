@@ -32,6 +32,7 @@
 // says so (bestEffortWarning). It changes nothing and holds nothing once it returns, for a step
 // another tool makes, such as a `nats stream restore`. It reads:
 //
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 //   - Kubernetes, for each --kube-context: no pod the API lists runs a writer container that has
 //     not terminated, and no node's kubelet runtime list (/api/v1/nodes/<node>/proxy/runningpods/)
 //     holds one either, since a pod deleted with --force leaves its containers running after the
@@ -45,7 +46,23 @@
 //     --pid host, compose's pid: host).
 //   - The census, for each --connz (a hub server's monitoring URL): no connection named as a
 //     writer's is open. It can only add a blocker: an empty census proves no process absent.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// On a hub that runs no hold (the VM hub, one machine with no auth service or broker, and the
+// clustered hub until the auth service's cutover), a missing copied bucket is made with
+// `create --break-glass`: as a listener's NATS user (the environment's seed, the URL's user info
+// when that names no service user, or none on loopback), taking no writer proof and stopping no
+// listener, creating only the buckets the server reports missing and changing nothing when every
+// named bucket exists (breakGlassCreate). It refuses, before it connects, a platform token in the
+// environment or a service user in the URL's user info, which a held hub would answer with the
+// held grant.
+=======
+// No other path makes a copied bucket: no listener's grant holds a stream create, and on a hub
+// that runs no hold a missing bucket, like every other missing store of the topology table, is
+// made by `envoy-infra topology apply` under the topology's identity (package topology, the
+// README's "A missing bucket on each hub kind").
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 //
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // --first-deployment adds one check to the proof, and replaces none of it: the server must hold
 // neither the notification stream, which a shared listener creates at its first connect, nor any
 // of the buckets. An empty server is no proof that no writer runs - a hub on a new disk is empty
@@ -64,6 +81,16 @@
 // these buckets and receive replies on nats.go's default inbox prefix. The run logs the operator
 // (createCommand). The pull request that removes the create grant from listener users at the
 // cutover deletes the flag with it.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// On either path a --nats URL with white space at either end, or one nats.go would not read as
+// written, is refused before anything connects, with a fixed line that prints no part of the URL
+// (writerhold.HubFlags.RefusedNATSURL, which `envoy-infra hold` and `streams` run too). A connect
+// that fails after it names the server without the URL's user info (bus.NATSURLWithoutUserinfo).
+=======
+// A --nats URL with white space at either end, or one nats.go would not read as written, is
+// refused before anything connects, with a fixed line that prints no part of the URL
+// (writerhold.HubFlags.RefusedNATSURL, which `envoy-infra hold` and `streams` run too).
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 package buckets
 
 import (
@@ -83,13 +110,19 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/infra/internal/flagerr"
 	"github.com/sjawhar/envoy/internal/bus"
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	"github.com/sjawhar/envoy/internal/holdrecord"
+=======
+	"github.com/sjawhar/envoy/internal/holdrecord"
+	"github.com/sjawhar/envoy/internal/streamset"
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 )
 
 // Runner runs a program with args and returns its standard output; an error carries what it wrote
@@ -108,6 +141,7 @@ func execRunner(ctx context.Context, name string, args ...string) ([]byte, error
 	return out, nil
 }
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // Command runs `envoy-infra buckets` with args, the words after "buckets", and returns its exit
 // code: 0 done, 1 refused or failed, 2 a usage error.
 func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -130,10 +164,28 @@ func operatorEnvironment(name string) (string, bool) {
 // alone: a user granted _INBOX.> would receive every other client's replies, a session's push
 // deliveries among them.
 const InboxPrefix = "_INBOX_envoy_buckets"
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// operatorEnvironment is the environment a break-glass create connects with: the process's own,
+// but for ENVOY_ALLOW_REMOTE_NATS, which it always answers "1". --nats names the server explicitly.
+func operatorEnvironment(name string) (string, bool) {
+	if name == bus.AllowRemoteEnvVar {
+		return "1", true
+	}
+	return os.LookupEnv(name)
+}
+
+const usage = `usage: envoy-infra buckets create|recreate|restore [--hold ID] --reason R [options]
+       envoy-infra buckets backup (--workflow recreate|restore | --hold ID) --reason R --to DIR [options]
+       envoy-infra buckets create --break-glass --operator NAME --bucket NAME --nats URL
+=======
+const usage = `usage: envoy-infra buckets create|recreate|restore [--hold ID] --reason R [options]
+       envoy-infra buckets backup (--workflow recreate|restore | --hold ID) --reason R --to DIR [options]
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 
 // connectionName is the base NATS client name for check and create.
 const connectionName = "envoy-infra-buckets"
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // Grant is the NATS grant the command's user needs, and nothing more. It publishes to the
 // notification stream's info, which every connection reads and --first-deployment reads again, and
 // for each bucket a listener copies, its stream's info, which create and --first-deployment read,
@@ -157,6 +209,65 @@ func Grant() (publish, subscribe []string) {
 		publish = append(publish, "$JS.SNAPSHOT.RESTORE.KV_"+bucket+".*")
 	}
 	return publish, []string{InboxPrefix + ".>"}
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+With no --hold, create and restore prepare and set a hold of their workflow themselves, as
+envoy-infra hold set does; recreate is refused without --hold. With --hold they run in that hold,
+setting it first when its hold set is not done. The hold stays set: envoy-infra hold release --hold
+ID --reason R --nats URL... ends it.
+
+  --hold ID            the hold to run in
+  --reason R           why, as the hold records it
+  --bucket NAME        a copied bucket to act on, repeatable (default: every one, for create and backup)
+  --replicas N         the copies a bucket is created with, 1 to 5 (default ENVOY_NATS_REPLICAS, else 1)
+  --from DIR           restore's backup directory
+  --to DIR             backup's directory; one that already holds a manifest.json is refused
+
+The hold's flags, as envoy-infra hold takes them: --broker-url, --token-file, --verify-keys,
+--signing-key-secret, --nats URL (repeatable), --probe-token-file,
+--kube-namespace, --statefulset and --configmap.
+
+Until the auth service's cutover (or on a hub that runs no hold), a missing bucket is created with
+a listener's credential instead:
+  --break-glass        create each --bucket the server reports missing, as a listener's NATS user
+                       (NATS_NKEY_SEED_FILE or NATS_NKEY_SEED), with no writer proof; leaves each
+                       --bucket that exists as it is, exits 0 when every one exists, and updates
+                       and deletes nothing; refused with a platform token in the environment or
+                       a service user in the --nats URL's user info
+  --operator NAME      who runs it, named in the line the run logs; required with --break-glass
+`
+
+// options are a run's flags.
+type options struct {
+	writerhold.HubFlags
+	action, holdID, reason, from, to, operator, workflow string
+	buckets                                              flagerr.StringList
+	breakGlass                                           bool
+	replicas                                             int
+=======
+With no --hold, create and restore prepare and set a hold of their workflow themselves, as
+envoy-infra hold set does; recreate is refused without --hold. With --hold they run in that hold,
+setting it first when its hold set is not done. The hold stays set: envoy-infra hold release --hold
+ID --reason R --nats URL... ends it.
+
+  --hold ID            the hold to run in
+  --reason R           why, as the hold records it
+  --bucket NAME        a copied bucket to act on, repeatable (default: every one, for create and backup)
+  --replicas N         the copies a bucket is created with, 1 to 5 (default ENVOY_NATS_REPLICAS, else 1)
+  --from DIR           restore's backup directory
+  --to DIR             backup's directory; one that already holds a manifest.json is refused
+
+The hold's flags, as envoy-infra hold takes them: --broker-url, --token-file, --verify-keys,
+--signing-key-secret, --nats URL (repeatable), --probe-token-file,
+--kube-namespace, --statefulset and --configmap.
+`
+
+// options are a run's flags.
+type options struct {
+	writerhold.HubFlags
+	action, holdID, reason, from, to, workflow string
+	buckets                                    flagerr.StringList
+	replicas                                   int
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 }
 
 // recreateRefusal stands until the held recreate replaces it. command writes it before it reads
@@ -296,6 +407,7 @@ func command(ctx context.Context, args []string, stdout, stderr io.Writer, run R
 		}
 		return 2
 	}
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	if flags.NArg() > 0 {
 		// The action is word 1 after "buckets", so the first word the flags left is word
 		// len(args)-NArg()+1.
@@ -308,6 +420,54 @@ func command(ctx context.Context, args []string, stdout, stderr io.Writer, run R
 	// is refused naming the flag, never the value, before anything reads it, as seed and render
 	// refuse one.
 	var seeded []string
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	if o.breakGlass {
+		return breakGlassCreate(ctx, stdout, stderr, o)
+	}
+	return writerhold.ExitCode(stderr, "envoy-infra buckets "+o.action, run(ctx, o, stdout, deps))
+}
+
+// parse reads args into options, or answers the exit code of a usage error or of --help.
+func parse(args []string, stderr io.Writer) (options, int) {
+	o := options{action: args[0]}
+	flags := flag.NewFlagSet("envoy-infra buckets "+o.action, flag.ContinueOnError)
+	o.HubFlags.Register(flags)
+	flags.StringVar(&o.holdID, "hold", "", "the hold to run in")
+	flags.StringVar(&o.reason, "reason", "", "why, as the hold records it")
+	flags.Var(&o.buckets, "bucket", "a copied bucket")
+	flags.IntVar(&o.replicas, "replicas", 0, "the copies a bucket is created with")
+	flags.StringVar(&o.from, "from", "", "restore's backup directory")
+	flags.StringVar(&o.to, "to", "", "backup's directory")
+	flags.StringVar(&o.workflow, "workflow", "", "backup's hold, with no --hold: recreate or restore")
+	flags.BoolVar(&o.breakGlass, "break-glass", false, "create each missing --bucket as a listener's user, with no writer proof")
+	flags.StringVar(&o.operator, "operator", "", "who runs a --break-glass create")
+	if code := flagerr.Parse(flags, args[1:], "buckets", usage, stderr); code >= 0 {
+		return o, code
+	}
+	var given []string
+	replicasSet := false
+=======
+	return writerhold.ExitCode(stderr, "envoy-infra buckets "+o.action, run(ctx, o, stdout, deps))
+}
+
+// parse reads args into options, or answers the exit code of a usage error or of --help.
+func parse(args []string, stderr io.Writer) (options, int) {
+	o := options{action: args[0]}
+	flags := flag.NewFlagSet("envoy-infra buckets "+o.action, flag.ContinueOnError)
+	o.HubFlags.Register(flags)
+	flags.StringVar(&o.holdID, "hold", "", "the hold to run in")
+	flags.StringVar(&o.reason, "reason", "", "why, as the hold records it")
+	flags.Var(&o.buckets, "bucket", "a copied bucket")
+	flags.IntVar(&o.replicas, "replicas", 0, "the copies a bucket is created with")
+	flags.StringVar(&o.from, "from", "", "restore's backup directory")
+	flags.StringVar(&o.to, "to", "", "backup's directory")
+	flags.StringVar(&o.workflow, "workflow", "", "backup's hold, with no --hold: recreate or restore")
+	if code := flagerr.Parse(flags, args[1:], "buckets", usage, stderr); code >= 0 {
+		return o, code
+	}
+	var given []string
+	replicasSet := false
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	flags.Visit(func(set *flag.Flag) {
 		if bus.HoldsSeed(set.Value.String()) {
 			seeded = append(seeded, "--"+set.Name)
@@ -388,6 +548,7 @@ func command(ctx context.Context, args []string, stdout, stderr io.Writer, run R
 	return 0
 }
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // refuse writes the check refusal and each blocker.
 func refuse(stderr io.Writer, blockers []string) {
 	fmt.Fprint(stderr, "envoy-infra buckets check: refused: a writer of the buckets may still run, and a bucket created under it loses every write the deleted one acknowledged\n")
@@ -998,6 +1159,159 @@ func (f fence) writerProcesses() []string {
 		names = append(names, "envoy-dispatch", "dispatch", "dispatch-*")
 	}
 	return names
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// holdFlags are the flags of the hold, which a break-glass create does not take: --hold, --reason
+// and every flag writerhold.HubFlags defines but --nats, which names the break-glass's server.
+func holdFlags() []string {
+	names := []string{"hold", "reason"}
+	for _, name := range writerhold.HubFlagNames() {
+		if name != "nats" {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// usageProblem is what the flags given lack or misuse for the run's action, or "".
+func (o options) usageProblem(given []string) string {
+	var problems []string
+	add := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
+	if o.breakGlass {
+		if o.action != "create" {
+			return "--break-glass is create's alone: it creates a missing bucket and does nothing else"
+		}
+		var hold []string
+		holdOnly := holdFlags()
+		for _, name := range given {
+			if slices.Contains(holdOnly, name) || name == "from" || name == "to" || name == "workflow" {
+				hold = append(hold, "--"+name)
+			}
+		}
+		if len(hold) > 0 {
+			add("--break-glass runs with no hold, so %s would do nothing: leave them off", strings.Join(hold, " and "))
+		}
+		if strings.TrimSpace(o.operator) == "" || strings.ContainsFunc(o.operator, unicode.IsControl) {
+			add("--break-glass needs --operator, who runs it, on one line: the run logs it")
+		}
+		if len(o.buckets) == 0 {
+			add("--break-glass needs each missing --bucket it creates")
+		}
+		if len(o.NATS) != 1 {
+			add("--break-glass needs one --nats, the server")
+		}
+		return strings.Join(problems, "; ")
+	}
+	if o.operator != "" {
+		add("--operator names who runs a --break-glass create; leave it off without --break-glass")
+	}
+	need := func(name, value string) {
+		if value == "" {
+			add("--%s is required", name)
+		}
+	}
+	problems = append(problems, o.HubFlags.Problems(o.holdID)...)
+	need("reason", o.reason)
+	// Every flag the word does not read is refused, as every other flag is: --workflow is backup's
+	// alone, and --replicas, the copies a bucket is made with, create's and recreate's.
+	if o.action != "backup" && o.workflow != "" {
+		add("--workflow is backup's")
+	}
+	if (o.action == "restore" || o.action == "backup") && slices.Contains(given, "replicas") {
+		add("--replicas is create's and recreate's")
+	}
+	switch o.action {
+	case "backup":
+		need("to", o.to)
+		if o.from != "" {
+			add("--from is restore's")
+		}
+		if o.holdID == "" {
+			if _, ok := backupWorkflows[o.workflow]; !ok {
+				add("--workflow recreate or restore is required with no --hold: a backup is the first command of a buckets-recreate or buckets-restore hold")
+			}
+		} else if o.workflow != "" {
+			add("--workflow is not taken with --hold: the hold's workflow is in its record")
+		}
+		return strings.Join(problems, "; ")
+	case "recreate":
+		if len(o.buckets) == 0 {
+			add("recreate needs each --bucket it deletes")
+		}
+		// A recreate deletes each bucket, so the hold's table admits it only after a done backup of
+		// its hold: it runs in the hold `buckets backup --workflow recreate` set.
+		if o.holdID == "" {
+			add("recreate needs --hold, the buckets-recreate hold whose `buckets backup --workflow recreate --to DIR` is done")
+		}
+	case "restore":
+		need("from", o.from)
+		if len(o.buckets) == 0 {
+			add("restore needs each --bucket it restores")
+		}
+	}
+	if o.to != "" {
+		add("--to is backup's")
+	}
+	if o.action != "restore" && o.from != "" {
+		add("--from is restore's")
+	}
+	return strings.Join(problems, "; ")
+=======
+// usageProblem is what the flags given lack or misuse for the run's action, or "".
+func (o options) usageProblem(given []string) string {
+	var problems []string
+	add := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
+	need := func(name, value string) {
+		if value == "" {
+			add("--%s is required", name)
+		}
+	}
+	problems = append(problems, o.HubFlags.Problems(o.holdID)...)
+	need("reason", o.reason)
+	// Every flag the word does not read is refused, as every other flag is: --workflow is backup's
+	// alone, and --replicas, the copies a bucket is made with, create's and recreate's.
+	if o.action != "backup" && o.workflow != "" {
+		add("--workflow is backup's")
+	}
+	if (o.action == "restore" || o.action == "backup") && slices.Contains(given, "replicas") {
+		add("--replicas is create's and recreate's")
+	}
+	switch o.action {
+	case "backup":
+		need("to", o.to)
+		if o.from != "" {
+			add("--from is restore's")
+		}
+		if o.holdID == "" {
+			if _, ok := backupWorkflows[o.workflow]; !ok {
+				add("--workflow recreate or restore is required with no --hold: a backup is the first command of a buckets-recreate or buckets-restore hold")
+			}
+		} else if o.workflow != "" {
+			add("--workflow is not taken with --hold: the hold's workflow is in its record")
+		}
+		return strings.Join(problems, "; ")
+	case "recreate":
+		if len(o.buckets) == 0 {
+			add("recreate needs each --bucket it deletes")
+		}
+		// A recreate deletes each bucket, so the hold's table admits it only after a done backup of
+		// its hold: it runs in the hold `buckets backup --workflow recreate` set.
+		if o.holdID == "" {
+			add("recreate needs --hold, the buckets-recreate hold whose `buckets backup --workflow recreate --to DIR` is done")
+		}
+	case "restore":
+		need("from", o.from)
+		if len(o.buckets) == 0 {
+			add("restore needs each --bucket it restores")
+		}
+	}
+	if o.to != "" {
+		add("--to is backup's")
+	}
+	if o.action != "restore" && o.from != "" {
+		add("--from is restore's")
+	}
+	return strings.Join(problems, "; ")
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 }
 
 // writerConnections are the names a writer's NATS connections carry: every listener's role lane
@@ -1083,6 +1397,7 @@ func (f fence) call(ctx context.Context, name string, args ...string) ([]byte, e
 	return out, err
 }
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // kubectl runs kubectl in context kube ("" for the current one), with kubectl's own request
 // timeout, within subprocessTimeout.
 func (f fence) kubectl(ctx context.Context, kube string, args ...string) ([]byte, error) {
@@ -1134,6 +1449,24 @@ func (f fence) provePods(ctx context.Context, out io.Writer, kube string) []stri
 	if err == nil {
 		err = json.Unmarshal(raw, &pods)
 	}
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// createMissing creates each of buckets the server reports missing, with its copied-bucket
+// configuration at replicas copies, and leaves each present one as it is. A create JetStream
+// cannot place yet, a peer still offline after the hold's restart, is made again within bound
+// (writerhold.RetryPlacement). A failure is a *writerhold.Left naming each bucket created before it
+// and the failing one, possibly created, or a plain error when it created nothing.
+func createMissing(ctx context.Context, nc *nats.Conn, stdout io.Writer, buckets []string, replicas int, bound time.Duration) (map[string]writerhold.Change, map[string]string, error) {
+	js, err := nc.JetStream(nats.Context(ctx))
+=======
+// createMissing creates each of buckets the server reports missing, with its row's configuration
+// at replicas copies (bucketConfig) through streamset.CreateBucket, which sends an unanswered lookup or
+// create again, and leaves each present one as it is. A create JetStream
+// cannot place yet, a peer still offline after the hold's restart, is made again within bound
+// (writerhold.RetryPlacement). A failure is a *writerhold.Left naming each bucket created before it
+// and the failing one, possibly created, or a plain error when it created nothing.
+func createMissing(ctx context.Context, nc *nats.Conn, stdout io.Writer, buckets []string, replicas int, bound time.Duration) (map[string]writerhold.Change, map[string]string, error) {
+	js, err := nc.JetStream(nats.Context(ctx))
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	if err != nil {
 		return []string{fmt.Sprintf("kubernetes %s: list pods: %v", label, err)}
 	}
@@ -1172,6 +1505,7 @@ func (f fence) provePods(ctx context.Context, out io.Writer, kube string) []stri
 			blockers = append(blockers, fmt.Sprintf("kubernetes %s: node %s: read its runtime's running pods: %v", label, node, err))
 			continue
 		}
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 		for _, pod := range running.Items {
 			for _, container := range pod.Spec.Containers {
 				if slices.Contains(writers, container.Name) {
@@ -1179,6 +1513,24 @@ func (f fence) provePods(ctx context.Context, out io.Writer, kube string) []stri
 						label, node, pod.Metadata.Namespace, pod.Metadata.Name, pod.Metadata.UID, container.Name))
 				}
 			}
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+		if err := writerhold.RetryPlacement(ctx, bound, "create KV_"+bucket, stdout, func() error {
+			_, err := bus.CreateCopiedBucket(ctx, nc, js, bucket, replicas)
+			return err
+		}); err != nil {
+			left = append(left, "KV_"+bucket+" possibly created")
+			return failed(fmt.Errorf("create %s: %w", bucket, err))
+=======
+		config, err := bucketConfig(bucket, replicas)
+		if err != nil {
+			return failed(err)
+		}
+		if err := writerhold.RetryPlacement(ctx, bound, "create KV_"+bucket, stdout, func() error {
+			return streamset.CreateBucket(ctx, nc, js, *config)
+		}); err != nil {
+			left = append(left, "KV_"+bucket+" possibly created")
+			return failed(fmt.Errorf("create %s: %w", bucket, err))
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 		}
 	}
 	if len(blockers) == 0 {
@@ -1187,6 +1539,7 @@ func (f fence) provePods(ctx context.Context, out io.Writer, kube string) []stri
 	return blockers
 }
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // hostQueryDone ends a host query that ran to its end, after the count of the processes it read.
 const hostQueryDone = "envoy-buckets-host-query-done"
 
@@ -1298,4 +1651,87 @@ func (f fence) census(ctx context.Context, out io.Writer, monitor string) []stri
 		fmt.Fprintf(out, "census: connz %s: none of %d connections is named %s (this adds to the proof above and is none on its own)\n", monitor, read, strings.Join(names, " or "))
 	}
 	return blockers
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// recreate deletes each of buckets and creates it again, the create made again within bound while
+// JetStream cannot place it (writerhold.RetryPlacement). A rerun after a delete finds the bucket
+// missing and creates it. A failure is a *writerhold.Left naming what the command left: each
+// bucket recreated before it, and the failing one deleted or possibly deleted.
+func recreate(ctx context.Context, nc *nats.Conn, stdout io.Writer, buckets []string, replicas int, bound time.Duration) (map[string]writerhold.Change, map[string]string, error) {
+	js, err := nc.JetStream(nats.Context(ctx))
+	if err != nil {
+		return nil, nil, err
+	}
+	changes, outputs := map[string]writerhold.Change{}, map[string]string{}
+	var left []string
+	failed := func(what string, err error) (map[string]writerhold.Change, map[string]string, error) {
+		return nil, nil, &writerhold.Left{What: strings.Join(append(left, what), ", "), Err: err}
+	}
+	for _, bucket := range buckets {
+		if err := js.DeleteStream("KV_"+bucket, nats.Context(ctx)); err != nil && !errors.Is(err, nats.ErrStreamNotFound) {
+			return failed("KV_"+bucket+" possibly deleted", fmt.Errorf("delete %s: %w", bucket, err))
+		}
+		fmt.Fprintf(stdout, "deleted %s\n", bucket)
+		if err := writerhold.RetryPlacement(ctx, bound, "create KV_"+bucket+" again", stdout, func() error {
+			_, err := bus.CreateCopiedBucket(ctx, nc, js, bucket, replicas)
+			return err
+		}); err != nil {
+			return failed("KV_"+bucket+" deleted and possibly not created again", fmt.Errorf("create %s again: %w", bucket, err))
+		}
+		fmt.Fprintf(stdout, "created %s (%d copies)\n", bucket, replicas)
+		left = append(left, "KV_"+bucket+" recreated")
+		changes["KV_"+bucket] = writerhold.Change{Kind: writerhold.ChangeRecreated}
+		outputs["bucket."+bucket] = "recreated"
+	}
+	return changes, outputs, nil
+=======
+// recreate deletes each of buckets and creates it again with its row's configuration at replicas
+// copies (bucketConfig), the create made again within bound while JetStream cannot place it
+// (writerhold.RetryPlacement). A rerun after a delete finds the bucket missing and creates it. A
+// failure is a *writerhold.Left naming what the command left: each bucket recreated before it, and
+// the failing one deleted or possibly deleted.
+func recreate(ctx context.Context, nc *nats.Conn, stdout io.Writer, buckets []string, replicas int, bound time.Duration) (map[string]writerhold.Change, map[string]string, error) {
+	js, err := nc.JetStream(nats.Context(ctx))
+	if err != nil {
+		return nil, nil, err
+	}
+	configs := make([]*nats.KeyValueConfig, len(buckets))
+	for index, bucket := range buckets {
+		if configs[index], err = bucketConfig(bucket, replicas); err != nil {
+			return nil, nil, err
+		}
+	}
+	changes, outputs := map[string]writerhold.Change{}, map[string]string{}
+	var left []string
+	failed := func(what string, err error) (map[string]writerhold.Change, map[string]string, error) {
+		return nil, nil, &writerhold.Left{What: strings.Join(append(left, what), ", "), Err: err}
+	}
+	for index, bucket := range buckets {
+		if err := js.DeleteStream("KV_"+bucket, nats.Context(ctx)); err != nil && !errors.Is(err, nats.ErrStreamNotFound) {
+			return failed("KV_"+bucket+" possibly deleted", fmt.Errorf("delete %s: %w", bucket, err))
+		}
+		fmt.Fprintf(stdout, "deleted %s\n", bucket)
+		if err := writerhold.RetryPlacement(ctx, bound, "create KV_"+bucket+" again", stdout, func() error {
+			return streamset.CreateBucket(ctx, nc, js, *configs[index])
+		}); err != nil {
+			return failed("KV_"+bucket+" deleted and possibly not created again", fmt.Errorf("create %s again: %w", bucket, err))
+		}
+		fmt.Fprintf(stdout, "created %s (%d copies)\n", bucket, replicas)
+		left = append(left, "KV_"+bucket+" recreated")
+		changes["KV_"+bucket] = writerhold.Change{Kind: writerhold.ChangeRecreated}
+		outputs["bucket."+bucket] = "recreated"
+	}
+	return changes, outputs, nil
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
+}
+
+// bucketConfig is bucket's configuration at replicas copies: its row's (streamset.BucketConfig), at
+// the table's default session age, the configuration `envoy-infra streams update` and `envoy-infra
+// topology check` hold the bucket to. nats.go makes the bucket's stream from it as the table renders
+// it (topology.Store.Config), its topology stamps aside, which `streams update` sets.
+func bucketConfig(bucket string, replicas int) (*nats.KeyValueConfig, error) {
+	config := streamset.BucketConfig(bucket, streamset.Settings{Replicas: replicas})
+	if config == nil {
+		return nil, fmt.Errorf("%s has no row in the table (topology.Declared)", bucket)
+	}
+	return config, nil
 }

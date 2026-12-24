@@ -17,6 +17,7 @@ import (
 
 // A JetStream send made while nats.go reconnects the connection fails at once by name, at the one
 // place its kind of send names its error: an answer to a pulled message (sessionAck), a session
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // consumer's pull request (SessionPull.pull), a request through the client's JetStream context or
 // through a context a caller hands a bucket call (namedRequests), and a call through a bucket's
 // handle (watchedOn): its status, its stream's state, the open of its jetstream handle, and a
@@ -30,6 +31,28 @@ import (
 // (createBucket, over createBucketStream) makes nats.go's requests one at a time: its account read
 // is a request of the context, and its own check of the server's version refuses as nats.go's
 // does, which the step names from the connection's state too.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// consumer's pull request (SessionPull.pull), and a request through the client's JetStream
+// context or through a context a caller hands a bucket call (namedRequests). Each error is
+// ErrReconnecting, reads `bus: NATS is reconnecting` and nothing more, so nothing named it twice,
+// and still unwraps to the error nats.go gave. Most sends nats.go refuses with "nats: outbound
+// buffer limit exceeded", since the client keeps no reconnect buffer. A KV bucket's lookup it
+// refuses before it sends, with "nats: key-value requires at least server version 2.6.2", since a
+// reconnecting connection reports no server version; the context names that from the
+// connection's state. EnsureKeyValue's create of a bucket's stream (createBucket, over
+// createBucketStream) makes nats.go's requests one at a time: its account read is a request of
+// the context, and its own check of the server's version refuses as nats.go's does, which the
+// step names from the connection's state too.
+=======
+// consumer's pull request (SessionPull.pull), and a request through the client's JetStream
+// context or through a context a caller hands a bucket call (namedRequests). Each error is
+// ErrReconnecting, reads `bus: NATS is reconnecting` and nothing more, so nothing named it twice,
+// and still unwraps to the error nats.go gave. Most sends nats.go refuses with "nats: outbound
+// buffer limit exceeded", since the client keeps no reconnect buffer. A KV bucket's lookup it
+// refuses before it sends, with "nats: key-value requires at least server version 2.6.2", since a
+// reconnecting connection reports no server version; the context names that from the
+// connection's state.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 func TestAJetStreamSendWhileNATSReconnectsFailsByName(t *testing.T) {
 	t.Parallel()
 	const (
@@ -38,7 +61,14 @@ func TestAJetStreamSendWhileNATSReconnectsFailsByName(t *testing.T) {
 		bucket  = "reconnecting-sends"
 	)
 	srv, uri := testnats.Start(t)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	owner, err := ConnectOwningStream([]string{uri})
+=======
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	owner, err := Connect([]string{uri})
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
@@ -130,18 +160,15 @@ func TestAJetStreamSendWhileNATSReconnectsFailsByName(t *testing.T) {
 			_, err := OpenKeyValue(ctx, owner.Conn, handed, bucket)
 			return err
 		}, want: named},
-		{what: "a bucket's ensure through a context its caller handed it", send: func() error {
-			_, err := EnsureKeyValue(ctx, owner.Conn, handed, &nats.KeyValueConfig{Bucket: bucket})
+		{what: "a start's bucket open through a context its caller handed it", send: func() error {
+			_, err := OpenKeyValueAtStart(ctx, owner.Conn, handed, bucket)
 			return err
 		}, want: "KV_" + bucket + " STREAM.INFO: " + named},
-		{what: "a bucket's age set through a context its caller handed it", send: func() error {
-			_, err := SetKeyValueMaxAge(ctx, owner.Conn, handed, bucket, time.Hour)
-			return err
-		}, want: "set KV_" + bucket + " max age: KV_" + bucket + " STREAM.INFO: " + named, refused: true},
 		{what: "an account read through the client's context", send: func() error {
 			_, err := owner.JS().AccountInfo()
 			return err
 		}, want: named, refused: true},
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 		{what: "a bucket's create step through a context its caller handed it", send: func() error {
 			sent, err := createBucket(ctx, owner.Conn, readsRefusals(owner.Conn, namedJetStream(owner.Conn, handed)),
 				&nats.KeyValueConfig{Bucket: bucket + "-created"})
@@ -163,6 +190,13 @@ func TestAJetStreamSendWhileNATSReconnectsFailsByName(t *testing.T) {
 			_, err := WrapKeyValue(owner.Conn, created)
 			return err
 		}, want: "open the jetstream handle of KV bucket " + bucket + ": " + named, refused: true},
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+		{what: "a bucket's create step through a context its caller handed it", send: func() error {
+			return createBucket(ctx, owner.Conn, readsRefusals(owner.Conn, namedJetStream(owner.Conn, handed)),
+				&nats.KeyValueConfig{Bucket: bucket + "-created"})
+		}, want: named},
+=======
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	} {
 		t.Run(row.what, func(t *testing.T) {
 			err := row.send()
@@ -196,7 +230,14 @@ func TestAJetStreamSendWhileNATSReconnectsFailsByName(t *testing.T) {
 func TestABucketCallWhoseContextEndedWhileNATSReconnectsFailsByName(t *testing.T) {
 	// Not parallel: its connected rows' reads have a wall-clock bound, ConnLockWait.
 	srv, uri := testnats.Start(t)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	client, err := ConnectOwningStream([]string{uri}, answered(t)...)
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	client, err := ConnectOwningStream([]string{uri})
+=======
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := Connect([]string{uri})
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

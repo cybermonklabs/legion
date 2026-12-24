@@ -15,8 +15,9 @@ import (
 // ErrDuplicateInProcess, which cmd/listener's publishPastInProcess retries for the publishes that
 // take it (its doc names them, and the ones that do not, the webhook routes' among them), and the
 // server's own error still matches beside it. It is no ErrRefused, since the same publish sent
-// again is answered once the earlier one is stored. A full stream's refusal is named ErrStreamFull
-// alone, and every other answer passes through as it was. The test calls storedRefusal itself, so
+// again is answered once the earlier one is stored. A full stream's refusal, at its byte limit or
+// at its message limit, is named ErrStreamFull, an ErrStoreFull, alone, and every other answer
+// passes through as it was. The test calls storedRefusal itself, so
 // a change to the mapping sendStored makes fails it. The answer is the server's own APIError
 // value; a cluster whose routes are frozen gives the code itself, which cmd/listener's in-process
 // route test drives.
@@ -28,12 +29,13 @@ func TestAPublishWhoseMessageIDIsStillInProcessIsNamedErrDuplicateInProcess(t *t
 		name string
 		err  error
 		// inProcess is whether the answer is named ErrDuplicateInProcess, and full whether it is
-		// named ErrStreamFull.
+		// named ErrStreamFull and ErrStoreFull.
 		inProcess, full bool
 	}{
 		{name: "the server's refusal of an id still in process", err: inProcess, inProcess: true},
 		{name: "that refusal wrapped on its way up", err: fmt.Errorf("publish the kept copy: %w", inProcess), inProcess: true},
 		{name: "a full stream's refusal", err: full, full: true},
+		{name: "a stream's refusal at its message limit", err: &nats.APIError{Code: 503, ErrorCode: jsStreamStoreFailed, Description: maxMsgsExceeded}, full: true},
 		{name: "a write under a last sequence that moved", err: &nats.APIError{Code: 400, ErrorCode: nats.JSErrCodeStreamWrongLastSequence, Description: "wrong last sequence: 3"}},
 		{name: "a refusal under the code before it", err: &nats.APIError{Code: 400, ErrorCode: 10157, Description: "pedantic mode: refused"}},
 		{name: "an acknowledgement that did not come", err: nats.ErrTimeout},
@@ -45,6 +47,9 @@ func TestAPublishWhoseMessageIDIsStillInProcessIsNamedErrDuplicateInProcess(t *t
 			}
 			if got := errors.Is(named, ErrStreamFull); got != row.full {
 				t.Fatalf("%v names ErrStreamFull: %t, want %t", named, got, row.full)
+			}
+			if got := errors.Is(named, ErrStoreFull); got != row.full {
+				t.Fatalf("%v names ErrStoreFull: %t, want %t", named, got, row.full)
 			}
 			if !errors.Is(named, row.err) {
 				t.Fatalf("%v no longer matches the error it named, %v", named, row.err)

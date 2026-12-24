@@ -34,7 +34,7 @@ func freshSubjectsClient(t *testing.T) (*Client, nats.JetStreamContext, string) 
 func freshSubjectsClientVia(t *testing.T, uri, dial string) (*Client, nats.JetStreamContext) {
 	t.Helper()
 	js := rawJetStream(t, uri)
-	current := *streamCfg
+	current := testStreamConfig()
 	current.Replicas = 1
 	current.Metadata = map[string]string{generationKey: "1"}
 	if _, err := js.AddStream(&current); err != nil {
@@ -221,7 +221,7 @@ func requireOnlyNewerCaptures(t *testing.T) {
 // freshSubjectsClient created, through js.
 func addNewerSubject(t *testing.T, js nats.JetStreamContext) {
 	t.Helper()
-	newer := *streamCfg
+	newer := testStreamConfig()
 	newer.Replicas = 1
 	newer.Subjects = append(slices.Clone(streamCarriedSubjects), newerSubject)
 	newer.Metadata = map[string]string{generationKey: "2"}
@@ -469,6 +469,7 @@ func TestAPublishsTransportDoesNotWaitOnAnUnansweredSubjectsRead(t *testing.T) {
 		t.Fatalf("the judgement of %s did not end within twice the read's own bound of %s", uncaptured, firstStreamSubjectsRead)
 	}
 }
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 
 // A read of the deployed stream's subjects that a judgement starts while nats.go holds its
 // connection lock, as a reconnect's handshake holds it, waits for the lock before its bound
@@ -637,3 +638,55 @@ func TestAnEnsureKeepsItsSubjectsOverAReadAnsweredBeforeItsUpdate(t *testing.T) 
 		t.Fatalf("DeployedStreamCaptures(%s) = false after the ensure that added notifications.x.>", topic)
 	}
 }
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+
+// An ensure keeps the subjects as it leaves them over a read of them that started inside it and
+// was answered before its write landed. The client's ensure reads the stream, which lacks
+// notifications.x.>, and is about to send the update that adds it; just before it does
+// (interleavedJetStream.beforeUpdate), R, a read of the client's, runs to its end and keeps the
+// subjects without it; the update lands and the ensure ends. The client keeps the subjects the
+// ensure left, notifications.x.> among them, read back once its write has landed (ensureStream),
+// and judges a topic under it captured.
+//
+// Before the ensure kept that read-back, it kept the list it wrote numbered as the ensure started,
+// before R did, so R's older list, kept first, stood over it, and the client judged a topic under
+// the subject its own ensure had added uncaptured until its next read.
+func TestAnEnsureKeepsItsSubjectsOverAReadAnsweredBeforeItsUpdate(t *testing.T) {
+	t.Parallel()
+	const topic = newerTopic
+	requireOnlyNewerCaptures(t)
+	client, _, _ := freshSubjectsClient(t)
+	conn := client.ConnectedConn()
+	if conn == nil {
+		t.Fatal("the client is not connected")
+	}
+	cfg := parseConnectOptions([]ConnectOption(nil)).streamConfig()
+	cfg.Subjects = append(slices.Clone(streamCarriedSubjects), newerSubject)
+	client.streamConfig = &cfg
+	var r *subjectsRead
+	interleaved := &interleavedJetStream{JetStreamContext: client.JS(), beforeUpdate: func() {
+		if !client.readDeployedSubjects(context.Background(), conn, streamSubjectsRead) {
+			t.Fatal("the read inside the ensure was refused")
+		}
+		r = client.deployedSubjects.Load()
+	}}
+	if err := client.ensureStream(t.Context(), interleaved, capsAnUnsetStream, atStart); err != nil {
+		t.Fatalf("ensure the stream with notifications.x.>: %v", err)
+	}
+	if r == nil {
+		t.Fatal("the ensure sent no update; the row needs one that adds notifications.x.>")
+	}
+	if slices.Contains(r.subjects, newerSubject) {
+		t.Fatalf("the read inside the ensure kept %v, with notifications.x.> before the ensure's update added it", r.subjects)
+	}
+	kept := client.deployedSubjects.Load()
+	if kept == r || !slices.Contains(kept.subjects, newerSubject) {
+		t.Fatalf("after the ensure that added notifications.x.> ended, the client keeps %v (read %d), the read answered before the ensure's update, not the subjects the ensure left",
+			kept.subjects, kept.seq)
+	}
+	if !client.DeployedStreamCaptures(topic) {
+		t.Fatalf("DeployedStreamCaptures(%s) = false after the ensure that added notifications.x.>", topic)
+	}
+}
+=======
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551

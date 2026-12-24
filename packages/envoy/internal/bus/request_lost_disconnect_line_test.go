@@ -51,10 +51,17 @@ func TestALostRequestFailsAtTheDropWhileTheDisconnectLineIsHeld(t *testing.T) {
 	h := &heldDisconnectLine{release: make(chan struct{})}
 	client, js := lostRelayedJetStream(t, relay, WithLogger(slog.New(h)))
 	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	// Cleanups run last-registered first, so the held line is let go before the bucket's delete
 	// and the client's Close, and no write the row held outlives it.
 	t.Cleanup(func() { close(h.release) })
 	kv, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	kv, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+=======
+	testnats.CreateKeyValueOn(t, client.Conn, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
+	kv, err := OpenKeyValueAtStart(t.Context(), client.Conn, js, bucket)
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	if err != nil {
 		t.Fatalf("open the bucket: %v", err)
 	}

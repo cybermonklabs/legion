@@ -189,13 +189,32 @@ func (state *startupState) serve() {
 			githubreads.CIReconcile:        reconciler != nil,
 		}}
 	}
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	handler := dispatchHandler(routesHandler, met, database, clock.Deadline{}, natsHealth{client: natsClient, presence: state.presence}, outboxPublisher, fileStore, buildCommit, announcer,
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	handler := dispatchHandler(routesHandler, met, database, clock.Deadline{}, natsClient, outboxPublisher, fileStore, buildCommit, announcer,
+=======
+	// The topology report, which connectMessageBus started with the publisher: /metrics carries
+	// its gauges and /healthz its members. With NATS disabled there is none.
+	if state.topology != nil {
+		state.topology.registerMetrics(met)
+	}
+	handler := dispatchHandler(routesHandler, met, database, clock.Deadline{}, natsClient, outboxPublisher, fileStore, buildCommit, announcer,
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 		// kept for one release: decisions-step
 		decisionStep,
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
 	// Every route's request is timed into the request series as its line is written; the probes
 	// and /metrics write no line, so neither they nor a scrape are timed.
 	server := newHTTPServer(handler, time.Now, accesslog.NewObserver(met, mountedMethods()))
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
+	server := newHTTPServer(handler, time.Now)
+=======
+		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads, state.topology)
+	server := newHTTPServer(handler, time.Now)
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	// The server serves on the socket it inherited (DISPATCH_LISTEN_FD) or binds its address, and
 	// does either before serving, so a socket it cannot serve on or an address it cannot take ends
 	// the process with 1: a supervisor must not read a port clash as a clean stop.

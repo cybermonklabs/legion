@@ -43,7 +43,7 @@ func (kv losingUpdateKV) Update(string, []byte, uint64) (uint64, error) {
 func TestAnEntryWriteStopsAfterABoundOfLostWrites(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	registry, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))
+	registry, err := openTestRegistry(t, t.Context(), client.Conn)
 	if err != nil {
 		t.Fatalf("open the registry: %v", err)
 	}
@@ -104,7 +104,7 @@ func (kv staleGetKV) Get(key string) (nats.KeyValueEntry, error) {
 func TestAnEntryWriteReadsTheLeaderAfterALostWrite(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	registry, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))
+	registry, err := openTestRegistry(t, t.Context(), client.Conn)
 	if err != nil {
 		t.Fatalf("open the registry: %v", err)
 	}
@@ -163,11 +163,11 @@ func TestAnEntryWriteReadsTheLeaderAfterALostWrite(t *testing.T) {
 func TestAnEntryWriteCarriesTheGapMarkOfTheEntryItReplaces(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	writer, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))
+	writer, err := openTestRegistry(t, t.Context(), client.Conn)
 	if err != nil {
 		t.Fatalf("open the writing registry: %v", err)
 	}
-	marker, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))
+	marker, err := openTestRegistry(t, t.Context(), client.Conn)
 	if err != nil {
 		t.Fatalf("open the marking registry: %v", err)
 	}
@@ -249,7 +249,7 @@ func TestAGapMarkClearLeavesAMarkAnotherRelaySetSince(t *testing.T) {
 	ctx := t.Context()
 	relays := make([]*SessionRegistry, 2)
 	for i := range relays {
-		registry, err := OpenSessionRegistry(ctx, client.Conn, WithSessionReplicas(1))
+		registry, err := openTestRegistry(t, ctx, client.Conn)
 		if err != nil {
 			t.Fatalf("open relay %d's registry: %v", i, err)
 		}
@@ -307,12 +307,12 @@ func TestARenewalLeavesAnEntryWrittenSinceItsRead(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
 	ctx := t.Context()
-	edge, err := OpenSessionRegistry(ctx, client.Conn, WithSessionReplicas(1))
+	edge, err := openTestRegistry(t, ctx, client.Conn)
 	if err != nil {
 		t.Fatalf("open the edge's registry: %v", err)
 	}
 	t.Cleanup(edge.StopWatch)
-	other, err := OpenSessionRegistry(ctx, client.Conn, WithSessionReplicas(1))
+	other, err := openTestRegistry(t, ctx, client.Conn)
 	if err != nil {
 		t.Fatalf("open the other listener's registry: %v", err)
 	}

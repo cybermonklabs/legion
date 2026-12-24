@@ -800,6 +800,7 @@ type DeliveryAnswer struct {
 	// StreamID is the stream's identity: the one a relay frame carries and the plugin's resume
 	// point names.
 	StreamID string `json:"stream_id,omitempty"`
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	// Gap is true when this registration created the consumer below the stream's first sequence
 	// (messages it would have delivered are gone), when the create clamped a start past the
 	// sequence after the stream's last to its first sequence, when the registration's resume
@@ -817,6 +818,18 @@ type DeliveryAnswer struct {
 	// StreamID past the stream's end is answered false there, since only a read of the stream can
 	// judge it and that path is there to make no such read. A full registration of the session,
 	// which a change of what it asks or of its consumer makes, answers that gap again.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	// Gap is true when this registration created the consumer at a start below the stream's first
+	// sequence: messages it would have delivered are gone.
+=======
+	// Gap is true when this registration created the consumer below the stream's first sequence
+	// (messages it would have delivered are gone), when the create clamped a start past the
+	// sequence after the stream's last to its first sequence, when the registration's resume
+	// point names StreamID with a seq above the stream's last sequence, or when that point names a
+	// non-empty stream_id other than StreamID. A resume point past the stream's end, or of another
+	// stream, is answered a gap wherever the consumer starts: created, lowered to the session's
+	// resume record, or found where it stands.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	Gap *bool `json:"gap,omitempty"`
 	// ConsumerStart is the stream sequence the session's consumer starts at, which the plugin
 	// keeps as the floor of its resume point: a session that has received nothing holds no point

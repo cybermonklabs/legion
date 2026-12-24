@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { scriptFunctions } from "./script-functions";
+import { scriptAssignments, scriptFunctions } from "./script-functions";
 
 // hook-prompt-two-builds.sh's run_subtest reads one Go subtest's result from `go test -v`'s output
 // and its exit status. A case takes only PASS or FAIL as a result. A skip is never a pass, since
@@ -14,7 +14,9 @@ import { scriptFunctions } from "./script-functions";
 const script = join(import.meta.dir, "..", "hook-prompt-two-builds.sh");
 const subtest = "TheHookPromptsOfAReleasedRoleReachItsWokenSessionOnce";
 const fn = scriptFunctions(script);
-const runSubtest = fn("run_subtest");
+const runSubtest = [scriptAssignments(script)("fixture_max_bytes_cap"), fn("run_subtest")].join(
+  "\n"
+);
 const isLoopbackNatsURL = fn("is_loopback_nats_url");
 
 function read(output: string, status: number): string {

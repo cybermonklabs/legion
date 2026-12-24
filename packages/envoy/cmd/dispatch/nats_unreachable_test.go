@@ -51,8 +51,14 @@ func TestAProcessStartedWhileNATSIsDownServesAndConnectsLater(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedDeliverySettings(t, database)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	srv, natsURL := testnats.Start(t)
 	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	srv, natsURL := testnats.Start(t)
+=======
+	srv, natsURL := multiprocessNATS(t)
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	srv.Stop(t)
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -113,7 +119,7 @@ func TestAProcessReportsASilentNATSCutWithinSeconds(t *testing.T) {
 	// Not parallel: it holds a step to a wall-clock bound load could break (the 5 s within which
 	// /healthz must report the cut).
 	database := storetest.Open(t)
-	srv, natsURL := testnats.Start(t)
+	srv, natsURL := multiprocessNATS(t)
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL})
 	process.waitHealthy(t)
 	process.waitForHealth(t, 30*time.Second, "nats true", func(health healthBody) bool {

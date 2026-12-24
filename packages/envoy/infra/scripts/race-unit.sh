@@ -1,5 +1,13 @@
 #!/usr/bin/env bash
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 # packages/envoy/infra/scripts/race-unit.sh
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+# Host-Go race helpers for local runs and cache compilation. CI runs the database-free
+# and writer-hold units through Bazel. The writer-hold unit also runs run_2153_race.sh.
+=======
+# Host-Go race helpers for local runs and cache compilation. CI runs the database-free
+# and writer-hold units through Bazel. The writer-hold unit also runs run_2151_race.sh.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 #
 # The race build of envoy-infra's unit tests by the host go. No workflow runs it: the module's
 # go_test targets set race = "on" (packages/envoy/infra/**/BUILD.bazel) and run in the test legs of

@@ -116,7 +116,8 @@ func TestAWithheldFrameIsLoggedWithItsSubjectAndReasonAndCounted(t *testing.T) {
 
 	t.Run("the relay socket", func(t *testing.T) {
 		_, uri := testnats.Start(t)
-		client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+		testnats.Provisioned(t, uri, preCutStore()...)
+		client, err := bus.Connect([]string{uri})
 		if err != nil {
 			t.Fatalf("connect bus: %v", err)
 		}

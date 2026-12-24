@@ -1,7 +1,7 @@
 # A product bound a test does not measure
 
 A remote can accept a request and never answer, so product code bounds issuer IO.
-`packages/envoy/internal/oidc` bounds each discovery attempt by `discoveryAttemptTimeout` (10 s), each code exchange, refresh request and revocation by `TokenTimeout` (10 s), and each key-set read by `Keys.FetchTimeout` (10 s by default).
+`packages/envoy/internal/oidc` bounds each discovery attempt by `DiscoveryAttemptTimeout` (10 s), each code exchange, refresh request and revocation by `TokenTimeout` (10 s), and each key-set read by `Keys.FetchTimeout` (10 s by default).
 The listener bounds its identity check by `identityBudget` (4 s), so an unavailable issuer produces a 503 before the server's write deadline.
 `packages/envoy/internal/ciphertoken` bounds each introspection of a broker token by `introspectTimeout` (5 s), so a broker that cannot be reached produces a 503 `BROKER_UNAVAILABLE`.
 Dispatch's listener client (`packages/envoy/internal/dispatch/envoy`) ends each call to the Envoy listener `CallWindow` (5 s) after it starts, so a quiet listener is a receipt timeout; a test that holds a call at its stand-in listener must not mistake a slow machine for a quiet listener.

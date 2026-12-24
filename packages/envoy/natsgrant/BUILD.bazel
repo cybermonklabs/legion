@@ -25,8 +25,13 @@ go_library(
 go_test(
     name = "natsgrant_test",
     srcs = [
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
         "ci_lane_grant_test.go",
         "clickhouse_test.go",
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+=======
+        "ci_events_test.go",
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
         "edge_selection_test.go",
         "expiry_notice_grant_live_test.go",
         "expiry_notice_live_test.go",

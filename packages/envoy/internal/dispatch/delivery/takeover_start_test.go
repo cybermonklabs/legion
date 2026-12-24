@@ -237,7 +237,12 @@ func TestATakeOverOfADurableWhoseFloorLiesPastTheStreamsEndStartsAtItsFirstMessa
 	pool, ctx := deliveryTestPool(t)
 	key := seedHeadIssue(t, ctx, pool, 63)
 	srv, uri := testnats.Start(t)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+=======
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	connect := func(options ...bus.ConnectOption) *bus.Client {
 		client, err := bus.Connect([]string{uri}, options...)
 		if err != nil {

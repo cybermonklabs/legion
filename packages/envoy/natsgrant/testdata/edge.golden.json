@@ -88,5 +88,23 @@
     "notifications.envoy.deliver.*",
     "notifications.envoy.relayreply.m.>"
   ],
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
   "publish_deny": ["notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"]
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+  "publish_deny": ["notifications.dispatch.>", "notifications.github.>"]
+=======
+  "publish_deny": [
+    "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-retirements",
+    "notifications.dispatch.>",
+    "notifications.github.>",
+    "notifications.envoy.fanout.owner.>",
+    "notifications.envoy.context.>",
+    "notifications.envoy.authority.>",
+    "notifications.envoy.deadletter.>",
+    "notifications.envoy.writer.>",
+    "notifications.envoy.retire.*",
+    "notifications.envoy.agentinput.cut",
+    "notifications.ci.>"
+  ]
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 }

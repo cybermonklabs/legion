@@ -16,7 +16,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/sockettest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -46,7 +45,7 @@ func TestTheListenerServesTheHeldSocketInTheWrappersProcess(t *testing.T) {
 	listener := buildListener(t)
 	held := pulumitest.HoldPort(t)
 	port := held.Addr().(*net.TCPAddr).Port
-	bustest.ProvisionURL(t, testnats.URL(t), 1)
+	testnats.Provisioned(t, testnats.URL(t), testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
 	process := startWrapper(t, wrapper, port, listener)
 
 	if addr, want := listeningAddr(t, process), held.Addr().String(); addr != want {

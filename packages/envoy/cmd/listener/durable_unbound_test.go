@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -91,7 +90,7 @@ func openHealthzDeps(t *testing.T, client *bus.Client, consumer string, handler 
 	t.Helper()
 	bindBoundDurable(t, client, consumer, handler)
 	ctx := testwait.Context(t)
-	registry, err := store.Open(ctx, bustest.Fixture(client.Conn), store.WithReplicas(1))
+	registry, err := store.Open(ctx, bustest.Fixture(client.Conn))
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}
@@ -99,7 +98,7 @@ func openHealthzDeps(t *testing.T, client *bus.Client, consumer string, handler 
 	if err := registry.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("wait for interest cache: %v", err)
 	}
-	sessions, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionReplicas(1))
+	sessions, err := openSessionRegistry(t, ctx, client.Conn)
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}

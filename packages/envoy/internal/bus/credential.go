@@ -26,6 +26,18 @@ const (
 	ServiceGoogleAudienceEnvVar = "NATS_SERVICE_GOOGLE_AUDIENCE"
 )
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// serviceVariables are the variables a process names a service's platform token with, the ones
+// credential presents one from and ServiceCredentialSources names.
+var serviceVariables = []string{ServiceTokenFileEnvVar, ServiceGoogleAudienceEnvVar}
+
+=======
+// serviceVariables are the variables a process names a service's platform token with, the ones
+// credential presents one from.
+var serviceVariables = []string{ServiceTokenFileEnvVar, ServiceGoogleAudienceEnvVar}
+
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 // credential is the NATS credential this process connects as, from its environment, as the option
 // every connection of a bus client applies; nil is no credential. A service token
 // (ServiceTokenFileEnvVar, ServiceGoogleAudienceEnvVar) is presented through natscred.Service, and

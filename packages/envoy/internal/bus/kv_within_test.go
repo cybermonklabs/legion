@@ -19,8 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// withinBucket opens a memory-backed KV bucket named bucket on uri with config adjustments in
-// cfg, and removes it when the test ends.
+// withinBucket makes a memory-backed KV bucket named bucket on uri with config adjustments in cfg,
+// as a test fixture makes a bucket no row of the table declares (testnats.CreateKeyValueOn), opens
+// it as a start does (OpenKeyValueAtStart), and removes it when the test ends.
 func withinBucket(t *testing.T, uri, bucket string, cfg func(*nats.KeyValueConfig), opts ...ConnectOption) KeyValue {
 	t.Helper()
 	client, err := Connect([]string{uri}, opts...)
@@ -36,9 +37,10 @@ func withinBucket(t *testing.T, uri, bucket string, cfg func(*nats.KeyValueConfi
 	if cfg != nil {
 		cfg(spec)
 	}
-	kv, err := EnsureKeyValue(t.Context(), client.Conn, js, spec)
+	testnats.CreateKeyValueOn(t, client.Conn, spec)
+	kv, err := OpenKeyValueAtStart(t.Context(), client.Conn, js, bucket)
 	if err != nil {
-		t.Fatalf("create bucket %s: %v", bucket, err)
+		t.Fatalf("open bucket %s: %v", bucket, err)
 	}
 	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
 	return kv

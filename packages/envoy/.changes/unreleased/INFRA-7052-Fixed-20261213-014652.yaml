@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  Operator restore staging validates the complete snapshot DATA framing of a declared
+  consumer-source pair and refuses consumer-bearing archives before preparing a hold or
+  deleting a target. Topology reconciliation preserves each stream's recovery metadata
+  chain without exempting consumer metadata or unrelated custom keys. A terminal hold
+  abort retains every restore intent's original inputs, including incomplete sync evidence.
+  Held source payload rights require an explicit origin-bucket marker and the exact
+  declared head/sync transform pair; an ordinary consumer source keeps only its existing
+  consumer-call rights.
+  Restores of declared consumer-source destinations send a configuration with no sources,
+  so the restored stream sources nothing until the next epoch's source is added.
+time: 2026-12-13T01:46:52Z
+custom:
+    Issue: INFRA-7052

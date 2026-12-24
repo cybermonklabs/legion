@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  `envoy-infra store restore --as operator` now restores every store the topology table marks for
+  backup, the CI events stream `ENVOY_CI_EVENTS` among them, inside a `store-recovery` hold. It
+  refused a store outside the streams the hold's preflight reads before. Such a store's info is the
+  held operator's grant's alone, so the hold set's preflight, under the prepare grant, never reads
+  it; the restore reads it under the held grant right before the restore, as expected absence when
+  the store is lost, and its postcheck reads it again after the restore, at the archive's messages
+  and last sequence, with no server write (sources, mirror, republish, subject transform, message
+  schedules or subject delete markers). The restore sends no update of the stream. A held command
+  names such streams in `writerhold.HeldCommand.ExtraStreams`.
+time: 2026-12-10T20:00:00Z
+custom:
+    Issue: INFRA-7052

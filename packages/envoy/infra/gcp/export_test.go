@@ -1,10 +1,20 @@
 package gcp
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 import (
 	"testing"
 
 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
 )
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+import corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
+=======
+import (
+	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
+
+	"github.com/sjawhar/envoy/topology"
+)
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 
 // CloudConfig is the hub VM's cloud-config document, for the tests outside the package.
 type CloudConfig = cloudConfig
@@ -103,10 +113,17 @@ type ClusteredHubListenerSettings struct {
 	Env                           []string
 }
 
-// ResolveClusteredNatsHub resolves gcp:ClusteredNatsHub's plain inputs for the external refusal
-// and default tests, which need no engine.
+// ResolveClusteredNatsHub resolves gcp:ClusteredNatsHub's plain inputs against the topology table,
+// topology.Declared(), as NewClusteredNatsHub does, for the external refusal and default tests,
+// which need no engine.
 func ResolveClusteredNatsHub(args *ClusteredNatsHubArgs) (ClusteredNatsHubSettings, error) {
-	s, err := newClusteredHubSettings(args)
+	return ResolveClusteredNatsHubFor(args, topology.Declared())
+}
+
+// ResolveClusteredNatsHubFor resolves args as ResolveClusteredNatsHub does, with rows in place of
+// the topology table, so a test sizes the hub's file store and volume for a table of its own.
+func ResolveClusteredNatsHubFor(args *ClusteredNatsHubArgs, rows []topology.Store) (ClusteredNatsHubSettings, error) {
+	s, err := newClusteredHubSettings(args, rows)
 	if err != nil {
 		return ClusteredNatsHubSettings{}, err
 	}
@@ -147,7 +164,7 @@ var ClusteredHubRouteStages = clusteredHubRouteStageNames[:]
 // check to where it is declared rather than to the name a refusal gives it: its environment, and
 // the token check it requires, its issuer, audience and accounts, each "" or nil for none.
 func ClusteredHubListenerNamed(args *ClusteredNatsHubArgs, path string) (env []string, issuer, audience string, accounts []string, err error) {
-	s, err := newClusteredHubSettings(args)
+	s, err := newClusteredHubSettings(args, topology.Declared())
 	if err != nil {
 		return nil, "", "", nil, err
 	}

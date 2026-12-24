@@ -77,7 +77,13 @@ At the Dispatch commit it builds what CI's browser jobs run:
   `dispatch` with `go build -tags testhooks`, the test server, as `//packages/envoy/cmd/dispatch:dispatch_test_plain` is built; `dev-oidc-issuer` and `natsd` with `go build`, untagged as Bazel builds them; `dispatch-iap-e2e`, the test-only signed-IAP server, with `go test -c -tags testhooks ./cmd/dispatch`; and `fixturebuckets` where the commit holds `internal/testnats/cmd/fixturebuckets`.
   A commit without it predates `e2e/run-github-listener.sh`'s provisioning of the stack's bus, and the run builds none there.
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 - the ordinary profile's binaries, with cgo off as `//packages/envoy:dispatch_e2e_binaries` builds them, by three `CGO_ENABLED=0 go build -ldflags='-s -w'` lines (`dispatch` with `-tags testhooks`, then `dev-oidc-issuer`, `requestseed` and `natsd` untagged, then `cipherd` as `broker`), into `packages/envoy/out/dispatch-e2e-broker`, the one directory a commit's `e2e/run-broker.sh` may serve its broker from
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+- the ordinary profile's binaries, the `binaries` job's two `CGO_ENABLED=0 go build -ldflags='-s -w'` lines (`dispatch`, `dev-oidc-issuer`, `requestseed` and `natsd`, then `cipherd` as `broker`), into `packages/envoy/out/dispatch-e2e-broker`, where the `shard` job places them and the only directory `e2e/run-broker.sh` serves its broker from
+=======
+- the ordinary profile's binaries, the `binaries` job's two `CGO_ENABLED=0 go build -ldflags='-s -w'` lines (`dispatch`, `dev-oidc-issuer`, `requestseed`, `natsd` and `fixturebuckets`, then `cipherd` as `broker`), into `packages/envoy/out/dispatch-e2e-broker`, where the `shard` job places them and the only directory `e2e/run-broker.sh` serves its broker from
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 
 - the connection limit of each browser stack's PostgreSQL, `go run ./internal/dispatch/store/cmd/connections`, the number `.github/scripts/dispatch-browser-built-inputs.sh` reads from the `connections` program of `//packages/envoy:dispatch_e2e_binaries`, which the specs get as `DISPATCH_E2E_PG_CONNECTIONS`
 

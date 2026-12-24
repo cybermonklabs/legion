@@ -17,6 +17,8 @@ const memoryRoot = "/dev/shm"
 // client's wait and the row's own calls. Before it starts the server it fails the test, naming
 // /dev/shm and what it found there, when that is no memory filesystem (requireMemoryFilesystem):
 // it never falls back to a store on disk.
+// Provision its table with WithMaxBytesCap(MemoryFilesystemMaxBytesCap): at FixtureMaxBytesCap's
+// 8 MiB per row, the table cannot fit the JetStream store on a 64 MiB /dev/shm.
 func StartOnMemoryFilesystem(t testing.TB) (*Server, string) {
 	t.Helper()
 	requireMemoryFilesystem(t, memoryRoot)

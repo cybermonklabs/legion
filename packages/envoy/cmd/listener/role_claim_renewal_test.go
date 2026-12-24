@@ -72,7 +72,7 @@ func newRoleClaimRenewalRigOn(t *testing.T) *roleClaimRenewalRig {
 	t.Helper()
 	clock := &listenerClock{now: time.Now()}
 	stores := setupPublishTestClient(t)
-	registry, err := store.Open(t.Context(), stores.Conn, store.WithReplicas(1), store.WithClock(clock.Now), store.WithRequestWait(untilGiveUp(t)))
+	registry, err := store.Open(t.Context(), stores.Conn, store.WithClock(clock.Now), store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the listener's registry: %v", err)
 	}
@@ -80,8 +80,14 @@ func newRoleClaimRenewalRigOn(t *testing.T) *roleClaimRenewalRig {
 	if err := registry.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the registry's caches: %v", err)
 	}
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	sessions, err := session.OpenSessionRegistry(t.Context(), stores.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)),
 		session.WithSessionClock(clock.Now))
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	sessions, err := session.OpenSessionRegistry(t.Context(), stores.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
+=======
+	sessions, err := openSessionRegistry(t, t.Context(), stores.Conn, session.WithSessionRequestWait(untilGiveUp(t)))
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}

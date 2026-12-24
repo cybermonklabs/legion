@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+  The topology table, at version 5, declares the CI evidence bucket, `envoy_ci_evidence`
+  (`topology.CIEvidenceBucket`): backing stream `KV_envoy_ci_evidence`, three
+  file copies, history 1, a 192-hour age, stored values of at most 960 KiB, discard new and no
+  subject delete-marker TTL, a byte limit of 148,805,517,312 bytes (141,912 MiB) from its stated
+  input of 104,163,151,160 bytes at ten times ÷ 0.7, and marked for backup, so the held operator
+  holds its info, create, update, snapshot and restore by exact name. The table's byte limits now
+  need a file store of 634,694,139,904 bytes on each hub server, which the single-node compose
+  file's `max_file_store` is. `gcp:ClusteredNatsHub` sizes its file store and its claims from the
+  table: `maxFileStoreGb` is that file store rounded up to a whole GiB by default (592 at this
+  version) and an explicit value below it is refused, and `diskSizeGb` is
+  ⌈`maxFileStoreGb` / 0.7⌉ by default (846) with a store above 70% of it refused. `streamMaxBytes`
+  sizes `natsMemory` alone. A hub that set neither input takes the new sizes on its next apply:
+  its claims must grow first (the README's steps for the protected StatefulSet), and the new
+  store rolls its pods.
+time: 2026-12-13T13:29:41Z
+custom:
+    Issue: INFRA-7052

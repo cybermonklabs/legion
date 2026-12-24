@@ -2,12 +2,43 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "buckets",
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
     srcs = ["buckets.go"],
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+    srcs = [
+        "break_glass.go",
+        "buckets.go",
+        "restore.go",
+    ],
+=======
+    srcs = [
+        "buckets.go",
+        "restore.go",
+    ],
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
     importpath = "github.com/sjawhar/envoy/infra/buckets",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/infra/internal/flagerr",
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+        "//packages/envoy/infra/writerhold",
+=======
+        "//packages/envoy/infra/internal/restoreverify",
+        "//packages/envoy/infra/writerhold",
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
         "//packages/envoy/internal/bus",
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+        "//packages/envoy/internal/holdrecord",
+        "@com_github_nats_io_jsm_go//:jsm_go",
+        "@com_github_nats_io_jsm_go//api",
+=======
+        "//packages/envoy/internal/holdrecord",
+        "//packages/envoy/internal/streamset",
+        "@com_github_nats_io_jsm_go//:jsm_go",
+        "@com_github_nats_io_jsm_go//api",
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
@@ -16,22 +47,78 @@ go_library(
 go_test(
     name = "buckets_test",
     srcs = [
-        "break_glass_test.go",
         "buckets_test.go",
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
         "create_test.go",
         "recreate_test.go",
         "restore_test.go",
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+        "delete_bound_test.go",
+        "delete_readback_test.go",
+        "hold_test.go",
+        "manifest_read_test.go",
+        "placement_test.go",
+        "recreate_signed_test.go",
+        "startrefused_test.go",
+        "usage_test.go",
+=======
+        "delete_bound_test.go",
+        "delete_readback_test.go",
+        "hold_test.go",
+        "manifest_read_test.go",
+        "placement_test.go",
+        "recreate_signed_test.go",
+        "restore_verify_test.go",
+        "startrefused_test.go",
+        "usage_test.go",
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
     ],
     deadline = 1800,  # keep
     embed = [":buckets"],
     race = "on",  # keep
     deps = [
         "//packages/envoy/infra/core",
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+        "//packages/envoy/infra/writerhold",
+        "//packages/envoy/infra/writerhold/holdtest",
+=======
+        "//packages/envoy/infra/internal/operatorname",
+        "//packages/envoy/infra/writerhold",
+        "//packages/envoy/infra/writerhold/holdtest",
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
         "//packages/envoy/internal/bus",
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/logtest",
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+        "//packages/envoy/internal/fixtureenv",
+        "//packages/envoy/internal/googleidentity",
+        "//packages/envoy/internal/holdrecord",
+        "//packages/envoy/internal/holdrecord/holdrecordtest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/oidc/oidctest",
+=======
+        "//packages/envoy/internal/holdrecord",
+        "//packages/envoy/internal/holdrecord/holdrecordtest",
+        "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/streamset",
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
         "//packages/envoy/internal/testnats",
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "@com_github_nats_io_jsm_go//:jsm_go",
+        "@com_github_nats_io_jsm_go//api",
+=======
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/natsgrant",
+        "@com_github_nats_io_jsm_go//:jsm_go",
+        "@com_github_nats_io_jsm_go//api",
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],

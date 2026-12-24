@@ -189,7 +189,8 @@ func TestARoomSubscriptionIsBoundAgainOnAReplacedConnection(t *testing.T) {
 	publisher := testnats.Connect(t, url)
 	t.Cleanup(publisher.Close)
 	closed, replace := make(chan struct{}), make(chan struct{})
-	client, err := ConnectOwningStream([]string{url}, answered(t, WithClosedHook(func() {
+	testnats.Provisioned(t, url, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := Connect([]string{url}, answered(t, WithClosedHook(func() {
 		select {
 		case <-closed: // Later closes, including cleanup, need no hold.
 		default:

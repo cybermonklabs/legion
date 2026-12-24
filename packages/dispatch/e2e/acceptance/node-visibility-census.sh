@@ -120,9 +120,11 @@
 # census and lens-kind-add, default $TMPDIR/bin/envoy-dispatch) and LEGION_WORKSPACE
 # (lib-baseline.sh's checkout). It starts the two fakes run-server.sh needs, the fake Envoy and the
 # fake GitHub, a NATS server with JetStream, packages/envoy's natsd (internal/testnats/cmd/natsd),
-# which it builds and which this head's boots alone are handed (run-server.sh's
-# DISPATCH_E2E_NATS_URLS, boot_head), so this head's events outbox publishes, and every server
-# (lib-processes.sh), and stops each when it exits, also when a check fails, so the run can drop
+# which it builds beside fixturebuckets (internal/testnats/cmd/fixturebuckets). Once natsd is ready,
+# fixturebuckets applies the topology table before any Dispatch starts; serving Dispatch creates
+# no stream. This head's boots alone are handed that bus (run-server.sh's DISPATCH_E2E_NATS_URLS,
+# boot_head), so this head's events outbox publishes. It starts every server (lib-processes.sh),
+# and stops each when it exits, also when a check fails, so the run can drop
 # its database. Each unmet input is exit 2. No BASELINE_BINARY is read: the base is always built
 # here and stamped with its commit.
 #

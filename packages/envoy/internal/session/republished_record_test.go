@@ -16,8 +16,13 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+=======
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -196,18 +201,29 @@ func TestAGapWriteDoesNotLaunderARepublishedRecordForTheEdge(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 			// Bound the owning client's requests and leader reads by the test's shared give-up so a slow
 			// server answer is not cut short by the bus's defaults: under -timeout 0 the test's context
 			// has no deadline, and a leader read then ends at the bus's own 10 s.
 			options := []bus.ConnectOption{bus.WithReplicas(1), bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t))}
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+			options := []bus.ConnectOption{bus.WithReplicas(1)}
+=======
+			// The test's own account, provisioned first (testnats.Provisioned), so the registry
+			// finds the session bucket the provisioning made, since no listener creates one.
+			uri := testnats.URL(t)
+			testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+			var options []bus.ConnectOption
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 			if edgeReads {
 				options = append(options, bus.WithStreamMessageReads())
 			}
-			client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, options...)
+			client, err := bus.Connect([]string{uri}, options...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
 			t.Cleanup(client.Close)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 			// The test's own server: its registry creates the session bucket it finds missing, as
 			// a fixture's does (setupNATS), since no listener creates one.
 			bustest.Fixture(client.Conn)
@@ -215,6 +231,18 @@ func TestAGapWriteDoesNotLaunderARepublishedRecordForTheEdge(t *testing.T) {
 			// expire the record before the checks run.
 			r := openBindingRegistry(t, client, WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
 			ctx := testwait.Context(t)
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+			// The test's own server: its registry creates the session bucket it finds missing, as
+			// a fixture's does (setupNATS), since no listener creates one.
+			bustest.Fixture(client.Conn)
+			r := openBindingRegistry(t, client)
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+=======
+			r := openBindingRegistry(t, client)
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 			const victim, mark = "ses_edge_launder", "mark-chosen-by-the-writer"
 			if _, _, err := r.PutWithin(ctx, victim, SessionEntry{MachineID: "edge-a", Projects: []string{"OUT"}, Delivery: DeliveryConsumer}, nil); err != nil {
 				t.Fatalf("register %s: %v", victim, err)

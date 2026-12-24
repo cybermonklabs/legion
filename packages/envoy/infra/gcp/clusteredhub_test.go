@@ -1,6 +1,7 @@
 package gcp_test
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -13,6 +14,8 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	reconcile "github.com/sjawhar/envoy/internal/topology"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const (
@@ -174,6 +177,7 @@ func TestClusteredNatsHubRendersTheVMHubsAuthorization(t *testing.T) {
 	})
 }
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // The users that run Envoy programs owning their buckets on the clustered hub hold the update of
 // each bucket's stream their program opens (INFRA-546): a start whose ENVOY_NATS_REPLICAS is above
 // a bucket's copies raises it with that update, which the hub would refuse without the grant. The
@@ -182,6 +186,23 @@ func TestClusteredNatsHubRendersTheVMHubsAuthorization(t *testing.T) {
 // raises none and opens only the buckets it finds at the deployment's copies; the
 // explicit-permissions user and the session user hold only what they name.
 func TestClusteredNatsHubUsersHoldTheBucketRaise(t *testing.T) {
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// The users that run Envoy programs on the clustered hub hold the update of each bucket's stream
+// their program opens (INFRA-546): a start whose ENVOY_NATS_REPLICAS is above a bucket's copies
+// raises it with that update, which the hub would refuse without the grant. The tailnet listener
+// and a host user open the listener's four buckets, and Dispatch's user also its redelivery
+// bucket; the explicit-permissions user and the session user hold only what they name.
+func TestClusteredNatsHubUsersHoldTheBucketRaise(t *testing.T) {
+=======
+// The users that run Envoy programs on the clustered hub hold no create and no update of any
+// stream: the topology's provisioning makes the notification stream and every bucket at the
+// deployment's copies, and a start whose ENVOY_NATS_REPLICAS is above a bucket's copies is refused
+// the raise it sends. The tailnet listener and a host user open the listener's four buckets, and
+// Dispatch's user also its redelivery bucket, each user line holding the bucket's stream info and
+// no create or update of it or of the notification stream; the explicit-permissions user and the
+// session user hold only what they name.
+func TestClusteredNatsHubUsersHoldNoBucketRaise(t *testing.T) {
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	t.Parallel()
 	s, err := gcp.ResolveClusteredNatsHub(clusteredArgs())
 	require.NoError(t, err)
@@ -194,69 +215,228 @@ func TestClusteredNatsHubUsersHoldTheBucketRaise(t *testing.T) {
 		t.Fatalf("auth.conf has no user with nkey %s:\n%s", nkey, s.AuthConf)
 		return ""
 	}
-	raise := func(bucket string) string { return `"$JS.API.STREAM.UPDATE.KV_` + bucket + `"` }
+	read := func(bucket string) string { return `"$JS.API.STREAM.INFO.KV_` + bucket + `"` }
 	listenerBuckets := []string{bus.InterestBucket, bus.RoleClaimBucket, bus.SessionBucket, bus.CIStateBucket}
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	for _, user := range []struct{ name, nkey string }{
 		{"the tailnet listener", keyListener}, {"Dispatch's user", keyC},
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	for _, user := range []struct{ name, nkey string }{
+		{"the tailnet listener", keyListener}, {"the host user", keyA}, {"Dispatch's user", keyC},
+=======
+	for _, user := range []struct {
+		name, nkey string
+		buckets    []string
+	}{
+		{"the tailnet listener", keyListener, listenerBuckets},
+		{"the host user", keyA, listenerBuckets},
+		{"Dispatch's user", keyC, append(slices.Clone(listenerBuckets), bus.WebhookRedeliveryBucket)},
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	} {
-		for _, bucket := range listenerBuckets {
-			require.Contains(t, userLine(user.nkey), raise(bucket), "%s raises %s", user.name, bucket)
+		line := userLine(user.nkey)
+		for _, bucket := range user.buckets {
+			require.Contains(t, line, read(bucket), "%s does not read %s, so its line says nothing of the bucket", user.name, bucket)
+		}
+		for _, call := range []string{`"$JS.API.STREAM.CREATE.`, `"$JS.API.STREAM.UPDATE.`} {
+			require.NotContains(t, line, call, "%s makes or changes a stream", user.name)
 		}
 	}
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	require.Contains(t, userLine(keyC), raise(bus.WebhookRedeliveryBucket), "Dispatch's user raises its redelivery bucket")
 	require.Contains(t, userLine(keyA), `"$KV.`+bus.InterestBucket+`.>"`, "the host user's line is not the host's grant")
 	for _, call := range []string{"$JS.API.STREAM.CREATE.", "$JS.API.STREAM.UPDATE."} {
 		require.NotContains(t, userLine(keyA), call, "the host user, whose listener owns no stream, holds %s", call)
 	}
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	require.Contains(t, userLine(keyC), raise(bus.WebhookRedeliveryBucket), "Dispatch's user raises its redelivery bucket")
+=======
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	for _, nkey := range []string{keyB, keySessions} {
 		require.NotContains(t, userLine(nkey), "$JS.API.STREAM.UPDATE.KV_", "a user whose grant names no bucket raises none")
 	}
 }
 
-// Without streamMaxBytes, each pod's volume is 10 GiB and JetStream's file store 9 GiB, ⌊0.9 ×
-// 10⌋, and nats-server runs at 1 CPU and 2Gi; the store follows an explicit volume, at least 1.
+// tableStore is the file store, in whole GiB, that the hub takes by default for rows:
+// ⌈internal/topology.FileStore(rows) ÷ 1 GiB⌉.
+func tableStore(rows []topology.Store) int {
+	return int((reconcile.FileStore(rows) + 1<<30 - 1) >> 30)
+}
+
+// volumeFor is the volume, in whole GiB, that the hub takes by default for a file store of store
+// GiB: ⌈store ÷ 0.7⌉, the least volume of which the store is at most 70%.
+func volumeFor(store int) int { return (10*store + 6) / 7 }
+
+// By default JetStream's file store is the whole GiB that holds the topology table's byte limits
+// and their Raft headroom (tableStore), each pod's volume ⌈that ÷ 0.7⌉ (volumeFor), and
+// nats-server runs at 1 CPU and 2Gi; an explicit volume leaves the store the table's.
 func TestClusteredNatsHubSizingDefaults(t *testing.T) {
 	t.Parallel()
+	store := tableStore(topology.Declared())
 	s, err := gcp.ResolveClusteredNatsHub(clusteredArgs())
 	require.NoError(t, err)
-	require.Equal(t, 10, s.DiskSizeGb)
-	require.Equal(t, 9, s.MaxFileStoreGb)
+	require.Equal(t, volumeFor(store), s.DiskSizeGb)
+	require.Equal(t, store, s.MaxFileStoreGb)
 	require.Equal(t, "1", s.NatsCPU)
 	require.Equal(t, "2Gi", s.NatsMemory)
 	require.Equal(t, "", s.StorageClassName)
 	require.Equal(t, "", s.PriorityClassName)
 
-	for disk, store := range map[int]int{2: 1, 11: 9, 19: 17, 20: 18, 100: 90} {
+	for _, disk := range []int{volumeFor(store), volumeFor(store) + 1, 2 * volumeFor(store)} {
 		args := clusteredArgs()
 		args.DiskSizeGb = pulumi.IntRef(disk)
 		s, err := gcp.ResolveClusteredNatsHub(args)
 		require.NoError(t, err)
-		require.Equal(t, store, s.MaxFileStoreGb, "diskSizeGb %d", disk)
+		require.Equal(t, []int{disk, store}, []int{s.DiskSizeGb, s.MaxFileStoreGb}, "diskSizeGb %d", disk)
 	}
 
+	explicitStore := store + 8
+	explicitDisk := volumeFor(explicitStore) + 2
 	args := clusteredArgs()
-	args.DiskSizeGb, args.MaxFileStoreGb = pulumi.IntRef(24), pulumi.IntRef(21)
+	args.DiskSizeGb, args.MaxFileStoreGb = pulumi.IntRef(explicitDisk), pulumi.IntRef(explicitStore)
 	args.NatsCpu, args.NatsMemory = pulumi.StringRef("2"), pulumi.StringRef("6Gi")
 	args.StorageClassName, args.PriorityClassName = pulumi.StringRef("premium-rwo"), pulumi.StringRef("envoy-critical")
 	s, err = gcp.ResolveClusteredNatsHub(args)
 	require.NoError(t, err)
-	require.Equal(t, []any{24, 21, "2", "6Gi", "premium-rwo", "envoy-critical"},
+	require.Equal(t, []any{explicitDisk, explicitStore, "2", "6Gi", "premium-rwo", "envoy-critical"},
 		[]any{s.DiskSizeGb, s.MaxFileStoreGb, s.NatsCPU, s.NatsMemory, s.StorageClassName, s.PriorityClassName})
+}
+
+// JetStream's file store holds every row of topology.Declared(), the CI evidence bucket's among
+// them, at its byte limit once, with 10% above the sum for the streams' Raft logs
+// (internal/topology.FileStore), so the resolver's maxFileStoreGb is ⌈that ÷ 1 GiB⌉. The controls:
+// a 10 GiB stream added to the rows the resolver takes (gcp.ResolveClusteredNatsHubFor) raises the
+// store by exactly its 11 GiB with its headroom; the table without the evidence row gives a
+// smaller store; and the rule the hub sized its store by before, 1.1 × streamMaxBytes and a fixed
+// 1 GiB for every bucket, gives another store for the notification stream's own limit, while the
+// resolver given that limit as streamMaxBytes keeps the table's store.
+func TestClusteredNatsHubStoreHoldsTheSumOfEveryDeclaredLimit(t *testing.T) {
+	t.Parallel()
+	rows := topology.Declared()
+	rowOf := func(table []topology.Store, name string) int {
+		i := slices.IndexFunc(table, func(row topology.Store) bool { return row.Name() == name })
+		require.GreaterOrEqual(t, i, 0, "the table holds no row %s", name)
+		return i
+	}
+	evidence := rowOf(rows, "KV_"+topology.CIEvidenceBucket)
+	require.Equal(t, int64(148_805_517_312), rows[evidence].Config().MaxBytes, "the CI evidence bucket's byte limit")
+	var sum int64
+	for _, row := range rows {
+		require.Positive(t, row.Config().MaxBytes, "%s has no byte limit", row.Name())
+		sum += row.Config().MaxBytes
+	}
+	required := reconcile.FileStore(rows)
+	require.Equal(t, sum+(sum+9)/10, required, "the table's file store is its byte limits' sum and 10% above it")
+	s, err := gcp.ResolveClusteredNatsHub(clusteredArgs())
+	require.NoError(t, err)
+	require.Equal(t, int((required+1<<30-1)>>30), s.MaxFileStoreGb)
+	t.Logf("%d rows: %d bytes of byte limits, %d bytes with their Raft headroom, so maxFileStoreGb %d and diskSizeGb %d",
+		len(rows), sum, required, s.MaxFileStoreGb, s.DiskSizeGb)
+
+	added := topology.Declared()
+	row := added[rowOf(added, topology.MeasureStream)]
+	stream := *row.Stream
+	stream.Name, stream.MaxBytes = "ENVOY_ADDED", 10<<30
+	row.Stream = &stream
+	grown, err := gcp.ResolveClusteredNatsHubFor(clusteredArgs(), append(added, row))
+	require.NoError(t, err)
+	require.Equal(t, s.MaxFileStoreGb+11, grown.MaxFileStoreGb, "control: a 10 GiB stream adds 11 GiB with its headroom")
+	require.Equal(t, volumeFor(grown.MaxFileStoreGb), grown.DiskSizeGb)
+
+	without := slices.Delete(topology.Declared(), evidence, evidence+1)
+	short, err := gcp.ResolveClusteredNatsHubFor(clusteredArgs(), without)
+	require.NoError(t, err)
+	require.Equal(t, tableStore(without), short.MaxFileStoreGb)
+	require.Less(t, short.MaxFileStoreGb, s.MaxFileStoreGb, "control: the table without the CI evidence bucket needs a smaller store")
+
+	notification := rows[rowOf(rows, topology.Stream)].Config().MaxBytes
+	former := int((11*notification + 10<<30 + 10<<30 - 1) / (10 << 30))
+	require.NotEqual(t, former, s.MaxFileStoreGb, "control: ⌈(1.1 × %d B + 1 GiB) ÷ 1 GiB⌉ is the table's store", notification)
+	args := clusteredArgs()
+	args.StreamMaxBytes = pulumi.IntRef(int(notification))
+	args.NatsCpu = pulumi.StringRef("2")
+	sized, err := gcp.ResolveClusteredNatsHub(args)
+	require.NoError(t, err)
+	require.Equal(t, s.MaxFileStoreGb, sized.MaxFileStoreGb, "streamMaxBytes %d moved the store off the table's", notification)
+}
+
+// Each pod's volume keeps 30% of itself free beside JetStream's file store. By default it is
+// ⌈maxFileStoreGb ÷ 0.7⌉, for the table's store and for an explicit one, exact where the store is
+// a multiple of 7 GiB and rounded up a GiB above it. An explicit volume of which the store is
+// exactly 70% is taken; a GiB less is refused, naming maxFileStoreGb when it was given and
+// diskSizeGb when the store is the table's, each refusal with both sizes.
+func TestClusteredNatsHubVolumeKeepsThirtyPercentFree(t *testing.T) {
+	t.Parallel()
+	type A = gcp.ClusteredNatsHubArgs
+	store := tableStore(topology.Declared())
+	sevenths := (store + 6) / 7 * 7 // the least multiple of 7 GiB that holds the table
+	for _, row := range []struct {
+		name        string
+		edit        func(*A)
+		disk, store int
+	}{
+		{"the table's store", nil, volumeFor(store), store},
+		{"an explicit store of a multiple of 7 GiB", func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(sevenths) }, sevenths / 7 * 10, sevenths},
+		{"an explicit store a GiB above it", func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(sevenths + 1) }, sevenths/7*10 + 2, sevenths + 1},
+		{"an explicit pair at exactly 70%", func(a *A) {
+			a.MaxFileStoreGb, a.DiskSizeGb = pulumi.IntRef(sevenths), pulumi.IntRef(sevenths/7*10)
+		}, sevenths / 7 * 10, sevenths},
+		{"an explicit volume that holds the table's store", func(a *A) { a.DiskSizeGb = pulumi.IntRef(volumeFor(store)) }, volumeFor(store), store},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := clusteredArgs()
+			if row.edit != nil {
+				row.edit(args)
+			}
+			s, err := gcp.ResolveClusteredNatsHub(args)
+			require.NoError(t, err)
+			require.Equal(t, []int{row.disk, row.store}, []int{s.DiskSizeGb, s.MaxFileStoreGb})
+			require.LessOrEqual(t, 10*s.MaxFileStoreGb, 7*s.DiskSizeGb, "the store is at most 70% of the volume")
+		})
+	}
+	for _, row := range []struct {
+		name, input string
+		edit        func(*A)
+		err         []string
+	}{
+		{"an explicit pair a GiB short of 70%", "maxFileStoreGb", func(a *A) {
+			a.MaxFileStoreGb, a.DiskSizeGb = pulumi.IntRef(sevenths), pulumi.IntRef(sevenths/7*10-1)
+		}, []string{
+			fmt.Sprintf("maxFileStoreGb %d is above 70%% of diskSizeGb %d, %d.3 GiB", sevenths, sevenths/7*10-1, sevenths-1),
+			fmt.Sprintf("give diskSizeGb at least %d", sevenths/7*10),
+		}},
+		{"an explicit volume a GiB short of the table's store", "diskSizeGb", func(a *A) { a.DiskSizeGb = pulumi.IntRef(volumeFor(store) - 1) }, []string{
+			fmt.Sprintf("diskSizeGb %d holds at most ", volumeFor(store)-1),
+			fmt.Sprintf("below maxFileStoreGb %d, its default for the topology table", store),
+			fmt.Sprintf("give diskSizeGb at least %d", volumeFor(store)),
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := clusteredArgs()
+			row.edit(args)
+			_, err := gcp.ResolveClusteredNatsHub(args)
+			requireInputError(t, err, row.input)
+			for _, want := range row.err {
+				require.ErrorContains(t, err, want)
+			}
+			require.ErrorContains(t, err, "JetStream's file store takes at most 70% of each hub pod's volume")
+		})
+	}
 }
 
 // infra546StreamMaxBytes is INFRA-546's ENVOY_STREAM_MAX_BYTES, 41 GiB (sjawhar/legion#2362,
 // "Sizing of ENVOY_STREAM_MAX_BYTES").
 const infra546StreamMaxBytes = 44023414784
 
-// streamMaxBytes = L sizes the hub from INFRA-546's measurement: JetStream's file store holds S =
-// (L + the KV buckets' 1 GiB + 10% of L) / 1 GiB, ⌈S⌉ by default; the volume is ⌈maxFileStoreGb /
-// 0.9⌉ by default; nats-server's memory holds F = (L / (1682300/809 B) × 172.9 B + 38,486,016 B) /
-// 0.8, ⌈F⌉ in whole Gi by default and never below 2Gi. An explicit size at or above its floor is
-// taken as given; the refusal rows below S and F (TestClusteredNatsHubResolverRefusesInvalidInputs)
-// are these rows' negative controls.
+// streamMaxBytes = L sizes nats-server's memory from INFRA-546's measurement: it holds F = (L /
+// (1682300/809 B) × 172.9 B + 38,486,016 B) / 0.8, ⌈F⌉ in whole Gi by default and never below 2Gi,
+// and an explicit natsMemory at or above F is taken as given; the refusal rows below F
+// (TestClusteredNatsHubResolverRefusesInvalidInputs) are these rows' negative controls. L sizes
+// neither the file store nor the volume: each row's are the table's (tableStore, volumeFor) or
+// its explicit ones, and the same arguments without streamMaxBytes give the same two.
 func TestClusteredNatsHubSizingFollowsStreamMaxBytes(t *testing.T) {
 	t.Parallel()
 	type A = gcp.ClusteredNatsHubArgs
+	store := tableStore(topology.Declared())
 	for _, row := range []struct {
 		name           string
 		streamMaxBytes int
@@ -264,21 +444,18 @@ func TestClusteredNatsHubSizingFollowsStreamMaxBytes(t *testing.T) {
 		disk, store    int
 		memory         string
 	}{
-		// The plan's worked example. L = 19.3 GiB / 1.1, rounded down to 18,839,288,366 B, gives S
-		// = (1.1 × L + 1 GiB) / 1 GiB = 20.3 GiB (a hair below), so maxFileStoreGb ⌈20.3⌉ = 21 and
-		// diskSizeGb ⌈21 / 0.9⌉ = ⌈23.3⌉ = 24. F = (L × 809 / 1682300 ≈ 9.06 M messages × 172.9 B
-		// ≈ 1.46 GiB + 0.036 GiB idle) / 0.8 ≈ 1.87 GiB, so natsMemory stays at its 2Gi floor.
-		{"S = 20.3 GiB", 18839288366, nil, 24, 21, "2Gi"},
-		// INFRA-546's limit, 41 GiB: S = 1.1 × 41 + 1 = 46.1 GiB, so maxFileStoreGb 47 and
-		// diskSizeGb ⌈47 / 0.9⌉ = ⌈52.2⌉ = 53. The message count at the limit is 44023414784 × 809 /
-		// 1682300 ≈ 21.17 M; × 172.9 B ≈ 3.41 GiB; + 0.036 GiB idle; / 0.8 ≈ 4.31 GiB (4409.4 MiB),
-		// so natsMemory 5Gi.
-		{"INFRA-546's limit", infra546StreamMaxBytes, nil, 53, 47, "5Gi"},
-		{"an explicit store at ⌈S⌉", infra546StreamMaxBytes, func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(47) }, 53, 47, "5Gi"},
-		{"an explicit store above S sizes the volume", infra546StreamMaxBytes, func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(50) }, 56, 50, "5Gi"},
-		{"an explicit volume just above the default store", infra546StreamMaxBytes, func(a *A) { a.DiskSizeGb = pulumi.IntRef(48) }, 48, 47, "5Gi"},
-		{"an explicit natsMemory above F", infra546StreamMaxBytes, func(a *A) { a.NatsMemory = pulumi.StringRef("4.5Gi") }, 53, 47, "4.5Gi"},
-		{"an explicit natsMemory at F rounded up to a MiB", infra546StreamMaxBytes, func(a *A) { a.NatsMemory = pulumi.StringRef("4410Mi") }, 53, 47, "4410Mi"},
+		// L = 19.3 GiB / 1.1, rounded down to 18,839,288,366 B: F = (L × 809 / 1682300 ≈ 9.06 M
+		// messages × 172.9 B ≈ 1.46 GiB + 0.036 GiB idle) / 0.8 ≈ 1.87 GiB, so natsMemory stays at
+		// its 2Gi floor.
+		{"F below 2Gi", 18839288366, nil, volumeFor(store), store, "2Gi"},
+		// INFRA-546's limit, 41 GiB. The message count at the limit is 44023414784 × 809 / 1682300
+		// ≈ 21.17 M; × 172.9 B ≈ 3.41 GiB; + 0.036 GiB idle; / 0.8 ≈ 4.31 GiB (4409.4 MiB), so
+		// natsMemory 5Gi.
+		{"INFRA-546's limit", infra546StreamMaxBytes, nil, volumeFor(store), store, "5Gi"},
+		{"an explicit store above the table's sizes the volume", infra546StreamMaxBytes, func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(store + 8) }, volumeFor(store + 8), store + 8, "5Gi"},
+		{"an explicit volume above the default store's", infra546StreamMaxBytes, func(a *A) { a.DiskSizeGb = pulumi.IntRef(volumeFor(store) + 1) }, volumeFor(store) + 1, store, "5Gi"},
+		{"an explicit natsMemory above F", infra546StreamMaxBytes, func(a *A) { a.NatsMemory = pulumi.StringRef("4.5Gi") }, volumeFor(store), store, "4.5Gi"},
+		{"an explicit natsMemory at F rounded up to a MiB", infra546StreamMaxBytes, func(a *A) { a.NatsMemory = pulumi.StringRef("4410Mi") }, volumeFor(store), store, "4410Mi"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := clusteredArgs()
@@ -290,6 +467,10 @@ func TestClusteredNatsHubSizingFollowsStreamMaxBytes(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, []any{row.disk, row.store, "1", row.memory},
 				[]any{s.DiskSizeGb, s.MaxFileStoreGb, s.NatsCPU, s.NatsMemory})
+			args.StreamMaxBytes = nil
+			without, err := gcp.ResolveClusteredNatsHub(args)
+			require.NoError(t, err)
+			require.Equal(t, []int{s.DiskSizeGb, s.MaxFileStoreGb}, []int{without.DiskSizeGb, without.MaxFileStoreGb}, "streamMaxBytes sized the store or the volume")
 		})
 	}
 }

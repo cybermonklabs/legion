@@ -40,12 +40,26 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 	)
 	bufferRefusal := natsgo.ErrReconnectBufExceeded.Error()
 	srv, uri := testnats.Start(t)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	client, err := bus.ConnectOwningStream([]string{uri}, bustest.Answered(t)...)
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	client, err := bus.ConnectOwningStream([]string{uri})
+=======
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{uri})
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	kv, err := bus.EnsureKeyValue(testwait.Context(t), client.Conn, client.JS(), &natsgo.KeyValueConfig{Bucket: "reconnect-writes"})
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	kv, err := bus.EnsureKeyValue(t.Context(), client.Conn, client.JS(), &natsgo.KeyValueConfig{Bucket: "reconnect-writes"})
+=======
+	testnats.CreateKeyValueOn(t, client.Conn, &natsgo.KeyValueConfig{Bucket: "reconnect-writes"})
+	kv, err := bus.OpenKeyValueAtStart(t.Context(), client.Conn, client.JS(), "reconnect-writes")
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	if err != nil {
 		t.Fatalf("open the bucket: %v", err)
 	}

@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  Store and bucket restores now verify physical archive records immediately after data restore
+  and again in the held postcheck. Each comparison rechecks the full original DATA hash and exact
+  last sequence, subjects, raw headers, bodies and timestamps, allowing absence only for each
+  record's own expiry. Server-time readings bracket the complete verification snapshot and must
+  keep the same serving leader tenure, stream identity and configuration without a backward
+  clock. Only otherwise-valid expired records still present may settle within the original
+  60 seconds after data restore; failed verifier instances cannot be retried with a new baseline.
+  Immediate verification failures preserve restored data, record it as unverified and stop before
+  later archives. Postcheck failures retain the existing restored-id and change accounts.
+  Snapshot-start count equality is replaced by record proof; kept/recreated write invariants
+  remain exact. This adds no destructive restart command and changes no workflow admission,
+  abort or release policy.
+time: 2026-12-11T05:52:21Z
+custom:
+    Issue: restore-record-verification

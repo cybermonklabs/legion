@@ -40,7 +40,8 @@ const pastTheEnd = 1 << 20
 func sessionConsumersLogging(t *testing.T) (*Client, *SessionConsumers, *capturedLogs) {
 	t.Helper()
 	uri := testnats.URL(t)
-	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	owner, err := Connect([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
@@ -304,7 +305,13 @@ func TestASessionConsumerIsNeverCreatedPastTheStreamsEnd(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("Ensure: %v", err)
 			}
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 			if want := (SessionConsumerStart{Name: fixedName(t, tc.session), CreatedAt: consumerCreatedAt(t, consumers, tc.session), Created: true, StartSeq: first, Clamped: true, StreamID: id, AckFloor: first - 1}); start != want {
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+			if want := (SessionConsumerStart{Name: fixedName(t, tc.session), Created: true, StartSeq: first, StreamID: id, AckFloor: first - 1}); start != want {
+=======
+			if want := (SessionConsumerStart{Name: fixedName(t, tc.session), Created: true, StartSeq: first, Clamped: true, StreamID: id, AckFloor: first - 1}); start != want {
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 				t.Errorf("Ensure asked for a start of %d, past the stream's last sequence %d = %+v; want %+v, the consumer created at the stream's first sequence", asked, lastSeq, start, want)
 			}
 			requireConsumerStart(t, consumers, tc.session, first, "the stream's first sequence")
@@ -495,7 +502,13 @@ func TestAConsumerAnEarlierBuildLeftPastTheEndIsRestartedAtTheStreamsFirstSequen
 	// the floor the server reports, lastSeq + 2^20 - 1.
 	restarted := func(t *testing.T, session string, lastSeq uint64, start SessionConsumerStart) {
 		t.Helper()
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 		if want := (SessionConsumerStart{Name: fixedName(t, session), CreatedAt: consumerCreatedAt(t, consumers, session), Created: true, StartSeq: first, Clamped: true, StreamID: id, AckFloor: first - 1}); start != want {
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+		if want := (SessionConsumerStart{Name: fixedName(t, session), Created: true, StartSeq: first, StreamID: id, AckFloor: first - 1}); start != want {
+=======
+		if want := (SessionConsumerStart{Name: fixedName(t, session), Created: true, StartSeq: first, Clamped: true, StreamID: id, AckFloor: first - 1}); start != want {
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 			t.Errorf("RestartAtFloor of a consumer created at %d, past the stream's last sequence %d = %+v; want %+v, the consumer created again at the stream's first sequence", lastSeq+pastTheEnd, lastSeq+2, start, want)
 		}
 		requireConsumerStart(t, consumers, session, first, "the stream's first sequence, where the restart created it again")

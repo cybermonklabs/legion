@@ -14,6 +14,13 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	"github.com/sjawhar/envoy/internal/clock"
+=======
+
+	"github.com/sjawhar/envoy/internal/clock"
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -101,9 +108,119 @@ func wakeLogged(t *testing.T, logs *lockedBuffer, msg string) map[string]any {
 func TestEveryWakeReportCrossesTheBusAsAValidEnvelope(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	// The client's timers and acknowledgement wait are held to the give-up, so the stream's ensure
 	// and the bucket opens of its start end when the server answers them.
 	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	requireEveryWakeReportCrossesTheBus(t, url, url, func(_ int, publish func()) { publish() })
+}
+
+// TestEveryWakeReportCrossesTheBusOnceThoughTheStreamAcknowledgesItLate is the row above, with the
+// reports' client reaching the server through a proxy that holds the stream's acknowledgement of
+// the first report for half as long again as a report's attempt (wakeReportAttempt), the latency
+// of a stand-in that answers late on purpose (testwait.Pause). The row reads one message for each
+// report, so a report the stream stored and acknowledged after its attempt had ended on the wall
+// clock, which the report then publishes again, is read in the next report's place: no verdict of
+// the row turns on how soon an acknowledgement comes.
+func TestEveryWakeReportCrossesTheBusOnceThoughTheStreamAcknowledgesItLate(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	proxy := testnats.StartProxy(t, url)
+	requireEveryWakeReportCrossesTheBus(t, proxy.URL(), url, func(report int, publish func()) {
+		if report != 0 {
+			publish()
+			return
+		}
+		// The reader's own timers are held to the give-up (bus.WithClock(heldToTheGiveUp(t))), so
+		// its connect's reads end when the server answers them.
+		reader, err := bus.Connect([]string{url}, answeredRequests(t), bus.WithClock(heldToTheGiveUp(t)))
+		if err != nil {
+			t.Fatalf("connect the reader of what the stream holds: %v", err)
+		}
+		defer reader.Close()
+		proxy.FreezeServerReplies()
+		published := make(chan struct{})
+		go func() {
+			defer close(published)
+			publish()
+		}()
+		testwait.Until(t, "the stream to hold the first report, whose acknowledgement the proxy holds", func() (int, bool) {
+			stored := storedWakeCount(t, reader)
+			return stored, stored >= 1
+		})
+		testwait.Pause(wakeReportAttempt + wakeReportAttempt/2)
+		proxy.Restore()
+		<-published
+	})
+}
+
+// requireEveryWakeReportCrossesTheBus publishes a report of each kind through a client of the
+// server at clientURL, each publish made inside around (around(i, publish) for the i-th report),
+// and reads what crossed the bus on a core subscriber of readURL, one message for each report.
+func requireEveryWakeReportCrossesTheBus(t *testing.T, clientURL, readURL string, around func(report int, publish func())) {
+	t.Helper()
+	// The client's own timers are held to the give-up (bus.WithClock(heldToTheGiveUp(t))), as its
+	// acknowledgement wait is: the stream's ensure and the bucket opens of its start end when the
+	// server answers them. The proxy of the late row holds the server's replies and cuts nothing, so
+	// the client never reconnects.
+	client, err := bus.ConnectOwningStream([]string{clientURL}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
+=======
+	requireEveryWakeReportCrossesTheBus(t, url, url, func(_ int, publish func()) { publish() })
+}
+
+// TestEveryWakeReportCrossesTheBusOnceThoughTheStreamAcknowledgesItLate is the row above, with the
+// reports' client reaching the server through a proxy that holds the stream's acknowledgement of
+// the first report for half as long again as a report's attempt (wakeReportAttempt), the latency
+// of a stand-in that answers late on purpose (testwait.Pause). The row reads one message for each
+// report, so a report the stream stored and acknowledged after its attempt had ended on the wall
+// clock, which the report then publishes again, is read in the next report's place: no verdict of
+// the row turns on how soon an acknowledgement comes.
+func TestEveryWakeReportCrossesTheBusOnceThoughTheStreamAcknowledgesItLate(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	proxy := testnats.StartProxy(t, url)
+	requireEveryWakeReportCrossesTheBus(t, proxy.URL(), url, func(report int, publish func()) {
+		if report != 0 {
+			publish()
+			return
+		}
+		// The reader's own timers are held to the give-up (bus.WithClock(heldToTheGiveUp(t))), so
+		// its connect's reads end when the server answers them.
+		reader, err := bus.Connect([]string{url}, answeredRequests(t), bus.WithClock(heldToTheGiveUp(t)))
+		if err != nil {
+			t.Fatalf("connect the reader of what the stream holds: %v", err)
+		}
+		defer reader.Close()
+		proxy.FreezeServerReplies()
+		published := make(chan struct{})
+		go func() {
+			defer close(published)
+			publish()
+		}()
+		testwait.Until(t, "the stream to hold the first report, whose acknowledgement the proxy holds", func() (int, bool) {
+			stored := storedWakeCount(t, reader)
+			return stored, stored >= 1
+		})
+		testwait.Pause(wakeReportAttempt + wakeReportAttempt/2)
+		proxy.Restore()
+		<-published
+	})
+}
+
+// requireEveryWakeReportCrossesTheBus provisions the server readURL names (preCutStore), publishes a
+// report of each kind through a client of the server at clientURL (that server, or a proxy to it),
+// each publish made inside around (around(i, publish) for the i-th report), and reads what crossed
+// the bus on a core subscriber of readURL, one message for each report.
+func requireEveryWakeReportCrossesTheBus(t *testing.T, clientURL, readURL string, around func(report int, publish func())) {
+	t.Helper()
+	testnats.Provisioned(t, readURL, preCutStore()...)
+	// The client's own timers are held to the give-up (bus.WithClock(heldToTheGiveUp(t))), as its
+	// acknowledgement wait is: the bucket opens of its start end when the server answers them. The
+	// proxy of the late row holds the server's replies and cuts nothing, so the client never
+	// reconnects.
+	client, err := bus.Connect([]string{clientURL}, answeredRequests(t), startGuardAtGiveUp(t),
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 		bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
@@ -254,12 +371,13 @@ func TestAWakeReportIsRetriedUntilTheBusTakesIt(t *testing.T) {
 	}
 	reportClock.AwaitArmedAt(t, "the report's wait before its second attempt", start.Add(wakeReportRetry))
 
-	// The stream arrives only once the first attempt has ended, as a reconnect or a deployment's
-	// first reconcile brings it back: a report published once, however long its own bound, is gone
-	// by then, and only a retry still has it to send.
-	owner, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)))
+	// The stream arrives only once the first attempt has ended, as the provisioning step brings it
+	// (testnats.Provisioned): a report published once, however long its own bound, is gone by
+	// then, and only a retry still has it to send.
+	testnats.Provisioned(t, url, preCutStore()...)
+	owner, err := bus.Connect([]string{url}, answeredRequests(t), startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)))
 	if err != nil {
-		t.Fatalf("create the stream: %v", err)
+		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
 	reportClock.Advance(wakeReportRetry)
@@ -346,7 +464,8 @@ func TestWakeReportsEndWithTheListenerAndAreCappedInFlight(t *testing.T) {
 	url := testnats.URL(t)
 	// The client's own timers are held to the give-up (bus.WithClock(heldToTheGiveUp(t))), so its
 	// start ends when the server answers it. The close that follows is the outage the row needs.
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)))
+	testnats.Provisioned(t, url, preCutStore()...)
+	client, err := bus.Connect([]string{url}, answeredRequests(t), startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect the bus: %v", err)
 	}

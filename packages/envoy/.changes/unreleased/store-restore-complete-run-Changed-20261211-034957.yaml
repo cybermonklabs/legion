@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  `envoy-infra store restore` now selects and restores one complete backup run with `--bucket`,
+  explicit `--manifest-prefix` and `--lost-at` (RFC3339, including nanoseconds). It pages only that
+  prefix, reads exact listed and manifested generations, and selects by capture cutoffs rather
+  than upload time. It refuses future fault times, runs beyond the one-hour recovery point, and
+  mixed, partial or corrupt selected runs, with no stale override or older-run fallback. Every
+  archive passes inventory, full-hash and run/capture/sequence binding checks before a hold; every
+  target passes preflight before any is cleared. One held operation restores every store and
+  records all references, cutoffs, recovery-point age and resulting stream ids. Partial failures
+  record restored or possibly created ids and unstarted stores, stay held and refuse release;
+  restart from empty stores rather than continuing automatically. Postcheck and done-write
+  failures retain stream ids beside the existing change account. The old single-archive CLI/API
+  is removed. Direct restore rehearsal is `--as rehearsal`, with a synthetic HELD-operator seed,
+  operator inbox and canonical name, not topology plus backup grants. Production stays in
+  `RunHeld`; backup stays create-only; `new-epoch --as topology` is unchanged. Existing exact
+  restored message-count and last-sequence checks remain unchanged.
+time: 2026-12-11T03:49:57Z
+custom:
+    Issue: store-restore-complete-run

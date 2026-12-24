@@ -36,14 +36,29 @@ func freshSessionConsumersOnStream(t *testing.T) (*Client, *SessionConsumers, *c
 }
 
 // freshSessionConsumersWithoutBucket is freshSessionConsumersOnStream with no selection bucket, and
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // a plain connection of the test's own to the server. Both clients are built through answered, as
 // sessionConsumersOnStream's are, so, while the test's give-up is still ahead, their request wait
 // (WithRequestWait) and start hang guard are the time left to that give-up, not the bus's ten
 // seconds and 36 s.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// a plain connection of the test's own to the server.
+=======
+// a plain connection of the test's own to the server. The provisioning leaves that bucket out
+// (testnats.WithoutSessionConsumersBucket): the rows make it with a sentinel of their own, or test
+// a server that holds none.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 func freshSessionConsumersWithoutBucket(t *testing.T) (*Client, *SessionConsumers, *natsgo.Conn) {
 	t.Helper()
 	uri := testnats.URL(t)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	owner, err := ConnectOwningStream([]string{uri})
+=======
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap), testnats.WithoutSessionConsumersBucket())
+	owner, err := Connect([]string{uri})
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
@@ -115,8 +130,16 @@ func TestTheFreshModeRefusesWithoutItsSelectionStateAndNeverUsesTheFixedName(t *
 	for name, setup := range map[string]func(t *testing.T, conn *natsgo.Conn){
 		"no bucket": func(*testing.T, *natsgo.Conn) {},
 		"no sentinel": func(t *testing.T, conn *natsgo.Conn) {
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 			js, _ := jetstream.New(conn, testnats.RequestTimeout(t))
 			if _, err := js.CreateKeyValue(testwait.Context(t), consumernames.SessionBucketConfig(1)); err != nil {
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+			js, _ := jetstream.New(conn)
+			if _, err := js.CreateKeyValue(context.Background(), consumernames.SessionBucketConfig(1)); err != nil {
+=======
+			js, _ := jetstream.New(conn)
+			if _, err := js.CreateStream(context.Background(), consumernames.SessionBucketConfig(1)); err != nil {
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 				t.Fatal(err)
 			}
 		},
@@ -634,8 +657,16 @@ func TestTheFixedModeRefusesAStoreTheCutoverConverted(t *testing.T) {
 			t.Cleanup(conn.Close)
 			ctx := testwait.Context(t)
 			if tc.bucket {
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 				js, _ := jetstream.New(conn, testnats.RequestTimeout(t))
 				if _, err := js.CreateKeyValue(ctx, consumernames.SessionBucketConfig(1)); err != nil {
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+				js, _ := jetstream.New(conn)
+				if _, err := js.CreateKeyValue(ctx, consumernames.SessionBucketConfig(1)); err != nil {
+=======
+				js, _ := jetstream.New(conn)
+				if _, err := js.CreateStream(ctx, consumernames.SessionBucketConfig(1)); err != nil {
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 					t.Fatal(err)
 				}
 			}
@@ -783,7 +814,16 @@ func TestAFixedModeStartRefusedTheBucketsReadIsNoConversion(t *testing.T) {
 	if _, err := consumernames.CreateSessionBucket(ctx, conn, ConnRequester{Conn: conn}, 1, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 		t.Fatal(err)
 	}
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	owner, err := ConnectOwningStream([]string{uri}, answered(t, admin)...)
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	owner, err := ConnectOwningStream([]string{uri}, admin)
+=======
+	// The test made the selection bucket with its sentinel, so the provisioning, as the server's
+	// no_auth_user, leaves it out.
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap), testnats.WithoutSessionConsumersBucket())
+	owner, err := Connect([]string{uri}, admin)
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}

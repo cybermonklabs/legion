@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
@@ -43,13 +44,20 @@ const windowBucketAge = 2 * session.GoneHorizon
 func newWindowRig(t *testing.T) *windowRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	testnats.Provisioned(t, url, preCutStore()...)
+	client, err := bus.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
 	clock := clocktest.New(time.Now())
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	consumers := newSessionConsumerRigAt(t, client, url, clock.Now, session.WithSessionTTL(windowBucketAge))
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	consumers := newSessionConsumerRigOn(t, client, url, session.WithSessionTTL(windowBucketAge), session.WithSessionClock(clock.Now))
+=======
+	consumers := newSessionConsumerRigOn(t, client, url, withSessionBucketAge(t, windowBucketAge), session.WithSessionClock(clock.Now))
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	relays, err := startSessionRelays(consumers.deps.consumers, consumers.harness.config)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)

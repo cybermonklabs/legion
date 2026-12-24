@@ -1,9 +1,21 @@
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 # The image of single-node.compose.yml's one-shot `buckets` service: `envoy-infra`, built from this
 # checkout. The Envoy image carries envoy-infra only from the release that added it, and the
 # compose file's ENVOY_IMAGE_TAG may name an older one, so this builds it. Build context is the
 # repository root, read through buckets.Dockerfile.dockerignore beside this file, which admits the
 # two Go modules of packages/envoy (their module files and every Go source but tests) and nothing
 # else:
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+# The image of single-node.compose.yml's one-shot `buckets` service: `envoy-infra`, which the
+# published envoy image does not carry, built from this checkout. Build context is the repository
+# root, read through buckets.Dockerfile.dockerignore beside this file, which admits the two Go
+# modules of packages/envoy (their module files and every Go source but tests) and nothing else:
+=======
+# The image of single-node.compose.yml's one-shot `topology` service: `envoy-infra`, which the
+# published envoy image does not carry, built from this checkout. Build context is the repository
+# root, read through buckets.Dockerfile.dockerignore beside this file, which admits the two Go
+# modules of packages/envoy (their module files and every Go source but tests) and nothing else:
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 #
 #   docker build -f packages/envoy/deploy/compose/buckets.Dockerfile -t envoy-buckets:local .
 
@@ -39,7 +51,15 @@ LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 
 COPY --from=build /out/envoy-infra /usr/local/bin/envoy-infra
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 # nobody: the command needs no privilege; it reaches only the NATS server.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+# nobody: `create --break-glass` makes its missing buckets over NATS and needs no privilege of the
+# container's.
+=======
+# nobody: `topology apply --no-credential` makes the missing stores over NATS and needs no privilege
+# of the container's.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 USER 65534:65534
 
 ENTRYPOINT ["envoy-infra"]

@@ -67,8 +67,18 @@ func TestDispatchNATSExitCloseWhileWriteStalls(t *testing.T) {
 			var conn *natsgo.Conn
 			var closeClient func()
 			if name == "publisher" {
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 				publisher := connectDispatchPublisher(t, url, hold.URL())
 				conn, closeClient = publisher.Connection(), publisher.Close
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+				start := connectDispatchStream(t, []string{hold.URL()}, nil)
+				start.awaitReconciled(t)
+				conn, closeClient = start.client.Connection(), start.client.Close
+=======
+				start := connectDispatchStream(t, []string{hold.URL()}, nil)
+				start.awaitStarted(t)
+				conn, closeClient = start.client.Connection(), start.client.Close
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 			} else {
 				env := bootEnvironment(nil)
 				var err error
@@ -127,7 +137,15 @@ func TestDispatchNATSExitCloseFlushesHealthyPublisher(t *testing.T) {
 	publisher := connectDispatchPublisher(t, url, url,
 		bus.WithSilentCutPingInterval(stagedPastTheRun),
 		bus.WithStreamSubjectsRefresh(stagedPastTheRun))
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	conn := publisher.Connection()
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	start.awaitReconciled(t)
+	conn := start.client.Connection()
+=======
+	start.awaitStarted(t)
+	conn := start.client.Connection()
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush setup traffic: %v", err)
 	}
@@ -192,8 +210,18 @@ func TestDispatchCIVerifyWatchEndPreservesCloseReserve(t *testing.T) {
 	_, url := testnats.Start(t)
 	makeCIStateBucket(t, url)
 	hold := testnats.StartHandshakeHold(t, url)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	publisher := connectDispatchPublisher(t, url, hold.URL())
 	conn := publisher.Connection()
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	start := connectDispatchStream(t, []string{hold.URL()}, nil)
+	start.awaitReconciled(t)
+	conn := start.client.Connection()
+=======
+	start := connectDispatchStream(t, []string{hold.URL()}, nil)
+	start.awaitStarted(t)
+	conn := start.client.Connection()
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 
 	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))

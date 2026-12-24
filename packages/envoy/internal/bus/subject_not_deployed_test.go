@@ -16,8 +16,7 @@ import (
 )
 
 // frozenGeneration is the generation a hub move's freeze stamps on the stream it narrows, above
-// every build's, so that no owning client widens the stream again (ensureStreamWithConfig leaves
-// a stream of a higher generation as it is).
+// every build's, so that no build of the retired owning mode still running widens the stream again.
 const frozenGeneration = "1000000000"
 
 // narrowStreamAsTheQuiesce narrows the deployed stream through js as a hub move's quiesce does
@@ -72,7 +71,8 @@ func awaitDeployedCapture(t *testing.T, client *Client, topic string, captures b
 func TestNothingIsSentForATopicThisBuildStoresWhileTheDeployedStreamLacksIt(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	client, err := ConnectOwningStream([]string{uri}, WithStreamSubjectsRefresh(100*time.Millisecond))
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := Connect([]string{uri}, WithStreamSubjectsRefresh(100*time.Millisecond))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

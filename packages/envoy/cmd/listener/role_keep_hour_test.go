@@ -2518,7 +2518,47 @@ func TestALapsedHolderIsKeptFor(t *testing.T) {
 		// (newListenerDeliveryHarnessAt), which this row never moves: the claim below is stamped
 		// renewed on it, and the claim route weighs that renewal against the live window on it
 		// (roleOwnSessionVerdict, store.Registry.ClaimRenewedWithin), so the claim stays renewed
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 		// however long the row takes.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+		// however long the row takes. On the real clock the route would read the claim's renewal
+		// lapsed once five minutes had passed, which a run's deadline leaves room for, and answer a
+		// grant or the grant guard's refusal rather than the 409. Every reader of the first
+		// listener's store this row reaches is given it: the claim route's reads of the claim and
+		// its renewal check (route.registry), the handovers the route starts (cfg.registry, wired
+		// again) and the row's own writes and reads (harness.registry). No other part of the first
+		// listener judges the claim.
+		claims := clocktest.New(time.Now())
+		registry, err := store.Open(t.Context(), first.harness.client.Conn, store.WithReplicas(1), store.WithClock(claims.Now))
+		if err != nil {
+			t.Fatalf("open the first listener's role-claim store on the row's clock: %v", err)
+		}
+		t.Cleanup(registry.StopWatch)
+		if err := registry.WaitForCacheReady(testwait.Context(t)); err != nil {
+			t.Fatalf("wait for the first listener's role-claim store: %v", err)
+		}
+		first.harness.registry, first.route.registry, first.cfg.registry = registry, registry, registry
+		first.rewire(t)
+=======
+		// however long the row takes. On the real clock the route would read the claim's renewal
+		// lapsed once five minutes had passed, which a run's deadline leaves room for, and answer a
+		// grant or the grant guard's refusal rather than the 409. Every reader of the first
+		// listener's store this row reaches is given it: the claim route's reads of the claim and
+		// its renewal check (route.registry), the handovers the route starts (cfg.registry, wired
+		// again) and the row's own writes and reads (harness.registry). No other part of the first
+		// listener judges the claim.
+		claims := clocktest.New(time.Now())
+		registry, err := store.Open(t.Context(), first.harness.client.Conn, store.WithClock(claims.Now))
+		if err != nil {
+			t.Fatalf("open the first listener's role-claim store on the row's clock: %v", err)
+		}
+		t.Cleanup(registry.StopWatch)
+		if err := registry.WaitForCacheReady(testwait.Context(t)); err != nil {
+			t.Fatalf("wait for the first listener's role-claim store: %v", err)
+		}
+		first.harness.registry, first.route.registry, first.cfg.registry = registry, registry, registry
+		first.rewire(t)
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 		if _, err := first.harness.registry.SetRoleWithPrevious(rig.ctx, store.RoleClaimRequest{
 			SessionID: holder, MachineID: "test-machine", ClientInstanceID: stalled, Role: role,
 		}); err != nil {

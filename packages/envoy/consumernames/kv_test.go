@@ -119,7 +119,7 @@ func newLiveStoreAt(t *testing.T, uri string, state *StoreState, replicas int) *
 	}
 	live := &liveStore{conn: conn, js: js, store: NewKVStore(connRequester{conn}), family: jsFamily{js}}
 	if state == nil {
-		if _, err := js.CreateKeyValue(ctx, SessionBucketConfig(replicas)); err != nil {
+		if _, err := js.CreateStream(ctx, SessionBucketConfig(replicas)); err != nil {
 			t.Fatalf("create %s: %v", SessionBucket, err)
 		}
 		return live
@@ -549,7 +549,7 @@ func TestTheKVStoreReadsAReplicatedBucketsWrongLastSequenceAsAConflict(t *testin
 			}
 			createCtx, cancel := context.WithTimeout(ctx, rigCreateWithin)
 			defer cancel()
-			if _, err := js.CreateKeyValue(createCtx, SessionBucketConfig(replicas)); err != nil {
+			if _, err := js.CreateStream(createCtx, SessionBucketConfig(replicas)); err != nil {
 				t.Fatal(err)
 			}
 			// The create's answer does not say the first write has a responder. The member that conn
@@ -722,16 +722,21 @@ func TestCreatingTheSessionBucketOnAClusterWritesItsSentinel(t *testing.T) {
 			cluster := testnats.StartCluster(t, 3)
 			for round := range 60 {
 				conn := testnats.Connect(t, cluster.Servers[round%len(cluster.Servers)].URL())
-				config := SessionBucketConfig(replicas)
-				config.Bucket = fmt.Sprintf("%s_round_%d", SessionBucket, round)
+				bucket := fmt.Sprintf("%s_round_%d", SessionBucket, round)
 				ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 				store, err := createBucket(ctx, conn, connRequester{conn}, config, StoreState{Family: SessionFamily, Cutover: CutoverDone, Boundary: 7})
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+				store, err := createBucket(ctx, conn, config, StoreState{Family: SessionFamily, Cutover: CutoverDone, Boundary: 7})
+=======
+				store, err := createBucket(ctx, conn, bucket, replicas, StoreState{Family: SessionFamily, Cutover: CutoverDone, Boundary: 7})
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 				if err != nil {
 					cancel()
 					t.Fatalf("round %d: the create on a three-server cluster at %d copies = %v", round, replicas, err)
 				}
 				var state StoreState
-				_, _, err = untilAnswered(ctx, config.Bucket, func() ([]byte, uint64, error) {
+				_, _, err = untilAnswered(ctx, bucket, func() ([]byte, uint64, error) {
 					var err error
 					state, err = store.State(ctx)
 					return nil, 0, err

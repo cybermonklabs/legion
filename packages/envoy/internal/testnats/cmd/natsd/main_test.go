@@ -20,6 +20,7 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 func TestNatsdProvisionsTheEnvoyStream(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "natsd")
@@ -30,8 +31,55 @@ func TestNatsdProvisionsTheEnvoyStream(t *testing.T) {
 		want, err := testnatsstream.Provision([]string{url}, testnatsstream.Settings{
 			Replicas: 1, Environment: testnats.SeedOnly(""),
 		})
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// Behind the callout natsd makes every protected stream of the declared set as its own admin user
+// before any client connects, each at the build's configuration, so the dev stack's listener and
+// Dispatch, which run beside the auth service and make none, find them; the admin's seed is
+// written nowhere, and the configuration names its public key alone.
+func TestBehindTheCalloutTheDeclaredStreamsAreMadeAsTheAdmin(t *testing.T) {
+	admin, err := nkeys.CreateUser()
+	require.NoError(t, err)
+	adminKey, err := admin.PublicKey()
+	require.NoError(t, err)
+	dir := t.TempDir()
+	config, err := calloutConfig(dir, adminKey)
+	require.NoError(t, err)
+	text, err := os.ReadFile(config)
+	require.NoError(t, err)
+	require.Contains(t, string(text), adminKey)
+	seed, err := admin.Seed()
+	require.NoError(t, err)
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	for _, entry := range entries {
+		raw, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+=======
+// Behind the callout natsd applies the table as its own admin user before any client connects.
+// The session consumers' selection bucket stays absent so pre-cut fixed-mode listeners can start.
+// Each other store uses the build's configuration, so the dev stack's listener and Dispatch,
+// which run beside the auth service and make none, find them; the admin's seed is written nowhere,
+// and the configuration names its public key alone.
+func TestBehindTheCalloutTheTableIsAppliedAsTheAdmin(t *testing.T) {
+	admin, err := nkeys.CreateUser()
+	require.NoError(t, err)
+	adminKey, err := admin.PublicKey()
+	require.NoError(t, err)
+	dir := t.TempDir()
+	config, err := calloutConfig(dir, adminKey)
+	require.NoError(t, err)
+	text, err := os.ReadFile(config)
+	require.NoError(t, err)
+	require.Contains(t, string(text), adminKey)
+	seed, err := admin.Seed()
+	require.NoError(t, err)
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	for _, entry := range entries {
+		raw, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 		require.NoError(t, err)
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 		proc := cmdtest.Start(t, "natsd", exec.Command(binary, "-p", "-1", "-sd", t.TempDir(), "-envoy-stream"))
 		proc.WaitForOutput(t, provisioned)
 		output := proc.Output.String()
@@ -50,7 +98,36 @@ func TestNatsdProvisionsTheEnvoyStream(t *testing.T) {
 			maps.DeleteFunc(metadata, func(key, _ string) bool {
 				return key == bus.StreamIDMetadataKey || strings.HasPrefix(key, "_nats.")
 			})
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	keys := testnats.NewCalloutKeys(t)
+	url := testnats.StartWithCallout(t, keys, adminUser(adminKey))
+	require.NoError(t, makeStreams(url, admin))
+	conn, err := natsgo.Connect(url, natsgo.Nkey(adminKey, admin.Sign))
+	require.NoError(t, err)
+	defer conn.Close()
+	js, err := conn.JetStream()
+	require.NoError(t, err)
+	made := 0
+	for _, stream := range streamset.Declared(streamset.Settings{}) {
+		if !stream.Protected || stream.Transient {
+			continue
+=======
+	keys := testnats.NewCalloutKeys(t)
+	// Members with the file store limit natsd gives its own server (testnats.LargeFileStoreLimit),
+	// which holds the reservations of the table's byte limits.
+	url := testnats.LargeFileStoreLimit.StartClusterWithCallout(t, 3, keys, adminUser(adminKey)).Servers[0].URL()
+	require.NoError(t, makeStreams(url, admin))
+	conn, err := natsgo.Connect(url, natsgo.Nkey(adminKey, admin.Sign))
+	require.NoError(t, err)
+	defer conn.Close()
+	js, err := conn.JetStream()
+	require.NoError(t, err)
+	for _, stream := range streamset.Declared(streamset.Settings{}) {
+		if stream.Transient {
+			continue
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 		}
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 		require.Equal(t, want, got)
 	})
 
@@ -75,6 +152,33 @@ func TestNatsdProvisionsTheEnvoyStream(t *testing.T) {
 		require.Contains(t, output, "Authorization Violation")
 		require.NotContains(t, output, provisioned)
 	})
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+		info, err := js.StreamInfo(stream.Name)
+		require.NoError(t, err, "natsd did not make %s", stream.Name)
+		var drift []string
+		for _, difference := range streamset.Drift(stream, streamset.Info{StreamInfo: *info}) {
+			drift = append(drift, difference.String())
+		}
+		require.Empty(t, drift, "%s was made unlike the build's configuration", stream.Name)
+		made++
+	}
+	require.Equal(t, 10, made, "the declared set's protected streams")
+	require.NoError(t, makeStreams(url, admin), "a restart on the same store made them again")
+=======
+		info, err := js.StreamInfo(stream.Name)
+		if stream.Name == "KV_envoy_session_consumers" {
+			require.ErrorIs(t, err, natsgo.ErrStreamNotFound, "natsd made %s without a cutover sentinel", stream.Name)
+			continue
+		}
+		require.NoError(t, err, "natsd did not make %s", stream.Name)
+		var drift []string
+		for _, difference := range streamset.Drift(stream, streamset.Info{StreamInfo: *info}) {
+			drift = append(drift, difference.String())
+		}
+		require.Empty(t, drift, "%s was made unlike the build's configuration", stream.Name)
+	}
+	require.NoError(t, makeStreams(url, admin), "a restart on the same store applied the table again")
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 }
 
 // -callout-keys makes the auth callout's three keys once, writes each seed readable by its owner

@@ -381,7 +381,15 @@ func TestARequestWhoseContextEndedIsNamedWithinItDuringAHeldHandshake(t *testing
 	const key = "never-written"
 	client, hold := heldHandshakeClient(t, answered(t)...)
 	conn := client.Connection()
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	kv, err := EnsureKeyValue(testwait.Context(t), client.Conn, client.JS(), &nats.KeyValueConfig{Bucket: "held-handshake-leader-read"})
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	kv, err := EnsureKeyValue(t.Context(), client.Conn, client.JS(), &nats.KeyValueConfig{Bucket: "held-handshake-leader-read"})
+=======
+	const bucket = "held-handshake-leader-read"
+	testnats.CreateKeyValueOn(t, client.Conn, &nats.KeyValueConfig{Bucket: bucket})
+	kv, err := OpenKeyValueAtStart(t.Context(), client.Conn, client.JS(), bucket)
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	if err != nil {
 		t.Fatalf("open the bucket: %v", err)
 	}

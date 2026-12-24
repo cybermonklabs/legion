@@ -454,7 +454,7 @@ func TestAnInterestChunkCollectionBehindTheBucketSkipsAndWarns(t *testing.T) {
 	clock := &manualClock{at: registryClockStart}
 	logs := &lockedBuffer{}
 	log := slog.New(slog.NewTextHandler(logs, nil))
-	reg, err := openOnScanClock(t, ctx, conn, WithReplicas(1), WithClock(clock.Now), WithLogger(log))
+	reg, err := openOnScanClock(t, ctx, conn, WithClock(clock.Now), WithLogger(log))
 	if err != nil {
 		t.Fatal(err)
 	}

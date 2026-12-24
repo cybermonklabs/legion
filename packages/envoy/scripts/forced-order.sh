@@ -26,8 +26,16 @@
 #   -C <module dir>  the Go module to test, as `go -C` takes it (relative to the caller's
 #                    directory); packages/envoy by default. The packages are relative to it.
 #   -server <v>      the nats-server the tests link; by default the version the build links
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 #                    (2.15.4 today, the clustered hub's), and 2.10.29 is the other hooked
 #                    version. A version testdata/hooked
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+#                    (2.15.1 today, the VM hub's), and 2.15.3, the clustered hub's, and
+#                    2.10.29 are the other hooked versions. A version testdata/hooked
+=======
+#                    (2.15.3 today, the clustered hub's), and 2.15.1, the VM hub's, and
+#                    2.10.29 are the other hooked versions. A version testdata/hooked
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 #                    has no directory for is refused, so a module that moves to a new
 #                    nats-server fails here until its hooks are ported, and so is an empty one,
 #                    so a step written `-server "$V"` with V unset does not test the default.
@@ -471,8 +479,16 @@ done
 # directory and fetches nothing. `go mod download` fetches the module's zip whenever the cache holds
 # none (cmd/go/internal/modcmd/download.go calls DownloadZip), and the CI caches are saved without
 # their zips (.github/ci-notes/ci-caches.md#why-the-fills-delete-the-module-zips), so it would fetch
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 # the zip on every run. It is the fallback, for a version no cache holds (-server 2.10.29, which
 # no build links). Both run from the work directory, where no go.mod is,
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+# the zip on every run. It is the fallback, for a version no cache holds (-server 2.15.3 or
+# -server 2.10.29, which no build links). Both run from the work directory, where no go.mod is,
+=======
+# the zip on every run. It is the fallback, for a version no cache holds (-server 2.15.1 or
+# -server 2.10.29, which no build links). Both run from the work directory, where no go.mod is,
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 # so the module's own go.sum is not touched.
 source_dir="$(cd "$work" && GOWORK=off go list -m -json "$nats_server@v$server" 2>/dev/null | jq -r '.Dir // empty')" ||
   source_dir=""

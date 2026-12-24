@@ -15,6 +15,7 @@ Pulumi language needs only the Pulumi CLI:
 | `envoy-infra:gcp:ClusteredNatsHub` | NATS with JetStream as three servers on a GKE cluster, one per zone, through the `nats` Helm chart, with an optional session listener, which the hub runs as a workload of its own, and an optional tailnet entry whose hosts forward the tailnet's connections to NATS and to that listener; without the tailnet entry the listener is reached inside the cluster alone: see [gcp:ClusteredNatsHub](#gcpclusterednatshub). |
 | `envoy-infra:gcp:Dispatch` | Dispatch on GKE Autopilot, with Cloud SQL, served over a tailnet and, only to the namespaces `allowedNamespaces` names, inside its cluster; at `publicOrigin`, an address an entrance of the deployment's own serves, with Google sign-in, beside the tailnet name or alone, or behind Identity-Aware Proxy with the tailnet inputs unset; at the other addresses `servedOrigins` lists, and no more at the ones `formerOrigins` lists; inside that cluster alone with the tailnet inputs and `publicOrigin` unset, or the cluster alone with `clusterOnly`. It makes its own cluster and its own Cloud SQL instance, or uses a GKE cluster (`existingCluster`), a Cloud SQL instance (`existingDatabaseInstance`), or both, that another program makes: see [gcp:Dispatch](#gcpdispatch). |
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 The shared listener creates the `ENVOY_NOTIFICATIONS` stream when it starts.
 It creates it at the deployment's replica count, `ENVOY_NATS_REPLICAS` (1 to 5, default 1).
 It raises the stream and each bucket it finds with fewer copies, at start and every 30 seconds after.
@@ -24,6 +25,25 @@ Dispatch requires the notification stream to be provisioned and uses `ENVOY_NATS
 More than 1 needs a clustered NATS: a single server, which is what `aws:NatsService` and
 `gcp:NatsHub` deploy, refuses it, and the listener's start then stops with an error naming
 `ENVOY_NATS_REPLICAS`.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+The listener creates the `ENVOY_NOTIFICATIONS` stream itself when it starts, at the deployment's
+replica count, `ENVOY_NATS_REPLICAS` (1 to 5, default 1), and raises the stream and each bucket
+it finds with fewer copies, at start and every 30 seconds after. The copies stay at that count only
+when every Envoy program of the deployment carries the same value, so a clustered deployment sets
+it in every listener and in the Dispatch server: JetStream's stream update has no compare-and-swap,
+and a start with a lower or unset value can put the old copies back until the next pass raises
+them. More than 1 needs a clustered NATS: a single server, which is what `aws:NatsService` and
+`gcp:NatsHub` deploy, refuses it, and the listener's start then stops with an error naming
+`ENVOY_NATS_REPLICAS`.
+=======
+No serving program makes or changes the `ENVOY_NOTIFICATIONS` stream or a key-value bucket: the
+provisioning step (`envoy-infra topology apply`) makes every store at its row's copies, byte limit
+and age, and a listener or Dispatch server whose server holds no stream ends its start, naming the
+stream. `ENVOY_NATS_REPLICAS`, `ENVOY_STREAM_MAX_BYTES`, `ENVOY_SESSION_MAX_AGE` and
+`ENVOY_STREAMS_OPERATOR_MADE=1`, which the components below may still render, are retired in a
+serving program: each one set is logged once at start and changes nothing.
+`ENVOY_STREAMS_OPERATOR_MADE=0` refuses the start, naming the variable.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 
 No listener creates the key-value buckets it keeps a copy of: `envoy_interests`, `envoy_roles`,
 `envoy_sessions`, `envoy_known_sessions` and `envoy_ci_state`, and nothing configures one to. A
@@ -50,11 +70,14 @@ serves without (the last bullet):
   `envoy_kv_buckets_missing` gauge counts the buckets missing;
 - `envoy_known_sessions` missing, at the start or later, holds no start and fails no request: no
   delivery depends on its store. `/healthz` answers 200 `"degraded"` naming it under
-  `"missing_buckets"` (the gauge counts it), the listener logs it once at WARN and never the ERROR
-  above (the AWS listener's `bucket-missing` alarm also raises on that WARN), and the known-session
-  store answers no 30-day record and writes none, so a registration is answered, a publish carries
-  no recipient count, and a send to a session with no registry entry answers 404. The store opens
-  the bucket within a check of the operator creating it, with no restart.
+  `"missing_buckets"` (the gauge counts it), its `"topology"` report lists
+  `KV_envoy_known_sessions` as `"missing"`,
+  `envoy_topology_store_missing{store="KV_envoy_known_sessions"}` reads 1, the listener logs it
+  once at WARN and never the ERROR above (the AWS listener's `bucket-missing` alarm also raises on
+  that WARN), and the known-session store answers no 30-day record and writes none, so a
+  registration is answered, a publish carries no recipient count, and a send to a session with no
+  registry entry answers 404. The store opens the bucket within a check of the operator creating
+  it, with no restart.
 
 A deployment's buckets therefore come from the operator. `envoy-infra buckets create` makes each
 bucket that is absent and takes no writer proof, so it needs nothing stopped: an absent bucket holds
@@ -68,10 +91,26 @@ confirm on each host that it has ended ([`envoy-infra buckets`](#envoy-infra-buc
 stands until the held `recreate` replaces it. Neither `create` nor its break-glass form replaces
 `check` before a restore, and neither makes a restore safe while a writer runs.
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 - **A first deployment:** once the NATS server is up, run `envoy-infra buckets create` at the
   deployment's copies (`--replicas`, or `ENVOY_NATS_REPLICAS`). It needs no listener or
   envoy-dispatch stopped, before or after they start: a listener that starts first waits for the
   buckets and serves once they exist.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+Each held command below also takes the hold's flags
+([`envoy-infra buckets`](#envoy-infra-buckets)); `--break-glass` takes none of them but `--nats`.
+
+- **A first deployment:** once the hub is up, run `envoy-infra buckets create --reason <why>`,
+  which sets its own `buckets-create` hold, creates every copied bucket, and leaves the hold set
+  for `envoy-infra hold release`.
+=======
+Each held command below also takes the hold's flags
+([`envoy-infra buckets`](#envoy-infra-buckets)).
+
+- **A first deployment:** once the hub is up, run `envoy-infra buckets create --reason <why>`,
+  which sets its own `buckets-create` hold, creates every copied bucket, and leaves the hold set
+  for `envoy-infra hold release`.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 - **Deleting a bucket under running listeners does not empty it for them:** each serves its last
   copy for reads within its stale bound, answers every write that needs the bucket 503, and never
   brings the bucket back. No command empties or replaces a bucket yet: `envoy-infra buckets
@@ -79,6 +118,7 @@ stands until the held `recreate` replaces it. Neither `create` nor its break-gla
   It names the writer hold, `envoy-infra hold`. No reading of pods, processes or connections
   proves that no writer runs. Never delete one with `nats kv rm` or `nats stream rm`.
 - **A hub whose storage is replaced** (`gcp:NatsHub` on a new disk, a new `hostname` or `zone`,
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
   [docs/nats-hub.md](docs/nats-hub.md#updating-a-hub)) comes up with no bucket: run
   `envoy-infra buckets create` against it as a user that hub grants `buckets.Grant`
   ([`envoy-infra buckets`](#envoy-infra-buckets)), or, without such a user's seed, the break-glass
@@ -106,6 +146,38 @@ stands until the held `recreate` replaces it. Neither `create` nor its break-gla
   Break-glass creates only missing buckets and cannot replace `check` or authorize a restore.
   Nothing holds the checked state through the restore.
   That is the "unheld restore" the command warns of.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+  [docs/nats-hub.md](docs/nats-hub.md#updating-a-hub)) comes up with no bucket.
+  On a VM hub that runs no hold, use `envoy-infra buckets create --break-glass` as a listener's
+  NATS user of that same hub, with no listener stopped.
+  On a clustered hub that runs the hold, `envoy-infra buckets create --reason <why>` makes
+  missing copied buckets in its own hold.
+  A deployment that has moved its clients to a clustered hub runs neither command against its
+  former VM.
+- **A bucket from a backup:** first
+  `envoy-infra buckets backup --workflow restore --reason <why> --to <new-dir>`, which sets a
+  buckets-restore hold and, as its first command, backs the buckets up as they are now; then
+  `envoy-infra buckets restore --hold <id> --reason <why> --from <backup-dir> --bucket <name>` in
+  the same hold. `<backup-dir>` is the earlier backup to restore, and `<new-dir>` a new directory,
+  since a backup refuses one that already holds a manifest. Never restore one with
+  `nats stream restore`, which nothing holds.
+=======
+  [docs/nats-hub.md](docs/nats-hub.md#updating-a-hub)) comes up with no bucket.
+  On a VM hub, which runs no hold, run `envoy-infra topology apply --seed-file <path>` as the
+  static topology user of that same hub, with no listener stopped
+  ([A missing bucket on each hub kind](#a-missing-bucket-on-each-hub-kind)).
+  On a clustered hub that runs the hold, `envoy-infra buckets create --reason <why>` makes
+  missing copied buckets in its own hold.
+  A deployment that has moved its clients to a clustered hub runs neither command against its
+  former VM.
+- **A bucket from a backup:** first
+  `envoy-infra buckets backup --workflow restore --reason <why> --to <new-dir>`, which sets a
+  buckets-restore hold and, as its first command, backs the buckets up as they are now; then
+  `envoy-infra buckets restore --hold <id> --reason <why> --from <backup-dir> --bucket <name>` in
+  the same hold. `<backup-dir>` is the earlier backup to restore, and `<new-dir>` a new directory,
+  since a backup refuses one that already holds a manifest. Never restore one with
+  `nats stream restore`, which nothing holds.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 - **A hub moving from a listener that created its buckets:** such a listener created
   `envoy_known_sessions` the first time it opened it once its NATS user held that bucket's grant,
   which `envoy-infra` 10.33.0 is the first release to render, and a hub without that grant holds
@@ -113,9 +185,28 @@ stands until the held `recreate` replaces it. Neither `create` nor its break-gla
   listener of the hub runs this release, read from the running images, so no listener can create
   the bucket; then the users' render that carries the bucket's grant (`envoy-infra` 10.33.0 or
   later) is applied; then the bucket is created once, at the hub's copies (three on a clustered
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
   hub), as the deployment settles it (the break-glass create below creates only a missing bucket,
   with no listener stopped, and runs as a listener's user, so it needs that grant), and `nats
   stream info KV_envoy_known_sessions` reads every copy.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+  hub), and `nats stream info KV_envoy_known_sessions` reads every copy.
+  On a clustered hub that runs the writer hold,
+  `envoy-infra buckets create --reason <why> --bucket envoy_known_sessions` creates it in its
+  own hold (above).
+  A hub that runs no hold (the VM hub, or the clustered hub before the hold runs there) makes
+  it with `envoy-infra buckets create --break-glass --bucket envoy_known_sessions` (below),
+  with no listener stopped, as a listener's user of that same hub, so it needs that grant.
+=======
+  hub), and `nats stream info KV_envoy_known_sessions` reads every copy.
+  On a clustered hub that runs the writer hold,
+  `envoy-infra buckets create --reason <why> --bucket envoy_known_sessions` creates it in its
+  own hold (above).
+  A hub that runs no hold (the VM hub, or the clustered hub before the hold runs there) makes
+  it with `envoy-infra topology apply`, by the route of its kind
+  ([A missing bucket on each hub kind](#a-missing-bucket-on-each-hub-kind)), with no listener
+  stopped; the listener's user needs the bucket's grant to read it.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
   Once the grant covers an existing bucket, the listener opens it without a restart, when the
   shared ten-minute no-grant backoff that the server's refusal started has passed.
   A NATS reconnect inside that backoff asks nothing, so a grant applied by a reload is read
@@ -125,6 +216,7 @@ stands until the held `recreate` replaces it. Neither `create` nor its break-gla
   An open store's watcher moves to the new connection at once after a reconnect.
   The listener's 30-second self-health check wakes the store once a read finds the bucket.
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 If the operator holds no buckets-user credential for the hub, use `envoy-infra buckets create
 --break-glass` until the auth service's cutover admits an operator identity.
 Run it as a listener's NATS user of that same hub.
@@ -133,6 +225,21 @@ never write it to disk ([the runbook line](#until-the-cutover-create---break-gla
 It is the same create: it makes only an absent bucket, leaves one that is there as it is, and needs
 no listener stopped.
 The pull request that removes the listener users' create grant at the cutover deletes the flag.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+Until the auth service's cutover admits an operator identity, and on a hub that runs no hold
+(the VM hub or the single-node compose file), use `envoy-infra buckets create --break-glass`
+for a missing bucket.
+Run it as a listener's NATS user of that same hub, or with no credential on loopback.
+Read that listener's seed, such as from its secret `<listener-seed-secret>`, for that run alone and
+never write it to disk ([the runbook line](#until-the-cutover-create---break-glass)).
+It creates only a missing bucket and needs no listener stopped.
+=======
+On a hub that runs no hold (the VM hub, the single-node compose file, and a clustered hub before
+the auth service's cutover admits an operator identity), `envoy-infra topology apply` makes a
+missing bucket, by the route of its hub's kind
+([A missing bucket on each hub kind](#a-missing-bucket-on-each-hub-kind)).
+It makes each missing store, deletes nothing and needs no listener stopped.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 
 A test or a dev rig that starts a listener on a NATS server of its own provisions that server
 first, with the one fixture helper: `internal/bus/bustest` in Go (`Provision` or `ProvisionURL`, or
@@ -287,8 +394,16 @@ named after `<n>` rather than after the hub's own name:
 | --- | --- |
 | Kubernetes provider `<n>-kubernetes` | The hub's own provider, built from `kubeconfig` with server-side apply and mutable ConfigMaps (see [Its own Kubernetes provider](#its-own-kubernetes-provider)). Every resource below runs on it. |
 | PriorityClass read `<n>-priority-class` (only with `priorityClassName`) | Reads the class. The chart, the tailnet hosts and the session listener wait on the read, so a missing class fails the preview rather than the rollout. |
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 | Helm chart `<n>` (`kubernetes:helm.sh/v4:Chart`) | The bundled NATS chart, release `<n>`. It renders the protected StatefulSet `<n>` (see [The protected StatefulSet](#the-protected-statefulset)); the client ClusterIP Service `serviceName` on port 4222 and, with `websocket`, port 8080; the headless Service `<n>-headless`; the ConfigMap `<n>-config` with `nats.conf` and `auth.conf`; and the PodDisruptionBudget `<n>` with `maxUnavailable: 1`. It renders no load balancer, nats-box Deployment or test Pod. |
 | NetworkPolicy `<n>` | An Ingress policy on the hub pods: TCP 4222 from every pod of each `clientNamespaces` namespace, with `tailnet` from the tailnet hosts and with a session listener from the listener's pod; with `websocket`, TCP 8080 from any source; TCP 6222 from the hub pods alone; TCP 8222 from each `monitorNamespaces` namespace, and from none without one; TCP 7777 from each `metricsNamespaces` namespace. |
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+| Helm chart `<n>` (`kubernetes:helm.sh/v4:Chart`) | The bundled NATS chart, release `<n>`. It renders the protected StatefulSet `<n>` (see [The protected StatefulSet](#the-protected-statefulset)); the client Service `serviceName` on port 4222; the headless Service `<n>-headless`; the ConfigMap `<n>-config` with `nats.conf` and `auth.conf`; and the PodDisruptionBudget `<n>` with `maxUnavailable: 1`. It renders no nats-box Deployment or test Pod. |
+| NetworkPolicy `<n>` | An Ingress policy on the hub pods: TCP 4222 from every pod of each `clientNamespaces` namespace, with `tailnet` from the tailnet hosts, which forward the tailnet's 4222, and with a session listener from the listener's pod; TCP 6222, the route port, from the hub pods alone; TCP 8222, monitoring, from each `monitorNamespaces` namespace, and from none without one; TCP 7777, the exporter, from each `metricsNamespaces` namespace. |
+=======
+| Helm chart `<n>` (`kubernetes:helm.sh/v4:Chart`) | The bundled NATS chart, release `<n>`. It renders the protected StatefulSet `<n>` (see [The protected StatefulSet](#the-protected-statefulset)); the client Service `serviceName` on port 4222; the headless Service `<n>-headless`; the ConfigMap `<n>-config` with `nats.conf` and `auth.conf`, and `bootstrap-release` while `startGateBootstrapRelease` is set; and the PodDisruptionBudget `<n>` with `maxUnavailable: 1`. It renders no nats-box Deployment or test Pod. |
+| NetworkPolicy `<n>` | An Ingress policy on the hub pods: TCP 4222 from every pod of each `clientNamespaces` namespace, with `tailnet` from the tailnet hosts, which forward the tailnet's 4222, and with a session listener from the listener's pod; TCP 6222, the route port, from the hub pods alone; TCP 8222, monitoring, from each `monitorNamespaces` namespace, and from none without one; TCP 7777, the exporter, from each `metricsNamespaces` namespace. |
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 | PodMonitoring `<n>` (`monitoring.googleapis.com/v1`) | Google Managed Prometheus scrapes each hub pod's exporter on its port `prom-metrics` every 30 seconds, and keeps no `nats_consumer_*` series but those of the consumer `ossv-find-builder`, without their `consumer_desc` ([Metrics and alerts](#metrics-and-alerts)). |
 | Secret `<n>-tailnet-authkey` (only with `tailnetAuthKey`) | `tailnetAuthKey`, under the key `TS_AUTHKEY`. |
 | ConfigMap `<n>-tailnet` (only with `tailnet`) | The tailnet hosts' serve config, `serve.json`: the Service's port 4222 forwarded as TCP to `<serviceName>.<namespace>.svc.cluster.local:4222`, and its port 9020 to the session listener's own Service, `<n>-listener.<namespace>.svc.cluster.local:9020`. |
@@ -303,7 +418,8 @@ named after `<n>` rather than after the hub's own name:
 
 Each hub pod runs nats-server at `natsCpu` and `natsMemory`, each its request and its limit, under
 a `GOMEMLIMIT` (see [Sizing](#sizing)), beside the chart's config reloader at `50m` and `64Mi` and
-its Prometheus exporter at `50m` and `128Mi`. The three servers form one cluster that advertises no
+its Prometheus exporter at `50m` and `128Mi`, after the start gate, an init container at `50m` and
+`64Mi` ([The start gate](#the-start-gate)). The three servers form one cluster that advertises no
 pod address to its clients (`no_advertise`), since every client reaches the hub through a Service.
 JetStream keeps its file store on the pod's own claim, `<n>-js-<n>-<ordinal>`, of `diskSizeGb`, up
 to `maxFileStoreGb`, with no memory store, and monitoring listens on 8222. The pods spread one per
@@ -363,12 +479,28 @@ is replaced can fail to start because the old pod has not mounted the certificat
 | `namespace` | required | The existing namespace every child is created in, a DNS label. The component never creates it. |
 | `name` | required | The chart's release name and `fullnameOverride`, so the StatefulSet's name and every child's: a DNS-1035 label of at most 43 bytes, a letter first. The chart renders the Service `<n>-headless` and the component the Service `<n>-listener`, which Kubernetes holds to that shape, and `<n>-listener`, the longest name the hub derives, stays within the 52 bytes a StatefulSet's or Deployment's name may have. |
 | `serviceName` | required | The in-cluster client Service's name, a DNS-1035 label (a letter first, at most 63 characters). Clients in `clientNamespaces` reach the hub at `nats://<serviceName>.<namespace>.svc.cluster.local:4222`. |
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 | `natsImage`, `reloaderImage`, `exporterImage` | required | nats-server, the chart's config reloader and its Prometheus exporter, each pinned by digest: `<name>@sha256:<64 lowercase hex digits>`. Chart 2.15.1 runs `nats:2.15.1-alpine`, `natsio/nats-server-config-reloader:0.24.0` and `natsio/prometheus-nats-exporter:0.20.2` by default. The `gcp` `natslive` tests run the chart's configuration on that reloader and exporter and on nats-server 2.15.4, and the `core` `natslive` tests run the rendered authorization on `nats:2.15.4-alpine` (`testnats.HubImage`); pin `natsImage` to a 2.15.4 or later release, since 2.15.1 to 2.15.3 can drop the answer to a JetStream request sent while a new server makes its reply subscription ([nats-io/nats-server#8823](https://github.com/nats-io/nats-server/issues/8823)). Pin each image's digest. |
 | `natsReplicas` | unset | Only with a session listener (`listener` or `tailnet.listener`): its `ENVOY_NATS_REPLICAS`, the copies JetStream keeps of every stream and bucket the listener creates, 1 to 3, since the hub runs three servers and JetStream refuses a stream with more copies than it has servers. Unset, the variable is unset and the listener keeps one copy. |
 | `streamMaxBytes` | unset | The byte limit of the listener's notification stream, at least 1, rendered as the session listener's `ENVOY_STREAM_MAX_BYTES`. With or without `tailnet` it sizes `maxFileStoreGb`, `diskSizeGb` and `natsMemory` (see [Sizing](#sizing)). Unset, the variable is unset and the listener sets no limit, so a deployed stream keeps the one it has. |
 | `notificationsRetention` | unset | Only with a session listener (`listener` or `tailnet.listener`): its `ENVOY_NOTIFICATIONS_RETENTION`, the retention of the listener's notification stream, `limits` or `interest` exactly as written. `limits` leaves the stream's retention as deployed. `interest` makes the listener switch `ENVOY_NOTIFICATIONS` to interest retention once its retention durable exists. Set `interest` only after every consumer of the stream runs a build that supports it, and in production only once the hub runs, pinned by digest, a nats-server build in which a consumer delete on an interest stream checks only the deleted consumer's messages, and a server start, a leader change and the switch to interest each read the stream once for all consumers, and the production-shaped load test passes at that build against limits retention: with consumers deleted, interest retention keeps limits retention's publish rate, a server restart and a leader change recover within production's grace, and the switch itself completes. On nats-server 2.15.4 each consumer delete held every publish for up to 16 seconds; a server restart or leader change, which checks every stored message against every consumer, was not healthy 30 minutes after a clean stop; and the switch itself checks the stream against every consumer (see [`ENVOY_NOTIFICATIONS_RETENTION`](../deploy/README.md#listener-settings)). Unset, the variable is unset and the listener keeps the deployed retention. |
 | `maxFileStoreGb` | see [Sizing](#sizing) | JetStream's `max_file_store`, in whole GiB, below `diskSizeGb`. |
 | `diskSizeGb` | see [Sizing](#sizing) | Each hub pod's claim, in whole GiB, above `maxFileStoreGb`. It is the StatefulSet's claim template: [The protected StatefulSet](#the-protected-statefulset) says how to grow it. |
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+| `natsImage`, `reloaderImage`, `exporterImage` | required | nats-server, the chart's config reloader and its Prometheus exporter, each pinned by digest: `<name>@sha256:<64 lowercase hex digits>`. Chart 2.15.1 runs `nats:2.15.1-alpine`, `natsio/nats-server-config-reloader:0.24.0` and `natsio/prometheus-nats-exporter:0.20.2` by default, the versions the `gcp` `natslive` tests run the chart's configuration on; the `core` `natslive` tests run the rendered authorization on `nats:2.15.3-alpine` (`testnats.HubImage`) as well. Pin each image's digest. |
+| `natsReplicas` | unset | Only with a session listener (`listener` or `tailnet.listener`): its `ENVOY_NATS_REPLICAS`, the copies JetStream keeps of every stream and bucket the listener creates, 1 to 3, since the hub runs three servers and JetStream refuses a stream with more copies than it has servers. Unset, the variable is unset and the listener keeps one copy. |
+| `streamMaxBytes` | unset | The byte limit of the listener's notification stream, at least 1, rendered as the session listener's `ENVOY_STREAM_MAX_BYTES`. With or without `tailnet` it sizes `maxFileStoreGb`, `diskSizeGb` and `natsMemory` (see [Sizing](#sizing)). Unset, the variable is unset and the listener sets no limit, so a deployed stream keeps the one it has. |
+| `streamsOperatorMade` | `false` | For a hub behind the NATS auth service, which, once its broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` is `true`, answers no client but the operator with a stream create or update: `true` renders `ENVOY_STREAMS_OPERATOR_MADE=1` on the session listener, whose start then reads its streams and makes none, and `envoy-infra streams update` makes them ([`envoy-infra streams`](#envoy-infra-streams)); and beside `authCallout` it renders every static user but the auth service's without a stream create, update, delete or restore ([NATS authorization](#nats-authorization)). Refused with neither a session listener nor `authCallout`, where nothing takes it. `false` or unset renders nothing, and every static user with the rules it holds, callout or not: the render it always had. The deployment sets it together with `authCallout`. |
+| `maxFileStoreGb` | see [Sizing](#sizing) | JetStream's `max_file_store`, in whole GiB, below `diskSizeGb`. |
+| `diskSizeGb` | see [Sizing](#sizing) | Each hub pod's claim, in whole GiB, above `maxFileStoreGb`. It is the StatefulSet's claim template: [The protected StatefulSet](#the-protected-statefulset) says how to grow it. |
+=======
+| `natsImage`, `reloaderImage`, `exporterImage` | required | nats-server, the chart's config reloader and its Prometheus exporter, each pinned by digest: `<name>@sha256:<64 lowercase hex digits>`. Chart 2.15.1 runs `nats:2.15.1-alpine`, `natsio/nats-server-config-reloader:0.24.0` and `natsio/prometheus-nats-exporter:0.20.2` by default, the versions the `gcp` `natslive` tests run the chart's configuration on; the `core` `natslive` tests run the rendered authorization on `nats:2.15.3-alpine` (`testnats.HubImage`) as well. Pin each image's digest. |
+| `natsReplicas` | unset | Only with a session listener (`listener` or `tailnet.listener`): the legacy `ENVOY_NATS_REPLICAS` setting, from 1 to 3. The listener logs it as retired and ignores it. The provisioning step takes each store's copies from the topology table, not this input: three on a clustered hub and one on a standalone server. |
+| `streamMaxBytes` | unset | At least 1 when set. It sizes `natsMemory` (see [Sizing](#sizing)), not `maxFileStoreGb` or `diskSizeGb`, which follow the topology table, and renders the session listener's legacy `ENVOY_STREAM_MAX_BYTES`. The listener logs that setting as retired and ignores it. The topology table, applied by the provisioning step, sets the notification stream's byte limit. |
+| `streamsOperatorMade` | `false` | For a hub behind the NATS auth service, which, once its broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` is `true`, answers no client but the held operator with a stream create or update. `true` renders the session listener's legacy `ENVOY_STREAMS_OPERATOR_MADE=1`; the listener reads existing stores in every mode and makes none. After the cut, held `envoy-infra streams update` makes and raises stores, and `streams lower` lowers byte and count limits ([`envoy-infra streams`](#envoy-infra-streams)). Beside `authCallout`, this input also removes stream create, update, delete and restore from every static user but the auth service's ([NATS authorization](#nats-authorization)). Refused with neither a session listener nor `authCallout`, where nothing takes it. `false` or unset renders no listener setting and leaves the static users' configured rules unchanged. The deployment sets it together with `authCallout`. |
+| `maxFileStoreGb` | see [Sizing](#sizing) | JetStream's `max_file_store`, in whole GiB, at least the file store the topology table's byte limits need on each hub server. |
+| `diskSizeGb` | see [Sizing](#sizing) | Each hub pod's claim, in whole GiB, of which `maxFileStoreGb` takes at most 70%. It is the StatefulSet's claim template: [The protected StatefulSet](#the-protected-statefulset) says how to grow it. |
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 | `storageClassName` | the cluster's default class | The claims' StorageClass, a DNS subdomain. |
 | `natsCpu`, `natsMemory` | `1` and `2Gi`; with `streamMaxBytes`, `natsMemory` is larger (see [Sizing](#sizing)) | nats-server's container size, Kubernetes quantities, each rendered as both its request and its limit. |
 | `priorityClassName` | none | The name, a DNS subdomain, of an existing PriorityClass that every pod of the component names, hub pods, tailnet hosts and the listener pod alike. The component reads the class and never creates it. |
@@ -381,6 +513,7 @@ is replaced can fail to start because the old pod has not mounted the certificat
 | `websocket` | unset | Enables TLS WebSocket beside TCP. Required fields: `hostname`, a DNS name such as `nats.internal.example`, and `tlsSecretName`, the existing TLS Secret's name in the hub namespace. Requires `authCallout`; the component configures `hostname:443` as NATS's WebSocket advertise address. |
 | `privateProjects` | `false` | The deployment may make a Dispatch project private, as for `gcp:NatsHub`: refused without `authCallout`, beside `sessionUser`, beside any entry of `users` but `authCallout.serviceUser`, beside the session listener (`listener` or `tailnet.listener`) with a seed, whose user connects by a stored seed, beside a `tailnet.listener` with `natsAudience` and no `clientNamespaces`, naming `tailnet.listener`, since that listener serves `/v1` with no credential and answers every project's sessions and messages to every caller the tailnet hosts forward, when `authCallout.serviceUser` is not a `permissions` entry or is granted more than the auth service's grant, and beside `monitorNamespaces`. A listener with `natsAudience` that requires every caller's token, the hub's own `listener` or a `tailnet.listener` with `clientNamespaces`, is taken. Set, the chart waits on the hub pods' NetworkPolicy, so no pod takes the server tag, by reload or by restart, before the policy that closes the monitoring port, 8222, is applied. Nothing orders its removal, so turn it off only after every project is public again, and give `monitorNamespaces` back only in a later apply, after the removal has restarted every hub pod on the untagged lines (see [The auth service](docs/nats-hub.md#the-auth-service)). |
 | `routeAuthorization` | unset | The routes' credential: `secretName` and `secretKey`, an existing Kubernetes Secret in `namespace` and its key, holding the route password, which the component names by reference and never reads; and `stage`, `env`, `routes` or `authorization`, each one apply after the one before it has finished. `env` gives the nats container `NATS_ROUTE_PASSWORD` and `NATS_ROUTE_URLS` and rolls the pods, `routes` names `$NATS_ROUTE_URLS` as `nats.conf`'s cluster routes, and `authorization` names the user `route` and `$NATS_ROUTE_PASSWORD` as its authorization, each applied by the reloader. The password holds letters and digits only, a letter first, and at least 32 characters. Change `secretKey` only together with `stage: env`. Unset, routes carry no credential, as before. See [Route authorization](docs/nats-hub.md#route-authorization). |
+| `startGateBootstrapRelease` | empty | The hub's bootstrap release for the start gate: set, the ConfigMap `<n>-config` holds it under the key `bootstrap-release`, and every hub pod's gate passes a server whose store holds no data with it as the recovery id. A new hub's first apply sets it, as `bootstrap-<UTC time, RFC 3339>`, and the apply after the three servers have formed removes it; empty, the key is absent ([The start gate](#the-start-gate)). Setting or removing it changes the ConfigMap alone and rolls no pod. |
 | `listener` | unset | The session listener the hub runs as a workload of its own, declared beside the tailnet entry rather than inside it (see [The session listener](#the-session-listener)): the fields `tailnet.listener` takes, below. It always requires a credential of its callers: `oidcIssuer`, `oidcAudience` and `oidcAccounts` are required and `allowedHosts` is refused, and its `image` must be `legion-envoy-v30.32.0` or later, the first listener that reads `ENVOY_OIDC_ACCOUNTS`: an older one admits every subject the issuer signs for the audience. With `tailnet` the hosts forward the Service's port 9020 to it, and the hub renders what the same listener renders as `tailnet.listener` but for the listener container's token check; without `tailnet` it is reached inside the cluster alone, so `machineId` and at least one `clientNamespaces` entry are required. Refused beside `tailnet.listener`, since the hub runs one listener. Beside `authCallout` it connects by its seed and skips the callout, or, with `natsAudience`, by its projected token through the auth service, as `tailnet.listener` does. |
 | `tailnet` | unset | The tailnet entry: `serviceName`, the Tailscale Service's name without `svc:`, under `gcp:NatsHub`'s `hostname` rule (2 to 26 lowercase letters, digits and hyphens, starting with a letter and not ending with a hyphen); `tailnetDnsName`, the tailnet's DNS name, such as `example-tailnet.ts.net`; `tags`, at least one `tag:<name>`, which every host joins with; `replicas`, the number of hosts, 2 by default and at least 2, so a drained host leaves another serving; `tailscaleImage`, pinned by digest; and `listener`, the session listener the hosts forward the Service's port 9020 to, unless the hub's own `listener` declares it. |
 | `tailnet.listener` | required with `tailnet`, unless `listener` is set | The session listener the hub runs as a workload of its own, which the tailnet hosts forward the Service's port 9020 to (see [The session listener](#the-session-listener)): `image`, pinned by digest, and `legion-envoy-v30.32.0` or later wherever the listener requires a credential (with `clientNamespaces`), the first listener that reads `ENVOY_OIDC_ACCOUNTS`; `machineId`, `tailnet.serviceName` by default, which with a seed also names the listener's NATS user, so it must then be a valid NATS user name too: 1 to 48 lower-case letters, digits and hyphens, with no hyphen first or last, and so no dot or space, while with `natsAudience` it names no user, so a dotted one is taken and one holding a space, `*`, `>`, `/`, `=` or a control character, or the id `-`, which no `BROKER_NATS_SERVICES` entry can name, is refused; the listener's NATS credential, one of two: a seed, as `nkey`, the public key of the listener user's seed, and `seedSecretName` and `seedSecretKey`, an existing Kubernetes Secret in `namespace` and its key, which hold that seed and which the component mounts by reference and never reads, each required without `natsAudience`; or `natsAudience`, the audience of the projected token of the listener's own ServiceAccount, `<n>-listener`, that it presents to the auth service instead, which needs `authCallout`, is refused beside `nkey`, `seedSecretName` or `seedSecretKey`, and must equal the broker's `BROKER_NATS_K8S_AUDIENCE`, on a broker whose `BROKER_K8S_OIDC_ISSUER` is the issuer of the hub's cluster ([The session listener](#the-session-listener)); `clientNamespaces`, the namespaces whose pods reach the listener at its cluster Service, `<n>-listener.<namespace>.svc.cluster.local:9020`, beside the tailnet hosts, none by default, each a DNS label, none repeated; `oidcIssuer`, `oidcAudience` and `oidcAccounts`, the credential the listener requires of every caller, a projected ServiceAccount token `oidcIssuer` (an https URL with no user, query or fragment, an empty one included, such as the cluster's own `https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>`) signed for `oidcAudience`, of a subject `oidcAccounts` lists as `system:serviceaccount:<namespace>:<name>`, none repeated, all three required with `clientNamespaces` or as the hub's own `listener` and refused otherwise; `allowedHosts`, any further address a client dials a listener with no credential by, beyond `<tailnet.serviceName>.<tailnetDnsName>`, which it always serves, refused where the listener requires a credential, since it then serves any `Host`; and `cpu` and `memory`, the listener container's size, each its request and its limit, `500m` and `1Gi` by default. Two more inputs are optional: `senderMessagesPerMinute`, from 1 to 60000, and `senderMessageBurst`, at least 1 and only with a rate, the listener's limit on the messages each agent session sends ([The listener's sender limit](#the-listeners-sender-limit)). Two more prepare a replacement under the writer hold: `consumerNames`, `fixed` or `fresh`, and `replaceUnderHold`, `false` by default ([The consumer-name mode and the writer hold's update rule](#the-consumer-name-mode-and-the-writer-holds-update-rule)). |
@@ -397,10 +530,20 @@ input:
 
 - an nkey seed (`bus.HoldsSeed`) in the hub's own name, first, then in any plain string input:
   `namespace`, `name`, `serviceName`, the images, `storageClassName`, `natsCpu`, `natsMemory`,
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
   `priorityClassName`, `notificationsRetention`, an entry of any of the three namespace lists, a
   user's `machineId`, `listenerMachineId` or `dispatchMachineId`, `routeAuthorization`'s
   `secretName`, `secretKey` and `stage`, and, of `tailnet`, `serviceName`, `tailnetDnsName`,
   `tailscaleImage`, a tag,
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+  `priorityClassName`, an entry of any of the three namespace lists, a user's `machineId`,
+  `listenerMachineId` or `dispatchMachineId`, `routeAuthorization`'s `secretName`, `secretKey` and
+  `stage`, and, of `tailnet`, `serviceName`, `tailnetDnsName`, `tailscaleImage`, a tag,
+=======
+  `priorityClassName`, an entry of any of the three namespace lists, a user's `machineId`,
+  `listenerMachineId` or `dispatchMachineId`, `routeAuthorization`'s `secretName`, `secretKey` and
+  `stage`, `startGateBootstrapRelease`, and, of `tailnet`, `serviceName`, `tailnetDnsName`, `tailscaleImage`, a tag,
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
   and, of `listener` or `tailnet.listener`, `image`, `seedSecretName`, `seedSecretKey`, `natsAudience`, `machineId`,
   `cpu`, `memory`, `oidcIssuer`, `oidcAudience`, `consumerNames`, and `clientNamespaces`,
   `allowedHosts` and `oidcAccounts` entries, and `authCallout`'s `issuer`, `xkey` and
@@ -418,12 +561,22 @@ input:
 - a `natsReplicas` outside 1 to 3, and a `natsReplicas` without a session listener (`listener` or
   `tailnet.listener`), which alone takes it;
 - a `streamMaxBytes` below 1;
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 - a `notificationsRetention` other than `limits` or `interest`, the empty string included, and a
   `notificationsRetention` without a session listener (`listener` or `tailnet.listener`), which
   alone takes it;
 - a `maxFileStoreGb` below 1, at or above `diskSizeGb`, or, with `streamMaxBytes`, below the store
   that limit needs (see [Sizing](#sizing)), naming both inputs; a `diskSizeGb` at or below the
   `maxFileStoreGb` it gives by default;
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+- a `maxFileStoreGb` below 1, at or above `diskSizeGb`, or, with `streamMaxBytes`, below the store
+  that limit needs (see [Sizing](#sizing)), naming both inputs; a `diskSizeGb` at or below the
+  `maxFileStoreGb` it gives by default;
+=======
+- a `maxFileStoreGb` below 1, or below the file store the topology table's byte limits need (see
+  [Sizing](#sizing)), naming both numbers; a `maxFileStoreGb` above 70% of `diskSizeGb`, naming
+  both inputs; and a `diskSizeGb` of which the default `maxFileStoreGb` takes more than 70%;
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 - a `natsCpu` or `natsMemory` that is empty or not a quantity, and a size at which Autopilot would
   not run the hub pod as rendered, and, with `streamMaxBytes`, a `natsMemory` below the memory that
   limit needs, naming both inputs (see [Sizing](#sizing));
@@ -773,8 +926,8 @@ chart's one transform therefore protects the StatefulSet `<n>` with Pulumi's own
 protects nothing else. A change of `diskSizeGb` or `storageClassName`, or a chart version that
 changes one of those fields, makes the preview plan to replace the StatefulSet and fail, because it
 is protected; nothing is applied. Pod-template changes (an image, a size, the session user, the
-callout's lines, the priority class, the file store's limit) are updates, which roll the pods one
-at a time, and are not affected.
+callout's lines, the priority class, the file store's limit, the start gate) are updates, which
+roll the pods one at a time, and are not affected.
 
 The StatefulSet's claim template is fixed once Kubernetes has created the StatefulSet, and the
 running claims, `<n>-js-<n>-0`, `-1` and `-2`, never follow a template change, so `diskSizeGb`
@@ -803,23 +956,24 @@ own that rolls them:
 4. Take the deleted StatefulSet out of the stack's state. Its URN is the line of
    `pulumi stack --show-urns` whose type is `kubernetes:apps/v1:StatefulSet` and whose name ends in
    `<namespace>/<n>`; then `pulumi state unprotect '<urn>'` and `pulumi state delete '<urn>'`.
-5. Set `diskSizeGb` to the new size. Without `streamMaxBytes` and `maxFileStoreGb`, the file
-   store's limit follows `diskSizeGb` (⌊0.9 × `diskSizeGb`⌋), and the pods carry it in their
-   annotation `envoy-infra.sjawhar.dev/max-file-store`: a new limit gives the new StatefulSet another
-   pod template, whose controller then replaces the three running pods one at a time rather than
-   adopt them. So, in the same update, set `maxFileStoreGb` to the limit the hub runs with now, the
+5. Set `diskSizeGb` to the new size, at least ⌈`maxFileStoreGb` / 0.7⌉. Without `maxFileStoreGb`,
+   the file store's limit is the one the topology table of the program's plugin release needs (see
+   [Sizing](#sizing)), not one that follows `diskSizeGb`, and the pods carry it in their annotation
+   `envoy-infra.sjawhar.dev/max-file-store`: a new limit gives the new StatefulSet another pod
+   template, whose controller then replaces the three running pods one at a time rather than adopt
+   them. So, in the same update, set `maxFileStoreGb` to the limit the hub runs with now, the
    number in the pods' annotation
-   (`kubectl -n <namespace> get pod <n>-0 -o jsonpath='{.metadata.annotations.envoy-infra\.sjawhar\.dev/max-file-store}'`).
-   With `streamMaxBytes` set the limit does not follow `diskSizeGb` and nothing needs pinning. Run
-   `pulumi preview`: it plans to create the StatefulSet `<n>` and nothing else. Change nothing else
-   in the same update. `pulumi up` creates the StatefulSet, protected again, and Kubernetes'
-   StatefulSet controller adopts the three running pods, which its selector matches and whose pod
-   template it now has, with their claims, whose names its claim template gives.
-6. To use the grown disks, raise the limit in an update of its own: set `maxFileStoreGb` to the new
-   limit, or remove it to take the default for the new `diskSizeGb`. The preview updates the chart's
-   ConfigMap (`max_file_store` in `nats.conf`) and the StatefulSet's pod annotation, and `pulumi up`
-   rolls the pods one at a time, each starting on the new `nats.conf`. Every client of a restarted
-   server reconnects, and a stream kept at one copy is unavailable while its server restarts.
+   (`kubectl -n <namespace> get pod <n>-0 -o jsonpath='{.metadata.annotations.envoy-infra\.sjawhar\.dev/max-file-store}'`),
+   unless the program's release gives that limit already. Run `pulumi preview`: it plans to create
+   the StatefulSet `<n>` and nothing else. Change nothing else in the same update. `pulumi up`
+   creates the StatefulSet, protected again, and Kubernetes' StatefulSet controller adopts the
+   three running pods, which its selector matches and whose pod template it now has, with their
+   claims, whose names its claim template gives.
+6. Raise the limit within the grown disks in an update of its own: set `maxFileStoreGb` to the new
+   limit, or remove it to take the topology table's. The preview updates the chart's ConfigMap
+   (`max_file_store` in `nats.conf`) and the StatefulSet's pod annotation, and `pulumi up` rolls the
+   pods one at a time, each starting on the new `nats.conf`. Every client of a restarted server
+   reconnects, and a stream kept at one copy is unavailable while its server restarts.
 
 A `storageClassName` change cannot be made this way, since a claim keeps its class: it takes new
 claims, and so a new hub that the streams are moved to.
@@ -829,6 +983,31 @@ To delete the hub, a `pulumi destroy` or a program without it, first unprotect t
 it. The claims outlive the StatefulSet (the chart sets no claim retention policy, so Kubernetes
 keeps them), and with them the JetStream store, until
 `kubectl -n <namespace> delete pvc <n>-js-<n>-0 <n>-js-<n>-1 <n>-js-<n>-2` deletes them.
+
+#### The start gate
+
+Each hub pod runs the start gate, the init container `start-gate`, before nats-server: the kubelet starts nats-server only once the gate has ended.
+The gate is `startgate.Script`, of the Envoy module's package `startgate`, run by the nats image's own `/bin/sh`, so it adds no image pin and an Envoy release does not roll the hub.
+A server whose store holds JetStream data, a file under `/data/jetstream`, passes at once, so a pod that a roll or a restart brings back on its own claim starts as it did before.
+A server whose store holds none waits, logging `nats-server waits at the start gate` with its name and store directory at once and every minute, until a release file holds a recovery id.
+So a server that lost its store stays out of the cluster, and votes no lagging copy into the lead, until the operator releases it.
+The gate mounts the claim read-only and writes nothing.
+
+While it waits, the gate reads two release files each second, the pod's first:
+
+- The pod's own release, its annotation `envoy-start-gate-release`, which a downward API volume holds as a file.
+  `kubectl -n <namespace> annotate pod <n>-<ordinal> envoy-start-gate-release=<recovery id> --overwrite` releases that one server: the kubelet rewrites the file on the running pod at its periodic sync, and the gate passes.
+  The StatefulSet makes a deleted or rolled pod again without the annotation, so a recreated pod carries no release, and a release holds for one pod's life.
+
+- The hub's bootstrap release, `startGateBootstrapRelease`, which the ConfigMap `<n>-config` holds under the key `bootstrap-release` and an optional ConfigMap volume holds as a file, absent while the input is empty.
+  A new hub's first apply sets it, as `bootstrap-<UTC time, RFC 3339>`: its three servers all start with empty stores, and without it all three would wait and the apply's wait on the StatefulSet would fail.
+  Once the three have formed, remove it and apply again, since every server that comes back without its store passes the gate while it is set.
+
+The gate runs before nats-server's probes, which start only once it has ended.
+nats-server's startup probe is the chart's, `/healthz` every 10 seconds, but fails the container only after 360 failures, an hour, where the chart's 90 take 15 minutes.
+A server restarted on its store while the other two wait at the gate has no JetStream meta leader, and `/healthz` fails without one, until they are released; the recovery from two lost stores accepts writes again within an hour of the fault, so the waiting server is not restarted ([Recovering the clustered hub](docs/nats-hub.md#recovering-the-clustered-hub)).
+The gate runs at a fixed `50m` and `64Mi`, each its request and its limit, so the pod stays in the Guaranteed QoS class, and adds nothing to the pod's effective request ([Sizing](#sizing)).
+[The start gate](docs/nats-hub.md#the-start-gate) in `docs/nats-hub.md` says more.
 
 ### Before the first deployment
 
@@ -908,27 +1087,36 @@ token of every caller, the tailnet's clients included.
 
 ### Sizing
 
-Without `streamMaxBytes`, each claim is 10 GiB (`diskSizeGb`), JetStream's file store
-`⌊0.9 × diskSizeGb⌋` GiB and at least 1 (`maxFileStoreGb`, so 9 by default), and nats-server's
-memory `2Gi`.
+JetStream's file store holds every store of the topology table at its byte limit. S is the sum of
+the byte limits of every row of `topology.Declared()` and 10% above it for the streams' Raft logs
+(`internal/topology.FileStore`, the `fileStore` that `envoy-infra topology list --json` prints),
+each limit counted once: every hub server holds a copy of each store, so each needs the whole sum.
 
-With `streamMaxBytes` L, the sizes follow the measurements of the listener's notification stream
-in sjawhar/legion#2362 ("Sizing of ENVOY_STREAM_MAX_BYTES"): a stored message's mean size,
-1,682,300 / 809 bytes (16,823 bytes per second over 8.09 messages per second); 172.9 bytes of heap
-per retained message id in the stream's duplicate map; 1 GiB for the KV buckets; and 10% of the
-limit for the Raft log. nats-server's idle memory is 38,486,016 bytes, its resident memory once a
-three-server JetStream cluster of nats-server 2.15.1 formed.
+- `maxFileStoreGb` holds S, in GiB: ⌈S⌉ by default, and a value below S is refused, naming both,
+  since JetStream refuses to create a stream past `max_file_store`.
+- `diskSizeGb` is ⌈`maxFileStoreGb` / 0.7⌉ by default, so that 30% of each claim stays free beside
+  the file store, and a `maxFileStoreGb` above 70% of `diskSizeGb` is refused, naming both.
 
-- `maxFileStoreGb` holds S = 1.1 × L + 1 GiB, in GiB: ⌈S⌉ by default, and a value below S is
-  refused, since JetStream refuses to create a stream past `max_file_store`.
-- `diskSizeGb` is ⌈`maxFileStoreGb` / 0.9⌉ by default, and at least `maxFileStoreGb` + 1, so the
-  filesystem's own overhead never fills the claim before JetStream's limit holds.
+At table version 5 the rows' byte limits sum to 576,994,672,640 bytes, so S is 634,694,139,904
+bytes, 591.1 GiB: `maxFileStoreGb` 592 and `diskSizeGb` ⌈592 / 0.7⌉ = 846. A plugin release whose
+table changes S changes both defaults: a new store rolls the hub's pods, and a new claim size makes
+the preview fail on the protected StatefulSet, which grows by the steps of
+[The protected StatefulSet](#the-protected-statefulset). Set both inputs where the hub must keep
+its sizes across a release.
+
+`streamMaxBytes` sizes neither the file store nor the claim. nats-server's memory is `2Gi`
+without it. With `streamMaxBytes` L, the memory follows the measurements of the listener's
+notification stream in sjawhar/legion#2362 ("Sizing of ENVOY_STREAM_MAX_BYTES"): a stored
+message's mean size, 1,682,300 / 809 bytes (16,823 bytes per second over 8.09 messages per
+second), and 172.9 bytes of heap per retained message id in the stream's duplicate map.
+nats-server's idle memory is 38,486,016 bytes, its resident memory once a three-server JetStream
+cluster of nats-server 2.15.1 formed.
+
 - `natsMemory` holds F = (L / the mean message size × 172.9 bytes + the idle memory) / 0.8: ⌈F⌉
   in whole Gi by default, never below `2Gi`, and a value below F is refused.
 
-For `streamMaxBytes: 44023414784` (41 GiB), S = 1.1 × 41 + 1 = 46.1 GiB, so `maxFileStoreGb` 47
-and `diskSizeGb` ⌈47 / 0.9⌉ = 53; the stream holds about 21.17 million messages at that limit,
-whose ids take about 3.41 GiB, and with the idle memory over 0.8 F is about 4.31 GiB, so
+For `streamMaxBytes: 44023414784` (41 GiB), the stream holds about 21.17 million messages at that
+limit, whose ids take about 3.41 GiB, and with the idle memory over 0.8 F is about 4.31 GiB, so
 `natsMemory` is `5Gi`.
 
 nats-server runs with `GOMEMLIMIT` at ⌊80%⌋ of `natsMemory`, in whole MiB, as the chart's README
@@ -937,7 +1125,8 @@ runtime lets the heap grow to about twice its live size before it collects, so a
 map of 3.4 GiB could reach the container's limit and have it OOM-killed; with it the runtime
 collects before the heap reaches the limit, which is why F divides by 0.8.
 
-Autopilot sizes a pod by its containers' sum, so the component holds each pod to Autopilot's
+Autopilot sizes a pod by its effective request, its containers' sum or its largest init
+container's where that is larger, so the component holds each pod to Autopilot's
 general-purpose bounds for a pod with neither pod anti-affinity nor the safe-to-evict annotation,
 which none of the hub's pods carries (they spread by topology spread constraints alone): at least
 `250m` and `512Mi`, the minimum on a cluster without bursting (one with bursting runs pods from
@@ -949,7 +1138,9 @@ pod has no sized input at all: its two fixed containers, the tailscale container
 the ratio and the ceilings. The hub pod counts nats-server with the reloader's `50m`
 and `64Mi` and the exporter's `50m` and `128Mi`, so `5Gi` at the default `natsCpu` of 1 makes a
 pod of `1100m` and `5312Mi`, about 4.7 GiB per CPU, and a larger `natsMemory` may need `natsCpu`
-raised with it: the refusal names `natsCpu` then. The listener pod holds the listener container
+raised with it: the refusal names `natsCpu` then. The hub pod's init container, the start gate
+at `50m` and `64Mi`, is smaller than the two sidecars' sum alone, so it never decides the pod's
+effective request and adds nothing to it. The listener pod holds the listener container
 alone, so `<l>.cpu` and `<l>.memory` are that pod's whole request and
 meet the floors, the ratio and the ceilings on their own. Each of those two refusals names the
 listener pod and the input: `<l>.cpu` or `<l>.memory`, with `<l>` the path the listener is
@@ -2036,11 +2227,38 @@ it in `clientNamespaces`): otherwise `envoy-listener` exits on its failed first 
 rollout stalls, while `envoy-dispatch` goes ready and serves without the bus. Unset, the SOCKS5
 path renders exactly as it always did, for a deployment whose NATS hub is outside this cluster.
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 `natsReplicas` renders `ENVOY_NATS_REPLICAS` on both the app's `envoy-dispatch` and the listener's `envoy-listener`.
 It is the number of copies JetStream keeps of the listener's streams and buckets and of Dispatch's webhook redelivery bucket.
 It is not `replicas`, the app Deployment's pod count: more than one copy needs a clustered NATS hub.
 Set no more copies than the hub has servers (`gcp:ClusteredNatsHub` runs three).
 JetStream refuses a stream with more copies than that, so `envoy-listener` exits at start, naming `ENVOY_NATS_REPLICAS`, rather than keeping fewer.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+`natsReplicas` and `streamMaxBytes` are the two JetStream settings both NATS clients carry:
+`ENVOY_NATS_REPLICAS` and `ENVOY_STREAM_MAX_BYTES` on the app's `envoy-dispatch` and the
+listener's `envoy-listener` alike, since every Envoy program of one deployment reads them alike.
+`natsReplicas` is the number of copies JetStream keeps of every stream and bucket. It is not
+`replicas`, the app Deployment's pod count above: more than one copy needs a clustered NATS hub,
+which no number of app pods gives. `streamMaxBytes` is the stream's byte limit, and a deployed
+limit is never lowered, so programs carrying different limits leave the largest. Each is refused
+by name before the component registers a resource: `natsReplicas` below 1 or above 5, the most
+copies NATS keeps, and `streamMaxBytes` below 1. Set no more copies than the hub has servers
+(`gcp:ClusteredNatsHub` runs three): JetStream refuses a stream with more copies than that, and
+`envoy-listener` then exits at start, naming `ENVOY_NATS_REPLICAS`, rather than keeping fewer.
+Each unset renders nothing, and the binaries then keep one copy and set no byte limit, a deployed
+stream keeping the one it has. Both are independent of `natsInCluster`: a hub outside
+this cluster can be clustered too.
+=======
+`natsReplicas` and `streamMaxBytes` render `ENVOY_NATS_REPLICAS` and `ENVOY_STREAM_MAX_BYTES` on
+the app's `envoy-dispatch` and the listener's `envoy-listener` alike. Both settings are retired in
+the binaries: each one set is logged once at start as retired and changes nothing, since no
+serving program makes or changes a stream or a bucket. The provisioning step
+(`envoy-infra topology apply`) holds every store's copies and byte limit. `natsReplicas` is not
+`replicas`, the app Deployment's pod count above. Each is still refused by name before the
+component registers a resource: `natsReplicas` below 1 or above 5, and `streamMaxBytes` below 1.
+Each unset renders nothing. Both are independent of `natsInCluster`: a hub outside
+this cluster can be clustered too.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 
 `streamMaxBytes` renders `ENVOY_STREAM_MAX_BYTES` on the dispatch-listener alone because Dispatch's server no longer owns the notification stream.
 The listener never lowers a deployed limit, so listeners with different limits leave the largest.
@@ -3839,6 +4057,18 @@ listener its API token and alarm topic. Name a piece, and the component uses you
 A program usually runs both, the listener connecting to the NATS service's `internalUrl` and taking
 the NATS service's network from its outputs, as the [Python example](#python-example) does.
 
+Before the listener's first task starts, the deployer applies the topology table to the NATS
+service, which makes every stream and bucket the listener opens: no listener creates a bucket it
+copies, and a listener that finds one missing waits, every route answering 503. Run it from a host
+that reaches the service, in the VPC at `internalUrl` or on the tailnet at `tailnetHostname`:
+`envoy-infra topology apply --servers nats://<host>:4222 --no-credential` where the service has no
+`authorization`, or `--seed-file <path>` where it has, as an `aws:User` whose `publish` and
+`subscribe` rules copy `natsgrant.Topology()` and whose seed is in `<path>` for that run alone
+([`envoy-infra topology`](#envoy-infra-topology)). The service runs one server, in no cluster, so
+the apply makes every store at one copy, and the listener's `natsReplicas` stays `1`. Run it again
+after a release that changes the table; on a service that already matches the table it changes
+nothing ([A missing bucket on each hub kind](#a-missing-bucket-on-each-hub-kind)).
+
 What each component does with an input you leave out:
 
 | Input, both components unless noted | When unset |
@@ -4180,6 +4410,8 @@ For `envoy_known_sessions`, a WARN is logged once per start:
 listener runs, or `the known-session bucket is not open ...` with `bucket is missing` in `error`
 if it is missing at startup.
 That WARN raises the alarm for one five-minute period; it clears even while the bucket stays missing.
+`/healthz` and `envoy_topology_store_missing{store="KV_envoy_known_sessions"}` report the bucket
+for as long as it stays missing.
 `<N>-publish-failure` and `<N>-webhook-refused` count a GitHub delivery's
 first failure or refusal in each listener task: a later one of the same delivery, such as each of
 the redeliveries Dispatch's sweep asks for over 72 hours, is logged
@@ -4230,7 +4462,7 @@ it made, and `alarmTopicArn`, the topic its alarms page, yours or the one it mad
 | `platformVersion` | unset | The service's Fargate platform version, set only when given. |
 | `logGroupName`, `logRetentionDays` | `/ecs/<N>`, `30` | The log group, which the filters read and the alarms' descriptions name. `logGroupName`, given or `/ecs/<N>`, is at most 100 characters, since each alarm's description names it and CloudWatch takes at most 1,024 characters for one; the component refuses a longer one. |
 | `listenHost` | `0.0.0.0` | `ENVOY_LISTEN_HOST`. The listener binds `127.0.0.1` when it is blank, where the target group cannot reach it, so a blank one is refused. |
-| `natsReplicas` | `1` | `ENVOY_NATS_REPLICAS`, from 1 to 5: the deployment's replica count. The listener creates the `ENVOY_NOTIFICATIONS` stream and each bucket it opens that it keeps no copy of with this many copies. `envoy-infra buckets create` makes the copied buckets, with this many copies when the variable is set for it or `--replicas` says so. The listener raises the stream and every bucket it opens to this count when it finds fewer copies, at start and every 30 seconds after. Every Envoy program of the deployment carries the same value. More than 1 needs a clustered NATS; `aws:NatsService` runs one server. |
+| `natsReplicas` | `1` | The legacy `ENVOY_NATS_REPLICAS` setting, from 1 to 5. The listener logs it as retired and ignores it. Before the listener starts, the deployer runs `envoy-infra topology apply`, which makes every declared store at one copy on `aws:NatsService`'s standalone server ([The AWS components](#the-aws-components)). The listener opens those stores and never creates or changes them. |
 | `senderMessagesPerMinute` | unset | `ENVOY_SENDER_MESSAGES_PER_MINUTE`, from 1 to 60000: how many messages one agent session may send through the listener in a minute. Unset, there is no limit. See [The listener's sender limit](#the-listeners-sender-limit). |
 | `senderMessageBurst` | unset | `ENVOY_SENDER_MESSAGE_BURST`, at least 1 and only with `senderMessagesPerMinute`: how many of those messages one session may send at once. Unset, it equals the rate. |
 | `alarmTopicArn` | `<N>-alarms` | The SNS topic the alarms page and clear on. |
@@ -5123,6 +5355,71 @@ the one output format. The listener's first filter, for a listener named `exampl
 }
 ```
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+## `envoy-infra hold`
+
+`envoy-infra hold` is the NATS writer hold (package `writerhold`): while a hold is set, no client
+but one operator process and the auth service is connected to any server of the clustered hub, no
+other client can connect, and every declared server has restarted since the hold began. The hold
+row and its journal live in the secrets broker's Postgres, signed by the operator's key, behind
+the broker's `/v1/nats-hold` routes (`internal/holdrecord`); the auth service reads the row at
+every decision and, while it holds `held`, refuses every client but the operator with the label
+`held`. [`writerhold/README.md`](writerhold/README.md) describes the hold, each command and its
+flags, `hold set`'s steps, the workflows and their commands, the report, abort, restore, and the
+refusals and exit codes, and how to read a hold with `envoy-infra hold status`.
+
+```text
+envoy-infra hold status        [--hold ID]
+envoy-infra hold prepare       --workflow W --reason R
+envoy-infra hold set           (--hold ID | --workflow W) --reason R
+                               --broker-cluster C --broker-namespace N --broker-deployment D --broker-digest sha256:H
+                               [--restored T=D]... [--snapshot T=S]...
+envoy-infra hold abort         --hold ID --reason R --nats URL...
+envoy-infra hold release       --hold ID --reason R --nats URL...
+envoy-infra hold restore       [--bootstrap | --hold ID] --reason R
+envoy-infra hold prove         --hold ID --restored T=D...
+envoy-infra hold keygen        --signing-key-secret projects/P/secrets/operator-only-envoy-hold-signing
+envoy-infra hold broker-check  --broker-cluster C --broker-namespace N --broker-deployment D --broker-digest sha256:H
+```
+
+=======
+## `envoy-infra hold`
+
+`envoy-infra hold` is the NATS writer hold (package `writerhold`): while a hold is set, no client
+but one operator process and the auth service is connected to any server of the clustered hub, no
+other client can connect, and every declared server has restarted since the hold began. The hold
+row and its journal live in the secrets broker's Postgres, signed by the operator's key, behind
+the broker's `/v1/nats-hold` routes (`internal/holdrecord`); the auth service reads the row at
+every decision and, while it holds `held`, refuses every client but the operator with the label
+`held`. [`writerhold/README.md`](writerhold/README.md) describes the hold, each command and its
+flags, `hold set`'s steps, the workflows and their commands, the report, abort, restore, and the
+refusals and exit codes, and how to read a hold with `envoy-infra hold status`.
+
+Two words run as the hold's operator for the session consumers' selection bucket,
+`envoy_session_consumers`, after the writer cutoff ([`docs/nats-hub.md`](docs/nats-hub.md), "The
+selection bucket's records without a TTL"): `selection-ttl-audit` reads every key outside any hold
+and names each session's or listener durable's record that carries no `Nats-TTL` (exit 0 none, 1
+some, 2 unread), and `selection-ttl-rewrite`, given the passing final cutoff read, writes each such
+record again with the 30-day TTL inside a `selection-ttl` hold.
+
+```text
+envoy-infra hold status        [--hold ID]
+envoy-infra hold prepare       --workflow W --reason R
+envoy-infra hold set           (--hold ID | --workflow W) --reason R
+                               --broker-cluster C --broker-namespace N --broker-deployment D --broker-digest sha256:H
+                               [--restored T=D]... [--snapshot T=S]...
+envoy-infra hold abort         --hold ID --reason R --nats URL...
+envoy-infra hold release       --hold ID --reason R --nats URL...
+envoy-infra hold restore       [--bootstrap | --hold ID] --reason R
+envoy-infra hold prove         --hold ID --restored T=D...
+envoy-infra hold keygen        --signing-key-secret projects/P/secrets/operator-only-envoy-hold-signing
+envoy-infra hold broker-check  --broker-cluster C --broker-namespace N --broker-deployment D --broker-digest sha256:H
+envoy-infra hold selection-ttl-audit    --token-file F --nats URL...
+envoy-infra hold selection-ttl-rewrite  [--hold ID] --reason R --cutoff-read F --cutoff-switched-at T
+```
+
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 ## `envoy-infra buckets`
 
 `envoy-infra buckets` creates the key-value buckets a listener copies, and checks that no writer of
@@ -5164,6 +5461,7 @@ clustered hub's `gke` user does, or with `create --break-glass`
 ([Until the cutover](#until-the-cutover-create---break-glass)). The buckets user is granted exactly
 what the command and the restore after `check` send, and nothing more (`buckets.Grant`):
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 - publish `$JS.API.INFO` (`create` reads the account's JetStream info before each create),
   `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` (every connection reads it, and `--first-deployment`
   again), and for each copied bucket `<B>`: `$JS.API.STREAM.INFO.KV_<B>` and
@@ -5173,7 +5471,21 @@ what the command and the restore after `check` send, and nothing more (`buckets.
   changes no bucket, and `recreate` refuses before it connects;
 - subscribe `_INBOX_envoy_buckets.>` alone, the prefix its replies take: a user that subscribes
   `_INBOX.>` receives every other client's replies, sessions' push deliveries among them.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+`create` makes each missing bucket with its configuration (file storage, `--replicas` copies or
+else `ENVOY_NATS_REPLICAS`, each 1 to 5 and refused with exit 2 outside it, and the session
+bucket's 2 hours, the known sessions' 30 days and the CI state's 7 days of age), and leaves a
+bucket that exists as it is. `recreate` deletes each `--bucket` and creates it again.
+=======
+`create` makes each missing bucket with its row of the topology table (`streamset.BucketConfig`:
+file storage, the row's byte limit, and the session bucket's 2 hours, the known sessions' 30 days
+and the CI state's 7 days of age), at `--replicas` copies or else `ENVOY_NATS_REPLICAS`, each 1 to
+5 and refused with exit 2 outside it, so the bucket it makes is the one `streams update` holds it
+to, and leaves a bucket that exists as it is. `recreate` deletes each `--bucket` and creates it
+again the same way.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 This static user lasts until the cutover to the auth service's callout, which replaces it.
 
 `create` makes every copied bucket that is absent (or each `--bucket`), at `--replicas` copies or
@@ -5280,28 +5592,97 @@ Each kubectl and ssh call has a one-minute bound (kubectl's own `--request-timeo
 it), and a call that does not finish blocks. Each blocker is printed with what it found and the
 command exits 1. A refusal changes nothing. A check that holds prints what it read: the nodes and
 machines it checked and how many processes it read.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+`backup` runs inside a hold, as the first command of a buckets-recreate or buckets-restore hold
+(`--workflow recreate|restore` sets one, or `--hold ID` runs in one): a snapshot names its own
+deliver subject, which the server publishes to without checking the requester's publish rights, so
+no snapshot runs under the released grant. It snapshots each bucket's stream through jsm.go into
+`DIR/<bucket>`, writes `DIR/manifest.json`, each archive's sha256 and stream state, and names each
+archive's sha256, the manifest's path and the manifest's sha256 in its done entry. A directory that
+already holds a manifest is refused. A backup that
+fails leaves the hub unchanged. `restore --from DIR` validates that manifest first,
+before any hold is set, then, for each bucket, deletes its stream and restores it; a restore cut
+part way runs once more from its first chunk after the cut's leftover stream is deleted, and a
+second cut stops the command, naming the bucket and both errors, with no partial stream left.
+Each delete of a stream (before its restore, and of a cut run's leftover) is sent once and waited
+on for the restore's request bound, 30 s. If no answer comes in that time, the command reads the
+stream: when it is absent, the delete landed and the restore continues. When it is still there,
+or the read gets no answer either, the command stops UNKNOWN naming the stream, sends no further
+delete, and records the stream as perhaps left.
+=======
+`backup` runs inside a hold, as the first command of a buckets-recreate or buckets-restore hold
+(`--workflow recreate|restore` sets one, or `--hold ID` runs in one): a snapshot names its own
+deliver subject, which the server publishes to without checking the requester's publish rights, so
+no snapshot runs under the released grant. It snapshots each bucket's stream through jsm.go into
+`DIR/<bucket>`, writes `DIR/manifest.json`, each archive's sha256 and stream state, and names each
+archive's sha256, the manifest's path and the manifest's sha256 in its done entry. A directory that
+already holds a manifest is refused. A backup that
+fails leaves the hub unchanged. `restore --from DIR` validates that manifest first,
+before any hold is set, then re-hashes each bucket's DATA and metadata against it before deleting
+that bucket's stream and restoring it. Once the data restore returns, the restored records must
+verify against the original archive, immediately and again in the shared postcheck, within fixed
+server-time and serving-leader-tenure bounds ([restore verification](docs/nats-hub.md)).
+Only individual expiry permits absence; snapshot-start message counts are not a content proof.
+A verification failure preserves the restored data as unverified and stops before later archives;
+it never enters the cut-rerun/delete-leftover path or prints that bucket as successfully restored.
+A cut during data transfer, before a data restore answers, still runs once more from its first
+chunk after the cut's leftover stream is deleted; a second cut stops the command, naming the bucket
+and both errors, with no partial stream left.
+Each delete of a stream (before its restore, and of a cut run's leftover) is sent once and waited
+on for the restore's request bound, 30 s. If no answer comes in that time, the command reads the
+stream: when it is absent, the delete landed and the restore continues. When it is still there,
+or the read gets no answer either, the command stops UNKNOWN naming the stream, sends no further
+delete, and records the stream as perhaps left.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 
 A usage error exits 2 and echoes no word the command could not read, since an nkey seed may have
 been pasted there: a stray argument is named by its position (`word 6 after "buckets"`), a value
 its flag cannot parse by the flag, and an unknown flag not at all. A flag value that holds an nkey
 seed is refused the same way, naming the flag, before anything reads it.
 
-### Until the cutover: `create --break-glass`
+### A missing bucket on each hub kind
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 Until the auth service's cutover admits an operator identity, an operator without a buckets-user
 credential can create a missing copied bucket with `--break-glass`.
 It needs the NATS credential of a listener of that same hub, with the bucket's create grant.
 Read the seed of that hub's listener `<listener>` from its secret, `<listener-seed-secret>`, for
 that run alone, through a pipe, and never write it to disk.
 Use that hub's address for `<hub>` below:
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+Until the auth service's cutover admits an operator identity, the clustered hub runs no writer
+hold, and the VM hub and the single-node compose file run none either.
+Make a missing copied bucket there with `--break-glass`, as a listener's NATS user of that same
+hub, with the bucket's create grant, or with no credential on loopback.
+Read that listener's seed from its secret, `<listener-seed-secret>`, for that run alone,
+through a pipe, and never write it to disk.
+Use that hub's address for `<hub>` below:
+=======
+No listener's NATS user holds a stream create, so a missing copied bucket, like any other missing
+store of the topology table, is made by the topology's identity or inside a hold, never by a
+listener's credential. Each kind of hub makes one this way, with no listener stopped; a listener
+that waits for the bucket opens it within its next check:
+
+| Hub | Route |
+| --- | --- |
+| The VM hub (`gcp:NatsHub`: one server, static users, no auth callout) | `envoy-infra topology apply --servers nats://<hub>:4222 --seed-file <path>`, as the static topology user: a `permissions` user whose rules copy `natsgrant.Topology()`. One copy of every store, since the server is in no cluster. |
+| `aws:NatsService` (one server, with no `authorization` or with static `aws:User`s) | `envoy-infra topology apply --servers nats://<host>:4222 --no-credential` with no `authorization`, or `--seed-file <path>` as an `aws:User` whose rules copy `natsgrant.Topology()` ([The AWS components](#the-aws-components)). One copy of every store. |
+| The single-node compose file (one server, no authorization) | Its one-shot `topology` service runs `envoy-infra topology apply --no-credential` on every `up`; by hand, `envoy-infra topology apply --servers nats://127.0.0.1:4222 --no-credential`. One copy of every store. |
+| A clustered hub before the auth service's cutover admits an operator identity | `envoy-infra topology apply --servers <urls> --token-file <path>`, as the topology service through the auth service (`topology/-/*=<account>` in `BROKER_NATS_SERVICES`), or `--seed-file <path>` as the static topology user on a hub with static users and no auth callout. Three copies of every store. |
+| A clustered hub after the cutover, which runs the writer hold | `envoy-infra buckets create --reason <why> --bucket <name>`, which makes each missing bucket in its own buckets-create hold, then `envoy-infra hold release --hold <id>` before reads or serving start. While its streams are not operator-made (`ENVOY_STREAMS_OPERATOR_MADE` unset), the topology apply above serves too. |
+
+`envoy-infra topology` names the copies it takes and why ([`envoy-infra topology`](#envoy-infra-topology)).
+Read the static topology user's seed from its secret for that run alone, through a pipe, and never
+write it to disk:
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 
 ```sh
-NATS_NKEY_SEED_FILE=<(gcloud secrets versions access latest --secret=<listener-seed-secret> \
-    --project=<the deployment's project>) \
-  envoy-infra buckets create --break-glass --operator <you> --bucket envoy_sessions \
-  --nats nats://<hub>:4222
+envoy-infra topology apply --servers nats://<hub>:4222 \
+  --seed-file <(gcloud secrets versions access latest --secret=<topology-seed-secret> \
+    --project=<the deployment's project>)
 ```
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 It is `create` with another credential: each `--bucket` is judged and made as `create` does, at
 `--replicas` or `ENVOY_NATS_REPLICAS` copies (set it to the deployment's count, 3 on a clustered
 hub), present when it is there with its own configuration and refused naming each difference when
@@ -5315,21 +5696,323 @@ it is there with another, and nothing is updated or deleted. Besides:
 
 The pull request that removes the create grant from the listener users at the cutover deletes the
 flag and this section.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+It creates each `--bucket` that `STREAM.INFO KV_<bucket>` reports missing, with `create`'s
+configuration at `--replicas` or `ENVOY_NATS_REPLICAS` copies (set it to the deployment's count, 3
+on a clustered hub), and does nothing else:
+
+- with every `--bucket` there it changes nothing and exits 0, so every `up` of the single-node
+  compose file after its first passes beside the running listener; when some exist and others are
+  missing, it leaves each existing one as it is, printing `<bucket> exists; left as it is`, and
+  creates only the missing ones;
+- a read that answers anything but "not found" refuses the run, and it creates none; a bucket
+  another client makes between its read and its create refuses the run there, and it creates none
+  after it; it never updates or deletes a bucket;
+- it takes its replies on the default `_INBOX.` prefix, which a listener's user may receive on;
+- it takes no writer proof and needs no listener stopped: a missing bucket only gains a create,
+  since the writes its deleted stream acknowledged were lost with it and no further write can
+  land while the bucket is missing, so a create while listeners run loses nothing more;
+- it logs one line to standard error for each bucket it creates, naming the operator
+  (`--operator`, required), the hub, the bucket and `break-glass`;
+- it is refused with `recreate`, `restore` or `backup`, beside a hold flag, without `--operator`
+  or a `--bucket`, and without exactly one `--nats`;
+- it is refused, before it connects, when it would present a service's credential: when its
+  environment names a platform token (`NATS_SERVICE_TOKEN_FILE` or `NATS_SERVICE_GOOGLE_AUDIENCE`),
+  or when the `--nats` URL's user info names a service's user, `service` or `stepdown`
+  (`natscred.IsServiceUser`), beside a password, which nats.go sends in its CONNECT in place of the
+  environment's credential (`bus.ServiceCredentialSources` reads both). The refusal names the
+  variable, or says the URL's user info names a service user and prints the URL without its user
+  info. Under a hold the auth service answers the operator's token with the held grant, which
+  holds the copied buckets' create, so a run with it would make a bucket outside the hold's
+  journal and postcheck. A run with a seed finds no user on a held hub: `hold set` refuses a hub
+  with any static user but the auth service's, and the hold's next proof or report stops it on a
+  reload that adds one; and a URL user that is no service's goes to the auth service, which
+  refuses it as no credential.
+
+## `envoy-infra streams`
+
+Behind the NATS auth service whose broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` is `true`, no
+client but the operator may make or change a stream: the service answers every other connection
+without a stream create, update, delete or restore (`natsgrant.ForCallout`), and a create or an
+update would carry a configuration of the caller's choosing, whose source or republish reads every
+stream of the account. With the setting `false`, its default, the service answers every client its
+kind's grant whole, as it did before the narrowing existed. Every stream Envoy declares is
+therefore made at deploy time, by the operator, and every program beside the auth service starts
+with `ENVOY_STREAMS_OPERATOR_MADE=1`, reads its streams and makes none. A missing stream is
+named, with `envoy-infra streams update`: a listener's start stops there; Dispatch, which connects
+in the background, fails its client's reconnect hook on a missing `ENVOY_NOTIFICATIONS`, which its
+client runs again, and each webhook sweep's open on a missing redelivery bucket, which the next
+sweep tries again
+([Running Dispatch](../../../docs/site/src/content/docs/dispatch/running-dispatch.md)). A missing
+copied bucket is `envoy-infra buckets create`'s to make, and a listener waits for it.
+
+The declared set is built from the code's own names, never written as a list:
+`ENVOY_NOTIFICATIONS`, each listener bucket, the webhook redelivery bucket, the Legion daemons'
+task bucket `legion_tasks` (`streamset.BucketConfig`: one entry of history, on file, at the
+deployment's copies, with no age limit), `ENVOY_MEASURE` and the writer hold's barrier stream, each
+with the configuration the program that owns it makes it with.
+Every stream but `ENVOY_MEASURE` is protected: only the operator, under a hold, makes or changes
+one. `ENVOY_MEASURE` too is the operator's alone, made and raised by `update` inside a hold: no
+grant outside a hold, the measurement user's and the operator's `released` one included, holds a
+stream create or update, since either carries a configuration of the caller's choosing, whose
+republish could write any subject. Its copies are held to the deployment's count like every other
+stream's.
+
+```text
+envoy-infra streams check --nats-url <urls> (--token-file <file> | --nkey-seed-file <file>) [settings]
+```
+
+`streams update` and `streams census` are the writer hold's held commands. It registers them
+under those names and runs each inside a hold of its own workflow (`streams-update`; `streams-census`,
+the cutover and `hub-restore`), around the `Update` and `Census` functions of this package, and
+writes the hold journal's intent, done and stop entries. The census is the final command of its
+workflows, so its done entry completes the record that `hold release` needs. They parse their flags
+as `envoy-infra hold` and `envoy-infra buckets` do: a usage error echoes no word they could not
+read, a flag value that holds an nkey seed is refused naming the flag, and each line they write is
+headed `envoy-infra streams update` or `envoy-infra streams census`.
+
+- `check`, run by each deploy, unattended, as the measurement job: it reads each declared stream
+  and prints `FAIL` for one that is missing, one with fewer copies than the deployment's count,
+  and each other setting that differs from the build's, and sends no create and no update. A
+  missing stream is read from the account's stream names, not asked for its info, so it is a fast,
+  named result even while a cluster elects its meta leader; a missing copied bucket's line names
+  `envoy-infra buckets create`. Its reads ask for no stored subjects.
+- `update` (the writer hold's, inside a `streams-update` hold): it makes each missing protected
+  stream, and `ENVOY_MEASURE`, with the build's configuration and raises each by a start's own
+  rules (subjects only added, limits only raised, copies raised, `envoy_stream_id` kept), and
+  stops, naming the stream and the setting, at any other difference. A copied bucket (the
+  interest, role-claim, session, known-session and CI state buckets, each of which a listener
+  keeps a watcher-fed copy of) it raises but never makes: a missing one is reported, naming
+  `envoy-infra buckets create`, which alone makes one, inside its own held workflows. The Legion
+  task bucket is no copied bucket, so a missing one is made here, and the hold's postcheck, which
+  reads only the hold's own protected streams, does not count it. Every other stream `check`
+  reports missing or below its copies has its repair here.
+- `census` (the writer hold's, inside a hold whose workflow names it), once every family has a
+  cutover row in state `done`: it lists every stream and consumer inside the hold's meta barrier,
+  removes a stream outside the declared set and a consumer that matches no declared shape by its
+  whole configuration, and updates `ENVOY_MEASURE` and the Legion task bucket, every declared stream
+  that `hold set`'s preflight does not read, back to the build's configuration when it has a
+  source, mirror, republish or subject transform. It updates none the preflight reads: such a
+  stream is a `FAIL` that changes nothing, and `hold set`'s preflight refuses it already, naming how
+  to remove the setting before the hold. A sealed stream, or one that allows per-message TTLs or
+  message schedules, stops it. A listing it cannot complete is `UNKNOWN`. It reads the session
+  consumers the hold records, and the recorded fresh names with the gone stores, only after the
+  hold's barrier on their bucket, so a record committed just before a restart is read. A consumer
+  in a family's fresh form, `<base>~<nuid>`, is kept only when a selection record names it: under
+  a hold no creator runs, so an unrecorded one is a crashed create's orphan, and the census
+  removes it and names it. A
+  consumer of a family whose store is gone (its database no longer exists), in its own name or its
+  fresh form, is left as it is, whatever its configuration, and printed `LEFT` with why: the
+  records that alone tell an orphan from a selected name went with the store, which is no evidence
+  to delete anything. A `LEFT` line is neither a change nor a failure. The census writes, so it runs
+  only while the row is `held`; `check` is the read-only word. The writer hold's census reads and
+  reconciles every family of the broker's cutover rows, `session`, `dispatch` and each
+  `daemon/<P>`, as hub-restore's abort reads the daemon ones, and its convert check refuses one
+  whose row is not `done`. `--family` is optional: when any is given, the values must be exactly
+  the rows' families, or the census is `UNKNOWN`, naming each family a row holds that they leave out
+  and each value no row holds, before it reads or removes anything.
+
+The physical stream `KV_legion_tasks` is also explicitly retained outside the active declared set.
+While its declaration exists, the normal declared-stream checks and repairs above take precedence.
+If a later build removes that declaration, `census` never sends `STREAM.DELETE` for this stream merely because it is undeclared.
+It still checks settings the server cannot turn off, removes server writes it can turn off and reconciles consumers.
+On a stream with no such changes to make, its configuration, creation time, state and stored messages remain unchanged.
+This exemption does not declare or create a stream, and other undeclared streams are still deleted.
+
+In this build no census runs to its end. Its three readers (the recorded session consumers, the
+recorded fresh names and the daemon stores' stream-id writer) are `envoy-infra consumer-names`',
+which this build does not carry, and `cmd/envoy-infra` passes none. So every `streams census`
+ends `UNKNOWN` (exit 2), naming the reader it lacks, before it sets or takes a hold; a hub-restore
+`hold abort` with daemon stores to reconcile ends `UNKNOWN` too, and writes its stop. Both stay so
+until a build passes those readers.
+
+`check`'s token file holds the measurement job's platform token, presented as user `service`. Its
+settings are `--replicas`, `--stream-max-bytes` and `--session-max-age`, which default to
+`ENVOY_NATS_REPLICAS`, `ENVOY_STREAM_MAX_BYTES` and `ENVOY_SESSION_MAX_AGE`, as every program of the
+deployment reads them. It prints one line per failure and unknown read, then `CLEAN`, `FAIL` or
+`UNKNOWN`, and exits 0, 1 or 2; a usage error exits 2.
+
+**The ordering this needs.** No hub sets `streamsOperatorMade` beside its callout before its static
+listener and Dispatch users start with `ENVOY_STREAMS_OPERATOR_MADE=1`, their streams made by
+`envoy-infra streams update`, or are removed: beside a callout, once that input is true, those users
+are rendered without their stream creates (see [NATS authorization](#nats-authorization)), so a
+start that would make a stream is refused. In the same way no program that makes its own streams
+moves to a token beside the auth service before it starts with `ENVOY_STREAMS_OPERATOR_MADE=1`, and
+the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` is set `true` only after every program beside the
+auth service starts so: from then the auth service answers every client but the operator without a
+stream create, update, delete or restore, so a start that would make a stream is refused there
+too. With the input unset a hub beside a callout renders every static user with the rules it
+holds, and with the broker's setting `false` the auth service answers every client its kind's grant
+whole, each as before the narrowing existed, so with both off a release that carries the narrowing
+changes no hub's users and no decision of the auth service. `gcp:ClusteredNatsHub` and
+`gcp:Dispatch` render `ENVOY_STREAMS_OPERATOR_MADE=1` with `streamsOperatorMade`, and only
+`gcp:ClusteredNatsHub`'s narrows a hub's static users.
+=======
+## `envoy-infra streams`
+
+Behind the NATS auth service whose broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` is `true`, no
+client but the operator may make or change a stream: the service answers every other connection
+without a stream create, update, delete or restore (`natsgrant.ForCallout`), and a create or an
+update would carry a configuration of the caller's choosing, whose source or republish reads every
+stream of the account. With the setting `false`, its default, the service answers every client its
+kind's grant whole, as it did before the narrowing existed. Every stream Envoy declares is
+therefore made at deploy time, by the operator, and every program beside the auth service starts
+with `ENVOY_STREAMS_OPERATOR_MADE=1`, reads its streams and makes none. A missing stream is
+named, with `envoy-infra streams update`: a listener's start stops there; Dispatch, which connects
+in the background, fails its client's reconnect hook on a missing `ENVOY_NOTIFICATIONS`, which its
+client runs again, and each webhook sweep's open on a missing redelivery bucket, which the next
+sweep tries again
+([Running Dispatch](../../../docs/site/src/content/docs/dispatch/running-dispatch.md)). A missing
+copied bucket is `envoy-infra buckets create`'s to make, and a listener waits for it.
+
+The declared set is built from the code's own names, never written as a list:
+`ENVOY_NOTIFICATIONS`, each listener bucket, the webhook redelivery bucket, the Legion daemons'
+task bucket `legion_tasks` (its `topology.Declared` row: one entry of history, on file, at the
+deployment's copies, with no age limit), `ENVOY_MEASURE` and the writer hold's barrier stream, each
+but the barrier with its row of the topology table (`topology.Declared`), at the deployment's
+copies and session age, its byte limit included; `--stream-max-bytes` above 0 sets the
+notification stream's in place of its row's.
+Every stream but `ENVOY_MEASURE` is protected: only the operator, under a hold, makes or changes
+one. `ENVOY_MEASURE` too is the operator's alone, made and raised by `update` inside a hold: no
+grant outside a hold, the measurement user's and the operator's `released` one included, holds a
+stream create or update, since either carries a configuration of the caller's choosing, whose
+republish could write any subject. Its copies are held to the deployment's count like every other
+stream's.
+
+```text
+envoy-infra streams check --nats-url <urls> (--token-file <file> | --nkey-seed-file <file>) [settings]
+```
+
+`streams update` and `streams census` are the writer hold's held commands. It registers them
+under those names and runs each inside a hold of its own workflow (`streams-update`; `streams-census`,
+the cutover and `hub-restore`), around the `Update` and `Census` functions of this package, and
+writes the hold journal's intent, done and stop entries. The census is the final command of its
+workflows, so its done entry completes the record that `hold release` needs. They parse their flags
+as `envoy-infra hold` and `envoy-infra buckets` do: a usage error echoes no word they could not
+read, a flag value that holds an nkey seed is refused naming the flag, and each line they write is
+headed `envoy-infra streams update` or `envoy-infra streams census`.
+
+- `check`, run by each deploy, unattended, as the measurement job: it reads each declared stream
+  and prints `FAIL` for one that is missing, one with fewer copies than the deployment's count,
+  and each other setting that differs from its row's, and sends no create and no update. A
+  missing stream is read from the account's stream names, not asked for its info, so it is a fast,
+  named result even while a cluster elects its meta leader; a missing copied bucket's line names
+  `envoy-infra buckets create`. Its reads ask for no stored subjects.
+- `update` (the writer hold's, inside a `streams-update` hold): it makes each missing protected
+  stream, and `ENVOY_MEASURE`, with its row's configuration and raises each by a start's own
+  rules (subjects only added, limits only raised, copies raised, `envoy_stream_id` kept), and
+  stops, naming the stream and the setting, at any other difference. A copied bucket (the
+  interest, role-claim, session, known-session and CI state buckets, each of which a listener
+  keeps a watcher-fed copy of) it raises but never makes: a missing one is reported, naming
+  `envoy-infra buckets create`, which alone makes one, inside its own held workflows. The Legion
+  task bucket is no copied bucket, so a missing one is made here, and the hold's postcheck, which
+  reads only the hold's own protected streams, does not count it. Every other stream `check`
+  reports missing or below its copies has its repair here.
+  To a stream whose row declares a consumer source (`topology.Store.ConsumerSource`) and that holds no source, it adds the source after it makes the first epoch's consumer on the origin, at sequence 1, with one `$JS.API.CONSUMER.DURABLE.CREATE.<origin>.<name>`.
+  It stops at any other difference of such a source or of the origin's consumers, and replaces, removes or makes again none of them.
+- `census` (the writer hold's, inside a hold whose workflow names it), once every family has a
+  cutover row in state `done`: it lists every stream and consumer inside the hold's meta barrier,
+  removes a stream outside the declared set except `KV_legion_tasks`, which it keeps even after its
+  active declaration is retired, and a consumer that matches no declared shape by its whole
+  configuration. It updates every declared stream that `hold set`'s preflight does not read
+  (`ENVOY_MEASURE` and, while declared, the Legion task bucket) back to the build's configuration
+  when it has a source, mirror, republish or subject transform.
+  It updates none the preflight reads: such a
+  stream is a `FAIL` that changes nothing, and `hold set`'s preflight refuses it already, naming how
+  to remove the setting before the hold. A sealed stream, or one that allows per-message TTLs or
+  message schedules, stops it. A listing it cannot complete is `UNKNOWN`. It reads the session
+  consumers the hold records, and the recorded fresh names with the gone stores, only after the
+  hold's barrier on their bucket, so a record committed just before a restart is read. A consumer
+  in a family's fresh form, `<base>~<nuid>`, is kept only when a selection record names it: under
+  a hold no creator runs, so an unrecorded one is a crashed create's orphan, and the census
+  removes it and names it. A
+  consumer of a family whose store is gone (its database no longer exists), in its own name or its
+  fresh form, is left as it is, whatever its configuration, and printed `LEFT` with why: the
+  records that alone tell an orphan from a selected name went with the store, which is no evidence
+  to delete anything. A `LEFT` line is neither a change nor a failure. The census writes, so it runs
+  only while the row is `held`; `check` is the read-only word. The writer hold's census reads and
+  reconciles every family of the broker's cutover rows, `session`, `dispatch` and each
+  `daemon/<P>`, as hub-restore's abort reads the daemon ones, and its convert check refuses one
+  whose row is not `done`. `--family` is optional: when any is given, the values must be exactly
+  the rows' families, or the census is `UNKNOWN`, naming each family a row holds that they leave out
+  and each value no row holds, before it reads or removes anything.
+  A stream whose row declares a consumer source keeps its sources: the census judges them and the origin's consumers against the declaration, prints `FAIL` for each difference, and replaces, removes or makes again none of them.
+  It removes no epoch's consumer of such a source, a leftover of an earlier epoch among them, and removes every other consumer of the origin that matches no declared shape.
+  A leftover is an epoch's consumer below the epoch the destination's source names, or any epoch's consumer while the destination holds no source, as after its restore.
+  The census, `update` and `lower` each judge every leftover by its configuration as the server's `CONSUMER.LIST` answer holds it, key by key, since nats.go's typed configuration drops keys such as `pause_until` and `priority_groups`.
+  A leftover passes only when it delivers to its own epoch's deliver subject, no source of the destination names its epoch by consumer or deliver subject, no listed stream stores its deliver subject, it is durable, its `max_ack_pending` is from 1 to the declared `MaxAckPending`, it has no `inactive_threshold`, and it has the declared ack and flow settings: `ack_policy` `flow_control`, no `ack_wait`, no `backoff`, no positive `max_deliver`, `flow_control` on and the 1-second heartbeat.
+  Its own epoch's start, filters and copies take any value; `name`, `replay_policy` and nats-server's own `_nats.` metadata keys take the values the server lists for a declared epoch consumer.
+  Any other key is unproved.
+  Each failure is a `FAIL` line naming the origin, the consumer, `leftover of epoch <n>` and the setting: the census exits 1, `update` stops and `lower` refuses before any change, and none of them removes or repairs the leftover.
+  A census whose listing cannot be read stays `UNKNOWN`.
+  The census knows an epoch's consumer by the source's `ConsumerPrefix` alone, so a changed prefix would make it remove the older epochs' consumers as matching no declared shape; `streamset`'s `TestEveryConsumerSourcePrefixIsPinned` pins each prefix, and a change needs a migration decision first.
+
+The physical stream `KV_legion_tasks` is also explicitly retained outside the active declared set.
+While its declaration exists, the normal declared-stream checks and repairs above take precedence.
+If a later build removes that declaration, `census` never sends `STREAM.DELETE` for this stream merely because it is undeclared.
+It still checks settings the server cannot turn off, removes server writes it can turn off and reconciles consumers.
+On a stream with no such changes to make, its configuration, creation time, state and stored messages remain unchanged.
+This exemption does not declare or create a stream, and other undeclared streams are still deleted.
+
+In this build no census runs to its end. Its three readers (the recorded session consumers, the
+recorded fresh names and the daemon stores' stream-id writer) are `envoy-infra consumer-names`',
+which this build does not carry, and `cmd/envoy-infra` passes none. So every `streams census`
+ends `UNKNOWN` (exit 2), naming the reader it lacks, before it sets or takes a hold; a hub-restore
+`hold abort` with daemon stores to reconcile ends `UNKNOWN` too, and writes its stop. Both stay so
+until a build passes those readers.
+
+`check`'s token file holds the measurement job's platform token, presented as user `service`. Its
+settings, and those of `update`, `lower` and `census`, are `--stream-max-bytes` and
+`--session-max-age`, which default to `ENVOY_STREAM_MAX_BYTES` and `ENVOY_SESSION_MAX_AGE`, as every
+program of the deployment reads them. The copies are the hub's, read on the command's own connection
+(`update`, `lower` and `census` read them as the operator before the hold), by the rule
+`envoy-infra topology` takes them by: one on a server in no cluster, three on a server in a
+cluster. No flag or setting changes them, and the inputs digest each declared row carries, which
+`update` stamps and a `lower` and its `update` bind to, names the same count, so a held update and
+a topology apply stamp the same digest on the same hub. It prints one line per failure and unknown
+read, then `CLEAN`, `FAIL` or `UNKNOWN`, and exits 0, 1 or 2; a usage error exits 2.
+
+**The ordering this needs.** No hub sets `streamsOperatorMade` beside its callout before its static
+listener and Dispatch users start with `ENVOY_STREAMS_OPERATOR_MADE=1`, their streams made by
+`envoy-infra streams update`, or are removed: beside a callout, once that input is true, those users
+are rendered without their stream creates (see [NATS authorization](#nats-authorization)), so a
+start that would make a stream is refused. In the same way no program that makes its own streams
+moves to a token beside the auth service before it starts with `ENVOY_STREAMS_OPERATOR_MADE=1`, and
+the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` is set `true` only after every program beside the
+auth service starts so: from then the auth service answers every client but the operator without a
+stream create, update, delete or restore, so a start that would make a stream is refused there
+too. With the input unset a hub beside a callout renders every static user with the rules it
+holds, and with the broker's setting `false` the auth service answers every client its kind's grant
+whole, each as before the narrowing existed, so with both off a release that carries the narrowing
+changes no hub's users and no decision of the auth service. `gcp:ClusteredNatsHub` and
+`gcp:Dispatch` render `ENVOY_STREAMS_OPERATOR_MADE=1` with `streamsOperatorMade`, and only
+`gcp:ClusteredNatsHub`'s narrows a hub's static users.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 
 ## `envoy-infra topology`
 
 `envoy-infra topology apply` makes the stores in `topology.Declared()` and compares
 existing stores with their declared settings.
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 The table contains `ENVOY_CI_REVISIONS` with `dispatch-ci-revisions`, the key-value buckets
 `envoy_listener` and `legion_tasks`, `ENVOY_MEASURE`, and `ENVOY_CI_EVENTS` with
 `clickhouse-ci`. It also contains `ENVOY_INTAKE_DELIVERIES` with `envoy-intake-github` and
 `envoy-intake-slack`, and the object store `envoy_intake_bodies`. Apply these intake rows before
 starting the [webhook intake receiver](../cmd/intake-receiver/README.md).
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+The table contains `ENVOY_CI_REVISIONS`, its pull durable `dispatch-ci-revisions`, the bucket
+`envoy_listener`, `ENVOY_MEASURE` and the bucket `legion_tasks`.
+=======
+The table declares every store of the hub, including `ENVOY_NOTIFICATIONS` with the catch-up service's `catchup-retirements`, `ENVOY_CI_EVENTS`,
+`ENVOY_CI_REVISIONS` with `dispatch-ci-revisions`, the listener's buckets, intake's stores and the CI evidence bucket, `envoy_ci_evidence`.
+`catchup-retirements` is a pull durable of the retirement requests (`notifications.envoy.retire.*`), explicitly acknowledged, on three copies, with nats-server's 30-second ack wait and every other setting at the server's default.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 The revisions stream uses interest retention, file storage, three replicas and discard new.
 It has no age limit: its byte limit is a capacity budget, not an expiry.
 Its durable must exist before publication starts, because interest retention keeps no revision
 when no consumer wants it.
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 `ENVOY_CI_EVENTS` is the CI lane's stream: it captures `notifications.ci.>`, where the webhook
 listener stores each GitHub `workflow_job` delivery on `notifications.ci.<owner>.<repo>.workflow_job`
 and each `workflow_run` delivery on `notifications.ci.<owner>.<repo>.workflow_run`, of every action,
@@ -5351,6 +6034,24 @@ Until a provisioning Job runs `apply`, the webhook listener creates the stream a
 at its start when the hub lacks them, exactly as the table declares them, and never updates either:
 it logs each way a held stream or durable differs from its row and uses it as the hub holds it.
 
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+=======
+The retention rule names the interest-retention streams and the work-queue streams separately;
+every other row uses limits retention.
+A work-queue row declares exactly one durable, and its owner states its age.
+The table currently declares no work-queue row.
+
+A bucket's rendered stream (`topology.Store.Config`, `bucketStream`) follows nats.go's
+`CreateKeyValue` defaults, including `allow_rollup_hdrs: true`.
+A bucket row with `NoRollup` instead renders `allow_rollup_hdrs: false`.
+Both `topology apply` and `streams update` create it with one `STREAM.CREATE` of that rendered
+configuration; `streamset.Ensure` does the same because `CreateKeyValue` always enables roll-ups.
+KV puts and gets still work, but a publish carrying `Nats-Rollup` is refused.
+Copied buckets (`bus.CopiedBuckets()`) declare neither `NoRollup` nor `AllowAtomic`:
+`envoy-infra buckets create` uses `CreateKeyValue`, which cannot express either setting.
+No production bucket row currently sets `NoRollup`.
+
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 ```sh
 envoy-infra topology apply --servers nats://hub.internal.example:4222 \
   --token-file /var/run/secrets/topology/token --admit-wait 15m --placement-wait 15m
@@ -5359,6 +6060,7 @@ envoy-infra topology check --servers nats://hub.internal.example:4222 \
 envoy-infra topology list --json
 ```
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 `list --json` prints the table as one JSON object without connecting: `version`, `inputsDigest`,
 `fileStore`, the bytes each hub member's JetStream file store needs for the byte limits of the
 stores that have one, with a tenth more for Raft logs and snapshots (`internal/topology.FileStore`;
@@ -5366,7 +6068,25 @@ an unbounded bucket adds nothing), and `stores`, each with its `name`, `kind`, `
 `maxBytes`, `maxMsgs`, `maxAge`, `replicas` and `consumers`. The `kind` is `stream`, `bucket`
 (key-value) or `object`; the last two use their backing stream name, `KV_<bucket>` or `OBJ_<bucket>`.
 Without `--json` it is a usage error.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+The token identifies a service listed as `topology/-/*=<account>` in `BROKER_NATS_SERVICES`.
+The broker must know the `topology` kind before it can admit the Job.
+On a hub without an auth callout, replace `--token-file` with `--seed-file <path>` and give the
+seeded user a copy of `natsgrant.Topology()` as its permissions.
+Exactly one credential flag is required.
+Both commands use the inbox prefix `_INBOX_envoy._topology` (`natsgrant.TopologyInbox`).
+=======
+The token identifies a service listed as `topology/-/*=<account>` in `BROKER_NATS_SERVICES`.
+The broker must know the `topology` kind before it can admit the Job.
+On a hub without an auth callout, replace `--token-file` with `--seed-file <path>` and give the
+seeded user a copy of `natsgrant.Topology()` as its permissions.
+On a hub with no authorization, such as the single-node compose file's server, replace it with
+`--no-credential`, which connects with no credential; a hub that requires one refuses it.
+Exactly one of the three is required.
+Both commands use the inbox prefix `_INBOX_envoy._topology` (`natsgrant.TopologyInbox`).
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 For a token file, list its service identity as `topology/-/*=<account>` in `BROKER_NATS_SERVICES`.
 To apply from Google Cloud, use `--google-audience <audience>` instead and list the workload's
 service account as `topology/-/*=google:<service account email>`. Use the audience the broker
@@ -5380,7 +6100,28 @@ Any other key differs where the hub holds a value other than the one nats-server
 The only keys it skips are the metadata keys that start `_nats.`, which the server sets itself.
 `check` sends no create, update or delete and prints one line per difference, naming the key by its JSON name (`max_bytes`, `allow_msg_ttl`, `metadata.<key>`).
 A source, mirror, republish or subject transform is a difference, and so is a key that `check` has no rule for.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+`check` reads the configuration of each declared stream and of the durable as nats-server returns it, and compares every key of it.
+A key the table declares differs from its declared value.
+Any other key differs where the hub holds a value other than the one nats-server gives a create that omits it.
+The only keys it skips are the metadata keys that start `_nats.`, which the server sets itself.
+`check` sends no create, update or delete and prints one line per difference, naming the key by its JSON name (`max_bytes`, `allow_msg_ttl`, `metadata.<key>`).
+A source, mirror, republish or subject transform is a difference, and so is a key that `check` has no rule for.
+=======
+The copies are facts of the table: `apply` and `check` read whether the server they reach is in a
+cluster. On a server in no cluster (the single-node compose file, `aws:NatsService`, the VM hub)
+every store and declared consumer takes one copy, since a standalone nats-server refuses more.
+On a server in a cluster every store takes the table's three, however many of its servers run:
+an apply while a server is down still asks for three, which JetStream places or refuses, and
+never makes a store at fewer. No flag, setting or environment variable changes the count.
+Each run logs it on standard error, as `envoy-infra topology apply: 3 copies of every store (the
+server is in a cluster)` or `envoy-infra topology apply: 1 copy of every store (the server is in no
+cluster)`. The inputs' digest each store records (`envoy.topology.inputs`) names any count but
+three, so a store made at one copy differs on a clustered hub: `check` names its copies and its
+digest, and a serving process reports it `stale`.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 `apply` prints one line per item it creates and per key it changes.
 It moves each differing key to its declared value, or to the server's default where the table declares none, and keeps every other key as the hub holds it.
 It changes nothing when the hub matches the table and never deletes a store or consumer.
@@ -5397,11 +6138,57 @@ It keeps no span of its own: the member's STATSZ comes when the member's load le
 It logs each such answer with the time on stderr and prints each item made once; at the bound it exits 1 with the answer, and at the signal with the answer and the cancellation.
 A member that knows no leader answers a create or an update `temporarily unavailable` while the leader chosen next can still make it, so `apply` lists such an item once a later run is taken, which finds every store as declared, and leaves it out when it exits 1 unless a later run made it.
 "No suitable peers" for any other reason, every other failed request, a read the signal ended, and any of the three beside another refusal end `apply` at once.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+`apply` prints one line per item it creates and per key it changes.
+It moves each differing key to its declared value, or to the server's default where the table declares none, and keeps every other key as the hub holds it.
+It changes nothing when the hub matches the table and never deletes a store or consumer.
+It refuses to lower a byte limit, message limit, bucket history, age, replica count or a consumer's limit of unacknowledged deliveries.
+An unlimited byte, message or age limit counts as greater than a finite one.
+It also refuses a retention change, a change the server cannot make in place (turning per-message TTLs off among them) and a key that `check` has no rule for.
+It prints each refusal on its own line and exits 1.
+=======
+`check` reads the raw configuration of each declared store and consumer and compares every key.
+A declared key is compared with its row; every other non-metadata key is compared with the server's default.
+Both commands ignore server-owned `_nats.*` metadata and preserve every existing stream's `envoy_stream_id`, including bucket and object store streams.
+Both commands also preserve stream metadata keys `envoy_recovery.<stream identity>` and their values, so reconciliation keeps the complete chain of recovery records.
+An empty identity suffix is not a recovery record, and consumer metadata has no recovery-key exemption.
+Every other undeclared custom metadata key is reported as a difference from absence.
+Each difference is printed by its JSON key, with metadata names and values escaped; the check sends no mutation.
 
+`apply` prints each create and change, and sends nothing when the hub matches the table.
+It moves a differing key to its declaration or server default, but deletes no store or consumer.
+It refuses a byte limit below the stored bytes and any lowering of another limit or replica count.
+It also refuses a retention change, a change the server cannot make in place, or an unknown key.
+It refuses and preserves undeclared custom metadata while applying other permitted changes.
+Any refusal makes `apply` exit `1`.
+A refused declared stream-field change keeps the stream's old topology stamps; an undeclared custom metadata refusal alone does not prevent stamp updates.
+Overlapping stream subjects refuse the whole apply before it sends any request.
+
+A row may declare one consumer source (`topology.Store.ConsumerSource`): another row's stream, read through a durable consumer of it for each epoch, `<prefix><epoch>`, which delivers to `<deliver prefix>.<epoch>`, with the row's subject transforms as the source's only filters.
+The consumer's other settings are the ones nats-server requires of a durable source's consumer: `AckFlowControl` with flow control, a heartbeat of one second, no ack wait or backoff, no positive redelivery limit, delivery by start sequence, at the origin's copies.
+`apply` adds such a source to a stream that holds none, after it makes the first epoch's consumer on the origin at sequence 1, both on a hub with neither stream and on one whose stream was there before its origin.
+`check` and `apply` take the declared source at the epoch it names, and that epoch's consumer in the declared shape, as declared configuration.
+Any other source, a second source, and that consumer in another shape or missing are differences, which `apply` refuses: it never removes, replaces or makes again a source or an epoch's consumer.
+The topology service's grant names the first epoch's consumer alone, so a `check` or `apply` of a source at a later epoch fails on a read the grant refuses, and makes nothing.
+A table whose source names no other row, stores outside its row's subjects, or has an empty or non-literal prefix is refused before any request.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
+
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 `apply` and `check` read `ENVOY_CONSUMER_NAMES` once.
 Unset or `fixed` selects fixed names: `apply` creates each declared durable when absent.
 With `fresh`, Dispatch creates its durable `dispatch-ci-revisions` under a fresh name and records
 that selection, and the topology command does not create it.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+Both commands read `ENVOY_CONSUMER_NAMES` once.
+Unset or `fixed` selects fixed names: `apply` creates the declared durable when absent.
+With `fresh`, Dispatch creates its durable under a fresh name and records that selection.
+The topology command creates no consumer in that mode.
+=======
+Both commands read `ENVOY_CONSUMER_NAMES` once.
+Unset or `fixed` selects fixed names: `apply` creates the declared durable when absent.
+With `fresh`, Dispatch creates its durable under a fresh name and records that selection.
+Other declared consumers keep their fixed names and are created in either mode.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 `check` still compares an existing fixed-name durable.
 When Dispatch's durable is absent, `check` prints one line saying it is owed to its fresh-mode
 creator, Dispatch, without counting it as a difference.
@@ -5423,8 +6210,8 @@ With no bound, a member that stays down, or a hub that stays without a leader, h
 
 Exit `0` means apply succeeded or check found no difference.
 Exit `1` means drift, a refused change, a failed request or failed admission.
-Exit `2` means a usage error, including both credential flags, neither credential flag or an
-invalid consumer-name mode.
+Exit `2` means a usage error, including two credential flags or none, or an invalid consumer-name
+mode.
 
 ## `envoy-infra roles generation`
 
@@ -6353,9 +7140,9 @@ It publishes to:
 
 - every notification topic, `notifications.>`: the subjects of the `ENVOY_NOTIFICATIONS` stream,
   the role lanes, every exception lane, and every other `notifications.` topic a caller may
-  publish straight onto NATS (one the stream does not capture), but the two lanes its publish
-  deny names (below);
-- the stream's `$JS.API.STREAM.INFO`, `CREATE` and `UPDATE`, its stored-message get
+  publish straight onto NATS (one the stream does not capture), but the lanes its publish deny
+  names (below);
+- the stream's `$JS.API.STREAM.INFO`, its stored-message get
   `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS`, its durable consumer `listener-<m>`'s
   `$JS.API.CONSUMER.INFO` and `CREATE`, the durable's acknowledgements
   `$JS.ACK.ENVOY_NOTIFICATIONS.listener-<m>.>`, `$JS.API.INFO`, and `$JS.API.STREAM.NAMES`. The
@@ -6369,6 +7156,7 @@ It publishes to:
   from the consumer its listener relays. `DaemonPermissions` holds the stored-message get, for
   `legion state`'s read of each durable consumer's lag (below), and not `$JS.API.STREAM.NAMES`;
 - for each key-value bucket, `envoy_interests`, `envoy_roles`, `envoy_sessions`,
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
   `envoy_known_sessions`, `legion_agents` (the Legion agent registry), `envoy_ci_state`,
   `envoy_merge_state` and `envoy_dpop_proofs`, the calls nats.go's key-value store makes: the info,
   create and update of the bucket's stream `KV_<bucket>`, its direct and stream message gets,
@@ -6386,6 +7174,34 @@ It publishes to:
   `envoy nats keeper may not raise a bucket under its grant; it asks again after the backoff`.
   If another caller on the same client already recorded a refusal of that read, the keeper waits
   without a second WARN.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+  `envoy_known_sessions`, `legion_agents` (the Legion agent registry), `envoy_ci_state` and
+  `envoy_dpop_proofs`, the calls nats.go's key-value store makes: the info, create and update of
+  the bucket's stream `KV_<bucket>`, its direct and stream message gets, `$KV.<bucket>.>`, and its
+  watchers' consumer create and delete and their flow-control replies.
+  The update is the raise a
+  start, or the listener's keeper every 30 seconds after, sends when it finds a bucket with fewer
+  copies than `ENVOY_NATS_REPLICAS` (for `envoy_known_sessions` the keeper alone, since a start
+  opens that bucket as it finds it); neither writes fewer copies than it found. A grant without
+  it ends that raise at once with the server's refusal,
+  `raise KV_<bucket>: ENVOY_NATS_REPLICAS=<n>: bus: NATS denied the publish to "$JS.API.STREAM.UPDATE.KV_<bucket>": ...`:
+  a start stops on it. The keeper, startup wait, self-health monitor and known-session store
+  share one ten-minute no-grant backoff (`bus.CopiedBucketNoGrantBackoff`) for refused bucket reads;
+  the keeper also waits ten minutes after a refused update.
+  When the keeper starts a refusal episode it logs one WARN,
+  `envoy nats keeper may not raise a bucket under its grant; it asks again after the backoff`.
+  If another caller on the same client already recorded a refusal of that read, the keeper waits
+  without a second WARN.
+=======
+  `envoy_known_sessions`, `legion_agents` (the Legion agent registry), `envoy_ci_state` and
+  `envoy_dpop_proofs`, the calls nats.go's key-value store makes on a bucket it finds: the info of
+  the bucket's stream `KV_<bucket>`, its direct and stream message gets, `$KV.<bucket>.>`, and its
+  watchers' consumer create and delete and their flow-control replies.
+  It holds no create and no update of the bucket's stream, and the listener sends neither: it
+  opens each bucket as the provisioning step made it. The startup wait, self-health monitor and
+  known-session store share one ten-minute no-grant backoff (`bus.CopiedBucketNoGrantBackoff`)
+  for refused bucket reads.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
   For every copied or kept bucket, the connection logs `envoy nats async error` once at WARN
   per bucket and request kind until the server answers a request of that kind for that bucket.
   A listener with a grant that lacks `legion_agents` serves everything else and answers 503 on
@@ -6404,7 +7220,7 @@ It publishes to:
   Under a working grant, the store retries a missing bucket or an unanswered open in the
   background, starting at 1 s and doubling to 5 min;
 - for the bucket `envoy_listener` (for a machine's delivery lease, the hand-back marks of its
-  stopping pods and its delivery ledger), the nine subjects that the calls of a listener that
+  stopping pods and its delivery ledger), the seven subjects that the calls of a listener that
   opens the bucket send, and no wider one (`natsgrant.ListenerState`, whose doc names the function
   behind each call), where `<u>` is `listener-<m>` as the bucket's keys spell it
   (`bus.ListenerLeaseKey`): each byte other than `-`, `/`, `_`, `=`, a letter or a digit, the `%`
@@ -6412,11 +7228,8 @@ It publishes to:
   durable `listener-host%2Eexample` is `listener-host/252Eexample` there.
   No listener of this release opens the bucket yet: the listener of dispatch://INFRA-557 and
   dispatch://INFRA-6344 will, and the grant is shaped to its calls:
-  - `$JS.API.STREAM.INFO.KV_envoy_listener`: the open's lookups and its read of a found bucket,
-    the copy and leader waits, the read of an age raise and the keeper's raise;
-  - `$JS.API.STREAM.CREATE.KV_envoy_listener`: the create of an absent bucket;
-  - `$JS.API.STREAM.UPDATE.KV_envoy_listener`: the copy raise, the age raise, the keeper's raise
-    and nats.go's update of a bucket another pod created first;
+  - `$JS.API.STREAM.INFO.KV_envoy_listener`: the open's lookups and its reads of the provisioned
+    bucket, including the leader wait;
   - `$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.lease.<u>` and
     `$KV.envoy_listener.lease.<u>`: the lease's reads (`Get`) and its create, renewal and release
     (`Create`, `Update`);
@@ -6430,29 +7243,27 @@ It publishes to:
     the session token.
 
   A read is a direct get of the key's own subject, which a `Get` sends, and so does nats.go's
-  `Create` after a write that failed. The entry holds no other call on the bucket: no get by
+  `Create` after a write that failed. The entry holds no other call on the bucket: no create or
+  update of its stream, which the topology's provisioning makes (`envoy-infra topology apply`), so
+  an open that finds it missing and a raise of its copies or its age are refused; no get by
   revision, history, key list or watch, so no stream message get, no consumer create or delete
-  and no flow-control reply, and one machine's user cannot write another machine's lease,
+  and no flow-control reply; and one machine's user cannot write another machine's lease,
   hand-back marks or ledger by a key write, nor request a read of one by a direct get.
   That is a subject's reach, and it does not make the bucket a machine's own: NATS grants act on
-  subjects, not on headers or stream configuration. Every listener user of the fleet can purge
-  the shared bucket through a rollup header (a write to its own key carrying `Nats-Rollup: all`,
-  which the bucket's stream takes and answers by purging every machine's keys), change its
-  configuration, its limits included, through `$JS.API.STREAM.UPDATE.KV_envoy_listener`, which
-  the raises need, and read every reply through `_INBOX.>`, another machine's direct-get answer
-  included. So the bucket trusts all listener users of the fleet, as their shared `_INBOX.>`
-  subscription already trusts them with every reply.
+  subjects, not on headers. Every listener user of the fleet can purge the shared bucket through a
+  rollup header (a write to its own key carrying `Nats-Rollup: all`, which the bucket's stream
+  takes and answers by purging every machine's keys), and read every reply through `_INBOX.>`,
+  another machine's direct-get answer included; none can change its configuration. So the bucket
+  trusts all listener users of the fleet, as their shared `_INBOX.>` subscription already trusts
+  them with every reply.
   An edge listener's grant (`EdgePermissions`, below) never holds the bucket;
-- for the bucket `envoy_last_seen` (for every session's last-seen record), the five subjects that
-  the calls of a listener that opens the bucket send, and no wider one (`natsgrant.LastSeen`),
-  the same for every machine.
+- for the bucket `envoy_last_seen` (for every session's last-seen record), the three subjects
+  that the calls of a listener that opens the bucket send, and no wider one (`natsgrant.LastSeen`),
+  the same for every machine, and no create or update of its stream.
   No listener of this release opens this bucket yet either; the same listener of
   dispatch://INFRA-557 and dispatch://INFRA-6344 will:
-  - `$JS.API.STREAM.INFO.KV_envoy_last_seen`: the open's lookups and its read of a found bucket,
-    the copy and leader waits, the read of an age raise and the keeper's raise;
-  - `$JS.API.STREAM.CREATE.KV_envoy_last_seen`: the create of an absent bucket;
-  - `$JS.API.STREAM.UPDATE.KV_envoy_last_seen`: the copy raise, the age raise, the keeper's raise
-    and nats.go's update of a bucket another pod created first;
+  - `$JS.API.STREAM.INFO.KV_envoy_last_seen`: the open's lookups and its reads of the provisioned
+    bucket, including the leader wait;
   - `$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.*` and
     `$KV.envoy_last_seen.seen.*`: every session's last-seen record, which that listener will
     write when a session registers (`Put`) and read for a lapsed session (`Get`), one token after
@@ -6463,7 +7274,7 @@ It publishes to:
   answer a lapsed holder's `last_seen` out of that session's record on whichever machine is asked
   about the role, not only on the one the holder registered through. So the grant gives no
   machine keys of its own there: every listener user of the fleet may write and read all of it,
-  and can purge it or change its configuration as it can `envoy_listener`'s.
+  and can purge it as it can `envoy_listener`, and none can change its configuration.
   A hub's users gain these subjects only when envoy-infra renders their grant again.
   An edge listener's grant (`EdgePermissions`, below) never holds the bucket;
 - `$JS.API.STREAM.PURGE.KV_envoy_interests`, which the interest bucket's delete-marker collection
@@ -6509,8 +7320,16 @@ and no other machine's.
 The auth service's per-session credentials, which give each session a NATS user of its own, are what narrow
 that reach; nothing here can, since one user serves every session on the host.
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 Its publish deny names the three lanes of `notifications.>` that one user alone publishes, so the
 server refuses each to every other set built on these entries:
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+Its publish deny names the two lanes of `notifications.>` that one user alone publishes, so the
+server refuses both to every other set built on these entries:
+=======
+Its publish deny includes the two publisher-owned lanes of `notifications.>`, so the server
+refuses each to every other set built on these entries:
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 
 - `notifications.dispatch.>`, Dispatch's lane. Only Dispatch's user publishes it: `envoy-dispatch`'s
   outbox publishes every issue, document and project event there. `DispatchPermissions` takes
@@ -6531,6 +7350,24 @@ server refuses each to every other set built on these entries:
   release. No session connects as Dispatch's user. `HostPermissions` also denies a subscription to
   the lane (below).
 
+The base grant also denies every native store-service lane: `notifications.envoy.fanout.owner.>`,
+`notifications.envoy.context.>`, `notifications.envoy.authority.>`, `notifications.envoy.deadletter.>`,
+`notifications.envoy.writer.>`, `notifications.envoy.retire.*` and the literal `notifications.envoy.agentinput.cut`.
+Dispatch and the webhook listener keep these denies.
+No current grant publishes these protocol records directly, and these reservations grant no future service write authority.
+The listener's publish route refuses them with 400, and interest registration leaves them out.
+The deny does not close the JetStream reply-subject route described below.
+
+Every set, and every grant of `natsgrant` the auth service answers with, the operator's in each phase included, denies `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-retirements`, the delete of the catch-up service's durable by its exact name.
+The topology's provisioning makes that durable from the notification stream's row (`topology.CatchupRetirementsDurable`), and no serving process makes it again, so a delete would leave the retirement requests unread until the next apply.
+The consumer deletes the grants hold name the consumer by a wildcard token (a listener's session consumers' calls, the held operator's census removals), which no allow entry can narrow, so the deny refuses this one.
+A `streams census` that finds the durable in another shape than its row's fails at its delete and leaves it.
+
+The base grant also denies `notifications.ci.>`, which `ENVOY_CI_EVENTS` captures.
+`ListenerPermissions`, `ListenerHostPermissions`, `WebhookListenerHostPermissions`, `HostPermissions`, `DispatchPermissions` and `EdgePermissions` keep this deny, and so do the auth service's `listener`, `webhook-listener` and `edge-listener` answers.
+No repository program publishes directly under `notifications.ci.`, so the deny removes no working path.
+It does not close the JetStream reply-subject route described below.
+
 The Legion daemon trusts an event on Dispatch's lane as Dispatch's, and it applies a merge and a
 deciding review from an event on GitHub's lane. The deny refuses a direct publish on each lane by
 a session on a host. A caller of a listener's `/v1/messages/publish` publishes with the listener's
@@ -6550,6 +7387,7 @@ alone, answering every other caller `403` naming `source`. A Dispatch whose own 
 route. A message to a session that no store of the listener knows still goes, since Dispatch
 publishes it on the session's subject itself, with its own NATS user (`queueForUnknownSession`).
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 The deny alone does not stop a user that may create or update a stream from putting a message on a
 lane. Either call carries the stream's whole configuration, and the server acts on it with no
 client, so no publish permission refuses what follows: a subject transform, or a `Sources` entry
@@ -6572,6 +7410,38 @@ own must make them first. `SessionPermissions`, the hub's shared session user, a
 session can configure a stream. Of the auth service's other kinds only `topology`, which makes the
 stores the topology table declares, and the operator's `held` phase hold a stream's create or
 update.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+The deny alone does not stop a session on a shared host user from posing as Dispatch or as
+GitHub. The base entries keep the stream's create and update,
+`$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS` and `$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS`, so
+every set built on them but the edge listener's holds both: `ListenerPermissions`,
+`ListenerHostPermissions`, `WebhookListenerHostPermissions`, `DispatchPermissions` and
+`HostPermissions`, and the auth service's `listener`, `webhook-listener` and `dispatch` kinds.
+`EdgePermissions` and the `edge-listener` kind take both off. No session shares the user of any
+of them but `HostPermissions`, which the host's listener and every session on the host share.
+Such a session can update the stream to add a subject transform, or a `Sources` entry with
+transforms, and then publish on a subject the deny allows. The stream stores that message under
+Dispatch's lane or GitHub's, and the daemon trusts it there. No other session can:
+`SessionPermissions`, the hub's shared session user, and `natsgrant.Session`, the grant of a
+session the auth service admits, hold no stream call. The gap stays open for a host's sessions
+until they connect through the auth service in place of the shared host user.
+=======
+The deny alone does not keep every message off either lane. No set built on the base entries
+holds a create or an update of `ENVOY_NOTIFICATIONS`, so none can add a subject transform or a
+`Sources` entry that stores a publish of its under Dispatch's lane or GitHub's, and neither can
+the auth service's `listener`, `webhook-listener`, `dispatch` and `edge-listener` kinds: the
+server refuses each such update at its publish (`TestNoServingUserCanChangeTheNotificationStream`
+in `natsgrant`). A request's reply subject is checked against no permission, though: a user that
+writes a bucket's key and holds the bucket's direct get, as every set built on the base entries
+does, can have the stream answer that get on a subject of either lane, with the value it wrote as
+the body, and the notification stream stores the answer there. No session shares the user of any
+of those sets but `HostPermissions`, which the host's listener and every session on the host
+share, so such a session can still have a message stored under Dispatch's lane or GitHub's, and
+the daemon trusts it there. No other session can: `SessionPermissions`, the hub's shared session
+user, and `natsgrant.Session`, the grant of a session the auth service admits, hold no
+JetStream call. That route stays open for a host's sessions until they connect through the auth
+service in place of the shared host user.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 
 It subscribes to `_INBOX.>`, and to the role lanes in the queue group every listener shares,
 `notifications.role.> envoy-roles`, so each role message is forwarded once whichever machine's
@@ -6830,13 +7700,11 @@ bucket, so it can change no stream's subjects, limits or republish:
 It holds no subject of the Legion task bucket, as `ListenerPermissions` holds none.
 
 An edge listener reads the stream and its start ends, naming the stream, on a server that has
-none. It finds each bucket it opens: the interest, role, session and DPoP-proof buckets end its
-start, naming the refused create or raise, when the server lacks one or holds it at fewer copies
-than `ENVOY_NATS_REPLICAS`. The Legion agent bucket's open logs one ERROR and is retried in the
-background, and so is the known-session bucket's, which raises no bucket it finds with fewer
-copies. Every listener on this build that is not an edge listener creates the DPoP-proof bucket
-`envoy_dpop_proofs` at its start, whether or not it takes broker tokens, so a full listener on
-this build starts before an edge listener does. It subscribes its own machine's inbox prefix
+none. It opens each bucket as the provisioning step made it: the interest, role, session and
+DPoP-proof buckets end its start, naming the missing bucket, when the server lacks one. The Legion
+agent bucket's open logs one ERROR and is retried in the background, and so is the known-session
+bucket's. No listener creates a bucket, the DPoP-proof bucket `envoy_dpop_proofs` included. An
+edge listener subscribes its own machine's inbox prefix
 `_INBOX_envoy_edge_<machine id>.>` in place of `_INBOX.>`, so one edge machine is delivered no
 other machine's replies, every session's relay subject `notifications.envoy.deliver.*`, its own
 machine's relay receipts `notifications.envoy.relayreply.<machine id>.>`, the machine id in both
@@ -7141,12 +8009,63 @@ operator connects with that inbox prefix, which sits under the one reply root `_
 - `held`, a hold set, while only the operator should be connected: also the barrier
   stream `ENVOY_HOLD_BARRIER`'s create and delete; `STREAM.LIST`, `STREAM.NAMES` and
   `CONSUMER.LIST.*`; the consumer delete on `ENVOY_NOTIFICATIONS`; the create of `ENVOY_MEASURE`;
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
   the session consumers' records, their bucket's create, snapshot and restore; each copied bucket's
   create, update, delete, snapshot and restore with its chunks, and its barrier key
   `$KV.<bucket>.hold.barrier.*`; the create and update of `ENVOY_NOTIFICATIONS` and every other
   bucket; every stream's and consumer's delete; and the snapshot and restore of every other
   protected stream. Every snapshot, and so every backup of a copied bucket (`envoy-infra buckets
   backup`), is taken under a hold.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+  the info and create of the Legion task bucket, `$JS.API.STREAM.INFO.KV_legion_tasks` and
+  `STREAM.CREATE.KV_legion_tasks`; the session consumers' records, their bucket's create, snapshot,
+  restore and purge, `$JS.API.STREAM.PURGE.KV_envoy_session_consumers`; each copied bucket's
+  create, update, delete, snapshot and restore with its chunks, its barrier key
+  `$KV.<bucket>.hold.barrier`, that key's read back, `$JS.API.STREAM.MSG.GET.KV_<bucket>`, and its
+  purge, `$JS.API.STREAM.PURGE.KV_<bucket>`, which `hold release` and `hold abort` send filtered to
+  the barrier key to remove it (a purge removes records alone, and `held` already deletes and
+  restores these streams); the create and update of
+  `ENVOY_NOTIFICATIONS`, `KV_legion_agents`, `KV_envoy_dpop_proofs` and
+  `KV_envoy_webhook_redelivery`; the updates of `ENVOY_MEASURE` and of the Legion task bucket,
+  `STREAM.UPDATE.KV_legion_tasks`; every stream's and consumer's delete; and the snapshot and
+  restore of `ENVOY_NOTIFICATIONS`, `KV_legion_agents`, `KV_envoy_dpop_proofs` and
+  `KV_envoy_webhook_redelivery`. Every snapshot, and so every backup of a copied bucket
+  (`envoy-infra buckets backup`), is taken under a hold.
+=======
+  the info and create of the Legion task bucket, `$JS.API.STREAM.INFO.KV_legion_tasks` and
+  `STREAM.CREATE.KV_legion_tasks`; the session consumers' records, their bucket's create, snapshot,
+  restore and purge, `$JS.API.STREAM.PURGE.KV_envoy_session_consumers`; each copied bucket's
+  create, update, delete, snapshot and restore with its chunks, its barrier key
+  `$KV.<bucket>.hold.barrier`, that key's read back, `$JS.API.STREAM.MSG.GET.KV_<bucket>`, and its
+  purge, `$JS.API.STREAM.PURGE.KV_<bucket>`, which `hold release` and `hold abort` send filtered to
+  the barrier key to remove it (a purge removes records alone, and `held` already deletes and
+  restores these streams); the create and update of
+  `ENVOY_NOTIFICATIONS`, `KV_legion_agents`, `KV_envoy_dpop_proofs` and
+  `KV_envoy_webhook_redelivery`; the updates of `ENVOY_MEASURE` and of the Legion task bucket,
+  `STREAM.UPDATE.KV_legion_tasks`; every stream's and consumer's delete; the snapshot and
+  restore of `ENVOY_NOTIFICATIONS`, `KV_legion_agents`, `KV_envoy_dpop_proofs` and
+  `KV_envoy_webhook_redelivery`; and the restore with its chunks of every other row
+  `topology.Declared()` marks for backup, `ENVOY_CI_EVENTS` and `KV_envoy_ci_evidence` among them.
+  The held operator also snapshots every backed-up store for post-restore verification, by its
+  exact backing-stream name (`$JS.API.STREAM.SNAPSHOT.<stream>`), and acknowledges snapshot chunks
+  with `$JS.SNAPSHOT.ACK.<stream>.>`.
+  Released and prepare hold neither snapshot nor snapshot-ACK rights.
+  Every operator snapshot, and so every backup of a copied bucket (`envoy-infra buckets backup`),
+  is taken under a hold.
+  For each row that declares a consumer source (`topology.Store.ConsumerSource`), `held` alone also
+  holds `$JS.API.CONSUMER.DURABLE.CREATE.<origin>.*`, by which `streams update` makes the first
+  epoch's consumer, and `$JS.API.CONSUMER.INFO.<origin>.*`. NATS matches `*` only as a whole token,
+  so each admits any durable name on the origin: the writer census refuses one that delivers onto
+  a protected subject, and the streams census removes every other consumer of the origin that
+  matches no declared shape. No row of the table declares one today.
+  Payload rights require a separate origin-bucket marker, `topology.Store.HeldSourceRestore`.
+  Declaration validation requires exactly one declared destination stream with the exact transforms from `$KV.<bucket>.h.*.*` to `<prefix>.{{wildcard(1)}}.{{wildcard(2)}}` and `$KV.<bucket>.h.sync` to `<prefix>.sync`, with a literal destination prefix inside that stream's subjects.
+  Only a valid marked pair gives `held` the two exact `$JS.API.STREAM.MSG.GET.<stream>` calls and publishes to exactly `$KV.<bucket>.h.*.*` and `$KV.<bucket>.h.sync`, never arbitrary source filters.
+  The source's drain proof and the postcheck's kept-route copy accounting use these same two message-read calls ([source accounting](writerhold/README.md#a-rows-exact-consumer-source)).
+  An unmarked consumer source keeps its consumer calls but adds no payload reads or publishes.
+  No production row is marked; prepare and released gain none of these restore rights, and subscriptions and DELETE denies stay unchanged.
+  The generated-phase prepare → Set → held reconnect, census and restart → RunHeld restore and postcheck proof remains outstanding; an already-held fixture does not prove that route.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 
 No phase names a `$SYS` subject or the retired hold bucket `KV_envoy_maintenance`.
 `natsgrant.HoldProbe()` is the hold probe's grant: publish and subscribe `_ENVOY_HOLD_PROBE.none`,
@@ -7157,7 +8076,7 @@ static user `legion-jsread` the deployment repository renders today. It publishe
 `$JS.API.STREAM.NAMES`, `$JS.API.STREAM.LIST`, `$JS.API.STREAM.INFO.*`, `$JS.API.CONSUMER.NAMES.*`,
 `$JS.API.CONSUMER.LIST.*` and `$JS.API.CONSUMER.INFO.*.*`, and subscribes its own inbox prefix
 alone, `_INBOX_legion_jsread.>` (`natsgrant.JSReadInbox`), so the reader connects with that prefix,
-never `_INBOX.>`; it has no deny list. It reads no message: it holds no direct get, no
+never `_INBOX.>`; its one deny is every grant's, the catch-up service's durable's delete (above). It reads no message: it holds no direct get, no
 stored-message get and no consumer create. It holds no create, update, delete or purge of a stream
 or consumer and publishes nothing outside the JetStream API; as every grant that holds a JetStream
 API request, it can have the server publish a JetStream answer on a reply subject of its choosing
@@ -7196,7 +8115,7 @@ lists of the static user `envoy-stepdown` the deployment repository renders toda
 stream and of any of its consumers, which moves a leadership off a server that nears its memory
 kill by a brief leader election (dispatch://INFRA-5508), and subscribes its own inbox prefix alone,
 `_INBOX_envoy_stepdown.>` (`natsgrant.StepDownInbox`), so the service connects with that prefix,
-never `_INBOX.>`; it has no deny list. It refuses `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` on
+never `_INBOX.>`; its one deny is every grant's, the catch-up service's durable's delete (above). It refuses `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` on
 purpose, so a client sends the step-down request alone, as the deployment's `hub-stepdown` command
 does, and natscli's `nats stream cluster step-down`, which reads the stream's info first, is
 refused. It reads no message and no other stream, and holds no create, update, delete or purge of
@@ -7218,7 +8137,7 @@ events from the one durable consumer `ossv-find-builder` of `ENVOY_NOTIFICATIONS
 `$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.ossv-find-builder` and
 `$JS.ACK.ENVOY_NOTIFICATIONS.ossv-find-builder.>`, and it subscribes its own inbox prefix alone,
 `_INBOX_ossv_find.>` (`natsgrant.OSSVFindInbox`), so the runner connects with the inbox prefix
-`_INBOX_ossv_find`, never `_INBOX.>`; it has no deny list. It reads no other consumer, every
+`_INBOX_ossv_find`, never `_INBOX.>`; its one deny is every grant's, the catch-up service's durable's delete (above). It reads no other consumer, every
 other kind that reads consumers of the stream reaching all of them (`Daemon()` and the listener
 kinds' session consumer calls), and it holds no consumer create, so the runner cannot change the
 filters it reads through, and no stored-message get and no direct get. nats-server checks the
@@ -7254,15 +8173,36 @@ both are asked for by the user `service`, and two entries of one account for tha
 refused at the broker's start, naming both. A broker older than this release refuses to start on
 either entry, as an entry of an unknown kind.
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 `natsgrant.Topology()` is the provisioning grant for the [public topology table](#envoy-infra-topology).
 The authoritative inventory is `envoy-infra topology list --json`. The grant publishes
 `$JS.API.INFO` and, for every declared stream (including `KV_<bucket>` and `OBJ_<bucket>`),
 `$JS.API.STREAM.INFO.<name>`, `$JS.API.STREAM.CREATE.<name>` and `$JS.API.STREAM.UPDATE.<name>`
 by the stream's exact name; and for each declared consumer,
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+`natsgrant.Topology()` is the grant of the topology service, the provisioning Job that makes and
+checks the stores of the public `topology` table (`envoy-infra topology apply` and `check`,
+below): `ENVOY_CI_REVISIONS` with its durable `dispatch-ci-revisions`, the bucket
+`envoy_listener`, `ENVOY_MEASURE` and the bucket `legion_tasks`. Its lists are built from that
+table (`topology.Declared()`), so a store reaches the grant only through a row of the table. It
+publishes `$JS.API.INFO`; for each declared stream, a bucket's `KV_<bucket>` included,
+`$JS.API.STREAM.INFO.<name>`, `$JS.API.STREAM.CREATE.<name>` and `$JS.API.STREAM.UPDATE.<name>`
+by the stream's exact name; and for each declared consumer,
+=======
+`natsgrant.Topology()` is the grant of the topology service, the provisioning Job that makes and
+checks the stores of the public `topology` table (`envoy-infra topology apply` and `check`,
+below). The table declares every stream, bucket and object store, including the notification
+stream with the catch-up service's pull durable `catchup-retirements`, the CI revisions stream with its pull durable, and intake's stores.
+Its lists come from that table (`topology.Declared()`), so a store reaches the grant only through
+a row. It publishes `$JS.API.INFO`; for each declared backing stream, by its exact name, its info,
+create, update and restore, plus the restore's chunks (`$JS.SNAPSHOT.RESTORE.<name>.*`); and for
+each declared consumer,
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 `$JS.API.CONSUMER.INFO.<stream>.<durable>`, `$JS.API.CONSUMER.CREATE.<stream>.<durable>` and
 `$JS.API.CONSUMER.CREATE.<stream>.<durable>.>`, the last because nats.go sends the create of a
 consumer with one filter subject on the subject that ends in that filter. It subscribes its own
 inbox prefix alone, `_INBOX_envoy._topology.>` (`natsgrant.TopologyInbox`, under the reply root),
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 so the commands connect with that prefix, never `_INBOX.>`; it has no deny list. It names no
 wildcard over a stream or a consumer and nothing of `ENVOY_NOTIFICATIONS`, and it holds no pull,
 no acknowledgement, no delete of a stream or a consumer, no stored-message get and no direct get.
@@ -7273,12 +8213,42 @@ as a push consumer that delivers to a subject of its choosing. This applies to t
 route durables as well as to the CI durables. NATS does not restrict the configuration in the
 request body, so only the provisioning Job's service account holds the kind and its token reaches
 no serving process. On a hub without an auth callout the same reach is a static user's
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+so the commands connect with that prefix, never `_INBOX.>`; it has no deny list. It names no
+wildcard over a stream or a consumer and nothing of `ENVOY_NOTIFICATIONS`, and it holds no pull,
+no acknowledgement, no delete of a stream or a consumer, no stored-message get and no direct get.
+What its names do not hold back: a stream create or update carries a configuration of the caller's
+choosing, whose source or republish can read any stream of the account (`released`, above), and a
+consumer create carries one too, so while `dispatch-ci-revisions` is absent a holder can create it
+as a push consumer that delivers each revision to a subject of its choosing. NATS checks no
+request's body, so only the provisioning Job's service account holds the kind, and its token
+reaches no serving process; on a hub with no auth callout the same reach is a static user's
+=======
+so the commands connect with that prefix, never `_INBOX.>`; its one deny is every grant's, the catch-up service's durable's delete (above). It names no
+wildcard over a stream or a consumer. It holds no pull, acknowledgement, snapshot, delete of a
+stream or consumer, stored-message get or direct get.
+A stream create, update or restore carries a configuration of the caller's choosing, whose source
+or republish can read any stream of the account (`released`, above), and a
+consumer create carries one too, so while `dispatch-ci-revisions` or `catchup-retirements` is absent a holder can create it
+as a push consumer that delivers each message of its stream a filter it names admits to a subject of its choosing. NATS checks no
+request's body, so only the provisioning Job's service account holds the kind, and its token
+reaches no serving process; on a hub with no auth callout the same reach is a static user's
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 long-lived seed, whose permissions are a copy of `natsgrant.Topology()`. As every grant that holds
 a JetStream API request, it can have the server publish a JetStream answer on a reply subject of
 its choosing (`released`, above). The table holds every project's revisions, so the grant cannot
 be held to projects: a `topology` entry takes no machine id and `*` alone, and the broker refuses
 one with a machine id or with `-` at its start, naming the entry. A broker older than this release
 refuses to start on a `topology` entry, as an entry of an unknown kind.
+
+That is its grant while the hub's streams are not operator-made, and the topology service then
+makes and changes the declared stores and no other. Once they are, the auth service answers the
+`topology` kind, as it answers every client but the operator, without a stream create, update,
+delete or restore (`natsgrant.ForCallout`, with the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE`
+true): it keeps `$JS.API.INFO`, each declared store's info and each declared consumer's calls, and
+only the held operator makes or changes a stream (`envoy-infra streams update` inside a hold). No
+other grant of `natsgrant` makes or changes a stream at all, the listener's, Dispatch's and the
+host's among them (`TestNoGrantButTheHeldOperatorsChangesAStreamOnceStreamsAreOperatorMade`).
 
 **The operator's clocks.** Every `envoy-infra hold` command signs the row it writes with its own
 machine's clock, and the broker refuses a row signed more than five minutes
@@ -7321,6 +8291,39 @@ done prove and then the reconcile over every store, trusting nothing the killed 
 The residual: on this path clients reach the restored and proven hub before its census, until a
 `streams-census` hold runs clean.
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+**The barrier key at a hold's end.** Last before the row leaves `held`, `hold release` and `hold abort` remove `$KV.<bucket>.hold.barrier` from `KV_envoy_session_consumers` and each copied bucket with subject-filtered stream purges.
+The purge, read-back and absence rules are described in [The barrier key at a hold's end](writerhold/README.md#the-barrier-key-at-a-holds-end).
+
+=======
+In `store-recovery`, the journal derives an unresolved restore state from its operations alone.
+Any restore-family stop that did not leave stores unchanged, any cut or superseded restore-family intent, or any pending restore-family intent after the latest restore-family `done` makes the restore unresolved.
+While a restore is unresolved, the hold refuses `hold release`, `store new-epoch`, verification-only attempts, and ordinary `store restore`.
+It admits only `store restore-restart` (plus a crash rerun of a pending restore-family command) and `hold abort` after a stop.
+A verified `store restore-restart` completes recovery, discharges the fence, and lets `hold release` end the hold.
+Before restore changes a target, its intent records each present empty target's readable `envoy_stream_id` as `preflight_empty_stream_id.<store>`.
+The target must have zero messages and zero consumers.
+These identities are separate from archive IDs and `planned_stream_id.<store>`.
+Restart owns the journal's planned restoration IDs and these exact preflight IDs.
+Immediately before deleting a preflight-owned target, restart checks its identity and continued emptiness again.
+An unrecorded, changed, or unreadable identity, unreadable state, or a gained message or consumer refuses recovery.
+Older journals grant no preflight ownership, and later readings never acquire it.
+`hold abort` retains each stop's remaining-state record and every restore-family intent's inputs under `restore_intent.<index>.<key>`.
+That includes original fault times, backup references, replacement and planned identities, and incomplete or completed sync evidence without rewriting an earlier entry.
+Abort ends the hold with `complete` false and does not certify recovery.
+Release the prerequisite writer-hold support before this coupled broker/operator change.
+Deploy the broker and operator together before using a `store-recovery` journal.
+
+`store backup` snapshots a declared-source destination and its origin without consumers (`no_consumers: true`).
+Before either operator restore command opens a hold connection, its staging checks the complete DATA framing of both streams' archives and refuses any archive that holds a consumer.
+The consumer entries in the archive decide this, not the live stream's consumer count at the snapshot's start.
+These archive-admission checks do not prove the generated-phase Set-to-restore route; that proof remains outstanding.
+
+**The barrier key at a hold's end.** Last before the row leaves `held`, `hold release` and `hold abort` remove `$KV.<bucket>.hold.barrier` from `KV_envoy_session_consumers` and each copied bucket with subject-filtered stream purges.
+The purge, read-back and absence rules are described in [The barrier key at a hold's end](writerhold/README.md#the-barrier-key-at-a-holds-end).
+
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 **The hold row and records a broker replica has seen.** Each broker replica keeps a floor of the
 hold row (`holdRowFloor`, a `signedrecord.Floor`, in `internal/cipher/api`): the highest verified
 gen it has served or written, with the digest of that row's signed lines and the latest time the
@@ -7682,6 +8685,7 @@ A plugin release builds the sets from Envoy's names at its own commit, so a list
 later commit that publishes or subscribes to a subject those names lacked needs a hub rendered by
 a later release.
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 The listener's set covers a stream it creates, or one a listener of the same names created. A
 stream an older listener created with the role lanes on it is migrated by the listener's start-up
 (`packages/envoy/internal/bus/stream.go`, `migrateRoleLanesOffStream`), which lists the stream's
@@ -7689,6 +8693,21 @@ consumers, reads and updates every one, and purges the role lanes. The set grant
 calls, so on such a stream, as on a hub given a backup of one, the server refuses the migration.
 Dispatch's server connects with `bus.Connect` and does not attempt the stream migration.
 It does not set the stream's byte limit; `streamMaxBytes` applies only to the dispatch-listener.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+The listener's set covers a stream it creates, or one a listener of the same names created. A
+stream an older listener created with the role lanes on it is migrated by the listener's start-up
+(`packages/envoy/internal/bus/stream.go`, `migrateRoleLanesOffStream`), which lists the stream's
+consumers, reads and updates every one, and purges the role lanes. The set grants none of those
+calls, so on such a stream, as on a hub given a backup of one, the server refuses the migration.
+Dispatch's start-up attempts the same migration (`bus.ConnectOwningStream`, which `envoy-dispatch`
+calls too), and its grant adds none of those calls, so the server refuses it the same way.
+=======
+The listener's set covers the stream the provisioning step makes.
+No listener or Dispatch start changes a stream or migrates role lanes from an older stream.
+The provisioning step (`envoy-infra topology apply`) sets a stream's subjects to its declared row (`internal/topology`, `streamFields`), removing subjects the row lacks.
+The held `envoy-infra streams update` instead adds missing, non-overlapping notification subjects and keeps existing ones (`internal/streamset`, `notificationRaise`).
+Neither command purges stored role-lane messages or migrates the consumers a listener made on those lanes.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 
 ## Changing the module
 

@@ -1036,6 +1036,7 @@ type Config struct {
 	EnvoyAccountTokenFile string
 	// BROKER_NATS_URLS, BROKER_NATS_SEED_FILE, BROKER_NATS_ISSUER_SEED_FILE,
 	// BROKER_NATS_XKEY_SEED_FILE, BROKER_NATS_SERVICES, BROKER_NATS_K8S_AUDIENCE,
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER,
 	// BROKER_NATS_HOLD_READ, BROKER_NATS_HOLD_SIGNING_KEYS, BROKER_NATS_HOLD_POOL_SIZE: the NATS
 	// auth service the broker
@@ -1045,6 +1046,28 @@ type Config struct {
 	// the hub's servers, comma separated, each refused at start, by its place in the list and
 	// never its text, when it carries user info, an "@" after its host, a query or a fragment, or
 	// is no URL: the service connects as its seed's user, and the URLs are written to its log;
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_HOLD_READ,
+	// BROKER_NATS_STREAMS_OPERATOR_MADE, BROKER_NATS_HOLD_SIGNING_KEYS, BROKER_NATS_HOLD_POOL_SIZE:
+	// the NATS auth service the broker runs (internal/cipher/natscallout), which the Envoy hub sends
+	// the authorization of every connection its configuration lists no static user for, and which
+	// answers each with a NATS user of that connection's own, and the NATS writer hold it decides
+	// by. BROKER_NATS_URLS is the hub's servers, comma separated, each refused at start, by its
+	// place in the list and never its text, when it carries user info, an "@" after its host, a
+	// query or a fragment, or is no URL: the service connects as its seed's user, and the URLs are
+	// written to its log;
+=======
+	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_HOLD_READ,
+	// BROKER_NATS_STREAMS_OPERATOR_MADE, BROKER_NATS_REQUIRE_SELECTION_TTL,
+	// BROKER_NATS_HOLD_SIGNING_KEYS, BROKER_NATS_HOLD_POOL_SIZE:
+	// the NATS auth service the broker runs (internal/cipher/natscallout), which the Envoy hub sends
+	// the authorization of every connection its configuration lists no static user for, and which
+	// answers each with a NATS user of that connection's own, and the NATS writer hold it decides
+	// by. BROKER_NATS_URLS is the hub's servers, comma separated, each refused at start, by its
+	// place in the list and never its text, when it carries user info, an "@" after its host, a
+	// query or a fragment, or is no URL: the service connects as its seed's user, and the URLs are
+	// written to its log;
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	// BROKER_NATS_SEED_FILE the service's own NATS user seed, a user the hub lists as an auth
 	// user; BROKER_NATS_ISSUER_SEED_FILE the account seed the hub names as its auth_callout
 	// issuer, which signs every user the service admits; BROKER_NATS_XKEY_SEED_FILE the curve
@@ -1152,6 +1175,32 @@ type Config struct {
 	// released; true, the broker refuses to start without an operator entry in
 	// BROKER_NATS_SERVICES and without BROKER_NATS_HOLD_SIGNING_KEYS, and starts with no row,
 	// refusing every client but the operator until a row that verifies is written.
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	// BROKER_NATS_STREAMS_OPERATOR_MADE, true or false, default false, is whether the auth service
+	// answers every client but the operator without a stream create, update, delete or restore
+	// (natsgrant.ForCallout): false, every client is answered its kind's grant whole, stream calls
+	// included, so a program that makes its own streams keeps the calls its start sends; true, only
+	// the operator makes, changes or removes a stream, for a hub whose every program beside the
+	// auth service starts with ENVOY_STREAMS_OPERATOR_MADE=1 and only reads its streams, so it is
+	// set true only after each of them does.
+=======
+	// BROKER_NATS_STREAMS_OPERATOR_MADE, true or false, default false, is whether the auth service
+	// answers every client but the operator without a stream create, update, delete or restore
+	// (natsgrant.ForCallout): false, every client is answered its kind's grant whole, stream calls
+	// included, so a program that makes its own streams keeps the calls its start sends; true, only
+	// the operator makes, changes or removes a stream, for a hub whose every program beside the
+	// auth service starts with ENVOY_STREAMS_OPERATOR_MADE=1 and only reads its streams, so it is
+	// set true only after each of them does.
+	// BROKER_NATS_REQUIRE_SELECTION_TTL, true or false, default false, is whether the auth service
+	// refuses a connection whose grant writes a key of the session consumers' selection bucket
+	// ($KV.envoy_session_consumers.>, read from the grant whatever its kind, the operator's while
+	// the hold is held included) and whose client name lacks the word selection-ttl after its
+	// first word, which a build that writes every such record with a Nats-TTL names
+	// (lacks_selection_ttl): false, such a connection is admitted as before and counted in
+	// broker_nats_callout_name_word_would_refuse_total by the grant's kind; true, it is refused, so
+	// it is set true only once that count has stayed at zero for 7 full days.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	// BROKER_NATS_HOLD_SIGNING_KEYS is the operator's Ed25519 public keys, a list for rotation,
 	// parted by whitespace or commas, each the unpadded base64url of its 32 bytes and refused by its
 	// place in the list, never its text: every write of the /v1/nats-hold routes must be signed by
@@ -1397,6 +1446,20 @@ type NATSCallout struct {
 	// HoldRead is BROKER_NATS_HOLD_READ: whether the auth service reads the writer hold's row at
 	// every decision.
 	HoldRead bool
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	// StreamsOperatorMade is BROKER_NATS_STREAMS_OPERATOR_MADE: whether the auth service answers
+	// every client but the operator without a stream create, update, delete or restore.
+	StreamsOperatorMade bool
+=======
+	// StreamsOperatorMade is BROKER_NATS_STREAMS_OPERATOR_MADE: whether the auth service answers
+	// every client but the operator without a stream create, update, delete or restore.
+	StreamsOperatorMade bool
+	// RequireSelectionTTL is BROKER_NATS_REQUIRE_SELECTION_TTL: whether the auth service refuses a
+	// connection whose grant writes the session consumers' selection bucket and whose client name
+	// lacks the word selection-ttl, rather than admitting and counting it.
+	RequireSelectionTTL bool
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	// HoldSigningKeys is BROKER_NATS_HOLD_SIGNING_KEYS, in the list's order: the operator's public
 	// keys, retired ones kept verify-only among them, one of which must have signed every hold row,
 	// record and cutover row a route stores and the auth service reads.

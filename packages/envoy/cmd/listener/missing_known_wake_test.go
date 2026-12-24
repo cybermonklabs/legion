@@ -38,11 +38,17 @@ func TestTheMonitorOpensAKnownSessionStoreWhoseBucketCameBack(t *testing.T) {
 	if err := js.DeleteKeyValue(bus.KnownSessionBucket); err != nil {
 		t.Fatalf("delete the known-session bucket: %v", err)
 	}
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	// The fake clock is the store's own timer clock: nothing moves it, so the retry's first
 	// attempt, armed a second out, never fires and the store keeps what its open found.
 	retries := clocktest.New(time.Now())
 	known, err := session.OpenKnownSessions(t.Context(), testnats.Connect(t, uri), session.WithKnownSessionReplicas(1),
 		session.WithKnownSessionTimers(retries))
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	known, err := session.OpenKnownSessions(t.Context(), testnats.Connect(t, uri), session.WithKnownSessionReplicas(1))
+=======
+	known, err := session.OpenKnownSessions(t.Context(), testnats.Connect(t, uri))
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	if err != nil {
 		t.Fatalf("open the known-session store: %v", err)
 	}

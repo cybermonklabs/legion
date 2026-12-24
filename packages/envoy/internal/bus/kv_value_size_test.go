@@ -28,7 +28,8 @@ func TestAKeyValueWriteOfAValueTooLargeForTheBusIsErrTooLarge(t *testing.T) {
 		t.Fatalf("jetstream: %v", err)
 	}
 	const valueBound = 4096
-	kv, err := EnsureKeyValue(t.Context(), client.Conn, js, &nats.KeyValueConfig{Bucket: "kv_value_size", Storage: nats.MemoryStorage, MaxValueSize: valueBound})
+	testnats.CreateKeyValueOn(t, client.Conn, &nats.KeyValueConfig{Bucket: "kv_value_size", Storage: nats.MemoryStorage, MaxValueSize: valueBound})
+	kv, err := OpenKeyValueAtStart(t.Context(), client.Conn, js, "kv_value_size")
 	if err != nil {
 		t.Fatalf("create bucket: %v", err)
 	}

@@ -13,10 +13,29 @@ require (
 	github.com/go-jose/go-jose/v4 v4.1.6
 	github.com/googleapis/gax-go/v2 v2.27.0
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	github.com/nats-io/jwt/v2 v2.9.1
 	github.com/nats-io/nats-server/v2 v2.15.4
 	github.com/nats-io/nats.go v1.56.1-0.20261214110948-3817e088bf1f
 	github.com/nats-io/nkeys v0.5.1
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	github.com/jackc/pgx/v5 v5.13.0
+	github.com/nats-io/jsm.go v0.5.0
+	github.com/nats-io/jwt/v2 v2.8.2
+	github.com/nats-io/nats-server/v2 v2.15.1
+	github.com/nats-io/nats.go v1.55.0
+	github.com/nats-io/nkeys v0.4.16
+	github.com/nats-io/nuid v1.0.1
+=======
+	github.com/jackc/pgx/v5 v5.13.0
+	github.com/klauspost/compress v1.20.4
+	github.com/nats-io/jsm.go v0.5.0
+	github.com/nats-io/jwt/v2 v2.8.3
+	github.com/nats-io/nats-server/v2 v2.15.3
+	github.com/nats-io/nats.go v1.55.0
+	github.com/nats-io/nkeys v0.4.17
+	github.com/nats-io/nuid v1.0.1
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	github.com/pulumi/pulumi-aws/sdk/v7 v7.50.0
 	github.com/pulumi/pulumi-command/sdk v1.2.1
 	github.com/pulumi/pulumi-docker/sdk/v5 v5.2.0
@@ -146,7 +165,12 @@ require (
 	github.com/jackc/puddle/v2 v2.2.3 // indirect
 	github.com/json-iterator/go v1.1.12 // indirect
 	github.com/kevinburke/ssh_config v1.6.0 // indirect
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	github.com/klauspost/compress v1.21.0 // indirect
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	github.com/klauspost/compress v1.20.1 // indirect
+=======
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	github.com/lucasb-eyer/go-colorful v1.4.1 // indirect
 	github.com/lufia/plan9stats v0.0.0-20211012122336-39d0f177ccd0 // indirect
 	github.com/magiconair/properties v1.8.10 // indirect
@@ -259,9 +283,23 @@ require (
 
 replace github.com/sjawhar/envoy => ../
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // The ygo fork at envoy's version (packages/envoy/go.mod), for this module's builds with no
 // workspace: a replace acts only in a main module, and envoy's pmdoc needs the fork's crdt.ApplyView.
 replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.26
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// nats-server pins the Antithesis SDK's no-op build, v0.8.0-default-no-op, which compiles the SDK
+// in only under the build tag enable_antithesis_sdk. jsm.go v0.5.0 requires v0.8.0, which compiles
+// it in unless no_antithesis_sdk is set, and would win the version selection; this module keeps
+// nats-server's pin, so the nats-server code envoy-infra links builds as it does in the envoy module.
+replace github.com/antithesishq/antithesis-sdk-go => github.com/antithesishq/antithesis-sdk-go v0.8.0-default-no-op
+=======
+// nats-server pins the Antithesis SDK's no-op build, v0.9.0-default-no-op, which compiles the SDK
+// in only under the build tag enable_antithesis_sdk. jsm.go v0.5.0 requires v0.8.0, which compiles
+// it in unless no_antithesis_sdk is set, and would win the version selection; this module keeps
+// nats-server's pin, so the nats-server code envoy-infra links builds as it does in the envoy module.
+replace github.com/antithesishq/antithesis-sdk-go => github.com/antithesishq/antithesis-sdk-go v0.9.0-default-no-op
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 
 // github.com/gorilla/websocket at the ygo fork's version, as the root go.work holds it, for this
 // module's builds with no workspace (the heldport wrapper image's). A later one makes ygo's closing

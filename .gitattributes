@@ -117,6 +117,7 @@ packages/pi-legion/scripts/**/*.go                 quality-class=go-script
 scripts/e2e/lib/*.go                               quality-class=go-script
 .github/actions/setup-bazel/sandbox.bazelrc         quality-class=config
 .github/changelog-packages                         quality-class=config
+packages/envoy/deploy/compose/single-node.nats.conf quality-class=config
 docs/site/media/broker/agent/bashrc                quality-class=shell
 .github/scripts/ci-log-command                     quality-class=shell
 packages/envoy/scripts/airlock/credential-helper   quality-class=shell

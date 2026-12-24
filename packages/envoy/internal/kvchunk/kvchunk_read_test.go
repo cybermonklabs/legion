@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
@@ -106,7 +105,8 @@ func TestReadAnswersADamagedRecordWithNoLayout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	kv, err := bus.EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: "kvchunk_read", Storage: nats.MemoryStorage})
+	testnats.CreateKeyValueOn(t, conn, &nats.KeyValueConfig{Bucket: "kvchunk_read", Storage: nats.MemoryStorage})
+	kv, err := bus.OpenKeyValueAtStart(t.Context(), conn, js, "kvchunk_read")
 	if err != nil {
 		t.Fatalf("create the bucket: %v", err)
 	}
@@ -168,7 +168,8 @@ func TestReadOfAManifestARewriteReplacedAnswersTheNewRecord(t *testing.T) {
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	kv, err := bus.EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: "kvchunk_reread", Storage: nats.MemoryStorage})
+	testnats.CreateKeyValueOn(t, conn, &nats.KeyValueConfig{Bucket: "kvchunk_reread", Storage: nats.MemoryStorage})
+	kv, err := bus.OpenKeyValueAtStart(t.Context(), conn, js, "kvchunk_reread")
 	if err != nil {
 		t.Fatalf("create the bucket: %v", err)
 	}

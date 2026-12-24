@@ -14,6 +14,7 @@ type Permissions struct {
 
 // rules wraps a natsgrant grant as the rules of a User: its allow lists, then its deny lists. A hub
 // renders each deny list as the user's "deny" list, which nats-server applies after the allow
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // list. Every set built on natsgrant's listener grant denies a publish on Dispatch's lane, on
 // GitHub's lane and on the CI lane, but the lanes its own user publishes, and Dispatch's set keeps
 // the CI lane open too (the comment on natsgrant's dispatchLane says which). Dispatch's set also
@@ -23,6 +24,18 @@ type Permissions struct {
 // HostPermissions and EdgePermissions hold
 // no stream's create or update, which the other sets built on the listener grant keep for the
 // listener that owns the notification stream.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// list. Every set built on natsgrant's listener grant denies a publish on Dispatch's lane and on
+// GitHub's lane, but the lane its own user publishes (the comment on natsgrant's dispatchLane says
+// which). Dispatch's set also denies the listener's resume lane. No set has a subscribe deny.
+=======
+// list. Every set denies the delete of the catch-up service's durable on the notification stream,
+// as every natsgrant grant does. Every set built on natsgrant's listener grant also denies a
+// publish on Dispatch's lane and on GitHub's lane, except the lane its own user publishes (the
+// comment on natsgrant's dispatchLane says which), and every store-service lane and the CI events
+// subjects. Dispatch's set additionally denies the listener's resume lane. No set has a subscribe
+// deny.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 func rules(grant natsgrant.Permissions) Permissions {
 	return Permissions{
 		Publish:   Rules{Allow: grant.Publish, Deny: grant.PublishDeny},
@@ -45,18 +58,34 @@ func ListenerHostPermissions(machineID string) Permissions {
 
 // WebhookListenerHostPermissions is the grant of the user of the listener that receives GitHub's
 // webhook (its ENVOY_WEBHOOKS names github), as machine machineID (natsgrant.WebhookListenerHost):
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // ListenerHostPermissions with GitHub's lane and the CI lane taken off its publish deny, and the
 // CI events stream's info and create ($JS.API.STREAM.INFO.ENVOY_CI_EVENTS,
 // $JS.API.STREAM.CREATE.ENVOY_CI_EVENTS), with the info and creates of each durable topology
 // declares on that stream (ClickHouse's, clickhouse-ci), last in its publish. The set still denies
 // Dispatch's lane. A gcp:NatsHub user with listenerMachineId and githubWebhook holds it.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// ListenerHostPermissions with GitHub's lane taken off its publish deny. The set still denies
+// Dispatch's lane. A gcp:NatsHub user with listenerMachineId and githubWebhook holds it.
+=======
+// ListenerHostPermissions with GitHub's lane taken off its publish deny. The set still denies
+// Dispatch's lane, every store-service lane and the CI events subjects. A gcp:NatsHub user with
+// listenerMachineId and githubWebhook holds it.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 func WebhookListenerHostPermissions(machineID string) Permissions {
 	return rules(natsgrant.WebhookListenerHost(machineID))
 }
 
 // EdgePermissions is the grant of an edge listener's own NATS user (natsgrant.Edge), or its refusal.
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // Like every set built on the listener grant, it denies Dispatch's lane, GitHub's lane and the CI
 // lane.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// Like every set built on the listener grant, it denies Dispatch's lane and GitHub's lane.
+=======
+// Like every set built on the listener grant, it denies Dispatch's, GitHub's and store-service
+// lanes, and the CI events subjects.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 func EdgePermissions(machineID string, projects []string) (Permissions, error) {
 	grant, err := natsgrant.Edge(machineID, projects)
 	if err != nil {

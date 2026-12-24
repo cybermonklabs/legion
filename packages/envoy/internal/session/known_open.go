@@ -28,7 +28,26 @@ import (
 // the error and a nil *KnownSessions, which answers and writes nothing. ctx bounds the first
 // attempt, the one the start waits on (openKnownBucket).
 func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSessionsOption) (*KnownSessions, error) {
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	opts := knownSessionsDefaults()
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	opts := knownSessionsOpts{
+		replicas:   1,
+		now:        time.Now,
+		retryFirst: knownBucketRetryFirst,
+		retryMax:   knownBucketRetryMax,
+		openWait:   knownBucketOpenWait,
+		serveWait:  knownBucketServeWait,
+	}
+=======
+	opts := knownSessionsOpts{
+		now:        time.Now,
+		retryFirst: knownBucketRetryFirst,
+		retryMax:   knownBucketRetryMax,
+		openWait:   knownBucketOpenWait,
+		serveWait:  knownBucketServeWait,
+	}
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	for _, o := range options {
 		o(&opts)
 	}
@@ -85,7 +104,7 @@ func knownGrantWait(conn *nats.Conn, err error) time.Duration {
 // attempt and the background repair's alike. A test's WithKnownSessionBucketWrap wraps the handle
 // it opens.
 func (s *KnownSessions) openBucket(ctx context.Context, conn *nats.Conn) (bus.KeyValue, error) {
-	kv, err := openKnownBucket(ctx, conn, s.replicas, s.openWait, s.serveWait)
+	kv, err := openKnownBucket(ctx, conn, s.openWait, s.serveWait)
 	if !errors.Is(err, bus.ErrCopiedBucketGrantBackoff) {
 		s.bucketMissing.Store(errors.Is(err, bus.ErrBucketMissing))
 	}
@@ -96,18 +115,27 @@ func (s *KnownSessions) openBucket(ctx context.Context, conn *nats.Conn) (bus.Ke
 }
 
 // openKnownBucket makes one attempt to open the bucket on conn. The bucket is one a listener
-// copies, which bus.EnsureKeyValue creates, with the retention and the copies the deployment asks
-// for, only through a test fixture's connection (bus.CreateCopiedBucketsOn), and otherwise answers
-// bus.ErrBucketMissing; the first attempt and the background repair's alike.
+// copies, which the provisioning step makes and no listener creates, so a bucket the server does
+// not hold is bus.ErrBucketMissing; the first attempt and the background repair's alike.
 //
 // The first read waits at most openWait (knownBucketOpenWait unless a test or a test build set
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // another, WithKnownSessionOpenWait) or until ctx ends (bus.Bounded): nats.go's request takes no
 // context, and the background repair holds repairMu until this read ends. It learns of a grant
 // refusal immediately on a bus client's connection. Only a bucket the server says it does not hold
 // goes through bus.EnsureKeyValue, which reports a missing bucket (or creates it for a test
 // fixture).
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// another, WithKnownSessionOpenWait) and learns of a grant refusal immediately on a bus client's
+// connection. Only a bucket the server says it does not hold goes through bus.EnsureKeyValue,
+// which reports a missing bucket (or creates it for a test fixture).
+=======
+// another, WithKnownSessionOpenWait) and learns of a grant refusal immediately on a bus client's
+// connection.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 //
 // The handle it returns waits serveWait (knownBucketServeWait, the wait the listener's other
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // stores give their bucket calls, unless a test set another, WithKnownSessionServeWait) for each
 // call whose context names no deadline, so a write does not give up on a cluster that is merely
 // slow: its legacy handle through the JetStream context's MaxWait, and its jetstream handle, which
@@ -124,6 +152,19 @@ func (s *KnownSessions) openBucket(ctx context.Context, conn *nats.Conn) (bus.Ke
 // server's "bucket not found", and any error of the create or the re-read it makes on a fixture's
 // connection. Nor does a JetStream context this function cannot build.
 func openKnownBucket(ctx context.Context, conn *nats.Conn, replicas int, openWait, serveWait time.Duration) (bus.KeyValue, error) {
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// stores give their bucket calls, unless a test set another, WithKnownSessionServeWait), so writes
+// and watches do not give up on a cluster that is merely slow. The caller's context and loss of the
+// connection the write went out on also bound a write (RecordWithin, bus.BoundedOn). The open's
+// shorter wait is for the attempt a start waits on, not the work that follows.
+func openKnownBucket(ctx context.Context, conn *nats.Conn, replicas int, openWait, serveWait time.Duration) (bus.KeyValue, error) {
+=======
+// stores give their bucket calls, unless a test set another, WithKnownSessionServeWait), so writes
+// and watches do not give up on a cluster that is merely slow. The caller's context and loss of the
+// connection the write went out on also bound a write (RecordWithin, bus.BoundedOn). The open's
+// shorter wait is for the attempt a start waits on, not the work that follows.
+func openKnownBucket(ctx context.Context, conn *nats.Conn, openWait, serveWait time.Duration) (bus.KeyValue, error) {
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	opening, err := knownJetStream(conn, openWait)
 	if err != nil {
 		return bus.KeyValue{}, err
@@ -135,6 +176,7 @@ func openKnownBucket(ctx context.Context, conn *nats.Conn, replicas int, openWai
 		return kv, err
 	})
 	if errors.Is(err, nats.ErrBucketNotFound) {
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 		if _, err := bus.EnsureKeyValue(ctx, conn, opening, &nats.KeyValueConfig{
 			Bucket:   bus.KnownSessionBucket,
 			TTL:      KnownSessionRetention,
@@ -145,6 +187,23 @@ func openKnownBucket(ctx context.Context, conn *nats.Conn, replicas int, openWai
 		}
 	} else if err != nil {
 		return bus.KeyValue{}, fmt.Errorf("look up the known-session bucket: %w", err)
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+		if _, err := bus.EnsureKeyValue(ctx, conn, opening, &nats.KeyValueConfig{
+			Bucket:   bus.KnownSessionBucket,
+			TTL:      KnownSessionRetention,
+			Replicas: replicas,
+			Storage:  nats.FileStorage,
+		}); err != nil {
+			return bus.KeyValue{}, err
+		}
+	} else if err != nil {
+		return bus.KeyValue{}, err
+=======
+		return bus.KeyValue{}, fmt.Errorf("KV_%s STREAM.INFO: %w", bus.KnownSessionBucket, bus.ErrBucketMissing)
+	}
+	if err != nil {
+		return bus.KeyValue{}, err
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	}
 	serving, err := bus.JetStreamOn(conn, nats.MaxWait(serveWait))
 	if err != nil {

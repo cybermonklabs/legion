@@ -110,16 +110,32 @@ func TestVersionStandsAlone(t *testing.T) {
 	if stdout.Len() != 0 {
 		t.Errorf("stdout %q, want none", stdout.String())
 	}
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	if !strings.Contains(stderr.String(), "envoy-infra: the command is seed, render, buckets, routes, topology or roles, or --version alone\n") {
 		t.Errorf("stderr %q does not say what the command takes", stderr.String())
 	}
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+=======
+	if !strings.Contains(stderr.String(), "envoy-infra: the command is seed, render, routes, streams, buckets, hold, topology or store, or --version alone\n") {
+		t.Errorf("stderr %q does not say what the command takes", stderr.String())
+	}
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	if strings.Contains(stderr.String(), canary) {
 		t.Errorf("stderr echoes the word given: %q", stderr.String())
 	}
 }
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // TestHelpNamesVersion: the usage names --version beside the seed, render, buckets, routes and
 // roles commands' own usage.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// TestHelpNamesVersion: the usage names --version beside the seed, render, routes, streams (check,
+// and the writer hold's update and census), buckets and hold commands' own usage.
+=======
+// TestHelpNamesVersion: the usage names --version beside the seed, render, routes, streams (check,
+// and the writer hold's update and census), buckets, hold (with the selection bucket's TTL audit
+// and rewrite) and store commands' own usage.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 func TestHelpNamesVersion(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := run(context.Background(), []string{"--help"}, &stdout, &stderr, noStore(t), noHub(t)); code != 0 {
@@ -129,11 +145,34 @@ func TestHelpNamesVersion(t *testing.T) {
 		"usage: envoy-infra --version\n",
 		"usage: envoy-infra seed {check|generate|verify}",
 		"usage: envoy-infra render {nats-start-script|webhook-listener-env|metric-filters}",
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 		"usage: envoy-infra buckets create|recreate|check --nats URL",
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+		"envoy-infra streams check --nats-url <urls>",
+		"usage: envoy-infra streams update [--hold ID] --reason R",
+		"       envoy-infra streams census [--hold ID] --reason R",
+		"usage: envoy-infra buckets create|recreate|restore [--hold ID] --reason R [options]",
+		"usage: envoy-infra hold status|prepare|set|abort|release|restore|prove|keygen",
+=======
+		"envoy-infra streams check --nats-url <urls>",
+		"usage: envoy-infra streams update [--hold ID] --reason R",
+		"       envoy-infra streams census [--hold ID] --reason R",
+		"usage: envoy-infra buckets create|recreate|restore [--hold ID] --reason R [options]",
+		"usage: envoy-infra hold status|prepare|set|abort|release|restore|prove|keygen",
+		"  selection-ttl-audit  --token-file F --nats URL...",
+		"  selection-ttl-rewrite  [--hold ID] --reason R --cutoff-read F --cutoff-switched-at T",
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 		"usage: envoy-infra routes record --namespace <ns> --statefulset <name> --out <file>",
 		"       envoy-infra routes check --namespace <ns> --statefulset <name> --record <file>",
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 		"usage: envoy-infra roles generation advance --object gs://<bucket>/<name> --recovery-id <id> [--create-at <n>]\n",
 		"       envoy-infra roles generation show --object gs://<bucket>/<name>\n",
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+=======
+		"usage: envoy-infra store backup --servers <urls>",
+		"       envoy-infra store restore --servers <urls>",
+		"       envoy-infra store new-epoch --servers <urls>",
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	} {
 		if !strings.Contains(stderr.String(), line) {
 			t.Errorf("the usage lacks %q: %q", line, stderr.String())

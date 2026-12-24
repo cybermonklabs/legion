@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Topology reconciliation waits for a parent stream's actual replica assignment
+  before a dependent declared-consumer write, including an expansion accepted by
+  an earlier apply. It reads the consumer again after the wait because the server
+  can migrate it automatically. The wait respects the caller's deadline and
+  cancellation, uses five seconds when the caller has no deadline, and does not
+  require every assigned replica to be online. A durable that disappears during
+  the wait is not recreated.
+time: 2026-12-12T07:25:33Z
+custom:
+  Issue: pr8478

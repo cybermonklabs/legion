@@ -25,6 +25,7 @@ go_test(
     srcs = [
         "barrier_test.go",
         "client_test.go",
+        "export_test.go",
         "journal_answers_test.go",
         "journal_bind_test.go",
         "journal_clock_test.go",
@@ -40,6 +41,7 @@ go_test(
         "journal_residual_test.go",
         "journal_restore_test.go",
         "journal_rotation_test.go",
+        "journal_source_evidence_test.go",
         "journal_strict_test.go",
         "journal_test.go",
         "journal_wayout_test.go",
@@ -47,6 +49,10 @@ go_test(
         "model_state_test.go",
         "model_test.go",
         "model_transitions_test.go",
+        "selection_ttl_test.go",
+        "source_evidence_test.go",
+        "store_recovery_test.go",
+        "streams_lower_test.go",
         "table_test.go",
     ],
     # After its tests pass, the database-skip count over this run's log.

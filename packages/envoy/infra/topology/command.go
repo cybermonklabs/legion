@@ -1,8 +1,10 @@
-// Package topology runs the commands that apply and check Envoy's declared JetStream topology.
+// Package topology runs the commands that apply, check and list Envoy's declared JetStream
+// topology.
 package topology
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -23,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-file <path> | --seed-file <path> | --google-audience <audience>) [--admit-wait <duration>] [--placement-wait <duration>]
        envoy-infra topology check --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>]
        envoy-infra topology list --json
@@ -46,21 +49,73 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     inputs' digest, fileStore (the bytes each hub member's file store needs: the byte limits of the
     stores that have one, with a tenth more for Raft; an unbounded bucket adds nothing), and each
     store's name, kind, owner, byte and message limits, age, copies and durables.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>]
+       envoy-infra topology check --servers <urls> (--token-file <path> | --seed-file <path>) [--admit-wait <duration>]
+  apply makes missing stores and, in fixed consumer-name mode, their declared consumers, and
+    updates toward the declared settings without deleting anything or lowering a limit.
+  check reads the declared stores and consumers without changing anything and compares every
+    key of each configuration; each difference is printed on its own line, named by its JSON
+    key. A missing fresh-mode consumer is reported as owed to Dispatch, not as a difference.
+=======
+const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-file <path> | --seed-file <path> | --no-credential) [--admit-wait <duration>] [--session-max-age <duration>]
+       envoy-infra topology check --servers <urls> (--token-file <path> | --seed-file <path> | --no-credential) [--admit-wait <duration>] [--session-max-age <duration>]
+       envoy-infra topology list --json [--session-max-age <duration>]
+  apply makes missing stores and, in fixed consumer-name mode, their declared consumers, and
+    updates toward the declared settings without deleting anything, setting a byte limit below
+    the bytes a store holds or lowering another limit. It sends nothing for a table whose
+    streams' subjects overlap.
+  check reads every raw configuration key without changing anything; each difference is printed
+    on its own line by its JSON key. A missing fresh-mode durable of Dispatch's is reported as
+    owed to Dispatch, not as a difference.
+  list prints every declared store as JSON, with the table's version, the inputs' digest and the
+    file store each hub member needs, in bytes. It connects to no server and reads no credential.
+  apply and check take every store and declared consumer at one copy on a server in no cluster,
+    which refuses more, and at the table's 3 on a server in a cluster, however many of its
+    servers run; they log the count. Nothing else changes it, and the inputs' digest on every
+    store names any count but 3.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
   --servers is the hub's NATS URLs, comma-separated.
   --token-file holds the topology service's token for the auth service. --seed-file instead
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
     holds a static topology user's nkey seed. apply also takes --google-audience for a Google
     service identity token from the metadata server. Choose exactly one credential.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+    holds a static topology user's nkey seed. Exactly one credential file is required.
+=======
+    holds a static topology user's nkey seed. --no-credential connects with none, for a hub with
+    no authorization; a hub that requires one refuses it. Exactly one of the three is required.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
   --admit-wait defaults to 0. Authorization refusals are logged with the time and retried every
     10 seconds until this duration passes. Any other connection error ends the command at once.
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
   --placement-wait bounds apply's wait on those answers, from its first such answer; past it
     apply exits 1 with the last answer. It defaults to 0, no bound of its own, unlike
     --admit-wait's 0: a member that stays down, or a hub that stays without a leader, then holds
     apply until the command gets SIGINT or SIGTERM, as a Job's deadline sends it. apply alone takes
     it.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+=======
+  --session-max-age is the session bucket's age, 2h0m0s when unset, and must be greater than 0.
+    Every store records the digest of the inputs it was applied for, so check names each store
+    applied for another age.
+  --json selects list's one output, JSON; list requires it.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
   --help prints this help.
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
   ENVOY_CONSUMER_NAMES: unset or fixed makes every declared consumer; fresh leaves the creation of
     each consumer Dispatch names afresh to Dispatch. Any other value is a usage error.
   Exit codes: 0 applied or no differences; 1 a difference, refusal or failed request; 2 usage.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+  ENVOY_CONSUMER_NAMES: unset or fixed makes declared consumers; fresh leaves their creation to
+    Dispatch. Any other value is a usage error.
+  Exit codes: 0 applied or no differences; 1 a difference, refusal or failed request; 2 usage.
+=======
+  ENVOY_CONSUMER_NAMES: unset or fixed makes declared consumers; fresh leaves the creation of
+    Dispatch's durable to Dispatch. Any other value is a usage error.
+  Exit codes: 0 applied, no differences or listed; 1 a difference, refusal or failed request;
+    2 usage.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 `
 
 // admissionInterval is the fixed wait between authorization refusals, not a reconnect backoff.
@@ -75,7 +130,9 @@ var admissionTimer = time.NewTimer
 
 // Command runs `envoy-infra topology` with args, the words after "topology", and returns its
 // exit code. It reads the consumer-name mode once through the caller's environment lookup before
-// connecting, so concurrent calls need not change the process environment.
+// connecting, so concurrent calls need not change the process environment. apply and check take
+// the rows declared for the session age --session-max-age gives at the copies of the server they
+// reach (reconcile.Rows), and log that count once connected.
 func Command(ctx context.Context, args []string, stdout, stderr io.Writer, getenv func(string) string) int {
 	word := ""
 	if len(args) > 0 {
@@ -100,17 +157,34 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 	servers := flags.String("servers", "", "the hub's NATS URLs, comma-separated")
 	tokenFile := flags.String("token-file", "", "the topology service's token file")
 	seedFile := flags.String("seed-file", "", "the static topology user's nkey seed file")
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	var googleAudience string
 	if word == "apply" {
 		flags.StringVar(&googleAudience, "google-audience", "", "the topology service's Google identity token audience")
 	}
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+=======
+	noCredential := flags.Bool("no-credential", false, "connect with no credential")
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	admitWait := flags.Duration("admit-wait", 0, "the bound on waiting for authorization")
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	placementWait := flags.Duration("placement-wait", 0, "the bound on applying again on a peer offline or a hub with no leader")
 	usage := func(problem string) int {
 		fmt.Fprintf(stderr, "%s: %s\n", program, problem)
 		fmt.Fprint(stderr, usageText)
 		return 2
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	usage := func(problem string) int {
+		fmt.Fprintf(stderr, "%s: %s\n", program, problem)
+		fmt.Fprint(stderr, usageText)
+		return 2
+=======
+	sessionMaxAge := flags.Duration("session-max-age", topology.DefaultInputs().SessionMaxAge, "the session bucket's age")
+	if code, done := parse(flags, program, args[1:], stderr); done {
+		return code
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	}
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	if err := flags.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			fmt.Fprint(stderr, usageText)
@@ -134,12 +208,33 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 			return usage("exactly one of --token-file, --seed-file and --google-audience is required")
 		}
 		return usage("exactly one of --token-file and --seed-file is required, not both or neither")
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	if err := flags.Parse(args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprint(stderr, usageText)
+			return 0
+		}
+		// flag's own error quotes rejected words and values, which may hold a credential.
+		return usage("a flag it does not take, or a value it cannot parse")
+	}
+	if flags.NArg() > 0 {
+		return usage("it takes no words after its flags")
+	}
+	if (*tokenFile == "") == (*seedFile == "") {
+		return usage("exactly one of --token-file and --seed-file is required, not both or neither")
+=======
+	if countSet(*tokenFile != "", *seedFile != "", *noCredential) != 1 {
+		return usage(stderr, program, "exactly one of --token-file, --seed-file and --no-credential is required, not two or none")
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	}
 	if *servers == "" {
-		return usage("--servers is required")
+		return usage(stderr, program, "--servers is required")
 	}
 	if *admitWait < 0 {
-		return usage("--admit-wait must be 0 or greater")
+		return usage(stderr, program, "--admit-wait must be 0 or greater")
+	}
+	if *sessionMaxAge <= 0 {
+		return usage(stderr, program, "--session-max-age must be greater than 0")
 	}
 	if *placementWait < 0 {
 		return usage("--placement-wait must be 0 or greater")
@@ -153,12 +248,13 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 	}
 	value := getenv(core.EnvConsumerNames)
 	if err := core.CheckConsumerNames(core.EnvConsumerNames, value); err != nil {
-		return usage(err.Error())
+		return usage(stderr, program, err.Error())
 	}
 	names := reconcile.FixedNames
 	if value == reconcile.FreshNames.String() {
 		names = reconcile.FreshNames
 	}
+	inputs := topology.Inputs{SessionMaxAge: *sessionMaxAge}
 
 	// A publish denied by the grant gets an asynchronous permissions error, not a JetStream
 	// reply. End that request with its refusal rather than leaving it waiting for a reply.
@@ -179,10 +275,18 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 		return 1
 	}
 	defer conn.Close()
+	rows, copies := reconcile.Rows(conn, inputs)
+	fmt.Fprintln(stderr, copiesLine(program, copies, conn.ConnectedClusterName() != ""))
 	if word == "apply" {
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 		changes, err := applyWhileMomentary(work, clock.Real(), stderr, *placementWait, func(ctx context.Context) ([]reconcile.Change, error) {
 			return reconcile.Apply(ctx, conn, topology.Declared(), names)
 		})
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+		changes, err := reconcile.Apply(work, conn, topology.Declared(), names)
+=======
+		changes, err := reconcile.Apply(work, conn, rows, names)
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 		for _, change := range changes {
 			fmt.Fprintln(stdout, change.String())
 		}
@@ -192,7 +296,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 		}
 		return 0
 	}
-	differences, owed, err := reconcile.Check(work, conn, topology.Declared(), names)
+	differences, owed, err := reconcile.Check(work, conn, rows, names)
 	for _, difference := range differences {
 		fmt.Fprintln(stdout, difference.String())
 	}
@@ -209,12 +313,153 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 	return 0
 }
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // connect reads the chosen credential on each attempt. File errors name the flag and system
 // reason, never the path: a pasted token or seed may have been given where the path belongs.
 func connect(servers, seedFile string, reader natscred.TokenReader, handler nats.Option) (*nats.Conn, error) {
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// connect reads the chosen credential on each attempt. File errors name the flag and system
+// reason, never the path: a pasted token or seed may have been given where the path belongs.
+func connect(servers, tokenFile, seedFile string, handler nats.Option) (*nats.Conn, error) {
+=======
+// parse parses args into flags, and reports, with done, a help request (code 0) or a usage error
+// (code 2) it printed. flag's own error quotes rejected words and values, which may hold a
+// credential, so the error printed names neither.
+func parse(flags *flag.FlagSet, program string, args []string, stderr io.Writer) (code int, done bool) {
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprint(stderr, usageText)
+			return 0, true
+		}
+		return usage(stderr, program, "a flag it does not take, or a value it cannot parse"), true
+	}
+	if flags.NArg() > 0 {
+		return usage(stderr, program, "it takes no words after its flags"), true
+	}
+	return 0, false
+}
+
+// usage prints problem and the usage text, and is the exit code of a usage error.
+func usage(stderr io.Writer, program, problem string) int {
+	fmt.Fprintf(stderr, "%s: %s\n", program, problem)
+	fmt.Fprint(stderr, usageText)
+	return 2
+}
+
+// countSet is how many of set hold.
+func countSet(set ...bool) int {
+	n := 0
+	for _, s := range set {
+		if s {
+			n++
+		}
+	}
+	return n
+}
+
+// copiesLine is the line apply and check log once connected, before their first request: the
+// copies of every store and declared consumer they apply or compare (reconcile.Rows), and whether
+// the server they reached, which decides that count, is in a cluster.
+func copiesLine(program string, copies int, clustered bool) string {
+	if !clustered {
+		return fmt.Sprintf("%s: %d copy of every store (the server is in no cluster)", program, copies)
+	}
+	return fmt.Sprintf("%s: %d copies of every store (the server is in a cluster)", program, copies)
+}
+
+// listing is what list prints: the table's version, the session age and digest of the inputs its
+// rows are declared for, the file store each hub member needs for them (reconcile.FileStore), in
+// bytes, and every row.
+type listing struct {
+	Version       string        `json:"version"`
+	SessionMaxAge string        `json:"sessionMaxAge"`
+	InputsDigest  string        `json:"inputsDigest"`
+	FileStore     int64         `json:"fileStore"`
+	Stores        []listedStore `json:"stores"`
+}
+
+// listedStore is one row as list prints it: its stream's name (topology.Store.Name); its kind,
+// stream, bucket or objectStore; its owner; its rendered byte limit, message limit, age and copies
+// (topology.Store.Config), a limit of -1 or 0 being none and an age of 0s none; whether the backup
+// takes it; and its declared durables.
+type listedStore struct {
+	Name      string   `json:"name"`
+	Kind      string   `json:"kind"`
+	Owner     string   `json:"owner"`
+	MaxBytes  int64    `json:"maxBytes"`
+	MaxMsgs   int64    `json:"maxMsgs"`
+	MaxAge    string   `json:"maxAge"`
+	Replicas  int      `json:"replicas"`
+	BackedUp  bool     `json:"backedUp"`
+	Consumers []string `json:"consumers"`
+}
+
+// list runs `envoy-infra topology list` with args, the words after "list": it prints the rows
+// declared for --session-max-age as JSON (listing) and connects to nothing.
+func list(args []string, stdout, stderr io.Writer) int {
+	const program = "envoy-infra topology list"
+	flags := flag.NewFlagSet(program, flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	asJSON := flags.Bool("json", false, "print the table as JSON")
+	sessionMaxAge := flags.Duration("session-max-age", topology.DefaultInputs().SessionMaxAge, "the session bucket's age")
+	if code, done := parse(flags, program, args, stderr); done {
+		return code
+	}
+	if !*asJSON {
+		return usage(stderr, program, "--json is required: list prints JSON alone")
+	}
+	if *sessionMaxAge <= 0 {
+		return usage(stderr, program, "--session-max-age must be greater than 0")
+	}
+	inputs := topology.Inputs{SessionMaxAge: *sessionMaxAge}
+	rows := topology.DeclaredFor(inputs)
+	out := listing{
+		Version:       topology.Version,
+		SessionMaxAge: inputs.SessionMaxAge.String(),
+		InputsDigest:  topology.InputsDigest(inputs),
+		FileStore:     reconcile.FileStore(rows),
+		Stores:        make([]listedStore, 0, len(rows)),
+	}
+	for _, row := range rows {
+		config := row.Config()
+		kind := "stream"
+		switch {
+		case row.Bucket != nil:
+			kind = "bucket"
+		case row.ObjectStore != nil:
+			kind = "objectStore"
+		}
+		consumers := make([]string, 0, len(row.Consumers))
+		for _, consumer := range row.Consumers {
+			consumers = append(consumers, consumer.Config.Durable)
+		}
+		out.Stores = append(out.Stores, listedStore{
+			Name: row.Name(), Kind: kind, Owner: row.Owner,
+			MaxBytes: config.MaxBytes, MaxMsgs: config.MaxMsgs, MaxAge: config.MaxAge.String(),
+			Replicas: config.Replicas, BackedUp: row.BackedUp, Consumers: consumers,
+		})
+	}
+	data, err := json.MarshalIndent(out, "", "  ")
+	if err != nil {
+		fmt.Fprintf(stderr, "%s: %v\n", program, err)
+		return 1
+	}
+	if _, err := stdout.Write(append(data, '\n')); err != nil {
+		fmt.Fprintf(stderr, "%s: write: %v\n", program, err)
+		return 1
+	}
+	return 0
+}
+
+// connect reads the chosen credential on each attempt, and presents none where neither file is
+// named (--no-credential). File errors name the flag and system reason, never the path: a pasted
+// token or seed may have been given where the path belongs.
+func connect(servers, tokenFile, seedFile string, handler nats.Option) (*nats.Conn, error) {
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	options := []nats.Option{nats.Name("envoy-infra-topology"), nats.CustomInboxPrefix(natsgrant.TopologyInbox),
 		nats.Timeout(10 * time.Second), nats.MaxReconnects(0), handler}
-	if seedFile != "" {
+	switch {
+	case seedFile != "":
 		credential, err := nats.NkeyOptionFromSeed(seedFile)
 		if err != nil {
 			if errors.As(err, new(*fs.PathError)) {
@@ -223,8 +468,16 @@ func connect(servers, seedFile string, reader natscred.TokenReader, handler nats
 			return nil, fmt.Errorf("--seed-file names a seed file that could not be read: %w", err)
 		}
 		options = append(options, credential)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	} else {
 		token, err := reader.Read()
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	} else {
+		token, err := natscred.ServiceFile(tokenFile, "--token-file").Read()
+=======
+	case tokenFile != "":
+		token, err := natscred.ServiceFile(tokenFile, "--token-file").Read()
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 		if err != nil {
 			return nil, err
 		}

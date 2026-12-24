@@ -21,7 +21,9 @@ import (
 func TestSeverCallsItsTestHookBetweenTheResetAndTheClose(t *testing.T) {
 	// Not parallel: it sets the package's sever hook (AfterSeverResetForTest), which every Sever of
 	// the process reads.
-	client, err := ConnectOwningStream([]string{testnats.URL(t)})
+	uri := testnats.URL(t)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect to the test's server: %v", err)
 	}
@@ -82,7 +84,9 @@ func TestSeverCallsItsTestHookBetweenTheResetAndTheClose(t *testing.T) {
 // passes; the control is that flush answering.
 func TestConfirmMarkedByConfirmsThroughTheCallersFlush(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)})
+	uri := testnats.URL(t)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect to the test's server: %v", err)
 	}

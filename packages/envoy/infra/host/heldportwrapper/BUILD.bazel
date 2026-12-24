@@ -62,7 +62,6 @@ go_test(
     race = "on",  # keep
     deps = [
         "//packages/envoy/infra/internal/pulumitest",
-        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/sockettest",
         "//packages/envoy/internal/testnats",

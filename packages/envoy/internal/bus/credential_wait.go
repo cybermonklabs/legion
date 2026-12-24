@@ -22,17 +22,23 @@ const (
 
 // credentialRefusal reports whether err, the error of a try of a start (startClient, and the start
 // check WithStartCheck sets), is a refusal of the client's credential: the server refusing the
-// connect (authorizationRefusal), or a request of the stream's ensure, or of the start check, that
-// the credential's grant does not cover (ErrPublishDenied, the server's permissions violation,
-// recordPublishDenial).
+// connect (authorizationRefusal), or a request of the start check that the credential's grant does
+// not cover (ErrPublishDenied, the server's permissions violation, recordPublishDenial).
 func credentialRefusal(err error) bool {
 	return authorizationRefusal(err) || errors.Is(err, ErrPublishDenied)
 }
 
 // endsStart is the error of a try of a start that no wait repairs, so the start ends at it at once:
 // a start check's error that is no refusal of the credential (WithStartCheck), as a stream the
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // server does not hold is to an edge or a host's listener, which may not create it. It reads as the
 // error it carries.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// server does not hold is to an edge listener, which may not create it. It reads as the error it
+// carries.
+=======
+// server does not hold is (StreamPresent, ErrStreamMissing). It reads as the error it carries.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 type endsStart struct{ err error }
 
 func (e endsStart) Error() string { return e.err.Error() }

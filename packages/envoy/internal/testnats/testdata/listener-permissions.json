@@ -3,8 +3,6 @@
     "allow": [
       "notifications.>",
       "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
-      "$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS",
-      "$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS",
       "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
       "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.listener-__MACHINE_ID__",
       "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-__MACHINE_ID__",
@@ -12,8 +10,6 @@
       "$JS.API.INFO",
       "$JS.API.STREAM.NAMES",
       "$JS.API.STREAM.INFO.KV_envoy_interests",
-      "$JS.API.STREAM.CREATE.KV_envoy_interests",
-      "$JS.API.STREAM.UPDATE.KV_envoy_interests",
       "$JS.API.DIRECT.GET.KV_envoy_interests.>",
       "$JS.API.STREAM.MSG.GET.KV_envoy_interests",
       "$KV.envoy_interests.>",
@@ -21,8 +17,6 @@
       "$JS.API.CONSUMER.DELETE.KV_envoy_interests.>",
       "$JS.FC.KV_envoy_interests.>",
       "$JS.API.STREAM.INFO.KV_envoy_roles",
-      "$JS.API.STREAM.CREATE.KV_envoy_roles",
-      "$JS.API.STREAM.UPDATE.KV_envoy_roles",
       "$JS.API.DIRECT.GET.KV_envoy_roles.>",
       "$JS.API.STREAM.MSG.GET.KV_envoy_roles",
       "$KV.envoy_roles.>",
@@ -30,8 +24,6 @@
       "$JS.API.CONSUMER.DELETE.KV_envoy_roles.>",
       "$JS.FC.KV_envoy_roles.>",
       "$JS.API.STREAM.INFO.KV_envoy_sessions",
-      "$JS.API.STREAM.CREATE.KV_envoy_sessions",
-      "$JS.API.STREAM.UPDATE.KV_envoy_sessions",
       "$JS.API.DIRECT.GET.KV_envoy_sessions.>",
       "$JS.API.STREAM.MSG.GET.KV_envoy_sessions",
       "$KV.envoy_sessions.>",
@@ -39,8 +31,6 @@
       "$JS.API.CONSUMER.DELETE.KV_envoy_sessions.>",
       "$JS.FC.KV_envoy_sessions.>",
       "$JS.API.STREAM.INFO.KV_envoy_known_sessions",
-      "$JS.API.STREAM.CREATE.KV_envoy_known_sessions",
-      "$JS.API.STREAM.UPDATE.KV_envoy_known_sessions",
       "$JS.API.DIRECT.GET.KV_envoy_known_sessions.>",
       "$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions",
       "$KV.envoy_known_sessions.>",
@@ -48,8 +38,6 @@
       "$JS.API.CONSUMER.DELETE.KV_envoy_known_sessions.>",
       "$JS.FC.KV_envoy_known_sessions.>",
       "$JS.API.STREAM.INFO.KV_legion_agents",
-      "$JS.API.STREAM.CREATE.KV_legion_agents",
-      "$JS.API.STREAM.UPDATE.KV_legion_agents",
       "$JS.API.DIRECT.GET.KV_legion_agents.>",
       "$JS.API.STREAM.MSG.GET.KV_legion_agents",
       "$KV.legion_agents.>",
@@ -57,8 +45,6 @@
       "$JS.API.CONSUMER.DELETE.KV_legion_agents.>",
       "$JS.FC.KV_legion_agents.>",
       "$JS.API.STREAM.INFO.KV_envoy_ci_state",
-      "$JS.API.STREAM.CREATE.KV_envoy_ci_state",
-      "$JS.API.STREAM.UPDATE.KV_envoy_ci_state",
       "$JS.API.DIRECT.GET.KV_envoy_ci_state.>",
       "$JS.API.STREAM.MSG.GET.KV_envoy_ci_state",
       "$KV.envoy_ci_state.>",
@@ -75,8 +61,6 @@
       "$JS.API.CONSUMER.DELETE.KV_envoy_merge_state.>",
       "$JS.FC.KV_envoy_merge_state.>",
       "$JS.API.STREAM.INFO.KV_envoy_dpop_proofs",
-      "$JS.API.STREAM.CREATE.KV_envoy_dpop_proofs",
-      "$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs",
       "$JS.API.DIRECT.GET.KV_envoy_dpop_proofs.>",
       "$JS.API.STREAM.MSG.GET.KV_envoy_dpop_proofs",
       "$KV.envoy_dpop_proofs.>",
@@ -84,8 +68,6 @@
       "$JS.API.CONSUMER.DELETE.KV_envoy_dpop_proofs.>",
       "$JS.FC.KV_envoy_dpop_proofs.>",
       "$JS.API.STREAM.INFO.KV_envoy_listener",
-      "$JS.API.STREAM.CREATE.KV_envoy_listener",
-      "$JS.API.STREAM.UPDATE.KV_envoy_listener",
       "$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.lease.listener-__MACHINE_ID__",
       "$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.handback.listener-__MACHINE_ID__.*",
       "$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.delivery.listener-__MACHINE_ID__.*.*",
@@ -93,8 +75,6 @@
       "$KV.envoy_listener.handback.listener-__MACHINE_ID__.*",
       "$KV.envoy_listener.delivery.listener-__MACHINE_ID__.*.*",
       "$JS.API.STREAM.INFO.KV_envoy_last_seen",
-      "$JS.API.STREAM.CREATE.KV_envoy_last_seen",
-      "$JS.API.STREAM.UPDATE.KV_envoy_last_seen",
       "$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.*",
       "$KV.envoy_last_seen.seen.*",
       "$JS.API.STREAM.PURGE.KV_envoy_interests",
@@ -117,9 +97,24 @@
       "$KV.envoy_consumer_repairs.>"
     ],
     "deny": [
+      "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-retirements",
       "notifications.dispatch.>",
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
       "notifications.github.>",
       "notifications.ci.>"
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+      "notifications.github.>"
+=======
+      "notifications.github.>",
+      "notifications.envoy.fanout.owner.>",
+      "notifications.envoy.context.>",
+      "notifications.envoy.authority.>",
+      "notifications.envoy.deadletter.>",
+      "notifications.envoy.writer.>",
+      "notifications.envoy.retire.*",
+      "notifications.envoy.agentinput.cut",
+      "notifications.ci.>"
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
     ]
   },
   "subscribe": {

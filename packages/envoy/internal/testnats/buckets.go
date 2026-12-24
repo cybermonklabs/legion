@@ -29,8 +29,8 @@ import (
 // through too.
 //
 // Whatever reaches the bucket next reaches it through whichever member its own connection is on:
-// bus.EnsureKeyValue opens the jetstream handle its KeyValue carries, a rebuild calls
-// bus.OpenKeyValue, a second program looks the bucket up before it raises it, and a first put
+// bus.OpenKeyValueAtStart opens the jetstream handle its KeyValue carries, a rebuild calls
+// bus.OpenKeyValue, a second program looks the bucket up, and a first put
 // writes to it. So a test that creates a bucket on a cluster and then has the code under test
 // open it, raise it, look it up or write to it creates it with CreateKeyValue, and one whose
 // code under test creates the bucket itself calls AwaitBucket after it.

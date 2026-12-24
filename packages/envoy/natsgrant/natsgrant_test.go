@@ -145,8 +145,55 @@ func withRoomSubjects(dispatch set) set {
 	}
 }
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // The fixture pins the order rendered into each hub's authorization, since a change to that text
 // can replace a VM hub. Each intentional difference must be explicit in the expected set.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// Every set this package builds is, element for element and in order, the set infra/core built at
+// the merge base, so moving them here rewrites no hub's rendered authorization; the changes since
+// are the listener state and last-seen buckets' subjects (withStateBuckets), JetStream's stream
+// names and the known-session bucket's purge (sinceMergeBase), each added to every set built on
+// listenerGrant, the two grants Dispatch gained (withLegionStateDurable, withRoomSubjects), added
+// to the Dispatch set alone, and the selection bucket. The listener's two sets end their publish
+// list with the selection bucket's reads and writes (withSelectionBucket), which the fresh consumer
+// naming mode needs, while Host, Dispatch, the session's set and the daemon's gain none of them.
+// Every row compares the full list.
+=======
+// streamWritesCut are the stream creates and updates the merge-base fixture's sets hold and no set
+// built on listenerGrant holds since the cut: the notification stream's, each bucket's of
+// bus.ListenerBuckets (KVWrite), and each of buckets' besides, the webhook redelivery bucket's in
+// Dispatch's set. The fixture is never regenerated, so these are its removals.
+func streamWritesCut(buckets ...string) []string {
+	cut := []string{"$JS.API.STREAM.CREATE." + bus.Stream, "$JS.API.STREAM.UPDATE." + bus.Stream}
+	for _, bucket := range slices.Concat(bus.ListenerBuckets(), buckets) {
+		cut = append(cut, "$JS.API.STREAM.CREATE.KV_"+bucket, "$JS.API.STREAM.UPDATE.KV_"+bucket)
+	}
+	return cut
+}
+
+// withoutTheCut is s, a set of the fixture, without the entries of cut, each of which it must hold,
+// so a fixture set the cut does not reach fails here rather than compare unchanged.
+func withoutTheCut(t *testing.T, s set, name string, cut []string) set {
+	t.Helper()
+	for _, entry := range cut {
+		require.Contains(t, s.Publish, entry, "the fixture's %s holds no %s for the cut to remove", name, entry)
+	}
+	s.Publish = slices.DeleteFunc(slices.Clone(s.Publish), func(entry string) bool { return slices.Contains(cut, entry) })
+	return s
+}
+
+// Every set this package builds is, element for element and in order, the set infra/core built at
+// the merge base, so moving them here rewrites no hub's rendered authorization; the changes since
+// are the listener state and last-seen buckets' subjects (withStateBuckets), JetStream's stream
+// names and the known-session bucket's purge (sinceMergeBase), each added to every set built on
+// listenerGrant, the two grants Dispatch gained (withLegionStateDurable, withRoomSubjects), added
+// to the Dispatch set alone, and the selection bucket. The listener's two sets end their publish
+// list with the selection bucket's reads and writes (withSelectionBucket), which the fresh consumer
+// naming mode needs, while Host, Dispatch, the session's set and the daemon's gain none of them;
+// and the cut, which takes every stream create and update out of every set built on listenerGrant
+// (withoutTheCut, streamWritesCut).
+// Every row compares the full list.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 	var base mergeBase
 	readJSON(t, "testdata/merge-base-grants.json", &base)
@@ -155,14 +202,27 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 		for name, pair := range map[string]struct {
 			want set
 			got  natsgrant.Permissions
+			cut  []string
 		}{
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 			"Listener":     {withHandOver(t, withSelectionBucket(withMergeStatePurge(t, withStateBuckets(t, base.Listener[id], id)))), natsgrant.Listener(id)},
 			"ListenerHost": {withHandOver(t, withSelectionBucket(withMergeStatePurge(t, withStateBuckets(t, base.ListenerHost[id], id)))), natsgrant.ListenerHost(id)},
 			"Dispatch":     {withRoomSubjects(withUnfilteredDeliveryCreate(t, withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id)))), natsgrant.Dispatch(id)},
 			"Host":         {withoutStreamConfiguration(t, withStateBuckets(t, base.Host[id], id)), natsgrant.Host(id)},
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+			"Listener":     {withSelectionBucket(withStateBuckets(t, base.Listener[id], id)), natsgrant.Listener(id)},
+			"ListenerHost": {withSelectionBucket(withStateBuckets(t, base.ListenerHost[id], id)), natsgrant.ListenerHost(id)},
+			"Dispatch":     {withRoomSubjects(withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id))), natsgrant.Dispatch(id)},
+			"Host":         {withStateBuckets(t, base.Host[id], id), natsgrant.Host(id)},
+=======
+			"Listener":     {withSelectionBucket(withStateBuckets(t, base.Listener[id], id)), natsgrant.Listener(id), streamWritesCut()},
+			"ListenerHost": {withSelectionBucket(withStateBuckets(t, base.ListenerHost[id], id)), natsgrant.ListenerHost(id), streamWritesCut()},
+			"Dispatch":     {withRoomSubjects(withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id))), natsgrant.Dispatch(id), streamWritesCut(bus.WebhookRedeliveryBucket)},
+			"Host":         {withStateBuckets(t, base.Host[id], id), natsgrant.Host(id), streamWritesCut()},
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 		} {
 			name := name + "(" + strconv.Quote(id) + ")"
-			requireSet(t, sinceMergeBase(t, pair.want, name), pair.got, name)
+			requireSet(t, withoutTheCut(t, sinceMergeBase(t, pair.want, name), name, pair.cut), pair.got, name)
 		}
 	}
 	requireSet(t, base.SessionPattern, natsgrant.SessionPattern(), "SessionPattern()")
@@ -298,8 +358,10 @@ func TestTheListenerWritesTheSelectionBucketAndCannotCreateIt(t *testing.T) {
 		}
 		require.Equal(t, want, held, "%s's entries on the selection bucket", name)
 	}
-	// Control: KVWrite, which every other bucket's writer holds, does carry the create.
-	require.Contains(t, natsgrant.KVWrite(consumernames.SessionBucket), "$JS.API.STREAM.CREATE."+stream)
+	// Control: Topology(), the grant that makes the stores topology declares, the selection bucket
+	// among them, does carry its stream's create and update.
+	require.Contains(t, natsgrant.Topology().Publish, "$JS.API.STREAM.CREATE."+stream)
+	require.Contains(t, natsgrant.Topology().Publish, "$JS.API.STREAM.UPDATE."+stream)
 	for _, refused := range []string{"$JS.API.STREAM.CREATE." + stream, "$JS.API.STREAM.UPDATE." + stream} {
 		for name, grant := range map[string]natsgrant.Permissions{
 			"Listener":     natsgrant.Listener("example-host-a"),
@@ -321,7 +383,10 @@ func TestTheListenerWritesTheSelectionBucketAndCannotCreateIt(t *testing.T) {
 // static user lacks that entry because its probe publishes under the legacy inbox alone (the hub's
 // hubMeasureProbeSubject). The fixture holds the leader read of a session's selection record
 // ($JS.API.STREAM.MSG.GET.KV_envoy_session_consumers), which the job needs once sessions run on
-// fresh names. The static user goes when the job moves to the auth service, and this test with it.
+// fresh names. Its publish deny of the CI events stream's info is not the deployed user's either
+// (Measure's comment): requireSet compares the allow lists alone, and
+// TestEachGrantDeniesTheLanesItDoesNotPublish reads the deny. The static user goes when the job
+// moves to the auth service, and this test with it.
 func TestMeasureMatchesTheDeployedList(t *testing.T) {
 	const movedCutover = "_INBOX_envoy._measure.cutover.>"
 	var deployed set
@@ -697,9 +762,10 @@ func TestStepDownPublishesOnlyTheNotificationLeaderStepDowns(t *testing.T) {
 
 // The OSS Verify find-index runner's grant is exactly the list its kind's specification writes,
 // entry for entry and in order: for its one durable, ossv-find-builder, the durable's info, its
-// pull and its acknowledgements, and a subscribe of its own inbox prefix alone, with no deny list.
-// So an entry added to either list or dropped from it, another durable's entry, _INBOX.> in its
-// subscribe, or a consumer create in its publish fails here. OSSVFindDurable is ossv-find-builder.
+// pull and its acknowledgements, and a subscribe of its own inbox prefix alone, with every grant's
+// deny alone (catchupDelete). So an entry added to either list or dropped from it, another
+// durable's entry, _INBOX.> in its subscribe, or a consumer create in its publish fails here.
+// OSSVFindDurable is ossv-find-builder.
 func TestOSSVFindIsExactly(t *testing.T) {
 	require.Equal(t, "ossv-find-builder", natsgrant.OSSVFindDurable)
 	require.Equal(t, natsgrant.Permissions{
@@ -708,7 +774,8 @@ func TestOSSVFindIsExactly(t *testing.T) {
 			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.ossv-find-builder",
 			"$JS.ACK.ENVOY_NOTIFICATIONS.ossv-find-builder.>",
 		},
-		Subscribe: []string{"_INBOX_ossv_find.>"},
+		Subscribe:   []string{"_INBOX_ossv_find.>"},
+		PublishDeny: []string{catchupDelete},
 	}, natsgrant.OSSVFind(), "OSSVFind()")
 }
 
@@ -716,16 +783,17 @@ func TestOSSVFindIsExactly(t *testing.T) {
 // its kind's specification writes, entry for entry and in order: for the one durable,
 // ossv-find-builder, the durable's create, the subject with no filter token that a create of more
 // than one filter subject takes and that also updates the durable, and its info, and a subscribe
-// of its own inbox prefix alone, with no deny list. So an entry added to either list or dropped
-// from it, another durable's entry, _INBOX.> in its subscribe, or a pull, an acknowledgement or a
-// consumer delete in its publish fails here.
+// of its own inbox prefix alone, with every grant's deny alone (catchupDelete). So an entry added
+// to either list or dropped from it, another durable's entry, _INBOX.> in its subscribe, or a
+// pull, an acknowledgement or a consumer delete in its publish fails here.
 func TestOSSVFindConsumersIsExactly(t *testing.T) {
 	require.Equal(t, natsgrant.Permissions{
 		Publish: []string{
 			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.ossv-find-builder",
 			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.ossv-find-builder",
 		},
-		Subscribe: []string{"_INBOX_ossv_find_consumers.>"},
+		Subscribe:   []string{"_INBOX_ossv_find_consumers.>"},
+		PublishDeny: []string{catchupDelete},
 	}, natsgrant.OSSVFindConsumers(), "OSSVFindConsumers()")
 }
 
@@ -796,15 +864,31 @@ func TestOSSVFindConsumersSubscribesOnlyItsOwnInbox(t *testing.T) {
 
 // topologyPublish is the publish list of the topology service's grant for the stores of
 // topology.Declared(), spelled here from each row: JetStream's account info; then, for each store,
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // the info, create and update by the exact stream name, using KV_ and OBJ_ for buckets;
 // and, after each store, for each declared consumer, the durable's info and
 // create by its exact name, and the create with a filter token after the name, the subject nats.go
 // v1.55.0 sends the create of a consumer of one filter subject on (jsm.go, the create subject with
 // the filter subject).
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// the info, create and update of its stream by the stream's exact name, a bucket's stream being
+// KV_<bucket>; and, after each store, for each of its declared consumers, the durable's info and
+// create by its exact name, and the create with a filter token after the name, the subject nats.go
+// v1.55.0 sends the create of a consumer of one filter subject on (jsm.go, the create subject with
+// the filter subject).
+=======
+// the info, create and update of its stream by the stream's exact name, a bucket's stream being
+// KV_<bucket>, and the restore of that stream with its chunks ($JS.SNAPSHOT.RESTORE.<stream>.*, the
+// subject nats-server names for a restore's chunks); and, after each store, for each of its
+// declared consumers, the durable's info and create by its exact name, and the create with a
+// filter token after the name, the subject nats.go v1.55.0 sends the create of a consumer of one
+// filter subject on (jsm.go, the create subject with the filter subject).
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 func topologyPublish(t *testing.T) []string {
 	t.Helper()
 	publish := []string{"$JS.API.INFO"}
 	for _, store := range topology.Declared() {
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 		var stream string
 		switch {
 		case store.Stream != nil && store.Bucket == nil && store.Object == nil:
@@ -818,6 +902,28 @@ func topologyPublish(t *testing.T) []string {
 		}
 		require.NotEmpty(t, stream, "a row of topology.Declared() names no stream: %+v", store)
 		publish = append(publish, "$JS.API.STREAM.INFO."+stream, "$JS.API.STREAM.CREATE."+stream, "$JS.API.STREAM.UPDATE."+stream)
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+		var stream string
+		switch {
+		case store.Stream != nil && store.Bucket == nil:
+			stream = store.Stream.Name
+		case store.Bucket != nil && store.Stream == nil:
+			stream = "KV_" + store.Bucket.Bucket
+		default:
+			require.FailNow(t, "a row of topology.Declared() sets both or neither of Stream and Bucket", "%+v", store)
+		}
+		require.NotEmpty(t, stream, "a row of topology.Declared() names no stream: %+v", store)
+		publish = append(publish, "$JS.API.STREAM.INFO."+stream, "$JS.API.STREAM.CREATE."+stream, "$JS.API.STREAM.UPDATE."+stream)
+=======
+		stream := declaredStream(t, store)
+		publish = append(publish,
+			"$JS.API.STREAM.INFO."+stream,
+			"$JS.API.STREAM.CREATE."+stream,
+			"$JS.API.STREAM.UPDATE."+stream,
+			"$JS.API.STREAM.RESTORE."+stream,
+			"$JS.SNAPSHOT.RESTORE."+stream+".*",
+		)
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 		for _, consumer := range store.Consumers {
 			durable := consumer.Config.Durable
 			require.NotEmpty(t, durable, "a declared consumer of %s names no durable", stream)
@@ -831,52 +937,102 @@ func topologyPublish(t *testing.T) []string {
 	return publish
 }
 
+// declaredStream is the stream behind store, a row of topology.Declared(), spelled here from the
+// row: a stream's name, KV_<bucket> for a bucket and OBJ_<store> for an object store. A row that
+// sets other than exactly one of Stream, Bucket and ObjectStore, or names no stream, fails t.
+func declaredStream(t *testing.T, store topology.Store) string {
+	t.Helper()
+	var stream string
+	switch {
+	case store.Stream != nil && store.Bucket == nil && store.ObjectStore == nil:
+		stream = store.Stream.Name
+	case store.Bucket != nil && store.Stream == nil && store.ObjectStore == nil:
+		stream = "KV_" + store.Bucket.Bucket
+	case store.ObjectStore != nil && store.Stream == nil && store.Bucket == nil:
+		stream = "OBJ_" + store.ObjectStore.Bucket
+	default:
+		require.FailNow(t, "a row of topology.Declared() sets other than exactly one of Stream, Bucket and ObjectStore", "%+v", store)
+	}
+	require.NotEmpty(t, stream, "a row of topology.Declared() names no stream: %+v", store)
+	return stream
+}
+
 // The topology service's grant changes only the stores topology.Declared() holds.
 // Its publish list is topologyPublish's, entry for entry and in order, so a
 // store or consumer of the table without each of its entries, or an entry of no store of the
-// table, fails here; the walk reaches a bucket and a consumer, since the table holds the listener
-// state bucket and the revisions stream with Dispatch's durable. No publish entry collides, by
-// nats-server's own rule for two subjects one literal subject could both match (SubjectsCollide),
-// with the info, create or update of the notification stream, of the interest bucket's stream or
-// of a stream the table does not hold, with a stream's delete or purge, with the create of another
-// consumer of the revisions stream or of any consumer of the notification stream, with a
-// consumer's delete or pull, with a read of a stored message (a direct get, a stream message get),
-// or with any notification subject, and no entry names ENVOY_NOTIFICATIONS. Its one subscribe is
-// its own inbox prefix, TopologyInbox, under the reply root, and it has no deny list. The control
-// is a grant of the whole JetStream API, which collides with each of those JetStream calls.
+// table, fails here; the walk reaches a bucket, an object store and a consumer, since the table
+// holds the listener state bucket, intake's body store and the revisions stream with Dispatch's
+// durable. The table holds the notification stream and the catch-up service's durable on it, so
+// the grant holds the stream's info, create, update and restore by exact name, and of its
+// consumers that durable's info and create alone. No publish entry collides, by nats-server's own
+// rule for two subjects one literal subject could both match (SubjectsCollide), with the info,
+// create, update or restore of a stream the table does not hold, with a restore's chunks for such
+// a stream, with any stream's snapshot, delete or purge, with the create or info of another
+// consumer of the revisions stream or of the notification stream, with a consumer's delete or
+// pull, with a read of a stored message (a direct get, a stream message get), or with any
+// notification subject. Its one subscribe is its own inbox prefix, TopologyInbox, under the reply
+// root, and its deny is every grant's alone (catchupDelete). The control is a grant of the whole
+// JetStream API, which collides with each of those JetStream calls.
 func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
 	grant := natsgrant.Topology()
 	require.Equal(t, "_INBOX_envoy._topology", natsgrant.TopologyInbox)
 	require.Equal(t, topologyPublish(t), grant.Publish, "Topology() publish")
 	require.Contains(t, grant.Publish, "$JS.API.STREAM.UPDATE.KV_envoy_listener", "the walk of the table reached no bucket")
+	require.Contains(t, grant.Publish, "$JS.API.STREAM.UPDATE.OBJ_envoy_intake_bodies", "the walk of the table reached no object store")
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_CI_REVISIONS.dispatch-ci-revisions.>", "the walk of the table reached no consumer")
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	require.Contains(t, grant.Publish, "$JS.API.STREAM.CREATE.OBJ_envoy_intake_bodies")
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-github.>")
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-slack.>")
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+=======
+	require.Contains(t, grant.Publish, "$JS.API.STREAM.RESTORE.ENVOY_NOTIFICATIONS", "the walk of the table reached no restore")
+	require.Contains(t, grant.Publish, "$JS.SNAPSHOT.RESTORE.KV_envoy_sessions.*", "the walk of the table reached no restore's chunks")
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	require.Equal(t, []string{"_INBOX_envoy._topology.>"}, grant.Subscribe, "Topology() subscribe")
-	require.Empty(t, grant.PublishDeny, "Topology() publish deny")
+	require.Equal(t, []string{catchupDelete}, grant.PublishDeny, "Topology() publish deny")
 	require.Empty(t, grant.SubscribeDeny, "Topology() subscribe deny")
-	for _, entry := range slices.Concat(grant.Publish, grant.Subscribe) {
-		require.NotContains(t, entry, "ENVOY_NOTIFICATIONS", "Topology() names the notification stream")
+	var notificationConsumers []string
+	for _, entry := range grant.Publish {
+		if strings.HasPrefix(entry, "$JS.API.CONSUMER.") && strings.Contains(entry, ".ENVOY_NOTIFICATIONS.") {
+			notificationConsumers = append(notificationConsumers, entry)
+		}
 	}
+	require.Equal(t, []string{
+		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.catchup-retirements",
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.catchup-retirements",
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.catchup-retirements.>",
+	}, notificationConsumers, "Topology()'s calls on the notification stream's consumers are other than the catch-up service's durable's info and create")
 	forbidden := []string{
-		"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
-		"$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS",
-		"$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS",
-		"$JS.API.STREAM.INFO.KV_envoy_interests",
-		"$JS.API.STREAM.CREATE.KV_envoy_interests",
-		"$JS.API.STREAM.UPDATE.KV_envoy_interests",
-		"$JS.API.STREAM.INFO.ENVOY_UNDECLARED",
+		"$JS.API.STREAM.INFO.KV_envoy_undeclared",
+		"$JS.API.STREAM.CREATE.KV_envoy_undeclared",
+		"$JS.API.STREAM.UPDATE.KV_envoy_undeclared",
+		"$JS.API.STREAM.RESTORE.KV_envoy_undeclared",
+		"$JS.API.STREAM.INFO.OBJ_envoy_undeclared",
+		"$JS.API.STREAM.CREATE.OBJ_envoy_undeclared",
+		"$JS.API.STREAM.UPDATE.OBJ_envoy_undeclared",
+		"$JS.API.STREAM.RESTORE.OBJ_envoy_undeclared",
 		"$JS.API.STREAM.CREATE.ENVOY_UNDECLARED",
 		"$JS.API.STREAM.UPDATE.ENVOY_UNDECLARED",
+		"$JS.API.STREAM.RESTORE.ENVOY_UNDECLARED",
+		"$JS.SNAPSHOT.RESTORE.ENVOY_UNDECLARED.>",
+		"$JS.API.STREAM.SNAPSHOT.*",
 		"$JS.API.STREAM.DELETE.*",
 		"$JS.API.STREAM.PURGE.*",
 		"$JS.API.CONSUMER.CREATE.ENVOY_CI_REVISIONS.other",
 		"$JS.API.CONSUMER.CREATE.ENVOY_CI_REVISIONS.other.>",
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 		"$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.other",
 		"$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.other.>",
 		"$JS.API.CONSUMER.CREATE.OBJ_envoy_intake_bodies.>",
 		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>",
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>",
+=======
+		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.other",
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.other",
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.other.>",
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 		"$JS.API.CONSUMER.DELETE.>",
 		"$JS.API.CONSUMER.MSG.NEXT.>",
 		"$JS.API.DIRECT.GET.>",
@@ -884,6 +1040,80 @@ func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
 		"notifications.>",
 	}
 	require.Empty(t, collisions(grant, forbidden), "Topology() publishes a subject past the declared stores")
+	requireTheWholeJetStreamAPICollides(t, forbidden)
+}
+
+// backupPublish is the publish list of the backup service's grant for the stores of
+// topology.Declared(), spelled here from each row: JetStream's account info; then, for each row
+// marked for backup (topology.Store.BackedUp) and no other, by its stream's exact name, the
+// stream's info, its snapshot and the flow-control answers its chunks ask for.
+func backupPublish(t *testing.T) []string {
+	t.Helper()
+	publish := []string{"$JS.API.INFO"}
+	for _, store := range topology.Declared() {
+		stream := declaredStream(t, store)
+		if !store.BackedUp {
+			continue
+		}
+		publish = append(publish,
+			"$JS.API.STREAM.INFO."+stream,
+			"$JS.API.STREAM.SNAPSHOT."+stream,
+			"$JS.SNAPSHOT.ACK."+stream+".>",
+		)
+	}
+	return publish
+}
+
+// The backup service's grant changes no stream: its publish list is backupPublish's, entry for
+// entry and in order, JetStream's account info and then the info, snapshot and snapshot
+// acknowledgements of each row the table marks for backup, the notification stream and the
+// session bucket among them, and nothing of a row it does not mark, such as the revisions stream
+// or the listener state bucket. No publish entry collides, by nats-server's own rule for two
+// subjects one literal subject could both match (SubjectsCollide), with any stream's create,
+// update, delete, purge or restore, with a restore's chunks, with a stored message's delete or
+// read (a stream message get, a direct get), with any consumer call or acknowledgement, with a key
+// write, or with any notification subject, so it can make, change or remove no stream and read no
+// message but through a snapshot. The auth service answers it whole (ForCallout removes nothing of
+// it). Its one subscribe is its own inbox prefix, BackupInbox, under the reply root, which takes
+// the replies nats.go puts under that prefix and no other client's, and its deny is every grant's
+// alone (catchupDelete). The control is a grant of the whole JetStream API, which collides with
+// each of those JetStream calls.
+func TestTheBackupGrantChangesNoStream(t *testing.T) {
+	grant := natsgrant.Backup()
+	require.Equal(t, "_INBOX_envoy._backup", natsgrant.BackupInbox)
+	require.Equal(t, backupPublish(t), grant.Publish, "Backup() publish")
+	require.Contains(t, grant.Publish, "$JS.API.STREAM.SNAPSHOT.ENVOY_NOTIFICATIONS", "the walk of the table reached no backed-up stream")
+	require.Contains(t, grant.Publish, "$JS.SNAPSHOT.ACK.KV_envoy_sessions.>", "the walk of the table reached no backed-up bucket")
+	for _, unmarked := range []string{"ENVOY_CI_REVISIONS", "KV_envoy_listener"} {
+		for _, entry := range grant.Publish {
+			require.NotContains(t, entry, "."+unmarked, "Backup() names %s, a row the table does not mark for backup", unmarked)
+		}
+	}
+	require.Equal(t, []string{"_INBOX_envoy._backup.>"}, grant.Subscribe, "Backup() subscribe")
+	require.Equal(t, []string{catchupDelete}, grant.PublishDeny, "Backup() publish deny")
+	require.Empty(t, grant.SubscribeDeny, "Backup() subscribe deny")
+	require.Equal(t, grant, natsgrant.ForCallout(grant), "the auth service would answer Backup() less a stream configuration call")
+	require.True(t, subscribes(t, grant, natsgrant.BackupInbox+".Fq3kZ.*"), "Backup() refuses its own inbox")
+	require.False(t, subscribes(t, grant, "_INBOX.Fq3kZ.*"), "Backup() subscribes nats.go's inbox, where other clients' replies arrive")
+	require.False(t, subscribes(t, grant, natsgrant.OperatorInbox+".Fq3kZ.*"), "Backup() subscribes the operator's inbox")
+	forbidden := []string{
+		"$JS.API.STREAM.CREATE.*",
+		"$JS.API.STREAM.UPDATE.*",
+		"$JS.API.STREAM.DELETE.*",
+		"$JS.API.STREAM.PURGE.*",
+		"$JS.API.STREAM.RESTORE.*",
+		"$JS.API.STREAM.MSG.DELETE.*",
+		"$JS.API.STREAM.MSG.GET.*",
+		"$JS.API.DIRECT.GET.>",
+		"$JS.API.CONSUMER.>",
+		"$JS.API.STREAM.SNAPSHOT.ENVOY_CI_REVISIONS",
+		"$JS.API.STREAM.SNAPSHOT.KV_envoy_listener",
+		"$JS.SNAPSHOT.RESTORE.>",
+		"$JS.ACK.>",
+		"$KV.>",
+		"notifications.>",
+	}
+	require.Empty(t, collisions(grant, forbidden), "Backup() publishes a subject that changes a stream or reads a message")
 	requireTheWholeJetStreamAPICollides(t, forbidden)
 }
 
@@ -950,6 +1180,7 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"ossv-find-consumers", natsgrant.OSSVFindConsumers(), "", []string{"_INBOX_ossv_find_consumers.>"}},
 		// The topology service's prefix is under the root from its start.
 		{"topology", natsgrant.Topology(), natsgrant.TopologyInbox, nil},
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 		{"intake receiver", natsgrant.IntakeReceiver(), bus.IntakeReceiverInbox, nil},
 		// The consumer-age job's prefix is under the root from its start.
 		{"consumer-age", natsgrant.ConsumerAge(), natsgrant.ConsumerAgeInbox, nil},
@@ -958,6 +1189,11 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		// ClickHouse's reader, Redpanda Connect, takes no inbox prefix (ClickHouse's comment), so it
 		// subscribes nats.go's default root, as the listener does.
 		{"clickhouse", natsgrant.ClickHouse(), "", []string{"_INBOX.>"}},
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+=======
+		// The backup service's prefix is under the root from its start.
+		{"backup", natsgrant.Backup(), natsgrant.BackupInbox, nil},
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 		// The edge listener's own machine's prefix shares the root's characters but not its token,
 		// so a render with JetStream in an account of its own exports it once per edge machine
 		// until the edge listener moves under the root.
@@ -1034,13 +1270,20 @@ func TestTheEdgeGrantIsTheGolden(t *testing.T) {
 	require.Equal(t, []string{"PRIV"}, golden.Projects)
 	grant := edge(t, golden.MachineID, golden.Projects...)
 	requireSet(t, set{Publish: golden.Publish, Subscribe: golden.Subscribe}, grant, "Edge("+strconv.Quote(golden.MachineID)+", "+strings.Join(golden.Projects, ",")+")")
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"}, golden.PublishDeny)
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>"}, golden.PublishDeny)
+=======
+	require.Equal(t, listenerDeny, golden.PublishDeny)
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	require.Equal(t, golden.PublishDeny, grant.PublishDeny)
 	require.Empty(t, grant.SubscribeDeny)
 }
 
 // Edge is Listener with the edge's changes and nothing else. In publish: in place of every
 // notification topic, the finite list of the edge's own subjects - the agent subjects, each
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // project's role subjects and its Legion report subject, the relay subjects, every edge machine's
 // relay receipts, the resume lane, and the exception lanes of the agent subjects and of each
 // project's role subjects - and no
@@ -1053,18 +1296,55 @@ func TestTheEdgeGrantIsTheGolden(t *testing.T) {
 // machine's inbox prefix in place of every reply inbox, every session's relay subject and its own
 // machine's relay receipts, and neither role-lane queue group. Its publish deny is Listener's. So
 // a change to Listener reaches Edge, and the golden above says that it did.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// project's role subjects, the relay subjects, every edge machine's relay receipts, the resume
+// lane, and the exception lanes of the agent subjects and of each project's role subjects - and no
+// create or update of the stream or of any bucket's stream, no direct get of any bucket, none of
+// the calls of the listener state bucket (ListenerState) or of the last-seen bucket (LastSeen),
+// all of which Listener holds and the edge's grant never does.
+// In place of the write of every key of the selection bucket, it holds a
+// session's record (a key of one token) and its own durable's record. In subscribe: its own
+// machine's inbox prefix in place of every reply inbox, every session's relay subject and its own
+// machine's relay receipts, and neither role-lane queue group. Its publish deny is Listener's. So
+// a change to Listener reaches Edge, and the golden above says that it did.
+=======
+// project's role subjects, the relay subjects, every edge machine's relay receipts, the resume
+// lane, and the exception lanes of the agent subjects and of each project's role subjects - and no
+// direct get of any bucket and none of the calls of the listener state bucket (ListenerState) or
+// of the last-seen bucket (LastSeen), all of which Listener holds and the edge's grant never does;
+// and in place of the write of every key of the selection bucket, a session's record (a key of one
+// token) and its own durable's record. Neither holds a create, update, delete or restore of the
+// stream or of any bucket's stream since the cut. In subscribe: its own machine's inbox prefix in
+// place of every reply inbox, every session's relay subject and its own machine's relay receipts,
+// and neither role-lane queue group. Its publish deny is Listener's. So a change to Listener
+// reaches Edge, and the golden above says that it did.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 func TestTheEdgeGrantIsTheListenersWithTheEdgesChanges(t *testing.T) {
 	for _, id := range []string{"m", "example-hub"} {
 		require.Equal(t, "_INBOX_envoy_edge_"+id, natsgrant.EdgeInboxPrefix(id), "EdgeInboxPrefix(%q)", id)
 		require.Equal(t, "notifications.envoy.relayreply."+id, natsgrant.EdgeRelayReplyPrefix(id), "EdgeRelayReplyPrefix(%q)", id)
 		for _, projects := range [][]string{{"PRIV"}, {"OTHER", "PRIV"}} {
 			listener, edge := natsgrant.Listener(id), edge(t, id, projects...)
+			require.Empty(t, streamWriters(listener), "Listener(%q) creates, updates, deletes or restores a stream", id)
+			require.Empty(t, streamWriters(edge), "Edge(%q, %v) creates, updates, deletes or restores a stream", id, projects)
 			state := slices.Concat(natsgrant.ListenerState(id), natsgrant.LastSeen())
 			require.Equal(t, "notifications.>", listener.Publish[0])
 			kept := slices.DeleteFunc(slices.Clone(listener.Publish[1:]), func(entry string) bool {
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 				return strings.HasPrefix(entry, "$JS.API.STREAM.CREATE.") || strings.HasPrefix(entry, "$JS.API.STREAM.UPDATE.") || strings.HasPrefix(entry, "$JS.API.DIRECT.GET.") || slices.Contains(state, entry) || entry == mergeStatePurge
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+				return strings.HasPrefix(entry, "$JS.API.STREAM.CREATE.") || strings.HasPrefix(entry, "$JS.API.STREAM.UPDATE.") || strings.HasPrefix(entry, "$JS.API.DIRECT.GET.") || slices.Contains(state, entry)
+=======
+				return strings.HasPrefix(entry, "$JS.API.DIRECT.GET.") || slices.Contains(state, entry)
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 			})
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 			require.Len(t, kept, len(listener.Publish)-1-2*(1+len(bus.ListenerBuckets()))-len(bus.ListenerBuckets())-len(state)-2, "Listener(%q) holds every notification topic, the create and update of the stream and of each bucket's stream, each bucket's direct get, the listener state and last-seen buckets' calls, the merge-state purge and the repairs bucket's create", id)
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+			require.Len(t, kept, len(listener.Publish)-1-2*(1+len(bus.ListenerBuckets()))-len(bus.ListenerBuckets())-len(state), "Listener(%q) holds every notification topic, the create and update of the stream and of each bucket's stream, each bucket's direct get, and the listener state and last-seen buckets' calls", id)
+=======
+			require.Len(t, kept, len(listener.Publish)-1-len(bus.ListenerBuckets())-len(state), "Listener(%q) holds every notification topic, each bucket's direct get, and the listener state and last-seen buckets' calls", id)
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 			selection := slices.Index(kept, "$KV.envoy_session_consumers.>")
 			require.NotEqual(t, -1, selection, "Listener(%q) writes every key of the selection bucket", id)
 			kept = slices.Replace(kept, selection, selection+1, "$KV.envoy_session_consumers.*", "$KV.envoy_session_consumers.durable.listener-"+id)
@@ -1157,7 +1437,7 @@ func TestTheEdgeGrantRefusesAMachineOrProjectsItCannotName(t *testing.T) {
 // none, no kept role lane or drain cursor, no exception lane but its own two, no reply to another
 // client's request and no agent stream subject, and it subscribes no agent stream subject either.
 // The listener's own grant admits each publish the edge's refuses, which shows the matcher can
-// find one.
+// find one. Neither publishes a create or an update of the stream or of any bucket's stream.
 func TestTheEdgeGrantPublishesNothingOutsideItsLanes(t *testing.T) {
 	edge, listener := edge(t, "m", "PRIV"), natsgrant.Listener("m")
 	for _, subject := range []string{
@@ -1174,22 +1454,29 @@ func TestTheEdgeGrantPublishesNothingOutsideItsLanes(t *testing.T) {
 		"notifications.envoy.exceptions.notifications.role.INFRA.x",
 		"notifications.envoy.exceptions.notifications.team.deploy-squad",
 		"notifications.envoy.relayreply",
-		"$JS.API.STREAM.CREATE.KV_envoy_interests",
-		"$JS.API.STREAM.UPDATE.KV_envoy_interests",
-		"$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs",
 		"$JS.API.DIRECT.GET.KV_envoy_interests.$KV.envoy_interests.k",
 		"$JS.API.DIRECT.GET.KV_envoy_dpop_proofs.$KV.envoy_dpop_proofs.k",
 		"$JS.API.STREAM.INFO.KV_envoy_listener",
-		"$JS.API.STREAM.UPDATE.KV_envoy_listener",
 		"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.lease.listener-m",
 		"$KV.envoy_listener.lease.listener-m",
 		"$JS.API.STREAM.INFO.KV_envoy_last_seen",
-		"$JS.API.STREAM.UPDATE.KV_envoy_last_seen",
 		"$JS.API.DIRECT.GET.KV_envoy_last_seen.$KV.envoy_last_seen.seen.ses_a",
 		"$KV.envoy_last_seen.seen.ses_a",
 	} {
 		require.False(t, admits(edge.Publish, subject), "Edge publishes %s", subject)
 		require.True(t, admits(listener.Publish, subject), "Listener does not publish %s, so the matcher finds nothing", subject)
+	}
+	for _, subject := range []string{
+		"$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS",
+		"$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS",
+		"$JS.API.STREAM.CREATE.KV_envoy_interests",
+		"$JS.API.STREAM.UPDATE.KV_envoy_interests",
+		"$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs",
+		"$JS.API.STREAM.UPDATE.KV_envoy_listener",
+		"$JS.API.STREAM.UPDATE.KV_envoy_last_seen",
+	} {
+		require.False(t, admits(edge.Publish, subject), "Edge publishes %s", subject)
+		require.False(t, admits(listener.Publish, subject), "Listener publishes %s", subject)
 	}
 	for _, subject := range []string{
 		"notifications.agent.ses_a",
@@ -1232,14 +1519,28 @@ func TestTheReportSubjectIsAListenersAndAnEdgesForTheProjectsItServes(t *testing
 }
 
 // Every session's last-seen record is in a bucket of its own, and every set built on
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // listenerGrant holds the same rights on it: its stream's info, and a direct get and a write of
 // `seen.*`, every session's whichever machine registered it (LastSeen), and every set but Host
 // its stream's create and update too, which Host holds for no stream. It holds no other call of
 // that bucket, and no `seen.` key of the listener state bucket, whose calls (ListenerState) are
 // the machine's own lease, hand-back marks and ledger alone.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// listenerGrant holds the same rights on it: its stream's info, create and update, and a direct
+// get and a write of `seen.*`, every session's whichever machine registered it (LastSeen). It
+// holds no other call of that bucket, and no `seen.` key of the listener state bucket, whose calls
+// (ListenerState) are the machine's own lease, hand-back marks and ledger alone.
+=======
+// listenerGrant holds the same rights on it: its stream's info, and a direct get and a write of
+// `seen.*`, every session's whichever machine registered it (LastSeen). It holds no other call of
+// that bucket, no create or update of its stream among them, and no `seen.` key of the listener
+// state bucket, whose calls (ListenerState) are the machine's own lease, hand-back marks and ledger
+// alone.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 func TestTheLastSeenRecordsAreGrantedInTheirOwnBucketAlone(t *testing.T) {
-	require.Len(t, natsgrant.LastSeen(), 5)
+	require.Len(t, natsgrant.LastSeen(), 3)
 	for _, id := range []string{"m", "example-hub"} {
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 		require.Len(t, natsgrant.ListenerState(id), 9, "ListenerState(%q)", id)
 		for name, row := range map[string]struct {
 			grant      natsgrant.Permissions
@@ -1249,6 +1550,15 @@ func TestTheLastSeenRecordsAreGrantedInTheirOwnBucketAlone(t *testing.T) {
 			"ListenerHost": {natsgrant.ListenerHost(id), true},
 			"Dispatch":     {natsgrant.Dispatch(id), true},
 			"Host":         {natsgrant.Host(id), false},
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+		require.Len(t, natsgrant.ListenerState(id), 9, "ListenerState(%q)", id)
+		for name, grant := range map[string]natsgrant.Permissions{
+			"Listener": natsgrant.Listener(id), "ListenerHost": natsgrant.ListenerHost(id), "Dispatch": natsgrant.Dispatch(id), "Host": natsgrant.Host(id),
+=======
+		require.Len(t, natsgrant.ListenerState(id), 7, "ListenerState(%q)", id)
+		for name, grant := range map[string]natsgrant.Permissions{
+			"Listener": natsgrant.Listener(id), "ListenerHost": natsgrant.ListenerHost(id), "Dispatch": natsgrant.Dispatch(id), "Host": natsgrant.Host(id),
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 		} {
 			grant := row.grant
 			for _, subject := range []string{
@@ -1263,6 +1573,10 @@ func TestTheLastSeenRecordsAreGrantedInTheirOwnBucketAlone(t *testing.T) {
 				require.Equal(t, row.configures, admits(grant.Publish, subject), "whether %s(%q) publishes %s", name, id, subject)
 			}
 			for _, subject := range []string{
+				"$JS.API.STREAM.CREATE.KV_envoy_last_seen",
+				"$JS.API.STREAM.UPDATE.KV_envoy_last_seen",
+				"$JS.API.STREAM.CREATE.KV_envoy_listener",
+				"$JS.API.STREAM.UPDATE.KV_envoy_listener",
 				"$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.seen.ses_a",
 				"$KV.envoy_listener.seen.ses_a",
 				"$KV.envoy_last_seen.lease." + bus.ListenerDurable(id),
@@ -1292,14 +1606,16 @@ func TestTheEdgeGrantOpensNoDirection(t *testing.T) {
 }
 
 // A session's grant names its own subjects and no other session's - its replies too, under
-// _INBOX.*.<id>.>, where the shared pattern publishes every _INBOX. subject - and an id that is not
-// one subject token is refused, because a dot, a wildcard or a space in it would widen the grant.
+// _INBOX.*.<id>.>, where the shared pattern publishes every _INBOX. subject - beside every grant's
+// deny (catchupDelete), and an id that is not one subject token is refused, because a dot, a
+// wildcard or a space in it would widen the grant.
 func TestSessionGrantNamesOnlyItsOwnSession(t *testing.T) {
 	grant, err := natsgrant.Session("ses_a")
 	require.NoError(t, err)
 	require.Equal(t, natsgrant.Permissions{
-		Publish:   []string{"_INBOX.*.ses_a.>", contracts.AgentStreamFramesSubject("ses_a")},
-		Subscribe: []string{bus.DeliverSubject("ses_a"), contracts.AgentStreamControlSubject("ses_a")},
+		Publish:     []string{"_INBOX.*.ses_a.>", contracts.AgentStreamFramesSubject("ses_a")},
+		Subscribe:   []string{bus.DeliverSubject("ses_a"), contracts.AgentStreamControlSubject("ses_a")},
+		PublishDeny: []string{catchupDelete},
 	}, grant)
 	require.Equal(t, bus.SessionReplies("ses_a"), grant.Publish[0])
 	require.Equal(t, "_INBOX.>", natsgrant.SessionPattern().Publish[0], "the shared pattern keeps every reply inbox")
@@ -1325,6 +1641,27 @@ func TestServiceMachineIDIsAnIDAnEntryCanName(t *testing.T) {
 	}
 	for _, id := range []string{"a/b", "a=b", "-"} {
 		require.True(t, natsgrant.MachineIDToken(id), "MachineIDToken(%q)", id)
+	}
+}
+
+// The bucket writer's grant is the calls nats.go's KV makes on a bucket it finds, in this order:
+// the bucket's stream info, its direct and stored-message gets, the writes to its keys, its
+// watchers' consumer create and delete, and their flow-control replies. It holds nothing more, no
+// create or update of the bucket's stream among it: the topology's provisioning makes the bucket.
+func TestKVWriteMakesNoBucket(t *testing.T) {
+	write := natsgrant.KVWrite("b")
+	require.Equal(t, []string{
+		"$JS.API.STREAM.INFO.KV_b",
+		"$JS.API.DIRECT.GET.KV_b.>",
+		"$JS.API.STREAM.MSG.GET.KV_b",
+		"$KV.b.>",
+		"$JS.API.CONSUMER.CREATE.KV_b.>",
+		"$JS.API.CONSUMER.DELETE.KV_b.>",
+		"$JS.FC.KV_b.>",
+	}, write)
+	for _, entry := range write {
+		require.NotContains(t, entry, "STREAM.CREATE")
+		require.NotContains(t, entry, "STREAM.UPDATE")
 	}
 }
 
@@ -1385,10 +1722,15 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 		"OSSVFind()":          natsgrant.OSSVFind(),
 		"OSSVFindConsumers()": natsgrant.OSSVFindConsumers(),
 		"Topology()":          natsgrant.Topology(),
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 		"ClickHouse()":        natsgrant.ClickHouse(),
 		"ConsumerAge()":       natsgrant.ConsumerAge(),
 		"ConsumerDrill()":     natsgrant.ConsumerDrill(),
 		"CaptureRead()":       natsgrant.CaptureRead(),
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+=======
+		"Backup()":            natsgrant.Backup(),
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 		"HoldProbe()":         natsgrant.HoldProbe(),
 		"Operator(released)":  natsgrant.Operator(natsgrant.OperatorPhaseReleased),
 		"Operator(prepare)":   natsgrant.Operator(natsgrant.OperatorPhasePrepare),
@@ -1411,9 +1753,23 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 // added to the package, in natsgrant.go or in a file beside it such as lanes.go, is walked by every
 // test that reads the table, or this test names it.
 func TestTheGrantTableNamesEveryGrant(t *testing.T) {
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	// It globs *.go, the only files it reads: a Go test's data holds no BUILD file or document of
 	// its package (bazel/go/defs.bzl, test_files).
 	paths, err := filepath.Glob("*.go")
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	entries, err := os.ReadDir(".")
+=======
+	requireTheTableNamesEveryGrant(t, grantTable(t))
+}
+
+// requireTheTableNamesEveryGrant fails t unless table, keyed by the call that builds each grant
+// (grantTable's keys), names every exported function a non-test .go file of the package declares
+// that returns Permissions and takes none, read from the source by go/ast, and names no other.
+func requireTheTableNamesEveryGrant(t *testing.T, table map[string]natsgrant.Permissions) {
+	t.Helper()
+	entries, err := os.ReadDir(".")
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	require.NoError(t, err)
 	files := token.NewFileSet()
 	declared := map[string]string{}
@@ -1435,13 +1791,13 @@ func TestTheGrantTableNamesEveryGrant(t *testing.T) {
 	}
 	require.NotEmpty(t, declared, "the package's files declare no grant function: the reading enumerated nothing")
 	listed := map[string]bool{}
-	for call := range grantTable(t) {
+	for call := range table {
 		name, _, _ := strings.Cut(call, "(")
-		require.NotEmpty(t, declared[name], "grantTable lists %s, which no file of the package declares as a grant", call)
+		require.NotEmpty(t, declared[name], "the table lists %s, which no file of the package declares as a grant", call)
 		listed[name] = true
 	}
 	for name, path := range declared {
-		require.True(t, listed[name], "%s declares the grant %s, which grantTable does not list", path, name)
+		require.True(t, listed[name], "%s declares the grant %s, which the table does not list", path, name)
 	}
 }
 
@@ -1483,6 +1839,7 @@ func listenerStreamOwners() []string {
 
 // A grant that holds the create or the update of a stream outside topology.Declared() can give
 // that stream a configuration whose source is ENVOY_CI_REVISIONS, and read the copies through any
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // read of that stream it holds (the comment on natsgrant.Measure). This indirect read stays open
 // until the production cut. This inventory names, for each row of grantTable that holds such a
 // call (undeclaredStreamChanges), the cut that removes stream creates and updates from serving
@@ -1495,20 +1852,52 @@ func listenerStreamOwners() []string {
 // itself: a wildcard over the JetStream API or over the stream token, and an undeclared stream's
 // name, count; a declared stream's create, a stream's info, a consumer's create and an entry a
 // deny covers whole do not.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// read of that stream it holds (the comment on natsgrant.Measure). This indirect read stays open
+// until the production cut. This inventory names, for each row of grantTable that holds such a
+// call (undeclaredStreamChanges), the cut that removes stream creates and updates from serving
+// grants in production and in the grant table. The held operator keeps those calls: after the
+// cut it alone makes and changes a stream, inside a writer hold that refuses every other client.
+// Topology() is walked and holds none, since each
+// of its stream calls names a declared stream. So a grant that gains such a call, or one that
+// loses its last, fails here, naming it. It asserts no read: whether a read through such a source
+// succeeds is no claim of it. The control is the reader itself: a wildcard over the JetStream API
+// or over the stream token, and an undeclared stream's name, count; a declared stream's create, a
+// stream's info, a consumer's create and an entry a deny covers whole do not.
+=======
+// read of that stream it holds (the comment on natsgrant.Measure). No serving grant creates or
+// updates any stream since the cut
+// (TestNoGrantButTheHeldOperatorsChangesAStreamOnceStreamsAreOperatorMade), so this inventory
+// names the held operator alone, whose barrier stream is no row: after the
+// production cut it alone makes and changes a stream, inside a writer hold that refuses every other
+// client. Topology() is walked and holds none, since each of its stream calls names a declared
+// stream. So a grant that gains such a call, or one that loses its last, fails here, naming it. It
+// asserts no read: whether a read through such a source succeeds is no claim of it. The control is
+// the reader itself: a wildcard over the JetStream API or over the stream token, and an undeclared
+// stream's name, count; a declared stream's create, a stream's info, a consumer's create and an
+// entry a deny covers whole do not.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 func TestEachGrantThatCanSourceTheRevisionsStreamNamesTheCutThatRemovesIt(t *testing.T) {
 	var declared []string
 	for _, store := range topology.Declared() {
 		declared = append(declared, store.Name())
 	}
 	require.Contains(t, declared, "ENVOY_CI_REVISIONS")
-	const (
-		cut  = "dispatch://INFRA-8495's cut in production; dispatch://INFRA-7052's task s-grant-cut in natsgrant"
-		kept = "no cut: after it the held operator alone makes and changes a stream, inside a writer hold, and R7 excepts it"
-	)
+	require.Contains(t, declared, "ENVOY_NOTIFICATIONS")
+	const kept = "no cut: after it the held operator alone makes and changes a stream, inside a writer hold, and R7 excepts it"
 	want := map[string]string{"Operator(held)": kept}
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	for _, name := range listenerStreamOwners() {
 		want[name] = cut
 	}
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
+		for _, grant := range []string{"Listener", "WebhookListener", "WebhookListenerHost", "ListenerHost", "Dispatch", "Host"} {
+			want[grant+"("+id+")"] = cut
+		}
+	}
+=======
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	grants := grantTable(t)
 	_, walked := grants["Topology()"]
 	require.True(t, walked, "grantTable lists no Topology(), so this walk would not read it")
@@ -1529,17 +1918,17 @@ func TestEachGrantThatCanSourceTheRevisionsStreamNamesTheCutThatRemovesIt(t *tes
 	}
 	t.Run("control: the reader", func(t *testing.T) {
 		require.Equal(t,
-			[]string{"$JS.API.>", "$JS.API.STREAM.UPDATE.*", "$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS"},
+			[]string{"$JS.API.>", "$JS.API.STREAM.UPDATE.*", "$JS.API.STREAM.CREATE.ENVOY_UNDECLARED"},
 			undeclaredStreamChanges(natsgrant.Permissions{Publish: []string{
 				"$JS.API.>",
 				"$JS.API.STREAM.UPDATE.*",
-				"$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS",
+				"$JS.API.STREAM.CREATE.ENVOY_UNDECLARED",
 				"$JS.API.STREAM.UPDATE.ENVOY_CI_REVISIONS",
 				"$JS.API.STREAM.INFO.*",
 				"$JS.API.CONSUMER.CREATE.>",
 			}}, declared))
 		require.Empty(t, undeclaredStreamChanges(natsgrant.Permissions{
-			Publish:     []string{"$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS"},
+			Publish:     []string{"$JS.API.STREAM.UPDATE.ENVOY_UNDECLARED"},
 			PublishDeny: []string{"$JS.API.STREAM.>"},
 		}, declared))
 	})
@@ -1568,18 +1957,37 @@ func operatorReleased() []string {
 	)
 }
 
-// operatorPrepare is Operator(OperatorPhasePrepare)'s publish list as the plan writes it.
+// operatorPrepare is Operator(OperatorPhasePrepare)'s publish list as the plan writes it, with the
+// exact infos of ENVOY_CI_REVISIONS and KV_envoy_listener and no create or update.
 func operatorPrepare() []string {
 	return append(operatorReleased(),
 		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*",
 		"$JS.API.STREAM.INFO.KV_legion_agents",
 		"$JS.API.STREAM.INFO.KV_envoy_dpop_proofs",
 		"$JS.API.STREAM.INFO.KV_envoy_webhook_redelivery",
+		"$JS.API.STREAM.INFO.ENVOY_CI_REVISIONS",
+		"$JS.API.STREAM.INFO.KV_envoy_listener",
 	)
 }
 
 // operatorHeld is Operator(OperatorPhaseHeld)'s publish list as the plan writes it, with every
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // snapshot and the create of ENVOY_MEASURE, which released held before.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// snapshot and the create of ENVOY_MEASURE, which released held before, the Legion task bucket's
+// info, create and update, which envoy-infra streams update makes and raises, and the purge of
+// every bucket the barrier key can be in, which hold release and hold abort send to remove it.
+=======
+// snapshot, the purge of every bucket the barrier key can be in, which hold release and hold abort
+// send to remove it, and the info, create and update of every store topology.Declared() names by
+// exact name, in the table's order, each call an earlier entry does not hold already: the Legion
+// task bucket, ENVOY_MEASURE, ENVOY_CI_EVENTS, ENVOY_CI_REVISIONS, intake's stores, the listener state
+// and last-seen buckets, the session consumers' records' update, the private projects bucket and
+// the CI evidence bucket; and last the snapshot with its chunks' acknowledgements and the restore
+// with its chunks of ENVOY_CI_EVENTS and of the CI evidence bucket, the rows marked for backup
+// whose recovery calls no earlier entry holds: a store restore snapshots the stream it restored to
+// check it.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 func operatorHeld() []string {
 	publish := append(operatorPrepare(),
 		"$JS.API.STREAM.CREATE.ENVOY_HOLD_BARRIER",
@@ -1588,7 +1996,14 @@ func operatorHeld() []string {
 		"$JS.API.STREAM.NAMES",
 		"$JS.API.CONSUMER.LIST.*",
 		"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*",
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 		"$JS.API.STREAM.CREATE.ENVOY_MEASURE",
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+		"$JS.API.STREAM.CREATE.ENVOY_MEASURE",
+		"$JS.API.STREAM.INFO.KV_legion_tasks",
+		"$JS.API.STREAM.CREATE.KV_legion_tasks",
+=======
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 		"$KV.envoy_session_consumers.>",
 		"$JS.API.STREAM.CREATE.KV_envoy_session_consumers",
 		"$JS.API.STREAM.SNAPSHOT.KV_envoy_session_consumers",
@@ -1617,6 +2032,39 @@ func operatorHeld() []string {
 		"$JS.API.STREAM.UPDATE.KV_legion_agents",
 		"$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs",
 		"$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery",
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+		measureUpdate,
+		taskBucketUpdate,
+=======
+		"$JS.API.STREAM.INFO.KV_legion_tasks",
+		"$JS.API.STREAM.CREATE.KV_legion_tasks",
+		taskBucketUpdate,
+		"$JS.API.STREAM.CREATE.ENVOY_MEASURE",
+		measureUpdate,
+		"$JS.API.STREAM.INFO.ENVOY_CI_EVENTS",
+		"$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS",
+		"$JS.API.STREAM.UPDATE.ENVOY_CI_EVENTS",
+		"$JS.API.STREAM.CREATE.ENVOY_CI_REVISIONS",
+		"$JS.API.STREAM.UPDATE.ENVOY_CI_REVISIONS",
+	)
+	for _, stream := range []string{"ENVOY_INTAKE_DELIVERIES", "OBJ_envoy_intake_bodies", "KV_envoy_intake_held", "ENVOY_INTAKE_CI_PENDING", "OBJ_envoy_intake_ci_pending_bodies", "KV_envoy_intake_state"} {
+		publish = append(publish, "$JS.API.STREAM.INFO."+stream, "$JS.API.STREAM.CREATE."+stream, "$JS.API.STREAM.UPDATE."+stream)
+	}
+	publish = append(publish,
+		"$JS.API.STREAM.CREATE.KV_envoy_listener",
+		"$JS.API.STREAM.UPDATE.KV_envoy_listener",
+		"$JS.API.STREAM.INFO.KV_envoy_last_seen",
+		"$JS.API.STREAM.CREATE.KV_envoy_last_seen",
+		"$JS.API.STREAM.UPDATE.KV_envoy_last_seen",
+		"$JS.API.STREAM.UPDATE.KV_envoy_session_consumers",
+		"$JS.API.STREAM.INFO.KV_envoy_private_projects",
+		"$JS.API.STREAM.CREATE.KV_envoy_private_projects",
+		"$JS.API.STREAM.UPDATE.KV_envoy_private_projects",
+		"$JS.API.STREAM.INFO.KV_envoy_ci_evidence",
+		"$JS.API.STREAM.CREATE.KV_envoy_ci_evidence",
+		"$JS.API.STREAM.UPDATE.KV_envoy_ci_evidence",
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 		"$JS.API.STREAM.DELETE.*",
 		"$JS.API.CONSUMER.DELETE.*.*",
 	)
@@ -1628,12 +2076,51 @@ func operatorHeld() []string {
 			"$JS.SNAPSHOT.RESTORE."+s+".*",
 		)
 	}
-	return publish
+	return append(publish,
+		"$JS.API.STREAM.SNAPSHOT.ENVOY_CI_EVENTS",
+		"$JS.SNAPSHOT.ACK.ENVOY_CI_EVENTS.>",
+		"$JS.API.STREAM.RESTORE.ENVOY_CI_EVENTS",
+		"$JS.SNAPSHOT.RESTORE.ENVOY_CI_EVENTS.*",
+		"$JS.API.STREAM.SNAPSHOT.KV_envoy_ci_evidence",
+		"$JS.SNAPSHOT.ACK.KV_envoy_ci_evidence.>",
+		"$JS.API.STREAM.RESTORE.KV_envoy_ci_evidence",
+		"$JS.SNAPSHOT.RESTORE.KV_envoy_ci_evidence.*",
+	)
 }
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // Operator's three phases and HoldProbe are each exactly the lists the plan writes, entry for
 // entry and in order, so a subject added to any phase, or a phase that grants another's entry, fails
 // here naming it. Every operator connection subscribes its own inbox prefix alone.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// measureUpdate is the update of ENVOY_MEASURE, which envoy-infra streams update sends to raise
+// its copies. Held alone holds it: no grant outside a hold holds a stream update.
+const measureUpdate = "$JS.API.STREAM.UPDATE.ENVOY_MEASURE"
+
+// taskBucketUpdate is the update of the Legion task bucket, which envoy-infra streams update sends
+// to raise its copies. Held alone holds it, as it holds ENVOY_MEASURE's.
+const taskBucketUpdate = "$JS.API.STREAM.UPDATE.KV_legion_tasks"
+
+// Operator's three phases and HoldProbe are each exactly the lists the plan writes, entry for
+// entry and in order, so a subject added to any phase, or a phase that grants another's entry, fails
+// here naming it: held's list holds ENVOY_MEASURE's and the Legion task bucket's updates, which
+// released and prepare do not.
+// Every operator connection subscribes its own inbox prefix alone.
+=======
+// measureUpdate is the update of ENVOY_MEASURE, which envoy-infra streams update sends to raise
+// its copies. Held alone holds it: no grant outside a hold holds a stream update.
+const measureUpdate = "$JS.API.STREAM.UPDATE.ENVOY_MEASURE"
+
+// taskBucketUpdate is the update of the Legion task bucket, which envoy-infra streams update sends
+// to raise its copies. Held alone holds it, as it holds ENVOY_MEASURE's.
+const taskBucketUpdate = "$JS.API.STREAM.UPDATE.KV_legion_tasks"
+
+// Operator's three phases hold exactly the policy's permission entries, independent of list
+// order: held holds ENVOY_MEASURE's and the Legion task bucket's updates, which released and
+// prepare do not, each phase subscribes its own inbox prefix alone, and each phase's publish deny
+// is the delete of the catch-up service's durable (catchupDelete) and nothing else. HoldProbe
+// holds only its probe subject, beside that deny.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 func TestOperatorIsExactly(t *testing.T) {
 	inbox := []string{"_INBOX_envoy._operator.>"}
 	for phase, want := range map[natsgrant.OperatorPhase][]string{
@@ -1642,22 +2129,359 @@ func TestOperatorIsExactly(t *testing.T) {
 		natsgrant.OperatorPhaseHeld:     operatorHeld(),
 	} {
 		got := natsgrant.Operator(phase)
-		for _, entry := range got.Publish {
-			require.Contains(t, want, entry, "Operator(%s) publishes %q, which the plan's list does not hold", phase, entry)
-		}
-		for _, entry := range want {
-			require.Contains(t, got.Publish, entry, "Operator(%s) does not publish %q, which the plan's list holds", phase, entry)
-		}
-		require.Equal(t, natsgrant.Permissions{Publish: want, Subscribe: inbox}, got, "Operator(%s)", phase)
+		require.ElementsMatch(t, want, got.Publish, "Operator(%s) publish", phase)
+		require.Equal(t, inbox, got.Subscribe, "Operator(%s) subscribe", phase)
+		require.Equal(t, []string{catchupDelete}, got.PublishDeny, "Operator(%s) publish deny", phase)
+		require.Empty(t, got.SubscribeDeny, "Operator(%s) subscribe deny", phase)
 	}
 	require.Equal(t, natsgrant.Operator(natsgrant.OperatorPhaseReleased), natsgrant.Operator("paused"),
 		"a phase outside the three is answered with the released grant")
 	require.Equal(t, natsgrant.Permissions{
-		Publish:   []string{"_ENVOY_HOLD_PROBE.none"},
-		Subscribe: []string{"_ENVOY_HOLD_PROBE.none"},
+		Publish:     []string{"_ENVOY_HOLD_PROBE.none"},
+		Subscribe:   []string{"_ENVOY_HOLD_PROBE.none"},
+		PublishDeny: []string{catchupDelete},
 	}, natsgrant.HoldProbe())
 	require.Equal(t, "_INBOX_envoy._operator", natsgrant.OperatorInbox)
 	require.Equal(t, "ENVOY_HOLD_BARRIER", natsgrant.HoldBarrierStream)
+}
+
+// lacksCatchupDeny names, sorted, each grant of grants whose publish deny does not name the delete
+// of the catch-up service's durable (catchupDelete) literally.
+func lacksCatchupDeny(grants map[string]natsgrant.Permissions) []string {
+	var found []string
+	for name, grant := range grants {
+		if !slices.Contains(grant.PublishDeny, catchupDelete) {
+			found = append(found, name)
+		}
+	}
+	slices.Sort(found)
+	return found
+}
+
+// Every grant the package builds (grantTable, which TestTheGrantTableNamesEveryGrant holds to the
+// package's declarations), the operator's in each of its three phases included, and the auth
+// service's answer of each (ForCallout), carries the delete of the catch-up service's durable
+// (catchupDelete) in its publish deny by that literal subject, so none publishes it: the held
+// operator's census removals and a listener's session consumers' calls name every consumer of the
+// notification stream by a wildcard token, which no allow entry can narrow. That subject is the
+// delete of each durable the topology table declares on the notification stream. The control
+// takes the deny off the held operator alone: the check names that grant and no other, and the
+// grant then publishes the delete.
+func TestEveryGrantDeniesTheCatchupDurablesDelete(t *testing.T) {
+	grants := grantTable(t)
+	requireTheTableNamesEveryGrant(t, grants)
+	for _, phase := range []string{"Operator(released)", "Operator(prepare)", "Operator(held)"} {
+		_, listed := grants[phase]
+		require.True(t, listed, "grantTable lists no %s, so this walk would not read it", phase)
+	}
+	var declared []string
+	for _, store := range topology.Declared() {
+		if store.Name() != bus.Stream {
+			continue
+		}
+		for _, consumer := range store.Consumers {
+			declared = append(declared, "$JS.API.CONSUMER.DELETE."+bus.Stream+"."+consumer.Config.Durable)
+		}
+	}
+	require.Equal(t, []string{catchupDelete}, declared, "the deletes of the notification stream's declared durables")
+	walked := withCalloutAnswers(grants)
+	require.Empty(t, lacksCatchupDeny(walked), "grants whose publish deny lacks %s", catchupDelete)
+	for name, grant := range walked {
+		require.False(t, publishes(grant, catchupDelete), "%s publishes %s", name, catchupDelete)
+	}
+
+	held := walked["Operator(held)"]
+	held.PublishDeny = slices.DeleteFunc(slices.Clone(held.PublishDeny), func(entry string) bool { return entry == catchupDelete })
+	faulted := make(map[string]natsgrant.Permissions, len(walked))
+	for name, grant := range walked {
+		faulted[name] = grant
+	}
+	faulted["Operator(held)"] = held
+	require.Equal(t, []string{"Operator(held)"}, lacksCatchupDeny(faulted), "control: the held operator without the deny")
+	require.True(t, publishes(held, catchupDelete), "control: the held operator without the deny still refuses %s", catchupDelete)
+}
+
+// gained are the entries of with that without lacks, in with's order.
+func gained(with, without []string) []string {
+	return slices.DeleteFunc(slices.Clone(with), func(entry string) bool { return slices.Contains(without, entry) })
+}
+
+// withoutSources are stores, each row's consumer source and held restore marker taken off.
+func withoutSources(stores []topology.Store) []topology.Store {
+	stores = slices.Clone(stores)
+	for i := range stores {
+		stores[i].ConsumerSource = nil
+		stores[i].HeldSourceRestore = false
+	}
+	return stores
+}
+
+// A row's consumer source (topology.Store.ConsumerSource) gives two routes their calls of the
+// origin's consumers, from the declaration: the topology service's grant gains exactly the info and
+// the two creates of the first epoch's consumer by its literal name, the declared durables' shapes,
+// and the held operator's grant exactly the durable create and the info of every consumer of the
+// origin, $JS.API.CONSUMER.DURABLE.CREATE.<origin>.* and $JS.API.CONSUMER.INFO.<origin>.*, with
+// no CONSUMER.CREATE form of the origin's; prepare and released gain nothing. The rows are the
+// table's with a test's source beside them (testnats.SourceRows), against the same rows with its
+// source taken off. No row of the table declares a source, so Topology() and Operator(held) are
+// the grants over the table alone and hold no durable create. The control gives a row of the table
+// itself a source: the held grant then holds more than TestOperatorIsExactly's list, and the
+// topology service's more than Topology()'s, so a row of the table that gains one changes both.
+func TestADeclaredConsumerSourceGivesItsRoutesTheOriginsConsumerCalls(t *testing.T) {
+	require.Equal(t, natsgrant.Topology().Publish, natsgrant.TopologyPublish(topology.Declared()))
+	require.Equal(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld).Publish, natsgrant.OperatorPublish(natsgrant.OperatorPhaseHeld, topology.Declared()))
+	for _, grant := range []natsgrant.Permissions{natsgrant.Topology(), natsgrant.Operator(natsgrant.OperatorPhaseHeld)} {
+		require.False(t, slices.ContainsFunc(grant.Publish, func(entry string) bool { return strings.Contains(entry, "CONSUMER.DURABLE.CREATE") }),
+			"a grant over the table holds a durable create, though no row declares a source")
+	}
+
+	sourceRows := testnats.SourceRows(topology.Replicas)
+	sourceRows[0].HeldSourceRestore = false
+	rows := append(topology.Declared(), sourceRows...)
+	without := withoutSources(rows)
+	origin := testnats.SourceOrigin
+	require.Equal(t, []string{
+		"$JS.API.CONSUMER.INFO.KV_envoy_test_context_records.test_context_heads_1",
+		"$JS.API.CONSUMER.CREATE.KV_envoy_test_context_records.test_context_heads_1",
+		"$JS.API.CONSUMER.CREATE.KV_envoy_test_context_records.test_context_heads_1.>",
+	}, gained(natsgrant.TopologyPublish(rows), natsgrant.TopologyPublish(without)), "what the topology service gains")
+	require.Empty(t, gained(natsgrant.TopologyPublish(without), natsgrant.TopologyPublish(rows)), "what the topology service loses")
+
+	held := natsgrant.OperatorPublish(natsgrant.OperatorPhaseHeld, rows)
+	require.Equal(t, []string{
+		"$JS.API.CONSUMER.DURABLE.CREATE.KV_envoy_test_context_records.*",
+		"$JS.API.CONSUMER.INFO.KV_envoy_test_context_records.*",
+	}, gained(held, natsgrant.OperatorPublish(natsgrant.OperatorPhaseHeld, without)), "what the held operator gains")
+	require.False(t, slices.ContainsFunc(held, func(entry string) bool {
+		return natsserver.SubjectsCollide(entry, "$JS.API.CONSUMER.CREATE."+origin+".any")
+	}), "the held operator holds a CONSUMER.CREATE form of the origin's consumers")
+	for _, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare} {
+		require.Equal(t, natsgrant.OperatorPublish(phase, without), natsgrant.OperatorPublish(phase, rows), "Operator(%s) gains from the source", phase)
+	}
+
+	const tasks = "KV_legion_tasks"
+	changed := topology.Declared()
+	for i := range changed {
+		if changed[i].Name() == topology.MeasureStream {
+			changed[i].ConsumerSource = &topology.ConsumerSource{
+				Origin: tasks, ConsumerPrefix: "measure_", DeliverPrefix: "_measure.deliver",
+				Transforms:    []natsgo.SubjectTransformConfig{{Source: "$KV.legion_tasks.>", Destination: "envoy-measure.tasks.>"}},
+				MaxAckPending: 1,
+			}
+		}
+	}
+	require.NoError(t, topology.ValidateSources(changed))
+	require.Equal(t, []string{
+		"$JS.API.CONSUMER.DURABLE.CREATE.KV_legion_tasks.*",
+		"$JS.API.CONSUMER.INFO.KV_legion_tasks.*",
+	},
+		gained(natsgrant.OperatorPublish(natsgrant.OperatorPhaseHeld, changed), operatorHeld()),
+		"control: a row of the table with a source leaves the held grant TestOperatorIsExactly's list")
+	for _, subject := range []string{
+		"$JS.API.STREAM.MSG.GET.KV_legion_tasks", "$JS.API.STREAM.MSG.GET.ENVOY_MEASURE", "$KV.legion_tasks.>",
+	} {
+		require.False(t, admits(natsgrant.OperatorPublish(natsgrant.OperatorPhaseHeld, changed), subject),
+			"an unmarked consumer source grants payload authority on %s", subject)
+	}
+	require.Len(t, gained(natsgrant.TopologyPublish(changed), natsgrant.Topology().Publish), 3,
+		"control: a row of the table with a source leaves the topology service's grant as it is")
+}
+
+// Only the explicit origin marker adds payload reads and publishes. Its absence leaves the
+// generic consumer calls intact; no phase or DELETE boundary changes when the marker is present.
+func TestMarkedSourceRestoreGetsOnlyTheReviewedHeldPayloadCalls(t *testing.T) {
+	t.Parallel()
+	rows := append(topology.Declared(), testnats.SourceRows(topology.Replicas)...)
+	require.NoError(t, topology.ValidateSources(rows))
+	unmarked := slices.Clone(rows)
+	for i := range unmarked {
+		unmarked[i].HeldSourceRestore = false
+	}
+	without := natsgrant.OperatorPublish(natsgrant.OperatorPhaseHeld, unmarked)
+	held := natsgrant.OperatorPublish(natsgrant.OperatorPhaseHeld, rows)
+	require.Equal(t, []string{
+		"$JS.API.STREAM.MSG.GET.KV_envoy_test_context_records",
+		"$JS.API.STREAM.MSG.GET.ENVOY_TEST_CONTEXT",
+		"$KV.envoy_test_context_records.h.*.*",
+		"$KV.envoy_test_context_records.h.sync",
+	}, gained(held, without), "the marker's entire held payload grant")
+	require.Empty(t, gained(without, held), "the marker removes no held call")
+	require.Equal(t, natsgrant.TopologyPublish(unmarked), natsgrant.TopologyPublish(rows),
+		"the marker changes the topology service's generic consumer calls")
+	require.Equal(t, streamConfigurationEntries(without), streamConfigurationEntries(held),
+		"the marker changes the stream-mutation inventory")
+	for _, subject := range []string{
+		"$JS.API.STREAM.MSG.GET.KV_envoy_test_context_records",
+		"$JS.API.STREAM.MSG.GET.ENVOY_TEST_CONTEXT",
+		"$KV.envoy_test_context_records.h.alpha.beta",
+		"$KV.envoy_test_context_records.h.sync",
+	} {
+		require.False(t, admits(without, subject), "the unmarked source grants %s", subject)
+		require.True(t, admits(held, subject), "the marked source lacks %s", subject)
+	}
+	for _, subject := range []string{
+		"$JS.API.DIRECT.GET.KV_envoy_test_context_records.h.alpha.beta",
+		"$JS.API.DIRECT.GET.ENVOY_TEST_CONTEXT.test.context.alpha.beta",
+		"$JS.API.STREAM.MSG.GET.KV_legion_tasks",
+		"$JS.API.STREAM.MSG.GET.ENVOY_MEASURE",
+		"$KV.envoy_test_context_records.>",
+		"$KV.envoy_test_context_records.private.alpha",
+		"$KV.envoy_test_context_records.h.alpha",
+		"$KV.envoy_test_context_records.h.alpha.beta.extra",
+		"$KV.other_records.h.alpha.beta",
+		"test.context.alpha.beta",
+		"_test_source.context_heads.1",
+	} {
+		require.False(t, admits(held, subject), "the marker grants unreviewed authority on %s", subject)
+	}
+	for phase, want := range map[natsgrant.OperatorPhase][]string{
+		natsgrant.OperatorPhaseReleased: operatorReleased(),
+		natsgrant.OperatorPhasePrepare:  operatorPrepare(),
+		"paused":                        operatorReleased(),
+	} {
+		require.Equal(t, want, natsgrant.OperatorPublish(phase, rows), "%s gains a marked-row right", phase)
+	}
+	for _, phase := range []natsgrant.OperatorPhase{
+		natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare, natsgrant.OperatorPhaseHeld, "paused",
+	} {
+		grant := natsgrant.Operator(phase)
+		grant.Publish = natsgrant.OperatorPublish(phase, rows)
+		require.Equal(t, []string{"_INBOX_envoy._operator.>"}, grant.Subscribe, "%s subscribe", phase)
+		require.Empty(t, grant.SubscribeDeny, "%s subscribe deny", phase)
+		require.Equal(t, []string{"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-retirements"}, grant.PublishDeny,
+			"%s must keep every literal DELETE deny", phase)
+		require.False(t, publishes(grant, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-retirements"),
+			"%s permits the protected durable's delete", phase)
+		for _, subject := range []string{
+			"$JS.API.STREAM.DELETE.KV_envoy_test_context_records",
+			"$JS.API.STREAM.DELETE.ENVOY_TEST_CONTEXT",
+			"$JS.API.CONSUMER.DELETE.KV_envoy_test_context_records.test_context_heads_1",
+		} {
+			require.Equal(t, phase == natsgrant.OperatorPhaseHeld, publishes(grant, subject),
+				"%s changes the existing delete boundary for %s", phase, subject)
+		}
+	}
+}
+
+// Even a caller that bypasses declaration admission cannot turn an invalid marked shape into
+// payload authority. Generic consumer calls retain their existing contract.
+func TestInvalidMarkedSourcesGainNoHeldPayloadAuthority(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		change func([]topology.Store)
+	}{
+		{"a broad source filter", func(rows []topology.Store) {
+			rows[1].ConsumerSource.Transforms[0].Source = "$KV.envoy_test_context_records.>"
+		}},
+		{"another bucket's filter", func(rows []topology.Store) { rows[1].ConsumerSource.Transforms[0].Source = "$KV.other_records.h.*.*" }},
+		{"a different head mapping", func(rows []topology.Store) {
+			rows[1].ConsumerSource.Transforms[0].Destination = "test.context.{{wildcard(2)}}.{{wildcard(1)}}"
+		}},
+		{"a different sync destination", func(rows []topology.Store) { rows[1].ConsumerSource.Transforms[1].Destination = "test.other.sync" }},
+		{"a destination outside its subjects", func(rows []topology.Store) { rows[1].Stream.Subjects = []string{"elsewhere.>"} }},
+		{"no transforms", func(rows []topology.Store) { rows[1].ConsumerSource.Transforms = nil }},
+		{"a missing destination source", func(rows []topology.Store) { rows[1].ConsumerSource = nil }},
+		{"a marker on the destination", func(rows []topology.Store) {
+			rows[0].HeldSourceRestore, rows[1].HeldSourceRestore = false, true
+		}},
+		{"an invalid generic consumer setting", func(rows []topology.Store) { rows[1].ConsumerSource.MaxAckPending = 0 }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rows := testnats.SourceRows(1)
+			row.change(rows)
+			require.Error(t, topology.ValidateSources(rows), "the invalid marked declaration was admitted")
+			unmarked := slices.Clone(rows)
+			for i := range unmarked {
+				unmarked[i].HeldSourceRestore = false
+			}
+			held := natsgrant.OperatorPublish(natsgrant.OperatorPhaseHeld, rows)
+			require.Equal(t, natsgrant.OperatorPublish(natsgrant.OperatorPhaseHeld, unmarked), held,
+				"an invalid marker grants payload rights")
+			for _, subject := range []string{
+				"$JS.API.STREAM.MSG.GET.KV_envoy_test_context_records",
+				"$JS.API.STREAM.MSG.GET.ENVOY_TEST_CONTEXT",
+				"$KV.envoy_test_context_records.h.alpha.beta",
+				"$KV.envoy_test_context_records.h.sync",
+				"$KV.envoy_test_context_records.private.alpha",
+				"$KV.other_records.h.alpha.beta",
+			} {
+				require.False(t, admits(held, subject),
+					"the invalid marker grants %s", subject)
+			}
+		})
+	}
+}
+
+// The expected inventory is literal, not derived from the marker or the source declaration.
+// Marking a second pair must produce independently named additions that this inventory rejects.
+func TestASecondMarkedSourcePairChangesTheLiteralHeldInventory(t *testing.T) {
+	t.Parallel()
+	want := append(operatorHeld(),
+		"$JS.API.STREAM.INFO.KV_envoy_test_context_records",
+		"$JS.API.STREAM.CREATE.KV_envoy_test_context_records",
+		"$JS.API.STREAM.UPDATE.KV_envoy_test_context_records",
+		"$JS.API.STREAM.INFO.ENVOY_TEST_CONTEXT",
+		"$JS.API.STREAM.CREATE.ENVOY_TEST_CONTEXT",
+		"$JS.API.STREAM.UPDATE.ENVOY_TEST_CONTEXT",
+		"$JS.API.CONSUMER.DURABLE.CREATE.KV_envoy_test_context_records.*",
+		"$JS.API.CONSUMER.INFO.KV_envoy_test_context_records.*",
+		"$JS.API.STREAM.MSG.GET.KV_envoy_test_context_records",
+		"$JS.API.STREAM.MSG.GET.ENVOY_TEST_CONTEXT",
+		"$KV.envoy_test_context_records.h.*.*",
+		"$KV.envoy_test_context_records.h.sync",
+	)
+	rows := append(topology.Declared(), testnats.SourceRows(topology.Replicas)...)
+	require.NoError(t, topology.ValidateSources(rows))
+	require.ElementsMatch(t, want, natsgrant.OperatorPublish(natsgrant.OperatorPhaseHeld, rows))
+
+	var origin, destination *topology.Store
+	for i := range rows {
+		switch rows[i].Name() {
+		case "KV_legion_tasks":
+			origin = &rows[i]
+		case "ENVOY_MEASURE":
+			rows[i].ConsumerSource = &topology.ConsumerSource{
+				Origin: "KV_legion_tasks", ConsumerPrefix: "measure_", DeliverPrefix: "_measure.deliver",
+				Transforms:    []natsgo.SubjectTransformConfig{{Source: "$KV.legion_tasks.>", Destination: "envoy-measure.tasks.>"}},
+				MaxAckPending: 1,
+			}
+			destination = &rows[i]
+		}
+	}
+	require.NotNil(t, origin, "the second-pair control found no origin")
+	require.NotNil(t, destination, "the second-pair control found no destination")
+	require.NoError(t, topology.ValidateSources(rows))
+	unmarkedNeighbor := natsgrant.OperatorPublish(natsgrant.OperatorPhaseHeld, rows)
+	require.Equal(t, []string{
+		"$JS.API.CONSUMER.DURABLE.CREATE.KV_legion_tasks.*",
+		"$JS.API.CONSUMER.INFO.KV_legion_tasks.*",
+	}, gained(unmarkedNeighbor, want), "one marked pair must not authorize a broad unmarked neighbor")
+	for _, subject := range []string{
+		"$JS.API.STREAM.MSG.GET.KV_legion_tasks", "$JS.API.STREAM.MSG.GET.ENVOY_MEASURE",
+		"$KV.legion_tasks.h.alpha.beta", "$KV.legion_tasks.private.alpha",
+	} {
+		require.False(t, admits(unmarkedNeighbor, subject), "the unmarked neighbor grants %s", subject)
+	}
+	origin.HeldSourceRestore = true
+	destination.ConsumerSource.Transforms = []natsgo.SubjectTransformConfig{
+		{Source: "$KV.legion_tasks.h.*.*", Destination: "envoy-measure.tasks.{{wildcard(1)}}.{{wildcard(2)}}"},
+		{Source: "$KV.legion_tasks.h.sync", Destination: "envoy-measure.tasks.sync"},
+	}
+	require.NoError(t, topology.ValidateSources(rows))
+	second := natsgrant.OperatorPublish(natsgrant.OperatorPhaseHeld, rows)
+	require.Equal(t, []string{
+		"$JS.API.CONSUMER.DURABLE.CREATE.KV_legion_tasks.*",
+		"$JS.API.CONSUMER.INFO.KV_legion_tasks.*",
+		"$JS.API.STREAM.MSG.GET.KV_legion_tasks",
+		"$JS.API.STREAM.MSG.GET.ENVOY_MEASURE",
+		"$KV.legion_tasks.h.*.*",
+		"$KV.legion_tasks.h.sync",
+	}, gained(second, want), "control: a second marked pair escapes the first pair's literal inventory")
+	require.Empty(t, gained(want, second), "a second marked pair removes an existing right")
+	require.ElementsMatch(t, operatorHeld(), natsgrant.OperatorPublish(natsgrant.OperatorPhaseHeld, topology.Declared()),
+		"the canonical inventory itself changed")
 }
 
 // The operator's inbox prefix sits under the one reply root, "_INBOX_envoy", as a token of its
@@ -1685,6 +2509,276 @@ func TestNoGrantNamesTheRetiredHoldBucket(t *testing.T) {
 	}
 }
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// streamConfigurationCalls are the JetStream API calls that make a stream, change its
+// configuration or remove it: a create, an update, a delete, and a restore, which makes the stream
+// a snapshot carries with that snapshot's configuration. A create or an update carries a
+// configuration of the caller's choosing, and a source or a republish in it reads every stream of
+// the account, since nats-server checks a republish destination only against the stream's own
+// subjects.
+var streamConfigurationCalls = []string{
+	"$JS.API.STREAM.CREATE.>",
+	"$JS.API.STREAM.UPDATE.>",
+	"$JS.API.STREAM.DELETE.>",
+	"$JS.API.STREAM.RESTORE.>",
+}
+
+// streamConfigurationEntries are the entries of publish that can reach a stream configuration
+// call, by nats-server's own reading of two subjects (natsserver.SubjectsCollide).
+func streamConfigurationEntries(publish []string) []string {
+	return streamWriters(natsgrant.Permissions{Publish: publish})
+}
+
+// streamWriters are the publish allow entries of p through which a stream configuration call is
+// still allowed: an entry that reaches the call (natsserver.SubjectsCollide) where no deny entry
+// covers the whole call (natsserver.SubjectMatchesFilter), as nats-server applies a deny after the
+// allow list.
+func streamWriters(p natsgrant.Permissions) []string {
+	var entries []string
+	for _, entry := range p.Publish {
+		if slices.ContainsFunc(streamConfigurationCalls, func(call string) bool {
+			return natsserver.SubjectsCollide(entry, call) && !slices.ContainsFunc(p.PublishDeny, func(deny string) bool { return natsserver.SubjectMatchesFilter(call, deny) })
+		}) {
+			entries = append(entries, entry)
+		}
+	}
+	return entries
+}
+
+// No grant the auth service answers but the operator's can make, change or remove a stream: for
+// every grant this package builds, ForCallout's answer holds no publish entry that reaches a stream
+// create, update, delete or restore. The operator's grant is answered whole
+// (internal/cipher/natscallout's scopeGrant), so its rows are the ones the rule leaves. The static
+// sets keep theirs (TestEachGrantMatchesTheSetItReplaces), since a hub that runs no auth service
+// renders them and its programs make their own streams.
+func TestOnlyTheOperatorCreatesOrChangesAStream(t *testing.T) {
+	var offenders []string
+	operator := 0
+	for name, grant := range grantTable(t) {
+		if strings.HasPrefix(name, "Operator(") {
+			operator++
+			continue
+		}
+		for _, entry := range streamWriters(natsgrant.ForCallout(grant)) {
+			offenders = append(offenders, name+": "+entry)
+		}
+	}
+	require.Equal(t, 3, operator, "the table holds no row for each of the operator's three phases")
+	slices.Sort(offenders)
+	require.Empty(t, offenders, "the auth service's answer may make, change or remove a stream")
+}
+
+// ForCallout removes the stream configuration calls and nothing else, and returns lists of its
+// own: a bucket's writer keeps its reads, its key writes and its watchers' calls, losing its stream
+// create and update, and the measurement job's grant, which holds no stream call, is answered as it
+// is. An entry the calls contain goes; a wildcard that reaches them and other subjects too
+// stays, beside a deny of each call it reaches, so it still allows every other subject.
+func TestForCalloutKeepsEveryOtherCall(t *testing.T) {
+	for name, grant := range grantTable(t) {
+		answered := natsgrant.ForCallout(grant)
+		removed := streamConfigurationEntries(grant.Publish)
+		kept := slices.DeleteFunc(slices.Clone(grant.Publish), func(entry string) bool { return slices.Contains(removed, entry) })
+		require.Equal(t, kept, answered.Publish, "%s publish", name)
+		require.Equal(t, grant.Subscribe, answered.Subscribe, "%s subscribe", name)
+		require.Equal(t, grant.PublishDeny, answered.PublishDeny, "%s publish deny", name)
+		require.Equal(t, grant.SubscribeDeny, answered.SubscribeDeny, "%s subscribe deny", name)
+	}
+
+	require.Equal(t, []string{
+		"$JS.API.STREAM.INFO.KV_b",
+		"$JS.API.DIRECT.GET.KV_b.>",
+		"$JS.API.STREAM.MSG.GET.KV_b",
+		"$KV.b.>",
+		"$JS.API.CONSUMER.CREATE.KV_b.>",
+		"$JS.API.CONSUMER.DELETE.KV_b.>",
+		"$JS.FC.KV_b.>",
+	}, natsgrant.ForCallout(natsgrant.Permissions{Publish: natsgrant.KVWrite("b")}).Publish)
+
+	require.Equal(t, natsgrant.Measure(), natsgrant.ForCallout(natsgrant.Measure()), "the measurement job's grant holds a stream call to remove")
+
+	wide := natsgrant.Permissions{
+		Publish:     []string{"$JS.API.>", "$JS.API.STREAM.*.X", "$JS.API.STREAM.INFO.X", ">", "$JS.API.STREAM.RESTORE.X"},
+		Subscribe:   []string{"_INBOX.>"},
+		PublishDeny: []string{"$JS.API.STREAM.PURGE.X"},
+	}
+	answered := natsgrant.ForCallout(wide)
+	require.Equal(t, []string{"$JS.API.>", "$JS.API.STREAM.*.X", "$JS.API.STREAM.INFO.X", ">"}, answered.Publish)
+	require.Equal(t, []string{"$JS.API.STREAM.PURGE.X", "$JS.API.STREAM.CREATE.>", "$JS.API.STREAM.UPDATE.>", "$JS.API.STREAM.DELETE.>", "$JS.API.STREAM.RESTORE.>"}, answered.PublishDeny)
+	require.Empty(t, streamWriters(answered), "a wide entry still reaches a stream configuration call")
+	require.Equal(t, []string{"$JS.API.>", "$JS.API.STREAM.*.X", ">"}, streamWriters(natsgrant.Permissions{Publish: answered.Publish}), "the control: without its deny list the wide entries reach the calls")
+	require.Equal(t, []string{"$JS.API.>", "$JS.API.STREAM.*.X", "$JS.API.STREAM.INFO.X", ">", "$JS.API.STREAM.RESTORE.X"}, wide.Publish, "ForCallout changed the grant it was given")
+	answered.Subscribe[0], answered.PublishDeny[0] = "changed", "changed"
+	require.Equal(t, "_INBOX.>", wide.Subscribe[0], "ForCallout's subscribe list is the grant's own")
+	require.Equal(t, "$JS.API.STREAM.PURGE.X", wide.PublishDeny[0], "ForCallout's deny list is the grant's own")
+}
+
+=======
+// streamConfigurationCalls are the JetStream API calls that make a stream, change its
+// configuration or remove it: a create, an update, a delete, and a restore, which makes the stream
+// a snapshot carries with that snapshot's configuration. A create or an update carries a
+// configuration of the caller's choosing, and a source or a republish in it reads every stream of
+// the account, since nats-server checks a republish destination only against the stream's own
+// subjects.
+var streamConfigurationCalls = []string{
+	"$JS.API.STREAM.CREATE.>",
+	"$JS.API.STREAM.UPDATE.>",
+	"$JS.API.STREAM.DELETE.>",
+	"$JS.API.STREAM.RESTORE.>",
+}
+
+// streamConfigurationEntries are the entries of publish that can reach a stream configuration
+// call, by nats-server's own reading of two subjects (natsserver.SubjectsCollide).
+func streamConfigurationEntries(publish []string) []string {
+	return streamWriters(natsgrant.Permissions{Publish: publish})
+}
+
+// streamWriters are the publish allow entries of p through which a stream configuration call is
+// still allowed: an entry that reaches the call (natsserver.SubjectsCollide) where no deny entry
+// covers the whole call (natsserver.SubjectMatchesFilter), as nats-server applies a deny after the
+// allow list.
+func streamWriters(p natsgrant.Permissions) []string {
+	var entries []string
+	for _, entry := range p.Publish {
+		if slices.ContainsFunc(streamConfigurationCalls, func(call string) bool {
+			return natsserver.SubjectsCollide(entry, call) && !slices.ContainsFunc(p.PublishDeny, func(deny string) bool { return natsserver.SubjectMatchesFilter(call, deny) })
+		}) {
+			entries = append(entries, entry)
+		}
+	}
+	return entries
+}
+
+// No grant the auth service answers but the operator's can make, change or remove a stream: for
+// every grant this package builds, ForCallout's answer holds no publish entry that reaches a stream
+// create, update, delete or restore. The operator's grant is answered whole
+// (internal/cipher/natscallout's scopeGrant), so its rows are the ones the rule leaves. Of the
+// static sets only Topology() holds stream writes of its own, for a hub that runs no auth service
+// (TestNoGrantButTheHeldOperatorsChangesAStreamOnceStreamsAreOperatorMade).
+func TestOnlyTheOperatorCreatesOrChangesAStream(t *testing.T) {
+	var offenders []string
+	operator := 0
+	for name, grant := range grantTable(t) {
+		if strings.HasPrefix(name, "Operator(") {
+			operator++
+			continue
+		}
+		for _, entry := range streamWriters(natsgrant.ForCallout(grant)) {
+			offenders = append(offenders, name+": "+entry)
+		}
+	}
+	require.Equal(t, 3, operator, "the table holds no row for each of the operator's three phases")
+	slices.Sort(offenders)
+	require.Empty(t, offenders, "the auth service's answer may make, change or remove a stream")
+}
+
+// No grant but the held operator's changes a stream once the hub's streams are operator-made. The
+// inventory first: every grant function the package's files declare, read by go/ast, is a row of
+// grantTable, and every row names one (requireTheTableNamesEveryGrant), so a grant added to the
+// package is walked here too, or this test names it. Then no grant of the table but
+// Operator(held) and Topology() holds a publish entry that a stream create, update, delete or
+// restore reaches (streamWriters): no data-plane grant - Listener, ListenerHost, WebhookListener,
+// WebhookListenerHost, Edge, Dispatch, Host - makes or changes the notification stream or a
+// bucket's stream, wherever it is rendered, a hub with no auth service among them. Topology() holds
+// such calls before the cut for the stores the table declares alone: the create, the update and
+// the restore of each by its exact name, and of no other stream. Once streams are operator-made
+// the auth service answers it through ForCallout, which leaves it no stream write and keeps
+// JetStream's account info, each declared store's info and each declared consumer's calls.
+// Operator(held), which the auth service answers whole, holds them. The control is the reader: a
+// set of the listener's as it stood before the cut holds its stream's create and a bucket's
+// update, which the reader finds, and a purge and reads, which it does not.
+func TestNoGrantButTheHeldOperatorsChangesAStreamOnceStreamsAreOperatorMade(t *testing.T) {
+	grants := grantTable(t)
+	requireTheTableNamesEveryGrant(t, grants)
+	var offenders []string
+	for name, grant := range grants {
+		if name == "Operator(held)" || name == "Topology()" {
+			continue
+		}
+		for _, entry := range streamWriters(grant) {
+			offenders = append(offenders, name+": "+entry)
+		}
+	}
+	slices.Sort(offenders)
+	require.Empty(t, offenders, "a grant but the held operator's and the topology service's makes, changes or removes a stream")
+	require.NotEmpty(t, streamWriters(grants["Operator(held)"]), "the held operator changes no stream, so nothing can once streams are operator-made")
+
+	before := grants["Topology()"]
+	var declaredWrites, declaredReads []string
+	for _, store := range topology.Declared() {
+		stream := store.Name()
+		declaredWrites = append(declaredWrites, "$JS.API.STREAM.CREATE."+stream, "$JS.API.STREAM.UPDATE."+stream, "$JS.API.STREAM.RESTORE."+stream)
+		declaredReads = append(declaredReads, "$JS.API.STREAM.INFO."+stream)
+		for _, consumer := range store.Consumers {
+			durable := stream + "." + consumer.Config.Durable
+			declaredReads = append(declaredReads, "$JS.API.CONSUMER.INFO."+durable, "$JS.API.CONSUMER.CREATE."+durable, "$JS.API.CONSUMER.CREATE."+durable+".>")
+		}
+	}
+	require.ElementsMatch(t, declaredWrites, streamWriters(before), "before the cut Topology() writes other streams than the declared stores, or not each of them")
+	after := natsgrant.ForCallout(before)
+	require.Empty(t, streamWriters(after), "once streams are operator-made the topology service still makes, changes or removes a stream")
+	require.Subset(t, after.Publish, append([]string{"$JS.API.INFO"}, declaredReads...),
+		"once streams are operator-made the topology service lost a declared store's read or a declared consumer's call")
+
+	t.Run("control: the reader", func(t *testing.T) {
+		require.Equal(t, []string{"$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS", "$JS.API.STREAM.UPDATE.KV_envoy_interests"},
+			streamWriters(natsgrant.Permissions{Publish: []string{
+				"notifications.>",
+				"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
+				"$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS",
+				"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
+				"$JS.API.STREAM.UPDATE.KV_envoy_interests",
+				"$JS.API.STREAM.PURGE.KV_envoy_interests",
+			}}))
+	})
+}
+
+// ForCallout removes the stream configuration calls and nothing else, and returns lists of its
+// own: a bucket's writer, which holds no stream call since the cut, keeps its reads, its key writes
+// and its watchers' calls, and so does the measurement job's grant, which holds no stream call
+// either; each is answered as it is. An entry the calls contain goes; a wildcard that reaches them
+// and other subjects too stays, beside a deny of each call it reaches, so it still allows every
+// other subject.
+func TestForCalloutKeepsEveryOtherCall(t *testing.T) {
+	for name, grant := range grantTable(t) {
+		answered := natsgrant.ForCallout(grant)
+		removed := streamConfigurationEntries(grant.Publish)
+		kept := slices.DeleteFunc(slices.Clone(grant.Publish), func(entry string) bool { return slices.Contains(removed, entry) })
+		require.Equal(t, kept, answered.Publish, "%s publish", name)
+		require.Equal(t, grant.Subscribe, answered.Subscribe, "%s subscribe", name)
+		require.Equal(t, grant.PublishDeny, answered.PublishDeny, "%s publish deny", name)
+		require.Equal(t, grant.SubscribeDeny, answered.SubscribeDeny, "%s subscribe deny", name)
+	}
+
+	require.Equal(t, []string{
+		"$JS.API.STREAM.INFO.KV_b",
+		"$JS.API.DIRECT.GET.KV_b.>",
+		"$JS.API.STREAM.MSG.GET.KV_b",
+		"$KV.b.>",
+		"$JS.API.CONSUMER.CREATE.KV_b.>",
+		"$JS.API.CONSUMER.DELETE.KV_b.>",
+		"$JS.FC.KV_b.>",
+	}, natsgrant.ForCallout(natsgrant.Permissions{Publish: natsgrant.KVWrite("b")}).Publish)
+
+	require.Equal(t, natsgrant.Measure(), natsgrant.ForCallout(natsgrant.Measure()), "the measurement job's grant holds a stream call to remove")
+
+	wide := natsgrant.Permissions{
+		Publish:     []string{"$JS.API.>", "$JS.API.STREAM.*.X", "$JS.API.STREAM.INFO.X", ">", "$JS.API.STREAM.RESTORE.X"},
+		Subscribe:   []string{"_INBOX.>"},
+		PublishDeny: []string{"$JS.API.STREAM.PURGE.X"},
+	}
+	answered := natsgrant.ForCallout(wide)
+	require.Equal(t, []string{"$JS.API.>", "$JS.API.STREAM.*.X", "$JS.API.STREAM.INFO.X", ">"}, answered.Publish)
+	require.Equal(t, []string{"$JS.API.STREAM.PURGE.X", "$JS.API.STREAM.CREATE.>", "$JS.API.STREAM.UPDATE.>", "$JS.API.STREAM.DELETE.>", "$JS.API.STREAM.RESTORE.>"}, answered.PublishDeny)
+	require.Empty(t, streamWriters(answered), "a wide entry still reaches a stream configuration call")
+	require.Equal(t, []string{"$JS.API.>", "$JS.API.STREAM.*.X", ">"}, streamWriters(natsgrant.Permissions{Publish: answered.Publish}), "the control: without its deny list the wide entries reach the calls")
+	require.Equal(t, []string{"$JS.API.>", "$JS.API.STREAM.*.X", "$JS.API.STREAM.INFO.X", ">", "$JS.API.STREAM.RESTORE.X"}, wide.Publish, "ForCallout changed the grant it was given")
+	answered.Subscribe[0], answered.PublishDeny[0] = "changed", "changed"
+	require.Equal(t, "_INBOX.>", wide.Subscribe[0], "ForCallout's subscribe list is the grant's own")
+	require.Equal(t, "$JS.API.STREAM.PURGE.X", wide.PublishDeny[0], "ForCallout's deny list is the grant's own")
+}
+
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 // No grant the package builds subscribes a subject any KV bucket's key can have: each subscribe
 // entry is held to $KV.> by NATS's own rule for two subjects that one literal subject could both
 // match (nats-server's SubjectsCollide), so a $KV.<bucket>.> of any bucket, a $KV.*.>, a *.> or a
@@ -1712,11 +2806,184 @@ func TestNoGrantSubscribesAKeySubject(t *testing.T) {
 	}
 }
 
+// storeCalls are the three stream calls the held operator names by each store's exact backing
+// stream: its info, its create and its update.
+var storeCalls = []string{"STREAM.INFO", "STREAM.CREATE", "STREAM.UPDATE"}
+
+// wildcardStoreCalls are the entries of publish that reach the info, create, update or snapshot of
+// some stream (natsserver.SubjectsCollide with $JS.API.<call>.*) and are not one exact call: a
+// wildcard over the stream token, or wider.
+func wildcardStoreCalls(publish []string) []string {
+	var found []string
+	for _, entry := range publish {
+		for _, call := range [...]string{"STREAM.INFO", "STREAM.CREATE", "STREAM.UPDATE", "STREAM.SNAPSHOT"} {
+			if natsserver.SubjectsCollide(entry, "$JS.API."+call+".*") && strings.ContainsAny(entry, "*>") {
+				found = append(found, entry)
+				break
+			}
+		}
+	}
+	return found
+}
+
+// snapshotAck is a snapshot chunk's reply subject at nats-server's protocol depth:
+// $JS.SNAPSHOT.ACK.<stream>.<snapshot id>.<chunk length>.<chunk index>
+// (nats-server v2.15.3 server/jetstream_api.go:4945-5003). An entry ending in > after the stream
+// admits it; one ending in * does not.
+func snapshotAck(stream string) string {
+	return "$JS.SNAPSHOT.ACK." + stream + ".snapshot-id.4096.0"
+}
+
+// The held operator names the info, create and update of every store topology.Declared() holds by
+// its exact backing stream (topology.Store.Name: KV_<bucket> for a bucket, and an object store's
+// OBJ_<store>, topology.ObjectStoreStream), ENVOY_CI_REVISIONS, KV_envoy_listener, ENVOY_MEASURE and
+// KV_legion_tasks among them; it names the snapshot of every row the table marks for backup by its
+// exact backing stream, ENVOY_CI_EVENTS among them, and acknowledges each chunk of it on the reply
+// subject nats-server gives the chunk (snapshotAck); and no phase's list holds a wildcard that
+// reaches a stream's info, create, update or snapshot. The controls are the reader: a wildcard over
+// the stream token, or over the whole API, counts, and an exact call does not; and a chunk's reply
+// subject, which an acknowledgement entry ending in > admits and one ending in * does not.
+func TestTheHeldOperatorCoversEveryDeclaredStoreByExactName(t *testing.T) {
+	held := natsgrant.Operator(natsgrant.OperatorPhaseHeld).Publish
+	var names, backedUp []string
+	for _, store := range topology.Declared() {
+		names = append(names, store.Name())
+		for _, call := range storeCalls {
+			require.Contains(t, held, "$JS.API."+call+"."+store.Name(), "the held operator does not name %s of %s exactly", call, store.Name())
+		}
+		if store.BackedUp {
+			backedUp = append(backedUp, store.Name())
+			require.Contains(t, held, "$JS.API.STREAM.SNAPSHOT."+store.Name(), "the held operator does not name the snapshot of %s, which the table marks for backup, exactly", store.Name())
+			require.True(t, admits(held, snapshotAck(store.Name())), "the held operator does not acknowledge a chunk of a snapshot of %s on %s", store.Name(), snapshotAck(store.Name()))
+		}
+	}
+	for _, want := range []string{"ENVOY_CI_REVISIONS", "KV_envoy_listener", "ENVOY_MEASURE", "KV_legion_tasks"} {
+		require.Contains(t, names, want, "topology.Declared() does not hold %s", want)
+	}
+	require.Contains(t, backedUp, topology.CIEventsStream, "topology.Declared() does not mark %s for backup", topology.CIEventsStream)
+	for _, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare, natsgrant.OperatorPhaseHeld} {
+		require.Empty(t, wildcardStoreCalls(natsgrant.Operator(phase).Publish), "Operator(%s) reaches a stream's info, create, update or snapshot through a wildcard", phase)
+	}
+	require.Equal(t, "OBJ_evidence", topology.ObjectStoreStream("evidence"))
+	t.Run("control: the reader", func(t *testing.T) {
+		require.Equal(t, []string{"$JS.API.STREAM.UPDATE.*", "$JS.API.>", "$JS.API.STREAM.INFO.>", "$JS.API.STREAM.SNAPSHOT.*"}, wildcardStoreCalls([]string{
+			"$JS.API.STREAM.UPDATE.*",
+			"$JS.API.>",
+			"$JS.API.STREAM.INFO.ENVOY_CI_REVISIONS",
+			"$JS.API.STREAM.INFO.>",
+			"$JS.API.STREAM.DELETE.*",
+			"$JS.API.STREAM.SNAPSHOT.*",
+			"$JS.API.STREAM.SNAPSHOT.ENVOY_CI_EVENTS",
+		}))
+		ack := snapshotAck(topology.CIEventsStream)
+		require.True(t, admits([]string{"$JS.SNAPSHOT.ACK.ENVOY_CI_EVENTS.>"}, ack), "an acknowledgement entry ending in > does not admit %s", ack)
+		require.False(t, admits([]string{"$JS.SNAPSHOT.ACK.ENVOY_CI_EVENTS.*"}, ack), "an acknowledgement entry ending in * admits %s", ack)
+	})
+}
+
+// declaredBackingStreams are the backing streams of every declared store: topology.Declared()'s
+// rows and the legacy stores the table does not hold yet (the notification stream, each listener
+// bucket and the webhook redelivery bucket), each once.
+func declaredBackingStreams() []string {
+	var names []string
+	for _, store := range topology.Declared() {
+		names = append(names, store.Name())
+	}
+	legacy := []string{bus.Stream, "KV_" + bus.WebhookRedeliveryBucket}
+	for _, bucket := range bus.ListenerBuckets() {
+		legacy = append(legacy, "KV_"+bucket)
+	}
+	for _, name := range legacy {
+		if !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// The held store boundary covers every declared store: held names the info, create and update of
+// each declared backing stream exactly; released and prepare hold no stream create, update or
+// snapshot of any stream and acknowledge no snapshot's chunk; held snapshots no row the table does
+// not mark for backup but the Legion agent and DPoP proof buckets, protected buckets it snapshots
+// and restores as it does the notification stream, and no stream the table does not declare, and
+// acknowledges no chunk of such a snapshot; no phase reads a stored message (a stream message get,
+// a direct get) but through released's read of the session consumers' records, which each phase
+// keeps, and held's exact read-back of every copied bucket's barrier key; prepare reads the infos
+// of ENVOY_CI_REVISIONS and KV_envoy_listener exactly, which released does not; and neither released
+// nor prepare reads ENVOY_CI_EVENTS' info, which only held reads first.
+func TestTheHeldStoreBoundaryCoversEveryDeclaredStore(t *testing.T) {
+	held := natsgrant.Operator(natsgrant.OperatorPhaseHeld).Publish
+	for _, name := range declaredBackingStreams() {
+		for _, call := range storeCalls {
+			require.Contains(t, held, "$JS.API."+call+"."+name, "the held operator does not name %s of the declared store %s", call, name)
+		}
+	}
+	released := natsgrant.Operator(natsgrant.OperatorPhaseReleased).Publish
+	prepare := natsgrant.Operator(natsgrant.OperatorPhasePrepare).Publish
+	for phase, publish := range map[natsgrant.OperatorPhase][]string{natsgrant.OperatorPhaseReleased: released, natsgrant.OperatorPhasePrepare: prepare} {
+		for _, entry := range publish {
+			for _, call := range []string{"$JS.API.STREAM.CREATE.*", "$JS.API.STREAM.UPDATE.*", "$JS.API.STREAM.SNAPSHOT.*", "$JS.SNAPSHOT.ACK.>"} {
+				require.False(t, natsserver.SubjectsCollide(entry, call), "Operator(%s) holds %q, which reaches %s", phase, entry, call)
+			}
+		}
+		require.False(t, admits(publish, "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS"), "Operator(%s) reads ENVOY_CI_EVENTS' info", phase)
+	}
+	protectedUnmarked := []string{"KV_legion_agents", "KV_envoy_dpop_proofs"}
+	unmarked := []string{"ENVOY_UNDECLARED", "KV_envoy_undeclared", "OBJ_envoy_undeclared"}
+	for _, store := range topology.Declared() {
+		if !store.BackedUp && !slices.Contains(protectedUnmarked, store.Name()) {
+			unmarked = append(unmarked, store.Name())
+		}
+	}
+	require.Contains(t, unmarked, "ENVOY_CI_REVISIONS", "the walk of the table reached no row it does not mark for backup")
+	forbiddenReach := func(publish []string) []string {
+		var reached []string
+		for _, name := range unmarked {
+			for _, subject := range []string{"$JS.API.STREAM.SNAPSHOT." + name, snapshotAck(name)} {
+				if admits(publish, subject) {
+					reached = append(reached, subject)
+				}
+			}
+		}
+		return reached
+	}
+	require.Empty(t, forbiddenReach(held), "the held operator snapshots or acknowledges a stream outside its recovery boundary")
+	t.Run("control: held snapshot widened to every stream", func(t *testing.T) {
+		planted := append(slices.Clone(held), "$JS.API.STREAM.SNAPSHOT.*")
+		var want []string
+		for _, name := range unmarked {
+			want = append(want, "$JS.API.STREAM.SNAPSHOT."+name)
+		}
+		require.ElementsMatch(t, want, forbiddenReach(planted), "the inventory must find every excess snapshot and no ACK")
+	})
+	const recordsRead = "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers"
+	for phase, publish := range map[natsgrant.OperatorPhase][]string{natsgrant.OperatorPhaseReleased: released, natsgrant.OperatorPhasePrepare: prepare, natsgrant.OperatorPhaseHeld: held} {
+		var gets []string
+		for _, entry := range publish {
+			if natsserver.SubjectsCollide(entry, "$JS.API.STREAM.MSG.GET.*") || natsserver.SubjectsCollide(entry, "$JS.API.DIRECT.GET.>") {
+				gets = append(gets, entry)
+			}
+		}
+		want := []string{recordsRead}
+		if phase == natsgrant.OperatorPhaseHeld {
+			for _, bucket := range copiedBuckets {
+				want = append(want, "$JS.API.STREAM.MSG.GET.KV_"+bucket)
+			}
+		}
+		require.Equal(t, want, gets, "Operator(%s) reads stored messages outside the exact records and held barrier read-back entries", phase)
+	}
+	for _, info := range []string{"$JS.API.STREAM.INFO.ENVOY_CI_REVISIONS", "$JS.API.STREAM.INFO.KV_envoy_listener"} {
+		require.Contains(t, prepare, info, "prepare does not read %s", info)
+		require.NotContains(t, released, info, "released reads %s", info)
+	}
+}
+
 // Only the sets whose processes write buckets through bus.KeyValue or publish through
 // bus.Client.sendStored (every set built on listenerGrant: Listener, ListenerHost,
 // WebhookListener, WebhookListenerHost, Edge, Dispatch, and Host), plus the read and operator sets
 // that already list streams (Measure, JSRead, Operator(held)), publish $JS.API.STREAM.NAMES. No
-// session-only, daemon, step-down, OSS Verify, probe, or non-held operator set holds it.
+// session-only, daemon, step-down, OSS Verify, probe, topology, backup or non-held operator set
+// holds it.
 func TestOnlyWritePathAndReadGrantsHoldStreamNames(t *testing.T) {
 	for name, grant := range grantTable(t) {
 		fn, _, _ := strings.Cut(name, "(")

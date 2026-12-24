@@ -55,7 +55,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/envoy/testpool"
@@ -888,9 +887,26 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	}, model.Actor{Kind: "user", ID: dispatchTestLogin}); err != nil {
 		t.Fatalf("seed the delivery settings: %v", err)
 	}
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	_, natsURL := testnats.Start(t)
 	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
 	publisher := connectEventPublisher(t, natsURL)
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	_, natsURL := testnats.Start(t)
+	publisher, err := bus.ConnectOwningStream([]string{natsURL})
+	if err != nil {
+		t.Fatalf("connect the publisher: %v", err)
+	}
+	t.Cleanup(publisher.Close)
+=======
+	// multiprocessNATS provisions the server, so the publisher connects to the stores it holds.
+	_, natsURL := multiprocessNATS(t)
+	publisher, err := bus.Connect([]string{natsURL})
+	if err != nil {
+		t.Fatalf("connect the publisher: %v", err)
+	}
+	t.Cleanup(publisher.Close)
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -1049,9 +1065,20 @@ func connectEventPublisher(t *testing.T, natsURL string) *bus.Client {
 func TestAPanicAfterTheIntakesStartEndsTheProcess(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	_, natsURL := testnats.Start(t)
 	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
 	publisher, err := bus.Connect([]string{natsURL})
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	_, natsURL := testnats.Start(t)
+	// The publisher owns the stream, as the server's does, so the intakes bind their durables.
+	publisher, err := bus.ConnectOwningStream([]string{natsURL})
+=======
+	_, natsURL := multiprocessNATS(t)
+	// The server is provisioned (multiprocessNATS), and the publisher connects as the server's does,
+	// so the intakes bind their durables.
+	publisher, err := bus.Connect([]string{natsURL})
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}

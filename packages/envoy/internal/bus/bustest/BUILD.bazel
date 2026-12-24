@@ -8,17 +8,27 @@ go_library(
         "fixture.go",
         "legacy.go",
         "narrow.go",
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
         "provision.go",
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+=======
+        "provisioned.go",
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
     ],
     importpath = "github.com/sjawhar/envoy/internal/bus/bustest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock/clocktest",
-        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
         "//packages/envoy/testnatsstream",
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+=======
+        "//packages/envoy/internal/topology",
+        "//packages/envoy/topology",
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],

@@ -18,12 +18,21 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// requestClient starts a NATS server of the test's own and connects a client that owns the
-// notification stream, which captures every agent subject, under options of the test's own.
+// requestClient starts a NATS server of the test's own, provisions it (testnats.Provisioned), and
+// connects a client to it under options of the test's own: the notification stream captures every
+// agent subject.
 func requestClient(t *testing.T, options ...bus.ConnectOption) (*testnats.Server, string, *bus.Client) {
 	t.Helper()
+	return requestClientWith(t, nil, options...)
+}
+
+// requestClientWith is requestClient with provision's changes to the provisioning, each byte limit
+// under testnats.FixtureMaxBytesCap first.
+func requestClientWith(t *testing.T, provision []testnats.ProvisionOption, options ...bus.ConnectOption) (*testnats.Server, string, *bus.Client) {
+	t.Helper()
 	server, url := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{url}, options...)
+	testnats.Provisioned(t, url, append([]testnats.ProvisionOption{testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap)}, provision...)...)
+	client, err := bus.Connect([]string{url}, options...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -331,7 +340,7 @@ func TestARequestAFullStreamRefusesIsAnsweredByThatRefusalAtOnce(t *testing.T) {
 		// Its timer never fires here; it still bounds the request's flush.
 		timeout = 5 * time.Second
 	)
-	_, _, client := requestClient(t, bus.WithStreamMaxBytes(limit), bus.WithRequestExpiry(func(time.Time) (<-chan time.Time, func()) {
+	_, _, client := requestClientWith(t, []testnats.ProvisionOption{testnats.WithRowMaxBytes(bus.Stream, limit)}, bus.WithRequestExpiry(func(time.Time) (<-chan time.Time, func()) {
 		return make(chan time.Time), nil
 	}))
 	bustest.FillStream(t, client)

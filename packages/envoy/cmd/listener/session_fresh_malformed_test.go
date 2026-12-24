@@ -98,6 +98,7 @@ func copyStoredMessage(t *testing.T, conn *natsgo.Conn, stream, from, key string
 	return awaitKeyHolds(t, conn, key, func(value []byte) bool { return bytes.Equal(value, stored.Data) })
 }
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // freshDelivery is a listener's session-consumer connection in the fresh naming mode on uri over
 // a selection bucket whose cutover is done, and register asks it for sessionID's consumer as a
 // registration does. These rows assert what a registration selects or refuses, not how soon, so
@@ -106,9 +107,19 @@ func copyStoredMessage(t *testing.T, conn *natsgo.Conn, stream, from, key string
 // calls take what is left of the binary's deadline (budgetsUntilTheDeadline's budget) in place of
 // the 5 s a deployment gives them (registrationCallBudgetOr). On a loaded machine the consumer's
 // create can take longer than 5 s.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// freshDelivery is a listener's session-consumer connection in the fresh naming mode on uri over
+// a selection bucket whose cutover is done, and register asks it for sessionID's consumer as a
+// registration does.
+=======
+// freshDelivery is a listener's session-consumer connection in the fresh naming mode on uri, which
+// it provisions (preCutStore), over a selection bucket whose cutover is done, and register asks it
+// for sessionID's consumer as a registration does.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 func freshDelivery(t *testing.T, uri string) (*sessionDelivery, func(sessionID string) (*deliveryRefusal, sessionDeliveryOutcome)) {
 	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithConsumerNames(consumernames.ModeFresh))
+	testnats.Provisioned(t, uri, preCutStore()...)
+	client, err := bus.Connect([]string{uri}, bus.WithConsumerNames(consumernames.ModeFresh))
 	if err != nil {
 		t.Fatalf("connect the listener's client: %v", err)
 	}
@@ -208,12 +219,13 @@ func TestAFreshSessionKeyHoldingAStreamInfoAnswerIsRefusedForThatSessionAlone(t 
 func TestAFreshSessionKeyHoldingACopiedLeaseMessageIsRefusedForThatSessionAlone(t *testing.T) {
 	t.Parallel()
 	uri, admin := selectionHub(t)
+	testnats.Provisioned(t, uri, preCutStore()...)
 	ctx := context.Background()
 	js, err := jetstream.New(admin, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	leases, err := js.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: "envoy_listener"})
+	leases, err := js.KeyValue(ctx, "envoy_listener")
 	if err != nil {
 		t.Fatal(err)
 	}

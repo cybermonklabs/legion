@@ -112,6 +112,7 @@ type deliveryRefusal struct {
 	// dispatch://INFRA-771: it starts with Envoy inbound unavailable, says so, and asks again at
 	// each heartbeat.
 	status int
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	// Error and Reason are the body the route answers (listenerwire.DeliveryRefusal).
 	Error  string
 	Reason string
@@ -120,6 +121,23 @@ type deliveryRefusal struct {
 	// and the read of the stream's end that failed after a call that set it. The registration that
 	// is not answered then holds the filter to the row the bucket holds before it returns
 	// (registerSession). Every other refusal is decided before anything is sent.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	Error  string `json:"error"`
+	Reason string `json:"reason"`
+	// filtered is set on the one refusal decided after a consumer call was sent, the call that
+	// failed (consumerFor): that call may have set the session consumer's filter to the plan it
+	// was made for, so the registration that is not answered holds the filter to the row the
+	// bucket holds before it returns (registerSession). Every other refusal is decided before
+	// anything is sent.
+=======
+	Error  string `json:"error"`
+	Reason string `json:"reason"`
+	// filtered is set on a refusal decided after a consumer call was sent (consumerFor): the call
+	// that failed, which may have set the session consumer's filter to the plan it was made for,
+	// and the read of the stream's end that failed after a call that set it. The registration that
+	// is not answered then holds the filter to the row the bucket holds before it returns
+	// (registerSession). Every other refusal is decided before anything is sent.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	filtered bool
 	// unanswered holds the error of a registration whose consumer call brought no answer because
 	// NATS is reconnecting (bus.ErrReconnecting), or its request was lost with the connection and
@@ -1055,6 +1073,7 @@ func versionPart(version string, i int) (int, bool) {
 // first sequence (bus.SessionConsumers.EnsureAfterStop). Otherwise it starts at the first message
 // the stream holds on the session's own agent subject, or at the stream's end if it holds none
 // (bus.SessionConsumers.Ensure).
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // A resume point of the stream's identity whose seq is above the stream's last sequence is
 // answered gap: true wherever its consumer starts - clamped to the stream's first sequence
 // (bus.SessionConsumerStart.Clamped), lowered to the resume record's floor, or where the consumer
@@ -1073,6 +1092,25 @@ func versionPart(version string, i int) (int, bool) {
 // have delivered from that start has aged out of the stream or been discarded. A consumer the call
 // found keeps its own position, and its answer reads a gap only for a resume point of another
 // stream or one past the stream's end.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+=======
+// A resume point of the stream's identity whose seq is above the stream's last sequence is
+// answered gap: true wherever its consumer starts - clamped to the stream's first sequence
+// (bus.SessionConsumerStart.Clamped), lowered to the resume record's floor, or where the consumer
+// the call found stands: the stream's sequences went back under that point, so messages stored
+// after it may be gone. That last sequence is the one the read that gave the stream's identity
+// holds, and a seq above it is held to a second read begun after that one - create's own, for a
+// start it clamped (bus.SessionConsumers.create), and otherwise one made once the consumer call
+// returns - so the answer reads the gap only when the seq is above that read's last sequence too
+// or that read names another identity. A second read that fails refuses the registration. A seq
+// at or below the stream's last sequence costs no second read and reads no gap of its own.
+// A resume point with a non-empty stream_id other than the stream's is answered gap: true wherever
+// its consumer starts: its seq counts another stream's messages. A consumer created below the
+// stream's first sequence is answered gap: true too (bus.SessionConsumerStart.Gap): what it would
+// have delivered from that start has aged out of the stream or been discarded. A consumer the call
+// found keeps its own position, and its answer reads a gap only for a resume point of another
+// stream or one past the stream's end.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 // The filter is the topics the registration is about to store, so a message published on a newly
 // followed topic once the registration is answered is the consumer's to deliver. It is a plan and
 // not a row the bucket holds, so something judges it against the bucket afterwards every time:
@@ -1148,7 +1186,15 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	}
 	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, m.registrationCallBudgetOr())
 	defer cancel()
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	if err := m.retryLeaderless(ctx, body.SessionID, func() error { return m.consumers.OpenMarker(ctx) }); err != nil {
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	streamID, err := m.consumers.StreamID(ctx)
+	if err != nil {
+=======
+	streamID, lastSeq, err := m.consumers.StreamIDAndLastSequence(ctx)
+	if err != nil {
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 		return sessionDeliveryOutcome{}, m.refused(body.SessionID, err), noUnlock
 	}
 	var streamID string
@@ -1222,6 +1268,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 		refusal.filtered = mayHaveWritten || !consumerCallAnswered(err)
 		return sessionDeliveryOutcome{}, refusal, unlock
 	}
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	// A wait for a lost connection let the session's lock go (relockAfterReconnect), and another
 	// registration may have started a create meanwhile: this one then answers with that create's
 	// start and sends none of its own.
@@ -1309,6 +1356,35 @@ func (m *sessionDelivery) resumeGap(ctx context.Context, sessionID string, resum
 // at start on the stream streamID reads as, answered gap (resumeGap); creating says that
 // consumer's create is still in flight (sessionDeliveryOutcome.creating).
 func (m *sessionDelivery) consumerAnswer(sessionID, streamID, epoch string, start bus.SessionConsumerStart, gap, creating bool) sessionDeliveryOutcome {
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	m.granted()
+	gap := start.Gap
+	// The lock the caller is handed is released once, on every path out of its pass
+	// (registerPass): a session lock held by nobody would stop every later call for that
+	// session, this listener's relay restarts among them.
+=======
+	m.granted()
+	gap := start.Gap || start.Clamped || (resume != nil && resume.StreamID != "" && resume.StreamID != streamID)
+	if !gap && resume != nil && resume.Seq != nil && resume.StreamID == streamID && *resume.Seq > lastSeq {
+		// A resume point past the stream's end is a gap wherever the consumer starts, and the
+		// call reports no clamp for a create the resume record lowered or a consumer it found.
+		// The point is held to a second read, begun after the consumer call, as create holds a
+		// start past its read's end (bus.SessionConsumers.create), so a point the stream has
+		// reached by then is never answered a gap. A read that fails refuses the registration
+		// rather than answer a gap it did not judge, and the call above set the plan's filter,
+		// which that refusal settles (deliveryRefusal.filtered).
+		newerID, newerLastSeq, err := m.consumers.StreamIDAndLastSequence(ctx)
+		if err != nil {
+			refusal := m.refused(body.SessionID, err)
+			refusal.filtered = true
+			return sessionDeliveryOutcome{}, refusal, unlock
+		}
+		gap = newerID != streamID || *resume.Seq > newerLastSeq
+	}
+	// The lock the caller is handed is released once, on every path out of its pass
+	// (registerPass): a session lock held by nobody would stop every later call for that
+	// session, this listener's relay restarts among them.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	return sessionDeliveryOutcome{
 		answer: &listenerwire.DeliveryAnswer{
 			Mode:          deliveryModeConsumer,
@@ -1965,9 +2041,20 @@ func (m *sessionDelivery) refollow(ctx context.Context, d *listenerDeps, session
 // (session.KnownSessions.RecordWithin). A session the registry holds no entry for writes nothing:
 // it is stopped or gone, and a stop keeps the record it had (deleteSessionHandler). A listener
 // whose known-session bucket is not open writes nothing either. A failed write is this WARN and
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // nothing else: the route answers whatever the write did. sent is the caller's series, which the
 // record's write is passed (session.KnownSessions.RecordWithin), nil for none.
 func recordFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, logger *logging.Logger) {
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// nothing else: the route answers whatever the write did.
+func recordFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, logger *logging.Logger) {
+=======
+// nothing else: the route answers whatever the write did. A write the full known-session bucket
+// refused (bus.ErrStoreFull) is logged once naming the store instead, and counted in the
+// envoy_listener_store_full_refusals_total ctx carries (noteStoreFull); the session's next
+// registration, or its next interest change, writes the record again.
+func recordFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, logger *logging.Logger) {
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	entry, err := d.sessions.Get(sessionID)
 	if err != nil {
 		return
@@ -1983,7 +2070,13 @@ func recordFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string
 		Title:        entry.Title,
 		Capabilities: entry.Capabilities,
 		Topics:       topics,
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	}, sent); err != nil {
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	}); err != nil {
+=======
+	}); err != nil && !noteStoreFull(logger, storeFullRefusalsOf(ctx), knownRecordStoreFullLine, err, slog.String("session_id", sessionID)) {
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 		logger.Warn("known-session record not written after an interest change",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -73,7 +74,7 @@ func (c *Client) Admit(ctx context.Context, holdID string, req Request, inputs m
 			return "", err
 		}
 		req.RowReleased = released
-		if err := Decide(d, req); err != nil {
+		if err := c.decide(d, req); err != nil {
 			return d.Workflow, fmt.Errorf("holdrecord: %s in %s: %w", req.Command, d.Workflow, err)
 		}
 		if req.Command == CommandAbort {
@@ -90,6 +91,15 @@ func (c *Client) Admit(ctx context.Context, holdID string, req Request, inputs m
 	}
 }
 
+// decide is Decide by the client's workflow table: the package's own, unless a test gave the
+// client an earlier version's (Client.table).
+func (c *Client) decide(d Done, req Request) error {
+	if c.table != nil {
+		return c.table.Decide(d, modelRequest{Request: req})
+	}
+	return Decide(d, req)
+}
+
 // AppendDone writes the command's `done` entry, with outputs, after the command's own checks
 // pass, by a PutRecord at the record's `gen`. It returns ErrNoIntent unless the command's latest
 // entry is its `intent`. It reads and verifies the row first, which the entry names
@@ -101,12 +111,17 @@ func (c *Client) Admit(ctx context.Context, holdID string, req Request, inputs m
 // not compare it with the row's `gen`.
 func (c *Client) AppendDone(ctx context.Context, holdID, command string, outputs map[string]string) error {
 	return c.appendEntry(ctx, holdID, command, func(d *Done, row Row) error {
+		// Abort ends the hold without certifying unresolved restored data.
+		unresolved := UnresolvedRestore(d.Ops)
+		if unresolved && !restoreFamily(command) && command != CommandAbort {
+			return wrap(ErrOutOfOrder, "a store restore is unresolved. Complete a verified store restore-restart, or hold abort")
+		}
 		d.Ops = append(d.Ops, Operation{Command: command, State: StateDone, Outputs: outputs, Row: rowRef(row)})
 		if command == CommandRelease {
 			return nil
 		}
 		d.Complete = false
-		if Final(d.Workflow, command) {
+		if Final(d.Workflow, command) && !(unresolved && command == CommandAbort) {
 			d.Complete, d.HoldGen = true, row.Gen
 		}
 		return nil
@@ -147,18 +162,26 @@ func (c *Client) appendStop(ctx context.Context, holdID, command string, outputs
 			return fmt.Errorf("holdrecord: %s's stop cannot record %q: an earlier run of %s in this hold ended with no entry, so what it left is unknown; the stop names what the runs left (LeftUnchanged's rule)",
 				command, LeftUnchanged, command)
 		}
+		ops := append(slices.Clone(d.Ops), Operation{Command: command, State: StateStop, Outputs: outputs, Row: rowRef(row)})
+		if outputs[stopLeftKey] == LeftUnchanged && UnresolvedRestore(ops) {
+			return wrap(ErrOutOfOrder, "an unresolved store restore cannot record unchanged")
+		}
 		d.Ops = append(d.Ops, Operation{Command: command, State: StateStop, Outputs: outputs, Row: rowRef(row)})
+		if UnresolvedRestore(d.Ops) {
+			d.Complete = false
+		}
 		return nil
 	})
 }
 
 // withStopRecords is inputs with each stop entry's record of what its command left (Entry.Left),
-// keyed by the stop's index in the journal, in the format Entry.Left reads (leftInputPrefix); any
-// key of inputs' under that prefix is dropped.
+// keyed by its journal index, and every restore-family intent's original inputs under
+// restore_intent.<index>.<key>. Backup references, original fault times, replacement identities
+// and sync evidence stay together. Caller-supplied keys under either reserved prefix are dropped.
 func withStopRecords(inputs map[string]string, d Done) map[string]string {
 	out := make(map[string]string, len(inputs))
 	for k, v := range inputs {
-		if !strings.HasPrefix(k, leftInputPrefix) {
+		if !strings.HasPrefix(k, leftInputPrefix) && !strings.HasPrefix(k, "restore_intent.") {
 			out[k] = v
 		}
 	}
@@ -173,6 +196,14 @@ func withStopRecords(inputs map[string]string, d Done) map[string]string {
 				left = leftNothing
 			}
 			out[leftInputPrefix+strconv.Itoa(item.Stop)] = item.Command + leftInputSeparator + left
+		}
+	}
+	for i, o := range d.Ops {
+		if o.State != StateIntent || !restoreFamily(o.Command) {
+			continue
+		}
+		for key, value := range o.Inputs {
+			out["restore_intent."+strconv.Itoa(i)+"."+key] = value
 		}
 	}
 	return out

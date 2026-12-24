@@ -15,10 +15,12 @@
  *  no Postgres, as this harness always has.
  *
  *  A bus run (`StackPoolOptions.bus`) gives each stack a JetStream server of its own as well
- *  (`e2e/harness-bus.ts`), started after its Postgres and before its harness, whose address the
- *  stack carries as `DISPATCH_E2E_NATS_URLS`: e2e/run-server.sh hands it to the server and
- *  e2e/fake-envoy.ts reads its frames off it. A bus run of one stack with `DISPATCH_E2E_NATS_URLS`
- *  set uses that bus and starts none, as it uses a `DATABASE_URL` it was given.
+ *  (`e2e/harness-bus.ts`), started after its Postgres with the topology table applied before its
+ *  harness starts. The stack carries its address as `DISPATCH_E2E_NATS_URLS`: e2e/run-server.sh
+ *  hands it to the server and e2e/fake-envoy.ts reads its frames off it. A bus run of one stack
+ *  with `DISPATCH_E2E_NATS_URLS` set uses that bus and starts none, as it uses a `DATABASE_URL` it
+ *  was given. The caller must already have applied the topology table to a supplied bus: serving
+ *  Dispatch creates no stream, and the harness does not provision that bus.
  *
  *  WHY NO CHECK COMPARES THE STACKS' PORTS WITH EACH OTHER. The wrapper this replaced held every
  *  lane itself and started the Playwright command afterwards, so it could compare every lane's

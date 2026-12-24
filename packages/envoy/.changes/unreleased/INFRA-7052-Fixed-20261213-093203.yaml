@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A held command binds its step-1 reading of a declared consumer-source destination to the
+  drain proof's reading, and refuses before its callback when they differ. For a kept
+  destination, the postcheck refuses a source epoch or origin incarnation other than the
+  proof's, even when no new record arrived. It counts each physically stored copy that
+  names the proved route, epoch and origin, maps its original subject to its stored subject,
+  and matches the origin record's payload and copied headers. The destination's exact
+  sequence and message counts then include those verified copies. The postcheck reads
+  records only for an unexplained sequence increase and never derives the count from that
+  increase. A preflight reading carries no drain baseline and gives no copy allowance.
+time: 2026-12-13T09:32:03Z
+custom:
+    Issue: INFRA-7052

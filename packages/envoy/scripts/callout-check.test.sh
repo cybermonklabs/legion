@@ -42,8 +42,22 @@
 # through printf %q under a directory holding a space and a quote, decoded without eval: it passes
 # all six lines and stops the stack it started; (m) a whole fake banner block ahead of the real one
 # is refused by name, nothing of it run; (n) with no stack exported, a --database-url reaches the
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 # dev-stack.sh the check starts as LEGION_TEST_PG_DSN, never in its arguments; and (o) brokers whose
 # connections name their build after envoy-broker-callout pass line 6, as the bare name does.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+# dev-stack.sh the check starts as LEGION_TEST_PG_DSN, never in its arguments; (o) brokers whose
+# connections name their build after `envoy-auth <build> hold-aware` pass line 6, as the bare name
+# does; and (p) brokers that read no hold row (`envoy-auth <build>`, bare or with their build after
+# it) pass line 6 too.
+=======
+# dev-stack.sh the check starts as LEGION_TEST_PG_DSN, never in its arguments; (o) brokers whose
+# connections name their build after `envoy-auth <build> hold-aware` pass line 6, as the bare name
+# does; (p) brokers that read no hold row (`envoy-auth <build>`, bare or with their build after
+# it) pass line 6 too; (q) stamped names with `selection-ttl` pass line 6, with or without
+# `hold-aware`; (r) stamped names with an unexpected trailing word are not counted; and (s)
+# `selection-ttl` without a commit stamp is not counted.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 set -euo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -165,6 +179,7 @@ echo "refused: Permissions Violation for Subscription to \"$subject\""
 exit 3
 EOF
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 # --- Fake curl: the hub's connection list, naming Dispatch's and the listener's service users, a
 # connection with no name (which nats-server lists with no name field), and one
 # envoy-broker-callout connection for each broker the hub lists (two, or one with one-broker,
@@ -173,6 +188,28 @@ EOF
 # no-connections; no answer at all once the second broker is gone with connz-down-after-kill, or
 # after the first read since then with connz-down-late. Each read takes 20 ms of the fake clock,
 # the interval callout-check.sh polls the list at, answered or not. ---
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+# --- Fake curl: the hub's connection list, naming Dispatch's and the listener's service users, one
+# older replica's envoy-broker-callout connection, which the check must not count, a connection
+# with no name (which nats-server lists with no name field), and one `envoy-auth <build>
+# hold-aware` connection for each broker the hub lists (two, or one with one-broker, and one fewer
+# once the killed broker's is dropped), each with a stamped broker's build after its name with
+# built-names, as a broker built from a clean checkout names it; nothing with no-connections; no
+# answer at all once the second broker is gone with connz-down-after-kill, or after the first read
+# since then with connz-down-late. Each read takes 20 ms of the fake clock, the interval
+# callout-check.sh polls the list at, answered or not. ---
+=======
+# --- Fake curl: the hub's connection list, naming Dispatch's and the listener's service users, one
+# older replica's envoy-broker-callout connection, which the check must not count, a connection
+# with no name (which nats-server lists with no name field), and one `envoy-auth <build>
+# hold-aware` connection for each broker the hub lists (two, or one with one-broker, and one fewer
+# once the killed broker's is dropped), each with a stamped broker's build after its name with
+# built-names, as a broker built from a clean checkout names it; selection-ttl and unexpected-word
+# append `selection-ttl` and `extra` to the name; nothing with no-connections; no answer at all once
+# the second broker is gone with connz-down-after-kill, or after the first read since then with
+# connz-down-late. Each read takes 20 ms of the fake clock, the interval callout-check.sh polls the
+# list at, answered or not. ---
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 fake curl <<'EOF'
 tick 20
 if [ -e "$control/no-connections" ]; then
@@ -190,9 +227,25 @@ fi
 callouts=2
 [ -e "$control/one-broker" ] && callouts=1
 [ "$state" = dropped ] && callouts=$((callouts - 1))
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 entries='{"name": "dispatch", "authorized_user": "dispatch/dev-stack-dispatch"}, {"name": "listener", "authorized_user": "listener/dev-stack-test"}, {"authorized_user": "UNNAMED"}'
 callout_name="envoy-broker-callout"
 [ -e "$control/built-names" ] && callout_name="envoy-broker-callout legion@0123456789abcdef0123456789abcdef01234567"
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+entries='{"name": "dispatch", "authorized_user": "dispatch/dev-stack-dispatch"}, {"name": "listener", "authorized_user": "listener/dev-stack-test"}, {"name": "envoy-broker-callout", "authorized_user": "UAUTHSERVICE"}, {"authorized_user": "UNNAMED"}'
+callout_name="envoy-auth 0123456789ab hold-aware"
+[ -e "$control/built-names" ] && callout_name="envoy-auth 0123456789ab hold-aware legion@0123456789abcdef0123456789abcdef01234567"
+[ -e "$control/no-hold-read" ] && callout_name="envoy-auth 0123456789ab"
+[ -e "$control/no-hold-read-built" ] && callout_name="envoy-auth 0123456789ab legion@0123456789abcdef0123456789abcdef01234567"
+=======
+entries='{"name": "dispatch", "authorized_user": "dispatch/dev-stack-dispatch"}, {"name": "listener", "authorized_user": "listener/dev-stack-test"}, {"name": "envoy-broker-callout", "authorized_user": "UAUTHSERVICE"}, {"authorized_user": "UNNAMED"}'
+callout_name="envoy-auth 0123456789ab hold-aware"
+[ -e "$control/built-names" ] && callout_name="envoy-auth 0123456789ab hold-aware legion@0123456789abcdef0123456789abcdef01234567"
+[ -e "$control/no-hold-read" ] && callout_name="envoy-auth 0123456789ab"
+[ -e "$control/no-hold-read-built" ] && callout_name="envoy-auth 0123456789ab legion@0123456789abcdef0123456789abcdef01234567"
+[ -e "$control/selection-ttl" ] && callout_name="$callout_name selection-ttl"
+[ -e "$control/unexpected-word" ] && callout_name="$callout_name extra"
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 for _ in $(seq 1 "$callouts"); do
   entries="$entries"', {"name": "'"$callout_name"'", "authorized_user": "UAUTHSERVICE"}'
 done
@@ -216,7 +269,13 @@ fail() {
 # second broker stand-in (the last one ended first, since a case can leave it running).
 prepare_case() {
   local name
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
   for name in grant-all no-connections silent slow other-words no-drop connz-down-after-kill connz-down-late read-after-kill one-broker built-names; do
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+  for name in grant-all no-connections silent slow other-words no-drop connz-down-after-kill connz-down-late read-after-kill one-broker built-names no-hold-read no-hold-read-built; do
+=======
+  for name in grant-all no-connections silent slow other-words no-drop connz-down-after-kill connz-down-late read-after-kill one-broker built-names no-hold-read no-hold-read-built selection-ttl unexpected-word; do
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
     rm -f "${control_dir}/${name}"
   done
   if [ "${CALLOUT_CHECK_GRANT_ALL:-}" = 1 ]; then
@@ -494,4 +553,58 @@ run_check built-names
 [[ "$(line 6)" =~ ^"PASS one broker killed and a new session admitted within 2 s: the hub dropped the killed broker's connection after "[0-9]+" ms" ]] ||
   fail "brokers that name their build: line 6 is '$(line 6)'"
 [ "$(line 7)" = "all 6 assertions passed" ] && [ "$status" -eq 0 ] || fail "brokers that name their build: exit $status, last line '$(line 7)'"
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 echo "PASS: brokers whose connections name their build after envoy-broker-callout pass line 6"
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+echo "PASS: brokers whose connections name their build after envoy-auth <build> hold-aware pass line 6"
+
+# (p) Brokers that read no hold row (`envoy-auth <build>`, bare or with their build after it) are
+# counted by callout_connections as auth service connections too.
+for variant in no-hold-read no-hold-read-built; do
+  run_check "$variant"
+  [[ "$(line 6)" =~ ^"PASS one broker killed and a new session admitted within 2 s: the hub dropped the killed broker's connection after "[0-9]+" ms" ]] ||
+    fail "brokers with ${variant}: line 6 is '$(line 6)'"
+  [ "$(line 7)" = "all 6 assertions passed" ] && [ "$status" -eq 0 ] || fail "brokers with ${variant}: exit $status, last line '$(line 7)'"
+done
+echo "PASS: brokers that read no hold row (envoy-auth <build>, bare or with build) pass line 6"
+=======
+echo "PASS: brokers whose connections name their build after envoy-auth <build> hold-aware pass line 6"
+
+# (p) Brokers that read no hold row (`envoy-auth <build>`, bare or with their build after it) are
+# counted by callout_connections as auth service connections too.
+for variant in no-hold-read no-hold-read-built; do
+  run_check "$variant"
+  [[ "$(line 6)" =~ ^"PASS one broker killed and a new session admitted within 2 s: the hub dropped the killed broker's connection after "[0-9]+" ms" ]] ||
+    fail "brokers with ${variant}: line 6 is '$(line 6)'"
+  [ "$(line 7)" = "all 6 assertions passed" ] && [ "$status" -eq 0 ] || fail "brokers with ${variant}: exit $status, last line '$(line 7)'"
+done
+echo "PASS: brokers that read no hold row (envoy-auth <build>, bare or with build) pass line 6"
+
+# (q) Stamped connections with selection-ttl, with or without hold-aware.
+for variant in built-names no-hold-read-built; do
+  run_check "$variant" selection-ttl
+  [[ "$(line 6)" =~ ^"PASS one broker killed and a new session admitted within 2 s: the hub dropped the killed broker's connection after "[0-9]+" ms" ]] ||
+    fail "brokers with ${variant} and selection-ttl: line 6 is '$(line 6)'"
+  [ "$(line 7)" = "all 6 assertions passed" ] && [ "$status" -eq 0 ] ||
+    fail "brokers with ${variant} and selection-ttl: exit $status, last line '$(line 7)'"
+done
+echo "PASS: stamped brokers with selection-ttl pass line 6, with or without hold-aware"
+
+# (r) An unexpected word after a stamped name is not part of an auth service connection name.
+for variant in built-names no-hold-read-built; do
+  run_check "$variant" selection-ttl unexpected-word
+  [ "$(line 6)" = "UNKNOWN one broker killed and a new session admitted within 2 s: the hub lists 0 auth service connection before the kill, not one for each of the two brokers" ] ||
+    fail "brokers with ${variant}, selection-ttl and an unexpected trailing word: line 6 is '$(line 6)'"
+  [ "$status" -eq 1 ] || fail "brokers with ${variant} and an unexpected trailing word: exit $status"
+  [ "$("${fake_bin_dir}/hub-state")" = alive ] || fail "with an unexpected trailing word the check killed the second broker anyway"
+done
+echo "PASS: stamped names with an unexpected trailing word are not counted, and nothing is killed"
+
+# (s) selection-ttl is accepted only after a commit stamp.
+run_check selection-ttl
+[ "$(line 6)" = "UNKNOWN one broker killed and a new session admitted within 2 s: the hub lists 0 auth service connection before the kill, not one for each of the two brokers" ] ||
+  fail "brokers with selection-ttl but no commit stamp: line 6 is '$(line 6)'"
+[ "$status" -eq 1 ] || fail "brokers with selection-ttl but no commit stamp: exit $status"
+[ "$("${fake_bin_dir}/hub-state")" = alive ] || fail "with selection-ttl but no commit stamp the check killed the second broker anyway"
+echo "PASS: selection-ttl without a commit stamp is not counted, and nothing is killed"
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551

@@ -178,9 +178,14 @@ func TestOnlyTheDispatchServiceGetsTheRoomSubjects(t *testing.T) {
 		config.NATSOSSVFind:          false,
 		config.NATSOSSVFindConsumers: false,
 		config.NATSTopology:          false,
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 		config.NATSConsumerAge:       false,
 		config.NATSConsumerDrill:     false,
 		config.NATSCaptureRead:       false,
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+=======
+		config.NATSBackup:            false,
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 		config.NATSOperator:          false,
 		config.NATSProbe:             false,
 		config.NATSEdgeListener:      false,

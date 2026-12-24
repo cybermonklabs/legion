@@ -357,16 +357,15 @@ func (a leaderlessAttempt) String() string {
 // an update applied while the group elects a leader, as happens on a loaded machine, gets no
 // answer, although every member applies it. For a stream that did not hold config, UpdateStream
 // therefore reads the stream from the moment it sends, and does not wait out js's own wait first.
-// Reading at once also finds the change before a keeper of the code under test puts back what the
-// change took away (keepStream, whose period these tests set to 250 ms). For a stream that already
-// held config there is only the answer to wait for, and an update that draws any error but a
-// refusal or the 503 below, nats.go's timeout or a context's deadline among them, may have reached
-// the server or may still reach it: nats.go keeps what it writes while its connection is down in
-// its reconnect buffer, and writes that buffer once it has reconnected (flushReconnectPendingItems
-// in doReconnect, nats.go v1.55.0 nats.go:3603), whether or not the request's waiter is still
-// there, since a request whose context ends drops only its reply's entry (requestWithContext,
-// context.go:75-79). UpdateStream then fails the test, naming the stream and the error, rather than
-// return while the update can still land, and does not send it again (below).
+// For a stream that already held config there is only the answer to wait for, and an update that
+// draws any error but a refusal or the 503 below, nats.go's timeout or a context's deadline among
+// them, may have reached the server or may still reach it: nats.go keeps what it writes while its
+// connection is down in its reconnect buffer, and writes that buffer once it has reconnected
+// (flushReconnectPendingItems in doReconnect, nats.go v1.55.0 nats.go:3603), whether or not the
+// request's waiter is still there, since a request whose context ends drops only its reply's entry
+// (requestWithContext, context.go:75-79). UpdateStream then fails the test, naming the stream and
+// the error, rather than return while the update can still land, and does not send it again
+// (below).
 //
 // It waits through the shared wait (testwait.Until), the reads before the send included, and has
 // no bound and no pace of its own. Each read waits as long as the reads before it showed the server
@@ -386,9 +385,7 @@ func (a leaderlessAttempt) String() string {
 // update), so a second send could write over a change that the code under test made after the
 // first send landed. A 503 can come from a member that has not yet heard of a leader another member
 // just became, which may apply that send; the second send carries the same configuration, so it
-// writes over nothing but a change the code under test made between the two, and a caller whose
-// code under test restores what the update takes away holds it until UpdateStream returns
-// (holdKeeperUpdates, internal/bus/keeper_test.go).
+// writes over nothing but a change the code under test made between the two.
 func UpdateStream(t testing.TB, js natsgo.JetStreamContext, config natsgo.StreamConfig) *natsgo.StreamInfo {
 	t.Helper()
 	limit := NewReadLimit()
@@ -683,7 +680,7 @@ func Copies(cluster *natsgo.ClusterInfo) int {
 
 // leaderServes reports whether cluster names a leader that takes a write, for a group of copies
 // copies. nats-server names a group's new leader before that leader takes a write, and reports
-// LeaderSince only once it does (bus's leaderNotServing gives the server lines), so a group of
+// LeaderSince only once it does (bus's LeaderNotServing gives the server lines), so a group of
 // more than one copy has a serving leader only with LeaderSince set; one copy has no Raft node,
 // reports none, and its named member serves.
 func leaderServes(cluster *natsgo.ClusterInfo, copies int) bool {

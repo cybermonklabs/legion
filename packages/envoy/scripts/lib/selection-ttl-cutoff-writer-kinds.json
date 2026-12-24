@@ -1,0 +1,19 @@
+{
+  "kinds": {
+    "backup": false,
+    "daemon": false,
+    "dispatch": false,
+    "edge-listener": true,
+    "jsread": false,
+    "listener": true,
+    "measure": false,
+    "operator": true,
+    "ossv-find": false,
+    "ossv-find-consumers": false,
+    "probe": false,
+    "stepdown": false,
+    "topology": false,
+    "webhook-listener": true
+  },
+  "session": false
+}

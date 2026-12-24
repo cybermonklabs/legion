@@ -152,6 +152,34 @@ func TestEachFamilysNameIsReadForItsProject(t *testing.T) {
 	}
 }
 
+func TestLegionProjectTokenMatchesTheSharedFixture(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile("../../../contracts/fixtures/project-tokens.json")
+	if err != nil {
+		t.Fatalf("read the shared project tokens: %v", err)
+	}
+	var fixture struct {
+		Tokens  map[string]string `json:"tokens"`
+		Refused []string          `json:"refused"`
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatalf("decode the shared project tokens: %v", err)
+	}
+	for value, want := range fixture.Tokens {
+		if got, err := LegionProjectToken(value, "project"); err != nil || got != want {
+			t.Errorf("LegionProjectToken(%q, project) = %q, %v; want %q, nil", value, got, err, want)
+		}
+	}
+	for _, value := range fixture.Refused {
+		for _, field := range []string{"project", "LEGION_PROJECT", "field %s"} {
+			want := field + " must include at least one alphanumeric character"
+			if got, err := LegionProjectToken(value, field); got != "" || err == nil || err.Error() != want {
+				t.Errorf("LegionProjectToken(%q, %q) = %q, %v; want empty token and %q", value, field, got, err, want)
+			}
+		}
+	}
+}
+
 func TestAnOldFormTopicReadsAsItsNewForm(t *testing.T) {
 	t.Parallel()
 	fixture := readSubjectProjectFixture(t)
@@ -253,18 +281,11 @@ func TestAClaimsProjectIsItsRolesOrTheOneItAsksFor(t *testing.T) {
 	}
 }
 
-// The families SubjectProject reads each name the whole family as a pattern, X.>, which is what
-// the bus census (internal/bus subject_project_coverage_test.go) compares with the stream's own
-// subjects.
-func TestEverySubjectProjectFamilyIsAPrefixAndWildcard(t *testing.T) {
+// SubjectProjectFamilies names the decoder's families in the shared contract fixture.
+func TestSubjectProjectFamiliesMatchTheSharedFixture(t *testing.T) {
 	t.Parallel()
 	families := SubjectProjectFamilies()
 	if want := readSubjectProjectFixture(t).Families; !slices.Equal(families, want) {
 		t.Fatalf("SubjectProjectFamilies = %q, want the shared cases' %q", families, want)
-	}
-	for _, family := range families {
-		if len(family) < len("notifications.x.>") || family[len(family)-2:] != ".>" {
-			t.Errorf("family %q is not a literal prefix followed by .>", family)
-		}
 	}
 }

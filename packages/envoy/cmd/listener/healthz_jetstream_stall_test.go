@@ -18,9 +18,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -213,22 +211,22 @@ func TestHealthzAnswersAJetStreamThatStoppedAnsweringInsideItsBudget(t *testing.
 	} {
 		t.Run(stall.name, func(t *testing.T) {
 			t.Parallel()
+			testnats.Provisioned(t, testnats.URL(t), preCutStore()...)
 			relay := startSubjectStallRelay(t, testnats.URL(t))
-			client, err := bus.ConnectOwningStream([]string{relay.relayed}, bus.WithReplicas(1))
+			client, err := bus.Connect([]string{relay.relayed})
 			if err != nil {
 				t.Fatalf("connect the listener's bus through the relay: %v", err)
 			}
-			bustest.Fixture(client.Conn)
 			t.Cleanup(client.Close)
 			const consumer = "listener-healthz-jetstream-stall"
 			bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
 			ctx := testwait.Context(t)
-			registry, err := store.Open(ctx, client.Conn, store.WithReplicas(1))
+			registry, err := store.Open(ctx, client.Conn)
 			if err != nil {
 				t.Fatalf("open the interest registry: %v", err)
 			}
 			t.Cleanup(registry.StopWatch)
-			sessions, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionReplicas(1))
+			sessions, err := openSessionRegistry(t, ctx, client.Conn)
 			if err != nil {
 				t.Fatalf("open the session registry: %v", err)
 			}

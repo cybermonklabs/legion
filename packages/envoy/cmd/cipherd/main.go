@@ -981,12 +981,34 @@ func main() {
 	// the reader nats (natsIntrospect), so a token BROKER_EXCHANGE_INTROSPECTORS binds is admitted
 	// at the hub only when its entry names nats.
 	if cfg.NATS.Enabled() {
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 		slog.Info("NATS auth service", "state", "on", "services", len(cfg.NATS.Services), "edge_listeners", len(edgeListeners), "account", cfg.NATS.Account,
 			"clickhouse", cfg.NATS.ClickHouseIssuer != "")
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+		slog.Info("NATS auth service", "state", "on", "services", len(cfg.NATS.Services), "edge_listeners", len(edgeListeners), "account", cfg.NATS.Account)
+		// The narrowing, only with its switch on (BROKER_NATS_STREAMS_OPERATOR_MADE): every client
+		// but the operator is answered without a stream create, update, delete or restore. With the
+		// switch off each is answered its kind's grant whole.
+=======
+		slog.Info("NATS auth service", "state", "on", "services", len(cfg.NATS.Services), "edge_listeners", len(edgeListeners), "account", cfg.NATS.Account)
+		// The narrowing, only with its switch on (BROKER_NATS_STREAMS_OPERATOR_MADE): every client
+		// but the operator is answered without a stream create, update, delete or restore. With the
+		// switch off each is answered its kind's grant whole. The selection-ttl word, refused only
+		// with its switch on (BROKER_NATS_REQUIRE_SELECTION_TTL): a connection whose grant writes the
+		// session consumers' selection bucket and whose client name lacks the word. With the switch
+		// off each such connection is admitted and counted.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 		deps := natscallout.Deps{
 			Introspect: natsIntrospect(provider), ServiceToken: natsTokens.Verify,
 			Log: slog.Default(), Metrics: natscallout.NewMetrics(registry),
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 			ClickHouseIssuer: cfg.NATS.ClickHouseIssuer,
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+			StreamsOperatorMade: cfg.NATS.StreamsOperatorMade,
+=======
+			StreamsOperatorMade: cfg.NATS.StreamsOperatorMade,
+			RequireSelectionTTL: cfg.NATS.RequireSelectionTTL,
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 		}
 		// The writer hold's rule, only with its switch on (BROKER_NATS_HOLD_READ): the hold row is
 		// read at every decision, on a pool of its own, and verified against the operator's keys,

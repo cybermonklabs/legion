@@ -247,7 +247,7 @@ jobs:
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-test-working-set"
 
       # The envoy job's build of the same name, so this entry holds those objects too.
-      - name: Build the listener, natsd and fixturebuckets of the envoy module
+      - name: Build envoy listener, natsd, fixturebuckets
         run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets
         working-directory: packages/envoy
 
@@ -424,6 +424,322 @@ jobs:
           KEY: ${{ steps.go-envoy-darwin-vet.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "go-envoy-darwin-vet-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+  # go-envoy-linux-vet: the envoy module's linux vet, in a build cache directory of its own, on
+  # ubuntu-24.04, envoy-go-build's runner.
+  envoy-linux-vet:
+    if: (inputs.only || 'all') == 'all'
+    runs-on: ubuntu-24.04
+    # Builds Job fill-proof-843acbaa181a-20261210-005156-7c7710: cold vet 1,467 s; checkout, Go
+    # setup and two restores count too. A timed-out first fill saves nothing; later fills stay cold.
+    timeout-minutes: 45
+    outputs:
+      go-envoy-linux-vet-x64: ${{ steps.saved.outputs.go-envoy-linux-vet-x64 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+
+      # The module cache the vet reads, as envoy-darwin-vet restores it.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
+
+      # The newest entry of the family, found as the daemon job's restore finds its own.
+      - id: go-envoy-linux-vet
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/go-build-linux-vet
+          key: go-envoy-linux-vet-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: go-envoy-linux-vet-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
+
+      - name: Mark the restored linux vet cache's entries unused
+        env:
+          GOCACHE: ${{ runner.temp }}/go-build-linux-vet
+        run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-linux-vet-working-set"
+
+      # The step sets GOCACHE alone: Go reuses an entry only where an action's inputs are the same.
+      - name: Vet the envoy module for linux, its tagged and race files included
+        env:
+          GOCACHE: ${{ runner.temp }}/go-build-linux-vet
+        run: |
+          goarch=$(go env GOARCH)
+          flags=$(python3 ../../.github/scripts/go_build_tags.py . linux "$goarch")
+          while IFS= read -r flag; do
+            echo "Vetting for linux with $flag"
+            GOOS=linux GOARCH="$goarch" go vet "$flag" ./...
+          done <<< "$flags"
+          races=$(python3 ../../.github/scripts/go_build_tags.py --race . linux "$goarch")
+          if [ -n "$races" ]; then
+            while read -ra line; do
+              echo "Vetting for linux under -race with ${line[*]}"
+              CGO_ENABLED=1 GOOS=linux GOARCH="$goarch" go vet -race "${line[@]}"
+            done <<< "$races"
+          fi
+        working-directory: packages/envoy
+
+      - name: Delete the linux vet cache's entries the vet did not use
+        env:
+          GOCACHE: ${{ runner.temp }}/go-build-linux-vet
+        run: .github/scripts/go-cache-working-set.sh end "$RUNNER_TEMP/go-envoy-linux-vet-working-set"
+
+      # Measured in the builds Job above: this directory was 4,220,198,711 bytes, and 1,038,685,511
+      # as a gzip -1 tar: an estimate of the stored size.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/go-build-linux-vet
+          key: go-envoy-linux-vet-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ github.sha }}
+
+      - name: Name the key this job saved by its architecture
+        id: saved
+        env:
+          KEY: ${{ steps.go-envoy-linux-vet.outputs.cache-primary-key }}-${{ github.sha }}
+        run: echo "go-envoy-linux-vet-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
+
+  # go-browser-binaries: what dispatch-browser.yaml's binaries job compiles, and nothing else.
+  # why: .github/ci-notes/ci-caches.md#the-go-browser-binaries-family
+  browser-binaries:
+    if: (inputs.only || 'all') == 'all'
+    runs-on: ubuntu-24.04
+    # Cold: 138 s, the builds 98 s of it (run 45468247148, job 138708870226). 20 is about eight
+    # times that.
+    timeout-minutes: 20
+    outputs:
+      go-browser-binaries-x64: ${{ steps.saved.outputs.go-browser-binaries-x64 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The binaries job's Go: its restore-keys carry no Go version, and of the architecture only
+      # runner.arch, not the one whose Go setup-go installs (that Go's default GOARCH changes the
+      # key of every object), so rule 17 of check-workflow-files.sh holds this step's go-version-file,
+      # go-version, go-download-base-url and architecture to that job's, before each step the two
+      # jobs pair.
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - id: go-browser-binaries
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-browser-binaries-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: go-browser-binaries-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
+
+      - name: Mark the restored build cache's entries unused until the builds use them
+        run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-browser-binaries-working-set"
+
+      # The binaries job's two steps' texts, in its directory (rule 17 of check-workflow-files.sh
+      # holds both sides to the texts ci_workflow_rules.py's BINARIES_FILLS gives).
+      - name: Build the binaries the browser suite runs, as the binaries job does
+        run: |
+          mkdir -p "$RUNNER_TEMP/dispatch-e2e-bin"
+          CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd
+          CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/broker" ./cmd/cipherd
+        working-directory: packages/envoy
+
+      - name: Read the connections each stack's Postgres must allow, as the binaries job does
+        run: |
+          connections=$(go run ./internal/dispatch/store/cmd/connections)
+          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
+          echo "connections=$connections" >> "$GITHUB_OUTPUT"
+        working-directory: packages/envoy
+
+      - name: Delete the build cache's entries the builds did not use, and the module zips
+        run: .github/scripts/go-cache-working-set.sh end "$RUNNER_TEMP/go-browser-binaries-working-set"
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-browser-binaries-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ github.sha }}
+
+      - name: Name the key this job saved by its architecture
+        id: saved
+        env:
+          KEY: ${{ steps.go-browser-binaries.outputs.cache-primary-key }}-${{ github.sha }}
+        run: echo "go-browser-binaries-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
+
+=======
+  # go-envoy-linux-vet: the envoy module's linux vet, in a build cache directory of its own, on
+  # ubuntu-24.04, envoy-go-build's runner.
+  envoy-linux-vet:
+    if: (inputs.only || 'all') == 'all'
+    runs-on: ubuntu-24.04
+    # Builds Job fill-proof-843acbaa181a-20261210-005156-7c7710: cold vet 1,467 s; checkout, Go
+    # setup and two restores count too. A timed-out first fill saves nothing; later fills stay cold.
+    timeout-minutes: 45
+    outputs:
+      go-envoy-linux-vet-x64: ${{ steps.saved.outputs.go-envoy-linux-vet-x64 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+
+      # The module cache the vet reads, as envoy-darwin-vet restores it.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
+
+      # The newest entry of the family, found as the daemon job's restore finds its own.
+      - id: go-envoy-linux-vet
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/go-build-linux-vet
+          key: go-envoy-linux-vet-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: go-envoy-linux-vet-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
+
+      - name: Mark the restored linux vet cache's entries unused
+        env:
+          GOCACHE: ${{ runner.temp }}/go-build-linux-vet
+        run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-linux-vet-working-set"
+
+      # The step sets GOCACHE alone: Go reuses an entry only where an action's inputs are the same.
+      - name: Vet the envoy module for linux, its tagged and race files included
+        env:
+          GOCACHE: ${{ runner.temp }}/go-build-linux-vet
+        run: |
+          goarch=$(go env GOARCH)
+          flags=$(python3 ../../.github/scripts/go_build_tags.py . linux "$goarch")
+          while IFS= read -r flag; do
+            echo "Vetting for linux with $flag"
+            GOOS=linux GOARCH="$goarch" go vet "$flag" ./...
+          done <<< "$flags"
+          races=$(python3 ../../.github/scripts/go_build_tags.py --race . linux "$goarch")
+          if [ -n "$races" ]; then
+            while read -ra line; do
+              echo "Vetting for linux under -race with ${line[*]}"
+              CGO_ENABLED=1 GOOS=linux GOARCH="$goarch" go vet -race "${line[@]}"
+            done <<< "$races"
+          fi
+        working-directory: packages/envoy
+
+      - name: Delete the linux vet cache's entries the vet did not use
+        env:
+          GOCACHE: ${{ runner.temp }}/go-build-linux-vet
+        run: .github/scripts/go-cache-working-set.sh end "$RUNNER_TEMP/go-envoy-linux-vet-working-set"
+
+      # Measured in the builds Job above: this directory was 4,220,198,711 bytes, and 1,038,685,511
+      # as a gzip -1 tar: an estimate of the stored size.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/go-build-linux-vet
+          key: go-envoy-linux-vet-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ github.sha }}
+
+      - name: Name the key this job saved by its architecture
+        id: saved
+        env:
+          KEY: ${{ steps.go-envoy-linux-vet.outputs.cache-primary-key }}-${{ github.sha }}
+        run: echo "go-envoy-linux-vet-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
+
+  # go-browser-binaries: what dispatch-browser.yaml's binaries job compiles, and nothing else.
+  # why: .github/ci-notes/ci-caches.md#the-go-browser-binaries-family
+  browser-binaries:
+    if: (inputs.only || 'all') == 'all'
+    runs-on: ubuntu-24.04
+    # Cold: 138 s, the builds 98 s of it (run 45468247148, job 138708870226). 20 is about eight
+    # times that.
+    timeout-minutes: 20
+    outputs:
+      go-browser-binaries-x64: ${{ steps.saved.outputs.go-browser-binaries-x64 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The binaries job's Go: its restore-keys carry no Go version, and of the architecture only
+      # runner.arch, not the one whose Go setup-go installs (that Go's default GOARCH changes the
+      # key of every object), so rule 17 of check-workflow-files.sh holds this step's go-version-file,
+      # go-version, go-download-base-url and architecture to that job's, before each step the two
+      # jobs pair.
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - id: go-browser-binaries
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-browser-binaries-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: go-browser-binaries-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
+
+      - name: Mark the restored build cache's entries unused until the builds use them
+        run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-browser-binaries-working-set"
+
+      # The binaries job's two steps' texts, in its directory (rule 17 of check-workflow-files.sh
+      # holds both sides to the texts ci_workflow_rules.py's BINARIES_FILLS gives).
+      - name: Build the binaries the browser suite runs, as the binaries job does
+        run: |
+          mkdir -p "$RUNNER_TEMP/dispatch-e2e-bin"
+          CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/" ./cmd/dispatch ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets
+          CGO_ENABLED=0 go build -ldflags='-s -w' -o "$RUNNER_TEMP/dispatch-e2e-bin/broker" ./cmd/cipherd
+        working-directory: packages/envoy
+
+      - name: Read the connections each stack's Postgres must allow, as the binaries job does
+        run: |
+          connections=$(go run ./internal/dispatch/store/cmd/connections)
+          [[ "$connections" =~ ^[1-9][0-9]*$ ]] || { echo "::error::go run ./internal/dispatch/store/cmd/connections printed '$connections', not a positive whole number"; exit 1; }
+          echo "connections=$connections" >> "$GITHUB_OUTPUT"
+        working-directory: packages/envoy
+
+      - name: Delete the build cache's entries the builds did not use, and the module zips
+        run: .github/scripts/go-cache-working-set.sh end "$RUNNER_TEMP/go-browser-binaries-working-set"
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-browser-binaries-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ github.sha }}
+
+      - name: Name the key this job saved by its architecture
+        id: saved
+        env:
+          KEY: ${{ steps.go-browser-binaries.outputs.cache-primary-key }}-${{ github.sha }}
+        run: echo "go-browser-binaries-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
+
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
   # The entries of each refilled family that the fills above replaced, deleted once each fill has
   # saved its new one.
   # why: .github/ci-notes/ci-caches.md#what-the-refill-superseded-job-deletes-and-why-it-is-a-job-of-its-own

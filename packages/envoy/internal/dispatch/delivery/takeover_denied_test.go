@@ -13,14 +13,28 @@ import (
 )
 
 // deniedIntakeServer is a server whose intake user may publish anything but deny
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // (testnats.StartNkeyDenied), with the stream provisioned under the server's admin grant and the
 // admin's client returned, and the intake user's seed, which the row's process connects with
 // (bus.WithEnvironment, testnats.SeedOnly) rather than the process's environment, so the row runs
 // beside the others.
 func deniedIntakeServer(t *testing.T, deny ...string) (uri string, admin *bus.Client, seed string) {
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// (testnats.StartNkeyDenied), with the stream created by the server's admin (the returned client),
+// and the intake user's seed, which the row's process connects with (bus.WithEnvironment,
+// testnats.SeedOnly) rather than the process's environment, so the row runs beside the others.
+func deniedIntakeServer(t *testing.T, deny ...string) (uri string, owner *bus.Client, seed string) {
+=======
+// (testnats.StartNkeyDenied), provisioned by the server's admin, its no_auth_user, which the
+// returned client is (bustest.ProvisionedWith), and the intake user's seed, which the row's process
+// connects with (bus.WithEnvironment, testnats.SeedOnly) rather than the process's environment, so
+// the row runs beside the others.
+func deniedIntakeServer(t *testing.T, deny ...string) (uri string, owner *bus.Client, seed string) {
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	t.Helper()
 	seed, public := testnats.User(t)
 	uri = testnats.StartNkeyDenied(t, public, deny...)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	urls := []string{uri}
 	adminEnv := testnats.SeedOnly("")
 	bustest.ProvisionStream(t, urls, testnatsstream.Settings{Environment: adminEnv})
@@ -30,6 +44,17 @@ func deniedIntakeServer(t *testing.T, deny ...string) (uri string, admin *bus.Cl
 	}
 	t.Cleanup(func() { bustest.Close(t, admin) })
 	return uri, admin, seed
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	owner, err := bus.ConnectOwningStream([]string{uri})
+	if err != nil {
+		t.Fatalf("the admin creates the stream: %v", err)
+	}
+	t.Cleanup(func() { bustest.Close(t, owner) })
+	return uri, owner, seed
+=======
+	owner = bustest.ProvisionedWith(t, uri, []testnats.ProvisionOption{testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap)})
+	return uri, owner, seed
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 }
 
 // A take-over step the intake's grant refuses -- the durable's create, or the delete of a durable

@@ -307,6 +307,7 @@ func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t 
 		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
 	}
 	_, err := ParseNATSServices("relay/-/*="+account, noIssuers)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, operator or probe")
 }
 
@@ -449,6 +450,11 @@ func TestParseNATSServicesRefusesInvalidProofFrontierEntries(t *testing.T) {
 	require.ErrorContains(t, err, "lists a second proof-frontier entry")
 	require.ErrorContains(t, err, strconv.Quote(first))
 	require.ErrorContains(t, err, strconv.Quote(second))
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, stepdown, ossv-find, ossv-find-consumers, topology, operator or probe")
+=======
+	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, stepdown, ossv-find, ossv-find-consumers, topology, backup, operator or probe")
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 }
 
 // The leader step-down service's entries are of their own kind, stepdown, each with no machine id
@@ -571,6 +577,36 @@ func TestParseNATSServicesRefusesATopologyEntryWithAMachineIDOrExchangeProjects(
 	for raw, why := range map[string]string{
 		"topology/m/*=" + account: "names a machine id, which a topology's grant does not take",
 		"topology/-/-=" + account: "holds the topology service to its exchange projects, which its grant cannot be held to: it creates and updates streams, and no project scope can hold a stream create, so write *",
+	} {
+		_, err := ParseNATSServices(raw, noIssuers)
+		require.ErrorContains(t, err, strconv.Quote(raw), "ParseNATSServices(%q)", raw)
+		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
+	}
+}
+
+// The backup service's entry, the Job that snapshots the stores topology's public table marks for
+// backup, is of a kind of its own, backup, read as a topology entry is: no machine id and the whole
+// grant (natsgrant.Backup). A deployment may list one for each account of its backup Job, each
+// named backup/<account> and asked for with the CONNECT user service (natscred.ServiceUser). An
+// entry that names a machine id, or holds the service to its exchange projects (-), is refused
+// naming the entry.
+func TestParseNATSServicesReadsTheBackupKind(t *testing.T) {
+	const (
+		account = "system:serviceaccount:envoy:envoy-store-backup"
+		second  = "system:serviceaccount:envoy-rehearsal:envoy-store-backup"
+		text    = "backup/-/*=" + account
+	)
+	services, err := ParseNATSServices(text+" backup/-/*="+second, noIssuers)
+	require.NoError(t, err)
+	require.Equal(t, []NATSService{
+		{Kind: NATSBackup, Account: inCluster(account), AllProjects: true, Text: text},
+		{Kind: NATSBackup, Account: inCluster(second), AllProjects: true, Text: "backup/-/*=" + second},
+	}, services)
+	require.Equal(t, "backup/"+account, services[0].Name())
+	require.Equal(t, natscred.ServiceUser, services[0].User())
+	for raw, why := range map[string]string{
+		"backup/m/*=" + account: "names a machine id, which a backup's grant does not take",
+		"backup/-/-=" + account: "holds the backup service to its exchange projects, which its grant cannot be held to: it snapshots streams that serve every project, so write *",
 	} {
 		_, err := ParseNATSServices(raw, noIssuers)
 		require.ErrorContains(t, err, strconv.Quote(raw), "ParseNATSServices(%q)", raw)

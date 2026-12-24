@@ -25,6 +25,7 @@ func stoppedNATS(t *testing.T) (*testnats.Server, string) {
 	return srv, uri
 }
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // An owning client made while its server is down is returned at once, not connected, and
 // reconciles the stream on its first connection.
 func TestAnOwningClientMadeWhileTheServerIsDownCreatesTheStreamOnItsFirstConnection(t *testing.T) {
@@ -49,20 +50,57 @@ func TestAnOwningClientMadeWhileTheServerIsDownCreatesTheStreamOnItsFirstConnect
 		_, err := js.StreamInfo(bus.Stream)
 		return err == nil
 	})
-}
-
-// HookedConnectionEvents counts no connection event before an owning client that connects in the
-// background has connected, and at least one as soon as that client's first reconcile has
-// succeeded. The count rises only after a run of the hooks returned (rewatch), and the reconcile
-// is the first hook of such a client (startKeeperOnce). A test that waits for this count waits
-// for this client's own work. The stream alone proves less: another writer can leave it holding
-// what the test asks of it.
-func TestHookedConnectionEventsCountsTheFirstReconcileOfABackgroundClient(t *testing.T) {
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// An owning client made while its server is down is returned at once, not connected, and
+// reconciles the stream on its first connection: before WithConnectInBackground the constructor
+// failed, which ended envoy-dispatch's boot.
+func TestAnOwningClientMadeWhileTheServerIsDownCreatesTheStreamOnItsFirstConnection(t *testing.T) {
 	t.Parallel()
 	srv, uri := stoppedNATS(t)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithConnectInBackground())
 	if err != nil {
 		t.Fatalf("connect owning the stream while the server is down: %v", err)
+	}
+	t.Cleanup(client.Close)
+	if client.Connected() {
+		t.Fatal("a client whose server is down reports itself connected")
+	}
+
+	srv.Start(t)
+	waitFor(t, "the client's first connection", client.Connected)
+	js, err := testnats.Connect(t, uri).JetStream()
+	if err != nil {
+		t.Fatalf("JetStream context: %v", err)
+	}
+	waitFor(t, "the stream the client owns", func() bool {
+		_, err := js.StreamInfo(bus.Stream)
+		return err == nil
+	})
+=======
+// provisionedStoppedNATS is stoppedNATS whose server the provisioning step applied the table to
+// before it stopped (testnats.Provisioned), so a client finds the notification stream once the
+// server comes back. Each byte limit is under testnats.FixtureMaxBytesCap, since the server has no
+// file store limit of its own to reserve the table's limits against.
+func provisionedStoppedNATS(t *testing.T) (*testnats.Server, string) {
+	t.Helper()
+	srv, uri := testnats.Start(t)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	srv.Stop(t)
+	return srv, uri
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
+}
+
+// HookedConnectionEvents counts no connection event before a client that connects in the background
+// has connected, and at least one as soon as that client's first run of the hooks has ended. The
+// count rises only after a run of the hooks returned (rewatch), and the read of the deployed
+// stream's subjects is the first hook of such a client (readDeployedSubjectsUntilRead). A test that
+// waits for this count waits for this client's own work.
+func TestHookedConnectionEventsCountsTheFirstHookRunOfABackgroundClient(t *testing.T) {
+	t.Parallel()
+	srv, uri := provisionedStoppedNATS(t)
+	client, err := bus.Connect([]string{uri}, bus.WithConnectInBackground())
+	if err != nil {
+		t.Fatalf("connect while the server is down: %v", err)
 	}
 	t.Cleanup(client.Close)
 	if client.Connected() {
@@ -87,13 +125,7 @@ func TestHookedConnectionEventsCountsTheFirstReconcileOfABackgroundClient(t *tes
 // as it connects, and SubscribeCore returns at once rather than waiting out the outage.
 func TestSubscriptionsMadeBeforeTheFirstConnectionDeliverAfterIt(t *testing.T) {
 	t.Parallel()
-	srv, uri := testnats.Start(t)
-	owner, err := bus.ConnectOwningStream([]string{uri})
-	if err != nil {
-		t.Fatalf("create the stream: %v", err)
-	}
-	owner.Close()
-	srv.Stop(t)
+	srv, uri := provisionedStoppedNATS(t)
 
 	client, err := bus.Connect([]string{uri}, bus.WithConnectInBackground())
 	if err != nil {
@@ -155,8 +187,8 @@ func (c shortAcknowledgementClock) WithTimeout(parent context.Context, _ time.Du
 // one does while the client reconnects; the same client publishes once its server answers.
 func TestAPublishBeforeTheFirstConnectionFailsWithinItsOwnDeadline(t *testing.T) {
 	t.Parallel()
-	srv, uri := stoppedNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri},
+	srv, uri := provisionedStoppedNATS(t)
+	client, err := bus.Connect([]string{uri},
 		bus.WithConnectInBackground(),
 		bus.WithPublishAcknowledgementClock(shortAcknowledgementClock(300*time.Millisecond)))
 	if err != nil {
@@ -180,7 +212,7 @@ func TestAPublishBeforeTheFirstConnectionFailsWithinItsOwnDeadline(t *testing.T)
 
 	srv.Start(t)
 	waitFor(t, "the client's first connection", client.Connected)
-	// The stream is reconciled by the first connection's hook, which may still be running.
+	// The first connection's hooks may still be running.
 	waitFor(t, "a publish after the first connection", func() bool {
 		return client.Publish(envelope) == nil
 	})
@@ -237,13 +269,6 @@ func TestConfigurationErrorsStillFailTheConstructorInTheBackground(t *testing.T)
 	constructors := map[string]func(urls []string, environment func(string) (string, bool)) error{
 		"Connect": func(urls []string, environment func(string) (string, bool)) error {
 			client, err := bus.Connect(urls, bus.WithEnvironment(environment), bus.WithConnectInBackground())
-			if err == nil {
-				client.Close()
-			}
-			return err
-		},
-		"ConnectOwningStream": func(urls []string, environment func(string) (string, bool)) error {
-			client, err := bus.ConnectOwningStream(urls, bus.WithEnvironment(environment), bus.WithConnectInBackground())
 			if err == nil {
 				client.Close()
 			}

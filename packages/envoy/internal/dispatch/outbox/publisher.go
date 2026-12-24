@@ -198,6 +198,7 @@ func (d Deps) log() *slog.Logger {
 
 // countPublishFailure counts one destination of a publish attempt that did not reach it, under
 // reason: "denied" for a send the server refused under this connection's own publish permissions,
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // "refused" for one NATS refuses however often it is retried, "holder" for a fallback copy whose
 // role forward its holder's resolution held pending (judgeSend), "unanswered" for a forward NATS
 // took whose stored copy the stream did not acknowledge (roleForward.forward), and "failed" for
@@ -205,6 +206,21 @@ func (d Deps) log() *slog.Logger {
 // are counted by countRoleForwardHeld and under none of these. Every increment goes through here:
 // a Deps built without a counter - the package's own tests - then counts nothing instead of
 // dereferencing nil.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// "refused" for one NATS refuses however often it is retried, "unanswered" for a forward NATS
+// took whose stored copy the stream did not acknowledge (roleForward.forward), and "failed" for
+// every other failure (sendChains). A role forward held pending is counted by
+// countRoleForwardHeld and under none of these. Every increment goes through here: a Deps built
+// without a counter - the package's own tests - then counts nothing instead of dereferencing nil.
+=======
+// "refused" for one NATS refuses however often it is retried, "unanswered" for a forward NATS
+// took whose stored copy the stream did not acknowledge (roleForward.forward), "stream_full" for a
+// send or forward a full store refused (bus.ErrStoreFull: the stream at its byte or message limit,
+// which stored nothing, and the event is sent again once it has room), and "failed" for every
+// other failure (sendChains). A role forward held pending is counted by countRoleForwardHeld and
+// under none of these. Every increment goes through here: a Deps built without a counter - the
+// package's own tests - then counts nothing instead of dereferencing nil.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 func (d Deps) countPublishFailure(reason string) {
 	if d.PublishFailures == nil {
 		return

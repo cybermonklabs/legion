@@ -14,29 +14,44 @@ go_library(
     srcs = [
         "apply.go",
         "check.go",
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
         "create.go",
         "filestore.go",
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+=======
+        "copies.go",
+        "filestore.go",
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
         "topology.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/topology",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/bus",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nuid//:nuid",
     ],
 )
 
 go_test(
     name = "topology_test",
     srcs = [
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
         "create_test.go",
         "export_test.go",
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+=======
+        "assignment_test.go",
+        "copies_test.go",
+        "inventory_test.go",
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
         "isolation_test.go",
+        "recovery_test.go",
         "remake_delete_forced_order_test.go",
         "remake_forced_order_test.go",
         "remake_lagging_forced_order_test.go",
         "show_internal_test.go",
+        "source_test.go",
         "topology_test.go",
         "write_wait_test.go",
     ],
@@ -60,9 +75,16 @@ go_test(
     # forced-order.sh compiles this package's tests through //packages/envoy/scripts:forced_order_linked_go_srcs.
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
         "//packages/envoy/internal/bus",
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+=======
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/streamset",
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/natsgrant",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
@@ -72,7 +94,6 @@ go_test(
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
-            "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
             "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
@@ -81,7 +102,6 @@ go_test(
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
-            "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
             "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
@@ -90,7 +110,6 @@ go_test(
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
-            "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
             "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
@@ -99,7 +118,6 @@ go_test(
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
-            "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
             "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
@@ -108,7 +126,6 @@ go_test(
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
-            "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
             "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
@@ -117,7 +134,6 @@ go_test(
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
-            "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
             "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
@@ -126,7 +142,6 @@ go_test(
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
-            "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
             "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
@@ -135,7 +150,6 @@ go_test(
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
-            "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
             "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
@@ -144,7 +158,6 @@ go_test(
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
-            "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
             "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
@@ -153,7 +166,6 @@ go_test(
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
-            "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
             "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",
@@ -162,7 +174,6 @@ go_test(
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",
             "//packages/envoy/internal/cmdtest",
-            "//packages/envoy/natsgrant",
             "//packages/envoy/testcheckout",
             "@com_github_nats_io_nuid//:nuid",
             "@com_github_stretchr_testify//require",

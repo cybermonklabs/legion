@@ -4,9 +4,9 @@ package main
 // (bus.KeyValue.CreateWithin, UpdateWithin, PutWithin, DeleteWithin), which sends them through the
 // handle's jetstream handle rather than its legacy one. So each legacy wrapper below that holds a
 // write fault has a jetstream twin holding the same fault over the wrapper's own state, and the
-// swaps that install a wrapper (swapSessionBucket, setRegistryRoleKV, raceInterestWrites, and the
-// bucket wraps bucketWriteProbe.wrap gives the registries) install its twin as the handle's
-// jetstream handle (watchHandleFor).
+// swaps that install a wrapper (swapSessionBucket, setRegistryRoleKV, raceInterestWrites,
+// refuseWatcherWrites, refuseLegionWrites, and the bucket wraps bucketWriteProbe.wrap gives the
+// registries) install its twin as the handle's jetstream handle (watchHandleFor).
 
 import (
 	"context"
@@ -234,6 +234,7 @@ func (j *bucketWriteProbeJS) Delete(ctx context.Context, key string, opts ...jet
 	_, err := j.p.write("Delete", key, nil, func() (uint64, error) { return bustest.LegacyNamed(0, j.KeyValue.Delete(ctx, key, opts...)) })
 	return err
 }
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 
 func (f *causeWriteFault) watching(inner jetstream.KeyValue) jetstream.KeyValue {
 	return &causeWriteFaultJS{KeyValue: inner, f: f}
@@ -267,3 +268,49 @@ func (j *causeWriteFaultJS) Update(ctx context.Context, key string, value []byte
 	}
 	return j.KeyValue.Update(ctx, key, value, revision)
 }
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+=======
+
+// watching is fullBucket's jetstream twin over inner (watchHandleFor): fullBucketJS, running the
+// same onCreate.
+func (b fullBucket) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return fullBucketJS{KeyValue: inner, onCreate: b.onCreate}
+}
+
+// fullBucketJS is fullBucket's jetstream twin: every write a caller bounds by its context
+// answers the full bucket's refusal as the jetstream handle reports it (fullStoreJetStreamAnswer),
+// a put, a create, an update, a delete and a purge alike, and onCreate runs before each create as
+// fullBucket's does. Its reads and its watches are inner's; inner is nil beside a fullBucket that
+// names its bucket alone, a stand-in no read or watch reaches.
+type fullBucketJS struct {
+	jetstream.KeyValue
+	onCreate func(string)
+}
+
+func (fullBucketJS) Put(context.Context, string, []byte) (uint64, error) {
+	return 0, fullStoreJetStreamAnswer()
+}
+
+func (fullBucketJS) PutString(context.Context, string, string) (uint64, error) {
+	return 0, fullStoreJetStreamAnswer()
+}
+
+func (b fullBucketJS) Create(_ context.Context, key string, _ []byte, _ ...jetstream.KVCreateOpt) (uint64, error) {
+	if b.onCreate != nil {
+		b.onCreate(key)
+	}
+	return 0, fullStoreJetStreamAnswer()
+}
+
+func (fullBucketJS) Update(context.Context, string, []byte, uint64) (uint64, error) {
+	return 0, fullStoreJetStreamAnswer()
+}
+
+func (fullBucketJS) Delete(context.Context, string, ...jetstream.KVDeleteOpt) error {
+	return fullStoreJetStreamAnswer()
+}
+
+func (fullBucketJS) Purge(context.Context, string, ...jetstream.KVDeleteOpt) error {
+	return fullStoreJetStreamAnswer()
+}
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551

@@ -12,6 +12,7 @@ go_library(
         "//packages/envoy/infra/roles",
         "//packages/envoy/infra/routes",
         "//packages/envoy/infra/seed",
+        "//packages/envoy/infra/store",
         "//packages/envoy/infra/topology",
     ],
 )

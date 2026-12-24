@@ -16,15 +16,18 @@ import (
 func TestTheBrokersFileRefusalsNameNoPath(t *testing.T) {
 	const pasted = "madeUpBrokerCredential0123456789"
 	dir := t.TempDir()
-	write := func(name, contents string, mode os.FileMode) string {
+	write := func(name, contents string) string {
 		path := filepath.Join(dir, pasted+"-"+name)
-		if err := os.WriteFile(path, []byte(contents), mode); err != nil {
+		if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		return path
 	}
-	unreadable := write("unreadable", "x\n", 0o000)
-	empty, noSeed := write("empty", "\n", 0o600), write("no-seed", "not a seed\n", 0o600)
+	unreadable := write("unreadable", "x\n")
+	if err := os.Chmod(unreadable, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	empty, noSeed := write("empty", "\n"), write("no-seed", "not a seed\n")
 	directory := filepath.Join(dir, pasted+"-directory")
 	if err := os.Mkdir(directory, 0o700); err != nil {
 		t.Fatal(err)

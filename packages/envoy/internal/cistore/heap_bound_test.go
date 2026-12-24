@@ -25,12 +25,14 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -154,8 +156,7 @@ func measureHeapStore(t *testing.T, server *heapServer, records int64) heapRead 
 	defer conn.Close()
 	logs := &logtest.Buffer{}
 	opened := time.Now()
-	store, err := Open(context.Background(), conn, logging.NewWithWriter("cistore-heap", logs),
-		WithReplicas(1), WithTTL(7*24*time.Hour), WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+	store, err := Open(context.Background(), conn, logging.NewWithWriter("cistore-heap", logs), WithTTL(7*24*time.Hour), WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	if err != nil {
 		t.Fatalf("open the CI store: %v", err)
 	}
@@ -427,11 +428,22 @@ func serveHeapBucket(in io.Reader, out io.Writer, storeDir string) error {
 	if err != nil {
 		return fmt.Errorf("the NATS server's JetStream: %w", err)
 	}
-	create, cancel := context.WithTimeout(context.Background(), time.Minute)
-	_, err = bus.CreateCopiedBucket(create, conn, js, bus.CIStateBucket, 1)
+	// Keep bustest.Provision's one copy, fixture cap and omitted selection bucket.
+	// The CI row alone has no byte limit: memory is measured at both fill counts,
+	// without reserving the deployment's limit against the runner's available disk.
+	provision, cancel := context.WithTimeout(context.Background(), time.Minute)
+	_, err = testnats.Provision(provision, conn,
+		testnats.WithReplicas(1),
+		testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap),
+		testnats.WithoutSessionConsumersBucket(),
+		testnats.WithRowMaxBytes("KV_"+bus.CIStateBucket, -1),
+	)
 	cancel()
 	if err != nil {
 		return fmt.Errorf("make the CI bucket: %w", err)
+	}
+	if err := bustest.Mark(js); err != nil {
+		return err
 	}
 	fmt.Fprintf(out, "%surl=%s pid=%d\n", heapServerLine, srv.ClientURL(), os.Getpid())
 

@@ -6,7 +6,12 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/bus/kvrecords",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
         "//packages/envoy/internal/bus",
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+=======
+        "//packages/envoy/consumernames",
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/clock",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -27,7 +32,12 @@ go_test(
     ],
     embed = [":kvrecords"],
     deps = [
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
         "//packages/envoy/internal/bus",
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+=======
+        "//packages/envoy/consumernames",
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/testnats",

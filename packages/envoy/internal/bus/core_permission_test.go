@@ -87,17 +87,37 @@ func TestPublishReportsACorePublishNATSDenies(t *testing.T) {
 	}
 }
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // jetStreamGrantedClient connects a stream-owning bus client as a user NATS lets publish only to
 // the subjects allow names, beside the JetStream API and the inboxes the client needs to create
 // its stream and to be answered on it. The client is built through bustest.Answered: while the
 // test's give-up is still ahead, its request wait (bus.WithRequestWait) and start hang guard are
 // the time left to that give-up.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// jetStreamGrantedClient connects a stream-owning bus client as a user NATS lets publish only to
+// the subjects allow names, beside the JetStream API and the inboxes the client needs to create
+// its stream and to be answered on it.
+=======
+// jetStreamGrantedClient connects a bus client as a user NATS lets publish only to the subjects
+// allow names, beside the JetStream API and the inboxes the client needs to read its stream and to
+// be answered on it. That user provisions the server first (testnats.ProvisionedConn), as the
+// server's only user.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 func jetStreamGrantedClient(t *testing.T, allow ...string) *bus.Client {
 	t.Helper()
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyGranted(t, public, append([]string{"$JS.API.>", "_INBOX.>"}, allow...)...).URL
+	provisioning := testnats.Connect(t, uri, testnats.SeedOption(t, seed))
+	testnats.ProvisionedConn(t, provisioning, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	provisioning.Close()
 	t.Setenv("NATS_NKEY_SEED", seed)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	client, err := bus.ConnectOwningStream([]string{uri}, bustest.Answered(t)...)
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	client, err := bus.ConnectOwningStream([]string{uri})
+=======
+	client, err := bus.Connect([]string{uri})
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	if err != nil {
 		t.Fatalf("connect as the granted user: %v", err)
 	}

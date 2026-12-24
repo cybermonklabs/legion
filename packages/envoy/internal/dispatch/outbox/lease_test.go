@@ -263,11 +263,23 @@ func startProcess(t *testing.T, name string, database *store.Store, url string, 
 // can be nil.
 func startProcessWith(t *testing.T, name string, database *store.Store, url string, counter *sendCounter, with func(*bus.Client, *Deps), set func(*Outbox), options ...bus.ConnectOption) *process {
 	t.Helper()
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	client, err := bus.Connect([]string{url}, options...)
 	if err != nil {
 		t.Fatalf("connect %s's NATS client: %v", name, err)
 	}
 	t.Cleanup(func() { bustest.Close(t, client) })
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	client, err := bus.ConnectOwningStream([]string{url}, options...)
+	if err != nil {
+		t.Fatalf("connect %s's NATS client: %v", name, err)
+	}
+	t.Cleanup(func() { bustest.Close(t, client) })
+=======
+	// The first process of a test provisions the server (bustest.ProvisionedWith); a later one finds
+	// the table applied already, and its provisioning changes nothing there.
+	client := bustest.ProvisionedWith(t, url, []testnats.ProvisionOption{testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap)}, options...)
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	pool, err := database.Pool.Outbox()
 	if err != nil {
 		t.Fatalf("open %s's outbox pool: %v", name, err)
@@ -403,8 +415,15 @@ func TestTheOutboxDoesNotScanWhileIdle(t *testing.T) {
 	seedIssue(t, database, "T-1", nil)
 	holdClock := clocktest.New(time.Time{})
 	_, url := testnats.Start(t)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	client, err := bus.Connect([]string{url}, bus.WithWindowClock(holdClock))
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	client, err := bus.ConnectOwningStream([]string{url}, bus.WithWindowClock(holdClock))
+=======
+	testnats.Provisioned(t, url, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{url}, bus.WithWindowClock(holdClock))
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	if err != nil {
 		t.Fatalf("connect the outbox's NATS client: %v", err)
 	}
@@ -995,7 +1014,14 @@ func TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites(t *testing.T) {
 	waitFor(t, "the holder taking the publisher hold", holder.outbox.Publishing)
 	stagePublisherHold(t, database, holder.outbox.instance)
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	client, err := bus.Connect([]string{url})
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	client, err := bus.ConnectOwningStream([]string{url})
+=======
+	// The holder's start provisioned the server, so the standby connects to what it holds.
+	client, err := bus.Connect([]string{url})
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	if err != nil {
 		t.Fatalf("connect the standby's NATS client: %v", err)
 	}
@@ -1186,8 +1212,15 @@ func TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal(t *testing.T) {
 	// Time reads are distinct but no renewal can fall due while the record runs.
 	renewals := steppingClock{clocktest.New(time.Time{})}
 	_, url := testnats.Start(t)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	client, err := bus.Connect([]string{url}, bus.WithWindowClock(renewals))
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	client, err := bus.ConnectOwningStream([]string{url}, bus.WithWindowClock(renewals))
+=======
+	testnats.Provisioned(t, url, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	client, err := bus.Connect([]string{url}, bus.WithWindowClock(renewals))
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	if err != nil {
 		t.Fatalf("connect the outbox's NATS client: %v", err)
 	}

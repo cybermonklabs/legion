@@ -32,6 +32,7 @@ import (
 const listenerCredentialWait = 180 * time.Second
 
 // natsStart is the listener's start on NATS as its probe routes report it: its connects, the main
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // client's (Phase 5, connectListenerBus), an owning client's or, on an edge or a host's listener,
 // the client bus.Connect returns, then the role lane's (startRoleLane) and the session-consumer
 // connection's (startSessionDelivery), each on a connection of its own and each ending the start
@@ -45,6 +46,33 @@ const listenerCredentialWait = 180 * time.Second
 // clocktest.Fake and the environment its nkey seed is in (heldStart), and hands the same fake to
 // each connect (bus.WithStartClock), so it reads and moves past each wait the start asks for, and
 // the read's deadline.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// client's (Phase 5, connectListenerBus), an owning client's or, on an edge listener, the client
+// bus.Connect returns, then the role lane's (startRoleLane) and the session-consumer connection's
+// (startSessionDelivery), each on a connection of its own and each ending the start when it fails.
+// wait is the credential wait of the whole start, counted from began, the first connect's first
+// try (options), and refusal the last refusal of the credential a connect is waiting out: nil
+// before the first refusal and from the moment that connect gets in (admitted), whatever the step
+// it belongs to does after. clock is the clock the start counts its bound by, and on which an edge
+// listener's read of the stream arms its deadline (edgeStreamPresent), and extra the options each
+// of its connects takes after its wait: clock.Real and none in main's start (newNATSStart). A test
+// of the start gives it a clocktest.Fake and the environment its nkey seed is in (heldStart), and
+// hands the same fake to each connect (bus.WithStartClock), so it reads and moves past each wait
+// the start asks for, and the read's deadline.
+=======
+// client's (Phase 5, connectListenerBus), an owning client's or, on an edge listener, the client
+// bus.Connect returns, then the role lane's (startRoleLane) and the session-consumer connection's
+// (startSessionDelivery), each on a connection of its own and each ending the start when it fails.
+// wait is the credential wait of the whole start, counted from began, the first connect's first
+// try (options), and refusal the last refusal of the credential a connect is waiting out: nil
+// before the first refusal and from the moment that connect gets in (admitted), whatever the step
+// it belongs to does after. clock is the clock the start counts its bound by, and on which a
+// listener's read of the stream arms its deadline (bus.StreamPresent), and extra the options each
+// of its connects takes after its wait: clock.Real and none in main's start (newNATSStart). A test
+// of the start gives it a clocktest.Fake and the environment its nkey seed is in (heldStart), and
+// hands the same fake to each connect (bus.WithStartClock), so it reads and moves past each wait
+// the start asks for, and the read's deadline.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 type natsStart struct {
 	wait    time.Duration
 	once    sync.Once

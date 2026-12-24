@@ -360,6 +360,11 @@ func TestCheckJudgesEachRouteAndLog(t *testing.T) {
 		return logLine("INF", address+" - rid:"+rid+" - Route connection created")
 	}
 	created := func(address string) string { return createdAs(address, "9") }
+	// solicitedAs is the line nats-server 2.15.3 logs for a route connection it solicited, which ends
+	// with the host of the URL it dialed (route.go:2110-2113).
+	solicitedAs := func(address, rid, host string) string {
+		return logLine("INF", address+" - rid:"+rid+" - Route connection created ("+host+")")
+	}
 	clientLine := func(text string) string { return logLine("ERR", "10.9.9.3:50000 - cid:7 - Client Error "+text) }
 	refusedAs := func(address, rid string) string {
 		return logLine("ERR", address+" - rid:"+rid+` - authentication error - User "route"`)
@@ -413,12 +418,29 @@ func TestCheckJudgesEachRouteAndLog(t *testing.T) {
 		{"an IPv6 route connection since authorization", func(h *fakeHub) {
 			h.logs["envoy-nats-0"] += created("[fd00::9]:6222") + "\n" + formed("[fd00::9]:6222", "9") + "\n"
 		}, routes.PasswordRead, "envoy-nats-0", `with "fd00::9"`},
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 		// nats-server 2.15.3 and later name the URL a server dialed after a route connection it
 		// solicited, and the URL's host after the peer's name when a route closes.
 		{"a route the server solicited since authorization, as 2.15.3 and later log it", func(h *fakeHub) {
 			h.logs["envoy-nats-2"] += logLine("INF", "10.9.9.4:6222 - rid:9 - Route connection created (10.9.9.4:6222)") + "\n" +
 				closedAs("10.9.9.4:6222", "9", "Client Closed - Remote: rogue, Host: 10.9.9.4:6222") + "\n"
 		}, routes.PasswordRead, "envoy-nats-2", `1 route connection(s) with "10.9.9.4" since it loaded authorization, and`},
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+=======
+		{"a solicited route connection with another address since authorization that formed a route", func(h *fakeHub) {
+			h.logs["envoy-nats-1"] += solicitedAs("10.9.9.8:6222", "9", "10.9.9.8:6222") + "\n" + formed("10.9.9.8:6222", "9") + "\n"
+		}, routes.PasswordRead, "envoy-nats-1", `1 route connection(s) with "10.9.9.8" since it loaded authorization, and`},
+		{"a solicited route connection whose URL's host holds parentheses", func(h *fakeHub) {
+			h.logs["envoy-nats-1"] += solicitedAs("10.9.9.8:6222", "9", "x)(y:6222") + "\n" + formed("10.9.9.8:6222", "9") + "\n"
+		}, routes.PasswordRead, "envoy-nats-1", `1 route connection(s) with "10.9.9.8" since it loaded authorization, and`},
+		{"a solicited route connection still open when the log is read", func(h *fakeHub) {
+			h.logs["envoy-nats-1"] += solicitedAs("10.9.9.7:6222", "24", "10.9.9.7:6222") + "\n"
+		}, routes.Unknown, "envoy-nats-1", `1 route connection(s) with "10.9.9.7" since it loaded authorization that were still open when the log was read`},
+		{"the hub's own solicited routes since authorization, each to its configured host", func(h *fakeHub) {
+			h.logs["envoy-nats-0"] += solicitedAs("10.0.0.11:6222", "40", "envoy-nats-1.envoy-nats-headless:6222") + "\n" +
+				solicitedAs("10.0.0.12:6222", "41", "envoy-nats-2.envoy-nats-headless:6222") + "\n"
+		}, routes.Clean, "", ""},
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 		{"a route connection whose address is no host and port", func(h *fakeHub) {
 			h.logs["envoy-nats-0"] += createdAs("10.9.9.9", "31") + "\n"
 		}, routes.Unknown, "envoy-nats-0", `its log names a route connection with "10.9.9.9", which is no host and port`},
@@ -484,6 +506,9 @@ func TestCheckJudgesEachRouteAndLog(t *testing.T) {
 		{"a client's line that ends as a route connection's from another address", func(h *fakeHub) {
 			h.logs["envoy-nats-1"] += clientLine("[INF] 10.66.6.6:6222 - rid:1 - Route connection created") + "\n"
 		}, routes.Clean, "", ""},
+		{"a client's line that ends as a solicited route connection's from another address", func(h *fakeHub) {
+			h.logs["envoy-nats-1"] += clientLine("[INF] 10.66.6.6:6222 - rid:1 - Route connection created (10.66.6.6:6222)") + "\n"
+		}, routes.Clean, "", ""},
 		{"a first line that is a client's, ending as the start line", func(h *fakeHub) {
 			rest := strings.SplitN(h.logs["envoy-nats-0"], "\n", 2)[1]
 			h.logs["envoy-nats-0"] = clientLine(strings.Repeat("A", 3000)+" [INF] Starting nats-server") + "\n" + rest
@@ -523,8 +548,14 @@ func TestCheckJudgesEachRouteAndLog(t *testing.T) {
 		{"a route close line whose peer's name ends as a route connection's", func(h *fakeHub) {
 			h.logs["envoy-nats-1"] += closedAs("10.9.9.3:50000", "31", "Client Closed - Remote: x [INF] 10.66.6.6:6222 - rid:1 - Route connection created") + "\n"
 		}, routes.Clean, "", ""},
+		{"a route close line whose peer's name ends as a solicited route connection's", func(h *fakeHub) {
+			h.logs["envoy-nats-1"] += closedAs("10.9.9.3:50000", "31", "Client Closed - Remote: x [INF] 10.66.6.6:6222 - rid:1 - Route connection created (10.66.6.6:6222)") + "\n"
+		}, routes.Clean, "", ""},
 		{"an ERR line that begins as a route connection's", func(h *fakeHub) {
 			h.logs["envoy-nats-1"] += logLine("ERR", "10.66.6.6:6222 - rid:1 - Route connection created") + "\n"
+		}, routes.Clean, "", ""},
+		{"an INF line with text after a solicited route connection's", func(h *fakeHub) {
+			h.logs["envoy-nats-1"] += logLine("INF", "10.66.6.6:6222 - rid:1 - Route connection created (10.66.6.6:6222) x") + "\n"
 		}, routes.Clean, "", ""},
 		{"an auth callout warning with a URL that carries a password", func(h *fakeHub) {
 			h.logs["envoy-nats-1"] += logLine("WRN", "auth callout service returned an error: nats://route:x@10.9.9.9:6222") + "\n"

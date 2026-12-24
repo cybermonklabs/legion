@@ -28,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // The two builds the posts deploy: generationBuild first, then generationRollback, an older build
@@ -94,8 +93,16 @@ func startGenerationGitHub(t *testing.T) (url string, proofs *atomic.Int64) {
 // current deploy unchanged), and generation 4 again (200, the same deploy, with no read of GitHub).
 func TestDeploysByGeneration(t *testing.T) {
 	database := storetest.Open(t)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	_, natsURL := testnats.Start(t)
 	_, pemText := githubtest.Key(t)
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	_, natsURL := testnats.Start(t)
+	_, pemText := githubapptest.Key(t)
+=======
+	_, natsURL := multiprocessNATS(t)
+	_, pemText := githubapptest.Key(t)
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	github, proofs := startGenerationGitHub(t)
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: map[string]string{
 		"DISPATCH_APP_CLIENT_ID":   "Iv1.deployse2e",

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -17,10 +18,11 @@ import (
 func TestARecoveryStoppedMidDialInstallsNothingAndLogsNoError(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
 	relay := startRelayProxy(t, uri)
 	clientLogs := captureBusLogs()
 	const name = "recovery-stopped-mid-dial"
-	client, err := bus.ConnectOwningStream([]string{relay.url()}, bus.Answered(t, bus.WithName(name), bus.WithLogger(clientLogs.logger))...)
+	client, err := bus.Connect([]string{relay.url()}, bus.Answered(t, bus.WithName(name), bus.WithLogger(clientLogs.logger))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -64,10 +66,11 @@ func TestARecoveryStoppedMidDialInstallsNothingAndLogsNoError(t *testing.T) {
 func TestARecoveryDiallingALostServerEndsAtTheStop(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
 	relay := startRelayProxy(t, uri)
 	clientLogs := captureBusLogs()
 	const name = "recovery-dialling-a-lost-server"
-	client, err := bus.ConnectOwningStream([]string{relay.url()}, bus.Answered(t, bus.WithName(name), bus.WithLogger(clientLogs.logger))...)
+	client, err := bus.Connect([]string{relay.url()}, bus.Answered(t, bus.WithName(name), bus.WithLogger(clientLogs.logger))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

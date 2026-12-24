@@ -14,7 +14,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
@@ -351,6 +350,61 @@ func TestRemovingASessionsInterestsThroughTheAdminRouteEmptiesItsRecord(t *testi
 	}
 }
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// A listener with no known-session store - one whose connection gave no JetStream context, which
+// runs on a nil store - answers a registration and a clean stop 200: the routes that write a
+// record carry no check of their own for the store. The listener's client is newSessionConsumerRig's
+// with its own timers held to the give-up (bus.WithClock(heldToTheGiveUp(t))), its start's hang
+// guard (startGuardAtGiveUp) among them, and the routes held so too, so neither the registration
+// nor the stop ends at a bound on the machine's clock.
+func TestTheRoutesServeAListenerWithNoKnownSessionStore(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
+		bus.WithClock(heldToTheGiveUp(t)))
+	if err != nil {
+		t.Fatalf("connect the listener: %v", err)
+	}
+	t.Cleanup(client.Close)
+	rig := newSessionConsumerRigOn(t, client, url)
+	budgetsUntilTheDeadline(t, rig.deps)
+	rig.deps.clock = heldToTheGiveUp(t)
+	if rig.deps.known != nil {
+		t.Fatal("the deps hold a known-session store, so this test is not the listener without one")
+	}
+	rig.subscribe(t, consumerRegistration("ses_degraded", "e", "notifications.team.deploy-squad"))
+	rig.deregister(t, "ses_degraded", "")
+}
+
+=======
+// A listener with no known-session store - one whose connection gave no JetStream context, which
+// runs on a nil store - answers a registration and a clean stop 200: the routes that write a
+// record carry no check of their own for the store. The listener's client is newSessionConsumerRig's
+// with its own timers held to the give-up (bus.WithClock(heldToTheGiveUp(t))), its start's hang
+// guard (startGuardAtGiveUp) among them, and the routes held so too, so neither the registration
+// nor the stop ends at a bound on the machine's clock.
+func TestTheRoutesServeAListenerWithNoKnownSessionStore(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	testnats.Provisioned(t, url, preCutStore()...)
+	client, err := bus.Connect([]string{url}, answeredRequests(t), startGuardAtGiveUp(t),
+		bus.WithClock(heldToTheGiveUp(t)))
+	if err != nil {
+		t.Fatalf("connect the listener: %v", err)
+	}
+	t.Cleanup(client.Close)
+	rig := newSessionConsumerRigOn(t, client, url)
+	budgetsUntilTheDeadline(t, rig.deps)
+	rig.deps.clock = heldToTheGiveUp(t)
+	if rig.deps.known != nil {
+		t.Fatal("the deps hold a known-session store, so this test is not the listener without one")
+	}
+	rig.subscribe(t, consumerRegistration("ses_degraded", "e", "notifications.team.deploy-squad"))
+	rig.deregister(t, "ses_degraded", "")
+}
+
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 // deniedBucketOpenWait is the wait the bucket-open row gives the store's one request for the
 // bucket in place of the 2 s production wait, nats.go's own MaxWait in the test's process, set
 // per client. The server drops that request, so it ends at whatever wait it is given, and the row
@@ -364,26 +418,29 @@ const deniedBucketOpenWait = 50 * time.Millisecond
 // the store it holds there is open for business in every way but the bucket. The store reports
 // the bucket not open, and the listener's connection reports the server's refusal of the store's
 // request for it, so the bucket is shut by the grant and not by the short wait the request is
-// given (deniedBucketOpenWait).
+// given (deniedBucketOpenWait). The topology is applied while the user's grant is still
+// everything, the known-session bucket among its stores, and the grant then narrowed to the
+// listener's: no listener's grant makes the stream or a bucket.
 func TestAListenerWhoseKnownSessionBucketIsNotOpenCarriesNeitherCount(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
-	grant := testnats.StartNkeyGranted(t, public, listenerGrantBeforeSessionConsumers()...)
+	grant := testnats.StartNkeyGranted(t, public, ">")
+	provisionTopology(t, grant.URL, seed)
+	grant.Grant(t, listenerGrantBeforeSessionConsumers()...)
 	connectionLog := &cmdtest.LockedBuffer{}
 	// The client's own timers are held to the give-up (bus.WithClock(heldToTheGiveUp(t))), so the
 	// harness's stores opened on it end their bucket calls when the server answers them. The store's
 	// request for the bucket the grant refuses is nats.go's own, bounded by deniedBucketOpenWait,
 	// which no clock of the module reaches.
-	client, err := bus.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t),
+	client, err := bus.Connect([]string{grant.URL}, answeredRequests(t), startGuardAtGiveUp(t),
 		bus.WithClock(heldToTheGiveUp(t)),
 		bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithLogger(slog.New(slog.NewJSONHandler(connectionLog, nil))))
 	if err != nil {
 		t.Fatalf("connect the listener's user: %v", err)
 	}
-	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
 	storeLog := &cmdtest.LockedBuffer{}
-	known, err := session.OpenKnownSessions(t.Context(), client.Conn, session.WithKnownSessionReplicas(1),
+	known, err := session.OpenKnownSessions(t.Context(), client.Conn,
 		session.WithKnownSessionLogger(slog.New(slog.NewJSONHandler(storeLog, nil))),
 		session.WithKnownSessionOpenWait(deniedBucketOpenWait))
 	if err != nil {

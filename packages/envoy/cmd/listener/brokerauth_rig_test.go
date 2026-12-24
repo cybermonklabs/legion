@@ -69,14 +69,14 @@ func newBrokerRigWith(t *testing.T, options ...bus.ConnectOption) *brokerRig {
 	t.Helper()
 	client := setupPublishTestClient(t, options...)
 	ctx := testwait.Context(t)
-	registry, err := store.Open(ctx, client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
+	registry, err := store.Open(ctx, client.Conn, store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the interest and role registry: %v", err)
 	}
 	if err := registry.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("warm the interest and role claim caches: %v", err)
 	}
-	sessions, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(untilGiveUp(t)))
+	sessions, err := openSessionRegistry(t, ctx, client.Conn, session.WithSessionRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
@@ -89,7 +89,7 @@ func newBrokerRigWith(t *testing.T, options ...bus.ConnectOption) *brokerRig {
 	// connection, a listener without which refuses every registration (consumer_error). It
 	// needs the Legion agent registry too, which the /v1/legion/agents routes read: main always
 	// hands them one (openLegionAgentRegistry), so they read it with no nil check of their own.
-	agents, err := legionagents.Open(t.Context(), client.Conn, legionagents.WithReplicas(1), legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t)))
+	agents, err := legionagents.Open(t.Context(), client.Conn, legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}
@@ -112,7 +112,7 @@ func newBrokerRigWith(t *testing.T, options ...bus.ConnectOption) *brokerRig {
 		AccountTokenFile: accountFile,
 		Origin:           listenerBrokerOrigin,
 	})
-	if err := tokens.open(t.Context(), client.Conn, 1, withSpentProofRequestWait(untilGiveUp(t))); err != nil {
+	if err := tokens.open(t.Context(), client.Conn, withSpentProofRequestWait(untilGiveUp(t))); err != nil {
 		t.Fatalf("open the spent-proof bucket: %v", err)
 	}
 
@@ -602,10 +602,20 @@ func TestSpentProofsRefuseAProofTheBucketAlreadyHolds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
+	// The provisioning made the bucket (setupPublishTestClient), and each handle opens it as a start
+	// does.
 	open := func() spentProofs {
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 		kv, err := bus.EnsureKeyValue(t.Context(), client.Conn, js, &natsgo.KeyValueConfig{
 			Bucket: bus.DPoPProofBucket, TTL: spentProofRetention, Storage: natsgo.FileStorage, Replicas: 1,
 		})
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+		kv, err := bus.EnsureKeyValue(t.Context(), client.Conn, js, &natsgo.KeyValueConfig{
+			Bucket: bus.DPoPProofBucket, TTL: ciphertoken.SpentProofRetention, Storage: natsgo.FileStorage, Replicas: 1,
+		})
+=======
+		kv, err := bus.OpenKeyValueAtStart(t.Context(), client.Conn, js, bus.DPoPProofBucket)
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 		if err != nil {
 			t.Fatalf("open %s: %v", bus.DPoPProofBucket, err)
 		}
@@ -662,7 +672,7 @@ func TestBrokerTokensRefuseABusWithNoJetStream(t *testing.T) {
 		AccountTokenFile: "/var/run/secrets/broker/token",
 		Origin:           listenerBrokerOrigin,
 	})
-	err = tokens.open(t.Context(), conn, 1)
+	err = tokens.open(t.Context(), conn)
 	if err == nil {
 		t.Fatal("a listener took broker tokens on a bus with no JetStream")
 	}

@@ -112,7 +112,7 @@ func startIsolationHub(t *testing.T, binary string, services []isolationService,
 	process.WaitForOutput(t, "calloutd: ready")
 	conn, _ := connectIsolationStatic(t, cluster.Servers[0].URL(), admin)
 	js := isolationJetStream(t, conn)
-	return &isolationHub{hub: &hub{cluster: cluster, js: js, api: conn, admin: js}, adminConn: conn, adminUser: admin}
+	return &isolationHub{hub: &hub{cluster: cluster, conn: conn, js: js, api: conn, admin: js}, adminConn: conn, adminUser: admin}
 }
 
 // applied applies as the admin and waits for the declared copies through authorized clients.
@@ -202,12 +202,18 @@ func serviceOfKind(t *testing.T, kind config.NATSServiceKind) isolationService {
 		inbox = natsgrant.OSSVFindConsumersInbox
 	case config.NATSTopology:
 		inbox = natsgrant.TopologyInbox
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	case config.NATSConsumerAge:
 		inbox = natsgrant.ConsumerAgeInbox
 	case config.NATSConsumerDrill:
 		inbox = natsgrant.ConsumerDrillInbox
 	case config.NATSCaptureRead:
 		inbox = natsgrant.CaptureReadInbox
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+=======
+	case config.NATSBackup:
+		inbox = natsgrant.BackupInbox
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	case config.NATSOperator:
 		inbox = natsgrant.OperatorInbox
 	case config.NATSProbe:
@@ -223,8 +229,16 @@ func serviceOfKind(t *testing.T, kind config.NATSServiceKind) isolationService {
 	return isolationService{entry: entries[0], token: "test-token-" + string(kind), inbox: inbox, reply: reply}
 }
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // Applying as the listed topology service creates every store and both declared durables. Removing
 // only Dispatch's durable's creates from a static copy of the grant stops the same Apply at that publish.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// Applying as the listed topology service creates all four stores and the durable. Removing
+// only the durable's creates from a static copy of the grant stops the same Apply at that publish.
+=======
+// Applying as the listed topology service creates every declared store and consumer. Removing
+// only the durable's creates from a static copy of the grant stops the same Apply at that publish.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	t.Parallel()
 	binary := isolationBinary(t)
@@ -241,6 +255,7 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	conn, _ := service.connect(t, h.cluster.Servers[0].URL())
 	changes, err := reconcile.Apply(testwait.Context(t), conn, topology.Declared(), reconcile.FixedNames)
 	require.NoError(t, err)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	require.Equal(t, []reconcile.Change{
 		{Stream: topology.CIRevisionsStream},
 		{Stream: topology.CIRevisionsStream, Consumer: topology.DispatchCIRevisionsDurable},
@@ -254,6 +269,17 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 		{Stream: "ENVOY_INTAKE_DELIVERIES", Consumer: "envoy-intake-slack"},
 		{Stream: "OBJ_envoy_intake_bodies"},
 	}, changes)
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	require.Equal(t, []reconcile.Change{
+		{Stream: topology.CIRevisionsStream},
+		{Stream: topology.CIRevisionsStream, Consumer: topology.DispatchCIRevisionsDurable},
+		{Stream: "KV_" + topology.ListenerStateBucket},
+		{Stream: topology.MeasureStream},
+		{Stream: "KV_legion_tasks"},
+	}, changes)
+=======
+	require.Equal(t, madeOnEmptyHub(topology.Declared(), reconcile.FixedNames), changes)
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	h.settle(t, topology.Declared())
 	differences, owed, err := reconcile.Check(testwait.Context(t), conn, topology.Declared(), reconcile.FixedNames)
 	require.NoError(t, err)
@@ -442,7 +468,8 @@ func TestNoServingGrantReadsTheRevisionsStream(t *testing.T) {
 	// The production row deliberately disables direct gets. Apply a copy with them enabled so
 	// the direct request is answerable, and only the identity's grant causes its refusal.
 	stores := topology.Declared()
-	stores[0] = withStream(stores[0], func(config *nats.StreamConfig) { config.AllowDirect = true })
+	revisions := rowIndex(t, stores, topology.CIRevisionsStream)
+	stores[revisions] = withStream(stores[revisions], func(config *nats.StreamConfig) { config.AllowDirect = true })
 	h.applied(t, stores)
 	payload := []byte("a known private revision")
 	ack, err := h.admin.Publish(revisionSubject(1), payload, nats.Context(testwait.Context(t)))

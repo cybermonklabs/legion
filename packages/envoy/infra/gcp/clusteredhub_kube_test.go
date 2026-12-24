@@ -20,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/startgate"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func TestMain(m *testing.M) {
@@ -126,19 +128,71 @@ func TestClusteredNatsHubBuildsItsOwnKubernetesProvider(t *testing.T) {
 	require.ElementsMatch(t, slices.Concat(clusteredHubTypes, []string{priorityClassType}), m.Types())
 }
 
+// wantStartGate is the start gate of the hub whose release is release, on clusteredArgs' nats
+// image: an init container that runs startgate.Script, the one copy of the gate, under the nats
+// image's /bin/sh, with the store directory /data, its pod's name for the server's, its pod's
+// release file and the bootstrap release file, at a fixed 50m and 64Mi, request and limit, and
+// mounting the pod's claim, release-js, at /data and the two release volumes, each read-only.
+func wantStartGate(release string) map[string]any {
+	mount := func(name, dir string) map[string]any {
+		return map[string]any{"name": name, "mountPath": dir, "readOnly": true}
+	}
+	return map[string]any{
+		"name":  "start-gate",
+		"image": natsImage,
+		"command": []any{
+			"/bin/sh", "-c", startgate.Script, "start-gate",
+			"/data", "$(POD_NAME)", "/etc/start-gate/pod/envoy-start-gate-release", "/etc/start-gate/bootstrap/bootstrap-release",
+		},
+		"env": []any{map[string]any{
+			"name": "POD_NAME", "valueFrom": map[string]any{"fieldRef": map[string]any{"fieldPath": "metadata.name"}},
+		}},
+		"resources": appResources("50m", "64Mi"),
+		"volumeMounts": []any{
+			mount(release+"-js", "/data"),
+			mount("start-gate-pod-release", "/etc/start-gate/pod"),
+			mount("start-gate-bootstrap-release", "/etc/start-gate/bootstrap"),
+		},
+	}
+}
+
+// wantStartGateVolumes is the pod template's patch for the hub whose release is release: the start
+// gate's two release volumes, each added at the end of the chart's own volumes. The pod's release
+// is a downward API file of its envoy-start-gate-release annotation, and the hub's bootstrap
+// release the key bootstrap-release of the chart's ConfigMap release-config, optional, so the
+// volume mounts while the key is absent.
+func wantStartGateVolumes(release string) []any {
+	add := func(volume map[string]any) map[string]any {
+		return map[string]any{"op": "add", "path": "/spec/volumes/-", "value": volume}
+	}
+	return []any{
+		add(map[string]any{"name": "start-gate-pod-release", "downwardAPI": map[string]any{"items": []any{map[string]any{
+			"path": "envoy-start-gate-release", "fieldRef": map[string]any{"fieldPath": "metadata.annotations['envoy-start-gate-release']"},
+		}}}}),
+		add(map[string]any{"name": "start-gate-bootstrap-release", "configMap": map[string]any{
+			"name": release + "-config", "optional": true,
+			"items": []any{map[string]any{"key": "bootstrap-release", "path": "bootstrap-release"}},
+		}}),
+	}
+}
+
 // wantChartValues is the chart's values for clusteredArgs, given no storage class, no priority
 // class and its session user: three clustered servers that advertise no pod address, JetStream
-// on a 10Gi claim holding at most 9Gi, no memory store, monitoring on 8222, auth.conf included
-// and held in the chart's ConfigMap, the three images by digest, the sizes, nats-server's
-// GOMEMLIMIT at 80% of its 2Gi (⌊1638.4⌋ MiB), the client Service with the nats port alone, one
-// server per zone, the session user's key on the pods, the budget, no nats-box, and the
-// StatefulSet applied after the ConfigMap envoy-nats-config in namespace envoy, so a pod a
-// session-user change rolls mounts the auth.conf naming the new session user.
+// on a claim of the volume that holds the topology table's file store at 70% (volumeFor), holding
+// at most that store (tableStore), its store_dir the chart's /data, set by the hub, no memory
+// store, monitoring on 8222, auth.conf included and held in the chart's ConfigMap, the three
+// images by digest, the sizes, nats-server's GOMEMLIMIT at 80% of its 2Gi (⌊1638.4⌋ MiB), its
+// startup probe failing only after 360 tries, the client Service with the nats port alone, one
+// server per zone, the start gate before nats-server with its two release volumes added after the
+// chart's own, the session user's key on the pods, the budget, no nats-box, and the StatefulSet
+// applied after the ConfigMap envoy-nats-config in namespace envoy, so a pod a session-user change
+// rolls mounts the auth.conf naming the new session user.
 func wantChartValues(authConf string) map[string]any {
 	ports := map[string]any{}
 	for _, port := range []string{"nats", "leafnodes", "websocket", "mqtt", "cluster", "gateway", "monitor", "profiling"} {
 		ports[port] = map[string]any{"enabled": port == "nats"}
 	}
+	store := tableStore(topology.Declared())
 	return map[string]any{
 		"fullnameOverride": "envoy-nats",
 		"natsBox":          map[string]any{"enabled": false},
@@ -146,7 +200,7 @@ func wantChartValues(authConf string) map[string]any {
 			"cluster": map[string]any{"enabled": true, "replicas": 3.0, "noAdvertise": true},
 			"jetstream": map[string]any{
 				"enabled":     true,
-				"fileStore":   map[string]any{"pvc": map[string]any{"size": "10Gi"}, "maxSize": "9Gi"},
+				"fileStore":   map[string]any{"dir": "/data", "pvc": map[string]any{"size": fmt.Sprintf("%dGi", volumeFor(store))}, "maxSize": fmt.Sprintf("%dGi", store)},
 				"memoryStore": map[string]any{"enabled": false},
 			},
 			"monitor": map[string]any{"enabled": true, "port": 8222.0},
@@ -154,9 +208,10 @@ func wantChartValues(authConf string) map[string]any {
 		},
 		"configMap": map[string]any{"merge": map[string]any{"data": map[string]any{"auth.conf": authConf}}},
 		"container": map[string]any{
-			"image":     map[string]any{"fullImageName": natsImage},
-			"resources": appResources("1", "2Gi"),
-			"env":       map[string]any{"GOMEMLIMIT": "1638MiB"},
+			"image":        map[string]any{"fullImageName": natsImage},
+			"resources":    appResources("1", "2Gi"),
+			"env":          map[string]any{"GOMEMLIMIT": "1638MiB"},
+			"startupProbe": map[string]any{"failureThreshold": 360.0},
 		},
 		"reloader": map[string]any{
 			"image": map[string]any{"fullImageName": reloaderImage},
@@ -174,10 +229,14 @@ func wantChartValues(authConf string) map[string]any {
 			"topologySpreadConstraints": map[string]any{"topology.kubernetes.io/zone": map[string]any{
 				"maxSkew": 1.0, "whenUnsatisfiable": "DoNotSchedule", "minDomains": 3.0,
 			}},
-			"merge": map[string]any{"metadata": map[string]any{"annotations": map[string]any{
-				"envoy-infra.sjawhar.dev/max-file-store": "9Gi",
-				"envoy-infra.sjawhar.dev/no-auth-user":   keySessions,
-			}}},
+			"merge": map[string]any{
+				"metadata": map[string]any{"annotations": map[string]any{
+					"envoy-infra.sjawhar.dev/max-file-store": fmt.Sprintf("%dGi", store),
+					"envoy-infra.sjawhar.dev/no-auth-user":   keySessions,
+				}},
+				"spec": map[string]any{"initContainers": []any{wantStartGate("envoy-nats")}},
+			},
+			"patch": wantStartGateVolumes("envoy-nats"),
 		},
 		"podDisruptionBudget": map[string]any{"enabled": true},
 		"statefulSet": map[string]any{"merge": map[string]any{"metadata": map[string]any{"annotations": map[string]any{
@@ -360,13 +419,15 @@ func TestClusteredNatsHubWebsocketRefusesSeedsWithoutEcho(t *testing.T) {
 // storageClassName names the claims' class, beside their size, and the sizes follow diskSizeGb,
 // maxFileStoreGb, natsCpu and natsMemory, GOMEMLIMIT following natsMemory (⌊0.8 × 4096⌋ MiB);
 // unset, the claim names no class (the cluster's default), as TestClusteredNatsHubChartValues
-// pins.
+// pins. The explicit store is above the topology table's, which the resolver refuses to go below.
 func TestClusteredNatsHubChartValuesFollowTheSizes(t *testing.T) {
 	t.Parallel()
+	store := tableStore(topology.Declared()) + 8
+	disk := volumeFor(store) + 10
 	args := clusteredArgs()
 	args.StorageClassName = pulumi.StringRef("premium-rwo")
-	args.DiskSizeGb = pulumi.IntRef(40)
-	args.MaxFileStoreGb = pulumi.IntRef(30)
+	args.DiskSizeGb = pulumi.IntRef(disk)
+	args.MaxFileStoreGb = pulumi.IntRef(store)
 	args.NatsCpu = pulumi.StringRef("2")
 	args.NatsMemory = pulumi.StringRef("4Gi")
 	values := chartValues(t, runClusteredHub(t, args))
@@ -375,19 +436,19 @@ func TestClusteredNatsHubChartValuesFollowTheSizes(t *testing.T) {
 	require.NoError(t, err)
 	want := wantChartValues(s.AuthConf)
 	want["config"].(map[string]any)["jetstream"].(map[string]any)["fileStore"] = map[string]any{
-		"pvc": map[string]any{"size": "40Gi", "storageClassName": "premium-rwo"}, "maxSize": "30Gi",
+		"dir": "/data", "pvc": map[string]any{"size": fmt.Sprintf("%dGi", disk), "storageClassName": "premium-rwo"}, "maxSize": fmt.Sprintf("%dGi", store),
 	}
 	want["container"].(map[string]any)["resources"] = appResources("2", "4Gi")
 	want["container"].(map[string]any)["env"] = map[string]any{"GOMEMLIMIT": "3276MiB"}
-	podAnnotations(want)["envoy-infra.sjawhar.dev/max-file-store"] = "30Gi"
+	podAnnotations(want)["envoy-infra.sjawhar.dev/max-file-store"] = fmt.Sprintf("%dGi", store)
 	require.Equal(t, want, values)
 }
 
-// With the measured streamMaxBytes the chart takes the sizes it gives
-// (TestClusteredNatsHubSizingFollowsStreamMaxBytes): a 53Gi claim holding at most 47Gi, and
-// nats-server at 5Gi under a GOMEMLIMIT of 80% of it, 4096MiB; an explicit natsMemory of 4.5Gi
-// gives ⌊0.8 × 4608⌋ = 3686MiB. Without streamMaxBytes, TestClusteredNatsHubChartValues pins
-// 1638MiB for 2Gi.
+// With the measured streamMaxBytes the chart takes the memory it gives
+// (TestClusteredNatsHubSizingFollowsStreamMaxBytes): nats-server at 5Gi under a GOMEMLIMIT of 80%
+// of it, 4096MiB; an explicit natsMemory of 4.5Gi gives ⌊0.8 × 4608⌋ = 3686MiB. The claim and the
+// file store stay the topology table's, as without streamMaxBytes, where
+// TestClusteredNatsHubChartValues pins 1638MiB for 2Gi.
 func TestClusteredNatsHubChartValuesFollowStreamMaxBytes(t *testing.T) {
 	t.Parallel()
 	s, err := gcp.ResolveClusteredNatsHub(clusteredArgs())
@@ -405,25 +466,24 @@ func TestClusteredNatsHubChartValuesFollowStreamMaxBytes(t *testing.T) {
 				args.NatsMemory = pulumi.StringRef(row.natsMemory)
 			}
 			want := wantChartValues(s.AuthConf)
-			want["config"].(map[string]any)["jetstream"].(map[string]any)["fileStore"] = map[string]any{
-				"pvc": map[string]any{"size": "53Gi"}, "maxSize": "47Gi",
-			}
 			want["container"].(map[string]any)["resources"] = appResources("1", row.memory)
 			want["container"].(map[string]any)["env"] = map[string]any{"GOMEMLIMIT": row.goMemLimit}
-			podAnnotations(want)["envoy-infra.sjawhar.dev/max-file-store"] = "47Gi"
 			require.Equal(t, want, chartValues(t, runClusteredHub(t, args)))
 		})
 	}
 }
 
-// priorityClassName reaches the hub's pods through the chart's pod template, and the hub reads
-// the class first, on its own provider, with the chart waiting on the read, so a class the cluster
-// lacks fails the preview. Unset, nothing is read and the pods name no class.
+// priorityClassName reaches the hub's pods through the chart's pod template, beside the start gate,
+// and the hub reads the class first, on its own provider, with the chart waiting on the read, so a
+// class the cluster lacks fails the preview. Unset, nothing is read and the pods name no class.
 func TestClusteredNatsHubReadsAndAppliesThePriorityClass(t *testing.T) {
 	t.Parallel()
 	defaults := runClusteredHub(t, clusteredArgs())
 	require.Zero(t, countRegistrations(defaults, priorityClassType))
-	require.NotContains(t, chartValues(t, defaults)["podTemplate"].(map[string]any)["merge"], "spec")
+	podSpec := func(values map[string]any) map[string]any {
+		return values["podTemplate"].(map[string]any)["merge"].(map[string]any)["spec"].(map[string]any)
+	}
+	require.NotContains(t, podSpec(chartValues(t, defaults)), "priorityClassName")
 
 	args := clusteredArgs()
 	args.PriorityClassName = pulumi.StringRef("envoy-critical")
@@ -435,7 +495,7 @@ func TestClusteredNatsHubReadsAndAppliesThePriorityClass(t *testing.T) {
 		"urn:pulumi:s::p::"+clusteredHubType+"$"+priorityClassType+"::envoy-nats-priority-class")
 
 	want := chartValues(t, defaults)
-	want["podTemplate"].(map[string]any)["merge"].(map[string]any)["spec"] = map[string]any{"priorityClassName": "envoy-critical"}
+	podSpec(want)["priorityClassName"] = "envoy-critical"
 	require.Equal(t, want, chartValues(t, m))
 }
 
@@ -467,12 +527,14 @@ func podAnnotations(values map[string]any) map[string]any {
 // without a restart: every other value, the pod template's among them, stays as it was, so the
 // StatefulSet does not roll. Two changes nats-server refuses to reload change the pods' annotations
 // too, which rolls them: a session-user change (no_auth_user), and a change of maxFileStoreGb
-// (a lower max_file_store, refused, would block every later reload, a users change's included).
-// Without a session user the pods carry the store's annotation alone.
+// (a lower max_file_store, refused, would block every later reload, a users change's included),
+// here between two stores the resolver takes, the topology table's and a GiB above it, on one
+// volume that holds both. Without a session user the pods carry the store's annotation alone.
 func TestClusteredNatsHubRollsThePodsOnlyForASessionUserOrStoreChange(t *testing.T) {
 	t.Parallel()
+	store := tableStore(topology.Declared())
 	before := chartValues(t, runClusteredHub(t, clusteredArgs()))
-	require.Equal(t, "9Gi", podAnnotations(before)["envoy-infra.sjawhar.dev/max-file-store"])
+	require.Equal(t, fmt.Sprintf("%dGi", store), podAnnotations(before)["envoy-infra.sjawhar.dev/max-file-store"])
 
 	_, added := testnats.User(t)
 	args := clusteredArgs()
@@ -491,22 +553,52 @@ func TestClusteredNatsHubRollsThePodsOnlyForASessionUserOrStoreChange(t *testing
 	require.Equal(t, withoutKeys(chartValues(t, runClusteredHub(t, clusteredArgs())), authConfPath, noAuthUserPath),
 		withoutKeys(changed, authConfPath, noAuthUserPath))
 
+	shared := volumeFor(store + 1)
 	args = clusteredArgs()
-	args.MaxFileStoreGb = pulumi.IntRef(8)
-	lowered := chartValues(t, runClusteredHub(t, args))
-	require.Equal(t, "8Gi", lowered["config"].(map[string]any)["jetstream"].(map[string]any)["fileStore"].(map[string]any)["maxSize"])
-	require.Equal(t, "8Gi", podAnnotations(lowered)["envoy-infra.sjawhar.dev/max-file-store"], "a lower store rolls the pods")
-	require.Equal(t, withoutKeys(chartValues(t, runClusteredHub(t, clusteredArgs())), storeMaxSizePath, maxFileStorePath),
-		withoutKeys(lowered, storeMaxSizePath, maxFileStorePath))
+	args.DiskSizeGb = pulumi.IntRef(shared)
+	tableStored := chartValues(t, runClusteredHub(t, args))
+	args = clusteredArgs()
+	args.DiskSizeGb, args.MaxFileStoreGb = pulumi.IntRef(shared), pulumi.IntRef(store+1)
+	raised := chartValues(t, runClusteredHub(t, args))
+	require.Equal(t, fmt.Sprintf("%dGi", store), podAnnotations(tableStored)["envoy-infra.sjawhar.dev/max-file-store"])
+	require.Equal(t, fmt.Sprintf("%dGi", store+1), raised["config"].(map[string]any)["jetstream"].(map[string]any)["fileStore"].(map[string]any)["maxSize"])
+	require.Equal(t, fmt.Sprintf("%dGi", store+1), podAnnotations(raised)["envoy-infra.sjawhar.dev/max-file-store"], "a changed store rolls the pods")
+	require.Equal(t, withoutKeys(tableStored, storeMaxSizePath, maxFileStorePath), withoutKeys(raised, storeMaxSizePath, maxFileStorePath))
 
 	args = clusteredArgs()
 	args.SessionUser = nil
 	noSession := chartValues(t, runClusteredHub(t, args))
-	require.Equal(t, map[string]any{"metadata": map[string]any{"annotations": map[string]any{"envoy-infra.sjawhar.dev/max-file-store": "9Gi"}}},
-		noSession["podTemplate"].(map[string]any)["merge"], "no session user: the store's annotation alone, and no priority class")
+	require.Equal(t, map[string]any{
+		"metadata": map[string]any{"annotations": map[string]any{"envoy-infra.sjawhar.dev/max-file-store": fmt.Sprintf("%dGi", store)}},
+		"spec":     map[string]any{"initContainers": []any{wantStartGate("envoy-nats")}},
+	}, noSession["podTemplate"].(map[string]any)["merge"], "no session user: the store's annotation alone beside the start gate, and no priority class")
 	// The store's roll needs the StatefulSet after the ConfigMap as the session user's does, so the
 	// order holds without a session user too.
 	require.Equal(t, before["statefulSet"], noSession["statefulSet"], "the StatefulSet is applied after the ConfigMap without a session user")
+}
+
+// startGateBootstrapRelease is the chart ConfigMap's key bootstrap-release, which every hub pod's
+// start gate mounts as the hub's bootstrap release (wantStartGateVolumes), only when it is set. By
+// default the ConfigMap holds auth.conf alone, so the gate finds no bootstrap file and holds a
+// server whose store holds no data until its own pod's release. Set, the key holds the value as
+// given, and nothing else of the values changes, the pod template included, so setting it or
+// removing it rolls no pod. Before the input existed the test does not build, and a hub that took
+// the input but did not render it fails the set case.
+func TestTheBootstrapReleaseIsRenderedOnlyWhenSet(t *testing.T) {
+	t.Parallel()
+	data := func(values map[string]any) map[string]any {
+		return values["configMap"].(map[string]any)["merge"].(map[string]any)["data"].(map[string]any)
+	}
+	unset := chartValues(t, runClusteredHub(t, clusteredArgs()))
+	require.Equal(t, []string{"auth.conf"}, slices.Sorted(maps.Keys(data(unset))), "unset, the ConfigMap holds no bootstrap-release key")
+
+	const release = "bootstrap-2026-12-10T15:04:05Z"
+	args := clusteredArgs()
+	args.StartGateBootstrapRelease = release
+	set := chartValues(t, runClusteredHub(t, args))
+	require.Equal(t, release, data(set)["bootstrap-release"], "set, the key holds the release as given")
+	require.Equal(t, unset, withoutKeys(set, []string{"configMap", "merge", "data", "bootstrap-release"}),
+		"the key is the one value the release changes")
 }
 
 // The chart takes one transform, which protects the chart's StatefulSet, so a change that would

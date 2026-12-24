@@ -200,6 +200,7 @@ check.
 
 ## What the legs take from Bazel
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 The nightly jobs take from Bazel what their stacks run and serve.
 Four targets build it.
 This tree's web app is `//packages/dispatch:web_dist`, `bun run build:web` on the pinned Bun (`bazel/bun/defs.bzl#bun_build`).
@@ -207,6 +208,16 @@ The Go programs are `//packages/envoy:dispatch_e2e_binaries`: the server, the si
 The verified GitHub job's target also takes `//packages/envoy:dispatch_e2e_verified_github_binaries`: the webhook listener, its fixturebuckets and cmd/dispatch's test binary, the test-only IAP server, built the same way ([its binaries](#verified-github-binaries)).
 The full lane's shards also take the historical web app, `//packages/dispatch:legacy_web_dist`, the build of the commit `packages/dispatch/e2e/legacy-web-dist.ts` pins (`packages/dispatch/web_build.bzl`).
 Each build is data of the targets that read it. Real-stack commands use `.github/scripts/dispatch-browser-built-inputs.sh`; stub targets resolve the web build directly.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+The Go binaries the browser suite's stacks run: the Dispatch server, the real broker's
+three commands and natsd, the bus of the alone job's `chromium-bus` leg, built once here and
+handed to the shard and alone jobs in one artifact.
+=======
+The Go binaries the browser suite's stacks run: the Dispatch server, the real broker's
+three commands, natsd, the bus of the alone job's `chromium-bus` leg, and fixturebuckets, which
+applies the topology table to that bus, built once here and
+handed to the shard and alone jobs in one artifact.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 
 One tree builds one set of these bytes, and each leg's key holds their digests as it holds those of its other data.
 The web app's entry chunk carries the constant stamp `bazel` (DISPATCH_BUILD, `packages/dispatch/BUILD.bazel#web_dist`) and not the run's commit: a stamp of the commit would make each commit's bundle other bytes, and with it each leg's key.
@@ -214,19 +225,289 @@ The historical web app is the build of one pinned commit.
 A change that rebuilds one of them to the same bytes leaves the legs' keys as they were, since a test's key holds its inputs' digests and not the actions that made them: the build runs again and no leg runs again for it (early cutoff).
 The remote cache keeps each build, so a job reads one from it where an earlier job wrote it; jobs that start together before any of them wrote it each build it. No job uploads or downloads any of them as an artifact of the run.
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 Other browser jobs build or fetch `:e2e_harness_data` before their tests. Shard groups build only their own declared data when Bazel runs them.
 The Go programs are built with cgo off, as `CGO_ENABLED=0 go build` builds, so each links no C library: one built on a runner or read from the remote cache runs in the shard and alone jobs' container, which carries no Go.
 The multiprocess job's retention step reads the web app outside a target.
 Its step "Find this tree's web dist, which the build above downloaded" names the directory the data build left under Bazel's execution root (`bazel info execution_root` with `bazel cquery --output=files`), which a hit downloads since it is a top-level output (`.github/actions/setup-bazel/remote-cache.sh`), and the retention step hands it to `retention-pair.ts --a` ([retention pair](#retention-pair)).
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+Why those two jobs do not build the binaries themselves: they run inside the browser container
+image, which carries Playwright and its browsers rather than Go, and building five commands once
+here keeps six shard legs and four alone legs from repeating the same Go build. The suite's own
+scripts execute what this job built instead of building it
+(packages/dispatch/e2e/run-server.sh's DISPATCH_E2E_SERVER_BIN, run-signin-issuer.sh's
+DISPATCH_E2E_ISSUER_BIN and run-broker.sh's DISPATCH_E2E_BROKER_BIN_DIR).
+=======
+Why those two jobs do not build the binaries themselves: they run inside the browser container
+image, which carries Playwright and its browsers rather than Go, and building six commands once
+here keeps six shard legs and four alone legs from repeating the same Go build. The suite's own
+scripts execute what this job built instead of building it
+(packages/dispatch/e2e/run-server.sh's DISPATCH_E2E_SERVER_BIN, run-signin-issuer.sh's
+DISPATCH_E2E_ISSUER_BIN, and run-broker.sh's and harness-bus.ts's DISPATCH_E2E_BROKER_BIN_DIR).
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 
 ## One install
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 Each job that reads the workspace's packages outside Bazel installs them once.
 `bazel run //bazel/tools:publish_bun_checkout` publishes `@bun_checkout`, the canonical archive of `@bun_deps`' install, into the checkout's `node_modules`, for the steps that read it outside Bazel (the contracts build, the API types).
 The verified GitHub and two-process witness jobs run no such step, so they publish nothing: their targets read the declared install in the copy each runs in (`bazel/bun/runner.sh`), and build their contracts there.
 The data build reads the same install: `//packages/dispatch:web_dist` builds from that archive (`bazel/bun/build.sh`), and the targets that declare the `bun_checkout` tool verify the checkout against it before they run.
 A `bun install` of the job's own would be a second install, since `:e2e_harness_data` reaches `@bun_deps` through `:web_dist` and Bazel fetches a repository to know the digests of an action's inputs even where the action is a hit.
 The publish took 20 to 32 s in the runs [the Bazel budgets](#bazel-budgets) read, against 4 to 15 s for the `bun install` it replaced, beside which the data build no longer runs a second install.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+## Binaries budget
+
+Measured over three dispatched runs, jobs 128520516081 (83 s), 128528093378 (84 s) and
+128528969380 (69 s), whose build steps took 45, 52 and 56 s. No step here carries a
+budget, so the rule in this file's head gives this job the measured maximum of every
+step, 84 s, rounded up: two minutes. The job's `timeout-minutes: 10` is larger than that
+on purpose and is not that arithmetic. Every run of that sample restored the Go cache; a
+run that misses it builds five commands cold, which the planner measured at 3m37s for
+./cmd/dispatch alone, and two minutes would cancel it. So the budget carries the cold build
+rather than the warm one, as the multiprocess job's Playwright install step, "Install Playwright Chromium", carries
+its own retry arithmetic rather than its measured maximum.
+
+## Binaries cache
+
+go-browser-binaries, restored only: .github/workflows/ci-caches.yaml fills it on every push to
+main with the texts of this job's two steps, the build step's two `CGO_ENABLED=0` builds (five
+binaries) and the connections step's `go run`, each in this job's directory, and saves only what
+those builds used (.github/ci-notes/ci-caches.md#the-go-browser-binaries-family). No job here
+saves it.
+
+go-envoy is no answer: it is filled by a build of ./cmd/listener and
+./internal/testnats/cmd/natsd alone (.github/workflows/ci-caches.yaml), so a job that restores it
+and builds these four downloads and compiles their closure on a key that hit: 115 `go:
+downloading` lines in job 129055096326 of run 42585736615. The job restored go-envoy-test before,
+which is filled by `go test -count=1 -run '^$' ./...` over the whole envoy module with cgo on, so
+it carries every module these builds read but not every object: with `CGO_ENABLED=0`, net and
+os/user build other files, so every package above them has other cache keys, and on a
+go-envoy-test entry 427 of the 1,034 packages of this job's closure were stale
+(.github/ci-notes/ci-caches.md#the-go-browser-binaries-family has the measurements).
+
+## Static binaries
+
+One `go build -o <directory>/` writes one binary per package, each named after it:
+dispatch, dev-oidc-issuer, requestseed and natsd; a second build names the broker's, from
+./cmd/cipherd, broker. CGO_ENABLED=0 is pinned on the build
+rather than left to the runner's default, so each binary is static by construction: the
+shard and alone jobs run them in a container of this repository's own image, and a
+binary with a PT_INTERP has a glibc there to disagree with. They are written under
+$RUNNER_TEMP, so the checkout stays clean.
+
+`-ldflags='-s -w'` leaves out the symbol table and the DWARF debug information, which no
+leg reads: a panic's stack trace still names each function, file and line (Go keeps its own
+line table for that), and `go version -m` still reads the build information. Without them the
+artifact every shard and alone leg downloads was 107,568,042 bytes zipped and 248,108,722
+unzipped (run 45062410823); stripped, it was 55,287,947 bytes zipped (run 45081810035), 49%
+less, both as the run's artifact list gives `size_in_bytes`. The download is where a leg's run
+has failed on the network: on 2026-11-22 five leg downloads of about 4,330 stalled for the
+step's whole 2 minutes, and three legs failed when the second attempt stalled too (shard 4 of
+merge group 45062410823 among them). Fewer bytes shorten a read whose connection slows; they do
+nothing for one whose connection stops, which is the second read's to end and resume (the
+section on why the second read of the binaries is a script).
+
+## Binaries artifact
+
+One name per caller for the whole run, `<job>-binaries`, with no `github.run_attempt` in it: a
+re-run of a run's failed jobs re-runs a shard or an alone leg without this one, and that attempt
+must find the artifact this job uploaded on the attempt before.
+
+## Dashboard
+
+Its thirteen consumers in the full lane are six shard legs, four alone
+legs (including `chromium-bus`), and the visual, multiprocess and embedder jobs. In the
+pull-request lane they are the six shard legs and the embedder and ask-card jobs.
+
+The shards and alone jobs need both; the
+other consumers need only the dashboard. Adding the frontend build after the Go build would
+put both on the path to every shard. A separate job leaves the Go build and the job that fills
+its cache identical. A queue wait or a slow artifact transfer can still delay a consumer.
+
+The archive contains `index.html` and `assets/` at its root, not inside a `dist/` directory.
+The placement step therefore moves the completed download directory whole to
+`packages/dispatch/web/dist`. Unpacking it into `packages/dispatch/web` would scatter the
+bundle beside the SPA's sources. The artifact name carries no `github.run_attempt`, for
+the [same reason as the binaries artifact](#binaries-artifact).
+
+It builds the one bundle every lane serves and no second one. The two-process job's two-builds
+step serves a B that is no build of this source: the previous release's web dist, which that job
+restores or builds itself
+(.github/ci-notes/dispatch-browser.md#previous-build),
+and every other two-process step serves this bundle from both processes. Until that step, the
+job built a second bundle of this source under another build id, read by its rows alone, so it
+built that one itself rather than taking it from here: an artifact of it would have been the same
+single build, uploaded and downloaded once for one reader, with its minute in front of every job
+that waits for this one.
+
+No contracts build before the build step, where every job that runs Playwright carries one:
+Vite resolves each `@legion/contracts` and `@legion/proof-editor` import through that package's
+own `exports` to its `src/` (contracts by `packages/contracts/package.json#browser`), so this
+build reads no built dist/ at all. .github/workflows/docs-site.yaml builds this same SPA without
+one, and so does `packages/envoy/docker/Dockerfile#RUN bun run build:web`.
+
+The dashboard build writes `dist/THIRD_PARTY_NOTICES.txt` and fails when it cannot determine a bundled package's license.
+The build step lists that file to show it shipped with the bundle.
+
+
+## Dashboard budget
+
+The frozen sample spans 2026-11-26T04:30:20Z to 2026-12-03T04:30:20Z.
+It includes 1,033 successful queue runs plus saved successful jobs from other runs.
+The [longest dashboard job](https://github.com/cybermonklabs/legion/actions/runs/46929397036/job/143634543101)
+took 141 s. The [longest remainder](https://github.com/cybermonklabs/legion/actions/runs/46928804842/job/143631866255)
+after excluding the Bun dependency install was 110 s (116 s minus 6 s for Bun).
+The wrapper allows up to 220 s for two attempts, each with a 105 s limit and 5 s before a forced kill.
+The 110 s measured remainder plus that bound fits in 6 minutes.
+This measurement does not guarantee future run times.
+
+## Dashboard downloads
+
+The shard, alone, two-process, embedder, ask-card and visual jobs download the primary dashboard
+instead of running `bun run build:web`. The action writes to
+`packages/dispatch/out/dispatch-e2e-dashboard-1`; the fallback writes to its own sibling,
+`dispatch-e2e-dashboard-2`. The placement step moves the completed directory to
+`packages/dispatch/web/dist`, which `run-server.sh` gives the server as `DISPATCH_WEB_DIST`.
+
+The first read uses `actions/download-artifact` and has a two-minute limit. In
+[run 46566060205](https://github.com/cybermonklabs/legion/actions/runs/46566060205),
+the thirteen reads took 0–3 seconds each. That run does not measure the rate of stalled reads.
+If the first read fails, the job has two minutes to read the same caller's artifact from the
+same run with `.github/scripts/dispatch-browser-fetch-artifact.sh`. The first attempt writes
+outside the served directory: a process that outlives its timeout cannot alter the fallback's
+files. The job moves only the successful attempt's directory into `web/dist`. Its budget
+allows one second for the move, using the shard census's binary placement as a reference.
+No fallback rebuilds the dashboard. If neither read completes, the job fails before the tests.
+=======
+## Binaries budget
+
+The recorded sample predates the six-binary build: three dispatched runs, jobs 128520516081
+(83 s), 128528093378 (84 s) and 128528969380 (69 s), whose build steps took 45, 52 and 56 s.
+No step here carries a budget, so the rule in this file's head gives this job the measured
+maximum of every step, 84 s, rounded up: two minutes. The job's `timeout-minutes: 10` is larger
+than that on purpose and is not that arithmetic. Every run of that sample restored the Go
+cache. A cache miss makes this a cold build. The planner measured ./cmd/dispatch alone at
+3m37s from a cold cache, not the full build,
+and two minutes would cancel that command. The present build produces six binaries; this note
+records no timing for the full set. So the budget carries the cold build rather than the warm
+one, as the multiprocess job's Playwright install step, "Install Playwright Chromium", carries
+its own retry arithmetic rather than its measured maximum.
+
+## Binaries cache
+
+go-browser-binaries, restored only: .github/workflows/ci-caches.yaml fills it on every push to
+main with the texts of this job's two steps, the build step's two `CGO_ENABLED=0` builds (six
+binaries) and the connections step's `go run`, each in this job's directory, and saves only what
+those builds used (.github/ci-notes/ci-caches.md#the-go-browser-binaries-family). No job here
+saves it.
+
+go-envoy does not build the browser job's full binary set: its fill builds ./cmd/listener,
+./internal/testnats/cmd/natsd and ./internal/testnats/cmd/fixturebuckets
+(.github/workflows/ci-caches.yaml). When job 129055096326 of run 42585736615 ran, that fill
+built the listener and natsd alone, and the browser job built four binaries. Despite a cache
+key hit, that job printed 115 `go: downloading` lines while downloading and compiling their
+closure. The job had previously restored go-envoy-test, whose fill runs
+`go test -count=1 -run '^$' ./...` over the whole envoy module with cgo on. That entry carries
+the modules but not every object the `CGO_ENABLED=0` builds need: net and os/user build other
+files with cgo off, so every package above them has other cache keys. In the recorded comparison,
+427 of the browser job's 1,034 packages were stale on a go-envoy-test entry
+(.github/ci-notes/ci-caches.md#the-go-browser-binaries-family has the measurements).
+
+## Static binaries
+
+One `go build -o <directory>/` writes one binary per package, each named after it:
+dispatch, dev-oidc-issuer, requestseed, natsd and fixturebuckets; a second build names the
+broker's, from ./cmd/cipherd, broker. CGO_ENABLED=0 is pinned on the build
+rather than left to the runner's default, so each binary is static by construction: the
+shard and alone jobs run them in a container of this repository's own image, and a
+binary with a PT_INTERP has a glibc there to disagree with. They are written under
+$RUNNER_TEMP, so the checkout stays clean.
+
+`-ldflags='-s -w'` leaves out the symbol table and the DWARF debug information, which no
+leg reads: a panic's stack trace still names each function, file and line (Go keeps its own
+line table for that), and `go version -m` still reads the build information. Without them the
+artifact every shard and alone leg downloads was 107,568,042 bytes zipped and 248,108,722
+unzipped (run 45062410823); stripped, it was 55,287,947 bytes zipped (run 45081810035), 49%
+less, both as the run's artifact list gives `size_in_bytes`. The download is where a leg's run
+has failed on the network: on 2026-11-22 five leg downloads of about 4,330 stalled for the
+step's whole 2 minutes, and three legs failed when the second attempt stalled too (shard 4 of
+merge group 45062410823 among them). Fewer bytes shorten a read whose connection slows; they do
+nothing for one whose connection stops, which is the second read's to end and resume (the
+section on why the second read of the binaries is a script).
+
+## Binaries artifact
+
+One name per caller for the whole run, `<job>-binaries`, with no `github.run_attempt` in it: a
+re-run of a run's failed jobs re-runs a shard or an alone leg without this one, and that attempt
+must find the artifact this job uploaded on the attempt before.
+
+## Dashboard
+
+Its thirteen consumers in the full lane are six shard legs, four alone
+legs (including `chromium-bus`), and the visual, multiprocess and embedder jobs. In the
+pull-request lane they are the six shard legs and the embedder and ask-card jobs.
+
+The shards and alone jobs need both; the
+other consumers need only the dashboard. Adding the frontend build after the Go build would
+put both on the path to every shard. A separate job leaves the Go build and the job that fills
+its cache identical. A queue wait or a slow artifact transfer can still delay a consumer.
+
+The archive contains `index.html` and `assets/` at its root, not inside a `dist/` directory.
+The placement step therefore moves the completed download directory whole to
+`packages/dispatch/web/dist`. Unpacking it into `packages/dispatch/web` would scatter the
+bundle beside the SPA's sources. The artifact name carries no `github.run_attempt`, for
+the [same reason as the binaries artifact](#binaries-artifact).
+
+It builds the one bundle every lane serves and no second one. The two-process job's two-builds
+step serves a B that is no build of this source: the previous release's web dist, which that job
+restores or builds itself
+(.github/ci-notes/dispatch-browser.md#previous-build),
+and every other two-process step serves this bundle from both processes. Until that step, the
+job built a second bundle of this source under another build id, read by its rows alone, so it
+built that one itself rather than taking it from here: an artifact of it would have been the same
+single build, uploaded and downloaded once for one reader, with its minute in front of every job
+that waits for this one.
+
+No contracts build before the build step, where every job that runs Playwright carries one:
+Vite resolves each `@legion/contracts` and `@legion/proof-editor` import through that package's
+own `exports` to its `src/` (contracts by `packages/contracts/package.json#browser`), so this
+build reads no built dist/ at all. .github/workflows/docs-site.yaml builds this same SPA without
+one, and so does `packages/envoy/docker/Dockerfile#RUN bun run build:web`.
+
+The dashboard build writes `dist/THIRD_PARTY_NOTICES.txt` and fails when it cannot determine a bundled package's license.
+The build step lists that file to show it shipped with the bundle.
+
+
+## Dashboard budget
+
+The frozen sample spans 2026-11-26T04:30:20Z to 2026-12-03T04:30:20Z.
+It includes 1,033 successful queue runs plus saved successful jobs from other runs.
+The [longest dashboard job](https://github.com/cybermonklabs/legion/actions/runs/46929397036/job/143634543101)
+took 141 s. The [longest remainder](https://github.com/cybermonklabs/legion/actions/runs/46928804842/job/143631866255)
+after excluding the Bun dependency install was 110 s (116 s minus 6 s for Bun).
+The wrapper allows up to 220 s for two attempts, each with a 105 s limit and 5 s before a forced kill.
+The 110 s measured remainder plus that bound fits in 6 minutes.
+This measurement does not guarantee future run times.
+
+## Dashboard downloads
+
+The shard, alone, two-process, embedder, ask-card and visual jobs download the primary dashboard
+instead of running `bun run build:web`. The action writes to
+`packages/dispatch/out/dispatch-e2e-dashboard-1`; the fallback writes to its own sibling,
+`dispatch-e2e-dashboard-2`. The placement step moves the completed directory to
+`packages/dispatch/web/dist`, which `run-server.sh` gives the server as `DISPATCH_WEB_DIST`.
+
+The first read uses `actions/download-artifact` and has a two-minute limit. In
+[run 46566060205](https://github.com/cybermonklabs/legion/actions/runs/46566060205),
+the thirteen reads took 0–3 seconds each. That run does not measure the rate of stalled reads.
+If the first read fails, the job has two minutes to read the same caller's artifact from the
+same run with `.github/scripts/dispatch-browser-fetch-artifact.sh`. The first attempt writes
+outside the served directory: a process that outlives its timeout cannot alter the fallback's
+files. The job moves only the successful attempt's directory into `web/dist`. Its budget
+allows one second for the move, using the shard census's binary placement as a reference.
+No fallback rebuilds the dashboard. If neither read completes, the job fails before the tests.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 
 ## Shard container
 
@@ -471,6 +752,162 @@ More legs again would be read the same way. Each leg pays about 112 s of setup (
 browser step) and its own wait for a runner. The browser step's guard is read again at the new
 count, since the drift of the placement is a larger share of a smaller leg.
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+## Shard binaries
+
+What the binaries job built, in place of this job's own actions/setup-go
+and go-envoy cache restore, which are gone: with no go command left here they bought
+nothing, and the restore was there only for the build run-server.sh no longer does.
+The directory is the one run-broker.sh built the broker's three binaries in, which is
+the directory `packages/dispatch/e2e/real-broker.ts#requestseed` points into, so the suite runs requestseed from there; the server
+binary rides along in it and is named by path in DISPATCH_E2E_SERVER_BIN, and the dev-oidc-issuer
+of the broker's three is named by path in DISPATCH_E2E_ISSUER_BIN as well, for the sign-in issuer
+e2e/served-addresses.e2e.ts starts (.github/scripts/dispatch-browser-shard-suite.sh). natsd rides
+along in it too, which this job starts none of: only the alone job's `chromium-bus` leg runs a bus.
+
+A BOUND OF ITS OWN AND A SECOND ATTEMPT. A read of this artifact took 2 to 6 s on every
+leg but one, which took 428 s (the budget note above), so a slow read is answered by
+reading again rather than by waiting. Each attempt carries this file's floor of 2
+minutes, twenty times the longest of the other reads. That is not this file's rule of
+the measured maximum plus 15 per cent, which the 428 s read would put at 9 minutes: those
+9 minutes are the wait this bound is here to cut, since the same bytes took seconds on
+every other leg. The second attempt runs only when the first did not end in success, and
+a second failure fails the job there, by name. The second attempt is a script and not the
+action again; the section after this one says why.
+
+EACH ATTEMPT INTO A DIRECTORY OF ITS OWN. A step that runs past its budget in a
+`container:` job ends the `docker exec` that started it, and the action's process inside
+the container can outlive it (moby/moby#9098) and go on writing the files it was
+extracting. Into a directory of its own, those writes reach nothing a later step reads:
+the step after the two copies the attempt that succeeded into the directory
+run-broker.sh serves from.
+
+## Why the second read of the binaries is a script
+
+On 2026-11-22, 5 of about 4,330 leg downloads of this artifact stalled for their step's whole 2
+minutes (p50 3 s, p99 8 s): alone legs 137037296561 and 137185227791, shard legs 137092255904,
+137105073720 and 137332367544. In 3 of them the second attempt, which was
+actions/download-artifact again, stalled for its 2 minutes too and the leg failed: two
+pull-request runs, and merge group 45062410823, which took #4234 out of the queue.
+
+The stall was the leg's own connection to blob storage, not the artifact service: the
+action had its answer's headers (it logs a deprecation warning from the unzip stream it
+builds only after them) and then nothing for 120 s, while the other six legs of 45062410823
+read the same blob at the same minute in 3 s. The stalls met three storage accounts and two
+regions. Nor was it the unzip: the action's unzip-stream 0.3.4, fed that run's 107 MB zip in
+random chunk sizes, finished 40 of 40 times in about 3 s on a developer machine.
+
+The action cannot be told to do better. Its download (streamExtract, the same in v8.0.1 and
+v8.0.2) ends a connection only after 30 s with no byte at all, starts again from byte 0, and
+takes no input for either: a connection that goes slow rather than silent is never ended,
+and one that is ended throws away what it read. So the second read is
+`.github/scripts/dispatch-browser-fetch-artifact.sh`, which reads the named artifact by its REST
+address with curl: an attempt whose connection stays under 1 MiB a second for 10 s ends
+(`--speed-limit`, `--speed-time`), the next one opens a new connection and asks for the bytes
+after the last one's (`--continue-at`), and the whole zip is held to the artifact's sha256
+digest before it is unzipped. Each attempt prints its bytes, its speed and the TCP segments
+the leg retransmitted during it, so the next stall says whether the connection was silent or
+slow. Its first read stays actions/download-artifact, which reads in seconds on all but about
+one leg in a thousand. The script runs in the step's 2 minutes, with the same directory of
+its own as the action's attempt, and reads the artifact the action reads, `<job>-binaries`,
+given the calling job's id (`${{ inputs.job }}`). Each caller reads only its
+own build's binaries. A re-run uploads them again under the same name, and the action takes the highest id
+of the run's artifacts of that name (run 45306887784 held three by its attempt 3, and the highest
+id was not the newest by `created_at`), so the script takes that same one and reads its address,
+size and digest from it.
+
+## Binaries placement
+
+The census the job's budget is read from counts this step, at its maximum of 1 s (the
+shard job's measured steps above); it copies the five binaries on the runner's disk (141 ms
+for the 106 MB artifact of the unstripped build on a pod, measured when the artifact held four).
+
+## Shard executable bits
+
+actions/upload-artifact keeps no executable bit, so all five arrive at mode 0644.
+`packages/dispatch/e2e/run-server.sh#server_bin` and run-broker.sh refuse a path that is not executable, and that
+refusal would otherwise surface in a stack's own log, far from this cause.
+
+=======
+## Shard binaries
+
+What the binaries job built, in place of this job's own actions/setup-go
+and go-envoy cache restore, which are gone: with no go command left here they bought
+nothing, and the restore was there only for the build run-server.sh no longer does.
+The directory is the one run-broker.sh built the broker's three binaries in, which is
+the directory `packages/dispatch/e2e/real-broker.ts#requestseed` points into, so the suite runs requestseed from there; the server
+binary rides along in it and is named by path in DISPATCH_E2E_SERVER_BIN, and the dev-oidc-issuer
+of the broker's three is named by path in DISPATCH_E2E_ISSUER_BIN as well, for the sign-in issuer
+e2e/served-addresses.e2e.ts starts (.github/scripts/dispatch-browser-shard-suite.sh). natsd and
+fixturebuckets ride along in it too, neither of which this job starts: only the alone job's
+`chromium-bus` leg runs a bus.
+
+A BOUND OF ITS OWN AND A SECOND ATTEMPT. A read of this artifact took 2 to 6 s on every
+leg but one, which took 428 s (the budget note above), so a slow read is answered by
+reading again rather than by waiting. Each attempt carries this file's floor of 2
+minutes, twenty times the longest of the other reads. That is not this file's rule of
+the measured maximum plus 15 per cent, which the 428 s read would put at 9 minutes: those
+9 minutes are the wait this bound is here to cut, since the same bytes took seconds on
+every other leg. The second attempt runs only when the first did not end in success, and
+a second failure fails the job there, by name. The second attempt is a script and not the
+action again; the section after this one says why.
+
+EACH ATTEMPT INTO A DIRECTORY OF ITS OWN. A step that runs past its budget in a
+`container:` job ends the `docker exec` that started it, and the action's process inside
+the container can outlive it (moby/moby#9098) and go on writing the files it was
+extracting. Into a directory of its own, those writes reach nothing a later step reads:
+the step after the two copies the attempt that succeeded into the directory
+run-broker.sh serves from.
+
+## Why the second read of the binaries is a script
+
+On 2026-11-22, 5 of about 4,330 leg downloads of this artifact stalled for their step's whole 2
+minutes (p50 3 s, p99 8 s): alone legs 137037296561 and 137185227791, shard legs 137092255904,
+137105073720 and 137332367544. In 3 of them the second attempt, which was
+actions/download-artifact again, stalled for its 2 minutes too and the leg failed: two
+pull-request runs, and merge group 45062410823, which took #4234 out of the queue.
+
+The stall was the leg's own connection to blob storage, not the artifact service: the
+action had its answer's headers (it logs a deprecation warning from the unzip stream it
+builds only after them) and then nothing for 120 s, while the other six legs of 45062410823
+read the same blob at the same minute in 3 s. The stalls met three storage accounts and two
+regions. Nor was it the unzip: the action's unzip-stream 0.3.4, fed that run's 107 MB zip in
+random chunk sizes, finished 40 of 40 times in about 3 s on a developer machine.
+
+The action cannot be told to do better. Its download (streamExtract, the same in v8.0.1 and
+v8.0.2) ends a connection only after 30 s with no byte at all, starts again from byte 0, and
+takes no input for either: a connection that goes slow rather than silent is never ended,
+and one that is ended throws away what it read. So the second read is
+`.github/scripts/dispatch-browser-fetch-artifact.sh`, which reads the named artifact by its REST
+address with curl: an attempt whose connection stays under 1 MiB a second for 10 s ends
+(`--speed-limit`, `--speed-time`), the next one opens a new connection and asks for the bytes
+after the last one's (`--continue-at`), and the whole zip is held to the artifact's sha256
+digest before it is unzipped. Each attempt prints its bytes, its speed and the TCP segments
+the leg retransmitted during it, so the next stall says whether the connection was silent or
+slow. Its first read stays actions/download-artifact, which reads in seconds on all but about
+one leg in a thousand. The script runs in the step's 2 minutes, with the same directory of
+its own as the action's attempt, and reads the artifact the action reads, `<job>-binaries`,
+given the calling job's id (`${{ inputs.job }}`). Each caller reads only its
+own build's binaries. A re-run uploads them again under the same name, and the action takes the highest id
+of the run's artifacts of that name (run 45306887784 held three by its attempt 3, and the highest
+id was not the newest by `created_at`), so the script takes that same one and reads its address,
+size and digest from it.
+
+## Binaries placement
+
+The job's historical census, before fixturebuckets was included, recorded a maximum of 1 s for
+this step (the shard job's measured steps above). The step copies the six binaries on the runner's
+disk. The recorded copy took 141 ms for the 106 MB artifact of the unstripped build on a pod,
+when the artifact held four binaries; it is not a measurement of the current six-binary artifact.
+
+## Shard executable bits
+
+actions/upload-artifact keeps no executable bit, so all six arrive at mode 0644.
+`packages/dispatch/e2e/run-server.sh#server_bin` and run-broker.sh refuse a path that is not executable, and that
+refusal would otherwise surface in a stack's own log, far from this cause.
+
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 ## Why every job that runs the suite builds contracts first
 
 WHY EVERY JOB THAT RUNS THE SUITE BUILDS CONTRACTS FIRST.
@@ -1065,17 +1502,42 @@ harness (`packages/dispatch/e2e/harness-pool.ts#startPool`), the nats-server of
 `packages/envoy/internal/testnats/cmd/natsd/main.go#run`, JetStream on, on a loopback address it
 claims for itself (127.0.0.1 off Linux) and a port the kernel chooses, both read back from its
 log; the starter is
-packages/dispatch/e2e/harness-bus.ts, beside harness-postgres.ts. Its address reaches both
-readers as the stack's
+packages/dispatch/e2e/harness-bus.ts, beside harness-postgres.ts. Once natsd is ready, and
+before its address reaches anyone, the starter applies the topology table to it with
+`packages/envoy/internal/testnats/cmd/fixturebuckets/main.go#run`, as a deployment's provisioning
+step applies it: the Dispatch server makes no stream and exits at boot on a bus with no
+ENVOY_NOTIFICATIONS stream. natsd's address reaches both readers as the stack's
 `DISPATCH_E2E_NATS_URLS`: `packages/dispatch/e2e/run-server.sh#nats_urls` hands it to the
 server as its NATS_URLS, and `packages/dispatch/e2e/fake-envoy.ts#readBusFrames` reads the
 frames the outbox publishes on `notifications.agent.>` off it, which the rows read through
 `GET /__fixture/bus-frames`; a listener started with no bus answers that read 409, and a row
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 fails on it. The binary is the natsd of `//packages/envoy:dispatch_e2e_binaries`, which Bazel
 builds beside the server ([what the legs take from Bazel](#what-the-legs-take-from-bazel)): this
 job's container carries no Go, and no second build of nats-server is made. It is in the directory
 `.github/scripts/dispatch-browser-built-inputs.sh` exports as DISPATCH_E2E_BROKER_BIN_DIR. A run
 outside CI builds natsd once itself, with the caller's toolchain, into packages/envoy/out.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+fails on it. The binary is the one the binaries job builds beside the server
+(`.github/scripts/ci_workflow_rules.py#BINARIES_FILLS`),
+from the go-browser-binaries objects that job restores, which ci-caches.yaml's fill builds with
+the same text, natsd included: this job runs no Go, for the container reason the binaries job's
+head gives, and no second build of nats-server is made. It lands in the directory the leg's
+script exports as DISPATCH_E2E_BROKER_BIN_DIR
+(`.github/scripts/dispatch-browser-alone-suite.sh#DISPATCH_E2E_BROKER_BIN_DIR`), made executable
+with the rest. A run outside CI builds natsd once itself, with the caller's toolchain, into
+packages/envoy/out.
+=======
+fails on it. The two binaries are the ones the binaries job builds beside the server
+(`.github/scripts/ci_workflow_rules.py#BINARIES_FILLS`),
+from the go-browser-binaries objects that job restores, which ci-caches.yaml's fill builds with
+the same text, natsd and fixturebuckets included: this job runs no Go, for the container reason
+the binaries job's head gives, and no second build of nats-server is made. They land in the
+directory the leg's script exports as DISPATCH_E2E_BROKER_BIN_DIR
+(`.github/scripts/dispatch-browser-alone-suite.sh#DISPATCH_E2E_BROKER_BIN_DIR`), made executable
+with the rest. A run outside CI builds both once itself, with the caller's toolchain, into
+packages/envoy/out.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 
 What it costs. Three rows on one stack: the two answer rows, each an answer through the Inbox
 and the outbox's publish and record of it, and the answer box's row, a walk of the writing
@@ -1085,6 +1547,46 @@ run), under the 3 minutes of the browser step and the 18 of the job that the alo
 budget gives every leg. That is well under one shard leg, whose browser step took a median
 428 s over the legs its budget was read from.
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+## Alone binaries
+
+What the binaries job built, in place of this job's own actions/setup-go
+and go-envoy cache restore, which are gone: the shard job's step of this name says why.
+This job runs the server out of the same directory as the shard job, through run-server.sh, and
+`chromium-bus`'s natsd out of it, through packages/dispatch/e2e/harness-bus.ts; its projects
+select no row of packages/dispatch/e2e/broker-approval.e2e.ts, so it starts no run-broker.sh
+(packages/dispatch/e2e/harness-real-broker.ts).
+The shard job's steps of these names say why each attempt carries its own budget and
+directory and why there is a second; the four steps are the same here.
+
+## Alone executable bits
+
+actions/upload-artifact keeps no executable bit, so all five arrive at mode 0644.
+`packages/dispatch/e2e/run-server.sh#server_bin` refuses a server that is not executable,
+and `packages/dispatch/e2e/harness-bus.ts#natsdBinary` refuses a natsd that is not, and that
+refusal would otherwise surface in a stack's own log, far from this cause.
+
+=======
+## Alone binaries
+
+What the binaries job built, in place of this job's own actions/setup-go
+and go-envoy cache restore, which are gone: the shard job's step of this name says why.
+This job runs the server out of the same directory as the shard job, through run-server.sh, and
+`chromium-bus`'s natsd and fixturebuckets out of it, through packages/dispatch/e2e/harness-bus.ts;
+its projects select no row of packages/dispatch/e2e/broker-approval.e2e.ts, so it starts no
+run-broker.sh (packages/dispatch/e2e/harness-real-broker.ts).
+The shard job's steps of these names say why each attempt carries its own budget and
+directory and why there is a second; the four steps are the same here.
+
+## Alone executable bits
+
+actions/upload-artifact keeps no executable bit, so all six arrive at mode 0644.
+`packages/dispatch/e2e/run-server.sh#server_bin` refuses a server that is not executable,
+and `packages/dispatch/e2e/harness-bus.ts#busBinaries` refuses a natsd or a fixturebuckets that
+is not, and that refusal would otherwise surface in a stack's own log, far from this cause.
+
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 ## Alone contracts
 
 The shard job's step of this name, for the reason it gives: Playwright's Node runner

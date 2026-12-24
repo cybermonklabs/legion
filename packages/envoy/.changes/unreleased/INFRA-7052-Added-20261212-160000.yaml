@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  `ENVOY_NOTIFICATIONS` carries the retirement requests on `notifications.envoy.retire.*`, one
+  token after the prefix, as a store-service lane: no session consumer takes them, interest
+  registration refuses a topic reaching them, the listener's publish route answers 400 without
+  publishing, and every set built on the listener grant denies a direct publish there. The stream's
+  row in the topology table declares the catch-up service's pull durable `catchup-retirements` on
+  that lane (explicit acknowledgement, three copies, nats-server's 30-second ack wait, every other
+  setting the server's default): `envoy-infra topology apply` makes it, `topology check` reports it
+  missing or different, the topology service's grant gains its info and create by its exact name
+  alone, and `envoy-infra streams census` keeps it. The topology table's version 4 pin holds both.
+  `topology.TransfersFixedSettings` now declares atomic batch publishes and per-message TTLs for
+  `envoy_transfers`.
+time: 2026-12-12T16:00:00Z
+custom:
+    Issue: INFRA-7052

@@ -18,6 +18,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -315,11 +316,20 @@ func TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles(t *testi
 		messages  = 2
 	)
 	uri := testnats.URL(t)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	// The listener reaches NATS through the relay and proxy; the replay publisher bypasses both.
 	// Dropping the relay reconnects the listener through the proxy before withholding starts.
 	proxy := testnats.StartProxy(t, uri)
 	relay := startListenerRelay(t, proxy.URL())
 	old, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	relay := startListenerRelay(t, uri)
+	old, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+=======
+	relay := startListenerRelay(t, uri)
+	testnats.Provisioned(t, uri, preCutStore()...)
+	old, err := bus.Connect([]string{uri})
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	if err != nil {
 		t.Fatalf("connect the old task: %v", err)
 	}
@@ -346,7 +356,7 @@ func TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles(t *testi
 	})
 	listener.WaitForOutput(t, "subscribe failed, retrying")
 
-	holder, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	holder, err := bus.Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect holder: %v", err)
 	}

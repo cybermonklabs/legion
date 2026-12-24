@@ -137,7 +137,7 @@ func TestTheSetReadFromTheStoreRenewsOnTheRegistrationsConflictPath(t *testing.T
 	holdInterestCache(t, registry)
 
 	// Another listener grants the role: the claim, and the lane topic on the bucket's row.
-	other, err := store.Open(t.Context(), rig.client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
+	other, err := store.Open(t.Context(), rig.client.Conn, store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the other listener's registry: %v", err)
 	}

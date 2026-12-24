@@ -14,6 +14,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -25,21 +26,38 @@ import (
 
 // The monitor leaves the known-session bucket to the store while a grant prevents it from
 // reading the bucket. Once the grant arrives, the store finds the bucket missing and the
-// monitor includes it again.
+// monitor includes it again. The topology is applied while the user's grant is still everything,
+// and its known-session bucket deleted, before the grant narrows to the listener's: no listener's
+// grant makes the stream or a bucket.
 func TestTheMonitorLeavesTheKnownSessionBucketToAStoreThatCannotReadIt(t *testing.T) {
 	// Not parallel: it sets NATS_NKEY_SEED for the whole process (t.Setenv).
 	seed, public := testnats.User(t)
-	grant := testnats.StartNkeyGranted(t, public, grantBeforeKnownSessions()...)
+	grant := testnats.StartNkeyGranted(t, public, ">")
+	provisionTopology(t, grant.URL, seed)
+	admin, err := testnats.ConnectSeed(t, grant.URL, seed)
+	if err != nil {
+		t.Fatalf("connect to delete the known-session bucket: %v", err)
+	}
+	t.Cleanup(admin.Close)
+	adminJS, err := admin.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream to delete the known-session bucket: %v", err)
+	}
+	if err := adminJS.DeleteKeyValue(bus.KnownSessionBucket); err != nil {
+		t.Fatalf("delete the known-session bucket the topology made: %v", err)
+	}
+	admin.Close()
+	grant.Grant(t, grantBeforeKnownSessions()...)
 	t.Setenv("NATS_NKEY_SEED", seed)
 	start := time.Now()
 	fake := clocktest.New(start)
-	storeClient, err := bus.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1), bus.WithName("known-store"),
+	storeClient, err := bus.Connect([]string{grant.URL}, bus.WithName("known-store"),
 		bus.WithReconnectErrClock(fake.Now))
 	if err != nil {
 		t.Fatalf("connect the store's user: %v", err)
 	}
 	t.Cleanup(storeClient.Close)
-	known, err := session.OpenKnownSessions(t.Context(), storeClient.Conn, session.WithKnownSessionReplicas(1),
+	known, err := session.OpenKnownSessions(t.Context(), storeClient.Conn,
 		session.WithKnownSessionTimers(fake))
 	if err != nil {
 		t.Fatalf("open the known-session store under a grant that does not carry its bucket: %v", err)
@@ -50,7 +68,7 @@ func TestTheMonitorLeavesTheKnownSessionBucketToAStoreThatCannotReadIt(t *testin
 	}
 	// The monitor's reads go on a connection of their own, so the server's log tells them from the
 	// store's own attempts by the connection's id.
-	monitorClient, err := bus.ConnectOwningStream([]string{grant.URL}, bus.WithReplicas(1), bus.WithName("monitor"))
+	monitorClient, err := bus.Connect([]string{grant.URL}, bus.WithName("monitor"))
 	if err != nil {
 		t.Fatalf("connect the monitor's user: %v", err)
 	}
@@ -117,6 +135,100 @@ func refusedBucketReads(trace string, cid uint64, bucket string) int {
 	return count
 }
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// A start on a hub whose users were rendered before the known-session bucket's grant, with every
+// other copied bucket there, goes on at once, and never asks for the known-session bucket: the
+// start's wait does not read that bucket at all (awaitCopiedBuckets, optionalCopiedBucket), so the
+// server refuses it no read. A wait that reads that bucket even once fails this test: the server
+// refuses the read (1 here). So does a wait that waits a refused read out for its whole
+// ten-second bound, which keeps such a listener's /v1 shut until about 12 s after it begins
+// listening, past the bound of TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet
+// (v1OpenWithoutTheBucket).
+func TestAStartGoesOnAtOnceOverAKnownSessionBucketTheServerRefuses(t *testing.T) {
+	// Not parallel: it sets NATS_NKEY_SEED for the whole process (t.Setenv).
+	seed, public := testnats.User(t)
+	grant := testnats.StartNkeyGranted(t, public, ">")
+	t.Setenv("NATS_NKEY_SEED", seed)
+	client, err := bus.Connect([]string{grant.URL}, bus.WithName("refused-start"))
+	if err != nil {
+		t.Fatalf("connect the listener's user: %v", err)
+	}
+	t.Cleanup(client.Close)
+	conn, js := client.Connection(), client.JS()
+	copied := listenerCopiedBuckets(false)
+	for _, bucket := range copied {
+		if _, err := bus.CreateCopiedBucket(t.Context(), conn, js, bucket, 1); err != nil {
+			t.Fatalf("create %s: %v", bucket, err)
+		}
+	}
+	grant.Grant(t, grantBeforeKnownSessions()...)
+	missing := &missingBuckets{}
+	began := time.Now()
+	if err := awaitCopiedBuckets(context.Background(), logging.NewWithWriter("test-machine", &cmdtest.LockedBuffer{}), js, copied, missing); err != nil {
+		t.Fatalf("the wait: %v", err)
+	}
+	within := 2 * time.Second
+	if took := time.Since(began); took > within {
+		t.Fatalf("the wait took %s over a known-session bucket the server refuses, every other bucket there, want within %s: the refusal ends the read", took.Round(time.Millisecond), within)
+	}
+	cid, err := conn.GetClientID()
+	if err != nil {
+		t.Fatalf("read the connection's id: %v", err)
+	}
+	if n := refusedKnownReads(grant, cid); n != 0 {
+		t.Fatalf("the server refused %d reads of KV_%s, want 0: the start's wait does not read the bucket it serves without", n, bus.KnownSessionBucket)
+	}
+	if names := missing.list(); len(names) != 0 {
+		t.Fatalf("missing = %v, want none: no read found a bucket missing", names)
+	}
+}
+
+=======
+// A start on a hub whose users were rendered before the known-session bucket's grant, with every
+// other copied bucket there, goes on at once, and never asks for the known-session bucket: the
+// start's wait does not read that bucket at all (awaitCopiedBuckets, optionalCopiedBucket), so the
+// server refuses it no read. A wait that reads that bucket even once fails this test: the server
+// refuses the read (1 here). So does a wait that waits a refused read out for its whole
+// ten-second bound, which keeps such a listener's /v1 shut until about 12 s after it begins
+// listening, past the bound of TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet
+// (v1OpenWithoutTheBucket).
+func TestAStartGoesOnAtOnceOverAKnownSessionBucketTheServerRefuses(t *testing.T) {
+	// Not parallel: it sets NATS_NKEY_SEED for the whole process (t.Setenv).
+	seed, public := testnats.User(t)
+	grant := testnats.StartNkeyGranted(t, public, ">")
+	t.Setenv("NATS_NKEY_SEED", seed)
+	client, err := bus.Connect([]string{grant.URL}, bus.WithName("refused-start"))
+	if err != nil {
+		t.Fatalf("connect the listener's user: %v", err)
+	}
+	t.Cleanup(client.Close)
+	conn, js := client.Connection(), client.JS()
+	copied := listenerCopiedBuckets(false)
+	bustest.Fixture(conn)
+	grant.Grant(t, grantBeforeKnownSessions()...)
+	missing := &missingBuckets{}
+	began := time.Now()
+	if err := awaitCopiedBuckets(context.Background(), logging.NewWithWriter("test-machine", &cmdtest.LockedBuffer{}), js, copied, missing); err != nil {
+		t.Fatalf("the wait: %v", err)
+	}
+	within := 2 * time.Second
+	if took := time.Since(began); took > within {
+		t.Fatalf("the wait took %s over a known-session bucket the server refuses, every other bucket there, want within %s: the refusal ends the read", took.Round(time.Millisecond), within)
+	}
+	cid, err := conn.GetClientID()
+	if err != nil {
+		t.Fatalf("read the connection's id: %v", err)
+	}
+	if n := refusedKnownReads(grant, cid); n != 0 {
+		t.Fatalf("the server refused %d reads of KV_%s, want 0: the start's wait does not read the bucket it serves without", n, bus.KnownSessionBucket)
+	}
+	if names := missing.list(); len(names) != 0 {
+		t.Fatalf("missing = %v, want none: no read found a bucket missing", names)
+	}
+}
+
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 // readOutcome is what a scripted read of one bucket's stream answers.
 type readOutcome int
 
@@ -206,13 +318,23 @@ func TestAStartIsNotHeldByASlowKnownSessionRead(t *testing.T) {
 	}
 }
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // Over twenty-five minutes of a clustered listener's life on fake clocks — keeper ticking every
 // 30 s, self-health monitor ticking every 30 s, and the known-session store retrying — a NATS user
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// Over twenty-five minutes of a clustered listener's life on a fake clock — keeper ticking every
+// 30 s, self-health monitor ticking every 30 s, and the known-session store retrying — a NATS user
+=======
+// Over twenty-five minutes of a clustered listener's life on a fake clock — self-health monitor
+// ticking every 30 s, and the known-session store retrying — a NATS user
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 // whose grant lacks KV_envoy_known_sessions sends at most one refused STREAM.INFO request per ten
 // minutes (at 0, 10 and 20 minutes), even across a reconnect at 5 minutes. It logs the refusal
-// once until the server answers again (one async WARN, one store WARN, zero keeper or monitor
-// refusal warnings, and zero ERROR lines). Once the grant arrives, the store opens the bucket at
+// once until the server answers again (one async WARN, one store WARN, zero monitor refusal
+// warnings, and zero ERROR lines). Once the grant arrives, the store opens the bucket at
 // the next probe; revoking the grant logs one more async WARN and suppresses a second refusal.
+// The cluster's admin applies the topology first, at its three copies: no listener's grant makes
+// the stream or a bucket.
 func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testing.T) {
 	t.Parallel()
 	seed, user := testnats.User(t)
@@ -227,7 +349,7 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 		return "trace: true\n" + nkeyAuthorization(admin, entry)
 	}
 	cluster := testnats.StartClusterConfig(t, 3, config(before))
-	bustest.ProvisionURL(t, cluster.URL(), 3)
+	testnats.Provisioned(t, cluster.URL(), testnats.WithMaxBytesCap(provisionedMaxBytes))
 	server := cluster.Servers[0]
 	start := time.Now()
 	fake := clocktest.New(start)
@@ -236,9 +358,18 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 	keeps := clocktest.New(start)
 	logs := &cmdtest.LockedBuffer{}
 	logger := logging.NewWithWriter("test-machine", logs)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	client, err := bus.ConnectOwningStream([]string{server.URL()},
 		bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithReplicas(3),
 		bus.WithKeptBuckets(bus.ListenerBuckets()...), bus.WithKeepClock(keeps),
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	client, err := bus.ConnectOwningStream([]string{server.URL()},
+		bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithReplicas(3),
+		bus.WithKeptBuckets(bus.ListenerBuckets()...), bus.WithKeepClock(fake),
+=======
+	client, err := bus.Connect([]string{server.URL()},
+		bus.WithEnvironment(testnats.SeedOnly(seed)),
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 		bus.WithReconnectErrClock(fake.Now), bus.WithLogger(logger.Slog()))
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
@@ -248,6 +379,7 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 	if err != nil {
 		t.Fatalf("read the listener connection's ID: %v", err)
 	}
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	// The sweep's start pass collects chunks once the bucket opens, and that reads the bucket's
 	// stream state outside the watcher (kvchunk.CollectionReady), so EndWatch below does not wait
 	// for it. A Ready that answers only when the store stops keeps that read from crossing the
@@ -275,6 +407,13 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 			<-ctx.Done()
 			return ctx.Err()
 		}}))
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	known, err := session.OpenKnownSessions(t.Context(), client.Conn, session.WithKnownSessionReplicas(3),
+		session.WithKnownSessionLogger(logger.Slog()), session.WithKnownSessionTimers(fake))
+=======
+	known, err := session.OpenKnownSessions(t.Context(), client.Conn,
+		session.WithKnownSessionLogger(logger.Slog()), session.WithKnownSessionTimers(fake))
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	if err != nil {
 		t.Fatalf("open the known-session store: %v", err)
 	}
@@ -305,7 +444,12 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 	const stream = "KV_" + bus.KnownSessionBucket
 	missing := &missingBuckets{}
 	copied := listenerCopiedBuckets(false)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	keeps.AwaitArmedAt(t, "keeper's first pass", start.Add(tick))
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	fake.AwaitArmedAt(t, "keeper's first pass", start.Add(tick))
+=======
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	fake.AwaitArmedAt(t, "store's first repair", start.Add(backoff))
 	if got := refused(); got != 1 {
 		t.Fatalf("refused reads at startup = %d, want 1", got)
@@ -316,7 +460,12 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 			fake.Set(start.Add(elapsed))
 			keeps.Set(start.Add(elapsed))
 			checkMonitoredBuckets(t.Context(), logger, client.JS(), copied, known, missing)
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 			keeps.AwaitArmedAt(t, "keeper's next pass", start.Add(elapsed+tick))
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+			fake.AwaitArmedAt(t, "keeper's next pass", start.Add(elapsed+tick))
+=======
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 			if elapsed%backoff == 0 && elapsed < 3*backoff {
 				fake.AwaitArmedAt(t, "store's next repair", start.Add(elapsed+backoff))
 			}
@@ -367,15 +516,14 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 	storeWarnings, storeOtherLevels := warningCounts(func(line string) bool {
 		return strings.Contains(line, "the known-session bucket is not open")
 	})
-	keeperWarnings := strings.Count(logs.String(), "envoy nats keeper may not raise a bucket under its grant")
 	monitorWarnings := strings.Count(logs.String(), "listener could not read whether its KV buckets exist")
 	asyncWarns, otherLevels := warningCounts(asyncRefusal)
-	if storeWarnings != 1 || storeOtherLevels != 0 || keeperWarnings != 0 || monitorWarnings != 0 || asyncWarns != 1 || otherLevels != 0 {
-		t.Fatalf("warnings: store=%d keeper=%d monitor=%d async=%d; other levels: store=%d async=%d\n%s",
-			storeWarnings, keeperWarnings, monitorWarnings, asyncWarns, storeOtherLevels, otherLevels, logs.String())
+	if storeWarnings != 1 || storeOtherLevels != 0 || monitorWarnings != 0 || asyncWarns != 1 || otherLevels != 0 {
+		t.Fatalf("warnings: store=%d monitor=%d async=%d; other levels: store=%d async=%d\n%s",
+			storeWarnings, monitorWarnings, asyncWarns, storeOtherLevels, otherLevels, logs.String())
 	}
-	t.Logf("25m: %d refused reads; warnings: async=%d store=%d keeper=%d monitor=%d; async at other levels=%d",
-		refused(), asyncWarns, storeWarnings, keeperWarnings, monitorWarnings, otherLevels)
+	t.Logf("25m: %d refused reads; warnings: async=%d store=%d monitor=%d; async at other levels=%d",
+		refused(), asyncWarns, storeWarnings, monitorWarnings, otherLevels)
 
 	after := append(slices.Clone(before), bucketGrant(bus.KnownSessionBucket)...)
 	if err := cluster.ReloadMember(t, 0, config(after)); err != nil {
@@ -467,9 +615,7 @@ func TestAStartWaitsThroughARequiredBucketGrantBackoff(t *testing.T) {
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
-	if _, err := bus.CreateCopiedBucket(t.Context(), client.Conn, client.JS(), bucket, 1); err != nil {
-		t.Fatalf("create the required bucket: %v", err)
-	}
+	bustest.Fixture(client.Conn)
 	grant.Grant(t, slices.DeleteFunc(grantBeforeKnownSessions(), func(s string) bool { return s == subject })...)
 	cid, err := client.Conn.GetClientID()
 	if err != nil {

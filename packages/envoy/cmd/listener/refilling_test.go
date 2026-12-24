@@ -21,7 +21,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -211,6 +210,7 @@ type listRigOptions struct {
 func newListRig(t *testing.T, options listRigOptions) *listRig {
 	t.Helper()
 	server, uri := testnats.Start(t)
+	testnats.Provisioned(t, uri, preCutStore()...)
 	var relay *subjectStallRelay
 	if options.stallRelay {
 		relay = startSubjectStallRelay(t, uri)
@@ -219,21 +219,19 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 	// The prompt reconnect redials within milliseconds of the server's return rather than on
 	// nats.go's next 1 s ReconnectWait; a row that restarts the server waits for what the reconnect
 	// does.
-	connectOptions := []bus.ConnectOption{bus.WithReplicas(1), bus.WithPromptReconnect()}
+	connectOptions := []bus.ConnectOption{bus.WithPromptReconnect()}
 	if options.stallRelay {
-		// The keeper ($JS.API.STREAM.INFO every 30 s) and followDeployedSubjects (every 60 s) also
-		// read the stream in the background; under the stalled relay hold both off so every request
-		// the row sees is one a list read made (TestTheListsMakeNoNATSReadWhileNATSStalls).
-		connectOptions = append(connectOptions, bus.WithKeepInterval(backgroundReadsHeld), bus.WithStreamSubjectsRefresh(backgroundReadsHeld))
+		// followDeployedSubjects (every 60 s) also reads the stream in the background; under the
+		// stalled relay hold it off so every request the row sees is one a list read made (TestTheListsMakeNoNATSReadWhileNATSStalls).
+		connectOptions = append(connectOptions, bus.WithStreamSubjectsRefresh(backgroundReadsHeld))
 	}
-	client, err := bus.ConnectOwningStream([]string{uri}, connectOptions...)
+	client, err := bus.Connect([]string{uri}, connectOptions...)
 	if err != nil {
 		t.Fatalf("connect bus: %v", err)
 	}
-	bustest.Fixture(client.Conn)
 	t.Cleanup(client.Close)
 	ctx := testwait.Context(t)
-	openOptions := []store.OpenOption{store.WithReplicas(1)}
+	openOptions := []store.OpenOption{}
 	if options.stallRelay {
 		// The role claims watcher reads its bucket's stream every 2 s too; under the stalled relay
 		// it runs no such read (TestTheListsMakeNoNATSReadWhileNATSStalls).
@@ -243,7 +241,7 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 	if err != nil {
 		t.Fatalf("open the interest store: %v", err)
 	}
-	sessions, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionReplicas(1))
+	sessions, err := openSessionRegistry(t, ctx, client.Conn)
 	if err != nil {
 		t.Fatalf("open the session store: %v", err)
 	}

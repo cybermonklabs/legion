@@ -74,7 +74,13 @@ func TestALateSessionWriteIsRefusedOverADeleteMadeAfterItsRead(t *testing.T) {
 	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)))
 	// No expiry: a write that landed over the delete must still be in the bucket when this test
 	// reads it, however late.
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(0))
+=======
+	reg, err := openTestRegistry(t, t.Context(), client.Conn, WithSessionTTL(0))
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}

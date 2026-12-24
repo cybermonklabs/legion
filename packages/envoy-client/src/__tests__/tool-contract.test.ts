@@ -10,7 +10,6 @@ import {
 import { namesMissing, namesWhole } from "@legion/test-fixtures/names-whole";
 import { z } from "zod";
 import { delivered } from "../../test/delivered";
-import { STORED_TOPIC_KINDS } from "../stream-topics";
 import {
   envoyToolSpecs,
   MessageMetadataSchema,
@@ -164,6 +163,7 @@ describe("envoyToolSpecs", () => {
     expect(subscribe?.description).not.toContain("refused by name");
   });
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
   // R7 of dispatch://INFRA-3589: the listener's publish route refuses by name the agent topics,
   // Dispatch's and GitHub's lanes, every Legion wake subject and the listener's own lanes
   // (`publishHandler`). So the publish tool names each of them, and does not list every kind the
@@ -184,6 +184,28 @@ describe("envoyToolSpecs", () => {
     expect(publish).not.toContain(STORED_TOPIC_KINDS.join(", "));
   });
 
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+  // R7 of dispatch://INFRA-3589: the listener's publish route refuses by name the agent topics,
+  // Dispatch's and GitHub's lanes, the Legion wake subject and the listener's own lanes
+  // (`publishHandler`). So the publish tool names each of them, and does not list every kind the
+  // stream stores as stored by a publish, as the subscribe tool does.
+  test("tells an agent each topic the listener refuses a publish to, and that every other topic the stream captures is stored", () => {
+    const publish = envoyToolSpecs.find((spec) => spec.name === "envoy_publish")?.description ?? "";
+    const refused = [
+      "notifications.dispatch.",
+      "notifications.github.",
+      "notifications.legion.wake",
+      "notifications.envoy.kept.",
+      "notifications.envoy.resume.",
+      "notifications.envoy.takeover.",
+    ];
+
+    expect(namesMissing(publish, refused)).toEqual([]);
+    expect(publish).not.toContain(STORED_TOPIC_KINDS.join(", "));
+  });
+
+=======
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
   // The listener's 503 that says the message was not sent (`MESSAGE_NOT_SENT_PREFIX`): the bus
   // refused it before anything went out, so it is temporary and a resend stores it once. Both
   // tools carry NOT_SENT_GUIDE, the text that says so, so an agent neither waits on it as a send

@@ -43,7 +43,7 @@ import (
 //   - The poll comes before the scan's deadline (roleClaimScanDeadline): the helper never moves
 //     the fake to the deadline, so no Open of the helper's ends on it.
 //
-// options are Open's own (WithLogger, WithClock, WithReplicas and the rest), passed through; the
+// options are Open's own (WithLogger, WithClock and the rest), passed through; the
 // helper sets the scan's seams itself, after them. Before them it gives the registry a timer clock
 // (WithTimerClock) that nothing moves, so a claim's cleanup window (claimCleanupWindow) never ends
 // under the parallel tests' load, and the time left to the shared give-up (untilGiveUp) as the

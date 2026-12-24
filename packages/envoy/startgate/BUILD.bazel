@@ -1,3 +1,4 @@
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
 # gazelle:build_tags natslive
@@ -41,3 +42,38 @@ go_tagged_test(
         "requires-network",
     ],
 )
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+=======
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "startgate",
+    srcs = ["startgate.go"],
+    importpath = "github.com/sjawhar/envoy/startgate",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "startgate_test",
+    srcs = [
+        "parallel_rule_test.go",
+        "startgate_live_test.go",
+        "startgate_test.go",
+    ],
+    embed = [":startgate"],
+    # Under --config=natslive its live tests start containers of testnats.HubImage through
+    # testcontainers (startgate_live_test.go).
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testparallel",
+        "@com_github_docker_docker//api/types/container",
+        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
+    ],
+)
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551

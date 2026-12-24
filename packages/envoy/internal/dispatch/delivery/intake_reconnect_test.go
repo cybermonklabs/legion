@@ -977,20 +977,48 @@ func countingGitHub(t *testing.T) (*atomic.Int64, *githubapp.Client) {
 	return fetches, fake.newTestClient()
 }
 
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 // reconnectTestClient connects one NATS client at uri, under options, and closes it with the test
 // through the shared wait (bustest.Close): at the package's shared server for intakeTestClient,
 // which no row can cut a link to, and at a server or a link of a row's own for a row of this file.
 // The client makes no stream: intakeTestClient, or the row, provisions it on the server's direct
 // URL first (bustest.ProvisionStream). A row whose client comes back from a cut gives it
 // bus.WithPromptReconnect, so it redials at once rather than a ReconnectWait after the cut.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+// reconnectTestClient connects one NATS client at uri, under options, and closes it with the test
+// through the shared wait (bustest.Close), whose give-up names a stream keeper that never ends: at
+// the package's shared server for intakeTestClient, which no row can cut a link to, and at a server
+// or a link of a row's own for a row of this file. A row whose client comes back from a cut gives
+// it bus.WithPromptReconnect, so it redials at once rather than a ReconnectWait after the cut.
+=======
+// reconnectTestClient provisions the server uri reaches (bustest.ProvisionedWith, each byte limit
+// under testnats.FixtureMaxBytesCap), connects one NATS client there under options, and closes it
+// with the test through the shared wait (bustest.Close), whose give-up names a stream keeper that
+// never ends: at the package's shared server for intakeTestClient, which no row can cut a link to,
+// and at a server or a link of a row's own for a row of this file. A second client of the same
+// server finds the table applied already, and the provisioning changes nothing there. A row whose
+// client comes back from a cut gives it bus.WithPromptReconnect, so it redials at once rather than
+// a ReconnectWait after the cut.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 func reconnectTestClient(t *testing.T, uri string, options ...bus.ConnectOption) *bus.Client {
 	t.Helper()
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 	natsClient, err := bus.Connect([]string{uri}, options...)
 	if err != nil {
 		t.Fatalf("connect NATS at %s: %v", uri, err)
 	}
 	t.Cleanup(func() { bustest.Close(t, natsClient) })
 	return natsClient
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+	natsClient, err := bus.ConnectOwningStream([]string{uri}, options...)
+	if err != nil {
+		t.Fatalf("connect NATS at %s: %v", uri, err)
+	}
+	t.Cleanup(func() { bustest.Close(t, natsClient) })
+	return natsClient
+=======
+	return bustest.ProvisionedWith(t, uri, []testnats.ProvisionOption{testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap)}, options...)
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 }
 
 // loggedMessage reports whether any captured record's msg is message.

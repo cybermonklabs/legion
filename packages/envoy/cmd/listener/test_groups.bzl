@@ -90,7 +90,7 @@ GROUPS = [
         "TestALeftOutSetIsReducedOncePerSessionAndRow",
         "TestALegionAgentRegistryWhoseFirstOpenFailsServesOnceItsRetryOpensIt",
         "TestAListedGoogleIdentityIsAdmitted",
-        "TestAListenerStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsTheStream",
+        "TestAListenerRefusesToStartWithoutTheStream",
         "TestAListenerStartedWithTheDeletedVariablesWarnsOncePerVariableAndServes",
         "TestAListenerWhoseKnownSessionBucketIsNotOpenCarriesNeitherCount",
         "TestAListenerWithAGitHubRouteSettlesTheCIBucket",
@@ -515,7 +515,6 @@ GROUPS = [
         "TestTheDispatchPrincipalIsReadAtStartAndOneNoCredentialCouldProveRefusesIt",
         "TestTheDriftCorrectionWritesADurableOnlyWhenThePolicyChangesIt",
         "TestTheEdgeAndTheRelayReadAFramesFieldsAlike",
-        "TestTheEdgeRefusesToStartWithoutTheStream",
         "TestTheEnvelopeReadTakesAWholeNumberAndNoStringHoldingOne",
         "TestTheFanoutRecordsARecipientItCannotReachBeforeItsException",
         "TestTheFanoutSkipsAMessageOnAFollowedTopicAsAnEchoOfTheSessionThatPublishedIt",
@@ -708,8 +707,13 @@ GROUPS = [
         "TestADaemonsTokenMakesTheCleanStopOfAnotherSession",
         "TestADeadLetterNamesTheMessagesKeyAndAsksForANewOne",
         "TestADeadLetterRefusalReportsAStoredCursorAfterItsAckIsLost",
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
         "TestADeadLetterTheBusRefusedUnsentGivesItsClaimUp",
         "TestADefaultListenerOnASingleServerCreatesEverythingAtOneCopyAndItsNextStartWritesNothing",
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+        "TestADefaultListenerOnASingleServerCreatesEverythingAtOneCopyAndItsNextStartWritesNothing",
+=======
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
         "TestADeleteRestoresTheConsumerOfASessionItsCacheHasNoRecordOf",
         "TestADeliveredSendAndADeafHoldersSendBothKeepNothing",
         "TestADeliverysNoticeClaimIsTakenOverForTheReasonItWasMade",
@@ -870,6 +874,7 @@ GROUPS = [
         "TestAPublishToALaneTheListenerOwnsIsRefused",
         "TestAPublishToARoleNoClaimCanNameIsRefusedAndKeepsNothing",
         "TestAPublishToARoleTopicCarriesNeitherCount",
+        "TestAPublishToAStoreServiceLaneIsRefused",
         "TestAPublishToTheListenersKeptLaneIsRefused",
         "TestAPublishWhoseBudgetEndsDuringAHeldReconnectHandshakeIsAnsweredAtItsBudget",
         "TestAPublishWhoseReadOfTheSubjectsGoesUnansweredIsNotRefused",
@@ -1251,7 +1256,14 @@ GROUPS = [
         "TestPublishHandler_RefusesAChosenKeyOnADispatchEnvelope",
         "TestPublishHandler_ReportsRoleHolderOnlyWhenLive",
         "TestPublishRouteRefusesADeliveryModeTheHolderDoesNotAdvertise",
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
         "TestRaisingTheStreamMovesTheListenersDurableToThreeCopies",
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+        "TestPublishRouteSendsNothingToASenderHoldingTheRole",
+        "TestRaisingTheStreamMovesTheListenersDurableToThreeCopies",
+=======
+        "TestPublishRouteSendsNothingToASenderHoldingTheRole",
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
         "TestRebuildingALostDurableConsumerReplacesItsSubscription",
         "TestRecipientCountsEqualMainsOverOneThousandPublishes",
         "TestReconnectHandOverFailureNamesItsCause",
@@ -1338,10 +1350,15 @@ GROUPS = [
         "TestSpentProofsRefuseAProofTheBucketAlreadyHolds",
         "TestSubscribeHandlerDoesNotBlockOnUnwiredRepositoryCheck",
         "TestSubscribeHandlerKeepsAnUncapturedNotificationTopicAndWarns",
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
         "TestSubscribeHandlerLogsNoLineForARegistrationTheEdgeRefuses",
         "TestSubscribeHandlerLogsTheRegistrationsHostAndClientInstance",
         "TestSubscribeHandlerNamesThePrivateRuleBeforeTheUncapturedOne",
         "TestSubscribeHandlerReadsADefaultBranchWorkflowTopicsRepositoryWithoutWarning",
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+        "TestSubscribeHandlerNamesThePrivateRuleBeforeTheUncapturedOne",
+=======
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
         "TestSubscribeHandlerStoresAndListsThePluginAndItsVersion",
         "TestSubscribeHandlerWarnsWhenAGitHubTopicSpellsARepositoryWithADot",
         "TestSubscribeHandlerWarnsWhenAPullRequestSubscriptionCarriesOnlyItsLifecycle",

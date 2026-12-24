@@ -136,6 +136,12 @@ func TestACopiedBucketDeletedUnderARunningListenerStaysMissing(t *testing.T) {
 	postListener(t, listener.port, "/v1/interests/subscribe", registration)
 	outputBeforeDelete := len(listener.Output.String())
 
+	// Keep the provisioned configuration, including its topology stamps, for the operator's
+	// recreation. An unstamped bucket is present but stale in the topology report.
+	sessionStream, err := js.StreamInfo("KV_" + bus.SessionBucket)
+	if err != nil {
+		t.Fatalf("read the provisioned session bucket: %v", err)
+	}
 	if err := js.DeleteKeyValue(bus.SessionBucket); err != nil {
 		t.Fatalf("delete the session bucket: %v", err)
 	}
@@ -269,9 +275,8 @@ func TestACopiedBucketDeletedUnderARunningListenerStaysMissing(t *testing.T) {
 	}
 
 	// Once the bucket is there again, the waiting start opens it and serves.
-	config, _ := bus.CopiedBucketConfig(bus.SessionBucket, 1)
-	if _, err := js.CreateKeyValue(&config); err != nil {
-		t.Fatalf("create the session bucket, as `envoy-infra buckets` would: %v", err)
+	if _, err := js.AddStream(&sessionStream.Config); err != nil {
+		t.Fatalf("recreate the provisioned session bucket, as `envoy-infra buckets` would: %v", err)
 	}
 	restarted.waitHealthy(t)
 	postListener(t, restarted.port, "/v1/interests/subscribe", registration)

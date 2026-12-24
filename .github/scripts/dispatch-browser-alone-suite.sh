@@ -8,9 +8,28 @@
 #   .github/scripts/dispatch-browser-alone-suite.sh <project> [<workers>]
 #
 # <project> is this leg's Playwright project, the alone job's `${{ matrix.project }}`, one of
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
 # the three `-alone` ones or `chromium-bus`, or the layout target's `chromium-layout`: it is the
 # `--project` the run takes, and it names the blob report this leg writes, the row count file
 # beside it and the title of the sampler's readings.
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+# the three `-alone` ones or `chromium-bus`: it is the `--project` the run takes, and it names the
+# blob report this leg writes, the row count file beside it and the title of the sampler's
+# readings. `chromium-bus`'s stack starts a natsd of its own, the one the binaries job built
+# into the DISPATCH_E2E_BROKER_BIN_DIR exported below (packages/dispatch/e2e/harness-bus.ts).
+# <connections> is the connection limit the stack's Postgres must allow, which the binaries job
+# reads and hands on as `${{ needs.binaries.outputs.connections }}`, because this job's container
+# has no Go to compute it with; it becomes DISPATCH_E2E_PG_CONNECTIONS below.
+=======
+# the three `-alone` ones or `chromium-bus`: it is the `--project` the run takes, and it names the
+# blob report this leg writes, the row count file beside it and the title of the sampler's
+# readings. `chromium-bus`'s stack starts a natsd of its own and applies the topology table to it
+# with fixturebuckets, both the ones the binaries job built into the DISPATCH_E2E_BROKER_BIN_DIR
+# exported below (packages/dispatch/e2e/harness-bus.ts).
+# <connections> is the connection limit the stack's Postgres must allow, which the binaries job
+# reads and hands on as `${{ needs.binaries.outputs.connections }}`, because this job's container
+# has no Go to compute it with; it becomes DISPATCH_E2E_PG_CONNECTIONS below.
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 #
 # <workers> is the run's worker count, 1 unless given. Only the layout target gives one, 4: its
 # rows call no `measureDraw`, which refuses a run of more than one worker (below), so they run on
@@ -84,6 +103,27 @@ trap 'kill "$sampler" 2>/dev/null || true; [ -n "${RUNNER_TEMP:-}" ] || rm -rf -
 # binaries provider: initdb and pg_ctl live in that directory alone, and a job inside a
 # container has no docker to run the image provider's digest with.
 export DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin
+<<<<<<< 2e76f7cbe5866f3c910b1876746a3d1944d73517
+||||||| 850fcf21ea2d00c55996860cfb79392f4815eafd
+# Read in the binaries job, since this container has no Go (e2e/harness-postgres.ts).
+export DISPATCH_E2E_PG_CONNECTIONS=$connections
+# What the binaries job built, which this leg executes instead of building: run-server.sh
+# executes the server by its path, and harness-bus.ts executes the natsd of the chromium-bus leg
+# from the directory that holds it. These projects select no row of broker-approval.e2e.ts, so
+# this leg starts no run-broker.sh (packages/dispatch/e2e/harness-real-broker.ts).
+export DISPATCH_E2E_SERVER_BIN="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker/dispatch"
+export DISPATCH_E2E_BROKER_BIN_DIR="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker"
+=======
+# Read in the binaries job, since this container has no Go (e2e/harness-postgres.ts).
+export DISPATCH_E2E_PG_CONNECTIONS=$connections
+# What the binaries job built, which this leg executes instead of building: run-server.sh
+# executes the server by its path, and harness-bus.ts executes the natsd and the fixturebuckets of
+# the chromium-bus leg from the directory that holds them. These projects select no row of
+# broker-approval.e2e.ts, so this leg starts no run-broker.sh
+# (packages/dispatch/e2e/harness-real-broker.ts).
+export DISPATCH_E2E_SERVER_BIN="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker/dispatch"
+export DISPATCH_E2E_BROKER_BIN_DIR="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker"
+>>>>>>> a6dc94981516ef2b8a52e8b88e390d9e72322551
 # The blob report this leg hands the merge job. Its name carries the leg, so the legs'
 # reports keep their own names when the merge job downloads them into one directory.
 export PLAYWRIGHT_BLOB_OUTPUT_DIR="$report/blob-report"

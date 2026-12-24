@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  `envoy-infra streams census`, `update` and `lower` judge each leftover epoch consumer of a
+  declared consumer source, read key by key from the server's CONSUMER.LIST answer: it must
+  deliver to its own epoch's subject, which no destination source names and no stream stores,
+  be durable, keep max_ack_pending within the declared MaxAckPending, hold no inactive threshold
+  and keep the declared ack and flow settings. Any other key is unproved. Each failure is a FAIL
+  naming the consumer, its epoch and the setting; the census exits 1, update stops and lower
+  refuses, and none of them removes or repairs the leftover. Writer-hold source admission also
+  refuses a leftover that delivers elsewhere than its own epoch's subject.
+time: 2026-12-13T13:39:09Z
+custom:
+    Issue: INFRA-7052
