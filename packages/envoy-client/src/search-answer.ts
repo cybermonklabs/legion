@@ -159,11 +159,7 @@ export function searchAnswer(
     };
   }
   const { total, reachable, offset: pageOffset } = search;
-  // Total counts the items that match and reachable the rows the pages can reach, which can hold
-  // more: an issue Dispatch adds above its own matching document counts in reachable alone. The
-  // text counts against the larger, so it never shows more rows than it says there are.
   const matched = Math.max(total, reachable);
-  // A count whose word count stopped at its cap reads as that count and more (`1034+`).
   const counted = search.total_capped === true ? `${matched}+` : `${matched}`;
   const end = pageOffset + count;
   const cut =

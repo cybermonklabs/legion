@@ -81,15 +81,9 @@ func TestSearchReadsOnCorpus(t *testing.T) {
 	recorder := &searchStatementRecorder{settings: map[*pgx.Conn][]string{}}
 	traced := storetest.TracedStore(t, database, recorder)
 	handler := newCorpusReadsHandler(t, traced, corpusQueryEmbedder(t, database))
-	// A search first drains search_items_queue, so one search before the queries are chosen lets
-	// the base and the head choose them from the same search_items.
 	if response := searchRequest(t, handler, url.Values{"q": {"reads"}, "keywords_only": {"true"}}.Encode()); response.Code != http.StatusOK {
 		t.Fatalf("the search that drains the queue: status=%d", response.Code)
 	}
-	// Analyze after the drain, so the statistics cover the drained search_items. The compare script
-	// runs the base build first with DISPATCH_READS_ANALYZED unset, so it analyzes here, and the
-	// head build with it set, so the head skips and reuses the base's statistics; the two then plan
-	// on the same statistics with no analyze between them. Run directly, the test analyzes itself.
 	if os.Getenv("DISPATCH_READS_ANALYZED") == "" {
 		if _, err := database.Pool.Exec(ctx, "analyze"); err != nil {
 			t.Fatalf("analyze the corpus database: %v", err)
@@ -97,9 +91,6 @@ func TestSearchReadsOnCorpus(t *testing.T) {
 	}
 
 	for _, query := range corpusReadsQueries(t, database) {
-		// The fused statement answers a full search. The keyword statement is the one
-		// runHedgedMeaningSearch starts only when the meaning half is slow, so a full search need
-		// not run it; a keywords_only search runs that same statement (runKeywordSearch) every time.
 		for _, form := range []struct {
 			statement, keywordsOnly string
 			scan                    []string
@@ -141,11 +132,6 @@ func TestSearchReadsOnCorpus(t *testing.T) {
 	}
 }
 
-// searchStatementRecorder keeps the SQL and arguments of every statement that holds
-// `fused_lists as (`, which both the fused statement and the keyword statement of every build of
-// the BM25 read hold, with the settings its connection was sent since that connection's last
-// `begin`: the server opens each search statement's transaction and sends its scan's settings in
-// it before the statement (beginSearchScan).
 type searchStatementRecorder struct {
 	mu       sync.Mutex
 	settings map[*pgx.Conn][]string
@@ -185,9 +171,6 @@ func (r *searchStatementRecorder) reset() {
 	r.mu.Unlock()
 }
 
-// searchStatements answers the request's statements by name: "fused" for the one that holds an
-// embedding distance and "keyword" for the one that does not. A request that ran two of one kind
-// is refused, so a statement cannot be measured in place of another.
 func (r *searchStatementRecorder) searchStatements() (map[string]corpusReadStatement, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -207,19 +190,11 @@ func (r *searchStatementRecorder) searchStatements() (map[string]corpusReadState
 
 type readBlocks struct{ hit, read, rows int64 }
 
-// explainedBlocks runs statement under EXPLAIN (ANALYZE, BUFFERS, SERIALIZE, FORMAT JSON) twice,
-// each time in a transaction of the kind the server opens with the settings it recorded, and
-// answers the second reading: the shared blocks its top node hit and read, which count every node
-// below it, plus those that sending its rows read, and its rows. Before each reading it holds the
-// transaction to every setting of scan, this build's own list for that statement.
 func explainedBlocks(t *testing.T, database *store.Store, statement corpusReadStatement, name string, scan []string) readBlocks {
 	t.Helper()
 	var blocks readBlocks
 	for range 2 {
 		reading, err := explainOnce(database, statement, scan)
-		// err is returned, never raised while a transaction is open, so a failure here never
-		// leaves a connection checked out: that would hang the pool's Close and the test would
-		// end only at its deadline, not at the fault.
 		if err != nil {
 			t.Fatalf("the %s statement's replay: %v", name, err)
 		}
@@ -231,9 +206,6 @@ func explainedBlocks(t *testing.T, database *store.Store, statement corpusReadSt
 	return blocks
 }
 
-// explainOnce runs statement once under EXPLAIN in a transaction of the kind the server opens, with
-// the settings it recorded, and rolls that transaction back before it returns, whether it read a
-// plan or met an error: it never returns while the transaction is open.
 func explainOnce(database *store.Store, statement corpusReadStatement, scan []string) (readBlocks, error) {
 	ctx := context.Background()
 	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
@@ -254,7 +226,6 @@ func explainOnce(database *store.Store, statement corpusReadStatement, scan []st
 	}
 	var raw []byte
 	if err := tx.QueryRow(ctx, "explain (analyze, buffers, serialize, format json) "+statement.sql, statement.args...).Scan(&raw); err != nil {
-		// SQLSTATE only, never the message: a parse error quotes the query, which is a corpus word.
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) {
 			return readBlocks{}, fmt.Errorf("explain failed: SQLSTATE %s", pgErr.Code)
@@ -283,9 +254,6 @@ func explainOnce(database *store.Store, statement corpusReadStatement, scan []st
 	}, nil
 }
 
-// replayedSettings is recorded with each statement of statement_timeout left out: the server
-// sends its scan's settings as one string of statements joined by "; " (beginSearchScan), led by
-// its bound, which ends a slow replay on a loaded machine and changes no block it reads.
 func replayedSettings(recorded []string) []string {
 	var replayed []string
 	for _, sent := range recorded {
@@ -302,10 +270,6 @@ func replayedSettings(recorded []string) []string {
 	return replayed
 }
 
-// requireScanSettings answers an error unless tx holds every setting of scan, read back with
-// current_setting, so a statement is never measured without the settings the server runs it with.
-// A scan element it cannot read is an error, not a skip, so a setting is never passed unproven. It
-// only reads, so its caller rolls the transaction back after it either way.
 func requireScanSettings(ctx context.Context, tx pgx.Tx, scan []string) error {
 	for _, setting := range scan {
 		key, want, err := settingKeyValue(setting)
@@ -323,9 +287,6 @@ func requireScanSettings(ctx context.Context, tx pgx.Tx, scan []string) error {
 	return nil
 }
 
-// settingKeyValue reads the name and value of a `set local <name> = <value>` or
-// `set local <name> to <value>` statement, and errors on any other form, so a scan element the
-// check cannot read fails the check rather than passing unproven.
 func settingKeyValue(setting string) (string, string, error) {
 	assignment, ok := strings.CutPrefix(strings.TrimSpace(setting), "set local ")
 	if !ok {
@@ -340,10 +301,6 @@ func settingKeyValue(setting string) (string, string, error) {
 	return strings.TrimSpace(key), strings.Trim(strings.TrimSpace(value), "'"), nil
 }
 
-// requireBM25PlanReset answers an error unless each setting the BM25 read makes
-// (searchBM25PlanSettings) reads back its reset value in tx: the read sets them for its own
-// statements and resets them before the page statement, so a replay that did not reset them would
-// plan the page statement with the wrong scans and measure reads the server does not make.
 func requireBM25PlanReset(ctx context.Context, tx pgx.Tx) error {
 	for _, setting := range searchBM25PlanSettings {
 		var got, reset string
@@ -381,8 +338,6 @@ func newCorpusReadsHandler(t *testing.T, database *store.Store, embedder embed.E
 	return mux
 }
 
-// corpusEmbedder answers every query with one vector the corpus stores, under the identity most
-// stored vectors carry.
 type corpusEmbedder struct {
 	identity string
 	vector   []float32
@@ -427,13 +382,6 @@ func corpusQueryEmbedder(t *testing.T, database *store.Store) embed.Embedder {
 
 type corpusReadsQuery struct{ class, text, hash string }
 
-// corpusReadsQueries answers the five queries of ce-reads, chosen from the corpus's own words so
-// each has hits: a common, a medium and a rare word, a five-word question that holds the common
-// word, and a sentence of 30 words. The words are the English lexemes of a repeatable 1% sample of
-// search_items that are no stop word (plainto_tsquery keeps them), so two builds reading one copy
-// choose the same queries and none is a word search drops. The common word is the most frequent,
-// the medium one the middle of those in two or more sampled items, and the rare one a word of one
-// sampled item. Each query prints only its class and salted SHA-256.
 func corpusReadsQueries(t *testing.T, database *store.Store) []corpusReadsQuery {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `

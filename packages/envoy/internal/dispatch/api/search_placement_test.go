@@ -59,29 +59,20 @@ func TestSearchAddsAnIssueAboveItsOwnDocument(t *testing.T) {
 	}}
 	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
 
-	// issueAdded is not itself a hit; only its plan holds the word.
 	issueAdded := createInteractionIssue(t, handler, "PLACE", "Pelican roster duties", "Weekly crew notes.")
 	planAdded := uploadSearchDocument(t, handler, issueAdded.Key, "rollout-plan.md",
 		"# Rollout\n\nThe "+word+" rollout schedule for next quarter.\n")
 
-	// issueMoved is a hit through its spec, and its primary-spec document is a hit it ranks below.
 	issueMoved := createSearchIssue(t, handler, "PLACE", "Kestrel mapping effort",
 		"The "+word+" calibration runs for each cycle.")
 
-	// issueAbove is a title hit that already ranks above its own matching plan document.
 	issueAbove := createSearchIssue(t, handler, "PLACE", word+" dashboard", "Status overview.")
 	uploadSearchDocument(t, handler, issueAbove, "above-notes.md",
 		"# Notes\n\nThe "+word+" rollout checklist for crews.\n")
 
-	// issueAuthor is a hit's owner by alice, whose own plan is written by bob: an author= filter the
-	// plan passes but the issue does not must still leave the issue out, since an added issue meets
-	// the search's own narrowing. uploadSearchDocument uploads as alice; this one is bob's.
 	issueAuthor := createSearchIssue(t, handler, "PLACE", "Falcon ledger upkeep", "Routine notes.")
 	uploadAs(t, handler, issueAuthor, "bob-plan.md", "# Ledger\n\nThe "+word+" ledger rollout for the north.\n", "bob")
 
-	// The tie: tieFirst's plan leads the title list (its name is the word alone) and stands second
-	// in the body list; tieSecond's leads the body list (its short text holds the word three times)
-	// and stands second in the title list.
 	tieFirst := createSearchIssue(t, handler, "PLACE", "Heron duty roster", "Harbour crew notes.")
 	tieFirstPlan := uploadSearchDocument(t, handler, tieFirst, tieWord+".md",
 		"# Heron\n\nA long note on the harbour crews and their many duties, which names "+tieWord+
@@ -90,7 +81,6 @@ func TestSearchAddsAnIssueAboveItsOwnDocument(t *testing.T) {
 	tieSecondPlan := uploadSearchDocument(t, handler, tieSecond, tieWord+"-rollout-notes.md",
 		"# Osprey\n\n"+tieWord+" "+tieWord+" "+tieWord+".\n")
 
-	// Every owner gets its windows, and the added issue's plan gets one that means the query.
 	windowOwedOwners(t, deps)
 	embedWindowsAs(t, database, embedder, "document_block", planAdded.ID, angledVector(0.9, 2))
 	processAllPending(t, database, embedder)
@@ -100,12 +90,9 @@ func TestSearchAddsAnIssueAboveItsOwnDocument(t *testing.T) {
 			body := searchResponse(t, handler, url.Values{"q": {word}, "keywords_only": {mode}}.Encode())
 			results := body.Results
 
-			// The full statement must not degrade to the keyword path: the fused meaning statement
-			// (searchBM25MeaningPage) is the one RE9 must also hold.
 			if mode == "false" && body.Degraded != "" {
 				t.Fatalf("keywords_only=false answered degraded=%q; want the full fused statement, not a keyword fallback", body.Degraded)
 			}
-			// An issue hit names no block of its own, even when it shows a document's passage.
 			for _, r := range results {
 				if r.Kind == "issue" && r.BlockID != nil {
 					t.Errorf("issue %s carries block_id %q; want none on an issue hit", r.ID, *r.BlockID)
@@ -123,7 +110,6 @@ func TestSearchAddsAnIssueAboveItsOwnDocument(t *testing.T) {
 			movedAt, specMovedAt := issuePlace(issueMoved), docPlace(issueMoved)
 			aboveAt, planAboveAt := issuePlace(issueAbove), docPlace(issueAbove)
 
-			// (a) The added issue is on the page, directly above its plan document.
 			if addedAt < 0 || planAddedAt < 0 {
 				t.Fatalf("keywords_only=%s: issue %s at %d and its plan at %d; want both on the page, the issue added above its plan\n%s",
 					mode, issueAdded.Key, addedAt, planAddedAt, dumpPlacement(results))
@@ -132,13 +118,9 @@ func TestSearchAddsAnIssueAboveItsOwnDocument(t *testing.T) {
 				t.Errorf("keywords_only=%s: issue %s stands at %d and its plan at %d; want the issue directly above its plan\n%s",
 					mode, issueAdded.Key, addedAt, planAddedAt, dumpPlacement(results))
 			}
-			// Its snippet is the plan's matched passage, not the issue's title.
 			if hit := &results[addedAt]; !strings.Contains(hit.Snippet, word) || strings.Contains(strings.ToLower(hit.Snippet), "pelican") {
 				t.Errorf("keywords_only=%s: added issue snippet %q; want the plan's %q passage, not the issue title", mode, hit.Snippet, word)
 			}
-			// In the full mode the plan's window gives the plan a matched block, which the plan's hit
-			// names and the issue above it, showing the plan's passage, does not: the case can fail
-			// only where the plan names a block.
 			if mode == "false" {
 				if results[planAddedAt].BlockID == nil {
 					t.Errorf("the plan %s names no block, so the issue above it decides nothing about borrowing one\n%s", planAdded.ID, dumpPlacement(results))
@@ -148,7 +130,6 @@ func TestSearchAddsAnIssueAboveItsOwnDocument(t *testing.T) {
 				}
 			}
 
-			// (b) The hit issue moves up directly above its own spec document.
 			if movedAt < 0 || specMovedAt < 0 {
 				t.Fatalf("keywords_only=%s: issue %s at %d and its spec document at %d; want the issue moved directly above it\n%s",
 					mode, issueMoved, movedAt, specMovedAt, dumpPlacement(results))
@@ -161,8 +142,6 @@ func TestSearchAddsAnIssueAboveItsOwnDocument(t *testing.T) {
 				t.Errorf("keywords_only=%s: moved issue snippet %q; want its document's %q passage, not the issue title", mode, hit.Snippet, word)
 			}
 
-			// (c) The title-hit issue already ranks above its document and is not pulled down: it
-			// leads the page, above the moved and added issues, and above its own plan document.
 			if aboveAt < 0 || planAboveAt < 0 {
 				t.Fatalf("keywords_only=%s: issue %s at %d and its plan at %d; want both on the page\n%s",
 					mode, issueAbove, aboveAt, planAboveAt, dumpPlacement(results))
@@ -174,12 +153,10 @@ func TestSearchAddsAnIssueAboveItsOwnDocument(t *testing.T) {
 			if aboveAt >= planAboveAt {
 				t.Errorf("keywords_only=%s: issue %s stands at %d, not above its own plan document at %d", mode, issueAbove, aboveAt, planAboveAt)
 			}
-			// It too shows its document's matched passage, not its title: the plan's "checklist".
 			if hit := &results[aboveAt]; !strings.Contains(strings.ToLower(hit.Snippet), "checklist") {
 				t.Errorf("keywords_only=%s: issue %s snippet %q; want its plan document's passage (holding \"checklist\")", mode, issueAbove, hit.Snippet)
 			}
 
-			// With no narrowing, the owner-by-alice of a bob-written plan is added above it too.
 			if issuePlace(issueAuthor) < 0 || docPlace(issueAuthor) < 0 {
 				t.Errorf("keywords_only=%s: issue %s at %d and its plan at %d; want the unfiltered search to add it above its plan\n%s",
 					mode, issueAuthor, issuePlace(issueAuthor), docPlace(issueAuthor), dumpPlacement(results))
@@ -187,9 +164,6 @@ func TestSearchAddsAnIssueAboveItsOwnDocument(t *testing.T) {
 		})
 	}
 
-	// An author= filter the issue's own created_by fails leaves the issue out, though its own
-	// document, by that author, is a hit. The plan bob wrote is answered; the issue alice owns is
-	// not added, because the added issue must meet the search's own author narrowing.
 	t.Run("author filter excludes an added issue", func(t *testing.T) {
 		body := searchResponse(t, handler, url.Values{"q": {word}, "author": {"bob"}}.Encode())
 		if slices.IndexFunc(body.Results, func(r displaymodel.SearchResult) bool { return r.Kind == "document" && r.Owner.Key == issueAuthor }) < 0 {
@@ -201,10 +175,6 @@ func TestSearchAddsAnIssueAboveItsOwnDocument(t *testing.T) {
 		}
 	})
 
-	// A query that writes conditions - here a phrase - adds no issue at all, since whether the
-	// issue's own text meets the conditions cannot be answered without reading its row, a read past
-	// main's (dispatch://INFRA-4896/spec#b-r10-cost). The plans that hold the phrase are answered;
-	// no issue is.
 	t.Run("a condition query adds no issue", func(t *testing.T) {
 		body := searchResponse(t, handler, url.Values{"q": {`"` + word + ` rollout"`}}.Encode())
 		docs := 0
@@ -239,8 +209,6 @@ func TestSearchAddsAnIssueAboveItsOwnDocument(t *testing.T) {
 		})
 	}
 
-	// Two issues whose plans tie. Each issue stands directly above its own plan, in both modes, and
-	// in the keyword mode the two plans' ranks are equal, so the case decides the tie.
 	for _, mode := range []string{"true", "false"} {
 		t.Run("tied documents, keywords_only="+mode, func(t *testing.T) {
 			body := searchResponse(t, handler, url.Values{"q": {tieWord}, "keywords_only": {mode}}.Encode())
@@ -266,8 +234,6 @@ func TestSearchAddsAnIssueAboveItsOwnDocument(t *testing.T) {
 	}
 }
 
-// dumpPlacement renders a search page as one "place kind id owner rank snippet" line each, for a
-// failure to read the whole order at once.
 func dumpPlacement(results []displaymodel.SearchResult) string {
 	var b strings.Builder
 	for i, r := range results {
