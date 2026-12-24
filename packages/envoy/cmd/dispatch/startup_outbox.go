@@ -30,7 +30,7 @@ func (startup *startupState) openOutboxPools() *store.Pool {
 }
 
 func (startup *startupState) startOutbox(outboxPool *store.Pool) {
-	if outboxPool == nil {
+	if outboxPool == nil || startup.natsClient == nil {
 		return
 	}
 	ctx, natsClient, database := startup.ctx, startup.natsClient, startup.database
