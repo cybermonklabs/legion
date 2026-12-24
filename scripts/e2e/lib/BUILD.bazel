@@ -276,6 +276,21 @@ exports_files(
 
 # keep
 exports_files(
+    ["rig-train.sh"],
+    visibility = ["//scripts:__pkg__"],
+)
+
+exports_files(
+    [
+        "engine-delivery-case.sh",
+        "engine-delivery-pane.ts",
+        "rig-services.sh",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+# keep
+exports_files(
     ["kind-sandbox.sh"],
     visibility = ["//.github/scripts:__pkg__"],
 )
