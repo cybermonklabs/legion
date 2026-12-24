@@ -3,7 +3,11 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
+	"sync"
 	"testing"
+
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -178,5 +182,107 @@ func TestADrainsFindingSurvivesAWalkThatMovedPastThePublishedState(t *testing.T)
 	}
 	if len(named) == 0 || named[len(named)-1] < copies[2] {
 		t.Fatalf("after the pass the sweep names %v of %v, want the copy at %d: the drain had found the copy at %d, so the pass reads on past it", named, copies, copies[2], copies[1])
+	}
+}
+
+// TestAPassTakesWhatADrainFoundInALaneJustBeforeItReadsThatLane holds a pass's read of lane A by
+// subject at a proxy, and while it waits a drain finds the next copy in lane B's open stretch.
+// The pass reads lane B after lane A, so the server must receive its read of lane B by subject
+// from past the drain's copy, not from the stretch's start. The control row, with no drain, shows
+// the server receives the read from before that copy.
+func TestAPassTakesWhatADrainFoundInALaneJustBeforeItReadsThatLane(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		drain bool
+	}{
+		{name: "control: no drain, the pass reads lane B from before its second copy"},
+		{name: "a drain finds lane B's second copy while the pass reads lane A", drain: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			proxy := testnats.StartProxy(t, url)
+			harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, proxy.URL()))
+			cfg := harness.config
+			cfg.keptScanMax = 1
+			ctx := testwait.Context(t)
+			const roleA, roleB = "sweep-found-mid-pass-a", "sweep-found-mid-pass-b"
+			laneA, laneB := keptLane{role: roleA}, keptLane{role: roleB}
+			copiesA := []uint64{keepUnended(t, harness.client, roleA), keepUnended(t, harness.client, roleA)}
+			copiesB := make([]uint64, 3)
+			for i := range copiesB {
+				copiesB[i] = keepUnended(t, harness.client, roleB)
+			}
+			sweep := newKeptRoleSweep()
+			sweepAgain(t, cfg, sweep)
+			for lane, first := range map[keptLane]uint64{laneA: copiesA[0], laneB: copiesB[0]} {
+				if open, ok := sweep.held.open[lane]; !ok || open.from != first+1 {
+					t.Fatalf("after the first pass role %s's stretch is %+v (open %v), want it to start at %d", lane.role, open, ok, first+1)
+				}
+			}
+			found, err := harness.client.StoredMessageAt(ctx, copiesB[1])
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// The server's own record of the reads by lane B's subject, from the second pass on.
+			conn := testnats.Connect(t, url)
+			t.Cleanup(conn.Close)
+			var mu sync.Mutex
+			var startsB []uint64
+			if _, err := conn.Subscribe("$JS.API.STREAM.MSG.GET."+bus.Stream, func(msg *natsgo.Msg) {
+				var read struct {
+					Seq        uint64 `json:"seq"`
+					NextBySubj string `json:"next_by_subj"`
+				}
+				if json.Unmarshal(msg.Data, &read) == nil && read.NextBySubj == bus.KeptRoleSubject(roleB) {
+					mu.Lock()
+					startsB = append(startsB, read.Seq)
+					mu.Unlock()
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := conn.Flush(); err != nil {
+				t.Fatal(err)
+			}
+
+			subjectA, err := json.Marshal(bus.KeptRoleSubject(roleA))
+			if err != nil {
+				t.Fatal(err)
+			}
+			readA := proxy.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, `"next_by_subj":`+string(subjectA))
+			t.Cleanup(readA.Release)
+			ended := make(chan struct{})
+			go func() {
+				defer close(ended)
+				sweepPassEnded(ctx, cfg, sweep)
+			}()
+			testwait.Receive(t, "the second pass's read of role "+roleA+"'s lane by subject", readA.Held())
+			if row.drain {
+				cfg.keptIndex.noteFound(laneB, copiesB[0]+1, found)
+			}
+			readA.Release()
+			testwait.Receive(t, "the second pass to end", ended)
+
+			mu.Lock()
+			got := slices.Clone(startsB)
+			mu.Unlock()
+			t.Logf("role %s's copies are %v; the server received the second pass's reads by its subject from %v", roleB, copiesB, got)
+			if len(got) == 0 {
+				t.Fatalf("the server received no read by role %s's subject in the second pass, want one for its open stretch", roleB)
+			}
+			readAgain := got[0] <= copiesB[1]
+			if !row.drain {
+				if !readAgain {
+					t.Fatalf("with no drain the pass's first read of role %s's lane started at %d, want at or before the copy at %d", roleB, got[0], copiesB[1])
+				}
+				return
+			}
+			if readAgain {
+				t.Errorf("the pass's first read of role %s's lane started at %d, want past %d: a drain had already read the stretch up to the copy at %d", roleB, got[0], copiesB[1], copiesB[1])
+			}
+		})
 	}
 }
