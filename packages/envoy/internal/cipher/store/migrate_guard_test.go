@@ -333,7 +333,7 @@ func awaitMigrationWait(t *testing.T, ctx context.Context, holder pgx.Tx, done <
 	pid := holder.Conn().PgConn().PID()
 	testwait.UntilBeforeAnswer(t, "a migration backend to wait behind the held lock", "migrate", done, func() (bool, bool) {
 		var waiting bool
-		if err := holder.QueryRow(ctx, "select exists (select from pg_locks where not granted and $1 = any(pg_blocking_pids(pid)))", int32(pid)).Scan(&waiting); err != nil {
+		if err := holder.QueryRow(ctx, "select exists (select from pg_locks where not granted and waitstart is not null and $1 = any(pg_blocking_pids(pid)))", int32(pid)).Scan(&waiting); err != nil {
 			t.Fatalf("read the backends waiting behind %d: %v", pid, err)
 		}
 		return waiting, waiting
@@ -475,13 +475,8 @@ func withTestDeadline(t testing.TB, s *Store) *Store {
 	return s
 }
 
-// testDeadline is t's give-up as a migration Deadline, or the zero Deadline, which keeps
-// production's bounds, where t has none.
 func testDeadline(t testing.TB) clock.Deadline {
-	if end, bounded := testwait.GiveUpAt(t); bounded {
-		return clock.DeadlineAt(end, true)
-	}
-	return clock.Deadline{}
+	return pgmigrate.DeadlineForTest(testwait.GiveUpAt(t))
 }
 
 func randomSuffix(t *testing.T) string {

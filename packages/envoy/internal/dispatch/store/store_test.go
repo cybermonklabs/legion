@@ -69,13 +69,8 @@ func withTestDeadline(t testing.TB, s *Store) *Store {
 	return s
 }
 
-// testDeadline is t's give-up as a migration Deadline, or the zero Deadline, which keeps
-// production's bounds, where t has none.
 func testDeadline(t testing.TB) clock.Deadline {
-	if end, bounded := testwait.GiveUpAt(t); bounded {
-		return clock.DeadlineAt(end, true)
-	}
-	return clock.Deadline{}
+	return pgmigrate.DeadlineForTest(testwait.GiveUpAt(t))
 }
 
 func randomDatabaseSuffix(t *testing.T) string {
@@ -1514,9 +1509,7 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	if err != nil {
 		t.Fatalf("open template database %s: %v", rung.name, err)
 	}
-	if end, bounded := testwait.MainGiveUpAt(); bounded {
-		database.SetLockingDeadlineForTest(clock.DeadlineAt(end, true))
-	}
+	database.SetLockingDeadlineForTest(pgmigrate.DeadlineForTest(testwait.MainGiveUpAt()))
 	// A migration that fails ends the test here; the deferred close still lets the pool go, so a
 	// failed build leaves no connections behind for the tests after it. Close is idempotent.
 	defer database.Pool.Close()

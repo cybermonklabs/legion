@@ -1831,7 +1831,7 @@ func TestADiagnosisRunsAfterRollbackAndHoldsNoLock(t *testing.T) {
 		var holdingAndWaiting bool
 		err := observer.QueryRow(ctx, `select
 			exists(select 1 from pg_locks where pid = $1 and relation = 'a'::regclass and mode = 'AccessExclusiveLock' and granted)
-			and exists(select 1 from pg_locks where pid = $1 and relation = 'b'::regclass and mode = 'AccessExclusiveLock' and not granted)`,
+			and exists(select 1 from pg_locks where pid = $1 and relation = 'b'::regclass and mode = 'AccessExclusiveLock' and not granted and waitstart is not null)`,
 			runnerPID).Scan(&holdingAndWaiting)
 		if err != nil {
 			t.Fatal(err)
@@ -2368,7 +2368,7 @@ func TestACutStillClassifiesALockWhenItsResponseIsLost(t *testing.T) {
 			default:
 			}
 			var waiting bool
-			if err := observer.QueryRow(ctx, `select exists(select 1 from pg_locks where pid = $1 and not granted and relation = 't'::regclass)`, runnerPID).Scan(&waiting); err != nil {
+			if err := observer.QueryRow(ctx, `select exists(select 1 from pg_locks where pid = $1 and not granted and relation = 't'::regclass and waitstart is not null)`, runnerPID).Scan(&waiting); err != nil {
 				t.Fatal(err)
 			}
 			return waiting, waiting
@@ -2501,10 +2501,7 @@ func leftOfGiveUp(t *testing.T) time.Duration {
 }
 
 func giveUp(t testing.TB) clock.Deadline {
-	if end, bounded := testwait.GiveUpAt(t); bounded {
-		return clock.DeadlineAt(end, true)
-	}
-	return clock.Deadline{}
+	return DeadlineForTest(testwait.GiveUpAt(t))
 }
 
 type stopped struct {
@@ -2816,7 +2813,7 @@ func TestALockTimeoutOnASecondLockNamesThatLockAndItsHolder(t *testing.T) {
 		t.Helper()
 		testwait.Until(t, "the runner's LOCK TABLE to wait on "+table, func() (bool, bool) {
 			var waiting bool
-			if err := admin.QueryRow(ctx, `select exists(select 1 from pg_locks where pid = $1 and not granted and relation = to_regclass($2))`, pid, table).Scan(&waiting); err != nil {
+			if err := admin.QueryRow(ctx, `select exists(select 1 from pg_locks where pid = $1 and not granted and relation = to_regclass($2) and waitstart is not null)`, pid, table).Scan(&waiting); err != nil {
 				t.Fatal(err)
 			}
 			return waiting, waiting
