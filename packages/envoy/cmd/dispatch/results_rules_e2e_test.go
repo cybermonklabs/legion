@@ -837,6 +837,31 @@ func (l *rulesListener) postWorkflowRuns(t *testing.T, repo, head string, number
 	}
 }
 
+func rulesActionsSuiteWebhooks(repo, head string, pullRequest int, runs ...map[string]any) []map[string]any {
+	running := map[string]bool{}
+	for _, run := range runs {
+		if listed, ok := run["check_suite"].(map[string]any); ok && run["status"] != "completed" {
+			running[fmt.Sprint(listed["id"])] = true
+		}
+	}
+	var payloads []map[string]any
+	for _, suite := range rulesSuitesOf(runs) {
+		app, _ := suite.App.(map[string]any)
+		if running[fmt.Sprint(suite.ID)] || fmt.Sprint(app["id"]) != strconv.Itoa(rulesActionsApp) {
+			continue
+		}
+		payloads = append(payloads, rulesCheckSuiteWebhook(repo, head, pullRequest, "completed", suite))
+	}
+	return payloads
+}
+
+func (l *rulesListener) postCheckSuites(t *testing.T, repo, head string, number int, runs ...map[string]any) {
+	t.Helper()
+	for _, payload := range rulesActionsSuiteWebhooks(repo, head, number, runs...) {
+		l.postGitHubWebhook(t, "check_suite", payload)
+	}
+}
+
 func rulesCountedSuite(number int) rulesWorkflowRun {
 	return rulesWorkflowRun{
 		ID: 48800000000 + int64(number), CheckSuiteID: 131800000000 + int64(number), Path: ".github/workflows/ci.yaml",
@@ -861,6 +886,7 @@ func (s *rulesServer) serveHead(t *testing.T, repo, head string, number int, run
 	s.github.setRuns(repo, head, listed...)
 	s.listener.postWorkflowRuns(t, repo, head, number, suite)
 	s.listener.postCheckRuns(t, repo, head, number, listed...)
+	s.listener.postCheckSuites(t, repo, head, number, listed...)
 	return listed
 }
 

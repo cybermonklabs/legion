@@ -912,7 +912,7 @@ func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *check
 				}
 				givenUp = slices.Contains(answers, true)
 			}
-			if pr.earliest.IsZero() || !(pr.isFormer || pr.multiKey || givenUp || c.currentHeadExpiry) {
+			if pr.earliest.IsZero() || (!pr.isFormer && !pr.multiKey && !givenUp && !c.currentHeadExpiry) {
 				continue
 			}
 			if computed.expiresAt.IsZero() || pr.earliest.Before(computed.expiresAt) {

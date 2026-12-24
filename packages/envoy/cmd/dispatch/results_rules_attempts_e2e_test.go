@@ -464,10 +464,13 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		server.listener.postWorkflowRun(t, rulesRepo, stampedHead, stamped, "completed", stampedSuite)
 		server.listener.postCheckRun(t, rulesRepo, stampedHead, stamped, "completed", stampedBuild)
 		server.listener.postCheckRun(t, rulesRepo, stampedHead, stamped, "completed", stampedCodeQL)
+		server.listener.postCheckSuites(t, rulesRepo, stampedHead, stamped, stampedBuild, stampedCodeQL)
 		server.listener.postWorkflowRun(t, rulesRepo, firstHead, firstRecord, "completed", firstSuite)
 		server.listener.postCheckRun(t, rulesRepo, firstHead, firstRecord, "completed", firstBuild)
+		server.listener.postCheckSuites(t, rulesRepo, firstHead, firstRecord, firstBuild)
 		server.listener.postWorkflowRun(t, rulesRepo, unheldHead, unheld, "completed", unheldLintSuite)
 		server.listener.postCheckRun(t, rulesRepo, unheldHead, unheld, "completed", unheldLint)
+		server.listener.postCheckSuites(t, rulesRepo, unheldHead, unheld, unheldLint)
 		server.requireStoredStates(t,
 			rulesStateWant{Issue: stampedIssue, Repo: rulesRepo, Head: stampedHead, Check: "c-build", Want: attemptsPass},
 			rulesStateWant{Issue: stampedIssue, Repo: rulesRepo, Head: stampedHead, Check: "c-scan", Want: attemptsAbsent},
@@ -516,6 +519,7 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		for _, run := range lateRuns {
 			server.listener.postCheckRun(t, rulesRepo, lateHead, late, "completed", run)
 		}
+		server.listener.postCheckSuites(t, rulesRepo, lateHead, late, lateRuns...)
 		server.attemptsSettled(t, records, lateIssue, late, lateHead)
 		server.requireStoredStates(t, rulesStateWant{Issue: lateIssue, Repo: rulesRepo, Head: lateHead, Check: "c-build", Want: attemptsUnread})
 		server.requireWholeRead(t, late, lateHead)
@@ -559,7 +563,7 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 	}
 	var withheldIssue string
 
-	t.Run("a head whose workflow_run delivery for one of its two suites the harness withholds reads unread, naming the suite, and the settler asks a whole read", func(t *testing.T) {
+	t.Run("a head whose workflow_run and check_suite deliveries for one of its two suites the harness withholds reads unread, naming the suite, and the settler asks a whole read while the listener holds the record", func(t *testing.T) {
 		server.github.setRuns(rulesRepo, withheldHead, withheldRuns...)
 		server.github.setWorkflowRuns(rulesRepo, withheldHead, withheldSuites...)
 		withheldIssue = server.attemptsIssue(t, "A head whose suite's delivery is withheld", attemptsCICheck("c-build", attemptsBuild))
@@ -568,12 +572,16 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		for _, run := range withheldRuns {
 			server.listener.postCheckRun(t, rulesRepo, withheldHead, withheld, "completed", run)
 		}
-		server.attemptsSettled(t, records, withheldIssue, withheld, withheldHead)
+		server.listener.postCheckSuites(t, rulesRepo, withheldHead, withheld, withheldRuns[0])
 		server.requireStoredStates(t, rulesStateWant{Issue: withheldIssue, Repo: rulesRepo, Head: withheldHead, Check: "c-build", Want: attemptsUnread})
 		server.requireWholeRead(t, withheld, withheldHead)
 		check := server.results(t, withheldIssue, "c-build", "")
 		requireCI(t, check, "unread", "read_failed", withheldHead, "")
 		requireDetail(t, check, fmt.Sprintf("check suite %d", attemptsSuite(withheld, 2)))
+		if state, found := attemptsRecord(t, records, withheld, withheldHead); !found || state.SettledEmitted {
+			t.Errorf("the record of #%d at %s is found %t, settled %t; want it held: suite %d's check_suite completion never came",
+				withheld, withheldHead, found, state.SettledEmitted, attemptsSuite(withheld, 2))
+		}
 	})
 
 	const shared = 96
@@ -598,6 +606,7 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		for _, run := range sharedRuns {
 			server.listener.postCheckRun(t, rulesRepo, sharedHead, shared, "completed", run)
 		}
+		server.listener.postCheckSuites(t, rulesRepo, sharedHead, shared, sharedRuns...)
 		server.attemptsSettled(t, records, needsWithheld, shared, sharedHead)
 		server.requireStoredStates(t, rulesStateWant{Issue: needsWithheld, Repo: rulesRepo, Head: sharedHead, Check: "c-build", Want: attemptsUnread})
 		server.requireWholeRead(t, shared, sharedHead)
@@ -668,7 +677,8 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		}
 	})
 
-	t.Run("the head whose suite's delivery was withheld stores what dispatch results reads", func(t *testing.T) {
+	t.Run("the head whose suite's deliveries were withheld settles in the listener once the whole read records the suite, and stores what dispatch results reads", func(t *testing.T) {
+		server.attemptsSettled(t, records, withheldIssue, withheld, withheldHead)
 		server.requireStoredAsResults(t, withheldIssue, "c-build", withheldHead, "pass", "success", "ci-run:"+strconv.FormatInt(attemptsCheckRunID(withheld, 2), 10))
 	})
 
@@ -691,10 +701,14 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		running := attemptsCheckRun(number, 2, attemptsBuild, "", 2, attemptsAt("09:11:00"), "")
 		server.github.setRuns(rulesRepo, head, running)
 		server.github.setWorkflowRuns(rulesRepo, head, finishedSuite, runningSuite)
-		for _, delivery := range []attemptsDelivery{
+		deliveries := []attemptsDelivery{
 			{event: "workflow_run", payload: rulesWorkflowRunWebhook(rulesRepo, head, number, "completed", finishedSuite)},
 			{event: "check_run", payload: rulesCheckRunWebhook(rulesRepo, head, number, "completed", finished)},
-		} {
+		}
+		for _, payload := range rulesActionsSuiteWebhooks(rulesRepo, head, number, finished) {
+			deliveries = append(deliveries, attemptsDelivery{event: "check_suite", payload: payload})
+		}
+		for _, delivery := range deliveries {
 			repository := delivery.payload["repository"].(map[string]any)
 			repository["full_name"], repository["name"] = aliasOwner+"/"+aliasName, aliasName
 			repository["owner"].(map[string]any)["login"] = aliasOwner
@@ -794,6 +808,7 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		for _, run := range rerunRuns {
 			server.listener.postCheckRun(t, rulesRepo, rerunHead, rerunLate, "completed", run)
 		}
+		server.listener.postCheckSuites(t, rulesRepo, rerunHead, rerunLate, rerunRuns...)
 		server.requireStoredStates(t, rulesStateWant{Issue: issue, Repo: rulesRepo, Head: rerunHead, Check: "c-build", Want: attemptsAmbiguous})
 
 		server.attemptsSettled(t, records, issue, rerunLate, rerunHead)
@@ -814,6 +829,7 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		server.openPullRequestAt(t, issue, rulesRepo, dispatched, dispatchedHead, datedBack)
 		stop := server.attemptsWatchStored(t, issue, dispatchedHead, "c-build")
 		server.listener.postCheckRun(t, rulesRepo, dispatchedHead, dispatched, "completed", dispatchedRun)
+		server.listener.postCheckSuites(t, rulesRepo, dispatchedHead, dispatched, dispatchedRun)
 		server.attemptsSettled(t, records, issue, dispatched, dispatchedHead)
 		server.requireStoredStates(t, rulesStateWant{Issue: issue, Repo: rulesRepo, Head: dispatchedHead, Check: "c-build", Want: attemptsUnread})
 		server.listener.postWorkflowRun(t, rulesRepo, dispatchedHead, dispatched, "completed", dispatchedSuite)
@@ -863,6 +879,7 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		server.openPullRequestAt(t, issue, rulesRepo, heldOnto, heldOntoHead, datedBack)
 		server.listener.postWorkflowRun(t, rulesRepo, heldOntoHead, heldOnto, "completed", heldOntoSuites[0])
 		server.listener.postCheckRun(t, rulesRepo, heldOntoHead, heldOnto, "completed", heldOntoRuns[0])
+		server.listener.postCheckSuites(t, rulesRepo, heldOntoHead, heldOnto, heldOntoRuns[0])
 		server.attemptsSettled(t, records, issue, heldOnto, heldOntoHead)
 		server.listener.postWorkflowRun(t, rulesRepo, heldOntoHead, 0, "completed", heldOntoSuites[1])
 		server.listener.postCheckRun(t, rulesRepo, heldOntoHead, 0, "completed", heldOntoRuns[1])
