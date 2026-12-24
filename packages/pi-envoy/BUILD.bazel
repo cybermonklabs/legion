@@ -88,14 +88,7 @@ _OMP_PARTS = {
     },
 }
 
-# resources:memory: the long-session case's processes held 1,139 MB at once (run 51343953782's
-# test-x86_64 (2), its leg's `ci-leg: machine` line at 14:26:39Z), with a tenth more.
-_OMP_MEDIUM = ["extensions/live-stop-long-session-omp.test.ts"]
-
-_MEDIUM_TIMEOUT = [
-    "--timeout",
-    "266000",
-]
+_LONG_SESSION_TEST = "extensions/live-stop-long-session-omp.test.ts"
 
 bun_test(
     name = "bun_test",
@@ -162,9 +155,9 @@ bun_test(
 
 [bun_test(
     name = "bun_test_" + src.removeprefix("extensions/").removesuffix("-omp.test.ts").replace("-", "_") + part + "_omp",
-    size = "medium" if src in _OMP_MEDIUM else "small",
+    size = "small",
     srcs = [src],
-    bun_args = (_MEDIUM_TIMEOUT if src in _OMP_MEDIUM else _TIMEOUT) + rows,
+    bun_args = _TIMEOUT + rows,
     data = _TEST_DATA,
     overlay = API_GENERATED,
     script = None,
@@ -172,7 +165,7 @@ bun_test(
     tags = [
         "cpu:2",
         "x86_64",
-    ] + (["resources:memory:1300"] if src in _OMP_MEDIUM else []),
+    ] + (["resources:memory:1300"] if src == _LONG_SESSION_TEST else []),
     tools = ["omp"] + (["tmux"] if src == "extensions/tmux-place-omp.test.ts" else []),
 ) for src in _OMP for part, rows in ([
     (

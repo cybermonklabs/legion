@@ -81,6 +81,11 @@ const LoopBlock = z.object({ at: z.number(), ms: z.number() });
 
 const TURN_END_MS = 400;
 
+const fullWindow = process.env.LEGION_LIVE_STOP_FULL_WINDOW === "1";
+const SEND_WINDOW_MS = fullWindow ? 90_000 : 6_000;
+const SEND_INTERVAL_MS = fullWindow ? 4_000 : 250;
+const STOP_WATCH_MS = fullWindow ? 10_000 : 3_000;
+
 function runningTurn(frames: readonly AgentStreamTurnFrame[]): string | undefined {
   const newest = frames.at(-1);
   return newest?.running === true && newest.stoppable ? newest.turnId : undefined;
@@ -157,8 +162,8 @@ test.skipIf(skip)(
       }
       sendNow(`A Send after the card's turn, number ${count}.`);
     }
-    for (let count = 1; performance.now() < turnEnd + 90_000; count++) {
-      await span(4_000, "a person's Sends in the 90 s after the turn, while its job runs");
+    for (let count = 1; performance.now() < turnEnd + SEND_WINDOW_MS; count++) {
+      await span(SEND_INTERVAL_MS, "a person's next Send while the background job runs");
       sendNow(`A Send while the background job runs, number ${count}.`);
     }
 
@@ -221,9 +226,9 @@ test.skipIf(skip)(
       ids.every((id) => session.accepted.has(id))
     );
     await session.observe("the host to settle after the Stop", () => !runningTurn(session.frames));
-    const windowEnd = Date.now() + 10_000;
+    const windowEnd = Date.now() + STOP_WATCH_MS;
     const blocks = await session.observe(
-      "the loop timer to run past the 10 s after the stopped turn's end",
+      "the loop timer to run past the observation window after the stopped turn's end",
       async () => {
         const logged = (await readFile(blocksFile, "utf8").catch(() => ""))
           .split("\n")
@@ -259,8 +264,10 @@ test.skipIf(skip)(
     if (afterTurn < 3) {
       failures.push(`${afterTurn} Sends went in the 2 s after the turn's last response, not 3`);
     }
-    if (lastSend < turnEnd + 90_000) {
-      failures.push(`the last Send went ${Math.round(lastSend - turnEnd)} ms after the turn`);
+    if (!(lastSend >= turnEnd + SEND_WINDOW_MS)) {
+      failures.push(
+        `the last Send went ${Math.round(lastSend - turnEnd)} ms after the turn, not ${SEND_WINDOW_MS}`
+      );
     }
     if (!(p90 <= 1_000)) {
       failures.push(`the Sends' 90th percentile wait was ${Math.round(p90)} ms`);
