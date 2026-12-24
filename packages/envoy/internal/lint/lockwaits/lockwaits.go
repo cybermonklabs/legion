@@ -277,6 +277,11 @@ var Exemptions = map[string]map[string][]exemption{
 			{"where message_id = $1 and state = 'pending' order by attempt limit 1 for update", rowLockReadsItsAnswer},
 			{"select target from messages where id = $1 for no key update", rowLockReadsItsAnswer},
 			{"select target, body, edited_at, deleted_at is not null from messages where id = $1 for no key update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/api/person_credential_write.go": {
+		"beginPersonCredentialWrite": {
+			{"from (select * from people where email = $1 for share) people right join (select) asked on true", rowLockReadsItsAnswer},
+			{"select 1 from user_sessions where login = $1 and generation = $2 for share", rowLockReadsItsAnswer}},
+		"lockPresentingPersonalToken": {{"from agent_tokens where token_hash = $1 or (owner = $2 and id = nullif($3, '')::uuid) order by id for no key update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/project_controller.go": {
 		"lockProjectP0ControllerMatch":     {{"select 1 from project_controllers where project_key = $1 and session = $2 for share", rowLockReadsWhetherARowAnswered}},
 		"lockProjectStatusControllerMatch": {{"select 1 from project_controllers where project_key = $1 and status_session = $2 for share", rowLockReadsWhetherARowAnswered}}},
@@ -447,8 +452,9 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/store/peoplestore/browser_principals.go": {
 		"bindPrincipalRun": {{"select issuer, subject, run::text, signin_epoch from browser_principals", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/peoplestore/people.go": {
-		"EndSubject": {{"select coalesce(sub, '') from people where email = $1 for update", rowLockReadsItsAnswer}},
-		"signIn":     {{"select coalesce(sub, ''), signin_epoch from people", rowLockReadsItsAnswer}}},
+		"EndSubject":   {{"select coalesce(sub, ''), refresh_token from people where email = $1 for update", rowLockReadsItsAnswer}},
+		"LockForShare": {{"from people where email = $1 for share", rowLockReadsItsAnswer}},
+		"signIn":       {{"select coalesce(sub, ''), signin_epoch, held_earlier_sub from people where email = $1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/search_items.go": {
 		"fillBM25CountsBatch":        {{"select kind, id, done, force from search_items_bm25_terms_fill for update", rowLockReadsItsAnswer}},
 		"fillSearchItemsBatch":       {{"select kind, id, done from search_items_fill for update", rowLockReadsItsAnswer}},

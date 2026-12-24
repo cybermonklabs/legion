@@ -272,7 +272,10 @@ _DISPATCH_TEST_PARTS = [
             of = "dispatch_test",
             deadline = 720,
             services = ["postgres"],
-            tags = ["exclusive"],
+            tags = [
+                "cpu:16",
+                "exclusive-if-local",
+            ],
         ),
     ),
     dict(
@@ -588,7 +591,6 @@ go_test(
         "//packages/envoy/internal/dispatch/hnswfreeze/freezetest",
         "//packages/envoy/internal/dispatch/horizontest",
         "//packages/envoy/internal/dispatch/identity",
-        "//packages/envoy/internal/fold",
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/lanerepair",
         "//packages/envoy/internal/dispatch/legion/legiontest",
@@ -638,6 +640,7 @@ go_test(
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/explaintest",
+        "//packages/envoy/internal/fold",
         "//packages/envoy/internal/githubappjwt",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/googleidentity",
