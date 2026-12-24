@@ -343,6 +343,20 @@
       "pull_request": 11667
     }
   },
+  "v1/broker-fixed/DATABASE_UNAVAILABLE": {
+    "status": 503,
+    "content_type": "application/json",
+    "headers": {
+      "Link": [
+        "\u003c/api/v2/credential-requests/141afefe64bc472323f12b9b50d6449185a7d59252bf5b4601fa48083fbedfbb/state\u003e; rel=\"successor-version\""
+      ]
+    },
+    "body": "{\"code\":\"DATABASE_UNAVAILABLE\",\"error\":\"the secrets broker could not reach its database, so nothing was decided: ask again in a minute\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
   "v1/broker-fixed/DECIDE_ON_BROKER_PAGE": {
     "status": 403,
     "content_type": "application/json",
@@ -1624,6 +1638,16 @@
     "content_type": "application/problem+json",
     "headers": {},
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#credential_request_not_found\",\"title\":\"Not Found\",\"status\":404,\"detail\":\"the secrets broker holds no credential request with this id\",\"code\":\"CREDENTIAL_REQUEST_NOT_FOUND\",\"error\":\"the secrets broker holds no credential request with this id\",\"answer_id\":\"0123456789abcdef0123456789abcdef\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 11667
+    }
+  },
+  "v2/broker-fixed/DATABASE_UNAVAILABLE": {
+    "status": 503,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#database_unavailable\",\"title\":\"Service Unavailable\",\"status\":503,\"detail\":\"the secrets broker could not reach its database, so nothing was decided: ask again in a minute\",\"code\":\"DATABASE_UNAVAILABLE\",\"error\":\"the secrets broker could not reach its database, so nothing was decided: ask again in a minute\"}\n",
     "message_change": {
       "kind": "fixed message in place of upstream error text",
       "pull_request": 11667

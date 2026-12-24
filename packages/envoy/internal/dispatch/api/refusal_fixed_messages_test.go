@@ -286,6 +286,7 @@ var brokerFixedWords = map[apicode.Code]string{
 	apicode.CodeMismatch:              "confirmation code does not match",
 	apicode.CodeRequired:              "code is required to decide a machine login",
 	apicode.CredentialIDInput:         "launcher credential ids are UUIDs",
+	apicode.DatabaseUnavailable:       "decide machine login failed: a dependency the broker needs is unavailable",
 	apicode.DecideOnBrokerPage:        "a secret request is decided only on the secrets broker's own page, by a person signed in to the broker: " + brokerFixedPageURL,
 	apicode.DispatchSigninOff:         "this broker serves no Dispatch sign-in: BROKER_DISPATCH_SIGNIN is off",
 	apicode.GrantIDInput:              "grant ids are UUIDs",

@@ -213,6 +213,7 @@ var brokerFixedMessages = map[apicode.Code]string{
 	apicode.CodeMismatch:              "the confirmation code does not match",
 	apicode.CodeRequired:              "a confirmation code is required",
 	apicode.CredentialIDInput:         "the credential id is not one the secrets broker accepts",
+	apicode.DatabaseUnavailable:       "the secrets broker could not reach its database, so nothing was decided: ask again in a minute",
 	apicode.DecideOnBrokerPage:        "a secret request is decided only on the secrets broker's own page, not through Dispatch",
 	apicode.DispatchSigninOff:         "Dispatch sign-in is off on the secrets broker, so this decision cannot be made here",
 	apicode.GrantIDInput:              "the grant id is not one the secrets broker accepts",
