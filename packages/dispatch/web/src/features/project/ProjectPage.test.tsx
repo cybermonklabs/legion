@@ -17,7 +17,7 @@ import { answerBoardReads, installBoardViewport } from "../../__tests__/board-re
 import { controlBar } from "../../__tests__/chips-line";
 import { answerRequests } from "../../__tests__/network";
 import { answerIssuePatches } from "../../__tests__/send-answers";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, notOfferedYetError } from "../../api/client";
 import { membersQuery, projectAsksWaitingCountQuery } from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
 import type { ArchitectureSource, IssueSummary } from "../../api/types";
@@ -64,8 +64,9 @@ function renderPage(
   blockedOnYou = 0,
   sources: ArchitectureSource[] | ApiError | "pending" = [],
   memberKind: "full" | "restricted" = "full",
-  meErrorStatus: () => number | undefined = () => undefined
+  beforeMe?: () => void | Promise<void>
 ) {
+  const { list: boardIssues } = answerBoardReads([]);
   answerRequests(http.get("/api/v1/issues", () => Response.json([])));
   const getProjectAsksWaitingCount = spyOn(api, "getProjectAsksWaitingCount").mockResolvedValue({
     count: blockedOnYou,
@@ -77,10 +78,7 @@ function renderPage(
     whoAmI.mockResolvedValue({ event_head: "0", kind: "user", login });
   }
   const getMe = spyOn(api, "getMe").mockImplementation(async () => {
-    const status = meErrorStatus();
-    if (status !== undefined) {
-      throw new ApiError(status, { code: "UNAVAILABLE", error: "Unavailable" });
-    }
+    if (beforeMe !== undefined) await beforeMe();
     return {
       admin: login === "admin@example.com",
       kind: "user",
@@ -97,12 +95,7 @@ function renderPage(
   });
 
   const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
-  const board = answerBoardReads([]);
-  board.list.mockImplementation((options = {}) =>
-    listIssues({ ...options, label: [...(options.label ?? [])] })
-  );
-  const restoreViewport = installBoardViewport();
+  const listIssues = spyOn(api, "listIssues").mockImplementation(boardIssues);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
   const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockResolvedValue([]);
   const listProjectArchitectureSources = spyOn(api, "listProjectArchitectureSources");
@@ -131,7 +124,6 @@ function renderPage(
   );
   const restore = () => {
     view.unmount();
-    restoreViewport();
     getArchitecture.mockRestore();
     listProjectArchitectureSources.mockRestore();
     getProjectAsksWaitingCount.mockRestore();
@@ -146,7 +138,7 @@ function renderPage(
     listProjectArchitectureSources,
     getProjectAsksWaitingCount,
     getMyState,
-    listIssues,
+    boardIssues,
     listProjectArtifacts,
     listProjects,
     queryClient,
@@ -289,17 +281,20 @@ test.each([403, 500])("Access retries an identity read returning %i", async (sta
     0,
     [],
     "full",
-    () => (available ? undefined : status)
+    () => {
+      if (!available) throw new ApiError(status, { code: "UNAVAILABLE", error: "Unavailable" });
+    }
   );
   try {
-    expect(await screen.findByText("operators")).toBeInTheDocument();
-    expect(screen.getByText("Owner: No owner")).toBeInTheDocument();
     const error = await screen.findByRole("alert");
+    expect(screen.getByText("Owner: No owner")).toBeInTheDocument();
     expect(error).toHaveTextContent("Could not check project access permissions.");
+    expect(screen.queryByText("operators")).not.toBeInTheDocument();
     expect(screen.queryByRole("switch")).not.toBeInTheDocument();
     available = true;
     await userEvent.setup().click(within(error).getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("switch")).toBeInTheDocument();
+    expect(await screen.findByText("operators")).toBeInTheDocument();
   } finally {
     page.restore();
   }
@@ -331,10 +326,95 @@ test("a restricted owner does not see project edit controls", async () => {
     "restricted"
   );
   try {
-    await screen.findByText("guest@example.com");
+    await screen.findByText(coreAccess.owner);
     await waitFor(() => expect(page.queryClient.isFetching()).toBe(0));
     expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+    const people = within(screen.getByRole("region", { name: "People on the access list" }));
+    expect(people.queryByRole("listitem")).not.toBeInTheDocument();
+    expect(people.queryByText("No people on the access list.")).not.toBeInTheDocument();
   } finally {
+    page.restore();
+  }
+});
+
+test("a limited member's Access page lists only themself and the owner", async () => {
+  const guest = "guest@example.com";
+  const other = "other@example.com";
+  const record = {
+    ...coreAccess,
+    owner: coreAccess.owner.toUpperCase(),
+    people: [coreAccess.owner, guest, other],
+    groups: ["operators"],
+    not_signed_in: [other, guest],
+  };
+  let memberReads = 0;
+  answerRequests(
+    http.get("/api/v2/projects/CORE/access", () => Response.json(record)),
+    http.get("/api/v2/members", () => {
+      memberReads += 1;
+      return Response.json(
+        { code: "ADMIN_REQUIRED", error: "Administrator required" },
+        { status: 403 }
+      );
+    })
+  );
+  const identity = Promise.withResolvers<void>();
+  const page = renderPage(
+    "/projects/CORE/access",
+    undefined,
+    guest,
+    0,
+    [],
+    "restricted",
+    () => identity.promise
+  );
+  try {
+    await screen.findByRole("region", { name: "People on the access list" });
+    expect(screen.queryByText(other)).not.toBeInTheDocument();
+    expect(screen.queryByText("operators")).not.toBeInTheDocument();
+    identity.resolve();
+    await screen.findByText(guest);
+    await waitFor(() => expect(page.queryClient.isFetching()).toBe(0));
+    expect(memberReads).toBe(0);
+    const people = within(screen.getByRole("region", { name: "People on the access list" }));
+    expect(people.queryByText(other)).not.toBeInTheDocument();
+    expect(people.getByText(coreAccess.owner)).toBeInTheDocument();
+    expect(people.getByText(guest)).toBeInTheDocument();
+    expect(people.queryByText("Not signed in yet")).not.toBeInTheDocument();
+    expect(screen.queryByText("operators")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("region", { name: "Groups on the access list" })
+    ).not.toBeInTheDocument();
+  } finally {
+    identity.resolve();
+    page.restore();
+  }
+});
+
+test.each([
+  { status: 403, error: new ApiError(403, { code: "FORBIDDEN", error: "Forbidden" }) },
+  { status: 404, error: notOfferedYetError() },
+])("Access explains why the list is hidden when identity returns $status", async ({ error }) => {
+  answerRequests(http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)));
+  const identity = Promise.withResolvers<void>();
+  const page = renderPage(
+    "/projects/CORE/access",
+    undefined,
+    coreAccess.owner,
+    0,
+    [],
+    "full",
+    () => identity.promise
+  );
+  try {
+    const people = within(await screen.findByRole("region", { name: "People on the access list" }));
+    identity.reject(error);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Could not check project access permissions.");
+    expect(within(alert).getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(people.queryByRole("listitem")).not.toBeInTheDocument();
+  } finally {
+    identity.resolve();
     page.restore();
   }
 });
@@ -866,6 +946,7 @@ function todo(key: string, title: string): IssueSummary {
 
 test("a move refused on one project's board leaves no refusal above the board the reader goes back to", async () => {
   const user = userEvent.setup();
+  const restoreViewport = installBoardViewport();
   const viewKey = "dispatch.project.issue-view:alice";
   window.localStorage.setItem(viewKey, "board");
   const page = renderPage(
@@ -889,8 +970,8 @@ test("a move refused on one project's board leaves no refusal above the board th
       },
     ]
   );
-  page.listIssues.mockImplementation(async (options = {}) =>
-    options.project === "OTHER" ? [todo("OTHER-1", "Bravo")] : [todo("CORE-1", "Alpha")]
+  page.boardIssues.mockImplementation(async ({ project } = {}) =>
+    project === "OTHER" ? [todo("OTHER-1", "Bravo")] : [todo("CORE-1", "Alpha")]
   );
   const patchIssue = answerIssuePatches().mockRejectedValue(
     new ApiError(409, { code: "CONFLICT", error: "CORE-1 is blocked by CORE-2" })
@@ -908,6 +989,7 @@ test("a move refused on one project's board leaves no refusal above the board th
   } finally {
     patchIssue.mockRestore();
     page.restore();
+    restoreViewport();
     window.localStorage.removeItem(viewKey);
   }
 });

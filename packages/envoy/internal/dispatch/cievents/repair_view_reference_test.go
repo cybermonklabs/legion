@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -80,7 +79,7 @@ func (s repairViewOracle) dueNeeds(ctx context.Context, cutoff, now time.Time) (
 							(r.repo, r.head_sha, r.kind, r.object_id, r.context, r.attempt, r.stream_epoch, r.delivery_guid))))
 		order by d.never_read desc, d.due, d.need`,
 		(10 * time.Minute).Microseconds(), (2 * time.Minute).Microseconds(), (2 * time.Minute).Microseconds(), cutoff, now,
-		longestWait.Microseconds(), cutoff.Add(-contracts.GitHubCICopyTTL))
+		longestWait.Microseconds(), cutoff.Add(-12*time.Hour))
 	if err != nil {
 		return nil, err
 	}

@@ -694,6 +694,106 @@ func TestAStateNoEventCarriedIsPublishedByTheNextPassWithNoMark(t *testing.T) {
 	}
 }
 
+func TestAPassRepairsLiveDraftCheckStatesAfterTheirMarksWereDrained(t *testing.T) {
+	t.Parallel()
+	const check = "receipt"
+	rig := newCheckStatesRig(t, checkStatesBlock(check, ciCheckOrdinary, "The command exits successfully."))
+	approveVersion(t, rig.handler, rig.verification, "alice", 1)
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	eachHeadResult(t, rig.handler, rig.issue, check, "tester", "pass", eachHeadH1)
+	wantEvents(t, "the v1 pass", settleOwed(t, rig), stateWant{check, eachHeadH1, "yes", ""})
+
+	// Leave the project ungated while publishing v2 to get the old build's
+	// live-draft rows from a real settle, without writing those rows in the test.
+	rig.upload(t, rig.issue, checkStatesBlock(check, ciCheckOrdinary, "The command exits successfully and prints a receipt."))
+	draft := settleOwed(t, rig)
+	wantEvents(t, "the live draft invalidated the v1 pass", draft, stateWant{check, eachHeadH1, "no", "no_result"})
+	if version := draft[0].Payload.CheckVersion; version == nil || *version != 2 {
+		t.Fatalf("the live draft published %s, want check version 2", draft[0].Raw)
+	}
+
+	publishGatedSteps(t, rig.handler, ciJobProject, []string{model.GatedStepSpec})
+	if held := marksOf(t, rig.database, rig.issue); held == 0 {
+		t.Fatal("before emulating the old settler: want a project gate mark to drain")
+	}
+	rig.exec(t, `delete from check_states_owed where issue_key = $1`, rig.issue)
+	if held := marksOf(t, rig.database, rig.issue); held != 0 {
+		t.Fatalf("before the new settler's pass: %d marks remain, want none", held)
+	}
+	if seqs := storedSeqs(t, rig, eachHeadH1); draft[0].Seq <= 0 || seqs[check] != draft[0].Seq || seqs[""] <= 0 {
+		t.Fatalf("before the pass: check and set events = %v, want the v2 check event and an already published set", seqs)
+	}
+	if row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, eachHeadH1, check); !held || row.state != "no" || row.reason != "no_result" {
+		t.Fatalf("before the pass: stored state = %+v (found %t), want the live draft's no/no_result", row, held)
+	}
+
+	after := lastEventID(t, rig.database)
+	rig.settler.pass(poolguard.WithTransactionTracking(t.Context()))
+
+	if row, held := publishedRow(t, rig.database, rig.issue, ciJobRepository, eachHeadH1, check); !held || row.state != "yes" || row.reason != "" {
+		t.Fatalf("after one pass with no marks: stored state = %+v (found %t), want yes for the approved v1, not no/no_result for the live v2", row, held)
+	}
+	repaired := checkStateEventsAfter(t, rig.database, after)
+	wantEvents(t, "the pass restored the approved check at the same head", repaired, stateWant{check, eachHeadH1, "yes", ""})
+	if version := repaired[0].Payload.CheckVersion; version == nil || *version != 1 {
+		t.Fatalf("the repair published %s, want check version 1", repaired[0].Raw)
+	}
+
+	approveVersion(t, rig.handler, rig.verification, "alice", 2)
+	if held := marksOf(t, rig.database, rig.issue); held == 0 {
+		t.Fatal("before emulating the old settler: want a review mark to drain")
+	}
+	rig.exec(t, `delete from check_states_owed where issue_key = $1`, rig.issue)
+	after = lastEventID(t, rig.database)
+	rig.settler.pass(poolguard.WithTransactionTracking(t.Context()))
+	wantEvents(t, "the pass found the new approval without an ordinary mark",
+		checkStateEventsAfter(t, rig.database, after), stateWant{check, eachHeadH1, "no", "no_result"})
+}
+
+func TestALegacyPublicationWithTheSameApprovalRepairsOnceWithoutWritingSets(t *testing.T) {
+	t.Parallel()
+	const check = "receipt"
+	rig := newCheckStatesRig(t, checkStatesBlock(check, ciCheckOrdinary, "The command exits successfully."))
+	publishGatedSteps(t, rig.handler, ciJobProject, []string{model.GatedStepSpec})
+	approveVersion(t, rig.handler, rig.verification, "alice", 1)
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	wantEvents(t, "the approved check", settleOwed(t, rig), stateWant{check, eachHeadH1, "no", "no_result"})
+	setWrite := func() string {
+		t.Helper()
+		var xid string
+		if err := rig.database.Pool.QueryRow(t.Context(), `
+			select xmin::text from check_state_sets where issue_key = $1 and head_sha = $2
+		`, rig.issue, eachHeadH1).Scan(&xid); err != nil {
+			t.Fatal(err)
+		}
+		return xid
+	}
+	before := setWrite()
+	after := lastEventID(t, rig.database)
+	rig.exec(t, `update check_state_serials set serial = serial + 1 where issue_key = $1`, rig.issue)
+	if held := marksOf(t, rig.database, rig.issue); held != 0 {
+		t.Fatalf("before repair: %d ordinary marks, want none", held)
+	}
+	repairs := 0
+	rig.settler.hooks.afterCompute = func(issue string) {
+		if issue == rig.issue {
+			repairs++
+		}
+	}
+	ctx := poolguard.WithTransactionTracking(t.Context())
+	rig.settler.pass(ctx)
+	rig.settler.pass(ctx)
+	if repairs != 1 {
+		t.Errorf("settles after only the publication serial advanced = %d, want exactly one", repairs)
+	}
+	if events := checkStateEventsAfter(t, rig.database, after); len(events) != 0 {
+		t.Errorf("repair of unchanged states published %v, want no events", eventLines(events))
+	}
+	if got := setWrite(); got != before {
+		t.Errorf("repair rewrote the unchanged set (transaction %s -> %s), want only the issue's publication stamp updated", before, got)
+	}
+}
+
 func TestTheBacklogAProcessStartedWithIsQuietAndAChangeIsNot(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesTwoChecks)
@@ -747,7 +847,7 @@ func TestABacklogWaitsWhileAProcessOfAnotherBuildLives(t *testing.T) {
 	if held := checkStateEventsAfter(t, rig.database, after); len(held) != 0 {
 		t.Fatalf("a pass while a process of another build lives published %v, want nothing", eventLines(held))
 	}
-	if unpublished, err := holdsUnpublishedStates(ctx, rig.database.Pool, rig.issue); err != nil || !unpublished {
+	if unpublished, err := holdsCheckStatesToPublish(ctx, rig.database.Pool, rig.issue); err != nil || !unpublished {
 		t.Fatalf("%s holds a state no event published: %t (%v), want true", rig.issue, unpublished, err)
 	}
 	rig.exec(t, `delete from server_processes where commit = 'a-build-that-withholds-the-event'`)
