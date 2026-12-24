@@ -654,7 +654,6 @@ func TestTheReadFollowsGitHubsRedirectAndHandsTheDownloadHostNoToken(t *testing.
 				githubtest.Unexpected(t, w, r)
 				return
 			}
-			// The download fake answers only under its own path, which the redirect keeps.
 			own := strings.TrimPrefix(download.URL, "http://"+download.Listener.Addr().String())
 			http.Redirect(w, r, "http://"+downloads+own+"/example-org/deployment/legacy.tar.gz/refs/tags/"+theTag, http.StatusFound)
 		}})

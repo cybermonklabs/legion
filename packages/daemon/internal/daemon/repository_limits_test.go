@@ -370,8 +370,6 @@ func TestADefaultBranchRead404Or500IsKeptAsTheRepositorysReadError(t *testing.T)
 			})
 			logs := &logtest.Buffer{}
 			w, _, _, _ := repositoryRigWith(t, &installations{}, limitedRig(t, github, logs))
-			// The fake serves under a path of its own, as GitHub Enterprise serves under /api/v3, and the
-			// answer names the path the daemon asked for, that base path included.
 			base, err := url.Parse(github.url)
 			if err != nil {
 				t.Fatal(err)
