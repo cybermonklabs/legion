@@ -3425,7 +3425,7 @@ func (s *scaledCollection) fallbackRound() []int {
 	return puts
 }
 
-// Two replicas start their passes together every 15 minutes, the case's shortest interval, for 3
+// Two replicas start their passes together every 30 minutes, the case's shortest interval, for 3
 // hours, with the source stopped (case 26o). The due contexts are creation heads that carry collect,
 // written after the source stopped, so none is proved. Each round withholds each replica's put on
 // h.sync until both are held, so both read the same h.sync revision. No other writer writes the
@@ -3729,11 +3729,11 @@ var scaledCases = map[string]scaledCase{
 	"TestARetirementAfterANotificationsRestoreIsNotCollectedEarly":              hourCase(3*time.Hour, 264*time.Minute),
 	"TestAPassAfterANotificationsRestoreProvesLandingThroughTheSourcesConsumer": hourCase(2*time.Hour, 4*time.Hour),
 	"TestARetiredHeadStaysUntil72HoursAfterANotificationsRestoreInItsLife":      hourCase(2*time.Hour, 4*time.Hour),
-	// (26i): the first pass starts 45 minutes before the creation record turns due, so 2,446.5 ms
-	// fits three quarters of a 3,375 ms hour. The other two creation records, written 1.5 hours after
-	// the first, are written before the first pass, are not due when the second pass ends an hour
-	// after its start, and are due at the third, as at R7's ages.
-	"TestAPassPastItsHourIsCountedOnceGoesOnToItsEndAndTheNextStartsWhenItEnds":           {hour: 3375 * time.Millisecond, landingWait: time.Second, requestTimeout: 137 * time.Millisecond, shortest: 45 * time.Minute, refresh: 75 * time.Minute, delete: 150 * time.Minute},
+	// (26i): the first pass starts an hour before the creation record turns due. The other two
+	// creation records, written 1.25 hours after the first, are written before the first pass, are
+	// not due when the second pass ends an hour after its start, and are due at the third, as at
+	// R7's ages.
+	"TestAPassPastItsHourIsCountedOnceGoesOnToItsEndAndTheNextStartsWhenItEnds":           hourCase(75*time.Minute, 150*time.Minute),
 	"TestAPartStoredUnderARetiredHeadKeepsTheHeadUntilItIsOlderThan72Hours":               hourCase(2*time.Hour, 4*time.Hour),
 	"TestACollectionStepAcrossAWriterHoldEndsWithItsPinnedConnection":                     hourCase(2*time.Hour, 4*time.Hour),
 	"TestACollectionStepAcrossAWriterHoldBetweenTheProofAndTheFourthStepLeavesTheContext": hourCase(2*time.Hour, 4*time.Hour),
@@ -3743,12 +3743,12 @@ var scaledCases = map[string]scaledCase{
 	"TestARestoreAndALatePartUnderARetiredHeadKeepTheHeadUntilThePartIsOlderThan72Hours": hourCase(2*time.Hour, 288*time.Minute),
 	"TestAKeyStoredYoungAtAReusedRevisionAfterARestoreIsNotDeleted":                      hourCase(2*time.Hour, 4*time.Hour),
 	"TestAKeyStoredYoungAtAReusedRevisionUnderTheSameIdentityIsNotDeleted":               hourCase(2*time.Hour, 4*time.Hour),
-	// (26n): the delete age of 2.8 hours, 7 s, keeps the refresh age of 1.25 hours below the second
-	// part an hour short of it, the archive half an hour past it on the hourly passes, and every pass
-	// before the second restore within the delete age of the second part.
-	"TestARetiredHeadWaitsForTheLatestRestoresFirstSourcedRecordToLeave": hourCase(75*time.Minute, 168*time.Minute),
-	// (26o): rounds 15 minutes apart for 3 hours, so 2,446.5 ms fits a quarter of a 9,875 ms hour.
-	"TestTwoReplicasStoreAtMostOneFallbackSyncInEachHour": {hour: 9875 * time.Millisecond, landingWait: time.Second, requestTimeout: 137 * time.Millisecond, shortest: 15 * time.Minute, refresh: 2 * time.Hour, delete: 4 * time.Hour},
+	// (26n): the delete age of 2.25 hours, 5.625 s, keeps the refresh age of 1.125 hours below the
+	// second part, at the first pass past an hour short of it, the archive half an hour past it on the
+	// hourly passes, and every pass before the second restore within the delete age of the second part.
+	"TestARetiredHeadWaitsForTheLatestRestoresFirstSourcedRecordToLeave": hourCase(67*time.Minute+30*time.Second, 135*time.Minute),
+	// (26o): rounds 30 minutes apart for 3 hours, so 2,446.5 ms fits half of a 5,000 ms hour.
+	"TestTwoReplicasStoreAtMostOneFallbackSyncInEachHour": {hour: 5 * time.Second, landingWait: time.Second, requestTimeout: 137 * time.Millisecond, shortest: 30 * time.Minute, refresh: 2 * time.Hour, delete: 4 * time.Hour},
 }
 
 func hourCase(refresh, delete time.Duration) scaledCase {
@@ -4700,11 +4700,11 @@ func syncNow(t *testing.T, r *rig) {
 	r.writer.WriteKey(native.ContextSyncKey, encode(t, listenerwire.CatchupContextSync{Nonce: newChangeID()}), revision)
 }
 
-// ENVOY_NOTIFICATIONS, keeping records for the case's delete age, is restored once an hour before a
-// retirement; parts of a registration attempt that never sends its manifest are stored under the
+// ENVOY_NOTIFICATIONS, keeping records for the case's delete age, is restored once half an hour before
+// a retirement; parts of a registration attempt that never sends its manifest are stored under the
 // retired head at the first pass after the retirement and at the first an hour short of the delete
-// age after it; and the stream is restored again the delete age and two hours after it, from an
-// archive taken at the first pass half an hour past the retirement's own record's expiry (case 26n).
+// age after it; and the stream is restored again once the first pass half an hour past the
+// retirement's own record's expiry ends, from an archive taken at that pass (case 26n).
 // A test writer's sync before each pass keeps the heads provable once their records leave by age.
 // The head stays until the second restore's first sourced record, the head that the next epoch
 // lands again, has left by age, about the delete age after the restore, and goes within the delete
@@ -4723,18 +4723,18 @@ func case26n(t *testing.T, scale time.Duration) {
 		RecoveryID: "test-written-notifications-restore-once", PreviousStreamID: r.writer.NotificationsIdentity(),
 		StreamID: "notifications-restored-once", RestoredThrough: r.streamInfo(bus.Stream).State.LastSeq,
 	})
-	s.at(time.Now(), 1)
+	s.at(time.Now(), 0.5)
 	c.retired()
 	retiredAt := recordStoredAt(t, r, c)
 	var archive *testnats.StreamSnapshot
 	parts := 0
-	for hours := 0.5; hours < s.deleteHours()+2; hours++ {
+	for hours := 1.0; archive == nil; hours++ {
 		s.at(retiredAt, hours)
 		switch {
 		case parts == 0, parts == 1 && hours > s.deleteHours()-1:
 			stagedPart(t, r, c)
 			parts++
-		case archive == nil && hours > s.deleteHours()+0.5:
+		case hours > s.deleteHours()+0.5:
 			snapshot := notificationsArchive(t, r)
 			archive = &snapshot
 		}
@@ -5077,7 +5077,7 @@ func case26i(t *testing.T, scale time.Duration) {
 		t.Fatal(err)
 	}
 	written := collectionPresent(t, r, key).Time
-	s.at(written, 1.5)
+	s.at(written, 1.25)
 	for _, cid := range []string{second, third} {
 		r.writer.Landed(rigSession, cid, r.writer.WriteHead(rigSession, cid, listenerwire.CatchupContextCreation{Create: true}, 0))
 	}
@@ -5138,7 +5138,7 @@ func case26i(t *testing.T, scale time.Duration) {
 	if n := unfinished(); n != 0 {
 		t.Fatalf("the series reads %d after two passes that ended before their hour marks, want 0", n)
 	}
-	s.at(written, s.deleteHours()+2.5)
+	s.at(written, s.deleteHours()+1.5)
 	thirdPass.arm(secondKey, thirdKey)
 	close(mark.resume)
 	edges.entry(t, "the third pass's entry", 5*time.Second)

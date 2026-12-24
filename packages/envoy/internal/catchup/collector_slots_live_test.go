@@ -83,8 +83,25 @@ func TestTheCollectorRemovesAnEntryBeforeItDeletesTheRetiredHead(t *testing.T) {
 	}
 }
 
-func TestALatchStaysUntilTwoReadsAnHourApartOnOneReplica(t *testing.T) {
-	for _, change := range []string{"wall_clock", "identity", "transfer", "revision", "restart", "activated", "purge", "no_message"} {
+var latchChanges = []string{"wall_clock", "identity", "transfer", "revision", "restart", "activated", "purge", "no_message"}
+
+func TestALatchStaysUntilTwoReadsAnHourApartOnOneReplicaPart1Of3(t *testing.T) {
+	latchesStay(t, 1, 3)
+}
+
+func TestALatchStaysUntilTwoReadsAnHourApartOnOneReplicaPart2Of3(t *testing.T) {
+	latchesStay(t, 2, 3)
+}
+
+func TestALatchStaysUntilTwoReadsAnHourApartOnOneReplicaPart3Of3(t *testing.T) {
+	latchesStay(t, 3, 3)
+}
+
+func latchesStay(t *testing.T, part, parts int) {
+	for i, change := range latchChanges {
+		if i%parts != part-1 {
+			continue
+		}
 		t.Run(change, func(t *testing.T) {
 			r := newRig(t, rigConfig{})
 			clock := &collectionClock{}

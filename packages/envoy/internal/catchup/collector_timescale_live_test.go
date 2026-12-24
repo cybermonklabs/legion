@@ -21,8 +21,9 @@ import (
 )
 
 func init() {
-	scaledCases["TestACreationHeadNoOlderThan72HoursKeepsItsKeysUntilItIsDue"] = hourCase(2*time.Hour, 4*time.Hour)
+	scaledCases["TestACreationHeadNoOlderThan72HoursKeepsItsKeysUntilItIsDue"] = hourCase(150*time.Minute, 3*time.Hour)
 	scaledCases["TestACreationHeadNoOlderThan72HoursKeepsItsKeysUntilItIsDueWithACommit"] = hourCase(2*time.Hour, 4*time.Hour)
+	scaledCases["TestCollectionKeepsItsBoundsAcrossA150HourOwnerOutage"] = hourCase(75*time.Minute, 210*time.Minute)
 	scaledCases["TestAKeyWithNoHeadGoesWithin74HoursOfItsWriteUnlessItsHeadersNameAHeadThatNeedsIt"] = hourCase(2*time.Hour, 4*time.Hour)
 	scaledCases["TestAKeyWithNoHeadGoesWithin74HoursOfItsWriteWhileItsHeadMarkerStands"] = hourCase(2*time.Hour, 288*time.Minute)
 	scaledCases["TestATextStoredAgainByTheCollectorGoesWithin74HoursOfThatStoreOnceItsHeadIsPurged"] = hourCase(2*time.Hour, 4*time.Hour)
@@ -165,23 +166,26 @@ func youngCreationSchedule(t *testing.T, scale time.Duration, commits bool) {
 	text := collectionTopic(t, c.ctx, alphaTopic)
 	written := collectionPresent(t, r, text)
 	follower, _ := indexKeysOf(t, c, alphaTopic, false)
-	s.at(creationAt, s.deleteHours()+1)
-	s.pass(a)
 	s.deleted(key)
 	collectionPresent(t, r, text)
 	if h := r.writer.Head(c.sid, c.ctx); h.Marker || h.Creation == nil || h.Creation.Collect == nil {
 		t.Fatalf("the due head did not keep its young text: %+v", h)
 	}
-	for hour := due + 2 - textHour; hour <= due+2; hour++ {
+	for hour := due + 1 - textHour; ; hour++ {
 		s.at(written.Time, float64(hour))
 		s.pass(a)
+		marked := r.writer.Head(c.sid, c.ctx).Marker
 		// The pass at the delete age starts just after it, when the text is older than the delete age.
 		if hour < due {
 			collectionPresent(t, r, text)
 			collectionPresent(t, r, follower)
-			if h := r.writer.Head(c.sid, c.ctx); h.Marker {
+			if marked {
 				t.Fatalf("the head went while its text was only %d hours old", hour)
 			}
+			continue
+		}
+		if marked || hour >= due+2 {
+			break
 		}
 	}
 	s.deleted(text)
@@ -387,14 +391,18 @@ func latest(times ...time.Time) time.Time {
 	return last
 }
 
-// requireBounds fails t unless, at now, k's context holds no key that nothing needs more than 74
-// hours after the latest of its last write, the newest commit that touched it, the context's
-// retirement and the creation record it lay under; no head key of a retired or abandoned context
-// more than 74 hours after the latest of that context's end and the last write under it; no
-// deletion marker older than 72 hours; and no needed key other than the head key, of a context
-// still registered, 50 hours old.
-func (k *outageContext) requireBounds(t *testing.T, r *rig, h int, now time.Time, hour time.Duration, touched map[string]time.Time) {
+// requireBounds fails t unless, at now, k's context holds no key that nothing needs more than the
+// delete age and two hours of s's case after the latest of its last write, the newest commit that
+// touched it, the context's retirement and the creation record it lay under; no head key of a
+// retired or abandoned context more than the delete age and two hours after the latest of that
+// context's end and the last write under it; no deletion marker older than the delete age; and no
+// needed key other than the head key, of a context still registered, the refresh age and two hours
+// old.
+func (k *outageContext) requireBounds(t *testing.T, s *scaledCollection, h int, now time.Time, touched map[string]time.Time) {
 	t.Helper()
+	r := s.r
+	refreshBound, deleteAge := s.c.of(s.c.refresh)+2*s.c.hour, s.c.of(s.c.delete)
+	deleteBound := deleteAge + 2*s.c.hour
 	client := &bus.Client{Conn: r.operator}
 	prefix := "$KV." + native.ContextRecordsBucket + "."
 	ckey, err := native.ContextCkey(k.c.sid, k.c.ctx)
@@ -417,7 +425,7 @@ func (k *outageContext) requireBounds(t *testing.T, r *rig, h int, now time.Time
 	}
 	recent := func(digest string) bool {
 		at := touched[digest]
-		return !at.IsZero() && now.Sub(at) <= 72*hour
+		return !at.IsZero() && now.Sub(at) <= deleteAge
 	}
 	ended := latest(k.retiredAt, k.createdAt, k.written)
 	filters := []string{
@@ -441,8 +449,8 @@ func (k *outageContext) requireBounds(t *testing.T, r *rig, h int, now time.Time
 				t.Fatal(err)
 			}
 			if headerValueOf(msg.Header, "KV-Operation") != "" {
-				if now.Sub(msg.Time) > 72*hour {
-					t.Fatalf("at scaled hour %d, deletion marker %s is %s old", h, subject, now.Sub(msg.Time))
+				if now.Sub(msg.Time) > deleteAge {
+					t.Fatalf("at the case's hour %d, deletion marker %s is %s old, past the delete age %s", h, subject, now.Sub(msg.Time), deleteAge)
 				}
 				continue
 			}
@@ -463,11 +471,11 @@ func (k *outageContext) requireBounds(t *testing.T, r *rig, h int, now time.Time
 			} else {
 				needed = registered && strings.HasPrefix(key, ckey+"."+native.ContextAuthorityKeyToken+".")
 			}
-			if needed && now.Sub(msg.Time) >= 50*hour {
-				t.Fatalf("at scaled hour %d, needed key %s was not stored again before 50 hours: %s", h, subject, now.Sub(msg.Time))
+			if needed && now.Sub(msg.Time) >= refreshBound {
+				t.Fatalf("at the case's hour %d, needed key %s was not stored again before the refresh age and two hours, %s: %s", h, subject, refreshBound, now.Sub(msg.Time))
 			}
-			if !needed && now.Sub(lastNeeded) > 74*hour {
-				t.Fatalf("at scaled hour %d, unneeded key %s outlived 74 hours: %s", h, subject, now.Sub(lastNeeded))
+			if !needed && now.Sub(lastNeeded) > deleteBound {
+				t.Fatalf("at the case's hour %d, unneeded key %s outlived the delete age and two hours, %s: %s", h, subject, deleteBound, now.Sub(lastNeeded))
 			}
 		}
 	}
@@ -485,22 +493,23 @@ func (k *outageContext) headGone(t *testing.T, r *rig, what string) {
 	}
 }
 
-// Through 150 scaled hours with no partition owner, catch-up stores follows, unfollows,
-// registrations again and abandoned staged parts of a registered context, registrations of new
-// contexts that retire 12 hours later, and abandoned registrations of new contexts whose creation
-// heads no commit follows, each at a steady rate, and after the pass of each hour every context
-// keeps its bounds (requireBounds). A pass every scaled hour of 3 seconds keeps two of those hours
-// between a key's 72-hour age and its bound.
+// Through twice the delete age and an hour of the case's hours with no partition owner (case (10)'s
+// second run, 150 hours at R7's ages), catch-up stores follows, unfollows, registrations again and
+// abandoned staged parts of a registered context, registrations of new contexts that retire an hour
+// later, and abandoned registrations of new contexts whose creation heads no commit follows, each at
+// a steady rate, and after the pass of each hour every context keeps its bounds (requireBounds).
+// Every other follow is unfollowed an hour later, so its text, touched then, is still needed when
+// it is older than the refresh age and two hours; the others are unfollowed at once. The outage
+// outlasts the first deletes by more than the delete age, so each bound is reached.
 func TestCollectionKeepsItsBoundsAcrossA150HourOwnerOutage(t *testing.T) {
-	const hour = 3 * time.Second
-	r := newRig(t, rigConfig{})
-	clock := &passClock{}
-	// A context's byte-budget key leaves by its own 6-hour time to live, which runs in scaled hours
-	// here as the collection's ages do.
-	a := r.start("a", 0, replicaConfig{now: clock.now, hooks: catchup.Hooks{BudgetSpeedUp: int64(time.Hour / hour)}})
-	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAges{
-		Refresh: 48 * hour, Delete: 72 * hour, SkipWindow: hour, PassHour: hour, MarkerTTL: (72 * hour).String(),
-	})
+	runScaledCase(t, ownerOutage)
+}
+
+func ownerOutage(t *testing.T, scale time.Duration) {
+	r, s := newScaledCollectionRig(t, scale)
+	// A context's byte-budget key leaves by its own 6-hour time to live, here 1.2 of the case's
+	// hours: as at R7's ages, longer than the skip window with S and shorter than the refresh age.
+	a := s.start("a", 0, replicaConfig{hooks: catchup.Hooks{BudgetSpeedUp: int64(6 * time.Hour / s.c.of(72*time.Minute))}})
 	c := r.contextOf(1, rigSession, 0)
 	c.registered()
 	parts, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, false, c.projects)
@@ -509,40 +518,43 @@ func TestCollectionKeepsItsBoundsAcrossA150HourOwnerOutage(t *testing.T) {
 	}
 	contexts := []*outageContext{{c: c}}
 	var retiring, firstRetired, firstAbandoned *outageContext
+	var retiredHour, abandonedHour int
 	touched := map[string]time.Time{}
 	touch := func(topic string, seq uint64) {
 		digest, _ := native.TopicDigest(topic)
 		touched[digest] = commitStoredAt(t, r, seq)
 	}
+	outage := int(2*s.deleteHours()) + 1
+	left := ""
 	started := time.Now()
-	for h := range 151 {
-		target := started.Add(time.Duration(h) * hour)
-		testwait.Until(t, "the next scaled outage hour", func() (bool, bool) {
-			due := !time.Now().Before(target)
-			return due, due
-		})
-		if h%6 == 0 {
-			topic := fmt.Sprintf("notifications.test.collect.outage.%d", h)
-			touch(topic, c.followed(topic))
-			touch(topic, c.unfollowed(topic))
-			if h%12 == 0 {
-				touch(topic, c.registered(topic).Commit.Seq)
-			}
-			collectionPart(c, listenerwire.CatchupVerbRegister, native.ContextPartRequest{Change: newChangeID(), Items: []native.ContextPartItem{{Kind: native.ContextPartStagedAuthorityPart, Bytes: parts[0]}}})
+	for h := range outage + 1 {
+		s.at(started, float64(h))
+		if left != "" {
+			touch(left, c.unfollowed(left))
+			left = ""
 		}
-		switch h % 24 {
-		case 3:
+		topic := fmt.Sprintf("notifications.test.collect.outage.%d", h)
+		touch(topic, c.followed(topic))
+		if h%2 == 1 {
+			left = topic
+		} else {
+			touch(topic, c.unfollowed(topic))
+			touch(topic, c.registered(topic).Commit.Seq)
+		}
+		collectionPart(c, listenerwire.CatchupVerbRegister, native.ContextPartRequest{Change: newChangeID(), Items: []native.ContextPartItem{{Kind: native.ContextPartStagedAuthorityPart, Bytes: parts[0]}}})
+		switch h % 4 {
+		case 0:
 			topic := fmt.Sprintf("notifications.test.collect.outage.retiring.%d", h)
-			retiring = &outageContext{c: r.contextOf(1, rigSession, 10+h/24)}
+			retiring = &outageContext{c: r.contextOf(1, rigSession, 10+h/4)}
 			touch(topic, retiring.c.registered(topic).Commit.Seq)
 			contexts = append(contexts, retiring)
-		case 15:
+		case 1:
 			retiring.retiredAt = commitStoredAt(t, r, retiring.c.retired())
 			if firstRetired == nil {
-				firstRetired = retiring
+				firstRetired, retiredHour = retiring, h
 			}
-		case 9:
-			abandoned := &outageContext{c: r.contextOf(1, rigSession, 20+h/24)}
+		case 2:
+			abandoned := &outageContext{c: r.contextOf(1, rigSession, 20+h/4)}
 			n := abandoned.c
 			abandonedParts, err := listenerwire.EncodeCatchupAuthorityParts(n.sid, n.scope, false, n.projects)
 			if err != nil {
@@ -561,16 +573,14 @@ func TestCollectionKeepsItsBoundsAcrossA150HourOwnerOutage(t *testing.T) {
 			abandoned.createdAt = collectionPresent(t, r, headKey).Time
 			contexts = append(contexts, abandoned)
 			if firstAbandoned == nil {
-				firstAbandoned = abandoned
+				firstAbandoned, abandonedHour = abandoned, h
 			}
 		}
-		now := clock.hold()
-		collectionPass(t, collector)
-		clock.release()
+		now := s.pass(a)
 		for _, k := range contexts {
-			k.requireBounds(t, r, h, now, hour, touched)
+			k.requireBounds(t, s, h, now, touched)
 		}
 	}
-	firstRetired.headGone(t, r, "the context retired at scaled hour 15")
-	firstAbandoned.headGone(t, r, "the creation head of the registration abandoned at scaled hour 9")
+	firstRetired.headGone(t, r, fmt.Sprintf("the context retired at the case's hour %d", retiredHour))
+	firstAbandoned.headGone(t, r, fmt.Sprintf("the creation head of the registration abandoned at the case's hour %d", abandonedHour))
 }
