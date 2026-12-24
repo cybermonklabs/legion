@@ -97,31 +97,11 @@ func ApprovalReadiness(pr PullRequest, required []string, apps map[string][]int6
 
 // ApprovalReadinessWithChecks keeps approval-source selection tied to the ruleset.
 func ApprovalReadinessWithChecks(pr PullRequest, rules, checks []string, apps map[string][]int64, approval ApprovalCheck) Readiness {
-	short := pr.Head[:min(7, len(pr.Head))]
-	if pr.stateUnread() {
-		return pr.unreadAs(UnreadState, fmt.Sprintf("the state of #%d at %s", pr.Number, short))
-	}
-	if pr.Mergeable == MergeableConflicting {
-		return Readiness{Reason: fmt.Sprintf("GitHub answers that #%d at %s conflicts with %s", pr.Number, short, pr.BaseRef)}
-	}
-	checkMode := approval.CheckMode(rules)
-	var approvalCheck ApprovalCheck
-	if checkMode {
-		approvalCheck = approval
-	}
-	var approved Readiness
-	if slices.Contains(pr.Unread, UnreadReviewRules) {
-		approved = Readiness{Unread: fmt.Sprintf("the review rules of #%d's base", pr.Number), Fact: UnreadReviewRules}
-	} else if r := unenforcedRule(pr, checkMode); r.Unread != "" {
-		return r
-	} else if checkMode {
-		approved = checkApproval(pr, approval, short)
-	} else {
-		approved = reviewApproval(pr)
-	}
-	if !approved.Ready && approved.Fact != UnreadCodeOwners && approved.Fact != UnreadReviewRules {
+	approved, approvalCheck, settled := approvalFacts(pr, rules, approval)
+	if settled {
 		return approved
 	}
+	short := pr.Head[:min(7, len(pr.Head))]
 	if pr.ChecksHead == "" || pr.ChecksHead != pr.Head || slices.Contains(pr.Unread, UnreadChecks) {
 		return pr.unreadAs(UnreadChecks, fmt.Sprintf("the checks of #%d at %s", pr.Number, short))
 	}
@@ -131,6 +111,43 @@ func ApprovalReadinessWithChecks(pr PullRequest, rules, checks []string, apps ma
 	return approved
 }
 
+func approvalFacts(pr PullRequest, rules []string, approval ApprovalCheck) (approved Readiness, approvalCheck ApprovalCheck, settled bool) {
+	short := pr.Head[:min(7, len(pr.Head))]
+	if pr.stateUnread() {
+		return pr.unreadAs(UnreadState, fmt.Sprintf("the state of #%d at %s", pr.Number, short)), ApprovalCheck{}, true
+	}
+	if pr.Mergeable == MergeableConflicting {
+		return Readiness{Reason: fmt.Sprintf("GitHub answers that #%d at %s conflicts with %s", pr.Number, short, pr.BaseRef)}, ApprovalCheck{}, true
+	}
+	checkMode := approval.CheckMode(rules)
+	if checkMode {
+		approvalCheck = approval
+	}
+	if slices.Contains(pr.Unread, UnreadReviewRules) {
+		approved = Readiness{Unread: fmt.Sprintf("the review rules of #%d's base", pr.Number), Fact: UnreadReviewRules}
+	} else if r := unenforcedRule(pr, checkMode); r.Unread != "" {
+		return r, approvalCheck, true
+	} else if checkMode {
+		approved = checkApproval(pr, approval, short)
+	} else {
+		approved = reviewApproval(pr)
+	}
+	return approved, approvalCheck, !approved.Ready && approved.Fact != UnreadCodeOwners && approved.Fact != UnreadReviewRules
+}
+
+func RunningHolder(pr PullRequest, rules, checks []string, apps map[string][]int64, approval ApprovalCheck) ([]RunningCheck, bool) {
+	if pr.Draft || pr.Queued || QueuePlaceUnread(pr) || pr.Mergeable != MergeableYes || pr.ReviewDecision != ReviewDecisionApproved {
+		return nil, false
+	}
+	approved, approvalCheck, _ := approvalFacts(pr, rules, approval)
+	if !approved.Ready || pr.ChecksHead == "" || pr.ChecksHead != pr.Head || slices.Contains(pr.Unread, UnreadChecks) {
+		return nil, false
+	}
+	if slices.Contains(rules, checknames.MergeBotCheck) && !slices.Contains(checks, checknames.MergeBotCheck) {
+		checks = append(slices.Clone(checks), checknames.MergeBotCheck)
+	}
+	return RunningRequiredChecks(pr, checks, apps, approvalCheck)
+}
 func reviewApproval(pr PullRequest) Readiness {
 	if slices.Contains(pr.Unread, UnreadReviews) {
 		return pr.unreadAs(UnreadReviews, fmt.Sprintf("the reviews of #%d", pr.Number))

@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -21,7 +22,13 @@ func windowView(head cievents.Head, verdictAppID string) cievents.WindowChecks {
 	for _, set := range []map[string]string{view.Passed, view.Failed, view.Running, view.NotPassed} {
 		maps.DeleteFunc(set, func(name, _ string) bool { return mergewindow.IsMergeOutputCheck(name) })
 	}
-	view.AppRuns = slices.DeleteFunc(view.AppRuns, func(run cievents.RunRef) bool { return mergewindow.IsMergeOutputCheck(run.Name) })
+	view.AppRuns = slices.DeleteFunc(view.AppRuns, func(run cievents.RunRef) bool {
+		if run.Name == checknames.MergeBotCheck && run.AppID != mergewindow.MergeBotApp {
+			_, unread := head.Touched(run.Name)
+			return unread
+		}
+		return mergewindow.IsMergeOutputCheck(run.Name)
+	})
 	return view
 }
 
@@ -80,9 +87,20 @@ func windowPullRequestCheckRuns(view cievents.WindowChecks) []mergewindow.CheckR
 		}
 		class := cievidence.Conclusion(conclusion).Class()
 		runs = append(runs, mergewindow.CheckRun{Name: ref.Name, Conclusion: conclusion, App: ref.AppID,
-			Failed: class == cievidence.ClassFail || class == cievidence.ClassCancelled})
+			Failed:  class == cievidence.ClassFail || class == cievidence.ClassCancelled,
+			Running: ref.Status == "queued" || ref.Status == "in_progress"})
 	}
 	return runs
+}
+
+func windowEventStatuses(view cievents.WindowChecks) []mergewindow.CommitStatus {
+	var statuses []mergewindow.CommitStatus
+	for _, status := range view.Statuses {
+		if _, unread := view.NotPassed[status.Context]; !unread {
+			statuses = append(statuses, mergewindow.CommitStatus{Context: status.Context, State: status.State})
+		}
+	}
+	return statuses
 }
 
 func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string, number int, head string, in cievents.WindowChecks, then func(pgx.Tx) error) (bool, error) {
@@ -99,6 +117,7 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 		return false, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
+	stamp := mergewindow.CheckReads{}.Add(windowPullRequestCheckRuns(in), windowEventStatuses(in), windowObservedAt(ctx))
 	tag, err := tx.Exec(ctx, `
 		insert into pull_request_event_window_checks (repo, number, head_sha, settlement, failed_checks)
 		select $1, $2, $3, $4, $5 where ci_window_evidence_current($1, $3, $4)
@@ -107,6 +126,9 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 		return false, err
 	}
 	if tag.RowsAffected() == 1 {
+		if _, err := recordWindowFirstCheckRead(ctx, tx, repo, number, head, stamp); err != nil {
+			return false, err
+		}
 		return true, commitWindowObservation(ctx, tx, then)
 	}
 	var replace, unread bool
@@ -125,6 +147,10 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 	if !current {
 		return false, nil
 	}
+	advanced, err := recordWindowFirstCheckRead(ctx, tx, repo, number, head, stamp)
+	if err != nil {
+		return false, err
+	}
 	switch {
 	case replace:
 		_, err = tx.Exec(ctx, `
@@ -138,5 +164,5 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 	if err != nil {
 		return false, err
 	}
-	return replace || unread, commitWindowObservation(ctx, tx, then)
+	return replace || unread || advanced, commitWindowObservation(ctx, tx, then)
 }

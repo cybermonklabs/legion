@@ -63,9 +63,11 @@ type PullStack struct {
 // Pull is one pull request as the fake GitHub answers the reconcile's reads of it. Cross is whether
 // its head branch is a fork's, Stack its GitHub stack (nil for none), Approvals its reviewers'
 // latest opinions, one per reviewer, and Mergeable GitHub's mergeable answer (MERGEABLE,
-// CONFLICTING or UNKNOWN; "" answers none, as before GitHub computes one). MoreReviewPages leaves
-// the reviews incomplete by answering no pull request for their next page. Body and Commits, the
-// messages of its commits in order, are what the REST reads of it answer (ServePullReads).
+// CONFLICTING or UNKNOWN; "" answers none, as before GitHub computes one). ReviewDecision is
+// GitHub's review decision (APPROVED, CHANGES_REQUESTED or REVIEW_REQUIRED; "" answers none).
+// MoreReviewPages leaves the reviews incomplete by answering no pull request for their next page.
+// Body and Commits, the messages of its commits in order, are what the REST reads of it answer
+// (ServePullReads).
 type Pull struct {
 	Number                              int
 	Head, HeadRef, BaseRef, Title, Body string
@@ -76,6 +78,7 @@ type Pull struct {
 	Approvals                           []Review
 	MoreReviewPages                     bool
 	Mergeable                           string
+	ReviewDecision                      string
 	ChangedFiles                        *int
 }
 
@@ -133,6 +136,7 @@ type GitHub struct {
 	approvalCheck                                  mergewindow.ApprovalCheck
 
 	requiredChecks []string
+	checkApps      map[string]int64
 	codeOwners     string
 	changedFiles   func(base, head string) ([]string, error)
 	counter        *githubtest.Counter
@@ -478,6 +482,14 @@ type CIRecords struct {
 	refused map[string]bool
 }
 
+func (c *CIRecords) Replace(head string, record cievents.Head) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	record.Generation = c.heads[head].Generation + 1
+	record.Known = true
+	c.heads[head], c.absent[head], c.refused[head] = record, false, false
+}
+
 // Failed gives head's record the failed checks names, a record present again. Every other check
 // the record holds passed, ci-ok, the check the harness's repository requires, among them, so a
 // head's record holds a passing run of each required check unless names fails it.
@@ -592,6 +604,7 @@ type Harness struct {
 	approvalCheck mergewindow.ApprovalCheck
 	Counter       *githubtest.Counter
 	reader        cievents.Reader
+	readsOnClock  bool
 }
 
 // Option configures a Harness NewHarness builds.
@@ -623,6 +636,8 @@ func CountGitHub() Option {
 func WithCIReader(reader cievents.Reader) Option {
 	return func(h *Harness) { h.reader = reader }
 }
+
+func (h *Harness) ReadOnClock() { h.readsOnClock = true }
 
 // NewPublicationGitHub serves check writes without setting up a conflict-worker repository.
 func NewPublicationGitHub(t *testing.T) (*GitHub, *githubapp.Client) {
@@ -679,6 +694,27 @@ func (h *Harness) RequireChecks(names ...string) {
 	h.GitHub.requiredChecks = names
 	h.GitHub.mu.Unlock()
 	h.Exec(`update merge_window_repositories set required_checks = $2 where repo = $1`, Repo, names)
+}
+
+func (h *Harness) PinChecks(app int64, names ...string) {
+	h.t.Helper()
+	h.GitHub.mu.Lock()
+	if h.GitHub.checkApps == nil {
+		h.GitHub.checkApps = map[string]int64{}
+	}
+	for _, name := range names {
+		h.GitHub.checkApps[name] = app
+	}
+	pins := make(map[string][]int64, len(h.GitHub.checkApps))
+	for name, pinned := range h.GitHub.checkApps {
+		pins[name] = []int64{pinned}
+	}
+	h.GitHub.mu.Unlock()
+	encoded, err := json.Marshal(pins)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	h.Exec(`update merge_window_repositories set required_check_apps = $2::jsonb, merge_queue = false where repo = $1`, Repo, string(encoded))
 }
 
 // RequireCodeOwnerReview makes the fake GitHub's rules require one approving review and a code
@@ -788,7 +824,13 @@ func (h *Harness) Deliver(payload map[string]any) {
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	if _, err := delivery.RecordWindowEnvelope(ctx, h.Store.Pool, []string{Repo}, string(encoded)); err != nil {
+	record := delivery.RecordWindowEnvelope
+	if h.readsOnClock {
+		record = func(ctx context.Context, pool *store.Pool, repos []string, payload string) (bool, error) {
+			return delivery.RecordWindowEnvelopeAt(ctx, pool, repos, payload, h.Clock.Now())
+		}
+	}
+	if _, err := record(ctx, h.Store.Pool, []string{Repo}, string(encoded)); err != nil {
 		h.t.Fatalf("record %s: %v", encoded, err)
 	}
 }
@@ -1036,6 +1078,9 @@ func (h *Harness) Settle(n int, head string, failed ...string) {
 func (h *Harness) SettleAsRecorded(n int, head string) {
 	h.t.Helper()
 	window := delivery.CIWindow{Repos: []string{Repo}, ApprovalCheck: h.approvalCheck}
+	if h.readsOnClock {
+		window.ReadClock = h.Clock.Now
+	}
 	if err := window.RecordHead(h.t.Context(), h.Store.Pool, h.CI, Repo, head); err != nil {
 		h.t.Fatalf("record the window's view of #%d at %s: %v", n, head, err)
 	}
@@ -1108,7 +1153,11 @@ func (h *Harness) Commit(parent, message string, files map[string]string) string
 }
 
 func (h *Harness) windowReconcile() *delivery.WindowReconcile {
-	return delivery.NewWindowReconcile(h.Store.Pool, h.client, h.reader, []string{Repo}, nil).WithApprovalCheck(h.approvalCheck)
+	r := delivery.NewWindowReconcile(h.Store.Pool, h.client, h.reader, []string{Repo}, nil).WithApprovalCheck(h.approvalCheck)
+	if h.readsOnClock {
+		r = r.WithClock(h.Clock)
+	}
+	return r
 }
 
 // TryReconcile is Reconcile answering the reconcile's error, for a pass a read GitHub refuses
@@ -1396,9 +1445,13 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && path == "/graphql":
 		g.graphQL(w, r)
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/rules/branches/main"):
-		checks := make([]map[string]string, 0, len(g.requiredChecks))
+		checks := make([]map[string]any, 0, len(g.requiredChecks))
 		for _, name := range g.requiredChecks {
-			checks = append(checks, map[string]string{"context": name})
+			check := map[string]any{"context": name}
+			if app, pinned := g.checkApps[name]; pinned {
+				check["integration_id"] = app
+			}
+			checks = append(checks, check)
 		}
 		rules := []any{map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": checks}}}
 		if g.codeOwners != "" {
@@ -1520,6 +1573,9 @@ func (g *GitHub) node(p Pull, query string) map[string]any {
 		"title": p.Title, "labels": map[string]any{"nodes": labelNodes(p.Labels)}}
 	if p.Mergeable != "" {
 		node["mergeable"] = p.Mergeable
+	}
+	if p.ReviewDecision != "" {
+		node["reviewDecision"] = p.ReviewDecision
 	}
 	if strings.Contains(query, "latestOpinionatedReviews(") {
 		node["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": p.MoreReviewPages, "endCursor": "page-1"},

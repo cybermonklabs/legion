@@ -123,7 +123,7 @@ func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) 
 	})
 }
 
-func TestTheSnapshotCarriesTheStatusContextsAtTheHead(t *testing.T) {
+func TestTheSnapshotCarriesTheStatusesAtTheHead(t *testing.T) {
 	t.Parallel()
 	t.Run("statuses at the head", func(t *testing.T) {
 		t.Parallel()
@@ -133,8 +133,9 @@ func TestTheSnapshotCarriesTheStatusContextsAtTheHead(t *testing.T) {
 		recordWindowSettlement(t, ctx, pool, legacyWindowStatusFixture(
 			cistore.StatusRef{Context: "deploy/preview", State: "success", CreatedAt: "2026-01-01T00:01:00Z"},
 			cistore.StatusRef{Context: "a-lint", State: "pending", CreatedAt: "2026-01-01T00:01:00Z"}))
-		if got, want := windowSnapshotPull(t, ctx, pool, 7).StatusContexts, []string{"a-lint", "deploy/preview"}; !slices.Equal(got, want) {
-			t.Fatalf("the status contexts of #7 at h1 = %v, want %v", got, want)
+		want := []mergewindow.CommitStatus{{Context: "a-lint", State: "pending"}, {Context: "deploy/preview", State: "success"}}
+		if got := windowSnapshotPull(t, ctx, pool, 7).Statuses; !slices.Equal(got, want) {
+			t.Fatalf("the statuses of #7 at h1 = %v, want %v", got, want)
 		}
 	})
 	t.Run("no status at the head", func(t *testing.T) {
@@ -144,8 +145,8 @@ func TestTheSnapshotCarriesTheStatusContextsAtTheHead(t *testing.T) {
 		seedApprovedSeven(t, ctx, pool, "h1")
 		recordWindowSettlement(t, ctx, pool, legacyWindowStatusFixture())
 		pr := windowSnapshotPull(t, ctx, pool, 7)
-		if pr.ChecksHead != "h1" || pr.StatusContexts != nil {
-			t.Fatalf("the snapshot's #7 = %+v, want #7 read at h1 with no status context", pr)
+		if pr.ChecksHead != "h1" || pr.Statuses != nil {
+			t.Fatalf("the snapshot's #7 = %+v, want #7 read at h1 with no status", pr)
 		}
 		encoded, err := json.Marshal(pr)
 		if err != nil {
@@ -155,8 +156,8 @@ func TestTheSnapshotCarriesTheStatusContextsAtTheHead(t *testing.T) {
 		if err := json.Unmarshal(encoded, &fields); err != nil {
 			t.Fatal(err)
 		}
-		if value, held := fields["StatusContexts"]; held {
-			t.Fatalf("the snapshot's #7 with no status encodes StatusContexts as %s; want no such key, as the build before the field wrote", value)
+		if value, held := fields["Statuses"]; held {
+			t.Fatalf("the snapshot's #7 with no status encodes Statuses as %s; want no such key, as the build before the field wrote", value)
 		}
 	})
 }

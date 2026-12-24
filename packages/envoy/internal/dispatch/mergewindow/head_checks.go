@@ -1,7 +1,10 @@
 package mergewindow
 
 import (
+	"cmp"
+	"maps"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
@@ -88,4 +91,231 @@ func checkRunOfApp(runs []CheckRun, name string, app int64) (CheckRun, bool) {
 		}
 	}
 	return CheckRun{}, false
+}
+
+type RunningCheck struct {
+	Name, Evidence string
+}
+
+type checkStanding int
+
+const (
+	checkPassed checkStanding = iota
+	checkRuns
+	checkNoRun
+	checkEnded
+)
+
+func RunningRequiredChecks(pr PullRequest, required []string, apps map[string][]int64, approvalCheck ApprovalCheck) ([]RunningCheck, bool) {
+	var running []RunningCheck
+	for _, name := range required {
+		pins := apps[name]
+		switch {
+		case name == checknames.MergeBotCheck:
+			if pins = otherAppsMergeBot(pins); len(pins) == 0 {
+				continue
+			}
+		case IsMergeOutputCheck(name):
+			continue
+		case approvalCheck.Name != "" && name == approvalCheck.Name:
+			if len(pins) == 0 {
+				continue
+			}
+			if pins = slices.DeleteFunc(slices.Clone(pins), func(app int64) bool { return app == approvalCheck.AppID }); len(pins) == 0 {
+				continue
+			}
+		}
+		if _, unread := pr.NotPassedChecks[name]; unread {
+			return nil, false
+		}
+		switch standing, evidence := requiredCheckStanding(pr, name, pins); standing {
+		case checkEnded, checkNoRun:
+			return nil, false
+		case checkRuns:
+			running = append(running, RunningCheck{Name: name, Evidence: evidence})
+		}
+	}
+	return running, true
+}
+
+func requiredCheckStanding(pr PullRequest, name string, pins []int64) (standing checkStanding, evidence string) {
+	if len(pins) == 0 {
+		return unpinnedStanding(pr, name)
+	}
+	noRun := false
+	for _, app := range pins {
+		run, found := checkRunOfApp(pr.CheckRuns, name, app)
+		switch {
+		case !found:
+			shown := evidenceRun(pr.CheckRuns, func(r CheckRun) bool { return r.App == app })
+			if shown == "" {
+				noRun = true
+				continue
+			}
+			standing, evidence = checkRuns, cmp.Or(evidence, shown)
+		case run.Failed:
+			return checkEnded, ""
+		default:
+			switch cievidence.Conclusion(run.Conclusion).Class() {
+			case cievidence.ClassPass:
+			case cievidence.ClassNotCompleted:
+				standing = checkRuns
+			default:
+				return checkEnded, ""
+			}
+		}
+	}
+	if noRun {
+		return checkNoRun, ""
+	}
+	return standing, evidence
+}
+
+func unpinnedStanding(pr PullRequest, name string) (checkStanding, string) {
+	if slices.Contains(pr.FailedChecks, name) {
+		return checkEnded, ""
+	}
+	counted, runs := false, false
+	for _, run := range pr.CheckRuns {
+		if run.Name != name {
+			continue
+		}
+		counted = true
+		switch class := cievidence.Conclusion(run.Conclusion).Class(); {
+		case run.Failed || class != cievidence.ClassPass && class != cievidence.ClassNotCompleted:
+			return checkEnded, ""
+		case class == cievidence.ClassNotCompleted:
+			runs = true
+		}
+	}
+	for _, status := range pr.Statuses {
+		if status.Context != name {
+			continue
+		}
+		counted = true
+		switch cievidence.Conclusion(status.State).Class() {
+		case cievidence.ClassPass:
+		case cievidence.ClassNotCompleted:
+			runs = true
+		default:
+			return checkEnded, ""
+		}
+	}
+	switch {
+	case !counted:
+		if shown := evidenceRun(pr.CheckRuns, func(CheckRun) bool { return true }); shown != "" {
+			return checkRuns, shown
+		}
+		return checkNoRun, ""
+	case runs:
+		return checkRuns, ""
+	}
+	return checkPassed, ""
+}
+
+func evidenceRun(runs []CheckRun, from func(CheckRun) bool) string {
+	for _, run := range runs {
+		if run.Running && from(run) {
+			return run.Name
+		}
+	}
+	return ""
+}
+
+type CheckReads struct {
+	Runs     map[string]map[int64]time.Time `json:"runs,omitempty"`
+	Statuses map[string]time.Time           `json:"statuses,omitempty"`
+	Running  map[int64]time.Time            `json:"running,omitempty"`
+}
+
+func (reads CheckReads) Add(runs []CheckRun, statuses []CommitStatus, at time.Time) CheckReads {
+	read := CheckReads{}
+	for _, run := range runs {
+		read.Runs = earliest(read.Runs, run.Name, map[int64]time.Time{run.App: at})
+		if run.Running {
+			read.Running = earlier(read.Running, run.App, at)
+		}
+	}
+	for _, status := range statuses {
+		read.Statuses = earlier(read.Statuses, status.Context, at)
+	}
+	return reads.Merge(read)
+}
+
+func (reads CheckReads) Merge(other CheckReads) CheckReads {
+	merged := CheckReads{Statuses: maps.Clone(reads.Statuses), Running: maps.Clone(reads.Running)}
+	for name, byApp := range reads.Runs {
+		merged.Runs = earliest(merged.Runs, name, byApp)
+	}
+	for name, byApp := range other.Runs {
+		merged.Runs = earliest(merged.Runs, name, byApp)
+	}
+	for context, at := range other.Statuses {
+		merged.Statuses = earlier(merged.Statuses, context, at)
+	}
+	for app, at := range other.Running {
+		merged.Running = earlier(merged.Running, app, at)
+	}
+	return merged
+}
+
+func earlier[K comparable](m map[K]time.Time, key K, at time.Time) map[K]time.Time {
+	if m == nil {
+		m = map[K]time.Time{}
+	}
+	if held, read := m[key]; !read || at.Before(held) {
+		m[key] = at
+	}
+	return m
+}
+
+func earliest(runs map[string]map[int64]time.Time, name string, byApp map[int64]time.Time) map[string]map[int64]time.Time {
+	if runs == nil {
+		runs = map[string]map[int64]time.Time{}
+	}
+	held := maps.Clone(runs[name])
+	for app, at := range byApp {
+		held = earlier(held, app, at)
+	}
+	runs[name] = held
+	return runs
+}
+
+func RequiredCheckStartedAt(reads CheckReads, required []string, apps map[string][]int64) (time.Time, bool) {
+	var start time.Time
+	found := false
+	take := func(at time.Time, read bool) {
+		if read && (!found || at.Before(start)) {
+			start, found = at, true
+		}
+	}
+	for _, name := range required {
+		pins := apps[name]
+		switch {
+		case name == checknames.MergeBotCheck:
+			if pins = otherAppsMergeBot(pins); len(pins) == 0 {
+				continue
+			}
+		case IsMergeOutputCheck(name):
+			continue
+		}
+		if len(pins) == 0 {
+			for _, at := range reads.Runs[name] {
+				take(at, true)
+			}
+			at, read := reads.Statuses[name]
+			take(at, read)
+			for _, at := range reads.Running {
+				take(at, true)
+			}
+			continue
+		}
+		for _, app := range pins {
+			at, read := reads.Runs[name][app]
+			take(at, read)
+			at, read = reads.Running[app]
+			take(at, read)
+		}
+	}
+	return start, found
 }

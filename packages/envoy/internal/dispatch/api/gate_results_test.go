@@ -326,7 +326,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 		check := displaymodel.CheckBlock{BlockID: "k1", When: docs.CheckWhenBeforeMerge,
 			PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonReadFailed}}
 		applicable := checkapply.ChecksForPR(checkapply.DocOf(checkapplyChecks([]displaymodel.CheckBlock{check})), "acme/widgets", "legion/GATE-1")
-		results, _ := gateResultsOf([]displaymodel.CheckBlock{check}, applicable, true, nil)
+		results, _ := gateResultsOf([]displaymodel.CheckBlock{check}, applicable, true, nil, "acme/widgets")
 		want := mergebot.Readiness{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactIssueResults}
 		if readiness := botReadiness("GATE-1", headCommit, 70, results); readiness != want || results.Read || !slices.Equal(results.Failing, []string{"k1"}) {
 			t.Fatalf("the gate answers %+v and the bot reads %+v; want k1 failing, the results not read, and %+v", results, readiness, want)
@@ -337,7 +337,7 @@ func TestTheGateAnswerAtAHead(t *testing.T) {
 		check := displaymodel.CheckBlock{BlockID: "k1", When: docs.CheckWhenBeforeMerge, CIRepo: "acme/..",
 			PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsNo, Reason: model.PassStandsReasonNoResult}}
 		applicable := checkapply.ChecksForPR(checkapply.DocOf(checkapplyChecks([]displaymodel.CheckBlock{check})), "acme/widgets", "legion/GATE-1")
-		results, _ := gateResultsOf([]displaymodel.CheckBlock{check}, applicable, true, nil)
+		results, _ := gateResultsOf([]displaymodel.CheckBlock{check}, applicable, true, nil, "acme/widgets")
 		want := mergebot.Readiness{Reason: mergebot.LeftOutIssueResultsNotPassed}
 		unreadable := []mergebot.UnreadableCIRepo{{Check: "k1", Value: "acme/.."}}
 		if readiness := botReadiness("GATE-1", headCommit, 70, results); readiness != want || !results.Read ||
@@ -383,16 +383,16 @@ func testGateServingSwitch(t *testing.T) {
 	require := func(when string, ready bool, failing ...string) {
 		t.Helper()
 		results, gateErr = mergebot.IssueResults{}, nil
-		if take, unread := view.WouldTake(ctx, snapshot, pr); take != ready || unread != "" || gateErr != nil ||
+		if take := view.WouldTake(ctx, snapshot, pr); take.Take != ready || take.Unread != "" || gateErr != nil ||
 			!results.Read || !slices.Equal(results.Failing, failing) || len(results.NoBranchNoResult) != 0 {
-			t.Fatalf("%s: would take=%t, unread=%q, results=%+v (%v); want ready=%t and failing %v without a waiver", when, take, unread, results, gateErr, ready, failing)
+			t.Fatalf("%s: would take=%t, unread=%q, results=%+v (%v); want ready=%t and failing %v without a waiver", when, take.Take, take.Unread, results, gateErr, ready, failing)
 		}
 	}
 	requireWrongMode := func(when string) {
 		t.Helper()
 		gateErr = nil
-		if take, unread := view.WouldTake(ctx, snapshot, pr); take || unread == "" || gateErr == nil {
-			t.Fatalf("%s: would take=%t, unread=%q, error=%v; want a refused read", when, take, unread, gateErr)
+		if take := view.WouldTake(ctx, snapshot, pr); take.Take || take.Unread == "" || gateErr == nil {
+			t.Fatalf("%s: would take=%t, unread=%q, error=%v; want a refused read", when, take.Take, take.Unread, gateErr)
 		}
 	}
 	require("before the switch, a legacy snapshot pass", true)
@@ -451,16 +451,16 @@ func TestTheLegacyGateDoesNotPassACheckFromCIOK(t *testing.T) {
 	snapshot := mergewindow.Snapshot{Repo: r.repo, DefaultBranch: "main", RequiredChecks: []string{mergebot.CIOKCheck}}
 	pr := gatePullRequest(r.issue, headCommit, 70)
 	pr.SuccessfulChecks = []string{mergebot.CIOKCheck, "go-checks"}
-	if take, unread := view.WouldTake(t.Context(), snapshot, pr); !take || unread != "" || !results.Read || len(results.Failing) != 0 {
-		t.Fatalf("go-checks succeeds in the legacy snapshot: would take=%t, unread=%q, results=%+v; want k1 to pass", take, unread, results)
+	if take := view.WouldTake(t.Context(), snapshot, pr); !take.Take || take.Unread != "" || !results.Read || len(results.Failing) != 0 {
+		t.Fatalf("go-checks succeeds in the legacy snapshot: would take=%t, unread=%q, results=%+v; want k1 to pass", take.Take, take.Unread, results)
 	}
 
 	r.holdCIOKCheck(t)
 	pr.SuccessfulChecks = []string{mergebot.CIOKCheck}
 	results = mergebot.IssueResults{}
-	if take, unread := view.WouldTake(t.Context(), snapshot, pr); !take || unread != "" || !results.Read ||
+	if take := view.WouldTake(t.Context(), snapshot, pr); !take.Take || take.Unread != "" || !results.Read ||
 		!slices.Equal(results.Failing, []string{"k1"}) || !slices.Equal(results.NoBranchNoResult, []string{"k1"}) {
-		t.Fatalf("only ci-ok succeeds in the legacy snapshot: would take=%t, unread=%q, results=%+v; want k1 failing but waived", take, unread, results)
+		t.Fatalf("only ci-ok succeeds in the legacy snapshot: would take=%t, unread=%q, results=%+v; want k1 failing but waived", take.Take, take.Unread, results)
 	}
 }
 
@@ -483,7 +483,7 @@ func TestTheGateWaivesAnAbsentCIResultOnlyWhenEveryAbsentAnswerIsNonProvingCIOK(
 		for _, nonProving := range row.answers {
 			gate.noteAbsent("c1", nonProving)
 		}
-		results, _ := gateResultsOf([]displaymodel.CheckBlock{check}, []string{"c1"}, true, gate.ciOKAbsent)
+		results, _ := gateResultsOf([]displaymodel.CheckBlock{check}, []string{"c1"}, true, gate.ciOKAbsent, "acme/widgets")
 		if got := slices.Contains(results.NoBranchNoResult, "c1"); got != row.waived {
 			t.Errorf("absent causes %v: waived=%t, want %t", row.answers, got, row.waived)
 		}
@@ -760,7 +760,7 @@ func TestTheGateDecidesEachApplicableCheckByItsAnswerAtTheHead(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			check := displaymodel.CheckBlock{BlockID: "c1", When: docs.CheckWhenBeforeMerge, PassStands: row.answer}
-			got, _ := gateResultsOf([]displaymodel.CheckBlock{check}, row.applicable, row.known, nil)
+			got, _ := gateResultsOf([]displaymodel.CheckBlock{check}, row.applicable, row.known, nil, "acme/widgets")
 			if got.Read != row.read || !slices.Equal(got.Failing, row.failing) {
 				t.Errorf("gate = %+v, want Read %t and failing %v", got, row.read, row.failing)
 			}
@@ -828,7 +828,7 @@ func TestTheGateRequiresACheckWhoseCIRepoIsNoRepositoryAtEveryHead(t *testing.T)
 			check := displaymodel.CheckBlock{BlockID: "c1", When: docs.CheckWhenBeforeMerge, CIRepo: row.ciRepo,
 				PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsNo}}
 			applicable := checkapply.ChecksForPR(checkapply.DocOf(checkapplyChecks([]displaymodel.CheckBlock{check})), "acme/gadgets", "legion/work")
-			if got, _ := gateResultsOf([]displaymodel.CheckBlock{check}, applicable, true, nil); !slices.Equal(got.Failing, row.want) {
+			if got, _ := gateResultsOf([]displaymodel.CheckBlock{check}, applicable, true, nil, "acme/gadgets"); !slices.Equal(got.Failing, row.want) {
 				t.Errorf("at an acme/gadgets pull request, c1 with ci_repo %q and no pass: the gate answers failing %v, want %v", row.ciRepo, got.Failing, row.want)
 			}
 		})
