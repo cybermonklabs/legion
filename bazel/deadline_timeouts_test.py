@@ -1,5 +1,3 @@
-"""Check deadline fit over expanded fixture rules and the actual timeout inputs."""
-
 import contextlib
 import io
 import json

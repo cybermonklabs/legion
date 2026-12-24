@@ -94,10 +94,10 @@ def check_deadlines(graph, caps, problems):
     ran = f"; deadline.sh runs {wrapped} of the {checked}"
     faults = len(problems) - initial
     if faults:
-        print(f"deadline_timeouts.py: {faults} of the {checked} tests with a deadline run under a timeout "
+        print(f"{faults} of the {checked} tests with a deadline run under a timeout "
               f"shorter than it{skipped}{ran}")
         return 1
-    print(f"deadline_timeouts.py: each of the {checked} tests with a deadline runs under a timeout that holds "
+    print(f"each of the {checked} tests with a deadline runs under a timeout that holds "
           f"it{skipped}{ran}")
     return 0
 

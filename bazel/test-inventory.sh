@@ -235,7 +235,7 @@ if result.caps is not None:
     deadline_problems = []
     status = check_deadlines(graph, result.caps, deadline_problems)
     if status == 2:
-        problems.extend(f"deadline_timeouts.py: {problem}" for problem in deadline_problems)
+        problems.extend(deadline_problems)
         report_errors(problems)
         sys.exit(status)
     problems.extend(deadline_problems)
