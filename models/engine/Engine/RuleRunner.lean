@@ -400,7 +400,7 @@ private def RetainedNudge (s : State) (limits : NativeTiming.Limits) (id : Nat) 
 /-- A stuttering moved-parent handler must still have a genuinely enabled
 configured enqueue. Checking the stuttering poststate alone cannot establish
 the lost write's admission deadline and clock. -/
-def Rules.permitsMovedParentReconciliation (rules : Rules) (s : State) (limits : Limits)
+def Rules.permitsMovedParentReconciliation (rules : Rules) (s : State) (limits : NativeTiming.Limits)
     (event : TimedFleet.Event) : Prop :=
   match rules.fleet with
   | .skipsMovedParentReconciliation old new =>
