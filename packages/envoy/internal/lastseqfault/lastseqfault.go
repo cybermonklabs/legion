@@ -31,12 +31,17 @@ import (
 // fault's subtest of Envoy's code also fails unless the check took the fault or the second writer
 // wrote nothing, and the faulted read's unless the check did not. It fails t at once where c is a
 // case its expectations refuse (Case.expectations). It skips t where no report is named
-// (reportPath) and as root; with LASTSEQFAULT_REQUIRE=1 each skip fails t.
+// (reportPath) and as root; with LASTSEQFAULT_REQUIRE=1 each skip fails t. With LASTSEQFAULT_SLICES
+// set, it runs no trial and checks the slices it names instead (census).
 func Run(t *testing.T, c Case) {
 	t.Helper()
 	expect, err := c.expectations(asks.Declared)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if given, ok := os.LookupEnv(slicesEnv); ok {
+		census(t, c, strings.Fields(given))
+		return
 	}
 	if reportPath() == "" {
 		skip(t, "%s names no report, and no Bazel test outputs directory is set: the trials run only where their outcomes are recorded", reportEnv)
@@ -49,6 +54,40 @@ func Run(t *testing.T, c Case) {
 			report(t, out)
 			judge(t, run, want, out)
 		})
+	}
+}
+
+// slicesEnv names the trials each of a package's fault targets runs, as forced-order.sh -tests
+// takes them (<test>/<subtest path>), separated by spaces: packages/envoy/scripts/lastseqfault.bzl
+// gives its census target every slice of the package.
+const slicesEnv = "LASTSEQFAULT_SLICES"
+
+// census fails t unless exactly one of targets holds each trial of c, and each of targets that
+// names t's test holds one of its trials.
+func census(t *testing.T, c Case, targets []string) {
+	t.Helper()
+	held := map[string]bool{}
+	for _, run := range c.Trials() {
+		trial := t.Name() + "/" + run.name()
+		var holders []string
+		for _, target := range targets {
+			if trial == target || strings.HasPrefix(trial, target+"/") {
+				holders = append(holders, target)
+				held[target] = true
+			}
+		}
+		switch len(holders) {
+		case 0:
+			t.Errorf("no fault target runs %s", trial)
+		case 1:
+		default:
+			t.Errorf("%d fault targets run %s, and one must: %s", len(holders), trial, strings.Join(holders, ", "))
+		}
+	}
+	for _, target := range targets {
+		if strings.HasPrefix(target, t.Name()+"/") && !held[target] {
+			t.Errorf("the fault target of %s holds no trial of %s", target, t.Name())
+		}
 	}
 }
 

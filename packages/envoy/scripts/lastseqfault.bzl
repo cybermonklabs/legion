@@ -1,0 +1,69 @@
+"""lastseqfault_tests: the targets that run one package's LoadLastSeq fault trials
+(internal/lastseqfault's Run) through forced-order.sh -binaries, each target a slice of one case's
+trials, and the census target that checks the slices hold each trial of each case once."""
+
+load("//bazel/sh:defs.bzl", "harness_test")
+
+def _words(text):
+    """text's words joined by underscores, a capital starting each word: RoleClaim gives role_claim."""
+    out = ""
+    for i in range(len(text)):
+        letter = text[i]
+        if letter.isupper() and i > 0:
+            out += "_"
+        out += letter.lower()
+    return out
+
+def _fault_test(name, binaries, package, data, tests, env):
+    harness_test(
+        name = name,
+        size = "small",
+        src = "forced-order.sh",
+        args = [
+            "-C",
+            "packages/envoy",
+            "-binaries",
+            "$(rootpath %s)" % binaries,
+            "-tests",
+            tests,
+            "-timeout",
+            "50s",
+            package,
+        ],
+        checkout = True,
+        data = [":all_files", binaries] + data,
+        env = env,
+        tags = [
+            "merge-group-placement",
+            "no-sandbox",
+        ],
+    )
+
+def lastseqfault_tests(name, binaries, package, data, cases):
+    """One target per slice of a case's trials, and `<name>_census_test`.
+
+    A slice target runs `forced-order.sh -tests <case>/<slice>`; it is named for the case, without
+    its TestLastSeqFaultThe prefix, and the slice: `<name>_role_claim_leader_copy_after_reads_test`.
+    The census target runs every case with LASTSEQFAULT_SLICES naming every slice, so a trial that
+    no slice holds, or two hold, fails it.
+
+    Args:
+      name: the prefix of the targets' names.
+      binaries: the package's hooked_test_binaries target.
+      package: the package, as forced-order.sh takes it (./cmd/listener/).
+      data: the files the trials read beside the binaries and this package's files.
+      cases: each TestLastSeqFault test of the package mapped to its slices, each the path of a
+        fault, a fault and placement, or a trial under it (leader-copy/before-reads/envoy).
+    """
+    slices = {}
+    for case, paths in cases.items():
+        for path in paths:
+            target = "%s_%s_%s_test" % (
+                name,
+                _words(case.removeprefix("TestLastSeqFault").removeprefix("The")),
+                path.replace("-", "_").replace("/", "_"),
+            )
+            slices[target] = case + "/" + path
+    _fault_test(name + "_census_test", binaries, package, data, "TestLastSeqFault", {"LASTSEQFAULT_SLICES": " ".join(slices.values())})
+    for target, tests in slices.items():
+        _fault_test(target, binaries, package, data, tests, {"LASTSEQFAULT_REQUIRE": "1"})
