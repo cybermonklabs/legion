@@ -33,6 +33,7 @@ go_test(
         "testdata/old_routes_table.go.txt",
     ],
     embed = [":dispatch-route-adopt_lib"],
+    tools = ["jj"],  # keep
     deps = [
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testexec",

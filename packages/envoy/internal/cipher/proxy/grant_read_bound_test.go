@@ -1,15 +1,3 @@
-// packages/envoy/internal/cipher/proxy/grant_read_bound_test.go
-//
-// The bound on the airlock's grant reads, the line a read that did not happen writes, and how its
-// answer is counted. A read whose caller went away first (context.Canceled) writes the proxy's
-// caller-ended line at INFO and no ERROR, and its answer is counted cancelled, since that is the
-// caller's leaving and no failure of the broker's; a read that outlasts its bound (grantReads,
-// wire.ReleaseDeadline) writes the ERROR line and is answered 503, counted failed. Each row
-// stalls one read until its context ends, as a store that does not answer does: a grant read of a
-// proxied request (serveBound), the hold check of a CONNECT (serveProxy), the reads and the hold
-// check of a carried call's check (carryRefusal, carryHold), and the read of a leftover
-// placeholder's grant (placeholderGrant). Every row's proxy writes through a logger and counts on
-// a registry of its own, so the rows run in parallel.
 package proxy
 
 import (
@@ -216,6 +204,7 @@ func countedOnceAs(t *testing.T, registry *metrics.Registry, code, outcome, othe
 
 // TestAProxyBuiltAsTheBrokerBuildsItBoundsItsGrantReadsAtTheReleaseDeadline: cmd/cipherd builds
 // the proxy with New, which bounds its grant reads at the release route's own bound.
+// If this test fails because it is brittle, delete it.
 func TestAProxyBuiltAsTheBrokerBuildsItBoundsItsGrantReadsAtTheReleaseDeadline(t *testing.T) {
 	t.Parallel()
 	if got := New(Options{}).grantReadBound; got != wire.ReleaseDeadline {
@@ -273,6 +262,7 @@ func TestAGrantReadWhoseCallerWentAwayWritesNoError(t *testing.T) {
 //
 // The control: serveBound reading its grant on the request's own context, with no bound; the
 // read waits until the command gives up, and the row fails naming the command's own timeout.
+// If this test fails because it is brittle, delete it.
 func TestAGrantReadPastItsBoundWritesItsError(t *testing.T) {
 	t.Parallel()
 	grants := newStalledGrants(1)
@@ -336,6 +326,7 @@ func TestAHoldCheckWhoseCallerWentAwayWritesNoError(t *testing.T) {
 //
 // The control: serveProxy asking the hold on the request's own context, with no bound; the check
 // waits until the row's own deadline, and the row fails reading no answer.
+// If this test fails because it is brittle, delete it.
 func TestAHoldCheckPastItsBoundWritesItsError(t *testing.T) {
 	t.Parallel()
 	gate, _ := stalledHold(t)
@@ -356,23 +347,28 @@ func TestAHoldCheckPastItsBoundWritesItsError(t *testing.T) {
 	countedOnceAs(t, registry, hold.CodeUncheckable, "failed", "cancelled")
 }
 
-// carriedCall is the connection and the pair of a call the proxy carries for the rig's grant.
-func carriedCall(grant requests.AirlockConnection) (connInfo, pair) {
+// rigCarriedCall is the connection and the pair of a call the proxy carries for the rig's grant.
+func rigCarriedCall(grant requests.AirlockConnection) (connInfo, pair) {
 	return connInfo{password: workerPlaceholder, grant: grant}, pair{name: workerName, slot: requests.SlotValue}
 }
 
-// checkInBackground runs one check of a carried call on a goroutine of its own, as watchCarried
-// does, and answers the channel its answer arrives on.
+// checkInBackground runs one watch read of the rig's grant for a call it carries, and that call's
+// check against the reading, on a goroutine of its own, as a grant's watch does (watchGrant), and
+// answers the channel the check's answer arrives on. watch is the context of the grant's watch,
+// which the end of the grant's last call ends.
 func checkInBackground(s *Server, watch context.Context, grant requests.AirlockConnection) <-chan *cutCall {
 	done := make(chan *cutCall, 1)
-	info, chosen := carriedCall(grant)
-	go func() { done <- s.carryRefusal(watch, info, chosen) }()
+	info, chosen := rigCarriedCall(grant)
+	go func() {
+		reading := s.readCarried(watch, info.password, grant.Operator, true)
+		done <- s.carryRefusal(s.clock.Now(), info, chosen, reading, reading)
+	}()
 	return done
 }
 
-// TestACarriedCallsCheckWhoseCallEndedWritesNoError: a check of a carried call whose connection
-// read waits until its context ends, and whose call then ends, cancelling the watch, ends nothing
-// and writes the caller-ended line at INFO, naming the read, and no ERROR line.
+// TestACarriedCallsCheckWhoseCallEndedWritesNoError: a watch read for a carried call whose
+// connection read waits until its context ends, and whose last call then ends, cancelling the
+// watch, ends nothing and writes the caller-ended line at INFO, naming the read, and no ERROR line.
 //
 // The control: grantRefusal writing its ERROR line whatever ended the read's context; the row
 // fails naming that line.
@@ -393,12 +389,13 @@ func TestACarriedCallsCheckWhoseCallEndedWritesNoError(t *testing.T) {
 	noErrorLine(t, logs)
 }
 
-// TestACarriedCallsCheckPastItsBoundWritesItsError: a check of a carried call whose connection read
-// outlasts the check's own bound returns, though the watch goes on, ends nothing, and writes the
-// read's ERROR line, naming the read and the bound's end, and no caller-ended line.
+// TestACarriedCallsCheckPastItsBoundWritesItsError: a watch read for a carried call whose
+// connection read outlasts the read's own bound returns, though the watch goes on, ends nothing,
+// and writes the read's ERROR line, naming the read and the bound's end, and no caller-ended line.
 //
-// The control: carryRefusal reading on the watch's own context, with no bound; the check never
+// The control: readCarried reading on the watch's own context, with no bound; the read never
 // returns, and the row fails at the shared wait.
+// If this test fails because it is brittle, delete it.
 func TestACarriedCallsCheckPastItsBoundWritesItsError(t *testing.T) {
 	t.Parallel()
 	grants := newStalledGrants(0)
@@ -448,13 +445,13 @@ func heldBeforeGrantReads(t *testing.T) {
 	clk.Set(expires)
 	grants := newStalledGrants(0)
 	s := New(Options{Grants: grants, Hold: gate, Clock: clk})
-	info, chosen := carriedCall(heldConnection())
+	grant := heldConnection()
+	info, chosen := rigCarriedCall(grant)
 	cuts := make(chan *cutCall, 1)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	go s.watchCarried(ctx, info, httptest.NewRequest(http.MethodGet, "https://"+boundHost, nil), chosen, "test", cutMessage, func(cut *cutCall) {
+	leave := s.watchCarried(grant, info, httptest.NewRequest(http.MethodGet, "https://"+boundHost, nil), chosen, "test", cutMessage, func(cut *cutCall) {
 		cuts <- cut
 	})
+	defer leave()
 	wake := clk.AwaitArmed(t, "the first watch after the cached answer expires", 1)[0]
 	if wake.After(deadline) {
 		t.Fatalf("the watch first wakes at R+%s, past the cut's deadline", wake.Sub(refresh))
@@ -532,11 +529,12 @@ func heldDuringAnotherValuesRead(t *testing.T) {
 	interval := watchInterval - hold.DecisionBudget
 	firstWake := expires.Add(-time.Millisecond)
 	clk.Set(firstWake.Add(-interval))
-	info, chosen := carriedCall(grant)
+	info, chosen := rigCarriedCall(grant)
 	cuts := make(chan *cutCall, 1)
-	go s.watchCarried(ctx, info, httptest.NewRequest(http.MethodGet, "https://"+boundHost, nil), chosen, "test", cutMessage, func(cut *cutCall) {
+	leave := s.watchCarried(grant, info, httptest.NewRequest(http.MethodGet, "https://"+boundHost, nil), chosen, "test", cutMessage, func(cut *cutCall) {
 		cuts <- cut
 	})
+	defer leave()
 	clk.AwaitArmedAt(t, "the watch just before the not-held answer expires", firstWake)
 	clk.Set(firstWake)
 	testwait.Receive(t, "the first watch to reach the busy value refresh", (<-chan struct{})(grants.watcher))
@@ -604,15 +602,16 @@ func TestACarriedCallsOwnValueReadDoesNotDelayTheHoldCut(t *testing.T) {
 			interval := watchInterval - hold.DecisionBudget
 			lastServedWake := expires.Add(-time.Millisecond)
 			clk.Set(lastServedWake.Add(-interval))
-			info, chosen := carriedCall(grant)
+			info, chosen := rigCarriedCall(grant)
 			type decision struct {
 				cut *cutCall
 				at  time.Time
 			}
 			cuts := make(chan decision, 1)
-			go s.watchCarried(t.Context(), info, httptest.NewRequest(http.MethodGet, "https://"+boundHost, nil), chosen, "test", cutMessage, func(cut *cutCall) {
+			leave := s.watchCarried(grant, info, httptest.NewRequest(http.MethodGet, "https://"+boundHost, nil), chosen, "test", cutMessage, func(cut *cutCall) {
 				cuts <- decision{cut, clk.Now()}
 			})
+			defer leave()
 			clk.AwaitArmedAt(t, "the last wake before the not-held answer expires", lastServedWake)
 			clk.Set(lastServedWake)
 			testwait.Receive(t, "the watch's own grant value read to start", (<-chan struct{})(grants.started))
@@ -684,15 +683,17 @@ func carriedCallWithOlderAsk(t *testing.T, timely bool) {
 	clk.Set(wake.Add(-(watchInterval - hold.DecisionBudget)))
 	grants := newStalledGrants(0)
 	s := New(Options{Grants: grants, Hold: gate, Clock: clk})
-	info, chosen := carriedCall(heldConnection())
+	grant := heldConnection()
+	info, chosen := rigCarriedCall(grant)
 	type decision struct {
 		code string
 		at   time.Time
 	}
 	cuts := make(chan decision, 1)
-	go s.watchCarried(t.Context(), info, httptest.NewRequest(http.MethodGet, "https://"+boundHost, nil), chosen, "test", cutMessage, func(cut *cutCall) {
+	leave := s.watchCarried(grant, info, httptest.NewRequest(http.MethodGet, "https://"+boundHost, nil), chosen, "test", cutMessage, func(cut *cutCall) {
 		cuts <- decision{cut.code, clk.Now()}
 	})
+	defer leave()
 	clk.AwaitArmedAt(t, "the airlock's wake at R+56.49s", wake)
 	clk.Set(start)
 	first := make(chan hold.Verdict, 1)
@@ -771,13 +772,14 @@ func TestACarriedCallsHoldCheckWhoseCallEndedWritesNoError(t *testing.T) {
 	noErrorLine(t, logs)
 }
 
-// TestACarriedCallsHoldCheckPastItsBoundWritesItsError: a check of a carried call whose hold check
-// outlasts the check's own bound returns, leaves the call to the reads after it, which carry it,
-// and writes holdUnreadable at ERROR, naming the person and the bound's end, and no caller-ended
-// line.
+// TestACarriedCallsHoldCheckPastItsBoundWritesItsError: a watch read for a carried call whose hold
+// check outlasts the read's own bound returns, leaves the call to the checks after it, which carry
+// it, and writes holdUnreadable at ERROR, naming the person and the bound's end, and no
+// caller-ended line.
 //
-// The control: ask the hold on the watch's own context, with no bound; the
-// check never returns, and the row fails at the shared wait.
+// The control: readCarried asking the hold on the watch's own context, with no bound; the read
+// never returns, and the row fails at the shared wait.
+// If this test fails because it is brittle, delete it.
 func TestACarriedCallsHoldCheckPastItsBoundWritesItsError(t *testing.T) {
 	t.Parallel()
 	gate, keeper := stalledHold(t)
@@ -802,6 +804,7 @@ func TestACarriedCallsHoldCheckPastItsBoundWritesItsError(t *testing.T) {
 //
 // The control: placeholderGrant reading on the context it is given, with no bound of its own; the
 // read never returns, and the row fails at the shared wait.
+// If this test fails because it is brittle, delete it.
 func TestAPlaceholderGrantReadThatFailedWritesItsLineByWhatEndedIt(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

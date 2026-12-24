@@ -8,19 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// PersonMembership is what Dispatch holds to confirm that a person signed in through the sign-in
-// issuer may still use it: the issuer's refresh token for them and how long ago their membership
-// was last confirmed. A person recorded any other way (the local/test identity header, the local
-// dev sign-in, the people migration), or whose sign-in has ended, holds neither: an empty
-// RefreshToken and Confirmed false. A stored refresh token that does not open (peoplestore.PgPeopleStore
-// keeps it sealed under the signing key) is no RefreshToken either, and Confirmed is false, but
-// Unopenable tells it from no token and TokenRead holds it. ConfirmedAge is the confirmation's age
-// as the store's clock measures it (the database's now() minus the time it recorded), never a
-// server process's clock, so every process judges a confirmation's age alike; it is zero when the
-// row records no confirmation, and is the row's own for a token that does not open, from which the
-// 24-hour rule measures. Subject is the Google account (`sub`) that last signed in to the address
-// with Google for a Workspace domain; empty for an address no such sign-in recorded. Ending a
-// sign-in keeps it.
 type PersonMembership struct {
 	RefreshToken string
 	Confirmed    bool
@@ -104,11 +91,7 @@ type SignInOutlivingAsk func(ctx context.Context, tx pgx.Tx, email string) (bool
 // assignee picker's options, and each sign-in's membership. Every sign-in and confirmation is
 // dated by the store's own clock (the database's now()), not by the caller's.
 type PeopleStore interface {
-	// Record notes that email has signed in, keeping any membership it already holds.
 	Record(ctx context.Context, email string) error
-	// SignIn records a Cognito sign-in and its verified name claim; an empty name keeps any stored name.
-	// The stored subject is neither read nor written. A refresh token stored in plain text is
-	// retired first.
 	SignIn(ctx context.Context, email, refreshToken, name string) error
 	// SignInSubject records a sign-in for a Workspace domain, confirmed now: subject is the Google
 	// account's `sub`, and hostedDomain the ID token's `hd`, "" for none. When email already holds
@@ -125,8 +108,6 @@ type PeopleStore interface {
 	// Membership reads email's membership; found is false for a person who never signed in, whose
 	// membership is empty but for ReadAt.
 	Membership(ctx context.Context, email string) (membership PersonMembership, found bool, err error)
-	// Confirm records a refresh that confirmed email's Cognito-pool membership now, with the
-	// refresh token to use next.
 	Confirm(ctx context.Context, email, refreshToken string) error
 	// ConfirmSubject records a refresh that confirmed email's domain-mode membership now, with the
 	// refreshed ID token's hostedDomain: the write happens only while the row still records

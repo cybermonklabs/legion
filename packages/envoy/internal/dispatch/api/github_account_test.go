@@ -13,19 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
 
-// recordedSignIn is one sign-in an identity made: whose, and whether the request already held its
-// Idempotency-Key (requestKeyClaimKey) when it ran, where a sign-in's own bookkeeping would commit
-// beside the request's write and the key would mark nothing of it.
 type recordedSignIn struct {
 	person   string
 	underKey bool
 }
 
-// signInRecordingIdentity is the package's header identity (headerIdentity) answering the
-// verified-browser interface production's cookie identity answers
-// (identity.PrincipalIdentity), which records each sign-in it makes. principals is each person's
-// verified principal, and a person it does not name has none; Principal signs nobody in, as the
-// interface says.
 type signInRecordingIdentity struct {
 	header     identity.HeaderIdentity
 	principals map[string]auth.Principal
@@ -47,7 +39,6 @@ func (i *signInRecordingIdentity) Principal(_ *http.Request, email string) (auth
 	return principal, found, nil
 }
 
-// taken is every sign-in made since the last call.
 func (i *signInRecordingIdentity) taken() []recordedSignIn {
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -58,13 +49,6 @@ func (i *signInRecordingIdentity) taken() []recordedSignIn {
 
 var _ identity.PrincipalIdentity = (*signInRecordingIdentity)(nil)
 
-// A keyed disconnect signs its caller in once, before its Idempotency-Key is claimed, and reads the
-// caller's principal under the key without signing anyone in again, so the key marks the
-// disconnect alone. The principal is the one the request's own person holds: alice's disconnect
-// ends her connection and leaves bob's standing, and so does a machine credential sent beside
-// bob's person, which signs nobody in and ends nothing. Alice's repeat under her key is answered
-// from the key, signed in once more before the key, and bob's unkeyed /api/v1 disconnect signs him
-// in once and ends his own connection.
 func TestGitHubAccountKeyedDisconnectSignsInBeforeItsKeyAndEndsOnlyItsOwnPrincipalsConnection(t *testing.T) {
 	t.Parallel()
 	const issuer = "https://issuer.example"
@@ -74,7 +58,6 @@ func TestGitHubAccountKeyedDisconnectSignsInBeforeItsKeyAndEndsOnlyItsOwnPrincip
 	}}
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{identity: people})
 	people.header = headerIdentity(database)
-	// A connected row as the account routes read it: neither of them opens its token.
 	for person, id := range map[string]int64{"alice": 10, "bob": 20} {
 		seedExec(t, database, person+"'s connection", `insert into github_connections
 			(issuer, subject, state, github_user_id, github_login, access_token) values ($1, $2, 'connected', $3, $4, 'gh1:never-opened')`,

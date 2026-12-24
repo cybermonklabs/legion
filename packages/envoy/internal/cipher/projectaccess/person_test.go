@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// personServer answers Dispatch's person route with what answer gives for the person asked about
-// and the number of the call for that person, and counts every call.
 func personServer(t *testing.T, answer func(person string, call int) (int, string)) (*httptest.Server, func() int) {
 	t.Helper()
 	var mu sync.Mutex
@@ -45,10 +43,6 @@ func personServer(t *testing.T, answer func(person string, call int) (int, strin
 	return server, func() int { mu.Lock(); defer mu.Unlock(); return total }
 }
 
-// TestPersonAnswersHeldAndAsOf: Person reads the person route's held and as_of beside its member
-// kind, asks about the canonical login, and stamps the answer with the moment it asked. A member
-// kind the broker does not know is still an answer here, since its held decodes. The stand-in
-// answers held as its test sets it, and an as_of that only moves forward.
 // If this test fails because it is brittle, delete it.
 func TestPersonAnswersHeldAndAsOf(t *testing.T) {
 	answers := map[string]string{
@@ -100,13 +94,6 @@ func TestPersonAnswersHeldAndAsOf(t *testing.T) {
 	}
 }
 
-// TestPersonAnswersNotHeldUntil: Person reads the optional deadline on a not-held answer.
-// An answer with no deadline returns the zero time. Every read of one cached answer carries the same deadline, never one moved from the
-// moment it was read, and the stand-in answers the deadline its test sets on a not-held answer
-// alone, as Dispatch does.
-//
-// Control: askPerson decoding no not_held_until; ada's answer reads back with none, and the test
-// fails naming her.
 // If this test fails because it is brittle, delete it.
 func TestPersonAnswersNotHeldUntil(t *testing.T) {
 	adaUntil := time.Date(2026, 11, 17, 0, 0, 5, 250_000_000, time.UTC)
@@ -146,14 +133,6 @@ func TestPersonAnswersNotHeldUntil(t *testing.T) {
 	}
 }
 
-// TestPersonAnswersErrNoHeldFieldFromTheCacheForThirtySeconds: when Dispatch cannot read the
-// hold, Person returns ErrNoHeldField instead of treating the person as not held. It answers
-// from the cache for CacheTTL, as every answer, and asks Dispatch again once thirty seconds have
-// passed since it asked, so such a Dispatch is asked once per person per thirty seconds, not six
-// times.
-//
-// Control: Person keeping such an answer five seconds, as it did; its read just under thirty
-// seconds later asks Dispatch again, and the test fails naming that read.
 func TestPersonAnswersErrNoHeldFieldFromTheCacheForThirtySeconds(t *testing.T) {
 	server, calls := personServer(t, func(person string, _ int) (int, string) {
 		return http.StatusOK, `{"person":"` + person + `","member_kind":"full","member_kind_as_of":"2026-11-16T00:00:05Z"}`
@@ -178,15 +157,6 @@ func TestPersonAnswersErrNoHeldFieldFromTheCacheForThirtySeconds(t *testing.T) {
 	ask(2, "thirty seconds later")
 }
 
-// TestAFailedReadIsTheNextReadsAnswerWhicheverReadAsked: a read of the person route that failed is
-// the answer to the person's next reads for two seconds, whichever of MemberKind and Person made
-// it and whichever reads next: a Person read's failure fails the MemberKind read after it with no
-// call of its own, and a MemberKind read's failure fails the Person read after it the same way.
-// Once two seconds have passed, the next read asks Dispatch again.
-//
-// The fault: a Person read keeping no failure and taking none, as it did beside the hold gate's
-// own memory; the MemberKind read after its failure asks Dispatch, and the test fails naming that
-// read.
 func TestAFailedReadIsTheNextReadsAnswerWhicheverReadAsked(t *testing.T) {
 	server, calls := personServer(t, func(string, int) (int, string) {
 		return http.StatusServiceUnavailable, `{"error":"down"}`
@@ -217,9 +187,6 @@ func TestAFailedReadIsTheNextReadsAnswerWhicheverReadAsked(t *testing.T) {
 	read("ada@example.com", false, 3, "by MemberKind two seconds after the failure")
 }
 
-// TestMemberKindReadsAnAnswerWithNoHeld: MemberKind reads member_kind from the one cached person
-// answer whether or not it has held, so an older Dispatch still answers it, and keeps it thirty
-// seconds; Person reads the same entry.
 func TestMemberKindReadsAnAnswerWithNoHeld(t *testing.T) {
 	server, calls := personServer(t, func(person string, _ int) (int, string) {
 		return http.StatusOK, `{"person":"` + person + `","member_kind":"restricted","member_kind_as_of":"2026-11-16T00:00:05Z"}`
@@ -247,8 +214,6 @@ func TestMemberKindReadsAnAnswerWithNoHeld(t *testing.T) {
 	kind(2, "thirty seconds later")
 }
 
-// TestConcurrentAsksForOnePersonShareOneCall: Person and MemberKind asked at once about one person
-// make one call to Dispatch, and every caller gets its answer.
 // If this test fails because it is brittle, delete it.
 func TestConcurrentAsksForOnePersonShareOneCall(t *testing.T) {
 	entered, release := make(chan struct{}, 16), make(chan struct{})
@@ -303,10 +268,6 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-// TestClientFailureTTLControlsAllThreeWindows pins Client.FailureTTL for all three windows it
-// governs — kept failed reads (from return time), unknown member-kind cache entries (from ask
-// time), and in-flight call age before errStillAsking — plus sweep eviction of aged failures,
-// while leaving unset clients on the literal 2 s default and full-member caching on 30 s.
 // If this test fails because it is brittle, delete it.
 func TestClientFailureTTLControlsAllThreeWindows(t *testing.T) {
 	start := time.Date(2026, 11, 16, 0, 0, 10, 0, time.UTC)

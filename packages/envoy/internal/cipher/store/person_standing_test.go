@@ -9,17 +9,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
-// answerHeld and answerNotHeld are the held of an answer that names it, as KeepPersonAnswer takes
-// it.
 var (
 	answerHeld    = new(true)
 	answerNotHeld = new(false)
 )
 
-// TestPersonStandingKeepsTheLaterAnswerOfACanonicalLogin: a person the broker kept no answer for
-// is not found, and KeepPersonAnswer writes an answer's hold unless the row holds one Dispatch gave
-// later by its own clock, so an older answer written after a newer one leaves the newer. The
-// table takes a person as record.CanonicalLogin spells one and refuses every other spelling.
 func TestPersonStandingKeepsTheLaterAnswerOfACanonicalLogin(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := t.Context()
@@ -56,15 +50,6 @@ func TestPersonStandingKeepsTheLaterAnswerOfACanonicalLogin(t *testing.T) {
 	}
 }
 
-// TestPersonStandingKeepsTheDeadlineWithItsAnswer: a not-held answer's deadline is written with
-// that answer under the same rule,
-// so the row's deadline is always the latest answer's: a later held answer, which names none,
-// clears it; an older not-held answer written after it changes nothing; and a later not-held one
-// writes its own. An answer naming no deadline reads back as none.
-//
-// Control: KeepPersonAnswer's update of person_standing leaving not_held_until out of its set
-// list; the held answer as of t2 reads back with the deadline of the not-held answer before it,
-// and the test fails naming that write.
 func TestPersonStandingKeepsTheDeadlineWithItsAnswer(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := t.Context()
@@ -100,16 +85,6 @@ func TestPersonStandingKeepsTheDeadlineWithItsAnswer(t *testing.T) {
 	}
 }
 
-// TestMemberKindKeepsTheLaterAnswer: a person no kind is kept for is not found, and
-// KeepPersonAnswer writes the kind an answer named unless the row holds one Dispatch gave later by
-// its own clock, whether or not the answer names held: a later restricted answer replaces a full
-// one; an older full answer written after it changes nothing; a later answer naming no kind keeps
-// none; and a later full one writes its own. The kind is kept as Dispatch spelled it, one this
-// broker does not know included.
-//
-// Control: KeepPersonAnswer writing every kind whatever the row holds (its where clause gone); the
-// full answer as of t1, written after the restricted one as of t2, reads back, and the test fails
-// naming that write.
 func TestMemberKindKeepsTheLaterAnswer(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := t.Context()
@@ -149,12 +124,6 @@ func TestMemberKindKeepsTheLaterAnswer(t *testing.T) {
 	}
 }
 
-// TestKeepPersonAnswerWritesBothRowsOrNeither checks the two database times and proves that
-// a write of both facts rolls back the kind if the database refuses to write the hold.
-//
-// The fault: KeepPersonAnswer's two writes made on the pool, outside one transaction; the
-// restricted kind of the answer as of t3 is kept though its hold was not, and the test fails
-// naming that write.
 func TestKeepPersonAnswerWritesBothRowsOrNeither(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := t.Context()
@@ -186,8 +155,6 @@ func TestKeepPersonAnswerWritesBothRowsOrNeither(t *testing.T) {
 	rows("full", t2, false, t2, "a restricted, held answer as of t3 whose hold could not be written")
 }
 
-// refuseStandingWrites makes person_standing refuse every insert and update, as a table whose
-// writes fail while person_member_kind's do not.
 func refuseStandingWrites(t *testing.T, st *store.Store) {
 	t.Helper()
 	for _, statement := range []string{

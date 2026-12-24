@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
@@ -29,16 +30,26 @@ const (
 )
 
 // caller is who server.authenticate proved a request came from. Which field is set follows from
-// the route's authentication, and only the adapter for that authentication reads it.
+// the route's authentication, and only the adapter for that authentication reads it; its
+// normalized form, which the answer's record names, is principal.
 type caller struct {
 	launcher   enroll.Credential
 	enrollment string
+	// enrollmentOperator is the operator column of the session proof's enrollment row, as the
+	// proof's verification read it (proof.Subject.Enrollment.Operator), "" for none: the person the
+	// hold step asks about (refuseHeldProof). It is the column as written, not session.Person,
+	// which BROKER_POD_OPERATORS can remap for a pod (requests.Machine.operatorOf).
+	enrollmentOperator string
+	// session is the session a session proof's enrollment is, normalized as the policy reads it
+	// from the row the proof's verification read (requests.Machine.ProvedSession): its actual
+	// session, person, service and projects.
+	session requests.SessionPrincipal
 	// account is the caller BROKER_API_ACCOUNTS gives the service whose ServiceAccount token
 	// authenticated the request: its name, which a handler that acts logs, and the powers that
 	// name carries, which authenticate checks against the route's before the handler runs.
 	account Account
 	// proved is the account that token proved, the key BROKER_API_ACCOUNTS lists the caller
-	// under, which introspectorAuth hands its handler.
+	// under, which introspectorAuth hands its handler and principal records.
 	proved identity.Account
 	// service is the login the ServiceAccount token that authenticated the request made,
 	// machine.Service.VerifyServiceToken's own answer: the service that account logs in as,
@@ -68,8 +79,9 @@ const (
 	// no power reaches nothing (may refuses it), and TestEveryAccountRouteDeclaresItsPower fails
 	// on one.
 	noPower power = 0
-	// readsTokensBack is reading one of the broker's own access tokens back (RFC 7662): whether
-	// it is live and what it carries. A resource server needs this and nothing else.
+	// readsTokensBack is reading the broker's own access tokens back (RFC 7662).
+	// Routes declaring it spend DefaultIntrospectionLimit before caller verification.
+	// A resource server needs this and nothing else.
 	readsTokensBack power = 1 << iota
 	// relaysDecisions is reading what a person has to decide and relaying the decisions
 	// themselves — approvals, denials, dismissals of an expired request and both revocations by
@@ -244,9 +256,9 @@ func launcherEndAuth(h func(*server, http.ResponseWriter, *http.Request, enroll.
 // names as its operator (refuseHeldProof): one Dispatch holds is refused 403 MEMBERSHIP_HELD, and
 // every person is 503 HOLD_UNCHECKABLE while the gate cannot decide. A pod's enrollment names no
 // operator and is asked nothing.
-func sessionAuth(h func(*server, http.ResponseWriter, *http.Request, string)) routeHandler {
+func sessionAuth(h func(*server, http.ResponseWriter, *http.Request, requests.SessionPrincipal)) routeHandler {
 	return routeHandler{auth: authProof, hold: (*server).refuseHeldProof, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) {
-		h(s, w, r, who.enrollment)
+		h(s, w, r, who.session)
 	}}
 }
 
@@ -286,10 +298,11 @@ func accountAuth(needs power, h func(*server, http.ResponseWriter, *http.Request
 	}}
 }
 
-// introspectorAuth is accountAuth for the one route whose answer depends on which listed account
-// calls: introspection, which answers a token BROKER_EXCHANGE_INTROSPECTORS binds to other
-// accounts not live (oauth.Provider.IntrospectAs). Its handler is given the account the caller's
-// token proved, as BROKER_API_ACCOUNTS lists it, in place of the caller's name.
+// introspectorAuth is accountAuth for the routes whose answer depends on which listed account
+// calls: scalar and batch introspection, which answer a token BROKER_EXCHANGE_INTROSPECTORS binds
+// to other accounts not live (oauth.Provider.IntrospectAs, oauth.Provider.IntrospectBatch). Its
+// handler is given the account the caller's token proved, as BROKER_API_ACCOUNTS lists it, in
+// place of the caller's name.
 func introspectorAuth(needs power, h func(*server, http.ResponseWriter, *http.Request, identity.Account)) routeHandler {
 	return routeHandler{auth: authAccount, power: needs, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) {
 		h(s, w, r, who.proved)
@@ -358,7 +371,7 @@ func edgeListenerAuth(h func(*server, http.ResponseWriter, *http.Request, EdgeLi
 // given the session the request's __Host-broker-session cookie names, or the zero session when it
 // names none that is live, since what that means is the route's to answer: the page starts a
 // sign-in, a decision answers a page linking the record it names. Every route of the class spends
-// its source address's bucket first, the one the account class spends (authenticate), so no
+// its source address's DefaultAccountLimit bucket first (authenticate), so no
 // caller drives a record read, a token request to the sign-in provider or a session write
 // unmetered. Mounted only when the broker builds its approval page, which every broker does but
 // one with BROKER_SIGNIN=off.
@@ -378,8 +391,8 @@ func signInAuth(h func(*approval.Page, http.ResponseWriter, *http.Request, appro
 // broker token is also every session that person's agents run, so it cannot single out one
 // operator. A token whose check reached no verdict because its issuer's discovery document has
 // not been read or its key set could not be read is no refusal: 503 issuer_unavailable with
-// Retry-After (operatorCaller). Every route of the class spends its source address's bucket
-// first, the one the account class spends (authenticate), so a flood of forged tokens costs no
+// Retry-After (operatorCaller). Every route of the class spends its source address's
+// DefaultAccountLimit bucket first (authenticate), so a flood of forged tokens costs no
 // verification. The handler is given the operator's account, which every row it writes names as
 // its writer.
 //
@@ -459,8 +472,18 @@ func routes() []apiRoute {
 		// Read one of the broker's access tokens back (RFC 7662): whether it is live and, when it
 		// is, the session, the person and the projects it carries, and the key it is bound to. A
 		// token whose entry BROKER_EXCHANGE_INTROSPECTORS binds is live to the accounts it names
-		// alone. Mounted only when the broker runs its OAuth provider.
+		// alone. Mounted only when the broker runs its OAuth provider. Its declared
+		// readsTokensBack power selects the separate introspection bucket, once per request before
+		// verification.
 		{http.MethodPost, "/v1/oauth/introspect", introspectorAuth(readsTokensBack, (*server).introspect)},
+		// Read up to 50,000 access tokens in one primary statement, then ask the hold gate once
+		// per distinct person. Results preserve every input position, including duplicates,
+		// as an answer or a scalar refusal, and a token whose entry BROKER_EXCHANGE_INTROSPECTORS
+		// binds is live to the accounts it names alone, as on the scalar route. The streamed JSON
+		// body is at most 32 MiB, with invalid input or an excess token refused 400. This spends
+		// the introspection bucket once before verification and runs under the existing 45-second
+		// request deadline.
+		{http.MethodPost, "/v1/oauth/introspect/batch", introspectorAuth(readsTokensBack, (*server).introspectBatch)},
 		// End one of the broker's own access tokens (RFC 7009), an exchanged pod's or workflow
 		// run's included, which nothing else can end before its own expiry: the form names the
 		// token, the client it was issued to, and optionally which kind to look for first. It
@@ -484,6 +507,22 @@ func routes() []apiRoute {
 		// name stays bound to that account, as it is for good. Mounted only when the broker runs
 		// its OAuth provider.
 		{http.MethodPost, "/v1/oauth/exchange/pod-sessions/release", serviceAuth((*server).releasePodSessions)},
+		// Register that the tmux pane of a box proving one key may trade under one session name,
+		// the role's: the row the token exchange reads before it admits the pane's trade, which
+		// names the answer's machine as its subject (the pane-session subject token type) and
+		// carries no machine token, written by the box's own daemon as it starts the pane. The
+		// caller presents the box's machine subject token as its bearer and its type in
+		// X-Subject-Token-Type, verified as the exchange verifies a subject token, and must be
+		// listed in BROKER_PANE_REGISTRARS. A name's first registration binds it, for good, to the
+		// machine that wrote it, and another machine's registration of the name is 409
+		// SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR. Mounted only when the broker runs its OAuth
+		// provider.
+		{http.MethodPost, "/v1/oauth/exchange/pane-sessions", public((*server).registerPaneSession)},
+		// Release the caller's machine's registration of one pane session name at a generation
+		// at most the one named, so the token exchange admits no pane's trade under it; a
+		// registration of a later generation stays live. The caller authenticates as at the
+		// registration. Mounted only when the broker runs its OAuth provider.
+		{http.MethodPost, "/v1/oauth/exchange/pane-sessions/release", public((*server).releasePaneSession)},
 		// Extend the calling session's lease.
 		{http.MethodPost, "/v1/enrollments/{id}/renew", renewAuth((*server).renewEnrollment)},
 		// Describe the caller's enrollment, pending requests and live grants.

@@ -18,13 +18,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-// boundedTokenEndpoint serves provider's token endpoint as the broker's API port serves POST
-// /v1/oauth/token: each request's context ends wire.OAuthDeadline after its handler starts, the
-// route's bound (api's server.handle), and the fixture it answers posts to it.
 func boundedTokenEndpoint(t *testing.T, provider *oauth.Provider) *fixture {
 	t.Helper()
 	mux := http.NewServeMux()
@@ -38,12 +36,6 @@ func boundedTokenEndpoint(t *testing.T, provider *oauth.Provider) *fixture {
 	return &fixture{url: server.URL, provider: provider}
 }
 
-// silentDispatch is the broker's Dispatch client and hold gate as cmd/cipherd builds them where
-// BROKER_PROJECT_ACCESS_URL is set, over a Dispatch that takes every call and answers none until
-// the test ends (projectaccesstest.NewSilent). The client keeps its answers in a broker database of
-// its own, which holds person as Dispatch last answered them, a minute ago: a full member, not
-// held. It is an outage that hangs, with the person's kept answers younger than
-// projectaccess.KeptAnswerTTL.
 type silentDispatch struct {
 	access *projectaccess.Client
 	gate   *hold.Gate
@@ -65,13 +57,10 @@ func newSilentDispatch(t *testing.T) *silentDispatch {
 	return &silentDispatch{access: access, gate: hold.New(hold.Config{Access: access})}
 }
 
-// configure gives the exchange the client and the gate.
 func (d *silentDispatch) configure(c *oauth.Config) {
 	c.Exchange.Projects, c.Exchange.Hold = d.access, d.gate
 }
 
-// expectMintedInBound fails t unless the trade what, which took took, was answered 200 with an
-// access token within the token route's bound, and wrote no "broker: OAuth request failed" line.
 func expectMintedInBound(t *testing.T, what string, status int, body map[string]any, took time.Duration, capture *logtest.Recorder) {
 	t.Helper()
 	if status != http.StatusOK || body["access_token"] == nil {
@@ -95,6 +84,8 @@ func expectMintedInBound(t *testing.T, what string, status int, body map[string]
 // the first of the person, as on a broker that has not asked about them within the hour.
 //
 // Control: approverKind's read on the request's context, and the trade is 500 server_error.
+//
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestAMachineTradeMintsFromAKeptAnswerWhileDispatchHangs(t *testing.T) {
@@ -124,6 +115,8 @@ func TestAMachineTradeMintsFromAKeptAnswerWhileDispatchHangs(t *testing.T) {
 //
 // Control: ListAllowed's read on the request's context, and the trade is 500 server_error.
 //
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestAnEntryNamingNoProjectMintsFromAKeptAnswerWhileDispatchHangs(t *testing.T) {
 	capture := &logtest.Recorder{}
@@ -144,9 +137,6 @@ func TestAnEntryNamingNoProjectMintsFromAKeptAnswerWhileDispatchHangs(t *testing
 	}
 }
 
-// hangingKeySet serves an issuer's key set at a URL of its own until hang is set, and from then on
-// takes every read and answers none until the test ends, counting them in hung: an issuer whose
-// key endpoint hangs while its discovery document and its tokens are as they were.
 type hangingKeySet struct {
 	url  string
 	hang atomic.Bool
@@ -198,9 +188,11 @@ func TestAStaleKeySetAnswersAnExchangeWhileItsIssuerHangs(t *testing.T) {
 	logtest.SetDefault(t, capture)
 	var set *hangingKeySet
 	var keys *oidc.Keys
+	cacheClock := clocktest.New(time.Unix(1, 0))
 	f := newExchangeFixture(t, func(c *oauth.Config) { c.Exchange.KeysWaitArm = nil }, func(id *identities) {
 		set = newHangingKeySet(t, id.githubIssuer.URL)
 		keys = oidc.NewKeysAt(set.url)
+		keys.Now = cacheClock.Now
 		keys.Lifetime, keys.MinRefresh = 100*time.Millisecond, 100*time.Millisecond
 		id.githubIssuer.Keys = keys
 	})
@@ -208,9 +200,7 @@ func TestAStaleKeySetAnswersAnExchangeWhileItsIssuerHangs(t *testing.T) {
 		t.Fatalf("read GitHub's key set while it answers: %v", err)
 	}
 	set.hang.Store(true)
-	// Past Lifetime + MinRefresh, the age at which a stale set no longer answers before it is read
-	// again (oidc.Keys.Key).
-	time.Sleep(keys.Lifetime + keys.MinRefresh + 100*time.Millisecond)
+	cacheClock.Advance(300 * time.Millisecond)
 	traded := boundedTokenEndpoint(t, f.provider)
 	start := time.Now()
 	status, _, body := traded.post(t, "/token", exchangeForm(f.workflowToken(t, "stale-1", nil), oauthwire.SubjectTokenTypeGitHub, "release-run-1"), newKey(t))

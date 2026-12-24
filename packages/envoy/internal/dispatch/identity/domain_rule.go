@@ -11,19 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// DomainRule signs in the people of Domain, a Google Workspace domain.
 type DomainRule struct {
 	Domain string
 }
 
 var _ SignInRule = DomainRule{}
 
-// Person names the person by the ID token's `email` claim, which Google writes, and checks the
-// account is of the domain by `hd`, the account's Workspace domain, never by the email's own
-// domain: the Workspace rule the secrets broker's sign-in applies too (oidc.WorkspaceLogin), each
-// of its refusals worded as Dispatch's own. A token with no subject is ErrNoPerson, one with no
-// email of an address's shape ErrNoEmail, one of another domain or none ErrNotInDomain, and one
-// whose email Google has not verified ErrEmailNotVerified.
 func (r DomainRule) Person(claims oidc.Claims) (string, error) {
 	email, err := oidc.WorkspaceLogin(claims, r.Domain)
 	switch {
@@ -42,25 +35,18 @@ func (r DomainRule) Person(claims oidc.Claims) (string, error) {
 	}
 }
 
-// RefusalLogFields names the email and hd Google's token carried.
 func (r DomainRule) RefusalLogFields(claims oidc.Claims) []any {
 	return []any{"email", claims.Email, "hd", claims.HostedDomain}
 }
 
-// Subject is the Google account (claims.Subject) a domain sign-in records with the person.
 func (r DomainRule) Subject(claims oidc.Claims) string {
 	return claims.Subject
 }
 
-// BootLog logs the issuer, through redact.URL, the client and the Workspace domain boot is signing
-// people in under.
 func (r DomainRule) BootLog(issuer, clientID string) {
 	slog.Info("dispatch: signing people in with Google for a Workspace domain", "issuer", redact.URL(issuer), "client_id", clientID, "domain", r.Domain)
 }
 
-// CanRefresh is true only while stored, the account the address's row recorded, is set: a row
-// that records none (a sign-in under a group, from before the column, or any other way) has
-// nothing to check a refresh against, so the caller ends without asking Google.
 func (r DomainRule) CanRefresh(stored string) bool {
 	return stored != ""
 }
@@ -109,9 +95,6 @@ func (r DomainRule) End(ctx context.Context, people auth.PeopleStore, sessions a
 	}
 }
 
-// ConfirmCookie reads the address's row (auth.PeopleStore.Membership) and refuses with
-// ErrSignInSuperseded when it no longer names subject: a sign-in by another Google account
-// committed in between and has already taken the address.
 func (r DomainRule) ConfirmCookie(ctx context.Context, people auth.PeopleStore, email, subject string) error {
 	membership, _, err := people.Membership(ctx, email)
 	if err != nil {

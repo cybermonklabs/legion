@@ -1,10 +1,5 @@
 //go:build unix
 
-// introspect_binding_nats_test.go drives BROKER_EXCHANGE_INTROSPECTORS through the NATS auth service
-// of the REAL compiled broker, on a real Postgres and a real hub that sends every connection to the
-// broker's auth callout: a session whose token its row binds to listed accounts alone is refused at
-// the hub, one whose row's binding names the auth service (nats) is admitted, and one whose row is
-// bound to nothing is admitted, as before the setting.
 package main
 
 import (
@@ -26,30 +21,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// natsBoundElsewhereAccount is the reader the NATS auth service introspects as, as the broker's
-// refusal line names it.
 const natsBoundElsewhereAccount = "nats:auth"
 
-// TestTheNATSAuthServiceAdmitsABoundTokenOnlyWhenItsBindingNamesIt: three brokers, each the
-// exchange broker of exchangeEnv with the NATS auth service on a hub of its own. podAccount's
-// session trades for a token and connects to the hub with it, presenting its proof over the nonce
-// the hub sends. Two Dispatches share one broker in the case the setting is for: a token bound to
-// listenerAccount alone, the other Dispatch's, is refused at the hub, the refusal logged naming
-// the auth service's reader and never the token; the same row bound to listenerAccount and nats is
-// admitted; and a row bound to nothing is admitted, as every token was before the setting.
-//
-// Control: answer the auth service's introspection as listenerAccount, a reader the first row's
-// binding names, and the first row fails, the bound token admitted at the hub; answer every bound
-// token not live and the second row fails.
 func TestTheNATSAuthServiceAdmitsABoundTokenOnlyWhenItsBindingNamesIt(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name     string
 		binding  string
 		admitted bool
-		// readers is how the boot's "introspection binding" line spells the row's readers, the
-		// auth service as nats; "" for a row that binds nothing, whose boot logs no such line.
-		readers string
+		readers  string
 	}{
 		{"a row bound to listed accounts alone is refused at the hub", podAccount + "=" + listenerAccount, false, listenerAccount},
 		{"a row whose binding names the auth service is admitted", podAccount + "=" + listenerAccount + ",nats", true, listenerAccount + " nats"},

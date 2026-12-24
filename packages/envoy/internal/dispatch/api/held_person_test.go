@@ -678,9 +678,7 @@ func requireClosedByTheHeartbeatAfter(t *testing.T, fake *clocktest.Fake, client
 // (whileCallerResolves), and a credential of a held person no longer resolves. A socket opened with
 // alice's personal token outlives three heartbeats, and closes with 1008 at the next heartbeat once
 // her row records a hold. A socket opened with her broker token is held through the broker's
-// introspection alone, her row recording no hold: its heartbeat comes as often as the verifier
-// keeps an answer (AffirmativeCacheTTL), so each heartbeat asks the broker; it outlives three while
-// the broker answers her not held, and closes with 1008 at the next once the broker answers held.
+// introspection alone. Each heartbeat runs when the broker's previous answer expires.
 //
 // Control: leave callerStillResolves asking only whether a broker token is live, as on main. The
 // broker token's socket stays open, and the test fails naming it.
@@ -704,7 +702,8 @@ func TestALiveSocketOfAHeldPersonCloses(t *testing.T) {
 	})
 	t.Run("a broker token's socket, held through introspection alone", func(t *testing.T) {
 		t.Parallel()
-		heartbeat := ciphertoken.AffirmativeCacheTTL
+		answer := liveNamedTokenAt("", time.Now())
+		heartbeat := time.Duration(*answer.ValidFor) * time.Second
 		fake := clocktest.New(time.Now())
 		opened := fake.Now()
 		broker := ciphertokentest.NewStubBroker(t)

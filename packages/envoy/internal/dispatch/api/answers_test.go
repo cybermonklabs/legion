@@ -125,8 +125,6 @@ func TestListMyAnswersReturnsOwnAnswersAndRepliesNewestFirst(t *testing.T) {
 		if row.Kind != "answer" || row.Answer == nil || !row.Current || row.Answer.User != "alice" {
 			t.Fatalf("answer row = %#v, want Alice current answer", row)
 		}
-		// An issue ask's ref is the SPA's item route: the bare issue page reads no `?ask=`, so a
-		// caller following `/issues/KEY?ask=ID` would land on the issue and not the ask.
 		if row.Owner.Issue == nil || row.Ref != "/issues/"+row.Owner.Issue.Key+"/asks/"+row.AskID {
 			t.Fatalf("answer owner/ref = %#v, want the ask's item route", row)
 		}
@@ -144,8 +142,6 @@ func TestListMyAnswersReturnsOwnAnswersAndRepliesNewestFirst(t *testing.T) {
 	if invalid := dispatchRequest(t, handler, http.MethodGet, "/api/v1/me/answers?limit=0", nil, "alice"); invalid.Code != http.StatusBadRequest || !strings.Contains(invalid.Body.String(), `"code":"INVALID_QUERY"`) {
 		t.Fatalf("invalid answer page: status=%d body=%s", invalid.Code, invalid.Body.String())
 	}
-	// The page is the calling person's own, so the deployment's shared token, which holds no
-	// scope, is turned away, and Alice's own token reads the three rows her browser reads.
 	if bearer := sessionRequest(t, handler, http.MethodGet, "/api/v1/me/answers", nil); bearer.Code != http.StatusForbidden ||
 		!strings.Contains(bearer.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
 		t.Fatalf("the shared token's answer page: status=%d body=%s, want 403 %s", bearer.Code, bearer.Body.String(), apicode.OAuthScopeRequired.V1Name())
@@ -160,14 +156,6 @@ func TestListMyAnswersReturnsOwnAnswersAndRepliesNewestFirst(t *testing.T) {
 	}
 }
 
-// TestListMyAnswersListsAnAnswerStoredInAnotherCase holds both halves of
-// GET /api/v1/me/answers to the one canonicalisation of who a person is (R14) on a row an
-// earlier build stored: such a row keeps the case its login was written in, and no backfill
-// rewrites it, so the read compares the stored login through user_threads_login, as
-// model.CanonicalLogin reads the caller. Alice answers one ask and replies on another, and both
-// rows are then restated under "Alice", in case only, as a build before sign-in lower-cased
-// every login stored them: the answer's ask.answered event in its actor and its answer, and the
-// reply's author. Alice's page lists both.
 func TestListMyAnswersListsAnAnswerStoredInAnotherCase(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -214,8 +202,6 @@ func TestListMyAnswersListsAnAnswerStoredInAnotherCase(t *testing.T) {
 			answersToAsk++
 		}
 	}
-	// Each half is held on its own, so a read that drops one half's rows names that half, and the
-	// counts are held apart from both: the total, and the rows the page lists.
 	if replies != 1 {
 		t.Errorf("alice's answers = %#v, want her one reply %s, stored under \"Alice\" by an earlier build", answers, reply.ID)
 	}
@@ -279,8 +265,6 @@ func TestListMyAnswersCollapsesRestoredAnswerEvents(t *testing.T) {
 		t.Fatalf("delete answered block: status=%d body=%s", deleted.Code, deleted.Body.String())
 	}
 	settleDocument(t, handler, issue.PrimaryArtifactID, issue.Key, "after-delete")
-	// Current settlement leaves an answered row when its block is deleted. Rows written before that
-	// rule can still hold settlement's retraction while their answer survives only in events.
 	if _, err := database.Pool.Exec(context.Background(), `
 		update asks
 		set state = 'resolved', answer = null,
@@ -310,8 +294,6 @@ func TestListMyAnswersCollapsesRestoredAnswerEvents(t *testing.T) {
 	if len(answeredEvents) != 2 {
 		t.Fatalf("ask.answered events = %d, want initial answer and restoration", len(answeredEvents))
 	}
-	// The restoration records no new answer: it says so (restored), so a reader of the event that
-	// takes an ask.answered for a person's answer — the Legion daemon waking a root — does not.
 	if answeredEvents[0].Payload.Restored || !answeredEvents[1].Payload.Restored {
 		t.Fatalf("restored flags = %t, %t; want the answer unmarked and the restoration marked", answeredEvents[0].Payload.Restored, answeredEvents[1].Payload.Restored)
 	}
@@ -349,14 +331,6 @@ func TestListMyAnswersMarksAChangedAnswerAsNoLongerCurrent(t *testing.T) {
 	}
 }
 
-// TestUserThreadsLoginReadsALoginAsCanonicalLoginDoes holds the one canonicalisation of who a
-// person is (R14) on the SQL side: user_threads_login, which keys a person's user_threads row and
-// which the reads of their answers, replies and reviews compare a stored author by, gives every
-// login the form model.CanonicalLogin gives it in Go, the form those reads bind the caller in.
-// CanonicalLogin trims every Unicode white space and lowers the ASCII letters and nothing else,
-// so the logins here include the ones a Unicode lower() or an ASCII-only trim spells otherwise: a
-// KELVIN SIGN, which lower() makes the k of another person's login, a NO-BREAK SPACE, which an
-// ASCII trim keeps, and a login wrapped in every white space strings.TrimSpace trims.
 func TestUserThreadsLoginReadsALoginAsCanonicalLoginDoes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -374,8 +348,6 @@ func TestUserThreadsLoginReadsALoginAsCanonicalLoginDoes(t *testing.T) {
 	}
 }
 
-// The filters must select before counting and paging, and must not confuse a token's
-// recorded act with the credential used to read the page.
 type answerFilterFixture struct {
 	handler                  http.Handler
 	root, child, leaf, other string
@@ -419,8 +391,6 @@ func newAnswerFilterFixture(t *testing.T) answerFilterFixture {
 		t.Fatalf("document answer: %d %s", response.Code, response.Body)
 	}
 	f.asks = append(f.asks, docAsk)
-	// Times are fixture state, not the wall clock. Both halves of the list must use
-	// the recorded write's time, not the ask's creation or current answer time.
 	for index, ask := range f.asks {
 		at := time.Date(2026, 1, index+1, 12, 0, 0, 0, time.UTC)
 		if _, err := database.Pool.Exec(context.Background(), `update events set created_at=$2 where type='ask.answered' and payload->>'id'=$1`, ask.ID, at); err != nil {

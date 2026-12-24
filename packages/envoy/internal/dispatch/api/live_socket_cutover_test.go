@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A browser proves its sign-in with the real session cookie, not the test server's trusted
-// header. Its missing or explicitly empty build is refused before the WebSocket upgrades;
-// nonempty builds, including dev, still serve frames. Authentication failures keep their own
-// refusal rather than being mistaken for a signed-in page that omitted its build.
 func TestLiveSocketCookieBuildCutover(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -96,8 +92,6 @@ func TestLiveSocketCookieBuildCutover(t *testing.T) {
 	}
 }
 
-// The deployment bearer, personal token and broker session still work without a build, unlike
-// the service-account token. The person-scoped token guards against deciding from Actor.Kind.
 func TestLiveSocketCallersWithoutBuildRemainServed(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

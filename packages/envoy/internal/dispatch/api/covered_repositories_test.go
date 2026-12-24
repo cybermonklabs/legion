@@ -1,10 +1,5 @@
 package api
 
-// covered_repositories_test.go holds GET /api/v2/covered-repositories (covered_repositories.go) to
-// what it answers and to whom: the set is every repository of a stored pull request head, in any
-// state, and every project's default repository, each in lower case, sorted and paged.
-// Only a broker token for an account with no person and no project reads it.
-
 import (
 	"fmt"
 	"net/http"
@@ -18,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// coveredRepos is the repositories of a page the route answers, in the order it answers them.
 func coveredRepos(answer page[coveredRepository]) []string {
 	repos := make([]string, 0, len(answer.Items))
 	for _, item := range answer.Items {
@@ -36,13 +30,6 @@ func readCoveredRepositories(t *testing.T, rig *brokerTokenRig, caller *brokerCa
 	return decodeBody[page[coveredRepository]](t, response)
 }
 
-// The covered repositories are the distinct repositories of the stored heads, open, merged and
-// closed alike, and of the projects' default repositories, a project with none adding nothing.
-// Each is answered once, in lower case and as stored, sorted by name: Acme/Gadgets, a head, and
-// acme/gadgets, another head and a project's default, are one repository; acme/Old-Widgets, a
-// head, and acme/old-widgets, a project's default, are one repository; acme/widgets, a closed head,
-// is another; beta/merged-only and zeta/closed-only are named by a merged and a closed head alone,
-// and omega/defaults-only by a default alone.
 func TestTheCoveredRepositoriesAreTheRepositoriesOfHeadsAndProjectDefaults(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -59,7 +46,6 @@ func TestTheCoveredRepositoriesAreTheRepositoriesOfHeadsAndProjectDefaults(t *te
 		pullRequestHead{repo: "acme/widgets", number: 6, state: "closed"},
 	)
 	createTestProject(t, handler, "GADGETS", "OMEGA", "NODEFAULT", "OLDNAME")
-	// The defaults are written by SQL, as an earlier build stored them; NODEFAULT keeps none.
 	for _, project := range []struct{ key, repo string }{
 		{"GADGETS", "acme/gadgets"}, {"OMEGA", "omega/defaults-only"}, {"OLDNAME", "acme/old-widgets"},
 	} {
@@ -79,12 +65,6 @@ func TestTheCoveredRepositoriesAreTheRepositoriesOfHeadsAndProjectDefaults(t *te
 	}
 }
 
-// The covered repositories page as every list of /api/v2 does: 50 where the request names no
-// limit, any limit from 1 to 200, an offset of 0 or more, and an offset past the end answers no
-// item and the whole total. A limit of 0 or 201, or one that is no integer, is 400 INVALID_LIMIT, a
-// negative offset 400 INVALID_OFFSET, and a key the route does not declare 400 QUERY_KEY_UNKNOWN
-// naming it and the keys the route declares, limit and offset and the session every route of the
-// decoder takes, at /api/v1 as at /api/v2.
 func TestTheCoveredRepositoriesPageByLimitAndOffsetAndRefuseAnUnknownKey(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -158,7 +138,6 @@ func TestTheCoveredRepositoriesPageByLimitAndOffsetAndRefuseAnUnknownKey(t *test
 	}
 }
 
-// firstOf is the first of repos, or nothing, for a failure's message.
 func firstOf(repos []string) string {
 	if len(repos) == 0 {
 		return ""
@@ -166,9 +145,6 @@ func firstOf(repos []string) string {
 	return repos[0]
 }
 
-// A broker account bound to neither a person nor a project may read the private repository set.
-// Neither an unadmitted service-account token nor an authenticated caller lacking that broker
-// grant learns the private project's name, key or repository.
 func TestTheCoveredRepositoriesRefuseACallerThatProvesNoService(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
@@ -194,9 +170,8 @@ func TestTheCoveredRepositoriesRefuseACallerThatProvesNoService(t *testing.T) {
 	}
 
 	for _, test := range []struct {
-		name string
-		call func() *httptest.ResponseRecorder
-		// status is the answer's status, and code its refusal's code where it refuses.
+		name   string
+		call   func() *httptest.ResponseRecorder
 		status int
 		code   apicode.Code
 	}{

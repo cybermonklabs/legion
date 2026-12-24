@@ -228,7 +228,7 @@ func (s *server) preparePersonCredential(ctx context.Context, r *http.Request, p
 		if s.deps.BrokerTokens == nil {
 			return pre, errNoBrokerConfigured()
 		}
-		caller, err := s.deps.BrokerTokens.Recheck(ctx, r)
+		caller, err := s.deps.BrokerTokens.FreshCaller(ctx, r)
 		if err != nil {
 			return pre, s.brokerTokenRefusal(err)
 		}

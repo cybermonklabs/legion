@@ -17,8 +17,6 @@ import (
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_AGENT_TOKEN": func(t *testing.T) {
-		// Unset, empty or nothing but whitespace, the boot succeeds with no shared agent
-		// token, and the router takes a bearer that was the shared token as an unknown one.
 		unset := signInEnvironment(nil)
 		delete(unset, "DISPATCH_AGENT_TOKEN")
 		for name, values := range map[string]map[string]string{
@@ -40,8 +38,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				}
 			})
 		}
-		// A refusal names the entry by its position and never by its value: the boot log
-		// carries it.
 		for setting, naming := range map[string]string{
 			"new-token  old-token":          "DISPATCH_AGENT_TOKEN entry 2 of 3 is empty",
 			"new-token\r\nold-token":        "DISPATCH_AGENT_TOKEN entry 2 of 3 is empty",
@@ -52,9 +48,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				t.Errorf("DISPATCH_AGENT_TOKEN=%q: err = %v, want a refusal naming %q and no value", setting, err, naming)
 			}
 		}
-		// One value is the shared token as it always was, the whitespace around it trimmed:
-		// the router takes that bearer as the shared token, and looks any other up as a
-		// personal token, which the store does not hold.
 		t.Run("one value", func(t *testing.T) {
 			handler := routerFor(t, resolveWith(t, map[string]string{"DISPATCH_AGENT_TOKEN": " table-token "}), routes.AppContextOptions{Store: storetest.Open(t)})
 			if response := whoamiAs(handler, "table-token", ""); !answersSharedToken(response) {
@@ -97,9 +90,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("SignInIssuer = %q", boot.SignInIssuer)
 		}
 		refusedWith(t, map[string]string{"DISPATCH_SIGNIN_ISSUER": ""}, "DISPATCH_SIGNIN_ISSUER missing")
-		// The pool main builds the code flow for: /auth/start sends the browser to its
-		// authorization endpoint. A pool whose discovery fails does not stop the router being
-		// built: /auth/start answers 503 SIGNIN_UNAVAILABLE until the pool answers.
 		t.Run("router", func(t *testing.T) {
 			if location := startSignIn(t, signInRouter(t, boot, peopleStore(t))).Header().Get("Location"); !strings.HasPrefix(location, pool.URL()+"/") {
 				t.Errorf("DISPATCH_SIGNIN_ISSUER=%s: GET /auth/start redirected to %q, want the pool's authorization endpoint", pool.URL(), location)
@@ -119,7 +109,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("SignInClientID = %q", boot.SignInClientID)
 		}
 		refusedWith(t, map[string]string{"DISPATCH_SIGNIN_CLIENT_ID": ""}, "DISPATCH_SIGNIN_CLIENT_ID missing")
-		// The client the router's sign-in names to the pool.
 		t.Run("router", func(t *testing.T) {
 			location, err := url.Parse(startSignIn(t, signInRouter(t, boot, peopleStore(t))).Header().Get("Location"))
 			if err != nil || location.Query().Get("client_id") != "table-client" {
@@ -135,7 +124,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("SignInClientSecret = %q", boot.SignInClientSecret)
 		}
 		refusedWith(t, map[string]string{"DISPATCH_SIGNIN_CLIENT_SECRET": ""}, "DISPATCH_SIGNIN_CLIENT_SECRET missing")
-		// The secret the router's code exchange authenticates with: the pool refuses any other.
 		t.Run("router", func(t *testing.T) {
 			if response := poolSignIn(t, signInRouter(t, boot, peopleStore(t)), pool, "dispatch-members"); response.Code != http.StatusFound || !sessionCookieSet(response) {
 				t.Errorf("%s%s: the callback answered %d %s, want a signed-in redirect", "DISPATCH_SIGNIN_CLIENT_SECRET", "="+secret, response.Code, response.Body.String())
@@ -155,11 +143,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("SignInGroup = %q", boot.SignInGroup)
 		}
 		refusedWith(t, map[string]string{"DISPATCH_SIGNIN_GROUP": ""}, "DISPATCH_SIGNIN_GROUP and DISPATCH_SIGNIN_DOMAIN missing")
-		// The group the router's sign-in admits: a member signs in, anyone else is refused. Past
-		// the hour, the membership check main attaches to cookie identity renews the member's
-		// sign-in with the pool against the same group, and signs out a person the pool no
-		// longer puts in it. The hour also ends the entry the identity cache kept of the cookie,
-		// so the router's cache runs on a clock the row moves past it (signInRouterOn).
 		t.Run("router", func(t *testing.T) {
 			people := peopleStore(t)
 			entries := clocktest.New(time.Now())
@@ -198,13 +181,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		refusedWith(t, domain("Example.com"), "DISPATCH_SIGNIN_DOMAIN must be a lowercase domain name such as example.com; got a value of 11 characters")
 		refusedWith(t, map[string]string{"DISPATCH_SIGNIN_DOMAIN": "example.com"}, "DISPATCH_SIGNIN_GROUP and DISPATCH_SIGNIN_DOMAIN are both set")
-		// The domain the code flow main discovers names to Google and the router's sign-in
-		// admits, against a fake issuer in Google's place so no test calls Google: the domain
-		// resolved under Google's issuer. An account of the domain signs in, anyone else is
-		// refused, and past the hour the membership check main attaches to cookie identity
-		// renews the member's sign-in against the same domain, and signs out an account that
-		// left it. The hour also ends the entry the identity cache kept of the cookie, so the
-		// router's cache runs on a clock the row moves past it (signInRouterOn).
 		pool := signInPool(t, "dispatch-client", "client-secret")
 		boot.SignInIssuer = pool.URL()
 		t.Run("router", func(t *testing.T) {
@@ -266,8 +242,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		})
 	},
 	"DISPATCH_SIGNIN_WORKSPACE_DOMAINS": func(t *testing.T) {
-		// No reader takes the setting: beside Google sign-in the boot resolves exactly what it
-		// resolves without it.
 		domains := map[string]string{"DISPATCH_SIGNIN_WORKSPACE_DOMAINS": "example.net,example.org"}
 		without, err := resolveBootConfig(envGetter(googleSignInEnvironment(nil)))
 		if err != nil {
@@ -280,9 +254,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if !reflect.DeepEqual(with, without) {
 			t.Errorf("DISPATCH_SIGNIN_WORKSPACE_DOMAINS changed the boot configuration:\n%+v\nwant\n%+v", with, without)
 		}
-		// config check and migrate refuse a DISPATCH_ variable the table does not list, and
-		// take this one: config check passes, and migrate, whose same check runs before it opens
-		// the database, refuses only a setting planted to stop it there.
 		google := googleSignInEnvironment(domains)
 		requireConfigCheck(t, google, 0, "config check: OK")
 		google["DISPATCH_PARENT_STATUS_RULE_PROJECTS"] = "invalid-secret"

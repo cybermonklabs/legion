@@ -10,20 +10,11 @@ import (
 )
 
 var (
-	// ErrNoPerson means a verified ID token's username was not issued by a federated provider for
-	// an email address, or a Google ID token carries no subject, so it names no person Dispatch
-	// can trust.
-	ErrNoPerson = errors.New("the sign-in names no person by email")
-	// ErrNotMember means the person is not in the group that may use Dispatch.
-	ErrNotMember = errors.New("not a member of the group that may use Dispatch")
-	// ErrNotInDomain means a Google account is not in the Workspace domain that may use Dispatch.
-	ErrNotInDomain = errors.New("not in the domain that may use Dispatch")
-	// ErrEmailNotVerified means Google has not verified the account's email.
+	ErrNoPerson         = errors.New("the sign-in names no person by email")
+	ErrNotMember        = errors.New("not a member of the group that may use Dispatch")
+	ErrNotInDomain      = errors.New("not in the domain that may use Dispatch")
 	ErrEmailNotVerified = errors.New("email not verified by Google")
-	// ErrNoEmail means a Google ID token carries no email address to name the person by.
-	ErrNoEmail = errors.New("no email in the sign-in")
-	// ErrSignInSuperseded means another account's sign-in has already taken the address since
-	// this one recorded its subject, so the cookie this sign-in would issue must not be given out.
+	ErrNoEmail          = errors.New("no email in the sign-in")
 	ErrSignInSuperseded = errors.New("another account signed in to this address meanwhile")
 )
 
@@ -46,21 +37,10 @@ var (
 // Workspace domain. cmd/dispatch's signInRule chooses one from boot's settings, once, and every
 // other package consults the value it returns rather than branching on which settings are set.
 type SignInRule interface {
-	// Person names the person a verified ID token signs in under this rule, and checks they may
-	// use Dispatch; it reads only the claims of the rule's own issuer. The email is lowercased,
-	// and a refusal that has one returns it so the refusal can name them.
 	Person(claims oidc.Claims) (string, error)
-	// RefusalLogFields names the slog fields a sign-in refusal's log line carries. Callers append
-	// "reason", err to what this returns.
 	RefusalLogFields(claims oidc.Claims) []any
-	// Subject is the account a sign-in under this rule records with the person
-	// (auth.PeopleStore.SignInSubject's subject); empty for a rule that records none.
 	Subject(claims oidc.Claims) string
-	// BootLog logs that boot is signing people in under this rule through issuer as clientID.
 	BootLog(issuer, clientID string)
-	// CanRefresh says whether stored, the subject a membership's row records
-	// (auth.PersonMembership.Subject, empty when it records none), lets this rule confirm it
-	// without asking the issuer first.
 	CanRefresh(stored string) bool
 	// Holds says whether Dispatch holds anyone's credentials under this rule: the Google rule
 	// holds a person Google no longer confirms, as once they leave the Workspace, until they sign

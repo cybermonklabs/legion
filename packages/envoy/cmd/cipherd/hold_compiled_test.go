@@ -1,10 +1,3 @@
-// cmd/cipherd/hold_compiled_test.go
-//
-// The hold of refused people (internal/cipher/hold) as the broker ships it: the compiled binary,
-// its BROKER_PROJECT_ACCESS_URL pointed at a stand-in for Dispatch's person route, read at each
-// place cmd/cipherd/main.go hands the gate to. Every package's own tests hand their package a gate
-// themselves, so a line of main that stopped handing it over would pass all of them; this test
-// reads what main wires, through the routes a person's credentials reach.
 package main
 
 import (
@@ -34,38 +27,27 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 )
 
-// bob is the person the Dispatch stand-in never holds: the control each place serves beside ada
-// (approval_page_test.go's), whom it answers held from the second boot on.
 const bob = "bob@example.com"
 
-// holdUpstreamBody is what the service behind the airlock answers every request it is carried.
 const holdUpstreamBody = "the service behind the airlock answered"
 
-// The probe distinguishes a served credential, a held person's credential, and other answers.
 const (
 	answeredServed  = "served"
 	answeredHeld    = "held"
 	answeredNeither = "neither"
 )
 
-// holdAnswer is what one place did with one person's credential, and the broker's answer as a
-// failure prints it.
 type holdAnswer struct {
 	outcome string
 	said    string
 }
 
-// holdPlace is one place of the broker a wiring line of the hold in cmd/cipherd/main.go reaches, as
-// a person's credential, or Dispatch asking about a person, reaches it through the compiled broker:
-// what a failure names it, the line of main.go its control deletes, and the probe through the
-// binary.
 type holdPlace struct {
 	name   string
 	wiring string
 	probe  func(r *holdRig, t *testing.T, p *holdPerson) holdAnswer
 }
 
-// holdPlaces lists every place main hands the gate to.
 func holdPlaces() []holdPlace {
 	return []holdPlace{
 		{name: "a session route (POST /v1/grants/{id}/values)", wiring: "api.Deps's Hold: holdGate", probe: (*holdRig).readGrantValues},
@@ -78,23 +60,13 @@ func holdPlaces() []holdPlace {
 	}
 }
 
-// The two pod accounts the token exchange lists (BROKER_EXCHANGE_ACCOUNTS), one acting for each
-// person.
 const (
 	adaExchangeAccount = "system:serviceaccount:example-ns:example-ada-worker"
 	bobExchangeAccount = "system:serviceaccount:example-ns:example-bob-worker"
 )
 
-// holdPerson is one person of this test, their two secrets, and what the first boot leaves them
-// holding, each made while Dispatch holds nobody: a machine login (its key, its launcher
-// credential and its own access token), a session enrolled under it with the grant of the
-// person's airlock secret and that grant's proxy password, the token a trade of the machine
-// login's token minted, and a browser signed in to the approval page.
 type holdPerson struct {
-	login string
-	// deploySecret is the person's human-tier secret, whose every request waits on their decision
-	// on the approval page; airlockSecret is their agent-tier secret behind the airlock, which
-	// their own session is granted at once.
+	login                       string
 	deploySecret, airlockSecret string
 
 	machineKey    *ecdsa.PrivateKey
@@ -110,24 +82,15 @@ type holdPerson struct {
 	spareDeviceCode approvedHoldDeviceCode
 }
 
-// local is the part of the person's login before the @, which every name this test makes for them
-// starts with.
 func (p *holdPerson) local() string { return strings.Split(p.login, "@")[0] }
 
-// tradeSession is the session name each trade of the person's machine token writes under: the same
-// at every boot, so a trade the hold serves writes under the name the first boot's trade took.
 func (p *holdPerson) tradeSession() string { return p.local() + "-hold-session" }
 
-// holdUpstream is the service behind the airlock: a plain HTTP server on loopback that answers
-// holdUpstreamBody, counting each request it is carried.
 type holdUpstream struct {
 	*httptest.Server
 	calls atomic.Int64
 }
 
-// holdRig is the broker binary on one database behind one public URL, booted again whenever a row
-// needs another setting, with a Dispatch stand-in, a sign-in provider, the service behind the
-// airlock, and the clients every probe reaches it through. Each boot serves profiles at generation.
 type holdRig struct {
 	f           approvalFixture
 	databaseURL string
@@ -148,9 +111,6 @@ type holdRig struct {
 	made        int
 }
 
-// newHoldRig writes the four secrets the two people own and the profiles that serve the two behind
-// the airlock, starts the Dispatch stand-in, which answers both people as full members and neither
-// as held yet, and the service behind the airlock. It boots nothing.
 func newHoldRig(t *testing.T) *holdRig {
 	t.Helper()
 	r := &holdRig{f: newApprovalFixture(t), databaseURL: storetest.URL(t), public: newFront(t)}
@@ -191,11 +151,6 @@ func newHoldRig(t *testing.T) *holdRig {
 	return r
 }
 
-// env is the broker's configuration at one boot: the approval fixture's, with its sign-in, the
-// machine-login page that turns the device grant on, the airlock, a lease and an access token
-// that outlive the whole run, a token exchange whose entries name each person once, and, for a
-// boot with the hold on, the Dispatch stand-in as BROKER_PROJECT_ACCESS_URL and the file holding
-// the one bearer it takes.
 func (r *holdRig) env(holdOn bool) []string {
 	env := append(r.f.baseEnv(r.databaseURL, r.public.URL), r.f.signInEnv()...)
 	env = append(env, r.airlock...)
@@ -212,14 +167,6 @@ func (r *holdRig) env(holdOn bool) []string {
 	return env
 }
 
-// boot stops the broker serving now, if there is one, and starts the binary again on the same
-// database behind the same public URL, so every credential, record and sign-in an earlier boot
-// made is one this boot reads. A boot whose settings differ from the last one's, the hold turned
-// on or off, changes the policy configuration the committed head holds, so
-// it serves the rig's profiles at the next profile generation, as a deployment's must; a boot of the
-// same settings serves them at the last one's. It fails t unless the boot log says whether the hold
-// is on: with BROKER_PROJECT_ACCESS_URL unset, the line saying the hold is off and why; with it set,
-// the project access check on and no line saying the hold is off.
 func (r *holdRig) boot(t *testing.T, holdOn bool) {
 	t.Helper()
 	if r.broker != nil {
@@ -249,17 +196,11 @@ func (r *holdRig) boot(t *testing.T, holdOn bool) {
 	}
 }
 
-// name is a name no other step of this run made: a machine's host, a session's runtime id, a pod.
 func (r *holdRig) name(p *holdPerson, kind string) string {
 	r.made++
 	return fmt.Sprintf("%s-%s-%d", p.local(), kind, r.made)
 }
 
-// equip makes what p holds before any hold, through the broker booted now, failing t at any step
-// the broker does not serve: the machine login's device grant, approved as Dispatch relays it, and
-// its token pair; a session enrolled under it; the grant of p's airlock secret and the proxy
-// password its release carries; a trade of the machine login's token; and p's browser, signed in
-// to the approval page through a record that waits on p's decision.
 func (r *holdRig) equip(t *testing.T, p *holdPerson) {
 	t.Helper()
 	p.machineKey = ciphertest.NewSigningKey(t)
@@ -290,9 +231,6 @@ func (r *holdRig) equip(t *testing.T, p *holdPerson) {
 	p.browser.SignIn(t, r.pendingRecord(t, p), ciphertest.Person(p.login))
 }
 
-// pendingRecord has a new pod ask for p's human-tier secret and answers the record the request
-// waits on, failing t unless it waits on p's decision. A pod's enrollment names no person, so the
-// hold asks nothing of a pod: what a probe reads is p's decision alone.
 func (r *holdRig) pendingRecord(t *testing.T, p *holdPerson) string {
 	t.Helper()
 	pod := r.pods.Enroll(r.launcher, r.name(p, "pod"), approvalPodAccount)
@@ -303,16 +241,11 @@ func (r *holdRig) pendingRecord(t *testing.T, p *holdPerson) string {
 	return *reply.RecordID
 }
 
-// heldText is the broker's refusal of a held person's credential, naming person: the text of the
-// API's 403 MEMBERSHIP_HELD, of the token endpoint's membership_held, of the airlock's 403 and of
-// the approval page's refusal, which ends it with a full stop.
 func (r *holdRig) heldText(person string) string {
 	return person + "'s credentials are held by Dispatch; they work again when " + person +
 		" signs in to Dispatch, or when Dispatch can confirm " + person + " with Google again"
 }
 
-// apiAnswer reads an answer of the broker's API to p's call: served at status served, held at 403
-// MEMBERSHIP_HELD naming p, and neither otherwise.
 func (r *holdRig) apiAnswer(p *holdPerson, call string, status, served int, body []byte) holdAnswer {
 	if status == served {
 		return holdAnswer{answeredServed, fmt.Sprintf("%s answered %d", call, status)}
@@ -325,14 +258,12 @@ func (r *holdRig) apiAnswer(p *holdPerson, call string, status, served int, body
 	return holdAnswer{answeredNeither, said}
 }
 
-// readGrantValues is p's session reading the values of its grant.
 func (r *holdRig) readGrantValues(t *testing.T, p *holdPerson) holdAnswer {
 	t.Helper()
 	status, body := r.client.Session(t, p.sessionKey, p.enrollment, http.MethodPost, "/v1/grants/"+p.grant+"/values", nil)
 	return r.apiAnswer(p, "POST /v1/grants/"+p.grant+"/values", status, http.StatusOK, body)
 }
 
-// enrolUnderTheLogin is p's machine login enrolling a new session.
 func (r *holdRig) enrolUnderTheLogin(t *testing.T, p *holdPerson) holdAnswer {
 	t.Helper()
 	thumbprint, err := proof.Thumbprint(&ciphertest.NewSigningKey(t).PublicKey)
@@ -344,8 +275,6 @@ func (r *holdRig) enrolUnderTheLogin(t *testing.T, p *holdPerson) holdAnswer {
 	return r.apiAnswer(p, "POST /v1/enrollments", status, http.StatusCreated, body)
 }
 
-// tradeTheMachineToken is p's machine login trading its own token for a session's, as a dev box
-// session does.
 func (r *holdRig) tradeTheMachineToken(t *testing.T, p *holdPerson) holdAnswer {
 	t.Helper()
 	status, answer := newLiveBroker(r.frontAddr, p.machineKey).exchange(t, machineTrade(p.machineToken, p.tradeSession(), ""))
@@ -413,8 +342,6 @@ func (r *holdRig) introspectTheSessionToken(t *testing.T, p *holdPerson) holdAns
 	return holdAnswer{answeredServed, said}
 }
 
-// decideOnThePage is p approving, in the browser the first boot signed in, a new pod's request for
-// p's human-tier secret.
 func (r *holdRig) decideOnThePage(t *testing.T, p *holdPerson) holdAnswer {
 	t.Helper()
 	record := r.pendingRecord(t, p)
@@ -434,10 +361,6 @@ func (r *holdRig) decideOnThePage(t *testing.T, p *holdPerson) holdAnswer {
 	return holdAnswer{answeredNeither, said}
 }
 
-// askThroughTheAirlock is a command of p's session sending a plain request to the service behind
-// the airlock through the proxy, with its grant's proxy password: served when the service's answer
-// comes back from the one request it was carried, held when the proxy refuses it as held and
-// carries nothing.
 func (r *holdRig) askThroughTheAirlock(t *testing.T, p *holdPerson) holdAnswer {
 	t.Helper()
 	proxyURL := &url.URL{Scheme: "http", User: url.UserPassword("agent", p.proxyPassword), Host: r.proxyAddr}
@@ -464,8 +387,6 @@ func (r *holdRig) askThroughTheAirlock(t *testing.T, p *holdPerson) holdAnswer {
 	return holdAnswer{answeredNeither, said}
 }
 
-// expectAtEachPlace drives every place for p through the broker booted now and fails t, naming the
-// place and its wiring line, if it serves the person while held or refuses them while not held.
 func (r *holdRig) expectAtEachPlace(t *testing.T, while string, p *holdPerson, holdsThem bool) {
 	t.Helper()
 	for _, place := range holdPlaces() {
@@ -482,7 +403,6 @@ func (r *holdRig) expectAtEachPlace(t *testing.T, while string, p *holdPerson, h
 	}
 }
 
-// verbOf is what the broker did, as a failure says it.
 func verbOf(outcome string) string {
 	switch outcome {
 	case answeredServed:
@@ -493,23 +413,6 @@ func verbOf(outcome string) string {
 	return "neither served nor held"
 }
 
-// TestTheCompiledBrokerHoldsAHeldPerson: the broker built from the tree (buildBroker), against a
-// stand-in for Dispatch's person route, refuses a person Dispatch holds at each place main hands
-// the gate to, a session route, a launcher route, a token exchange, a device-code redemption, an
-// approval-page decision and an airlock request, and its introspection reports her token held,
-// while bob is served at each and his token is not held. With BROKER_PROJECT_ACCESS_URL unset, the
-// same broker serves her at each, and its boot log says the hold is off.
-//
-// Three boots of the binary on one database behind one public URL. The first, with the hold on and
-// Dispatch holding nobody, makes what ada and bob hold and finds each place serving both, which is
-// what makes the second boot's refusals the hold's. Dispatch then holds ada, and the second boot,
-// the hold on, reads every place again: ada refused, bob served. The hold is set between boots
-// because the broker keeps each person's answer for 30 seconds (projectaccess.CacheTTL), which no
-// clock of this test moves in another process; a new process asks Dispatch afresh. The third boot
-// has no BROKER_PROJECT_ACCESS_URL: Dispatch still holds ada, and the broker's database keeps the
-// held answer the second boot read, yet the broker asks nobody and serves her at each place.
-//
-// If a wiring line is missing, that place serves ada at the second boot and the test names it.
 func TestTheCompiledBrokerHoldsAHeldPerson(t *testing.T) {
 	t.Parallel()
 	r := newHoldRig(t)

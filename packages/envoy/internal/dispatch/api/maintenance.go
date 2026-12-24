@@ -21,11 +21,6 @@ import (
 // keeps these statements off any tight loop in production.
 const MaintenanceSweepInterval = time.Minute
 
-// maintenanceLease names the lease one pass of this sweep runs under. The name is the one the
-// suggestion outcome sweep carried this work under before it moved here, and it stays so: during
-// a rolling deploy the earlier build's pass, which swept the keys and the owed deliveries inside
-// its own suggestion pass, and this build's timer still exclude each other on that work, which a
-// new name would not.
 const maintenanceLease = "suggestion-outcomes"
 
 // RunMaintenanceSweep removes request keys past contracts.IdempotencyKeyTTL (sweepRequestKeys)
@@ -58,8 +53,6 @@ func RunMaintenanceSweep(
 	runMaintenanceSweepOn(ctx, clock.Real(), pool, interval, leases, settleDeliveries, membershipPass)
 }
 
-// runMaintenanceSweepOn is RunMaintenanceSweep with its ticks on c (duty.RunLeasedOn), so a test
-// moves a fake to the next tick rather than shortening the interval.
 func runMaintenanceSweepOn(
 	ctx context.Context, c clock.Clock, pool *store.Pool, interval time.Duration, leases duty.Leases,
 	settleDeliveries func(context.Context) error, membershipPass func(context.Context),

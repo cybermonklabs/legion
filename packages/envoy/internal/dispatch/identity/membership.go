@@ -19,54 +19,23 @@ import (
 )
 
 const (
-	// MembershipMaxAge is how long a confirmation of a person's membership stands: the first
-	// request after it lapses refreshes the person's sign-in with the issuer, so someone the rule
-	// no longer admits loses Dispatch within the hour.
 	MembershipMaxAge = time.Hour
-	// refreshTimeout bounds a refresh, which runs on a context of its own.
-	refreshTimeout = 15 * time.Second
+	refreshTimeout   = 15 * time.Second
 )
 
-// Refresher renews a sign-in with its refresh token; *oidc.CodeFlow is the one Dispatch uses. Its
-// error matches oidc.ErrGrantRefused when the issuer refused the refresh token, and
-// oidc.ErrIssuerUnavailable when the issuer could not be asked or did not answer with a verified
-// ID token.
 type Refresher interface {
 	Refresh(ctx context.Context, refreshToken string) (oidc.Session, error)
 }
 
-// Membership confirms that a person signed in through the sign-in issuer may still use Dispatch:
-// a confirmation younger than MembershipMaxAge stands, and an older one is renewed by refreshing
-// the person's sign-in. The confirmation's age is the people store's (the database's clock, as
-// auth.PersonMembership.ConfirmedAge says), never this process's clock, so server processes whose
-// clocks disagree still agree on when a confirmation lapses. A refresh the issuer refuses
-// (oidc.ErrGrantRefused), or one whose ID token no longer names this person under Rule, ends
-// every session the person holds: it advances their session generation and forgets their refresh
-// token, so they sign in again or not at all. Under a rule that holds people (Rule.Holds) the end
-// also records a hold (auth.EndHold), so their personal tokens and broker credentials are refused
-// until they sign in again (Standing). Under a domain the refreshed token must also name the Google
-// account the address's row records (Subject): an address Google gave to another account ends the
-// same way, and a row no domain sign-in recorded ends forgetting its token and holding nobody. A
-// refresh that fails for any other reason (the issuer is down, slow or answers what does not
-// verify: oidc.ErrIssuerUnavailable) ends nothing: the request that found the confirmation lapsed
-// is refused with ErrSignInUnavailable, since no one is served on a lapsed confirmation, and the
-// session generation and refresh token stay, so the first request after the issuer answers again
-// refreshes and is served.
 type Membership struct {
 	People   auth.PeopleStore
 	Sessions auth.SessionStore
 	SignIn   Refresher
 	Rule     SignInRule
 
-	// Clock bounds the refresh. A nil Clock uses clock.Real(). The confirmation's age is the
-	// database's, and Standing's wait and pause are this process's wall clock.
 	Clock clock.Timeouts
 	Cache *Cache
 
-	// refreshes holds one refresh per person in flight in this process: a page load's many
-	// requests and Standing's calls share it. Another server process refreshes on its own, so two
-	// processes that find one confirmation lapsed at once may each refresh it; each records the
-	// refresh token its issuer answered, and the later write stands.
 	refreshes singleflight.Group
 	// started maps an address to the time the refresh of it in flight in this process began, so
 	// Standing does not wait on one that has already run longer than standingWait.
@@ -76,9 +45,6 @@ type Membership struct {
 	paused sync.Map
 }
 
-// Confirm returns how long email's confirmation still stands by the database's measure of its
-// age, or MembershipMaxAge after a fresh confirmation. It returns ErrNoIdentity when the sign-in
-// ended and ErrSignInUnavailable when the issuer could not renew a lapsed confirmation.
 func (m *Membership) Confirm(ctx context.Context, email string) (time.Duration, error) {
 	return m.confirm(ctx, ctx, email, nil)
 }
@@ -159,8 +125,6 @@ func (m *Membership) recoveredRefresh(ctx context.Context, email string) (stands
 }
 
 func (m *Membership) refresh(ctx context.Context, email string) (time.Duration, error) {
-	// Read again under the flight: a refresh that finished just before this one began has
-	// already confirmed the person.
 	membership, found, err := m.People.Membership(ctx, email)
 	if err != nil {
 		return 0, err

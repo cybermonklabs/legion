@@ -2,29 +2,27 @@
 # Run a Dispatch browser target's command with the builds Bazel made for it, from its runfiles.
 #
 #   .github/scripts/dispatch-browser-built-inputs.sh --web-dist <runfile> --binaries <runfile> \
-#     [--legacy-web-build <runfile>] [--verified-github-binaries <runfile>] -- <command> [<argument>...]
+#     [--verified-github-binaries <runfile>] -- <command> [<argument>...]
 #
 # Each <runfile> is a path under the test's runfiles, as a BUILD file's $(rlocationpath) writes
 # it: --web-dist //packages/dispatch:web_dist, this tree's web app; --binaries
-# //packages/envoy:dispatch_e2e_binaries, the directory of the suite's Go programs; for a
-# full-lane shard, --legacy-web-build //packages/dispatch:legacy_web_dist, the historical web
-# app's `web/` with its `COMMIT` beside it; and, for the verified GitHub rows,
-# --verified-github-binaries //packages/envoy:dispatch_e2e_verified_github_binaries, the webhook
-# listener with its fixturebuckets. The script exports what the harness reads in their place, each
-# an absolute path:
+# //packages/envoy:dispatch_e2e_binaries, the directory of the suite's Go programs; and, for the
+# verified GitHub rows, --verified-github-binaries
+# //packages/envoy:dispatch_e2e_verified_github_binaries, the webhook
+# listener with its fixturebuckets and the signed-IAP server. The script exports what the harness
+# reads in their place, each an absolute path:
 #   DISPATCH_E2E_WEB_DIST         the web dist (packages/dispatch/e2e/harness-processes.ts)
 #   DISPATCH_E2E_SERVER_BIN       the server (e2e/run-server.sh)
 #   DISPATCH_E2E_ISSUER_BIN       the sign-in issuer (e2e/run-signin-issuer.sh)
 #   DISPATCH_E2E_BROKER_BIN_DIR   the broker's commands and natsd (e2e/run-broker.sh, e2e/harness-bus.ts)
 #   DISPATCH_E2E_PG_CONNECTIONS   what the binaries' `connections` prints (e2e/harness-postgres.ts)
-#   DISPATCH_E2E_LEGACY_WEB_DIST  the historical web dist, with --legacy-web-build (e2e/legacy-web-dist.ts)
 #   DISPATCH_E2E_LISTENER_BIN     the webhook listener, with --verified-github-binaries (e2e/run-github-listener.sh)
 # Because the target declares each of them, its action key holds their bytes, and no job builds,
 # uploads or downloads them outside Bazel.
 set -euo pipefail
 
 usage() {
-  echo "dispatch-browser-built-inputs.sh: usage: --web-dist <runfile> --binaries <runfile> [--legacy-web-build <runfile>] [--verified-github-binaries <runfile>] -- <command> [<argument>...]" >&2
+  echo "dispatch-browser-built-inputs.sh: usage: --web-dist <runfile> --binaries <runfile> [--verified-github-binaries <runfile>] -- <command> [<argument>...]" >&2
   exit 2
 }
 
@@ -35,13 +33,12 @@ resolve() {
   printf '%s/%s' "$runfiles" "$1"
 }
 
-web_dist= binaries= legacy= verified=
+web_dist= binaries= verified=
 while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
   [ "$#" -ge 2 ] || usage
   case $1 in
     --web-dist) web_dist=$(resolve "$2") ;;
     --binaries) binaries=$(resolve "$2") ;;
-    --legacy-web-build) legacy=$(resolve "$2") ;;
     --verified-github-binaries) verified=$(resolve "$2") ;;
     *) usage ;;
   esac
@@ -60,6 +57,5 @@ export DISPATCH_E2E_SERVER_BIN=$binaries/dispatch
 export DISPATCH_E2E_ISSUER_BIN=$binaries/dev-oidc-issuer
 export DISPATCH_E2E_BROKER_BIN_DIR=$binaries
 export DISPATCH_E2E_PG_CONNECTIONS=$connections
-[ -z "$legacy" ] || export DISPATCH_E2E_LEGACY_WEB_DIST=$legacy/web
 [ -z "$verified" ] || export DISPATCH_E2E_LISTENER_BIN=$verified/listener
 exec "$@"

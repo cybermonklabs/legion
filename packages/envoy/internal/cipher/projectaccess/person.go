@@ -1,6 +1,3 @@
-// person.go is the Client's reader of Dispatch's person route: what kind of member a person is
-// (MemberKind) and whether Dispatch holds them (Person), both read from one cached answer per
-// person, one call in flight per person, and one memory per person of a call that failed.
 package projectaccess
 
 import (
@@ -15,18 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// failureTTL is Client.FailureTTL where the broker sets none: how long a read of the person route
-// that failed is the answer to the next reads of the same person, MemberKind's, Person's and the
-// hold gate's alike, counted from when the failure came back: while Dispatch does not answer, those
-// reads fail at once rather than each waiting up to requestTimeout for a call of its own. It is
-// also how long a call may be in flight before a later read of the same person stops joining it and
-// answers errStillAsking at once, so a Dispatch that hangs does not make every check wait its own
-// bound for the one ten-second call. One person route answers a trade's membership decision and its
-// hold, so both retry at this one short bound. A failure is no answer, and the read is asked again
-// once it passes.
 const failureTTL = 2 * time.Second
 
-// failureTTL is c.FailureTTL where it is set, and the 2 s failureTTL where it is not.
 func (c *Client) failureTTL() time.Duration {
 	if c.FailureTTL > 0 {
 		return c.FailureTTL
@@ -34,9 +21,6 @@ func (c *Client) failureTTL() time.Duration {
 	return failureTTL
 }
 
-// cachedPerson keeps each fact with its own Dispatch database time. A missing member-kind time
-// identifies an older Dispatch; with that time present, a missing held field means Dispatch
-// could not read the hold. at records when the broker asked.
 type cachedPerson struct {
 	kind     string
 	kindAsOf time.Time
@@ -48,15 +32,11 @@ type cachedPerson struct {
 	pendingHoldSave bool
 }
 
-// failedRead is a read of the person route that failed, and when the failure came back.
 type failedRead struct {
 	err error
 	at  time.Time
 }
 
-// personFlight is one call of the person route for a person, which every read of that person made
-// while it is in flight waits on: answer and err are its outcome, set before done closes. startedAt
-// is when the call began, by the client's clock. A joining reader measures its wait from there.
 type personFlight struct {
 	done      chan struct{}
 	startedAt time.Time
@@ -66,53 +46,19 @@ type personFlight struct {
 	observedHold cachedPerson
 }
 
-// cachedOnlyKey marks a context whose person questions are answered from the cache alone
-// (CachedOnly).
 type cachedOnlyKey struct{}
 
-// ErrNotCached is a question asked under CachedOnly that the cache holds no young answer to: no
-// call to Dispatch was made, and nothing is known of the person.
 var ErrNotCached = errors.New("projectaccess: no young answer is cached")
 
-// CachedOnly is ctx for person questions the cache alone answers: Person and MemberKind under it
-// answer a cached answer while it is young, as without it, and ErrNotCached where they would ask
-// Dispatch, which they neither ask nor wait on. It is for a caller with no time left to ask, as
-// the hold gate is for a check whose caller's deadline leaves it none (hold.Gate.Decide).
-// A fresh hold check with no time left may use a known failure, but neither
-// serves a young not-held answer nor starts a new read.
 func CachedOnly(ctx context.Context) context.Context {
 	return context.WithValue(ctx, cachedOnlyKey{}, true)
 }
 
-// cachedOnly reports whether ctx is one CachedOnly made, or derived from one.
 func cachedOnly(ctx context.Context) bool {
 	marked, _ := ctx.Value(cachedOnlyKey{}).(bool)
 	return marked
 }
 
-// MemberKind is the person's member kind, from the cached person answer while it is younger than
-// CacheTTL, unless ctx is one Fresh made. It reads the live kind from an older Dispatch that
-// sends no member_kind_as_of, and from one that read the kind but not the hold: one of MemberFull,
-// MemberRestricted and MemberNone. Any other answer, an empty one included, is ErrUnknownMemberKind
-// naming it; such an answer is cached for failureTTL from when it was asked, so a Dispatch that
-// starts answering a kind the broker knows is read soon.
-//
-// Reads of one person in flight together, MemberKind's and Person's alike, share one call to
-// Dispatch, which runs on none of their contexts, so a reader that gives up ends only its own
-// wait; and a read that failed is the answer to that person's next reads, MemberKind's and
-// Person's alike, for failureTTL from when it came back. So while Dispatch does not answer, a
-// person's reads wait on one call at a time, each for no longer than that call's requestTimeout,
-// rather than each making a call of its own. A read under Fresh, or one under AskedNow, joins no
-// call already in flight, which may have been asked before the change it must see, and takes no
-// kept failure: it asks Dispatch itself (personAnswerNow). Under CachedOnly it answers a young
-// cached answer or ErrNotCached, and asks nothing.
-//
-// A client given a Keeper (Keep) answers a read Dispatch did not answer (Unanswered: no answer, a
-// timeout, the caller's own bound included, or Dispatch's own outage status) from the member kind
-// it kept for the person (keptKind): MemberFull for a person last kept full, and the read's failure
-// for everyone else, as with no Keeper. Every other failure is returned as it is: Dispatch refusing
-// the broker's own account, a kind this broker does not know, an answer it cannot read, and a read
-// whose caller hung up (context.Canceled), which says nothing of Dispatch.
 func (c *Client) MemberKind(ctx context.Context, person string) (string, error) {
 	person = record.CanonicalLogin(person)
 	if person == "" {
@@ -136,7 +82,6 @@ func (c *Client) MemberKind(ctx context.Context, person string) (string, error) 
 	return answer.kind, nil
 }
 
-// knownKind reports whether kind is one of the three member kinds this broker knows.
 func knownKind(kind string) bool {
 	switch kind {
 	case MemberFull, MemberRestricted, MemberNone:
@@ -145,41 +90,15 @@ func knownKind(kind string) bool {
 	return false
 }
 
-// PersonAnswer is Dispatch's answer on its person route for one person, as Person reads it.
 type PersonAnswer struct {
-	// MemberKind is the member kind Dispatch answered, passed on whatever it is: MemberKind is
-	// the check of it.
-	MemberKind string
-	// Held is whether Dispatch holds the person's credentials until they sign in again.
-	Held bool
-	// AsOf is the database time of the read Dispatch's answer rests on (as_of): the clock by
-	// which a later answer is told from an earlier one, whichever broker process asked.
-	AsOf time.Time
-	// NotHeldUntil is the optional deadline on a not-held answer. Past it the answer is no longer
-	// served (hold.Gate.Decide). The zero time means the answer named no deadline.
+	MemberKind   string
+	Held         bool
+	AsOf         time.Time
 	NotHeldUntil time.Time
-	// AskedAt is when the question this answers was asked, by the client's clock, read before it
-	// was sent. Every read of one cached answer carries the same AskedAt.
-	AskedAt time.Time
-	// Unkept is, for a held answer, why the broker's database keeps no answer yet that Dispatch
-	// holds the person: the failure of the last write of the held answer the client could not
-	// keep (keepHeldAgain), or errKeepsNothing for a client never given a keeper (Keep). It is nil
-	// for an answer that is not held, and once a write keeps the held answer.
-	Unkept error
+	AskedAt      time.Time
+	Unkept       error
 }
 
-// Person is Dispatch's answer for person: their member kind, whether Dispatch holds them, the
-// time its answer rests on, and its optional deadline. It reads the cached person answer MemberKind reads, while it is
-// younger than CacheTTL, whatever its deadline: the gate judges that at each use
-// (hold.Gate.Decide). ErrNoHeldField covers both an older Dispatch without member_kind_as_of and
-// a Dispatch that read the member kind but could not read held. These answers are cached for
-// CacheTTL as usual. With a member-kind time and held but no as_of, the hold cannot be ordered
-// and is a failure. None of these answers means not held. An unknown member kind is still an
-// answer here if its hold and both times decode.
-// Dispatch refusing the broker's own account is dispatchread.ErrBrokerRefused, as for
-// MemberKind, and every other failure is a failure to ask. It shares a call in flight, and a
-// failure kept, as MemberKind does. A held answer the client could not keep is written again
-// before it is answered, and carries Unkept while no write takes it.
 func (c *Client) Person(ctx context.Context, person string) (PersonAnswer, error) {
 	return c.person(ctx, person, nil)
 }
@@ -365,11 +284,6 @@ func (c *Client) personAnswer(ctx context.Context, person string, keep func(cach
 	}
 }
 
-// personAnswerNow returns a young answer unless ctx requires a fresh one,
-// then asks on ctx without joining an in-flight question or reusing a failure.
-// The hold check's budget handles Fresh combined with CachedOnly before this method.
-// A caller whose context ends keeps no failure: its deadline or cancellation
-// says nothing of Dispatch. Answers are kept before being settled.
 func (c *Client) personAnswerNow(ctx context.Context, person string, keep func(cachedPerson) time.Duration) (cachedPerson, error) {
 	c.mu.Lock()
 	if cached, ok := c.people[person]; ok && !fresh(ctx) && c.now().Sub(cached.at) < keep(cached) {
@@ -390,10 +304,6 @@ func (c *Client) personAnswerNow(ctx context.Context, person string, keep func(c
 	return answer, err
 }
 
-// askPerson makes flight's one call of the person route for person. It publishes a valid
-// held answer before saving it, so a caller whose wait ends during the save still refuses it.
-// The ordinary result is settled after the save, and the flight leaves c.flights under the
-// same lock as that settlement.
 func (c *Client) askPerson(ctx context.Context, person string, flight *personFlight) {
 	answer, err := c.readPerson(ctx, person, c.now())
 	if err == nil {
@@ -413,11 +323,6 @@ func (c *Client) askPerson(ctx context.Context, person string, flight *personFli
 	close(flight.done)
 }
 
-// settleLocked keeps the outcome of a call of the person route for person: an answer is kept,
-// aged from before its question, unless one to a question asked later is already held, and clears
-// a kept failure; a failure is kept failureTTL from when it came back. A caller whose own context
-// ended settles nothing (personAnswerNow), and the shared call runs on no caller's context
-// (askPerson). c.mu is held.
 func (c *Client) settleLocked(person string, answer cachedPerson, err error) {
 	if len(c.people) >= maxCached || len(c.failures) >= maxCached {
 		c.sweepLocked()
@@ -434,9 +339,6 @@ func (c *Client) settleLocked(person string, answer cachedPerson, err error) {
 	}
 }
 
-// readPerson asks Dispatch's person route about person, a call bounded by requestTimeout, and
-// answers what it said as it said it, stamped asked. A 404, whatever its code, is no answer about
-// a person.
 func (c *Client) readPerson(ctx context.Context, person string, asked time.Time) (cachedPerson, error) {
 	var answer struct {
 		MemberKind   string    `json:"member_kind"`

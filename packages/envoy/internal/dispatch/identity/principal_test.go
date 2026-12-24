@@ -7,9 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-// A verified token names its account by the issuer's one canonical spelling and its subject, so
-// Google's two spellings of its issuer name one account, and so one run of its binding; a token
-// with no subject or no issuer names none.
 func TestBrowserPrincipalAVerifiedTokenNamesItsAccountUnderTheCanonicalIssuer(t *testing.T) {
 	t.Parallel()
 	for _, issuer := range []string{oidc.GoogleIssuer, "accounts.google.com"} {

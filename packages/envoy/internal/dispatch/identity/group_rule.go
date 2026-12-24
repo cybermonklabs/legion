@@ -13,16 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// GroupRule signs in the members of Group, a Cognito sign-in pool's group (`cognito:groups`).
 type GroupRule struct {
 	Group string
 }
 
 var _ SignInRule = GroupRule{}
 
-// Person names the person by the email the username a federated provider issued carries,
-// `<provider>_<email>` for a provider the token's identities name, and never from the email
-// claim, which a person can write. A person outside the group is ErrNotMember.
 func (r GroupRule) Person(claims oidc.Claims) (string, error) {
 	email, ok := providerEmail(claims)
 	if !ok {
@@ -34,23 +30,18 @@ func (r GroupRule) Person(claims oidc.Claims) (string, error) {
 	return email, nil
 }
 
-// RefusalLogFields names the pool username a refusal's log line carries.
 func (r GroupRule) RefusalLogFields(claims oidc.Claims) []any {
 	return []any{"username", claims.Username}
 }
 
-// Subject is always empty under a group: Dispatch records no account subject for a pool sign-in.
 func (r GroupRule) Subject(claims oidc.Claims) string {
 	return ""
 }
 
-// BootLog logs the pool issuer, through redact.URL, the client and the group boot is signing people
-// in under.
 func (r GroupRule) BootLog(issuer, clientID string) {
 	slog.Info("dispatch: signing people in through the sign-in pool", "issuer", redact.URL(issuer), "client_id", clientID, "group", r.Group)
 }
 
-// CanRefresh is always true: a group's row always has something to refresh.
 func (r GroupRule) CanRefresh(stored string) bool {
 	return true
 }
@@ -79,8 +70,6 @@ func (r GroupRule) End(ctx context.Context, people auth.PeopleStore, sessions au
 	return ErrEndedForgot
 }
 
-// ConfirmCookie never refuses under a group: Dispatch records no subject for a pool sign-in, so
-// there is nothing another sign-in could have taken the address under.
 func (r GroupRule) ConfirmCookie(ctx context.Context, people auth.PeopleStore, email, subject string) error {
 	return nil
 }
@@ -105,8 +94,6 @@ func (r GroupRule) WriteConfirm(ctx context.Context, people auth.PeopleStore, em
 	return people.Confirm(ctx, email, refreshToken)
 }
 
-// providerEmail is the email a federated provider's username carries, the Cognito sign-in pool's
-// `<provider>_<email>` shape, with its ASCII letters lowered (fold.ASCII) and nothing else folded.
 func providerEmail(claims oidc.Claims) (string, bool) {
 	for _, provider := range claims.Providers {
 		if provider == "" {

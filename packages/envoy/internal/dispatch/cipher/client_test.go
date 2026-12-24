@@ -19,9 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// capturedRequest snapshots what the client actually put on the wire, so a subtest can assert
-// on method, path (including querystring), the bearer header carrying Dispatch's ServiceAccount
-// token, and the body byte-for-byte.
 type capturedRequest struct {
 	Method  string
 	Path    string
@@ -30,8 +27,6 @@ type capturedRequest struct {
 	Browser []string
 }
 
-// serveCapturing starts a broker double that records the inbound request and answers with the
-// given status and body.
 func serveCapturing(t *testing.T, status int, response string) (*httptest.Server, *capturedRequest) {
 	t.Helper()
 	return serveCapturingAnswer(t, func(w http.ResponseWriter) {
@@ -41,9 +36,6 @@ func serveCapturing(t *testing.T, status int, response string) (*httptest.Server
 	})
 }
 
-// serveCapturingAnswer is serveCapturing answering with what write writes: its status, its
-// headers and its body, such as the broker's own answer a test replays
-// (unreadablekeysettest.Answer.Write).
 func serveCapturingAnswer(t *testing.T, write func(http.ResponseWriter)) (*httptest.Server, *capturedRequest) {
 	t.Helper()
 	captured := &capturedRequest{}
@@ -62,8 +54,6 @@ func serveCapturingAnswer(t *testing.T, write func(http.ResponseWriter)) (*httpt
 	return server, captured
 }
 
-// tokenFile writes token to a file of the test's own directory and answers its path: the
-// projected ServiceAccount token file a client reads its bearer from.
 func tokenFile(t *testing.T, token string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "token")
@@ -73,8 +63,6 @@ func tokenFile(t *testing.T, token string) string {
 	return path
 }
 
-// Pending asks for both states on every call, the pending rows and the expired ones nobody has
-// dismissed, whatever the browser asked Dispatch for: Dispatch's own list URL stays ?approver=me.
 func TestPendingSendsBearerApproverAndBothStates(t *testing.T) {
 	server, captured := serveCapturing(t, http.StatusOK, `{"requests":[]}`)
 	defer server.Close()
@@ -97,9 +85,6 @@ func TestPendingSendsBearerApproverAndBothStates(t *testing.T) {
 	}
 }
 
-// Approve and Deny send exactly the Decision Dispatch built — the approver and, for a machine
-// login, the code — as the broker's strict decideBody reads it; a decision with no code carries
-// no code field at all.
 func TestDecisionsSendBearerPathAndTheApproverDispatchNames(t *testing.T) {
 	code := "ABCD-1234"
 	for _, tc := range []struct {
@@ -192,8 +177,6 @@ func TestRevokeByApproverSendsBearerPathAndTheApprover(t *testing.T) {
 	}
 }
 
-// Dismiss sends the approver Dispatch names and nothing else, as a revoke does, to the record's
-// own dismiss route.
 func TestDismissSendsBearerPathAndTheApprover(t *testing.T) {
 	server, captured := serveCapturing(t, http.StatusOK, `{"record_id":"rec-1"}`)
 	defer server.Close()
@@ -216,9 +199,6 @@ func TestDismissSendsBearerPathAndTheApprover(t *testing.T) {
 	}
 }
 
-// A broker refusal must come back typed, with its status, code and full body preserved, so
-// Task 2's proxy handlers can forward the broker's exact verdict to the browser rather than
-// flattening it into a generic error string.
 func TestNonTwoXXResponseReturnsTypedErrorWithStatusCodeAndBody(t *testing.T) {
 	responseBody := `{"code":"NOT_APPROVER","error":"only the record's approver may decide it"}`
 	server, _ := serveCapturing(t, http.StatusForbidden, responseBody)
@@ -240,9 +220,6 @@ func TestNonTwoXXResponseReturnsTypedErrorWithStatusCodeAndBody(t *testing.T) {
 	}
 }
 
-// A response body that doesn't parse as {"code": "..."} still preserves the raw bytes; only
-// Code is left empty. Best-effort decoding must never turn an opaque broker failure into a
-// dropped body.
 func TestNonTwoXXResponseWithUnparsableBodyPreservesBodyWithEmptyCode(t *testing.T) {
 	server, _ := serveCapturing(t, http.StatusInternalServerError, "not json at all")
 	defer server.Close()
@@ -263,12 +240,6 @@ func TestNonTwoXXResponseWithUnparsableBodyPreservesBodyWithEmptyCode(t *testing
 	}
 }
 
-// TestABrokerAnswerKeepsItsRetryAfter: the broker answers 503 ISSUER_UNAVAILABLE, asking for a
-// wait, when it could not check Dispatch's own account token because the key set of that token's
-// issuer could not be read. The *Error keeps that Retry-After as the broker wrote it beside the
-// status, the code and the body, for the routes to forward with them, a wait past a minute
-// whole, since a route relays it to the page it serves. The stand-in replays the broker's own answer, captured from its server
-// (unreadablekeysettest).
 func TestABrokerAnswerKeepsItsRetryAfter(t *testing.T) {
 	for _, row := range []struct {
 		name, retryAfter string
@@ -295,8 +266,6 @@ func TestABrokerAnswerKeepsItsRetryAfter(t *testing.T) {
 	}
 }
 
-// A refusal keeps the Retry-After the broker sent with it, as its 429 RATE_LIMITED does, so a
-// route can tell its own caller when to ask again; a refusal sent with none keeps none.
 func TestARefusalKeepsTheBrokersRetryAfter(t *testing.T) {
 	for _, test := range []struct {
 		name, retryAfter string
@@ -328,10 +297,6 @@ func TestARefusalKeepsTheBrokersRetryAfter(t *testing.T) {
 	}
 }
 
-// A transport failure (here: nothing listening, at a port the test holds) must never surface as
-// *Error — Task 2 treats anything that is not *cipher.Error as 503 AGENT_SECRETS_UNAVAILABLE,
-// and a transport failure wrongly typed as *Error would forward a fabricated status/code to the
-// browser.
 func TestTransportFailureIsNotATypedError(t *testing.T) {
 	_, err := New("http://"+testport.Refused(t), tokenFile(t, "account-token")).Pending(context.Background(), "sjawhar")
 	if err == nil {
@@ -343,9 +308,6 @@ func TestTransportFailureIsNotATypedError(t *testing.T) {
 	}
 }
 
-// A projected token is rewritten in place by the kubelet, so the client sends what the file
-// holds now: the copy it cached stands until the cache lapses, and the next call after that
-// reads the file again.
 func TestARewrittenTokenFileReachesTheBrokerOnceTheCacheLapses(t *testing.T) {
 	server, captured := serveCapturing(t, http.StatusOK, `{"requests":[]}`)
 	defer server.Close()
@@ -377,10 +339,6 @@ func TestARewrittenTokenFileReachesTheBrokerOnceTheCacheLapses(t *testing.T) {
 	}
 }
 
-// A token file Dispatch cannot read, or that holds nothing, fails the call naming the setting that
-// holds the file and why, and sends the broker nothing: an empty bearer would be refused there as
-// an unauthenticated caller, hiding Dispatch's own misconfiguration behind the broker's verdict.
-// The path is never printed: each row's is a made-up token, as one pasted where the path goes is.
 func TestAMissingOrEmptyTokenFileFailsNamingItsSettingAndSendsNothing(t *testing.T) {
 	const pasted = "madeUpAccountTokenPath0123456789"
 	for _, tc := range []struct {
@@ -548,8 +506,6 @@ func TestCapabilitiesReadTheMetadataOnceAndKeepWhatItRead(t *testing.T) {
 			t.Fatalf("the broker was read %d times for two asks, want 1", reads)
 		}
 
-		// The window run out, as it does seconds later in a live process, and the broker
-		// redeployed with BROKER_DISPATCH_SIGNIN unset.
 		body = withDevice
 		client.metadata.until = time.Now().Add(-time.Second)
 		if got := client.Capabilities(context.Background()); got != (Capabilities{DeviceGrant: true}) {

@@ -1,21 +1,3 @@
-// Package hold is the broker's one check of whether Dispatch holds a person's credentials until
-// they sign in again: Gate.Decide, which each point that serves a person's credential asks, and
-// whose Verdict it switches on. It asks Dispatch's person route through
-// internal/cipher/projectaccess, whose client keeps every answer it fetches in person_standing
-// (internal/cipher/store, projectaccess.Client.Keep), so that while Dispatch cannot be asked the
-// gate answers from the last answer Dispatch gave (projectaccess.Client.KeptHold): a person last
-// answered held stays held, since only Dispatch ends a hold, and everyone else is served, with one
-// WARN line a minute per person and broker_hold_unchecked_total. An older Dispatch's reply
-// without member_kind_as_of and a failed Dispatch hold read both use the last kept hold
-// (projectaccess.ErrNoHeldField), with one WARN line per source per minute and no count. The
-// database keeps the hold across process restarts, and as_of orders answers even if the writes
-// arrive out of order.
-//
-// A not-held answer with a deadline (not_held_until) is served only until that deadline,
-// including when the answer is cached or was kept in person_standing.
-//
-// A caller asks before it opens a database transaction or takes a lock, as projectaccess
-// requires of every caller: Decide asks Dispatch, and its client writes person_standing.
 package hold
 
 import (
@@ -33,31 +15,16 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// errHeld is a person whose credentials Dispatch holds until they sign in again.
 var errHeld = errors.New("hold: Dispatch holds this person's credentials until they sign in again")
 
-// errUncheckable is a person whose standing the gate cannot decide: Dispatch refused the broker's
-// own account (dispatchread.ErrBrokerRefused), Dispatch could not be asked and person_standing
-// could not be read, or a held answer could not be kept.
 var errUncheckable = errors.New("hold: whether Dispatch holds this person cannot be read")
 
-// errDeadlinePassed is a person whose last not-held answer from Dispatch has passed its
-// deadline (not_held_until). It always comes with errUncheckable,
-// since whether Dispatch holds the person can no longer be read, and is named apart from it
-// because, unlike Dispatch refusing the broker's own account, it is a bound the broker serves the
-// person to: the airlock's watch ends a call it carries once the person's deadline has passed, as
-// every new request is refused then.
 var errDeadlinePassed = errors.New("hold: the answer that the person is not held has passed its deadline")
 
 // askTimeout bounds one ask of Dispatch, inside ciphertoken's 5-second introspection bound beside
 // the client's write of the answer it fetched and the read of the kept one.
 const askTimeout = 3 * time.Second
 
-// readReserve is what checkUntil leaves a caller that has a deadline, out of the time it has left,
-// for reading the answer person_standing keeps once Dispatch cannot be asked: the ask ends at
-// askTimeout or at the caller's deadline less this, whichever comes first. The NATS auth service's
-// decision has 1.5 s for everything (natscallout's decideBudget), so an ask bounded by the caller
-// alone would end only as the decision did, and the kept answer could no longer be read.
 const readReserve = 500 * time.Millisecond
 
 // DecisionBudget gives a caller room for the Dispatch ask and, if it cannot
@@ -85,11 +52,8 @@ const (
 // broker's own account and Dispatch answering with no held field.
 const logEvery = time.Minute
 
-// maxRemembered bounds the gate's per-person WARN memory before it sweeps the entries whose time
-// has passed.
 const maxRemembered = 4096
 
-// Config is what a Gate is built from.
 type Config struct {
 	// Access asks Dispatch's person route (BROKER_PROJECT_ACCESS_URL): the client the token
 	// exchange asks too, so the two share one cache of person answers and one call per person.
@@ -116,7 +80,6 @@ type Config struct {
 	Clock clock.Clock
 }
 
-// Gate is the check. A nil *Gate is a broker with no Dispatch to ask, and holds nobody.
 type Gate struct {
 	access    *projectaccess.Client
 	log       *slog.Logger
@@ -125,17 +88,14 @@ type Gate struct {
 	// clock is Config.Clock, clock.Real() when that is nil.
 	clock clock.Clock
 
-	mu sync.Mutex
-	// warned is when the gate last logged serving each person while Dispatch could not be asked.
-	warned map[string]time.Time
-	// refusalLogged is when the gate last logged Dispatch refusing the broker's own account.
+	mu            sync.Mutex
+	warned        map[string]time.Time
 	refusalLogged time.Time
 	// The two sources have separate stamps so a rollout does not hide a failed hold read.
 	noKindTimeLogged time.Time
 	noHeldLogged     time.Time
 }
 
-// New builds the gate.
 func New(cfg Config) *Gate {
 	g := &Gate{
 		access: cfg.Access, log: cfg.Log, now: cfg.Now, clock: cfg.Clock,
@@ -224,11 +184,6 @@ func (g *Gate) checkUntil(ctx context.Context, person string, mode checkMode, pe
 	return g.unasked(ctx, person, err, mode, pendingUntil)
 }
 
-// notHeld is the check of a not-held answer for person whose deadline is until (the zero time for
-// none), given as of asOf, the database time of Dispatch's read the answer rests on: served until
-// until by the gate's clock, or errUncheckable at or past it; errUncheckable for Dispatch's
-// unavailable answer, until equal to asOf, whatever the gate's clock says, so a broker whose
-// clock is behind Dispatch's database serves no such person.
 func (g *Gate) notHeld(person string, until, asOf time.Time) (time.Time, error) {
 	if !until.IsZero() && (until.Equal(asOf) || !until.After(g.now())) {
 		return time.Time{}, fmt.Errorf("%w: %s: %w, %s", errUncheckable, person, errDeadlinePassed, until.UTC().Format(time.RFC3339Nano))
@@ -236,10 +191,6 @@ func (g *Gate) notHeld(person string, until, asOf time.Time) (time.Time, error) 
 	return until, nil
 }
 
-// answered is the check answered from Dispatch's answer, which the client has kept. A held answer
-// it could not keep refuses the person as both errUncheckable and errHeld (Unkept), since a later
-// outage of Dispatch could otherwise serve them; the client writes it again at each check until a
-// write takes it or a later answer from Dispatch replaces it.
 func (g *Gate) answered(person string, answer projectaccess.PersonAnswer) (time.Time, error) {
 	if !answer.Held {
 		return g.notHeld(person, answer.NotHeldUntil, answer.AsOf)
@@ -305,8 +256,6 @@ func (g *Gate) unasked(ctx context.Context, person string, cause error, mode che
 	return until, nil
 }
 
-// logRefusal logs Dispatch refusing the broker's own account at ERROR, once a minute for every
-// person at once: it is the deployment's misconfiguration, not this person's.
 func (g *Gate) logRefusal(person string, err error) {
 	now := g.now()
 	g.mu.Lock()
@@ -318,7 +267,6 @@ func (g *Gate) logRefusal(person string, err error) {
 	}
 }
 
-// logNoHeld keeps a separate warning time for older Dispatch replies and failed hold reads.
 func (g *Gate) logNoHeld(person string, err error) {
 	now := g.now()
 	message := "broker: Dispatch answered a person's member kind but could not read whether it holds their credentials; answering each person from the last hold answer kept for them"
@@ -335,8 +283,6 @@ func (g *Gate) logNoHeld(person string, err error) {
 	}
 }
 
-// due says whether a line last logged at last is due again. It stamps last with now when it is. The
-// gate holds g.mu, which serializes every caller's one-minute decision and stamp.
 func (g *Gate) due(last *time.Time, now time.Time) bool {
 	if !last.IsZero() && now.Sub(*last) < logEvery {
 		return false
@@ -345,16 +291,12 @@ func (g *Gate) due(last *time.Time, now time.Time) bool {
 	return true
 }
 
-// heldUnwritten is a held answer for person that no write has kept yet, for cause:
-// errUncheckable and errHeld at once.
 func heldUnwritten(person string, cause error) error {
 	return errors.Join(
 		fmt.Errorf("%w: %s: Dispatch's answer that holds them could not be kept: %w", errUncheckable, person, cause),
 		fmt.Errorf("%w: %s", errHeld, person))
 }
 
-// sweepLocked forgets the warnings whose time has passed once the gate remembers maxRemembered of
-// them. g.mu is held.
 func (g *Gate) sweepLocked(now time.Time) {
 	if len(g.warned) < maxRemembered {
 		return

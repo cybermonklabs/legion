@@ -44,20 +44,31 @@ type holdDecisionContext struct {
 
 func (c holdDecisionContext) Deadline() (time.Time, bool) { return c.at, true }
 
-// When Dispatch hangs, the hold gate must leave enough of the replica's one-second decision
-// budget to read the broker's stored answer. The session kept as not held must be admitted and
-// the one kept as held refused. Both decisions must ask Dispatch before reading the stored
-// answer, or they could pass without exercising the read reserve.
 func TestAHangingDispatchAdmitsAKeptNotHeldSessionWithinTheDecisionsBudget(t *testing.T) {
 	t.Parallel()
-	st := storetest.Open(t)
+	ctx := testwait.Context(t)
+	st, err := store.Open(ctx, calloutFixtureURL(t))
+	require.NoError(t, err)
+	t.Cleanup(st.Close)
+	_, err = st.Pool.Exec(ctx, `create schema `+calloutFixtureSchema+`
+		create table person_standing (
+			person text primary key check (person <> '' and person = btrim(person) and person !~ '[A-Z]'),
+			held boolean not null,
+			answered_at timestamptz not null,
+			not_held_until timestamptz
+		)
+		create table person_member_kind (
+			person text primary key check (person <> '' and person = btrim(person) and person !~ '[A-Z]'),
+			member_kind text,
+			as_of timestamptz not null
+		)`)
+	require.NoError(t, err, "create the Dispatch person answer fixture tables")
 	served, held := newSession(t, "ses_kept_served", 15*time.Minute), newSession(t, "ses_kept_held", 15*time.Minute)
 	served.answer.Person, held.answer.Person = "ada@example.com", "bob@example.com"
 
 	now := time.Now()
 	fake := clocktest.New(now)
 	asOf := now.UTC().Add(-time.Minute).Truncate(time.Microsecond)
-	ctx := testwait.Context(t)
 	for person, isHeld := range map[string]bool{served.answer.Person: false, held.answer.Person: true} {
 		answering := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")

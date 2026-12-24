@@ -16,8 +16,6 @@ import (
 
 const lapsedReason = "Dispatch's answer that they are not held has passed its deadline, or Dispatch has never confirmed them"
 
-// wantUncheckable fails t unless err is hold.ErrUncheckable alone, naming person, saying reason in
-// hold.Reason's words, and the check answered no deadline.
 func wantUncheckable(t *testing.T, until time.Time, err error, person, reason, when string) {
 	t.Helper()
 	if !errors.Is(err, hold.ErrUncheckable) || errors.Is(err, hold.ErrHeld) || !strings.Contains(err.Error(), person) || hold.Reason(err) != reason || !until.IsZero() {
@@ -25,7 +23,6 @@ func wantUncheckable(t *testing.T, until time.Time, err error, person, reason, w
 	}
 }
 
-// wantServedUntil fails t unless the check served person and answered deadline.
 func wantServedUntil(t *testing.T, until time.Time, err error, person string, deadline time.Time, when string) {
 	t.Helper()
 	if err != nil || !until.Equal(deadline) {
@@ -33,18 +30,6 @@ func wantServedUntil(t *testing.T, until time.Time, err error, person string, de
 	}
 }
 
-// TestHoldGateEnforcesNotHeldUntil: Dispatch's answer that a person is not held,
-// with a deadline (not_held_until), serves until the gate's clock reaches that deadline and not at
-// it, whether the answer is fresh, cached or kept. Just before it the check serves ada and answers
-// the deadline. At it and past it, with the same answer still in the 30-second cache, the check is
-// hold.ErrUncheckable, saying the answer passed its deadline, logged as nothing served. A fresh
-// answer whose deadline has passed is the same, and so is Dispatch's unavailable answer, whose
-// not_held_until is its as_of. Once Dispatch cannot be asked, the answer person_standing keeps,
-// deadline included, is the same too. A new active answer with a later deadline serves again.
-//
-// Controls: the gate renewing a cached answer's deadline (reading it from when the answer was
-// asked, not from Dispatch's not_held_until), or serving a kept not-held answer past its deadline;
-// either serves ada at or past the deadline, and the test fails naming that step.
 func TestHoldGateEnforcesNotHeldUntil(t *testing.T) {
 	ctx := t.Context()
 	st := storetest.Open(t)
@@ -99,16 +84,6 @@ func TestHoldGateEnforcesNotHeldUntil(t *testing.T) {
 	wantServedUntil(t, until, err, ada, renewed, "once Dispatch answers a new active answer with a later deadline")
 }
 
-// TestHoldGateReadsAnUnavailableAnswerByDispatchsTimes: Dispatch answers a
-// person it cannot confirm with
-// not_held_until equal to as_of, both its database's time. The gate reads that from the answer's
-// two times, whatever its own clock says: with the broker's clock five minutes behind Dispatch's,
-// the unavailable answer is hold.ErrUncheckable fresh and, Dispatch stopped, kept. A not-held
-// answer whose deadline is ahead of its as_of is still judged by the gate's clock: under the same
-// skew it is served until that deadline, which the gate answers.
-//
-// Control: judge the unavailable answer by the gate's clock alone (as before); the broker behind
-// Dispatch serves ada until her as_of, and the test fails naming the fresh answer.
 func TestHoldGateReadsAnUnavailableAnswerByDispatchsTimes(t *testing.T) {
 	ctx := t.Context()
 	databaseURL := storetest.URL(t)
@@ -136,16 +111,6 @@ func TestHoldGateReadsAnUnavailableAnswerByDispatchsTimes(t *testing.T) {
 	wantServedUntil(t, until, err, ada, ahead, "from a not-held answer whose deadline is 24 hours after its as_of, the broker's clock behind")
 }
 
-// TestHoldGateKeepsAHeldAnswerPastItsDeadline: a held answer is hold.ErrHeld
-// before and after any deadline, fresh or kept, and never hold.ErrUncheckable. Ada, not held until
-// T, is then held by Dispatch: her check past T is held from Dispatch's answer and, Dispatch
-// stopped, from the answer person_standing keeps, at this gate and at a new one. A held answer that
-// carries a not_held_until already past, which Dispatch never sends, and a kept held row with one,
-// are held too, and the check answers no deadline for any of them.
-//
-// Control: the gate judging the deadline before whether the answer is held (a held person answered
-// unavailable once a deadline passes); the held answers carrying a past deadline answer
-// hold.ErrUncheckable, and the test fails naming them.
 func TestHoldGateKeepsAHeldAnswerPastItsDeadline(t *testing.T) {
 	ctx := t.Context()
 	st := storetest.Open(t)

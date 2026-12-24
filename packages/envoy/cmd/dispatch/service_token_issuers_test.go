@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Each subject DISPATCH_PROJECT_REPOSITORY_READERS lists is bound to the issuer its entry names
-// among the issuers DISPATCH_OIDC_ISSUER trusts. Two trusted clusters can each run a service
-// account of the same name. The trusted issuer not named by the list gets the route's 403;
-// a token from an untrusted issuer gets 401 OIDC_TOKEN_INVALID instead.
 func TestEachListedSubjectIsAdmittedOnlyFromItsOwnIssuer(t *testing.T) {
 	const reader, audience = "system:serviceaccount:cipher:cipherd", "dispatch"
 	cipher, dispatch := oidctest.New(t), oidctest.New(t)
@@ -80,9 +76,6 @@ func TestEachListedSubjectIsAdmittedOnlyFromItsOwnIssuer(t *testing.T) {
 		})
 	}
 
-	// DISPATCH_ACCESS_ACCOUNTS's entries are bound the same way (serviceSubjects): the secrets
-	// broker's account of the named cluster reads a person's access answer, and the same subject's
-	// token from the other cluster gets 403 ACCESS_ACCOUNT_REQUIRED from the handler.
 	t.Run("two issuers, the access account naming the cipher cluster's", func(t *testing.T) {
 		const broker = "system:serviceaccount:agent-secrets:broker"
 		settings := map[string]string{
@@ -95,7 +88,7 @@ func TestEachListedSubjectIsAdmittedOnlyFromItsOwnIssuer(t *testing.T) {
 			request := httptest.NewRequest(http.MethodGet, "/api/v1/access/person?person=someone@example.com", nil)
 			request.Header.Set("Authorization", "Bearer "+token)
 			response := httptest.NewRecorder()
-			routerFor(t, boot, routes.AppContextOptions{Store: database, OIDC: serviceTokenVerifier(boot)}).ServeHTTP(response, request)
+			routerFor(t, boot, routes.AppContextOptions{Store: database, OIDC: serviceTokenVerifier(boot, oidc.WithWaitArm(testwait.BoundArm(t)))}).ServeHTTP(response, request)
 			return response.Code, errorCode(response)
 		}
 		brokerOf := func(issuer *oidctest.Issuer, kid string) string {
@@ -109,7 +102,6 @@ func TestEachListedSubjectIsAdmittedOnlyFromItsOwnIssuer(t *testing.T) {
 		}
 	})
 
-	// With neither list set, neither a bare nor a named issuer grants a caller.
 	whoami := func(t *testing.T, settings map[string]string, token string) (int, string) {
 		t.Helper()
 		boot := resolveWith(t, settings)

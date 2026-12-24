@@ -7,25 +7,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// TestIntrospectionCarriesTheGatesDeadline (K11): introspection answers a live token naming a
-// person whom the gate serves until a deadline with that deadline, as Unix seconds rounded down,
-// so a resource server keeps the answer no later than the gate would serve it
-// (oauthwire.Introspection.NotHeldUntil). A person served with no deadline, or a held person,
-// is answered with none. Once the gate's clock
-// reaches the deadline, ada's token is still answered active and not held, with a not_held_until
-// that every reader's clock is past (it must be no later than the gate's own clock), so each reader
-// refuses it as a deadline passed, not as a hold it cannot read.
-//
-// Controls: withHold leaving NotHeldUntil unset; ada's token is answered with no deadline, and the
-// test fails naming her. withHold answering a passed deadline *oauth.HoldUncheckableError, as it
-// did; the last row fails.
 func TestIntrospectionCarriesTheGatesDeadline(t *testing.T) {
 	t.Parallel()
 	d := newHoldDispatch(t, nil, person, servedBob, otherPerson)
 	f := newExchangeFixture(t, d.configure)
-	// The deadline is set before the tokens are minted, since each machine login's redemption asks
-	// the gate and the answer it gets is kept for the client's thirty seconds; the hold comes after
-	// them, since a held person's redemption mints nothing, and moves past that cache.
 	deadline := d.now().Add(time.Hour).Truncate(time.Second).Add(700 * time.Millisecond)
 	d.standIn.SetNotHeldUntil(person, deadline)
 	adaToken := f.devBoxToken(t, newKey(t), person)

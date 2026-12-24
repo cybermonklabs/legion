@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The people the kept-kind rows read: ada and carol full members, bob a restricted one.
 const (
 	keptAda   = "ada@example.com"
 	keptBob   = "bob@example.com"
@@ -31,17 +30,12 @@ const (
 	keptDave  = "dave@example.com"
 )
 
-// keepFailedLine opens the WARN line a client logs for an answer it could not keep.
 const keepFailedLine = "broker: Dispatch's answer for a person could not be kept"
 
-// keptKinds is what the stand-in Dispatch of these rows answers: ada and carol full, bob
-// restricted.
 func keptKinds() map[string]string {
 	return map[string]string{keptAda: projectaccess.MemberFull, keptBob: projectaccess.MemberRestricted, keptCarol: projectaccess.MemberFull}
 }
 
-// keptRig is one broker process's Dispatch client, keeping its answers in a store (Keep): the
-// clock it reads, the lines it logs and the registry it counts on.
 type keptRig struct {
 	client   *projectaccess.Client
 	clock    *fakeClock
@@ -49,7 +43,6 @@ type keptRig struct {
 	registry *metrics.Registry
 }
 
-// newKeptRig is a client of the Dispatch at url, presenting account, keeping in keeper.
 func newKeptRig(url string, account projectaccesstest.StaticAccount, keeper projectaccess.Keeper) *keptRig {
 	r := &keptRig{
 		client:   projectaccess.New(url, account, nil),
@@ -62,18 +55,15 @@ func newKeptRig(url string, account projectaccesstest.StaticAccount, keeper proj
 	return r
 }
 
-// keepingClientOf is newKeptRig for the stand-in server.
 func keepingClientOf(server *projectaccesstest.Server, keeper projectaccess.Keeper) *keptRig {
 	return newKeptRig(server.URL, server.Account, keeper)
 }
 
-// unchecked is the broker_member_kind_unchecked_total sample labelled kept, 0 when there is none.
 func (r *keptRig) unchecked(t *testing.T, kept string) int {
 	t.Helper()
 	return r.sample(t, "broker_member_kind_unchecked_total", kept)
 }
 
-// sample is metric's sample labelled kept on r's registry, 0 when there is none.
 func (r *keptRig) sample(t *testing.T, metric, kept string) int {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -91,8 +81,6 @@ func (r *keptRig) sample(t *testing.T, metric, kept string) int {
 	return 0
 }
 
-// warned is the attributes of every line r logged at WARN whose message opens with message and
-// whose person is person.
 func (r *keptRig) warned(message, person string) []map[string]string {
 	var found []map[string]string
 	for _, record := range r.logs.Records() {
@@ -108,7 +96,6 @@ func (r *keptRig) warned(message, person string) []map[string]string {
 	return found
 }
 
-// kindOf fails t unless r's client answers person kind with no error.
 func (r *keptRig) kindOf(t *testing.T, person, kind, when string) {
 	t.Helper()
 	if got, err := r.client.MemberKind(t.Context(), person); err != nil || got != kind {
@@ -116,9 +103,6 @@ func (r *keptRig) kindOf(t *testing.T, person, kind, when string) {
 	}
 }
 
-// refused fails t unless r's client refuses person's member-kind read as it refuses one Dispatch
-// did not answer with no Keeper: the read's failure, which is Unanswered, and the
-// *MemberKindUncheckable Restricted answers in uncheckableReason's words for it.
 func (r *keptRig) refused(t *testing.T, person, when string) {
 	t.Helper()
 	if kind, err := r.client.MemberKind(t.Context(), person); err == nil || kind != "" || !projectaccess.Unanswered(err) {
@@ -132,7 +116,6 @@ func (r *keptRig) refused(t *testing.T, person, when string) {
 	}
 }
 
-// keptKind fails t unless st keeps kind for person; it answers the as_of the kept answer rests on.
 func keptKind(t *testing.T, st *store.Store, person, kind, after string) time.Time {
 	t.Helper()
 	member, found, err := st.KeptMemberKind(t.Context(), person)
@@ -142,8 +125,6 @@ func keptKind(t *testing.T, st *store.Store, person, kind, after string) time.Ti
 	return member.AsOf
 }
 
-// openStore is a second pool on the schema url names, closed when t ends: a second broker
-// process's, or a restarted one's.
 func openStore(t *testing.T, url string) *store.Store {
 	t.Helper()
 	st, err := store.Open(context.Background(), url)
@@ -154,18 +135,6 @@ func openStore(t *testing.T, url string) *store.Store {
 	return st
 }
 
-// TestAMemberKindReadDispatchDoesNotAnswerIsAnsweredFromTheKeptKind: a client that keeps its
-// answers (Keep) writes each person answer it reads, and once Dispatch stops answering it reads
-// the member kind it kept. ada, last answered full, is answered full, and ListAllowed lets her
-// empty list through as a full member's, with one WARN line (KeptFullMessage) and one count
-// labelled full a minute however often she is read, and a second of each a minute later. bob, last
-// answered restricted, carol, of whom nothing is kept, and dave, whose kept kind the database
-// cannot read, are each refused as a client with no keeper refuses them: the read's failure, the
-// *MemberKindUncheckable Restricted answers for it in the same words, and ListAllowed's
-// ErrUnchecked, counted once a minute under restricted, none and unreadable, with no WARN line.
-//
-// Control: MemberKind returning the failure without reading the kept kind (no keptKind); ada's
-// first read while Dispatch is down fails.
 func TestAMemberKindReadDispatchDoesNotAnswerIsAnsweredFromTheKeptKind(t *testing.T) {
 	url := storetest.URL(t)
 	st := openStore(t, url)
@@ -224,15 +193,6 @@ func TestAMemberKindReadDispatchDoesNotAnswerIsAnsweredFromTheKeptKind(t *testin
 	}
 }
 
-// TestAFullKeptAnswerExpiresWhileDispatchIsDown: while Dispatch is down, a kept full answer
-// serves until KeptAnswerTTL and not at it. At the bound, the broker refuses rather than serving a
-// person as full on an answer old enough to have missed a demotion before the outage, and counts
-// and logs the refused read under the stale label, so a dashboard does not read the outage as
-// recovery.
-//
-// The fault: serving a kept full answer however old; ada is still full at KeptAnswerTTL, and the
-// test fails naming that read. Returning before the count (no stale label); the read at the bound
-// adds no stale count and logs nothing, and the test fails there.
 func TestAFullKeptAnswerExpiresWhileDispatchIsDown(t *testing.T) {
 	st := storetest.Open(t)
 	dispatch := projectaccesstest.NewServer(t, nil, keptKinds())
@@ -257,14 +217,6 @@ func TestAFullKeptAnswerExpiresWhileDispatchIsDown(t *testing.T) {
 	}
 }
 
-// TestTheKeptKindSurvivesARestart: a client of a second broker process over the same database,
-// or of this one restarted, whose Dispatch is down from its start, answers as the first: ada,
-// whom the first process last read full, full, and bob, whom it last read restricted, refused.
-//
-// Control: a client with no keeper refuses ada, so the outage is real for a process that keeps
-// nothing in memory. The fault: keptKind reading the stale answer the client's own cache holds
-// rather than the Keeper; the first process still answers ada full, and this second one refuses
-// her.
 func TestTheKeptKindSurvivesARestart(t *testing.T) {
 	url := storetest.URL(t)
 	dispatch := projectaccesstest.NewServer(t, nil, keptKinds())
@@ -285,13 +237,6 @@ func TestTheKeptKindSurvivesARestart(t *testing.T) {
 	}
 }
 
-// TestADemotionDispatchAnswersIsKeptAndRefusedOnceItIsDown: ada is kept full; Dispatch then
-// answers her restricted, at a later as_of, and that answer is written over the full one; once
-// Dispatch stops answering she is refused, counted restricted, and not served on the earlier full.
-//
-// The fault: KeepPersonAnswer's member-kind update leaves member_kind out of what it sets; the
-// demotion's as_of is written with the full kind kept, and her read once Dispatch is down answers
-// full.
 func TestADemotionDispatchAnswersIsKeptAndRefusedOnceItIsDown(t *testing.T) {
 	st := storetest.Open(t)
 	dispatch := projectaccesstest.NewServer(t, nil, keptKinds())
@@ -314,8 +259,6 @@ func TestADemotionDispatchAnswersIsKeptAndRefusedOnceItIsDown(t *testing.T) {
 	}
 }
 
-// personDispatch is a Dispatch whose person route answers every question with one answer naming
-// kind, not held, as of asOf, until t ends.
 func personDispatch(t *testing.T, kind string, asOf time.Time) string {
 	t.Helper()
 	body := fmt.Sprintf(`{"person":%q,"member_kind":%q,"member_kind_as_of":%[3]q,"held":false,"as_of":%[3]q}`, keptAda, kind, asOf.Format(time.RFC3339Nano))
@@ -327,13 +270,6 @@ func personDispatch(t *testing.T, kind string, asOf time.Time) string {
 	return server.URL
 }
 
-// TestAnOlderAnswerDoesNotReplaceTheKeptKind: two broker processes read ada, one an answer naming
-// her restricted as of t2 and one, written after it, an older answer naming her full as of t1.
-// Each answers its own read as Dispatch answered it, and the database keeps the later answer,
-// restricted, so a process whose Dispatch is down refuses her.
-//
-// The fault: KeepPersonAnswer writes every answer whatever the row holds (its where clause gone);
-// the older full answer replaces the newer restricted one, and the down process serves her.
 func TestAnOlderAnswerDoesNotReplaceTheKeptKind(t *testing.T) {
 	url := storetest.URL(t)
 	t1 := time.Date(2026, 11, 22, 1, 0, 0, 0, time.UTC)
@@ -351,8 +287,6 @@ func TestAnOlderAnswerDoesNotReplaceTheKeptKind(t *testing.T) {
 	keepingClientOf(down, st).refused(t, keptAda, "at a process whose Dispatch is down")
 }
 
-// refuseKeeps makes person_member_kind refuse every insert and update until the returned func
-// runs, as a database that takes reads and no writes.
 func refuseKeeps(t *testing.T, st *store.Store) (allow func()) {
 	t.Helper()
 	for _, statement := range []string{
@@ -373,15 +307,6 @@ func refuseKeeps(t *testing.T, st *store.Store) (allow func()) {
 	}
 }
 
-// TestADemotionNoWriteKeptStandsOverTheKeptFull: ada is kept full; the database then refuses
-// writes, and Dispatch answers her restricted. The read answers restricted, as Dispatch did, and
-// logs that the answer could not be kept; once Dispatch stops answering, the client refuses her on
-// that answer rather than serving her on the older full the database still keeps. Once a write
-// keeps a later answer, the client forgets the one it could not keep: a promotion back to full,
-// kept, serves her again while Dispatch is down.
-//
-// The fault: keepPerson remembering no answer it could not keep; her read once Dispatch is down
-// answers full.
 func TestADemotionNoWriteKeptStandsOverTheKeptFull(t *testing.T) {
 	st := storetest.Open(t)
 	dispatch := projectaccesstest.NewServer(t, nil, keptKinds())
@@ -452,8 +377,6 @@ func TestOneAnswerIsKeptInBothRowsOrNeither(t *testing.T) {
 	}
 }
 
-// refuseStandingKeeps makes person_standing refuse every insert and update while
-// person_member_kind takes them, as a table whose writes fail beside one whose writes do not.
 func refuseStandingKeeps(t *testing.T, st *store.Store) {
 	t.Helper()
 	for _, statement := range []string{
@@ -468,8 +391,6 @@ func refuseStandingKeeps(t *testing.T, st *store.Store) {
 	}
 }
 
-// stalledDispatch is a Dispatch that answers nothing until the caller hangs up or t ends, and the
-// number of questions it was asked.
 func stalledDispatch(t *testing.T) (url string, calls func() int) {
 	t.Helper()
 	var asked atomic.Int64
@@ -486,17 +407,6 @@ func stalledDispatch(t *testing.T) (url string, calls func() int) {
 	return server.URL, func() int { return int(asked.Load()) }
 }
 
-// TestOnlyAReadDispatchDidNotAnswerReadsTheKeptKind: ada is kept full and bob restricted. A read
-// its caller's own bound cut short while Dispatch stalls, as a route Dispatch relays bounds its
-// read (RelayedReadBound), is one Dispatch did not answer: ada is answered full and bob refused.
-// A read that fails for any other reason is refused as it is with no keeper, and counts nothing: a
-// caller that hung up (context.Canceled), Dispatch refusing the broker's own account
-// (dispatchread.ErrBrokerRefused), and Dispatch answering a kind this broker does not know
-// (ErrUnknownMemberKind), which is an answer, kept as Dispatch spelled it, so once Dispatch is down
-// she is refused and counted unreadable.
-//
-// Control: the bounded read of ada, answered full, so the kept kind is there to serve whenever a
-// read reads it.
 // If this test fails because it is brittle, delete it.
 func TestOnlyAReadDispatchDidNotAnswerReadsTheKeptKind(t *testing.T) {
 	st := storetest.Open(t)
@@ -579,13 +489,6 @@ func TestOnlyAReadDispatchDidNotAnswerReadsTheKeptKind(t *testing.T) {
 	})
 }
 
-// TestEveryOutageStatusIsAnsweredFromTheKeptKind: a 408 and a 429 from Dispatch are its outage
-// whatever their body names, as a 503 whose body names no code is (get's errUnavailable, which
-// Unanswered reads), so a client that keeps its answers answers ada, last kept full, from that
-// kept kind through each of them.
-//
-// The fault: get reading a 408 or a 429 as Dispatch's answer rather than its outage; the read fails
-// with that status, and the row names it.
 func TestEveryOutageStatusIsAnsweredFromTheKeptKind(t *testing.T) {
 	for _, outage := range []struct {
 		status int

@@ -15,35 +15,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The kinds of grant, as going_run_grants.kind holds them.
 const (
-	// goingGrantSignIn is a sign-in cookie (identity.CookieIdentity).
 	goingGrantSignIn = "sign_in"
-	// goingGrantIAP is read only: earlier builds stored it for Identity-Aware Proxy sign-ins.
-	goingGrantIAP = "iap"
-	// goingGrantToken is a personal agent token.
-	goingGrantToken = "token"
-	// goingGrantHeader is the header identity of a test server or a local deployment
-	// (identity.HeaderIdentity).
+	goingGrantIAP    = "iap"
+	goingGrantToken  = "token"
 	goingGrantHeader = "header"
 )
 
-// Why a stored grant cannot authorize a call (goingGrantEnded.Reason).
 const (
-	// goingGrantSessionEnded is a sign-in whose person signed out, which moved the generation of
-	// their sign-ins, or one the deployment can no longer check.
-	goingGrantSessionEnded = "SESSION_ENDED"
-	// goingGrantSignInExpired covers an expired cookie or an IAP grant past its run's budget.
-	goingGrantSignInExpired = "SIGN_IN_EXPIRED"
-	// goingGrantTokenRevoked is a personal token revoked, or no longer its person's.
-	goingGrantTokenRevoked = "TOKEN_REVOKED"
-	goingGrantTokenExpired = "TOKEN_EXPIRED"
-	// goingGrantMembershipEnded is a person the deployment's membership check no longer admits.
+	goingGrantSessionEnded    = "SESSION_ENDED"
+	goingGrantSignInExpired   = "SIGN_IN_EXPIRED"
+	goingGrantTokenRevoked    = "TOKEN_REVOKED"
+	goingGrantTokenExpired    = "TOKEN_EXPIRED"
 	goingGrantMembershipEnded = "MEMBERSHIP_ENDED"
 	goingGrantMembershipHeld  = "MEMBERSHIP_HELD"
 )
 
-// goingGrantEnded refuses a call without deleting or changing the stored grant.
 type goingGrantEnded struct {
 	Reason string
 }
@@ -66,10 +53,6 @@ func (e goingGrantEnded) Error() string {
 	return e.Reason + ": this run's grant no longer names its person"
 }
 
-// goingGrant is one run's grant as its row of going_run_grants holds it: its kind, the person's
-// canonical login, for a sign-in the generation of the person's sign-ins and the cookie's expiry,
-// and for a personal token the token's agent_tokens row. It holds no cookie, assertion, token or
-// hash of one.
 type goingGrant struct {
 	kind       string
 	login      string
@@ -112,14 +95,10 @@ func errRunNeedsPersonCredential() *apiError {
 		"start a run with your own sign-in or personal agent token")
 }
 
-// Recheck the grant when the agent calls Dispatch, not just when a person creates
-// the run. The stored grant contains no credential that can outlive revocation.
 func (s *server) goingGrantCaller(ctx context.Context, run string, budgetEnds time.Time) (resolvedCaller, error) {
 	return s.goingGrantCallerOn(ctx, s.deps.Store.Pool, run, budgetEnds, false)
 }
 
-// A storing call holds the grant and token rows until its proposal commits.
-// Ordinary calls use the same resolver without row locks.
 func (s *server) goingGrantCallerOn(ctx context.Context, q queryer, run string, budgetEnds time.Time, hold bool) (resolvedCaller, error) {
 	lock := ""
 	if hold {
@@ -157,7 +136,6 @@ func (s *server) goingGrantCallerOn(ctx context.Context, q queryer, run string, 
 	default:
 		return resolvedCaller{}, fmt.Errorf("the run's grant is of kind %q, which this server does not read", grant.kind)
 	}
-	// A person's own sign-in holds every scope, as optionalActor resolves a browser's.
 	person := model.Actor{Kind: "user", ID: grant.login, Credential: personCredential, Proven: true}
 	return goingBarCaller(person, true, run), nil
 }
@@ -183,8 +161,6 @@ func (s *server) goingSignInStands(ctx context.Context, q queryer, grant goingGr
 		return err
 	}
 	if hold {
-		// Membership may block. Neither the earlier generation read nor the
-		// locked grant row proves that the cookie is still live now.
 		return goingSignInCurrent(ctx, people.Sessions, grant)
 	}
 	return nil
@@ -204,11 +180,6 @@ func goingSignInCurrent(ctx context.Context, sessions auth.SessionStore, grant g
 	return nil
 }
 
-// goingMembershipStands checks that login may still use Dispatch, with the check the deployment's
-// cookie identity makes of each request (identity.Membership.Confirm): a membership that ended is
-// goingGrantMembershipEnded, and one the sign-in issuer could not confirm now is Confirm's own
-// error, matching identity.ErrSignInUnavailable. The local dev sign-in and header identity
-// keep no membership to check.
 func (s *server) goingMembershipStands(ctx context.Context, login string) error {
 	people, cookies := s.deps.Identity.(identity.CookieIdentity)
 	if !cookies || people.Membership == nil {
@@ -255,7 +226,6 @@ func (s *server) goingTokenCaller(ctx context.Context, q queryer, grant goingGra
 	var scopes []string
 	var revokedAt *time.Time
 	var expired bool
-	// Read the clock after locking the token, so a wait cannot extend its lifetime.
 	err := q.QueryRow(ctx, `
 		with current_token as materialized (
 			select owner, name, scopes, revoked_at, expires_at
@@ -266,7 +236,6 @@ func (s *server) goingTokenCaller(ctx context.Context, q queryer, grant goingGra
 		from current_token
 	`, *grant.token).Scan(&owner, &name, &scopes, &revokedAt, &expired)
 	if errors.Is(err, pgx.ErrNoRows) {
-		// The grant goes with its token's row, so this is a row deleted since the grant was read.
 		return resolvedCaller{}, goingGrantEnded{Reason: goingGrantTokenRevoked}
 	}
 	if err != nil {
