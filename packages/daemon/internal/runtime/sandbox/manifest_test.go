@@ -1579,19 +1579,7 @@ func TestAPodCarriesLegionsTokenExactlyWhenItIsEnrolled(t *testing.T) {
 			if token.Audience != "agent-secrets" || token.ExpirationSeconds == nil || *token.ExpirationSeconds != 3600 || token.Path != AgentSecretsTokenFile {
 				t.Fatalf("token source %+v", token)
 			}
-			mounts := map[string]corev1.VolumeMount{}
-			for _, m := range worker.VolumeMounts {
-				mounts[m.Name] = m
-			}
-			if m := mounts[agentSecretsTokenVolume]; m.MountPath != AgentSecretsTokenDir || !m.ReadOnly {
-				t.Fatalf("token mount %+v, want read-only at %s", m, AgentSecretsTokenDir)
-			}
-			if m := mounts[roleRuntimeVolume]; m.MountPath != RolesDir || m.ReadOnly {
-				t.Fatalf("slot runtime mount %+v, want writable at %s", m, RolesDir)
-			}
-			if !carriesEnrollment(spec, claim.RoleArchitect) {
-				t.Fatal("the pod has no token and memory-backed runtime directory for enrollment")
-			}
+			requireIssueBrokerMounts(t, spec)
 			for _, init := range spec.InitContainers {
 				for _, m := range init.VolumeMounts {
 					if m.Name == agentSecretsTokenVolume || m.Name == roleRuntimeVolume || strings.HasPrefix(m.Name, claim.SlotVolumeAgentSecretsKey) {

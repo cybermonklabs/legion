@@ -296,12 +296,14 @@ func TestARoleStartedInAKeptDriftedPodIsStartedAsItsPodWasBuilt(t *testing.T) {
 			},
 			check: func(t *testing.T, _ map[string]string, argv []string, pod *corev1.Pod) {
 				t.Helper()
-				if !slices.Contains(argv, "--agent-secrets-key-dir") {
-					return
+				worker := containerNamed(t, pod.Spec, workerContainer)
+				if slices.ContainsFunc(worker.VolumeMounts, func(m corev1.VolumeMount) bool { return m.MountPath == AgentSecretsTokenDir }) {
+					t.Fatal("the kept pod mounts a broker token; this case must start in an unenrolled pod")
 				}
-				if !carriesEnrollment(pod.Spec, claim.RoleTester) {
-					t.Errorf("the start names the shim's agent-secrets flags %q, but the pod has no broker token and slot key storage",
-						argv[slices.Index(argv, "--agent-secrets-key-dir"):slices.Index(argv, "--agent-secrets-bin")+2])
+				for _, flag := range []string{"--agent-secrets-key-dir", "--pod-token-file", "--agent-secrets-bin"} {
+					if slices.Contains(argv, flag) {
+						t.Errorf("the resumed role in an unenrolled pod got %s: %q", flag, argv)
+					}
 				}
 			},
 		},

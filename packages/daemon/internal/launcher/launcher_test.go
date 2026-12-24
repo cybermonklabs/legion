@@ -799,6 +799,15 @@ read_files "$@" > /tmp/after.tmp && mv /tmp/after.tmp /tmp/after
 	if got := f.waitForRoleFile(f.roleTmp("tester", "before")); got != "tester-first" {
 		t.Fatalf("running tester read %q before refresh, want tester-first", got)
 	}
+	otherSlot := shimwire.LauncherAdopt{
+		ID: "wrong-slot", Issue: "LEGION-208",
+		Roles: map[string]shimwire.LauncherAdoptRole{
+			"reviewer": {LauncherToken: f.tokens["reviewer"], GH: map[string]string{"hosts.yml": "must-not-write"}},
+		},
+	}
+	if answer, ok := tester.answer(otherSlot).(shimwire.LauncherAdoptResult); !ok || answer.OK {
+		t.Fatalf("the tester's launcher answered another slot's refresh with %+v, want a refusal", answer)
+	}
 	refresh := shimwire.LauncherAdopt{ID: "refresh", Issue: "LEGION-208", Roles: map[string]shimwire.LauncherAdoptRole{
 		"tester": {LauncherToken: f.tokens["tester"], GH: map[string]string{"hosts.yml": "tester-second"}},
 	}}

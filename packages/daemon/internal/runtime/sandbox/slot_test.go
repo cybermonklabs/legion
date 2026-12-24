@@ -161,13 +161,19 @@ func TestAnIssuePodHasASlotForEachAgentNameOfItsPlan(t *testing.T) {
 	if got, want := builtRoles(pod.Spec), append(slices.Clone(claim.Roles), "implementer-2"); !slices.Equal(got, want) {
 		t.Errorf("the pod's slots = %v, want %v (the launcher's command %q)", got, want, command)
 	}
-	projection := slotSecretProjection(pod, "implementer-2")
-	if projection == nil || projection.Name != roleSecretName(name, "implementer-2") {
-		t.Fatalf("the pod does not project the numbered slot's own Secret: %+v", projection)
+	const tokenPath = "implementer-2/launcher/LAUNCHER_TOKEN"
+	secretName := roleSecretName(name, "implementer-2")
+	if !slices.ContainsFunc(pod.Spec.Volumes, func(v corev1.Volume) bool {
+		return v.Projected != nil && slices.ContainsFunc(v.Projected.Sources, func(src corev1.VolumeProjection) bool {
+			return src.Secret != nil && src.Secret.Name == secretName &&
+				slices.Contains(src.Secret.Items, corev1.KeyToPath{Key: "LAUNCHER_TOKEN", Path: tokenPath})
+		})
+	}) {
+		t.Fatalf("the pod does not project %s's launcher token at %s", secretName, tokenPath)
 	}
-	secret := g.secret(roleSecretName(name, "implementer-2"))
+	secret := g.secret(secretName)
 	if secret == nil {
-		t.Fatalf("the Sandbox has no Secret %s", roleSecretName(name, "implementer-2"))
+		t.Fatalf("the Sandbox has no Secret %s", secretName)
 	}
 	if !slices.ContainsFunc(secret.OwnerReferences, func(o metav1.OwnerReference) bool { return o.UID == g.sandbox(name).UID }) {
 		t.Errorf("the Secret %s is not the Sandbox's", secret.Name)

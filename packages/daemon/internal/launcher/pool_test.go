@@ -429,7 +429,7 @@ func TestStartupCopiesEachSlotsFilesFromOneProjection(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := prepareRoleFiles(Config{RolesDir: dir, Roles: poolRoles}); err != nil {
+	if err := prepareRoleFiles(Config{RolesDir: dir, Roles: poolRoles}, filepath.Join(dir, "absent-broker-token")); err != nil {
 		t.Fatal(err)
 	}
 	for _, role := range poolRoles {
@@ -440,5 +440,49 @@ func TestStartupCopiesEachSlotsFilesFromOneProjection(t *testing.T) {
 		if files := filesUnder(t, filepath.Join(dir, role)); !maps.Equal(files, want) {
 			t.Fatalf("slot %s has files %v, want only %v", role, files, want)
 		}
+	}
+}
+
+func TestStartupMakesEachSlotsBrokerKeyDirOnlyWithAToken(t *testing.T) {
+	t.Parallel()
+	for _, mounted := range []bool{true, false} {
+		name := "without token"
+		if mounted {
+			name = "with token"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			roles := t.TempDir()
+			token := filepath.Join(t.TempDir(), "token")
+			if mounted {
+				if err := os.WriteFile(token, []byte("broker-test-token"), 0o400); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, role := range poolRoles {
+				dir := filepath.Join(roles, RoleCredentialsDir, role, RoleLauncherDir)
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, LauncherTokenFile), []byte(role+"-launcher"), 0o400); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := prepareRoleFiles(Config{RolesDir: roles, Roles: poolRoles}, token); err != nil {
+				t.Fatal(err)
+			}
+			for _, role := range poolRoles {
+				dir := filepath.Join(roles, role, RoleAgentSecretsDir)
+				if !mounted {
+					if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+						t.Errorf("unenrolled %s: Stat(%s) = %v, want not found", role, dir, err)
+					}
+					continue
+				}
+				if err := os.WriteFile(filepath.Join(dir, "enrollment"), []byte(role), 0o600); err != nil {
+					t.Errorf("enrolled %s cannot write its broker key directory: %v", role, err)
+				}
+			}
+		})
 	}
 }

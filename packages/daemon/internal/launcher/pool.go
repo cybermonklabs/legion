@@ -307,7 +307,7 @@ func writeRoleFiles(slot string, files shimwire.LauncherAdoptRole) error {
 	return nil
 }
 
-func prepareRoleFiles(cfg Config) error {
+func prepareRoleFiles(cfg Config, brokerTokenFile string) error {
 	if cfg.RolesDir == "" {
 		return nil
 	}
@@ -321,7 +321,7 @@ func prepareRoleFiles(cfg Config) error {
 	}
 
 	dirs := []string{RoleLauncherDir, RoleGHDir, RolePrivateDir, RoleStateDir}
-	if _, err := os.Stat(filepath.Join(AgentSecretsTokenDir, AgentSecretsTokenFile)); err == nil {
+	if _, err := os.Stat(brokerTokenFile); err == nil {
 		dirs = append(dirs, RoleAgentSecretsDir)
 	}
 	for _, role := range cfg.Roles {

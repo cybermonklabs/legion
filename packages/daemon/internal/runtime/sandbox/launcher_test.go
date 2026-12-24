@@ -227,7 +227,7 @@ func TestANewGenerationStopsTheEarlierOneFirst(t *testing.T) {
 	}
 }
 
-func TestEveryRolesPrivateVolumesMountInItsContainerAlone(t *testing.T) {
+func TestOnlyTheRolesContainerMountsTheSlotStorageAndCredentialProjection(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
 	opts.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour}
@@ -289,7 +289,7 @@ func TestEveryRolesPrivateVolumesMountInItsContainerAlone(t *testing.T) {
 	}
 }
 
-func TestTheGhVolumeProjectsThePrepushListReadOnly(t *testing.T) {
+func TestEachRoleGetsTheTrustedPrepushListFromItsSecret(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
 	opts.PrepushRepositories = []string{"https://github.com/cybermonklabs/legion.git"}

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -415,7 +416,6 @@ func (r *Runtime) driftedFacets(pod *corev1.Pod, role claim.Role, lacked bool) [
 }
 
 func (r *Runtime) movedGhDirsOfKind(pod *corev1.Pod, role claim.Role) (movedAddress, runtime.DriftKind, bool) {
-	name := roleVolume(claim.SlotVolumeGH, role)
 	projected, found := ghProjectionOf(pod, role)
 	if !found {
 		return movedAddress{}, "", false
@@ -424,11 +424,11 @@ func (r *Runtime) movedGhDirsOfKind(pod *corev1.Pod, role claim.Role) (movedAddr
 	slices.Sort(held)
 	owned := ghOwnerDirs(held)
 	if repositories := slices.DeleteFunc(slices.Clone(held), func(dir string) bool { return !strings.Contains(dir, "/") }); len(repositories) > 0 {
-		return movedAddress{where: name + " holds a repository directory", held: ghDirsName(repositories),
+		return movedAddress{where: projected.location(role) + " holds a repository directory", held: ghDirsName(repositories),
 			handed: "the owner directories alone"}, runtime.DriftGhRepositoryDir, true
 	}
 	if projected.secret && !projected.pairs {
-		return movedAddress{where: name + " holds no " + ghconfig.PairsFile, held: ghDirsName(owned),
+		return movedAddress{where: projected.location(role) + " holds no " + ghconfig.PairsFile, held: ghDirsName(owned),
 			handed: "the same directories beside the configured renames the wrappers route by"}, runtime.DriftGhNoPairs, true
 	}
 	if role != claim.RoleController {
@@ -443,7 +443,7 @@ func (r *Runtime) movedGhDirsOfKind(pod *corev1.Pod, role claim.Role) (movedAddr
 	if !lacking {
 		return movedAddress{}, "", false
 	}
-	return movedAddress{where: name, held: ghDirsName(owned), handed: ghDirsName(served)}, runtime.DriftGhOwner, true
+	return movedAddress{where: projected.location(role), held: ghDirsName(owned), handed: ghDirsName(served)}, runtime.DriftGhOwner, true
 }
 
 const builtAppAnnotation = "legion.dev/github-built-app"
@@ -489,7 +489,7 @@ func (r *Runtime) slotGhOwnerDrift(ctx context.Context, pod *corev1.Pod, uid typ
 	if !slices.ContainsFunc(served, lacks) {
 		return driftedFacet{}, nil
 	}
-	name, kind := roleVolume(claim.SlotVolumeGH, role), runtime.DriftGhOwner
+	name, kind := projected.location(role), runtime.DriftGhOwner
 	built := appauth.AppRole(secret.Annotations[builtAppAnnotation])
 	switch {
 	case narrowed:
@@ -504,8 +504,15 @@ func (r *Runtime) slotGhOwnerDrift(ctx context.Context, pod *corev1.Pod, uid typ
 }
 
 type ghProjection struct {
-	dirs          []string
-	pairs, secret bool
+	dirs                  []string
+	pairs, secret, shared bool
+}
+
+func (p ghProjection) location(role claim.Role) string {
+	if p.shared {
+		return roleSecretsVolume + "/" + string(role) + "/" + launcher.RoleGHDir
+	}
+	return roleVolume(claim.SlotVolumeGH, role)
 }
 
 func ghProjectionOf(pod *corev1.Pod, role claim.Role) (ghProjection, bool) {
@@ -516,7 +523,7 @@ func ghProjectionOf(pod *corev1.Pod, role claim.Role) (ghProjection, bool) {
 	var projected ghProjection
 	if source := slotSecretProjection(pod, role); source != nil {
 		items = source.Items
-		projected.secret = len(items) > 1
+		projected.shared = true
 	} else {
 		name := roleVolume(claim.SlotVolumeGH, role)
 		at := slices.IndexFunc(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == name })
@@ -534,6 +541,7 @@ func ghProjectionOf(pod *corev1.Pod, role claim.Role) (ghProjection, bool) {
 			projected.pairs = true
 		}
 		if dir, ok := GitHubHostsDir(item.Key); ok {
+			projected.secret = true
 			projected.dirs = append(projected.dirs, dir)
 		}
 	}

@@ -95,7 +95,7 @@ func Run(ctx context.Context, cfg Config) error {
 		return err
 	}
 	pids := &pidGuard{}
-	if err := prepareRoleFiles(cfg); err != nil {
+	if err := prepareRoleFiles(cfg, AgentSecretsTokenDir+"/"+AgentSecretsTokenFile); err != nil {
 		return err
 	}
 	// A warm pod's launcher holds no role's token until the daemon adopts the pod for an issue:
