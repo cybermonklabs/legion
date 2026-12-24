@@ -5,8 +5,11 @@
 # prepare-v25.sh) with HEAD_SHA set to CPAGE_HEAD (the c-page harness at the frozen head), BASE_SHA
 # to BASE, FROZEN_HEAD to HEAD, and each control's commit to the one CPAGE_CONTROLS names
 # ("ctl<n> <commit>" lines).
-# render/cpage.sh shard|ctl7 renders the queue's two Bazel lines: the first-drawing row in
-# e2e_full_shard_32 and control 7's query, as submit-hx-shard18.sh and ctl7-query-hx.sh do with DRY=1.
+# render/cpage.sh shard|ctl7 renders the queue's two Bazel lines: the first-drawing row in its shard
+# and control 7's query of that shard's tags, as submit-hx-shard18.sh and ctl7-query-hx.sh do with
+# DRY=1. The row's shard is the one full-lane shard target (//packages/dispatch:e2e_full_shard_<n>)
+# whose declared specs, the words after the last "--" of its command, hold the row's spec at
+# CPAGE_HEAD; the render prints it and stops if no target or more than one holds the spec.
 set -euo pipefail
 line=${1:?usage: cpage.sh <line>|shard|ctl7}
 : "${OUT:?OUT names the Job file}" "${HEAD:?}" "${CPAGE_HEAD:?}" "${BASE:?}" "${CPAGE_CONTROLS:?CPAGE_CONTROLS names the control commits}" "${CPAGE_POOL_IDLE:?CPAGE_POOL_IDLE is production or harness}"
@@ -15,17 +18,137 @@ frozen=$(cd "$(dirname "$0")/.." && pwd)
 dir=${CPAGE_DIR:-$frozen/inputs/step2-m9/page}
 R=$frozen/inputs/legion-remote-test.sh
 prefix=${OUT%.json}
+row_spec=e2e/backlink-count-first-drawing.e2e.ts
+# row_shard <commit>: the row's shard at <commit>. No Bazel runs at render time, so its
+# packages/dispatch BUILD.bazel and the package's own .bzl files run as Python, with Bazel's glob
+# and Starlark's hash (Java's String.hashCode), every other loaded or called name recorded.
+row_shard() {
+  local tree holders
+  tree=$(mktemp -d)
+  /usr/bin/git --git-dir="${REPO_GIT:-/legion/repos/github.com/cybermonklabs/legion/.git}" archive "$1" packages/dispatch | tar -x -C "$tree"
+  holders=$(python3 -B - "$tree/packages/dispatch" "$row_spec" << 'PY'
+import builtins, fnmatch, os, re, sys
+
+pkg, spec = sys.argv[1], sys.argv[2]
+calls = []
+
+
+class Recorded:
+    def __init__(self, name):
+        self._name = name
+
+    def __call__(self, *args, **kwargs):
+        calls.append(kwargs)
+        return Recorded(self._name + "()")
+
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return Recorded(self._name + "." + name)
+
+    def __getitem__(self, key):
+        return Recorded(f"{self._name}[{key!r}]")
+
+    def __add__(self, other):
+        return self
+
+    __radd__ = __or__ = __ror__ = __add__
+
+    def __iter__(self):
+        return iter(())
+
+    def __str__(self):
+        return self._name
+
+
+def java_hash(s):
+    units = s.encode("utf-16-be")
+    h = 0
+    for i in range(0, len(units), 2):
+        h = (31 * h + int.from_bytes(units[i:i + 2], "big")) & 0xFFFFFFFF
+    return h - (1 << 32) if h >= 1 << 31 else h
+
+
+def fail(*args, **kwargs):
+    sys.exit("fail(): " + " ".join(str(a) for a in args))
+
+
+files = []
+for top, dirs, names in os.walk(pkg):
+    rel = os.path.relpath(top, pkg)
+    if rel != "." and {"BUILD", "BUILD.bazel"} & set(names):
+        dirs[:] = []
+        continue
+    files += [os.path.normpath(os.path.join(rel, n)) for n in names]
+files.sort()
+
+
+def match(pattern, path):
+    def walk(p, s):
+        if not p:
+            return not s
+        if p[0] == "**":
+            return any(walk(p[1:], s[i:]) for i in range(len(s) + 1))
+        return bool(s) and fnmatch.fnmatchcase(s[0], p[0]) and walk(p[1:], s[1:])
+    return walk(pattern.split("/"), path.split("/"))
+
+
+def glob(include, exclude=[], **_):
+    return [f for f in files if any(match(p, f) for p in include) and not any(match(p, f) for p in exclude)]
+
+
+known = vars(builtins) | {"hash": java_hash, "fail": fail, "glob": glob}
+
+
+class Scope(dict):
+    def __missing__(self, name):
+        return known[name] if name in known else Recorded(name)
+
+
+def run(path):
+    scope = Scope()
+
+    def load(label, *names, **aliases):
+        own = label[1:] if label.startswith(":") else label.split(":", 1)[1] if label.startswith("//packages/dispatch:") else None
+        loaded = run(os.path.join(pkg, own)) if own else Scope()
+        for alias, name in [(n, n) for n in names] + list(aliases.items()):
+            scope[alias] = loaded[name]
+
+    scope["load"] = load
+    exec(compile(open(path, encoding="utf-8").read(), path, "exec"), scope)
+    return scope
+
+
+run(os.path.join(pkg, "BUILD.bazel"))
+for kwargs in calls:
+    name, command = kwargs.get("name"), kwargs.get("command")
+    if isinstance(name, str) and re.fullmatch(r"e2e_full_shard_\d+", name) and isinstance(command, list) and "--" in command:
+        if spec in command[len(command) - command[::-1].index("--"):]:
+            print(name)
+PY
+  ) || { rm -rf "$tree"; echo "cpage.sh: cannot read the shard targets of $1" >&2; return 1; }
+  rm -rf "$tree"
+  holders=$(sort -u <<< "$holders" | sed '/^$/d')
+  [ "$(grep -c . <<< "$holders")" = 1 ] ||
+    { echo "cpage.sh: at $1 the full-lane shard targets whose declared specs hold $row_spec are [$(paste -sd' ' <<< "$holders")], not one" >&2; return 1; }
+  echo "//packages/dispatch:$holders"
+}
 case $line in
   shard)
+    label=$(row_shard "$CPAGE_HEAD")
+    echo "cpage.sh: the first-drawing row's shard at $CPAGE_HEAD is $label" >&2
+    sh=$(cat "$dir/shard32.sh")
     "$R" --ref "$CPAGE_HEAD" --browser --class build-nosandbox-spot --cpus 8 --mem 24Gi --work-disk 60Gi --artifacts /work/shard-out \
-      --title "INFRA-7290 frozen c-page shard 32 row at $CPAGE_HEAD" --dry-run --out "$prefix.rt.log" --sh "$(cat "$dir/shard32.sh")"
+      --title "INFRA-7290 frozen c-page shard ${label##*_} row at $CPAGE_HEAD" --dry-run --out "$prefix.rt.log" --sh "${sh//e2e_full_shard_32/${label#*:}}"
     cp "$prefix.rt.job.json" "$OUT"
     exit
     ;;
   ctl7)
     ctl7=$(awk '$1 == "ctl7" { print $2 }' "$CPAGE_CONTROLS")
     [[ $ctl7 =~ ^[0-9a-f]{40}$ ]] || { echo "cpage.sh: no ctl7 in $CPAGE_CONTROLS" >&2; exit 1; }
-    q='B="npx --yes @bazel/bazelisk"; query() { echo "== $1 $(git rev-parse HEAD)"; $B query --output=build //packages/dispatch:e2e_full_shard_32 2> /tmp/query-$1.err | grep -E "^  (name|tags) =|backlink-count-first-drawing" | sed "s/^/CTL7-QUERY $1 /"; echo "CTL7-QUERY-EXIT $1 ${PIPESTATUS[0]}"; }; query ctl7'
+    label=$(row_shard "$CPAGE_HEAD")
+    echo "cpage.sh: the first-drawing row's shard at $CPAGE_HEAD is $label" >&2
+    q='B="npx --yes @bazel/bazelisk"; query() { echo "== $1 $(git rev-parse HEAD)"; $B query --output=build '"$label"' 2> /tmp/query-$1.err | grep -E "^  (name|tags) =|backlink-count-first-drawing" | sed "s/^/CTL7-QUERY $1 /"; echo "CTL7-QUERY-EXIT $1 ${PIPESTATUS[0]}"; }; query ctl7'
     q="$q; git fetch -q --depth 1 https://github.com/cybermonklabs/legion $CPAGE_HEAD && git checkout -q $CPAGE_HEAD && query head"
     "$R" --ref "$ctl7" --browser --class build-nosandbox-spot --cpus 4 --mem 16Gi \
       --title "INFRA-7290 frozen c-page control 7 tags at $CPAGE_HEAD" --dry-run --out "$prefix.rt.log" --sh "$q"

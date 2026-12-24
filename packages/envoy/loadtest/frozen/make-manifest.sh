@@ -59,7 +59,7 @@ for line in c1 c2 i1 i2; do part "cpage-$line" c-page "today's page ($line)" 510
 for line in c3 i3 c4 i4; do part "cpage-$line" c-page "the new page's acts ($line)" 1900 3 true "bash $F/render/cpage.sh $line" gcs "$rt_end"; done
 for line in c5 i5; do part "cpage-$line" c-page "request changes, controls 2 and 4 ($line)" 1600 3 true "bash $F/render/cpage.sh $line" gcs "$rt_end"; done
 part cpage-p c-page "the pages case, controls 1 and 6" 989 3 true "bash $F/render/cpage.sh p" gcs "$rt_end"
-part cpage-shard c-page "the first-drawing row in e2e_full_shard_32" 1031 1 false "bash $F/render/cpage.sh shard" gcs "$rt_end"
+part cpage-shard c-page "the first-drawing row in the full-lane shard whose declared specs hold it" 1031 1 false "bash $F/render/cpage.sh shard" gcs "$rt_end"
 part cpage-ctl7 c-page "control 7's query" 300 1 false "bash $F/render/cpage.sh ctl7" gcs "$rt_end"
 
 # c-write and c-lag.
