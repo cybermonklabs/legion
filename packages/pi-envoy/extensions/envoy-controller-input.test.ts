@@ -42,6 +42,28 @@ const RECEIPT_BODY = JSON.stringify({
   state: "expired",
 });
 
+type Respond = (url: URL, init?: RequestInit) => Response | Promise<Response> | undefined;
+
+function grantsRoles(respond?: Respond): Respond {
+  return (url, init) => {
+    if (url.pathname !== "/v1/roles/set") return respond?.(url, init);
+    const { role } = JSON.parse(String(init?.body)) as { role: string };
+    return response({
+      session_id: SESSION,
+      machine_id: "test",
+      dir: "/tmp",
+      topics: [`notifications.role.${role}`],
+    });
+  };
+}
+
+async function claimByHand(role = ROLE): Promise<void> {
+  expect(envoyPluginInterface().roleClaim.controllerProcess).toBe(false);
+  const host = envoyPluginInterface().roleClaim.instances[0];
+  if (host === undefined) throw new Error("Envoy did not publish the claim bridge");
+  await host.claim(SESSION, role);
+}
+
 function noticeLog() {
   const lines: string[] = [];
   rowLogSink(({ message }) => lines.push(message));
@@ -84,6 +106,32 @@ test(
       expect(logs.filter((line) => line.includes("this session receives nothing:"))).toHaveLength(
         1
       );
+      session.accept();
+      await session.tick(clock);
+      expect(
+        session.notifications.filter((line) => line.includes("inbound messages are back"))
+      ).toHaveLength(1);
+      expect(logs.filter((line) => line.includes("this session receives again:"))).toHaveLength(1);
+      expect(session.fixture.deliveries).toEqual([]);
+    });
+  })
+);
+
+test(
+  "a hand-started controller that claimed its role gets pane and log notices for an inbound outage and recovery",
+  inRow(async () => {
+    const logs = noticeLog();
+    await onPassClock(async (clock) => {
+      const session = await bootConsumer("controller-inbound-outage-by-hand", {
+        respond: grantsRoles(),
+        clock,
+      });
+      await clock.run("the hand-started role claim", claimByHand());
+      session.refuse({ status: 409, reason: "not_requested" });
+      await session.tick(clock);
+      expect(
+        session.notifications.filter((line) => line.includes("inbound messages are unavailable"))
+      ).toHaveLength(1);
       session.accept();
       await session.tick(clock);
       expect(
@@ -139,6 +187,27 @@ test(
 );
 
 test(
+  "a rejected topic notifies a hand-started controller that claimed its role on the pane and the log",
+  inRow(async () => {
+    const logs = noticeLog();
+    const denied = "notifications.github.example.denied";
+    const session = await bootConsumer("controller-rejected-topic-by-hand", {
+      respond: grantsRoles((url, init) => {
+        if (url.pathname !== "/v1/interests/subscribe") return undefined;
+        const { topics } = JSON.parse(String(init?.body)) as { topics: string[] };
+        return topics.includes(denied)
+          ? Response.json(projectRefusal([denied]), { status: 403 })
+          : undefined;
+      }),
+    });
+    await claimByHand();
+    await session.follow(denied);
+    expectNotice(session.notifications, logs, denied);
+    expect(session.fixture.deliveries).toEqual([]);
+  })
+);
+
+test(
   "a branch from a controller notifies the pane and the log once",
   inRow(async () => {
     const logs = noticeLog();
@@ -158,6 +227,25 @@ test(
     expect(session.notifications.find((line) => line.includes("session id changed"))).toContain(
       OTHER
     );
+    expect(session.fixture.deliveries).toEqual([]);
+  })
+);
+
+test(
+  "a branch from a hand-started controller that claimed its role notifies the pane and the log once",
+  inRow(async () => {
+    const logs = noticeLog();
+    let id = SESSION;
+    const session = await bootConsumer("controller-id-changed-by-hand", {
+      hostSessionID: () => id,
+      respond: grantsRoles(),
+    });
+    await claimByHand();
+    await session.fixture.handlers.get("session_before_branch")?.({}, session.context);
+    id = OTHER;
+    await session.fixture.handlers.get("session_branch")?.({}, session.context);
+    await session.navigate();
+    expectNotice(session.notifications, logs, "session id changed");
     expect(session.fixture.deliveries).toEqual([]);
   })
 );
@@ -409,6 +497,31 @@ test(
     const result = JSON.stringify(await hook({ messages: [summary, tail] }, session.context));
     expect(result).toContain("<dispatch-first-skill>");
     expect(reads).toEqual([]);
+  })
+);
+
+test(
+  "a hand-started session keeps session answers under a worker role and omits them once it claims the controller role",
+  inRow(async () => {
+    const session = await bootConsumer("controller-context-by-hand", { respond: grantsRoles() });
+    const hook = session.fixture.handlers.get("context");
+    if (hook === undefined) throw new Error("Envoy did not register the context hook");
+    const tail = {
+      role: "user",
+      content: [{ type: "text", text: "Real operator input" }],
+      timestamp: 2,
+    };
+    const answers = userTextMessage(SESSION_ANSWERS_MARKER);
+    await claimByHand("legion-demo-demo-9-reviewer");
+    const worker = JSON.stringify(await hook({ messages: [answers, tail] }, session.context));
+    expect(worker).toContain(SESSION_ANSWERS_MARKER);
+    await claimByHand();
+    const claimed = (await hook({ messages: [answers, tail] }, session.context)) as
+      | { readonly messages?: unknown[] }
+      | undefined;
+    expect(claimed?.messages).not.toContainEqual(answers);
+    expect(claimed?.messages).toContainEqual(tail);
+    expect(JSON.stringify(claimed)).toContain("<dispatch-first-skill>");
   })
 );
 

@@ -36,6 +36,8 @@ import {
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import { readSessionTitle } from "@legion/envoy-client/dispatch-session-state";
+import { SESSION_ANSWERS_MARKER } from "@legion/envoy-client/session-answers";
+import { userTextMessage } from "@legion/pi-shared/context-request";
 import { noteInjectedUserTurn, noteTypedUserTurn } from "@legion/pi-shared/injected-user-turns";
 import {
   ENVOY_PLUGIN_INTERFACE_KEY,
@@ -5361,6 +5363,7 @@ interface LaunchedController {
 
 interface LaunchedControllerOptions {
   readonly sessionId: string;
+  readonly handStarted?: boolean;
   readonly register?: (
     body: Record<string, unknown>
   ) => Response | undefined | Promise<Response | undefined>;
@@ -5392,8 +5395,13 @@ async function launchedController(options: LaunchedControllerOptions): Promise<L
   await mkdir(secretsDir, { mode: 0o700 });
   const capabilityFile = path.join(secretsDir, token);
   await writeFile(capabilityFile, `${CONTROLLER_SECRET}\n`, { mode: 0o600 });
-  process.env.LEGION_CONTROLLER = "1";
-  process.env.LEGION_ROLE = "controller";
+  if (options.handStarted) {
+    delete process.env.LEGION_CONTROLLER;
+    delete process.env.LEGION_ROLE;
+  } else {
+    process.env.LEGION_CONTROLLER = "1";
+    process.env.LEGION_ROLE = "controller";
+  }
   process.env.LEGION_CONTROLLER_SECRET_FILE = capabilityFile;
   process.env.LEGION_DAEMON_URL = "http://daemon.test";
   process.env.ENVOY_URL = "http://envoy.test";
@@ -5996,10 +6004,12 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
   });
 
   test("the launch command ignores a hand-started session, which can still take the role manually", async () => {
-    const controller = await launchedController({ sessionId: "ses_controller_takeover_only" });
-    delete process.env.LEGION_CONTROLLER;
-    delete process.env.LEGION_ROLE;
+    const controller = await launchedController({
+      sessionId: "ses_controller_takeover_only",
+      handStarted: true,
+    });
     const context = controller.context("ses_controller_takeover_only");
+    await controller.handlers.get("session_start")?.({}, context);
     expect(await runStartCommand(controller, context)).toEqual([NOTHING_TO_DO]);
     expect(daemonRequests(controller.requests)).toEqual([]);
     expect(controller.requests.map(({ path }) => path)).not.toContain("/v1/roles/set");
@@ -6017,6 +6027,19 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       }),
     ]);
     expect(controller.sentUserMessages).toEqual([]);
+    const hook = controller.handlers.get("context");
+    if (hook === undefined) throw new Error("Envoy did not register the context hook");
+    const answer = userTextMessage(SESSION_ANSWERS_MARKER);
+    const typed = {
+      role: "user",
+      content: [{ type: "text", text: "request from the operator" }],
+      timestamp: 1,
+    };
+    const result = (await hook({ messages: [answer, typed] }, context)) as
+      | { readonly messages?: unknown[] }
+      | undefined;
+    expect(result?.messages).toContainEqual(typed);
+    expect(result?.messages).not.toContainEqual(answer);
   });
 
   // If this test fails because it is brittle, delete it.

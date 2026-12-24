@@ -24,6 +24,7 @@ import {
   type AgentStreamInterruptAnswer,
   agentStreamControlSubject,
   agentStreamFramesSubject,
+  controllerToken,
   DELIVERY_CAPABILITIES,
   type DeliveryCapability,
   GITHUB_TOPIC_PREFIX,
@@ -33,12 +34,14 @@ import {
   LISTENER_CALL_TIMEOUT_MS,
   legacyAgentSubject,
   legacyTwin,
+  NO_PROJECT,
   normalizeSubscriptionTopic,
   type OpenAsk,
   type OpenAsksResponse,
   parseAgentStreamHistoryRequest,
   parseAgentStreamInterrupt,
   ROLE_TOPIC_PREFIX,
+  roleProject,
   SHELL_INPUT_CAPABILITY,
   slackTopicChannel,
   topicForms,
@@ -848,8 +851,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
   logger.debug("extension instance loaded", { extension: import.meta.url });
   const publishedInterface = publishEnvoyPluginInterface(import.meta.url);
+  const holdsControllerRole = (id: string): boolean => {
+    if (id === "" || registrationState.holdSessionID() !== id) return false;
+    const role = registrationState.heldRole() ?? "";
+    const project = roleProject(role);
+    return project !== NO_PROJECT && role === controllerToken(project.toLowerCase());
+  };
   const controllerHost = (id: string): boolean =>
-    publishedInterface?.roleClaim.controllerProcess === true && id !== "" && id === hostSessionID();
+    id !== "" &&
+    id === hostSessionID() &&
+    (publishedInterface?.roleClaim.controllerProcess === true || holdsControllerRole(id));
   const reportLocalDiagnostic = (
     context: SessionContext | undefined,
     text: string,
@@ -5442,7 +5453,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       },
     });
     if (shuttingDown) return;
-    if (controllerHost(current)) {
+    if (controllerHost(current) || holdsControllerRole(previous)) {
       reportLocalDiagnostic(activeSessionContext, content, "warning");
       return;
     }
