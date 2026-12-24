@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A pass sends each request to the conflict worker with its own deadline, the moment it stops
@@ -156,23 +157,24 @@ func TestAPassSendsNoRequestTheWorkerCannotWorkOn(t *testing.T) {
 // cybermonklabs/legion at 2026-12-22T23:13:42Z, which ended at its 5-minute deadline with
 // answered=0 and admissions=[]: 1,026 open pull requests (read at 23:45Z), two of them members of a
 // group the merge bot merges, about which every subject asks, and 16,281 conflict questions at
-// each base. While passes run, the base moves 11 times, 9 to 25 s apart on the wall clock, as it
-// moved from 23:12:36Z to 23:14:37Z, and a request at each new base reaches the real conflict
-// worker, which reads the origin over http, as the forward-merge request did at 23:13:46Z. The
-// first lazy fetch of each base's contents, the one the step-2 merge of that base with a member in
-// flight starts, which every subject's question about that member shares, the origin holds and
-// answers nothing to. Each pass must end by itself within a bound of the wall clock, with answers,
-// and admit the top-ranked ready pull request, and every subject must be judged in one of any two
-// passes in a row. With no stall bound and no deadline, the first pass waits on the held fetch to
-// its deadline and admits none.
+// each base. The base moves 11 times, 9 to 25 s apart on the evaluator's clock, as it moved from
+// 23:12:36Z to 23:14:37Z, once during each pass but the last, and a request at each new base
+// reaches the real conflict worker during that pass, as the forward-merge request did at
+// 23:13:46Z. The worker reads the origin over http. The first lazy fetch of each base's contents,
+// the one the step-2 merge of that base with a member in flight starts, which every subject's
+// question about that member shares, the origin holds and answers nothing to. Each pass must end
+// by itself, before its deadline on the evaluator's clock, with answers, and admit the top-ranked
+// ready pull request, and every subject must be judged in one of any two passes in a row. No wall
+// clock bounds a pass: the test moves the evaluator's clock to the deadline only once the test's
+// own deadline has come. With no stall bound and no deadline, the first pass waits on the held
+// fetch to its deadline and admits none.
 func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	const (
-		inFlight  = 2
-		holders   = 14
-		open      = 1026
-		passBound = time.Minute
+		inFlight = 2
+		holders  = 14
+		open     = 1026
 	)
 	gaps := []time.Duration{9, 10, 12, 9, 14, 25, 10, 11, 12, 9}
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
@@ -214,8 +216,19 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 	if err := conflicts.SetStallBound(worker, time.Second); err != nil {
 		t.Fatal(err)
 	}
+	var mu sync.Mutex
+	var startMove func()
 	var answered atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/conflicts" {
+			mu.Lock()
+			start := startMove
+			startMove = nil
+			mu.Unlock()
+			if start != nil {
+				start()
+			}
+		}
 		rec := httptest.NewRecorder()
 		worker.ServeHTTP(rec, r)
 		var res conflicts.Response
@@ -248,7 +261,7 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 			prs = append(prs, pull(n, issueAt("ACME", 100+n), head, changesRequested))
 		}
 	}
-	var mu sync.Mutex
+	arrived := make(chan string, len(bases)+1)
 	base := bases[0]
 	var passBase string
 	var receivedNewBaseDuringPass bool
@@ -296,6 +309,7 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 			receivedNewBaseDuringPass = true
 		}
 		mu.Unlock()
+		arrived <- req.Base
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		worker.ServeHTTP(w, r)
 	}))
@@ -307,44 +321,30 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 				Questions: []conflicts.Question{{Head: heads[0], Protected: heads[top-1]}}})
 		}()
 	}
-	signals := make(chan struct{}, len(gaps)+1)
-	move(bases[0])
-	signals <- struct{}{}
-	moved := make(chan struct{})
-	go func() {
-		defer close(moved)
-		for k, gap := range gaps {
-			select {
-			case <-time.After(gap * time.Second):
-			case <-t.Context().Done():
-				return
-			}
-			mu.Lock()
-			base = bases[k+1]
-			mu.Unlock()
-			move(bases[k+1])
-			signals <- struct{}{}
+	giveUp := testwait.Context(t)
+	awaitArrival := func() {
+		select {
+		case <-arrived:
+		case <-giveUp.Done():
 		}
-	}()
+	}
+	move(bases[0])
+	awaitArrival()
 
 	var unjudged [][]int
 	heldAdmitting := 0
-passes:
-	for pass := 1; ; pass++ {
-		select {
-		case <-signals:
-		case <-moved:
-			select {
-			case <-signals:
-			default:
-				break passes
+	for pass := 1; pass <= len(bases); pass++ {
+		mu.Lock()
+		base = bases[pass-1]
+		admissions, judged = nil, map[int]bool{}
+		startMove = nil
+		if pass < len(bases) {
+			next := bases[pass]
+			startMove = func() {
+				move(next)
+				awaitArrival()
 			}
 		}
-		for len(signals) > 0 {
-			<-signals
-		}
-		mu.Lock()
-		admissions, judged = nil, map[int]bool{}
 		mu.Unlock()
 		before, heldBefore := answered.Load(), origin.Held()
 		started := time.Now()
@@ -359,11 +359,14 @@ passes:
 		timedOut := false
 		select {
 		case <-done:
-		case <-time.After(passBound):
+		case <-giveUp.Done():
 			timedOut = true
 			h.Clock.Advance(5 * time.Minute)
 			<-done
 		}
+		mu.Lock()
+		startMove = nil
+		mu.Unlock()
 		held := origin.Held() - heldBefore
 		took := time.Since(started)
 		mu.Lock()
@@ -381,7 +384,7 @@ passes:
 				pass, got, len(admitted), admitted, held, timedOut, took, top)
 		}
 		if timedOut {
-			t.Fatalf("pass %d did not end by itself within %v", pass, passBound)
+			t.Fatalf("pass %d did not end by itself before the test's deadline: it waited for its own deadline on the evaluator's clock", pass)
 		}
 		if held > 0 {
 			heldAdmitting++
@@ -394,7 +397,9 @@ passes:
 				}
 			}
 		}
-		h.Clock.Advance(time.Second)
+		if pass < len(bases) {
+			h.Clock.Advance(gaps[pass-1] * time.Second)
+		}
 	}
 	mu.Lock()
 	overlapped := receivedNewBaseDuringPass
