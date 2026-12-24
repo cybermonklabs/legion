@@ -3348,6 +3348,86 @@ describe("envoy OMP extension", () => {
     expect(repliesFor("done")).toEqual(["card", "first", "second"]);
   });
 
+  test("a Send whose accept fails while the Send before it is still accepting is refused to the relay, with no unhandled rejection", async () => {
+    const acceptingFirst = Promise.withResolvers<void>();
+    const releaseFirst = Promise.withResolvers<void>();
+    const secondFailed = Promise.withResolvers<void>();
+    const firstBody = "First stored Send";
+    const unhandled: unknown[] = [];
+    const noteUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    const { accepts, agent, delivered, fixture, sends } = await bootDirectSession(
+      "send-accept-fails-behind-held-accept",
+      {
+        accept: async () => {
+          acceptingFirst.resolve();
+          await releaseFirst.promise;
+          return { accepted: true, body: firstBody };
+        },
+        idle: () => true,
+      }
+    );
+    const inbox = "_INBOX.send-accept-fails-behind-held-accept.";
+    const repliesFor = (reply: string) =>
+      natsState.published
+        .filter(
+          (published) =>
+            published.subject.startsWith(inbox) &&
+            new TextDecoder().decode(published.data) === reply
+        )
+        .map((published) => published.subject.slice(inbox.length));
+    const push = fixture.entries.push;
+    const append = spyOn(fixture.entries, "push").mockImplementation((...entries) => {
+      if (
+        entries.some(
+          (entry) =>
+            entry.customType === HANDLED_ATTEMPT_ENTRY &&
+            typeof entry.data === "object" &&
+            entry.data !== null &&
+            "message_id" in entry.data &&
+            entry.data.message_id === NEXT_MESSAGE_ID
+        )
+      ) {
+        secondFailed.resolve();
+        throw new Error("the second Send's handled attempt could not be written");
+      }
+      return push.apply(fixture.entries, entries);
+    });
+    process.on("unhandledRejection", noteUnhandled);
+    try {
+      agent.push(directDispatchEnvelope("steer", "first-held-accept"), `${inbox}first`);
+      await settled("the first Send's accept request", acceptingFirst.promise);
+      agent.push(
+        directDispatchEnvelope("steer", "second-failing-accept", { messageID: NEXT_MESSAGE_ID }),
+        `${inbox}second`
+      );
+      await settled("the second Send's handled-attempt entry to fail", secondFailed.promise);
+      await settle();
+      expect(unhandled).toEqual([]);
+      expect(sends).toEqual([]);
+      expect(repliesFor("nak")).toEqual([]);
+
+      releaseFirst.resolve();
+      await settled("the first Send to be handed to the host", delivered(1));
+      await until("the second Send's refusal to reach the relay", () =>
+        repliesFor("nak").includes("second")
+      );
+      await settle();
+      expect(unhandled).toEqual([]);
+      expect(accepts.map((accept) => accept.path)).toEqual([
+        `/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`,
+      ]);
+      expect(sends.map((send) => send.content)).toEqual([firstBody]);
+      expect(repliesFor("refused:busy")).toEqual(["second"]);
+      expect(repliesFor("nak")).toEqual(["second"]);
+    } finally {
+      process.off("unhandledRejection", noteUnhandled);
+      releaseFirst.resolve();
+      append.mockRestore();
+    }
+  });
+
   for (const move of ["leaves", "leaves and resumes"] as const) {
     // If this test fails because it is brittle, delete it.
     test(`does not start an old relay's queued card when the host ${move}`, async () => {
