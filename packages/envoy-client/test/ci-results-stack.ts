@@ -13,16 +13,18 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { goOutput } from "@legion/test-fixtures/go-command";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { timeLeft } from "@legion/test-fixtures/wait";
 import { SQL, type Subprocess } from "bun";
 import { z } from "zod";
 import { type DispatchStack, startDispatchStack, testDatabaseServer } from "./dispatch-stack";
 import {
-  awaitReady,
   checkoutBinaries,
   ENVOY_MODULE,
   prebuiltStackBin,
-  type ReadyBudget,
+  reportStartFailure,
+  type StartFailureReporter,
   stopProcess,
+  untilServing,
 } from "./envoy-stack";
 import {
   type FakeGitHubActions,
@@ -193,14 +195,12 @@ export interface CIResultsStack {
 
 export interface CIResultsStackOptions {
   readonly work: string;
+  readonly reportStartFailure?: StartFailureReporter;
 }
 
 export function useCIResultsStackDirectory(): string {
   return temporaryDirectory("ci-results-stack");
 }
-
-const BROKER_READY: ReadyBudget = { timeoutMs: 120_000, tailLines: 20 };
-const FRONT_READY: ReadyBudget = { timeoutMs: 30_000, tailLines: 20 };
 
 function records(text: string): Record<string, unknown>[] {
   const out: Record<string, unknown>[] = [];
@@ -289,6 +289,7 @@ interface Front {
 export async function startCIResultsStack(options: CIResultsStackOptions): Promise<CIResultsStack> {
   const { work } = options;
   const postgres = testDatabaseServer();
+  timeLeft();
   const github = startFakeGitHubActions({ installations: { [REPOSITORY]: INSTALLATION } });
   const database = `ci_results_broker_${crypto.randomUUID().replaceAll("-", "")}`;
   const admin = new SQL(postgres);
@@ -336,7 +337,7 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
       issuerLog
     );
     let issuerUrl = "";
-    await awaitReady("dev-oidc-issuer", issuer, issuerLog, BROKER_READY, async () => {
+    await untilServing("dev-oidc-issuer", issuer, issuerLog, undefined, async () => {
       issuerUrl = /issuer listening url=(\S+)/.exec(readFileSync(issuerLog, "utf8"))?.[1] ?? "";
       return issuerUrl !== "";
     });
@@ -351,7 +352,7 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
       standsJson
     );
     try {
-      await awaitReady("dev-proxy-stands", standsChild, standsLog, FRONT_READY, async () =>
+      await untilServing("dev-proxy-stands", standsChild, standsLog, undefined, async () =>
         readFileSync(standsLog, "utf8").includes("stands listening records=")
       );
     } finally {
@@ -370,7 +371,7 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
         report
       );
       fronts.push(child);
-      await awaitReady(`the ${name} front`, child, log, FRONT_READY, async () =>
+      await untilServing(`the ${name} front`, child, log, undefined, async () =>
         readFileSync(log, "utf8").includes("front listening addr=")
       );
       const { address } = FrontReportSchema.parse(JSON.parse(readFileSync(report, "utf8")));
@@ -399,6 +400,9 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
         DISPATCH_APP_CLIENT_ID: "Iv1.cilocalfake",
         DISPATCH_APP_PEM_B64: String(appKey),
       },
+      ...(options.reportStartFailure === undefined
+        ? {}
+        : { reportStartFailure: options.reportStartFailure }),
     });
     const dispatchLog = path.join(dispatchWork, "dispatch.log");
     const dispatchAddress = new URL(dispatch.url).host;
@@ -466,7 +470,7 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
     const thumbprints: string[] = [];
     for (const [i, broker] of brokers.entries()) {
       const log = brokerLogs[i] ?? "";
-      await awaitReady(`secrets broker ${i + 1}`, broker, log, BROKER_READY, async (signal) => {
+      await untilServing(`secrets broker ${i + 1}`, broker, log, undefined, async (signal) => {
         const api = loggedLine(log, "broker listening");
         const proxy = loggedLine(log, "airlock proxy listening");
         const key = loggedLine(log, DPOP_KEY_LINE);
@@ -490,7 +494,7 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
     }
     writeFileSync(apiFront.backends, `${apiAddresses.join("\n")}\n`);
     writeFileSync(proxyFront.backends, `${proxyAddresses.join("\n")}\n`);
-    await awaitReady("the API front", apiFront.child, apiFront.log, BROKER_READY, async () => {
+    await untilServing("the API front", apiFront.child, apiFront.log, undefined, async () => {
       const response = await fetch(`${brokerUrl}/healthz`, { signal: AbortSignal.timeout(2_000) });
       return response.ok;
     });
@@ -608,6 +612,7 @@ export async function startCIResultsStack(options: CIResultsStackOptions): Promi
       stop,
     };
   } catch (error) {
+    reportStartFailure("CI results stack", error, options.reportStartFailure);
     await stop();
     throw error;
   }
