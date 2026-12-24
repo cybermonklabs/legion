@@ -2006,8 +2006,14 @@ func askedRetry(m *Machine, ctx context.Context, ev Event) error {
 }
 
 func stop(m *Machine, ctx context.Context, ev Event) error {
-	if err := askedBy(m, "stop", ev.(RequestStop).By); err != nil {
+	by := ev.(RequestStop).By
+	if err := askedBy(m, "stop", by); err != nil {
 		return err
+	}
+	if m.claim.ProjectReleased() {
+		m.log.Info("supervise: the project release's end already stopped the claim's session; the stop ends it as stopped and reaches no runtime",
+			"by", string(by))
+		return m.ended(ctx, stopEnd, stopMade)
 	}
 	return m.end(ctx, stopEnd)
 }

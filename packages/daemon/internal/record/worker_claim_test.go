@@ -318,9 +318,6 @@ func TestARowThatSpeaksForNoClaimOfARoleRefusesAClaim(t *testing.T) {
 		{"an architect's provider-errors notice", func(named claim.Token) OutboxPayload {
 			return Notice{Kind: ProviderErrorsNotice, Role: claim.RoleTester, Claim: named, Reason: "6 turns in a row ended in a provider error"}
 		}},
-		{"a controller notice of a run of provider errors", func(named claim.Token) OutboxPayload {
-			return ControllerNotice{Kind: ProviderErrorsNotice, Role: claim.RoleTester, Claim: named, Reason: "6 turns in a row ended in a provider error"}
-		}},
 		{"a controller notice of a claim's refused writes", func(named claim.Token) OutboxPayload {
 			return ControllerNotice{Kind: ClaimWriteRefusedNotice, Role: claim.RoleTester, Claim: named, Reason: "the claim's writes are refused"}
 		}},

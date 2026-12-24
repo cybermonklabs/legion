@@ -1,0 +1,148 @@
+package workflow
+
+import (
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+const parkedPending = "the deploy has not carried the merge"
+
+func parkedCheckRig(t *testing.T) *waitRig {
+	t.Helper()
+	rig := newWaitRig(t, claim.RoleTester)
+	rig.seedRoot(phase.Implementing, "in_progress")
+	rig.seedChild(waitChild, phase.Merging, "retro")
+	rig.mergeChild()
+	rig.read(waitChild, answerOf(waitChild, nil, noResult("c-after", waitChildMerge)))
+	if check := rig.check(waitChild); !check.Open() || !check.LookOpen || check.Looks != 1 {
+		t.Fatalf("the check of %s after its first read = %+v, want look 1 open", waitChild, check)
+	}
+	return rig
+}
+
+func (r *waitRig) controllerMoves(status string, seq int64) {
+	r.t.Helper()
+	r.fact(intake.DispatchIssue{Key: waitChild, Seq: seq, Type: "issue.updated", Status: status, Title: waitChild,
+		Parent: waitRoot, Rank: "V", DaemonActor: true, Requester: claim.RoleController, StatusMoveSeq: seq})
+}
+
+func (r *waitRig) parkedWithAWake() record.ProductionCheck {
+	r.t.Helper()
+	wake := r.now.Add(3 * time.Hour)
+	r.report(waitChild, 1, "pending", parkedPending, &wake)
+	r.controllerMoves("backlog", 2)
+	r.stands(waitChild, phase.Verifying, "backlog")
+	check := r.check(waitChild)
+	if !check.Open() || check.LookOpen || check.Looks != 1 || check.WakeAt == nil || !check.WakeAt.Equal(wake) {
+		r.t.Fatalf("the parked check of %s = %+v, want look 1 closed with its wake at %s", waitChild, check, wake)
+	}
+	return check
+}
+
+func (r *waitRig) startsNoLookWhileParked(what, rearm string, happen func()) {
+	r.t.Helper()
+	before := r.check(waitChild)
+	starts, rows := len(superviseRowsOf(r.t, r.pool, waitChild, "start")), r.rows(waitChild, rearm)
+	happen()
+	if got := len(superviseRowsOf(r.t, r.pool, waitChild, "start")); got != starts {
+		r.t.Fatalf("start rows of %s after %s while the controller parked it = %d, want %d: a parked issue starts no checker",
+			waitChild, what, got, starts)
+	}
+	after := r.check(waitChild)
+	if after.Looks != before.Looks || after.LookOpen != before.LookOpen || after.Open() != before.Open() {
+		r.t.Fatalf("the check of %s after %s while parked = %+v, want it as it was: %+v", waitChild, what, after, before)
+	}
+	if got := r.rows(waitChild, rearm); got != rows {
+		r.t.Fatalf("%s rows of %s after %s while parked = %d, want %d: the start it dropped arms nothing", rearm, waitChild, what, got, rows)
+	}
+}
+
+func TestAControllersParkOfAVerifyingIssueStartsNoChecker(t *testing.T) {
+	t.Parallel()
+	t.Run("a queued check wake that comes due", func(t *testing.T) {
+		t.Parallel()
+		rig := parkedCheckRig(t)
+		check := rig.parkedWithAWake()
+		rig.now = *check.WakeAt
+		rig.startsNoLookWhileParked("its check wake", "check_wake", func() {
+			rig.fact(intake.CheckWakeDue{Issue: waitChild, Look: 1, OpenedAt: check.OpenedAt, WakeAt: *check.WakeAt, Reason: parkedPending})
+		})
+	})
+
+	t.Run("the check's bound that comes due", func(t *testing.T) {
+		t.Parallel()
+		rig := parkedCheckRig(t)
+		check := rig.parkedWithAWake()
+		rig.now = check.BoundAt.Add(time.Second)
+		rig.startsNoLookWhileParked("its check's bound", "check_bound", func() {
+			rig.fact(intake.CheckBound{Issue: waitChild, OpenedAt: check.OpenedAt})
+		})
+	})
+
+	t.Run("a result after the check closed as not run", func(t *testing.T) {
+		t.Parallel()
+		rig := parkedCheckRig(t)
+		rig.lastLook(waitChild)
+		rig.report(waitChild, 2, "pending", "the check is due after the bound", nil)
+		if check := rig.check(waitChild); check.Open() || check.Outcome != record.CheckNotRun {
+			t.Fatalf("the check of %s after its last look's pending = %+v, want it closed as not run", waitChild, check)
+		}
+		rig.controllerMoves("backlog", 2)
+		rig.stands(waitChild, phase.Verifying, "backlog")
+		rig.startsNoLookWhileParked("a result of c-after", "check_look", func() {
+			rig.fact(intake.DispatchResultChanged{Key: waitChild, Seq: 50, ResultID: "result-late", Check: "c-after", Verdict: "pass"})
+		})
+	})
+}
+
+func TestAResumedVerifyingIssuesCheckStartsTheLookItsParkDropped(t *testing.T) {
+	t.Parallel()
+	t.Run("a wake that came due while parked", func(t *testing.T) {
+		t.Parallel()
+		rig := parkedCheckRig(t)
+		check := rig.parkedWithAWake()
+		rig.now = *check.WakeAt
+		rig.fact(intake.CheckWakeDue{Issue: waitChild, Look: 1, OpenedAt: check.OpenedAt, WakeAt: *check.WakeAt, Reason: parkedPending})
+		wakes, looks := rig.rows(waitChild, "check_wake"), len(rig.lookStarts(waitChild))
+		rig.controllerMoves("todo", 3)
+		rig.stands(waitChild, phase.Verifying, "testing")
+		rows := checkWakeRows(t, rig.pool, waitChild)
+		if len(rows) != wakes+1 {
+			t.Fatalf("check_wake rows of %s after its resume = %d, want %d: the resume names the wake its park dropped", waitChild, len(rows), wakes+1)
+		}
+		due := decodeWake(t, rows[len(rows)-1])
+		if due.Look != 1 || !due.OpenedAt.Equal(check.OpenedAt) || rows[len(rows)-1].nextAt.After(rig.now.Add(CheckWakeFloor)) {
+			t.Fatalf("the resume's check_wake row = %+v due %s, want look 1 of the check due by %s", due, rows[len(rows)-1].nextAt, rig.now.Add(CheckWakeFloor))
+		}
+		rig.now = rows[len(rows)-1].nextAt
+		rig.fact(intake.CheckWakeOf(waitChild, due))
+		if got := rig.check(waitChild); got.Looks != 2 || !got.LookOpen || got.LastWakeKind != wakeNamed {
+			t.Fatalf("the resumed check of %s after its wake = %+v, want look 2 open, woken by its wake", waitChild, got)
+		}
+		if got := len(rig.lookStarts(waitChild)); got != looks+1 {
+			t.Fatalf("look starts of %s after its resume and its wake = %d, want %d", waitChild, got, looks+1)
+		}
+	})
+
+	t.Run("a bound that came due while parked", func(t *testing.T) {
+		t.Parallel()
+		rig := parkedCheckRig(t)
+		check := rig.parkedWithAWake()
+		rig.now = check.BoundAt.Add(time.Second)
+		rig.fact(intake.CheckBound{Issue: waitChild, OpenedAt: check.OpenedAt})
+		looks := len(rig.lookStarts(waitChild))
+		rig.controllerMoves("todo", 3)
+		rig.stands(waitChild, phase.Verifying, "testing")
+		if got := rig.check(waitChild); got.Looks != 2 || !got.LookOpen || !got.Last || got.LastWakeKind != wakeBound {
+			t.Fatalf("the resumed check of %s past its bound = %+v, want its last look 2 open, woken by the bound", waitChild, got)
+		}
+		if got := len(rig.lookStarts(waitChild)); got != looks+1 {
+			t.Fatalf("look starts of %s after its resume past the bound = %d, want %d", waitChild, got, looks+1)
+		}
+	})
+}
