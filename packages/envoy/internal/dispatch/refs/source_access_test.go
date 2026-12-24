@@ -67,9 +67,11 @@ type accessSource struct {
 // dave, a restricted member on no project, is kept for alice and bob, who are open, and withheld
 // from carol, the party and the zero viewer; the party's own session is kept for the party alone;
 // and a role of PRIV that no session holds is kept for alice and withheld from bob, who does not
-// read PRIV, and from carol and the party, who are not open; a page and a kind of the lens
-// catalogue are kept for every reader; a result is withheld from every reader. A kind with no arm
-// of sourceReadable, or none the case writes a source of, fails by name.
+// read PRIV, and from carol and the party, who are not open; a page is read by the rule of the role
+// or session it names - the page of that role of PRIV as that role, the page of the party's session
+// as that session - and a page that names neither is withheld from every reader; a kind of the lens
+// catalogue is kept for every reader; a result is withheld from every reader. A kind with no arm of
+// sourceReadable, or none the case writes a source of, fails by name.
 func TestEverySourceKindOfTheListAnswersTheAccessRule(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -205,7 +207,9 @@ func TestEverySourceKindOfTheListAnswersTheAccessRule(t *testing.T) {
 		accessSource{kind: graphstore.KindPerson, id: "dave@example.com", owner: personOnNoProject},
 		accessSource{kind: graphstore.KindSession, id: accessSession, owner: sessionOfTheParty},
 		accessSource{kind: graphstore.KindRole, id: "legion-priv-planner", owner: roleOfPRIV},
-		accessSource{kind: graphstore.KindPage, id: "role/legion-acme-planner", owner: readByEveryone},
+		accessSource{kind: graphstore.KindPage, id: graphstore.RolePageID("legion-priv-planner"), owner: roleOfPRIV},
+		accessSource{kind: graphstore.KindPage, id: graphstore.SessionPageID(accessSession), owner: sessionOfTheParty},
+		accessSource{kind: graphstore.KindPage, id: "board/" + accessSession, owner: readByNobody},
 		accessSource{kind: ResultNodeKind, id: referencedByMissingUUID, owner: readByNobody})
 	seed.commit()
 

@@ -544,12 +544,14 @@ func TestReferencedByFootnoteDocumentsAreTheWholeReadsFirstSixteen(t *testing.T)
 // a child issue and a block of a comment, both on the first page, a document, an ask, a comment and
 // a message in their own text, a block of an ask and of a message, a component, a lens, a
 // constraint and a risk, a conversation file of a session tied to alice alone and a comment's block
-// on it, and an issue whose link is the list's last - the reader who reads PRIV gets the whole
-// read's list, and the reader who does not gets it without those rows and a count as many lower,
-// whose last page ends a full page and says no row follows; a comment of ACME-2 anchored to the
-// document of PRIV names it only to the reader who reads PRIV. A reader whose viewer reads every
-// row gets PRIV's rows and names, held still to what the seed reserves for alice. The child issue
-// of PRIV is no issue to the reader who does not read PRIV.
+// on it, a role of PRIV and a session that acted in PRIV, a page of that role and a page of that
+// session, each held to the rule of the role or session it names, and an issue whose link is the
+// list's last - the reader who reads PRIV gets the whole read's list, and the reader who does not
+// gets it without those rows and a count as many lower, whose last page ends a full page and says
+// no row follows; a person every reader here may read is on both readers' pages; a comment of
+// ACME-2 anchored to the document of PRIV names it only to the reader who reads PRIV. A reader
+// whose viewer reads every row gets PRIV's rows and names, held still to what the seed reserves for
+// alice. The child issue of PRIV is no issue to the reader who does not read PRIV.
 func TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead(t *testing.T) {
 	t.Parallel()
 	fixture := newReferencedByFixture(t, true)
@@ -583,6 +585,12 @@ func TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead(t *testing
 					}
 					if slices.ContainsFunc(notReadsJoined, func(edge Edge) bool { return rowOf(edge) == row }) {
 						t.Errorf("the pages %s joins hold the %s from %s %s of PRIV", notReads.name, row.kind, row.nodeKind, row.nodeID)
+					}
+				}
+				person := referencedByArmRow{"mentions", graphstore.KindPerson, fixture.everyReadersPerson}
+				for name, joined := range map[string][]Edge{reads.name: readsJoined, notReads.name: notReadsJoined} {
+					if !slices.ContainsFunc(joined, func(edge Edge) bool { return rowOf(edge) == person }) {
+						t.Errorf("the pages %s joins hold no %s from the person %s, whom every reader here may read", name, person.kind, person.nodeID)
 					}
 				}
 				for _, row := range private[:2] {

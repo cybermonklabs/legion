@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -205,24 +204,20 @@ func TestTheCountReadsInTheCallersTransaction(t *testing.T) {
 	}
 }
 
-// A count whose surface draws only kinds whose access rule reads no viewer - a page, which every
-// reader reads, and a result, which no list resolves - answers the rows it holds, none on the arms'
-// seed, for a reader the rule restricts: the statement binds the reader's access argument only
-// where a test writes it, as Postgres refuses an argument no parameter of the statement reads.
+// A count whose surface draws only a result, whose access rule reads no viewer as no list resolves
+// it, answers the rows it holds, none on the arms' seed, for a reader the rule restricts: the
+// statement binds the reader's access argument only where a test writes it, as Postgres refuses an
+// argument no parameter of the statement reads.
 func TestACountOfKindsWhoseRuleReadsNoViewerAnswers(t *testing.T) {
 	t.Parallel()
 	fixture := newReferencedByArmsFixture(t)
-	ctx := context.Background()
-	for _, kinds := range [][]string{{graphstore.KindPage}, {ResultNodeKind}, {graphstore.KindPage, ResultNodeKind}} {
-		query := referencedByQueryFor(fixture.issue, ReferencedByHeader, referencedByBob)
-		query.NodeKinds = kinds
-		count, err := ReferencedByCount(ctx, fixture.database.Pool, referencedByBob.who, query)
-		if err != nil {
-			t.Errorf("count the list of %s drawing %v: %v", fixture.issue, kinds, err)
-			continue
-		}
-		if count != 0 {
-			t.Errorf("the list of %s drawing %v holds %d rows; the seed writes none of those kinds", fixture.issue, kinds, count)
-		}
+	query := referencedByQueryFor(fixture.issue, ReferencedByHeader, referencedByBob)
+	query.NodeKinds = []string{ResultNodeKind}
+	count, err := ReferencedByCount(context.Background(), fixture.database.Pool, referencedByBob.who, query)
+	if err != nil {
+		t.Fatalf("count the list of %s drawing %v: %v", fixture.issue, query.NodeKinds, err)
+	}
+	if count != 0 {
+		t.Errorf("the list of %s drawing %v holds %d rows; the seed writes none of that kind", fixture.issue, query.NodeKinds, count)
 	}
 }

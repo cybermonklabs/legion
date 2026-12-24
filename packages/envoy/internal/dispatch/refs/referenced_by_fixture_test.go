@@ -28,6 +28,7 @@ type referencedByFixture struct {
 	privateEnd                    referencedByArmRow
 	privateDocument, privateReply string
 	reservedDocument              string
+	everyReadersPerson            string
 	reserved                      referencedByWithheld
 	reservedRows                  []referencedByReply
 	replies                       []referencedByReply
@@ -157,6 +158,21 @@ func newReferencedByFixture(t *testing.T, private bool) referencedByFixture {
 		fixture.privateRows = append(fixture.privateRows,
 			referencedByArmRow{"mentions", BlockNodeKind, seed.blockNode(file, "b1")},
 			referencedByArmRow{"mentions", BlockNodeKind, seed.itemBlockLink(ItemComment, fileComment, "b1", 0, "ACME-1", seed.at(183))})
+		const privateRole, privateSession = "legion-priv-planner", "session-of-priv"
+		execFixture(t, seed.tx, "place "+privateSession+" in PRIV", `insert into session_projects (session_id, project_key) values ($1, 'PRIV')`, privateSession)
+		for at, source := range []struct{ kind, id string }{
+			{graphstore.KindRole, privateRole},
+			{graphstore.KindSession, privateSession},
+			{graphstore.KindPage, graphstore.RolePageID(privateRole)},
+			{graphstore.KindPage, graphstore.SessionPageID(privateSession)},
+		} {
+			seed.storeNode(source.kind, source.id, "", seed.at(185+at))
+			seed.mention(source.kind, source.id, "ACME-1", seed.at(185+at))
+			fixture.privateRows = append(fixture.privateRows, referencedByArmRow{"mentions", source.kind, source.id})
+		}
+		fixture.everyReadersPerson = "erin@example.com"
+		seed.storeNode(graphstore.KindPerson, fixture.everyReadersPerson, "", seed.at(189))
+		seed.mention(graphstore.KindPerson, fixture.everyReadersPerson, "ACME-1", seed.at(189))
 		seed.issue("PRIV-3", nil, seed.at(2))
 		execFixture(t, seed.tx, "block ACME-1 from PRIV-3", `insert into issue_links (issue_key, kind, target_key, created_at) values ('PRIV-3', 'blocked_by', 'ACME-1', $1)`, seed.at(5))
 		fixture.privateEnd = referencedByArmRow{"blocked_by", "issue", "PRIV-3"}
