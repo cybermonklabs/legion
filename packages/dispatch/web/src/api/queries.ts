@@ -96,11 +96,8 @@ function shareInboxRows(previous: InboxRow[] | undefined, incoming: InboxRow[]):
 export const myInboxKey = ["me-inbox"] as const;
 
 export function hasActiveInboxList(client: QueryClient): boolean {
-  return (
-    client.getQueryCache().find({
-      type: "active",
-      predicate: (query) => query.meta?.inboxListHalf === true,
-    }) !== undefined
+  return client.getQueryCache().getAll().some(
+    (query) => query.meta?.inboxListHalf === true && query.isActive()
   );
 }
 
