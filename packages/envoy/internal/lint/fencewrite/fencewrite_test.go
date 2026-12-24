@@ -35,9 +35,9 @@ func at(file string, line int, function, what string) string {
 }
 
 // From the write routes a Legion daemon's credential reaches the fence's wrapper on (a POST of a
-// route file, one that needs the legion-status scope the daemon holds, a row of the settings scope
-// that names the controller rule, and the rows of /api/v1 and /api/v2), each bare write is
-// reported where it is made: in a handler; in the work a handler hands
+// route file, one that needs the legion-status scope the daemon holds, one any credential may call,
+// a row of the settings scope that names the controller rule, and the rows of /api/v1 and
+// /api/v2), each bare write is reported where it is made: in a handler; in the work a handler hands
 // the server's background tracker; in the Replay a call in a row's declaration builds, and in the
 // callback a call that call is handed returns (replayUpload's), and so in each replay keyedReplays
 // builds (replayKeptUpload's), which no route's declaration names; in the Reread, the RefuseKey
@@ -56,8 +56,9 @@ func at(file string, line int, function, what string) string {
 // receiver is its first argument (startExpressedMentionSender), or a call through a variable that
 // holds what a helper returns (startCalledMentionSender); and in
 // one handed on from one package's first function to another's (relay.Forward to lane.New). What
-// the rule leaves is not: a read; a GET; the raise; a route whose OAuth scopes the daemon lacks or
-// that belongs to the deployment; a layer outside the fence's check, also where a layer inside it
+// the rule leaves is not: a read; a GET; the raise; a route whose OAuth scopes the daemon lacks,
+// that only a person signed in at a browser may call, or that belongs to the deployment; a layer
+// outside the fence's check, also where a layer inside it
 // hands back the handler it is handed (passReads); the stops; the allowed functions; the shared
 // pool's transactions on the request's context; the Replay a declaration names that writes in a
 // transaction; a callback held in a variable of the same name that fills a field no route runs
@@ -72,6 +73,7 @@ func TestEachBareWriteADaemonRouteReachesIsReported(t *testing.T) {
 		at("api/handlers.go", 17, "api.server.postComment", "a bare write: insert into comments (id) values ($1)"),
 		at("api/handlers.go", 20, "the function literal at internal/dispatch/api/handlers.go:20 in api.server.postComment", "a bare write: update issues set seen = true"),
 		at("api/handlers.go", 47, "api.server.postStatus", "a bare write: insert into statuses (id) values ($1)"),
+		at("api/handlers.go", 109, "api.server.postDevice", "a bare write: insert into devices (id) values ($1)"),
 		at("api/handlers.go", 61, "api.server.replayComment", "a bare write: update comments set replayed = true"),
 		at("api/handlers.go", 67, "api.server.claimQueuedMention", "a bare write: update mention_deliveries set claimed_at = now()"),
 		at("api/handlers.go", 84, "the function literal at internal/dispatch/api/handlers.go:83 in api.server.goingSearch", "a bare write: insert into search_records (q) values ($1)"),
@@ -111,13 +113,15 @@ func TestEachBareWriteADaemonRouteReachesIsReported(t *testing.T) {
 // the other (refreshStats); context.Background() handed through a method expression, whose
 // receiver is its first argument, to a method that begins a transaction on it (server.begin) and
 // to a function of another package that derives the context it returns (docs.Service.Derive);
-// and context.Background() in the reread keyedRereads names for a /api/v1 route
-// (rereadMessageReply).
+// context.Background() in the reread keyedRereads names for a /api/v1 route
+// (rereadMessageReply); and context.Background() in a goroutine's literal of a function Allowed
+// does not name (docs.Service.closeElsewhere).
 // Not reported: the request's context, through a method value or a method expression, one derived
 // from it in another package (docs.Service.Derive), through store.WithoutBeforeCommit or by a
 // struct literal that embeds it, store.WithFenceStep with legion.TransactionStep's step or with the
-// step store.FenceStepOf reads off the request's context (retryRecordFenced), and a function only
-// an allowed function hands its context (refreshTerms).
+// step store.FenceStepOf reads off the request's context (retryRecordFenced), a function only
+// an allowed function hands its context (refreshTerms), and one handed only the context a
+// goroutine's literal of an allowed function makes (docs.Service.closeRoom).
 func TestEachTransactionOnAContextThatIsNotTheRequestsIsReported(t *testing.T) {
 	t.Parallel()
 	got := reported(t, analysistest.TestData(), contextual)
@@ -147,8 +151,10 @@ func TestEachTransactionOnAContextThatIsNotTheRequestsIsReported(t *testing.T) {
 		tx("api/sessions.go", 21, "api.server.postSession", background("docs/docs.go", 39)),
 		tx("api/sessions.go", 24, "api.server.postSession", background("api/sessions.go", 24)),
 		tx("api/sessions.go", 28, "api.server.postSession", background("api/sessions.go", 28)),
-		tx("api/sessions.go", 47, "api.server.refreshStats", "the parameter ctx, which api.server.postSession's call at internal/dispatch/api/sessions.go:27, which hands it "+background("api/sessions.go", 27)),
+		tx("api/sessions.go", 48, "api.server.refreshStats", "the parameter ctx, which api.server.postSession's call at internal/dispatch/api/sessions.go:27, which hands it "+background("api/sessions.go", 27)),
 		tx("docs/docs.go", 16, "docs.Service.Apply", "the parameter ctx, which api.server.postSession's call at internal/dispatch/api/sessions.go:22, which hands it "+background("api/sessions.go", 22)),
+		tx("docs/docs.go", 70, "docs.Service.removeRoom", "the parameter ctx, which the function literal at internal/dispatch/docs/docs.go:58 in docs.Service.closeElsewhere's call at internal/dispatch/docs/docs.go:59, "+
+			"which hands it "+background("docs/docs.go", 59)),
 	}
 	slices.Sort(want)
 	linttest.Expect(t, got, want...)

@@ -109,7 +109,6 @@ func queryProjectControllerMatch(ctx context.Context, q queryer, statement, proj
 	return true, nil
 }
 
-// refuseUnseenProject answers nil when actor sees the project key, by the request's one read of
 func (s *server) refuseUnseenProject(ctx context.Context, actor model.Actor, key string) error {
 	viewer, err := s.viewerAt(ctx, actor)
 	if err != nil {

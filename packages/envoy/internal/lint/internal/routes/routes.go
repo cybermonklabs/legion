@@ -64,12 +64,16 @@ const (
 	FieldRaisesFence  = "RaisesFence"
 )
 
-// FieldOAuthAlternative is the field of a declaration the reader reads into ControllerRule.
-const FieldOAuthAlternative = "OAuthAlternative"
+// FieldOAuthAlternative is the field of a declaration the reader reads into ControllerRule, and
+// FieldAuth the one it reads into Browser.
+const (
+	FieldOAuthAlternative = "OAuthAlternative"
+	FieldAuth             = "Auth"
+)
 
 var readFields = map[string][]string{
-	"routeDecl": {FieldMethod, FieldPattern, FieldHandler, FieldOAuthScopes, FieldOAuthAlternative, FieldShape, FieldTestHook, FieldWriteClass},
-	"routeRow": {FieldMethod, FieldPattern, FieldHandler, FieldOAuthScopes, FieldOAuthAlternative, FieldShape, FieldVersions, FieldOfINFRA979, FieldQuery, FieldBody,
+	"routeDecl": {FieldMethod, FieldPattern, FieldHandler, FieldOAuthScopes, FieldOAuthAlternative, FieldAuth, FieldShape, FieldTestHook, FieldWriteClass},
+	"routeRow": {FieldMethod, FieldPattern, FieldHandler, FieldOAuthScopes, FieldOAuthAlternative, FieldAuth, FieldShape, FieldVersions, FieldOfINFRA979, FieldQuery, FieldBody,
 		FieldNoRequestKey, FieldScope, FieldReplay, FieldReread, FieldRefuseKey, FieldKeyedFor, FieldRaisesFence},
 }
 
@@ -83,7 +87,6 @@ var readFields = map[string][]string{
 // reported by every rule about routes until the reader reads it.
 var Unmodelled = map[string]map[string]string{
 	"routeDecl": {
-		"Auth":                "who may call the route, which its handler checks",
 		"Description":         "the route's prose",
 		"VariesOnAsks":        "that its answer depends on the Dispatch-Asks header",
 		"Successor":           "the /api/v2 route its Link header names",
@@ -101,7 +104,6 @@ var Unmodelled = map[string]map[string]string{
 		"DelegationRead":      "that a delegated token may call this computation, which stores nothing",
 	},
 	"routeRow": {
-		"Auth":                    "who may call the route, which its handler checks",
 		"Description":             "the route's prose",
 		"VariesOnAsks":            "that its answer depends on the Dispatch-Asks header",
 		"Resource":                "the noun its path names",
@@ -180,6 +182,7 @@ type Declaration struct {
 	Handler        string
 	Scopes         []string
 	ControllerRule bool
+	Browser        bool
 	TestHook       bool
 	OfINFRA979     bool
 	OnlyV2         bool
@@ -248,7 +251,7 @@ func (d *Declaration) String() string {
 	for _, mark := range []struct {
 		on   bool
 		name string
-	}{{d.TestHook, "hook"}, {d.OfINFRA979, "979"}, {d.OnlyV2, "onlyV2"}, {d.NoRequestKey, "nokey"}, {d.Multipart, "multipart"}, {d.RaisesFence, "raises"}} {
+	}{{d.TestHook, "hook"}, {d.OfINFRA979, "979"}, {d.OnlyV2, "onlyV2"}, {d.NoRequestKey, "nokey"}, {d.Multipart, "multipart"}, {d.RaisesFence, "raises"}, {d.Browser, "browser"}} {
 		if mark.on {
 			text.WriteString(" " + mark.name)
 		}
@@ -661,6 +664,11 @@ func (r *reader) declaration(file string, call *ast.CallExpr, row bool) {
 			unread(FieldOAuthAlternative, alternative, "an OAuthAlternative that is no constant, or a package api that declares no constant controllerRule to compare it with")
 		}
 	}
+	if auth, ok := fields[FieldAuth]; ok {
+		if declaration.Browser, ok = r.isAPIConstant(auth, "authBrowser"); !ok {
+			unread(FieldAuth, auth, "an Auth that is no constant")
+		}
+	}
 	scopeField := FieldScope
 	if !row {
 		scopeField = FieldWriteClass
@@ -906,6 +914,20 @@ func (r *reader) controllerRule(expression ast.Expr) (bool, bool) {
 		return false, false
 	}
 	return constant.Compare(value, token.EQL, rule.Val()), true
+}
+
+// isAPIConstant is whether expression, a constant, equals package api's constant name. A package
+// that declares no such constant has no declaration that names it, so none equals it.
+func (r *reader) isAPIConstant(expression ast.Expr, name string) (bool, bool) {
+	value := r.pass.TypesInfo.Types[expression].Value
+	if value == nil {
+		return false, false
+	}
+	named, ok := r.pass.Pkg.Scope().Lookup(name).(*types.Const)
+	if !ok {
+		return false, true
+	}
+	return constant.Compare(value, token.EQL, named.Val()), true
 }
 
 func (r *reader) typeOf(expression ast.Expr) (types.Type, bool) {

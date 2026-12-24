@@ -38,3 +38,36 @@ func (s *Service) Derive(ctx context.Context) context.Context {
 func (s *Service) Detach() context.Context {
 	return context.Background()
 }
+
+// RefuseAppend closes a room after a refused append.
+func (s *Service) RefuseAppend() {
+	s.closeRefusedAppend()
+	s.closeElsewhere()
+}
+
+// closeRefusedAppend makes the context of its close from nothing, in a goroutine it starts, which
+// fencewrite.Allowed names it for.
+func (s *Service) closeRefusedAppend() {
+	go func() {
+		s.closeRoom(context.Background())
+	}()
+}
+
+// closeElsewhere makes its context from nothing in a goroutine too, but Allowed names it not.
+func (s *Service) closeElsewhere() {
+	go func() {
+		s.removeRoom(context.Background())
+	}()
+}
+
+func (s *Service) closeRoom(ctx context.Context) {
+	if tx, err := s.pool.Begin(ctx); err == nil {
+		_ = tx.Commit(ctx)
+	}
+}
+
+func (s *Service) removeRoom(ctx context.Context) {
+	if tx, err := s.pool.Begin(ctx); err == nil {
+		_ = tx.Commit(ctx)
+	}
+}

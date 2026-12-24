@@ -32,6 +32,7 @@ type routeDecl struct {
 	TestHook    bool
 	OAuthScopes routeScopeSet
 	WriteClass  writeScope
+	Auth        routeAuth
 }
 
 type routeRow struct {
@@ -148,3 +149,14 @@ var _ = declareRow(func(s *server) routeRow {
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodPatch, Pattern: "/issues/{key}", Handler: s.patchIssue, Scope: scopeProject, Versions: onlyV2, KeyedFor: s.patchIssueKeyedRoute}
 })
+
+type routeAuth string
+
+const (
+	authAny     routeAuth = "any"
+	authBrowser routeAuth = "browser"
+)
+
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/subscriptions", Handler: (*server).postSubscription, WriteClass: scopeProject, Auth: authBrowser})
+
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/devices", Handler: (*server).postDevice, WriteClass: scopeProject, Auth: authAny})

@@ -2135,8 +2135,8 @@ for labels in '["//:pass_test", "//tools/moves/registry:registry_test"]' '["//to
   check "runs no go for $labels" "$(is "$go_calls" "")"
 done
 
-new_case "prepare lists direct and service-wrapped Go tests without their internal runners"
-select_leg test-arm64 1 '["//pkg:harness_test", "//pkg:plain_test", "//pkg:wrapped_test", "//pkg:service_test", "//pkg:timed_test"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+new_case "prepare lists direct and service-wrapped Go tests without their internal runners or a model's leg"
+select_leg test-arm64 1 '["//pkg:harness_test", "//pkg:plain_test", "//pkg:wrapped_test", "//pkg:service_test", "//pkg:timed_test", "//pkg:model_leg_test"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
 rule() {
   jq -nc --arg name "$1" --arg class "$2" --argjson tags "$3" --argjson data "$4" --argjson args "${5:-[]}" \
     '{type: "RULE", rule: {name: $name, ruleClass: $class, attribute: [

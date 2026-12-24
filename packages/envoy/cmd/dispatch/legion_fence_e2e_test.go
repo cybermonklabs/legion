@@ -99,7 +99,7 @@ func servedDaemonAnswer(jkt, project string) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
 		Active: true, Session: ciphertoken.LegionDaemonSessionPrefix + project, Person: dispatchTestLogin,
 		ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{project}, Scope: ciphertoken.ScopeLegionStatus,
-		ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: jkt,
+		ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID, Thumbprint: jkt,
 	}
 }
 
@@ -293,11 +293,13 @@ type servedDaemonWrite struct {
 // that an upload's object does reach the bucket. Then each is sent at FENCEA/2 and answers as today,
 // storing what it writes, the FENCEB issue's status among them: the writer's fence decides, not the
 // fence of the issue's project. A daemon of FENCEC, which has no fence, has a write at FENCEC/1
-// refused 409 EPOCH_NOT_RAISED and its write with no header stored, and a person's write that
+// refused 409 EPOCH_NOT_RAISED and its write with no header stored, a daemon write that no route
+// serves, the daemon's client's direct reply (api's daemonClientWritesBeforeTheirRoute), answers 404
+// NO_ROUTE at FENCEA/2 and stores nothing, and a person's write that
 // carries FENCEA/1 is stored. Around each request /metrics is read: envoy_dispatch_legion_fence_checks_total
 // moves by one under check="request" and the request's outcome, by one under check="transaction"
 // outcome="passed" for each transaction of a passed daemon write that wrote, and by nothing else; a
-// raise moves it by nothing.
+// raise, and the write that no route serves, which no layer of a route reaches, move it by nothing.
 //
 //nolint:paralleltest // it sets environment variables for the whole process (filestest.ServeS3).
 func TestTheServedFenceRefusesADeposedDaemonsWrites(t *testing.T) {
@@ -540,6 +542,17 @@ func TestTheServedFenceRefusesADeposedDaemonsWrites(t *testing.T) {
 		}
 		served.requireChecksMoved(t, "FENCEC's daemon's write with no header", checks, map[string]int64{"request/unfenced": 1, "transaction/passed": 1})
 		requireStatus(unfencedIssue, "in_progress")(t, "FENCEC's daemon's write with no header")
+	})
+
+	t.Run("a daemon write that no route serves", func(t *testing.T) {
+		const what = "FENCEA's daemon's direct reply at FENCEA/2"
+		before, puts, checks := served.fingerprint(t), served.bucketRequests(), served.fenceChecks(t)
+		reply := encodedBody(t, map[string]any{"actor": actor, "attempt": 1, "target": "session:ses-a-deposed-tester", "body": "A reply of a deposed daemon."})
+		if answer := served.daemonWrite(t, servedFenceA, http.MethodPost, "/api/v2/comments/c-of-no-route/direct-replies", servedFenceA+"/2", nil, reply); answer.status != http.StatusNotFound || answer.code() != "NO_ROUTE" {
+			t.Errorf("%s answered %s, want 404 NO_ROUTE", what, answer)
+		}
+		served.requireChecksMoved(t, what, checks, nil)
+		served.requireNothingStored(t, what, before, puts)
 	})
 
 	t.Run("a person's write that carries FENCEA/1", func(t *testing.T) {

@@ -27,6 +27,7 @@ func (s *server) postSession(w http.ResponseWriter, r *http.Request) {
 	s.refreshStats(context.Background())
 	commit((*store.Pool).Begin(s.pool, context.Background()))
 	commit((*store.Pool).Begin(s.pool, ctx))
+	s.docs.RefuseAppend()
 }
 
 func commit(tx pgx.Tx, err error) {

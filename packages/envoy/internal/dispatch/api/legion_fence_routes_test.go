@@ -40,6 +40,8 @@ var fenceRaiseRoutes = []string{
 
 func fenceOuterRefusal(route apiRoute) string {
 	switch fencewrite.OuterRefusal(fenceRoute(route)) {
+	case fencewrite.BrowserGate:
+		return apicode.BrowserSignInRequired.Name()
 	case fencewrite.ScopeGate:
 		return apicode.OAuthScopeRequired.Name()
 	case fencewrite.ProjectCheck:
@@ -50,7 +52,7 @@ func fenceOuterRefusal(route apiRoute) string {
 
 func fenceRoute(route apiRoute) fencewrite.Route {
 	return fencewrite.Route{
-		Method: route.Method, RaisesFence: route.RaisesFence, OAuthScopes: route.OAuthScopes,
+		Method: route.Method, RaisesFence: route.RaisesFence, Browser: route.Auth == authBrowser, OAuthScopes: route.OAuthScopes,
 		ControllerRule: route.OAuthAlternative == controllerRule, WriteClass: string(route.Scope),
 	}
 }
@@ -116,7 +118,7 @@ func fenceWalkPath(route apiRoute, fixture projectFixture) string {
 //   - the two raise rows (fenceRaiseRoutes), sent a raise to 3 and no key, whose handler runs:
 //     the comparison passes over them, and their caller check admits the project's daemon;
 //   - the rows no daemon credential passes (fenceOuterRefusal, by the test fencewrite puts to each
-//     route), each answering its outer layer's own code; the walk must meet each of the two codes
+//     route), each answering its outer layer's own code; the walk must meet each of the three codes
 //     at least once, or the derivation reads no row it was written for.
 //
 // It also holds each write route the walk built to the fence's wrapper as routeHandler mounts it
@@ -198,7 +200,7 @@ func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 	if raises != len(fenceRaiseRoutes) {
 		t.Errorf("the walk met %d of the raise rows %v, want both mounted", raises, fenceRaiseRoutes)
 	}
-	for _, code := range []string{apicode.OAuthScopeRequired.Name(), apicode.ProjectScopeDeployment.Name()} {
+	for _, code := range []string{apicode.BrowserSignInRequired.Name(), apicode.OAuthScopeRequired.Name(), apicode.ProjectScopeDeployment.Name()} {
 		if outside[code] == 0 {
 			t.Errorf("the walk met no write route whose outer layer answers %s (fenceOuterRefusal), want one at least", code)
 		}
@@ -258,9 +260,11 @@ func daemonClientWrites(t *testing.T, routes []apiRoute) []daemonClientWrite {
 		t.Errorf("the daemon's client: %s", problem)
 	}
 	mounted := map[string][]int{}
+	mux := http.NewServeMux()
 	for index, route := range routes {
 		shape := daemonclient.Shape(route.Method, route.Pattern)
 		mounted[shape] = append(mounted[shape], index)
+		mux.Handle(route.Method+" "+route.Pattern, http.NotFoundHandler())
 	}
 	writes := make([]daemonClientWrite, 0, len(clientCalls))
 	called := map[string]bool{}
@@ -269,11 +273,14 @@ func daemonClientWrites(t *testing.T, routes []apiRoute) []daemonClientWrite {
 		serving := mounted[shape]
 		called[shape] = true
 		switch {
-		case daemonClientWritesBeforeTheirRoute[shape] && len(serving) == 0:
-			continue
 		case daemonClientWritesBeforeTheirRoute[shape]:
-			t.Errorf("%s:%d: the client's %s %s is in daemonClientWritesBeforeTheirRoute, the writes whose route the server does not mount, but the server mounts it now: take it out of that list, so this census holds it to fencewrite's walk",
-				call.File, call.Line, call.Method, call.Pattern)
+			// A route of another shape, such as POST /api/v2/comments/{id}/{verb}, serves the call
+			// too, so the mux decides, with each wildcard filled, as it does in the server.
+			sample := httptest.NewRequest(call.Method, strings.ReplaceAll(call.Pattern, "{}", "sample"), nil)
+			if _, served := mux.Handler(sample); served != "" {
+				t.Errorf("%s:%d: the client's %s %s is in daemonClientWritesBeforeTheirRoute, the writes whose route the server does not mount, but the server's %s serves it now: take it out of that list, so this census holds it to fencewrite's walk",
+					call.File, call.Line, call.Method, call.Pattern, served)
+			}
 			continue
 		case len(serving) != 1:
 			names := make([]string, len(serving))
@@ -324,7 +331,10 @@ func daemonClientWriteRoutes(t *testing.T, routes []apiRoute) []daemonClientWrit
 // (fencewrite.DaemonWrite), read off the route's row as the rule reads it off the route's
 // declaration (fenceRoute): no GET, not the raise, and no route an outer layer refuses a daemon's
 // credential on first. Each call that fails is named by its file, its line and its route, and each
-// send of the client the reader cannot read by its file and line.
+// send of the client the reader cannot read by its file and line. A call that no route of the
+// table serves meets the router's catch-all, 404 NO_ROUTE, before any route's layers, and so has no
+// effect to fence: such a call stands in daemonClientWritesBeforeTheirRoute, and fails once any
+// route serves it as the server's http.ServeMux matches it, or once no write call names it.
 func TestEachWriteOfTheDaemonsClientIsOnAWalkedRoute(t *testing.T) {
 	t.Parallel()
 	writes := daemonClientWrites(t, (&server{}).routes())

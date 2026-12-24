@@ -232,8 +232,7 @@ type routeRow struct {
 
 	BodyLimit routeBodyLimit
 	// spooled (refuseUploadToAClosedIssue).
-	RefusesClosedOwner bool
-	// (refuseFenceInput); false for every other route, each write of which the first check
+	RefusesClosedOwner   bool
 	RaisesFence          bool
 	NoRequestKey         bool
 	NoSession            bool

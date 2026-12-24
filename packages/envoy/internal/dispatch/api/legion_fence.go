@@ -110,7 +110,6 @@ func (s *server) legionDaemonProject(r *http.Request) (project string, daemon, k
 	return project, daemon, true
 }
 
-// (legionDaemonProject) and the raise's caller check (refuseFenceRaiseByAnother) read a daemon's
 func daemonSessionProject(actor model.Actor) (string, bool) {
 	if !credentialProvesSession(actor) {
 		return "", false
@@ -118,7 +117,6 @@ func daemonSessionProject(actor model.Actor) (string, bool) {
 	return strings.CutPrefix(actor.ID, legionDaemonSessionPrefix)
 }
 
-// comparison would read; their caller is checked instead (refuseFenceRaiseByAnother).
 func (s *server) fenceDaemonWrites(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	name := route.Method + " " + route.Pattern
 	if s.fenceMounted != nil {
@@ -212,7 +210,6 @@ func judgeLegionEpoch(project string, epoch int64, named bool, fence int64) (str
 	return legion.OutcomePassed, nil
 }
 
-// refuseFenceRaiseByAnother is the raise's check of its caller, which fenceDaemonWrites mounts on
 func (s *server) refuseFenceRaiseByAnother(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		actor, _, err := s.optionalActor(r)
@@ -233,7 +230,6 @@ func (s *server) refuseFenceRaiseByAnother(handler http.HandlerFunc) http.Handle
 	}
 }
 
-// refuseFenceInput is the raise's check of its body, a layer of the raise rows that routeHandler
 func (s *server) refuseFenceInput(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if input := v2Body[putLegionFenceInput](r); input.Epoch < 1 {
@@ -249,7 +245,6 @@ type putLegionFenceInput struct {
 	Epoch fenceEpoch `json:"epoch" required:"true"`
 }
 
-// (refuseFenceInput) at both versions, rather than the decoder's INVALID_JSON for a value of
 type fenceEpoch int64
 
 // UnmarshalJSON reads data, any JSON value, as an epoch: an integer literal that int64 holds and
@@ -292,7 +287,6 @@ const (
 	fenceNotCheckedRetryAfter = 30
 )
 
-// layers in front of it have checked (refuseFenceRaiseByAnother, refuseFenceInput), and at
 func (s *server) putLegionFence(w http.ResponseWriter, r *http.Request) {
 	project := r.PathValue("key")
 	epoch := int64(v2Body[putLegionFenceInput](r).Epoch)
@@ -332,7 +326,6 @@ func (s *server) putLegionFence(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, answerLegionFence(raised.Fence))
 }
 
-// project (refuseUnseenProject), by the request's one read of what the caller sees (viewerAt): its
 func (s *server) getLegionFence(w http.ResponseWriter, r *http.Request) {
 	caller, _, err := s.optionalActor(r)
 	if err != nil {

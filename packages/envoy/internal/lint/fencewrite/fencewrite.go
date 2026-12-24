@@ -46,16 +46,15 @@ var Stops = []Exception{
 }
 
 // Allowed are the functions whose bare writes of the store's pool a daemon route may make outside
-// a transaction, or that make the context of a transaction from no request, each with the reason
-// it is no change of the write's own that a raise must order (what can follow a raise is not the
-// write's own change: the display trees of a text a committed write stored, sent outside a
-// transaction).
+// a transaction, or that make the context of a transaction from no request, themselves or in a
+// function literal they declare, each with the reason it is no change of the write's own that a
+// raise must order (what can follow a raise is not the write's own change: the display trees of a
+// text a committed write stored, sent outside a transaction).
 var Allowed = []Exception{
 	{Function: Function{File: "internal/dispatch/texttrees/texttrees.go", Name: "Table.storeTrees"}, Reason: "the display trees of a text a committed write stored, after its fenced commit"},
 	{Function: Function{File: "internal/dispatch/docs/conditional_edit_queue.go", Name: "Service.releaseConditionalEdit"}, Reason: "the conditional-edit queue's own count, as an edit leaves it"},
 	{Function: Function{File: "internal/dispatch/api/related_terms.go", Name: "server.ensureSearchTermStats"}, Reason: "the project's search term statistics, refreshed once for every check that asks"},
-	{Function: Function{File: "internal/dispatch/docs/service.go", Name: "Service.refuseClosedIssueAppend"}, Reason: "closes a closed issue's room after a refused append that changed nothing"},
-	{Function: Function{File: "internal/dispatch/docs/service.go", Name: "Service.refuseDeletedDocumentAppend"}, Reason: "removes a deleted document's room after a refused append that changed nothing"},
+	{Function: Function{File: "internal/dispatch/docs/service.go", Name: "Service.closeRefusedAppend"}, Reason: "closes or removes a room after a refused append that changed nothing, in a goroutine of its own"},
 	{Function: Function{File: "internal/dispatch/docs/service.go", Name: "Service.settleRoom"}, Reason: "a timer's settlement: a daemon's updates it saves were committed by fenced writes of their own; the rest are no daemon's"},
 	{Function: Function{File: "internal/dispatch/api/request_keys.go", Name: "server.claimRequestKey"}, Reason: "the keyed layer's claim of the request's key, before the handler's fenced transaction"},
 	{Function: Function{File: "internal/dispatch/api/request_keys.go", Name: "server.renewRequestKey"}, Reason: "the keyed layer's renewal of the request's key's lease while the handler runs"},
@@ -157,12 +156,14 @@ func run(pass *analysis.Pass) (any, error) {
 }
 
 // Route is what of a mounted route decides whether the walk takes it (DaemonWrite): its method,
-// whether it is the raise of the fence, its OAuth scopes, whether it names the controller rule
-// (api's controllerRule, in routeRow.OAuthAlternative) and its write class (routeRow.Scope). The
-// rule reads them off the route's declaration (routeOf); api's tests off the row the server mounts.
+// whether it is the raise of the fence, whether only a person signed in at a browser may call it
+// (api's authBrowser, in its Auth), its OAuth scopes, whether it names the controller rule (api's
+// controllerRule, in routeRow.OAuthAlternative) and its write class (routeRow.Scope). The rule
+// reads them off the route's declaration (routeOf); api's tests off the row the server mounts.
 type Route struct {
 	Method         string
 	RaisesFence    bool
+	Browser        bool
 	OAuthScopes    []string
 	ControllerRule bool
 	WriteClass     string
@@ -179,6 +180,9 @@ func DaemonWrite(route Route) bool {
 type Refusal string
 
 const (
+	// BrowserGate refuses a route that only a person signed in at a browser may call, which a
+	// daemon's broker token never is (api's gateBrowserSignIn), outside the scope gate.
+	BrowserGate Refusal = "the browser sign-in gate"
 	// ScopeGate refuses a route whose OAuth scopes name any scope but legion-status, the one a
 	// daemon's token holds, but a route that names the controller rule: the scope gate lets a
 	// credential that proves its session past it, as a daemon's does, and the controller rule's own
@@ -193,6 +197,8 @@ const (
 // route first, in the order the server runs them, and "" where none does.
 func OuterRefusal(route Route) Refusal {
 	switch {
+	case route.Browser:
+		return BrowserGate
 	case !route.ControllerRule && slices.ContainsFunc(route.OAuthScopes, func(scope string) bool { return scope != oauthwire.ScopeLegionStatus }):
 		return ScopeGate
 	case route.WriteClass == deploymentScope:
@@ -204,7 +210,7 @@ func OuterRefusal(route Route) Refusal {
 func routeOf(route routes.Route) Route {
 	declaration := route.Declaration
 	return Route{
-		Method: route.Method, RaisesFence: declaration.RaisesFence, OAuthScopes: declaration.Scopes,
+		Method: route.Method, RaisesFence: declaration.RaisesFence, Browser: declaration.Browser, OAuthScopes: declaration.Scopes,
 		ControllerRule: declaration.ControllerRule, WriteClass: declaration.Scope,
 	}
 }

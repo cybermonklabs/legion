@@ -196,22 +196,25 @@ func TransactionStep(project string, epoch int64, count func(outcome string, sta
 		}
 	}
 	return func(ctx context.Context, tx pgx.Tx) error {
-		batch := &pgx.Batch{}
-		batch.Queue(fenceStepGate, FenceGateNamespace, project)
-		batch.Queue(fenceStepRead, project)
-		results := tx.SendBatch(ctx, batch)
 		var wrote, gated bool
 		var isolation string
-		if err := results.QueryRow().Scan(&wrote, &isolation, &gated); err != nil {
-			_ = results.Close()
-			return fmt.Errorf("take the Legion fence's gate of %s: %w", project, err)
-		}
 		var fence int64
-		if err := results.QueryRow().Scan(&fence); err != nil {
-			_ = results.Close()
-			return fmt.Errorf("read the Legion fence of %s: %w", project, err)
-		}
-		if err := results.Close(); err != nil {
+		batch := &pgx.Batch{}
+		restore := store.QueueLiftDefaultStatementTimeout(batch)
+		batch.Queue(fenceStepGate, FenceGateNamespace, project).QueryRow(func(row pgx.Row) error {
+			if err := row.Scan(&wrote, &isolation, &gated); err != nil {
+				return fmt.Errorf("take the Legion fence's gate of %s: %w", project, err)
+			}
+			return nil
+		})
+		restore()
+		batch.Queue(fenceStepRead, project).QueryRow(func(row pgx.Row) error {
+			if err := row.Scan(&fence); err != nil {
+				return fmt.Errorf("read the Legion fence of %s: %w", project, err)
+			}
+			return nil
+		})
+		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 			return fmt.Errorf("check the Legion fence of %s: %w", project, err)
 		}
 		switch {
@@ -310,7 +313,7 @@ func RaiseFence(ctx context.Context, pool *store.Pool, project string, epoch int
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	batch := &pgx.Batch{}
 	store.QueueExec(batch, "bound its lock waits", raiseLockTimeout, fmt.Sprintf("%dms", RaiseLockTimeout.Milliseconds()))
-	store.QueueExec(batch, "take the fence's activation lock", raiseActivation, FenceActivationNamespace, FenceActivationKey)
+	store.QueueLockWait(batch, "take the fence's activation lock", raiseActivation, FenceActivationNamespace, FenceActivationKey)
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return failed(err)
 	}
@@ -321,7 +324,7 @@ func RaiseFence(ctx context.Context, pool *store.Pool, project string, epoch int
 	if len(earlier) > 0 {
 		return RaiseResult{Fence: read}, &FenceNotCheckedError{Project: project, Epoch: epoch, Processes: earlier}
 	}
-	if _, err := tx.Exec(ctx, raiseGate, FenceGateNamespace, project); err != nil {
+	if err := store.ExecLockWait(ctx, tx, raiseGate, FenceGateNamespace, project); err != nil {
 		return failed(fmt.Errorf("take the fence's gate: %w", err))
 	}
 	if hooks.AfterGate != nil {

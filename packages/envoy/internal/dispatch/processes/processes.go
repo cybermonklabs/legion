@@ -111,8 +111,10 @@ var ErrKeySetMismatch = errors.New("this process's signing key set does not matc
 var ErrNotYet = errors.New("this server process is not ready to register")
 
 // Instance is what a process registers: the build it serves, the keys it signs and verifies with,
-// and what the decisions over the fleet read (migration 20261101030537); and the clock its own
-// timers in the registry run on, which no row holds.
+// and what the decisions over the fleet read (migration 20261101030537); and what no row holds:
+// the clock its own timers in the registry run on, the bound of each heartbeat (heartbeatTimeout
+// where it is zero), and a test's hooks into the registration (AfterFenceRow) and into each
+// heartbeat (AfterBeatBegin).
 type Instance struct {
 	Commit             string
 	DashboardBuild     string
@@ -604,8 +606,12 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 	return nil, tx.Commit(ctx)
 }
 
+func lockInstanceRow(ctx context.Context, tx pgx.Tx, id string) error {
+	return store.ExecLockWait(ctx, tx, `select 1 from server_processes where instance = $1 for update`, id)
+}
+
 func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {
-	if _, err := tx.Exec(ctx, `select 1 from server_processes where instance = $1 for update`, id); err != nil {
+	if err := lockInstanceRow(ctx, tx, id); err != nil {
 		return nil, err
 	}
 	live, err := Live(ctx, tx)

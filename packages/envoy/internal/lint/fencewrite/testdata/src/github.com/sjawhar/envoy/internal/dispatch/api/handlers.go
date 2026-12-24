@@ -98,3 +98,13 @@ func (s *server) recordGoingPosts(ctx context.Context, run string) error {
 	_ = tx.Exec(ctx, "insert into going_request_posts (run) values ($1)", run)
 	return tx.Commit(ctx)
 }
+
+// postSubscription only a person signed in at a browser may call.
+func (s *server) postSubscription(w http.ResponseWriter, r *http.Request) {
+	_ = s.pool.Exec(r.Context(), "insert into subscriptions (id) values ($1)")
+}
+
+// postDevice any credential may call.
+func (s *server) postDevice(w http.ResponseWriter, r *http.Request) {
+	_ = s.pool.Exec(r.Context(), "insert into devices (id) values ($1)")
+}
