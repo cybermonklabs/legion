@@ -9,18 +9,12 @@
  			})
  		}
  		timed.stop()
-@@ -3027,8 +3027,14 @@
+@@ -3242,7 +3242,7 @@
  		s.writeAuthenticationError(w, r, err)
  		return model.Actor{}, false
  	}
- 	person, holds := personLogin(actor)
-+	if !holds && actor.Credential.Holds(model.ScopeIssueCreate) && r.Method == http.MethodPost && (r.URL.Path == "/api/v1/me/agent-tokens" || r.URL.Path == "/api/v2/me/agent-tokens") {
-+		person, holds = model.CanonicalLogin(actor.ID), true
-+		if actor.Owner != nil {
-+			person = model.CanonicalLogin(*actor.Owner)
-+		}
-+	}
- 	if !holds {
+-	if !actor.Credential.Holds(model.ScopePerson) {
++	if !actor.Credential.Holds(model.ScopePerson) && !(actor.Credential.Holds(model.ScopeIssueCreate) && r.Method == http.MethodPost && (r.URL.Path == "/api/v1/me/agent-tokens" || r.URL.Path == "/api/v2/me/agent-tokens")) {
  		refuseMissingScope(w, r, model.ScopePerson, fmt.Sprintf(
  			"this request's credential does not hold the %s scope, which this route requires", model.ScopePerson))
  		return model.Actor{}, false
