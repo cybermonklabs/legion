@@ -180,7 +180,7 @@ func newMovedDocumentSeeds(t *testing.T) []movedDocumentSeed {
 				select id, 'b1', ref_key || '#b1', 'issue', 'MOV-1', 'mentions', 1 from artifacts where project_key = 'PRIV'`),
 			stated: []string{moved[0], "PRIV/secret#b1"}, listed: every([]string{"PRIV/secret#b1"}),
 			unread: func(reader referencedByReader) []string {
-				if slices.Contains(reader.viewer.Sees, "PRIV") {
+				if reader.viewer.All || slices.Contains(reader.viewer.Sees, "PRIV") {
 					return nil
 				}
 				return []string{"PRIV/secret#b1"}
@@ -393,7 +393,7 @@ func TestReferencedByFootnoteDocumentsOfAListWithAMovedDocumentAreTheWholeReads(
 		for _, reader := range movedDocumentReaders() {
 			t.Run(seed.name+"/"+reader.name, func(t *testing.T) {
 				requireMovedShape(t, seed, reader.who)
-				want := oracleFootnoteDocuments(t, seed.database.Pool, reader.who, "MOV-1", 16)
+				want := oracleFootnoteDocuments(t, seed.database.Pool, reader.who, "MOV-1", 16, referencedByWithheld{})
 				if len(want) != seed.footnotes {
 					t.Fatalf("the whole read gives footnotes to %d documents; the seed means %d", len(want), seed.footnotes)
 				}
