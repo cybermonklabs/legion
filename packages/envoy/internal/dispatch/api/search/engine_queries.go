@@ -27,7 +27,7 @@ const (
 	SearchFusionK          = 60
 	searchKeywordWeight    = 1.0
 	searchMeaningWeight    = 0.4
-	searchOwnKeyLead       = 1.0
+	SearchOwnKeyLead       = 1.0
 	SearchAuthorMax        = 320
 	SearchEmbedTimeout     = 3 * time.Second
 	SearchEmbedWaitReserve = 1700 * time.Millisecond
@@ -131,7 +131,7 @@ var SearchFusedSQL = fmt.Sprintf(`fused as (
            + case when bool_or(own) then %[3]g else 0 end as score
     from legs group by kind, id
 ),
-`, searchKeywordWeight, searchMeaningWeight, searchOwnKeyLead)
+`, searchKeywordWeight, searchMeaningWeight, SearchOwnKeyLead)
 
 var (
 	windowOwnerUUID = store.CanonicalUUID(`split_part(e.id, '#', 1)`)

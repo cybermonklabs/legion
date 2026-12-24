@@ -626,7 +626,7 @@ fused as (
     from fused_lists f
     left join documents_best b on f.kind = 'issue' and b.issue_key = f.id
 ),
-`, searchOwnKeyLead, searchIssueAboveItsDocument)
+`, SearchOwnKeyLead, searchIssueAboveItsDocument)
 
 const searchIssueAboveItsDocument = 1e-9
 

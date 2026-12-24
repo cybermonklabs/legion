@@ -27,7 +27,7 @@ type inboxCountsAuthor struct {
 	ID   string `json:"id"`
 }
 
-func (ask InboxCountRow) waitsOn(viewer string, now time.Time) bool {
+func (ask InboxCountRow) WaitsOn(viewer string, now time.Time) bool {
 	return ask.WaitingOn == "human" && (ask.SnoozedUntil == nil || !ask.SnoozedUntil.After(now)) &&
 		viewer != "" && ask.WaitingOnPerson == viewer
 }
@@ -35,7 +35,7 @@ func (ask InboxCountRow) waitsOn(viewer string, now time.Time) bool {
 func AsksWaitingOn(rows []InboxCountRow, viewer string, now time.Time) int {
 	count := 0
 	for _, ask := range rows {
-		if ask.waitsOn(viewer, now) {
+		if ask.WaitsOn(viewer, now) {
 			count++
 		}
 	}
@@ -63,7 +63,7 @@ func SessionAskCounts(rows []InboxCountRow, viewer string, now time.Time) []Sess
 			counts = append(counts, SessionAskCount{SessionID: ask.Author.ID, IssueKeys: []string{}})
 		}
 		entry := &counts[index]
-		if ask.waitsOn(viewer, now) {
+		if ask.WaitsOn(viewer, now) {
 			entry.WaitingOnYou++
 		}
 		if ask.WaitingOn == "agent" {
