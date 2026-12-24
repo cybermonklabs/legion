@@ -168,10 +168,6 @@ func buildSearchKeywordLegs(rank func(string) string, projects searchProjectScop
 	return joinKeywordSearchArms(kinds, [...]string{issue, "\n" + document, comment, ask, message})
 }
 
-// Only the first issue select names every column. Supply the same names for a subset that
-// starts with a different kind, so ranking, text reads, and visibility use the same shape.
-// extra names the columns an arm set carries past that shape, in their order after r: the
-// present's legs carry issue_author there (searchBM25Legs), and every other caller none.
 func joinKeywordSearchArms(kinds searchKinds, arms [len(searchIndexedKinds)]string, extra ...string) string {
 	selected := make([]string, 0, len(arms))
 	for index, arm := range arms {
@@ -236,29 +232,6 @@ func searchKeywordRank(searchColumn string) string {
 
 const askBlockNodeSQL = `case when exists (select 1 from document_blocks d where d.artifact_id = k.block_artifact_id and d.block_id = k.block_id) then k.block_id end`
 
-// searchFusedSQL is the one score every match of a search at a cut is ranked by, which
-// searchAsOfQuery and searchAsOfMeaningQuery each pass their body as its "fused" CTE: one scored list
-// across every kind, rather than five lists of their own merged by the position a row holds in
-// its kind. Each leg contributes its own score - the keyword leg's length-normalised ts_rank_cd
-// (searchKeywordRank), the meaning leg's cosine similarity - weighted onto the one scale the
-// two can be added on (searchKeywordWeight, searchMeaningWeight), the sum divided by
-// searchFusionK + 1. Grouping by
-// (kind, id) is what makes a row both legs found one row scoring the sum of both, which is
-// strictly above what either leg alone gives it, since every leg's own term is positive (a
-// matched tsquery ranks above zero, and a meaning row below searchMeaningFloor never reaches
-// legs). No kind is ranked ahead of another here or in the page, which orders by this score
-// alone, then recency, then id (searchPageAndTailSQL); what position still decides is depth, how
-// many of a leg's rows reach legs at all ($7, contracts.SearchKindDepth), and nothing else. An
-// issue the query names by key leads the page by searchOwnKeyLead, read from the own column the
-// issue arm carries (q.own_keys), and own_lead carries that fact out of the score so the page can
-// order such issues among themselves by their key, which for one number is their project's order
-// (searchPageAndTailSQL). A search of the present ranks by no such sum: it fuses its BM25 lists
-// and its meaning list by the reciprocal of each hit's place in each (searchBM25Fused).
-//
-// The keyword-only body has one list, so its 'meaning' arm never fires there; the one text is
-// passed to both bodies rather than kept as two near-identical copies, as the keyword legs
-// themselves are. The related-item check passes a fused CTE of its own (relatedFusedSQL) in
-// place of this one; its comment says why this weighted sum cannot rank that check's two legs.
 var searchFusedSQL = fmt.Sprintf(`fused as (
   select kind, id, bool_or(own) as own_lead,
          sum(case list when 'keyword' then %[1]g * r else %[2]g * r end) / ($8 + 1)
@@ -363,14 +336,6 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
 `, legsSource, page, shown, searchHeadlineSelectSQL, searchSnippetLaterals(texts, seen), searchPartsSelectSQL)
 }
 
-// searchSnippetLaterals is the laterals that cut a page row's snippet, over the page row r, its
-// artifact ar and q, for both page builders (searchPageAndTailReading, searchPresentPageAndTail):
-// texts, the lateral that gives the row the text its snippet is cut from (txt.text); the window of
-// that text the headline is cut from (source_start, src); the row's origins (searchOriginLateral);
-// the pair of characters its headline is cut and read with (searchSentinelLateralSQL); and the
-// block of r.covers that matched (hit), among the covered blocks the acting person, bound at seen,
-// may see. searchHeadlineSelectSQL selects their columns. One function writes them, so a snippet is
-// cut the same way on every page.
 func searchSnippetLaterals(texts string, seen int) string {
 	visibleBlock := refs.VisibleEnd(searchBlockKinds, `case r.kind when 'document' then 'block' else r.kind || '_block' end`,
 		`case r.kind when 'document' then ar.ref_key else r.kind || '/' || r.id end || '#' || covered.block_id`,
@@ -420,33 +385,6 @@ func searchSnippetLaterals(texts string, seen int) string {
 `, texts, visibleBlock, searchOriginLateral(seen), searchSentinelLateralSQL, pmdoc.SearchWindowChars)
 }
 
-// searchPresentPageAndTail is the page and tail of a search of the present (searchBM25FusedPage),
-// the RE9 counterpart of searchPageAndTailReading (dispatch://INFRA-5540/spec#b-re9-placement). It
-// pages the fused ranking, over legs_unique and fused, which carry each issue's passage_id - its
-// best matching document's id - and passage_score, that document's score where the lift decides
-// the issue's place (searchBM25Fused), plus an issue added above its own document when the issue
-// is not itself a hit (searchBM25LegsUnique). The order (searchPresentOrder) holds each such issue
-// directly above its document. Where the lift decides an issue's place, the issue sorts as a member
-// of its document's group: by the document's score (passage_score), then main's keys of the group,
-// the issue's own_lead, its updated_at, which is the document leg's (a document leg carries its
-// issue's updated_at), and the document's id, and last the issue before the document. So no other
-// row can sort between the two, whatever score or recency it shares with them, and two issues
-// whose documents tie stand each above its own. Every row the lift does not move sorts by main's
-// keys alone.
-//
-// It then cuts each page row's snippet once, in the snippets CTE, with the laterals every page cuts
-// them with (searchSnippetLaterals), and the final select shows each row its own snippet except
-// that an issue whose best matching document is on the page (its passage_id names a document page
-// row) shows that document's already-cut headline, text and window instead of its title. The
-// borrow is a self-join over the computed page rows, so it reads nothing beyond main's: the
-// passage comes from a document already on the page, and an added issue, which carries no owner or
-// text location of its own, reads no text of its own. An issue borrows the passage text alone, not
-// the document's matched block: its own block_id stays null, since an issue hit lands on its own
-// page and names no block (searchHref).
-//
-// The select answers scanSearchRows's column shape, as searchPageAndTailReading's does. seen is
-// the parameter the acting credential is bound at; $3 is the limit, $5 the headline options and $6
-// the offset, as a search of the present numbers them.
 func searchPresentPageAndTail(seen int) string {
 	return fmt.Sprintf(`page as (
   select * from (select l.*, f.score, f.own_lead, f.passage_id, f.passage_score
@@ -500,12 +438,6 @@ select t.total, t.reachable, x.kind, case when x.owner_artifact_id is null then 
 `, searchPresentOrder("h"), searchPresentOrder("p"), searchHeadlineSelectSQL, searchSnippetLaterals(searchPresentTexts, seen), searchPartsSelectSQL)
 }
 
-// searchPresentOrder is the order of a search of the present's page, over a, an alias of a page
-// row: the fused score, or for an issue whose place the lift decides its document's score
-// (passage_score); then main's keys, the named-key lead and recency; then the document's id for an
-// issue the lift places and the row's own id otherwise; and last an issue before its document.
-// page cuts the limit and offset by it and the final select shows the page in it, so the rows the
-// page keeps and the order it shows them in cannot differ (searchPresentPageAndTail).
 func searchPresentOrder(a string) string {
 	return "coalesce(" + a + ".passage_score, " + a + ".score) desc, case when " + a + ".own_lead then " + a + ".id end, " +
 		a + ".updated_at desc, case when " + a + ".passage_score is not null then " + a + ".passage_id else " + a + ".id end, " +
@@ -1170,40 +1102,6 @@ var searchOwnWindowKinds = [...]searchOwnWindowKind{
 		budget: searchOwnWindowCommentWindows},
 }
 
-// searchOwnWindowLegs is the legs CTE of a meaning statement of the present over kinds, the set
-// the statement leaves out: each list's first $7 rows (ranked_legs), and, for each kind of
-// searchOwnWindowKinds that searchMeaningUnindexedKinds holds and the set ranks, a meaning row for
-// each of the kind's keyword candidates there, its keyword list's $7 rows, that fits the kind's
-// budget, read from that item's own windows (searchOwnWindowLeg). Which candidates are read
-// depends on the corpus, the query and the reader alone, never on offset or limit, so consecutive
-// pages of one query over an unchanged corpus walk one order
-// (TestPagesOfOneQueryWalkOneOrderOfOwnWindowHits). A set that ranks no such kind has
-// searchRankedLegs.
-//
-// The meaning row holds the item's own columns as its keyword row carries them; its nearest window
-// the reader may see at or above the floor, by the meaning arms' similarity and the query
-// embedder's model ($9, $10, $11); that window's id and covers, which legs_unique prefers to the
-// keyword row's and the page names a block of (searchPageAndTailSQL); and its place among the
-// kind's meaning rows in ranked's order, which the related-item check's fused reads
-// (relatedFusedSQL). An item no keyword arm keeps has no meaning row: it is found at a cut, and not
-// at the present.
-//
-// Each read is bounded by the item's own windows, reached through embeddings_window_owner keyed on
-// the item's owner key: never a read of every window of the kind
-// (TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner). Each kind's budget
-// (searchOwnWindowDocumentWindows, searchOwnWindowCommentWindows) bounds the vectors read and the
-// visible windows counted for the kind, not every window row inspected: a window the reader may not
-// see is tested and rejected before the count's limit, and tested again by the nearest-window read,
-// so its row and its covered blocks' checks are work outside the budget. A candidate whose windows
-// do not fit in the budget, and every later candidate of its kind, keeps its keyword score alone.
-//
-// A window counts, for the term and for the budget, only where the acting person, bound at seen,
-// may see every block it covers, by the registry's own predicate over the block's node that the
-// page names a covered block by (searchPageAndTailReading, refs.VisibleEnd over searchBlockKinds):
-// a visible document's window can cover a block its author keeps to themselves, and its cosine or
-// its count would let text that reader may not read change their results
-// (TestAWindowCoveringABlockTheReaderMayNotSeeGivesThemNoMeaning,
-// TestWindowsTheReaderMayNotSeeSpendNoneOfTheirBudget).
 func searchOwnWindowLegs(kinds searchKinds, seen int, extra ...string) string {
 	var legs, names strings.Builder
 	for _, own := range searchOwnWindowKinds {
@@ -1236,35 +1134,6 @@ func searchOwnWindowLegName(own searchOwnWindowKind) string {
 	return "own_window_" + searchIndexedKinds[own.kind]
 }
 
-// searchOwnWindowLeg is own's two CTEs: its candidates that fit (searchOwnWindowLegName, _fit),
-// over the kind's keyword rows in ranked_legs, and its meaning rows. The _fit CTE walks the
-// candidates one at a time in keyword-rank order (their pos, 1 to $7), counting each one's windows
-// the reader may see, the windows of own.windowKind whose owner key, as own.ownerKey writes it from
-// the row (refs.ItemKind.WindowOwnerKey), is the item's and whose every covered block visible, the
-// predicate over a covered block's node (covered.block_id), is true of, up to the windows the
-// budget has left and one more, and adding them to the windows counted before it (reach); a
-// candidate whose reach passes the budget ends the walk, and it and every later candidate are left
-// out. The walk is a recursive query inside the _fit CTE, so the statement's own opener stays as
-// it is. The meaning CTE then reads, for each candidate that fits, its nearest window at or above
-// the floor of those the reader may see. own.join joins what visible reads beside the candidate,
-// in the walk and in the meaning CTE alike. The window kind is a literal, so the planner proves
-// embeddings_window_owner's partial predicate (refs.WindowKinds), and both reads are that index's
-// own key, the kind and split_part(id, '#', 1). The window is the nearest by the meaning arms' own
-// projection, the highest similarity first, then the lowest window id
-// (searchMeaningDocumentProjection), and the row's order is ranked's, own being false for every
-// row.
-//
-// A window with no vector is left out by its similarity, which is null: it sorts after every
-// window that has one (nulls last) and fails the floor. Written as a condition, `embedding is not
-// null` proves the predicate of embeddings_vector_model, an index of every kind's embedded rows
-// by model, and with it the planner of
-// TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner's fixture read a comment's
-// windows by `model = $11` - every embedded row of the model, once for each candidate - rather
-// than by its owner key.
-// extra names the columns the statement's legs carry past the shared shape, in their order after
-// r, as joinKeywordSearchArms takes them: a search of the present's legs carry issue_author
-// (searchBM25Legs), the related-item check's none, and the leg carries the candidate's own of each,
-// so it matches its statement's legs either way.
 func searchOwnWindowLeg(own searchOwnWindowKind, visible string, extra []string) string {
 	name, windowKind, ownerKey, join := searchOwnWindowLegName(own), own.windowKind, own.ownerKey, own.join
 	visibleText := ""
@@ -1330,8 +1199,6 @@ func searchOwnWindowLeg(own searchOwnWindowKind, visible string, extra []string)
 `
 }
 
-// extraLegColumns is the columns extra names, each as a comma and the column of alias, in order,
-// for the own-window leg's select after r (searchOwnWindowLeg).
 func extraLegColumns(alias string, extra []string) string {
 	var columns strings.Builder
 	for _, name := range extra {
@@ -1340,49 +1207,6 @@ func extraLegColumns(alias string, extra []string) string {
 	return columns.String()
 }
 
-// searchMeaningIssueArm is searchQueryMeaningBody's issue arm. Under a joined scope it is
-// searchMeaningIssueArmJoined, which joins issues inside its ordered, limited select, where that
-// scope's project predicate and q's three filters stand. Under every other scope it is two
-// branches, of which a request runs one: with none of q's filters set, it takes the nearest issue
-// vectors from embeddings alone and joins issues above its limit, for the row's own fields; with
-// any of them set, it is the joined arm, so the filters still narrow the issues inside the limit.
-// Each branch is gated by a test of q alone (searchUnfiltered), an uncorrelated subquery that
-// Postgres runs once, before either branch, and the branch it refuses reads nothing.
-//
-// Why the join moved. The arm walks embeddings_cosine_issue (migration 20261206023335), and the
-// planner takes that walk only while it believes the limit cuts it short. Inside the select, the
-// join `i.key = e.id` is priced by the distinct ids of the whole of embeddings, every kind's, so
-// the planner counts a few dozen issues where every issue qualifies, prices a walk of the whole
-// index to fill $7, and sorts every issue vector instead: on production on 2026-12-06 it planned
-// 25 rows for 21,947 issues and sorted them all (dispatch://INFRA-6601/artifact/infra6601-meaning-plans-out-txt),
-// and on a seeded copy with the index present it planned 349 for 10,000 and did the same. Above
-// the limit the join reads $7 issues by their key. Nothing it could drop takes a place in the
-// limit: an issue vector's id is its issue's key, and no path deletes an issue row. The project
-// predicate stays inside, on the vector's own column (meaningProjectScope.candidateProject), as
-// does the visibility predicate, over the issue key the vector's id is, so neither another
-// project's issues nor issues the acting person may not see take a place in the limit.
-//
-// The caller's project access is a predicate on the same column, which the walk can test only of
-// a labelled vector: the walk takes labelled vectors of projects the caller may read alone
-// (searchLabelReadable with unlabelledPasses false), and the vectors the label fill has not reached
-// are a branch of their own, meaning_issue_unlabelled, which joins each one's issue and tests its project before
-// its own limit of $7. Those vectors are few - none once the fill is done, and the branch reads
-// them through embeddings_kind_project's `kind = 'issue' and project_key is null` - so it sorts
-// them exactly, and it reads them only where some may exist or the walk may have missed some: the
-// walk came back short, or the fill has not recorded itself done (searchLabelFillDone). Once the
-// fill is done the label trigger (20261110064913) labels every vector a write inserts, so a full
-// walk reads no embeddings row beyond its own (TestPerKindMeaningWalksKeepExactSortReach). The
-// arm keeps the $7 nearest of the two (meaning_issue_nearest), so a vector of a
-// project the caller may not read takes no place in the limit whatever the fill has labelled. A
-// label is its issue's project, written by the database from the issue (migrations 20261109120000
-// and 20261110064913) and kept, as no write moves an issue between projects; the projection above
-// the limit tests the issue's own project once more, over the $7 issues it reads by key, so an
-// answer never rests on the label alone.
-//
-// The filtered branch keeps the join inside for its filters' sake. A search a person sends with a
-// filter runs the joined statement in any case (meaningStatementFor); this branch is for a caller
-// that runs an unjoined statement with one, which answers as it did before the walk
-// (TestSearchAnswersMainsRowsOrderTotalAndReachable).
 func searchMeaningIssueArm(scope meaningProjectScope, window searchWindow, seen int) string {
 	if scope.joined() {
 		return searchMeaningIssueArmJoined(scope, window, seen)
