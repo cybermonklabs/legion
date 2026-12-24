@@ -193,28 +193,24 @@ owed_base="(select count(*) from refs_grammar_owed) + (select count(*) from refs
   + (select count(*) from block_grammar_owed)
   + (select count(*) from refs where from_kind = 'artifact' and excerpt_version is null)
   + (select count(*) from search_items_queue) + (select count(*) from search_items_fill where not done)
-  + (select case when exists (select 1 from priority_members_fill where done) then 0 else 1 end)"
-# The drain tables that main's migrations past the base's newest add. The one source rule's two are
-# drained by the forms duty (internal/dispatch/docs/refs_forms.go:29-35, 133-164), which every
-# server starts with only a lease of its own database (cmd/dispatch/startup_store_loops.go:86,
-# startup_leases.go:42), so a head template waits for them; the seed's kinds still unread
-# (refs_one_source_seed_cursor) owe the bootstrap queue rows not written yet. The other two have
-# drains that this Job's servers cannot run, so they are counted and not waited on: rows that the
-# timed runs add to them are the head's own write cost.
+  + (select case when exists (select 1 from priority_members_fill where done) then 0 else 1 end)
+  + (select count(*) from refs_one_source_owed) + (select count(*) from refs_one_source_seed_owed)
+  + (select count(*) from refs_one_source_seed_cursor where done_at is null)"
+# Main's four drain tables, which both sides' schemas hold. The one source rule's two are drained by
+# the forms duty (internal/dispatch/docs/refs_forms.go:29-35, 133-164), which every server starts
+# with only a lease of its own database (cmd/dispatch/startup_store_loops.go:86,
+# startup_leases.go:42), so each side's settle waits for them (owed_base); the seed's kinds still
+# unread (refs_one_source_seed_cursor) owe the bootstrap queue rows not written yet. The other two
+# have drains that this Job's servers cannot run, so they are counted and not waited on: rows that
+# the timed runs add to them are that side's own write cost.
 DRAIN_TABLES=(refs_one_source_owed refs_one_source_seed_owed delivery_owed_envelopes merge_window_base_moves_owed)
 declare -A UNWAITED=(
   [delivery_owed_envelopes]="not waited on: its drain, the delivery reconcile, idles without a GitHub App key, which start_server does not give, and its one writer is the NATS intake, which every server here runs without (internal/dispatch/delivery/reconcile.go:179-190, owed_deliveries.go:42-101; packages/dispatch/e2e/run-server.sh:299-304)"
   [merge_window_base_moves_owed]="not waited on: its drain, the merge window reconcile, starts only with DISPATCH_MERGE_WINDOW_REPOS, which needs NATS, and its one writer is the NATS intake (cmd/dispatch/startup_github_loops.go:123-132, settings.go:218-225; internal/dispatch/delivery/window_apply.go:471-499)"
 )
-one_source_owed="(select count(*) from refs_one_source_owed) + (select count(*) from refs_one_source_seed_owed)
-  + (select count(*) from refs_one_source_seed_cursor where done_at is null)"
-drains() { # <when> <db>: each drain table's rows in db, or its absence as to_regclass reads it
+drains() { # <when> <db>: each drain table's rows in db, and whether a settle waits for it
   local when=$1 db=$2 t n
   for t in "${DRAIN_TABLES[@]}"; do
-    if [ -z "$(q "$db" "select to_regclass('public.$t')")" ]; then
-      say "DRAIN $when $db $t absent"
-      continue
-    fi
     n=$(q "$db" "select count(*) from $t")
     [ "$t" != refs_one_source_seed_owed ] || n="$n seed_kinds_unread=$(q "$db" 'select count(*) from refs_one_source_seed_cursor where done_at is null')"
     say "DRAIN $when $db $t=$n ${UNWAITED[$t]:-waited on}"
@@ -223,7 +219,7 @@ drains() { # <when> <db>: each drain table's rows in db, or its absence as to_re
 newest_def="(select d.id from issue_backlink_count_definitions d order by d.registered_at desc limit 1)"
 owed_count() { # <issue regex the fill must have stored> <issue regex left marked> <fill end owed: 1 or 0>
   # A server that holds an issue never ends its fill, so a held template owes no fill end.
-  echo "$owed_base + $one_source_owed
+  echo "$owed_base
   + (select count(*) from issue_backlink_marks)
   + (select count(*) from issue_backlink_mark_queue q where q.definition_id = $newest_def)
   + (select count(*) from issue_backlink_issue_marks m where m.issue_key !~ '$2')
@@ -363,9 +359,10 @@ kept_settled() {
     fail "the ask kept count of $2 did not settle on $1"
 }
 start_server settle-base "$W/dispatch-base" corpus 8801
+drains settle-start corpus
 settle corpus "$owed_base"
-drains base-settled corpus
 kept_settled settle-base corpus
+drains settle-end corpus
 stop_server
 baseline corpus "$SHAPE_QNULL"
 psql -X -tA -h 127.0.0.1 -p "$PGPORT" -U postgres -d corpus -f "$DIFF_SQL" > "$W/base-catalog.json" || fail "main's catalog listing"
@@ -1080,6 +1077,7 @@ pair() {
   esac
   rm -f "$W/connlog-$label.txt"
   drains after-runs "$db_h"
+  [ "$with_main" = 0 ] || drains after-runs "$db_m"
   for db in "$db_h" "$db_m"; do dropdb_ "$db"; done
 }
 # group <label> <spec> <title> <project> <template> <server> [VAR=value...]: one Playwright
