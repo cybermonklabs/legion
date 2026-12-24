@@ -2,8 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createHeadlessProof, withBlockIds } from "@legion/proof-editor/headless";
 import type { Node as ProseMirrorNode } from "prosemirror-model";
-import { prosemirrorToYXmlFragment } from "y-prosemirror";
-import * as Y from "yjs";
+import { yjsUpdateOf } from "./engine.ts";
 
 const command =
   "cd packages/envoy/internal/dispatch/pmdoc/gen && bun browser-attributes.ts > ../testdata/browser-attributes.json";
@@ -73,14 +72,7 @@ function capture(name: string, block: ProseMirrorNode) {
   let blockNumber = 0;
   const mint = () => `b-${String(++blockNumber).padStart(6, "0")}`;
   const doc = withBlockIds(node("doc", null, [block]), mint);
-  const ydoc = new Y.Doc();
-  ydoc.clientID = 1;
-  prosemirrorToYXmlFragment(doc, ydoc.getXmlFragment("prosemirror"));
-  return {
-    name,
-    yjs_update_v1_b64: Buffer.from(Y.encodeStateAsUpdate(ydoc)).toString("base64"),
-    pm_json: doc.toJSON(),
-  };
+  return { name, yjs_update_v1_b64: yjsUpdateOf(doc), pm_json: doc.toJSON() };
 }
 
 console.log(JSON.stringify({ command, fixtures }, null, 2));

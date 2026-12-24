@@ -11,18 +11,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 )
 
-// A delivery is recorded once, keyed by its dedupe key and its workflow, due at its receipt, with
-// a notification on cancel.Channel naming its repository. A repeated delivery records no second
-// event: it opens again an event decided failed or handed off, due at its own receipt with no
-// reads and no decision, and leaves an open event and one decided cancelled or kept as they stand,
-// with no notification. The same delivery is one event for each workflow of its repository.
 func TestARepeatedDeliveryAddsNoEventAndReopensOnlyAFailedOrHandedOffOne(t *testing.T) {
 	t.Parallel()
 	pool, ctx := openPool(t)
 	notified := listen(t, pool)
 	d := delivery("guid-1")
-	// A marker of another repository, never due in this test, whose notification follows each
-	// step that should notify nothing, so a notification a step made in error comes first.
 	marker := func(guid string) {
 		t.Helper()
 		m := delivery(guid)
@@ -127,9 +120,6 @@ func TestARepeatedDeliveryAddsNoEventAndReopensOnlyAFailedOrHandedOffOne(t *test
 	}
 }
 
-// The due events are the open events whose next due time has come, held or not, in the order they
-// fell due; the next due time is the earliest time an open event can be claimed. A pass persists
-// when its event is next due and its reads, and a read the event holds already is kept.
 func TestTheDueEventsAndTheNextDueTime(t *testing.T) {
 	t.Parallel()
 	pool, ctx := openPool(t)
@@ -184,7 +174,6 @@ func TestTheDueEventsAndTheNextDueTime(t *testing.T) {
 	if got := guids(due(t, pool, at(99))); !slices.Equal(got, []string{"guid-a"}) {
 		t.Fatalf("due at 99 s: %v, want guid-b due at 100 s", got)
 	}
-	// A pass decides with its own token after its claim expired, while no pass has taken it.
 	if err := cancel.Decide(ctx, pool, a.ID, a.Owner, at(61), cancel.OutcomeKept); err != nil {
 		t.Fatal(err)
 	}
@@ -214,17 +203,11 @@ func TestTheDueEventsAndTheNextDueTime(t *testing.T) {
 	}
 }
 
-// The purge deletes each event received more than 72 hours ago that has no active attempt, and
-// each call row older than that which is not attempting and which no event left standing names.
-// It keeps an event whose call is attempting, one a live claim holds, one received again since,
-// and the old call that event names, and a recent call no event names.
 func TestPurgeKeepsACallARetainedEventNames(t *testing.T) {
 	t.Parallel()
 	pool, ctx := openPool(t)
 	now := t0.Add(100 * time.Hour)
 	ago := func(d time.Duration) time.Time { return now.Add(-d) }
-	// step records guid at receivedAt, has a pass claim it at claimAt and attempt run, answer it
-	// status (none for 0), and decide outcome (none for "").
 	step := func(guid string, receivedAt, claimAt time.Time, run int64, status int, outcome cancel.Outcome) {
 		t.Helper()
 		record(t, pool, delivery(guid), receivedAt)
@@ -257,10 +240,22 @@ func TestPurgeKeepsACallARetainedEventNames(t *testing.T) {
 		t.Fatalf("claim guid-held: %+v, %t, %v", held, ok, err)
 	}
 	step("guid-active", ago(80*time.Hour), ago(80*time.Hour), 3, 0, "")
+	for run, receivedAt := range map[int64]time.Time{4201: ago(73 * time.Hour), 4202: ago(time.Hour)} {
+		if _, err := cancel.RecordRun(ctx, pool, cancel.RunRecord{
+			Repo: testRepo, Workflow: testWorkflow, ID: run, Attempt: 1, Event: "merge_group", HeadBranch: branchOf(7, int(run)),
+			HeadSHA: sha(int(run)), Status: "in_progress", UpdatedAt: receivedAt,
+		}, receivedAt); err != nil {
+			t.Fatalf("record run %d: %v", run, err)
+		}
+	}
 
-	events, purgedCalls, err := cancel.Purge(ctx, pool, now)
-	if err != nil || events != 2 || purgedCalls != 1 {
-		t.Fatalf("the purge deleted %d events and %d calls (%v), want guid-old and guid-recent-call, and run 1", events, purgedCalls, err)
+	events, purgedCalls, purgedRuns, err := cancel.Purge(ctx, pool, now)
+	if err != nil || events != 2 || purgedCalls != 1 || purgedRuns != 1 {
+		t.Fatalf("the purge deleted %d events, %d calls and %d runs (%v), want guid-old and guid-recent-call, call 1 and run 4201",
+			events, purgedCalls, purgedRuns, err)
+	}
+	if left := storedRuns(t, pool); len(left) != 1 || left[4202].Status != "in_progress" {
+		t.Fatalf("the runs the purge kept = %v, want run 4202, delivered an hour ago, alone", left)
 	}
 	rows, err := pool.Query(ctx, `select source_guid from merge_group_cancel_events order by source_guid`)
 	if err != nil {
@@ -280,7 +275,7 @@ func TestPurgeKeepsACallARetainedEventNames(t *testing.T) {
 	if want := []int64{2, 3, 4}; !slices.Equal(runs, want) {
 		t.Fatalf("the calls the purge kept = %v, want %v: run 2, which guid-reopened names, run 3, attempting, and run 4, recent", runs, want)
 	}
-	if events, purgedCalls, err := cancel.Purge(ctx, pool, now); err != nil || events != 0 || purgedCalls != 0 {
-		t.Fatalf("a second purge deleted %d events and %d calls (%v), want none", events, purgedCalls, err)
+	if events, purgedCalls, purgedRuns, err := cancel.Purge(ctx, pool, now); err != nil || events != 0 || purgedCalls != 0 || purgedRuns != 0 {
+		t.Fatalf("a second purge deleted %d events, %d calls and %d runs (%v), want none", events, purgedCalls, purgedRuns, err)
 	}
 }

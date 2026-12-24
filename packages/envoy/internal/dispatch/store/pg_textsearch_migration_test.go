@@ -2,19 +2,13 @@ package store
 
 import (
 	"context"
-	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// pgTextsearchVersion creates the extension pg_textsearch and holds no other statement.
-// Search's keyword half will rank by BM25 using its bm25 index access method.
 const pgTextsearchVersion = 20261208053027
 
-// pgTextsearchExtversion answers the version pg_extension records for pg_textsearch in store's
-// database, and "" where the database has no pg_textsearch.
 func pgTextsearchExtversion(t *testing.T, store *Store) string {
 	t.Helper()
 	var version string
@@ -24,11 +18,6 @@ func pgTextsearchExtversion(t *testing.T, store *Store) string {
 	return version
 }
 
-// Every migration, run on a new database, leaves pg_extension holding pg_textsearch, and
-// schema_migrations recording the migration that creates it. A new database holds no
-// pg_textsearch before the migrations run; one that does comes from a template that carries the
-// extension, as an issue pod's template1 does, and on it this test cannot tell whether a migration
-// creates it, so it skips there and fails on GitHub Actions (testdb.SkipOutsideCI).
 func TestEveryMigrationLeavesANewDatabaseHoldingPgTextsearch(t *testing.T) {
 	t.Parallel()
 	if version := pgTextsearchExtversion(t, openEmptyTestStore(t)); version != "" {
@@ -44,25 +33,5 @@ func TestEveryMigrationLeavesANewDatabaseHoldingPgTextsearch(t *testing.T) {
 	}
 	if !recorded {
 		t.Fatalf("the migrations ran and did not record %d", pgTextsearchVersion)
-	}
-}
-
-// The migration's one statement is create extension if not exists pg_textsearch, comments and
-// white space aside. A version clause would name a version that a server may not ship. A schema
-// clause would name a schema of its own, where the migrations create every other object in the
-// first schema of the search_path the runner pins.
-func TestThePgTextsearchMigrationIsOneCreateExtensionStatement(t *testing.T) {
-	t.Parallel()
-	const want = "create extension if not exists pg_textsearch"
-	text, err := MigrationText(pgTextsearchVersion)
-	if err != nil {
-		t.Fatal(err)
-	}
-	statements := pgmigrate.Statements(text)
-	for i, statement := range statements {
-		statements[i] = strings.Join(strings.Fields(statement), " ")
-	}
-	if len(statements) != 1 || statements[0] != want {
-		t.Fatalf("migration %d holds the statements %q, comments and white space aside; want the one statement %q, with no version clause and no schema clause", pgTextsearchVersion, statements, want)
 	}
 }

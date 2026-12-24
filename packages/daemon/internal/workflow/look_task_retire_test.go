@@ -14,31 +14,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// TestEveryEndOfALooksTaskQueuesItsRetirement holds the R4/R5 retirement inventory: every workflow
-// cause that ends a production check's look task queues its supervise `retire_look` row in that
-// cause's transaction, naming the check's role, look number and check opening time. A report queues
-// a row with Reported true, and each close of a check queues one without it, so a report that closes
-// the check (pass, fail) queues both; every other cause queues one without it.
-//
-// A root's re-admission lives in internal/admit (admit/admit.go's readmit), which imports this
-// package and so cannot be imported here; its row is TestAReadmissionQueuesTheRetirementOfItsLooksTask
-// in internal/admit/look_task_retire_test.go.
 func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 	t.Parallel()
 
 	type retireCase struct {
-		name     string
-		issue    string
-		wantRole claim.Role
-		wantLook int
-		// wantReported lists the Reported flag of every retire_look row the cause's transaction must
-		// queue, regardless of order.
+		name         string
+		issue        string
+		wantRole     claim.Role
+		wantLook     int
 		wantReported []bool
-		// run prepares the fixture, records how many retire_look rows stood before the cause, drives
-		// the cause through the engine, and returns the rig's pool, so the test can read the rows
-		// added by that cause alone, and the opening of the check whose look ended, as the fixture
-		// set it or read it before the cause.
-		run func(t *testing.T) (pool *pgxpool.Pool, before int, opened time.Time)
+		run          func(t *testing.T) (pool *pgxpool.Pool, before int, opened time.Time)
 	}
 
 	firstOpened := checkOpened.Add(-24 * time.Hour)
@@ -157,12 +142,9 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 			wantReported: []bool{false},
 			run: func(t *testing.T) (*pgxpool.Pool, int, time.Time) {
 				rig := rootCheckRig(t)
-				// Root runs again while its check stays open with look 1 already ended, so the
-				// check's bound closes it as not_run via closeCheck -> markCheckClosed.
-				if _, err := rig.pool.Exec(context.Background(),
-					"update issues set phase = 'admitted', status = 'todo', linger_until = null, generation = 8 where key = 'LEGION-208'"); err != nil {
-					t.Fatalf("move root back into workflow: %v", err)
-				}
+				again := issueRecord(t, rig.pool, "LEGION-208")
+				again.Phase, again.Status, again.LingerUntil, again.Generation = phase.Admitted, "todo", nil, 8
+				seedAt(t, rig.pool, *again, phase.Admitted)
 				if _, err := rig.pool.Exec(context.Background(),
 					"update production_checks set look_open = false where issue = 'LEGION-208'"); err != nil {
 					t.Fatalf("mark check look closed for bound test: %v", err)
@@ -191,10 +173,6 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 					Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing,
 					Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1,
 				})
-				// Seed an open production check from an earlier merge of LEGION-209 (generation 6),
-				// so merging PR #43 at generation 7 replaces it: the merge stands the child in
-				// verifying, which closes the earlier check as replaced by that merge
-				// (closeEarlierCheck).
 				putProductionCheck(t, rig.pool, record.ProductionCheck{
 					Issue: "LEGION-209", Project: "LEGION", Tree: "LEGION-208", Repo: "sjawhar/legion",
 					Number: 41, MergeSHA: "merge-41", Role: claim.RoleTester,
@@ -225,19 +203,17 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 			wantReported: []bool{false},
 			run: func(t *testing.T) (*pgxpool.Pool, int, time.Time) {
 				rig := newCheckRig(t)
-				seedIssue(t, rig.pool, record.Issue{
+				seedAt(t, rig.pool, record.Issue{
 					Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 					Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing,
 					Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1,
-				})
+				}, phase.Implementing)
 				parent := "LEGION-208"
-				seedIssue(t, rig.pool, record.Issue{
+				seedAt(t, rig.pool, record.Issue{
 					Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 					Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
 					Phase: phase.Implementing, Generation: 8, Status: "in_progress", Rank: "V", LastDispatchSeq: 1,
-				})
-				// Seed an open production check opened at generation 7; LEGION-209 is now running
-				// again at generation 8 and leaves with no merge (parked in backlog).
+				}, phase.Implementing)
 				putProductionCheck(t, rig.pool, record.ProductionCheck{
 					Issue: "LEGION-209", Project: "LEGION", Tree: "LEGION-208", Repo: "sjawhar/legion",
 					Number: 43, MergeSHA: "merge-43", Role: claim.RoleTester,
@@ -272,10 +248,6 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 		},
 	}
 
-	// A next change of an issue that waits in verifying, whose check a read opened at look 1: the
-	// start of a change on a reason closes the check as not run (StartNextChange), and a fail
-	// reported on the look closes it as a defect before its reason starts the change
-	// (checkReported), so the look's task ends once either way.
 	nextChange := func(t *testing.T, cause func(*waitRig)) (*pgxpool.Pool, int, time.Time) {
 		t.Helper()
 		rig := newWaitRig(t, claim.RoleTester)

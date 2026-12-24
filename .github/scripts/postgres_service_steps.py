@@ -9,6 +9,8 @@ For every Postgres service (a `services:` entry whose key, or whose `image:`, ho
     prints, the words compared as written. The command line is the server's settings (crash safety
     off, max_connections, max_prepared_transactions); that script's header says what each setting
     costs or buys;
+  - an `env:` without `POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256`, so even TCP clients
+    inside the service container must authenticate;
   - a job with no step whose `run:` runs .github/scripts/postgres-service-settings.sh, in a place
     check-workflow-files.sh's COMMAND_PLACE counts as a run, with that service's container id
     (`${{ job.services.<service id>.id }}`, quoted or not, whitespace inside the braces free) as
@@ -22,10 +24,10 @@ For every Postgres service (a `services:` entry whose key, or whose `image:`, ho
     not count, since GitHub gives the `job` context to a step's `env:` and not to theirs
     (docs.github.com, "Contexts reference", "Context availability"). The revision is the repository
     and commit of the workflow file that defines the job, and a job can come from another workflow
-    revision than its checkout: a push run of a branch runs main's ci-results.yaml, so without the
-    revision the read-back holds main's server to the branch's list. It is in `env:`, not in the
-    arguments, because main's step runs a branch's copy of the script, and a copy older than the
-    variables refuses more arguments and ignores a variable.
+    revision than its checkout: a reusable workflow called at another ref runs that ref's file, so
+    without the revision the read-back holds that ref's server to the checkout's list. It is in
+    `env:`, not in the arguments, because the called ref's step runs the checkout's copy of the
+    script, and a copy older than the variables refuses more arguments and ignores a variable.
 
 A service the check cannot tell is Postgres by its key or its image is not its business. If
 `.github/scripts/postgres-service-settings.sh --command` cannot be read, that failure is reported
@@ -40,6 +42,7 @@ from workflow_paths import mapping_get, one_line, scalar
 
 SETTINGS = "postgres-service-settings.sh"
 POSTGRES_WORDS = ("postgres", "pgvector")
+HOST_AUTH = "--auth-host=scram-sha-256"
 # The workflow revision a read-back step sets in its own `env:`, each variable to `${{ <its
 # expression> }}`: the repository and commit of the workflow file that defines the current job
 # (docs.github.com, "Contexts reference", "job context"). The module docstring says why a read-back
@@ -135,6 +138,14 @@ def check_postgres_services(path: Path, root: object, command: str | None, probl
                     f"what each buys). Write `command: {command}`.",
                     line=line,
                 )
+            auth = scalar(mapping_get(mapping_get(service, "env"), "POSTGRES_INITDB_ARGS"))
+            if auth != HOST_AUTH:
+                problem(
+                    path,
+                    f"{where} without required TCP password authentication. "
+                    f"Write `POSTGRES_INITDB_ARGS: {HOST_AUTH}` in the service's `env:`.",
+                    line=line,
+                )
             container = f"job.services.{service_id}.id"
             wanted = (
                 f"`run: .github/scripts/{SETTINGS} \"${{{{ {container} }}}}\" {service_id}` with, in that "
@@ -163,11 +174,11 @@ def check_postgres_services(path: Path, root: object, command: str | None, probl
                     f"(line {line}) in a step whose own `env:` does not set "
                     + " and ".join(f"{variable} to `${{{{ {expression} }}}}`" for variable, expression in REVISION)
                     + f": {', and '.join(faults)}. A job can come from another workflow revision than its "
-                    f"checkout: a push run of a branch runs main's ci-results.yaml, so without the "
-                    f"revision the read-back holds main's server to the branch's list. The revision is "
-                    f"in `env:`, not in the arguments, because main's step runs a branch's copy of the "
-                    f"script, and a copy older than the variables refuses more arguments and ignores a "
-                    f"variable; a job's or the workflow's `env:` does not count, since GitHub gives the "
+                    f"checkout: a reusable workflow called at another ref runs that ref's file, so without "
+                    f"the revision the read-back holds that ref's server to the checkout's list. The revision "
+                    f"is in `env:`, not in the arguments, because the called ref's step runs the checkout's "
+                    f"copy of the script, and a copy older than the variables refuses more arguments and "
+                    f"ignores a variable; a job's or the workflow's `env:` does not count, since GitHub gives the "
                     f"`job` context to a step's `env:` and not to theirs. Write {wanted}.",
                     line=at,
                 )

@@ -8,11 +8,6 @@ import (
 	"testing"
 )
 
-// Scan is what one scan of the relation may read: the index it reads through, the key columns its
-// index condition must hold an equality on (`col = ...` or `col = ANY (...)`, an expression key
-// written as it is, `md5(session)`, or a pair of row comparisons that pins it, equalityOn), a
-// column whose range the condition must hold beside them where it is named (the operator's page,
-// `token >`), and the most rows of the relation one such scan reads, its loops summed.
 type Scan struct {
 	Index string
 	Key   []string
@@ -20,26 +15,14 @@ type Scan struct {
 	Rows  int64
 }
 
-// Bound is what a plan row holds a statement to, in each plan form: each scan of the relation is
-// one of Scans, matched by its index, with an equality on that scan's key and no lossy bitmap; no
-// scan of the relation is sequential unless SeqRows is set, the bound of a boot read of the whole
-// table, which may read SeqRows rows in one sequential scan; and RowsRead and HeapRowsFetched are
-// each at most the sum, over the plan's scans of the relation, of the rows its matched Scan names,
-// plus Allowance, the old versions of the key's claims that writes earlier in the same
-// transaction left (Meter.NonHOTWrites).
 type Bound struct {
 	Scans     []Scan
 	SeqRows   int64
 	Allowance int64
 }
 
-// OutboxExcessRowsLimit is the maximum outbox rows a plan may read beyond those it returns
-// (INFRA-8926 Verification v9, item 5). 28 is twice the largest measured excess.
 const OutboxExcessRowsLimit int64 = 28
 
-// OutboxBlockGrowthLimit bounds a grown plan's whole-plan shared blocks (INFRA-8926 Verification
-// v9, item 6). It gives each plan form its own base, eight blocks, and 25% slack while scaling in
-// proportion to its outbox-derived returned rows. Negative counts are invalid evidence.
 func OutboxBlockGrowthLimit(baseBlocks, baseReturned, grownReturned int64) (float64, error) {
 	if baseBlocks < 0 || baseReturned < 0 || grownReturned < 0 {
 		return 0, fmt.Errorf("negative block or returned-row count")
@@ -48,17 +31,10 @@ func OutboxBlockGrowthLimit(baseBlocks, baseReturned, grownReturned int64) (floa
 	return 8 + 1.25*float64(baseBlocks)*ratio, nil
 }
 
-// OutboxGrowth is one statement's outbox rows read, the outbox-derived rows it returns (its
-// answers) and its whole-plan shared blocks, measured at one fixture size.
 type OutboxGrowth struct {
 	Read, Returned, Blocks int64
 }
 
-// RequireOutboxGrowth holds a statement's base and grown measurements to the two rules the
-// architect approved for INFRA-8926 Verification v9: outbox rows read beyond those returned stay
-// within OutboxExcessRowsLimit at both sizes (v9 item 5), and the grown plan's whole-plan shared
-// blocks stay within OutboxBlockGrowthLimit (v9 item 6). name labels any failure. It reports
-// whether both rules held, so a control can hold a check to failing.
 func RequireOutboxGrowth(t testing.TB, name string, base, grown OutboxGrowth) bool {
 	t.Helper()
 	held := true
@@ -92,8 +68,6 @@ func RequireOutboxGrowth(t testing.TB, name string, base, grown OutboxGrowth) bo
 	return held
 }
 
-// Require holds each measurement of statement to bound, failing t for each breach, naming the
-// statement and its plan form. subject names the store call under test.
 func Require(t testing.TB, subject string, statement *Statement, relation string, bound Bound) {
 	t.Helper()
 	for _, failure := range Breaches(t, statement, relation, bound) {
@@ -101,8 +75,6 @@ func Require(t testing.TB, subject string, statement *Statement, relation string
 	}
 }
 
-// Breaches is each way statement's measurements break bound, as Require reports them, so a test
-// can hold a check to failing a control.
 func Breaches(t testing.TB, statement *Statement, relation string, bound Bound) []string {
 	t.Helper()
 	var failures []string
@@ -172,30 +144,21 @@ func scanOf(bound Bound, index string) (Scan, bool) {
 	return Scan{}, false
 }
 
-// equalityOn reports whether cond, an index condition as the plan writes it, holds an equality
-// on column: `column = ...` or `column = ANY (...)`, the column qualified or not, and an expression
-// key such as md5(session) the same, its column qualified or not; or a pair of row comparisons
-// that pins column, `ROW(column, b) >= ROW(x, y)` and `ROW(column, b) <= ROW(x, y)` with the same
-// rows, which is column = x and b = y.
 func equalityOn(cond, column string) bool {
 	var pattern string
 	if open := strings.IndexByte(column, '('); open > 0 && strings.HasSuffix(column, ")") {
 		function, inner := column[:open], column[open+1:len(column)-1]
 		pattern = `\b` + regexp.QuoteMeta(function) + `\(\(?(?:\w+\.)?` + regexp.QuoteMeta(inner) + `\)?\)\s*=[^=]`
 	} else {
-		pattern = `(?:^|[^\w.])(?:\w+\.)?` + regexp.QuoteMeta(column) + `\)?\s*=[^=]`
+		pattern = `(?:^|[^\w.])(?:\w+\.)?` + regexp.QuoteMeta(column) + `\)?(?:::\w+)?\)?\s*=[^=]`
 	}
 	return regexp.MustCompile(pattern).MatchString(cond) || rowPinned(cond, column)
 }
 
-// rowComparison is one `ROW(columns) operator ROW(values)` of an index condition, each row's list as
-// the plan writes it.
 type rowComparison struct {
 	columns, operator, values string
 }
 
-// rowPinned reports whether cond holds a `>=` and a `<=` row comparison with the same columns and
-// the same values, column among those columns, qualified or not.
 func rowPinned(cond, column string) bool {
 	comparisons := rowComparisons(cond)
 	for _, lower := range comparisons {
@@ -212,8 +175,6 @@ func rowPinned(cond, column string) bool {
 	return false
 }
 
-// rowComparisons is each `ROW(...) op ROW(...)` of cond, reading each row to its closing
-// parenthesis outside quotes.
 func rowComparisons(cond string) []rowComparison {
 	var found []rowComparison
 	for at := 0; ; {
@@ -236,7 +197,6 @@ func rowComparisons(cond string) []rowComparison {
 	}
 }
 
-// rowList reads `ROW(list)` at the start of s and returns list and what follows it.
 func rowList(s string) (list, rest string, ok bool) {
 	if !strings.HasPrefix(s, "ROW(") {
 		return "", "", false
@@ -259,16 +219,11 @@ func rowList(s string) (list, rest string, ok bool) {
 	return "", "", false
 }
 
-// rangeOn reports whether cond, an index condition as the plan writes it, holds a range on column:
-// `column > ...`, `>=`, `<` or `<=`, the column qualified or not, and cast or not
-// (`(token)::text > ...`).
 func rangeOn(cond, column string) bool {
 	pattern := `(?:^|[^\w.])(?:\w+\.)?` + regexp.QuoteMeta(column) + `\)?(?:::\w+)?\s*(?:>=?|<=|<[^>=])`
 	return regexp.MustCompile(pattern).MatchString(cond)
 }
 
-// Outline is plan's nodes, one a line, each indented under its parent: what a failure prints of a
-// plan rather than its whole JSON.
 func Outline(t testing.TB, plan []byte) string {
 	t.Helper()
 	nodes, err := nodesOf(plan)

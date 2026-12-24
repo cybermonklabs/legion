@@ -1,11 +1,11 @@
 diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
 --- a/packages/daemon/internal/daemon/outbox.go
 +++ b/packages/daemon/internal/daemon/outbox.go
-@@ -6652,17 +6652,7 @@ func (r *outbox) designGateHoldsStart(ctx context.Context, issue record.Issue, p
- 		}
- 		return r.mergerWaitsForTheDesignGate(ctx, issue, payload.Role)
+@@ -4653,16 +4653,6 @@
+ 	if payload.Role == claim.RoleMerger {
+ 		return r.mergerWaitsForDesign(ctx, issue, held, payload.PlanTask, nil, payload.News)
  	}
--	if !firstPhaseStart(payload, roleRow) {
+-	if !firstPhaseStart(payload, roleRun) {
 -		return nil
 -	}
 -	snapshot, err := r.readGateSnapshot(ctx, issue, true)
@@ -19,4 +19,3 @@ diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/interna
 +	return nil
  }
  
- // firstPhaseStart says whether payload, a start of a role, is the start of its issue's first

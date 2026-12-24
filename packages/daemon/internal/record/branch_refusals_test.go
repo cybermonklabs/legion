@@ -1,4 +1,4 @@
-package record
+package record_test
 
 import (
 	"context"
@@ -7,13 +7,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A branch row's refusal for good is recorded once for its issue's generation: the first refusal
-// stands, and a second of the same generation records nothing. The state's read names the refusal
-// of the generation each issue of its project stands in now, and no refusal of an earlier
-// generation or of another project. A clear deletes the issue's refusals.
 func TestABranchRefusalIsRecordedOnceForItsGeneration(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -24,7 +23,7 @@ func TestABranchRefusalIsRecordedOnceForItsGeneration(t *testing.T) {
 		Reason: "read the node id of acme/widgets: GitHub named none", RefusedAt: at}
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, put := range []Issue{issue, earlier, other} {
-			must(t, records.PutIssue(ctx, tx, put))
+			seedAt(t, tx, put, put.Phase)
 		}
 		if recorded, err := records.RefuseBranch(ctx, tx, first); err != nil || !recorded {
 			t.Fatalf("the first refusal of %s's generation %d = %t, %v; want it recorded", issue.Key, issue.Generation, recorded, err)
@@ -62,11 +61,8 @@ func TestABranchRefusalIsRecordedOnceForItsGeneration(t *testing.T) {
 	}
 }
 
-// A refusal whose kind is blanks is refused by the guard, with its own message, before any insert.
-// The column's check trims the kind and refuses it empty, so a kind of blanks that reached the
-// insert would fail the check (SQLSTATE 23514) and abort the transaction, whose next statement
-// answers 25P02; the guard refuses what the table refuses.
 func TestABranchRefusalOfBlanksIsRefusedByTheGuard(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -76,7 +72,7 @@ func TestABranchRefusalOfBlanksIsRefusedByTheGuard(t *testing.T) {
 		Reason: "read the node id of acme/widgets: GitHub named none", RefusedAt: at}
 	const want = "record a refused branch of LEGION-301: it names the refusal's kind and when it came"
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		seedAt(t, tx, issue, issue.Phase)
 		recorded, err := records.RefuseBranch(ctx, tx, blanks)
 		if recorded || err == nil || err.Error() != want {
 			t.Fatalf("a refusal of %s whose kind is blanks = %t, %v; want it refused by the guard with %q", issue.Key, recorded, err, want)

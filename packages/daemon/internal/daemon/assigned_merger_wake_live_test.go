@@ -18,9 +18,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -41,43 +43,29 @@ const assignedWakeLimit = 5 * time.Minute
 // the merger back whatever the gate holds.
 const assignedWakeBackstopMinutes = 60
 
-// TestAssignedMergerWakeLive is the live proof of an assigned merger's wake while a changed spec
-// waits for approval, on the idle rig (idle_rig_test.go): a real daemon, Postgres, nats-server,
-// Envoy listener, and one `legion launcher` per role with scripted agents. Two mergers of one tree
-// are seeded at work on their current merging entry, and one pass of the idle tick releases both
-// pods. A new version of the tree's spec then closes its design gate, on the record and in
-// Dispatch. A merge-queue removal reaches the first merger and a CI settlement the second, each
-// through the daemon's intake: each merger's pod comes back and its session receives its message
-// while the gate stays closed and neither issue leaves merging. In the same window the first phase
-// of an unstarted member and the start of a member's merger entering merging are queued: the
-// executor attempts each, records its design-gate wait, and launches neither.
+// TestAssignedMergerWakeLive checks that a closed design gate allows two assigned mergers'
+// released pods to wake for notices but still holds starts of work not assigned to a claim.
 func TestAssignedMergerWakeLive(t *testing.T) {
 	t.Parallel()
 	github := newAssignedWakeGitHub(t)
-	rig := newIdleWakeRigWith(t, idleRigOptions{BackstopMinutes: assignedWakeBackstopMinutes, GitHubURL: github.url,
-		Mergers: []string{assignedWakeRemoval, assignedWakeSettlement}}, nil, assignedWakeRemoval, assignedWakeSettlement)
+	rig := newIdleWakeRigWith(t, idleRigOptions{
+		BackstopMinutes: assignedWakeBackstopMinutes,
+		GitHubURL:       github.url,
+		Mergers:         []string{assignedWakeRemoval, assignedWakeSettlement},
+		BeforeBoot: func(r *idleWakeRig) {
+			github.serve(r.issue(assignedWakeRemoval).key, r.issue(assignedWakeSettlement).key)
+		},
+	}, nil, assignedWakeRemoval, assignedWakeSettlement)
 	defer func() {
 		if t.Failed() {
 			t.Log(rig.diagnose())
 		}
 	}()
 	removal, settled := rig.issue(assignedWakeRemoval), rig.issue(assignedWakeSettlement)
-	github.serve(removal.key, settled.key)
-	for _, issue := range []idleRigIssue{removal, settled} {
-		var serving uint64
-		var given, served, entry int64
-		if err := rig.pool.QueryRow(context.Background(), `select c.serving_generation, c.given_entry, c.served_entry, p.entry
-			from claims c join phases p on p.issue = c.issue and p.role = c.role where c.token = $1`, string(rig.token(issue))).Scan(
-			&serving, &given, &served, &entry); err != nil {
-			t.Fatalf("read the assignment of %s's merger: %v", issue.key, err)
-		}
-		if serving != 1 || given != entry || served != entry || entry < 1 {
-			t.Fatalf("%s's merger serves run %d, given entry %d and served entry %d beside phases entry %d; want it assigned to entry %d of run 1",
-				issue.key, serving, given, served, entry, entry)
-		}
-		t.Logf("assignment: %s (tree %s) merger %s serves run %d at merging entry %d on pull request %s#%d at %s",
-			issue.key, issue.tree, rig.token(issue), serving, served, liveRepo, idleRigPullNumber(issue.key), idleRigHead(issue.key))
+	if removal.key == settled.key || removal.tree != removal.key || settled.tree != removal.key {
+		t.Fatalf("want two distinct merging issues in one tree, got %+v and %+v", removal, settled)
 	}
+	assignedWakeCheckAssignments(t, rig, removal, settled)
 
 	rig.quiet()
 	rig.awaitReleased(removal, settled)
@@ -154,6 +142,63 @@ func TestAssignedMergerWakeLive(t *testing.T) {
 		t.Logf("assertion: %s recorded its design-gate wait and launched nothing", unstarted.what)
 	}
 	assignedWakeStillClosed(t, rig, removal.tree, removal, settled)
+}
+
+func assignedWakeCheckAssignments(t *testing.T, rig *idleWakeRig, issues ...idleRigIssue) {
+	t.Helper()
+	ctx := context.Background()
+	st, err := testpg.OpenStore(ctx, rig.cfg.PostgresDSN)
+	if err != nil {
+		t.Fatalf("open the store to read merger assignments: %v", err)
+	}
+	defer st.Close()
+	for _, issue := range issues {
+		token := rig.token(issue)
+		if err := store.TransactWith(ctx, st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			standing, err := rig.records.Issue(ctx, tx, issue.key)
+			if err != nil {
+				return err
+			}
+			if standing == nil || standing.Generation != 1 || standing.Phase != phase.Merging {
+				return fmt.Errorf("want an issue in merging at generation 1, got %+v", standing)
+			}
+			held, found, err := st.ClaimOfProjectTx(ctx, tx, rig.project, token)
+			if err != nil {
+				return err
+			}
+			if !found || held.Role != claim.RoleMerger || held.Tree != issue.tree || held.Issue != issue.key {
+				return fmt.Errorf("want %s to hold the merger claim of %s in %s, got %+v", token, issue.key, issue.tree, held)
+			}
+			run, found, err := rig.records.RunOfClaim(ctx, tx, issue.key, standing.Generation, token)
+			if err != nil {
+				return err
+			}
+			branch := claim.IssueBranch(issue.key)
+			if !found || run.Mark != record.RunOpen || run.Ref.Kind() != record.PlaceMerge || run.Role != claim.RoleMerger ||
+				run.Entry.Entry != 1 || run.Branch != branch {
+				return fmt.Errorf("want an open merge run at entry 1 on %s, got %+v", branch, run)
+			}
+			generation, entry := held.ServingAt(standing.Generation, phase.Merging, claim.RoleMerger)
+			if generation != standing.Generation || entry != run.Entry.Entry || held.GivenEntryOf(claim.RoleMerger) != entry {
+				return fmt.Errorf("claim serves generation %d entry %d (given %d), want generation %d entry %d",
+					generation, entry, held.GivenEntryOf(claim.RoleMerger), standing.Generation, run.Entry.Entry)
+			}
+			pr, err := rig.records.PullRequestOfRun(ctx, tx, run.Ref)
+			if err != nil {
+				return err
+			}
+			if pr == nil || pr.State != record.PullRequestOpen || pr.Task != run.Ref.Task().String() || pr.Repo != liveRepo ||
+				pr.Number != idleRigPullNumber(issue.key) || pr.Branch != branch || pr.HeadSHA != idleRigHead(issue.key) {
+				return fmt.Errorf("want task %s's run to name the open pull request %s#%d on %s at %s, got %+v",
+					run.Ref.Task(), liveRepo, idleRigPullNumber(issue.key), branch, idleRigHead(issue.key), pr)
+			}
+			t.Logf("assignment: %s (tree %s) merger %s serves generation %d at merging entry %d on pull request %s#%d at %s",
+				issue.key, issue.tree, token, generation, entry, pr.Repo, pr.Number, pr.HeadSHA)
+			return nil
+		}); err != nil {
+			t.Fatalf("read the assignment of %s's merger: %v", issue.key, err)
+		}
+	}
 }
 
 // assignedWakeAwait waits for condition within assignedWakeLimit, asking it at the rig's pace, and
@@ -247,7 +292,7 @@ func (g *assignedWakeGitHub) answered(w http.ResponseWriter, path string) bool {
 		answer = map[string]any{
 			"number": number, "state": "open", "merged": false, "html_url": fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, number),
 			"mergeable": true, "mergeable_state": "clean", "base": map[string]string{"ref": "main"},
-			"head": map[string]string{"ref": "legion/" + key, "sha": idleRigHead(key)},
+			"head": map[string]string{"ref": claim.IssueBranch(key), "sha": idleRigHead(key)},
 		}
 	default:
 		return false
@@ -312,29 +357,37 @@ type assignedWakeUnstarted struct {
 	token claim.Token
 }
 
-// assignedWakeQueue records key as a child of tree in phase at, its role's phases row raised to
-// entry 1 from from, and queues that role's start of the entry: from admitted, the member's first
-// phase (firstPhaseStart), and from reviewing, a merger's start into merging, which no claim
-// serves yet.
+// assignedWakeQueue records a task entry and queues its start without giving any claim the task.
 func assignedWakeQueue(t *testing.T, rig *idleWakeRig, tree, key string, role claim.Role, at, from phase.Phase) assignedWakeUnstarted {
 	t.Helper()
 	status := workflow.PhaseStatus(at)
 	rig.board.place(key, status, tree, false)
-	parent := tree
-	putOutboxIssue(t, rig.pool, rig.records, record.Issue{Key: key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo,
-		Project: rig.cfg.Project, Tree: tree, Parent: &parent, Title: "Unstarted work", Phase: at, Generation: 1, Status: status, Rank: "U"})
-	task := "Work the " + string(at) + " phase."
-	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return rig.records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: role, Entry: 1, EntryFrom: from, EntryTask: task,
-			EntryRaisedAt: time.Now().UTC()})
-	}); err != nil {
-		t.Fatalf("record the %s row of %s: %v", role, key, err)
-	}
-	enqueueOutbox(t, rig.pool, rig.records, mustOutboxRow(t, key, record.SuperviseRequest{Op: "start", Tree: tree, Role: role,
-		Generation: 1, Phase: at, Entry: 1, Task: task}, time.Now()))
 	token, err := claim.NewToken(rig.project, key, role)
 	if err != nil {
 		t.Fatal(err)
+	}
+	issue := record.Issue{Key: key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo,
+		Project: rig.cfg.Project, Tree: tree, Parent: &tree, Title: "Unstarted work", Phase: at, Generation: 1, Status: status, Rank: "U"}
+	task := "Work the " + string(at) + " phase."
+	now := time.Now().UTC()
+	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := seedIssueAt(ctx, tx, rig.records, issue, at); err != nil {
+			return err
+		}
+		run, err := recordtest.SeedEntry(ctx, tx, rig.records, key, role, record.RunEntry{Entry: 1, Task: task, From: from}, now)
+		if err != nil {
+			return err
+		}
+		row, err := workflow.StartRow(ctx, tx, rig.records, key, record.SuperviseRequest{
+			Op: "start", Tree: tree, Role: role, Claim: token, PlanTask: run.Ref.Task().String(),
+			Generation: run.Ref.Generation(), Phase: at, Entry: run.Entry.Entry, Task: task,
+		}, now)
+		if err != nil {
+			return err
+		}
+		return rig.records.Enqueue(ctx, tx, row)
+	}); err != nil {
+		t.Fatalf("queue the %s start of %s: %v", role, key, err)
 	}
 	return assignedWakeUnstarted{what: fmt.Sprintf("the %s start of %s (entry 1 from %s)", role, key, from), key: key, token: token}
 }

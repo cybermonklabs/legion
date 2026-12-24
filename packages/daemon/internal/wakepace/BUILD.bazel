@@ -20,4 +20,5 @@ go_test(
     ],
     embed = [":wakepace"],
     tags = ["x86_64"],
+    deps = ["//packages/daemon/internal/testwait"],
 )

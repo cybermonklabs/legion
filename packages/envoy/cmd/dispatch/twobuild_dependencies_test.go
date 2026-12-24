@@ -7,18 +7,16 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/http/httputil"
-	"net/url"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 )
 
-// Both builds share dependency storage during a roll. Servers before link merges ignore new
-// PATCH members, so the CLI must not mistake their unchanged answer for an applied change.
 func TestTwoBuildsKeepADependencyBothWays(t *testing.T) {
+	t.Parallel()
 	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
 	previous := builds.startPrevious(t, nil)
 	current := builds.startCurrent(t, nil)
 	project := uniqueProjectKey(t, "DEP")
@@ -63,8 +61,6 @@ func TestTwoBuildsKeepADependencyBothWays(t *testing.T) {
 			jsonBody(t, map[string]any{"blocked_by": want}), http.StatusOK)
 
 		home := t.TempDir()
-		// read has no --json. Its exit status shows that this CLI takes an issue answer with no
-		// needs. api prints the previous server's answer, whose blocked_by must hold the target.
 		cli.runOK(t, previous, builds.buildName(previous), home, "read", "--issue", issue)
 		answered := cli.runOK(t, previous, builds.buildName(previous), home, "api", "--path", path)
 		requireDependency(t, "the "+builds.buildName(previous)+", as "+cli.name+"'s dispatch api prints it,",
@@ -105,18 +101,10 @@ func TestTwoBuildsKeepADependencyBothWays(t *testing.T) {
 		}
 		reset(t)
 
-		upstream, err := url.Parse(previous.url(""))
-		if err != nil {
-			t.Fatal(err)
-		}
-		proxy := httputil.NewSingleHostReverseProxy(upstream)
-		transport := http.DefaultTransport.(*http.Transport).Clone()
-		t.Cleanup(transport.CloseIdleConnections)
-		proxy.Transport = transport
 		var requests atomic.Int64
 		front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			requests.Add(1)
-			proxy.ServeHTTP(w, r)
+			http.Error(w, "the retired issue-update flags send no request", http.StatusInternalServerError)
 		}))
 		t.Cleanup(front.Close)
 		observed := *previous
@@ -142,7 +130,6 @@ func TestTwoBuildsKeepADependencyBothWays(t *testing.T) {
 			})
 		}
 
-		// Same-tree pairings and later releases can already support link merges.
 		supportsMerges := func(server *dispatchProcess) bool {
 			body := jsonBody(t, map[string]any{
 				"title": "A dependency changed by the current CLI", "needs_add": []string{},

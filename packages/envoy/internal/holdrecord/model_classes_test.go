@@ -6,12 +6,6 @@ import (
 	"strings"
 )
 
-// ---------------------------------------------------------------- invariants and classes
-
-// pendingAtCompletion is the intents that may not be pending at completion: all but hold
-// release's own lock, hold abort's after a done prove while the row is held, and hold set's on a
-// row lost in prepare whose hold abort on the released row completed the record (PrepLost 'E'):
-// hold set can no longer move that row from prepare.
 func pendingAtCompletion(s modelState) modelCmds {
 	var out modelCmds
 	for c := range s.Intent.all() {
@@ -23,14 +17,11 @@ func pendingAtCompletion(s modelState) modelCmds {
 	return out
 }
 
-// modelViolation is one counterexample: the state's workflow, the invariant it breaks, its class,
-// and the shortest trace to it.
 type modelViolation struct {
 	Workflow, Kind, Class string
 	Trace                 []string
 }
 
-// journalWrite reports whether a trace step writes the journal or the row.
 func journalWrite(label string) bool {
 	for _, w := range []string{"intent written", ": done", "stop entry", ": PUT", "row released", "record inserted", "row moved to held"} {
 		if strings.Contains(label, w) {
@@ -40,12 +31,10 @@ func journalWrite(label string) bool {
 	return false
 }
 
-// raced reports whether a command was admitted by a read, and another write came before its
-// intent's write: the two-write admission's race.
 func raced(trace []string) bool {
 	admittedAt := map[string]int{}
 	for i, tl := range trace {
-		if strings.HasPrefix(tl, "crash in ") { // a crash before the intent's write ends that admission
+		if strings.HasPrefix(tl, "crash in ") {
 			delete(admittedAt, strings.TrimPrefix(tl, "crash in "))
 			continue
 		}
@@ -65,7 +54,7 @@ func raced(trace []string) bool {
 			}
 		}
 	}
-	for c, a := range admittedAt { // admitted, and the trace ends before its intent, after another write
+	for c, a := range admittedAt {
 		written := false
 		for _, tl := range trace[a+1:] {
 			if tl == c+": intent written" {
@@ -110,8 +99,6 @@ func refusal(label string) bool {
 	return false
 }
 
-// setRaced reports whether another command was admitted while hold set ran in held: v59's hold set
-// holds no lock.
 func setRaced(trace []string) bool {
 	in := false
 	for _, tl := range trace {
@@ -138,8 +125,6 @@ func setRuns(s modelState) bool {
 	return false
 }
 
-// classifyR28 names the classes of round 28, which the earlier rules carry by construction, and ""
-// for any other.
 func classifyR28(r modelRules, sc modelScenario, kind string, s modelState, trace []string) string {
 	switch {
 	case kind == "a disk judged against a target the step-1 map lacks":
@@ -150,7 +135,7 @@ func classifyR28(r modelRules, sc modelScenario, kind string, s modelState, trac
 	case kind != "liveness":
 		return ""
 	case sc.Hub && !r.Step1Whole && s.Rec && (s.Step1[0].ID == 0 || s.Step1[1].ID == 0):
-		return classR28H // a target the map lacks: hold abort's disk check can never pass
+		return classR28H
 	case !r.SetCommand && s.Intent.has(cmdSnapRestore):
 		return classR28ASet
 	case !r.ConvertStoppable && s.NoStart && s.Intent.has(cmdConvert):
@@ -170,15 +155,9 @@ func classifyR28(r modelRules, sc modelScenario, kind string, s modelState, trac
 }
 
 func classify(r modelRules, sc modelScenario, kind string, s modelState, trace []string) string {
-	// A row lost in prepare and restored released left the hold's cohort, and its journal when
-	// written, and no command ends them: the class ReleasedPrepareAbort and ReleasedNoJournalAbort
-	// fix, whichever command failed before.
 	if kind == "liveness" && (s.PrepLost == 'O' || s.PrepLost == 'N') {
 		return classOrphan
 	}
-	// A command failed for good after its intent, and no command the table admits ends the hold:
-	// the class WayOut and EveryCommandStoppable fix. Only the profiles that model the failure
-	// (Fail) reach it.
 	if kind == "liveness" && sc.Fail && s.Doomed != noCmd {
 		return classWayOut
 	}
@@ -194,7 +173,7 @@ func classify(r modelRules, sc modelScenario, kind string, s modelState, trace [
 	case has(trace, "hold abort: done, complete") && !r.AbortMoveBeforeDone:
 		return classAbortDone
 	case kind == "liveness" && !r.AbortMoveBeforeDone && hasPrefix(trace, "hold abort: admitted"):
-		return classAbortDone // its done entry will come before a row move that a restored row's new gen refuses
+		return classAbortDone
 	}
 	switch kind {
 	case "two commands past their intent at once":
@@ -209,7 +188,6 @@ func classify(r modelRules, sc modelScenario, kind string, s modelState, trace [
 		}
 		return classPending
 	}
-	// liveness
 	finalDone, reopened, admittedEarly, keyDone, stopMissing := false, false, false, false, false
 	pendingAdmission := map[string]bool{}
 	for _, tl := range trace {
@@ -270,7 +248,7 @@ func classify(r modelRules, sc modelScenario, kind string, s modelState, trace [
 			checkedAt = i
 		case strings.HasPrefix(tl, "outside: a restore lands"):
 			restoreLanded = true
-			if provedAt >= 0 || checkedAt >= 0 { // after a prove's check, its done entry records a disk no longer attached
+			if provedAt >= 0 || checkedAt >= 0 {
 				restoreAfterProve = true
 			}
 		}
@@ -284,12 +262,6 @@ func classify(r modelRules, sc modelScenario, kind string, s modelState, trace [
 	return "UNCLASSIFIED (liveness)"
 }
 
-// ---------------------------------------------------------------- the package's readings
-
-// disagreement checks, at a hub-restore state of the current rules, that the package's own
-// readings of the record the state stands for are the model's: Step1, Proven, Epoch, Expected and
-// Moved. It returns "" when they agree, else what differs. Within one walk's fixed scenario it
-// reads the state's journal j and disks cur, so that walk checks each pair it reaches once.
 func disagreement(sc modelScenario, j modelJournal, cur [2]modelDisk) string {
 	if !sc.Hub || !j.Rec {
 		return ""

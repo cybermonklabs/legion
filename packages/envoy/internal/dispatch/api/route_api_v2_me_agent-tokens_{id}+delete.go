@@ -9,6 +9,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodDelete, Pattern: "/me/agent-tokens/{id}", Auth: authAny, Versions: onlyV2,
+		Sight: sightOwn,
 		Description: "Revoke one of the caller's personal agent tokens: it is marked revoked, keeping its first " +
 			"revoked_at and staying listed, and fails authentication with 401 TOKEN_REVOKED from then on. 204, a " +
 			"token revoked already included. Needs the person and approve scopes. 404 AGENT_TOKEN_NOT_FOUND for an " +

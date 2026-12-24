@@ -6,8 +6,6 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-/** The Markdown blocks of `html` drawn on the page as a text drawn from Markdown is (`drawn`), or
- *  as the page's own elements around one: of all of it, or of the range `select` makes inside it. */
 function markdownOf(html: string, select?: (root: HTMLElement) => Range, drawn = true): string[] {
   const root = document.createElement("div");
   if (drawn) root.className = "dispatch-markdown";
@@ -21,7 +19,6 @@ function markdownOf(html: string, select?: (root: HTMLElement) => Range, drawn =
   return selectionMarkdown(range, root);
 }
 
-/** A range from `from` in the first text holding it to the end of `to` in the first holding it. */
 function between(root: HTMLElement, from: string, to: string): Range {
   const range = document.createRange();
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -56,7 +53,6 @@ test("bold, italics and strikethrough keep their marks, outside the spaces at th
   expect(markdownOf("<p><b>bold</b> and <i>slanted</i> and <s>gone</s></p>")).toEqual([
     "**bold** and *slanted* and ~~gone~~",
   ]);
-  // Bold inside italics keeps both.
   expect(markdownOf("<p><em>very <strong>much</strong> so</em></p>")).toEqual([
     "*very **much** so*",
   ]);
@@ -89,11 +85,9 @@ test("a code block is one block: its fence, its language, and its lines as they 
   expect(markdownOf('<pre><code class="language-sh">ls -la</code></pre>')).toEqual([
     "```sh\nls -la\n```",
   ]);
-  // A fence the code itself holds takes a longer one around it.
   expect(markdownOf("<pre><code>```\ninner\n```</code></pre>")).toEqual([
     "````\n```\ninner\n```\n````",
   ]);
-  // The selected lines alone.
   expect(
     markdownOf("<pre><code>one\ntwo\nthree</code></pre>", (root) => between(root, "two", "three"))
   ).toEqual(["```\ntwo\nthree\n```"]);
@@ -109,7 +103,6 @@ test("a link keeps its text and where it goes; a bare address stays bare", () =>
   expect(markdownOf('<p><a href="/files/my plan (v2).md">plan</a></p>')).toEqual([
     "[plan](</files/my plan (v2).md>)",
   ]);
-  // A link with nowhere to go is its text.
   expect(markdownOf("<p><a>plain</a></p>")).toEqual(["plain"]);
 });
 
@@ -142,7 +135,6 @@ test("each list item is a block with its own mark, numbered by its place in the 
     "2. second",
     "3. third",
   ]);
-  // A selection that starts at the second item keeps the number the page shows.
   expect(
     markdownOf("<ol><li>first</li><li>second</li><li>third</li></ol>", (root) =>
       between(root, "second", "third")
@@ -224,7 +216,6 @@ test("what Markdown reads as a block's mark at the start of a line is escaped th
     "\\---",
     "\\:::ask",
   ]);
-  // The same characters inside a line are the characters they are.
   expect(markdownOf("<p>issue #12 - done, 2. later > now</p>")).toEqual([
     "issue #12 - done, 2. later > now",
   ]);
@@ -244,7 +235,6 @@ test("a selection across blocks takes the selected part of each", () => {
 });
 
 test("outside a text drawn from Markdown, the page's own elements post as their words", () => {
-  // A thread the page lays out as a list: its reply is no list item, its author's link no link.
   expect(
     markdownOf(
       '<ul><li data-reply=""><div class="dispatch-markdown"><p>Done in <strong>one</strong> build.</p><ul><li><p>first</p></li></ul></div><p><a href="/agents/x">lease-tool implementer</a> · <strong>2 hours ago</strong></p></li><li data-reply=""><h3>Reply</h3><code>id</code></li></ul>',
@@ -258,7 +248,6 @@ test("outside a text drawn from Markdown, the page's own elements post as their 
     "Reply",
     "id",
   ]);
-  // Their text is escaped all the same.
   expect(markdownOf("<p>*.ts by __init__</p>", undefined, false)).toEqual([
     "\\*.ts by \\_\\_init\\_\\_",
   ]);
@@ -273,8 +262,6 @@ test("controls, icons and text only a screen reader hears are left out", () => {
 });
 
 test("a card's own chrome a selection crosses, its kind word and time, is left out", () => {
-  // The ask body draws its first line's end beside the question, between it and the options in
-  // the page's order (`AskBody.tsx`), so a drag from the question to an option crosses it.
   expect(
     markdownOf(
       '<div><p>The ledger moves first.</p><div data-quote-skip=""><span>question</span><time>just now</time></div><label><span>Ledger first</span></label></div>',
@@ -284,13 +271,11 @@ test("a card's own chrome a selection crosses, its kind word and time, is left o
 });
 
 test("what the page lays out as a block is a block, whatever element draws it", () => {
-  // An option's row: its label, and its description on the line under it.
   expect(
     markdownOf(
       '<label style="display: flex"><input type="radio"><span><span><strong>Ship</strong> as is</span><span style="display: block">The flag ships on Monday.</span></span></label><label style="display: flex"><span>Hold</span></label>'
     )
   ).toEqual(["**Ship** as is", "The flag ships on Monday.", "Hold"]);
-  // A wrapper that takes no box of its own breaks nothing.
   expect(markdownOf('<p>one <span style="display: contents">two</span> three</p>')).toEqual([
     "one two three",
   ]);

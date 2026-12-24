@@ -8,34 +8,27 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// The ports nats-server serves in the task: clients, cluster routes and HTTP monitoring.
 const (
 	NatsClientPort  = 4222
 	natsClusterPort = 6222
 	natsMonitorPort = 8222
 )
 
-// tailnetLocalAddrPort is where the sidecar's containerboot serves its health check.
 const tailnetLocalAddrPort = "127.0.0.1:41234"
 
-// NatsContainers holds what a NatsService task's two containers take from the component's inputs
-// and children.
 type NatsContainers struct {
 	NatsImage        string
-	Launch           Launch // NatsLaunch's
+	Launch           Launch
 	TailscaleImage   string
 	TailnetHostname  string
 	TailnetTags      []string
 	TailnetEphemeral bool
-	TailnetSecretArn string // the sidecar's OAuth client secret, injected as TS_OAUTH_SECRET
+	TailnetSecretArn string
 	LogGroup         string
 	Region           string
-	EcsExec          bool // the service's ECS Exec setting, which EcsExecLabels labels the NATS container with
+	EcsExec          bool
 }
 
-// NatsContainerDefinitions returns a NatsService task's container definitions, the NATS container
-// and the Tailscale sidecar, written as json.dumps writes the reference's list: its dict order,
-// ensure_ascii on.
 func NatsContainerDefinitions(c NatsContainers) string {
 	nats := core.Object{
 		{Key: "name", Value: "nats"},
@@ -54,8 +47,6 @@ func NatsContainerDefinitions(c NatsContainers) string {
 	)
 	nats = append(nats, EcsExecLabels(c.EcsExec)...)
 
-	// The sidecar serves the task's NATS client port on the tailnet. Its auth key is the OAuth
-	// client secret with the key's attributes appended, which containerboot reads from TS_AUTHKEY.
 	script := strings.Join([]string{
 		"set -eu;",
 		"mkdir -p /tmp/ts;",
@@ -88,19 +79,11 @@ func NatsContainerDefinitions(c NatsContainers) string {
 	return core.PyJSON([]core.Object{nats, sidecar}, core.PyJSONOptions{EnsureASCII: true})
 }
 
-// Launch is how the NATS container starts: its launch fields, and the host its health check reads
-// monitoring on, which the start script decides.
 type Launch struct {
-	fields []core.Field
-	// monitorOnLoopback is set where the start script binds monitoring to core.PrivateMonitorHost.
+	fields            []core.Field
 	monitorOnLoopback bool
 }
 
-// monitorHost is the host the container's health check reads /healthz on: localhost, as before
-// private projects, or core.PrivateMonitorHost where the start script binds monitoring there. On
-// the hub's image (nats:2.15.3-alpine) busybox wget takes ::1 for localhost whenever the
-// container's loopback has IPv6, the Linux and Docker default, and nothing listens on [::1] then,
-// so the check names the address the server binds (core/nats_monitor_healthcheck_live_test.go).
 func (l Launch) monitorHost() string {
 	if l.monitorOnLoopback {
 		return core.PrivateMonitorHost
@@ -108,11 +91,6 @@ func (l Launch) monitorHost() string {
 	return "localhost"
 }
 
-// NatsLaunch returns the NATS container's launch. Without authorization the image's own entrypoint
-// runs nats-server with serverArgs. With it, the task has no file of its own to mount, so
-// `/bin/sh -c` runs core's StartScript, which `envoy-infra render nats-start-script` prints, and
-// which binds monitoring to core.PrivateMonitorHost beside privateProjects; its refusals, each a
-// core.InputError naming its input, pass through as they are.
 func NatsLaunch(authorization *core.Authorization, header, serverArgs []string, configPath string) (Launch, error) {
 	if authorization == nil {
 		return Launch{fields: []core.Field{{Key: "command", Value: append([]string{"nats-server"}, serverArgs...)}}}, nil

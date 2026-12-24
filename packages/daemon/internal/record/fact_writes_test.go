@@ -14,30 +14,28 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The end rule of a step's run reads three inputs the store writes - the issue's record, its pull
-// request and its hand-over fence - and the fact's settle reads the runs of each issue its
-// transaction wrote one of them for (IssuesWritten). So each writer of those inputs keeps its
-// issue, once, in the order of its first write, in a ctx that keeps writes (WithIssueWrites); a
-// writer that kept none would leave the run its write ends unended. A ctx that keeps no writes
-// keeps nothing, which is the control.
 func TestEachWriterOfAnEndInputKeepsItsIssue(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
-	keys := []string{"LEGION-301", "LEGION-302", "LEGION-303", "LEGION-304", "LEGION-305"}
+	keys := []string{"LEGION-301", "LEGION-302", "LEGION-303", "LEGION-304", "LEGION-305", "LEGION-306"}
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, key := range keys {
-			must(t, store.PutIssue(t.Context(), tx, issueFixture(key)))
+			must(t, writeIssue(t.Context(), tx, store, issueFixture(key)))
 		}
 	})
+	acceptance := TaskPlace{Kind: "step", Position: 5}
+	signedAt := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
 	write := func(ctx context.Context, tx pgx.Tx) {
 		t.Helper()
-		must(t, store.PutIssue(ctx, tx, issueFixture(keys[0])))
+		must(t, writeIssue(ctx, tx, store, issueFixture(keys[0])))
 		must(t, store.PutPullRequest(ctx, tx, PullRequest{Issue: keys[1], Repo: "sjawhar/legion", Number: 1302, Branch: "legion/" + keys[1],
 			HeadSHA: "b1", State: PullRequestOpen, Failing: []string{}, Cancelled: []string{}}))
 		must(t, store.PutHandover(ctx, tx, Handover{Issue: keys[2], Tree: keys[2], Generation: 1}))
 		must(t, store.DeleteHandover(ctx, tx, keys[3]))
 		must(t, store.DeleteHandoverAt(ctx, tx, keys[4], keys[4], 1))
-		must(t, store.PutIssue(ctx, tx, issueFixture(keys[0])))
+		must(t, store.MarkSignedOff(ctx, tx, runTask(t, tx, keys[5], 1, "default"), acceptance, signedAt))
+		must(t, writeIssue(ctx, tx, store, issueFixture(keys[0])))
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		kept := WithIssueWrites(t.Context())
@@ -53,16 +51,8 @@ func TestEachWriterOfAnEndInputKeepsItsIssue(t *testing.T) {
 	})
 }
 
-// A fact runs the admission pass only where its transaction wrote a record of the project that
-// admission reads (RecordsWritten). Every writer of those rows keeps the mark in a ctx that keeps
-// writes when its statement matches a row, a row set to the value it held among them, and only
-// the writers of an issue's record, pull request and hand-over fence name the issue among
-// IssuesWritten, which the end of a step's run reads: the movement and the phase rows a late
-// handoff writes keep the mark and name no issue. The controls are a statement that matches no
-// row (a fence that refuses it, a key that names none), the repository backfill, which runs
-// outside any fact, and a ctx that keeps no writes. Each case runs in a transaction of its own,
-// rolled back, after a seed of its own made without the mark.
 func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	const key, generation = "LEGION-310", 3
@@ -90,14 +80,12 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct {
-		name        string
-		seed, write step
-		// marks is whether the write keeps the mark, and issue whether it names key among the
-		// issues written.
+		name         string
+		seed, write  step
 		marks, issue bool
 	}{
 		{name: "an issue's record", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.PutIssue(ctx, tx, issueFixture(key)))
+			must(t, writeIssue(ctx, tx, store, issueFixture(key)))
 		}, marks: true, issue: true},
 		{name: "its movement", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.MarkIssueMoved(ctx, tx, key, at))
@@ -158,8 +146,6 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 			_, err := store.ClearGeneration(ctx, tx, issueFixture(key), forgetNothing)
 			must(t, err)
 		}},
-		// The clear saves the merged row's merge as the issue's snapshot before it deletes the row
-		// (clearPullRequests), and the snapshot's writer names the issue.
 		{name: "a next change's clear of its merged pull request", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.PutPullRequest(ctx, tx, merged))
 		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
@@ -234,24 +220,16 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 		{name: "control: the claim left of an issue with no record", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.RecordClaimLeft(ctx, tx, "LEGION-999", &ClaimLeft{Holder: "user:alice", Reason: ClaimLeftPerson, At: at}))
 		}},
-		{name: "the start at its branch marked", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.MarkBranchStarted(ctx, tx, key, generation))
-		}, marks: true},
-		{name: "control: a branch start marked at a generation the mark already stands at", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.MarkBranchStarted(ctx, tx, key, generation))
-		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.MarkBranchStarted(ctx, tx, key, generation))
-		}},
 		{name: "a withdrawal cleared from the stored wait", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			encoded, err := json.Marshal(StoredWait{Entered: at, Withdrawn: []WaitWithdrawal{{ID: 1, Text: "a defect", Reason: "the architect withdrew it", At: at}}})
 			must(t, err)
 			_, err = tx.Exec(ctx, "update issues set close_wait = $2 where key = $1", key, encoded)
 			must(t, err)
 		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.ClearWaitWithdrawals(ctx, tx, key, []WaitWithdrawal{{ID: 1, At: at}}))
+			must(t, store.ClearWaitShown(ctx, tx, key, StoredWait{Withdrawn: []WaitWithdrawal{{ID: 1, At: at}}}))
 		}, marks: true},
 		{name: "control: the wait cleared of an issue with no record", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.ClearWaitWithdrawals(ctx, tx, "LEGION-999", []WaitWithdrawal{{ID: 1, At: at}}))
+			must(t, store.ClearWaitShown(ctx, tx, "LEGION-999", StoredWait{Withdrawn: []WaitWithdrawal{{ID: 1, At: at}}}))
 		}},
 		{name: "control: the repository backfill, outside any fact",
 			seed: sql(`update issues set github_repo = '' where key = 'LEGION-310'`),
@@ -343,10 +321,10 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 			must(t, store.DeleteTasks(ctx, tx, key, generation, []string{"a"}))
 		}, marks: true},
 		{name: "a plan's task moved", seed: seedPlan, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.MoveTask(ctx, tx, key, generation, "a", TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning))
+			must(t, store.MoveTask(ctx, tx, taskOf(t, tx, key, generation, "a").ID, TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning))
 		}, marks: true},
 		{name: "a plan's task stopped", seed: seedPlan, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.StopTask(ctx, tx, key, generation, "a", "its owner stopped it"))
+			must(t, store.StopTask(ctx, tx, taskOf(t, tx, key, generation, "a").ID, "its owner stopped it"))
 		}, marks: true},
 		{name: "a plan's task's counts", seed: seedPlan, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.PutReturnCounts(ctx, tx, key, generation, "a", ReturnCounts{Pass: 1}))
@@ -354,7 +332,7 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			inRolledBackTx(t, st, func(ctx context.Context, tx pgx.Tx) {
-				must(t, store.PutIssue(ctx, tx, issueFixture(key)))
+				must(t, writeIssue(ctx, tx, store, issueFixture(key)))
 				if tc.seed != nil {
 					tc.seed(t, ctx, tx)
 				}
@@ -371,18 +349,15 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		plain := t.Context()
-		must(t, store.PutIssue(plain, tx, issueFixture(key)))
+		must(t, writeIssue(plain, tx, store, issueFixture(key)))
 		if RecordsWritten(plain) {
 			t.Fatal("a ctx that keeps no writes kept the mark, want none")
 		}
 	})
 }
 
-// errRolledBack is what inRolledBackTx's transaction returns, so that it rolls back.
 var errRolledBack = errors.New("the case's transaction is rolled back")
 
-// inRolledBackTx runs fn in a transaction of st that is rolled back, so each case of a test
-// starts from the same rows.
 func inRolledBackTx(t *testing.T, st *store.Store, fn func(ctx context.Context, tx pgx.Tx)) {
 	t.Helper()
 	err := store.Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

@@ -11,12 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A pause that stops a claim owing it a launch writes that launch's start naming the claim it
-// stopped (record.SuperviseRequest.Claim) where that claim is not its role's own token, so the
-// start brings that claim back and no other: here the agent of key a, `…-implementer`, on the
-// tester's step. A start naming none reads back as the tester's own token
-// (record.SuperviseRequest.ClaimOf). The tester's own claim is held to the same rule, and its
-// start names no claim.
 func TestAPauseOwesItsLaunchToTheClaimItStopped(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -62,11 +56,6 @@ func TestAPauseOwesItsLaunchToTheClaimItStopped(t *testing.T) {
 	}
 }
 
-// A pause's stop row names the claim it stops where that claim is not its role's own token
-// (pause.StopRow, record.SuperviseClaimNamed): the agent of key a, `…-implementer`, holding the
-// tester's role, is named, and the executor stops it (record.SuperviseRequest.ClaimOf). The
-// tester's own claim is not named, and its row carries no `claim` key, so with no plan that names a
-// key a release before this one reads every stop row.
 func TestAPauseStopRowNamesAClaimThatIsNotItsRolesOwn(t *testing.T) {
 	t.Parallel()
 	held := store.Pause{ID: 7, Project: "LEGION", Reason: "the model provider is down"}

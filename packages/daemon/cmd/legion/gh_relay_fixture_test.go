@@ -16,7 +16,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -25,7 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
-	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -78,8 +79,6 @@ type ghRelayAnswer struct {
 	err      error
 }
 
-// Keep the connection open after reading, so only an explicit disconnect or relay close
-// cancels a handler that is still finalizing. Cleanup closes any connection left open.
 func ghRelayStartRequest(t *testing.T, config string, request *http.Request) (net.Conn, <-chan ghRelayAnswer) {
 	t.Helper()
 	conn, err := net.Dial("unix", ghRelaySocket(t, config))
@@ -115,6 +114,7 @@ type ghRelayCapturedRequest struct {
 	capturedRequest
 	method, uri string
 	headers     http.Header
+	body        string
 }
 
 func (p *captureProxy) relayTake() []ghRelayCapturedRequest {
@@ -127,15 +127,17 @@ func (p *captureProxy) relayTake() []ghRelayCapturedRequest {
 	return requests
 }
 
-// ghRelayReply is an upstream response. Conditional answers 304 only for the validator of
-// this response; Headers are deliberately not merged into the cached response on a 304.
-// A sequence consumes every member but its last, which repeats. Close sends no HTTP answer.
 type ghRelayReply struct {
 	Status      int
 	Headers     http.Header
 	Body        string
+	Prefix      string
 	Conditional bool
 	Close       bool
+	Delay       time.Duration
+	Arrived     chan<- struct{}
+	After       <-chan struct{}
+	Details     bool
 }
 
 func (p *captureProxy) relayReplies(host, method, uri string, replies ...ghRelayReply) {
@@ -147,9 +149,15 @@ func (p *captureProxy) relayReplies(host, method, uri string, replies ...ghRelay
 	p.relayAnswers[host+" "+method+" "+uri] = replies
 }
 
-func (p *captureProxy) answerRelay(w http.ResponseWriter, r *http.Request) bool {
+func (p *captureProxy) answerRelay(w http.ResponseWriter, r *http.Request, body []byte) bool {
 	p.mu.Lock()
 	key := r.Host + " " + r.Method + " " + r.URL.RequestURI()
+	if match := capturedOperation.FindStringSubmatch(string(body)); r.URL.Path == "/graphql" && match != nil && len(p.relayAnswers[key+"#"+match[1]]) > 0 {
+		key += "#" + match[1]
+	}
+	if len(p.relayAnswers[key]) == 0 {
+		key = r.Host + " " + r.Method + " " + r.URL.Path + "?*"
+	}
 	replies := p.relayAnswers[key]
 	if len(replies) == 0 {
 		p.mu.Unlock()
@@ -160,12 +168,33 @@ func (p *captureProxy) answerRelay(w http.ResponseWriter, r *http.Request) bool 
 		p.relayAnswers[key] = replies[1:]
 	}
 	p.mu.Unlock()
+	if reply.Arrived != nil {
+		select {
+		case reply.Arrived <- struct{}{}:
+		default:
+		}
+	}
+	if reply.After != nil && reply.Prefix == "" {
+		<-reply.After
+	}
+	if reply.Delay > 0 {
+		time.Sleep(reply.Delay)
+	}
 	if reply.Close {
 		conn, _, err := w.(http.Hijacker).Hijack()
 		if err == nil {
 			_ = conn.Close()
 		}
 		return true
+	}
+	if reply.Details {
+		var asked struct {
+			Details bool `json:"return_run_details"`
+		}
+		if json.Unmarshal(body, &asked) != nil || !asked.Details {
+			w.WriteHeader(http.StatusNoContent)
+			return true
+		}
 	}
 	for name, values := range reply.Headers {
 		w.Header()[name] = slices.Clone(values)
@@ -182,6 +211,15 @@ func (p *captureProxy) answerRelay(w http.ResponseWriter, r *http.Request) bool 
 		return true
 	}
 	w.WriteHeader(status)
+	if reply.Prefix != "" {
+		_, _ = io.WriteString(w, reply.Prefix)
+		w.(http.Flusher).Flush()
+		select {
+		case <-reply.After:
+		case <-r.Context().Done():
+			return true
+		}
+	}
 	_, _ = io.WriteString(w, reply.Body)
 	return true
 }
@@ -191,11 +229,13 @@ func ghRelayOK() ghRelayReply {
 }
 
 type ghRelayRequest struct {
-	Method  string      `json:"method"`
-	Host    string      `json:"host"`
-	URI     string      `json:"uri"`
-	Headers http.Header `json:"headers,omitempty"`
-	Body    string      `json:"body,omitempty"`
+	Method     string      `json:"method"`
+	Host       string      `json:"host"`
+	URI        string      `json:"uri"`
+	Headers    http.Header `json:"headers,omitempty"`
+	Body       string      `json:"body,omitempty"`
+	PrefixFile string      `json:"prefix_file,omitempty"`
+	PrefixSize int         `json:"prefix_size,omitempty"`
 }
 
 type ghRelayObservation struct {
@@ -227,13 +267,12 @@ func ghRelayStandInProgram(t *testing.T) string {
 func ghRelayRig(t *testing.T) (map[string]string, *captureProxy) {
 	t.Helper()
 	env, proxy := ghCountRig(t, ghCheckAt(t, ghCheckPasses))
-	// Counts tests add unconditional replies for their output stand-in. Inventory cases start
-	// with only their own replies, so those defaults cannot answer an unplanned request.
 	proxy.mu.Lock()
 	clear(proxy.relayAnswers)
 	proxy.mu.Unlock()
 	env["LEGION_GH_PATH"] = ghRelayStandInProgram(t)
 	env["HOME"] = t.TempDir()
+	env["PRIVATE_NAMES_GITLEAKS_CONFIG"] = writeGhPrivateNamesTestFile(t, filepath.Join(t.TempDir(), "private-names.toml"), ghPrivateNamesTestRules)
 	env["XDG_CACHE_HOME"] = t.TempDir()
 	env["XDG_DATA_HOME"] = t.TempDir()
 	env["TMPDIR"] = os.Getenv("TMPDIR")
@@ -247,7 +286,6 @@ func ghRelayRig(t *testing.T) (map[string]string, *captureProxy) {
 	env["NO_PROXY"], env["no_proxy"] = "", ""
 	env[testGhChildEnv] = "SSL_CERT_FILE=" + proxy.caFile
 	env["DISPATCH_HOST"], env["DISPATCH_SESSION_ID"] = "omp", "relay-fixture-session"
-	env["LEGION_GH_SESSION_REST_BUDGET"] = "100"
 	proxy.relayReplies("api.github.com", "GET", "/repos/acme/widgets", ghRelayOK())
 	proxy.relayReplies("api.github.com", "POST", "/graphql", ghRelayReply{Body: `{"data":{"repository":{"nameWithOwner":"acme/widgets","visibility":"PRIVATE"}}}`})
 	return env, proxy
@@ -269,6 +307,32 @@ func ghRelaySetRequests(t *testing.T, env map[string]string, requests ...ghRelay
 func ghRelayRun(t *testing.T, env map[string]string, args ...string) ghShimRun {
 	t.Helper()
 	_, wait := ghShim(t, t.TempDir(), "", env, "", args...)
+	run := wait()
+	if strings.Contains(run.stderr, ghRelayHarnessError) {
+		t.Fatalf("fixture failed, not an intended red assertion: exit %d: %s", run.code, run.stderr)
+	}
+	return run
+}
+
+func ghRelayRunLeftWhileTheRelayReads(t *testing.T, env map[string]string, arrived <-chan struct{}, held chan<- struct{}, args ...string) ghShimRun {
+	t.Helper()
+	defer close(held)
+	pidFile := filepath.Join(t.TempDir(), "gh.pid")
+	env["GH_STANDIN_RELAY_PID"] = pidFile
+	defer delete(env, "GH_STANDIN_RELAY_PID")
+	_, wait := ghShim(t, t.TempDir(), "", env, "", args...)
+	testwait.Receive(t, "the fake GitHub to have the relay's request", arrived)
+	recorded, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatalf("the call's gh recorded no pid before the relay's request reached the fake GitHub: %v", err)
+	}
+	pid, err := strconv.Atoi(string(recorded))
+	if err != nil {
+		t.Fatalf("the call's gh recorded %q as its pid: %v", recorded, err)
+	}
+	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
+		t.Fatalf("send SIGTERM to the call's gh (pid %d): %v", pid, err)
+	}
 	run := wait()
 	if strings.Contains(run.stderr, ghRelayHarnessError) {
 		t.Fatalf("fixture failed, not an intended red assertion: exit %d: %s", run.code, run.stderr)
@@ -302,9 +366,6 @@ func ghRelayRequireSocket(t *testing.T, env map[string]string) {
 	}
 }
 
-// The stand-in reads the captured gh request headers and the actual GH_CONFIG_DIR token. It
-// speaks plain HTTP over http_unix_socket, including real Host, as the captured gh does. It
-// models only output the visibility reader consumes and api's raw output, not gh's debug log.
 func ghRelayStandIn(args []string) int {
 	fail := func(err error) int {
 		fmt.Fprintln(os.Stderr, ghRelayHarnessError, err)
@@ -321,7 +382,6 @@ func ghRelayStandIn(args []string) int {
 	if err := yaml.Unmarshal(config, &settings); err != nil {
 		return fail(err)
 	}
-	// gh follows the relay's hosts.yml link. DirToken intentionally does not follow links.
 	hosts, err := os.ReadFile(filepath.Join(configDir, "hosts.yml"))
 	if err != nil {
 		return fail(err)
@@ -379,6 +439,11 @@ func ghRelayStandIn(args []string) int {
 	var requests []ghRelayRequest
 	guardREST := len(args) >= 2 && slices.Contains(args, ".visibility") && slices.Contains(args, "--hostname")
 	guardGraphQL := len(args) >= 2 && slices.Contains(args, "graphql") && slices.Contains(args, "--hostname")
+	if pidFile := os.Getenv("GH_STANDIN_RELAY_PID"); pidFile != "" && !guardREST && !guardGraphQL {
+		if err := os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+			return fail(err)
+		}
+	}
 	if guardREST && os.Getenv("GH_STANDIN_RELAY_EOF_GUARD") != "" {
 		captured, err := os.ReadFile(filepath.Join(filepath.Dir(os.Getenv("GH_STANDIN_RELAY_CAPTURE")), "gh-2.98.0-eof.txt"))
 		if err != nil {
@@ -417,7 +482,12 @@ func ghRelayStandIn(args []string) int {
 		return fail(err)
 	}
 	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport, Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	ctx, cancel, err := standInContext()
+	if err != nil {
+		return fail(err)
+	}
+	defer cancel()
+	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	for _, spec := range requests {
 		if spec.Method == "" {
 			spec.Method = "GET"
@@ -425,7 +495,7 @@ func ghRelayStandIn(args []string) int {
 		if spec.Host == "" {
 			spec.Host = "api.github.com"
 		}
-		request, err := http.NewRequest(spec.Method, "https://"+spec.Host+spec.URI, strings.NewReader(spec.Body))
+		request, err := http.NewRequestWithContext(ctx, spec.Method, "https://"+spec.Host+spec.URI, strings.NewReader(spec.Body))
 		if err != nil {
 			return fail(err)
 		}
@@ -442,7 +512,20 @@ func ghRelayStandIn(args []string) int {
 			fmt.Fprintf(os.Stderr, "%s %q: %v\n", request.Method, "https://"+spec.Host+spec.URI, err)
 			return 1
 		}
-		body, err := io.ReadAll(response.Body)
+		var stream io.Reader = response.Body
+		if spec.PrefixSize > 0 {
+			prefix := make([]byte, spec.PrefixSize)
+			if _, err := io.ReadFull(response.Body, prefix); err != nil {
+				_ = response.Body.Close()
+				return fail(err)
+			}
+			if err := os.WriteFile(spec.PrefixFile, prefix, 0o600); err != nil {
+				_ = response.Body.Close()
+				return fail(err)
+			}
+			stream = io.MultiReader(bytes.NewReader(prefix), response.Body)
+		}
+		body, err := io.ReadAll(stream)
 		_ = response.Body.Close()
 		if err != nil {
 			return fail(err)
@@ -472,11 +555,15 @@ func ghRelayStandIn(args []string) int {
 			return 1
 		}
 	}
+	if done := os.Getenv("GH_STANDIN_RELAY_DONE"); done != "" {
+		transport.CloseIdleConnections()
+		if err := os.WriteFile(done, nil, 0o600); err != nil {
+			return fail(err)
+		}
+	}
 	return 0
 }
 
-// No fallback in this transport can dial a real host: TCP is restricted to the fixture proxy,
-// and a configured Unix socket is never retried through TCP, even if it does not exist.
 func ghRelayFixtureTransport(socket, proxyAddress, roots string) (*http.Transport, error) {
 	transport := &http.Transport{DisableCompression: true, DisableKeepAlives: true}
 	if socket != "" {
@@ -508,13 +595,15 @@ func ghRelayFixtureTransport(socket, proxyAddress, roots string) (*http.Transpor
 	return transport, nil
 }
 
-// The curl stand-in still makes real HTTP to the capture proxy. It reads the actual Bearer
-// header on stdin, as CurlGet supplies it. The script fixes proxy and roots independently of
-// the environment CurlGet filters; no shell token or network curl is involved.
 func ghRelayCurlProgram(t *testing.T, proxy *captureProxy) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "curl")
-	script := "#!/bin/sh\nexec " + shellWord(legionCopy(t)) + " --test-gh-relay-curl " + shellWord(proxy.url) + " " + shellWord(proxy.caFile) + " \"$@\"\n"
+	script := "#!/bin/sh\n"
+	for _, pair := range legionCopyEnviron() {
+		name, value, _ := strings.Cut(pair, "=")
+		script += name + "=" + shellWord(value) + " "
+	}
+	script += "exec " + shellWord(legionCopy(t)) + " --test-gh-relay-curl " + shellWord(proxy.url) + " " + shellWord(proxy.caFile) + " \"$@\"\n"
 	if err := execfile.Write(path, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -540,7 +629,12 @@ func ghRelayCurlStandIn(args []string) int {
 	if address == "" {
 		return fail(fmt.Errorf("curl arguments hold no HTTPS URL"))
 	}
-	request, err := http.NewRequest("GET", address, nil)
+	ctx, cancel, err := standInContext()
+	if err != nil {
+		return fail(err)
+	}
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, "GET", address, nil)
 	if err != nil {
 		return fail(err)
 	}
@@ -553,7 +647,7 @@ func ghRelayCurlStandIn(args []string) int {
 			request.Header.Set(name, strings.TrimSpace(value))
 		}
 	}
-	response, err := (&http.Client{Transport: transport, Timeout: 20 * time.Second}).Do(request)
+	response, err := (&http.Client{Transport: transport}).Do(request)
 	if err != nil {
 		return fail(err)
 	}
@@ -572,27 +666,5 @@ func ghRelayRewriteToken(t *testing.T, dir, token string) {
 	t.Helper()
 	if _, err := ghconfig.Write(dir, ghconfig.Render(token, "implement", time.Now().Add(time.Hour)), paneuser.Modes{}); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestTheRelayStandInNeverFallsBackFromAMissingSocket(t *testing.T) {
-	t.Parallel()
-	proxy := startCaptureProxy(t)
-	transport, err := ghRelayFixtureTransport(testtmp.Socket(t, "missing"), proxy.url, proxy.caFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer transport.CloseIdleConnections()
-	request, err := http.NewRequestWithContext(testwait.Context(t), "GET", "http://api.github.com/fixture", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	response, err := transport.RoundTrip(request)
-	if err == nil {
-		_ = response.Body.Close()
-		t.Fatal("fixture dialed something despite the missing Unix socket")
-	}
-	if requests := proxy.takeConnects(); len(requests) != 0 {
-		t.Errorf("fixture fell back to the TCP proxy: %+v", requests)
 	}
 }

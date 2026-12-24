@@ -13,15 +13,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
 
-// namedWrite is one write a test makes through one entry point of guard.
 type namedWrite struct {
 	name  string
 	write func(ctx context.Context, guard *Guard) error
 }
 
-// writesNamingTheHost are the three writes to a public destination that name the fixture's host,
-// one through each entry point that runs the shared check: a push whose ref name names it, from
-// the local commit local; a gh call whose title names it; and a text whose body names it.
 func writesNamingTheHost(t *testing.T, local string) []namedWrite {
 	t.Helper()
 	dir := t.TempDir()
@@ -50,11 +46,8 @@ func writesNamingTheHost(t *testing.T, local string) []namedWrite {
 	}
 }
 
-// A deployment that names its rule file in LEGION_PRIVATE_NAME_RULES_FILE has the guard run it:
-// a push, a gh call and a text that name the fixture's host to a public destination are each
-// refused by the rule pass, after the shared check cleared them and the visibility read answered
-// public.
 func TestANamedRuleFileRefusesAFixtureName(t *testing.T) {
+	t.Parallel()
 	for _, write := range writesNamingTheHost(t, noSHA) {
 		t.Run(write.name, func(t *testing.T) {
 			var asked []string
@@ -77,11 +70,8 @@ func TestANamedRuleFileRefusesAFixtureName(t *testing.T) {
 	}
 }
 
-// A deployment that names no rule file runs no private-name rule: the same three writes pass. The
-// shared check runs for each of them, as it does today; the visibility seam is never asked, and the
-// push's commits are never read (the stand-in git on PATH, which would be asked for the commit the
-// push names, never runs). An empty pointer names no file either.
 func TestNoRuleFileRunsNoPrivateNameRule(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		pointer []string
@@ -122,22 +112,13 @@ func TestNoRuleFileRunsNoPrivateNameRule(t *testing.T) {
 	}
 }
 
-// A rule file the guard cannot use refuses the write as a setup failure that names the file,
-// before any visibility is read: a deployment that named rules meant them to run. Each way the
-// file can fail is one case. ReadRulesContent, the read the guard and the daemon's boot share,
-// refuses a file it cannot read, or one longer than MaxRulesFile, in a phrase that follows the
-// file's name, and answers every other file whole for the compile to refuse. A file one byte past
-// MaxRulesFile is refused for its length, and one at the bound is read whole, so what refuses it
-// is what it holds.
 func TestARuleFileTheGuardCannotReadRefusesTheWrite(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// content is the file's text; a case with none writes no file at all.
+		name    string
 		content string
-		// says is what the failure must say of why.
-		says string
-		// unread is whether ReadRulesContent itself refuses the file, its error then exactly says.
-		unread bool
+		says    string
+		unread  bool
 	}{
 		{name: "a missing file", says: "could not be opened: no such file or directory", unread: true},
 		{
@@ -209,11 +190,6 @@ func TestARuleFileTheGuardCannotReadRefusesTheWrite(t *testing.T) {
 	}
 }
 
-// A rule set checks records with no guard at all, as the daemon's branch create runs the set it
-// compiled at boot (internal/ghbranch's Create): a clean ref name passes, and one naming the
-// fixture's host is refused by the rules, one line naming the class. It reads no environment: a
-// pointer the environment holds, here one to a file that is not there, over which a guard would
-// refuse the write, changes nothing.
 func TestARuleSetChecksRecordsWithNoGuard(t *testing.T) {
 	t.Setenv(RulesFileVar, filepath.Join(t.TempDir(), "absent.toml"))
 	rules := fixtureRules(t)
@@ -226,9 +202,8 @@ func TestARuleSetChecksRecordsWithNoGuard(t *testing.T) {
 	}
 }
 
-// The secret and its pointer are spelled as the deployment spells them: a role's guard reads the
-// pointer its launch's runtime sets for the secret.
 func TestTheRuleFileVariableIsTheLaunchSecretsPointer(t *testing.T) {
+	t.Parallel()
 	for got, want := range map[string]string{
 		RulesSecret:  "LEGION_PRIVATE_NAME_RULES",
 		RulesFileVar: "LEGION_PRIVATE_NAME_RULES_FILE",

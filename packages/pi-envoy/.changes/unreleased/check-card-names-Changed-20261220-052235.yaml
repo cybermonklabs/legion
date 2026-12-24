@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The card of a Dispatch `check.state_changed` event that names one check leaves out `checks`, the
+  head's whole set of checks, so it no longer repeats every check name of the issue on each check's
+  state. The card of a head's set form, which names no check, keeps `checks`.
+time: 2026-12-20T05:22:35Z
+custom:
+    Issue: check-card-names

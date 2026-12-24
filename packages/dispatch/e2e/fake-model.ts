@@ -1,84 +1,42 @@
 import { harnessPorts } from "./harness-ports";
 
-// The stand-in model: the model service every model group of the server calls, since
-// `e2e/run-server.sh` hands this listener's URL to the server as DISPATCH_TEST_MODEL_URL under
-// DISPATCH_TEST_HOOKS=1. It answers both protocols a group speaks, over plain HTTP: Anthropic
-// Messages (`POST /v1/messages`) and OpenAI Chat Completions (`POST <any path>/chat/completions`,
-// which an Azure AI Foundry chat deployment speaks), each whole or streamed as the request asks.
-// The server sends it no credential, and it checks none. Each request names its group's
-// deployment as its model, so a row tells one group's calls from another's by that name.
-//
-// It is the browser harness's counterpart of `internal/dispatch/modeltest`, and answers the same
-// way: from the rules a row scripts, the first rule that matches a request answering it, and an
-// error where none does. A row scripts it through `e2e/fake-model-helpers.ts`:
-// `PUT /__fixture/rules` replaces the rules, `GET /__fixture/requests` answers every request since
-// the last reset, `PUT /__fixture/requests` forgets them, `PUT /__fixture/release` answers every
-// call a held reply keeps open, and `PUT /__fixture/reset` clears the rules and the requests and
-// answers the held calls, which `e2e/seed.ts` does before every row.
+type FakeModelProtocol = "anthropic" | "chat";
 
-/** The protocol a request came in: Anthropic Messages, or OpenAI Chat Completions. */
-export type FakeModelProtocol = "anthropic" | "chat";
-
-/** What the stand-in answers one request with. */
-export interface FakeModelReply {
-  /** The model's text; empty where unset. */
+interface FakeModelReply {
   readonly text?: string;
-  /** Set and not 200, the protocol's error object is answered with this status, its message the
-   *  text, in place of a reply. */
   readonly status?: number;
-  /** How long the stand-in waits before it answers. */
   readonly delayMs?: number;
-  /** Set, the stand-in keeps the call open after any delay and answers it only once a row
-   *  releases it (`PUT /__fixture/release`, `releaseModelCalls`), so a row decides when the model
-   *  answers by an event rather than by a delay sized to the page's clock. */
   readonly held?: boolean;
+  readonly chunkMs?: number;
 }
 
-/** A rule answers the requests it matches with its reply. A request is matched by the first rule,
- *  in the order given, whose fields that are set all hold. */
 export interface FakeModelRule {
-  /** Matches a request that names it as its model: a group's deployment. */
   readonly model?: string;
-  /** Matches a request whose text (`FakeModelRequest.text`) holds it. */
   readonly contains?: string;
-  /** Uses the rule up on the first request it answers, so rules given with it answer the next
-   *  requests in turn. */
   readonly once?: boolean;
   readonly reply: FakeModelReply;
 }
 
-/** One request the stand-in got. */
 export interface FakeModelRequest {
   readonly protocol: FakeModelProtocol;
   readonly path: string;
-  /** The URL's query, as it arrived, without its `?`. */
   readonly query: string;
-  /** The model the request names. */
   readonly model: string;
-  /** The text of every message the request carries, its system prompt first, joined by
-   *  newlines. */
   readonly text: string;
   readonly stream: boolean;
-  /** The request's JSON body. */
   readonly body: unknown;
-  /** Wall-clock milliseconds when the call arrived, before any scripted delay. */
   readonly receivedAt: number;
-  /** Set only for a held reply, when a row released it. */
   releasedAt?: number;
-  /** Set only when the listener returns its response, after the delay; absent while pending. */
   answeredAt?: number;
-  /** The actual response's HTTP status, absent while pending. */
+  firstPieceAt?: number;
   status?: number;
-  /** The actual response body, including protocol framing for a streamed reply. */
   answer?: string;
 }
 
-/** What `GET /__fixture/requests` answers: every request since the last reset, oldest first. */
 export interface FakeModelRequests {
   readonly requests: readonly FakeModelRequest[];
 }
 
-/** The part of either protocol's request the stand-in reads. */
 interface WireRequest {
   readonly model?: string;
   readonly stream?: boolean;
@@ -87,14 +45,11 @@ interface WireRequest {
   readonly stream_options?: { readonly include_usage?: boolean };
 }
 
-/** The error a request no rule answers gets. */
 const unscripted = "the stand-in model has no reply scripted for this request";
 
-/** Every piece of fixture state this listener holds; `PUT /__fixture/reset` replaces it whole. */
 interface FakeModelState {
   rules: FakeModelRule[];
   requests: FakeModelRequest[];
-  /** What answers each call a held reply keeps open, in the order the calls came. */
   held: (() => void)[];
 }
 
@@ -102,7 +57,6 @@ function emptyState(): FakeModelState {
   return { held: [], requests: [], rules: [] };
 }
 
-/** Answers every call a held reply keeps open, and says how many there were. */
 function releaseHeld(): number {
   const held = state.held.splice(0);
   for (const release of held) release();
@@ -111,8 +65,6 @@ function releaseHeld(): number {
 
 let state = emptyState();
 
-/** The text a system prompt or a message's content carries: the string itself, or the text of
- *  each of its blocks or parts, a tool result's content included. */
 function textsOf(content: unknown): string[] {
   if (typeof content === "string") return [content];
   if (Array.isArray(content)) return content.flatMap(textsOf);
@@ -123,12 +75,10 @@ function textsOf(content: unknown): string[] {
   return [];
 }
 
-/** A rough count of a text's tokens, four characters a token, for a reply's usage. */
 function tokens(text: string): number {
   return Math.max(Math.floor([...text].length / 4), 1);
 }
 
-/** The rule that answers `request`, using up a `once` rule; undefined where none does. */
 function answer(request: FakeModelRequest): FakeModelReply | undefined {
   const index = state.rules.findIndex(
     (rule) =>
@@ -153,7 +103,6 @@ function isRule(value: unknown): value is FakeModelRule {
   );
 }
 
-/** One server-sent event, named where `name` is given. */
 function event(name: string | undefined, data: unknown): string {
   return `${name === undefined ? "" : `event: ${name}\n`}data: ${JSON.stringify(data)}\n\n`;
 }
@@ -166,12 +115,49 @@ function errorResponse(protocol: FakeModelProtocol, status: number, message: str
   return Response.json(body, { status });
 }
 
-/** The headers of a streamed reply. */
 const eventStream = {
   headers: { "Cache-Control": "no-cache", "Content-Type": "text/event-stream" },
 };
 
-function anthropicResponse(request: FakeModelRequest, text: string): Response {
+const pieceCharacters = 20;
+
+function piecesOf(text: string, chunkMs: number | undefined): string[] {
+  if (!chunkMs) return [text];
+  const characters = [...text];
+  const pieces: string[] = [];
+  for (let at = 0; at < characters.length || pieces.length === 0; at += pieceCharacters) {
+    pieces.push(characters.slice(at, at + pieceCharacters).join(""));
+  }
+  return pieces;
+}
+
+function eventStreamResponse(
+  request: FakeModelRequest,
+  head: string,
+  pieces: readonly string[],
+  tail: string,
+  chunkMs: number | undefined
+): Response {
+  if (!chunkMs) return new Response(head + pieces.join("") + tail, eventStream);
+  const encoder = new TextEncoder();
+  let sent = 0;
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (sent > 0) await Bun.sleep(chunkMs);
+      else request.firstPieceAt = Date.now();
+      const last = sent === pieces.length - 1;
+      controller.enqueue(
+        encoder.encode(`${sent === 0 ? head : ""}${pieces[sent]}${last ? tail : ""}`)
+      );
+      sent += 1;
+      if (last) controller.close();
+    },
+  });
+  return new Response(body, eventStream);
+}
+
+function anthropicResponse(request: FakeModelRequest, reply: FakeModelReply): Response {
+  const text = reply.text ?? "";
   const usage = { input_tokens: tokens(request.text), output_tokens: tokens(text) };
   const message = {
     id: "msg_standin",
@@ -188,7 +174,8 @@ function anthropicResponse(request: FakeModelRequest, text: string): Response {
       usage,
     });
   }
-  return new Response(
+  return eventStreamResponse(
+    request,
     event("message_start", {
       message: {
         ...message,
@@ -202,24 +189,31 @@ function anthropicResponse(request: FakeModelRequest, text: string): Response {
         content_block: { text: "", type: "text" },
         index: 0,
         type: "content_block_start",
-      }) +
+      }),
+    piecesOf(text, reply.chunkMs).map((piece) =>
       event("content_block_delta", {
-        delta: { text, type: "text_delta" },
+        delta: { text: piece, type: "text_delta" },
         index: 0,
         type: "content_block_delta",
-      }) +
-      event("content_block_stop", { index: 0, type: "content_block_stop" }) +
+      })
+    ),
+    event("content_block_stop", { index: 0, type: "content_block_stop" }) +
       event("message_delta", {
         delta: { stop_reason: "end_turn", stop_sequence: null },
         type: "message_delta",
         usage,
       }) +
       event("message_stop", { type: "message_stop" }),
-    eventStream
+    reply.chunkMs
   );
 }
 
-function chatResponse(request: FakeModelRequest, text: string, includeUsage: boolean): Response {
+function chatResponse(
+  request: FakeModelRequest,
+  reply: FakeModelReply,
+  includeUsage: boolean
+): Response {
+  const text = reply.text ?? "";
   const usage = {
     completion_tokens: tokens(text),
     prompt_tokens: tokens(request.text),
@@ -244,16 +238,28 @@ function chatResponse(request: FakeModelRequest, text: string, includeUsage: boo
       object: "chat.completion.chunk",
       usage: chunkUsage,
     });
-  return new Response(
-    chunk([{ delta: { content: text, role: "assistant" }, finish_reason: null, index: 0 }], null) +
-      chunk([{ delta: {}, finish_reason: "stop", index: 0 }], null) +
+  return eventStreamResponse(
+    request,
+    "",
+    piecesOf(text, reply.chunkMs).map((piece, i) =>
+      chunk(
+        [
+          {
+            delta: i === 0 ? { content: piece, role: "assistant" } : { content: piece },
+            finish_reason: null,
+            index: 0,
+          },
+        ],
+        null
+      )
+    ),
+    chunk([{ delta: {}, finish_reason: "stop", index: 0 }], null) +
       (includeUsage ? chunk([], usage) : "") +
       "data: [DONE]\n\n",
-    eventStream
+    reply.chunkMs
   );
 }
 
-/** Answers one call of either protocol, recording it. */
 async function serveModel(
   protocol: FakeModelProtocol,
   url: URL,
@@ -293,18 +299,23 @@ async function serveModel(
   } else if (reply.status !== undefined && reply.status !== 200) {
     response = errorResponse(protocol, reply.status, reply.text ?? "");
   } else if (protocol === "anthropic") {
-    response = anthropicResponse(request, reply.text ?? "");
+    response = anthropicResponse(request, reply);
   } else {
-    response = chatResponse(request, reply.text ?? "", wire.stream_options?.include_usage === true);
+    response = chatResponse(request, reply, wire.stream_options?.include_usage === true);
   }
-  request.answer = await response.clone().text();
+  const recorded = response.clone().text();
+  if (request.stream && reply?.chunkMs) {
+    void recorded.then((text) => {
+      request.answer = text;
+    });
+  } else {
+    request.answer = await recorded;
+  }
   request.answeredAt = Date.now();
   request.status = response.status;
   return response;
 }
 
-// FAKE_MODEL_PORT, or with it unset port 0, so the OS chooses; the line at the end reports the
-// port bound, which e2e/harness-start.ts reads.
 const server = Bun.serve({
   hostname: "127.0.0.1",
   port: harnessPorts().fakeModel.port,
@@ -332,8 +343,6 @@ const server = Bun.serve({
       return Response.json({ ok: true });
     }
     if (request.method === "PUT" && url.pathname === "/__fixture/requests") {
-      // The requests alone, so a row that made the server call a model while it was setting its
-      // fixture up can start counting from zero without scripting its rules again.
       state = { ...state, requests: [] };
       return Response.json({ ok: true });
     }
@@ -341,7 +350,6 @@ const server = Bun.serve({
       return Response.json({ released: releaseHeld() });
     }
     if (request.method === "PUT" && url.pathname === "/__fixture/reset") {
-      // A call a row left held is answered rather than left open behind the next row.
       releaseHeld();
       state = emptyState();
       return Response.json({ ok: true });

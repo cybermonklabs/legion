@@ -8,17 +8,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// conflictReadsVersion is the version of the migration this file tests, so the tests can migrate
-// through everything before it whatever lands beside it.
 const conflictReadsVersion = 20261119003157
 
-// The phase_ended rows queued before 20261119003157 are what it deletes: each tells a role its
-// phase ended on a conflict, a move this release no longer makes. A row of another kind queued
-// beside them stays.
 func TestTheConflictReadsMigrationDeletesTheQueuedPhaseEndedRows(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -55,13 +51,6 @@ func TestTheConflictReadsMigrationDeletesTheQueuedPhaseEndedRows(t *testing.T) {
 	t.Logf("the migration deleted the two queued phase_ended rows and kept the notice beside them")
 }
 
-// 20261119003157 adds pull_requests.conflict_read and pull_requests.merge_forward
-// (record.PullRequest.ConflictRead and MergeForward). A pull request written before it was
-// recorded by a release that read no conflict twice and asked for no merge forward, so it reads
-// back with neither, and what that release wrote reads back as it was written. A pull request
-// written after it with both set reads both back as written, and a write of neither, which is
-// how the daemon clears them, stores SQL null, which is what the way back in the migration's
-// header sets and what a row written before it holds.
 func TestAPullRequestKeepsItsConflictReadAndMergeForwardFrom20261119003157(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
@@ -91,7 +80,7 @@ func TestAPullRequestKeepsItsConflictReadAndMergeForwardFrom20261119003157(t *te
 		var pr *record.PullRequest
 		if err := Transact(ctx, store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			pr, err = record.NewStore().PullRequest(ctx, tx, issue)
+			pr, err = record.NewStore().PullRequestOnBranch(ctx, tx, issue, claim.IssueBranch(issue))
 			return err
 		}); err != nil || pr == nil {
 			t.Fatalf("read the pull request of %s after 20261119003157: %+v, %v", issue, pr, err)

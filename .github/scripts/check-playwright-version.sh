@@ -33,17 +33,19 @@
 # problem.
 #
 # Run from anywhere: .github/scripts/check-playwright-version.sh
-# CI runs it in ci.yaml's lint job, and its tests in ci.yaml's test job.
+# CI runs it as //.github/scripts:check_playwright_version, and its tests as
+# //.github/scripts:check_playwright_version_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
 # The reference grammar is .github/scripts/ci_images.py's, beside this script in the repository
-# it checks, which PYTHONPATH names: the digest this gate reads out of a FROM is the digest
-# .github/scripts/check-ci-images.sh holds to a row, and the upstream tag it reads is the one
+# it checks, which PYTHONPATH names: the digest this gate reads out of a FROM is read as
+# .github/scripts/check-ci-images.sh reads a reference, and the upstream tag it reads is the one
 # that check reads a row's repository with. PYTHONDONTWRITEBYTECODE keeps the import from
-# leaving a __pycache__ in the tree.
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts python3 <<'PY'
+# leaving a __pycache__ in the tree. The caller's PYTHONPATH stays after it: a Bazel target's
+# declared PyYAML is there (bazel/tools/defs.bzl).
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 <<'PY'
 import re
 import sys
 from pathlib import Path
@@ -192,7 +194,7 @@ def mirror_rows() -> dict[str, Mapping]:
     try:
         document = yaml.load(content, Loader=LineLoader)
     except yaml.YAMLError as error:
-        # One named line, never a traceback: this gate runs on every pull request, and a file it
+        # One named line, never a traceback: this gate runs in every merge group, and a file it
         # cannot parse is that file's problem to report, not a crash for everyone.
         problems.append(f"::error file={CI_IMAGES}::{CI_IMAGES} is not valid YAML: {one_line(error)}")
         return rows

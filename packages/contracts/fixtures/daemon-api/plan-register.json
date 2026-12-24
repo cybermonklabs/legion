@@ -1,6 +1,9 @@
 {
   "plan": {
     "version": 4,
+    "added": [
+      "a"
+    ],
     "tasks": [
       {
         "id": "a",
@@ -8,6 +11,7 @@
           "implementer",
           "reviewer"
         ],
+        "needs": [],
         "running": [
           {
             "kind": "step",

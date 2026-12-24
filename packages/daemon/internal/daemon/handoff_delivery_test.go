@@ -20,18 +20,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A conflict notice to the tester, and a merge-forward ask to the merger, whose role's one
-// registered session has stopped, wait in the outbox for a live holder. The real HTTPPublisher
-// publishes each to a stand-in listener that does what the listener does for a stopped Legion
-// agent (handOffToLegion): a body without "handoff": false is handed to the session's daemon and
-// answered 200 naming the session as its recipient and no holder, and a body that opts out is
-// answered 404 unclaimed, as for a role nobody holds. No daemon reads a hand-off
-// (listenerwire.LegionHandoff), so such a 200 would end the row delivered while no turn of the
-// session heard it. The same row stays queued through two drains, its attempts counted, and credits
-// no launch; the live holder that comes back takes it once, under that row's dedupe key, and the
-// same launch's ready then sends nothing again.
 func TestConflictMessageToAStoppedSessionWaitsForALiveHolder(t *testing.T) {
 	t.Parallel()
 	for _, role := range []claim.Role{claim.RoleTester, claim.RoleMerger} {
@@ -74,7 +65,7 @@ func TestConflictMessageToAStoppedSessionWaitsForALiveHolder(t *testing.T) {
 					Why: record.ConflictMergeNext, AskedAt: time.Now()}
 			}
 			runner, sup, pool, _ := mergeForwardRunnerAt(t, notify.New(server.URL, ""), at, status, record.PullRequestOpen, asked)
-			engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger())
+			engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 			token := launchedClaim(t, sup, key, key, role)
 			machine, ok := sup.Machine(token)
 			if !ok {
@@ -101,7 +92,7 @@ func TestConflictMessageToAStoppedSessionWaitsForALiveHolder(t *testing.T) {
 			credited := func(want uint64) {
 				t.Helper()
 				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-					pr, err := runner.records.PullRequestRow(ctx, tx, key)
+					pr, err := runner.records.PullRequestRowOnBranch(ctx, tx, key, claim.IssueBranch(key))
 					if err != nil {
 						return err
 					}
@@ -119,9 +110,6 @@ func TestConflictMessageToAStoppedSessionWaitsForALiveHolder(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			// queued reads the issue's notice rows, and fails unless there is exactly one: its id and
-			// its attempts so far. A refusal that ended the row and queued a new one would show a new
-			// id with no attempts, which a count of rows cannot tell from the row waiting.
 			queued := func(when string) (int64, int) {
 				t.Helper()
 				rows, err := pool.Query(ctx, "select id, attempts from outbox where issue = $1 and kind = $2", key, kind)
@@ -150,6 +138,7 @@ func TestConflictMessageToAStoppedSessionWaitsForALiveHolder(t *testing.T) {
 			if attempts != 0 {
 				t.Fatalf("before the first drain: notice row %d has %d attempts, want 0", waiting, attempts)
 			}
+			waitingKey := rowKey(t, pool, waiting)
 			for i, ahead := range []time.Duration{0, 4 * time.Minute} {
 				drainAt(t, runner, ahead, "the registered session is stopped, so the notice waits")
 				if id, attempts := queued("stopped session"); id != waiting || attempts != i+1 {
@@ -174,8 +163,8 @@ func TestConflictMessageToAStoppedSessionWaitsForALiveHolder(t *testing.T) {
 				if sent.Topic != notify.RoleTopicPrefix+string(token) || sent.Handoff == nil || *sent.Handoff {
 					t.Errorf("publish %+v, want this role's topic with handoff: false", sent)
 				}
-				if sent.DedupeKey != record.OutboxKey(waiting) {
-					t.Errorf("publish carried dedupe key %q, want %q, the waiting row's, on every attempt", sent.DedupeKey, record.OutboxKey(waiting))
+				if sent.DedupeKey != waitingKey {
+					t.Errorf("publish carried dedupe key %q, want %q, the waiting row's, on every attempt", sent.DedupeKey, waitingKey)
 				}
 			}
 		})

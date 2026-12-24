@@ -8,20 +8,24 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// dueReviewRows is the from and where of the reads of due technical reviews, with the project as
-// $1, the reviewer's role as $2 and the latest completion as $3.
-const dueReviewRows = ` from (select distinct on (issue) * from phases
+var dueReviewRows = builtSQL(` from (select distinct on (issue, step_task) * from phases
 	where issue in (select member.key from issues member
-		where member.project = $1 and member.phase = 'reviewing'
+		where member.project = $1
 		and not exists (select 1 from issues root where root.key = member.tree and root.linger_until is not null))
-	and role = $2 order by issue, ` + phaseRowNowOrder + `) phases
-	where completed_at <= $3 and decision ? 'deferredStuck'`
+	and role = $2 order by issue, step_task, ` + rowNowOrder("phases") + `) phases
+	where completed_at <= $3 and decision ? 'deferredStuck'
+	and not exists (select 1 from issues member join plan_tasks t on t.issue = member.key and t.generation = member.generation
+		where member.key = phases.issue and t.task = phases.step_task and t.state in ('held', 'stopped'))`)
 
 func (s *Postgres) HasDeferredReviewRows(ctx context.Context, tx pgx.Tx, project string, completedBy time.Time) (bool, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return false, err
+	}
 	var due bool
-	if err := tx.QueryRow(ctx, `select exists(select 1`+dueReviewRows+`)`,
+	if err := tx.QueryRow(ctx, `select exists(select 1`+string(dueReviewRows)+`)`,
 		project, claim.RoleReviewer, completedBy).Scan(&due); err != nil {
 		return false, fmt.Errorf("check for due technical reviews: %w", err)
 	}
@@ -29,7 +33,10 @@ func (s *Postgres) HasDeferredReviewRows(ctx context.Context, tx pgx.Tx, project
 }
 
 func (s *Postgres) DeferredReviewRows(ctx context.Context, tx pgx.Tx, project string, completedBy time.Time) ([]PhaseRow, error) {
-	rows, err := tx.Query(ctx, `select `+phaseColumns+dueReviewRows+` order by issue`, project, claim.RoleReviewer, completedBy)
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `select `+phaseColumns+string(dueReviewRows)+` order by issue, step_task`, project, claim.RoleReviewer, completedBy)
 	if err != nil {
 		return nil, fmt.Errorf("list due technical reviews: %w", err)
 	}

@@ -13,16 +13,10 @@ import (
 	"github.com/yuin/goldmark/util"
 )
 
-// segmentsText is the text segments cover in source. Goldmark's own Segments.Value appends a
-// forced line feed into the buffer it reads, past the segment's end; this copies instead.
 func segmentsText(segments *gmtext.Segments, source []byte) string {
 	return segmentsTextPieces(segments, source, nil)
 }
 
-// segmentsTextPieces is segmentsText, and where pieces is not nil, it sets *pieces to the pieces
-// of that text it copies from source (sourcePiece), each segment's bytes, reusing its array. The
-// columns left of a tab a container took part of, written as spaces (Segment.Padding), and a line
-// feed goldmark forces (Segment.ForceNewline) are characters of the text that no piece holds.
 func segmentsTextPieces(segments *gmtext.Segments, source []byte, pieces *[]sourcePiece) string {
 	if pieces != nil {
 		*pieces = (*pieces)[:0]
@@ -43,10 +37,6 @@ func segmentsTextPieces(segments *gmtext.Segments, source []byte, pieces *[]sour
 	return text.String()
 }
 
-// origin is where a parsed source stands in what the caller wrote: line is the number its first
-// line has there, which a refusal names its line from, and server is how many bytes it opens with
-// that the server wrote ahead of the caller's text (parseTableRows's header), which charge the
-// write's elements nothing.
 type origin struct{ line, server int }
 
 var fromStart = origin{line: 1}
@@ -66,36 +56,25 @@ func (reader markdownReader) parse(source []byte, unclosedFrontmatter bool, budg
 	return root, nil
 }
 
-// read is goldmark's tree of source, its tables padded and its elements counted on budget, the
-// source's first server bytes the server's (origin), with the count and the parser context it
-// kept, or the refusal of markdown nested past either of parseSource's bounds, before anything else
-// refuses it. A display reader's parse is marked as one (displayParseKey), since a block nested
-// past a bound is no refusal there (nestingRefusal).
 func (reader markdownReader) read(source []byte, unclosedFrontmatter bool, budget *WriteBudget, server int) (ast.Node, *parseCount, parser.Context, error) {
 	pc, count := reader.readContext(unclosedFrontmatter, budget, server)
 	root, err := parseSource(reader.md.Parser(), source, pc)
 	return root, count, pc, err
 }
 
-// readContext is the context one parse of a document's markdown with reader runs in - the
-// front-matter opener no line closes (frontmatterAttempt), the write's budget, the mark of a
-// display or a stored version's reader, and the count of what the parse makes on it, nil for a
-// budget that counts no elements - with that count. Every read of a document's markdown starts
-// here, the read-only reader of a body the parse refuses included (FindDecisionCard), so each of
-// them hands goldmark the same context and reads the same tree.
 func (reader markdownReader) readContext(unclosedFrontmatter bool, budget *WriteBudget, server int) (parser.Context, *parseCount) {
 	pc := parser.NewContext()
 	if unclosedFrontmatter {
 		pc.Set(unclosedFrontmatterKey, true)
 	}
-	// A display reader's parse is marked as one, since a block nested past a bound is no refusal
-	// there (nestingRefusal); every other reader refuses such a block as a write does.
 	if reader.display {
 		pc.Set(displayParseKey, true)
 	}
-	// A stored version's reader's parse is marked as one (parseStoredDirectiveOpen).
 	if reader.stored {
 		pc.Set(storedOpeningKey, true)
+	}
+	if reader.written {
+		pc.Set(writtenTextKey, true)
 	}
 	pc.Set(writeBudgetKey, budget)
 	return pc, budget.elements.countParse(pc, server)
@@ -103,13 +82,6 @@ func (reader markdownReader) readContext(unclosedFrontmatter bool, budget *Write
 
 const maxReferenceLines = 1_024
 
-// linkReferenceDefinitions is goldmark's link reference definition transformer reading no more of a
-// paragraph than its first maxReferenceLines lines. Goldmark takes each definition it parses out of
-// the paragraph's lines by copying every line after it (parser/link_ref.go:41-50 at v1.8.6), so a
-// paragraph of n definitions costs n² line copies: a mebibyte of `[a]: b` lines took a minute to
-// refuse. Every document holding a definition is refused at the first one in document order
-// (convertedBlocks), which those first lines hold, so the paragraph's later lines stay its text and
-// the refusal is the one a whole read makes.
 type linkReferenceDefinitions struct{ parser.ParagraphTransformer }
 
 func (t linkReferenceDefinitions) Transform(node *ast.Paragraph, reader gmtext.Reader, pc parser.Context) {
@@ -125,8 +97,6 @@ func (t linkReferenceDefinitions) Transform(node *ast.Paragraph, reader gmtext.R
 	node.SetLines(head)
 	t.ParagraphTransformer.Transform(node, reader, pc)
 	if node.Parent() == nil {
-		// Every line it read was a definition, and goldmark took the paragraph out: the rest is a
-		// paragraph of its own where that one stood.
 		node = ast.NewParagraph()
 		node.SetLines(gmtext.NewSegments())
 		if next != nil {
@@ -142,15 +112,6 @@ func (t linkReferenceDefinitions) Transform(node *ast.Paragraph, reader gmtext.R
 
 var unclosedFrontmatterKey = parser.NewContextKey()
 
-// frontmatterAttempt is a container's parser - a list's, a quote's, a footnote definition's or a
-// typed block's - that opens nothing at the document's level in a document opening with a
-// front-matter opener no later line closes (unclosedFrontmatterKey). The browser editor's parser
-// tries front matter from that opener to the document's end, and front matter is a construct no
-// container opens in, so on none of those lines does a container open at the document's level.
-// With no line closing it, that parser reads the lines again as the blocks they form without those
-// containers: `---\n- a\n- b` is a rule and one paragraph holding both lines, `---\n> a` a rule
-// and the paragraph `> a`, and `---\n:::callout{kind="note" title="T"}\na\n:::` a rule and one
-// paragraph holding the three lines after it.
 type frontmatterAttempt struct{ parser.BlockParser }
 
 func (p frontmatterAttempt) Open(parent ast.Node, reader gmtext.Reader, pc parser.Context) (ast.Node, parser.State) {
@@ -162,23 +123,11 @@ func (p frontmatterAttempt) Open(parent ast.Node, reader gmtext.Reader, pc parse
 
 var bareMarkerLine = regexp.MustCompile(`^ {0,3}(?:[-+*]|[0-9]{1,9}[.)])[ \t]*$`)
 
-// tabIndented is a block parser reading a line whose indentation holds a tab as CommonMark and the
-// browser editor's parser do, when what follows the indentation matches opens: the tab spans the
-// columns to the next multiple of four, so after a quote's `> ` it spans two. Goldmark measures such
-// a line's indentation as if it began the line, or takes a list marker or a setext underline only
-// after spaces, and read `> \t- a` and `> a\n> \t===` as paragraph text; and it counts a fence's
-// indentation in bytes, a tab as one, so it kept a column of each code line's indentation that the
-// fence's own removes (`> \t```` over `> \tc` read ` c`). Before the parser looks at such a line,
-// its indentation is taken as the columns it spans, as padding. With no opens, the parser reads
-// the line as goldmark's does, and only the block's position is corrected (Open).
 type tabIndented struct {
 	parser.BlockParser
 	opens *regexp.Regexp
 }
 
-// Open also leaves goldmark the block's position where its text starts: goldmark places an opened
-// block at the line's start plus the block offset, which counts the columns a tab spans as bytes,
-// so a block after a tab stood a character or two past its text, or on the next line.
 func (p tabIndented) Open(parent ast.Node, reader gmtext.Reader, pc parser.Context) (ast.Node, parser.State) {
 	_, start := reader.PeekLine()
 	if p.opens != nil && !tabFree(pc) {
@@ -203,11 +152,6 @@ func (p tabIndented) Continue(node ast.Node, reader gmtext.Reader, pc parser.Con
 	return p.BlockParser.Continue(node, reader, pc)
 }
 
-// tabFreeKey marks a parse whose source holds no tab at all, which no line's indentation can hold
-// either, so tabIndented has nothing to expand (expandTabIndentation returns at its own tab
-// check). It is read once per open block per line - a list nested dozens deep over thousands of
-// lines asks millions of times - and set once per parse, from one scan of the source
-// (parseSource).
 var tabFreeKey = parser.NewContextKey()
 
 func tabFree(pc parser.Context) bool {
@@ -215,10 +159,6 @@ func tabFree(pc parser.Context) bool {
 	return free
 }
 
-// endsContainers is a container's block parser - a list's, a list item's, a quote's or a footnote
-// definition's - recording the line its container's lines last ended at (recordEndedContainer),
-// by which a paragraph inside tells a lazy continuation line from one that continues it
-// (lazilyEnded).
 type endsContainers struct{ parser.BlockParser }
 
 func (p endsContainers) Continue(node ast.Node, reader gmtext.Reader, pc parser.Context) parser.State {
@@ -227,9 +167,6 @@ func (p endsContainers) Continue(node ast.Node, reader gmtext.Reader, pc parser.
 	return state
 }
 
-// endedContainerKey holds the list, list item, quote or footnote definition whose lines last ended
-// at a line that is not blank, and that line: goldmark reads such a line as continuing a paragraph
-// the container holds (lazyTypedParagraph) where it opens no block.
 var endedContainerKey = parser.NewContextKey()
 
 type endedContainer struct {
@@ -245,14 +182,8 @@ func recordEndedContainer(node ast.Node, state parser.State, reader gmtext.Reade
 	pc.Set(endedContainerKey, endedContainer{node: node, line: row})
 }
 
-// lazyTypedParagraphAttr marks a typed block holding a paragraph goldmark continued with a line from
-// outside a container around the typed block. The browser editor's parser continues no paragraph
-// in a typed block so; the line ends the typed block there (parseTypedDirective refuses it).
 var lazyTypedParagraphAttr = []byte("pmdoc-lazy-typed-paragraph")
 
-// lazilyEnded is the container around paragraph whose lines ended at the line goldmark is
-// continuing paragraph with (endedContainerKey): goldmark's lazy continuation line, which continues
-// the paragraph and no container that ended there. It is nil where the line continues them all.
 func lazilyEnded(paragraph ast.Node, reader gmtext.Reader, pc parser.Context) ast.Node {
 	ended, ok := pc.Get(endedContainerKey).(endedContainer)
 	if row, _ := reader.Position(); !ok || ended.line != row || !isAncestor(ended.node, paragraph) {
@@ -273,21 +204,13 @@ func lazyTypedParagraph(paragraph, ended ast.Node) {
 	}
 }
 
-// lazyLinesAttr holds, on a paragraph, where each of its lazy continuation lines starts (lazilyEnded),
-// so a table made of the paragraph can tell which of its rows are such lines (lazyTableRows).
 var lazyLinesAttr = []byte("pmdoc-lazy-lines")
 
-// listItemColumns is goldmark's list item parser measuring the spaces and tabs after an item's
-// marker from the column they stand at. Goldmark measures them from their place in what is left of
-// the line, as if it began where the containers around the item leave off, so inside a quote or a
-// list item whose text does not start at a multiple of four columns a tab there spans the wrong
-// columns: `> -\t\ta` read `  a` as its code, where the browser editor's parser reads `a`.
 type listItemColumns struct{ parser.BlockParser }
 
 var listMarkerOpening = regexp.MustCompile(`^ {0,3}(?:[-+*]|[0-9]{1,9}[.)])`)
 
 func (p listItemColumns) Open(parent ast.Node, reader gmtext.Reader, pc parser.Context) (ast.Node, parser.State) {
-	// The line starts with a partly taken tab's padding as spaces, at the reader's offset.
 	line, _ := reader.PeekLine()
 	column := reader.LineOffset()
 	marker := listMarkerOpening.FindIndex(line)
@@ -304,7 +227,6 @@ func (p listItemColumns) Open(parent ast.Node, reader gmtext.Reader, pc parser.C
 	if !ok || state != parser.HasChildren {
 		return node, state
 	}
-	// Goldmark's placement of the item's text, with the tabs' stops where they are.
 	reader.SetPosition(row, position)
 	from := column + marker[1]
 	offset, _ := util.IndentWidth(after, from)
@@ -317,10 +239,6 @@ func (p listItemColumns) Open(parent ast.Node, reader gmtext.Reader, pc parser.C
 	return node, state
 }
 
-// Continue takes no more than the item's own columns from a blank line, as the browser editor's
-// parser does, and leaves the rest of the line to the blocks inside the item. Goldmark takes the
-// whole line, so a fenced or indented code block in a list item lost what a blank line held past
-// the item's indentation: `- a\n\n  ```\n  c\n    \n  ```` holds the code `c\n  `.
 func (p listItemColumns) Continue(node ast.Node, reader gmtext.Reader, pc parser.Context) parser.State {
 	line, _ := reader.PeekLine()
 	if !util.IsBlank(line) {
@@ -334,32 +252,14 @@ func (p listItemColumns) Continue(node ast.Node, reader gmtext.Reader, pc parser
 	return parser.Continue | parser.HasChildren
 }
 
-// fenceClosure is goldmark's fenced code parser recording on a block whether a closing fence closed
-// it (fenceClosedAttr), which the browser editor's parser reads its trailing blank line by
-// (fencedCodeText), and reading a whitespace-only line as that parser does: it takes up to as many
-// columns from each line of the code as the opening fence stands past its container's content, so
-// a whitespace-only line holding fewer is an empty line of the code. Goldmark keeps all such a line
-// holds, so `  ~~~\n \nx` held the code ` \nx`, where that parser reads `\nx`. A last line of the
-// document with no line feed that holds nothing past the fence's indentation is no line of the code
-// to that parser (fenceEndsEmptyAttr): `  ~~~\nx\n ` holds the code `x`, and in a quote, which takes
-// a blank line from the code's end, the quote takes that line (fencedCodeText).
 type fenceClosure struct{ parser.BlockParser }
 
 var (
-	fenceClosedAttr = []byte("pmdoc-fence-closed")
-	// fenceEndsEmptyAttr marks a fenced code block whose last line is the document's, with no line
-	// feed, holding nothing past the fence's indentation. The line stays among the code's lines, as
-	// goldmark appends it, so the counters of blank lines read it as the reader before PR #2481
-	// read it; only the code's text drops it (fencedCodeText).
+	fenceClosedAttr    = []byte("pmdoc-fence-closed")
 	fenceEndsEmptyAttr = []byte("pmdoc-fence-ends-empty")
-	// fenceIndentAttr is how many columns a fenced code block's opening fence stands past its
-	// container's content, as goldmark measures them, and takes off each of the block's lines
-	// (fenceClosure.Open; parser/fcode_block.go, fenceData.indent).
-	fenceIndentAttr = []byte("pmdoc-fence-indent")
+	fenceIndentAttr    = []byte("pmdoc-fence-indent")
 )
 
-// Open records the fence's indentation, the block offset goldmark opens the block at, which
-// tabIndented has already measured with a tab in the indentation taken as the columns it spans.
 func (p fenceClosure) Open(parent ast.Node, reader gmtext.Reader, pc parser.Context) (ast.Node, parser.State) {
 	indent := pc.BlockOffset()
 	node, state := p.BlockParser.Open(parent, reader, pc)
@@ -384,7 +284,6 @@ func (p fenceClosure) Continue(node ast.Node, reader gmtext.Reader, pc parser.Co
 	code := node.Lines().At(last)
 	indent, _ := node.Attribute(fenceIndentAttr)
 	if position, _ := util.IndentPositionPadding(line, offset, segment.Padding, indent.(int)); position < 0 {
-		// Goldmark appended the whole line; the code's line is empty but for its line feed.
 		code = lineFeedOnly(segment, reader.Source())
 		code.ForceNewline = true
 	}
@@ -395,26 +294,10 @@ func (p fenceClosure) Continue(node ast.Node, reader gmtext.Reader, pc parser.Co
 	return state
 }
 
-// codeColumns is goldmark's indented code parser measuring a blank line's indentation from the
-// column it stands at, as it measures a line of code's: four columns are the code's indentation,
-// and what the line holds past them, a tab split there written as the columns it has left, is the
-// code's text. Goldmark counts every tab on a blank line as four columns wherever it stands, so in
-// a list item, where the line starts past the item's columns, a tab short of the code's indentation
-// left a space in the code (`- x\n  \n      a\n   \t\n      b` read `a\n \nb`).
-//
-// It also ends the code where the browser editor's parser does: at the last line that is code - a
-// line of text, or a blank line holding four columns or more past the code's container - with the
-// shorter blank lines between, where goldmark drops every blank line after the last line of text
-// (`    code\n      \nx` holds the code `code\n  `). Code right after a list outside it, or right
-// after a quote with no blank line between them, keeps goldmark's end: that parser holds the list
-// or quote open there (heldOpenBy). The blank lines the code keeps past goldmark's end are
-// its held lines (codeHeldAttr), which space no list (sourceLines.held).
 type codeColumns struct{ parser.BlockParser }
 
 var (
 	codeKeptAttr = []byte("pmdoc-code-kept")
-	// codeHeldAttr is the index of an indented code block's first held line: its lines from there
-	// on are blank lines goldmark drops and the browser editor's parser keeps (codeColumns).
 	codeHeldAttr = []byte("pmdoc-code-held")
 )
 
@@ -438,9 +321,6 @@ func (p codeColumns) Continue(node ast.Node, reader gmtext.Reader, pc parser.Con
 	return parser.Continue | parser.NoChildren
 }
 
-// Close drops the code's trailing blank lines as goldmark does, then takes back those up to the
-// last one codeKeptAttr counts, unless the code stands right after a list or a quote the browser
-// editor's parser holds open there.
 func (p codeColumns) Close(node ast.Node, reader gmtext.Reader, pc parser.Context) {
 	p.BlockParser.Close(node, reader, pc)
 	if heldOpenBy(node) != nil {
@@ -450,18 +330,12 @@ func (p codeColumns) Close(node ast.Node, reader gmtext.Reader, pc parser.Contex
 	if !ok {
 		return
 	}
-	// Goldmark's Close only reslices the lines, so those it dropped are still past their end.
 	if trimmed := node.Lines().Len(); kept.(int) > trimmed {
 		node.Lines().SetSliced(0, kept.(int))
 		node.SetAttribute(codeHeldAttr, trimmed)
 	}
 }
 
-// heldOpenBy is the list right before indented code, outside it, or the quote right before it with
-// no blank line between them, which the browser editor's parser holds open across the code's first
-// line; nil when neither stands there. Close keeps goldmark's end of such code, interruptsOpenBlock
-// reads such code as holding nothing open, and the refusal of such code holding more than one line
-// names what it holds (refuseBlocks), so all three read the one shape.
 func heldOpenBy(code ast.Node) ast.Node {
 	switch previous := code.PreviousSibling().(type) {
 	case *ast.List:
@@ -474,8 +348,6 @@ func heldOpenBy(code ast.Node) ast.Node {
 	return nil
 }
 
-// setPadding sets reader's padding and drops the line it has peeked, which goldmark's
-// SetPadding keeps: a zero advance drops it.
 func setPadding(reader gmtext.Reader, padding int) {
 	reader.SetPadding(padding)
 	reader.Advance(0)
@@ -486,14 +358,9 @@ func lineFeedOnly(segment gmtext.Segment, source []byte) gmtext.Segment {
 }
 
 var (
-	fenceStart = regexp.MustCompile("^(?:```|~~~)")
-	// listMarkerStart is a list marker opening a line's text: a bullet, or an ordered item's number
-	// and delimiter, followed by a space, a tab or the line's end.
+	fenceStart      = regexp.MustCompile("^(?:```|~~~)")
 	listMarkerStart = regexp.MustCompile(`^(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]|\n|$)`)
-	// listMarker is a list item's marker alone: a bullet, or an ordered item's number and
-	// delimiter.
-	listMarker = regexp.MustCompile(`^(?:[-+*]|[0-9]{1,9}[.)])`)
-	// setextUnderline is a setext heading's underline.
+	listMarker      = regexp.MustCompile(`^(?:[-+*]|[0-9]{1,9}[.)])`)
 	setextUnderline = regexp.MustCompile(`^(?:=+|-+)[ \t]*(?:\n|$)`)
 )
 
@@ -511,9 +378,6 @@ func expandTabIndentation(reader gmtext.Reader, opens *regexp.Regexp) {
 	}
 }
 
-// tabExpandedLines is lines with each one's indentation, where it holds a tab, taken as the columns
-// it spans on its source line, as padding: goldmark's table transformer measures a row's indentation
-// as if the row began its line, so `> \t| a |` read as paragraph text.
 func tabExpandedLines(lines *gmtext.Segments, source []byte) *gmtext.Segments {
 	expanded := gmtext.NewSegments()
 	for index := range lines.Len() {
@@ -547,12 +411,6 @@ func columnOf(text []byte) int {
 	return column
 }
 
-// taskList reads a task list item's marker as the browser editor's parser does: `[ ]`, `[x]` or
-// `[X]` opening a list item's first paragraph, followed by a space or a tab and then more text on
-// the line, or by a line ending, after any spaces and tabs, that the paragraph continues past. The
-// marker takes the one space or tab after it, or the line ending when the line holds nothing more
-// but a hard break's spaces, which stay a hard break. Goldmark's reads a marker with anything after it, and takes every space
-// after it, so it read a link opening a list item (`- [x](https://…)`) as a checked task.
 type taskList struct{}
 
 func (taskList) Extend(m goldmark.Markdown) {
@@ -564,6 +422,9 @@ type taskMarkerParser struct{}
 func (taskMarkerParser) Trigger() []byte { return []byte{'['} }
 
 func (taskMarkerParser) Parse(parent ast.Node, block gmtext.Reader, _ parser.Context) ast.Node {
+	if kind := parent.Kind(); kind != ast.KindParagraph && kind != ast.KindTextBlock {
+		return nil
+	}
 	if _, ok := parent.Parent().(*ast.ListItem); !ok || parent.Parent().FirstChild() != parent || parent.HasChildren() {
 		return nil
 	}
@@ -576,6 +437,8 @@ func (taskMarkerParser) Parse(parent ast.Node, block gmtext.Reader, _ parser.Con
 	width := 4
 	switch {
 	case blank > 0 && !util.IsBlank(rest):
+	case blank == len(rest):
+		return nil
 	case rest[blank] == '\n':
 		row, segment := block.Position()
 		block.AdvanceLine()
@@ -595,14 +458,6 @@ func (taskMarkerParser) Parse(parent ast.Node, block gmtext.Reader, _ parser.Con
 	return extensionast.NewTaskCheckBox(line[1] == 'x' || line[1] == 'X')
 }
 
-// lineRecordingParagraph is goldmark's paragraph parser, recording each line it takes as the
-// containers left it, before the paragraph trims its leading whitespace, keyed by where the
-// trimmed line starts. The browser editor's parser keeps that whitespace in a code span
-// (multilineCodeSpanText). It also records, of each of those lines, whether that parser opens a
-// block of HTML on it where goldmark's own patterns open none (recordHTMLFlowLine). Recording as
-// the lines are taken keeps both whatever the paragraph becomes: a tight list item's text block,
-// or a setext heading, whose paragraph is trimmed before any paragraph transformer sees it, and
-// neither of which carries a paragraph's attributes over.
 type lineRecordingParagraph struct{ parser.BlockParser }
 
 var (
@@ -649,14 +504,6 @@ func recordLine(line gmtext.Segment, source []byte, pc parser.Context) {
 	recorded[line.TrimLeftSpace(source).Start] = line
 }
 
-// parseSource is pmdoc's one parse of markdown: it parses source with context, puts each footnote
-// definition where it is written (definitionsInPlace), and leaves the lines lineRecordingParagraph
-// recorded on the document root. It refuses markdown nested past either bound - a block
-// nestingGuard refused, or a textblock's inline marks past maxInlineNesting (nestingRefusal) -
-// before anything walks the tree, and goldmark's own walk through a link's label inside the parse
-// meets each image imageNesting held to the inline bound. Goldmark runs an AST transformer inside
-// its parse, so pmdoc registers none, and takes the backslash out of a cell's escaped pipes itself
-// once the bounds hold (unescapeTablePipes).
 func parseSource(p parser.Parser, source []byte, context parser.Context) (ast.Node, error) {
 	root := readSource(p, source, context)
 	if err := nestingRefusal(root, source, context); err != nil {
@@ -666,11 +513,6 @@ func parseSource(p parser.Parser, source []byte, context parser.Context) (ast.No
 	return root, nil
 }
 
-// readSource is the read parseSource holds its bounds against: source parsed with context, each
-// footnote definition back where it is written (definitionsInPlace), and the lines
-// lineRecordingParagraph recorded left on the document root. It is goldmark's tree as goldmark
-// read it, before any bound is held against it, which a reader that answers no refusal reads
-// instead of the refusal (FindDecisionCard).
 func readSource(p parser.Parser, source []byte, context parser.Context) ast.Node {
 	tab := bytes.IndexByte(source, '\t')
 	scanWork.Add(indexByteWork(len(source), tab))
@@ -687,12 +529,6 @@ func readSource(p parser.Parser, source []byte, context parser.Context) ast.Node
 	return root
 }
 
-// lastLineColumns is goldmark's reader keeping the document's last line where it has no line feed
-// and its containers' markers leave only columns of a tab they took part of: goldmark reads no
-// line past the source's end, so it dropped that line, where the browser editor's parser reads the
-// columns left as the line's (`> ```\n> x\n>\t` holds the code `x\n  `, as it does with a line
-// feed after the tab). The line is the columns, as goldmark's reader writes a padded line's value
-// (Segment.Value); a last line its containers leave nothing of stays no line to either parser.
 type lastLineColumns struct {
 	gmtext.Reader
 }
@@ -705,8 +541,6 @@ func (r *lastLineColumns) PeekLine() ([]byte, gmtext.Segment) {
 	return line, segment
 }
 
-// AdvanceLine drops the columns left at the source's end, which goldmark's reader keeps there, so
-// the last line is read once.
 func (r *lastLineColumns) AdvanceLine() {
 	r.Reader.AdvanceLine()
 	if _, segment := r.Reader.Position(); segment.Start >= len(r.Source()) {
@@ -714,27 +548,21 @@ func (r *lastLineColumns) AdvanceLine() {
 	}
 }
 
-// AdvanceToEOL takes every column left at the source's end, as it takes the rest of any line, so
-// an item whose content stands past them takes them all (`> -  ```\n>    x\n>\t` holds the code
-// `x`).
 func (r *lastLineColumns) AdvanceToEOL() {
 	r.Reader.AdvanceToEOL()
 	if _, segment := r.Reader.Position(); segment.Start >= len(r.Source()) && segment.Padding > 0 {
-		r.Reader.Advance(0) // forgets the line offset and the peeked line
+		r.Reader.Advance(0)
 		r.Reader.SetPadding(0)
 	}
 }
 
-// Advance takes n of the columns left at the source's end, where goldmark's reader takes none, so
-// a container inside the one that left them takes its own columns from them too (`> - ```\n>   x\n>\t`
-// leaves the item nothing, and holds the code `x`).
 func (r *lastLineColumns) Advance(n int) {
 	_, segment := r.Reader.Position()
 	if segment.Start < len(r.Source()) || segment.Padding == 0 {
 		r.Reader.Advance(n)
 		return
 	}
-	r.Reader.Advance(0) // forgets the line offset and the peeked line
+	r.Reader.Advance(0)
 	r.Reader.SetPadding(max(segment.Padding-n, 0))
 }
 
@@ -745,26 +573,10 @@ func (r *lastLineColumns) AdvanceAndSetPadding(n, padding int) {
 	}
 }
 
-// multilineCodeSpanText is the text of a code span that runs over more than one line, as the
-// browser editor's parser reads it: each later line from just after the containers' prefix, where
-// goldmark's paragraph trimmed the whitespace before it - a line holding only whitespace before
-// the closer included, for which goldmark keeps no text at all - and then one space or line ending
-// taken from each end when both ends hold one and something else stands between, after the whole
-// span is put together. The columns left of a tab a container's marker took part of are written as
-// spaces, but that parser reads them as text, not spaces: they stand between the ends, and where
-// they end the span nothing is taken off. ok is false for a span goldmark reads as no text, or as
-// one text that its closer follows on the same line, whose goldmark reading stands: a span on one
-// line, but for one in a table cell that `\|` splits, which goldmark reads as more than one text.
 func multilineCodeSpanText(span *ast.CodeSpan, source []byte) (text string, ok bool) {
 	return multilineCodeSpanTextPieces(span, source, nil)
 }
 
-// multilineCodeSpanTextPieces is multilineCodeSpanText, and where pieces is not nil, it sets
-// *pieces to the pieces of that text it copies from source (sourcePiece), reusing its array: each
-// line's bytes, the character goldmark took off each end among them, and the whitespace before
-// each later line that goldmark's paragraph trimmed (untrimmedIndent). The columns left of a tab,
-// written as spaces, are characters of the text that no piece holds, and the character taken off
-// each end of the text is taken off its pieces too. Where ok is false, *pieces holds none.
 func multilineCodeSpanTextPieces(span *ast.CodeSpan, source []byte, pieces *[]sourcePiece) (text string, ok bool) {
 	if pieces != nil {
 		*pieces = (*pieces)[:0]
@@ -774,7 +586,6 @@ func multilineCodeSpanTextPieces(span *ast.CodeSpan, source []byte, pieces *[]so
 	if first == nil || last == nil {
 		return "", false
 	}
-	// Goldmark takes one character off each end when both are whitespace; put them back.
 	trimmed := first.Segment.Start > 0 && source[first.Segment.Start-1] != '`'
 	stop := last.Segment.Stop
 	if trimmed {
@@ -786,8 +597,6 @@ func multilineCodeSpanTextPieces(span *ast.CodeSpan, source []byte, pieces *[]so
 	}
 	var content strings.Builder
 	split, endsSplit := false, false
-	// copied writes the bytes [from, to) of source to the text and, where pieces is not nil,
-	// records them as a piece of it.
 	copied := func(from, to int) {
 		if pieces != nil {
 			*pieces = appendPiece(*pieces, content.Len(), content.Len()+to-from, from)
@@ -822,7 +631,7 @@ func multilineCodeSpanTextPieces(span *ast.CodeSpan, source []byte, pieces *[]so
 		}
 	}
 	text = content.String()
-	if !endsSplit && (codeSpanPadded(text) || split && len(text) >= 2 && isCodePadding(text[0]) && isCodePadding(text[len(text)-1])) {
+	if !endsSplit && (CodeSpanPadded(text) || split && len(text) >= 2 && isCodePadding(text[0]) && isCodePadding(text[len(text)-1])) {
 		text = text[1 : len(text)-1]
 		if pieces != nil {
 			*pieces = piecesWithin(*pieces, 1, len(text)+1)
@@ -831,18 +640,12 @@ func multilineCodeSpanTextPieces(span *ast.CodeSpan, source []byte, pieces *[]so
 	return text, true
 }
 
-// codeSpanPadded reports whether a code span's text is one the parser takes a character off each
-// end of: both ends a space or a line feed, and something else between.
-func codeSpanPadded(text string) bool {
+func CodeSpanPadded(text string) bool {
 	return len(text) >= 2 && isCodePadding(text[0]) && isCodePadding(text[len(text)-1]) && strings.Trim(text, " \n") != ""
 }
 
-// isCodePadding reports whether char is a space or a line feed, what a code span sheds at each end.
 func isCodePadding(char byte) bool { return char == ' ' || char == '\n' }
 
-// untrimmedIndent is the whitespace goldmark's paragraph trimmed from the line whose text now
-// starts at start: what lies between the containers' prefix and it (lineRecordingParagraph), as
-// the columns left of a tab a container's marker took part of, and the whitespace after them.
 func untrimmedIndent(node ast.Node, start int, source []byte) (columns int, whitespace string) {
 	root := node
 	for root.Parent() != nil {
@@ -873,13 +676,6 @@ func insideImage(node ast.Node) bool {
 	return false
 }
 
-// parseFrontmatterBlock reads the front matter a document opens with in source, as the
-// browser editor's parser does: a first line that is `---` and any spaces or tabs opens it, and
-// the first later line that is the same closes it. The node's text is the lines between, joined
-// with line feeds between plain `---` fences, as that parser stores it. rest is where the
-// document after the closing line begins; a document with no closed front matter has none, and
-// rest is 0. unclosed reports an opener nothing closes, which that parser tries as front matter to
-// the document's end (blockReader.parse).
 func parseFrontmatterBlock(source []byte) (front *Node, rest int, unclosed bool) {
 	var content []string
 	for start, index := 0, 0; start < len(source); index++ {

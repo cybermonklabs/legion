@@ -8,18 +8,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
-// The minute sweeps' read of the project's live claims (LiveClaims) goes through claims_live from
-// the first sweep after 20261205105245_claims_reads, not only once the table is analyzed again. A
-// deployed claims table keeps the statistics of its columns from before the migration and has none
-// of the generated column retired that the migration adds, and autovacuum analyzes it again only
-// after a tenth of its rows change. Until then the planner guesses half the claims live and reads
-// every claim of the table in token order through claims_pkey. The store here has the shape of a
-// deployed one: 13,500 claims of one project, 2,000 of them live, analyzed before the migration,
-// and nothing analyzes it after.
 func TestTheLiveReadGoesThroughClaimsLiveRightAfterTheMigration(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	dsn, st := beforeClaimsReads(t)
+	dsn, st := beforeClaimsReadIndexes(t)
 	if _, err := st.pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
 		select format('legion-legion-legion-%s-implementer', n), 'legion', 'LEGION-' || ((n - 1) / 100 * 100 + 1), 'LEGION-' || n,
@@ -31,7 +23,7 @@ func TestTheLiveReadGoesThroughClaimsLiveRightAfterTheMigration(t *testing.T) {
 	if _, err := st.pool.Exec(ctx, "analyze claims"); err != nil {
 		t.Fatal(err)
 	}
-	migrateThrough(t, st, claimsReadsVersion)
+	migrateClaimsAtHead(t, st)
 
 	meter := pgplan.New(t, "claims")
 	read := meteredStore(t, dsn, meter)

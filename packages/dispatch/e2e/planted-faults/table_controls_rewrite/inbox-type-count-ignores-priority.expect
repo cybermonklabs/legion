@@ -1,0 +1,26 @@
+[
+  {
+    "runner": "playwright",
+    "target": "//packages/dispatch:e2e_full_shard_205",
+    "tests": [
+      {
+        "id": "e2e/table-controls.e2e.ts › k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read and clear it had, and Clear filters keeps Blocked on you › chromium › ",
+        "assertion": "with priority narrowed: Type option Question has the wrong row count"
+      },
+      {
+        "id": "e2e/table-controls.e2e.ts › k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, bulk action, Blocked on you, Clear filters, key and stored choice it had @phone › chromium › ",
+        "assertion": "the Type counts under the priority narrowing"
+      }
+    ]
+  },
+  {
+    "runner": "playwright",
+    "target": "//packages/dispatch:e2e_full_shard_206",
+    "tests": [
+      {
+        "id": "e2e/table-controls.e2e.ts › k-keep: the Inbox drawer keeps every field, sort, grouping, count, view, bulk action, Blocked on you, Clear filters, key and stored choice it had @phone › iphone › ",
+        "assertion": "the Type counts under the priority narrowing"
+      }
+    ]
+  }
+]

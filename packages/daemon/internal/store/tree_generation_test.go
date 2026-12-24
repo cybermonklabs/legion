@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -10,15 +11,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// runRoot, runMember and runLeftDone are the tree of the tests of the tree's run: its root, a
-// member at work in it, and a member that left it done.
 const runRoot, runMember, runLeftDone = "ACME-1", "ACME-2", "ACME-3"
 
-// runIssue is key in runRoot's tree at generation one, standing in phase at status.
 func runIssue(key string, at phase.Phase, status string) record.Issue {
 	issue := record.Issue{Key: key, Tree: runRoot, Project: "ACME", Title: key, Phase: at, Generation: 1, Status: status, Rank: "U",
 		LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
@@ -29,18 +28,45 @@ func runIssue(key string, at phase.Phase, status string) record.Issue {
 	return issue
 }
 
-// putRunIssue records issue through the record's own write (record.Postgres.PutIssue), the write
-// the workflow records every issue with, a root's next change among them.
 func putRunIssue(t *testing.T, st *Store, issue record.Issue) {
 	t.Helper()
+	if issue.Repo == "" {
+		issue.Repo = "acme/widgets"
+	}
+	if issue.GitHubRepo == "" {
+		issue.GitHubRepo = issue.Repo
+	}
+	if issue.DefaultBranch == "" {
+		issue.DefaultBranch = "main"
+	}
+	recordtest.Seed(t, st.Pool(), issue, issue.Phase)
+}
+
+func moveRunIssue(t *testing.T, st *Store, key string, at phase.Phase, shape func(*record.Issue)) {
+	t.Helper()
 	if err := Transact(context.Background(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutIssue(ctx, tx, issue)
+		return moveIssueTx(ctx, tx, key, at, shape)
 	}); err != nil {
-		t.Fatalf("record %s at generation %d: %v", issue.Key, issue.Generation, err)
+		t.Fatalf("move %s to %s: %v", key, at, err)
 	}
 }
 
-// runTreeGeneration is the tree_generation the record holds for key.
+func moveIssueTx(ctx context.Context, tx pgx.Tx, key string, at phase.Phase, shape func(*record.Issue)) error {
+	records := record.NewStore()
+	issue, err := records.Issue(ctx, tx, key)
+	if err != nil {
+		return err
+	}
+	if issue == nil {
+		return fmt.Errorf("the store holds no %s to move", key)
+	}
+	if shape != nil {
+		shape(issue)
+	}
+	_, err = recordtest.SeedAt(ctx, tx, records, *issue, at)
+	return err
+}
+
 func runTreeGeneration(t *testing.T, st *Store, key string) uint64 {
 	t.Helper()
 	var generation int64
@@ -50,7 +76,6 @@ func runTreeGeneration(t *testing.T, st *Store, key string) uint64 {
 	return uint64(generation)
 }
 
-// putRunClaim records key's architect claim at generation one, suspended by by.
 func putRunClaim(t *testing.T, st *Store, key string, by supervise.SuspendSource) {
 	t.Helper()
 	token, err := claim.NewToken("acme", key, claim.RoleArchitect)
@@ -63,9 +88,6 @@ func putRunClaim(t *testing.T, st *Store, key string, by supervise.SuspendSource
 	}
 }
 
-// countedNews is how many of what a delivery's copy carries under field ("items" or "openings")
-// still count, as read reads them: design_news_credits for the items and design_news_openings for
-// the openings, each of which reads design_news_current.
 func countedNews(t *testing.T, st *Store, read, field string, news ...map[string]any) int {
 	t.Helper()
 	carried, err := json.Marshal(map[string]any{field: news})
@@ -79,26 +101,16 @@ func countedNews(t *testing.T, st *Store, read, field string, news ...map[string
 	return counted
 }
 
-// runItem is an item of the spec told to audience on issue, rendered at generation in the tree's
-// run treeGeneration, as a delivery's copy carries it (record.DeliveryNewsItem).
 func runItem(issue string, audience record.DesignAudience, generation, treeGeneration uint64) map[string]any {
 	return map[string]any{"issue": issue, "audience": string(audience), "step": string(record.DesignStepSpec), "from": 1, "to": 2,
 		"generation": generation, "tree_generation": treeGeneration}
 }
 
-// runOpening is the opening told to audience on issue, rendered at generation in the tree's run
-// treeGeneration, as a delivery's copy carries it (record.DeliveryOpening).
 func runOpening(issue string, audience record.DesignAudience, generation, treeGeneration uint64) map[string]any {
 	return map[string]any{"issue": issue, "audience": string(audience), "seq": 1, "closed": false,
 		"generation": generation, "tree_generation": treeGeneration}
 }
 
-// A root's next change raises the root's own generation and not its tree's, as the next change's
-// write records it (record.Postgres.PutIssue, which leaves tree_generation). Each fence of a
-// member's work queued before the change still holds in the tree's run: the member's idle release
-// still tears its pod down, the suspension of a member that left the tree done still acts, and a
-// design-news credit of the member still counts. Each is read before the change too, where each
-// holds, so the reads are seen to read the fences.
 func TestARootsNextChangeKeepsEachMembersFences(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -110,15 +122,12 @@ func TestARootsNextChangeKeepsEachMembersFences(t *testing.T) {
 	if _, err := st.OpenTreeLifecycle(ctx, "acme", runRoot, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatalf("open the lifecycle of %s: %v", runRoot, err)
 	}
-	// The member's idle release as ReleaseIdleIssue marks it, its rows 5 to 10, and the claim its
-	// stops suspended.
 	if _, err := st.Pool().Exec(ctx, `insert into issue_releases
 		(project, issue, generation, first_row, boundary_row, last_row, started_row, role, suspended, marked_at)
 		values ('acme', $1, 1, 5, 6, 10, 0, 'architect', '{}', now())`, runMember); err != nil {
 		t.Fatalf("mark the release of %s: %v", runMember, err)
 	}
 	putRunClaim(t, st, runMember, supervise.SuspendedByReleased)
-	// The member that left done: its close stopped its role, and its suspension is queued at row 10.
 	putRunClaim(t, st, runLeftDone, supervise.SuspendedByDaemon)
 
 	fences := func(when string) {
@@ -150,10 +159,6 @@ func TestARootsNextChangeKeepsEachMembersFences(t *testing.T) {
 	fences("after the root's next change")
 }
 
-// The tree's architect runs on the tree's run, which a root's next change leaves: news told to the
-// architect of the root at the tree's generation still counts after the root's own generation
-// rises, as an item and as an opening, while news told to the holder of the root in the run that
-// ended counts no more. Both count before the change.
 func TestAnArchitectsNewsOfItsRootStandsWhileTheRootsGenerationRises(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)

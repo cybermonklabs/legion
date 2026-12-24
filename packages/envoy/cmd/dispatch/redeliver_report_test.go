@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 )
 
-// A decision's GUID, event and action are GitHub's text, so the table of redeliver-webhooks shows
-// each as githubapp.ShownBody shows it: past 512 characters, the first 512 and the text's size,
-// and never the text whole. The event column is the event, a dot and the action. Each text here
-// is 600 bytes of a letter of its own, so no text holds another.
 func TestRedeliveryReportShowsGitHubsTextToABound(t *testing.T) {
 	t.Parallel()
 	guid, event, action := strings.Repeat("g", 600), strings.Repeat("e", 600), strings.Repeat("a", 600)
@@ -43,8 +39,6 @@ func TestRedeliveryReportShowsGitHubsTextToABound(t *testing.T) {
 			t.Errorf("the report holds the %d-byte %s whole; want it only as ShownBody shows it", len(whole.text), whole.name)
 		}
 	}
-	// The table pads each column but the last with at least two spaces, and ShownBody's words
-	// hold single spaces only, so a column is its text between two runs of two spaces.
 	for _, column := range []struct{ name, text string }{
 		{"the GUID", githubapp.ShownBody(guid)},
 		{"the event, a dot and the action", githubapp.ShownBody(event) + "." + githubapp.ShownBody(action)},

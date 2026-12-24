@@ -1,18 +1,13 @@
-// Package runtimeinputs projects the inputs that a CI job's results depend on outside the
-// repository into the values whose identities (inputidentity.Identity) key those results: the
-// runner's tools, with the bytes of each program and of each library the loader resolves for it,
-// Git's helpers and templates and GCC's named helpers and support files; and the images and
-// settings of the job's services. No connection coordinate is an input: no container id,
-// hostname, port, network or address reaches a value.
 package runtimeinputs
 
 import (
 	"bytes"
 	"crypto/sha256"
+	_ "embed"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"hash"
 	"io"
 	"io/fs"
 	"os"
@@ -20,19 +15,48 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"syscall"
 )
 
-// runnerTools are the programs whose bytes the runner's value holds, by the name each is run by.
-var runnerTools = [...]string{
-	"ar", "as", "bash", "cc", "chmod", "cp", "curl", "dirname", "docker",
-	"find", "flock", "gcc", "git", "grep", "jq", "ld", "ln", "mkdir", "mktemp", "mv",
-	"pgrep", "pkg-config", "python3", "readlink", "rm", "sed", "seq", "sh",
-	"sha256sum", "sort", "strace", "tar", "uname", "unzip", "xargs",
-}
+var runnerTools = strings.Fields(runnerToolsList)
 
-// compilerFiles are the files GCC names for each option: its helper programs, then its support
-// objects and libraries.
+//go:embed runner_tools.txt
+var runnerToolsList string
+
+const python3ImportsScript = `import json, os, sys
+found = {"yaml": None, "libpq": None}
+try:
+    import yaml
+except ImportError:
+    pass
+else:
+    found["yaml"] = {}
+    for name, module in sys.modules.items():
+        if not (name in ("yaml", "_yaml") or name.startswith(("yaml.", "_yaml."))):
+            continue
+        if getattr(module, "__file__", None):
+            found["yaml"][name] = module.__file__
+        cached = getattr(module, "__cached__", None)
+        if cached and os.path.isfile(cached):
+            found["yaml"][name + " bytecode"] = cached
+try:
+    import ctypes, ctypes.util
+    library = ctypes.util.find_library("pq")
+    if library:
+        address = ctypes.cast(ctypes.CDLL(library).PQconninfoParse, ctypes.c_void_p).value
+        with open("/proc/self/maps") as maps:
+            for line in maps:
+                fields = line.rstrip("\n").split(None, 5)
+                low, high = (int(end, 16) for end in fields[0].split("-"))
+                if low <= address < high and len(fields) == 6:
+                    found["libpq"] = fields[5]
+                    break
+except (ImportError, OSError, AttributeError):
+    pass
+json.dump(found, sys.stdout)
+`
+
 var compilerFiles = [...]struct {
 	option string
 	names  []string
@@ -44,27 +68,17 @@ var compilerFiles = [...]struct {
 	}},
 }
 
-// libraryPath finds the path the loader resolved on one line of ldd's output, whether the line
-// names the library first ("libc.so.6 => /lib/libc.so.6 (0x…)") or is the path itself
-// ("/lib64/ld-linux-x86-64.so.2 (0x…)"). Its white space is Python's: \t to \r, \x1c to \x1f,
-// \x85 and the Unicode separators.
 var libraryPath = regexp.MustCompile(`(?:=>[\t-\r\x1c-\x1f\x85\pZ]+)?(/[^\t-\r\x1c-\x1f\x85\pZ]+)[\t-\r\x1c-\x1f\x85\pZ]+\(`)
 
 var elfMagic = [4]byte{0x7f, 'E', 'L', 'F'}
 
-// Host is what the runner's value reads from the process that computes it.
 type Host struct {
-	// Path is the list of directories searched for each program, as PATH.
-	Path string
-	// GitTemplateDir is the directory of Git's init templates.
-	GitTemplateDir string
-	// Machine is the kernel's machine name, as uname -m prints it.
-	Machine string
+	Path             string
+	GitTemplateDir   string
+	Machine          string
+	PostgreSQLPrefix string
 }
 
-// CurrentHost reads Host from this process: PATH, or /bin:/usr/bin when it is unset;
-// GIT_TEMPLATE_DIR, or /usr/share/git-core/templates when it is unset; and the machine name
-// from uname.
 func CurrentHost() (Host, error) {
 	path, ok := os.LookupEnv("PATH")
 	if !ok {
@@ -78,73 +92,67 @@ func CurrentHost() (Host, error) {
 	if err != nil {
 		return Host{}, err
 	}
-	return Host{Path: path, GitTemplateDir: templates, Machine: name}, nil
+	return Host{Path: path, GitTemplateDir: templates, Machine: name, PostgreSQLPrefix: "/usr"}, nil
 }
 
-// Runner returns the runner's value, whose identity is LEGION_RUNNER_TOOLS. A tool, a Git
-// directory or a GCC file that is not there is null. A tool's bytes and its libraries come from
-// its real path, every symlink resolved; a library ldd cannot resolve is an error.
 func Runner(host Host) (map[string]any, error) {
-	r := &runner{
-		host:      host,
-		digests:   map[fileKey]fileDigest{},
-		libraries: map[string]map[string]string{},
-		hash:      sha256.New(),
-		buf:       make([]byte, 64<<10),
+	r := newRunner(host)
+	var tools, helpers, templates, compiler, imports, postgresql, locales any
+	sections := [...]func() error{
+		func() (err error) { tools, err = r.tools(); return err },
+		func() (err error) { helpers, err = r.gitHelpers(); return err },
+		func() (err error) { templates, err = r.tree(host.GitTemplateDir); return err },
+		func() (err error) { compiler, err = r.compiler(lookPath("gcc", host.Path)); return err },
+		func() (err error) { imports, err = r.python3Imports(lookPath("python3", host.Path)); return err },
+		func() (err error) { postgresql, err = r.hostPostgreSQL(host.PostgreSQLPrefix); return err },
+		func() (err error) { locales, err = r.hostLocales(host.PostgreSQLPrefix); return err },
 	}
-	tools := make(map[string]any, len(runnerTools))
-	for _, name := range runnerTools {
-		found := lookPath(name, host.Path)
-		if found == "" {
-			tools[name] = nil
-			continue
-		}
-		inputs, err := r.executableInputs(found)
-		if err != nil {
-			return nil, err
-		}
-		tools[name] = inputs
-	}
-	var helpers any
-	if git := lookPath("git", host.Path); git != "" {
-		dir, err := output(git, "--exec-path")
-		if err != nil {
-			return nil, err
-		}
-		if helpers, err = r.tree(dir); err != nil {
-			return nil, err
-		}
-	}
-	templates, err := r.tree(host.GitTemplateDir)
-	if err != nil {
-		return nil, err
-	}
-	compiler, err := r.compiler(lookPath("gcc", host.Path))
-	if err != nil {
+	if err := each(len(sections), func(i int) error { return sections[i]() }); err != nil {
 		return nil, err
 	}
 	return map[string]any{
-		"schema":        1,
-		"machine":       host.Machine,
-		"tools":         tools,
-		"git_helpers":   helpers,
-		"git_templates": templates,
-		"compiler":      compiler,
+		"schema":          1,
+		"machine":         host.Machine,
+		"tools":           tools,
+		"git_helpers":     helpers,
+		"git_templates":   templates,
+		"compiler":        compiler,
+		"python3_imports": imports,
+		"host_postgresql": postgresql,
+		"host_locales":    locales,
 	}, nil
 }
 
-// runner holds one computation's caches: no file is read twice, nor a program's libraries
-// resolved twice.
+func (r *runner) hostLocales(prefix string) (any, error) {
+	if prefix == "" {
+		return nil, nil
+	}
+	return r.tree(prefix + "/lib/locale")
+}
+
+const runnerSlots = 32
+
+func newRunner(host Host) *runner {
+	r := &runner{
+		host:      host,
+		slots:     make(chan struct{}, runnerSlots),
+		digests:   map[fileKey]*once[fileDigest]{},
+		libraries: map[string]*once[map[string]string]{},
+	}
+	r.buffers.New = func() any {
+		buf := make([]byte, 64<<10)
+		return &buf
+	}
+	return r
+}
+
 type runner struct {
-	host Host
-	// digests are by the file's device, inode, size and modification time, so the hard links
-	// of one file (Git's helpers are mostly links to git) are read once.
-	digests map[fileKey]fileDigest
-	// libraries are by the program's real path.
-	libraries map[string]map[string]string
-	hash      hash.Hash
-	buf       []byte
-	sum       [sha256.Size]byte
+	host      Host
+	slots     chan struct{}
+	buffers   sync.Pool
+	mu        sync.Mutex
+	digests   map[fileKey]*once[fileDigest]
+	libraries map[string]*once[map[string]string]
 }
 
 type fileKey struct {
@@ -157,8 +165,79 @@ type fileDigest struct {
 	elf bool
 }
 
-// executableInputs returns a program's bytes and the bytes of each library the loader resolves
-// for it, by the library's real path.
+type once[T any] struct {
+	done  chan struct{}
+	value T
+	err   error
+}
+
+func memo[K comparable, T any](mu *sync.Mutex, m map[K]*once[T], key K, compute func() (T, error)) (T, error) {
+	mu.Lock()
+	o, asked := m[key]
+	if !asked {
+		o = &once[T]{done: make(chan struct{})}
+		m[key] = o
+	}
+	mu.Unlock()
+	if !asked {
+		o.value, o.err = compute()
+		close(o.done)
+	}
+	<-o.done
+	return o.value, o.err
+}
+
+func each(n int, f func(i int) error) error {
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() { errs[i] = f(i) })
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *runner) tools() (map[string]any, error) {
+	inputs := make([]map[string]any, len(runnerTools))
+	if err := each(len(runnerTools), func(i int) error {
+		found := lookPath(runnerTools[i], r.host.Path)
+		if found == "" {
+			return nil
+		}
+		var err error
+		inputs[i], err = r.executableInputs(found)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	tools := make(map[string]any, len(runnerTools))
+	for i, name := range runnerTools {
+		if inputs[i] == nil {
+			tools[name] = nil
+		} else {
+			tools[name] = inputs[i]
+		}
+	}
+	return tools, nil
+}
+
+func (r *runner) gitHelpers() (any, error) {
+	git := lookPath("git", r.host.Path)
+	if git == "" {
+		return nil, nil
+	}
+	dir, err := output(git, "--exec-path")
+	if err != nil {
+		return nil, err
+	}
+	return r.tree(dir)
+}
+
 func (r *runner) executableInputs(path string) (map[string]any, error) {
 	real, err := resolve(path)
 	if err != nil {
@@ -175,20 +254,19 @@ func (r *runner) executableInputs(path string) (map[string]any, error) {
 	return map[string]any{"bytes": digest.sum, "libraries": libraries}, nil
 }
 
-// resolvedLibraries returns the libraries ldd resolves for an ELF program, by their real paths:
-// the loader's actual files, not a package version. A program that is not ELF has none.
 func (r *runner) resolvedLibraries(program string, elf bool) (map[string]string, error) {
-	if libraries, ok := r.libraries[program]; ok {
-		return libraries, nil
-	}
-	libraries := map[string]string{}
-	if elf {
+	return memo(&r.mu, r.libraries, program, func() (map[string]string, error) {
+		libraries := map[string]string{}
+		if !elf {
+			return libraries, nil
+		}
 		ldd := lookPath("ldd", r.host.Path)
 		if ldd == "" {
 			return nil, fmt.Errorf("%s: no ldd on PATH to resolve its runtime libraries", program)
 		}
-		// ldd exits nonzero for a program that is not dynamic, and prints no library for it.
+		r.slots <- struct{}{}
 		out, err := exec.Command(ldd, program).Output()
+		<-r.slots
 		var exit *exec.ExitError
 		if err != nil && !errors.As(err, &exit) {
 			return nil, fmt.Errorf("%s %s: %w", ldd, program, err)
@@ -211,14 +289,10 @@ func (r *runner) resolvedLibraries(program string, elf bool) (map[string]string,
 			}
 			libraries[real] = digest.sum
 		}
-	}
-	r.libraries[program] = libraries
-	return libraries, nil
+		return libraries, nil
+	})
 }
 
-// compiler returns GCC's named helper programs and support files. GCC prints each one's path, or
-// its bare name when it has none; a bare name is searched for on PATH and otherwise taken from
-// the working directory. A file that is not a regular file there is null.
 func (r *runner) compiler(gcc string) (any, error) {
 	if gcc == "" {
 		return nil, nil
@@ -250,10 +324,87 @@ func (r *runner) compiler(gcc string) (any, error) {
 	return inputs, nil
 }
 
-// tree returns the digest of each regular file under root, by its slash-separated name relative
-// to root: every entry at any depth, hidden ones included, and none inside a symlinked directory.
-// A symlink to a file counts as that file; a directory that cannot be read has no entries. A root
-// that is not a directory is null; an empty root is the working directory.
+func (r *runner) python3Imports(python string) (any, error) {
+	if python == "" {
+		return nil, nil
+	}
+	out, err := output(python, "-I", "-B", "-c", python3ImportsScript)
+	if err != nil {
+		return nil, err
+	}
+	var named struct {
+		YAML  map[string]string `json:"yaml"`
+		LibPQ string            `json:"libpq"`
+	}
+	if err := json.Unmarshal([]byte(out), &named); err != nil {
+		return nil, fmt.Errorf("%s: the files its imports load: %w", python, err)
+	}
+	var yaml, libpq map[string]any
+	if named.YAML != nil {
+		yaml = make(map[string]any, len(named.YAML))
+		for module, file := range named.YAML {
+			if yaml[module], err = r.executableInputs(file); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if named.LibPQ != "" {
+		if libpq, err = r.executableInputs(named.LibPQ); err != nil {
+			return nil, err
+		}
+	}
+	return map[string]any{"yaml": yaml, "libpq": libpq}, nil
+}
+
+func (r *runner) hostPostgreSQL(prefix string) (any, error) {
+	if prefix == "" {
+		return nil, nil
+	}
+	majors, err := os.ReadDir(prefix + "/lib/postgresql")
+	if err != nil {
+		return map[string]any{}, nil
+	}
+	postgresql := map[string]any{}
+	for _, major := range majors {
+		dir := prefix + "/lib/postgresql/" + major.Name()
+		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+			continue
+		}
+		var bin any
+		if entries, err := os.ReadDir(dir + "/bin"); err == nil {
+			inputs := make([]map[string]any, len(entries))
+			if err := each(len(entries), func(i int) error {
+				path := dir + "/bin/" + entries[i].Name()
+				if !isRegular(path) {
+					return nil
+				}
+				var err error
+				inputs[i], err = r.executableInputs(path)
+				return err
+			}); err != nil {
+				return nil, err
+			}
+			programs := map[string]any{}
+			for i, entry := range entries {
+				if inputs[i] != nil {
+					programs[entry.Name()] = inputs[i]
+				}
+			}
+			bin = programs
+		}
+		lib, err := r.tree(dir + "/lib")
+		if err != nil {
+			return nil, err
+		}
+		extension, err := r.tree(prefix + "/share/postgresql/" + major.Name() + "/extension")
+		if err != nil {
+			return nil, err
+		}
+		postgresql[major.Name()] = map[string]any{"bin": bin, "lib": lib, "extension": extension}
+	}
+	return postgresql, nil
+}
+
 func (r *runner) tree(root string) (any, error) {
 	if root == "" {
 		root = "."
@@ -261,17 +412,32 @@ func (r *runner) tree(root string) (any, error) {
 	if info, err := os.Stat(root); err != nil || !info.IsDir() {
 		return nil, nil
 	}
-	files := map[string]string{}
-	if err := r.walk(root, "", files); err != nil {
+	var found []treeFile
+	walk(root, "", &found)
+	sums := make([]string, len(found))
+	if err := each(len(found), func(i int) error {
+		digest, err := r.digest(found[i].path, found[i].info)
+		sums[i] = digest.sum
+		return err
+	}); err != nil {
 		return nil, err
+	}
+	files := make(map[string]string, len(found))
+	for i, file := range found {
+		files[file.name] = sums[i]
 	}
 	return files, nil
 }
 
-func (r *runner) walk(dir, prefix string, files map[string]string) error {
+type treeFile struct {
+	path, name string
+	info       fs.FileInfo
+}
+
+func walk(dir, prefix string, found *[]treeFile) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil
+		return
 	}
 	for _, entry := range entries {
 		path, name := dir+"/"+entry.Name(), prefix+entry.Name()
@@ -279,9 +445,7 @@ func (r *runner) walk(dir, prefix string, files map[string]string) error {
 		var err error
 		switch kind := entry.Type(); {
 		case kind.IsDir():
-			if err := r.walk(path, name+"/", files); err != nil {
-				return err
-			}
+			walk(path, name+"/", found)
 			continue
 		case kind.IsRegular():
 			info, err = entry.Info()
@@ -293,17 +457,10 @@ func (r *runner) walk(dir, prefix string, files map[string]string) error {
 		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		digest, err := r.digest(path, info)
-		if err != nil {
-			return err
-		}
-		files[name] = digest.sum
+		*found = append(*found, treeFile{path: path, name: name, info: info})
 	}
-	return nil
 }
 
-// digest returns the SHA-256 of a file's bytes, and whether it is ELF. info is the file's
-// os.Stat, or nil to stat it here.
 func (r *runner) digest(path string, info fs.FileInfo) (fileDigest, error) {
 	if info == nil {
 		var err error
@@ -313,21 +470,26 @@ func (r *runner) digest(path string, info fs.FileInfo) (fileDigest, error) {
 	}
 	stat := info.Sys().(*syscall.Stat_t)
 	key := fileKey{dev: uint64(stat.Dev), ino: stat.Ino, size: info.Size(), mtime: info.ModTime().UnixNano()}
-	if digest, ok := r.digests[key]; ok {
-		return digest, nil
-	}
+	return memo(&r.mu, r.digests, key, func() (fileDigest, error) { return r.read(path) })
+}
+
+func (r *runner) read(path string) (fileDigest, error) {
+	r.slots <- struct{}{}
+	defer func() { <-r.slots }()
 	file, err := os.Open(path)
 	if err != nil {
 		return fileDigest{}, err
 	}
 	defer file.Close()
-	r.hash.Reset()
+	buf := r.buffers.Get().(*[]byte)
+	defer r.buffers.Put(buf)
+	hash := sha256.New()
 	var head [4]byte
 	n := 0
 	for {
-		k, err := file.Read(r.buf)
-		n += copy(head[n:], r.buf[:k])
-		r.hash.Write(r.buf[:k])
+		k, err := file.Read(*buf)
+		n += copy(head[n:], (*buf)[:k])
+		hash.Write((*buf)[:k])
 		if err == io.EOF {
 			break
 		}
@@ -335,15 +497,10 @@ func (r *runner) digest(path string, info fs.FileInfo) (fileDigest, error) {
 			return fileDigest{}, err
 		}
 	}
-	digest := fileDigest{sum: hex.EncodeToString(r.hash.Sum(r.sum[:0])), elf: n == len(head) && head == elfMagic}
-	r.digests[key] = digest
-	return digest, nil
+	var sum [sha256.Size]byte
+	return fileDigest{sum: hex.EncodeToString(hash.Sum(sum[:0])), elf: n == len(head) && head == elfMagic}, nil
 }
 
-// lookPath finds a program as Python's shutil.which does: a name with a slash is checked as it
-// is; any other in each directory of path in order, an empty directory being the working
-// directory. The first that exists, is no directory and that this process may execute is the
-// one. It returns "" for none.
 func lookPath(name, path string) string {
 	if strings.Contains(name, "/") {
 		if isExecutable(name) {
@@ -366,7 +523,7 @@ func lookPath(name, path string) string {
 }
 
 func isExecutable(path string) bool {
-	const xOK = 1 // access(2)'s X_OK
+	const xOK = 1
 	info, err := os.Stat(path)
 	return err == nil && !info.IsDir() && syscall.Access(path, xOK) == nil
 }
@@ -376,22 +533,17 @@ func isRegular(path string) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
-// resolve returns a path's real, absolute form, as Python's Path.resolve(strict=True) does: every
-// symlink followed, a ".." after one going up from where it points, and an error for a part that
-// is not there.
 func resolve(path string) (string, error) {
 	if !filepath.IsAbs(path) {
 		wd, err := os.Getwd()
 		if err != nil {
 			return "", err
 		}
-		// Not filepath.Join, which would remove a ".." before the symlink it follows is resolved.
 		path = wd + "/" + path
 	}
 	return filepath.EvalSymlinks(path)
 }
 
-// output runs a program and returns its standard output, white space trimmed.
 func output(name string, args ...string) (string, error) {
 	out, err := exec.Command(name, args...).Output()
 	if err != nil {

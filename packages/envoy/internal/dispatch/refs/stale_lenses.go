@@ -1,14 +1,21 @@
 package refs
 
 import (
+	"context"
+	"fmt"
+	"sync"
+
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// StaleLensesOnSQL is the select of columns over each stale lens that is not gone (StaleSQL),
-// aliased stale, whose current part_of stands on the document node at the address the SQL document
-// names, read into that node through graph_tuples_as_of_in: the lenses on one document that the
-// tick's read of whether its events owe the object pass reads at each address an event names
-// (graphcensus's EventsOweObjectPass).
+var staleLensesOn = sync.OnceValue(func() string {
+	return StaleLensesOnSQL(graphstore.NodeColumnsOf(`stale`), `$1`) + `
+	order by stale.id`
+})
+
 func StaleLensesOnSQL(columns, document string) string {
 	return `
 	select ` + columns + `
@@ -20,4 +27,18 @@ func StaleLensesOnSQL(columns, document string) string {
 	join graph_nodes stale on stale.kind = '` + graphstore.KindLens + `' and stale.id = placed.from_id
 	where placed.asserted and stale.state <> '` + graphstore.StateGone + `'
 	  and ` + StaleSQL(`'`+graphstore.KindLens+`'`, `stale.id`)
+}
+
+func StaleLensesOn(ctx context.Context, q store.Queryer, document string) ([]graphstore.Node, error) {
+	rows, err := q.Query(ctx, staleLensesOn(), document)
+	if err != nil {
+		return nil, fmt.Errorf("read the stale lenses on %s: %w", document, err)
+	}
+	lenses, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (graphstore.Node, error) {
+		return graphstore.ScanNode[graphstore.LensAttributes](row)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the stale lenses on %s: %w", document, err)
+	}
+	return lenses, nil
 }

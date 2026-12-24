@@ -10,19 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
-// seedCreatedAttempt records the mention of target on commentID exactly as the comment's own
-// transaction records it (createCommentFor in internal/dispatch/api/comment_create.go): the
-// comment_mentions row the attempt is opened under, in the mode the comment recorded, and attempt
-// 1 of it, pending, claimed by the creating process and naming neither a session nor a resolve
-// error - the shape of a mention whose listener lookup went unanswered within the comment's
-// 250 ms window (resolveMentionTarget), whose sender pins the session on the row a round trip
-// later (coalesce(session_id, $6) in internal/dispatch/api/comment_delivery.go).
-//
-// The shape matches the production row read by loadMentionDeliveries, except that the fixture
-// sets created_at explicitly and puts both created_at and claimed_at stagedAhead in the future
-// so the attempt stays live through the test.
 func seedCreatedAttempt(t *testing.T, database *store.Store, commentID, target, mode string) {
 	t.Helper()
 	ctx := context.Background()
@@ -40,50 +30,15 @@ func seedCreatedAttempt(t *testing.T, database *store.Store, commentID, target, 
 	}
 }
 
-// A session an unanswered @role: mention names is shown the comment once even when the outbox's
-// own resolution of that role names no holder at all.
-//
-// TestACommentAnUnansweredRoleMentionNotYetPinnedReachesThatSessionOnce holds this for a role
-// whose claim the outbox reads and resolves to that very session. That resolution is a guess at
-// the session the mention's sender is about to pin, and the two are made by different readers a
-// round trip apart: the outbox reads the role bucket itself when it publishes the comment
-// (resolveRole, roles.Buckets.RoleClaim), while the mention's sender asks the listener, which
-// resolves the role through its own registry, when it sends - after the comment committed. A
-// role the outbox's read names no holder for is therefore not a role nobody holds: the claim can
-// be made, or become visible to the listener, between the two, and the sender pins that session
-// on the attempt row all the same.
-//
-// Measured on the real binaries at f4fb14fc with the listener behind a 600 ms round trip: the
-// session that claims the issue and holds its role was shown each of 4 comments twice, under
-// agent.<session>.<comment>:role:<role>:steer from its own mention and dispatch-<event id> from
-// the claimant copy, while the comment's attempt rows show that very session pinned on them by
-// the time they settled (role:reviewer:ses-r:sent). The route's own copy was held back by the
-// target's live attempt throughout, so the attempt was read live and naming no session, and the
-// copies bound for that session's own topic went out all the same: what the reading could not
-// name was the holder of the role that attempt targets.
-//
-// So a reading that cannot name the holder of a role one of its live unpinned attempts targets
-// holds back the copies bound for the sessions the owner's own work names - its route and its
-// claimant, the copy at stake here - exactly as a resolution that named the holder holds that
-// holder's: the hold is the attempt's own lease and no longer, and the session the sender pins
-// is then whichever of them it turns out to be (unpinnedRoleMentions.liveUnnamed,
-// destinations.addWorkingSession). The copies the comment's own thread names go out in the
-// pass that reads them, under the event's own key (TestR17UnrelatedAuthorCopyFirstPass), and a
-// copy such a mention may yet be pinned to that the outbox does send carries the key that
-// mention would carry there (TestACopyAnUnnamedRoleMentionMayBePinnedToCarriesThatMentionsKey).
-// Past that lease every copy of the comment is the fallback pass's, this one and a thread
-// session's alike (TestAFallbackRowWaitsWhileItsUnnamedMentionIsOwedAResend).
 func TestACommentAnUnansweredRoleMentionWhoseHolderTheOutboxCannotNameReachesThatSessionOnce(t *testing.T) {
 	t.Parallel()
 	const role = "claimed-after-the-comment-was-published"
 	const holder = "ses_claims_the_issue_and_takes_the_role"
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	target := "role:" + role
 	roleTopic := contracts.RoleTopicPrefix + role
 
 	rig := newRoleRig(t)
-	// No claim stands for the role when the outbox reads it: the listener names its holder to
-	// the mention's sender a round trip later, and the sender pins that session on the row.
 	rig.silent(t, roleTopic)
 	claimant := rig.receiver(t, holder)
 
@@ -98,8 +53,6 @@ func TestACommentAnUnansweredRoleMentionWhoseHolderTheOutboxCannotNameReachesTha
 		Payload: model.CommentEventPayload{
 			Comment: model.Comment{ID: commentID, IssueKey: new("T-1"), Body: body,
 				Mentions: []model.Mention{{Target: target, Delivery: "steer"}}},
-			// What the creating transaction records when the lookup of the route's own target
-			// went unanswered: the route string alone, no session.
 			SuppressRoute: true, SuppressedRoute: route, MentionsDecideRoutes: true,
 		},
 	})
@@ -121,8 +74,6 @@ func TestACommentAnUnansweredRoleMentionWhoseHolderTheOutboxCannotNameReachesTha
 		t.Fatalf("attempt_count = %d while the copies wait on an unpinned mention, want 0: a wait is no failure", attempts)
 	}
 
-	// The sender's own resolution lands: the listener names the holder, the sender pins it on
-	// the row and settles the attempt sent, as one does within the lease.
 	if _, err := rig.database.Pool.Exec(ctx, `
 		update comment_deliveries set state = 'sent', session_id = coalesce(session_id, $2)
 		where comment_id = $1 and target = $3

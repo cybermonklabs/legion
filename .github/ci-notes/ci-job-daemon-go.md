@@ -1,8 +1,31 @@
-# Notes for the daemon-go job's steps
+# Notes for the daemon's host tools and its test groups
 
-The derivations and the history of `.github/workflows/ci-job-daemon-go.yaml`, which points into
-this file. Each `# why:` line of that workflow names the section below that holds the derivation
-or the record its job or step rests on. A value's own arithmetic stays beside the value.
+The daemon-go job and its workflow are gone: the daemon's Go tests are Bazel targets, which the test
+legs of `.github/workflows/ci.yaml` run wherever a change reaches them, most of them in the x86_64
+class, since they run the pinned Oh My Pi, whose only Linux build is linux-x64
+([graph selection](ci-job-targets.md#graph-selection-and-partitioning)).
+The last two sections are the record of the legs the job ran, which the pinned copies of
+go_legs.py under tools/bazelci/cmd/ci-test-results read old runs by, and of the groups of
+internal/daemon's tests, which are its targets still.
+
+## Why the push recorder is built before Bazel setup
+
+Every `test-x86_64` leg installs the leak guard's pinned strace recorder through [the install-strace action](../actions/install-strace/action.yml), for internal/leakguard's recording push tests, which run in that class.
+The installer builds the verified original strace 6.8 archive with only the upstream `next_event` C correction.
+The action exports its absolute path as `LEGION_PREPUSH_STRACE` and puts its `bin` directory first on `PATH`.
+Bazel recording tests declare `prepush_strace` and do not read the copy this action puts on `PATH`.
+The `test-arm64` and `test-browser` legs run no recording test and install no recorder.
+
+The action restores an exact source/recipe/platform key and checks `install-identity.json` against the actual binary on a hit.
+A miss builds before the tests, so a pull request works before main has filled a new key.
+The platform is in the installer's key ([its fields](ci-caches.md#the-prepush-strace-recorder)).
+Each image rollout therefore builds from source until main's fill saves that platform's key.
+There is one Launchpad archive source, using the verified Ubuntu-download pattern rather than a `.github/ci-tools.yaml` release-asset row.
+See [the cache fill](ci-caches.md#the-prepush-strace-recorder) and [the local prerequisite](../../docs/testing/prepush-strace-recorder.md).
+
+The action runs once per `test-x86_64` leg and adds no job.
+Cold: 48 s build, 49 s step (run 49158445475, job 151222215157). The warm restore and `--check` are unmeasured until `main`'s fill saves the key.
+Standard `ubuntu-24.04` runners on this public repository bill $0/day.
 
 ## Why tmux setup checks the runner first
 
@@ -12,53 +35,26 @@ was waiting for the Azure Ubuntu mirror, before any Go test ran.
 A [later run of the same job](https://github.com/cybermonklabs/legion/actions/runs/47030830316/job/143995405758)
 reported that tmux was already installed, spent 5 s in the old installer, and passed.
 
-The daemon steps call the [install-tmux action](../actions/install-tmux/action.yml).
-Each step has a five-minute limit so a stalled mirror does not hold the job until its own timeout.
-daemon-go-race-rest's PostgreSQL 18 install has a five-minute limit of its own.
+So the [install-tmux action](../actions/install-tmux/action.yml), which every `test-x86_64` leg
+runs, installs tmux with apt only when the runner's own tmux cannot report its version.
 
-To measure this setup, read the start and finish of `Install tmux` in the daemon legs that run it.
-On a pull request only plain leg 2 is admitted; merge groups request every eligible daemon leg.
-
-## Why the PostgreSQL installer avoids the LLVM dependency chain
+## Where the TestPGDisk tests get PostgreSQL 18
 
 The launcher's `TestPGDisk` tests start real PostgreSQL 18 clusters with the worker image's `packages/daemon/docker/legion-testpg`.
 That script preloads `pg_textsearch` and creates both `vector` and `pg_textsearch` in `template1` before a test gets its database.
-The host installer keeps PostgreSQL 18 and pgvector from PGDG and builds pg_textsearch from `packages/daemon/docker/worker.Dockerfile#PG_TEXTSEARCH_COMMIT`.
-
-PGDG's `postgresql-server-dev-18` package depends on `clang-19` and `llvm-19-dev` even when a build passes `with_llvm=no`.
-That flag disables PGXS's LLVM bitcode build and install targets, not apt's dependency resolution.
-The installer downloads the development package at the installed server's exact version with `apt-get download`, which checks the package against the same signed PGDG index as an install.
-It extracts the package into its temporary source directory and passes that tree's `includedir_server` to both make calls.
-No development package is registered with unsatisfied dependencies, and the temporary tree is removed on exit.
-
-`postgresql-client-18`, already required by the server, supplies the versioned `pg_config` and PGXS makefiles.
-`build-essential` supplies the GCC toolchain those makefiles select.
-`libpq-dev` supplies their internal client headers and is installed normally; the server and its dependencies supply the development package's remaining runtime requirements.
-Only the development package's unused Clang/LLVM dependency chain is left out.
+`//packages/daemon/internal/launcher:launcher_test` names the `postgresql_server` tool (`bazel/tools/defs.bzl`).
+Its tree is the checksum-pinned PostgreSQL 18 of `bazel/postgres/extensions.bzl`, with pgvector and pg_textsearch merged in.
+The tool puts the tree's `bin/` first on PATH, for `psql` and `pg_isready`, and in `PGBIN`, the server directory the script runs.
+The leg installs no PostgreSQL. Bazel fetches each archive by its sha256 into the repository cache that `setup-bazel` restores, and the tree's files are inputs of the test's key.
 
 `legion-testpg check` reports the server version and the two extension control files; it does not prove that a cluster can load them.
 Runtime proof is the real `newPGDiskRig` setup in `testpg_disk_test.go`, which runs `legion-testpg ensure`, including both `CREATE EXTENSION` operations, before the named tests run.
 Missing programs or extensions fail those tests on GitHub Actions rather than skipping them.
 
-## Why the race step is a job of its own
-
-The workflow held two jobs, which ran at the same time: daemon-go-race ran the race step, and
-daemon-go ran the plain step, the race-impossible step and the Stage 1 proof. The plain step's
-package list is every package of the module less the race step's five (and the text checks), so
-the two steps share no package and nothing orders them. Each now runs in legs
-([below](#why-the-daemons-tests-run-in-legs)).
-
-In one job their times added up. Over the 158 green daemon-go jobs of ci.yaml runs on 2026-11-22
-from 13:46Z to 18:10Z (jobs API; the sample is the job list read at 18:57Z), the race step took
-26.8 min at the median (36.3 at most) and the plain step 12.0 (15.0), after 1.4 min of setup, for
-a job of 41.0 min. At the same time, the race job alone sets the wall time, and the second runner
-costs the setup it repeats, about 1.4 min.
-
-The split makes no test do less work. The race step's time is one package's: internal/daemon took
-1,352 s of the step's 1,422 s in run 45048924209, and the four other packages of the step ended
-inside it. That package's tests are where the rest of the time is.
-
 ## Why the daemon's tests run in legs
+
+This is the record of the job before the Bazel graph chose CI's work: the daemon's tests now run
+wherever the partition of their class places them.
 
 A go test step lasts as long as its longest package, or as its packages' sum over the runner's
 four cores when that is longer, and most of this module's packages run their tests one after
@@ -72,61 +68,16 @@ import-path order, so one long package that came late set the step's time. In me
   internal/workflow 281 s and cmd/legion 276 s (job 139002010987).
 - daemon-go-race took 765 s, 667 s of it the race step: internal/daemon 629 s, internal/intake
   522 s and internal/launcher 311 s, each on a core of its own (job 139002011254).
-- The jobs after them were lint at 331 s and pi-legion at 279 s, so the daemon's two jobs set the
-  group's time.
 
-So each step runs in legs: one runner per leg, all at the same time.
-`.github/ci/configurations.json` declares each runner shape as a configured population, and
-`bazel-shards plan` assigns each unit's full sorted target list to contiguous legs before graph
-reach or pull-request placement. The leg counts rest on these
-measurements:
+So each step ran in legs, one runner per leg, all at the same time: the plain step in three, since
+its long packages competed for the runner's cores and its one Postgres service, and the race step
+in four, internal/daemon taking three, a group of its tests each
+([below](#why-internaldaemons-tests-run-in-three-legs)), and the other race packages one.
+A legs file listed each leg's packages for those runs, under three rules: every package of the
+module in exactly one place, every top-level test of a split package in exactly one group, and a
+leg that runs a group runs that package alone.
 
-- **The plain step takes three legs.** Its long packages compete for the runner's cores and its
-  one Postgres service. Run alone on 4 CPUs, cmd/legion keeps 1.1 cores busy, about 2.4 once its
-  tests run beside each other, and internal/runtime/sandbox 1.2; internal/store,
-  internal/workflow and the other long packages mostly wait on Postgres or a child, under half a
-  core each, but their one Postgres service runs on the same runner. Two legs could not keep both
-  apart: with cmd/legion and internal/store in one leg, cmd/legion took 421.1 s, internal/store
-  440.4 s and internal/api 244.3 s; with cmd/legion alone beside three packages that need neither
-  cores nor Postgres, it took 194.5 s, but the other leg then held every Postgres package, and
-  internal/store took 407.4 s there and the leg 611 s of job.
-- **The race step takes four legs.** internal/daemon takes three, a group of its tests each
-  ([below](#why-internaldaemons-tests-run-in-three-legs)), and the other race packages one, whose
-  time is internal/launcher's: 292 s, where internal/intake took 134 s with its tests beside each
-  other.
-
-The rules the legs keep under Bazel:
-
-- **Each target runs once, in one unit.** A package added under `packages/daemon` lands in
-  `//packages/daemon/...` (subtracting the race, text-check and standalone units) with no hand
-  edit; `bazel/test-inventory.sh` holds every test file to a test target, and
-  `.github/scripts/ci-bazel-jobs.test.sh` every test target to a configured population.
-  `bazel-shards plan` assigns each unit's full sorted targets across its legs in contiguous runs of
-  equal count before reach/placement filtering, so withheld labels never migrate into fast siblings.
-- **Each leg runs in its unit's mode.** A unit's legs are one matrix job running
-  `.github/actions/bazel-test` with the same `flags` (`--config=race`, timeouts, `--test_env`), so
-  the flags are the unit's and no leg's own.
-- **ci-ok reads the legs through the caller.** It needs `.github/workflows/ci.yaml#daemon-go`,
-  whose result GitHub makes out of every job of this file, legs included.
-  The producers run independently; only the stable memory-guard and held-merge-close case proofs wait for the plain legs.
-  Each judges the selected legs' artifacts and every case its declaration in
-  `.github/ci/stable-proofs.json` requires, without running tests again, and refuses a producer
-  matrix whose result is not success.
-  Each producer leg ends with the ci-ok report, so a leg that fails while its merge group is at
-  the front of the queue posts the group's failing ci-ok without waiting for the others.
-  A leg whose runner is lost never reaches that step, and a leg that fails while its group is
-  behind the front posts nothing; in both cases ci.yaml's ci-ok job carries the failing verdict
-  at the end of the run.
-  Neither stable proof has a report step of its own, matching the component-input proof's convention.
-
-What it costs:
-
-- each leg repeats its setup, about 70 s for a plain leg and 100 s for a race leg, and a leg's
-  runner sits partly idle when one package sets its time, so a kind's legs use more runner
-  minutes than one job did: 1,705 runner seconds (29 billed minutes) in merge group 45553934471,
-  1,939 and 2,135 s (37 and 39 billed minutes) in this change's runs 45586895835 and 45601893438;
-
-Standard runners on this public repository bill no money; the cost is runner concurrency.
+Standard runners on this public repository bill no money; the cost of a leg is runner concurrency.
 
 ## Why internal/daemon's tests run in three legs
 
@@ -135,7 +86,7 @@ safety on, where the four other race packages took 290 s together. Measured on G
 runner, in the throwaway run
 [45609991742](https://github.com/cybermonklabs/legion/actions/runs/45609991742) (branch
 ci/daemon-race-cpu-scratch, deleted after it), each row a job of its own on ubuntu-24.04 with
-this job's Postgres service, its images and its command, and the merge group's property count:
+the job's Postgres service, its images and its command, and the merge group's property count:
 
 - **The step is not CPU-bound**, so a bigger runner would buy little. Over the whole step
   (job 139190706860, 615.9 s, package 611.6 s, 1,527 of the 1,530 listed tests run) `/proc/stat`
@@ -148,57 +99,49 @@ this job's Postgres service, its images and its command, and the merge group's p
   on its `command:` line (.github/scripts/postgres-service-settings.sh).
 - **The rest is test slots.** The tests' own times sum to 2,189 s over a 612 s package, a mean
   3.58 of the four slots `TestMain`'s `-parallel 4` gives, and the 65 tests that run alone sum
-  69 s. More slots on the one runner did not help: at `-parallel 8` the package took 628.3 s
-  (job 138480582657). So the lever is more runners, and the package is too long for one.
+  69 s.
+  At `-parallel 8` that whole package took 628.3 s (job 138480582657), so more slots did not help it then.
+  Every target of the package runs at 4, `TestMain`'s `daemonTestParallelism`, the runner's core count; a fixed count bounds the databases and connections its tests open at once on any machine.
+  A long target is cut at its tests' causes or dealt into more groups rather than given more slots.
 
-Three legs, not two, because the other race leg is the floor: it took 292 s of a 389 s job in
-[45601893438](https://github.com/cybermonklabs/legion/actions/runs/45601893438) (job
-139163705550). Splitting internal/daemon's 1,530 tests by name, as the same scratch run measured
-them: two halves took 392.4 and 450.6 s (jobs 139190707040, 139190707062) and three thirds 198.0,
-251.4 and 390.8 s (jobs 139190707083, 139190706503, 139190707056), each a round-robin over the
-names rather than a balance. Two legs would leave internal/daemon setting the job's time; three,
-balanced, model 278 s each at the crash-safety-on times they were measured with, and took
-293.3, 259.6 and 218.3 s in run 45678673783, where the whole package had taken 641 s in one leg.
+Three groups, not two: splitting internal/daemon's 1,530 tests by name, as the same scratch run
+measured them, two halves took 392.4 and 450.6 s (jobs 139190707040, 139190707062) and three
+thirds 198.0, 251.4 and 390.8 s (jobs 139190707083, 139190706503, 139190707056), each a
+round-robin over the names rather than a balance. Three, balanced, model 278 s each at the
+crash-safety-on times they were measured with, and took 293.3, 259.6 and 218.3 s in run
+45678673783, where the whole package had taken 641 s in one leg.
 
-The groups are `packages/daemon/internal/daemon/test_groups.bzl`, each group but the last a
-`go_test_part` target (`bazel/go/defs.bzl`) with an anchored `-test.run` of its names, while the
-package's own `daemon_test` skips the earlier groups so it runs the last group and any test added
-later without a hand edit:
+Six targets, not three: by run 49637940230 (the INFRA-3570 batch's head) `daemon_test` alone took
+1,181.6 s, its leg's Bazel run 1,305 s (job 152914535869, 27.6 min), against 323.1 and 321.1 s for
+the two groups. INFRA-7828 cut its longest tests at their cause and split `daemon_test`'s tests into
+four dealt targets, `daemon_group3_test` to `daemon_group5_test` and `daemon_test`, dealt from
+run 49686203223's logs. The two fixed groups keep their tests. The
+heading above keeps its old words because pinned copies of `go_legs.py` and `go_legs_groups.py`
+link to it.
 
-- **Each test runs once, in one group, and a new test lands in the last group.** Every
-  `test_groups.bzl` name is held to a real test of the package by
-  `.github/scripts/go_name_lists.py` (rule 1, run in `.github/scripts/ci-bazel-jobs.test.sh`), and
-  rule 4 holds every `-test.skip` name to another target's `-test.run` in the same package. Each
-  group's regex stays below Linux's 131,072-byte argument cap.
-- **A group's `-test.run` is anchored**, `^(Name|Name|…)$`, so a test whose name begins with
-  another's runs in its own target only, and each test's subtests run with it.
+Shards, not groups: `daemon_test` sets `shards` (`bazel/go/defs.bzl`), so each shard is a test
+target of its own over the one race binary, compiled and linked once, and CI places each in a leg
+as it places any test. A shard runs the tests whose place in the binary's list falls to it, so a
+test added, renamed or deleted needs no edit of any list, and `daemon_test_shards_test` holds every
+listed test to exactly one shard. `daemon_kept_property_test`, `daemon_nats_grant_servers_test`
+and `daemon_plugin_pack_test` run their tests apart, by an anchored `-test.run`, and `daemon_test`
+skips them.
 
-To rebalance, move test names between groups in `packages/daemon/internal/daemon/test_groups.bzl`
-based on each target's test times in the `bazel-bep-daemon-go-*` artifacts' `test.xml` and
-`test.log` files (each Go test runs with `-test.v=test2json` under `--config=ci`).
+## Why the question pipeline's packages run under the race detector
 
-## The held-merge-close proof
+internal/answer, internal/answerloop and internal/ghtool share state across goroutines, so each
+one's `go_test` sets `race = "on"`, as internal/intake's does:
 
-`daemon-go / unit daemon/held-merge-close` is the native check of `.github/workflows/ci-job-daemon-go.yaml#unit-held-merge-close`.
-It consumes the declared unit `daemon-go/legs`: every planned leg must pass, and `//packages/daemon/internal/workflow:workflow_test` must report every case listed in `.github/ci/stable-proofs.json#held-merge-close` as passed.
-Those cases cover the owning architect's done on a merged child held with its task stopped, together with the existing close and merge paths.
-The proof selects no tests and runs none a second time.
+- **internal/answer:** End and Close reach the engine's map of the answer running on each session
+  and its closed flag (Engine.mu) from the daemon's other goroutines; its configuration writes take
+  Engine.configMu one at a time; and an answer's tool calls run on goroutines of their own and hand
+  their outputs back on the run's done channel.
+- **internal/answerloop:** the loop's workers, one goroutine per conversation being answered, up to
+  answers.bounds.concurrent, share its running, waiting and kept state under Loop.mu.
+- **internal/ghtool:** the calls of one model turn run at once and share the gh help they have read
+  (Answer.helpsMu), and the daemon installs the leak check while those calls read it
+  (LeakCheck.mu).
 
-Each leg of `daemon-go-legs` reads the same configured plan through `.github/actions/ci-unit-result` in plan mode.
-The `held_merge_close` output reports whether that plan selected the proof's target; the separate `memory_guard_kill_retry` output reports the memory-guard proof's plan state.
-A run whose `changes` job failed has no configured plan to read, so both plan steps read none and both proof jobs stay skipped while the producers run on all their legs.
-An unreadable or invalid plan under successful `changes`, including `planner_failed` not set to `false`, fails the producer.
-
-On a pull request, the planner omits the legs that `.github/ci/pull-request-held-back.json` holds back.
-If the admitted legs omit `workflow_test`, the proof's plan is absent and its job is skipped, which proves nothing.
-A merge group requests every eligible leg, so a run that selects that target supplies the stable proof's result.
-A new workflow test is outside this proof until its name is added to the declaration; a listed test that is renamed or removed fails the proof in each run that selects `workflow_test`.
-
-The consumer evaluates the producer's artifacts through `.github/actions/ci-unit-result`, with the caller's changes and the producer matrix's result.
-Its five-minute job limit covers checkout, artifact downloads and evidence evaluation, not test execution.
-The job posts no separate check run: its native job result is the proof, and the called workflow's combined result includes its failure.
-
-`.github/scripts/ci-ok.test.sh` recognizes an evidence-only consumer by its evaluator, proof, dependency and plan condition.
-It holds no unit, waits for one producer in its file, and runs on `!cancelled() && needs.<producer>.outputs.<output> == 'planned'`, where that output is the producer's plan state for the proof it evaluates.
-Its steps may only check out the repository and run the evaluator with that proof, the caller's changes and that producer's result.
-
+None of the three has a test that only a plain build runs (a `//go:build !race` file, or a test
+whose body reads raceEnabled), so none needs a plain part beside its race target, as one of
+internal/launcher's does.

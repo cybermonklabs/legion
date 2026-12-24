@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"testing"
@@ -67,14 +68,11 @@ func TestTheWholeDaemonKeepsPauseHoldsAndOwedLaunches(t *testing.T) {
 			t.Fatalf("the held pod was deleted: %v", deleted)
 		}
 		r.resumeProject()
-		// The first role owns the pod-start gate until its shim reports ready.
-		// Let it report ready so the other role can start in the same pod.
 		if len(r.rt.launchesOf(first)) > beforeFirst {
 			r.ready(first)
 		} else {
 			r.ready(second)
 		}
-		// Registration arms the pod-start gate's settle timer on the rig's clock.
 		r.clock.advance(time.Minute)
 		r.awaitLaunch(first, beforeFirst+1)
 		r.awaitLaunch(second, beforeSecond+1)
@@ -101,6 +99,7 @@ func TestTheWholeDaemonKeepsPauseHoldsAndOwedLaunches(t *testing.T) {
 		worker := inPodRound(r.running(issue, claim.RoleArchitect, supervise.StateIdle), r.clock.Now())
 		r.seed(r.root(issue, phase.Implementing), worker)
 		r.rt.ScriptIssuePod(issue, worker.Locator.Sandbox.PodUID)
+		r.rt.FailPodDrift(errors.New("the pod is unread until the first daemon stops"))
 		r.boot()
 		r.pauseProject()
 		r.awaitState(owner, supervise.StateSuspended, "the pause stops the round owner")
@@ -108,9 +107,8 @@ func TestTheWholeDaemonKeepsPauseHoldsAndOwedLaunches(t *testing.T) {
 		if !r.openPodHold(issue) {
 			t.Fatal("the resumed pause did not leave its pod hold")
 		}
-		// A never-launched claim remains queued across the restart. The stopped
-		// architect keeps the existing round's identity without keeping a process.
 		r.d.stop()
+		r.rt.FailPodDrift(nil)
 		queued := supervise.Claim{Token: token, Project: r.project, Tree: issue, Issue: issue,
 			Role: claim.RoleImplementer, State: supervise.StateQueued}
 		if err := r.st.PutClaim(r.ctx, queued); err != nil {
@@ -137,12 +135,11 @@ func TestTheWholeDaemonKeepsPauseHoldsAndOwedLaunches(t *testing.T) {
 	})
 	t.Run("the second owed role keeps the no-process pod", func(t *testing.T) { owedRoundKeepsPod(t, false) })
 	t.Run("an earlier hold keeps the later owed role", func(t *testing.T) { owedRoundKeepsPod(t, true) })
-	t.Run("completed historical resume protects the round bound", TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch)
 }
 
 func pauseProofRecord(t *testing.T, r *pauseDaemonRig, issue string, roles ...claim.Role) api.Issue {
 	t.Helper()
-	status, body := r.d.request(http.MethodGet, "/legion/v1/issues/"+issue+"/record", nil, false)
+	status, body := r.d.request(http.MethodGet, "/legion/v1/issues/"+issue+"/record", nil, true)
 	var got api.Issue
 	if status != http.StatusOK || json.Unmarshal(body, &got) != nil || got.Key != issue || got.Tree != issue || got.Generation != 1 {
 		t.Fatalf("record route for %s = %d %s, want its root record at generation 1", issue, status, body)

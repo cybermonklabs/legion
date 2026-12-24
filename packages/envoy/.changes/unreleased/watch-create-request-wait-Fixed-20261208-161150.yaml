@@ -7,7 +7,8 @@ body: |-
   loaded machine. The wait bounds the create alone: the watcher the create built lives until its
   caller's context ends. A create the wait ends fails with an error that wraps
   `context.DeadlineExceeded`. A client without `bus.WithRequestWait`, as every deployed client is,
-  keeps nats.go's five seconds.
+  keeps nats.go's five seconds, except on a handle opened with a wait of its own
+  (`bus.OpenKeyValueWaiting`, the known-session store's 10 s), which its create waits instead.
   Delete-history reconciliation uses the registry's timer clock, with the production duration unchanged.
   History reads honor caller cancellation even when a discarded watcher's updates never close.
   A completed history read returns its revisions when the caller cancels, even if the watcher's consumer deletion remains blocked.

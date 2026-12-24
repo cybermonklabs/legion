@@ -19,39 +19,29 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The second run seeds the child at merging, then drives the real merge and checks close. Only the
-// external close read and status write wait, at the holdOutbox and beforeOutboxStatusWrite hooks;
-// no admission handler is replaced. outbox_written retains every committed state transition
-// and worker effect, even if a lane executes and deletes its row between the proof's reads.
 type parentWaitsCloseLive struct {
 	*parentWaitsLive
-	holdReads atomic.Bool
-	// holdDone, while set, leaves the child's done status write unrun in the outbox (holdOutbox),
-	// so a daemon can stop with the close committed and its done write not made yet (restart).
-	holdDone atomic.Bool
-	// holdChangeWrites leaves phase and close writes unrun after a next change starts, while
-	// allowing its actual marked todo request to reach Dispatch.
+	holdReads        atomic.Bool
+	holdDone         atomic.Bool
 	holdChangeWrites atomic.Bool
 	controllerTicks  chan time.Time
 	closeBlocked     chan struct{}
 	releaseClose     func()
 	apply            func(context.Context, string, string, intake.Fact) (intake.Result, error)
-	// tune is the boot's seams, and appliers the channel its supervising seam hands each booted
-	// daemon's apply on, kept so a restart boots the next daemon on the same seams.
-	tune     func(*overrides)
-	appliers chan func(context.Context, string, string, intake.Fact) (intake.Result, error)
-	ticks    int
+	tune             func(*overrides)
+	appliers         chan func(context.Context, string, string, intake.Fact) (intake.Result, error)
+	ticks            int
 }
 
+//nolint:paralleltest // the script gives this test its own broker and daemon log, separate from TestParentWaitsLive, and no other live proof may create or write that broker's stream.
 func TestParentWaitsCloseEchoLive(t *testing.T) {
-	// Not parallel: the script gives this test its own broker and daemon log, separate from
-	// TestParentWaitsLive, and no other live proof may create or write that broker's stream.
 	r := newParentWaitsCloseLive(t)
 	r.step("close-setup-the-childs-merge-reaches-verifying-and-the-parent-takes-its-returned-task", r.mergedChildReturnsTheParent)
 	r.step("step5-a-committed-child-close-keeps-the-parents-slot-entry-and-task-before-and-after-echo", r.closeKeepsTheParent)
@@ -63,38 +53,63 @@ func newParentWaitsCloseLive(t *testing.T) *parentWaitsCloseLive {
 	t.Helper()
 	p := &parentWaitsLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/parent-waits.sh", parentWaitsBase, "the parent whose child's close is not echoed yet")}
 	p.child, p.childPR, p.seq = p.cfg.Project+"-2", p.number+1, 1
-	p.serveGitHub(&liveGitHub{sha: parentWaitsHead})
+	p.serveGitHub(&liveGitHub{sha: parentWaitsHead, also: map[string]any{}})
 	p.seed()
-	// As waitRig.seedChild does, seed the child at merging, not planning:
-	// a GitHub merge enters verifying only once the child has reached its merge task.
 	ctx := context.Background()
-	merger, err := claim.NewToken(p.project, p.child, claim.RoleMerger)
-	if err != nil {
-		t.Fatal(err)
-	}
+	var mergeRun record.Run
+	var childPull *record.PullRequest
 	p.board.place(p.child, "retro", p.key, false)
 	p.write("the child merging with its merger row, open pull request and slot", func(tx pgx.Tx) error {
-		if err := p.records.PutIssue(ctx, tx, record.Issue{
+		child, err := seedIssueAt(ctx, tx, p.records, record.Issue{
 			Key: p.child, Repo: liveRepo, DefaultBranch: parentWaitsBase, GitHubRepo: liveRepo,
 			Tree: p.key, Parent: record.ParentOf(p.key), Project: p.cfg.Project, Title: p.child,
 			Phase: phase.Merging, Generation: 1, Status: "retro", DispatchStatus: "retro", Rank: "V", LastDispatchSeq: 1,
-		}); err != nil {
+		}, phase.Merging)
+		if err != nil {
 			return err
 		}
+		runs, err := p.records.OpenRuns(ctx, tx, []string{child.Key})
+		if err != nil {
+			return err
+		}
+		var found bool
+		mergeRun, found = recordtest.RunOfRole(runs, child.Key, claim.RoleMerger)
+		if !found || mergeRun.Ref.Generation() != child.Generation || mergeRun.Ref.Kind() != record.PlaceMerge {
+			return fmt.Errorf("the merging child has no current merger run: %+v", mergeRun)
+		}
 		if err := p.records.PutPhase(ctx, tx, record.PhaseRow{
-			Issue: p.child, Role: claim.RoleMerger, Claim: merger, HandoffCommit: parentWaitsChildHead,
+			Issue: child.Key, Role: claim.RoleMerger, Claim: mergeRun.Claim, HandoffCommit: parentWaitsChildHead,
+			StepTask: mergeRun.Ref.Task().String(), StepPlace: mergeRun.Ref.Position(),
 		}); err != nil {
 			return err
 		}
 		if err := p.records.PutPullRequest(ctx, tx, record.PullRequest{
-			State: record.PullRequestOpen, Issue: p.child, Repo: liveRepo, Number: p.childPR,
-			Branch: claim.IssueBranch(p.child), HeadSHA: parentWaitsChildHead, Base: parentWaitsBase, Failing: []string{},
+			State: record.PullRequestOpen, Issue: child.Key, Repo: liveRepo, Number: p.childPR,
+			Branch: mergeRun.Branch, HeadSHA: parentWaitsChildHead, Base: parentWaitsBase, Failing: []string{},
 		}); err != nil {
 			return err
 		}
-		return p.admit(ctx, tx, p.child)
+		childPull, err = p.records.PullRequestOfRun(ctx, tx, mergeRun.Ref)
+		if err != nil {
+			return err
+		}
+		if childPull == nil || childPull.Number != p.childPR || childPull.Task != mergeRun.Ref.Task().String() {
+			return fmt.Errorf("the child's merger run names pull request %+v, want its task's pull request #%d", childPull, p.childPR)
+		}
+		return p.admit(ctx, tx, child.Key)
 	})
-	writePrompt(t, p.cfg, merger)
+	p.github.mu.Lock()
+	path := fmt.Sprintf("/pulls/%d", childPull.Number)
+	p.github.also[path] = map[string]any{
+		"number": childPull.Number, "state": "open", "mergeable": true,
+		"base": map[string]string{"ref": childPull.Base, "sha": liveBaseSHA},
+		"head": map[string]string{"ref": childPull.Branch, "sha": childPull.HeadSHA},
+	}
+	p.github.also["/git/ref/heads/"+childPull.Branch] = map[string]any{
+		"ref": "refs/heads/" + childPull.Branch, "object": map[string]string{"sha": childPull.HeadSHA},
+	}
+	p.github.mu.Unlock()
+	writePrompt(t, p.cfg, mergeRun.Claim)
 	p.note("seeded: %s merging on open pull request #%d at %s under %s; no close result is seeded",
 		p.child, p.childPR, parentWaitsChildHead, p.key)
 	r := &parentWaitsCloseLive{parentWaitsLive: p, closeBlocked: make(chan struct{}, 1), controllerTicks: make(chan time.Time)}
@@ -104,7 +119,6 @@ func newParentWaitsCloseLive(t *testing.T) *parentWaitsCloseLive {
 	r.appliers = make(chan func(context.Context, string, string, intake.Fact) (intake.Result, error), 1)
 	recordOutboxWrites(t, r.st.Pool())
 	r.tune = func(o *overrides) {
-		// No timer races the deliberately withheld echo or the mirror-only reopen.
 		o.controllerTicks = r.controllerTicks
 		o.holdOutbox = func(row record.OutboxRow) bool {
 			if row.Issue != r.child {
@@ -135,14 +149,11 @@ func newParentWaitsCloseLive(t *testing.T) *parentWaitsCloseLive {
 		}
 	}
 	r.boot(r.tune)
-	// Run before the daemon's cleanup, including when an assertion fails with the row held.
 	t.Cleanup(r.releaseClose)
 	r.apply = <-r.appliers
 	return r
 }
 
-// parentWaitsWork is the persisted identity of the parent's current work, not just its API phase.
-// The phase task and the confirmed delivery must both survive without a replacement start.
 type parentWaitsWork struct {
 	phase         phase.Phase
 	status        string
@@ -173,12 +184,12 @@ func (r *parentWaitsCloseLive) parentWork() parentWaitsWork {
 			return fmt.Errorf("no record of %s", r.key)
 		}
 		work.phase, work.status, work.generation = issue.Phase, issue.Status, issue.Generation
-		phases, err := r.records.Phases(ctx, tx, r.key)
+		runs, err := r.records.EntryRuns(ctx, tx, []string{r.key})
 		if err != nil {
 			return err
 		}
-		worker := record.PhaseRowOf(phases, claim.RoleImplementer)
-		work.entry, work.entryTask = worker.Entry, worker.EntryTask
+		worker, _ := record.RoleEntryRun(runs, r.key, claim.RoleImplementer)
+		work.entry, work.entryTask = worker.Entry.Entry, worker.Entry.Task
 		slots, err := r.records.Slots(ctx, tx)
 		if err != nil {
 			return err
@@ -215,7 +226,6 @@ func (r *parentWaitsCloseLive) childAndMirror(key string) (*record.Issue, record
 		if issue, err = r.records.Issue(ctx, tx, key); err != nil {
 			return err
 		}
-		// The read also returns the rows key waits on, so the loop picks key's own row.
 		rows, err := r.records.DispatchIssuesOf(ctx, tx, []string{key})
 		if err != nil {
 			return err
@@ -232,8 +242,6 @@ func (r *parentWaitsCloseLive) childAndMirror(key string) (*record.Issue, record
 	return issue, mirror
 }
 
-// tick runs the real mirror, workflow and admission handlers in their ordinary transaction.
-// A controller observation can precede the corresponding issue event in production too.
 func (r *parentWaitsCloseLive) tick(observed ...intake.IssueStatus) {
 	r.t.Helper()
 	r.ticks++
@@ -245,13 +253,6 @@ func (r *parentWaitsCloseLive) tick(observed ...intake.IssueStatus) {
 	r.note("applied real controller/admission pass %s with %d Dispatch observations", id, len(observed))
 }
 
-// mergeChildToVerifying is the merging-child setup shared by mergedChildReturnsTheParent and
-// closeBeforeTestingEcho. The child's merge is real; only the child at merging is seeded.
-// The parent's wait and return run through admission. Its implementer first takes the phase task
-// its ready is given (workflow's readyWorkerTask), so no earlier prompt is left unread on its
-// connection for a later read to take as the return's. It returns once the child is verifying,
-// the parent is back in implementing with a slot and Dispatch has accepted the daemon's testing
-// write of the child. Each caller orders the echo and acknowledges the returned task.
 func (r *parentWaitsCloseLive) mergeChildToVerifying() {
 	r.t.Helper()
 	r.arch = r.register(claim.RoleArchitect, "ses_architect")
@@ -271,10 +272,6 @@ func (r *parentWaitsCloseLive) mergeChildToVerifying() {
 	testwait.Eventually(r.t, "the child's testing write to reach Dispatch", func() bool { return r.board.wrote(r.child, "testing") })
 }
 
-// mergedChildReturnsTheParent applies the testing echo before the close. The return's task is
-// judged by the store, not by its words: the prompt the turn took must be the confirmed delivery
-// of the entry the return raised. C is in verifying, not done, so that task names no child as
-// merged (workflow's mergedChildren).
 func (r *parentWaitsCloseLive) mergedChildReturnsTheParent() {
 	r.mergeChildToVerifying()
 	r.publishIssue(r.child, "testing", r.key, true)
@@ -315,7 +312,6 @@ func (r *parentWaitsCloseLive) closeKeepsTheParent() {
 	r.undisturbed(before, mark, "testing", mirror.Seq)
 	r.releaseClose()
 	testwait.Eventually(r.t, "the child's committed done write to reach Dispatch", func() bool { return r.board.wrote(r.child, "done") })
-	// Dispatch accepted done, but the mirror still cannot change until its envelope is released.
 	r.undisturbed(before, mark, "testing", mirror.Seq)
 	r.publishIssue(r.child, "done", r.key, true)
 	testwait.Eventually(r.t, "the close echo to reach the record and mirror", func() bool {
@@ -346,7 +342,6 @@ func (r *parentWaitsCloseLive) undisturbed(before parentWaitsWork, mark int64, s
 	}
 }
 
-// Read the complete committed history, not just rows still pending or two API samples.
 func (r *parentWaitsCloseLive) noParentEffects(mark int64) {
 	r.t.Helper()
 	rows, err := r.st.Pool().Query(context.Background(), `select id, kind, payload from outbox_written
@@ -422,7 +417,6 @@ func (r *parentWaitsCloseLive) mirroredReopenHolds() {
 	}
 	r.note("newer reopen in mirror before record: %s todo at %d, record still done at %d", r.child, mirror.Seq, child.LastDispatchSeq)
 	r.heldOn(r.child, "the newer mirrored reopen holds the parent before its issue event")
-	// publishIssue advances r.seq to reopen: this envelope is the observation the tick saw.
 	r.publishIssue(r.child, "todo", r.key, false)
 	testwait.Eventually(r.t, "the same reopen to reach the child record", func() bool {
 		child, _ := r.childAndMirror(r.child)
@@ -442,8 +436,6 @@ func (r *parentWaitsCloseLive) unreleasedChildHolds() {
 	r.tick(intake.IssueStatus{Key: r.child, Project: r.cfg.Project, Parent: r.key, Status: "done", Seq: closed},
 		intake.IssueStatus{Key: filed, Project: r.cfg.Project, Parent: r.key, Status: "backlog", Seq: 1})
 	r.heldOn(filed, "the never-released child alone holds the parent")
-	// Apply the other child's close too, without ever releasing the filed child. publishIssue
-	// advances r.seq to closed, the sequence the tick observed.
 	r.publishIssue(r.child, "done", r.key, false)
 	testwait.Eventually(r.t, "the reopened child to finish while the filed child waits", func() bool {
 		child, _ := r.childAndMirror(r.child)

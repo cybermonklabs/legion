@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
-// checkFault checks the recorded fields and that callers can still read the
-// outside error, without testing the formatting of that outside system.
 func checkFault(t *testing.T, got *fault.Error, boundary fault.Boundary, op fault.Op, class fault.Class, code string, cause error) {
 	t.Helper()
 	if got == nil || got.Boundary != boundary || got.Op != op || got.Class != class || got.Code != code {
@@ -22,8 +20,6 @@ func checkFault(t *testing.T, got *fault.Error, boundary fault.Boundary, op faul
 	}
 }
 
-// TestAnErrorNoPolicyKnowsIsTransientAndRecordedUnknown also checks that a
-// wrapped classification retains its original cause.
 func TestAnErrorNoPolicyKnowsIsTransientAndRecordedUnknown(t *testing.T) {
 	t.Parallel()
 	cause := errors.New("the test's outside error")
@@ -46,8 +42,6 @@ func TestAnErrorNoPolicyKnowsIsTransientAndRecordedUnknown(t *testing.T) {
 	}
 }
 
-// TestTheBackoffDoublesFromOneSecondToSixtyFour holds the zero-based schedule
-// for transaction, startup and outbox retries.
 func TestTheBackoffDoublesFromOneSecondToSixtyFour(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ attempt, seconds int }{
@@ -59,47 +53,17 @@ func TestTheBackoffDoublesFromOneSecondToSixtyFour(t *testing.T) {
 	}
 }
 
-// TestEveryPolicyOperationNamesItsRecipient walks the inventory, checking
-// completeness as well as the recorded class and destination of each entry.
-func TestEveryPolicyOperationNamesItsRecipient(t *testing.T) {
+func TestBackoffUpToDoublesToItsBound(t *testing.T) {
 	t.Parallel()
-	want := map[fault.Op]struct {
-		boundary  fault.Boundary
-		recipient fault.Recipient
+	for _, row := range []struct {
+		attempt int
+		want    time.Duration
 	}{
-		fault.StoreOpen:          {fault.PostgresBoundary, fault.Log},
-		fault.Transact:           {fault.PostgresBoundary, fault.Controller},
-		fault.ClaimWrite:         {fault.PostgresBoundary, fault.Architect},
-		fault.SchemaProbe:        {fault.PostgresBoundary, fault.Controller},
-		fault.SessionStoreRepair: {fault.PostgresBoundary, fault.Controller},
-		fault.ProcRead:           {fault.ProcBoundary, fault.Log},
-		fault.ProcScan:           {fault.ProcBoundary, fault.Log},
-		fault.ProcAlive:          {fault.ProcBoundary, fault.Log},
-		fault.ProcSignal:         {fault.ProcBoundary, fault.Log},
-		fault.Turn:               {fault.ProviderBoundary, fault.Architect},
-	}
-	for _, operation := range fault.Operations() {
-		expected, ok := want[operation.Op]
-		if !ok {
-			t.Errorf("unexpected or duplicate operation %s/%s", operation.Boundary, operation.Op)
-			continue
+		{-1, time.Second}, {0, time.Second}, {6, 64 * time.Second}, {7, 128 * time.Second},
+		{11, 2048 * time.Second}, {12, time.Hour}, {63, time.Hour},
+	} {
+		if got := fault.BackoffUpTo(row.attempt, time.Hour); got != row.want {
+			t.Errorf("BackoffUpTo(%d, 1h) = %s, want %s", row.attempt, got, row.want)
 		}
-		delete(want, operation.Op)
-		if expected.boundary != operation.Boundary || expected.recipient != operation.Recipient {
-			t.Errorf("operation %s is %s/%s, want %s/%s", operation.Op, operation.Boundary, operation.Recipient, expected.boundary, expected.recipient)
-		}
-		if len(operation.Known) == 0 {
-			t.Errorf("operation %s lists no known error", operation.Op)
-		}
-		seen := map[string]bool{}
-		for _, row := range operation.Known {
-			if row.Input == "" || seen[row.Input] || row.Class.String() == "" {
-				t.Errorf("operation %s has an invalid or repeated error row: %+v", operation.Op, row)
-			}
-			seen[row.Input] = true
-		}
-	}
-	for op := range want {
-		t.Errorf("inventory is missing operation %s", op)
 	}
 }

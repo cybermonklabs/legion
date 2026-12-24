@@ -16,6 +16,7 @@ go_library(
 
 go_test(
     name = "rulehost_test",
+    size = "small",
     srcs = ["rulehost_test.go"],
     embed = [":rulehost"],
     deps = ["//packages/envoy/internal/cipher/proxyrules"],

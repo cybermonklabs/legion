@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 )
 
-// fixtureProc reads one captured case directory under testdata/apalache-endpoints/.
 type fixtureProc struct {
 	fdLinks []string
 	tcp     []byte
@@ -84,7 +83,6 @@ func (f fixtureProc) table(_ int, name string) ([]byte, error) {
 	}
 }
 
-// seqProc serves one procReader per observation, holding the last entry for subsequent looks.
 type seqProc struct {
 	mu    sync.Mutex
 	steps []func() procReader
@@ -123,7 +121,6 @@ func (s *seqProc) table(pid int, name string) ([]byte, error) {
 	return data, err
 }
 
-// pidsRead is a procReader that records the pid each read of descriptors asks for.
 type pidsRead struct {
 	procReader
 	pids []int
@@ -134,7 +131,6 @@ func (r *pidsRead) links(pid int) ([]string, error) {
 	return r.procReader.links(pid)
 }
 
-// fakeChild implements child for deterministic synctest readiness tests.
 type fakeChild struct {
 	pid  int
 	done chan struct{}
@@ -176,9 +172,6 @@ func (c *fakeChild) Stop() *time.Duration {
 	return new(time.Second)
 }
 
-// TestApalacheOwnedEndpointUsesOnlyChildListeningSockets pairs the procfs parser with captured
-// Linux fixtures and error cases so only the child's own LISTEN socket inodes determine readiness,
-// and an unreadable descriptor or table never becomes an empty-success result.
 func TestApalacheOwnedEndpointUsesOnlyChildListeningSockets(t *testing.T) {
 	cases := []struct {
 		name        string
@@ -299,9 +292,6 @@ func TestApalacheOwnedEndpointUsesOnlyChildListeningSockets(t *testing.T) {
 	})
 }
 
-// oneLinkFails reads a procfs root, but its read of the link at path fails with err, as the read of
-// the link of a descriptor that closed after the read of its fd directory fails with ENOENT. asked
-// records that a read of path was asked for.
 type oneLinkFails struct {
 	procfs
 	path  string
@@ -319,12 +309,6 @@ func (r *oneLinkFails) links(pid int) ([]string, error) {
 	})
 }
 
-// TestProcfsLinksSkipsADescriptorClosedDuringScan reads a procfs root whose process holds the
-// descriptors and TCP tables of the jvm-port0 capture and one descriptor more, which closes after
-// the read of its fd directory, so the read of its link fails with ENOENT. No procfs closes a
-// descriptor between those two reads on demand, so the test answers the read of that one link. The
-// listener on another descriptor is still the process's one port, and a read of that link that
-// fails otherwise is still an error.
 func TestProcfsLinksSkipsADescriptorClosedDuringScan(t *testing.T) {
 	jvm := loadEndpointFixture(t, "jvm-port0")
 	root := t.TempDir()
@@ -335,7 +319,6 @@ func TestProcfsLinksSkipsADescriptorClosedDuringScan(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// The capture's descriptors are 0 to 19, in order; 18 and 19 hold its two sockets.
 	for n, target := range jvm.fdLinks {
 		if err := os.Symlink(target, filepath.Join(fd, strconv.Itoa(n))); err != nil {
 			t.Fatal(err)
@@ -369,14 +352,6 @@ func TestProcfsLinksSkipsADescriptorClosedDuringScan(t *testing.T) {
 	}
 }
 
-// TestApalacheReadinessRejectsUnownedAndUncertainEndpoints drives a start through each readiness
-// transition: a foreign LISTEN socket beside a live child that owns none, an owned socket not in
-// LISTEN, one owned LISTEN port that a dial reaches, IPv4 and IPv6 sockets on one port, several
-// owned ports, reads that fail and then succeed, reads that fail to the deadline, no listener, a
-// refused dial, the child's exit before a look, during its reads and during its dial, and
-// cancellation. Each start reads its child's pid alone. A start whose deadline passed before it
-// began is TestStartApalacheStartsNothingAfterItsDeadline. The last subtest looks at a started
-// server, whose port its start saw.
 func TestApalacheReadinessRejectsUnownedAndUncertainEndpoints(t *testing.T) {
 	jvm := loadEndpointFixture(t, "jvm-port0")
 	foreignBeside := loadEndpointFixture(t, "foreign-beside-owned")
@@ -392,22 +367,15 @@ func TestApalacheReadinessRejectsUnownedAndUncertainEndpoints(t *testing.T) {
 	}
 
 	rows := []struct {
-		name string
-		// reader serves the child's looks; where it is nil, setup makes one that acts on the child.
-		reader procReader
-		setup  func(ch *fakeChild) procReader
-		// dial answers each dial, which connects where dial is nil.
+		name        string
+		reader      procReader
+		setup       func(ch *fakeChild) procReader
 		dial        func(ch *fakeChild) error
 		cancelAfter time.Duration
 		wantPort    int
-		// wantDial is the address of every dial, or "" where no dial may run.
-		wantDial string
-		// wantErr is the context error that a start which ends before its child exits wraps, and
-		// then stops the child; nil where the child is ready or exits.
-		wantErr error
-		// wantParts is what the error names beside the child's pid and --port=0: what the looks
-		// saw, or the child's exit and output.
-		wantParts []string
+		wantDial    string
+		wantErr     error
+		wantParts   []string
 	}{
 		{
 			name:      "foreign LISTEN with live child and no owned socket",
@@ -472,7 +440,7 @@ func TestApalacheReadinessRejectsUnownedAndUncertainEndpoints(t *testing.T) {
 		{
 			name: "child exit before observation",
 			setup: func(ch *fakeChild) procReader {
-				ch.finish("exit status 1", "bind failed") // Before the start's first look.
+				ch.finish("exit status 1", "bind failed")
 				return jvm
 			},
 			wantParts: []string{"exit status 1", "observed: nothing", "bind failed"},
@@ -574,9 +542,7 @@ func TestApalacheReadinessRejectsUnownedAndUncertainEndpoints(t *testing.T) {
 			reader procReader
 			parts  []string
 		}{
-			// The child owns no socket, and another process listens on its port.
 			{"another process's listener on its port", foreignOnly, []string{"no socket"}},
-			// The child listens on one port, not the one its start saw.
 			{"its own listener on another port", jvm, []string{"37661", "39161"}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -608,8 +574,6 @@ func TestApalacheReadinessRejectsUnownedAndUncertainEndpoints(t *testing.T) {
 
 const ownedListenerHelperEnv = "LEGION_TEST_OWNED_LISTENER_HELPER"
 
-// TestApalacheOwnedListenerHelper is a child process helper invoked exclusively by
-// TestStartApalacheNeverAcceptsAForeignListener with -test.run=^TestApalacheOwnedListenerHelper$.
 func TestApalacheOwnedListenerHelper(t *testing.T) {
 	if os.Getenv(ownedListenerHelperEnv) != "1" {
 		return
@@ -628,8 +592,6 @@ func TestApalacheOwnedListenerHelper(t *testing.T) {
 	}
 }
 
-// countedLooks reads the real /proc, records the pid of each look that reads both TCP tables, and
-// closes looked once want looks have. The one start that uses it makes its looks one after another.
 type countedLooks struct {
 	procfs
 	want   int
@@ -647,10 +609,6 @@ func (c *countedLooks) table(pid int, name string) ([]byte, error) {
 	return data, err
 }
 
-// TestStartApalacheNeverAcceptsAForeignListener runs real processes and reads the real /proc while
-// another process's listener accepts connections in their network namespace: a live child that
-// binds nothing is never ready, its start dials nothing, and the start stops and reaps the child
-// when its context ends; a child that binds a port of its own is ready on that port.
 func TestStartApalacheNeverAcceptsAForeignListener(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("procfs owned-endpoint discovery is Linux-only")
@@ -670,14 +628,10 @@ func TestStartApalacheNeverAcceptsAForeignListener(t *testing.T) {
 			conn.Close()
 		}
 	}()
-	// The foreign listener is in the namespace's tables, which each look at a child reads.
 	if ports, _, err := listening(procfs("/proc"), os.Getpid()); err != nil || !slices.Contains(ports, foreignPort) {
 		t.Fatalf("foreign listener port %d not visible in /proc/self/net/tcp: ports=%v err=%v", foreignPort, ports, err)
 	}
 
-	// The test ends the start's context once the start has looked at the child three times, so no
-	// clock decides whether it looked while the foreign listener accepted; the context's timeout
-	// only ends a start whose looks never read the tables.
 	t.Run("live child without listener", func(t *testing.T) {
 		dir := t.TempDir()
 		file(t, dir, "apalache-mc", "#!/bin/sh\nexec sleep 600\n")

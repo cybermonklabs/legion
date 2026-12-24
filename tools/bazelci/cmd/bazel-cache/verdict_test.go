@@ -24,8 +24,6 @@ func nativeFixture(t *testing.T, shape string) []byte {
 	return data
 }
 
-// alterNative creates synthetic protocol edges from captured events. Returning false omits
-// an event. Unchanged fixture tests below use the captured bytes without this rewrite.
 func alterNative(t *testing.T, data []byte, edit func(map[string]any) bool) []byte {
 	t.Helper()
 	var out bytes.Buffer
@@ -51,7 +49,6 @@ func nativeID(e map[string]any, kind string) map[string]any {
 	return id
 }
 
-// nativeFailurePrefix cuts actual captured bytes during the event after the failed attempt.
 func nativeFailurePrefix(t *testing.T, data []byte) []byte {
 	t.Helper()
 	s, err := bep.Read(bytes.NewReader(data))
@@ -70,7 +67,6 @@ func TestNativeVerdictsPreserveFailuresAndMissingResults(t *testing.T) {
 	failure := nativeFixture(t, "failure")
 	sharded := nativeFixture(t, "sharded")
 	passLabel, failLabel := "//:pass_test", "//:fail_test"
-	// All mutations below are synthetic protocol edges, not additional captured invocations.
 	withoutTests := func(e map[string]any) bool {
 		return nativeID(e, "testResult") == nil && nativeID(e, "testSummary") == nil
 	}
@@ -85,14 +81,13 @@ func TestNativeVerdictsPreserveFailuresAndMissingResults(t *testing.T) {
 		})
 	}
 	type row struct {
-		name     string
-		data     []byte
-		labels   []string
-		outcome  string
-		complete bool
-		targets  map[string]string
-		reason   string
-		// configurations is how many configurations each target's verdict keeps apart, where set.
+		name           string
+		data           []byte
+		labels         []string
+		outcome        string
+		complete       bool
+		targets        map[string]string
+		reason         string
 		configurations int
 	}
 	rows := []row{
@@ -229,7 +224,6 @@ func TestNativeVerdictsPreserveFailuresAndMissingResults(t *testing.T) {
 		}), labels: []string{passLabel}, outcome: nativeIncomplete, reason: "missing announced TestResult run 1 shard 1 attempt 2"},
 	}
 	multiRun := alterNative(t, sharded, func(e map[string]any) bool {
-		// Synthetic two-run/unsharded equivalent of the captured two-shard invocation.
 		ids := []any{e["id"]}
 		if children, ok := e["children"].([]any); ok {
 			ids = append(ids, children...)
@@ -240,7 +234,6 @@ func TestNativeVerdictsPreserveFailuresAndMissingResults(t *testing.T) {
 			}
 		}
 		if nativeID(e, "testSummary") != nil {
-			// Bazel adds both runs' single attempts to the one shard's total: attempt_count 2.
 			p := e["testSummary"].(map[string]any)
 			p["runCount"], p["shardCount"], p["attemptCount"] = 2, 0, 2
 		}
@@ -256,9 +249,7 @@ func TestNativeVerdictsPreserveFailuresAndMissingResults(t *testing.T) {
 	for _, exit := range []int{124, 130, 137, 143} {
 		rows = append(rows, row{name: fmt.Sprintf("synthetic executed check exit %d is not outer timeout", exit), data: resultStatus("PASSED", exit), labels: []string{passLabel}, outcome: nativeFail, complete: true, reason: fmt.Sprintf("check action exited %d", exit)})
 	}
-	// Unknown status alone is incomplete, but a separate native nonzero check exit proves FAIL.
 	rows = append(rows, row{name: "synthetic unknown status with independent failed execution", data: resultStatus("NEW_STATUS", 143), labels: []string{passLabel}, outcome: nativeFail, reason: "check action exited 143"})
-	// Syntactically invalid suffixes must stop interpretation before later passing evidence.
 	prefix := nativeFailurePrefix(t, failure)
 	rows = append(rows, row{name: "failed prefix before invalid suffix and later pass", data: append(append(prefix, '\n'), cold...), labels: []string{failLabel, passLabel}, outcome: nativeFail, targets: map[string]string{failLabel: nativeFail, passLabel: nativeIncomplete}, reason: "BEP read:"})
 	for _, tc := range rows {
@@ -411,11 +402,10 @@ type nativeWant struct {
 }
 
 type nativeCase struct {
-	name   string
-	data   []byte
-	labels []string
-	want   nativeWant
-	// targets holds each requested target's verdict where it differs from want.
+	name    string
+	data    []byte
+	labels  []string
+	want    nativeWant
 	targets map[string]nativeWant
 	reason  string
 }
@@ -457,17 +447,12 @@ func TestNativeTestBuildFailureCompleteness(t *testing.T) {
 	t.Parallel()
 	const label = "//:fail_test"
 	failure := nativeFixture(t, "failure")
-	// Synthetic, from the captured failing test's events: the shape Bazel 8.9.0's
-	// test_test_fails_to_build asserts (src/test/shell/integration/build_event_stream_test.sh).
-	// A configured test target's completion fails, the build ends BUILD_FAILURE with
-	// lastMessage, and no test result or summary is posted or announced. edit makes a control.
 	failedBuild := func(edit func(map[string]any) bool) []byte {
 		return alterNative(t, failure, func(e map[string]any) bool {
 			if nativeID(e, "testResult") != nil || nativeID(e, "testSummary") != nil {
 				return false
 			}
 			if id := nativeID(e, "targetCompleted"); id != nil && id["label"] == label {
-				// Root-cause children are not test evidence; the failed event announces no test child.
 				delete(e, "children")
 				p := e["completed"].(map[string]any)
 				delete(p, "success")
@@ -558,11 +543,6 @@ func TestNativeTestBuildFailureCompleteness(t *testing.T) {
 
 type nativeAttempts struct{ run, shard, attempts int32 }
 
-// nativeAttemptShape is a test's runs and shards, the attempts of each run and shard that has
-// results, and the TestSummary counts Bazel 8.9 writes for them, worked out by hand:
-// total_run_count is every attempt, and attempt_count is each shard's attempts summed across
-// runs, the largest of those totals (TestResultAggregator.incrementalAnalyze,
-// TestSummary.getNumAttempts and asStreamProto).
 type nativeAttemptShape struct {
 	runs, shards            int32
 	cells                   []nativeAttempts
@@ -573,10 +553,6 @@ func nativeResultID(config any, label string, run, shard, attempt int32) map[str
 	return map[string]any{"testResult": map[string]any{"label": label, "configuration": config, "run": run, "shard": shard, "attempt": attempt}}
 }
 
-// nativeAttemptStream is synthetic: it rewrites the captured sharded test's events to shape. It
-// announces as Bazel 8.9 does: the target's completion announces the first attempt of every run
-// and shard (TargetCompleteEvent.getChildrenEvents), and a failed attempt announces its retry.
-// Each attempt before a run and shard's last fails; the last passes.
 func nativeAttemptStream(t *testing.T, shape nativeAttemptShape) []byte {
 	t.Helper()
 	const label = "//:sharded_test"
@@ -654,14 +630,12 @@ func TestNativeAttemptCountsAcrossRuns(t *testing.T) {
 	const label = "//:sharded_test"
 	twoRuns := nativeAttemptShape{runs: 2, shards: 1, cells: []nativeAttempts{{1, 1, 1}, {2, 1, 1}}, totalRuns: 2, attemptCount: 2}
 	runsAndShards := nativeAttemptShape{runs: 2, shards: 2, cells: []nativeAttempts{{1, 1, 1}, {1, 2, 1}, {2, 1, 1}, {2, 2, 1}}, totalRuns: 4, attemptCount: 2}
-	// Shard 1 holds 2+1 attempts and shard 2 holds 1+3, so attempt_count is 4 of 7.
 	retries := nativeAttemptShape{runs: 2, shards: 2, cells: []nativeAttempts{{1, 1, 2}, {1, 2, 1}, {2, 1, 1}, {2, 2, 3}}, totalRuns: 7, attemptCount: 4}
 	with := func(shape nativeAttemptShape, change func(*nativeAttemptShape)) nativeAttemptShape {
 		shape.cells = slices.Clone(shape.cells)
 		change(&shape)
 		return shape
 	}
-	// result rewrites, or with nil drops, the generated TestResult event of one run, shard and attempt.
 	result := func(shape nativeAttemptShape, run, shard, attempt float64, change func(id map[string]any)) []byte {
 		return alterNative(t, nativeAttemptStream(t, shape), func(e map[string]any) bool {
 			id := nativeID(e, "testResult")
@@ -698,8 +672,6 @@ func TestNativeAttemptCountsAcrossRuns(t *testing.T) {
 	})
 }
 
-// nativeCompileOnlyStream is synthetic: it rewrites a captured invocation as a build of a
-// go_test rule. Bazel reports a target completion but posts and announces no test execution.
 func nativeCompileOnlyStream(t *testing.T, success bool) []byte {
 	t.Helper()
 	return alterNative(t, nativeFixture(t, "cold"), func(e map[string]any) bool {
@@ -810,6 +782,137 @@ func TestNativeVerdictRejectsInvalidCommand(t *testing.T) {
 			status := execute(t.Context(), []string{"verdict", "--command", command, "--requested", "unread-labels", "unread-events"}, &stdout, &stderr)
 			if status != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "--command must be test or build") {
 				t.Fatalf("invalid command %q: status %d, stdout %q, stderr %q", command, status, stdout.String(), stderr.String())
+			}
+		})
+	}
+}
+
+func TestVerdictTestWork(t *testing.T) {
+	cold := nativeFixture(t, "cold")
+	timing := alterNative(t, cold, func(e map[string]any) bool {
+		if id := nativeID(e, "testResult"); id != nil {
+			p := e["testResult"].(map[string]any)
+			switch id["label"] {
+			case "//:pass_test":
+				p["status"], p["testAttemptDuration"], p["testAttemptDurationMillis"] = "FAILED", "2.5s", "8000"
+			case "@@ext+//:ext_test":
+				delete(p, "testAttemptDuration")
+				p["testAttemptDurationMillis"] = "1250"
+			case "//:reports_test":
+				p["cachedLocally"] = true
+				p["testAttemptDuration"] = "99s"
+			}
+		}
+		return true
+	})
+	remote := alterNative(t, timing, func(e map[string]any) bool {
+		if id := nativeID(e, "testResult"); id != nil && id["label"] == "@@ext+//:ext_test" {
+			e["testResult"].(map[string]any)["executionInfo"] = map[string]any{"cachedRemotely": true}
+		}
+		return true
+	})
+	missingDuration := alterNative(t, timing, func(e map[string]any) bool {
+		if id := nativeID(e, "testResult"); id != nil && id["label"] == "@@ext+//:ext_test" {
+			p := e["testResult"].(map[string]any)
+			delete(p, "testAttemptDurationMillis")
+		}
+		return true
+	})
+	missingResult := alterNative(t, timing, func(e map[string]any) bool {
+		id := nativeID(e, "testResult")
+		return id == nil || id["label"] != "@@ext+//:ext_test"
+	})
+	noStatus := alterNative(t, timing, func(e map[string]any) bool {
+		if id := nativeID(e, "testResult"); id != nil && id["label"] == "@@ext+//:ext_test" {
+			delete(e["testResult"].(map[string]any), "status")
+		}
+		return true
+	})
+	retries := alterNative(t, nativeFixture(t, "flaky"), func(e map[string]any) bool {
+		if id := nativeID(e, "testResult"); id != nil {
+			p := e["testResult"].(map[string]any)
+			if id["attempt"] == float64(1) {
+				p["testAttemptDuration"] = "1s"
+			} else {
+				p["testAttemptDuration"] = "2s"
+			}
+		}
+		return true
+	})
+	zeroDuration := alterNative(t, timing, func(e map[string]any) bool {
+		if id := nativeID(e, "testResult"); id != nil && id["label"] == "@@ext+//:ext_test" {
+			e["testResult"].(map[string]any)["testAttemptDurationMillis"] = "0"
+		}
+		return true
+	})
+	var duplicate []byte
+	for _, line := range bytes.SplitAfter(timing, []byte("\n")) {
+		var event map[string]any
+		if json.Unmarshal(line, &event) == nil && nativeID(event, "testResult") != nil {
+			twice := append(append([]byte{}, line...), line...)
+			duplicate = bytes.Replace(timing, line, twice, 1)
+			break
+		}
+	}
+	if duplicate == nil {
+		t.Fatal("captured fixture has no result to duplicate")
+	}
+	rows := []struct {
+		name string
+		data []byte
+		want string
+	}{
+		{"both duration encodings and local hit", timing, "3.75\n"},
+		{"remote hit", remote, "2.5\n"},
+		{"captured local hits", nativeFixture(t, "action-cache-hit"), "0\n"},
+		{"captured remote hits", nativeFixture(t, "remote-hit"), "0\n"},
+		{"distinct failed and passing attempts", retries, "3\n"},
+		{"explicit zero milliseconds", zeroDuration, "2.5\n"},
+		{"duplicate identity stops the validated prefix", duplicate, "2.5 (partial BEP)\n"},
+		{"missing duration", missingDuration, "2.5 (partial BEP)\n"},
+		{"missing announced result", missingResult, "2.5 (partial BEP)\n"},
+		{"missing status", noStatus, "2.5 (partial BEP)\n"},
+		{"truncated after valid events", nativeFailurePrefix(t, timing), "2.5 (partial BEP)\n"},
+		{"malformed first event", []byte("{"), "unknown\n"},
+		{"empty stream", []byte{}, "unknown\n"},
+		{"missing file", nil, "unknown\n"},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "bep.json")
+			if row.data != nil {
+				if err := os.WriteFile(path, row.data, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			requested := filepath.Join(t.TempDir(), "requested")
+			if err := os.WriteFile(requested, []byte("//:pass_test\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			var out, stderr bytes.Buffer
+			status := execute(context.Background(), []string{"verdict", "--requested", requested, path}, &out, &stderr)
+			var report struct {
+				TestWork *struct {
+					Seconds  *float64 `json:"seconds"`
+					Complete bool     `json:"complete"`
+				} `json:"test_work"`
+			}
+			if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+				t.Fatalf("exit %d, invalid JSON %q, stderr %q: %v", status, out.String(), stderr.String(), err)
+			}
+			if report.TestWork == nil {
+				t.Fatalf("verdict has no test_work: %s", out.String())
+			}
+			got := "unknown\n"
+			if report.TestWork.Seconds != nil {
+				suffix := ""
+				if !report.TestWork.Complete {
+					suffix = " (partial BEP)"
+				}
+				got = fmt.Sprintf("%g%s\n", *report.TestWork.Seconds, suffix)
+			}
+			if status != 0 || got != row.want {
+				t.Fatalf("exit %d, work %q, stderr %q; want exit 0, work %q", status, got, stderr.String(), row.want)
 			}
 		})
 	}

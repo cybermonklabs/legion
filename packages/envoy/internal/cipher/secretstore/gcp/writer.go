@@ -1,21 +1,3 @@
-// The writer the agent-secrets CLI writes GCP Secret Manager with: the Secret Manager calls its
-// secret forms make, under the Google credential of the first source the command finds present,
-// in the order newWriter gives (source.go): CLOUDSDK_AUTH_ACCESS_TOKEN,
-// GOOGLE_APPLICATION_CREDENTIALS, CLOUDSDK_ACTIVE_CONFIG_NAME or CLOUDSDK_CORE_ACCOUNT, the
-// well-known credentials file, the active gcloud account, the metadata server - whatever identity
-// that is, a person's or a machine's: Secret Manager's own IAM decides what it may read and write.
-// GCP, unlike AWS, needs no wrong-project read check: every call already names the project
-// explicitly, so the API itself refuses one in another project.
-//
-// GCP Secret Manager has no soft-delete-with-recovery-window the way AWS does. Instead Delete sets
-// the secret's own expire_time, which GCP uses as a TTL: the secret (and every version it holds)
-// stays readable and restorable - clear expire_time to bring it back - until that moment, and GCP
-// deletes it for good once it passes, with no further restore. Delete therefore sets expire_time
-// to now plus secretstore.RecoveryWindowDays (the window AWS's delete schedules too), and Restore clears it;
-// the moment Delete sets is both "when it is deleted" and "the last moment it can be restored",
-// unlike AWS's separate DeletedDate and 7-day minimum recovery window, so a listing's
-// EarliestPurge is left unset here (list and show print only the deletion moment).
-
 package gcp
 
 import (
@@ -55,9 +37,6 @@ import (
 	"github.com/sjawhar/envoy/internal/shellword"
 )
 
-// writerSettings are the broker's settings the writer reads: the prefix, this store's fields of
-// GET /v1/settings (SettingsFields), and how a field prints in a message (answer,
-// secretstore.Settings.Words).
 type writerSettings struct {
 	SecretsPrefix, GCPProject, KMSKeyName string
 	answer                                func(string) string
@@ -69,16 +48,6 @@ func settingsOf(s secretstore.Settings) writerSettings {
 
 func (s writerSettings) words(text string) string { return s.answer(text) }
 
-// checkSettingsKMSKeyName refuses, before any GCP call, settings whose secrets_prefix is not a
-// Secret Manager prefix, whose gcp_project does not match the project number secrets_prefix
-// itself names (the broker derives gcp_project from secrets_prefix the same way,
-// internal/cipher/api handlers_secrets.go, Project), or whose kms_key_name is not a
-// global-location CMEK key name (ValidKeyName: automatic replication, the only
-// replication the store serves, takes a global key). This is the GCP counterpart of the AWS
-// writer's checkSettingsKeyARN: it ties the project a write lands in to the resource-name prefix the
-// broker itself derived it from, not to a separately-sent field a spoofed or plain-http broker
-// could set on its own to steer a write. Each field a refusal names, and each validator's words,
-// which quote the field, print as the broker's address lets its answer print (writerSettings.words).
 func checkSettingsKMSKeyName(settings writerSettings) error {
 	if err := ValidPrefix(settings.SecretsPrefix); err != nil {
 		return fmt.Errorf("the broker's settings name an invalid secrets_prefix: %s", settings.words(err.Error()))
@@ -92,16 +61,6 @@ func checkSettingsKMSKeyName(settings writerSettings) error {
 	return nil
 }
 
-// loadCredentialsFile loads the credentials file at path, of whatever type it names, scoped for
-// Secret Manager: the file GOOGLE_APPLICATION_CREDENTIALS names and the well-known credentials
-// file. The file is checked first, in the machine source's words, before any reader reads it
-// (cipherclient.CredentialsFileFailure): one that repeats a key, or an X.509 certificate's whose
-// files cannot be used, is refused before Google's library reads a configuration that would make
-// it start an enterprise certificate proxy's signer. An external_account file is loaded by
-// externalAccountCredentials. A file it cannot read is the os error, one the check refuses a
-// fileRefusal, and one it cannot load errUnloadableCredentials, never a library's or
-// encoding/json's error, which quote the file's fields (credentialsFileRefusal). It is
-// Options.CredentialsFile's production default.
 func loadCredentialsFile(ctx context.Context, path string) (*google.Credentials, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -126,13 +85,6 @@ func loadCredentialsFile(ctx context.Context, path string) (*google.Credentials,
 	return creds, nil
 }
 
-// externalAccountCredentials loads an external_account credentials file (workload identity
-// federation) that loadCredentialsFile checked, with cloud.google.com/go/auth, which reads every
-// credential_source, an X.509 certificate's among them (golang.org/x/oauth2 reads none), as the
-// x/oauth2 credentials the Secret Manager client and the userinfo read take. The file's own
-// exchange and its impersonation URL mint the account's access token. The library logs nothing,
-// whatever GOOGLE_SDK_GO_LOGGING_LEVEL says: its log of the exchange and the impersonation holds
-// both tokens.
 func externalAccountCredentials(data []byte) (*google.Credentials, error) {
 	creds, err := credentials.NewCredentialsFromJSON(credentials.ExternalAccount, data, &credentials.DetectOptions{
 		Scopes: secretmanager.DefaultAuthScopes(),
@@ -150,12 +102,6 @@ func (r fileRefusal) Error() string { return string(r) }
 
 var errUnloadableCredentials = errors.New("holds no Google Cloud credential this command can load")
 
-// credentialsFileRefusal is the refusal of the credentials file file names (a phrase, such as
-// "the credentials file GOOGLE_APPLICATION_CREDENTIALS names") whose load failed with err
-// (Options.CredentialsFile): fixed text for a file it could not load, the check's reason for one it
-// refused, else the system's reason alone (redact.File), which drops the path. The file holds a
-// credential, and a variable meant for its path is where a person who pasted the credential itself
-// puts it.
 func credentialsFileRefusal(file string, err error) error {
 	var refusal fileRefusal
 	switch {
@@ -167,28 +113,12 @@ func credentialsFileRefusal(file string, err error) error {
 	return fmt.Errorf("read %s: %w", file, redact.File(err))
 }
 
-// metadataGenericPrincipal is how a refusal and the "using" line name the metadata server's
-// credential when its email read did not answer in time (Options.MetadataPrincipal): the identity is
-// this machine's or this pod's, named no more exactly, so a slow or failed email read never
-// keeps the command from signing in under the token.
 const metadataGenericPrincipal = "this machine's or this pod's identity"
 
-// metadataToken answers the machine's own credentials, whose access tokens come from the
-// metadata server (googleidentity.AccessTokenSourceOn), reading the first token at once so the
-// source is available exactly when the server yields one. googleidentity.ErrNoMetadataServer - no
-// connection within googleidentity.ProbeTimeout, no answer within the token read's bound
-// (googleidentity.TokenTimeout), or an answer that is not Google's - is the absence newWriter
-// skips; any other error is a Google server that is present but could not mint a token, which
-// stops the command. It never reads the email: that is metadataPrincipal's separate, best-effort
-// job. It is Options.MetadataToken's production default: MetadataTokenOn on the wall clock.
 func metadataToken(ctx context.Context) (*google.Credentials, error) {
 	return MetadataTokenOn(clock.Real())(ctx)
 }
 
-// MetadataTokenOn is metadataToken with the token read's bound on clk
-// (googleidentity.AccessTokenSourceOn), and the connection's still on the wall clock, for a test
-// that moves the bound itself (gcptest.UseMetadataServerOn): a token read the server holds ends
-// only once the test moves clk to it.
 func MetadataTokenOn(clk clock.Clock) func(context.Context) (*google.Credentials, error) {
 	return func(context.Context) (*google.Credentials, error) {
 		source := googleidentity.AccessTokenSourceOn(clk)
@@ -200,19 +130,10 @@ func MetadataTokenOn(clk clock.Clock) func(context.Context) (*google.Credentials
 	}
 }
 
-// metadataPrincipal is the account the metadata server names for this machine
-// (googleidentity.ProbeOn, within ProbeTimeout), best effort: "" where the read fails or is slow,
-// so the refusal falls back to metadataGenericPrincipal rather than making a flaky email read
-// decide whether a command runs. It is Options.MetadataPrincipal's production default:
-// MetadataPrincipalOn on the wall clock.
 func metadataPrincipal(ctx context.Context) string {
 	return MetadataPrincipalOn(clock.Real())(ctx)
 }
 
-// MetadataPrincipalOn is metadataPrincipal with the email read's ProbeTimeout on clk
-// (googleidentity.ProbeOn), and the connection's still on the wall clock, for a test that moves
-// the bound itself (gcptest.UseMetadataServerOn): an email read the server holds ends only once
-// the test moves clk to it.
 func MetadataPrincipalOn(clk clock.Clock) func(context.Context) string {
 	return func(ctx context.Context) string {
 		email, err := googleidentity.ProbeOn(ctx, clk)
@@ -223,19 +144,9 @@ func MetadataPrincipalOn(clk clock.Clock) func(context.Context) string {
 	}
 }
 
-// UserinfoURL is Google's userinfo endpoint, which userinfo reads.
 const UserinfoURL = "https://www.googleapis.com/oauth2/v2/userinfo"
 
-// userinfo reads the email of the account behind creds from Google's userinfo endpoint, which
-// answers only a token that carries an email scope. Only --owner me asks for it
-// (writer.PersonEmail). A failure names the endpoint and its status and registered code
-// (redact.Answered), or the failure's class (redact.Class), and never Google's body or x/oauth2's
-// words: a Google error body has carried a token, and x/oauth2 keeps the token endpoint's body in
-// the error a refused refresh answers. It is Options.Userinfo's production default, so no form's
-// test makes a network call for it.
 func userinfo(_ context.Context, creds *google.Credentials) (string, error) {
-	// The read sends with creds' token over cipherclient's transport: the one SetTransport set,
-	// which in agent-secrets records each TLS handshake timeout, else http.DefaultTransport.
 	httpClient := &http.Client{Transport: &oauth2.Transport{
 		Base: cipherclient.HTTPClient().Transport, Source: oauth2.ReuseTokenSource(nil, creds.TokenSource),
 	}}
@@ -257,28 +168,13 @@ func userinfo(_ context.Context, creds *google.Credentials) (string, error) {
 	return userinfo.Email, nil
 }
 
-// dialClient builds the Secret Manager client for creds, every call it makes through
-// interceptor (storeInterceptor, which words each failure). A test arms its own (Options.ClientDial) to
-// dial a local fake Secret Manager server instead of the real API, and a replacement installs
-// interceptor too: a client it builds on a connection it dialled itself ignores the dial options
-// given here. option.WithLogger discards the SDK's own debug log (GOOGLE_SDK_GO_LOGGING_LEVEL): at
-// debug level the SDK logs every request as protojson, which for AddSecretVersion includes the
-// secret's value, base64-encoded, in Payload.Data (the broker's own GCP store takes the same
-// precaution, NewClient).
 func dialClient(ctx context.Context, creds *google.Credentials, interceptor grpc.UnaryClientInterceptor) (*secretmanager.Client, error) {
 	return secretmanager.NewClient(ctx, option.WithCredentials(creds), option.WithLogger(slog.New(slog.DiscardHandler)),
 		option.WithGRPCDialOption(grpc.WithChainUnaryInterceptor(interceptor)))
 }
 
-// principalUnknown is the principal a refusal and the "using" line name where the credential
-// does not say whose it is: a lent access token, an authorized_user credentials file, and a gcloud
-// login whose token comes from an access token file or a credential file override. The CLI asks
-// for no email scope to learn it.
 const principalUnknown = "principal unknown"
 
-// unreadPrincipal is who account's gcloud token acts as where readGcloudSettings failed or did not
-// answer in time: the login is named, and whether gcloud's settings make its token act as another
-// principal is unknown.
 func unreadPrincipal(account string) string {
 	return account + " (" + principalUnknown + ": gcloud's auth settings could not be read)"
 }
@@ -288,29 +184,6 @@ func personAccount(email string) bool {
 	return policy.ValidPersonOwner(lower) && !strings.HasSuffix(lower, ".gserviceaccount.com")
 }
 
-// newWriter signs every form, a read and a write alike, in with the credential of the first
-// source present, in this order (gcpSource), and dials the Secret Manager client under it
-// (Options.ClientDial); a gcloud source runs gcloud through run:
-//
-//  1. CLOUDSDK_AUTH_ACCESS_TOKEN, a lent access token;
-//  2. GOOGLE_APPLICATION_CREDENTIALS, the credentials file it names;
-//  3. CLOUDSDK_ACTIVE_CONFIG_NAME or CLOUDSDK_CORE_ACCOUNT, the gcloud configuration or login they
-//     name;
-//  4. the well-known credentials file (wellKnownCredentialsFile);
-//  5. the active gcloud account, where gcloud is on PATH and holds a login;
-//  6. the metadata server, where it yields a token (Options.MetadataToken).
-//
-// A source that is absent is skipped. One that is present but fails - a file it cannot parse, a
-// refresh that fails, an account gcloud does not hold - stops the command with its error, and no
-// later source is tried; with none present the error names each and why it had nothing. A
-// gcloud source runs gcloud with gcloud's own settings for its configuration and account
-// (gcloudEnv). It refuses no credential for the identity it is: Secret Manager's IAM decides what
-// each may read and write, and a refusal of the store's names the credential (Identity). The
-// read of whom a credential acts as is best effort (R2): it makes no userinfo or tokeninfo call,
-// since only --owner me needs an email (PersonEmail), and a read of the metadata server's email or
-// of gcloud's auth settings that fails or is slow names the principal less exactly and never
-// stops the command. Its list, describe and value reads are the broker's own Store's over the same
-// client, whose failures storeInterceptor words (secretstore.ClientWords).
 func newWriter(ctx context.Context, settings writerSettings, run secretstore.RunChild, deadline secretstore.CallDeadline, opts Options) (*writer, error) {
 	b := &writer{settings: settings, run: run, deadline: deadline, opts: opts}
 	if err := b.signIn(ctx); err != nil {
@@ -326,17 +199,13 @@ func newWriter(ctx context.Context, settings writerSettings, run secretstore.Run
 	return b, nil
 }
 
-// storeCredentials is the credential the Secret Manager client signs its calls with: b.creds's,
-// through storeTokens (b.tokens), which keeps the token source's last failure for storeFailure,
-// and for a credentials file through redactedTokens too, so its token source - Google's
-// libraries' own - fails as the failure's class alone. Those libraries keep the body of the token
-// endpoint's answer in the error a refused refresh answers (x/oauth2's RetrieveError, and
-// cloud.google.com/go/auth's Error, into which oauth2adapt turns any error that wraps one), and
-// gRPC prints that error into the call's status message with %v, so by the time a form prints the
-// store's error the body is text no redaction can tell apart; the status code stays gRPC's. The
-// other sources' token sources fail in this program's own words already: gcloudToken's,
-// googleidentity's, and a lent token that never refreshes. b.creds itself is unchanged, so
-// gcpUserinfo still classifies a refused refresh by its RetrieveError.
+const brokerIdentity = "the broker's own Google identity"
+
+func newBrokerWriter(store Store, prefix string) *writer {
+	settings := writerSettings{SecretsPrefix: prefix, GCPProject: Project(prefix), KMSKeyName: store.KeyName, answer: func(text string) string { return text }}
+	return &writer{Store: store, settings: settings, client: store.Client, sourcePhrase: brokerIdentity, principal: "application default credentials", broker: true}
+}
+
 func (b *writer) storeCredentials() *google.Credentials {
 	tokens := b.creds.TokenSource
 	if b.source == sourceCredentialsFile || b.source == sourceWellKnownFile {
@@ -349,9 +218,6 @@ func (b *writer) storeCredentials() *google.Credentials {
 	}
 }
 
-// redactedTokens is a token source whose failure is its class alone (redact.Class), as text that
-// wraps nothing: an error that still wrapped the *oauth2.RetrieveError would be turned back into
-// one that prints the token endpoint's body (storeCredentials).
 type redactedTokens struct{ oauth2.TokenSource }
 
 func (s redactedTokens) Token() (*oauth2.Token, error) {
@@ -373,10 +239,6 @@ func (b *writer) signIn(ctx context.Context) error {
 	}
 	skip(sourceLentToken, "unset")
 
-	// The file holds a credential, so neither its refusal nor the phrase that names it in the
-	// "using" line and a store's refusal spells its path (credentialsFileRefusal). A command printed
-	// for running again does carry the path, as an absolute one (RerunPrefix): it is the file this
-	// sign-in read and signed in with, so it is no credential a person pasted.
 	if path := os.Getenv("GOOGLE_APPLICATION_CREDENTIALS"); path != "" {
 		const file = "the credentials file GOOGLE_APPLICATION_CREDENTIALS names"
 		creds, err := b.opts.CredentialsFile(ctx, path)
@@ -392,9 +254,6 @@ func (b *writer) signIn(ctx context.Context) error {
 	skip(sourceCredentialsFile, "unset")
 
 	if config, account := os.Getenv("CLOUDSDK_ACTIVE_CONFIG_NAME"), os.Getenv("CLOUDSDK_CORE_ACCOUNT"); config != "" || account != "" {
-		// A configuration this machine does not hold is refused before anything reads or prints
-		// it: its name is the caller's text, and a variable meant for a name is where a pasted
-		// credential lands. A configuration it holds is a label, and prints as one.
 		if config != "" && !slices.Contains(gcloudConfigurations(), config) {
 			return fmt.Errorf("CLOUDSDK_ACTIVE_CONFIG_NAME names a gcloud configuration this machine does not hold (not printed; gcloud configurations here: %s)", gcloudConfigurationList())
 		}
@@ -444,8 +303,6 @@ func (b *writer) signIn(ctx context.Context) error {
 	case err != nil:
 		return fmt.Errorf("ask the metadata server for this machine's access token: %w", err)
 	default:
-		// The metadata server's answer prints only where it is a service account's: it is any
-		// text whoever answers at GCE_METADATA_HOST writes, line breaks included.
 		principal := b.opts.MetadataPrincipal(ctx)
 		if !cipherclient.ServiceAccountShaped(principal) {
 			principal = metadataGenericPrincipal
@@ -456,16 +313,6 @@ func (b *writer) signIn(ctx context.Context) error {
 	return fmt.Errorf("found no Google credential: this command takes the first of these that is present, and none is: %s. Sign in with `gcloud auth login`, or set one of the variables named", strings.Join(absent, "; "))
 }
 
-// signInWithGcloud sets b's credential from gcloud's login, as source names it in phrase, under
-// the configuration the caller chose (chosen; "" for gcloud's own): it reads which logins gcloud
-// holds (gcloudLogins, unless listed already holds that answer), the account a chosen
-// configuration names (gcloudConfigurationAccount), gcloud's auth settings (readGcloudSettings),
-// which login to use (chooseGcloudAccount), and asks for the first token at once, so a login
-// gcloud cannot lend is refused here, before any call is made under it; gcloudToken then runs
-// `gcloud auth print-access-token` again as each token nears its end, gcloud refreshing the login
-// as it does for itself, through the interface gcloud offers for that, never its credential files.
-// The settings only name whom the token acts as, so a read of them that fails or does not answer
-// in time names the login with the principal unknown (unreadPrincipal) and stops nothing.
 func (b *writer) signInWithGcloud(ctx context.Context, source gcpSource, phrase string, gcloud gcloudCommand, chosen string, listed *gcloudLoginList) error {
 	if listed == nil {
 		accounts, active, err := gcloudLogins(ctx, gcloud)
@@ -500,15 +347,6 @@ func (b *writer) signInWithGcloud(ctx context.Context, source gcpSource, phrase 
 	return nil
 }
 
-// credentialsFilePrincipal is who a credentials file's credentials act as, by what the file says,
-// never by a call: a key file's client_email, the service account an impersonating file names in
-// its service_account_impersonation_url (an external_account workload identity federation
-// credential, such as a dev box's, or an impersonated_service_account file), else
-// principalUnknown (an authorized_user file, a federation credential that impersonates no one).
-// Either names an account as cipherclient.ServiceAccountWords does, as the token client's
-// external_account identity does: whole only where it has a service account's shape, since the
-// file is a credential's place and a field of it that is no service account's prints as fixed
-// words.
 func credentialsFilePrincipal(creds *google.Credentials) string {
 	var parsed struct {
 		ClientEmail      string `json:"client_email"`
@@ -527,46 +365,21 @@ func credentialsFilePrincipal(creds *google.Credentials) string {
 	return cipherclient.ServiceAccountWords(account, "the credentials file")
 }
 
-// writer is the secretstore.Writer for store "gcp-secret-manager": GCP Secret Manager under the
-// credential of the first Google credential source present (newWriter), pinned to
-// settings.GCPProject. It implements no secretstore.AccountGuard: every call it makes names
-// projects/<gcp_project>/... in the resource, so a wrong-project sign-in gets a real
-// PermissionDenied or NotFound from the API itself rather than reading another project's
-// secrets, where AWS's ListSecrets takes no account at all. A sign-in's own project (its quota
-// project, set from a credentials file's project_id, which a person's sign-in does not carry) is
-// in any case not reliably comparable with the broker's gcp_project without a Resource Manager
-// call this CLI does not make. It implements no tagValueChecker either: Secret Manager holds tags
-// as annotations, whose values take any character and no per-value limit, only one of under
-// 16 KiB for every key and value of the secret together
-// (https://cloud.google.com/secret-manager/docs/reference/rest/v1/projects.secrets, field
-// annotations); the longest tag this client writes is guidance, at most policy.MaxGuidanceRunes
-// characters (8000 bytes of UTF-8), which the tag rules hold it to, so the tags fit.
 type writer struct {
 	Store
-	settings writerSettings
-	// run is the CLI's tracker of the children its forms start, which runs every gcloud.
-	run secretstore.RunChild
-	// deadline bounds each store call it makes, and each gcloud call that decides its sign-in
-	// (secretstore.WriterOptions.CallDeadline).
-	deadline secretstore.CallDeadline
-	// opts are the collaborators it reaches Google through, each set (Options.WithDefaults).
-	opts   Options
-	client *secretmanager.Client
-	creds  *google.Credentials
-	// source is the source creds came from, sourcePhrase names it, and principal is who creds act
-	// as, or principalUnknown (Identity).
-	source       gcpSource
-	sourcePhrase string
-	principal    string
-	// gcloudAccount is the gcloud login a gcloud source signed in with: a command the form prints
-	// for running again carries it (gcloudPin), so it signs in as this one did.
-	gcloudAccount string
-	// credentialsFile is the absolute path of the file GOOGLE_APPLICATION_CREDENTIALS named, which
-	// a credentials file source read and signed in with: a command the form prints for running
-	// again carries it (RerunPrefix, gcloudPin).
+	settings        writerSettings
+	run             secretstore.RunChild
+	deadline        secretstore.CallDeadline
+	opts            Options
+	client          *secretmanager.Client
+	creds           *google.Credentials
+	source          gcpSource
+	sourcePhrase    string
+	principal       string
+	gcloudAccount   string
 	credentialsFile string
-	// tokens is the token source the Secret Manager client signs with (storeCredentials).
-	tokens *storeTokens
+	tokens          *storeTokens
+	broker          bool
 }
 
 func (b *writer) parent() string { return "projects/" + b.settings.GCPProject }
@@ -575,12 +388,6 @@ func (b *writer) displayName(id string) string {
 	return policy.DisplayName(b.settings.SecretsPrefix, id)
 }
 
-// PersonEmail answers, for --owner me, the lowercased email of the person this sign-in is, as
-// Google's userinfo endpoint (userinfo) names the account behind its token. It is the one
-// userinfo call any form makes. It refuses a token userinfo does not answer, which is any token
-// without an email scope (an access token minted for cloud-platform alone, as a lent token or a
-// machine's commonly is), and an account that is no person's (personAccount): a service account's
-// email names no person.
 func (b *writer) PersonEmail(ctx context.Context) (string, error) {
 	email, err := b.opts.Userinfo(ctx, b.creds)
 	switch {
@@ -598,15 +405,10 @@ func (b *writer) PersonEmail(ctx context.Context) (string, error) {
 
 func (b *writer) Identity() string { return b.sourcePhrase + ": " + b.principal }
 
-// ChooseAnother is how a refusal of the store's says to sign in with another credential, built
-// from the source that signed in and from what outranks what: a lent token outranks every other
-// source, so only unsetting it or lending another chooses another; a credentials file outranks the
-// gcloud variables, so they choose only once it is unset; under every later source the gcloud
-// variables and a credentials file choose. CLOUDSDK_CORE_ACCOUNT, where it is set, outranks the
-// account of any configuration CLOUDSDK_ACTIVE_CONFIG_NAME names (chooseGcloudAccount), so a
-// configuration chooses only once that variable is unset too, and the advice says so. Where a
-// gcloud variable can choose, it lists the gcloud configurations here.
 func (b *writer) ChooseAnother() string {
+	if b.broker {
+		return "the deployment grants the broker's own identity what it lacks on the agent secrets"
+	}
 	configurations := " (gcloud configurations here: " + gcloudConfigurationList() + ")"
 	account := os.Getenv("CLOUDSDK_CORE_ACCOUNT") != ""
 	switch {
@@ -622,13 +424,6 @@ func (b *writer) ChooseAnother() string {
 	return "choose another with a gcloud configuration in CLOUDSDK_ACTIVE_CONFIG_NAME, an account in CLOUDSDK_CORE_ACCOUNT, or a credentials file in GOOGLE_APPLICATION_CREDENTIALS" + configurations
 }
 
-// RerunPrefix is the shell assignments a command line a form prints for running again
-// (shellword.Command) needs to sign in as this one did, each shell-quoted, where a variable chose the
-// source and may have been set for this one command: GOOGLE_APPLICATION_CREDENTIALS for the file
-// it named, as the absolute path of the file this sign-in read (credentialsFile), so the command
-// signs in with that same file in any shell and from any directory, and CLOUDSDK_ACTIVE_CONFIG_NAME
-// and CLOUDSDK_CORE_ACCOUNT, as set, for the gcloud login they chose; "" for every other source.
-// It never writes CLOUDSDK_AUTH_ACCESS_TOKEN: a printed command carries no token.
 func (b *writer) RerunPrefix() string {
 	prefix := ""
 	switch b.source {
@@ -644,14 +439,10 @@ func (b *writer) RerunPrefix() string {
 	return prefix
 }
 
-// Create calls addVersion itself, because it says its own outcome.
 func (b *writer) Set(ctx context.Context, id, value string) error {
 	return gcpOutcome(b.addVersion(ctx, id, value))
 }
 
-// gcpOutcome answers nil and a definite refusal as they are, and any other error as an open
-// outcome: a service fault, an outage or a lost connection may follow a call the store carried
-// out. The client's default call options retry no write, so the code is the one attempt's.
 func gcpOutcome(err error) error {
 	if err == nil || gcpDefiniteRefusal(err) {
 		return err
@@ -675,27 +466,14 @@ func (b *writer) CurrentTags(ctx context.Context, id string) (secretstore.HeldTa
 	return secretstore.HeldTags{Tags: secret.GetAnnotations(), Etag: secret.GetEtag(), Source: secret.GetName()}, nil
 }
 
-// ValueReadPermission is what AccessSecretVersion needs of a person's sign-in. The roles people
-// hold on the broker's secrets commonly lack it: they add versions and change annotations, and
-// read none.
 func (b *writer) ValueReadPermission() string {
 	return "secretmanager.versions.access on the secret"
 }
 
-// TagReadPermission is what GetSecret needs of a person's sign-in: whoever stores a value reads
-// that secret's annotations first, so a write grant that does not carry this read fails `secret
-// set` before anything is written.
 func (b *writer) TagReadPermission() string {
 	return "secretmanager.secrets.get on the secret"
 }
 
-// SetTags writes tags into the annotations held holds, and RemoveTags deletes keys from them, each
-// in one UpdateSecret that keeps every annotation it does not name. An UpdateSecret whose mask names
-// "annotations" replaces the whole map, so each sends held's annotations, changed, with held's
-// etag: the write lands only on the annotations the retag checked, and a write another writer made
-// since held was read refuses it with FAILED_PRECONDITION (secretstore.ErrTagsChanged), naming the
-// change, rather than being merged into annotations no one checked. The etag is the condition, so
-// check is not read.
 func (b *writer) SetTags(ctx context.Context, id string, held secretstore.HeldTags, tags map[string]string, _ secretstore.TagCheck) error {
 	return b.updateAnnotations(ctx, id, held, func(annotations map[string]string) { maps.Copy(annotations, tags) })
 }
@@ -708,8 +486,6 @@ func (b *writer) RemoveTags(ctx context.Context, id string, held secretstore.Hel
 	})
 }
 
-// updateAnnotations sends held's annotations, as change leaves a copy of them, with held's etag.
-// FAILED_PRECONDITION is the etag refusing it (secretstore.ErrTagsChanged).
 func (b *writer) updateAnnotations(ctx context.Context, id string, held secretstore.HeldTags, change func(map[string]string)) error {
 	annotations := maps.Clone(held.Tags)
 	if annotations == nil {
@@ -730,8 +506,6 @@ func (b *writer) updateAnnotations(ctx context.Context, id string, held secretst
 	return gcpOutcome(err)
 }
 
-// Delete sets the secret's expire_time secretstore.RecoveryWindowDays from now, the moment Secret
-// Manager deletes it for good, and answers that moment.
 func (b *writer) Delete(ctx context.Context, id string) (time.Time, error) {
 	expire := time.Now().UTC().Add(time.Duration(secretstore.RecoveryWindowDays) * 24 * time.Hour)
 	_, err := b.client.UpdateSecret(ctx, &secretmanagerpb.UpdateSecretRequest{
@@ -747,8 +521,6 @@ func (b *writer) Delete(ctx context.Context, id string) (time.Time, error) {
 	return expire, nil
 }
 
-// Restore clears expire_time: the field mask names it with no value in the body, which Secret
-// Manager reads as unsetting it.
 func (b *writer) Restore(ctx context.Context, id string) error {
 	_, err := b.client.UpdateSecret(ctx, &secretmanagerpb.UpdateSecretRequest{
 		Secret:     &secretmanagerpb.Secret{Name: id},

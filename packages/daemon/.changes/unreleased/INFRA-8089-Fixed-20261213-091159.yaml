@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The leak guard's push tests record with the pinned strace that `LEGION_PREPUSH_STRACE` names by
+  its absolute path, and no longer with the first strace on `PATH`.
+time: 2026-12-13T09:11:59Z
+custom:
+  Issue: INFRA-8089

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/legion/tools/quality/internal/diag"
@@ -17,8 +18,6 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
 )
 
-// fakeTool is a Tool whose Plan and Run do what each test sets, and which records each call. Its
-// name is one of census.ToolNames, whose classes select it.
 type fakeTool struct {
 	name     string
 	pin      string
@@ -42,7 +41,6 @@ func (f *fakeTool) Name() string       { return f.name }
 func (f *fakeTool) Triggers() []string { return f.triggers }
 func (f *fakeTool) Configs() []string  { return f.configs }
 
-// Plan is the test's plan, with the tool's pin where it names none.
 func (f *fakeTool) Plan(ctx context.Context, env Env, base, head []string, whole bool) (Plan, error) {
 	f.record("plan")
 	plan := Plan{Whole: whole}
@@ -84,7 +82,6 @@ func shellTool() *fakeTool {
 	return &fakeTool{name: "shellcheck", pin: "0.11.0"}
 }
 
-// classesBy is an Env.Classes that answers each path of a batch with of.
 func classesBy(of func(side, path string) string) func(string, []string) (map[string]string, error) {
 	return func(side string, paths []string) (map[string]string, error) {
 		out := make(map[string]string, len(paths))
@@ -95,12 +92,10 @@ func classesBy(of func(side, path string) string) func(string, []string) (map[st
 	}
 }
 
-// noConfig is the ConfigSource of an Env that holds no configuration file.
 func noConfig(name string) (string, bool, error) {
 	return "", false, fmt.Errorf("the fake Env holds no configuration file %s", name)
 }
 
-// fakeEnv is an Env with no repository: Classes reads classes, the same at both sides.
 func fakeEnv(t *testing.T, classes map[string]string) Env {
 	t.Helper()
 	return Env{
@@ -131,8 +126,6 @@ func requireReason(t *testing.T, row Row, part string) {
 	}
 }
 
-// TestRowIsPartialWhenTheToolLeftChangedFilesUnread: a tool that ran but could not read some
-// changed files keeps what it read and names each file it did not; PARTIAL is not clean.
 func TestRowIsPartialWhenTheToolLeftChangedFilesUnread(t *testing.T) {
 	env := fakeEnv(t, map[string]string{"a.sh": "shell", "b.sh": "shell"})
 	tool := shellTool()
@@ -157,7 +150,6 @@ func TestRowIsPartialWhenTheToolLeftChangedFilesUnread(t *testing.T) {
 	}
 }
 
-// TestRowWithUnreadFilesAndNoInputIsStillFailed: zero inputs stay FAILED, whatever is unread.
 func TestRowWithUnreadFilesAndNoInputIsStillFailed(t *testing.T) {
 	env := fakeEnv(t, map[string]string{"a.sh": "shell"})
 	tool := shellTool()
@@ -168,8 +160,6 @@ func TestRowWithUnreadFilesAndNoInputIsStillFailed(t *testing.T) {
 	requireStatus(t, row, StatusFailed)
 }
 
-// TestZeroInputsReasonNamesTheUnreadFiles: when every changed file of a side is one the tool did
-// not read (no tsc program holds any of them), the FAILED reason names those files.
 func TestZeroInputsReasonNamesTheUnreadFiles(t *testing.T) {
 	env := fakeEnv(t, map[string]string{"scripts/a.ts": "typescript", "scripts/b.ts": "typescript"})
 	tool := &fakeTool{name: "tsc", pin: "5.9.3"}
@@ -237,7 +227,6 @@ func TestSelectNoClassChangeSelectsNothing(t *testing.T) {
 
 func TestSelectReadsEachSidesClass(t *testing.T) {
 	env := fakeEnv(t, nil)
-	// The change reclassifies x: shell at the base, sql at the head.
 	env.Classes = classesBy(func(side, _ string) string {
 		if side == "base" {
 			return "shell"
@@ -269,7 +258,6 @@ func TestTriggerSetsWhole(t *testing.T) {
 	if !tool.ran("base") || !tool.ran("head") {
 		t.Fatalf("a trigger change ran %v, want both sides", tool.calls)
 	}
-	// A renamed path's old name is a changed path too.
 	_, _, whole, err = Select(tool, env, []gitx.Change{{Status: 'R', Path: "packages/x/other.txt", OldPath: "packages/x/package.json"}})
 	if err != nil || !whole {
 		t.Fatalf("a rename away from package.json: whole %v, %v; want whole", whole, err)
@@ -292,7 +280,6 @@ func TestZeroInputsOnASideWithChangedFilesIsFailed(t *testing.T) {
 }
 
 func TestZeroInputsOnASideWithNoFilesIsNotFailed(t *testing.T) {
-	// A file the change adds: the base side holds no input, so it is never called.
 	tool := shellTool()
 	tool.run = func(_ context.Context, _ Env, side Side, _ Plan) (Result, error) {
 		return Result{Version: "0.11.0", Inputs: len(side.Files), Findings: []diag.Finding{shFinding("new.sh", 0, "echo $1")}}, nil
@@ -307,7 +294,6 @@ func TestZeroInputsOnASideWithNoFilesIsNotFailed(t *testing.T) {
 		t.Fatalf("Inputs %v, %d new; want [0 1] and 1 new", row.Inputs, len(row.Delta.New))
 	}
 
-	// A whole-tree tool whose units do not exist on the base side (a new module) reads 0 there.
 	module := &fakeTool{name: "golangci-lint", pin: "2.15.0"}
 	module.plan = func(context.Context, Env, []string, []string, bool) (Plan, error) {
 		return Plan{Units: []string{"newmod/..."}}, nil
@@ -323,73 +309,116 @@ func TestZeroInputsOnASideWithNoFilesIsNotFailed(t *testing.T) {
 	}
 }
 
-func TestDeadlineIsFailed(t *testing.T) {
-	tool := shellTool()
-	tool.run = func(ctx context.Context, _ Env, _ Side, _ Plan) (Result, error) {
-		<-ctx.Done()
-		return Result{}, ctx.Err()
-	}
-	env := fakeEnv(t, map[string]string{"a.sh": "shell"})
-	env.Deadline = 50 * time.Millisecond
-	row := Execute(context.Background(), tool, env, []gitx.Change{{Status: 'M', Path: "a.sh"}})
-	requireStatus(t, row, StatusFailed)
-	requireReason(t, row, "did not end within 50ms")
+func TestToolsOwnDeadlineReplacesTheEnvsDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		env := fakeEnv(t, map[string]string{"a.go": "go", "a.sh": "shell"})
+		env.Deadline = 50 * time.Millisecond
+		env.Deadlines = map[string]time.Duration{"golangci-lint": 200 * time.Millisecond}
+		changes := []gitx.Change{{Status: 'M', Path: "a.go"}, {Status: 'M', Path: "a.sh"}}
+		golangci := func(run func(ctx context.Context, side Side) (Result, error)) *fakeTool {
+			tool := &fakeTool{name: "golangci-lint", pin: "2.15.0"}
+			tool.plan = func(context.Context, Env, []string, []string, bool) (Plan, error) {
+				return Plan{Units: []string{"."}}, nil
+			}
+			tool.run = func(ctx context.Context, _ Env, side Side, _ Plan) (Result, error) { return run(ctx, side) }
+			return tool
+		}
+
+		slow := golangci(func(_ context.Context, side Side) (Result, error) {
+			time.Sleep(100 * time.Millisecond)
+			res := Result{Version: "2.15.0", Inputs: 1}
+			if side.Name == "head" {
+				res.Findings = []diag.Finding{{Tool: "golangci-lint", Rule: "errcheck", Path: "a.go", Message: "Error return value is not checked"}}
+			}
+			return res, nil
+		})
+		row := Execute(context.Background(), slow, env, changes)
+		requireStatus(t, row, StatusRan)
+		if row.Inputs != [2]int{1, 1} || len(row.Delta.New) != 1 {
+			t.Fatalf("Inputs %v, %d new; want [1 1] and the head's 1 new finding", row.Inputs, len(row.Delta.New))
+		}
+
+		hung := golangci(func(ctx context.Context, _ Side) (Result, error) {
+			<-ctx.Done()
+			return Result{}, ctx.Err()
+		})
+		row = Execute(context.Background(), hung, env, changes)
+		requireStatus(t, row, StatusFailed)
+		if want := "base: did not end within 200ms"; row.Reason != want {
+			t.Fatalf("Reason = %q, want %q", row.Reason, want)
+		}
+		if !reflect.DeepEqual(row.Delta, diag.Delta{}) || row.Inputs != [2]int{} {
+			t.Fatalf("Delta %+v, Inputs %v; want no comparison from a side that did not end", row.Delta, row.Inputs)
+		}
+		if hung.ran("head") {
+			t.Fatal("the head side ran after the base side did not end")
+		}
+
+		shell := shellTool()
+		shell.run = func(ctx context.Context, _ Env, _ Side, _ Plan) (Result, error) {
+			<-ctx.Done()
+			return Result{}, ctx.Err()
+		}
+		row = Execute(context.Background(), shell, env, changes)
+		requireStatus(t, row, StatusFailed)
+		if want := "base: did not end within 50ms"; row.Reason != want {
+			t.Fatalf("Reason = %q, want %q", row.Reason, want)
+		}
+	})
 }
 
 func TestRunThatIgnoresItsDeadlineIsAbandoned(t *testing.T) {
 	savedAbandon, savedSide := abandonAfter, sideAbandonAfter
 	abandonAfter, sideAbandonAfter = 20*time.Millisecond, 20*time.Millisecond
 	t.Cleanup(func() { abandonAfter, sideAbandonAfter = savedAbandon, savedSide })
-	release := make(chan struct{})
-	t.Cleanup(func() { close(release) })
-	tool := shellTool()
-	tool.run = func(context.Context, Env, Side, Plan) (Result, error) {
-		<-release
-		return Result{}, nil
-	}
-	env := fakeEnv(t, map[string]string{"a.sh": "shell"})
-	env.Deadline = 30 * time.Millisecond
-	done := make(chan Row, 1)
-	go func() { done <- Execute(context.Background(), tool, env, []gitx.Change{{Status: 'M', Path: "a.sh"}}) }()
-	select {
-	case row := <-done:
-		requireStatus(t, row, StatusFailed)
-		requireReason(t, row, "did not end within 30ms")
-	case <-time.After(10 * time.Second):
-		t.Fatal("Execute waited for a Run that ignores its context")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		t.Cleanup(func() { close(release) })
+		tool := shellTool()
+		tool.run = func(context.Context, Env, Side, Plan) (Result, error) {
+			<-release
+			return Result{}, nil
+		}
+		env := fakeEnv(t, map[string]string{"a.sh": "shell"})
+		env.Deadline = 30 * time.Millisecond
+		done := make(chan Row, 1)
+		go func() { done <- Execute(context.Background(), tool, env, []gitx.Change{{Status: 'M', Path: "a.sh"}}) }()
+		select {
+		case row := <-done:
+			requireStatus(t, row, StatusFailed)
+			if want := "base: did not end within 30ms"; row.Reason != want {
+				t.Fatalf("Reason = %q, want %q", row.Reason, want)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("Execute waited for a Run that ignores its context")
+		}
+	})
 }
 
-// TestSideDeadlineWaitsForTheRunsCleanupError: a Run that returns its own error some time after
-// its side's deadline, later than abandonAfter and sooner than sideAbandonAfter, reaches the row
-// with that error.
 func TestSideDeadlineWaitsForTheRunsCleanupError(t *testing.T) {
 	savedAbandon, savedSide := abandonAfter, sideAbandonAfter
 	abandonAfter, sideAbandonAfter = 20*time.Millisecond, time.Minute
 	t.Cleanup(func() { abandonAfter, sideAbandonAfter = savedAbandon, savedSide })
-	tool := shellTool()
-	tool.run = func(ctx context.Context, _ Env, _ Side, _ Plan) (Result, error) {
-		<-ctx.Done()
-		time.Sleep(100 * time.Millisecond)
-		return Result{}, errors.New("cleanup x: its tails")
-	}
-	env := fakeEnv(t, map[string]string{"a.sh": "shell"})
-	env.Deadline = 200 * time.Millisecond
-	row := Execute(context.Background(), tool, env, []gitx.Change{{Status: 'M', Path: "a.sh"}})
-	requireStatus(t, row, StatusFailed)
-	if want := "base: did not end within 200ms: cleanup x: its tails"; row.Reason != want {
-		t.Fatalf("Reason = %q, want %q", row.Reason, want)
-	}
-	if !tool.ran("base") {
-		t.Fatalf("the base side did not run: %v", tool.calls)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		tool := shellTool()
+		tool.run = func(ctx context.Context, _ Env, _ Side, _ Plan) (Result, error) {
+			<-ctx.Done()
+			time.Sleep(100 * time.Millisecond)
+			return Result{}, errors.New("cleanup x: its tails")
+		}
+		env := fakeEnv(t, map[string]string{"a.sh": "shell"})
+		env.Deadline = 200 * time.Millisecond
+		row := Execute(context.Background(), tool, env, []gitx.Change{{Status: 'M', Path: "a.sh"}})
+		requireStatus(t, row, StatusFailed)
+		if want := "base: did not end within 200ms: cleanup x: its tails"; row.Reason != want {
+			t.Fatalf("Reason = %q, want %q", row.Reason, want)
+		}
+		if !tool.ran("base") {
+			t.Fatalf("the base side did not run: %v", tool.calls)
+		}
+	})
 }
 
-// TestRunThatIgnoresTheReportsDeadlineIsAbandonedSoon: once the report's context has ended, a Run
-// that ignores its context is left behind after abandonAfter, not sideAbandonAfter, whether the
-// report's context ends first or ends while within waits on the side's own deadline, and the row
-// names the report's cause. The Run records whether the report's context had ended when its own
-// context did, so each subtest fails unless its order held.
 func TestRunThatIgnoresTheReportsDeadlineIsAbandonedSoon(t *testing.T) {
 	savedAbandon, savedSide := abandonAfter, sideAbandonAfter
 	abandonAfter, sideAbandonAfter = 20*time.Millisecond, time.Minute
@@ -403,55 +432,59 @@ func TestRunThatIgnoresTheReportsDeadlineIsAbandonedSoon(t *testing.T) {
 		{"the side's deadline ends first", 200 * time.Millisecond, time.Second, false},
 	} {
 		t.Run(order.name, func(t *testing.T) {
-			reportCtx, cancel := context.WithTimeoutCause(context.Background(), order.report, errors.New("the report's 14m0s deadline passed"))
-			defer cancel()
-			release := make(chan struct{})
-			t.Cleanup(func() { close(release) })
-			reportEnded := make(chan bool, 1)
-			tool := shellTool()
-			tool.run = func(ctx context.Context, _ Env, _ Side, _ Plan) (Result, error) {
-				<-ctx.Done()
-				reportEnded <- reportCtx.Err() != nil
-				<-release
-				return Result{}, nil
-			}
-			env := fakeEnv(t, map[string]string{"a.sh": "shell"})
-			env.Deadline = order.side
-			done := make(chan Row, 1)
-			go func() { done <- Execute(reportCtx, tool, env, []gitx.Change{{Status: 'M', Path: "a.sh"}}) }()
-			select {
-			case row := <-done:
-				requireStatus(t, row, StatusFailed)
-				if want := "base: the report's 14m0s deadline passed"; row.Reason != want {
-					t.Fatalf("Reason = %q, want %q", row.Reason, want)
+			synctest.Test(t, func(t *testing.T) {
+				reportCtx, cancel := context.WithTimeoutCause(context.Background(), order.report, errors.New("the report's 14m0s deadline passed"))
+				defer cancel()
+				release := make(chan struct{})
+				t.Cleanup(func() { close(release) })
+				reportEnded := make(chan bool, 1)
+				tool := shellTool()
+				tool.run = func(ctx context.Context, _ Env, _ Side, _ Plan) (Result, error) {
+					<-ctx.Done()
+					reportEnded <- reportCtx.Err() != nil
+					<-release
+					return Result{}, nil
 				}
-				if !tool.ran("base") {
-					t.Fatalf("the base side did not run: %v", tool.calls)
+				env := fakeEnv(t, map[string]string{"a.sh": "shell"})
+				env.Deadline = order.side
+				done := make(chan Row, 1)
+				go func() { done <- Execute(reportCtx, tool, env, []gitx.Change{{Status: 'M', Path: "a.sh"}}) }()
+				select {
+				case row := <-done:
+					requireStatus(t, row, StatusFailed)
+					if want := "base: the report's 14m0s deadline passed"; row.Reason != want {
+						t.Fatalf("Reason = %q, want %q", row.Reason, want)
+					}
+					if !tool.ran("base") {
+						t.Fatalf("the base side did not run: %v", tool.calls)
+					}
+					if ended := <-reportEnded; ended != order.reportFirst {
+						t.Fatalf("the report's context had ended (%v) when the Run's context ended, want %v", ended, order.reportFirst)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatal("Execute waited toward sideAbandonAfter for a Run that ignores the report's deadline")
 				}
-				// Execute has returned, so within has cancelled the Run's context, and the Run has
-				// sent or is about to send.
-				if ended := <-reportEnded; ended != order.reportFirst {
-					t.Fatalf("the report's context had ended (%v) when the Run's context ended, want %v", ended, order.reportFirst)
-				}
-			case <-time.After(5 * time.Second):
-				t.Fatal("Execute waited toward sideAbandonAfter for a Run that ignores the report's deadline")
-			}
+			})
 		})
 	}
 }
 
 func TestReportContextEndingNamesItsCause(t *testing.T) {
-	tool := shellTool()
-	tool.run = func(ctx context.Context, _ Env, _ Side, _ Plan) (Result, error) {
-		<-ctx.Done()
-		return Result{}, ctx.Err()
-	}
-	env := fakeEnv(t, map[string]string{"a.sh": "shell"})
-	ctx, cancel := context.WithTimeoutCause(context.Background(), 30*time.Millisecond, errors.New("the report's 14m0s deadline passed"))
-	defer cancel()
-	row := Execute(ctx, tool, env, []gitx.Change{{Status: 'M', Path: "a.sh"}})
-	requireStatus(t, row, StatusFailed)
-	requireReason(t, row, "the report's 14m0s deadline passed")
+	synctest.Test(t, func(t *testing.T) {
+		tool := shellTool()
+		tool.run = func(ctx context.Context, _ Env, _ Side, _ Plan) (Result, error) {
+			<-ctx.Done()
+			return Result{}, ctx.Err()
+		}
+		env := fakeEnv(t, map[string]string{"a.sh": "shell"})
+		ctx, cancel := context.WithTimeoutCause(context.Background(), 30*time.Millisecond, errors.New("the report's 14m0s deadline passed"))
+		defer cancel()
+		row := Execute(ctx, tool, env, []gitx.Change{{Status: 'M', Path: "a.sh"}})
+		requireStatus(t, row, StatusFailed)
+		if want := "base: the report's 14m0s deadline passed"; row.Reason != want {
+			t.Fatalf("Reason = %q, want %q", row.Reason, want)
+		}
+	})
 }
 
 func TestUnreadableIsFailedWithItsReason(t *testing.T) {
@@ -467,7 +500,6 @@ func TestUnreadableIsFailedWithItsReason(t *testing.T) {
 	requireStatus(t, row, StatusFailed)
 	requireReason(t, row, "shellcheck exited 3: unknown option")
 
-	// Any other error is FAILED with its text, and so is a Plan's.
 	tool.run = func(context.Context, Env, Side, Plan) (Result, error) {
 		return Result{}, errors.New("exec: docker: not found")
 	}
@@ -494,8 +526,6 @@ func TestVersionOtherThanThePinIsFailed(t *testing.T) {
 	requireReason(t, row, "0.11.0")
 }
 
-// TestPlanWithNoPinIsFailed: the plan names the version each side must be at, so a plan that
-// names none can hold no side to anything.
 func TestPlanWithNoPinIsFailed(t *testing.T) {
 	tool := &fakeTool{name: "shellcheck"}
 	env := fakeEnv(t, map[string]string{"a.sh": "shell"})
@@ -587,8 +617,6 @@ func TestWholeTreeToolWithoutABaseWorktreeIsFailed(t *testing.T) {
 	}
 }
 
-// ryl's configuration in these tests: the fake ryl reports truthy only while its configuration
-// enables the rule, as the real one does.
 const (
 	truthyOn  = "[lint.rules]\ntruthy = \"enable\"\n"
 	truthyOff = "[lint.rules]\ntruthy = \"disable\"\n"
@@ -623,8 +651,6 @@ func fakeRyl(t *testing.T) *fakeTool {
 	}
 }
 
-// gitEnv commits base and then head into a new repository and returns the Env NewEnv makes for
-// them, with the changes between the two.
 func gitEnv(t *testing.T, base, head map[string]string, remove []string) (Env, []gitx.Change) {
 	t.Helper()
 	repo := testgit.Init(t, base)
@@ -644,7 +670,6 @@ func gitEnv(t *testing.T, base, head map[string]string, remove []string) (Env, [
 const yamlClass = "*.yaml quality-class=yaml\n*.toml quality-class=toml\n"
 
 func TestConfigurationIsReadFromTheBase(t *testing.T) {
-	// The head turns off the rule that its own new line breaks.
 	env, changes := gitEnv(t,
 		map[string]string{".gitattributes": yamlClass, ".ryl.toml": truthyOn, "a.yaml": "a: 1\n"},
 		map[string]string{".ryl.toml": truthyOff, "a.yaml": "a: 1\non: yes\n"}, nil)
@@ -674,7 +699,6 @@ func TestConfigurationNewInTheHeadIsUsedAndNamed(t *testing.T) {
 	if !reflect.DeepEqual(row.ConfigNew, []string{".ryl.toml"}) {
 		t.Fatalf("ConfigNew = %q, want [.ryl.toml]", row.ConfigNew)
 	}
-	// Both sides read the head's copy, so the finding both hold is unchanged.
 	if len(row.Delta.Unchanged) != 1 || len(row.Delta.New)+len(row.Delta.Fixed) != 0 {
 		t.Fatalf("Delta = %+v; want one unchanged finding", row.Delta)
 	}

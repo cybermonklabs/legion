@@ -19,6 +19,9 @@
       },
       "type": "array"
     },
+    "artifact_count": {
+      "type": "integer"
+    },
     "artifacts": {
       "items": {
         "$ref": "#/components/schemas/ArtifactWithTrees"
@@ -219,6 +222,9 @@
     },
     "rank": {
       "type": "string"
+    },
+    "rank_revision": {
+      "type": "integer"
     },
     "referenced_by_count": {
       "type": [

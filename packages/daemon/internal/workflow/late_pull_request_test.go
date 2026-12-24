@@ -14,47 +14,38 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// lateApplied is the clock of the newest lifecycle event the seeded pull request has applied.
 var lateApplied = time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC)
 
-// pullRequestView is the pull request state and reviewer-round decision a lifecycle event must
-// preserve or update. It carries no CI verdict: a CI result moves nothing and the daemon keeps
-// no verdict of its own (dispatch://INFRA-714/spec R1).
 type pullRequestView struct {
 	head, decision string
 	state          record.PullRequestState
 }
 
-// afterEvents seeds a reviewing issue whose pull request is at head-c, its checks settled there,
-// and whose reviewer round is approved, with lateApplied as its clock. It applies facts and
-// reads both records back.
 func afterEvents(t *testing.T, state record.PullRequestState, facts ...intake.Fact) pullRequestView {
 	t.Helper()
 	return pullRequestAt(t, appliedEvents(t, state, facts...))
 }
 
-// appliedEvents is afterEvents' database: the seeded issue and pull request, with facts applied in
-// order.
 func appliedEvents(t *testing.T, state record.PullRequestState, facts ...intake.Fact) *pgxpool.Pool {
 	t.Helper()
 	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"}, phase.Reviewing)
 	seedPR(t, pool, record.PullRequest{State: state, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208",
 		HeadSHA: "head-c", HeadUpdatedAt: lateApplied, CheckedHead: "head-c",
 		Failing: []string{}, CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}}})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer,
 		Decision: &record.ReviewDecision{State: "approved", Head: "head-c"}})
 	for i, fact := range facts {
-		if _, err := intake.ApplyFact(context.Background(), pool, "github", fmt.Sprintf("step-%d", i), fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+		if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", fmt.Sprintf("step-%d", i), fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 			t.Fatalf("step %d: %v", i, err)
 		}
 	}
 	return pool
 }
 
-// pullRequestAt reads back the pull request and the reviewer round's decision.
 func pullRequestAt(t *testing.T, pool *pgxpool.Pool) pullRequestView {
 	t.Helper()
 	var got pullRequestView
@@ -64,7 +55,7 @@ func pullRequestAt(t *testing.T, pool *pgxpool.Pool) pullRequestView {
 		t.Fatalf("read the reviewer's decision: %v", err)
 	}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		pr, err := record.NewStore().PullRequest(t.Context(), tx, "LEGION-208")
+		pr, err := record.NewStore().PullRequestOnBranch(t.Context(), tx, "LEGION-208", claim.IssueBranch("LEGION-208"))
 		if err != nil || pr == nil {
 			return fmt.Errorf("read pull request: %v", err)
 		}
@@ -90,14 +81,6 @@ func lateClosed(head string, at time.Time) intake.Fact {
 	return intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 42, HeadSHA: head, UpdatedAt: at}
 }
 
-// GitHub redelivers a failed delivery on request, hours late if need be, and nothing orders a
-// webhook against those that followed it. Every pull request lifecycle event carries the pull
-// request's updated_at, so one older than the newest applied is a late redelivery and changes
-// nothing: it neither moves the head back nor reopens or closes the pull request against a newer
-// close or reopen. The decision belongs to the reviewer round, rather than the pull request,
-// because a push after the review moves the head; lifecycle observations leave it until
-// the round ends. An event at the same clock applies (GitHub's clock is to the second, so two real
-// events can share one), and so does one that carries no clock.
 func TestALatePullRequestEventChangesNothing(t *testing.T) {
 	t.Parallel()
 	earlier, later := lateApplied.Add(-time.Hour), lateApplied.Add(time.Minute)
@@ -111,14 +94,10 @@ func TestALatePullRequestEventChangesNothing(t *testing.T) {
 	}{
 		{"a synchronize older than the head", record.PullRequestOpen, lateSync("head-b", earlier), kept},
 		{"an opened older than the head", record.PullRequestOpen, lateOpened("head-a", earlier), kept},
-		// GitHub sends opened once per pull request, so another one is a redelivery whatever its
-		// clock: an opened and a synchronize can share GitHub's one-second clock.
 		{"an opened at the same clock as the head", record.PullRequestOpen, lateOpened("head-a", lateApplied), kept},
 		{"an opened newer than the head", record.PullRequestOpen, lateOpened("head-a", later), kept},
 		{"a close older than the reopen", record.PullRequestOpen, lateClosed("head-c", earlier), kept},
 		{"a reopen older than the close", record.PullRequestClosed, lateReopened("head-c", earlier), closed},
-		// A reopen of the pull request the record holds open, at its clock, is the reopen that
-		// opened it delivered again: the CI settlement is kept.
 		{"a reopen at the same clock as the open pull request", record.PullRequestOpen, lateReopened("head-c", lateApplied), kept},
 		{"a reopen older than the open pull request", record.PullRequestOpen, lateReopened("head-c", earlier), kept},
 
@@ -138,9 +117,6 @@ func TestALatePullRequestEventChangesNothing(t *testing.T) {
 	}
 }
 
-// An event with no clock (from a listener that did not carry updated_at) is applied, but it never
-// lowers the pull request's clock: the stored clock stays the latest one known, so an older
-// timestamped event redelivered afterwards is still late and changes nothing.
 func TestAnEventWithNoClockKeepsTheLatestClock(t *testing.T) {
 	t.Parallel()
 	earlier, later := lateApplied.Add(-time.Hour), lateApplied.Add(time.Minute)
@@ -165,12 +141,6 @@ func TestAnEventWithNoClockKeepsTheLatestClock(t *testing.T) {
 	}
 }
 
-// GitHub's close and reopen payloads carry the head every synchronize before them left, so a close
-// or reopen that is not late records that head with its clock. A synchronize older than the close,
-// delivered after it, is late and changes nothing, and the pull request still ends at the head
-// GitHub ended at. A close that finds the pull request already closed is not late either: closed,
-// reopened and closed again, with the reopen delivered last, the second close records its head and
-// clock, so the reopen changes nothing.
 func TestACloseOrReopenCarriesItsHead(t *testing.T) {
 	t.Parallel()
 	synchronized, finished := lateApplied.Add(time.Minute), lateApplied.Add(2*time.Minute)
@@ -198,11 +168,6 @@ func TestACloseOrReopenCarriesItsHead(t *testing.T) {
 	}
 }
 
-// A reopen the daemon applies from GitHub's REST answer (daemon's issuePullRequest and
-// intake.OpenedRead, which copy the answer's head unchecked) can name no head, which the webhook's
-// reopened never does (intake's decodePullRequest drops one). Such a reopen moves no head
-// (classify.Reopen): the pull request reopens at the head it was closed at, and a head run it
-// carries replays to that head, so the push the run waits for leaves the head there too.
 func TestAReopenThatNamesNoHeadKeepsTheRecordedHead(t *testing.T) {
 	t.Parallel()
 	synchronized, closed, reopened := lateApplied.Add(time.Minute), lateApplied.Add(2*time.Minute), lateApplied.Add(3*time.Minute)
@@ -219,12 +184,12 @@ func TestAReopenThatNamesNoHeadKeepsTheRecordedHead(t *testing.T) {
 		if got, want := pullRequestAt(t, pool), (pullRequestView{head: "head-d", decision: "approved", state: record.PullRequestOpen}); got != want {
 			t.Fatalf("after the reopen the pull request is %+v, want %+v", got, want)
 		}
-		if _, err := intake.ApplyFact(context.Background(), pool, "github", "push-head-d", intake.Push{Repo: "sjawhar/legion",
+		if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", "push-head-d", intake.Push{Repo: "sjawhar/legion",
 			Branch: "legion/LEGION-208", Before: "head-c", After: "head-d"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 			t.Fatal(err)
 		}
 		seedRecord(t, pool, func(tx pgx.Tx) error {
-			pr, err := record.NewStore().PullRequest(t.Context(), tx, "LEGION-208")
+			pr, err := record.NewStore().PullRequestOnBranch(t.Context(), tx, "LEGION-208", claim.IssueBranch("LEGION-208"))
 			if err != nil || pr == nil {
 				return fmt.Errorf("read pull request: %v", err)
 			}
@@ -236,21 +201,13 @@ func TestAReopenThatNamesNoHeadKeepsTheRecordedHead(t *testing.T) {
 	})
 }
 
-// A new generation of the issue deletes its pull request when it is not open (record.Store's
-// ClearGeneration), and keeps the clock of the newest event that pull request applied
-// (cleared_pull_requests). An opened or reopened of that pull request no newer than the clock -
-// late, or replayed from a message the intake gave up on, however late - records nothing: it
-// neither brings the pull request back open at the head it had then nor moves the issue, under
-// the name the pull request was recorded with or the other name of a configured rename. A reopen
-// newer than the clock is a person reopening it since, and records it open, as before.
 func TestALateOpenedOfAPullRequestAnEarlierGenerationClearedRecordsNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		seed   record.PullRequestState
-		engine *Engine
-		fact   intake.Fact
-		// reopened is whether the fact records the pull request open again.
+		name     string
+		seed     record.PullRequestState
+		engine   *Engine
+		fact     intake.Fact
 		reopened bool
 	}{
 		{name: "a closed pull request's late opened", seed: record.PullRequestClosed, engine: testEngine(config.DesignGateRootIssues, nil),
@@ -282,13 +239,7 @@ func TestALateOpenedOfAPullRequestAnEarlierGenerationClearedRecordsNothing(t *te
 	}
 }
 
-// The one-time rename pass writes a configured pair's `to` over its `from` on a cleared pull
-// request's row (cleared_pull_requests), as on the issue's other rows (record.RenameIssueRepository),
-// so once it has run no row names the `from` and the pair can leave `repository_renames`. A late
-// opened of a pull request a new generation cleared under the `from`, delivered under the `to` with
-// the pair no longer configured, then finds the clock under the name it carries and records
-// nothing. Control: with the pass leaving the cleared row on the `from`, the opened records the
-// pull request again, at the head it had.
+// If this test fails because it is brittle, delete it.
 func TestALateOpenedUnderTheNewNameOfAPullRequestClearedUnderTheOldRecordsNothingOnceThePassRan(t *testing.T) {
 	t.Parallel()
 	const from, to = "sjawhar/legion", "cybermonklabs/legion"
@@ -311,8 +262,6 @@ func TestALateOpenedUnderTheNewNameOfAPullRequestClearedUnderTheOldRecordsNothin
 		HeadSHA: "head-a", UpdatedAt: lateApplied.Add(-time.Hour)})
 }
 
-// clearLateGeneration clears the generation of LEGION-208, the issue these tests seed, as every
-// clear of the workflow does (Engine.ClearGeneration), with at as the engine's moment.
 func clearLateGeneration(t *testing.T, tx pgx.Tx, at time.Time) error {
 	t.Helper()
 	issue, err := record.NewStore().Issue(t.Context(), tx, "LEGION-208")

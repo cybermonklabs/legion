@@ -5,41 +5,24 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
-// A subject is the publisher's text, which Envoy and NATS refuse only whitespace in, and so is an
-// envelope's event id. A NUL or a byte that is no UTF-8 in either never keeps a message from its
-// record: a message that does not decode is recorded and given up at its first delivery, as the
-// daemon before the record terminated it then, and a decoded message whose handling always fails
-// is recorded at its first failure and given up at the bound. The record keeps the subject's bytes
-// exactly as sent, so a replay decodes the subject the delivery decoded, and the event id as the
-// store keeps text; the controller's notice names the subject as the store keeps text, since its
-// jsonb row refuses the escape a NUL becomes. A Dispatch envelope whose event id holds a NUL names
-// no event Dispatch stores (dispatch-<n>), so it is dropped before any handler, with the line that
-// says so, acknowledged and recorded nowhere; a GitHub envelope's event id keeps the NUL to its
-// record.
 func TestAMessageWhoseSubjectOrEventIDIsNoStorableTextIsRecordedAndGivenUp(t *testing.T) {
 	t.Parallel()
 	base := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	dispatch, github := dispatchConsumerName("CAPTURE"), githubConsumerName("CAPTURE")
 	captured := capturedIssueUpdatedEnvelope(t)
-	// The fake Dispatch the Dispatch rows' facts are read back from: the decoded row on a subject
-	// that is no UTF-8 stores its event there.
 	feed := capturedFeed(t)
 	for i, row := range []struct {
 		name     string
 		consumer string
 		subject  string
-		// data is the message; a message that does not decode where it is nil.
-		data []byte
-		// eventID is the envelope's event id of a decoded message, whose handler always fails;
-		// empty for a message that does not decode.
-		eventID string
-		// dropped is a Dispatch envelope whose event id names no Dispatch event: it is
-		// acknowledged before any handler, with no record.
-		dropped bool
+		data     []byte
+		eventID  string
+		dropped  bool
 	}{
 		{name: "a message that does not decode, with a NUL in its subject", consumer: dispatch,
 			subject: "notifications.dispatch.issue.CAPTURE-3.issue.updated\x00"},
@@ -58,9 +41,9 @@ func TestAMessageWhoseSubjectOrEventIDIsNoStorableTextIsRecordedAndGivenUp(t *te
 		t.Run(row.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			registerCaptureController(t, pool)
-			now := base
+			clock := clocktest.New(base)
 			logs := &lockedBuffer{}
-			run := productionRun(t, pool, logs, func() time.Time { return now })
+			run := productionRun(t, pool, logs, clock)
 			run.spec.ReadDispatchEvent = feed.read
 			seq := uint64(900 + i)
 			data := row.data
@@ -92,7 +75,7 @@ func TestAMessageWhoseSubjectOrEventIDIsNoStorableTextIsRecordedAndGivenUp(t *te
 					t.Fatalf("the record after the first failure = %+v (found %t), want an open failure of subject %q and event id %q",
 						open, found, row.subject, storetext.Text(row.eventID))
 				}
-				now = base.Add(time.Hour)
+				clock.Advance(time.Hour)
 				delivery = first.deliveredAgain(21)
 				consumeDelivery(context.Background(), delivery, run, failingHandler(&calls))
 			}

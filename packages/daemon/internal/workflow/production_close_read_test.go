@@ -12,16 +12,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// The tests of the close-wait-no-result notice of a production check's close: it is judged from
-// the first usable read made after the close, by the read's own time (ReadAt) and not by the time
-// the daemon applied it, and it is sent once, naming the close's outcome, generation and merge
-// commit and each check with no pass. Each drives the waitRig of close_wait_test.go with the
-// tester as the project's production check.
-
-// The notice's text for a close recorded and a close not_run with c-after still without a pass,
-// and for a close not_run with every check passing.
 const (
 	toldRecordedNoPass = "The production check of LEGION-208 closed as recorded, at generation 3 and merge commit " + waitRootMerge +
 		". These checks have no pass:\n- c-after (no, no_result)\nLEGION-208 stays open in verifying. Read what its close waits for in close-wait.md."
@@ -31,15 +24,12 @@ const (
 		". LEGION-208 stays open in verifying. Read what its close waits for in close-wait.md."
 )
 
-// failedRead is the outbox's read of issue's checks coming back failed, begun a minute after the
-// clock stood, as read's is.
 func (r *waitRig) failedRead(issue, failure string) {
 	r.t.Helper()
 	r.now = r.now.Add(time.Minute)
 	r.fact(intake.CloseChecksRead{Issue: issue, Generation: waitGeneration, ReadAt: r.now, Failure: failure})
 }
 
-// newestRead is issue's newest stored read of its checks, failing the test where none is stored.
 func (r *waitRig) newestRead(issue string) record.CheckRead {
 	r.t.Helper()
 	var read *record.CheckRead
@@ -54,8 +44,6 @@ func (r *waitRig) newestRead(issue string) record.CheckRead {
 	return *read
 }
 
-// toldNoResult fails the test unless the root's close-wait-no-result notices are want, in order,
-// each told to the owning architect: no want is none. at says when the test reads them.
 func (r *waitRig) toldNoResult(at string, want ...string) {
 	r.t.Helper()
 	notices := noticesOfKind(r.t, r.pool, waitRoot, "close-wait-no-result")
@@ -71,7 +59,6 @@ func (r *waitRig) toldNoResult(at string, want ...string) {
 	}
 }
 
-// closedAs fails the test unless the root's production check is closed with outcome at look looks.
 func (r *waitRig) closedAs(outcome record.CheckOutcome, looks int) {
 	r.t.Helper()
 	if check := r.check(waitRoot); check.Open() || check.Outcome != outcome || check.Looks != looks {
@@ -79,10 +66,6 @@ func (r *waitRig) closedAs(outcome record.CheckOutcome, looks int) {
 	}
 }
 
-// closedBetweenReads is a rig in which the check closes between two reads: the stored read shows
-// c-after with no result, the pass is recorded in Dispatch, whose event asks for a read, and that
-// read has been claimed and is still in flight when the tester reports the pass, which closes the
-// check recorded. The close tells nobody and queues the read that judges it, due now.
 func closedBetweenReads(t *testing.T) *waitRig {
 	t.Helper()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -100,14 +83,6 @@ func closedBetweenReads(t *testing.T) *waitRig {
 	return rig
 }
 
-// A production check that closes with a pass between two reads of Dispatch draws no false notice,
-// and the issue still closes. The stored read is older than the pass, so the close tells nobody
-// and waits for the read it queued, and that read, in which each check passes, closes the issue
-// with no notice. A read made at or before the close, which the daemon applies after the close
-// and ahead of the read the close queued, decides nothing: it tells nobody and leaves the
-// judgement owed. The read made after the close then judges it: it closes the issue with no
-// notice where each check passes, and tells the owning architect once where c-after still has no
-// pass.
 func TestAProductionCloseWaitsForAFreshRead(t *testing.T) {
 	t.Parallel()
 	t.Run("the read the close queued", func(t *testing.T) {
@@ -156,12 +131,6 @@ func TestAProductionCloseWaitsForAFreshRead(t *testing.T) {
 	}
 }
 
-// The notice a fresh read judges reaches the owning architect once. The first usable read made
-// after the close sends it where a check has no pass, whatever the stored read before the close
-// showed, or where the check closed not_run. A read that fails leaves it to the next usable read,
-// and no later read, usable or failed, sends it again. After a not_run close with every check
-// passing, that read also opens the further look (lookAfterNotRunRead), and the issue waits in
-// verifying until that look reports and the read after it closes the issue.
 func TestAFreshReadTellsTheProductionCloseOnce(t *testing.T) {
 	t.Parallel()
 	t.Run("a recorded close and a read in which a check has no pass", func(t *testing.T) {
@@ -248,9 +217,6 @@ func TestAFreshReadTellsTheProductionCloseOnce(t *testing.T) {
 	})
 }
 
-// enteredAgain writes a later entry of key into verifying, a minute after the clock stood, into its
-// stored wait (record.StoredWait.Entered, as enterWait and endChange write it), at the generation
-// key stands at, with each production check of key left as the store holds it.
 func (r *waitRig) enteredAgain(key string) {
 	r.t.Helper()
 	r.now = r.now.Add(time.Minute)
@@ -263,15 +229,9 @@ func (r *waitRig) enteredAgain(key string) {
 	if err := putStoredWait(&issue, stored); err != nil {
 		r.t.Fatal(err)
 	}
-	seedRecord(r.t, r.pool, func(tx pgx.Tx) error { return record.NewStore().PutIssue(r.t.Context(), tx, issue) })
+	seedRecord(r.t, r.pool, func(tx pgx.Tx) error { return recordtest.WriteIssue(r.t.Context(), tx, record.NewStore(), issue) })
 }
 
-// A production check's close owes its close-wait-no-result judgement only within the entry into
-// verifying that it closed in. A close whose judgement is still owed when the issue enters
-// verifying again, at the same generation, tells nobody at the first usable read after that later
-// entry, though the read shows a check with no pass. A close after the later entry still tells the
-// owning architect once at that read. The entry decides, not the check's generation: a check of
-// generation 0, as an older binary opened it, is judged by the same rule.
 func TestAOwedCloseDoesNotCrossAVerifyingEntry(t *testing.T) {
 	t.Parallel()
 	toldLegacyRecordedNoPass := "The production check of LEGION-208 closed as recorded, at generation 0 and merge commit " + waitRootMerge +
@@ -316,9 +276,6 @@ func TestAOwedCloseDoesNotCrossAVerifyingEntry(t *testing.T) {
 	}
 }
 
-// relookOpen fails the test unless the root's production check stands open at its last look 3,
-// woken by the result of seq 50 (lookAfterNotRun), with no look started after that one. at says
-// when the test reads it.
 func (r *waitRig) relookOpen(at string) {
 	r.t.Helper()
 	if check := r.check(waitRoot); !check.Open() || !check.Last || !check.LookOpen || check.Looks != 3 || check.RelookSeq != 50 ||
@@ -330,10 +287,6 @@ func (r *waitRig) relookOpen(at string) {
 	}
 }
 
-// relookedBeforeRead is a rig whose production check closed not_run with the stored read showing
-// c-after with no result, and in which a result for c-after, recorded before the read that close
-// queued has run, opened one more look (lookAfterNotRun). Nobody is told yet, and the close's read
-// is the one read that waits.
 func relookedBeforeRead(t *testing.T) *waitRig {
 	t.Helper()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -353,13 +306,6 @@ func relookedBeforeRead(t *testing.T) *waitRig {
 	return rig
 }
 
-// A result that opens one more look after a not_run close (lookAfterNotRun), before the read that
-// close queued, leaves the close's judgement owed. That read tells the owning architect once, with
-// the not_run close's notice, and leaves the look the result opened as it stands, and a second read
-// tells nobody again. Where that look closes with a pass before a usable read, its close owes a
-// judgement of its own beside the not_run close's, and the read after both judges each, in the
-// order they closed: the not_run close's notice, then the recorded close's where a check has no
-// pass. A read in which each check passes then closes the issue.
 func TestAResultRelookKeepsTheCloseJudgementOwed(t *testing.T) {
 	t.Parallel()
 	for _, fresh := range []struct {

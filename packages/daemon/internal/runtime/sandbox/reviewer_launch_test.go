@@ -1,18 +1,24 @@
 package sandbox
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// Reviewers launch in a kept pod as other roles do, below or at the contract floor and on either
-// image. Floor drift still schedules replacement; it does not add a reviewer-only launch wait.
 func TestAReviewersLaunchKeepsThePodUntilItsGeneralReplacement(t *testing.T) {
 	t.Parallel()
 	contracts := Contracts{Daemon: 240, Floor: 230, FirstFloor: 219}
@@ -52,8 +58,6 @@ func TestAPodRejectsOverridesOfItsReviewEvidenceInputs(t *testing.T) {
 	}
 }
 
-// The published Git environment names remain unavailable to operator configuration, provider
-// keys and launch specs even though ordinary reviewer launches no longer emit them.
 func TestAPodKeepsPublishedGitEnvironmentNamesReserved(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -79,12 +83,6 @@ func TestAPodKeepsPublishedGitEnvironmentNamesReserved(t *testing.T) {
 	}
 }
 
-// A pod's reviewer is told the issue's workspace as every role is, the pull request's head and
-// base the daemon recorded (workspace.ReviewHeadEnv, workspace.ReviewBaseEnv, from the spec's
-// ReviewHead and ReviewBase), and the same shared Git configuration as every other role.
-// Its role-init, not the runtime, tells it workspace.ReviewGitExecEnv, and nothing tells it
-// LEGION_DEFAULT_BRANCH. A reviewer given no head is told neither commit. A tester given a head
-// and a base is told none of the reviewer's variables.
 func TestAPodReviewerIsToldTheIssueWorkspaceItsRecordedCommitsAndItsGit(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -154,8 +152,6 @@ func TestAPodReviewerIsToldTheIssueWorkspaceItsRecordedCommitsAndItsGit(t *testi
 	}
 }
 
-// TestAReviewersRelaunchInItsPodIsToldTheNewHead keeps the issue pod but sends the
-// new generation the new head. The first generation's head is not carried on.
 func TestAReviewersRelaunchInItsPodIsToldTheNewHead(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -178,5 +174,250 @@ func TestAReviewersRelaunchInItsPodIsToldTheNewHead(t *testing.T) {
 	start := lastStart(t, g, otherToken)
 	if got := startEnv(start)[workspace.ReviewHeadEnv]; start.Generation != 2 || got != moved {
 		t.Fatalf("the reviewer's generation %d was told %s=%q, want generation 2 told %s", start.Generation, workspace.ReviewHeadEnv, got, moved)
+	}
+}
+
+func TestOnlyAReviewRoleIsToldItsRecordedCommits(t *testing.T) {
+	t.Parallel()
+	deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
+	options := goldenOptions()
+	withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)})(nil, &options)
+	r, err := configure(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const head, base = "0123456789abcdef0123456789abcdef01234567", "89abcdef0123456789abcdef0123456789abcdef"
+	for _, role := range []claim.Role{claim.RoleReviewer, claim.RoleTester, claim.RoleImplementer} {
+		token, err := claim.NewToken(testProject, testTree, role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec := testSpec(t, token, role, testTree)
+		spec.ReviewHead, spec.ReviewBase = head, base
+		spec.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: deployment.CommitsInPhase(role, nil)}
+		env := map[string]string{}
+		for _, entry := range r.mainEnvironment(launchOf(t, r, spec)) {
+			env[entry.Name] = entry.Value
+		}
+		shared, err := WorkspaceDir(spec.Repository, spec.Issue)
+		if err != nil || env["LEGION_WORKSPACE"] != shared {
+			t.Fatalf("%s's workspace = %s, %v, want the issue's workspace %s", role, env["LEGION_WORKSPACE"], err, shared)
+		}
+		if deployment.ReviewsRecordedHead(role, nil) {
+			if env[workspace.ReviewHeadEnv] != head || env[workspace.ReviewBaseEnv] != base {
+				t.Errorf("%s is told %s=%q and %s=%q, want the recorded head %s and base %s, as the reviewer is",
+					role, workspace.ReviewHeadEnv, env[workspace.ReviewHeadEnv], workspace.ReviewBaseEnv, env[workspace.ReviewBaseEnv], head, base)
+			}
+			continue
+		}
+		for _, name := range []string{workspace.ReviewHeadEnv, workspace.ReviewBaseEnv, workspace.ReviewGitExecEnv} {
+			if value, told := env[name]; told {
+				t.Errorf("%s is told %s=%q, which a review role alone is told", role, name, value)
+			}
+		}
+	}
+}
+
+func planRolesOf(roles ...plan.PlanRole) func(context.Context, string, claim.Role) (plan.PlanRole, bool, error) {
+	return func(_ context.Context, issue string, role claim.Role) (plan.PlanRole, bool, error) {
+		for _, defined := range roles {
+			if issue == testTree && defined.Name == string(role) {
+				return defined, true, nil
+			}
+		}
+		return plan.PlanRole{}, false, nil
+	}
+}
+
+func plannedApps(roles ...plan.PlanRole) func(context.Context, string, claim.Role) (appauth.Planned, error) {
+	read := planRolesOf(roles...)
+	return func(ctx context.Context, issue string, role claim.Role) (appauth.Planned, error) {
+		defined, found, err := read(ctx, issue, role)
+		return appauth.Planned{Defines: found, Type: defined.Type}, err
+	}
+}
+
+func TestPlanReviewRolesAreToldTheirRecordedCommits(t *testing.T) {
+	t.Parallel()
+	const head, base = "0123456789abcdef0123456789abcdef01234567", "89abcdef0123456789abcdef0123456789abcdef"
+	for _, tc := range []struct {
+		name    string
+		planned plan.Type
+		told    bool
+	}{
+		{name: "a role of type review of the plan", planned: plan.TypeReview, told: true},
+		{name: "a role of type testing of the plan", planned: plan.TypeTesting},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
+			critic := plan.PlanRole{Name: "critic", Type: tc.planned}
+			g := newRig(t, nil, withProjectTokensOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, plannedApps(critic)))
+			g.store.plan(testTree, map[claim.Agent]claim.Role{"critic": "critic"})
+			token, err := claim.NewToken(testProject, testTree, "critic")
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec := testSpec(t, token, "critic", testTree)
+			spec.PlanRole, spec.ReviewHead, spec.ReviewBase = true, head, base
+			spec.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: deployment.CommitsInPhase("critic", &critic)}
+			g.spawn(spec)
+			env := startEnv(lastStart(t, g, token))
+			if tc.told {
+				if env[workspace.ReviewHeadEnv] != head || env[workspace.ReviewBaseEnv] != base {
+					t.Errorf("the critic is told %s=%q and %s=%q, want the recorded head %s and base %s, as the reviewer is",
+						workspace.ReviewHeadEnv, env[workspace.ReviewHeadEnv], workspace.ReviewBaseEnv, env[workspace.ReviewBaseEnv], head, base)
+				}
+				return
+			}
+			for _, name := range []string{workspace.ReviewHeadEnv, workspace.ReviewBaseEnv, workspace.ReviewGitExecEnv} {
+				if value, told := env[name]; told {
+					t.Errorf("the critic is told %s=%q, which a review role alone is told", name, value)
+				}
+			}
+		})
+	}
+}
+
+func TestAPlanReviewRoleWaitsForTheReviewCommitsCapability(t *testing.T) {
+	t.Parallel()
+	contracts := Contracts{Daemon: 250, Floor: 230, FirstFloor: 219, ReviewRoles: 245}
+	deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
+	critic, prober := plan.PlanRole{Name: "critic", Type: plan.TypeReview}, plan.PlanRole{Name: "prober", Type: plan.TypeTesting}
+	planned := map[claim.Role]plan.PlanRole{"critic": critic, "prober": prober}
+	options := func(o *Options) {
+		o.Contracts = contracts
+		withProjectTokensOf(refusingOwnerTokens{refuse: new(atomic.Bool)}, plannedApps(critic, prober))(nil, o)
+	}
+	g := newRig(t, nil, withOptions(options))
+	g.store.plan(testTree, map[claim.Agent]claim.Role{"critic": "critic", "prober": "prober"})
+	loc := g.spawn(workerSpec(t))
+	r := restartedOver(t, g, loc, options)
+	holdContract(t, g, r, loc.Sandbox.Name, "240")
+	specOf := func(role claim.Role) runtime.SpawnSpec {
+		token, err := claim.NewToken(testProject, testTree, role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec := testSpec(t, token, role, testTree)
+		defined := planned[role]
+		spec.PlanRole, spec.PhaseCommits = true, runtime.PhaseCommits{Known: true, Commits: deployment.CommitsInPhase(role, &defined)}
+		return spec
+	}
+	start := func(role claim.Role) (runtime.Locator, error) {
+		spec := specOf(role)
+		g.launcher(spec.Claim)
+		return r.Spawn(g.ctx, spec)
+	}
+	_, err := start("critic")
+	var wait *runtime.AwaitingPodRound
+	const reason = "review role critic needs a pod whose role-init prepares its recorded review commits (contract 245), and its pod was made at contract 240"
+	if !errors.As(err, &wait) || !strings.Contains(err.Error(), reason) {
+		t.Fatalf("the plan's critic's start at contract 240 = %v, want a capability wait saying %q", err, reason)
+	}
+	pod, gap, lacks := r.PodLacksReviewCommits(testTree, "critic")
+	if !lacks || pod != loc.Sandbox.PodUID || gap.Text != reason {
+		t.Fatalf("the targeted read for the plan's critic = %s, %+v, %t, want the kept pod %s and the reason %q", pod, gap, lacks, loc.Sandbox.PodUID, reason)
+	}
+	probing, err := start("prober")
+	if err != nil {
+		t.Fatalf("the plan's prober of type testing started = %v, want it started in the kept pod", err)
+	}
+	_, proberGap, proberLacks := r.PodLacksReviewCommits(testTree, "prober")
+	if !proberLacks || proberGap.Text == "" {
+		t.Fatalf("the targeted read for the prober = %+v, %t, want the rule's reason, so the drift's check can fail", proberGap, proberLacks)
+	}
+	noReviewReason := func(what string, drift runtime.DriftReasons, err error) {
+		t.Helper()
+		if err != nil || slices.ContainsFunc(drift, func(d runtime.DriftReason) bool { return d.Text == gap.Text || d.Text == proberGap.Text }) {
+			t.Errorf("%s = %+v, %v, want no error and neither of the reasons %q and %q", what, drift, err, gap.Text, proberGap.Text)
+		}
+	}
+	drift, err := r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.PodUID, []claim.Role{"critic", "prober"})
+	noReviewReason("the pod's drift read by the issue for the plan's critic and prober", drift, err)
+	drift, err = r.PodDrift(g.ctx, runtime.Known{Claim: probing.Claim, Locator: &probing})
+	noReviewReason("the prober's drift", drift, err)
+
+	s, err := r.storedSandbox(loc.Sandbox.Name)
+	if err != nil || s == nil {
+		t.Fatalf("the stored Sandbox of %s = %v, %v; want it read", loc.Sandbox.Name, s, err)
+	}
+	for _, ordinary := range []claim.Role{claim.RoleReviewer, claim.RoleTester, claim.RoleImplementer} {
+		control := launchOf(t, r, testSpec(t, otherToken, ordinary, testTree))
+		if err := r.reviewRoleAwaitsCommits(control, s, g.pod(loc.Sandbox.Name)); err != nil {
+			t.Errorf("%s above the unchanged floor waited: %v", ordinary, err)
+		}
+	}
+	r.contracts.ReviewRoles = 240
+	if started, err := r.Spawn(g.ctx, specOf("critic")); err != nil || started.Sandbox == nil || started.Sandbox.PodUID != loc.Sandbox.PodUID {
+		t.Fatalf("the plan's critic at the capability did not start in the kept pod: %+v, %v", started, err)
+	}
+}
+
+func TestAReviewRolesRecordedCommitsCountInItsStartFrame(t *testing.T) {
+	t.Parallel()
+	r, err := configure(testOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const head, base = "0123456789abcdef0123456789abcdef01234567", "89abcdef0123456789abcdef0123456789abcdef"
+	token, err := claim.NewToken(testProject, testTree, "critic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer := testSpec(t, token, "critic", testTree)
+	writer.PlanRole, writer.ReviewHead, writer.ReviewBase = true, head, base
+	writer.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: true}
+	small, err := r.prepare(writer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame, err := shimwire.FrameLen(launcherCommand(small, r))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer.Prompt.Addressing += strings.Repeat("x", shimwire.MaxFrameBytes-frame)
+	if _, err := r.prepare(writer); err != nil {
+		t.Fatalf("prepare of the critic that commits in its phase, its start frame %d bytes: %v, want it launched", shimwire.MaxFrameBytes, err)
+	}
+	reviewer := writer
+	reviewer.PhaseCommits = runtime.PhaseCommits{Known: true, Commits: false}
+	_, err = r.prepare(reviewer)
+	var refused *runtime.PromptTooLarge
+	if !errors.As(err, &refused) || refused.Frame <= shimwire.MaxFrameBytes {
+		t.Fatalf("prepare of the critic of type review with the same prompt: %v, want a PromptTooLarge whose frame counts its recorded commits", err)
+	}
+}
+
+func TestALaunchWhoseSpecCarriesNoCommitAnswerIsRefused(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	for _, spec := range []runtime.SpawnSpec{workerSpec(t), testSpec(t, otherToken, claim.RoleReviewer, testTree), controllerSpec(t)} {
+		unanswered := spec
+		unanswered.PhaseCommits = runtime.PhaseCommits{}
+		want := "the spec does not say whether " + string(spec.Role) + " commits in its phase"
+		if _, err := g.r.prepare(unanswered); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("prepare of the %s's spec with no answer = %v, want a refusal saying %q", spec.Role, err, want)
+		}
+		if _, err := g.r.prepare(spec); err != nil {
+			t.Errorf("prepare of the %s's spec with its machine's answer = %v, want it prepared", spec.Role, err)
+		}
+	}
+	tester := workerSpec(t)
+	unanswered := tester
+	unanswered.PhaseCommits = runtime.PhaseCommits{}
+	g.clearActions()
+	bounded, cancel := context.WithTimeout(g.ctx, 5*time.Second)
+	_, err := g.r.Spawn(bounded, unanswered)
+	cancel()
+	if err == nil || !strings.Contains(err.Error(), "the spec does not say whether tester commits in its phase") {
+		t.Fatalf("the tester's Spawn with no answer = %v, want it refused for the missing answer", err)
+	}
+	if requests := g.requests(); len(requests) != 0 {
+		t.Fatalf("the tester's refused Spawn made the requests %v, want none", requests)
+	}
+	g.spawn(tester)
+	if len(g.requests()) == 0 {
+		t.Fatal("the tester's Spawn with its machine's answer made no request, so the check above could not have seen one")
 	}
 }

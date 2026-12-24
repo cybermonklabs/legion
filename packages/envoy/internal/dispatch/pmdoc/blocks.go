@@ -8,7 +8,6 @@ import (
 	"strings"
 )
 
-// ErrMoveInsideItself reports a move whose anchor lies inside the moved block.
 var ErrMoveInsideItself = errors.New("move anchor lies inside the moved block")
 
 func findBlock(doc *Node, blockID string) ([]int, Range, bool) {
@@ -60,9 +59,6 @@ func (d ValidDocument) BlockDescendantIDs(blockID string) ([]string, error) {
 	return ids, nil
 }
 
-// TableDescendantIDs reports every non-inline descendant block id for each
-// table. Table ids themselves are excluded because their direct references are
-// counted separately. It validates doc first (ValidateDocument).
 func TableDescendantIDs(doc *Node) (map[string][]string, error) {
 	valid, err := ValidateDocument(doc, "TableDescendantIDs")
 	if err != nil {
@@ -118,29 +114,27 @@ func DeleteBlock(doc *Node, blockID string) (*Node, error) {
 	return valid.DeleteBlock(blockID)
 }
 
-// DeleteBlock is DeleteBlock of d's tree without validating it again; the zero ValidDocument wants
-// a document. The tree it returns is a new one, which it validates as DeleteBlock does.
 func (d ValidDocument) DeleteBlock(blockID string) (*Node, error) {
 	return d.deleteBlock("DeleteBlock", blockID, nil)
 }
 
-// ErrKeptBlocksDoNotFit is a delete whose kept blocks (DeleteBlockKeeping) cannot stand where the
-// block it deletes stood.
 var ErrKeptBlocksDoNotFit = errors.New("the blocks kept from the deleted block cannot stand where it stood")
 
-// DeleteBlockKeeping is DeleteBlock, except that the blocks inside the deleted block that held
-// does not name stay where it stood. held is the ids the delete removes: the block's and those of
-// the blocks inside it but the ones an earlier write of the caller's edit put there for the delete
-// to keep - list content an insert joined to the list it was anchored on, a paragraph an insert
-// wrote into a typed block - which a delete of the block holding it now does not name
-// (keptBlocks). A nil held keeps nothing, as DeleteBlock does. The tree it returns is a new one,
-// which it validates: kept blocks that cannot stand where the block stood are
-// ErrKeptBlocksDoNotFit, beside the rule they break.
+type KeptBlocksDoNotFitError struct {
+	StandsInside bool
+	err          error
+}
+
+func (e *KeptBlocksDoNotFitError) Error() string {
+	return fmt.Sprintf("%v: %v", ErrKeptBlocksDoNotFit, e.err)
+}
+
+func (e *KeptBlocksDoNotFitError) Unwrap() []error { return []error{ErrKeptBlocksDoNotFit, e.err} }
+
 func (d ValidDocument) DeleteBlockKeeping(blockID string, held map[string]struct{}) (*Node, error) {
 	return d.deleteBlock("DeleteBlockKeeping", blockID, held)
 }
 
-// deleteBlock is DeleteBlockKeeping, method naming the call a missing document refuses.
 func (d ValidDocument) deleteBlock(method, blockID string, held map[string]struct{}) (*Node, error) {
 	if d.doc == nil {
 		return nil, wantsDocument(method)
@@ -150,18 +144,14 @@ func (d ValidDocument) deleteBlock(method, blockID string, held map[string]struc
 		return nil, fmt.Errorf("%w: block %q", ErrTargetNotFound, blockID)
 	}
 	out := cloneNode(d.doc)
-	kept := keptBlocks(nodeAtPath(out, path), held)
+	kept, standsInside := keptBlocks(nodeAtPath(out, path), held)
 	if len(kept) == 0 {
 		removeAtPath(out, path)
 	} else {
 		parent, index := nodeAtPath(out, path[:len(path)-1]), path[len(path)-1]
 		children := slices.Concat(parent.Children[:index], kept, parent.Children[index+1:])
-		// Validate keeps a block whose type the browser editor keeps in any order off its content
-		// rule (keepsAnyOrder), so the kept blocks are weighed by that rule here, as an insert's
-		// are: a paragraph an insert wrote into a decision's last reading, kept by a delete of that
-		// reading, would stand after the decision's other reading.
 		if rule, broken := IntroducedContentBreak(parent, func() []*Node { return children }); broken != "" {
-			return nil, fmt.Errorf("%w: %w", ErrKeptBlocksDoNotFit, keptBreak(parent, index, kept, rule, broken))
+			return nil, &KeptBlocksDoNotFitError{StandsInside: standsInside, err: keptBreak(parent, index, kept, rule, broken)}
 		}
 		parent.Children = children
 	}
@@ -170,33 +160,22 @@ func (d ValidDocument) deleteBlock(method, blockID string, held map[string]struc
 	}
 	if err := out.Validate(); err != nil {
 		if len(kept) > 0 {
-			return nil, fmt.Errorf("%w: %w", ErrKeptBlocksDoNotFit, err)
+			return nil, &KeptBlocksDoNotFitError{StandsInside: standsInside, err: err}
 		}
 		return nil, err
 	}
 	return out, nil
 }
 
-// keptBreak is the ErrSchema refusal of kept, the blocks a delete keeps in place of the block at
-// index among parent's children, which break parent's content rule, rule, as broken names
-// (IntroducedContentBreak); BreakOf says what breaks it.
 func keptBreak(parent *Node, index int, kept []*Node, rule BlockContentRule, broken string) error {
 	misfit := BreakOf(parent, rule, broken, parent.Children[:index], kept, parent.Children[index+1:])
 	return fmt.Errorf("%w: they would stand in the %s %q, %s", ErrSchema, BlockNoun(misfit.HolderType), misfit.HolderID, misfit.Clause())
 }
 
-// keptBlocks is what stands in node's place when node, a block held names, is deleted: every
-// block inside it that held does not name, whole and in document order. A list holding such
-// blocks stays a list, and a list item whose kept blocks open with a paragraph stays an item, each
-// under a new id and holding those blocks alone, so kept items stay items; a list item whose kept
-// blocks are lists alone gives way to their items, as DeleteTextblock hoists a nested list; any
-// other block gives way to the blocks it holds. A block carrying no id is node's own, and a nil
-// held keeps nothing.
-func keptBlocks(node *Node, held map[string]struct{}) []*Node {
+func keptBlocks(node *Node, held map[string]struct{}) (kept []*Node, standsInside bool) {
 	if held == nil {
-		return nil
+		return nil, false
 	}
-	var kept []*Node
 	for _, child := range node.Children {
 		if isInlineNodeType(child.Type) {
 			continue
@@ -204,30 +183,31 @@ func keptBlocks(node *Node, held map[string]struct{}) []*Node {
 		if id, ok := storedBlockID(child); ok {
 			if _, own := held[id]; !own {
 				kept = append(kept, child)
+				standsInside = standsInside || AdmitsAfterContent(node.Type, child.Type)
 				continue
 			}
 		}
-		kept = append(kept, keptBlocks(child, held)...)
+		inner, inside := keptBlocks(child, held)
+		kept = append(kept, inner...)
+		standsInside = standsInside || inside
 	}
 	switch {
 	case len(kept) == 0:
-		return nil
+		return nil, standsInside
 	case isList(node), node.Type == "list_item" && kept[0].Type == "paragraph":
 		shell := &Node{Type: node.Type, Attrs: cloneAttrs(node.Attrs), Children: kept}
 		shell.SetID(mintBlockID())
-		return []*Node{shell}
+		return []*Node{shell}, standsInside
 	case node.Type == "list_item" && !slices.ContainsFunc(kept, func(block *Node) bool { return !isList(block) }):
 		var items []*Node
 		for _, list := range kept {
 			items = append(items, list.Children...)
 		}
-		return items
+		return items, standsInside
 	}
-	return kept
+	return kept, standsInside
 }
 
-// TableIndexError describes a row or column index that cannot be applied to a
-// table. Its dimensions preserve ragged rows rather than concealing them.
 type TableIndexError struct {
 	Axis    string
 	Index   string
@@ -392,22 +372,6 @@ func marksInNodes(nodes []*Node) []MarkRef {
 	return marks
 }
 
-// PadTables returns a copy of doc with every table in document-level blocks first through last
-// padded to its widest row. cut records the rows the splice that made doc cut and shortened, as it
-// built them (SpliceCut): the remainders of its boundary rows that hold fewer cells than the rows
-// they were cut from, and the empty header row standing for a header row it removed. Only those
-// rows use prosemirror-tables' bite placement: among those rows that need padding, the last is
-// padded at its start if it is the header or immediately follows the first. All other short rows
-// are padded at their end, including rows already short in the live document, newly inserted
-// rows, and rows moved by removal of a block. This matches the browser editor's repair after an
-// edit, paste, undo or redo (packages/proof-editor/src/table-editing.ts).
-//
-// New cells use their row's cell kind and the default cell attributes, with the alignment of the
-// widest row's cell in their column (emptyTableCell): a held, null or malformed alignment is
-// copied as it is, and a cell without one gives a null alignment, which the renderer writes as
-// `---`, no alignment, so rendering the table keeps each column's alignment. The shared write
-// budget refuses excessive padding before any empty cells are allocated. Blocks outside first
-// through last are not walked or cloned.
 func PadTables(doc *Node, first, last int, cut CutRows, budget *WriteBudget) (*Node, error) {
 	out := &Node{Type: doc.Type, Attrs: doc.Attrs, Children: append([]*Node(nil), doc.Children...)}
 	for index := first; index <= last && index < len(out.Children); index++ {
@@ -420,10 +384,6 @@ func PadTables(doc *Node, first, last int, cut CutRows, budget *WriteBudget) (*N
 	return out, nil
 }
 
-// padTables pads out, the copy cloneNode made of node, where node is a table, and else each table
-// inside it, in document order (padTable), and stops at the first refusal. It walks node beside
-// out, since cut records rows of node, not their copies. It does not look inside a table, which
-// holds none: each cell of a valid table holds exactly one paragraph (validateNode).
 func padTables(node, out *Node, cut CutRows, budget *WriteBudget) error {
 	if node.Type == "table" {
 		return padTable(node, out, cut, budget)
@@ -436,10 +396,6 @@ func padTables(node, out *Node, cut CutRows, budget *WriteBudget) error {
 	return nil
 }
 
-// padTable pads out, a copy of table, in place (PadTables). Of the rows of table that cut holds
-// and whose copies need cells, the copy of the last takes them at its start when it is the
-// table's first row or follows the first of them, as fixTables places a row it cut; every other
-// row takes its cells at its end.
 func padTable(table, out *Node, cut CutRows, budget *WriteBudget) error {
 	widths := make([]int, len(out.Children))
 	width := 0
@@ -495,11 +451,6 @@ func padTable(table, out *Node, cut CutRows, budget *WriteBudget) error {
 	return nil
 }
 
-// DeleteTableRow returns a copy of doc with the zero-based row removed from
-// the table carrying blockID. Row zero is the header; deleting it promotes the
-// first body row to the header so the table remains valid. A table's last body
-// row is refused so the table block survives.
-// It validates doc first (ValidateDocument).
 func DeleteTableRow(doc *Node, blockID string, index int) (*Node, error) {
 	valid, err := ValidateDocument(doc, "DeleteTableRow")
 	if err != nil {
@@ -545,11 +496,6 @@ func (d ValidDocument) DeleteTableRow(blockID string, index int) (*Node, error) 
 	return out, nil
 }
 
-// DeleteTableColumn returns a copy of doc without the zero-based column from
-// the table carrying blockID. The column must exist in every row; this keeps a
-// ragged table intact rather than silently deleting cells from only some rows.
-// Removing a row's only cell is refused so the table block survives.
-// It validates doc first (ValidateDocument).
 func DeleteTableColumn(doc *Node, blockID string, index int) (*Node, error) {
 	valid, err := ValidateDocument(doc, "DeleteTableColumn")
 	if err != nil {
@@ -589,8 +535,6 @@ func (d ValidDocument) DeleteTableColumn(blockID string, index int) (*Node, erro
 	return out, nil
 }
 
-// removeAtPath removes the node at path and every list, list item, or blockquote that removal
-// empties (removalRoot). Other containers keep their emptied shape for Validate to report.
 func removeAtPath(root *Node, path []int) {
 	if len(path) == 0 {
 		return
@@ -599,16 +543,11 @@ func removeAtPath(root *Node, path []int) {
 	parent := nodeAtPath(root, path[:len(path)-1])
 	index := path[len(path)-1]
 	parent.Children = append(parent.Children[:index:index], parent.Children[index+1:]...)
-	// Both parsers read `[^1]: ` as a definition holding one empty paragraph, so an emptied
-	// definition keeps one, and its reference stays a footnote reference.
 	if len(parent.Children) == 0 && parent.Type == "footnote_definition" {
 		parent.Children = []*Node{{Type: "paragraph"}}
 	}
 }
 
-// removalRoot is the path of the outermost node a removal of the node at path takes
-// (removeAtPath): that node, or the list, list item or blockquote that holds nothing else, up
-// through every such container that holds nothing but the one inside it (wrapsBlocks).
 func removalRoot(root *Node, path []int) []int {
 	for len(path) > 1 {
 		parent := nodeAtPath(root, path[:len(path)-1])
@@ -620,9 +559,6 @@ func removalRoot(root *Node, path []int) []int {
 	return path
 }
 
-// wrapsBlocks reports a node type that holds blocks and nothing of its own but its attributes: a
-// list, a list item or a quote. A removal that empties one takes it too (removalRoot), and a guard
-// that covers every block one holds covers it too (uncoveredIn).
 func wrapsBlocks(nodeType string) bool {
 	switch nodeType {
 	case "bullet_list", "ordered_list", "list_item", "blockquote":
@@ -631,20 +567,8 @@ func wrapsBlocks(nodeType string) bool {
 	return false
 }
 
-// ErrListItemContent reports a whole-text delete of a list item that holds
-// content besides its text and one nested list.
 var ErrListItemContent = errors.New("list item has content besides its text")
 
-// DeleteTextblock applies a delete of r when r covers a textblock's entire
-// text: the textblock goes, and with it the list, list item, or blockquote it
-// empties. A list item whose text goes and whose only other content is one
-// nested list hoists that list's items into its place, the way an outliner
-// does; an item with any other content is ErrListItemContent, naming the
-// block delete that removes the item with its content. It reports
-// removed=false when r covers part of a textblock's text or the textblock is a
-// table cell's, whose content rule keeps the cell.
-// It reads the tree d validated; the zero ValidDocument wants a document. The tree it returns is a
-// new one, which it validates.
 func (d ValidDocument) DeleteTextblock(r Range) (*Node, bool, error) {
 	if d.doc == nil {
 		return nil, false, wantsDocument("DeleteTextblock")
@@ -676,10 +600,6 @@ func (d ValidDocument) DeleteTextblock(r Range) (*Node, bool, error) {
 	return out, true, nil
 }
 
-// textblockRemoval is what DeleteTextblock(r) removes from doc: the path of the textblock whose
-// whole text r covers, or of the list item that goes with that text (listItemRemoval), and
-// whether that item's one nested list is hoisted into its place. found is false where r covers
-// part of a textblock's text, or a table cell's text, which the cell's content rule keeps.
 func textblockRemoval(doc *Node, r Range) (removePath []int, hoistNested, found bool, err error) {
 	var textblockPath []int
 	walk(doc, func(node *Node, path []int, pos, end int) bool {
@@ -705,10 +625,6 @@ func textblockRemoval(doc *Node, r Range) (removePath []int, hoistNested, found 
 	return textblockPath, false, true, nil
 }
 
-// listItemRemoval decides what deleting the textblock at textblockPath, a child of the list
-// item parent, removes: a later paragraph of the item goes alone; the item's text goes with
-// the item when nothing else is left, hoisting a sole nested list's items into its place;
-// any other remaining content is ErrListItemContent.
 func listItemRemoval(parent *Node, textblockPath []int) (removePath []int, hoistNested bool, err error) {
 	parentPath := textblockPath[:len(textblockPath)-1]
 	rest := parent.Children[1:]
@@ -725,17 +641,6 @@ func listItemRemoval(parent *Node, textblockPath []int) (removePath []int, hoist
 	}
 }
 
-// MoveBlock returns a copy of doc with the block carrying blockID relocated where an insert
-// anchored on target lands (BlockBoundary): before or after the block containing target, among the
-// children of that block's own parent - the innermost typed block, list item or blockquote holding
-// it, or the document where none does - so a block moved beside a requirement's paragraph lands in
-// that requirement, beside the paragraph. An empty target at the document start or end selects
-// that edge. A list item is relocated inside the innermost list holding target instead
-// (moveListItem), the list an insert of list content anchored there joins (ListBoundary) unless a
-// typed block or a quote between that list and target holds the content. A target inside the moved
-// block is ErrMoveInsideItself; a moved block the parent's content rule cannot hold where it lands
-// is a *MoveDoesNotFitError; a block that stands among no parent's blocks, such as a list item no
-// list takes, is ErrSchema. It validates doc first (ValidateDocument).
 func MoveBlock(doc *Node, blockID string, target Range, after bool) (*Node, error) {
 	valid, err := ValidateDocument(doc, "MoveBlock")
 	if err != nil {
@@ -760,24 +665,18 @@ func (d ValidDocument) MoveBlock(blockID string, target Range, after bool) (*Nod
 		return out, err
 	}
 	if node := nodeAtPath(doc, path); !isBlockNodeType(node.Type) {
-		// A block of a type its parent admits after that parent's content, a decision's reading,
-		// stands only in a block of a type that admits it, so it moves only with that parent,
-		// wherever in it a browser edit left it (keepsAnyOrder).
 		if parent := nodeAtPath(doc, path[:len(path)-1]); AdmitsAfterContent(parent.Type, node.Type) {
 			noun := BlockNoun(parent.Type)
 			return nil, fmt.Errorf("%w: %s %q moves only with the %s %q holding it; move that %s", ErrSchema, node.Type, blockID, noun, parent.ID(), noun)
 		}
 		return nil, fmt.Errorf("%w: %s %q cannot stand beside the anchor's block; move its enclosing block", ErrSchema, node.Type, blockID)
 	}
-	boundary, holderPath, err := d.boundary("MoveBlock", target, after, false)
+	boundary, err := d.boundary("MoveBlock", target, after, false)
 	if err != nil {
 		return nil, err
 	}
 	out := cloneNode(doc)
-	holder := nodeAtPath(out, holderPath)
-	// The anchor is the child of holder whose range holds target, which the boundary stands before
-	// or after. It is found again by identity once the block is out, since that removal can shift
-	// it: the block may have stood before it in holder, or in a list or quote the removal empties.
+	holder := nodeAtPath(out, boundary.path)
 	anchorIndex := boundary.Index
 	if after {
 		anchorIndex--
@@ -788,11 +687,9 @@ func (d ValidDocument) MoveBlock(blockID string, target Range, after bool) (*Nod
 		return out, nil
 	}
 	var top *Node
-	if len(holderPath) > 0 {
-		top = out.Children[holderPath[0]]
+	if len(boundary.path) > 0 {
+		top = out.Children[boundary.path[0]]
 	}
-	// left is the document-level block the block leaves where a list item holds it there: once the
-	// block is out, that item, or the list that gives the item up, can be written tight.
 	var left *Node
 	node := out
 	for _, index := range path[:len(path)-1] {
@@ -802,10 +699,6 @@ func (d ValidDocument) MoveBlock(blockID string, target Range, after bool) (*Nod
 		}
 	}
 	removeAtPath(out, path)
-	// Taking the block out takes every list, item or quote it empties (removeAtPath), which can be
-	// the anchor, and the holder of the anchor with it: a nested quote's only paragraph, moved
-	// beside that quote, empties both quotes. Either way the anchor no longer stands in the
-	// document, so there is nothing to land beside. holder is out itself at the document's level.
 	index := childIndex(holder, anchor)
 	if index == len(holder.Children) || !holdsNode(out, holder) {
 		return nil, fmt.Errorf("%w: the anchor block was emptied by moving block %q out of it", ErrSchema, blockID)
@@ -824,11 +717,6 @@ func (d ValidDocument) MoveBlock(blockID string, target Range, after bool) (*Nod
 	if err := out.Validate(); err != nil {
 		return nil, err
 	}
-	// A list item that takes a block beside its text is written with a blank line between the two,
-	// which reads back as a spread item in a spread list, and one that gives such a block up, or a
-	// list that gives an item up, can be written tight. So the document-level block holding the item
-	// the block landed in, and the one it left, take the spread their markdown reads back with, as
-	// an insert's does there.
 	var landed *Node
 	if holder.Type == "list_item" {
 		landed = top
@@ -836,12 +724,6 @@ func (d ValidDocument) MoveBlock(blockID string, target Range, after bool) (*Nod
 	return agreeAtTops(doc, out, landed, left), nil
 }
 
-// agreeAtTops is out, a move's write of doc, with each of tops, the document-level blocks of out
-// the move changed, taking the spread its markdown reads back with (AgreeWithReadBack): a list
-// that gives up or takes an item, or an item that gives up or takes a block beside its text, can
-// be written tight where it was spread, or spread where it was tight. A nil top, and one out no
-// longer holds, are passed over. The blocks between two tops are the ones doc holds, and
-// AgreeWithReadBack leaves their spread as doc holds it.
 func agreeAtTops(doc, out *Node, tops ...*Node) *Node {
 	first, last := len(out.Children), -1
 	for _, top := range tops {
@@ -858,10 +740,6 @@ func agreeAtTops(doc, out *Node, tops ...*Node) *Node {
 	return AgreeWithReadBack(doc, out, first, last, false)
 }
 
-// MoveDoesNotFitError is a move whose block the parent it lands in cannot hold where it lands: the
-// RuleBreak names that parent, its content rule and what breaks it (BreakOf), and the OuterBlock
-// the block holding that parent, where it admits the parent after its own content (OuterOf). It is
-// ErrSchema.
 type MoveDoesNotFitError struct {
 	RuleBreak
 	OuterBlock
@@ -873,13 +751,8 @@ func (e *MoveDoesNotFitError) Error() string {
 
 func (e *MoveDoesNotFitError) Unwrap() error { return ErrSchema }
 
-// ErrHoldsNoBlocks is an insert into a block whose type holds no blocks of its own
-// (typeHoldsBlocks).
 var ErrHoldsNoBlocks = errors.New("holds no blocks")
 
-// typeHoldsBlocks reports whether a block of type typeName holds blocks as its children: a quote,
-// a list item, a footnote's definition and every typed block do. A textblock holds inline content,
-// a list its items, a table its rows, and a rule or an image nothing.
 func typeHoldsBlocks(typeName string) bool {
 	switch typeName {
 	case "blockquote", "list_item", "footnote_definition":
@@ -889,14 +762,6 @@ func typeHoldsBlocks(typeName string) bool {
 	return typed
 }
 
-// InsertInto is a copy of d's tree in which the blocks a caller writes inside the block carrying
-// blockID close it, after its last child, and those blocks as parse read them (fragment). parse
-// reads the caller's markdown as content of the block's type, which it is handed
-// (ParseFragmentInto). The block is held to its content rule as markdown written in whole is
-// (typedContentError), since the caller wrote its new end, so a reading the insert leaves before
-// another block, or a block the type does not hold, is refused (ErrSchema). A block whose type
-// holds no blocks is ErrHoldsNoBlocks, naming it, and an id the tree does not carry
-// ErrTargetNotFound. The zero ValidDocument wants a document.
 func (d ValidDocument) InsertInto(blockID string, parse func(parent string) (*Node, error)) (out, fragment *Node, err error) {
 	if d.doc == nil {
 		return nil, nil, wantsDocument("InsertInto")
@@ -916,7 +781,7 @@ func (d ValidDocument) InsertInto(blockID string, parse func(parent string) (*No
 	if fragment == nil || fragment.Type != "doc" {
 		return nil, nil, fmt.Errorf("%w: invalid insert into block %q", ErrSchema, blockID)
 	}
-	if err := refuseUncreatable(fragment.Children, func() *Node { return d.doc }); err != nil {
+	if err := refuseUncreatableFragment(fragment.Children, func() *Node { return d.doc }); err != nil {
 		return nil, nil, err
 	}
 	out = cloneNode(d.doc)
@@ -924,7 +789,6 @@ func (d ValidDocument) InsertInto(blockID string, parse func(parent string) (*No
 	for _, child := range fragment.Children {
 		block.Children = append(block.Children, cloneNode(child))
 	}
-	// Only the block changed, so only it is validated again, at the depth it stands at.
 	if err := validateNode(block, len(path)); err != nil {
 		return nil, nil, err
 	}
@@ -936,22 +800,6 @@ func (d ValidDocument) InsertInto(blockID string, parse func(parent string) (*No
 	return out, fragment, nil
 }
 
-// moveListItem relocates a list item to the boundary inside the innermost list holding target
-// (listAnchor): the item becomes a sibling of the item holding target, or, where target is a
-// list's own block, that list's first or last item. Where no typed block or quote lies between
-// that list and target, that is the boundary an insert of list content takes there
-// (ListBoundary); where one does, such an insert stays in that block, and the moved item still
-// joins the list, since a list item stands in a list alone. It reports relocated=false for a
-// block that is no list item, for a target in no list, and for an empty target, which names a
-// document edge rather than a block: each of those lands where an insert anchored there lands
-// (MoveBlock).
-//
-// The block a caller names is the one a listing shows it (documentBlocks), and a list's items are
-// listed by the paragraph each holds rather than by the item itself, so a move of an item is
-// written against that paragraph's id. Such a paragraph is read as its item, but only where it is
-// the item's whole content: an item that also holds a nested list would otherwise carry that list
-// along, which is not what a caller naming one paragraph asked for, so that move takes the
-// paragraph alone.
 func moveListItem(doc *Node, path []int, blockID string, target Range, after bool) (*Node, bool, error) {
 	if target.From == target.To {
 		return nil, false, nil
@@ -973,13 +821,8 @@ func moveListItem(doc *Node, path []int, blockID string, target Range, after boo
 	if anchor.Type == "list_item" {
 		list = nodeAtPath(out, found.path[:len(found.path)-1])
 	}
-	// left and landed are the document-level blocks holding the list the item leaves and the one
-	// it joins, whose spread the move can change.
 	left, landed := out.Children[path[0]], out.Children[found.path[0]]
 	removeAtPath(out, path)
-	// Taking the item out takes with it every list, item or blockquote it empties (removeAtPath),
-	// which can be the list the move anchored on: moving a list's only item to that list's own
-	// block leaves no list to put it in.
 	if !holdsNode(out, list) {
 		return nil, true, fmt.Errorf("%w: the anchor list was emptied by moving block %q out of it", ErrSchema, blockID)
 	}
@@ -1004,9 +847,6 @@ func moveListItem(doc *Node, path []int, blockID string, target Range, after boo
 	return agreeAtTops(doc, out, landed, left), true, nil
 }
 
-// listItemOfOnlyChild is the path of the list item a block is the whole content of, and false for
-// every other block: one at document level, one of an item that holds more than it, and one whose
-// parent is no list item at all.
 func listItemOfOnlyChild(doc *Node, path []int) ([]int, bool) {
 	if len(path) == 0 {
 		return nil, false

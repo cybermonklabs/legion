@@ -14,13 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A snapshot that moves a recorded issue's status wrote it
-// straight through recordObservation, with no suspend, no linger, and no linger_close — the
-// engine's own leave/beginLinger never ran, so a root parked while the daemon was down kept its
-// workers with no slot and no linger close, and the record's LastDispatchSeq moved to the
-// snapshot's own sequence, so the real Dispatch event, once it finally arrived, was dropped by
-// Engine.dispatchIssue's sequence check. applySummary now routes a status-changing snapshot
-// through the engine first, exactly as the live event it stands in for would, before recording it.
 func TestReleaseAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineNotOnlyTheRecord(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -68,10 +61,6 @@ func TestReleaseAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineNotOnlyTheR
 	}
 }
 
-// The same regression, reached through Reconcile's own immediate-apply path (the consumer already
-// caught up at boot, so nothing is deferred): a recreated consumer idle from its first read
-// applies every summary at once, and a status-changing one must reach the engine exactly the same
-// way release's own reapplication does.
 func TestReconcileAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineWhenTheConsumerIsAlreadyCaughtUp(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -86,8 +75,6 @@ func TestReconcileAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineWhenTheCo
 		}
 	})
 
-	// idle true: caughtUp regardless of target, so Reconcile applies this summary immediately
-	// rather than deferring it.
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
 		{Key: "LEGION-757", ResolvedRepo: "acme/widgets", Title: "park2", Status: "done", Rank: "A", HandedOver: true, LastSeq: 2},
 	}, 10, 10, true)
@@ -111,13 +98,6 @@ func TestReconcileAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineWhenTheCo
 	}
 }
 
-// Routing a snapshot's status change through the engine only for
-// record.OutOfWorkflow statuses pre-filtered a decision Engine.dispatchIssue already makes on its
-// own sequence fence, which also re-enters a child set back to todo (ReenterChild). A parked
-// child — recorded todo at phase done under a live tree because its own live todo event never
-// arrived (the recreated-consumer case) — was left stranded: recordObservation wrote its status to
-// todo with no generation bump and no re-entry. The condition is now sequence-based
-// (summary.LastSeq > stored.LastDispatchSeq), not status-based, so this reaches the engine too.
 func TestReconcileReentersAParkedChildSetBackToTodoInABootSummary(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -128,6 +108,7 @@ func TestReconcileReentersAParkedChildSetBackToTodoInABootSummary(t *testing.T) 
 		Key: "LEGION-CHILD", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-ROOT", Project: testProject, Title: "child", Parent: &parent,
 		Phase: phase.Done, Generation: 1, Status: "done", Rank: "B", LastDispatchSeq: 1,
 	})
+	confirmNeverMerged(t, pool, "LEGION-CHILD")
 
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
 		{Key: "LEGION-CHILD", ResolvedRepo: "acme/widgets", Title: "child", Status: "todo", Parent: &parent, Rank: "B", LastSeq: 5},
@@ -139,14 +120,6 @@ func TestReconcileReentersAParkedChildSetBackToTodoInABootSummary(t *testing.T) 
 	}
 }
 
-// A session writes an issue's Dispatch status directly
-// (sessionStatusWrite records a session's own status write, LastDispatchSeq included, but never
-// changes issue.Status — the daemon reasserts its own through the outbox instead). A boot listing
-// taken before that reassert lands still shows the session's own out-of-workflow write, level with
-// what the daemon already recorded (same sequence): not a change to apply, since the daemon's
-// reassert — not the snapshot — is the record's own truth. Before this fix, recordObservation
-// wrote it anyway, releaseInactiveSlots freed the slot, and the next waiting root was admitted
-// alongside the first tree, which kept running unslotted: two trees at cap 1.
 func TestReconcileLeavesSlotStateUnchangedWhenALevelSnapshotEchoesAnAgentsOutOfWorkflowWrite(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -159,14 +132,10 @@ func TestReconcileLeavesSlotStateUnchangedWhenALevelSnapshotEchoesAnAgentsOutOfW
 		if err := record.NewStore().PutSlot(context.Background(), tx, record.Slot{Issue: "LEGION-AGENT", Index: 0, AdmittedAt: fixedNow}); err != nil {
 			t.Fatalf("seed slot: %v", err)
 		}
-		// The tree's lifecycle is what says it runs (record.TreeLive); a root at a running
-		// status in no live tree is one the INFRA-129 net takes out of the workflow.
 		seedLifecycleTx(t, tx, "LEGION-AGENT")
 	})
 	seedWaiting(t, pool, "LEGION-NEXT", "B")
 
-	// The boot listing shows the agent's own out-of-workflow write, no newer than what the daemon
-	// already recorded (its own reassert already landed at this same sequence).
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
 		{Key: "LEGION-AGENT", ResolvedRepo: "acme/widgets", Title: "agent", Status: "done", Rank: "A", HandedOver: true, LastSeq: 5},
 	}, 10, 10, true)
@@ -178,14 +147,6 @@ func TestReconcileLeavesSlotStateUnchangedWhenALevelSnapshotEchoesAnAgentsOutOfW
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-AGENT", Index: 0, AdmittedAt: fixedNow}})
 }
 
-// The daemon boots after an outside session's backlog on a running root and a comment after it. The
-// comment advances Dispatch's sequence and reaches no record, so the boot listing, still showing the
-// backlog, is newer than the record and is held for the stream. The stream then delivers the backlog,
-// which is set back; the consumer catches up and the held listing is applied. It shows the status
-// Dispatch already showed at the backlog, so it changes nothing: whether or not the set-back has
-// finished by then, the tree keeps its slot and its status and runs on. Recorded as the listing's
-// backlog, it would free the running tree's slot for the next root (two trees at cap 1); taken as a
-// person's move once the set-back's row is gone, it would end the tree.
 func TestABootListingOfASetBackBacklogLeavesTheTreeRunning(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -233,11 +194,6 @@ func TestABootListingOfASetBackBacklogLeavesTheTreeRunning(t *testing.T) {
 	}
 }
 
-// putNewRoot, called from applySummary's stored==nil branch at release, never carried the
-// summary's own sequence, so a freshly created root's LastDispatchSeq was always 0 regardless of
-// what the summary actually showed. An older, already-superseded event reaching Apply later then
-// passed applyObservation's own sequence fence (record.Issue.Outdates, which a record at sequence
-// 0 says of no event) and overwrote what the newer summary had already established.
 func TestAReleasedRootIgnoresAnOlderLateEvent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -258,8 +214,6 @@ func TestAReleasedRootIgnoresAnOlderLateEvent(t *testing.T) {
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-LATE", Index: 0, AdmittedAt: fixedNow}})
 
-	// An older event, already superseded by the summary that created this record, arrives late —
-	// a nak's redelivery, or the outbox's own publish backoff finally catching up.
 	apply(t, pool, admission, "older-late-event", intake.DispatchIssue{Key: "LEGION-LATE", ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: "late", Rank: "A", HandedOver: false}, engineStub{})
 	if got := issue(t, pool, "LEGION-LATE"); !got.HandedOver {
 		t.Fatalf("LEGION-LATE after an older late event = %#v, want HandedOver still true: the event is older than what created the record", got)
@@ -300,8 +254,8 @@ func TestANewerTodoListingReadmitsAClosedRoot(t *testing.T) {
 		Title: "closed", Tree: "LEGION-CLOSED", Phase: phase.Done, Generation: 3, Status: "done", DispatchStatus: "done",
 		Rank: "A", HandedOver: true, LastDispatchSeq: 1,
 	})
+	confirmNeverMerged(t, pool, "LEGION-CLOSED")
 
-	// Dispatch showed the close before this newer todo, so the workflow leaves its re-admission to admission.
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
 		{Key: "LEGION-CLOSED", ResolvedRepo: "acme/widgets", Title: "renamed", Status: "todo", Rank: "B", HandedOver: true, LastSeq: 2},
 	}, 10, 10, true)

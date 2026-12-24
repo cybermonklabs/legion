@@ -15,14 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A closed tree's member that a release adopts (AdoptMember, C4 of dispatch://INFRA-3107) has its
-// generation cleared, and its design gates with it, so what those gates show a person approved
-// past is judged before the clear (Engine.ClearGeneration), as on every route that clears one. A
-// changes request the gate's later approval answered is deleted with the gates still standing:
-// asked after the clear, it would read as the person's word again, and the catch-up the adoption
-// writes, or any later task of the tree that takes the member, would send its architect to
-// revise a spec the person approved. A changes request made after that approval is still the
-// person's word, and the adoption keeps it for the tree that now owes it.
 func TestAnAdoptedClosedTreesMemberForgetsOnlyTheChangesRequestItsGatesApprovalSuperseded(t *testing.T) {
 	t.Parallel()
 	approvedAt := time.Date(2026, 9, 22, 9, 0, 0, 0, time.UTC)
@@ -40,10 +32,8 @@ func TestAnAdoptedClosedTreesMemberForgetsOnlyTheChangesRequestItsGatesApprovalS
 			ctx := t.Context()
 			pool := migratedPool(t)
 			live := seedAdmittedTree(t, pool, 1)
-			// The closed tree: its root finished with no linger left to run, and its member never
-			// started a phase.
-			seedIssue(t, pool, record.Issue{Key: closedRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Tree: closedRoot, Project: "LEGION", Title: "Closed root", Phase: phase.Done, Generation: 3, Status: record.DoneStatus, Rank: "W"})
+			seedAt(t, pool, record.Issue{Key: closedRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Tree: closedRoot, Project: "LEGION", Title: "Closed root", Phase: phase.Done, Generation: 3, Status: record.DoneStatus, Rank: "W"}, phase.Done)
 			parent := closedRoot
 			adopted := record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 				Tree: closedRoot, Project: "LEGION", Title: "Closed tree's member", Parent: &parent, Phase: phase.Admitted,
@@ -95,21 +85,13 @@ func TestAnAdoptedClosedTreesMemberForgetsOnlyTheChangesRequestItsGatesApprovalS
 	}
 }
 
-// A closed tree's member that stands held with its task, which a release adopts (AdoptMember),
-// runs that task again where it stands: the adoption writes the member's next generation with no
-// hold and moves no task of the run it leaves (moveIntoTree), so the task held at that run, at its
-// reviewer's step for its owner's escalation, is released there (ReleaseHeldTasks), running at its
-// place with no hold reason, as the end of any hold leaves its task.
-//
-// The fault it catches is an adoption that ends the member's hold and leaves its task held (its
-// control: moveIntoTree without ReleaseHeldTasks, which leaves task a held for escalated).
 func TestAnAdoptedHeldMemberRunsItsHeldTaskAgainWhereItStands(t *testing.T) {
 	t.Parallel()
 	const closedRoot, member, generation = "LEGION-500", "LEGION-501", 3
 	pool := migratedPool(t)
 	live := seedAdmittedTree(t, pool, 1)
-	seedIssue(t, pool, record.Issue{Key: closedRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Tree: closedRoot, Project: "LEGION", Title: "Closed root", Phase: phase.Done, Generation: generation, Status: record.DoneStatus, Rank: "W"})
+	seedAt(t, pool, record.Issue{Key: closedRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: closedRoot, Project: "LEGION", Title: "Closed root", Phase: phase.Done, Generation: generation, Status: record.DoneStatus, Rank: "W"}, phase.Done)
 	parent := closedRoot
 	adopted := record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Tree: closedRoot, Project: "LEGION", Title: "Closed tree's member", Parent: &parent, Phase: phase.Held,
@@ -118,7 +100,8 @@ func TestAnAdoptedHeldMemberRunsItsHeldTaskAgainWhereItStands(t *testing.T) {
 	seedTasks(t, pool, member, generation,
 		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)})
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().HoldTask(t.Context(), tx, member, generation, "a", record.HoldEscalated)
+		records := record.NewStore()
+		return records.HoldTask(t.Context(), tx, storedTaskID(t, tx, records, member, generation, "a"), record.HoldEscalated)
 	})
 
 	engine := testEngine(config.DesignGateRootIssues, nil)

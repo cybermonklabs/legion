@@ -1,14 +1,10 @@
-// The merger's return while the implementer is in a turn of the retro beside the merge stops that
-// retro, refuses its late report with RETRO_NOT_OPEN naming the stop, keeps what the retro posted
-// before the return, delivers the implementation task only once the retro turn ends, stops the
-// claim from serving the retro, and starts the merger alone on the next pass.
 package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,13 +18,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// TestAReturnWhileTheRetroRunsStopsItAndRefusesItsLateReport exercises the merger's return while
-// the implementer is mid-turn in the retro beside the merge, through the whole daemon over the
-// real Dispatch and fake runtime.
-func TestAReturnWhileTheRetroRunsStopsItAndRefusesItsLateReport(t *testing.T) {
+func TestAReturnWhileTheRetroRunsKeepsItOpenAndTakesItsReport(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
-	plan := r.document("plan.md", textPlan("a", "implementer acceptance:owner", "Implement the change."))
+	plan := r.document("plan.md", textPlan("a", "implementer tester acceptance:owner", "Implement the change."))
 	if status, body := r.registerPlan(plan, 1); status != http.StatusOK {
 		t.Fatalf("register_plan of %s's version 1 = %d %s, want 200", r.key, status, body)
 	}
@@ -38,22 +31,15 @@ func TestAReturnWhileTheRetroRunsStopsItAndRefusesItsLateReport(t *testing.T) {
 	if !r.github.opened(r.number) {
 		r.github.open("legion/"+r.key, r.number)
 	}
-	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Accepting)
+	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Testing)
+	r.runStep("tester", answerPass, phase.Accepting)
 
-	// Keep the retro unsent until the merger takes its phase task. Otherwise the retro can
-	// reach the live implementer first and hold the merger's working-copy adoption.
-	// The resumed implementer has sent no report for its new launch, so the merger's adoption
-	// waits for its last turn's report until that turn's grace ends. Only a timer ends that
-	// hold, so the daemon booted by the release runs on the real clock.
-	r.clock = supervise.RealClock{}
 	r.releaseIdlePod(implementer)
 
 	if into := r.signOff(r.key); into != phase.Merging {
 		t.Fatalf("the owner's sign-off of %s moved it into %s, want merging", r.key, into)
 	}
 
-	// The merger takes its phase task while the implementer waits for ready after release.
-	// Reattach the implementer only then, so the retro runs beside the merger's turn.
 	merger := r.worker(claim.RoleMerger)
 	takeText(merger)
 	r.awaitLaunch(implementer.token)
@@ -76,8 +62,6 @@ func TestAReturnWhileTheRetroRunsStopsItAndRefusesItsLateReport(t *testing.T) {
 		t.Fatalf("POST /api/v1/issues/%s/messages returned no message id", r.key)
 	}
 
-	// While the implementer is still in its retro turn, the merger sends the work back to
-	// implementing.
 	if status, body := r.d.request(http.MethodPost, "/legion/v1/phase/backward", api.PhaseBackwardRequest{
 		GrantID: merger.grant(),
 		To:      phase.Implementing,
@@ -88,31 +72,25 @@ func TestAReturnWhileTheRetroRunsStopsItAndRefusesItsLateReport(t *testing.T) {
 	merger.endTurn()
 	r.waitPhase(phase.Implementing)
 
-	// The retro ended stopped with cause return and no rating, and its step record ended stopped.
 	readRunRetro := func() (endedAt *time.Time, outcome, endedBy string) {
 		t.Helper()
 		if err := r.st.Pool().QueryRow(context.Background(),
-			`select ended_at, outcome, ended_by from run_retros where issue = $1 and generation = 1`,
+			`select ended_at, coalesce(outcome, ''), coalesce(ended_by, '') from run_retros where issue = $1 and generation = 1`,
 			r.key).Scan(&endedAt, &outcome, &endedBy); err != nil {
 			t.Fatalf("read run_retros of %s run 1: %v", r.key, err)
 		}
 		return endedAt, outcome, endedBy
 	}
-	endedAt, outcome, endedBy := readRunRetro()
-	if endedAt == nil || outcome != string(record.RetroOutcomeStopped) || endedBy != string(record.RetroEndReturn) {
-		t.Fatalf("run_retros of %s run 1 at return = ended %v outcome %q ended_by %q, want ended stopped by %q",
-			r.key, endedAt, outcome, endedBy, record.RetroEndReturn)
+	if endedAt, outcome, endedBy := readRunRetro(); endedAt != nil {
+		t.Fatalf("run_retros of %s run 1 at the return = ended %v outcome %q ended_by %q, want it still open: the merger's move back ends no retro",
+			r.key, endedAt, outcome, endedBy)
 	}
-	r.waitSteps("the retro step record ended stopped with no rating", func(got stepRecordsRead) error {
-		retro := got.find("retro", 0, 1)
-		if retro.EndedAt == nil || retro.Result != "stopped" || retro.Rating != nil || retro.RatingReason != nil {
-			return fmt.Errorf("retro step record = %+v, want ended stopped with no rating", retro)
-		}
-		return nil
-	})
+	if steps, err := r.readSteps(); err != nil {
+		t.Fatalf("read steps after the return: %v", err)
+	} else if retro := steps.find("retro", 0, 1); retro.EndedAt != nil {
+		t.Fatalf("retro step record after the return = %+v, want not ended", retro)
+	}
 
-	// Wait for the outbox to queue the implementing task behind the implementer's running retro
-	// turn, and verify the implementing task has NOT been sent while that turn still runs.
 	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the implementing task queued behind the running retro turn", func() bool {
 		p := r.d.claim(implementer.token).Pending
 		return p != nil && p.Phase == phase.Implementing && p.DeliveredAt == nil
@@ -123,40 +101,28 @@ func TestAReturnWhileTheRetroRunsStopsItAndRefusesItsLateReport(t *testing.T) {
 	default:
 	}
 
-	// Still inside the retro turn, the implementer posts its late retro report: it must be refused
-	// 409 RETRO_NOT_OPEN naming the stop, and must change nothing.
 	rating, reason := 4, "The plan matched the implementation."
 	status, body := r.complete(implementer, api.HandoffCompleteRequest{
-		Summary:    "Late retro report after return.",
+		Summary:    "Retro report after the return.",
 		PlanRating: &rating,
 		PlanReason: &reason,
 	})
-	var refusal struct {
-		Code  string `json:"code"`
-		Error string `json:"error"`
+	if status != http.StatusOK {
+		t.Fatalf("the retro report after the return answered %d %s, want 200: the retro beside the merge is still open", status, body)
 	}
-	if err := json.Unmarshal([]byte(body), &refusal); err != nil {
-		t.Fatalf("decode late retro report response %d %q: %v", status, body, err)
-	}
-	if status != http.StatusConflict || refusal.Code != "RETRO_NOT_OPEN" || !strings.Contains(refusal.Error, "stopped when the merger sent the work back") {
-		t.Fatalf("the late retro report answered %d %+v (%s), want 409 RETRO_NOT_OPEN naming the stop", status, refusal, body)
-	}
-	// Nothing changed after the refused report: run_retros row, step record, and phase stand as
-	// they were, and what the retro posted before the return stays on Dispatch.
-	afterEnd, afterOutcome, afterEndedBy := readRunRetro()
-	if afterEnd == nil || !afterEnd.Equal(*endedAt) || afterOutcome != string(record.RetroOutcomeStopped) || afterEndedBy != string(record.RetroEndReturn) {
-		t.Fatalf("run_retros after refused report = ended %v outcome %q ended_by %q, want unchanged", afterEnd, afterOutcome, afterEndedBy)
+	if endedAt, outcome, endedBy := readRunRetro(); endedAt == nil || outcome != string(record.RetroOutcomePassed) || endedBy != string(record.RetroEndReport) {
+		t.Fatalf("run_retros after the report = ended %v outcome %q ended_by %q, want ended passed by %q", endedAt, outcome, endedBy, record.RetroEndReport)
 	}
 	if got := r.d.state().Issues[r.key].Phase; got != phase.Implementing {
-		t.Fatalf("%s stands in %s after refused report, want implementing", r.key, got)
+		t.Fatalf("%s stands in %s after the retro report, want implementing", r.key, got)
 	}
-	readSteps, err := r.readSteps()
-	if err != nil {
-		t.Fatalf("read steps after refused report: %v", err)
-	}
-	if retro := readSteps.find("retro", 0, 1); retro.Result != "stopped" || retro.Rating != nil || retro.RatingReason != nil {
-		t.Fatalf("retro step record after refused report = %+v, want stopped with no rating", retro)
-	}
+	r.waitSteps("the retro step record ended passed with its rating", func(got stepRecordsRead) error {
+		retro := got.find("retro", 0, 1)
+		if retro.EndedAt == nil || retro.Result != "passed" || retro.Rating == nil || *retro.Rating != rating {
+			return fmt.Errorf("retro step record = %+v, want ended passed with rating %d", retro, rating)
+		}
+		return nil
+	})
 	var comments []struct {
 		Body string `json:"body"`
 	}
@@ -181,8 +147,6 @@ func TestAReturnWhileTheRetroRunsStopsItAndRefusesItsLateReport(t *testing.T) {
 		t.Fatalf("issue message %s = %+v, want it to hold %q", postedMessage.ID, readMessage.Message, retroMessage)
 	}
 
-	// Once the retro turn ends, the implementation task reaches the implementer and its claim
-	// stops serving the retro.
 	implementer.endTurn()
 	implTask := takeText(implementer)
 	if !strings.Contains(implTask, "Phase: implementing.") {
@@ -192,9 +156,11 @@ func TestAReturnWhileTheRetroRunsStopsItAndRefusesItsLateReport(t *testing.T) {
 		t.Fatalf("the implementer's pending task during implementation = %+v, want confirmed implementing task", p)
 	}
 
-	// Completing implementing succeeds as a phase completion (rather than being routed as a retro
-	// report) and leaves serving_retro_run 0 in the store.
-	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented again", Commit: stepRecordsHead}, phase.Accepting)
+	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented again", Commit: stepRecordsHead}, phase.Testing)
+	testwait.Eventually(t, "the implementer's claim to retire its implementing task", func() bool {
+		p := r.d.claim(implementer.token).Pending
+		return p == nil || p.Phase != phase.Implementing
+	})
 	var storedServing uint64
 	if err := r.st.Pool().QueryRow(context.Background(),
 		`select serving_retro_run from claims where token = $1`, string(implementer.token)).Scan(&storedServing); err != nil {
@@ -203,8 +169,14 @@ func TestAReturnWhileTheRetroRunsStopsItAndRefusesItsLateReport(t *testing.T) {
 	if storedServing != 0 {
 		t.Fatalf("stored claims.serving_retro_run = %d after implementation turn, want 0", storedServing)
 	}
+	r.runStep("tester", answerPass, phase.Accepting)
 
-	// The next sign-off starts the merger alone and opens no second retro.
+	beforeRetro := slices.DeleteFunc(r.stepStarts(), func(start string) bool {
+		return !strings.HasPrefix(start, "a retro ")
+	})
+	if len(beforeRetro) != 1 || !strings.HasPrefix(beforeRetro[0], "a retro 0 starts 1 ") {
+		t.Fatalf("retro starts before second sign-off = %v, want the one stopped retro's start", beforeRetro)
+	}
 	if into := r.signOff(r.key); into != phase.Merging {
 		t.Fatalf("the owner's second sign-off of %s moved it into %s, want merging", r.key, into)
 	}
@@ -213,13 +185,11 @@ func TestAReturnWhileTheRetroRunsStopsItAndRefusesItsLateReport(t *testing.T) {
 		t.Fatalf("the merger's second task = %q, want Phase: merging.", mergeTask)
 	}
 	merger.endTurn()
-	var retroRows int
-	if err := r.st.Pool().QueryRow(context.Background(),
-		`select count(*) from run_retros where issue = $1`, r.key).Scan(&retroRows); err != nil {
-		t.Fatalf("count run_retros rows of %s: %v", r.key, err)
-	}
-	if retroRows != 1 {
-		t.Fatalf("run_retros rows of %s after second sign-off = %d, want 1", r.key, retroRows)
+	afterRetro := slices.DeleteFunc(r.stepStarts(), func(start string) bool {
+		return !strings.HasPrefix(start, "a retro ")
+	})
+	if !slices.Equal(afterRetro, beforeRetro) {
+		t.Fatalf("retro starts after second sign-off = %v, want unchanged from %v", afterRetro, beforeRetro)
 	}
 	select {
 	case unexpected := <-implementer.prompts:

@@ -38,13 +38,12 @@ func noHoldTold(t *testing.T, pool *pgxpool.Pool, key, after, why string) {
 	}
 }
 
-// A link whose pull request merged in an earlier run of the issue holds nothing of the next run's
-// close (dispatch://INFRA-5910 D4; plan decision 23).
 func TestALinkWhosePullRequestMergedInAnEarlierRunHoldsNoCloseOfTheNext(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := noCheckEngine()
 	root := stepRoot(t, pool, phase.Merging)
+	seedAt(t, pool, root, phase.Merging)
 	apply := applyFacts(t, pool, engine)
 	linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
 	mustSpend(t, "the merge of "+linkedPR, apply("merged-6990", deployMerged))
@@ -53,11 +52,11 @@ func TestALinkWhosePullRequestMergedInAnEarlierRunHoldsNoCloseOfTheNext(t *testi
 	cleared := storedIssue(t, pool, root.Key)
 	before := newestOutboxID(t, pool)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return engine.ClearGeneration(t.Context(), tx, cleared, time.Now().UTC())
+		return engine.ClearGeneration(t.Context(), tx, cleared, engine.now())
 	})
 	next := cleared
 	next.Generation++
-	seedIssue(t, pool, next)
+	seedAt(t, pool, next, phase.Merging)
 	if linkReadsQueuedSince(t, pool, root.Key, deployLink.Repo, deployLink.Number, before) > 0 {
 		mustSpend(t, "the new run's read of "+linkedPR, apply("reread-6990", linkRead(root.Key, deployLink.Repo, deployLink.Number,
 			record.PullRequestMerged, "fix/deploy")))
@@ -68,14 +67,13 @@ func TestALinkWhosePullRequestMergedInAnEarlierRunHoldsNoCloseOfTheNext(t *testi
 	closedDone(t, pool, root.Key, "the new run's merge of #42, with "+linkedPR+" merged in the earlier run")
 }
 
-// A link that names a pull request of the issue under the other name of a configured rename is the
-// same pull request, and holds the close only while that pull request is open.
 func TestALinkUnderTheOtherNameOfARenameHoldsNoCloseOnceItsPullRequestMerged(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := renamedEngine(renamedLegion)
 	engine.cfg.ProductionCheckRole = ""
 	root := stepRoot(t, pool, phase.Merging)
+	seedAt(t, pool, root, phase.Merging)
 	apply := applyFacts(t, pool, engine)
 	mustSpend(t, "the link of cybermonklabs/legion#42", apply("linked-42", linkEvent(t, pool, root.Key, "", 2,
 		intake.PullRequestLink{Repo: "cybermonklabs/legion", Number: 42})))
@@ -85,13 +83,12 @@ func TestALinkUnderTheOtherNameOfARenameHoldsNoCloseOnceItsPullRequestMerged(t *
 	closedDone(t, pool, root.Key, "the merge of #42, linked under the repository's new name")
 }
 
-// A merge of a linked pull request that GitHub delivers after the daemon's read of it asked GitHub,
-// and before that read's answer lands, is not lost.
 func TestAMergeOfALinkedPullRequestBeforeItsFirstReadLandsIsNotLost(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := noCheckEngine()
 	root := stepRoot(t, pool, phase.Merging)
+	seedAt(t, pool, root, phase.Merging)
 	apply := applyFacts(t, pool, engine)
 	mustSpend(t, "the link of "+linkedPR, apply("linked", linkEvent(t, pool, root.Key, "", 2, deployLink)))
 	before := newestOutboxID(t, pool)
@@ -108,8 +105,6 @@ func TestAMergeOfALinkedPullRequestBeforeItsFirstReadLandsIsNotLost(t *testing.T
 	closedDone(t, pool, root.Key, "the merge of #42, with "+linkedPR+" merged before its read landed")
 }
 
-// A pull request on another issue's branch stays that issue's when a link of this issue is read
-// before the other issue's own open of it lands.
 func TestALinkReadBeforeAnotherIssuesOpenLeavesItsPullRequestToThatIssue(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "timewords_test",
+    size = "small",
     srcs = ["timewords_test.go"],
     embed = [":timewords"],
     tags = ["x86_64"],

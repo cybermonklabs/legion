@@ -3,6 +3,11 @@
 This proof checks the issue scalar's reader release through real Dispatch, the full daemon, the real `dispatch` CLI and local Git.
 The default selects the available `readers` case.
 
+`bazel test //scripts:composed_workflows_test` runs the `readers` case.
+The build takes the earlier server, CLI and daemon reader from one pinned archive and its frozen dependencies.
+The test uses no Git history or network download.
+`//packages/envoy/internal/dispatch/pmdoc:pmdoc_test` runs the manifest assertion separately.
+
 Run this proof in CI or a build Job, not in an issue pod:
 
 ```sh
@@ -15,8 +20,8 @@ bash scripts/e2e/composed-workflows.sh \
 ```
 
 The hosted registry invokes the script without arguments and gives it `COMPOSED_WORKFLOWS_EVIDENCE_DIR`.
-The existing `dispatch_only` route makes a manual `e2e.yaml` run test the exact branch head, not a synthetic merge.
-The `e2e` label and nightly runs exclude it.
+Its row is `dispatch_only`, so a manual `e2e.yaml` run tests the exact branch head.
+The nightly run excludes it.
 
 The proof needs Go, Bun after `bun install`, git, jj, jq, tar, awk, python3 and libpq.
 `LEGION_TEST_PG_DSN` must name an isolated loopback PostgreSQL server with pgvector and permission to create and drop databases.
@@ -36,12 +41,10 @@ The script then reads each named case's line the same way, and its completion re
 Its last line is `composed workflows cases: PASS …`, or `FAIL at <check>` (for a writer capture, `composed workflow writer capture cases`).
 
 The previous Dispatch build creates and migrates the reader case's database.
-The production build migrates it forward before the case's first step.
-The `issue` attribute is readable at schema 17 and creatable at schema 18.
-The reader case first refuses a new issue attribute at schema 17.
-It restarts the same production server with the existing `DISPATCH_TEST_HOOKS=1` and `DISPATCH_TEST_CREATE_STAGED=1` hooks to model the later document writer.
-It then restarts without those hooks.
-The evidence records that test writer separately from unchanged production writer captures.
+The server built with `testhooks` migrates it forward before the case's first step.
+The `issue` attribute is readable from schema 17, and this build can create it.
+The reader case writes the new issue attribute with that build itself, through the real CLI and with no test hook.
+The evidence records that writer beside the unchanged pinned producer's captures.
 The reader preserves the exact `issue` kind and value, `steps`, text and ids through actual HTTP version blocks, the daemon's client and CLI listing.
 Public admission creates the owner.
 The real `register_plan` handler then refuses the retained declaration without starting the child.
@@ -52,7 +55,7 @@ The previous daemon's `PlanDocument` also reads that version from the current se
 The CLI prints the task block exactly as the current version handler rendered it and lists `child plan_task`.
 The previous daemon client's decoded attributes equal the handler's answer and the current client's read, including `issue` and `steps`.
 The previous Dispatch build and its CLI then refuse the new stored document with `DOC_NEWER_CONTENT`.
-The handler fixture producer separately exercises manifests 16, 17 and 18 with real document services.
+The handler fixture producer separately exercises the manifests at 16, at 17 and at the version that creates `issue`, with real document services.
 
 `producer-manifest.json` records production and harness revisions, the command, and the shared test harness's path and hash (`harness_file`, `harness_file_sha256`).
 It records these for both reader and capture runs.
@@ -78,8 +81,9 @@ The pinned capture overlays one `_test.go` harness on the producer's archive.
 It changes no production source or generated code.
 It accepts only the two forms that producer can write, never owner/part or multi-task states.
 The reader case adds only `packages/daemon/internal/dispatch/composed_previous_reader_test.go` to the previous archive, after building its Dispatch.
-This overlay compiles that release's `PlanDocument` as a test binary.
+The `.go.in` source compiles only there: that release's `PlanDocument` client predates the checkout's `dispatchtest.Contract` constructor.
 The removal controls apply one patch to a disposable copy of the committed head.
 They require the named value or creatability assertion to fail.
 A build failure is not a successful control.
 Before it applies the patch, the control gives that copy node_modules of its own with `bun install --frozen-lockfile`.
+A pull request that changes a patch, this driver or the code a patch applies to applies and builds that patch in the build graph, with no run ([control patches](control-patches.md)).

@@ -13,12 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// podReleasesIssueSuspendingVersion is the version of the migration this file tests, so a test can
-// migrate through everything before it whatever lands beside it.
 const podReleasesIssueSuspendingVersion = 20261205224500
 
-// planNode is one node of PostgreSQL's plan as `explain (analyze, buffers, format json)` prints it,
-// with the fields this file reads, each of which PostgreSQL printed before 18.
 type planNode struct {
 	NodeType   string     `json:"Node Type"`
 	Relation   string     `json:"Relation Name"`
@@ -30,9 +26,6 @@ type planNode struct {
 	Plans      []planNode `json:"Plans"`
 }
 
-// ownBlocks is the shared blocks the node read itself, hit or not. Its counts take in its
-// children's, the SubPlans it evaluates and a Bitmap Heap Scan's Bitmap Index Scan among them, so
-// its own are its counts less its children's.
 func (n planNode) ownBlocks() int64 {
 	own := n.SharedHit + n.SharedRead
 	for _, child := range n.Plans {
@@ -41,7 +34,6 @@ func (n planNode) ownBlocks() int64 {
 	return own
 }
 
-// tableScan is a node of a plan that reads pod_resumes or pod_releases, with the table it reads.
 type tableScan struct {
 	planNode
 	table string
@@ -55,9 +47,6 @@ func (s tableScan) isIndexScan() bool {
 	return false
 }
 
-// bounded is whether the node reads its table through an index condition: an index scan with an
-// Index Cond, or a Bitmap Heap Scan, whose Bitmap Index Scans are scans of the table themselves.
-// A Seq Scan reads the whole table, and an index scan with no Index Cond the whole index.
 func (s tableScan) bounded() bool {
 	return s.NodeType == "Bitmap Heap Scan" || s.isIndexScan() && s.IndexCond != ""
 }
@@ -70,8 +59,6 @@ func (s tableScan) String() string {
 	return fmt.Sprintf("%s on %s%s (Index Cond: %q) x%v", s.NodeType, s.table, using, s.IndexCond, s.Loops)
 }
 
-// tableScans is each node under n that reads pod_resumes or pod_releases. A Bitmap Index Scan names
-// no table: it reads the one its Bitmap Heap Scan names, which heap carries down to it.
 func tableScans(n planNode, heap string, out []tableScan) []tableScan {
 	table, below := n.Relation, ""
 	switch n.NodeType {
@@ -91,14 +78,11 @@ func tableScans(n planNode, heap string, out []tableScan) []tableScan {
 	return out
 }
 
-// readMeasure is one call of a form of podResumesWithoutAFirstTurn on project legion: each scan of
-// pod_resumes and pod_releases in its plan, and the ids the read itself answers.
 type readMeasure struct {
 	scans []tableScan
 	ids   []int64
 }
 
-// unbounded is each scan of the measured plan that reads its table through no index condition.
 func (m readMeasure) unbounded() []tableScan {
 	var out []tableScan
 	for _, scan := range m.scans {
@@ -109,31 +93,15 @@ func (m readMeasure) unbounded() []tableScan {
 	return out
 }
 
-// pairs is whether the scans of small and large pair by position, with the same table, node type
-// and index at each: only then is each scan of one size the same node of the plan as the scan at
-// its position in the other, and its blocks at the two sizes comparable.
 func pairs(small, large []tableScan) bool {
 	return slices.EqualFunc(small, large, func(a, b tableScan) bool {
 		return a.table == b.table && a.NodeType == b.NodeType && a.Index == b.Index
 	})
 }
 
-// settleResumeTables analyzes and vacuums pod_releases and pod_resumes, once the rows of a size are
-// written and before measureResumesRead measures the reads of them. ANALYZE gives the planner the
-// tables' sizes, from every row: the seed keeps each table under the 30,000 rows ANALYZE samples
-// at the default statistics target, so the statistics, and the plan they choose, are the same at
-// each run. VACUUM marks the pages all-visible, which lets an index-only scan of pod_releases
-// leave the heap alone. It marks no page all-visible while the commit of a row's writer, or of any
-// transaction that shares the writer's slot of the commit log (an ANALYZE's, say), is not yet
-// flushed, which on a server that commits asynchronously (synchronous_commit off) is a moment
-// after the commit, so it runs again until every page of both tables is marked: a page left out
-// would read its heap at every descent onto it, which no index level explains.
 func settleResumeTables(t *testing.T, st *Store) {
 	t.Helper()
 	ctx := t.Context()
-	// VACUUM runs in no transaction, so it goes to the pool, whose Exec with no argument sends it
-	// alone over the simple protocol. ANALYZE commits before the first VACUUM, and a VACUUM commits
-	// nothing, so a VACUUM that runs again waits for no commit of this helper's own.
 	if _, err := st.Pool().Exec(ctx, `analyze pod_releases, pod_resumes`); err != nil {
 		t.Fatalf("analyze pod_releases and pod_resumes: %v", err)
 	}
@@ -150,10 +118,6 @@ func settleResumeTables(t *testing.T, st *Store) {
 	})
 }
 
-// measureResumesRead explains the form of podResumesWithoutAFirstTurn that unmarked names, with
-// the arguments the read binds, and reads the form's answer through the read itself:
-// StuckPodResumes for the stuck form, UnfinishedPodResumesTx for the unfinished one. Its caller
-// settles the tables first (settleResumeTables).
 func measureResumesRead(t *testing.T, st *Store, unmarked bool, bound time.Time) readMeasure {
 	t.Helper()
 	ctx := t.Context()
@@ -183,8 +147,6 @@ func measureResumesRead(t *testing.T, st *Store, unmarked bool, bound time.Time)
 	return m
 }
 
-// endedPause records on st a pause of project LEGION, for reason, that an operator began at began
-// and ended at ended, and returns its id.
 func endedPause(t *testing.T, st *Store, reason string, began, ended time.Time) int64 {
 	t.Helper()
 	var id int64
@@ -195,48 +157,28 @@ func endedPause(t *testing.T, st *Store, reason string, began, ended time.Time) 
 	return id
 }
 
-// seedUnfinishedReads writes on st the base the plan test measures, in project legion: issues
-// with releases that suspended a role, numbered above releaseFloor so that grow's older releases
-// of the same issues fit below them, and with resumes the reads judge, open and unqueued. Of each
-// issue's judged resumes, one names its issue's newest release; one names the release before it,
-// which the unfinished form leaves out; and one is marked stuck, which the stuck form leaves out.
-// A resume of the first issue that an ended pause held names no release and saw its issue's
-// newest. The rest of each issue's resumes a first turn or a close ended, so open resumes are few
-// enough of the table that the planner reads them by pod_resumes_one_open_per_role at the base's
-// size already. want is each form's answer by those marks, keyed by unmarked.
-//
-// grow adds rows neither form judges: of resumes, ones a first turn or a close ended of the base's
-// issues and of another project, and that project's open ones; of releases, older ones of the
-// base's issues, newer ones of other issues of legion, and another project's. Each table stays
-// under the 30,000 rows ANALYZE samples (settleResumeTables).
 func seedUnfinishedReads(t *testing.T, st *Store, woke time.Time) (want map[bool][]int64, grow func()) {
 	t.Helper()
 	const (
-		issues          = 100
-		releasesOfIssue = 10
-		judgedOfIssue   = 3
-		olderJudged     = 2
-		stuckJudged     = 3
-		endedOfIssue    = 24
-		closedEvery     = 20
-		releaseFloor    = 1_000_000
-		// newestFloor + i is the newest release of the base's issue i, LEGION-(1000+i).
-		newestFloor = releaseFloor + (releasesOfIssue-1)*issues
-		// The base's row counts, of which grow adds ten times as many to each table.
-		baseReleases = issues * releasesOfIssue
-		baseResumes  = issues*(judgedOfIssue+endedOfIssue) + 1
-		// grow's resumes: ones the base's issues ended, another project's open ones in otherIssues
-		// issues, and the rest that project's ended ones.
+		issues           = 100
+		releasesOfIssue  = 10
+		judgedOfIssue    = 3
+		olderJudged      = 2
+		stuckJudged      = 3
+		endedOfIssue     = 24
+		closedEvery      = 20
+		releaseFloor     = 1_000_000
+		newestFloor      = releaseFloor + (releasesOfIssue-1)*issues
+		baseReleases     = issues * releasesOfIssue
+		baseResumes      = issues*(judgedOfIssue+endedOfIssue) + 1
 		goneOfIssue      = 150
 		otherIssues      = 50
 		otherOpenOfIssue = 2
 		otherGone        = 10*baseResumes - issues*goneOfIssue - otherIssues*otherOpenOfIssue
-		// grow's releases: older ones of the base's issues, newer ones of other issues of legion,
-		// and the rest another project's, of its otherIssues issues.
-		olderOfIssue  = 20
-		newerIssues   = 200
-		newerOfIssue  = 25
-		otherReleases = 10*baseReleases - issues*olderOfIssue - newerIssues*newerOfIssue
+		olderOfIssue     = 20
+		newerIssues      = 200
+		newerOfIssue     = 25
+		otherReleases    = 10*baseReleases - issues*olderOfIssue - newerIssues*newerOfIssue
 	)
 	ctx := t.Context()
 	exec := func(what, sql string, args ...any) {
@@ -247,8 +189,6 @@ func seedUnfinishedReads(t *testing.T, st *Store, woke time.Time) (want map[bool
 	}
 	clock := woke.Add(-time.Hour)
 	pause := endedPause(t, st, "a pause the held resume waited out", clock.Add(-time.Hour), clock.Add(-30*time.Minute))
-	// endedResumes records ofIssue resumes of each of the base's issues, in roles of prefix then 1 up,
-	// each naming its issue's newest release and ended by a first turn, one in closedEvery a close.
 	endedResumes := func(what, prefix string, ofIssue int) {
 		t.Helper()
 		exec(what, `insert into pod_resumes (release_id, project, issue, role, kind, at, clock_at, seen_release,
@@ -336,21 +276,6 @@ func seedUnfinishedReads(t *testing.T, st *Store, woke time.Time) (want map[bool
 	return want, grow
 }
 
-// 20261205224500 indexes pod_releases on (project, issue, id) where roles is not empty, so the
-// unfinished form of podResumesWithoutAFirstTurn reaches each judged resume's issue's newest
-// release that suspended a role, and for a held resume a later one, by a descent of an index
-// rather than a walk of the table. Each form is measured, with the bound the daemon gives it, at
-// the base and after grow adds rows neither form judges (seedUnfinishedReads), and each scan of
-// pod_resumes and pod_releases in its plan is paired with the scan at its position at the other
-// size; a plan whose scans do not pair fails, since no scan's growth can be read from it. On a
-// store migrated whole, each scan reads through an Index Cond at both sizes, and its own blocks
-// grow by no more than one for each of its Actual Loops, which is one more index level at each
-// descent of an index scan; and the answer is the same at both sizes. The negative control is the
-// store before the migration, on the same rows: there each scan of pod_releases in the unfinished
-// form's plan, the max(id) subquery's and the held resume's not exists, grows past that allowance,
-// and one reads through no Index Cond. Each scan is held to its own allowance, so a plan in which
-// either subquery walks pod_releases_pkey fails on the migrated store as each does in the control.
-// The stuck form reads no release, so it holds to the migrated store's rules on both.
 func TestTheUnfinishedReadReachesEachIssuesNewestReleaseByAnIndexFrom20261205224500(t *testing.T) {
 	t.Parallel()
 	now := time.Now().UTC().Truncate(time.Microsecond)
@@ -429,13 +354,6 @@ func TestTheUnfinishedReadReachesEachIssuesNewestReleaseByAnIndexFrom20261205224
 	}
 }
 
-// Each form of podResumesWithoutAFirstTurn answers the same rows on one database before
-// 20261205224500 and after Migrate applies it there, the stuck form through StuckPodResumes and the
-// unfinished form through UnfinishedPodResumesTx, each at the bound the daemon gives it: both
-// times, each answers the ids the case table says it keeps, and the migration adds an index and
-// changes no row. The negative control is in the table: each case a form leaves out is a resume
-// that form would answer had it lost the condition the case is for, and the store before the
-// migration answers as the release before it answers.
 func TestTheStuckAndStrandedReadsAnswerTheSameAcross20261205224500(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -469,8 +387,6 @@ func TestTheStuckAndStrandedReadsAnswerTheSameAcross20261205224500(t *testing.T)
 		}
 	}
 
-	// Each case is a resume, and keptUnfinished and keptStuck are whether the stranded read and
-	// the stuck read keep it.
 	cases := []struct {
 		name                      string
 		project, issue, role      string

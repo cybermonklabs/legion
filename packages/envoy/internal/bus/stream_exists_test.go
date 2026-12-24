@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// StreamExists reports absence only when the stream info request answers not-found. A copy that
-// answers without naming a leader still exists; a server that cannot answer tells us nothing.
 func TestStreamExistsAnswersByWhatTheServerSays(t *testing.T) {
 	t.Parallel()
 	t.Run("present then deleted", func(t *testing.T) {
@@ -61,7 +59,6 @@ func TestStreamExistsAnswersByWhatTheServerSays(t *testing.T) {
 		}
 	})
 	t.Run("no stream leader", func(t *testing.T) {
-		// Keep metadata quorum when two of the stream's three members stop.
 		cluster := testnats.StartCluster(t, 5)
 		cluster.CreateStream(t, nats.StreamConfig{
 			Name: Stream, Subjects: []string{"notifications.agent.>"}, Replicas: 3,
@@ -74,10 +71,8 @@ func TestStreamExistsAnswersByWhatTheServerSays(t *testing.T) {
 	})
 }
 
-// The read hands back the context's error before JS() can take the client's mutex. It can still
-// read the stream after the mutex is released and a fresh call has a live context.
+//nolint:paralleltest // it sets streamReadStepHook, which both bounded bus reads call.
 func TestStreamExistsAnswersAtItsContextsEndWhileTheClientsMutexIsHeld(t *testing.T) {
-	// Not parallel: it sets streamReadStepHook, which both bounded bus reads call.
 	_, url := testnats.Start(t)
 	client := connectForStreamRead(t, url)
 	provisionStreamForRead(t, client)
@@ -110,10 +105,161 @@ func TestStreamExistsAnswersAtItsContextsEndWhileTheClientsMutexIsHeld(t *testin
 	}
 }
 
-// Both locks AwaitConnected reads can outlast its context. Raising readFloor past the binary's
-// deadline makes a wait through readWithin fail the row even if the floor would usually be short.
+const streamLossWithin = 5 * time.Second
+
+// If this test fails because it is brittle, delete it.
+func TestAStreamReadLostWithItsConnectionAnswersTheLossWhileItsConnectionIsDown(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	hold := testnats.StartReplyHold(t, url)
+	t.Cleanup(hold.Restore)
+	client := connectForStreamRead(t, hold.URL(), WithStreamSubjectsRefresh(time.Hour))
+	provisionStreamForRead(t, client)
+	conn := client.Connection()
+
+	held := hold.Hold(jsAPI("STREAM.INFO", Stream))
+	ctx := testwait.Context(t)
+	answer := make(chan error, 1)
+	go func() {
+		_, err := client.StreamExists(ctx)
+		answer <- err
+	}()
+	testwait.Receive(t, "the hold to withhold the read's reply", held.Withheld())
+	hold.Cut()
+	err, answered := testwait.Within(answer, streamLossWithin)
+	if !answered {
+		t.Fatalf("the read whose reply the drop lost did not answer within %s of the drop, want ErrRequestLostWithConnection", streamLossWithin)
+	}
+	if conn.IsConnected() {
+		t.Fatalf("the read answered %v only once the client was connected again, want it answered while the connection was down", err)
+	}
+	if !errors.Is(err, ErrRequestLostWithConnection) {
+		t.Fatalf("the read whose reply the drop lost answered %v, want ErrRequestLostWithConnection", err)
+	}
+}
+
+type streamReadArm uint8
+
+const (
+	noArm streamReadArm = iota
+	answerFirst
+	reportFirst
+)
+
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it sets streamReadStepHook, which both bounded bus reads call.
+func TestAStreamReadCutOffByAForcedReconnectOrACloseAnswersTheLoss(t *testing.T) {
+	forced := func(t *testing.T, client *Client) {
+		if err := client.Connection().ForceReconnect(); err != nil {
+			t.Fatalf("force the connection to reconnect: %v", err)
+		}
+	}
+	closed := func(t *testing.T, client *Client) { client.Connection().Close() }
+	stop := func(t *testing.T, client *Client) { client.Close() }
+	for _, row := range []struct {
+		name    string
+		arm     streamReadArm
+		cut     func(t *testing.T, client *Client)
+		before  bool
+		stopped bool
+	}{
+		{name: "a forced reconnect, the answer read first", arm: answerFirst, cut: forced},
+		{name: "a forced reconnect, the report read first", arm: reportFirst, cut: forced},
+		{name: "a close of a running client's connection, the answer read first", arm: answerFirst, cut: closed},
+		{name: "a close of a running client's connection, the report read first", arm: reportFirst, cut: closed},
+		{name: "a running client's connection closed before the read", before: true},
+		{name: "a stopped client's close, the answer read first", arm: answerFirst, stopped: true, cut: stop},
+		{name: "a stopped client's close, the report read first", arm: reportFirst, stopped: true, cut: stop},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			_, url := testnats.Start(t)
+			hold := testnats.StartReplyHold(t, url)
+			t.Cleanup(hold.Restore)
+			client := connectForStreamRead(t, hold.URL(), WithStreamSubjectsRefresh(time.Hour))
+			provisionStreamForRead(t, client)
+			ctx := testwait.Context(t)
+			holdStreamReadArm(t, ctx, client, row.arm)
+
+			if row.before {
+				conn := client.Connection()
+				hold.Cut()
+				conn.Close()
+				if client.Connection() != conn || !conn.IsClosed() {
+					t.Fatal("the client replaced its closed connection before the read, though the hold refuses every reconnect")
+				}
+			}
+			var held *testnats.HeldReplies
+			if !row.before {
+				held = hold.Hold(jsAPI("STREAM.INFO", Stream))
+			}
+			answer := make(chan error, 1)
+			go func() {
+				_, err := client.StreamExists(ctx)
+				answer <- err
+			}()
+			if !row.before {
+				testwait.Receive(t, "the hold to withhold the read's reply", held.Withheld())
+				row.cut(t, client)
+			}
+			err, answered := testwait.Within(answer, streamLossWithin)
+			if !answered {
+				t.Fatalf("the read nats.go cut off did not answer within %s of the cut", streamLossWithin)
+			}
+			if row.stopped {
+				if !errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, ErrRequestLostWithConnection) {
+					t.Fatalf("the read of a stopped client answered %v, want nats.ErrConnectionClosed, which lasts", err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrRequestLostWithConnection) {
+				t.Fatalf("the read nats.go cut off answered %v, want ErrRequestLostWithConnection, which its caller retries", err)
+			}
+		})
+	}
+}
+
+func holdStreamReadArm(t *testing.T, ctx context.Context, client *Client, arm streamReadArm) {
+	t.Helper()
+	if arm == noArm {
+		return
+	}
+	sent, release := make(chan struct{}), make(chan struct{})
+	var sentOnce, releaseOnce sync.Once
+	wait := func(ch <-chan struct{}) {
+		select {
+		case <-ch:
+		case <-ctx.Done():
+		}
+	}
+	hook := func(c *Client, at streamReadStep) {
+		if c != client {
+			return
+		}
+		switch at {
+		case streamAnswered:
+			sentOnce.Do(func() { close(sent) })
+		case beforeStreamAnswerWait:
+			if arm == answerFirst {
+				wait(sent)
+			}
+		case beforeStreamAnswerSent:
+			if arm == reportFirst {
+				wait(release)
+			}
+		case afterStreamReport:
+			if arm == reportFirst {
+				releaseOnce.Do(func() { close(release) })
+				wait(sent)
+			}
+		}
+	}
+	previous := streamReadStepHook.Swap(&hook)
+	t.Cleanup(func() { streamReadStepHook.Store(previous) })
+}
+
+//nolint:paralleltest // it changes readFloor and sets the process-wide streamReadStepHook.
 func TestAwaitConnectedAnswersFalseWhenItsContextEnds(t *testing.T) {
-	// Not parallel: it changes readFloor and sets the process-wide streamReadStepHook.
 	floor := readFloor.Swap(math.MaxInt64)
 	t.Cleanup(func() { readFloor.Store(floor) })
 
@@ -132,8 +278,9 @@ func TestAwaitConnectedAnswersFalseWhenItsContextEnds(t *testing.T) {
 			_, url := testnats.Start(t)
 			hold := testnats.StartHandshakeHold(t, url)
 			client := connectForStreamRead(t, hold.URL(), WithConnectInBackground())
-			testwait.Eventually(t, "the background client's first connection event to finish before holding the reconnect", func() bool {
-				return client.HookedConnectionEvents() > 0
+			testwait.Until(t, "the background client's first connection event to finish before holding the reconnect", func() (uint64, bool) {
+				events := client.HookedConnectionEvents()
+				return events, events > 0
 			})
 			hold.HoldReconnectUntilEnded(t, client.Connection())
 			return client, hold.Release
@@ -178,8 +325,6 @@ func provisionStreamForRead(t *testing.T, client *Client) {
 	})
 }
 
-// observeStreamReadStep signals the first time client reaches step. Other steps and later calls
-// do not block the goroutine the hook runs on.
 func observeStreamReadStep(t *testing.T, client *Client, step streamReadStep) <-chan struct{} {
 	t.Helper()
 	entered := make(chan struct{})

@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "go_test", "go_test_part")
+
+go_test(
+    name = "sandboxcanary_test",
+    size = "small",
+    srcs = ["canary_test.go"],
+    data = ["//:.bazelrc"],
+    tags = ["block-network"],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+go_test_part(
+    name = "default_network_canary_test",
+    of = "sandboxcanary_test",
+    args = [],
+    tags = [],
+)

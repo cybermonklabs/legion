@@ -5,19 +5,6 @@ import (
 	"time"
 )
 
-// TestAPassAfterTheEventLogIsResetReadsTheEventsTheNewLogWrites: e2e/seed.ts resets the event log
-// between browser scenarios: it deletes the log's rows with the facts' own tables, cursors among
-// them, and starts the log's ids again at 1. The shared horizon still holds the old log's H then,
-// since it only grows until a reader forgets it (events.Horizon.Reset), and the relay forgets it
-// only on its first read after a new event. The first pass after the reset finds no cursor row and
-// reads the feeds from their heads (readFeedHeads), and the events feed's head is the safe horizon.
-// A pass that took the old log's H there would leave its events cursor above every id the new log
-// hands out until the new log climbed back past it, and the events below it would never be read.
-// So the pass forgets a horizon that stands above the log's newest event and reads it again, as
-// the keyword fill does: its cursor stands in the new log, and the next pass reads the new log's
-// first event. The reset deletes issue_sessions with the log, so a pass after it reads no pair of
-// an old event as an issue's sessions, and once the new log's first event is read the table holds
-// that event's pair alone.
 func TestAPassAfterTheEventLogIsResetReadsTheEventsTheNewLogWrites(t *testing.T) {
 	run := newConsumer(t, 1)
 	run.pass(t)
@@ -27,7 +14,7 @@ func TestAPassAfterTheEventLogIsResetReadsTheEventsTheNewLogWrites(t *testing.T)
 	}
 	oldPairs := run.pairsBeforeTheReset(t)
 
-	run.exec(t, "reset the event log as e2e/seed.ts does", `
+	run.exec(t, "reset the event log as e2e/reset.ts does", `
 		delete from events;
 		delete from session_titles;
 		delete from issue_sessions;

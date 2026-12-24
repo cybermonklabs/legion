@@ -1,43 +1,102 @@
 # Proof editor architecture
 
-`@legion/proof-editor` is Dispatch's document editor.
+`@legion/proof-editor` is Dispatch's document editor, on Milkdown, ProseMirror and Yjs.
+The Dispatch web app draws and edits documents with it, and the server's Go document parser is tested against how it reads them.
+Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (`docs/copied-files.md`); the rest is legion's own.
 `AGENTS.md` says how to work in it.
 
-## Modules
+## Entries
 
-- `src/lib.ts`: the Milkdown/ProseMirror entry point.
+`package.json`'s `exports` splits the package so that a host loads only what a view needs:
 
-- `src/display.ts`: the collab-free display entry.
+- The editor (`.`): editing, with marks, typed blocks and collaboration.
 
-- `src/transport.ts`: the document's live connection and its store of unsent edits.
+- The display view (`./display`): draws a shown document with no editor and no collaboration library.
 
-- `src/lib-headless.ts`: the DOM-free parse and serialize engine, which `exports` serves as `@legion/proof-editor/headless`.
+- The live transport (`./transport`): the Yjs document, the Hocuspocus connection and the unsent edits, a chunk that loads with the first document that connects.
 
-- `src/block-schema.ts`: the typed-block grammar, whose shape is the one the server declares in `packages/contracts/schemas/block-schema.schema.json`; `src/editor/schema/block-ids.ts`: the block ids.
+- The editing session (`./editing-session`), with no library: it holds a document's connection, the editor view over it and the input no store holds, so a host imports it with its first screen.
 
-- There is no build step: `exports` serves `src/*.ts`, which Bun runs and Vite compiles, and `./sync-wire` serves plain JavaScript (`src/sync-wire.mjs`, its declarations beside it), which Node loads for the browser suite.
+- The unload fallback (`./unload-fallback`), with no library: what a page keeps in `localStorage` as it is left, and the move of it into the store at the next load, which a host registers and runs with its first screen.
 
-## Consumers
+- The store of unsent edits alone (`./pending-store`), with no Yjs, which the web app's Inbox line reads.
 
-- `packages/dispatch`, the web app, which writes no class into the editor's DOM and brings each editor gap here (`packages/dispatch/ARCHITECTURE.md`).
+- The promises over IndexedDB's requests and transactions (`./indexed-db`), which the store of unsent edits and the web app's kept upload files share.
 
-- The pmdoc fixture generator (`packages/envoy/internal/dispatch/pmdoc/gen`), whose fixtures, made with the headless engine, are what the Dispatch server's Go parser of the same documents (`packages/envoy/internal/dispatch/pmdoc`) is tested against.
+- The headless engine (`./headless`): parse and serialize with no DOM, for the web app's Markdown rendering and the Go parser's fixture generator.
 
-## Dependency rules
+- The undo history of a native text box (`./textarea-history`), which the web app's textareas keep in place of the browser's: prosemirror-history over a state that mirrors the box's text, and the key rule by which both a box and the editor read Undo and Redo.
+  It loads neither prosemirror-view nor Milkdown nor Yjs, which `.` loads, so a textarea takes it with no editor and no collaboration library.
 
-- Most of `src/` is copied from the `sjawhar/proof-sdk` fork:
-  edit a copied file only in the kinds `docs/copied-files.md` lists, and as little as the change needs;
-  put new behaviour in a module of legion's own that the copy imports.
+- Smaller entries, each for one need: `./roots` loads no library, `./testing` serves a host's tests, and `./sync-wire` is JavaScript, since the browser suite's Node strips no types under `node_modules`.
 
-- `src/` imports the fork's modules as `proof-sdk-upstream/src/…`, and no TypeScript program may open those sources:
-  each resolves through the packed tarball's `exports`, whose `types` condition gives tsc the declarations `scripts/build-upstream-tarball.ts` generated, never edited by hand, and a module the tarball does not export yet means repacking it (`docs/upstream.md`).
+## Invariants
 
-- `docs/upstream.md` says how the fork's modules are pinned and resolved.
+- Edit a copied file only in the kinds `docs/copied-files.md` lists, and as little as the change needs; put new behaviour in a module of legion's own that the copy imports.
+
+- The live editor and the headless engine take their remark plugins from one list (`src/remark-plugins.ts`), so a body reads alike wherever it is parsed.
+
+- The Go parser's fixtures (`packages/envoy/internal/dispatch/pmdoc/gen`) are made with the headless engine, so the server reads a document as the browser does; a bound both enforce changes on both sides (`AGENTS.md`).
+
+- The typed-block grammar's types come from `@legion/contracts`, whose `schemas/block-schema.schema.json` the server shares; the editor declares none of its own.
+
+- A module that acts when it loads joins `sideEffects` in `package.json`: a bundler drops every other module a page does not reach.
+
+- The web app reaches the editor stack only through this package's `exports`, writes no class into the editor's DOM, and brings each editor gap here (`packages/dispatch/ARCHITECTURE.md`).
+
+## Decisions
+
+- `src/` imports the fork as `proof-sdk-upstream/src/…`, from the committed tarball `proof-sdk-<commit>.tgz`, whose `exports` give Bun and Vite the sources and tsc generated declarations, since the sources do not type-check.
+  An import the tarball does not export yet means repacking it (`docs/upstream.md`).
+
+- A fix to the editor's or a parser's dependency is a patch in the root `patchedDependencies`, named in `docs/upstream.md` with the rows that fail without it.
+
+- No path deletes an unsent edit the page cannot send: a row that no longer fits the document is marked parked, a row of a removed document and a row below the document's count of deletes are kept as they are, and only the person's Discard, an acknowledgement or an applied restore deletes a row (`src/pending-edits.ts`).
+  Rows are keyed by the document's id behind `"\u0001"`, out of the reach of an older build's tab, which deletes rows in `[id] .. [id, []]`; this build reads both forms.
+  A row records the count of the document's deletes and the signed-in login, and a row of another login is neither restored nor counted.
+  A store keeps the count it reports after every stored and acknowledged row in memory (`src/pending-count.ts`), from one read of the document's rows, and changes it with its own records and clears, so a keystroke reads no row.
+  It counts a record only once its write commits, and a page gives no report while any of its writes is out, so no report shows an edit as saved before the store holds it or after the store refused it.
+  It reads the rows again where it cannot follow a change: its drop or park, a clear it refused, an admission, and a write another store makes, which makes this tab's other stores of the document let go of their counts as it is asked for, and tells them, and other tabs on the `dispatch-pending-edits` broadcast channel, once every write then in flight for the document has settled (`src/pending-notices.ts`).
+  A tab of an earlier build (v36.7.0, v37.0.0) tells no tab of its writes: while the last read held a row of its form, every tally reads the rows again, and a row such a tab adds to a document that held none is counted from the next admission.
+
+- The editing session owns a document's typed input, above the editor view (`src/editing-session.ts`):
+  a host opens each connection and mounts each view through it, and a view goes only through it, so a teardown cannot drop input the editor has not read.
+  Before a view goes, the session has it take that input, an open composition and a DOM change ProseMirror's observer has not read among it, through the construction's `saveInputBeforeTeardown` (`src/flush-input.ts`), which reads `EditorView`'s undeclared DOM observer, whose members `tests/flush-input.test.ts` holds.
+  A host that can wait, as after a socket close, tears down once the session's save settles.
+  A host that cannot, as on an unmount, only starts the save:
+  its row is still stored, because the store's close is queued after each write already asked of it (`src/pending-sync.ts`, `destroy`).
+  The transport's `saved` answers what the store holds:
+  an edit whose write the store refused, or that a browser with no store holds, and that no acknowledgement has cleared, is the document's unsaved input, which the session keeps, with its text, for the life of the page, after the view and the connection.
+  A host shows it as not saved, with its text to copy, never as saved.
+  A reload the page starts on its own (a failed chunk; a build Dispatch retired, only while the page is hidden and holds nothing a reload would lose) waits for every open session's save (`saveEverySessionBeforeUnload`), and a Reload a person presses does not go ahead while the page shows unsaved input of any document (`anyUnsavedInput`), since the reload would end the only place that input shows; a press after the input is saved, or after the reader discards it, does go ahead.
+  A link a person follows leaves the page as any navigation does, a hash-only link inside a dialog that reloads the page included (`new-page-parameter.tsx`), and the `pagehide` copy below keeps its input.
+  A page being left (`pagehide`) cannot wait:
+  each session's view takes its unread input and its write starts, and each edit no store is known to hold, a refused one included, is kept in `localStorage` under a key of its own (`src/unload-fallback.ts`), since nothing promises that a browser commits an IndexedDB write started then.
+  Where `localStorage` refuses an edit's write (a full quota), the page logs it and keeps no later edit of that connection's run of that document, each of which builds on the refused one; every other run is still kept.
+  A connection a session closed counts too until an answer for it holds no unsaved input, so input a socket close or the switch to the deleted page left as not saved is kept as well.
+  The next load moves those edits into the store once (`keptInputMoved`), before any reader of saved rows reads and before a document opens, and removes only the keys it read and recorded.
+  Two tabs that load at once move the same edits under the same client:
+  a record that meets a row under its key counts as recorded where a row of the document holds the edit, and is made again on a store opened afresh where none does, so neither tab shows an edit the other stored as not saved.
+  A browser with no IndexedDB holds each such edit in the page's memory instead, as a row of its document beside the rows the page types (`keepUnloadRowInMemory`):
+  the document's admission sends it as it sends those, a row it cannot apply parks and is listed with the kept rows, and its key goes only as the row does, at the server's answer 1 to a frame that carried it or at the person's Discard.
+  An edit the store will not take at that load keeps its key for a later load and shows as not saved on its document's page, with its text to copy, to the login that typed it alone (`showKeptInputNotSaved`), as a store's rows show.
+
+## Build and deploy
+
+There is no build step: `exports` serves `src/*.ts`, which Bun runs and Vite bundles into the web app.
+The package is private; `docs/upstream.md` says how to move the fork pin.
+
+## Where to start
+
+- `src/lib.ts`: the editor and its handle.
+
+- `docs/copied-files.md`: which files are copies.
 
 ## Component notes
 
-No note in `.dispatch/architecture/` at the repository root names this package among its `paths`.
-Two notes describe what it serves:
+The notes in `.dispatch/architecture/` at the repository root that describe this package and what it serves:
+
+- `.dispatch/architecture/proof-editor.md`: the document editor.
 
 - `.dispatch/architecture/dispatch-web.md`: the web app.
 

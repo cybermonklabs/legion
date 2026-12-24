@@ -13,6 +13,7 @@ go_library(
 
 go_test(
     name = "alertline_test",
+    size = "small",
     srcs = ["alertline_test.go"],
     embed = [":alertline"],
     tags = ["x86_64"],

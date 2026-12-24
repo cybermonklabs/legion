@@ -1,0 +1,44 @@
+kind: Changed
+custom:
+  Issue: INFRA-3570
+body: |-
+  Dispatch's parent-status rule holds per project, and it is rule 1 of the issue tree: a closed
+  issue has no open issue below it. `DISPATCH_PARENT_STATUS_RULE_PROJECTS` lists the projects,
+  their keys separated by commas, and replaces `DISPATCH_PARENT_STATUS_RULE`, which now refuses
+  startup; so does a key that no project has. In a listed project, a close while an issue below
+  it is open, at any depth and in any project, is `409 PARENT_STATUS_CONFLICT`, whose `issues`
+  name each open child (`relation` `child`) and the nearest open issue below each closed child
+  (`descendant`); a create or a move of an open issue under a closed issue that is, or has above
+  it, a closed issue of a listed project is refused too (`parent`), and its message says to
+  reopen that parent first or to file the issue under an open parent or none. Only a person
+  or the child's project controller can request new work by reopening a closed child in or below a
+  listed project. The project's proven Legion daemon can undo its own acceptance close through a
+  status-only PATCH with `expected_sequence`. The `issue.closed` event records the status it can
+  restore as `acceptance_previous_status`. Once a person has closed an ancestor after that close,
+  with a cookie or with a bearer whose credential holds the person scope and is no person's pod's
+  token, whose close event records `closed_by_person`, the undo writes nothing and answers `200`
+  with the issue as it stands, so the
+  person's close stays. An authorized reopen moves each closed listed ancestor to
+  `in_progress` in the same transaction. A parent can stay in Triage, Icebox or Backlog while its
+  children are in work. Repair and ancestor comments name no issue from another project.
+  A close of an issue of a listed project now takes the deployment's dependency lock first, as
+  every create with a parent and every move already does, so such closes run one at a time with
+  those writes. At each start with `DISPATCH_MIGRATE_STEP` off, and with it on in each
+  `envoy-dispatch migrate` run and again once each server is ready, Dispatch reopens to
+  `in_progress` each closed issue of a listed project with an open issue below it, through the
+  same reopen, with no lease of its own; a reopen that fails is logged; the pass repairs the
+  remaining issues and fails that start or run if any reopen failed, while a step-on server's run
+  once ready, under the boot repair lease `parent-status-repair-once-ready`, logs it and tries
+  again.
+  It changes no link and moves no open issue; the one-time fix at boot, its unlinks and its moves into
+  work are gone, and no process reads or writes its record `parent_status_fix`. The status change's
+  `include_parent` does nothing any more: `POST /api/v1/issues/{key}/status-change` and `PATCH
+  /api/v2/issues/{key}` take a body that still sends it, a boolean, as the same body without it,
+  since clients of earlier releases still send it, and their request schemas keep declaring it;
+  it moves no issue above any more. A status change
+  that reopens an issue lists, in `changed` and in its dry run, each closed issue above it that the
+  reopen moves, but not one of a private project the caller's credential does not name. The component
+  `envoy-infra:gcp:Dispatch` takes
+  `parentStatusRuleProjects` in place of `parentStatusRule`, and refuses at preview an entry that
+  is not a project key as written, so a malformed key fails the preview rather than Dispatch's
+  start.

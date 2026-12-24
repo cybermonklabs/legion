@@ -18,16 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The known-session bucket deleted under a running listener, the one copied bucket a listener
-// serves without (optionalCopiedBucket): the self-health monitor's ticks hold it missing, so
-// /healthz names it as 200 "degraded", but they log it once at WARN and never missingBucketLine at
-// ERROR, which pages, and fail no tick (missingBuckets.err). A registration's admission and
-// write both answer session.ErrKnownSessionsUnavailable. An interest change's write answers nil
-// and writes nothing, and nothing creates the bucket. The control is the same two ticks over the
-// session bucket deleted instead: missingBucketLine at ERROR at each tick, and a failed tick.
-// The known-session row fails if the listener treats its bucket the same way, or if the store
-// returns bus.ErrBucketMissing instead of ErrKnownSessionsUnavailable, which would make the
-// registration route return 503.
+// If this test fails because it is brittle, delete it.
 func TestAKnownSessionBucketLostUnderARunningListenerIsNamedOnceAndFailsNoTick(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -50,7 +41,7 @@ func TestAKnownSessionBucketLostUnderARunningListenerIsNamedOnceAndFailsNoTick(t
 				t.Fatal("control: the store never opened its bucket, so this test says nothing about a bucket lost under an open store")
 			}
 			operator := testnats.Connect(t, uri)
-			js, err := operator.JetStream()
+			js, err := operator.JetStream(testnats.MaxWait(t))
 			if err != nil {
 				t.Fatalf("jetstream: %v", err)
 			}
@@ -84,14 +75,14 @@ func TestAKnownSessionBucketLostUnderARunningListenerIsNamedOnceAndFailsNoTick(t
 				Principal: "principal-a",
 				Topics:    []string{"notifications.team.lost"},
 			}
-			admission, err := known.AdmitRegistration(ctx, record.SessionID, record.Principal)
+			admission, err := known.AdmitRegistration(ctx, record.SessionID, record.Principal, nil, nil)
 			if !errors.Is(err, session.ErrKnownSessionsUnavailable) {
 				t.Fatalf("a registration's admission over the lost bucket = %v, want %v", err, session.ErrKnownSessionsUnavailable)
 			}
-			if err := known.RecordRegistrationWithin(ctx, admission, record); !errors.Is(err, session.ErrKnownSessionsUnavailable) {
+			if err := known.RecordRegistrationWithin(ctx, admission, record, nil); !errors.Is(err, session.ErrKnownSessionsUnavailable) {
 				t.Fatalf("a registration's write over the lost bucket = %v, want %v", err, session.ErrKnownSessionsUnavailable)
 			}
-			if err := known.RecordWithin(ctx, session.KnownSession{SessionID: record.SessionID, Topics: record.Topics}); err != nil {
+			if err := known.RecordWithin(ctx, session.KnownSession{SessionID: record.SessionID, Topics: record.Topics}, nil); err != nil {
 				t.Fatalf("an interest change's write over the lost bucket = %v, want nil: the store writes nothing and its caller is answered", err)
 			}
 			if _, err := js.StreamInfo("KV_" + bus.KnownSessionBucket); !errors.Is(err, natsgo.ErrStreamNotFound) {

@@ -14,20 +14,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A sub-architect holds a grant for the whole tree, so it can name any issue of it, but
-// release_children and rerun_child move an issue into the workflow, which is the work of an
-// architect above that issue. So the architect of a child C takes them only on an issue under C:
-// the tree root, C itself, its sibling S and every issue under S are refused ISSUE_NOT_OWNED before
-// anything about the issue's status or run is answered, and the refusal applies nothing and writes
-// nothing to Dispatch. A wave that names one such issue releases none of the wave. An issue under C
-// gets each route's own answers, and an issue of another tree is outside the tree, as before. The
-// root architect still takes both on every issue of its tree, S's included. rerun_child judges
-// ownership by record.OwnsUnder, the walk the workflow also reads before it takes an architect's
-// status on a child.
 func TestASubArchitectReleasesAndRerunsOnlyIssuesUnderItsOwn(t *testing.T) {
+	t.Parallel()
 	const (
 		root, own, sibling                         = "LEGION-208", "LEGION-209", "LEGION-210"
 		ownTriage, ownRunning, ownDone             = "LEGION-211", "LEGION-212", "LEGION-213"
@@ -37,10 +29,8 @@ func TestASubArchitectReleasesAndRerunsOnlyIssuesUnderItsOwn(t *testing.T) {
 	h, facts, statuses := newArchitectHarness(t, nil, nil)
 	seedTree(t, h, root, own, sibling)
 	seedTree(t, h, foreign)
-	// The record holds a child only once it is todo, so the triage grandchildren are Dispatch's
-	// alone, and the running and done ones are recorded under their parents.
-	records := record.NewStore()
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
 		for _, grandchild := range []struct {
 			key, parent, status string
 			at                  phase.Phase
@@ -49,18 +39,17 @@ func TestASubArchitectReleasesAndRerunsOnlyIssuesUnderItsOwn(t *testing.T) {
 			{siblingRunning, sibling, "in_progress", phase.Implementing}, {siblingDone, sibling, "done", phase.Done},
 		} {
 			parent := grandchild.parent
-			if err := records.PutIssue(context.Background(), tx, record.Issue{
+			if _, err := recordtest.SeedAt(ctx, tx, records, record.Issue{
 				Key: grandchild.key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: grandchild.key, Parent: &parent,
-				Phase: grandchild.at, Status: grandchild.status, DispatchStatus: grandchild.status,
-			}); err != nil {
+				Generation: 1, Status: grandchild.status, DispatchStatus: grandchild.status,
+			}, grandchild.at); err != nil {
 				return err
 			}
 		}
 		return nil
 	}); err != nil {
-		t.Fatalf("record the grandchildren: %v", err)
+		t.Fatalf("seed the grandchildren of %s: %v", root, err)
 	}
-	// Each issue stands at its own Dispatch sequence, which the routes write it at.
 	view := func(key, status, parent string, seq int64) dispatch.Issue {
 		issue := dispatch.Issue{Key: key, ResolvedRepo: "acme/widgets", Status: status, LastSeq: seq}
 		if parent != "" {
@@ -102,9 +91,6 @@ func TestASubArchitectReleasesAndRerunsOnlyIssuesUnderItsOwn(t *testing.T) {
 		released    = answer{http.StatusConflict, "ISSUE_ALREADY_RELEASED"}
 		running     = answer{http.StatusConflict, "CHILD_RUNNING"}
 	)
-	// call makes architect's request of the route on issue and checks its answer: an applied call
-	// writes the route's one status for issue, at the sequence Dispatch showed it at, and a refused
-	// one applies no fact and writes nothing.
 	call := func(architect liveClaim, on route, issue string, want answer) {
 		t.Helper()
 		factsBefore, writesBefore, seq := len(facts.recorded()), len(statuses.writes), statuses.issues[issue].LastSeq
@@ -135,17 +121,12 @@ func TestASubArchitectReleasesAndRerunsOnlyIssuesUnderItsOwn(t *testing.T) {
 		}
 	}
 
-	// The wave is judged whole before anything is written: the sibling refuses the child under C
-	// named beside it too.
 	wave := h.request(http.MethodPost, release.path, map[string]any{"grantId": subArchitect.grant(t), "issues": []string{ownTriage, sibling}}, nil)
 	refused(t, wave, http.StatusForbidden, "ISSUE_NOT_OWNED")
 	if len(statuses.writes) != 0 || len(facts.recorded()) != 0 {
 		t.Fatalf("a refused wave wrote %#v to Dispatch and applied %#v", statuses.writes, facts.recorded())
 	}
 
-	// Each row is one issue the architect of C names, and what each route answers it, in this
-	// order. A triage issue is not recorded, so rerun_child does not find it; the calls under C
-	// that apply leave the record as it was, since the harness's handler only records the fact.
 	for _, row := range []struct {
 		issue          string
 		release, rerun answer
@@ -164,7 +145,6 @@ func TestASubArchitectReleasesAndRerunsOnlyIssuesUnderItsOwn(t *testing.T) {
 		call(subArchitect, release, row.issue, row.release)
 		call(subArchitect, rerun, row.issue, row.rerun)
 	}
-	// The root architect owns every issue of its tree, the sibling's grandchildren included.
 	call(rootArchitect, release, siblingTriage, applied)
 	call(rootArchitect, rerun, siblingDone, applied)
 

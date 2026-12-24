@@ -70,15 +70,19 @@ func actorPeople(actor string) string {
 }
 
 // provedSessionOwner is true of a stored actor, the SQL expression actor, that is a session the
-// server proved: the actor is the session, its act names that same session, and the session is
-// within the store's bound. Its `owner`, where it names one, is then the person the session
-// belongs to, whom the write that stored the actor ties to the session by an alias_of tuple and
-// makes a node of (graphstore.AuthorFacts). It is actorPeople's second arm, spelled once here so
-// that commentWriterPeople, commentPeople and the sizing's count of a comment's aliases
+// server proved: the actor is the session and its act names that same session, or the actor is a
+// proven session whose proven act names the daemon that acted for it, and the session is within
+// the store's bound. Its `owner`, where it names one, is then the person the session belongs to,
+// whom the write that stored the actor ties to the session by an alias_of tuple and makes a node
+// of (graphstore.AuthorFacts). It is actorPeople's second arm, spelled once here so that
+// commentWriterPeople, commentPeople and the sizing's count of a comment's aliases
 // (sizingWritesWith) read one rule.
 func provedSessionOwner(actor string) string {
 	return actor + `->>'kind' = 'session' and coalesce(` + actor + `->>'id', '') <> ''
-		  and ` + actor + `->'act'->>'session' = ` + actor + `->>'id'
+		  and (` + actor + `->'act'->>'session' = ` + actor + `->>'id'
+		       or (` + actor + `->'proven' = 'true'::jsonb
+		           and ` + actor + `->'act'->'session_proven' = 'true'::jsonb
+		           and ` + actor + `->'act'->>'session' <> ` + actor + `->>'id'))
 		  and octet_length(` + actor + `->>'id') <= ` + addressBound
 }
 
@@ -332,7 +336,7 @@ func storedOwners(authors string) string {
 //
 // A comment mention's attempt is read twice for the same reason: as its row, and as the
 // comment.delivery receipt its settle appends in the transaction that records the session
-// (api's completeCommentDelivery), from which the outbox records that session as well
+// (api's settleRelayIntent), from which the outbox records that session as well
 // (outbox.mentionReached). The attempt's row cannot exist without its comment, and the receipt
 // keeps its state and its session id in the log whatever becomes of either, so a session only a
 // mention reached stays held to that receipt. A fallback copy's row carries no foreign key to its
@@ -399,8 +403,8 @@ func recordedSessions(authors string) string {
 // addressed (R19), each once, with the first event that named it, null for a role only a row
 // names. The rows are a comment mention's target, a message's target and an issue's route as they
 // stand now. The events are the route every issue event recorded the issue under, the target
-// every message event recorded, the target of each mention a new comment's event named, and each
-// role an answer's text named (an ask.answered event's named_targets), which no row holds. A
+// every message event recorded, the target of each mention a comment's create or edit event named,
+// and each role an answer's text named (an ask.answered event's named_targets), which no row holds. A
 // node is history and never goes, so an issue routed to one role and then re-routed to another
 // still owes the first its node and its page: issues.route names only the second, and the
 // issue's own events name both.
@@ -413,7 +417,7 @@ func recordedSessions(authors string) string {
 // the two sides agree once the outbox has read the log; a role named by an event the outbox has
 // not read yet is a row with no node until it does.
 //
-// It reads every event of seven types, which no index narrows, so a census reads it once and binds
+// It reads every event of eight types, which no index narrows, so a census reads it once and binds
 // the names into every statement that reads the role and page rows (projection.names).
 const addressedRoles = `
 	select name, min(event) as event from (
@@ -432,7 +436,7 @@ const addressedRoles = `
 			select e.payload->>'target' where e.type in ('message.created', 'message.answered')
 			union all
 			select mention->>'target'
-			from jsonb_array_elements(case when e.type = 'comment.created'
+			from jsonb_array_elements(case when e.type in ('comment.created', 'comment.edited')
 			                                and jsonb_typeof(e.payload->'mentions') = 'array'
 			                               then e.payload->'mentions' end) mention
 			union all
@@ -442,7 +446,7 @@ const addressedRoles = `
 			                                    then e.payload->'named_targets' end) named (target)
 		) addressed (target)
 		where e.type in ('issue.created', 'issue.updated', 'issue.closed',
-		                 'message.created', 'message.answered', 'comment.created', 'ask.answered')
+		                 'message.created', 'message.answered', 'comment.created', 'comment.edited', 'ask.answered')
 		  and addressed.target like 'role:%'
 	) roles
 	where name <> ''

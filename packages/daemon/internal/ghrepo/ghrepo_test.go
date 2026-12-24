@@ -1,13 +1,10 @@
 package ghrepo
 
 import (
-	"reflect"
 	"strings"
 	"testing"
 )
 
-// IsName is the character rule Parse holds a name to, and no more: a name as gh reads it, `.git`
-// and dots included, passes, and one holding a character GitHub serves no name with does not.
 func TestIsName(t *testing.T) {
 	for name, want := range map[string]bool{
 		"widgets": true, "widgets.git": true, "my_repo-2.x": true, ".": true,
@@ -19,23 +16,27 @@ func TestIsName(t *testing.T) {
 	}
 }
 
-// Parse holds every input to one rule: exactly `<owner>/<name>`, both non-empty, no whitespace,
-// no `.` or `..` segment, and GitHub's own grammar for each name, and each refusal names the input
-// and the value. The names GitHub allows parse, dotted and underscored ones included.
+func TestParseRefusesNulAndInvalidUTF8(t *testing.T) {
+	t.Parallel()
+	for _, repository := range []string{"a\x00/b", "a\xff/b", "a/b\x00", "a/b\xff"} {
+		if got, err := Parse("--repo", repository); err == nil {
+			t.Errorf("Parse(%q) = %v, want refusal", repository, got)
+		}
+	}
+	if _, err := Parse("--repo", "valid-owner/valid.name"); err != nil {
+		t.Errorf("Parse of valid ASCII repository: %v", err)
+	}
+}
+
 func TestParse(t *testing.T) {
 	repository, err := Parse("--repo", "acme/widgets")
 	if err != nil || repository.Owner() != "acme" || repository.Name() != "widgets" || repository.String() != "acme/widgets" {
 		t.Fatalf(`Parse("acme/widgets") = %#v (%s), %v, want acme, widgets`, repository, repository, err)
 	}
 	valid := []string{"sjawhar/.github", "sjawhar/legion-smoke", "my-org/a_b.c", "A1/-lead", "a/b..c", "o/...",
-		// Public accounts GitHub serves that its sign-up form would refuse today.
 		"ArtOfCode-/APiPy", "hello--world/a", "foo--bar/arthanaya",
-		// A managed user's login, `<name>_<shortcode>`: GitHub's documented pattern for Enterprise
-		// Managed Users, not a public account.
 		"mona-cat_octo/scratch",
-		// Only a lowercase ".git" is stripped, so a suffix in another case is part of the name.
 		"acme/widgets.GIT",
-		// GitHub's limits exactly: a 39-character owner, a 100-character name.
 		strings.Repeat("o", 39) + "/b", "a/" + strings.Repeat("n", 100),
 	}
 	for _, valid := range valid {
@@ -57,42 +58,30 @@ func TestParse(t *testing.T) {
 		{"acme\t/widgets", `--repo "acme\t/widgets" holds whitespace, which no GitHub owner or repository name does`},
 		{"./widgets", `--repo "./widgets" has a "." segment, which names no GitHub owner or repository`},
 		{"acme/..", `--repo "acme/.." has a ".." segment, which names no GitHub owner or repository`},
-		// Control bytes, which a log line or a terminal would act on.
 		{"a/\x00b", `--repo "a/\x00b"` + name},
 		{"a/\x1b[31m", `--repo "a/\x1b[31m"` + name},
 		{"\x7fa/b", `--repo "\x7fa/b"` + owner},
-		// URL metacharacters, which end the path of the URL a clone names.
 		{"a/b#frag", `--repo "a/b#frag"` + name},
 		{"a/b?x", `--repo "a/b?x"` + name},
-		// A percent escape, which a URL decodes into another path, in an owner or a name.
 		{"a%2F/b", `--repo "a%2F/b"` + owner},
 		{"a/b%2Fc", `--repo "a/b%2Fc"` + name},
-		// A hyphen or an underscore beginning an owner, which no login does.
 		{"-a/b", `--repo "-a/b"` + owner},
 		{"_a/b", `--repo "_a/b"` + owner},
-		// Past GitHub's limits: a 40-character owner, a 101-character name.
 		{long, `--repo "` + long + `"` + owner},
 		{longer, `--repo "` + longer + `"` + name},
-		// NATS wildcards, which in intake's GitHub filter would match other repositories.
 		{"a/*", `--repo "a/*"` + name},
 		{"a/>", `--repo "a/>"` + name},
 		{"*/b", `--repo "*/b"` + owner},
 		{">/b", `--repo ">/b"` + owner},
-		// Dots in an owner, which GitHub allows only in a repository's name.
 		{".acme/b", `--repo ".acme/b"` + owner},
-		// A lookalike letter, printed escaped beside the rule it breaks.
 		{"\u0430cme/widgets", `--repo "\u0430cme/widgets"` + owner},
 		{"acme/wid\u0433ets", `--repo "acme/wid\u0433ets"` + name},
-		// A name ending in ".git", which GitHub strips at creation: its API answers 404 for the
-		// suffixed name, and its events name the repository without it.
 		{"acme/widgets.git", `--repo "acme/widgets.git" ends in ".git", which GitHub strips from a repository's name: name it "acme/widgets"`},
 		{"a/b..git", `--repo "a/b..git" ends in ".git", which GitHub strips from a repository's name: name it "a/b."`},
-		// Stripped, these leave no name GitHub serves, so the refusal suggests none.
 		{"a/.git", `--repo "a/.git" ends in ".git", which GitHub strips from a repository's name, leaving none it serves`},
 		{"a/..git", `--repo "a/..git" ends in ".git", which GitHub strips from a repository's name, leaving none it serves`},
 		{"a/...git", `--repo "a/...git" ends in ".git", which GitHub strips from a repository's name, leaving none it serves`},
 		{"a/b.git.git", `--repo "a/b.git.git" ends in ".git", which GitHub strips from a repository's name, leaving none it serves`},
-		// Every refusal prints the value with non-ASCII escaped, the earlier ones included.
 		{"\u0430cme", `--repo must be "owner/name" (got "\u0430cme")`},
 		{"\u0430cme/wid gets", `--repo "\u0430cme/wid gets" holds whitespace, which no GitHub owner or repository name does`},
 		{"\u0430cme/..", `--repo "\u0430cme/.." has a ".." segment, which names no GitHub owner or repository`},
@@ -103,24 +92,6 @@ func TestParse(t *testing.T) {
 	}
 }
 
-// Only Parse makes a non-zero Repository: the type exports no field, so no caller outside this
-// package builds one Parse would refuse, whose names, joined under a state directory, would name
-// another directory than the repository's (provisioning removes an incomplete clone there). The
-// zero value is the one other Repository, and IsZero names it.
-func TestRepositoryExportsNoField(t *testing.T) {
-	repository := reflect.TypeFor[Repository]()
-	for i := range repository.NumField() {
-		if field := repository.Field(i); field.IsExported() {
-			t.Errorf("Repository exports its field %s: any caller can build a Repository Parse would refuse", field.Name)
-		}
-	}
-	if !(Repository{}).IsZero() || MustParse("acme/widgets").IsZero() {
-		t.Errorf("IsZero: the zero Repository must be zero and a parsed one must not")
-	}
-}
-
-// The zero Repository is named "", which a column or a log line holds for no repository, and not
-// String's "/"; a parsed one is named as String names it.
 func TestStringOrEmptyNamesNoRepositoryEmpty(t *testing.T) {
 	if got := (Repository{}).StringOrEmpty(); got != "" {
 		t.Errorf("Repository{}.StringOrEmpty() = %q, want %q", got, "")

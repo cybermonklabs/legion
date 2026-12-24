@@ -11,14 +11,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// returnToNeedsFail is the refusal of a returnTo on what names it, as returnToRefusal writes it.
 func returnToNeedsFail(what string) string {
 	return what + " names returnTo, and only the completion of a step that failed, with the verdict fail, names the step its task returns to: send it again without returnTo; nothing was recorded"
 }
 
-// completionKeys is the key of each completion of key the intake processed, in order.
 func completionKeys(t *testing.T, h *harness, key string) []string {
 	t.Helper()
 	rows, err := h.store.Pool().Query(context.Background(), "select event_id from processed_events where event_id like $1 order by event_id", "handoff:"+key+":%")
@@ -40,21 +39,16 @@ func completionKeys(t *testing.T, h *harness, key string) []string {
 	return keys
 }
 
-// A step that failed names the step its task returns to with returnTo, by its place in the
-// task, 1 for its first. Only the completion of a tester or of a role of the deployment with the
-// verdict fail names one: a pass, another of Legion's roles' completion and a place below 1 are refused before anything is recorded, each
-// with its reason. A fail naming a step carries it on the fact, and its key names the place, so a
-// fail naming another step, after the workflow refused the first, is a fact of its own; a fail
-// naming none keeps today's key.
 func TestAFailedStepNamesTheStepItReturnsTo(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
-	written := tester.writeHandoff("test", 1)
+	written := tester.report("test", 1)
 	report := func(verdict string, returnTo *int) *httptest.ResponseRecorder {
 		t.Helper()
 		return h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests " + verdict, Verdict: verdict,
-			HandoffID: written, HandoffVersion: 1, ReturnTo: returnTo})
+			Report: written, ReturnTo: returnTo})
 	}
 	needsFail := returnToNeedsFail("this completion of phase testing of LEGION-208")
 
@@ -90,16 +84,14 @@ func TestAFailedStepNamesTheStepItReturnsTo(t *testing.T) {
 	if want := []int{1, 2, 0}; !reflect.DeepEqual(named, want) {
 		t.Fatalf("the completions' ReturnTo = %v, want %v", named, want)
 	}
-	today := "handoff:LEGION-208:1:1:1:tester:testing:0:" + written + ":fail"
+	today := "handoff:LEGION-208:1:1:1:tester:testing:" + plan.DefaultTask + ":0:0::fail"
 	if got, want := completionKeys(t, h, "LEGION-208"), []string{today, today + ":1", today + ":2"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the completion keys = %q, want %q", got, want)
 	}
 }
 
-// A production check's report is no step, so it names no step to return to: a report naming
-// returnTo is refused, whatever its verdict, and nothing is recorded. Control: the same report
-// without it is taken.
 func TestACheckReportNamesNoStepToReturnTo(t *testing.T) {
+	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
 	seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)

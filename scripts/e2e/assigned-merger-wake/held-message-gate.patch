@@ -1,20 +1,11 @@
 diff --git a/packages/daemon/internal/daemon/merge_queue_removal.go b/packages/daemon/internal/daemon/merge_queue_removal.go
 --- a/packages/daemon/internal/daemon/merge_queue_removal.go
 +++ b/packages/daemon/internal/daemon/merge_queue_removal.go
-@@ -259,16 +259,7 @@
+@@ -161,7 +161,7 @@
  	}
  	if held.Released() {
  		if m.role == claim.RoleMerger {
--			assigned, err := r.mergerAssigned(ctx, m.issue, &held.Claim)
--			if err != nil {
--				return err
--			}
--			if assigned {
--				err = r.mergerWaitsForItsNews(ctx, m.issue)
--			} else {
--				err = r.mergerWaitsForTheDesignGate(ctx, m.issue, m.role)
--			}
--			if err != nil {
+-			if err := r.mergerWaitsForDesign(ctx, m.issue, &held.Claim, "", m.pullRequest, false); err != nil {
 +			if err := r.mergerWaitsForTheDesignGate(ctx, m.issue, m.role); err != nil {
  				return err
  			}

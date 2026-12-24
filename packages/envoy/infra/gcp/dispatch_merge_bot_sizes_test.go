@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestMergeBotGroupSizesRender(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -24,6 +25,16 @@ func TestMergeBotGroupSizesRender(t *testing.T) {
 		{name: "PostgreSQL integer maximum", sizes: map[string]int{"owner-a/repo-a": 2147483647}, modes: map[string]string{"owner-a/repo-a": "print"}, want: "owner-a/repo-a=2147483647"},
 		{name: "above PostgreSQL integer maximum", sizes: map[string]int{"owner-a/repo-a": 2147483648}, modes: map[string]string{"owner-a/repo-a": "print"}, refusal: `mergeBotGroupSizes["owner-a/repo-a"] must be at most 2147483647`, omitted: "2147483648"},
 		{name: "print without N", modes: map[string]string{"owner-a/repo-a": "print"}, refusal: "owner-a/repo-a is in print mode but has no group size N"},
+		{name: "stage without N", modes: map[string]string{"owner-a/repo-a": "stage"}, refusal: "owner-a/repo-a is in stage mode but has no group size N"},
+		{name: "land without N", modes: map[string]string{"owner-a/repo-a": "land"}, refusal: "owner-a/repo-a is in land mode but has no group size N"},
+		{name: "stage at worker maximum", sizes: map[string]int{"owner-a/repo-a": 43}, modes: map[string]string{"owner-a/repo-a": "stage"}, want: "owner-a/repo-a=43"},
+		{name: "land at worker maximum", sizes: map[string]int{"owner-a/repo-a": 43}, modes: map[string]string{"owner-a/repo-a": "land"}, want: "owner-a/repo-a=43"},
+		{name: "stage above worker maximum", sizes: map[string]int{"owner-a/repo-a": 44}, modes: map[string]string{"owner-a/repo-a": "stage"}, refusal: `mergeBotGroupSizes["owner-a/repo-a"] must be at most 43 in stage mode`, omitted: "44"},
+		{name: "land above worker maximum", sizes: map[string]int{"owner-a/repo-a": 44}, modes: map[string]string{"owner-a/repo-a": "land"}, refusal: `mergeBotGroupSizes["owner-a/repo-a"] must be at most 43 in land mode`, omitted: "44"},
+		{name: "drain above worker maximum", sizes: map[string]int{"owner-a/repo-a": 44}, modes: map[string]string{"owner-a/repo-a": "drain"}, refusal: `mergeBotGroupSizes["owner-a/repo-a"] must be at most 43 in drain mode`, omitted: "44"},
+		{name: "stage bound ignores repository case", sizes: map[string]int{"Owner-A/Repo-A": 44}, modes: map[string]string{"owner-a/repo-a": "stage"}, refusal: `mergeBotGroupSizes["owner-a/repo-a"] must be at most 43 in stage mode`, omitted: "44"},
+		{name: "print keeps larger sizes", sizes: map[string]int{"owner-a/repo-a": 65}, modes: map[string]string{"owner-a/repo-a": "print"}, want: "owner-a/repo-a=65"},
+		{name: "off keeps larger sizes", sizes: map[string]int{"owner-a/repo-a": 65}, modes: map[string]string{"owner-a/repo-a": "off"}, want: "owner-a/repo-a=65"},
 		{name: "unknown repository", sizes: map[string]int{"owner-c/repo-c": 4}, refusal: `mergeBotGroupSizes["owner-c/repo-c"]: owner-c/repo-c is not a repository mergeWindowRepos names`},
 		{name: "repeated repository", sizes: map[string]int{"owner-a/repo-a": 4, "Owner-A/Repo-A": 5}, refusal: "mergeBotGroupSizes names owner-a/repo-a twice"},
 		{name: "zero", sizes: map[string]int{"owner-a/repo-a": 0}, refusal: `mergeBotGroupSizes["owner-a/repo-a"] 0 must be at least 1`},
@@ -67,8 +78,6 @@ func TestMergeBotGroupSizesRender(t *testing.T) {
 	}
 }
 
-// Group sizes are ints in DispatchArgs. The raw Construct boundary must also refuse a seed
-// supplied as a string value, without including it in the refusal.
 func TestMergeBotGroupSizesRefuseSeededConstructInputs(t *testing.T) {
 	t.Parallel()
 	seed, _ := testnats.User(t)

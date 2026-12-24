@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The `legion-pr-state` skill reads a head's check runs from the CI settlement's list, and reads
+  GitHub only where the list does not answer: another head, a required check or commit status the
+  list does not name, a required App the listed entry does not name, a run's log or output, and the
+  head's runs before a push of a base merge. Its GitHub reads moved to
+  `references/head-checks-from-github.md`.
+time: 2026-12-15T03:19:44Z
+custom:
+    Issue: INFRA-4192

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Admission keeps a delivery-rank decision across unrelated issue changes when Dispatch supplies
+  rank-input revisions. It still checks event sequences when either side has no revision.
+time: 2026-12-12T07:50:11Z
+custom:
+  Issue: INFRA-9068

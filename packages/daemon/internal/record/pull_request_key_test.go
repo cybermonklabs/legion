@@ -10,16 +10,15 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// keyedPullRequest is an open pull request of LEGION-208 in repo, numbered number, on the issue's
-// own branch, onto base.
 func keyedPullRequest(repo string, number int, base string) PullRequest {
 	return PullRequest{Issue: planIssue, Repo: repo, Number: number, Branch: "legion/" + planIssue, Base: base,
 		HeadSHA: fmt.Sprintf("head-%d", number), Failing: []string{}, State: PullRequestOpen}
 }
 
-// repoNumbers is each of prs as owner/name#number, the repository lowered, in order.
 func repoNumbers(prs []PullRequest) []string {
 	named := make([]string, len(prs))
 	for i, pr := range prs {
@@ -28,26 +27,8 @@ func repoNumbers(prs []PullRequest) []string {
 	return named
 }
 
-// The record keeps one row for each pull request of an issue, keyed by its repository and its
-// number (dispatch://INFRA-5910 D1), and the issue is a column of the row. LEGION-208's plan has
-// one task, a, which holds the issue's own branch, legion/LEGION-208, in the issue's repository,
-// acme/widgets, whose default branch is release/v7.1. Four pull requests stand on that one branch
-// name: two in acme/widgets, #40 onto a branch of its own and #41 onto the issue's default branch,
-// and two in acme/gadgets, #41 and #46. All four read back by their repository and number, each its
-// own row. A read that has only a branch answers each open row on it, and a row closed leaves that
-// answer. A row written again under another spelling of its repository is the same row: the issue
-// keeps one row of it, and the write lands on it.
-//
-// A pull request of another repository on a branch name a task holds is no task's (D7):
-// acme/gadgets' two read the task "", and the plan holds no branch of acme/gadgets. Of the two of
-// task a, the task's own is #41, the first whose base is the issue's default branch, though #40 has
-// the lower number; #40 is another pull request of the task. The task reads leave out each pull
-// request of another repository, and the set of the issue holds the task's rows and the linked
-// acme/gadgets#41, not the unlinked acme/gadgets#46.
-//
-// The fault it catches is the key (issue, branch): the second row of the branch replaces the first,
-// and acme/gadgets' rows take acme/widgets' place.
 func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -59,12 +40,12 @@ func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
 	gadgetsSecond := keyedPullRequest("acme/gadgets", 46, "main")
 	every := []PullRequest{other, own, gadgets, gadgetsSecond}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, writeIssue(ctx, tx, records, issue))
 		v := PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
 			GivenBy: planOwner, GivenAt: planGivenAt}
 		putPlan(t, tx, v, []PlanTask{{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1,
 			BlockText: "Build the widget.", State: TaskRunning}}, nil)
-		given, err := records.AssignTaskBranch(ctx, tx, planIssue, issue.Generation, "a")
+		given, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, "a").ID)
 		must(t, err)
 		if given != branch {
 			t.Fatalf("task a's branch = %q, want the issue's own, %s", given, branch)
@@ -109,7 +90,6 @@ func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
 			}
 		}
 
-		// A pull request of another repository on the task's branch name is no task's (D7).
 		for _, want := range []struct {
 			pr   PullRequest
 			task string
@@ -130,17 +110,17 @@ func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
 			t.Fatalf("the task of %s in acme/gadgets = %q, %t; want none", branch, task, ok)
 		}
 
-		// The task's own pull request is the first whose base is the issue's default branch.
-		ofTask, err := records.PullRequestOfTask(ctx, tx, planIssue, "a")
+		a := taskOf(t, tx, planIssue, issue.Generation, "a").ID
+		ofTask, err := records.PullRequestOfTask(ctx, tx, a)
 		must(t, err)
-		rowOfTask, err := records.PullRequestRowOfTask(ctx, tx, planIssue, "a")
+		rowOfTask, err := records.PullRequestRowOfTask(ctx, tx, a)
 		must(t, err)
 		merge, err := records.MergePullRequest(ctx, tx, planIssue)
 		must(t, err)
-		byIssue, err := records.PullRequest(ctx, tx, planIssue)
+		onBranch, err := records.PullRequestOnBranch(ctx, tx, planIssue, branch)
 		must(t, err)
 		for name, got := range map[string]*PullRequest{
-			"PullRequestOfTask": ofTask, "PullRequestRowOfTask": rowOfTask, "MergePullRequest": merge, "PullRequest": byIssue,
+			"PullRequestOfTask": ofTask, "PullRequestRowOfTask": rowOfTask, "MergePullRequest": merge, "PullRequestOnBranch": onBranch,
 		} {
 			if got == nil || got.Repo != own.Repo || got.Number != own.Number {
 				t.Fatalf("%s of task a = %+v, want %s#%d, the first on the default branch", name, got, own.Repo, own.Number)
@@ -148,8 +128,6 @@ func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
 		}
 	})
 
-	// A link of acme/gadgets#41: the task reads leave it out, the issue's set holds it, and
-	// LeftPullRequests answers the unlinked acme/gadgets#46 alone.
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.ReplacePullRequestLinks(ctx, tx, planIssue, []PullRequestLink{{Repo: "Acme/Gadgets", Number: 41}}))
 	})
@@ -167,14 +145,14 @@ func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
 			t.Fatalf("the task pull requests of %s = %v, want %v: the task's own first among its rows, and no pull request of another repository",
 				planIssue, got, want)
 		}
-		sets, merges, err := records.PullRequestSetsAndMergesOf(ctx, tx, []string{planIssue, "LEGION-209"})
+		projected, err := records.ProjectionPullRequests(ctx, tx, []string{planIssue, "LEGION-209"})
 		must(t, err)
-		if got, want := repoNumbers(sets[planIssue]), []string{"acme/gadgets#41", "acme/widgets#40", "acme/widgets#41"}; !reflect.DeepEqual(got, want) ||
-			len(sets) != 1 {
-			t.Fatalf("the sets of %s and LEGION-209 = %v, want %s's alone, %v: the task's pull requests and the linked one", planIssue, sets,
-				planIssue, want)
+		if got, want := repoNumbers(projected[planIssue].Set), []string{"acme/gadgets#41", "acme/widgets#40", "acme/widgets#41"}; !reflect.DeepEqual(got, want) ||
+			len(projected) != 1 {
+			t.Fatalf("the projection of %s and LEGION-209 = %v, want %s's alone with the set %v: the task's pull requests and the linked one",
+				planIssue, projected, planIssue, want)
 		}
-		if m := merges[planIssue]; m.Repo != own.Repo || m.Number != own.Number {
+		if m := projected[planIssue].Merge; m == nil || m.Repo != own.Repo || m.Number != own.Number {
 			t.Fatalf("the merge of %s = %+v, want %s#%d", planIssue, m, own.Repo, own.Number)
 		}
 		left, err := records.LeftPullRequests(ctx, tx, planIssue)
@@ -184,7 +162,6 @@ func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
 		}
 	})
 
-	// The same pull request written under another spelling of its repository is the same row.
 	again := own
 	again.Repo, again.HeadSHA = "ACME/WIDGETS", "head-41-again"
 	closed := gadgetsSecond
@@ -211,7 +188,6 @@ func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
 		if got, want := repoNumbers(open), []string{"acme/gadgets#41"}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("the open pull requests of acme/gadgets on %s after #46 closed = %v, want %v", branch, got, want)
 		}
-		// MovePullRequest and DeletePullRequest key on (lower(repo), number).
 		must(t, records.MovePullRequest(ctx, tx, "acme/gadgets", 46, "acme/moved"))
 		moved, err := records.PullRequestRowByNumber(ctx, tx, "ACME/MOVED", 46)
 		must(t, err)
@@ -227,12 +203,106 @@ func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
 	})
 }
 
-// A row of each kind that names a pull request by its number, as the release before this one
-// wrote it, carries no repository: that release read each in its issue's repository. Such a row
-// still decodes, and it names the issue's repository (D8 of dispatch://INFRA-5910): a merge-queue
-// read, a merge-queue removal, a conflict's second read and a merge forward's message. A row of
-// this release names the repository it carries, in another repository than the issue's too.
+func TestARunNamesItsBranchsOwnPullRequest(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	issue := issueFixture(planIssue)
+	branch := "legion/" + planIssue
+	const agent claim.Token = "legion-legion-legion-208-implementer"
+	at := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	reads := []struct {
+		name string
+		read func(context.Context, pgx.Tx, StepRef) (*PullRequest, error)
+	}{{"PullRequestOfRun", records.PullRequestOfRun}, {"PullRequestRowOfRun", records.PullRequestRowOfRun}}
+	named := func(tx pgx.Tx, ref StepRef) string {
+		t.Helper()
+		run, found, err := records.Run(ctx, tx, ref)
+		must(t, err)
+		if !found {
+			t.Fatalf("Run of %+v found no run", ref)
+		}
+		stored := ""
+		if run.PullRequest != nil {
+			stored = fmt.Sprintf("%s#%d", run.PullRequest.Repo, run.PullRequest.Number)
+		}
+		for _, of := range reads {
+			pr, err := of.read(ctx, tx, ref)
+			must(t, err)
+			got := ""
+			if pr != nil {
+				got = fmt.Sprintf("%s#%d", pr.Repo, pr.Number)
+			}
+			if got != stored {
+				t.Fatalf("%s of %+v = %q, want %q, the pull request its stored run names", of.name, ref, got, stored)
+			}
+		}
+		return stored
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, writeIssue(ctx, tx, records, issue))
+		v := PlanVersion{Issue: planIssue, Generation: issue.Generation, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner,
+			GivenBy: planOwner, GivenAt: planGivenAt}
+		putPlan(t, tx, v, []PlanTask{{Issue: planIssue, Generation: issue.Generation, Task: "a", PlanVersion: 1,
+			BlockText: "Build the widget.", State: TaskRunning}}, nil)
+		given, err := records.AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, issue.Generation, "a").ID)
+		must(t, err)
+		if given != branch {
+			t.Fatalf("task a's branch = %q, want the issue's own, %s", given, branch)
+		}
+		a := taskOf(t, tx, planIssue, issue.Generation, "a").ID
+		begin := func(position int) StepRef {
+			t.Helper()
+			run, err := records.StartRun(ctx, tx, a, TaskPlace{Kind: PlaceStep, Position: position},
+				runStart(StepPlace{Task: "a", Kind: PlaceStep, Place: position}, agent, at))
+			must(t, err)
+			return run.Ref
+		}
+		wantNamed := func(what string, ref StepRef, want string) {
+			t.Helper()
+			if got := named(tx, ref); got != want {
+				t.Fatalf("%s names %q, want %q", what, got, want)
+			}
+		}
+
+		must(t, records.PutPullRequest(ctx, tx, keyedPullRequest("acme/gadgets", 41, "main")))
+		first := begin(1)
+		wantNamed("a start with acme/gadgets#41 alone on the branch", first, "")
+		must(t, records.PutPullRequest(ctx, tx, keyedPullRequest("acme/widgets", 40, branch+"-ci-base")))
+		wantNamed("the open run after a write of acme/widgets#40", first, "acme/widgets#40")
+		must(t, records.PutPullRequest(ctx, tx, keyedPullRequest("acme/widgets", 41, issue.DefaultBranch)))
+		wantNamed("the open run after a write of acme/widgets#41 onto the default branch", first, "acme/widgets#41")
+		second := begin(2)
+		wantNamed("a start with two pull requests of its repository on the branch", second, "acme/widgets#41")
+
+		must(t, records.ReplacePullRequestLinks(ctx, tx, planIssue, []PullRequestLink{{Repo: "acme/gadgets", Number: 41}}))
+		must(t, records.PutPullRequest(ctx, tx, keyedPullRequest("acme/gadgets", 41, issue.DefaultBranch)))
+		wantNamed("the open run after a write of the linked acme/gadgets#41", second, "acme/widgets#41")
+
+		end(t, tx, first)
+		closed := keyedPullRequest("acme/widgets", 41, issue.DefaultBranch)
+		closed.State = PullRequestClosed
+		must(t, records.PutPullRequest(ctx, tx, closed))
+		wantNamed("the open run after acme/widgets#41 closed", second, "acme/widgets#40")
+		wantNamed("the ended run after acme/widgets#41 closed", first, "acme/widgets#41")
+		must(t, records.PutPullRequest(ctx, tx, keyedPullRequest("acme/widgets", 44, issue.DefaultBranch)))
+		wantNamed("the open run after a later acme/widgets#44 onto the default branch", second, "acme/widgets#44")
+		wantNamed("the ended run after a later acme/widgets#44 onto the default branch", first, "acme/widgets#41")
+
+		if _, err := RenameIssueRepository(ctx, tx, planIssue, "acme/widgets", "acme/renamed"); err != nil {
+			t.Fatalf("rename acme/widgets to acme/renamed on %s: %v", planIssue, err)
+		}
+		wantNamed("the ended run after the rename", first, "acme/renamed#41")
+		wantNamed("the open run after the rename", second, "acme/renamed#44")
+		must(t, records.MovePullRequest(ctx, tx, "ACME/RENAMED", 41, "acme/moved"))
+		wantNamed("the ended run after its pull request moved", first, "acme/moved#41")
+		wantNamed("the open run after another pull request moved", second, "acme/renamed#44")
+	})
+}
+
 func TestAnOutboxRowOfTheReleaseBeforeReadsInTheIssuesRepository(t *testing.T) {
+	t.Parallel()
 	const issueRepo, otherRepo = "acme/widgets", "acme/gadgets"
 	firstRead := time.Date(2026, 11, 27, 1, 0, 0, 0, time.UTC)
 	for _, row := range []struct {
@@ -266,4 +336,76 @@ func TestAnOutboxRowOfTheReleaseBeforeReadsInTheIssuesRepository(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPullRequestDraftObservationsAreFencedAndSurviveOtherWrites(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st, records := migratedStore(t), NewStore()
+	issue := issueFixture(planIssue)
+	pr := keyedPullRequest("acme/widgets", 41, issue.DefaultBranch)
+	at := time.Date(2026, 12, 12, 22, 0, 0, 0, time.UTC)
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, writeIssue(ctx, tx, records, issue))
+		pr.Draft, pr.DraftAt = true, at
+		must(t, records.PutPullRequest(ctx, tx, pr))
+		read := func(draft bool, clock time.Time) {
+			t.Helper()
+			got, err := records.PullRequestByNumber(ctx, tx, "ACME/Widgets", 41)
+			must(t, err)
+			if got == nil || got.Draft != draft || !got.DraftAt.Equal(clock) {
+				t.Fatalf("draft observation = %+v, want draft %t at %s", got, draft, clock)
+			}
+		}
+		read(false, time.Time{})
+		for i, row := range []struct {
+			name    string
+			draft   bool
+			at      time.Time
+			changed bool
+			want    bool
+			clock   time.Time
+		}{
+			{"unclocked first", true, time.Time{}, true, true, time.Time{}},
+			{"first clock", false, at, true, false, at},
+			{"newer", true, at.Add(time.Minute), true, true, at.Add(time.Minute)},
+			{"older", false, at, false, true, at.Add(time.Minute)},
+			{"equal", false, at.Add(time.Minute), true, false, at.Add(time.Minute)},
+			{"same flag newer clock", false, at.Add(2 * time.Minute), false, false, at.Add(2 * time.Minute)},
+			{"zero keeps clock", true, time.Time{}, true, true, at.Add(2 * time.Minute)},
+		} {
+			recordedAt := at.Add(time.Hour + time.Duration(i)*time.Second)
+			before, err := records.PullRequestByNumber(ctx, tx, "ACME/Widgets", 41)
+			must(t, err)
+			changed, err := records.SetPullRequestDraft(ctx, tx, "ACME/WIDGETS", 41, row.draft, row.at, recordedAt)
+			must(t, err)
+			if changed != row.changed {
+				t.Fatalf("%s: changed = %t, want %t", row.name, changed, row.changed)
+			}
+			read(row.want, row.clock)
+			after, err := records.PullRequestByNumber(ctx, tx, "ACME/Widgets", 41)
+			must(t, err)
+			wantChangedAt := before.DraftChangedAt
+			if row.changed {
+				wantChangedAt = recordedAt
+			}
+			if !after.DraftChangedAt.Equal(wantChangedAt) {
+				t.Fatalf("%s: DraftChangedAt = %s, want %s", row.name, after.DraftChangedAt, wantChangedAt)
+			}
+		}
+		stale := pr
+		stale.Draft, stale.DraftAt, stale.HeadSHA = false, time.Time{}, "new-head"
+		must(t, records.PutPullRequest(ctx, tx, stale))
+		read(true, at.Add(2*time.Minute))
+		_, err := records.ClearGeneration(ctx, tx, issue, forgetNothing)
+		must(t, err)
+		read(true, at.Add(2*time.Minute))
+		changed, err := records.SetPullRequestDraft(ctx, tx, "acme/widgets", 9999, true, at, at)
+		must(t, err)
+		missing, err := records.PullRequestRowByNumber(ctx, tx, "acme/widgets", 9999)
+		must(t, err)
+		if changed || missing != nil {
+			t.Fatalf("absent pull request: changed %t, row %+v; want no write", changed, missing)
+		}
+	})
 }

@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// inventoryStore keeps the rig's claim/lifecycle stand-ins but reads the slot inventory through
-// production SQL. No precomputed map can conceal a difference from the workflow's placement rule.
 type inventoryStore struct {
 	Store
 	plans *store.Store
@@ -29,9 +27,6 @@ func (s inventoryStore) PlanAgents(ctx context.Context, project, issue string) (
 	return s.plans.PlanAgents(ctx, project, issue)
 }
 
-// An existing implementer claim builds a pod with the prober's own slot before that claim starts.
-// Adding the same plan to an older pod detects that slot as drift. Both paths read real named
-// steps and role definitions; a shared stored key is not a shared effective claim slot.
 func TestTheProductionPlanInventoryBuildsAndDriftsTheOtherRoleOfASharedKey(t *testing.T) {
 	t.Parallel()
 	for _, addedLater := range []bool{false, true} {
@@ -92,13 +87,19 @@ func TestTheProductionPlanInventoryBuildsAndDriftsTheOtherRoleOfASharedKey(t *te
 				t.Fatal("the pod has no prober Secret")
 			}
 			owner := string(secret.Data[GitHubDefaultKey])
-			// The rig's leases are refusingOwnerTokens': a role of the type testing acts as the review App.
 			if token, err := ghconfig.TokenFromHosts(secret.Data[GitHubHostsKey(owner)]); err != nil || token != "ghs_"+string(appauth.Review)+"_"+strings.ToLower(owner)+"_write" {
 				t.Fatalf("the prober's credential = %q, %v, want the review App's write lease on %s", token, err, owner)
 			}
-			prober, err := record.PlaceClaim(testProject, testTree, "prober", steps[1], true)
-			if err != nil || prober != "legion-legion-legion-208-prober" {
-				t.Fatalf("PlaceClaim = %s, %v, want the prober's own claim", prober, err)
+			var prober claim.Token
+			if err := store.Transact(g.ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				stored, err := records.Plan(ctx, tx, testTree, 1)
+				if err != nil {
+					return err
+				}
+				prober, err = record.StepRunClaim(testProject, testTree, "prober", stored.Steps["a"][1], true)
+				return err
+			}); err != nil || prober != "legion-legion-legion-208-prober" {
+				t.Fatalf("StepRunClaim = %s, %v, want the prober's own claim", prober, err)
 			}
 			if _, lack := g.r.PodLacks(testTree, "prober", "prober"); lack.Any() {
 				t.Fatalf("the actual prober start would wait for its slot: %+v", lack)

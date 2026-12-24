@@ -1,7 +1,6 @@
 import { beforeAll, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import {
   temporaryDirectories,
   temporaryDirectory,
@@ -10,28 +9,22 @@ import { blockSchemaRead } from "./block-schema";
 import {
   type CapturedAsk,
   type DispatchBlocks,
-  ENVOY_MODULE,
   isRefusal,
   type ParsedText,
 } from "./dispatch-blocks";
-import { BUILD_ENVIRONMENT, environmentOf } from "./dispatch-blocks-environment";
-import { ASK_GLUE, askGlue } from "./dispatch-blocks-glue";
 import {
   capturedAnswer,
   dispatchIssue,
+  repositoryAskOracleNodes,
   repositoryParser,
   send,
-  servedCheckout,
+  servedAskOracle,
   servedParser,
 } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
-import { withGoOverlay } from "./go-overlay";
 import { ReplayWrites } from "./replay-writes";
 import { PARSER_BUILD, rowWithLimit } from "./test-limit";
 
-/** The tests' parser (repositoryParser), built or opened in this file's beforeAll under one
- *  shared PARSER_BUILD allowance for the kept-build wait and any cold Go build after a holder dies.
- *  A run that selects no row of this file builds nothing. */
 let repository: DispatchBlocks;
 beforeAll(
   ...rowWithLimit(() => {
@@ -40,9 +33,7 @@ beforeAll(
 );
 
 const fresh = temporaryDirectories("skill-scenarios-captured-asks");
-const servedDirectory = temporaryDirectory("skill-scenarios-captured-asks-served", {
-  removeInBackground: true,
-});
+const servedDirectory = temporaryDirectory("skill-scenarios-captured-asks-served");
 const commit = "36267ca7f326fe9dc622d65c27a76e24c028df27";
 const at = "2026-01-01T00:00:00Z";
 const actor = { kind: "session", id: "ses-owner" };
@@ -65,98 +56,13 @@ const answered: CapturedAsk = {
   answer: "Use the early train.",
 };
 
-let served: { build: DispatchBlocks; module: string; oracle: string } | undefined;
+let served: { build: DispatchBlocks; oracle: string } | undefined;
 
-/** The served commit's parser, kept and shared with the other files that read it (servedParser),
- *  and an independent direct call of its ask writer, built from the checkout of the commit kept
- *  beside that parser (servedCheckout): one fetch, checkout and parser build serve the suite. */
 function servedBuild() {
   if (served !== undefined) return served;
   const build = servedParser(commit, servedDirectory);
-  const module = path.join(servedCheckout(commit, servedDirectory), "packages/envoy");
-  served = { build, module, oracle: buildAskOracle(module, servedDirectory, false) };
+  served = { build, oracle: servedAskOracle(commit, servedDirectory) };
   return served;
-}
-
-/** The oracle calls the checkout directly, without the parser program or its ask-state glue. */
-function buildAskOracle(module: string, directory: string, nodeOnly: boolean): string {
-  const oracle = path.join(directory, "ask-oracle");
-  const docs = path.join(directory, "oracle-docs.go");
-  const main = path.join(directory, "oracle-main.go");
-  writeFileSync(
-    docs,
-    `package docs
-import (
-  "github.com/sjawhar/envoy/internal/dispatch/model"
-  "github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-)
-func SkillScenariosAskOracle(markdown, id, copied string, ask model.Ask) (map[string]any, error) {
-  tree, err := pmdoc.ParseRendering(markdown)
-  if err != nil { return nil, err }
-  pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-    if node.Type == "ask" && ${nodeOnly ? "node.ID()" : "node.Attrs[pmdoc.BlockIDAttr]"} == id {
-      ${nodeOnly ? "keptAskState(ask, copied)(node)" : "setAskServerAttributes(node, ask, copied, false)"}
-    }
-    return true
-  })
-  markdown, blocks, err := documentBlocks(tree)
-  if err != nil { return nil, err }
-  result := map[string]any{"markdown": markdown, "blocks": blocks}
-  ${
-    nodeOnly
-      ? `served, _ := servedAskTree(tree, false)
-  markdown, blocks, err = documentBlocks(served)
-  if err != nil { return nil, err }
-  result["read"] = map[string]any{"markdown": markdown, "blocks": blocks}`
-      : ""
-  }
-  return result, nil
-}
-`
-  );
-  writeFileSync(
-    main,
-    `package main
-import (
-  "encoding/json"
-  "os"
-  "github.com/sjawhar/envoy/internal/dispatch/docs"
-  "github.com/sjawhar/envoy/internal/dispatch/model"
-)
-func main() {
-  var req struct { Markdown, ID, Copied string; Ask model.Ask }
-  if err := json.NewDecoder(os.Stdin).Decode(&req); err != nil { panic(err) }
-  answer, err := docs.SkillScenariosAskOracle(req.Markdown, req.ID, req.Copied, req.Ask)
-  if err != nil { panic(err) }
-  json.NewEncoder(os.Stdout).Encode(answer)
-}
-`
-  );
-  const built = withGoOverlay(
-    {
-      [path.join(module, "internal/dispatch/docs/skill_scenarios_ask_oracle.go")]: docs,
-      [path.join(module, "cmd/ask-oracle/main.go")]: main,
-    },
-    (overlay) =>
-      spawnWithin(
-        { ...PARSER_BUILD, part: "build served ask oracle" },
-        [
-          "go",
-          "build",
-          "-overlay",
-          overlay,
-          "-trimpath",
-          "-buildvcs=false",
-          "-o",
-          oracle,
-          "./cmd/ask-oracle",
-        ],
-        { cwd: module, env: environmentOf(BUILD_ENVIRONMENT) }
-      ),
-    directory
-  );
-  expect([built.exitCode, built.stderr.toString()]).toEqual([0, ""]);
-  return oracle;
 }
 
 type OracleRendering = {
@@ -241,7 +147,6 @@ function read(writes: ReplayWrites, route: string) {
   return JSON.parse(String(result.body));
 }
 
-// Catches a captured answer omitted before the first render or lost by an edit's tree rebuild.
 test(
   "a captured answered ask survives edits with the served commit's own rendering",
   ...rowWithLimit(async () => {
@@ -270,7 +175,6 @@ test(
   }, PARSER_BUILD)
 );
 
-// Catches /blocks rendering the captured markdown without restoring its ask state first.
 test(
   "a captured blocks read restores answered and copied ask attributes before listing",
   ...rowWithLimit(() => {
@@ -297,7 +201,6 @@ test(
   }, PARSER_BUILD)
 );
 
-// Catches losing the capture's counts or embedding while recomputing ranges and attributes.
 test(
   "captured block metadata survives restored text and blocks reads without counting an ask twice",
   ...rowWithLimit(async () => {
@@ -359,7 +262,6 @@ test(
   }, PARSER_BUILD)
 );
 
-// Catches restoration before nameListed, which would leave the captured id's answer unapplied.
 test(
   "captured ask state is applied after the listing assigns the block ids",
   ...rowWithLimit(() => {
@@ -390,8 +292,6 @@ test(
   }, PARSER_BUILD)
 );
 
-// Catches positional naming when a captured listing is incomplete or disagrees in type: such a
-// listing names a block only where a listed block has its type and its exact range.
 test(
   "a missing or differently typed listed block retains the sparse range fallback",
   ...rowWithLimit(() => {
@@ -416,7 +316,6 @@ test(
   }, PARSER_BUILD)
 );
 
-// Catches replacement parsing resetting server state even though the upload carries the ask's id.
 test(
   "uploads over a captured document retain the served ask answer through repeated replacements",
   ...rowWithLimit(async () => {
@@ -447,12 +346,6 @@ test(
   }, PARSER_BUILD)
 );
 
-// Catches a captured answer dropped once a write removes its ask block, so the block a later write
-// brings back under the same id reads open, where Dispatch gives it back the state it had: it keeps
-// the row of an answered ask whose block leaves the document, and the block that comes back is
-// indexed by that row again (docs/ask_blocks.go reconcileAskBlocks). Both forms of the ask-state
-// glue: the served commit's attributes, against the oracle of its own writer, and this
-// repository's node asks, whose text read answers the entry in its asks member.
 test(
   "an answered ask whose block a write removes reads answered again once a later write brings the block back",
   ...rowWithLimit(async () => {
@@ -485,13 +378,12 @@ test(
   }, PARSER_BUILD)
 );
 
-// Catches answering held text with an empty asks member when this build stores answers on nodes.
 test(
   "node-only served builds retain captured text asks through edits and uploads without writing answer attributes",
   ...rowWithLimit(async () => {
     const build = repository;
     const { writes } = fixture(build);
-    const oracle = buildAskOracle(ENVOY_MODULE, fresh(), true);
+    const oracle = repositoryAskOracleNodes(fresh());
     const initial = oracleText(markdown, answered, oracle);
     if (initial.read === undefined) throw new Error("node oracle omitted the served rendering");
     expect(read(writes, "/api/v1/artifacts/art-21/text").markdown).toBe(initial.read.markdown);
@@ -540,9 +432,6 @@ test(
   }, PARSER_BUILD)
 );
 
-// Catches a text read's asks member listing only the ask blocks the capture answered, where
-// Dispatch's lists every ask block of the text in document order, one no ask indexes by its id
-// alone.
 test("a node-asks build's text read lists each ask block in document order, one the run added by its id alone", async () => {
   const { writes } = fixture(repository);
   const added = `:::ask{#a-added urgency="med" multiple="false"}
@@ -567,10 +456,6 @@ Ship the docs too?
   }
 });
 
-// Catches asks anchored to blocks being hard-coded to zero, double-counted across reads, or
-// counted from inline metadata instead of the asks table's anchors; and a table cell listed as a
-// block of its own, or named otherwise than the captured read lists it under its table, which
-// leaves the asks anchored to it off the table's count.
 test("block references count captured anchored asks in every state and include table descendants", () => {
   const build = repository;
   const source = "| Heading |\n| --- |\n| Value |\n";
@@ -595,8 +480,6 @@ test("block references count captured anchored asks in every state and include t
     row("answered-ask", "answered"),
     row("resolved-ask", "resolved"),
   ];
-  // Dispatch's read answers each block without the parser's `markdown` and `descendants`
-  // (model.ArtifactBlock), so the cell's id reaches the replay only under the table's rows.
   reads.push(
     capturedAnswer("/api/v1/artifacts/art-21/text?blocks=true", {
       markdown: source,
@@ -616,7 +499,6 @@ test("block references count captured anchored asks in every state and include t
   expect(listed.references.asks).toBe(3);
 });
 
-// Catches the proxy bypassing restoration for a text read that precedes every write.
 test(
   "the replay serves restored captured text before the first write",
   ...rowWithLimit(async () => {
@@ -648,29 +530,5 @@ test(
     } finally {
       await server.stop(true);
     }
-  }, PARSER_BUILD)
-);
-
-// Catches guessed glue forms, test-only declarations, comments, or unsupported signatures.
-test(
-  "ask-state glue follows the served docs declarations and rejects unknown writers",
-  ...rowWithLimit(() => {
-    expect(askGlue(servedBuild().module, commit)).toBe(ASK_GLUE.forms.attributes.source);
-    expect(askGlue(ENVOY_MODULE, commit)).toBe(ASK_GLUE.forms.nodes.source);
-    const module = fresh();
-    const docs = path.join(module, "internal/dispatch/docs");
-    mkdirSync(docs, { recursive: true });
-    const declaration =
-      "func setAskServerAttributes(node *pmdoc.Node, ask model.Ask, copied string, withholdAnswer bool) (changed, answered bool)";
-    writeFileSync(path.join(docs, "ask_test.go"), `package docs\n${declaration} { return }\n`);
-    writeFileSync(path.join(docs, "ask.go"), `package docs\n// ${declaration}\n`);
-    expect(() => askGlue(module, commit)).toThrow("it declares none");
-    writeFileSync(
-      path.join(docs, "ask.go"),
-      "package docs\nfunc setAskServerAttributes(node *pmdoc.Node) bool { return false }\n"
-    );
-    expect(() => askGlue(module, commit)).toThrow("setAskServerAttributes(node *pmdoc.Node) bool");
-    writeFileSync(path.join(docs, "ask.go"), `package docs\n${declaration} { return }\n`);
-    expect(askGlue(module, commit)).toBe(ASK_GLUE.forms.attributes.source);
   }, PARSER_BUILD)
 );

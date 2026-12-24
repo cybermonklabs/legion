@@ -4,6 +4,7 @@ go_library(
     name = "githubrest",
     srcs = [
         "activity.go",
+        "compare.go",
         "etags.go",
         "githubrest.go",
         "graphql.go",

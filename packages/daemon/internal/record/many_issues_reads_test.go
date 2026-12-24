@@ -1,4 +1,4 @@
-package record
+package record_test
 
 import (
 	"context"
@@ -9,26 +9,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	. "github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// PhasesOf and PlansOf read the phases rows and the plans of many issues, each in one statement
-// whatever the number of issues, and answer each issue what its own read answers (Phases, Plan at
-// the issue's generation). LEGION-208 and LEGION-209 each hold two versions of a plan of two tasks
-// at their generation and rows of two roles, the implementer's on two steps; LEGION-210 holds a
-// plan of an older generation and no phases row, so it has no entry in either answer; LEGION-211
-// holds a plan at its generation whose one task was deleted, which both reads answer as a plan of
-// no task; LEGION-212 holds a plan at its generation whose run's row of run_retros marks the line
-// of the retro beside the merge (MarkRunStarted writes the column's default), which both reads
-// answer as StoredPlan.RetroBesideMerge, while the other runs have no such row and walk the line
-// whose retro comes before the merge. No issues reads nothing, in no statement.
-//
-// The faults it catches are a read of one issue's rows or plan per issue (the count of
-// statements), a plan read at another version or generation than Plan reads, a task or a step
-// the one statement drops or misplaces (each answer beside its own read), and a plan whose line
-// PlansOf does not read as Plan reads it. The control of the last is PlansOf without its read of
-// run_retros, the statement before this test held it: it answers LEGION-212's plan with
-// RetroBesideMerge false where Plan answers true, and the comparison and the premise below fail.
 func TestPhasesOfAndPlansOfAnswerEachIssueAsItsOwnReadInOneStatement(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -48,7 +34,7 @@ func TestPhasesOfAndPlansOfAnswerEachIssueAsItsOwnReadInOneStatement(t *testing.
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, issue := range issues {
-			must(t, records.PutIssue(ctx, tx, issue))
+			must(t, recordtest.WriteIssue(ctx, tx, records, issue))
 		}
 		for _, issue := range issues[:2] {
 			v, tasks, steps := ownersPlan(issue.Key, issue.Generation, 1, planOwner, planGivenAt)

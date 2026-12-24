@@ -29,36 +29,16 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// memoryGuardRoleEnv is the marker of the helpers of TestMemoryGuardOnRealRoleNamespaces and
-// TestMemoryGuardOnRealMicroVMRoleNamespaces: the test binary re-entered as a gVisor role's
-// role-init ("init"), as a microVM role's ("microvm-init"), and as the process either starts the
-// way role-init starts its shim ("hold").
 const memoryGuardRoleEnv = "LEGION_MEMORY_GUARD_TEST_ROLE"
 
-// microVMCaseEnv marks the test binary re-entered as the stage of a microVM case
-// (runInMicroVMStage). Its value is the name of the case the stage runs, so a helper the case
-// re-enters in its turn, which inherits it under another name, is no stage.
 const microVMCaseEnv = "LEGION_LAUNCHER_TEST_MICROVM_CASE"
 
-// The helpers of this file are the test binary re-executed with its own LEGION_ marker, so
-// TestMain runs no Guard in them (helperChildVariables, main_test.go). The file builds only under
-// Linux, where a role's namespaces exist, so it registers its markers itself, as roleinit_test.go
-// does, and sets the stage every microVM case runs in (inMicroVMStage, memoryguard_test.go).
-// TestControllerPodMemoryGuardEndsEachKindOfCommand's helpers take the arguments of the
-// processes they stand for, with which no test can be re-entered, so TestMain runs them itself
-// (mainHelpers).
 func init() {
 	helperChildVariables = append(helperChildVariables, memoryGuardRoleEnv, microVMCaseEnv)
 	mainHelpers[controllerGuardEnv] = controllerGuardHelper
 	inMicroVMStage = runInMicroVMStage
 }
 
-// runInMicroVMStage is inMicroVMStage under Linux. In the test process it starts the test binary
-// again as a microVM stage (asMicroVMStage), running t alone with -test.v, and waits for it with no
-// bound of its own (reentry): the stage is the init of its PID namespace, so its end ends every
-// process the case started there. t then passes, with the stage's output in its log, or fails or
-// skips as the stage's run of it did. In the stage it enters the stage (enterMicroVMStage), whose
-// own /proc the case reads the stage's processes alone through, and answers true.
 func runInMicroVMStage(t *testing.T) bool {
 	t.Helper()
 	if os.Getenv(microVMCaseEnv) == t.Name() {
@@ -78,7 +58,6 @@ func runInMicroVMStage(t *testing.T) bool {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// -test.run matches a subtest one level at a time, each level its own expression.
 	levels := strings.Split(t.Name(), "/")
 	for at, level := range levels {
 		levels[at] = regexp.QuoteMeta(level)
@@ -99,20 +78,8 @@ func runInMicroVMStage(t *testing.T) bool {
 	return false
 }
 
-// memoryGuardHeld is what the holder writes and keeps: well above the floor of
-// TestMemoryGuardOnRealRoleNamespaces' fake limit, so the guard may end it.
 const memoryGuardHeld = 64 << 20
 
-// The guard reads and ends a process in a real role's namespaces. The test process stands in for
-// the launcher: it starts a child in the namespaces a role's role-init is cloned into, and that
-// child starts a holder of 64 MiB in a nested user namespace, as role-init starts the shim. The
-// guard reads the holder's stat, exe, cmdline, ns/pid and smaps from the test's own /proc, takes
-// its role from the launcher's classifier by its role-init ancestor, and ends it through the pidfd
-// kill the guard runs on. The holder is the child's own, so the child waits on it and writes the
-// wait status it read to the test, which reads SIGKILL there. The guard reads a fake meminfo and
-// limit at its mark, and a /proc whose only processes are the test's, the child's and the
-// holder's, each a link to the process's own directory in /proc, so the guard can end nothing of
-// the machine's.
 func TestMemoryGuardOnRealRoleNamespaces(t *testing.T) {
 	t.Parallel()
 	switch os.Getenv(memoryGuardRoleEnv) {
@@ -127,14 +94,6 @@ func TestMemoryGuardOnRealRoleNamespaces(t *testing.T) {
 	guardEndsARealRolesHolder(t, false)
 }
 
-// The guard reads and ends a process in a real microVM role's namespaces, as
-// TestMemoryGuardOnRealRoleNamespaces has it for a gVisor role's: the child is cloned with no PID
-// namespace of its own and mounts no /proc, as a microVM pod's role-init (roleNamespaceAttr), so
-// it, the holder and the test, which stands in for the launcher, are in one PID namespace, the
-// stage's (inMicroVMStage), and the guard reads all three in the stage's one /proc. The holder is
-// the tester's by its role-init ancestor; a process of the launcher's own in that PID namespace,
-// outside the role-init's subtree, is no role's (podClassifier.classify), where reading the
-// role-init's namespace as the tester's made it the tester's.
 func TestMemoryGuardOnRealMicroVMRoleNamespaces(t *testing.T) {
 	t.Parallel()
 	if !inMicroVMStage(t) {
@@ -143,9 +102,6 @@ func TestMemoryGuardOnRealMicroVMRoleNamespaces(t *testing.T) {
 	guardEndsARealRolesHolder(t, true)
 }
 
-// guardEndsARealRolesHolder is the body of both real-namespace cases of the guard: microVM says
-// the role's namespaces are a microVM pod's, in which case a process of the launcher's own runs
-// beside the role, outside the role-init's subtree, and is read with the rest.
 func guardEndsARealRolesHolder(t *testing.T, microVM bool) {
 	t.Helper()
 	self, err := os.Executable()
@@ -182,8 +138,6 @@ func guardEndsARealRolesHolder(t *testing.T, microVM bool) {
 	roleInitPID := initProcess.Process.Pid
 	_ = readyWrite.Close()
 	_ = statusWrite.Close()
-	// Killing a gVisor role-init ends its PID namespace, and the holder with it, whatever the test
-	// reached. A microVM one's holder outlives it, and goes with the stage the case runs in.
 	waited := false
 	t.Cleanup(func() {
 		if !waited {
@@ -202,8 +156,6 @@ func guardEndsARealRolesHolder(t *testing.T, microVM bool) {
 		t.Fatalf("the role-init %d has no child after its holder said it was ready; the role's output: %s", roleInitPID, output.String())
 	}
 	pids := []int{os.Getpid(), roleInitPID, holder}
-	// A process of the launcher's own outside every role-init's subtree, in the PID namespace a
-	// microVM role shares with the launcher.
 	stray := 0
 	if microVM {
 		sleeper := exec.Command("sleep", "600")
@@ -239,9 +191,6 @@ func guardEndsARealRolesHolder(t *testing.T, microVM bool) {
 		Proc: proc, Cgroup: cgroup, Clock: newGuardClock(),
 		Classify: func(table *memoryguard.Table) map[int]memoryguard.Class {
 			answer := classifier.classify(table)
-			// The hour's scan for the largest process starts after the guard's decision at a
-			// reading, so it reads the pod once the kill is sent and may read the holder as a
-			// zombie; the first scan that reads the holder is the one the kill was decided on.
 			if p, ok := table.Get(holder); ok {
 				mu.Lock()
 				defer mu.Unlock()
@@ -264,7 +213,7 @@ func guardEndsARealRolesHolder(t *testing.T, microVM bool) {
 	}()
 	defer func() {
 		cancel()
-		<-done
+		testwait.Receive(t, "the guard's return after its context ended", done)
 	}()
 
 	var kill memoryguard.Kill
@@ -323,16 +272,6 @@ func guardEndsARealRolesHolder(t *testing.T, microVM bool) {
 	}
 }
 
-// memoryGuardRoleInit is the role-init of the guard's real-namespace cases. A gVisor role's
-// (ownProc), in a role's namespaces, mounts the role's own /proc, as role-init does before it
-// starts the shim (prepareRoleNamespace), since the nested user namespace's mappings are written
-// through the /proc of the PID namespace the holder is started in; a microVM role's, in the
-// launcher's PID namespace, writes them through the /proc it has, as a microVM pod's role-init
-// keeps the container's. Then it starts the holder in that nested user namespace as the image's
-// unprivileged user, as runRoleShim starts the shim, hands it the test's ready pipe (fd 3), waits
-// on it, and writes the wait status it read on the test's status pipe (fd 4). The holder is this
-// process's own re-entered child, so its -test.timeout ends before this process's own deadline
-// (reentry).
 func memoryGuardRoleInit(t *testing.T, ownProc bool) {
 	ready, status := os.NewFile(3, "ready"), os.NewFile(4, "status")
 	self, err := os.Executable()
@@ -372,9 +311,6 @@ func memoryGuardRoleInit(t *testing.T, ownProc bool) {
 	exitHelper(t)
 }
 
-// memoryGuardHold is the holder: it writes every page of memoryGuardHeld bytes, says so on the
-// ready pipe, and keeps them until it is killed, or for two minutes, so a test that fails before
-// the kill leaves nothing behind for long.
 func memoryGuardHold(t *testing.T) {
 	held := make([]byte, memoryGuardHeld)
 	for i := 0; i < len(held); i += os.Getpagesize() {
@@ -395,11 +331,6 @@ func writeTestFile(t *testing.T, path, content string) {
 	}
 }
 
-// The markers of TestControllerPodMemoryGuardEndsEachKindOfCommand's helpers. controllerGuardEnv
-// names the part the test binary plays: the controller's shim ("shim"), its agent ("agent") or
-// the agent's JavaScript eval kernel ("eval"). The others name the directory the agent writes its
-// commands' pids in and reads the Python kernel's script from, the agent's executable, and the
-// python3 the agent starts that kernel with.
 const (
 	controllerGuardEnv       = "LEGION_CONTROLLER_GUARD_TEST"
 	controllerGuardDirEnv    = "LEGION_CONTROLLER_GUARD_TEST_DIR"
@@ -407,13 +338,8 @@ const (
 	controllerGuardPythonEnv = "LEGION_CONTROLLER_GUARD_TEST_PYTHON"
 )
 
-// controllerGuardSecret is the secret-looking argument every process of the test is started with,
-// which no line and no report may carry any part of.
 const controllerGuardSecret = "--password=hunter2-SECRET"
 
-// What each process of the test holds, as anonymous memory: the agent the most, so the hour's
-// largest process is the agent whatever the race detector adds to a Go process, and each process
-// the guard may end more than the floor of the test's limit on its own.
 const (
 	controllerAgentHeld  = 64 << 20
 	controllerEvalHeld   = 24 << 20
@@ -421,39 +347,13 @@ const (
 	controllerShellHeld  = 8 << 20
 )
 
-// controllerPythonKernel is the Python kernel's script: it holds a string of its own, says it is
-// ready, and reads its stdin, the agent's pipe, until the agent is gone. controllerShellCommand is
-// the shell command, which does the same.
 const (
 	controllerPythonKernel = "import sys\nheld = b\"x\" * %d\nprint(\"ready\")\nsys.stdin.read()\n"
 	controllerShellCommand = "held=$(head -c %d /dev/zero | tr '\\0' x); echo ready; read line"
 )
 
-// The controller pod's guard ends each kind of command a controller's agent runs, on real
-// processes. The test process stands in for PID 1 and runs the controller's launcher, Run's
-// single-role form, against a fake daemon that starts its generation: the test binary run as
-// `worker-shim`, the launcher's own child, which starts the agent, the test binary copied to a path
-// of its own. The agent starts its JavaScript eval kernel, its own executable run as
-// `__omp_worker_js_eval_process`; a `python3 -u` kernel in a session of its own, as Oh My Pi starts
-// its kernel; and a shell command. Each holds real memory and is started with a secret-looking
-// argument. The guard reads a fake meminfo and limit and a /proc of links to those five processes'
-// own directories, so it can end nothing of the machine's; the launcher is left out of that
-// /proc, since the test process's own size is no launcher's and the hour's largest process is read
-// here.
-//
-// The guard ends the eval kernel, the Python kernel and the shell command, one at each rise, and
-// never the shim or the agent. The fake daemon reads one launcher_memory_kill frame for each, with
-// its pid, its executable's base name, its size, the reading and the limit, and neither the frame
-// nor the guard's ended line holds any part of an argument. The line names the rule that chose the
-// process (INFRA-3531 R3 of spec version 31): each rise goes from far below the band to the mark
-// within one interval, so no reading of a stay comes before the kill, every process is new to it,
-// and the largest of the new ends, on the sizes of the reading the kill is sent at. On the guard's
-// injected clock the hour's line carries the hour's start and end, the reading's high and low and
-// the time of the high, the counter's high and low and the largest process, the agent; the next
-// hour's line carries that hour's readings alone.
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestControllerPodMemoryGuardEndsEachKindOfCommand(t *testing.T) {
-	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
-	// launcher reads to tell whether it is the container's first process.
 	python, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skipf("no python3 to start the agent's Python kernel with: %v", err)
@@ -467,17 +367,12 @@ func TestControllerPodMemoryGuardEndsEachKindOfCommand(t *testing.T) {
 	}
 	launcher := launcherExe(t)
 	dir := t.TempDir()
-	// The agent is the test binary copied to a path of its own, whose exe link names that path.
 	agentExe := filepath.Join(dir, "omp")
 	if err := copyExecutable(self, agentExe); err != nil {
 		t.Fatal(err)
 	}
 	writeTestFile(t, filepath.Join(dir, "kernel.py"), fmt.Sprintf(controllerPythonKernel, controllerPythonHeld))
 
-	// The fake pod: a limit of 32 MiB, whose floor of 3.2 MiB each command passes on its own, and
-	// whose mark of 27.2 MiB a reading of 30 MiB passes. A step between two readings is more than
-	// 1% of the limit, the rise that starts a scan for the largest process, and in whole kB, as
-	// meminfo writes a reading.
 	const limit = 32 << 20
 	mark := uint64(limit) * uint64(memoryguard.ControllerDefaults().ActPercent) / 100
 	step := uint64(640 << 10)
@@ -513,8 +408,6 @@ func TestControllerPodMemoryGuardEndsEachKindOfCommand(t *testing.T) {
 		}
 	}
 
-	// What the test knows of each command before the guard ends it: its executable's base name and
-	// its arguments, as the kernel shows them.
 	type command struct {
 		what       string
 		held       uint64
@@ -569,8 +462,8 @@ func TestControllerPodMemoryGuardEndsEachKindOfCommand(t *testing.T) {
 				c.what, frame, rig.id(), sequence, c.executable, c.held, atKill, counterHigh, limit)
 		}
 		ended := endedLine(g.stderr, frame.PID)
-		if !strings.Contains(ended, " role=controller ") || !strings.HasSuffix(ended, ` rule=new sizes=reading less_parent=0 new_read=- executable="`+c.executable+`"`) {
-			t.Errorf("the guard's ended line for %s (pid %d) is %q, want the controller's, chosen as the largest of the new by the reading's sizes, naming %q",
+		if !strings.Contains(ended, " role=controller ") || !strings.HasSuffix(ended, ` rule=new sizes=reading less_parent=0 new_read=- warm_up=none first=yes executable="`+c.executable+`"`) {
+			t.Errorf("the guard's ended line for %s (pid %d) is %q, want the controller's, chosen as the largest of the new by the reading's sizes, the decision's first kill with no warm-up set, naming %q",
 				c.what, frame.PID, ended, c.executable)
 		}
 		encoded, err := json.Marshal(frame)
@@ -597,7 +490,6 @@ func TestControllerPodMemoryGuardEndsEachKindOfCommand(t *testing.T) {
 		}
 	}
 
-	// The next hour, from its first reading, which the closing tick of the first one is.
 	nextLow, nextFirst, nextLater := uint64(10<<20), uint64(14<<20), uint64(18<<20)
 	pod.setCounter(nextFirst)
 	pod.setAnon(12 << 20)
@@ -616,14 +508,6 @@ func TestControllerPodMemoryGuardEndsEachKindOfCommand(t *testing.T) {
 	requireHourLine(t, hours[1], start.Add(time.Hour), nextHigh, nextHighAt, nextLow, nextLater, nextFirst, agent)
 }
 
-// scanUntilCredited has the guard start scans for its largest process, each at a new high of the
-// hour's reading under mark, until three scans that read pid have started, and then takes one more
-// reading. The guard runs one scan at a time (startScan) and gives a scan's result to the hour's
-// window at the first reading after it is done (takeScan), so once a third has started the second
-// is done, and the reading after gives the window the second's result or a later one's: a scan of
-// this hour that read pid, whatever hour the first scan counted was started in. It answers the
-// reading it left the pod at and the time of the reading that first took it, the hour's high and
-// its time where no reading of the hour was higher.
 func scanUntilCredited(rig *guardRig, reading, step, mark uint64, pid int) (uint64, time.Time) {
 	rig.t.Helper()
 	target := rig.classifiedWith(pid) + 3
@@ -637,16 +521,12 @@ func scanUntilCredited(rig *guardRig, reading, step, mark uint64, pid int) (uint
 		rig.pod.setAnon(reading)
 		rig.tick()
 		at = rig.clock.Now()
-		// The scan runs on a goroutine of its own and asks the classifier when it starts.
 		testwait.Holds(time.Second, testwait.Poll, func() bool { return rig.classifiedWith(pid) > before })
 	}
 	rig.tick()
 	return reading, at
 }
 
-// requireHourLine fails unless line is the hour line of the hour from start with these readings
-// and counters, whose largest process is the controller's agent, named by its executable's base
-// name, at least as large as what it holds.
 func requireHourLine(t *testing.T, line string, start time.Time, high uint64, highAt time.Time, low, counterHigh, counterLow uint64, agent int) {
 	t.Helper()
 	stamp := func(at time.Time) string { return at.UTC().Format(time.RFC3339) }
@@ -662,7 +542,6 @@ func requireHourLine(t *testing.T, line string, start time.Time, high uint64, hi
 	}
 }
 
-// endedLine is the guard's ended line for pid in log, "" where it wrote none.
 func endedLine(log *lockedBuffer, pid int) string {
 	prefix := fmt.Sprintf("launcher: memory guard: ended pid=%d ", pid)
 	for _, line := range strings.Split(log.String(), "\n") {
@@ -673,9 +552,6 @@ func endedLine(log *lockedBuffer, pid int) string {
 	return ""
 }
 
-// argumentParts are the parts of args that a line or a report could carry: each argument of more
-// than three bytes whole, and each run of letters and digits in one of five bytes or more that is
-// not a number, which no line or report holds by chance.
 func argumentParts(args []string) []string {
 	var parts []string
 	for _, arg := range args {
@@ -691,12 +567,10 @@ func argumentParts(args []string) []string {
 	return parts
 }
 
-// controllerHelperPids waits for the pids the agent writes once each of its commands holds its
-// memory, its own among them, and answers them by name.
 func controllerHelperPids(t *testing.T, dir string, log *lockedBuffer) map[string]int {
 	t.Helper()
 	var body []byte
-	if !testwait.Holds(beforeDeadline(t), testwait.Poll, func() bool {
+	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
 		var err error
 		body, err = os.ReadFile(filepath.Join(dir, "pids"))
 		return err == nil
@@ -720,8 +594,6 @@ func controllerHelperPids(t *testing.T, dir string, log *lockedBuffer) map[strin
 	return pids
 }
 
-// controllerGuardHelper is the part of TestControllerPodMemoryGuardEndsEachKindOfCommand that
-// controllerGuardEnv names, which TestMain runs in the test binary's place.
 func controllerGuardHelper() {
 	part := os.Getenv(controllerGuardEnv)
 	var err error
@@ -741,9 +613,6 @@ func controllerGuardHelper() {
 	}
 }
 
-// controllerGuardShim is the shim, the launcher's own child run as `worker-shim`: it starts the
-// agent and lives as long as the agent does. The agent reads its stdin, the shim's pipe, until the
-// shim is gone, as each of the agent's commands reads the agent's.
 func controllerGuardShim() error {
 	agent := exec.Command(os.Getenv(controllerGuardAgentEnv), "--mode", "rpc", controllerGuardSecret)
 	agent.Env = append(os.Environ(), controllerGuardEnv+"=agent")
@@ -758,12 +627,6 @@ func controllerGuardShim() error {
 	return nil
 }
 
-// controllerGuardAgent is the agent, Oh My Pi at a path of its own: it holds the most memory of the
-// test's processes and starts the three commands the guard may end, each with the secret among its
-// arguments: its JavaScript eval kernel, its own executable run as `__omp_worker_js_eval_process`; a
-// `python3 -u` kernel in a session of its own, as Oh My Pi starts its kernel; and a shell command.
-// Once each has said it holds its memory, the agent writes its own pid and theirs for the test, and
-// lives until the shim is gone. It reaps each command, so one the guard ends leaves no zombie.
 func controllerGuardAgent() error {
 	held, err := holdAnonymous(controllerAgentHeld)
 	if err != nil {
@@ -808,8 +671,6 @@ func controllerGuardAgent() error {
 	return nil
 }
 
-// controllerGuardEval is the agent's JavaScript eval kernel, Oh My Pi's own executable run as
-// `__omp_worker_js_eval_process`: it holds its memory, says so, and lives until the agent is gone.
 func controllerGuardEval() error {
 	held, err := holdAnonymous(controllerEvalHeld)
 	if err != nil {
@@ -821,9 +682,6 @@ func controllerGuardEval() error {
 	return nil
 }
 
-// holdAnonymous maps n bytes of anonymous memory outside the Go heap and writes every page of it,
-// so the process's smaps counts them as Anonymous, and the race detector, which shadows the heap,
-// adds nothing for them.
 func holdAnonymous(n int) ([]byte, error) {
 	held, err := unix.Mmap(-1, 0, n, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_ANON|unix.MAP_PRIVATE)
 	if err != nil {
@@ -835,8 +693,6 @@ func holdAnonymous(n int) ([]byte, error) {
 	return held, nil
 }
 
-// untilStdinEnds returns once stdin, the parent's pipe, reaches its end, which it does when the
-// parent is gone, or after two minutes, so a test that fails leaves nothing behind for long.
 func untilStdinEnds() {
 	ended := make(chan struct{})
 	go func() {
@@ -849,25 +705,11 @@ func untilStdinEnds() {
 	}
 }
 
-// The guest watch keeps a microVM role's agent that is not dumpable at the score it has had
-// since its role-init started, the watch's own starting oom_score_adj, and writes nothing to it:
-// the watch writes a protected process's score only to set it back where it reads above that
-// start (Guest's score), and the agent's preload made it not dumpable before any of Oh My Pi's
-// code ran, so its oom_score_adj is root's and no process of the role can raise it, while a write
-// of it would fail. A child of the agent that carries the preload's option and stays dumpable, as
-// a Bun child that Oh My Pi starts with no environment of its own does, is the agent's work, and
-// the watch raises it to 1000. The generation is a real one, its agent the session peer test's
-// stand-in (actAsPreload), under the real role-init in a stage of its own PID namespace
-// (inMicroVMStage), and the watch reads the stage's /proc with the launcher's own classifier and
-// writes each score itself; the hour's line counts the child's one raise and no failed write.
+//nolint:paralleltest // it writes the package variable roleHome (useRoleLayout, through startPeerGeneration), which parallel tests read (roleCoverFlags).
 func TestTheGuestWatchKeepsANonDumpableAgentsScore(t *testing.T) {
-	// Not parallel: it writes the package variable roleHome (useRoleLayout, through
-	// startPeerGeneration), which parallel tests read (roleCoverFlags).
 	if !inMicroVMStage(t) {
 		return
 	}
-	// The start command sets BUN_OPTIONS, over whatever the test process holds, so what the
-	// child carries is known: those options with the preload after them.
 	g := startPeerGeneration(t, true, shimwire.BunOptionsVariable+"=--smol")
 	defer g.release()
 	table, agent := g.requireAgentAdmittedAndChildRefused()
@@ -893,8 +735,6 @@ func TestTheGuestWatchKeepsANonDumpableAgentsScore(t *testing.T) {
 	pod := newGuardPod(t)
 	pod.setKernelKills(0, guardGiB, 32*guardMiB)
 	classifier := newPodClassifier(t.TempDir(), []*manager{g.m}, &pidGuard{})
-	// The role's shim runs the copy of the test binary the generation was started from, which the
-	// classifier knows a shim by, as a pod's knows its launcher's own binary.
 	classifier.exe = g.exe
 	clock := newGuardClock()
 	lines := &lockedBuffer{}
@@ -910,9 +750,8 @@ func TestTheGuestWatchKeepsANonDumpableAgentsScore(t *testing.T) {
 	}()
 	defer func() {
 		cancel()
-		<-done
+		testwait.Receive(t, "the guest watch's return after its context ended", done)
 	}()
-	// The watch's first scan is its start's, done once the watch asks for the next one.
 	next := testwait.Receive(t, "the guest watch's first scan", clock.waits)
 	if got := oomScoreAdj(t, strconv.Itoa(agent.PID)); got != start {
 		t.Errorf("the agent reads oom_score_adj %d after the watch's first scan, want the watch's start, %d; the watch's log:\n%s", got, start, lines.String())
@@ -920,7 +759,6 @@ func TestTheGuestWatchKeepsANonDumpableAgentsScore(t *testing.T) {
 	if got := oomScoreAdj(t, strconv.Itoa(child.PID)); got != 1000 {
 		t.Errorf("the agent's child reads oom_score_adj %d after the watch's first scan, want 1000; the watch's log:\n%s", got, lines.String())
 	}
-	// The next scan, an hour on, closes the hour with its line.
 	next.fire <- clock.advance(next.d + time.Hour)
 	testwait.Receive(t, "the guest watch's scan an hour on", clock.waits)
 	if got := oomScoreAdj(t, strconv.Itoa(agent.PID)); got != start {
@@ -935,7 +773,6 @@ func TestTheGuestWatchKeepsANonDumpableAgentsScore(t *testing.T) {
 	}
 }
 
-// oomScoreAdj is the oom_score_adj of the process at /proc/<pid>, pid "self" for this one.
 func oomScoreAdj(t *testing.T, pid string) int {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join("/proc", pid, "oom_score_adj"))

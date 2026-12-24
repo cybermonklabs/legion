@@ -95,26 +95,34 @@ func CheckNumberedOneToN(fsys fs.FS, dir string) error {
 }
 
 var (
-	createTable = regexp.MustCompile(`(?is)\bcreate\s+table\s+(?:if\s+not\s+exists\s+)?(?:public\.)?([a-z_][a-z0-9_]*)`)
-	renameTable = regexp.MustCompile(`(?is)\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?(?:public\.)?([a-z_][a-z0-9_]*)\s+rename\s+to\s+([a-z_][a-z0-9_]*)`)
-	// versionControlNames are the names cmd/go's embed walk skips under every pattern, all:
-	// included (isBadEmbedName), which CheckEmbedsEveryFile names as such.
+	createTable         = regexp.MustCompile(`(?is)\bcreate\s+table\s+(?:if\s+not\s+exists\s+)?(?:public\.)?([a-z_][a-z0-9_]*)`)
+	renameTable         = regexp.MustCompile(`(?is)\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?(?:public\.)?([a-z_][a-z0-9_]*)\s+rename\s+to\s+([a-z_][a-z0-9_]*)`)
 	versionControlNames = []string{".git", ".hg", ".svn", ".bzr"}
 )
 
 // CheckTouchedTablesAreKnown reports an error unless every table pgmigrate.TouchedTables finds in
-// a migration is one the set creates in that migration or an earlier one. It reads file text
-// alone and needs no database, so a store's plain unit tests, run without a test database, still
-// catch a name the extractor misread. It does not catch a statement form the extractor misses;
-// CheckFirstLocksAgainstLocks catches one whose table the runner's first lock needs, where a
-// database is at hand.
-func CheckTouchedTablesAreKnown(fsys fs.FS, dir string) error {
+// a migration is one the set creates in that migration or an earlier one, or one of outside: a
+// table that a deployment's database holds and no migration made, which a migration names on
+// purpose, to drop it. Each outside name is written as TouchedTables answers names, lower-case
+// with no schema, so `public.X` names nothing. It reads file text alone and needs no database, so
+// a store's plain unit tests, run without a test database, still catch a name the extractor
+// misread. It does not catch a statement form the extractor misses; CheckFirstLocksAgainstLocks
+// catches one whose table the runner's first lock needs, where a database is at hand. A baseline
+// is no migration of its own here: it builds again, as pg_dump writes it, what the files it covers
+// built, each of which the check reads, so the check reads no baseline's text.
+func CheckTouchedTablesAreKnown(fsys fs.FS, dir string, outside ...string) error {
 	migrations, err := pgmigrate.Load(fsys, dir)
 	if err != nil {
 		return err
 	}
 	known := map[string]bool{}
+	for _, table := range outside {
+		known[table] = true
+	}
 	for _, migration := range migrations {
+		if migration.Baseline != nil {
+			continue
+		}
 		for _, match := range createTable.FindAllStringSubmatch(migration.SQL, -1) {
 			known[strings.ToLower(match[1])] = true
 		}
@@ -123,17 +131,13 @@ func CheckTouchedTablesAreKnown(fsys fs.FS, dir string) error {
 		}
 		for _, table := range pgmigrate.TouchedTables(migration.SQL) {
 			if !known[table] {
-				return fmt.Errorf("migration %s touches %q, which no migration up to it creates: either the migration names a table that does not exist or pgmigrate.TouchedTables misread a statement; fix the extractor's patterns in touched.go", migration.Name, table)
+				return fmt.Errorf("migration %s touches %q, which no migration up to it creates: either the migration names a table that does not exist, or pgmigrate.TouchedTables misread a statement and then the extractor's patterns in touched.go need fixing, or a deployment's database holds the table and no migration made it, and then the check's caller names it among the outside tables", migration.Name, table)
 			}
 		}
 	}
 	return nil
 }
 
-// autovacuumBlockedModes are the table lock modes, as pg_locks names them, that conflict with the
-// SHARE UPDATE EXCLUSIVE an autovacuum holds on the table it works on: a statement that asks for
-// one of them waits for a routine autovacuum of that table, which the runner's first lock is
-// there to outwait (pgmigrate.FirstLockTimeout).
 var autovacuumBlockedModes = []string{"ShareUpdateExclusiveLock", "ShareLock", "ShareRowExclusiveLock", "ExclusiveLock", "AccessExclusiveLock"}
 
 // CheckFirstLocksAgainstLocks applies every migration of the set in fsys, in version order, on
@@ -145,11 +149,10 @@ var autovacuumBlockedModes = []string{"ShareUpdateExclusiveLock", "ShareLock", "
 // the relation locks its backend holds before it commits, an index's lock counted as its table's.
 // It reports an error naming the migration and the table where a table that existed before the
 // migration is held in a mode an autovacuum blocks (autovacuumBlockedModes) and is not in that
-// answer. A partition or inheritance child of a table in the answer, as the inheritance stands
-// before the migration's statements run, counts as in it: Locking.Exec's LOCK TABLE names no
-// ONLY, so it locks every descendant of each table it names too. A table that is not in the answer
-// has one of two causes, which the error names with the remedy of each. Either the statement that
-// locks it has a form touched.go's patterns do not read: add the form to them, and a row to
+// answer. A partition or inheritance child counts as covered if it descends from a table
+// that LOCK TABLE names without ONLY, before the migration's statements run.
+// The error names two possible causes. Either the statement that locks the table has a form
+// touched.go's patterns do not read: add the form to them, and a row to
 // TestTouchedTablesFindsEveryStatementFormTheMigrationsUse. Or the patterns read the statement and
 // firstLockNames, whose doc lists the tables it leaves out, does not add the table it locks: add
 // that table in firstLockNames. Either way the runner takes no first lock on it, and the statement
@@ -174,12 +177,18 @@ var autovacuumBlockedModes = []string{"ShareUpdateExclusiveLock", "ShareLock", "
 // for it, since the runner takes no first lock for it: only Locking.Exec takes one, and it refuses
 // such a migration. A lock is held until the transaction that took it ends, and a concurrent
 // build or drop cannot run inside a transaction block.
+//
+// A baseline is skipped: it runs only on a version table that records nothing, and after the files
+// it covers it would create again what they created.
 func CheckFirstLocksAgainstLocks(ctx context.Context, conn *pgx.Conn, fsys fs.FS, dir string) error {
 	migrations, err := pgmigrate.Load(fsys, dir)
 	if err != nil {
 		return err
 	}
 	for _, migration := range migrations {
+		if migration.Baseline != nil {
+			continue
+		}
 		if migration.NonTransactional {
 			if err := pgmigrate.ExecNonTransactional(ctx, conn, migration, nil); err != nil {
 				return err
@@ -193,11 +202,6 @@ func CheckFirstLocksAgainstLocks(ctx context.Context, conn *pgx.Conn, fsys fs.FS
 	return nil
 }
 
-// auditFirstLocks applies the transactional migration on conn in a transaction of its own and
-// commits it once every table that existed before it and that it holds in a mode of
-// autovacuumBlockedModes is one pgmigrate.FirstLockTables answers for it or a partition or
-// inheritance child of one, both read in that transaction before its statements run
-// (CheckFirstLocksAgainstLocks says why).
 func auditFirstLocks(ctx context.Context, conn *pgx.Conn, migration pgmigrate.Migration) error {
 	before, err := schemaTables(ctx, conn)
 	if err != nil {
@@ -213,16 +217,13 @@ func auditFirstLocks(ctx context.Context, conn *pgx.Conn, migration pgmigrate.Mi
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
 	firstLocked := make(map[uint32]bool, len(firstLocks))
-	oids := make([]uint32, len(firstLocks))
-	for i, table := range firstLocks {
+	oids := make([]uint32, 0, len(firstLocks))
+	for _, table := range firstLocks {
 		firstLocked[table.OID] = true
-		oids[i] = table.OID
+		if !table.Only {
+			oids = append(oids, table.OID)
+		}
 	}
-	// LOCK TABLE without ONLY locks every table below each one it names in pg_inherits, each
-	// partition and inheritance child at any depth, so the first lock takes those too. They are
-	// read before the migration's statements run, as the runner's LOCK TABLE finds them: a table
-	// the migration attaches (attach partition, inherit) was not under that lock, and one it
-	// detaches (detach partition, no inherit) was.
 	if len(oids) > 0 {
 		rows, err := tx.Query(ctx, `
 			with recursive descendants(oid) as (
@@ -245,10 +246,6 @@ func auditFirstLocks(ctx context.Context, conn *pgx.Conn, migration pgmigrate.Mi
 	if _, err := tx.Exec(ctx, migration.SQL); err != nil {
 		return fmt.Errorf("migration %s: apply: %w", migration.Name, err)
 	}
-	// An index's lock is read as its table's, through its pg_index row: an alter index locks the
-	// index alone, and the first lock takes the index's table for it. An index the migration
-	// dropped has no pg_index row left in its transaction, so its own lock names no table of the
-	// schema; a drop index locks the table itself too, and that lock is read.
 	rows, err := tx.Query(ctx, `
 		select distinct coalesce(i.indrelid, l.relation), l.mode
 		from pg_locks l left join pg_index i on i.indexrelid = l.relation
@@ -281,9 +278,6 @@ func auditFirstLocks(ctx context.Context, conn *pgx.Conn, migration pgmigrate.Mi
 	return nil
 }
 
-// schemaTables maps each ordinary or partitioned table of the schema the connection creates
-// tables in (current_schema(): public for Dispatch's tests, a schema of its own for the broker's)
-// to its name.
 func schemaTables(ctx context.Context, conn *pgx.Conn) (map[uint32]string, error) {
 	rows, err := conn.Query(ctx, "select oid, relname from pg_class where relnamespace = current_schema()::regnamespace and relkind in ('r', 'p')")
 	if err != nil {

@@ -1,53 +1,4 @@
 #!/usr/bin/env bash
-# The tar pin report. packages/daemon/docker/worker.Dockerfile builds the worker image's
-# /usr/bin/tar from Ubuntu's tar source package at the version its three ARG TAR_ lines pin
-# (TAR_VERSION, TAR_ORIG_SHA256 and TAR_DEBIAN_SHA256). A tar this repository builds takes no
-# security update by itself, and the custom tar is needed only while the stock tars fail, so this
-# proof reports two things each night, which then need no person to remember them:
-#
-#   * whether the pin is the newest tar of Ubuntu 26.04's security pocket, resolute-security main,
-#     read through apt from the archive's signed Sources index, and whether that index gives the
-#     pin's two SHA-256s. For a newer version it prints the three ARG lines to paste and says to
-#     set ARG UBUNTU_SNAPSHOT to that commit's UTC time, so that the bump is one commit. The tar of
-#     resolute-updates main is printed as a fact, and moves no pin.
-#   * whether the stock tars of Debian 13 and of Ubuntu 26.04 still fail the image's tar checks
-#     (packages/daemon/docker/tar/tar-check.sh), with openat2 answering and under openat2-enosys,
-#     each in the one shape that makes the custom tar needed. Debian's passes every case but the
-#     two jail cases, in which it writes outside the extraction folder. Ubuntu's calls glibc's
-#     openat2, so tar-check.sh --imports refuses it; it passes every case with openat2 answering,
-#     and under openat2-enosys it makes the archives and fails every other case. A stock tar that
-#     passes every case on both paths fails the run, saying that the custom tar can go for that
-#     family. Any other answer, a broken harness among them, fails it as a changed control, so a
-#     lost compressor or a filter that did not apply never reads as a pass.
-#
-# The verdict is lib/tar-pin-verdict.sh's, which lib/tar-pin-verdict.test.ts holds to the
-# report's state table on fixtures of these reads (lib/testdata/tar-pin/). Each failure prints its
-# message, and the annotation `::error title=tar pin::<message>`.
-#
-# Run it from a checkout on an amd64 (x86_64) Linux host with docker, as
-#   bash scripts/e2e/tar-pin.sh
-# or on a GitHub-hosted runner as
-#   gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=tar-pin
-# and e2e.yaml's nightly runs it on main. Its three containers are copies that
-# .github/ci-images.yaml makes, named by digest: alpine 3.24.4 compiles
-# packages/daemon/docker/tar/openat2-enosys.c statically into the run's work directory;
-# ubuntu 26.04 turns deb-src on, runs apt-get update, which checks each InRelease against the
-# image's archive keyring, reads the Sources stanzas of tar that apt-get indextargets names,
-# upgrades the stock tar and installs binutils (readelf and nm, for --imports), and runs the
-# checks; debian trixie-slim upgrades the stock tar from trixie, trixie-updates and
-# trixie-security, and runs the checks. dpkg --compare-versions in the Ubuntu container decides
-# the newest version of a pocket, and the verdict reads its answer. Each container mounts the
-# checkout read-only; the alpine one mounts the work directory read-write for the wrapper it
-# compiles, and the two others mount it read-only. Each run of tar-check.sh but --imports runs as
-# uid 1000 through setpriv. The run reaches ghcr.io and the Alpine, Ubuntu and Debian archives,
-# and needs no secret.
-#
-# TAR_PIN_EVIDENCE_DIR (default a fresh directory under TMPDIR, or /tmp, kept and printed) keeps
-# the transcript, the compile and apt logs, and every file the verdict reads, as the header of
-# lib/tar-pin-verdict.sh names them; the run refuses a directory that already holds one of those.
-# Each step prints `== <name>`, what it read and `ok <name> (<s>s)`, and the run's last line is
-# `tar pin e2e: PASS in <n>s` or `tar pin e2e: FAIL at <step> after <n>s`, with the evidence
-# directory.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -61,18 +12,14 @@ transcript_to "$evidence/transcript.log"
 # shellcheck source-path=SCRIPTDIR source=lib/tar-pin-verdict.sh
 . "$root/scripts/e2e/lib/tar-pin-verdict.sh"
 
-# The three ci copies of .github/ci-images.yaml: alpine 3.24.4, the base of the tar stage, which
-# compiles the wrapper; ubuntu 26.04; debian trixie-slim, the worker image's runtime-base.
-alpine_image=ghcr.io/cybermonklabs/legion/ci@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+tar_build_image=ghcr.io/cybermonklabs/legion/ci@sha256:50cf277aa7cece98e4b857322b723a7f6d258da610edadb5cc8d65dc67c38ec5
 ubuntu_image=ghcr.io/cybermonklabs/legion/ci@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
 debian_image=ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4
 
 dockerfile=$root/packages/daemon/docker/worker.Dockerfile
-# tar-check.sh and the wrapper, as the Ubuntu and Debian containers see them.
 tar_check=/repo/packages/daemon/docker/tar/tar-check.sh
 wrapper=/work/openat2-enosys
 work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-tar-pin.$$.XXXXXXXX")
-# uid 1000 in the Ubuntu and Debian containers runs the wrapper from this directory.
 chmod 0755 "$work"
 ubuntu=legion-tar-pin-ubuntu-$$
 debian=legion-tar-pin-debian-$$
@@ -87,12 +34,8 @@ fail() {
   tar_pin_error "$check: $*" >&2
   exit 1
 }
-# indent FILE prints FILE under the step's notes.
 indent() { sed 's/^/   | /' "$1"; }
 
-# cleanup removes the two long-lived containers and the work directory, and prints the run's last
-# line through lib/run-verdict.sh: PASS only for a run that reached run_end, the script's last
-# statement.
 cleanup() {
   local status=$?
   docker rm -f -v "$ubuntu" "$debian" >/dev/null 2>&1 || true
@@ -103,19 +46,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# dpkg_answer is the script that dpkg --compare-versions answers in the Ubuntu container with, run
-# as `sh -c "$dpkg_answer" sh PIN VERSION...`: it prints `newest <the newest VERSION>`, then
-# `against-pin newer`, `equal` or `older`, which is how that version stands to PIN. The verdict
-# reads that answer (lib/tar-pin-verdict.sh's tar_pin_answer), and orders no version itself.
 # shellcheck disable=SC2016 # expanded by the container's shell
 dpkg_answer='pin=$1; shift; newest=$1; shift; for version in "$@"; do if dpkg --compare-versions "$version" gt "$newest"; then newest=$version; fi; done; echo "newest $newest"; if dpkg --compare-versions "$newest" gt "$pin"; then echo "against-pin newer"; elif dpkg --compare-versions "$newest" eq "$pin"; then echo "against-pin equal"; else echo "against-pin older"; fi'
 
 in_ubuntu() { docker exec -e DEBIAN_FRONTEND=noninteractive "$ubuntu" "$@"; }
 in_debian() { docker exec -e DEBIAN_FRONTEND=noninteractive "$debian" "$@"; }
 
-# stanzas POCKET FILE ANSWER writes the Package: tar stanzas of POCKET's main Sources index, as
-# apt-get indextargets names it, to FILE, and dpkg's answer for their versions to ANSWER. A pocket
-# the read does not find leaves FILE or ANSWER unwritten: the verdict names the read that failed.
 stanzas() {
   local pocket=$1 file=$2 answer=$3 index versions
   if ! index=$(tar_pin_index_file "$evidence/indextargets.txt" "$pocket" main); then
@@ -137,9 +73,6 @@ stanzas() {
   indent "$answer"
 }
 
-# control RUN CONTAINER COMMAND... runs COMMAND in CONTAINER, with OPENAT2_ENOSYS naming the
-# wrapper, keeps its output as RUN.txt and its exit status in statuses.txt, and prints both. A
-# status other than 0 fails nothing here: it is evidence the verdict reads.
 control() {
   local run=$1 container=$2 status=0
   shift 2
@@ -163,11 +96,11 @@ note "the pin of packages/daemon/docker/worker.Dockerfile: tar $pin_version, ori
 pass
 
 begin wrapper
-docker run --rm --cpus 1 --memory 1g -v "$root:/repo:ro" -v "$work:/work" "$alpine_image" \
-  sh -c 'apk add --no-cache gcc musl-dev linux-headers && gcc --version | sed -n 1p && gcc -static -O2 -Wall -Wextra -Werror -o /work/openat2-enosys /repo/packages/daemon/docker/tar/openat2-enosys.c && chown "$1:$2" /work/openat2-enosys' \
+docker run --rm --network none --cpus 1 --memory 1g -v "$root:/repo:ro" -v "$work:/work" "$tar_build_image" \
+  sh -c 'gcc --version | sed -n 1p && gcc -static -O2 -Wall -Wextra -Werror -o /work/openat2-enosys /repo/packages/daemon/docker/tar/openat2-enosys.c && chown "$1:$2" /work/openat2-enosys' \
   sh "$(id -u)" "$(id -g)" > "$evidence/wrapper.log" 2>&1 || {
   indent "$evidence/wrapper.log"
-  fail "alpine 3.24.4 did not compile packages/daemon/docker/tar/openat2-enosys.c; its log is above"
+  fail "the tar-build image did not compile packages/daemon/docker/tar/openat2-enosys.c; its log is above"
 }
 indent "$evidence/wrapper.log"
 pass

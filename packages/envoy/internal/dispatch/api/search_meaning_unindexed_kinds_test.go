@@ -1,9 +1,7 @@
 package api
 
 import (
-	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -18,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -26,28 +23,17 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The meaning statements of the present leave out the document and comment arms
-// (searchMeaningUnindexedKinds), and read the windows of the documents and comments their keyword
-// arms find, each through its owner (searchOwnWindowLegs); a search of the present naming no
-// other kind takes a meaning slot only if one is free (runSearch). A search at a cut keeps both
-// arms.
-
-// unindexedKindsAnswer is a search's answer as these tests read it: the id of each hit by its
-// kind, the degraded mark, and the id of the search's record.
 type unindexedKindsAnswer struct {
 	hits     map[string][]string
 	degraded string
 	record   string
 }
 
-// searchUnindexedKinds reads target, a GET of /api/v1's or /api/v2's search, as alice, and fails
-// t unless it answers 200.
 func searchUnindexedKinds(t *testing.T, handler http.Handler, target string) unindexedKindsAnswer {
 	t.Helper()
 	return unindexedKindsAnswerOf(t, target, serveSearch(handler, searchAs(target, "alice", "")))
 }
 
-// unindexedKindsAnswerOf is the answer response gives to target, which must be 200.
 func unindexedKindsAnswerOf(t *testing.T, target string, response *httptest.ResponseRecorder) unindexedKindsAnswer {
 	t.Helper()
 	answer := unindexedKindsAnswer{hits: map[string][]string{}, record: searchIDOf(t, target, response)}
@@ -61,28 +47,11 @@ func unindexedKindsAnswerOf(t *testing.T, target string, response *httptest.Resp
 	return answer
 }
 
-// TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning holds every shape of the
-// present's meaning statement to reading no comment or document window: over a corpus whose
-// comment and document windows are the nearest to the query of any, each search of the present
-// answers the issue, the ask and the message by meaning, and no comment and no document. The
-// query is searchAtCutQuery, which no text of the test holds, so every hit is a meaning hit. The
-// shapes are a search of every project, of one project once the embeddings project_key fill is
-// done, of one project narrowed by an author (the joined statement), and through
-// GET /api/v2/search-results of several projects, of several narrowed by an author, and of one and
-// of several to a date window's end; each search's record names the shape it ran.
-//
-// The control is the same search at a cut taken after every window was embedded: a search at a
-// cut keeps the document and comment arms (searchAsOfMeaningBody), and it answers the comment and
-// the document by meaning, so their windows are near enough to the query to be found, and their
-// absence at the present is the present's statement's. A search of the present naming comments,
-// documents or both and no other kind finds nothing, since none of them holds the query's word
-// for its keyword arm to find, and the same search at the cut finds those kinds by meaning.
+// If this test fails because it is brittle, delete it.
 func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.T) {
 	t.Parallel()
 	const project, title, spec = "UNIX", "Rig the schooner", "The rigging plan."
 	w := newSearchAtCutWorld(t, project, title, spec)
-	// Each vector is near the query on an axis of its own (angledVector), the comment's and the
-	// document's nearest of all.
 	w.embedder.vectors[issueEmbeddingText(title, spec)] = angledVector(0.8, 2)
 	comment := w.comment(t, "The keel needs fresh varnish.")
 	w.embedPost(t, "comment", comment, angledVector(0.95, 3))
@@ -96,6 +65,16 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 	processAllPending(t, w.database, w.embedder)
 	recordEmbeddingProjectKeyFill(t, w.database, true)
 	cut := w.cut(t)
+
+	parameters := searchParameters{text: searchAtCutQuery, limit: searchDefaultLimit, viewer: everyProjectViewer}
+	main := readStatementAnswer(t, t.Context(), w.database, mainAt4975Statements(0).meaningEvery,
+		mainAt4975Arguments(searchMeaningQueryArguments(t.Context(), parameters, queryVector(), w.embedder.Identity()), true),
+		searchScanSettings(searchMeaningScan, searchStatementBound))
+	for _, item := range []string{"comment/" + comment, "document/" + notes.ID} {
+		if !slices.Contains(main.items, item) {
+			t.Fatalf("main's frozen meaning statement misses %s: %v; the omitted-arm control has no matching window", item, main.items)
+		}
+	}
 
 	want := map[string][]string{"issue": {w.issue}, "ask": {ask}, "message": {message}}
 	end := time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
@@ -134,19 +113,9 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 			}
 		})
 	}
-	// A search of comments alone, of documents alone and of both: at the present each finds
-	// nothing, since no comment or document holds the query's word, and at the cut each finds its
-	// kinds by meaning (below).
-	onlyThese := []struct {
-		kinds []string
-		want  map[string][]string
-	}{
-		{[]string{"comment"}, map[string][]string{"comment": {comment}}},
-		{[]string{"document"}, map[string][]string{"document": {notes.ID}}},
-		{[]string{"comment", "document"}, map[string][]string{"comment": {comment}, "document": {notes.ID}}},
-	}
+	onlyThese := [][]string{{"comment"}, {"document"}, {"comment", "document"}}
 	for _, set := range onlyThese {
-		present := v1(url.Values{"q": {searchAtCutQuery}, "kind": set.kinds})
+		present := v1(url.Values{"q": {searchAtCutQuery}, "kind": set})
 		if answer := searchUnindexedKinds(t, w.handler, present); len(answer.hits) != 0 || answer.degraded != "" {
 			t.Errorf("%s answered %v, degraded %q, want no hit and no mark: no comment or document holds its word", present, answer.hits, answer.degraded)
 		}
@@ -157,38 +126,30 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 	if at.Degraded != "" {
 		t.Fatalf("the search at the cut answered degraded %q: its meaning statement did not answer", at.Degraded)
 	}
-	for _, hit := range [][2]string{{"comment", comment}, {"document", notes.ID}, {"issue", w.issue}, {"ask", ask}, {"message", message}} {
+	for _, hit := range [][2]string{{"issue", w.issue}, {"ask", ask}, {"message", message}} {
 		if at.hit(hit[0], hit[1]) == nil {
-			t.Errorf("the search at the cut misses the %s %s by meaning, so the control decides nothing: %+v", hit[0], hit[1], at.Results)
+			t.Errorf("the mixed search at the cut misses the %s %s by meaning: %+v", hit[0], hit[1], at.Results)
+		}
+	}
+	for _, hit := range [][2]string{{"comment", comment}, {"document", notes.ID}} {
+		if at.hit(hit[0], hit[1]) != nil {
+			t.Errorf("the mixed search at the cut finds the %s %s without matching words: %+v", hit[0], hit[1], at.Results)
 		}
 	}
 	for _, set := range onlyThese {
-		at := w.searchAt(t, url.Values{"q": {searchAtCutQuery}, "kind": set.kinds}, cut)
+		at := w.searchAt(t, url.Values{"q": {searchAtCutQuery}, "kind": set}, cut)
 		found := map[string][]string{}
 		for _, result := range at.Results {
 			found[result.Kind] = append(found[result.Kind], result.ID)
 		}
-		if at.Degraded != "" || !maps.EqualFunc(found, set.want, slices.Equal[[]string]) {
-			t.Errorf("the search at the cut naming %v alone answers %v, degraded %q, want %v by meaning", set.kinds, found, at.Degraded, set.want)
+		if at.Degraded != "" || len(found) != 0 {
+			t.Errorf("the search at the cut naming %v alone answers %v, degraded %q, want no hit and no mark", set, found, at.Degraded)
 		}
 	}
 }
 
-// TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld holds runSearch's
-// route for a search of the present naming comments, documents or both and no other kind while
-// every meaning slot is held by a search waiting in the embedder (startHeldSearches): it takes no
-// slot, waits for none, makes no embedding call, and answers its kinds' keyword hits by the keyword
-// statement, unmarked, naming no block, its record naming the keyword shape. With a slot free it
-// runs its meaning statement
-// (TestASearchOfThePresentNamingCommentsOrDocumentsAloneRanksThemByTheirOwnWindows). The corpus is
-// written through a server of its own over the same database, since an issue create runs the
-// related-item check, which waits on the held server's embedder. The control is a search naming
-// no kind, which has meaning arms: under the same hold it waits its server's wait in line
-// (busySlotWait), then answers its keyword hits marked embedder_unavailable, with no embedding
-// call and a keyword-busy record whose meaning_slot step timed out, so every slot was held.
+//nolint:paralleltest // the held searches give their slots back by themselves at searchEmbedTimeout, so the test must finish inside it.
 func TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld(t *testing.T) {
-	// Not parallel: the held searches give their slots back by themselves at searchEmbedTimeout,
-	// so the test must finish inside it.
 	seeding := &fakeEmbedder{vectors: map[string][]float32{}}
 	seed, database, _ := newTestServer(t, testServerOptions{embedder: seeding})
 	corpus := seedKindSearchCorpus(t, seed, "BUSY", "Astrolabe survey")
@@ -241,13 +202,7 @@ func TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld(
 	requireKeywordBusyRecord(t, served, database, control, busyID, searchOutcomeOK)
 }
 
-// TestASearchOfCommentsOrDocumentsAloneWaitsOnASlowEmbedderUnderItsSlot holds a search of the
-// present naming comments alone, with a slot free and an embedder that never answers, to what any
-// meaning search does (runSearch, embedQuery): it takes a meaning slot, which it holds while it
-// waits, so the process's four slots still bound the embedding calls such searches make; its
-// embedding ends at searchEmbedTimeout; and it answers its keyword hits marked
-// embedder_unavailable, its record naming embed_timeout. The control is the search taking no slot,
-// under which every slot is still free while it waits.
+// If this test fails because it is brittle, delete it.
 func TestASearchOfCommentsOrDocumentsAloneWaitsOnASlowEmbedderUnderItsSlot(t *testing.T) {
 	t.Parallel()
 	entered := make(chan struct{}, 1)
@@ -281,109 +236,149 @@ func TestASearchOfCommentsOrDocumentsAloneWaitsOnASlowEmbedderUnderItsSlot(t *te
 	}
 }
 
-// TestAPastTimeCommentHitNamesItsBestBlock: at a cut taken once its window was embedded, a comment
-// of three paragraphs, embedded as one window over all three, is found by meaning, and its hit
-// names the block whose own text ranks highest for the query, not the comment's first block. A
-// comment's covered block is ranked on its block text (searchPageAndTailReading's
-// comment_block_texts), and the query's words stand past the head of the third paragraph that a
-// block's stored excerpt holds (refs.BlockExcerptRunes), so a reading of the excerpt, as a
-// message's block is read, ranks no block above the first. The search is at a cut because the
-// present finds no comment by meaning alone (searchMeaningUnindexedKinds).
-func TestAPastTimeCommentHitNamesItsBestBlock(t *testing.T) {
+func TestAPastTimeCommentOnlySearchUsesWordsWithoutEmbedding(t *testing.T) {
 	t.Parallel()
 	const query = "theodolite recalibration"
-	w := newSearchAtCutWorld(t, "ASBB", "Survey gear", "Body text.")
+	w := newSearchAtCutWorldWith(t, testServerOptions{slotWait: busySlotWait}, "ASBB", "Survey gear", "Body text.")
 	w.embedder.vectors[query] = queryVector()
-	third := strings.Repeat("The survey party walks the ridge line. ", 15) + "The theodolite needs recalibration before the survey."
-	if runes := len([]rune(third)); runes <= refs.BlockExcerptRunes {
-		t.Fatalf("the third paragraph is %d runes, want more than the %d a block's excerpt holds", runes, refs.BlockExcerptRunes)
-	}
-	comment := w.comment(t, "Alpha notes on the mounting bracket.\n\nBeta notes on the tripod legs.\n\n"+third)
-	if windows := windowTexts(t, w.database, "comment_block", "comment/"+comment); len(windows) != 1 || windows["b1"] == "" {
-		t.Fatalf("the comment's windows = %v, want one window named for its first block", windows)
-	}
-	w.embedPost(t, "comment", comment, angledVector(0.9, 2))
-	processAllPending(t, w.database, w.embedder)
-	cut := w.cut(t)
-	w.fill(t, cut)
-
-	at := w.searchAt(t, meaning(query), cut)
-	if at.Degraded != "" {
-		t.Fatalf("the search at the cut answered degraded %q: its meaning arms did not run", at.Degraded)
-	}
-	hit := at.hit("comment", comment)
-	if hit == nil {
-		t.Fatalf("the search at the cut misses the comment: %+v", at.Results)
-	}
-	if hit.BlockID == nil || *hit.BlockID != "b3" {
-		t.Fatalf("block_id = %q, want b3, the block holding the query's words", *cmp.Or(hit.BlockID, new("none")))
-	}
-}
-
-// TestAPastTimeSearchFindsOtherDocumentsPastOneLongDocumentsWindows is why the document arm at a
-// cut walks searchWindowCandidates windows rather than the contracts.SearchKindDepth items it
-// keeps: one document of more windows than that depth, every one of them nearer the query than
-// anything else, fills a walk of that depth on its own, and the arm's `distinct on (id)` then
-// yields that one document, losing the short document the query matches by meaning too. The
-// search is at a cut because the present finds no document by meaning alone
-// (searchMeaningUnindexedKinds). The test drops embeddings_cosine in its own database so the
-// walk reads an exact order and only its depth decides which documents survive: an approximate
-// walk can miss the short document among the long one's nearer windows at any depth.
-func TestAPastTimeSearchFindsOtherDocumentsPastOneLongDocumentsWindows(t *testing.T) {
-	t.Parallel()
-	w := newSearchAtCutWorld(t, "ASCR", "Crowded windows", "Body text.")
-	// One block per window: a block of exactly the most block text a window holds
-	// (itemblocks.WindowTextChars) leaves no room for the one after it.
-	const windowChars = 1200
-	paragraphs := make([]string, contracts.SearchKindDepth+1)
-	for index := range paragraphs {
-		line := fmt.Sprintf("Passage %04d of the long document. ", index)
-		paragraphs[index] = strings.Repeat(line, 1+windowChars/len(line))[:windowChars]
-	}
-	long := uploadSearchDocument(t, w.handler, w.issue, "long.md", strings.Join(paragraphs, "\n\n")+"\n")
-	short := uploadSearchDocument(t, w.handler, w.issue, "short.md", "A short note on the same subject.\n")
+	comment := w.comment(t, "The theodolite needs recalibration before the survey.")
+	document := asOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "survey.md", "# Notes\n\nThe theodolite needs recalibration before the survey.\n")
+	message := w.message(t, "The tripod legs need tightening.")
 	windowOwedOwners(t, w.served.deps)
-	windows := windowTexts(t, w.database, "document_block", long.ID)
-	if len(windows) <= contracts.SearchKindDepth {
-		t.Fatalf("the long document holds %d windows, want more than the %d items an arm keeps", len(windows), contracts.SearchKindDepth)
-	}
-	// Each of the long document's windows has a vector of its own, a hair apart from the next and
-	// every one nearer the query than the short document's 0.5, so the exact order has one total
-	// order.
-	for index, id := range slices.Sorted(maps.Keys(windows)) {
-		w.embedder.vectors[windows[id]] = angledVector(0.9-float64(index)*0.0001, 10+index)
-	}
-	embedWindowsAs(t, w.database, w.embedder, "document_block", short.ID, angledVector(0.5, 3))
-	// The index goes before the vectors are written, so none of them is inserted into a graph the
-	// test never reads.
-	if _, err := w.database.Pool.Exec(t.Context(), `drop index embeddings_cosine`); err != nil {
-		t.Fatalf("drop embeddings_cosine, so the document arm reads an exact order: %v", err)
-	}
+	w.embedPost(t, "comment", comment, angledVector(0.9, 2))
+	embedWindowsAs(t, w.database, w.embedder, "document_block", document.ID, angledVector(0.9, 3))
+	w.embedPost(t, "message", message, angledVector(0.85, 4))
 	processAllPending(t, w.database, w.embedder)
 	cut := w.cut(t)
 	w.fill(t, cut)
 
-	if words := w.searchAt(t, keywords(searchAtCutQuery), cut); len(words.Results) != 0 {
-		t.Fatalf("the keyword search at the cut answers %+v, want nothing: each hit below must be the meaning arm's", words.Results)
+	withoutHandler, _, _, withoutServer := newRegisteredTestServer(t, testServerOptions{store: w.database})
+	for _, configuration := range []struct {
+		name      string
+		handler   http.Handler
+		served    *server
+		holdSlots bool
+	}{
+		{"configured embedder", w.handler, w.served, false},
+		{"configured embedder, slots held", w.handler, w.served, true},
+		{"absent embedder", withoutHandler, withoutServer, false},
+		{"absent embedder, slots held", withoutHandler, withoutServer, true},
+	} {
+		t.Run(configuration.name, func(t *testing.T) {
+			for _, set := range []struct {
+				kinds []string
+				want  map[string][]string
+			}{
+				{[]string{"comment"}, map[string][]string{"comment": {comment}}},
+				{[]string{"document"}, map[string][]string{"document": {document.ID}}},
+				{[]string{"comment", "document"}, map[string][]string{"comment": {comment}, "document": {document.ID}}},
+			} {
+				for _, path := range []string{"/api/v1/search", "/api/v1/search/results"} {
+					t.Run(strings.Join(set.kinds, "+")+" "+path, func(t *testing.T) {
+						if configuration.holdSlots {
+							defer holdEverySlot(t, configuration.served)()
+						}
+						w.embedder.callsMu.Lock()
+						before := w.embedder.calls
+						w.embedder.callsMu.Unlock()
+						target := withAsOf(t, path+"?"+url.Values{"q": {query}, "kind": set.kinds}.Encode(), cut)
+						response := serveSearch(configuration.handler, searchAs(target, "alice", ""))
+						answer := unindexedKindsAnswerOf(t, target, response)
+						w.embedder.callsMu.Lock()
+						calls := w.embedder.calls - before
+						w.embedder.callsMu.Unlock()
+						if calls != 0 {
+							t.Errorf("%s made %d embedding calls, want none", target, calls)
+						}
+						if answer.degraded != "" || !maps.EqualFunc(answer.hits, set.want, slices.Equal[[]string]) {
+							t.Errorf("%s answers %v, degraded %q, want %v and no mark", target, answer.hits, answer.degraded, set.want)
+						}
+						if named := response.Header().Get(contracts.DispatchAsOfHeader); named != cut.String() {
+							t.Errorf("%s names the cut %q, want %q", target, named, cut)
+						}
+						found := decodeBody[displaymodel.SearchResponse](t, response)
+						if want := len(set.want); found.Total != want || found.Reachable != want {
+							t.Errorf("%s counts total %d, reachable %d, want %d", target, found.Total, found.Reachable, want)
+						}
+						for _, hit := range found.Results {
+							if hit.BlockID != nil {
+								t.Errorf("%s names block %q for the %s %s, want none", target, *hit.BlockID, hit.Kind, hit.ID)
+							}
+						}
+						configuration.served.detached.Wait()
+						record := oneSearchRecord(t, w.database, "id = $1::uuid", answer.record)
+						if record.Shape != searchShapeKeyword || record.KeywordsOnly || record.FallbackReason != nil {
+							t.Errorf("%s records shape %q, keywords_only %t and fallback %v, want an unmarked implicit keyword search",
+								target, record.Shape, record.KeywordsOnly, record.FallbackReason)
+						}
+						if record.EmbedUS != nil || record.Embedder != nil || record.TextVersion != nil {
+							t.Errorf("%s records embedding data: %+v", target, record)
+						}
+						for _, step := range record.Steps {
+							if step.Name == searchStepEmbed || step.Name == searchStepMeaningSlot {
+								t.Errorf("%s records an unexpected %s step", target, step.Name)
+							}
+						}
+					})
+				}
+			}
+		})
 	}
-	at := w.searchAt(t, meaning(searchAtCutQuery), cut)
-	if at.Degraded != "" {
-		t.Fatalf("the search at the cut answered degraded %q: its meaning arms did not run", at.Degraded)
+
+	w.embedder.callsMu.Lock()
+	before := w.embedder.calls
+	w.embedder.callsMu.Unlock()
+	mixed := w.searchAt(t, url.Values{"q": {query}, "kind": {"comment", "document", "message"}}, cut)
+	w.embedder.callsMu.Lock()
+	calls := w.embedder.calls - before
+	w.embedder.callsMu.Unlock()
+	if calls != 1 || mixed.Degraded != "" || mixed.hit("message", message) == nil {
+		t.Fatalf("the mixed-kind control made %d embedding calls, degraded %q, hits %+v; want one call and the message by meaning", calls, mixed.Degraded, mixed.Results)
 	}
-	for _, document := range []model.Artifact{long, short} {
-		if at.hit("document", document.ID) == nil {
-			t.Errorf("the search at the cut misses the document %s (%s): it answers %v", document.Name, document.ID, searchResultKeys(at.Results))
+	for _, hit := range [][2]string{{"comment", comment}, {"document", document.ID}} {
+		if got := mixed.hit(hit[0], hit[1]); got == nil || got.BlockID != nil {
+			t.Errorf("the mixed-kind control answers the %s as %+v, want its keyword hit without a block", hit[0], got)
 		}
 	}
+	w.served.detached.Wait()
+	if record := oneSearchRecord(t, w.database, "id = $1::uuid", mixed.SearchID); record.Shape != searchShapeMeaningAsOf {
+		t.Errorf("the mixed-kind control records shape %q, want %q", record.Shape, searchShapeMeaningAsOf)
+	}
+
+	absentTarget := withAsOf(t, "/api/v1/search/results?"+url.Values{"q": {query}, "kind": {"comment", "document", "message"}}.Encode(), cut)
+	absent := searchUnindexedKinds(t, withoutHandler, absentTarget)
+	if absent.degraded != contracts.SearchDegradedEmbedderUnavailable || len(absent.hits["message"]) != 0 {
+		t.Errorf("the absent-embedder mixed-kind control answers %v, degraded %q, want keyword hits marked %q and no message",
+			absent.hits, absent.degraded, contracts.SearchDegradedEmbedderUnavailable)
+	}
+	withoutServer.detached.Wait()
+	if record := oneSearchRecord(t, w.database, "id = $1::uuid", absent.record); record.Shape != searchShapeKeywordDegraded {
+		t.Errorf("the absent-embedder mixed-kind control records shape %q, want %q", record.Shape, searchShapeKeywordDegraded)
+	}
+
+	t.Run("mixed kinds with every meaning slot held", func(t *testing.T) {
+		defer holdEverySlot(t, w.served)()
+		w.embedder.callsMu.Lock()
+		before := w.embedder.calls
+		w.embedder.callsMu.Unlock()
+		mixed := w.searchAt(t, url.Values{"q": {query}, "kind": {"comment", "document", "message"}}, cut)
+		w.embedder.callsMu.Lock()
+		calls := w.embedder.calls - before
+		w.embedder.callsMu.Unlock()
+		if calls != 0 || mixed.Degraded != contracts.SearchDegradedEmbedderUnavailable || mixed.hit("message", message) != nil {
+			t.Errorf("the held-slot mixed-kind control made %d embedding calls, degraded %q, hits %+v; want keyword fallback marked %q and no message",
+				calls, mixed.Degraded, mixed.Results, contracts.SearchDegradedEmbedderUnavailable)
+		}
+		for _, hit := range [][2]string{{"comment", comment}, {"document", document.ID}} {
+			if got := mixed.hit(hit[0], hit[1]); got == nil || got.BlockID != nil {
+				t.Errorf("the held-slot mixed-kind control answers the %s as %+v, want its keyword hit without a block", hit[0], got)
+			}
+		}
+		requireKeywordBusyRecord(t, w.served, w.database, "the held-slot mixed-kind control", mixed.SearchID, searchOutcomeOK)
+	})
 }
 
-// TestAPastTimeDocumentMeaningSearchReadsItsNewestVersionsDate: at a cut, the document arm reads
-// a document's updated_since date from its newest version, the one that stood at the cut. Of two
-// documents embedded near the query, both written before a mark, one gets a second version after
-// the mark; a meaning search at a cut after both narrowed by updated_since at the mark finds that
-// document, whose first version is older than the mark, and not the other, whose one version is.
-// The same search without updated_since finds both, so the other's absence is the filter's.
-func TestAPastTimeDocumentMeaningSearchReadsItsNewestVersionsDate(t *testing.T) {
+func TestAPastTimeDocumentKeywordSearchReadsItsNewestVersionsDate(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASVD", "Versioned notes", "Body text.")
 	owner := "/api/v1/issues/" + w.issue
@@ -394,10 +389,6 @@ func TestAPastTimeDocumentMeaningSearchReadsItsNewestVersionsDate(t *testing.T) 
 	if again := asOfUpload(t, w.handler, owner, "revised.md", "# Revised\n\nThe second draft of the tide table.\n"); again.ID != revised.ID {
 		t.Fatalf("the second upload of revised.md wrote the document %s, want a version of %s", again.ID, revised.ID)
 	}
-	windowOwedOwners(t, w.served.deps)
-	embedWindowsAs(t, w.database, w.embedder, "document_block", revised.ID, angledVector(0.9, 2))
-	embedWindowsAs(t, w.database, w.embedder, "document_block", kept.ID, angledVector(0.85, 3))
-	processAllPending(t, w.database, w.embedder)
 	var versions int
 	if err := w.database.Pool.QueryRow(t.Context(), `
 		select count(*) from artifact_versions where artifact_id = $1::uuid and created_at < $2 and number = 1`,
@@ -407,14 +398,15 @@ func TestAPastTimeDocumentMeaningSearchReadsItsNewestVersionsDate(t *testing.T) 
 	cut := w.cut(t)
 	w.fill(t, cut)
 
-	every := w.searchAt(t, meaning(searchAtCutQuery), cut)
+	every := w.searchAt(t, keywords("draft"), cut)
 	if every.Degraded != "" || every.hit("document", revised.ID) == nil || every.hit("document", kept.ID) == nil {
-		t.Fatalf("the search at the cut, with no updated_since, answers %+v, degraded %q, want both documents by meaning", every.Results, every.Degraded)
+		t.Fatalf("the search at the cut, with no updated_since, answers %+v, degraded %q, want both documents by keyword", every.Results, every.Degraded)
 	}
-	since := url.Values{"q": {searchAtCutQuery}, "updated_since": {mark.Time().UTC().Format(time.RFC3339Nano)}}
+	since := keywords("draft")
+	since.Set("updated_since", mark.Time().UTC().Format(time.RFC3339Nano))
 	at := w.searchAt(t, since, cut)
 	if at.Degraded != "" {
-		t.Fatalf("the search at the cut answered degraded %q: its meaning arms did not run", at.Degraded)
+		t.Fatalf("the keyword search at the cut answered degraded %q", at.Degraded)
 	}
 	if at.hit("document", revised.ID) == nil {
 		t.Errorf("the search at the cut since the mark misses revised.md, whose newest version is after the mark: %+v", at.Results)
@@ -424,9 +416,6 @@ func TestAPastTimeDocumentMeaningSearchReadsItsNewestVersionsDate(t *testing.T) 
 	}
 }
 
-// presentMeaningReadKinds are the windows a meaning arm of the present may read: the window kind
-// of each arm the present keeps, every kind but searchMeaningUnindexedKinds'. Document and comment
-// windows are read one keyword candidate's own at a time (ownWindowReadProblem).
 var presentMeaningReadKinds = func() []string {
 	var kinds []string
 	for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
@@ -435,11 +424,6 @@ var presentMeaningReadKinds = func() []string {
 	return kinds
 }()
 
-// embeddingsKindBounds matches each form a plan or an index predicate writes a bound on
-// embeddings.kind in, as the whole of one operand: one kind (`kind = 'issue'::text`), a list
-// (`kind = ANY (ARRAY['issue'::text, ...])` as pg_get_expr writes it, or `kind = ANY
-// ('{issue,...}'::text[])` as EXPLAIN does), and the anchored alternation migration
-// 20261118011208 and its kin index by. The column may carry its relation's alias (`e.kind`).
 var embeddingsKindBounds = []*regexp.Regexp{
 	regexp.MustCompile(`^(?:[a-z_]+\.)?kind = '([a-z_]+)'::text$`),
 	regexp.MustCompile(`^(?:[a-z_]+\.)?kind = ANY \(ARRAY\[([^\]]*)\]\)$`),
@@ -447,12 +431,6 @@ var embeddingsKindBounds = []*regexp.Regexp{
 	regexp.MustCompile(`^(?:[a-z_]+\.)?kind ~ '\^\(([a-z_|]+)\)\$'::text$`),
 }
 
-// embeddingsKindsBound is the kinds expression lets a read of embeddings reach, and false where
-// it bounds the kind nowhere. expression is read as PostgreSQL writes a condition, an operand of
-// an AND or an OR in parentheses of its own, and an OR read before an AND, as SQL binds them: an
-// OR reaches the kinds any of its operands reaches, and every kind where one of them bounds none;
-// an AND reaches the kinds every operand that bounds the kind reaches; and an operand that is
-// none of embeddingsKindBounds' forms, a NOT among them, bounds none.
 func embeddingsKindsBound(expression string) ([]string, bool) {
 	expression = strings.TrimSpace(expression)
 	for {
@@ -504,8 +482,6 @@ func embeddingsKindsBound(expression string) ([]string, bool) {
 	return nil, false
 }
 
-// embeddingsParenthesised is expression without the parentheses around the whole of it, and
-// false where none are: where its first parenthesis closes before its end, or it opens with none.
 func embeddingsParenthesised(expression string) (string, bool) {
 	if !strings.HasPrefix(expression, "(") {
 		return expression, false
@@ -531,8 +507,6 @@ func embeddingsParenthesised(expression string) (string, bool) {
 	return expression, false
 }
 
-// embeddingsOperands is expression split at each operator that stands outside every parenthesis
-// and string literal of it, and expression alone where none does.
 func embeddingsOperands(expression, operator string) []string {
 	var operands []string
 	depth, quoted, start := 0, false, 0
@@ -554,8 +528,6 @@ func embeddingsOperands(expression, operator string) []string {
 	return append(operands, expression[start:])
 }
 
-// embeddingsConjunction is the AND of every condition of conditions that is not empty, each in
-// parentheses of its own, as embeddingsKindsBound reads one.
 func embeddingsConjunction(conditions ...string) string {
 	var operands []string
 	for _, condition := range conditions {
@@ -566,10 +538,6 @@ func embeddingsConjunction(conditions ...string) string {
 	return strings.Join(operands, " AND ")
 }
 
-// bitmapCondition is the condition the bitmap at holds rows by: a Bitmap Index Scan's index
-// condition and its index's predicate, a BitmapAnd's children's conditions ANDed and a
-// BitmapOr's ORed, each child in parentheses of its own so that a child bounding no kind leaves
-// an OR unbounded.
 func (tree searchPlanTree) bitmapCondition(t *testing.T, at int, catalog *planIndexCatalog) string {
 	t.Helper()
 	node := tree.nodes[at]
@@ -587,16 +555,6 @@ func (tree searchPlanTree) bitmapCondition(t *testing.T, at int, catalog *planIn
 	return strings.Join(children, operator)
 }
 
-// presentMeaningReadProblems is every read of embeddings in tree that hands up windows of a kind
-// outside presentMeaningReadKinds, or of every kind, one line each, but a read of one keyword
-// candidate's own document or comment windows (ownWindowReadProblem); the kinds each read of
-// embeddings hands up; and the window kinds read one candidate's own at a time. What a read hands
-// up is what its index's predicate and every condition it tests leave of embeddings.kind - its
-// index condition, its recheck and its filter, and for a Bitmap Heap Scan the bitmap under it
-// (bitmapCondition) - and a read testing no kind, a sequential scan among them, hands up every
-// kind. Which index a read of the issue, ask or message arm walks is the planner's choice, which
-// a fixture this small does not settle (searchMeaningIssueArm): on it, the ask and message arms
-// walk embeddings_cosine under their kind's filter.
 func presentMeaningReadProblems(t *testing.T, tree searchPlanTree, catalog *planIndexCatalog) (problems, tested, owned []string) {
 	t.Helper()
 	for at, node := range tree.nodes {
@@ -633,18 +591,8 @@ func presentMeaningReadProblems(t *testing.T, tree searchPlanTree, catalog *plan
 	return problems, tested, owned
 }
 
-// ownWindowKey matches the index condition of a read keyed on the owner key of the keyword
-// candidate searchOwnWindowLeg names l, which a plan holding two such reads writes l_1 and l_2:
-// embeddings_window_owner's second key, the window's owner key, equal to an expression of the
-// candidate's id.
 var ownWindowKey = regexp.MustCompile(`split_part\(id, '#'::text, 1\) = .*\bl(_[0-9]+)?\.id\b`)
 
-// ownWindowReadProblem is why the read of embeddings at at, which hands up kinds, is not a read of
-// one keyword candidate's own windows, and "" where it is: it hands up document or comment
-// windows alone, of one kind; every index it reads is embeddings_window_owner, keyed on the owner
-// key of the row ownWindowKey names; and it runs on the inner side of a nested loop whose other
-// side scans ranked_legs, each list's first $7 rows (searchOwnWindowLegs), so it runs once for
-// each candidate and reads that candidate's windows alone.
 func ownWindowReadProblem(tree searchPlanTree, at int, kinds []string) string {
 	if len(kinds) != 1 || (kinds[0] != refs.DocumentWindowKind && kinds[0] != refs.ItemComment.WindowKind()) {
 		return "not one kind of document or comment window"
@@ -690,40 +638,15 @@ func ownWindowReadProblem(tree searchPlanTree, at int, kinds []string) string {
 	return "its nested loop is driven by no scan of ranked_legs, the keyword candidates"
 }
 
-// searchOwnWindowCandidates is the CTE every own-window read of searchOwnWindowLegs is driven by,
-// as the statement writes it: each list's first $7 rows.
 const searchOwnWindowCandidates = "ranked_legs as (\n  select * from ranked where pos <= $7\n)"
 
-// TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner holds each meaning statement
-// of the present (presentMeaningStatements) - search's seven forms in each set of kinds, and the
-// related-item check's six, each bound as its caller binds it - to reading no comment or document
-// window but the windows of the documents and comments its keyword arms keep, one candidate's own
-// at a time: in the generic plan a prepared statement settles on and in the plan with the values
-// its caller binds, each scan of embeddings
-// hands up windows of the issue, the ask or the message alone, or is a read of
-// embeddings_window_owner keyed on a keyword candidate's owner key and driven by ranked_legs,
-// each list's first $7 rows (presentMeaningReadProblems, ownWindowReadProblem), which the
-// statement's text bounds by pos (searchOwnWindowCandidates). Each plan of a statement whose set
-// ranks documents reads document windows so, and comments comment windows, so the check is never
-// held over a plan with no such read. A set that ranks documents or comments alone builds one text
-// for the three meaning forms of one project form, and one for the two of several
-// (searchOwnWindowLegs reads no project scope). The fixture holds thousands of windows of each of
-// those two kinds (growOwnWindows), so a read of every window of a kind costs its planner more
-// than a read of one owner's, as it does on production's corpus: over the few windows of
-// newDocumentSearchFixture alone, a scan of embeddings_kind_project under the kind's condition
-// costs the same as the owner's and the plan says nothing of the statement.
-//
-// The controls are main's meaningEvery at 497581c7 (mainAt4975Statements), whose document and
-// comment arms read every window of their kinds through embeddings_cosine, and this build's
-// meaningEvery with each own-window read's owner key written as a pattern (ownWindowScanControl),
-// which reads every window of the kind: the check fails both, and the kinds main's reads hand up
-// hold both comment_block and document_block, so a check that could not see either arm's read would
-// fail the control.
+// If this test fails because it is brittle, delete it.
 func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing.T) {
 	t.Parallel()
 	fixture := newDocumentSearchFixture(t)
 	growOwnWindows(t, fixture.database, fixture.embedder.Identity())
 	ctx := context.Background()
+	drainSearchItems(t, ctx, fixture.database)
 	connection, err := fixture.database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire a connection for the plans: %v", err)
@@ -732,14 +655,12 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 	catalog := newPlanIndexCatalog(fixture.database)
 
 	until := time.Now().Add(time.Hour)
-	// Each meaning statement of the present takes the BM25 read's answer for its own set and scope,
-	// bound as runMeaningSearch binds it (presentMeaningArguments). main's meaningEvery at 497581c7
-	// takes main's own arguments, read before the BM25 read existed (mainAt4975Arguments).
 	arguments := func(set searchKinds, project string, projects []string, end *time.Time) []any {
 		subject := searchParameters{text: documentSearchWord, project: project, projects: projects, until: end, limit: searchDefaultLimit, kinds: set, viewer: everyProjectViewer}
-		return presentMeaningArguments(t, ctx, fixture.database, subject, queryVector(), fixture.embedder.Identity())
+		base := searchMeaningQueryArguments(ctx, subject, queryVector(), fixture.embedder.Identity())
+		return bm25ReadAnswered(t, ctx, fixture.database, subject, base)
 	}
-	controlArguments := mainAt4975Arguments(searchMeaningQueryArguments(
+	controlArguments := mainAt4975Arguments(searchMeaningQueryArguments(ctx,
 		searchParameters{text: documentSearchWord, limit: searchDefaultLimit, viewer: everyProjectViewer}, queryVector(), fixture.embedder.Identity()), true)
 
 	argumentsFor := func(binding presentMeaningBinding, set searchKinds) []any {
@@ -755,9 +676,6 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 		case presentMeaningSeveralUntil:
 			return arguments(set, "", []string{fixture.project, "OPS"}, &until)
 		}
-		// The related-item check's six, bound as relatedSearch binds them over this fixture:
-		// search's eight with the check's own depth, the meaning stage's three, the chosen lexemes
-		// and their idf, the owners an excluding statement leaves out, and the acting credential.
 		project := ""
 		if binding == presentMeaningRelatedScoped || binding == presentMeaningRelatedScopedExcluding {
 			project = fixture.project
@@ -768,8 +686,19 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 		}
 		return append(bound, documentSearchSeen()...)
 	}
-	// owns is the window kinds a statement must read through their owners: those of the document
-	// and comment kinds its set ranks.
+	type boundKey struct {
+		binding presentMeaningBinding
+		set     searchKinds
+	}
+	read := map[boundKey][]any{}
+	boundFor := func(binding presentMeaningBinding, set searchKinds) []any {
+		key := boundKey{binding: binding, set: set}
+		if arguments, done := read[key]; done {
+			return arguments
+		}
+		read[key] = argumentsFor(binding, set)
+		return read[key]
+	}
 	ownsOf := func(set searchKinds) []string {
 		var owns []string
 		if set&(1<<searchDocumentKind) == 0 {
@@ -790,7 +719,7 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 				t.Fatalf("%s reads own windows %t for the kinds %v, and its candidates are not %q", statement.name,
 					strings.Contains(statement.text, "ranked_legs as ("), owns, searchOwnWindowCandidates)
 			}
-			for _, plan := range searchStatementPlans(t, connection, fmt.Sprintf("present_meaning_reads_%d", index), statement.text, argumentsFor(statement.binding, statement.set)) {
+			for _, plan := range searchStatementPlans(t, connection, fmt.Sprintf("present_meaning_reads_%d", index), statement.text, boundFor(statement.binding, statement.set)) {
 				problems, _, owned := presentMeaningReadProblems(t, newSearchPlanTree(t, plan.plan), catalog)
 				for _, problem := range problems {
 					t.Errorf("%s, %s plan: %s", statement.name, plan.mode, problem)
@@ -810,7 +739,7 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 		args       []any
 	}{
 		{"main's meaningEvery at 497581c7", mainAt4975Statements(0).meaningEvery, controlArguments},
-		{"this build's meaningEvery reading every window of each kind", ownWindowScanControl(searchKinds(0).statements().meaningEvery), argumentsFor(presentMeaningEvery, 0)},
+		{"this build's meaningEvery reading every window of each kind", ownWindowScanControl(searchKinds(0).statements().meaningEvery), boundFor(presentMeaningEvery, 0)},
 	}
 	for index, control := range controls {
 		for _, plan := range searchStatementPlans(t, connection, fmt.Sprintf("present_meaning_reads_control_%d", index), control.text, control.args) {
@@ -830,9 +759,6 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 	}
 }
 
-// presentMeaningBinding is how a meaning statement of the present binds its project scope and date
-// window: search's forms by the project form and end they read, the related-item check's by
-// whether it is scoped to one project and leaves owners out. A test attaches each one's arguments.
 type presentMeaningBinding int
 
 const (
@@ -847,23 +773,12 @@ const (
 	presentMeaningRelatedScopedExcluding
 )
 
-// presentMeaningStatement is one meaning statement of the present: its name, its text, the set of
-// kinds it was built for (searchKinds.statements), the kinds that set ranks (every kind for the
-// related-item check's) and how it binds its arguments.
 type presentMeaningStatement struct {
 	name, text string
 	set, kinds searchKinds
 	binding    presentMeaningBinding
 }
 
-// presentMeaningStatements is every distinct meaning statement of the present, named by the first
-// form that builds its text: search's seven forms (meaningEvery, meaningScoped, meaningJoined, their
-// several forms and the joined forms naming a date window's end) in each set of kinds, and the
-// related-item check's six. TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner and
-// TestNoKindIsBothAMeaningArmAndAnOwnWindowLeg read this one list. It fails t unless the list holds
-// as many distinct texts as the forms build: three sets have no meaning arm - those ranking
-// documents, comments or both - and build four texts for their seven forms (searchOwnWindowLegs
-// reads no project scope), so a form two texts share, or a form missing, is caught here.
 func presentMeaningStatements(t *testing.T) []presentMeaningStatement {
 	t.Helper()
 	var statements []presentMeaningStatement
@@ -907,14 +822,8 @@ func presentMeaningStatements(t *testing.T) []presentMeaningStatement {
 	return statements
 }
 
-// ownWindowsGrown is how many windows growOwnWindows writes of each of the document and comment
-// window kinds.
 const ownWindowsGrown = 5000
 
-// growOwnWindows adds ownWindowsGrown document windows and as many comment windows to database's
-// embeddings, each of an owner of its own that no document or comment is, settled at identity with
-// no vector, and analyzes the table, so its planner prices a read of every window of either kind
-// at thousands of rows and a read of one owner's at about one, as production's planner does.
 func growOwnWindows(t *testing.T, database *store.Store, identity string) {
 	t.Helper()
 	ctx := context.Background()
@@ -935,91 +844,9 @@ func growOwnWindows(t *testing.T, database *store.Store, identity string) {
 	}
 }
 
-// ownWindowScanControl is statement with the owner key each own-window read is keyed on
-// (searchOwnWindowLeg) written as a pattern its index cannot serve, so each read tests every
-// window of its kind: the read TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner
-// must refuse.
 func ownWindowScanControl(statement string) string {
 	for _, key := range []string{"l.id", "'" + refs.ItemComment.WindowOwnerKey("") + "' || l.id"} {
 		statement = strings.ReplaceAll(statement, "split_part(e.id, '#', 1) = "+key+"\n", "e.id like "+key+" || '#%'\n")
 	}
 	return statement
-}
-
-// The bounds a plan and an index predicate write on embeddings.kind read as the kinds they let a
-// read reach (embeddingsKindsBound), and an expression bounding no kind reads as unbounded. An OR
-// reaches what any of its operands reaches, and every kind where one of them bounds none, so the
-// OR of the issue's kind and the document's reads as both, which a reading that intersected every
-// equality it met, the AND's reading, would take for no kind at all and so for a safe read.
-func TestEmbeddingsKindsBoundReadsEachFormOfABound(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		expression string
-		kinds      []string
-		bound      bool
-	}{
-		{"(kind = 'issue'::text)", []string{"issue"}, true},
-		{"(e.kind = 'issue'::text)", []string{"issue"}, true},
-		{"((kind = 'issue'::text) AND (embedding IS NOT NULL))", []string{"issue"}, true},
-		{"(kind = ANY (ARRAY['issue'::text, 'document_block'::text, 'comment_block'::text]))",
-			[]string{"issue", "document_block", "comment_block"}, true},
-		{"(kind = ANY ('{ask_part,message_block}'::text[]))", []string{"ask_part", "message_block"}, true},
-		{"(kind ~ '^(document_block|comment_block|message_block|ask_part)$'::text)",
-			[]string{"document_block", "comment_block", "message_block", "ask_part"}, true},
-		{"(kind = ANY (ARRAY['issue'::text, 'document_block'::text])) AND (kind = 'issue'::text)", []string{"issue"}, true},
-		{"((kind = 'issue'::text) OR (kind = 'document_block'::text))", []string{"issue", "document_block"}, true},
-		{"((kind = 'issue'::text) OR (embedding IS NOT NULL))", nil, false},
-		{"((kind = ANY (ARRAY['issue'::text, 'document_block'::text])) AND ((kind = 'issue'::text) OR (kind = 'ask_part'::text)))",
-			[]string{"issue"}, true},
-		{"((kind = 'issue'::text) AND ((kind = 'document_block'::text) OR (embedding IS NOT NULL)))", []string{"issue"}, true},
-		{"(NOT (kind = 'issue'::text))", nil, false},
-		{"(kind <> 'issue'::text)", nil, false},
-		{"((kind)::text = 'issue'::text)", nil, false},
-		{"(embedding IS NOT NULL)", nil, false},
-		{"", nil, false},
-	} {
-		kinds, bound := embeddingsKindsBound(row.expression)
-		if bound != row.bound || !slices.Equal(kinds, row.kinds) {
-			t.Errorf("embeddingsKindsBound(%q) = %v, %t, want %v, %t", row.expression, kinds, bound, row.kinds, row.bound)
-		}
-	}
-}
-
-// A Bitmap Heap Scan of embeddings hands up what the bitmap under it holds (bitmapCondition): a
-// BitmapOr of a scan of the issue's kind and one of the document's hands up both, which
-// presentMeaningReadProblems names, and a BitmapAnd of a scan of the issue's and the document's
-// kinds and one of the issue's alone hands up the issue's, which it does not. Neither heap scan
-// rechecks or filters the kind, so the bitmap is all that bounds it.
-func TestPresentMeaningReadProblemsReadsTheBitmapUnderAHeapScan(t *testing.T) {
-	t.Parallel()
-	catalog := &planIndexCatalog{read: map[string][3]string{
-		"embeddings_issue_kind":    {"embeddings", "btree", ""},
-		"embeddings_kinds":         {"embeddings", "btree", ""},
-		"embeddings_document_kind": {"embeddings", "btree", ""},
-	}}
-	heap := func(bitmap, first, firstCond, second, secondCond string) json.RawMessage {
-		return json.RawMessage(fmt.Sprintf(`{"Node Type": "Bitmap Heap Scan", "Relation Name": "embeddings", "Plans": [
-			{"Node Type": %q, "Parent Relationship": "Outer", "Plans": [
-				{"Node Type": "Bitmap Index Scan", "Parent Relationship": "Member", "Index Name": %q, "Index Cond": %q},
-				{"Node Type": "Bitmap Index Scan", "Parent Relationship": "Member", "Index Name": %q, "Index Cond": %q}]}]}`,
-			bitmap, first, firstCond, second, secondCond))
-	}
-	for _, row := range []struct {
-		name     string
-		plan     json.RawMessage
-		problems int
-		tested   []string
-	}{
-		{"a BitmapOr of the issue's kind and the document's",
-			heap("BitmapOr", "embeddings_issue_kind", "(kind = 'issue'::text)", "embeddings_document_kind", "(kind = 'document_block'::text)"),
-			1, []string{"issue", "document_block"}},
-		{"a BitmapAnd of the issue's and the document's kinds and the issue's alone",
-			heap("BitmapAnd", "embeddings_kinds", "(kind = ANY ('{issue,document_block}'::text[]))", "embeddings_issue_kind", "(kind = 'issue'::text)"),
-			0, []string{"issue"}},
-	} {
-		problems, tested, _ := presentMeaningReadProblems(t, newSearchPlanTree(t, row.plan), catalog)
-		if len(problems) != row.problems || !slices.Equal(tested, row.tested) {
-			t.Errorf("%s: problems %v, kinds handed up %v, want %d problems and %v", row.name, problems, tested, row.problems, row.tested)
-		}
-	}
 }

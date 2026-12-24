@@ -12,12 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A role's open resume is the resume of the claim its wake brought back (pod_resumes.claim), so
-// a read of the resume for another claim of the same role finds none, and a close for that other
-// claim leaves it open. Two claims can hold one role: the agent of key a, `…-implementer`, works
-// the tester's step, beside the tester's own claim of an earlier version of the plan. A paused
-// cancel of a release reads each released claim's resume (stopReleasedForPause), and a read by
-// role alone would mark the tester's own claim owed the launch the wake took for key a's agent.
 func TestAnOpenResumeIsTheClaimItsWakeBroughtBack(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -54,11 +48,6 @@ func TestAnOpenResumeIsTheClaimItsWakeBroughtBack(t *testing.T) {
 	}
 }
 
-// The wake pacing's let-out of a launch moves the stuck clock of that claim's own resume and of no
-// other claim's, so another claim of the same role is not hidden from the stuck rule by a launch
-// that is not its own. The agent of key a, `…-implementer`, works the tester's step beside the
-// tester's own claim; key a's wake took the tester's open resume. A let-out of the tester's own
-// claim finds no resume of its own and moves nothing; key a's let-out moves its clock.
 func TestALetOutMovesTheStuckClockOfItsOwnClaimsResumeAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -99,11 +88,6 @@ func TestALetOutMovesTheStuckClockOfItsOwnClaimsResumeAlone(t *testing.T) {
 	}
 }
 
-// A claim has one open resume, its own, so two claims of one role each take a wake: the agent of
-// key a, `…-implementer`, on the tester's step, and the tester's own claim of an earlier version
-// of the plan, both released. While key a's resume is open, a wake of the tester's own claim — a
-// message to its session, a pause's owed launch of it — still takes a resume of its own; a second
-// wake of key a's agent takes none.
 func TestTwoClaimsOfOneRoleEachTakeAWakeOfTheirOwn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -139,43 +123,60 @@ func TestTwoClaimsOfOneRoleEachTakeAWakeOfTheirOwn(t *testing.T) {
 	}
 }
 
-// The agent of a key takes the role of each step it works, so its role can change between its
-// wake and its first turn. Its resume is its own whatever role the claim holds now: key a's agent,
-// woken as the implementer, re-roled to the tester's step before its first turn, still finds,
-// stamps and closes the resume its wake took, by its token alone.
 func TestAReRoledClaimStillReachesTheResumeItsWakeTook(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
-	keyed, err := claim.NewToken("legion", rootIssue, claim.RoleImplementer)
-	if err != nil {
-		t.Fatal(err)
+	seedReleasedPod(t, st, "session-reroled")
+	keyed := releasedToken
+	held, found, err := st.ReadClaim(ctx, keyed)
+	if err != nil || !found || held.Token != keyed || held.Role != claim.RoleImplementer {
+		t.Fatalf("the seeded claim = %+v, found %t, %v; want the released implementer %s", held, found, err, keyed)
 	}
 	at := time.Now().UTC().Truncate(time.Millisecond)
 	if taken, err := st.TakePodWake(ctx, "legion", rootIssue, keyed, claim.RoleImplementer, pods.WakeAgentMessage, at, 0); err != nil || !taken {
-		t.Fatalf("take key a's wake as the implementer = %t, %v; want it taken", taken, err)
+		t.Fatalf("take the implementer's wake = %t, %v; want it taken", taken, err)
 	}
-	if _, _, found, err := st.OpenPodResume(ctx, "legion", rootIssue, keyed); err != nil || !found {
-		t.Fatalf("key a's open resume after its re-role = %t, %v; want the one its wake took", found, err)
+	id, pause, found, err := st.OpenPodResume(ctx, "legion", rootIssue, keyed)
+	if err != nil || !found || id == 0 || pause != 0 {
+		t.Fatalf("the implementer's open resume = %d, pause %d, %t, %v; want its wake's resume with no pause", id, pause, found, err)
+	}
+	held.Role = claim.RoleTester
+	if err := st.PutClaim(ctx, held); err != nil {
+		t.Fatalf("re-role the stored claim as tester: %v", err)
+	}
+	if got, err := st.ClaimRole(ctx, keyed); err != nil || got != claim.RoleTester {
+		t.Fatalf("the stored role of %s = %q, %v; want tester", keyed, got, err)
+	}
+	if got, _, found, err := st.OpenPodResume(ctx, "legion", rootIssue, keyed); err != nil || !found || got != id {
+		t.Fatalf("the re-roled claim's open resume = %d, %t, %v; want the same resume %d", got, found, err, id)
 	}
 	if set, err := st.SetResumeClock(ctx, "legion", rootIssue, keyed, at.Add(time.Minute)); err != nil || !set {
-		t.Fatalf("key a's let-out after its re-role = %t, %v; want its resume found", set, err)
+		t.Fatalf("the re-roled claim's let-out = %t, %v; want its resume found", set, err)
+	}
+	var role string
+	var token claim.Token
+	var clock time.Time
+	if err := st.Pool().QueryRow(ctx, `select role, claim, clock_at from pod_resumes where id = $1`, id).Scan(&role, &token, &clock); err != nil {
+		t.Fatalf("read resume %d after the re-role and let-out: %v", id, err)
+	}
+	if role != string(claim.RoleImplementer) || token != keyed || !clock.Equal(at.Add(time.Minute)) {
+		t.Fatalf("resume %d = role %s, claim %s, clock %s; want implementer, %s, %s", id, role, token, clock, keyed, at.Add(time.Minute))
 	}
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		closed, err := CloseRoleOpenResumeTx(ctx, tx, "legion", rootIssue, keyed, at)
+		closed, err := CloseRoleOpenResumeTx(ctx, tx, "legion", rootIssue, keyed, at.Add(2*time.Minute))
 		if err == nil && !closed {
-			t.Errorf("a close of key a's resume after its re-role closed nothing, want the one its wake took")
+			t.Errorf("the re-roled claim's close closed nothing, want resume %d", id)
 		}
 		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if _, _, found, err := st.OpenPodResume(ctx, "legion", rootIssue, keyed); err != nil || found {
+		t.Fatalf("the re-roled claim's open resume after close = %t, %v; want none", found, err)
+	}
 }
 
-// A rejected checker wake leaves each newer start's own resume open: an explicitly named wake
-// of a re-roled claim, and a cancelled-release resume with no wake kind or named claim. Once the
-// named wake finishes, rejecting the older row closes only its claim's resume, not the own
-// claim's; the remaining no-claim release resume belongs to that own claim alone.
 func TestARejectedWakeKeepsTheResumeOfANewerWakeOrReleaseResume(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

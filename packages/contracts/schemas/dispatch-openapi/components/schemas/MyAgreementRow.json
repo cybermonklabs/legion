@@ -1,0 +1,36 @@
+{
+  "properties": {
+    "agreed_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "answer_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "answer_event_id": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "ask_id": {
+      "type": "string"
+    },
+    "change": {
+      "$ref": "#/components/schemas/MyAgreementChange"
+    },
+    "current": {
+      "type": "boolean"
+    },
+    "through_token": {
+      "$ref": "#/components/schemas/MyAgreementToken"
+    }
+  },
+  "required": [
+    "ask_id",
+    "answer_event_id",
+    "answer_at",
+    "agreed_at",
+    "current"
+  ],
+  "type": "object"
+}

@@ -15,37 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A next change starts its branch, which stands in the issue's own repository, from the newest
-// merge of the run it leaves in that repository (record.Issue.NextChangeStart, branchStartOf), and
-// never from the merge snapshot, which can be a linked merge of another repository: the branch row
-// its first phase queues (record.IssueBranchOf) and the start of its working copy
-// (nextChangeStartAt) name that merge's head, so the branch move finds the branch at it and moves
-// it with nobody told (TestABranchAtTheMergedHeadMovesToTheBase). LEGION-208, in merging, links
-// acme/deploy#6990 and, in the second and third rows, sjawhar/legion#43 of its own repository. Its
-// own #42 and #43 merge at their own heads, at 09:00 and 10:00, their events heard in that order
-// (the second row) or the other (the third), and #6990 merges at 11:00, the snapshot. The next
-// change's branch starts from #42's head in the first row and from #43's, the later merged_at, in
-// the second and third. In the fourth row #42 closes unmerged before #6990 merges, which leaves
-// LEGION-208 in merging, since no merge of its own moves it out, so the test stands it in verifying
-// at #6990's merge (verifiesAtTheLinkedMerge). Its run merged nothing in the issue's own repository
-// and nothing on the branch merged: the branch row names no merge to start from, which makes the
-// branch at the default branch only where GitHub holds none, the change has no start at the branch,
-// and the start of a role that its first phase queues carries none, so the daemon's start neither
-// waits for a merged head nor tells the architect of one (startMergedHead and noStartMergedHead run
-// only for a start that carries it). In the fifth row a first next change starts from #42; that
-// change's run merges only acme/deploy#7001, linked on the issue, and a second next change starts:
-// it starts from no merge, and its record names none, so its branch row names no merge and it has
-// no start at the branch.
-//
-// The faults it catches: a branch start that reads the snapshot, under which the branch is read
-// against acme/deploy's head and left where it stands with a next-change-workspace notice (every
-// row fails); one that takes the first own-repository merge the daemon heard (the second row
-// fails); one that takes the own-repository merge the daemon applied last (the third row fails);
-// a start at the default branch with no merged head where the run merged nothing in the issue's
-// own repository, whose role starts wait for a head no event ever gives (the fourth row fails);
-// and a start that keeps the earlier change's start merge where the run it leaves merged nothing
-// in the issue's own repository, under which the second change's branch starts from #42 (the
-// fifth row fails).
 func TestANextChangeResetsItsBranchFromTheOwnMergeBesideALinkedSnapshot(t *testing.T) {
 	t.Parallel()
 	nine := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
@@ -68,6 +37,7 @@ func TestANextChangeResetsItsBranchFromTheOwnMergeBesideALinkedSnapshot(t *testi
 			pool := migratedPool(t)
 			engine := noCheckEngine()
 			root := stepRoot(t, pool, phase.Merging)
+			seedAt(t, pool, root, phase.Merging)
 			apply := applyFacts(t, pool, engine)
 			links := []intake.PullRequestLink{deployLink}
 			if len(tc.merges) > 1 {
@@ -94,7 +64,8 @@ func TestANextChangeResetsItsBranchFromTheOwnMergeBesideALinkedSnapshot(t *testi
 			}
 
 			factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				return engine.StartNextChange(ctx, tx, storedIssue(t, pool, root.Key), nil, ChangePlace{})
+				_, err := engine.StartNextChange(ctx, tx, storedIssue(t, pool, root.Key), nil, ChangePlace{})
+				return err
 			})
 			change := storedIssue(t, pool, root.Key)
 			if !record.OnNextChange(change) {
@@ -118,6 +89,7 @@ func TestANextChangeResetsItsBranchFromTheOwnMergeBesideALinkedSnapshot(t *testi
 		pool := migratedPool(t)
 		engine := noCheckEngine()
 		root := stepRoot(t, pool, phase.Merging)
+		seedAt(t, pool, root, phase.Merging)
 		apply := applyFacts(t, pool, engine)
 		mustSpend(t, "the link of "+linkedPR, apply("linked", linkEvent(t, pool, root.Key, "", 2, deployLink)))
 		mustSpend(t, "the read of "+linkedPR, apply("read-6990", linkRead(root.Key, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "fix/deploy")))
@@ -125,23 +97,19 @@ func TestANextChangeResetsItsBranchFromTheOwnMergeBesideALinkedSnapshot(t *testi
 		mustSpend(t, "the merge of "+linkedPR, apply("merged-6990", linked))
 		closedDone(t, pool, root.Key, "the merge of "+linkedPR)
 		factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			return engine.StartNextChange(ctx, tx, storedIssue(t, pool, root.Key), nil, ChangePlace{})
+			_, err := engine.StartNextChange(ctx, tx, storedIssue(t, pool, root.Key), nil, ChangePlace{})
+			return err
 		})
 		first := storedIssue(t, pool, root.Key)
 		if at := nextChangeStartAt(first); !record.OnNextChange(first) || first.NextChangeStart.Number != own42.Number || at == nil || at.MergedHead != own42.HeadSHA {
 			t.Fatalf("premise: the first next change of %s starts from %+v at %+v, want #42 at %s", root.Key, first.NextChangeStart, at, own42.HeadSHA)
 		}
 
-		// The first change's run merges acme/deploy#7001 alone. The facts leave the issue in
-		// merging, since no merge of its own moves it out (closeAwaitingMerge), and no fact of this
-		// rig ends the change there, so the test ends it (Issue.NextChange) and stands the issue in
-		// verifying at that merge, as verifiesAtTheLinkedMerge does, where the judge of a close
-		// starts the next change (startChangeIfDue).
 		late := intake.PullRequestLink{Repo: deployLink.Repo, Number: 7001}
 		lateMerged := intake.PullRequestMerged{Repo: late.Repo, Number: late.Number, MergeSHA: "merge-7001", HeadSHA: "head-7001",
 			MergedAt: nine.Add(3 * time.Hour)}
 		first.Phase, first.Status = phase.Merging, "in_progress"
-		seedIssue(t, pool, first)
+		seedAt(t, pool, first, phase.Merging)
 		mustSpend(t, "the link of acme/deploy#7001", apply("linked-7001", linkEvent(t, pool, root.Key, "", 3, deployLink, late)))
 		mustSpend(t, "the read of acme/deploy#7001", apply("read-7001", linkRead(root.Key, late.Repo, late.Number, record.PullRequestOpen, "fix/late")))
 		mustSpend(t, "the merge of acme/deploy#7001", apply("merged-7001", lateMerged))
@@ -154,7 +122,7 @@ func TestANextChangeResetsItsBranchFromTheOwnMergeBesideALinkedSnapshot(t *testi
 				root.Key, ended.Phase, ended.Generation, first.Generation)
 		}
 		ended.Phase, ended.Status, ended.NextChange = phase.Verifying, "testing", 0
-		seedIssue(t, pool, ended)
+		seedAt(t, pool, ended, phase.Verifying)
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			_, err := record.NewStore().PutMergeSnapshot(t.Context(), tx, root.Key, record.Merge{Number: lateMerged.Number, Head: lateMerged.HeadSHA,
 				SHA: lateMerged.MergeSHA, Base: "main", Repo: lateMerged.Repo, MergedAt: lateMerged.MergedAt})
@@ -162,7 +130,8 @@ func TestANextChangeResetsItsBranchFromTheOwnMergeBesideALinkedSnapshot(t *testi
 		})
 
 		factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			return engine.StartNextChange(ctx, tx, storedIssue(t, pool, root.Key), nil, ChangePlace{})
+			_, err := engine.StartNextChange(ctx, tx, storedIssue(t, pool, root.Key), nil, ChangePlace{})
+			return err
 		})
 		second := storedIssue(t, pool, root.Key)
 		if !record.OnNextChange(second) || second.Generation != first.Generation+1 {
@@ -181,10 +150,6 @@ func TestANextChangeResetsItsBranchFromTheOwnMergeBesideALinkedSnapshot(t *testi
 	})
 }
 
-// verifiesAtTheLinkedMerge stands key, whose own pull request closed with no merge and whose linked
-// merge stands in its run, in verifying at the status testing with that linked merge as its merge
-// snapshot, where the judge of a close starts a next change (startChangeIfDue). The facts leave it
-// in merging with its architect told, since no merge of its own moves it out (closeAwaitingMerge).
 func verifiesAtTheLinkedMerge(t *testing.T, pool *pgxpool.Pool, key string, linked intake.PullRequestMerged) {
 	t.Helper()
 	issue := storedIssue(t, pool, key)
@@ -192,7 +157,7 @@ func verifiesAtTheLinkedMerge(t *testing.T, pool *pgxpool.Pool, key string, link
 		t.Fatalf("premise: after the close of #42 and the merge of %s %s stands in %s, want merging: no merge of its own moved it", linkedPR, key, issue.Phase)
 	}
 	issue.Phase, issue.Status = phase.Verifying, "testing"
-	seedIssue(t, pool, issue)
+	seedAt(t, pool, issue, phase.Verifying)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		_, err := record.NewStore().PutMergeSnapshot(t.Context(), tx, key, record.Merge{Number: linked.Number, Head: linked.HeadSHA, SHA: linked.MergeSHA,
 			Base: "main", Repo: linked.Repo, MergedAt: linked.MergedAt})
@@ -200,11 +165,6 @@ func verifiesAtTheLinkedMerge(t *testing.T, pool *pgxpool.Pool, key string, link
 	})
 }
 
-// startsAtNoBranch fails the test unless change, a next change whose run merged nothing in the
-// issue's own repository, starts at no branch: its branch row starts from no merge, it has no
-// start at the branch, and its first phase, started through the engine with its approved design
-// kept, queues the branch row with no merge and at least one start of a role of the change's
-// generation, none carrying a start at the branch.
 func startsAtNoBranch(t *testing.T, pool *pgxpool.Pool, engine *Engine, change record.Issue) {
 	t.Helper()
 	if from := record.IssueBranchOf(change).From; from != nil {

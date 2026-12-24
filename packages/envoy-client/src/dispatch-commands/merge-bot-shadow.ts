@@ -9,9 +9,6 @@ import type { DispatchToolResult, SessionContext } from "./context";
 import { optionalBoolean, stringArg } from "./context";
 import { refusalWithCode } from "./failures";
 
-/** A member's rank as the report prints it: its issue, resolved priority and board rank where the
- *  caller sees the issue, that it holds an issue the caller does not see, no issue, or the rank
- *  Dispatch could not read. */
 function rankText(rank: MergeBotRankV2): string {
   if (!rank.known)
     return rank.unread === "" ? "rank unknown" : `rank unknown: ${rank.unread} not read`;
@@ -21,9 +18,6 @@ function rankText(rank: MergeBotRankV2): string {
   return `${rank.issue_key}, ${priority}, board rank ${rank.board_rank}`;
 }
 
-/** A left-out pull request by its reason's code, with the lower pull request it waits for or the
- *  fact not read where the code has one. The check a check_not_passed names is no part of the line:
- *  the report shows codes, never free text. */
 function leftOutText(left: MergeBotLeftOutV2): string {
   if (left.reason === "waits_for_layer" && left.behind !== 0)
     return `#${left.number} ${left.reason} #${left.behind}`;
@@ -52,7 +46,9 @@ function runLines(run: MergeBotShadowRunV2): string[] {
     `  attempt: ${run.attempt ?? "unknown"}, started at ${run.started_at}`,
   ];
   if (run.members === null) {
-    lines.push("  members unknown: no queue read holds its merge group");
+    lines.push(
+      "  members unknown: no queue read holds its merge group, or the only reads that hold it have places that repeat or skip"
+    );
   } else {
     const members = run.members.map((member) => {
       const outcome = member.outcome === null ? "outcome not recorded" : member.outcome.kind;
@@ -119,8 +115,6 @@ function shadowText(repo: string, day: string, report: MergeBotShadowV2): string
   return lines.join("\n");
 }
 
-/** `dispatch merge-bot-shadow`: the merge bot's print-only day of a repository beside GitHub's
- *  merge-group runs of it (`GET /api/v2/merge-bot/shadow`). */
 export async function mergeBotShadowCommand(context: SessionContext): Promise<DispatchToolResult> {
   const { args, newClient } = context;
   const repo = stringArg(args, "repo");

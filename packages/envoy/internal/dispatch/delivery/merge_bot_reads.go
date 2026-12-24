@@ -1,13 +1,9 @@
 package delivery
 
-// The reads of GitHub the merge bot makes of a pull-request head that left the merge queue
-// (mergebot.GitHubReads, which mergebotgithub answers through these): the runs of the merge group
-// it was held in, the pull request's head and merge, and the files its change touches. Each is a
-// read: nothing here writes to GitHub.
-
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"time"
@@ -19,9 +15,16 @@ import (
 // merge_group runs at headSHA. A caller may cache completed historical attempts
 // and fetch only those it has not read with FetchMergeGroupAttempt.
 func ListMergeGroupRuns(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, headSHA string) ([]FetchedRun, error) {
-	path := fmt.Sprintf("/repos/%s/%s/actions/workflows/ci.yaml/runs?event=merge_group&head_sha=%s&", url.PathEscape(owner), url.PathEscape(repo), url.QueryEscape(headSHA))
-	what := fmt.Sprintf("merge group runs of %s/%s at %s", owner, repo, headSHA)
-	return readRunPages(ctx, waits, client, owner, repo, what, path, workflowRunsPageSize, true, decodeWorkflowRunsPage)
+	return readActionsItems(decodeWorkflowRunsPage, func(decode githubapp.ActionsPageDecode) error {
+		return client.ListWorkflowRunsAtHead(ctx, owner, repo, "ci.yaml", "merge_group", headSHA, pageRetry(waits), decode)
+	})
+}
+
+// ListRunsAt lists ci.yaml's runs of event at the exact commit.
+func ListRunsAt(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, event, headSHA string) ([]FetchedRun, error) {
+	return readActionsItems(decodeWorkflowRunsPage, func(decode githubapp.ActionsPageDecode) error {
+		return client.ListWorkflowRunsAtHead(ctx, owner, repo, "ci.yaml", event, headSHA, pageRetry(waits), decode)
+	})
 }
 
 // FetchMergeGroupAttempt reads one historical attempt using the same decoding
@@ -49,8 +52,6 @@ func FetchMergeGroupAttempt(ctx context.Context, waits pageClock, client *github
 	return fetchedRunFromItem(item), nil
 }
 
-// decodeWorkflowRunsPage decodes one page of a run listing: its runs, and how many the listing has
-// in all.
 func decodeWorkflowRunsPage(body []byte) ([]FetchedRun, int, error) {
 	var payload workflowRunsPayload
 	if err := json.Unmarshal(body, &payload); err != nil {
@@ -63,13 +64,16 @@ func decodeWorkflowRunsPage(body []byte) ([]FetchedRun, int, error) {
 	return runs, payload.TotalCount, nil
 }
 
-// PullRequestEnd is what the merge bot reads of a pull request whose head left the merge queue:
-// the head GitHub holds now, whether it merged and when (nil where it did not), and how many files
-// its change touches, as GitHub counts them (changed_files).
+// PullRequestEnd is what the merge bot reads of a pull request: the head and base branch GitHub
+// holds now, whether it merged and when (nil where it did not), the commit its merge made ("" where
+// it did not merge), and how many files its change touches, as GitHub counts them (changed_files).
 type PullRequestEnd struct {
 	Head         string
+	Base         string
 	Merged       bool
+	Closed       bool
 	MergedAt     *time.Time
+	MergeCommit  string
 	ChangedFiles int
 }
 
@@ -85,8 +89,12 @@ func FetchPullRequestEnd(ctx context.Context, waits pageClock, client *githubapp
 	if err != nil {
 		return PullRequestEnd{}, err
 	}
-	return PullRequestEnd{Head: payload.Head.SHA, Merged: payload.Merged || payload.MergedAt != nil, MergedAt: payload.MergedAt,
-		ChangedFiles: payload.ChangedFiles}, nil
+	end := PullRequestEnd{Head: payload.Head.SHA, Base: payload.Base.Ref, Merged: payload.Merged || payload.MergedAt != nil, Closed: payload.State == "closed", MergedAt: payload.MergedAt,
+		ChangedFiles: payload.ChangedFiles}
+	if end.Merged && payload.MergeCommitSHA != nil {
+		end.MergeCommit = *payload.MergeCommitSHA
+	}
+	return end, nil
 }
 
 // PullRequestFile is one file of a pull request's change, as GitHub lists it: its path, its status
@@ -99,40 +107,43 @@ type PullRequestFile struct {
 }
 
 // The bounds of GitHub's listing of a pull request's files: a page holds at most 100 files, and
-// the listing at most 3000.
+// the listing at most 3000. A page of 100 whose patches together pass the bound a page is read
+// within is read again as pages of pullRequestFilesSmallPage.
 const (
-	pullRequestFilesPage = 100
-	PullRequestFilesMost = 3000
+	pullRequestFilesPage      = 100
+	pullRequestFilesSmallPage = 10
+	PullRequestFilesMost      = 3000
 )
 
 // ListPullRequestFiles lists the files of pull request number of owner/repo, via GET
-// /repos/{owner}/{repo}/pulls/{number}/files, page by page until a page holds fewer than its size
-// or the listing holds PullRequestFilesMost, the most GitHub lists, each page under a token of its
-// own as every read of more than one page asks (readGitHubPage), and waiting between its tries on
-// waits. A caller tells a list GitHub cut short from the pull request's ChangedFiles.
+// /repos/{owner}/{repo}/pulls/{number}/files, following each next page GitHub names up to
+// PullRequestFilesMost, the most GitHub lists, each page under a token of its own as every read of
+// more than one page asks (readGitHubPage), and waiting between its tries on waits. Where a page of
+// 100 passes githubapp.PullRequestFilesResponseLimit, it lists the files again from the first page,
+// pullRequestFilesSmallPage to a page, keeping none of the first listing; a page of those that
+// still passes the bound ends it with *githubapp.PullRequestFilesPageTooLargeError. A caller tells
+// a list GitHub cut short from the pull request's ChangedFiles.
 func ListPullRequestFiles(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, number int) ([]PullRequestFile, error) {
+	files, err := listPullRequestFiles(ctx, waits, client, owner, repo, number, pullRequestFilesPage)
+	var tooLarge *githubapp.PullRequestFilesPageTooLargeError
+	if errors.As(err, &tooLarge) {
+		files, err = listPullRequestFiles(ctx, waits, client, owner, repo, number, pullRequestFilesSmallPage)
+	}
+	return files, err
+}
+
+func listPullRequestFiles(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, number, perPage int) ([]PullRequestFile, error) {
 	var files []PullRequestFile
-	for page := 1; len(files) < PullRequestFilesMost; page++ {
-		token, err := client.RepositoryToken(ctx, owner, repo)
-		if err != nil {
-			return nil, fmt.Errorf("mint installation token for the files of %s/%s PR #%d (page %d): %w", owner, repo, number, page, err)
-		}
-		path := fmt.Sprintf("/repos/%s/%s/pulls/%d/files?per_page=%d&page=%d", url.PathEscape(owner), url.PathEscape(repo), number, pullRequestFilesPage, page)
-		body, status, header, err := readGitHubPage(ctx, waits, client, token, path)
-		if err != nil {
-			return nil, fmt.Errorf("list the files of %s/%s PR #%d (page %d, %s): %w", owner, repo, number, page, pageAttemptsNote(), err)
-		}
-		if err := githubapp.CheckRepositoryResponse(status, header, body, owner+"/"+repo, path); err != nil {
-			return nil, fmt.Errorf("list the files of %s/%s PR #%d (page %d): %w", owner, repo, number, page, err)
-		}
+	err := client.ListPullRequestFiles(ctx, owner, repo, number, perPage, PullRequestFilesMost/perPage, pageRetry(waits), func(body []byte) error {
 		var listed []PullRequestFile
 		if err := json.Unmarshal(body, &listed); err != nil {
-			return nil, fmt.Errorf("decode the files of %s/%s PR #%d (page %d): %w", owner, repo, number, page, err)
+			return err
 		}
 		files = append(files, listed...)
-		if len(listed) < pullRequestFilesPage {
-			break
-		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return files, nil
 }

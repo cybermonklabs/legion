@@ -1,21 +1,29 @@
 package main
 
 import (
+	"context"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// relayResumedPrefix begins the INFO line a relay writes when a registration, or at the edge a
-// role claim, ends its pause before the backoff does (sessionRelays.relay). The relay writes that
-// message as a literal in its one log call, so the rows hold their own copy of its start.
 const relayResumedPrefix = "session relay resumed:"
 
-// relayInAProbe answers e0, then sends a heartbeat before e1 goes out. That heartbeat must
-// not end the pause on e1. The test fires the pause timer to get the first probe of e1 and e2.
+const relayRewindPrefix = "session relay ends its pause probe"
+
 func relayInAProbe(t *testing.T, sessionID string) (*relayRig, *clocktest.Fake, *sessionStandIn, contracts.Envelope, contracts.Envelope) {
+	t.Helper()
+	return relayInAProbeAfter(t, sessionID, nil)
+}
+
+func relayInAProbeAfter(t *testing.T, sessionID string, beforeE1 func(*relayRig)) (*relayRig, *clocktest.Fake, *sessionStandIn, contracts.Envelope, contracts.Envelope) {
 	t.Helper()
 	rig, fake := newRelayRigOnFakeClock(t)
 	agent := contracts.LegacyAgentSubject(sessionID)
@@ -25,11 +33,13 @@ func relayInAProbe(t *testing.T, sessionID string) (*relayRig, *clocktest.Fake, 
 	requireFrames(t, silent.receive(t, 1), e0)
 	awaitAcked(t, rig.consumers, sessionID, e0Seq)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	if beforeE1 != nil {
+		beforeE1(rig)
+	}
 
 	silent.silent.Store(true)
 	e1, _ := rig.storeEvent(t, agent)
 	requireFrames(t, silent.receive(t, 1), e1)
-	// The probe recreates this consumer at its persisted ack floor.
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
 	expireReceiptWait(t, fake)
 	backoff := fake.Now().Add(relayPauseFirst)
@@ -38,11 +48,10 @@ func relayInAProbe(t *testing.T, sessionID string) (*relayRig, *clocktest.Fake, 
 	fake.Set(backoff.Add(-time.Nanosecond))
 	requireRelayStillPaused(t, fake, backoff, silent)
 	fake.Set(backoff)
-	requireFrames(t, silent.receive(t, 2), e1, e2)
+	requireFrames(t, silent.receive(t, 1), e1)
 	return rig, fake, silent, e1, e2
 }
 
-// expireReceiptWait advances the fake clock once the relay arms the unanswered frame's deadline.
 func expireReceiptWait(t *testing.T, fake *clocktest.Fake) {
 	t.Helper()
 	receipt := fake.Now().Add(relayReceiptWait)
@@ -50,14 +59,35 @@ func expireReceiptWait(t *testing.T, fake *clocktest.Fake) {
 	fake.Set(receipt)
 }
 
-// Check l19 of dispatch://INFRA-3589 (R21): a registration that holds an open relay subject
-// resumes a relay the listener paused while the session could not answer, so the session has its
-// messages at once rather than after the pause backoff. The session's connection that left e1 and
-// e2 unanswered is gone; the session opens a new one and registers, with the epoch it holds, while
-// the relay's probe waits for its receipt, and answers frames from then on. The relay pauses when
-// that receipt wait ends, and the registration, heard after the frames that pause is about went
-// out, ends it before the test advances the backoff: e1 and e2 reach the session once each,
-// in stream order. The listener logs one INFO resume naming the backoff it cut short.
+func (rig *relayRig) sessionConsumer(t *testing.T, sessionID string) *jetstream.ConsumerInfo {
+	t.Helper()
+	info, err := rig.consumers.Info(testwait.Context(t), sessionID)
+	if err != nil {
+		t.Fatalf("read the consumer of %s: %v", sessionID, err)
+	}
+	return info
+}
+
+func requireSameConsumer(t *testing.T, what string, before, after *jetstream.ConsumerInfo) {
+	t.Helper()
+	if after.Name != before.Name || !after.Created.Equal(before.Created) {
+		t.Fatalf("%s recreated consumer %s (created %s) as %s (created %s)", what, before.Name, before.Created, after.Name, after.Created)
+	}
+}
+
+func requireRewinds(t *testing.T, rig *relayRig, sessionID string, causes ...string) {
+	t.Helper()
+	logs := rig.harness.logs.String()
+	var got []string
+	for _, line := range edgeSessionLogLines(logs, "INFO", relayRewindPrefix, sessionID) {
+		cause, _ := line["cause"].(string)
+		got = append(got, cause)
+	}
+	if !slices.Equal(got, causes) {
+		t.Fatalf("the relay of %s logged rewinds caused by %q, want %q:\n%s", sessionID, got, causes, logs)
+	}
+}
+
 func TestARegistrationResumesARelayPausedWhileTheSessionCouldNotAnswer(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_resumed_in_probe"
@@ -67,37 +97,105 @@ func TestARegistrationResumesARelayPausedWhileTheSessionCouldNotAnswer(t *testin
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	expireReceiptWait(t, fake)
 
-	requireFrames(t, returned.receive(t, 2), e1, e2)
+	probe := returned.receive(t, 1)[0]
+	next := returned.receive(t, 1)[0]
+	if next.item.EventID == e1.EventID {
+		next = returned.receive(t, 1)[0]
+	}
+	requireFrames(t, []relayedFrame{probe, next}, e1, e2)
 	rig.noneThroughMarker(t, returned, sessionID)
 	requireOnePause(t, rig, sessionID)
 	lines := edgeSessionLogLines(rig.harness.logs.String(), "INFO", relayResumedPrefix, sessionID)
 	if len(lines) != 1 || lines[0]["backoff"] != (2*relayPauseFirst).String() {
 		t.Fatalf("the resume was logged %+v, want one INFO line naming the %s backoff it cut short:\n%s", lines, 2*relayPauseFirst, rig.harness.logs.String())
 	}
+	requireRewinds(t, rig, sessionID, "reply")
 }
 
-// A registration earns a paused relay one probe, not one each receipt wait: a session that
-// registers while the relay's probe waits for its receipt, and still answers nothing, is sent its
-// messages again at once, and then nothing more until the next backoff has passed. That
-// registration came before the frames of the probe it earned, so the pause after that probe does
-// not take it, and a session that registers and never answers costs no restart of its consumer
-// every receipt wait.
 func TestARegistrationEarnsAPausedRelayOneProbe(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_probed_once"
-	rig, fake, silent, e1, e2 := relayInAProbe(t, sessionID)
+	rig, fake, silent, e1, _ := relayInAProbe(t, sessionID)
+	before := rig.sessionConsumer(t, sessionID)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	expireReceiptWait(t, fake)
 
-	requireFrames(t, silent.receive(t, 2), e1, e2)
+	requireFrames(t, silent.receive(t, 1), e1)
 	expireReceiptWait(t, fake)
-	// Neither the first timer nor the registration can end this pause. The receipt wait
-	// ended, but the silent session must now wait for the third rung of the backoff.
 	backoff := fake.Now().Add(4 * relayPauseFirst)
 	fake.AwaitArmedAt(t, "the pause after the one earned probe", backoff)
 	requireRelayStillPaused(t, fake, backoff, silent)
+	requireSameConsumer(t, "the probe a same-epoch registration earned", before, rig.sessionConsumer(t, sessionID))
 	requireOnePause(t, rig, sessionID)
 	if lines := edgeSessionLogLines(rig.harness.logs.String(), "INFO", relayResumedPrefix, sessionID); len(lines) != 1 {
 		t.Fatalf("the resume was logged %d times, want once for the one registration:\n%s", len(lines), rig.harness.logs.String())
 	}
+	requireRewinds(t, rig, sessionID)
+}
+
+func TestARegistrationThatFollowsATopicDuringAPauseRestartsAtTheAckFloor(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_follows_in_probe"
+	const topic = "notifications.dispatch.issue.FOLLOWED.comment"
+	var followed contracts.Envelope
+	rig, fake, silent, e1, e2 := relayInAProbeAfter(t, sessionID, func(rig *relayRig) {
+		followed, _ = rig.storeEvent(t, topic)
+	})
+	before := rig.sessionConsumer(t, sessionID)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", topic))
+	expireReceiptWait(t, fake)
+
+	requireFrames(t, silent.receive(t, 1), followed)
+	requireFrames(t, silent.receive(t, 2), e1, e2)
+	if after := rig.sessionConsumer(t, sessionID); after.Name == before.Name && after.Created.Equal(before.Created) {
+		t.Fatalf("a registration that followed %s kept consumer %s (created %s) rather than restarting it at its ack floor", topic, before.Name, before.Created)
+	}
+	requireRewinds(t, rig, sessionID, "wake_filter_changed")
+}
+
+func TestAPausedProbeWhoseConsumerReadFailsKeepsTheConsumerAndBacksOff(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_probe_read_fails"
+	rig, fake, silent, e1, _ := relayInAProbe(t, sessionID)
+	before := rig.sessionConsumer(t, sessionID)
+	expireReceiptWait(t, fake)
+	backoff := fake.Now().Add(2 * relayPauseFirst)
+	fake.AwaitArmedAt(t, "the pause after the first probe", backoff)
+
+	name, ok := bus.SessionConsumerName(sessionID)
+	if !ok {
+		t.Fatalf("no consumer name for %s", sessionID)
+	}
+	read := make(chan struct{})
+	var once sync.Once
+	rig.deps.consumers.consumers.SetInfoFault(func(consumer string) error {
+		failed := false
+		if consumer == name {
+			once.Do(func() {
+				failed = true
+				close(read)
+			})
+		}
+		if failed {
+			return context.DeadlineExceeded
+		}
+		return nil
+	})
+	t.Cleanup(func() { rig.deps.consumers.consumers.SetInfoFault(nil) })
+	fake.Set(backoff)
+	testwait.Receive(t, "the probe's read of its consumer", read)
+
+	next := backoff.Add(4 * relayPauseFirst)
+	receipt := backoff.Add(relayReceiptWait)
+	fake.AwaitArmedWhere(t, "the next pause backoff, or the receipt wait of a restart's frames", func(armed []time.Time) bool {
+		return slices.ContainsFunc(armed, next.Equal) || slices.ContainsFunc(armed, receipt.Equal)
+	})
+	requireRelayStillPaused(t, fake, next, silent)
+	requireSameConsumer(t, "a probe whose consumer read failed", before, rig.sessionConsumer(t, sessionID))
+	requireRewinds(t, rig, sessionID)
+
+	fake.Set(next)
+	requireFrames(t, silent.receive(t, 1), e1)
+	requireSameConsumer(t, "the probe after the failed read", before, rig.sessionConsumer(t, sessionID))
+	requireRewinds(t, rig, sessionID)
 }

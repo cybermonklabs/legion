@@ -15,11 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
-// newListenerHub is service's process listener as cmd/dispatch builds it: a pglisten.Hub on a
-// dedicated connection named for service's membership. A test may wrap its Dial before it runs it
-// (startRoomSync).
 func newListenerHub(service *Service) *pglisten.Hub {
 	return &pglisten.Hub{
 		Owner: "dispatch test",
@@ -29,12 +27,6 @@ func newListenerHub(service *Service) *pglisten.Hub {
 	}
 }
 
-// startRoomSync registers rs on hub and runs both, as cmd/dispatch does, until the test ends or
-// stop is called. listening receives a token after each LISTEN's connected work has run
-// (roomSync.connected); it waits for none, because a test whose dial is down at the start has to
-// write before any LISTEN stands. stop returns once the hub and every lane have returned, and its
-// wait for them has no span of its own: its one bound is the test binary's deadline less
-// testwait's margin (testwait.Returns).
 func startRoomSync(t *testing.T, hub *pglisten.Hub, rs *roomSync) (listening <-chan struct{}, stop func()) {
 	t.Helper()
 	connected := make(chan struct{}, 4)
@@ -67,9 +59,6 @@ func startRoomSync(t *testing.T, hub *pglisten.Hub, rs *roomSync) (listening <-c
 	return connected, stop
 }
 
-// runRoomSync runs rs on a listener hub of its service's (newListenerHub, startRoomSync) and
-// returns once its first LISTEN stands: a notification sent before that reaches nobody. stop
-// returns once the hub and rs have returned.
 func runRoomSync(t *testing.T, rs *roomSync) (stop func()) {
 	t.Helper()
 	listening, stop := startRoomSync(t, newListenerHub(rs.service), rs)
@@ -77,12 +66,6 @@ func runRoomSync(t *testing.T, rs *roomSync) (stop func()) {
 	return stop
 }
 
-// Membership is the set of processes holding their shared listener connection (the
-// pglisten.Hub room sync registers on), read from pg_stat_activity by the name that connection
-// carries. Two processes on one database, each on a pool of its own, each see both ids, their
-// own included; the NOTIFY sender, a connection of its own as well, is never counted; and a
-// process whose listener stops leaves at once, with nothing to collect, because its connection is
-// gone.
 func TestEveryProcessesRoomSyncListenerIsAMemberUntilItStops(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -125,13 +108,6 @@ func TestEveryProcessesRoomSyncListenerIsAMemberUntilItStops(t *testing.T) {
 	})
 }
 
-// The sender is what a request uses to reach the other processes while it holds a transaction of
-// the shared pool, so it must take no connection of that pool (store.ErrNestedAcquire) and its
-// notification must go out at once, not at the transaction's commit. Here the caller's context
-// refuses a second shared connection, each send reaches the other process's handler before the
-// transaction ends, and the transaction then rolls back, which would have dropped a notification
-// sent inside it. The sender's connection is then killed under it, as one idle for long can die,
-// and the next send redials and still arrives.
 func TestTheRoomSyncSenderReachesTheOtherProcessFromInsideATransaction(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -142,13 +118,13 @@ func TestTheRoomSyncSenderReachesTheOtherProcessFromInsideATransaction(t *testin
 	listenerB.awareness = func(_ context.Context, payload string) { heard <- payload }
 	runRoomSync(t, listenerB)
 
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the request's transaction: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := database.Pool.Exec(ctx, `select 1`); !errors.Is(err, store.ErrNestedAcquire) {
+	if _, err := database.Pool.Exec(ctx, `select 1`); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("a second shared connection inside the transaction = %v, want ErrNestedAcquire: the guard this test leans on is not armed", err)
 	}
 	send := func(when, payload string) {

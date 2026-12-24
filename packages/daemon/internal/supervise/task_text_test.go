@@ -11,15 +11,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// The task an implementer's step start queued, composed with the text of version 1 of its task's
-// block, and the same task once version 2 changed that text alone.
 const (
 	textOneTask = "Continue the widget. Issue: LEGION-209. Phase: implementing. Task: a.\n```\nText one\n```\n"
 	textTwoTask = "Continue the widget. Issue: LEGION-209. Phase: implementing. Task: a.\n```\nText two\n```\n"
 )
 
-// taskTextAnswer is a Deps.TaskText that answers task for every delivery, and records each
-// delivery it was asked about, in order.
 type taskTextAnswer struct {
 	task  string
 	asked []Delivery
@@ -30,7 +26,6 @@ func (a *taskTextAnswer) answer(_ context.Context, _ Claim, d Delivery) (string,
 	return a.task, d.News, nil
 }
 
-// taskTextHarness is a machine over the queued implementer claim whose Deps.TaskText is answer.
 func taskTextHarness(t *testing.T, answer *taskTextAnswer) *harness {
 	t.Helper()
 	h := newBareHarness(t)
@@ -43,19 +38,13 @@ func taskTextHarness(t *testing.T, answer *taskTextAnswer) *harness {
 	return h
 }
 
-// stepStart is the implementer's step start of task a of run 7, queued from outbox row 41 with the
-// text of version 1 of its task.
 func stepStart() RequestDeliver {
 	return RequestDeliver{Claim: testToken, Task: textOneTask, ID: "outbox:41", Row: 41, Phase: phase.Implementing, Generation: 7, Entry: 1,
 		PlanTask: "a"}
 }
 
-// A later version of the plan can change only the text of a running task, and the claim of its
-// step holds the start task it was queued with. The task is sent as Deps.TaskText answers it at
-// the send, under the same id, and written to the store before the prompt goes, so a restart
-// reads the task this send carried. TaskText is asked with the plan task the start named, which
-// the store keeps with the delivery, so it reads the text of that task by its id.
 func TestAHeldStepTaskIsSentWithTheTextOfItsTaskAtTheSend(t *testing.T) {
+	t.Parallel()
 	answer := &taskTextAnswer{task: textTwoTask}
 	h := taskTextHarness(t, answer)
 	h.reach(StateReady)
@@ -73,12 +62,8 @@ func TestAHeldStepTaskIsSentWithTheTextOfItsTaskAtTheSend(t *testing.T) {
 	}
 }
 
-// The step's agent is in the turn of its task when the version changes the text: nothing is sent
-// to it for the version. Its process then dies in that turn, and the task taken back is sent to
-// the relaunched agent, which can run in a fresh session, with the text TaskText answers then,
-// behind the sentence of the interruption. The control is a TaskText that answers the text the
-// task was queued with: the relaunched agent is then sent version 1's text.
 func TestATaskTakenBackFromATurnIsSentAgainWithTheTextOfItsTaskThen(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, answers, want, not string
 	}{
@@ -116,18 +101,12 @@ func TestATaskTakenBackFromATurnIsSentAgainWithTheTextOfItsTaskThen(t *testing.T
 	}
 }
 
-// The task the implementer's claim holds of plan task t-pr-b, its owner having stopped t-pr-b: the
-// resume task a ready gave the worker of t-pr-b's step, of no entry, composed with t-pr-b's text.
-// And the start of the step of t-mechanism, the task a later version gave in t-pr-b's place, at the
-// entry the restart of the task raised on the implementer's phases row.
 const (
 	removedTask   = "Continue the widget. Issue: LEGION-209. Phase: implementing. Task: t-pr-b.\n```\nOpen pull request B.\n```\n"
 	replacingTask = "Continue the widget. Issue: LEGION-209. Phase: implementing. Task: t-mechanism. " +
 		"Reason: the owner gave version 2 of the plan while task t-pr-b was stopped.\n```\nBuild the mechanism.\n```\n"
 )
 
-// removedTaskResume is the delivery of removedTask from outbox row 41 of run 7, and
-// replacingStart that of replacingTask from row 52 of the same run, at entry 2.
 func removedTaskResume() RequestDeliver {
 	return RequestDeliver{Claim: testToken, Task: removedTask, ID: "outbox:41", Row: 41, Phase: phase.Implementing, Generation: 7,
 		PlanTask: "t-pr-b"}
@@ -138,21 +117,8 @@ func replacingStart() RequestDeliver {
 		Entry: 2, PlanTask: "t-mechanism"}
 }
 
-// The owner stops task t-pr-b while the implementer's claim holds a task of it that no turn has
-// taken, and a later version replaces t-pr-b with t-mechanism, whose step's start reaches the
-// claim as the daemon's outbox runs a start: the start recorded against the claim (StartedBy),
-// which drops the stop's suspension held for the agent's ready, then its task. The start takes the
-// held task's place, so the relaunch of the claim sends the agent t-mechanism's task, its Task line
-// and its text, and nothing of t-pr-b's. The held task carries no entry, as the resume task a ready
-// gives a worker does, so the phase test the daemon answers (Deps.PhaseHolds, here with the
-// implementer's row at entry 2) keeps it. Each row is one way the claim comes to hold that task
-// and one relaunch: the process died in the turn of the task, which took the task back, and the
-// relaunch of that process comes up; and the task was queued while the claim's launch ran, the
-// controller suspended the claim at its agent's ready, and the controller's resume brings it up.
-//
-// The fault it catches is a start of another plan task refused behind the held task: the relaunch
-// then sends the removed task, and the replacing start waits until a turn has worked it.
 func TestARelaunchSendsTheStartOfTheTaskThatReplacedAStoppedTask(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		hold      func(h *harness)
@@ -184,7 +150,7 @@ func TestARelaunchSendsTheStartOfTheTaskThatReplacedAStoppedTask(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newBareHarness(t)
-			h.deps.PhaseHolds = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
+			h.deps.StepStands = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
 				return d.Phase == phase.Implementing && d.Generation == 7 && (d.Entry == 0 || d.Entry >= 2), nil
 			}
 			c := queuedClaim()
@@ -199,7 +165,7 @@ func TestARelaunchSendsTheStartOfTheTaskThatReplacedAStoppedTask(t *testing.T) {
 			}
 
 			start := replacingStart()
-			if err := h.m.StartedBy(h.ctx, start.Row, &start); err != nil {
+			if err := h.m.StartedBy(h.ctx, start.Row, &start, nil); err != nil {
 				t.Fatalf("the replacing start's record against the claim: %v", err)
 			}
 			refused := h.handle(start)
@@ -218,15 +184,14 @@ func TestARelaunchSendsTheStartOfTheTaskThatReplacedAStoppedTask(t *testing.T) {
 	}
 }
 
-// Ready can arrive after StartedBy but before the outbox hands over the start's task. The
-// replacing delivery, entry and handshake must already be stored before that ready can send.
 func TestAReplacingPlanTaskStartIsDurableBeforeAFastReady(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.launch()
 	h.must(removedTaskResume())
 	start := replacingStart()
 
-	if err := h.m.StartedBy(h.ctx, start.Row, &start); err != nil {
+	if err := h.m.StartedBy(h.ctx, start.Row, &start, nil); err != nil {
 		t.Fatalf("record the replacing start: %v", err)
 	}
 	if stored := h.store.load(testToken); stored.Pending == nil || stored.Pending.ID != start.ID ||
@@ -248,9 +213,8 @@ func TestAReplacingPlanTaskStartIsDurableBeforeAFastReady(t *testing.T) {
 	}
 }
 
-// Only a higher entry's phase start of another named plan task in the same run replaces the
-// held task. In particular, changing a task's text alone gives it no replacement start.
 func TestAPlanTaskStartSupersedesOnlyAnotherTasksEarlierStartInItsRun(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		change func(*Delivery, *RequestDeliver)
@@ -280,9 +244,8 @@ func TestAPlanTaskStartSupersedesOnlyAnotherTasksEarlierStartInItsRun(t *testing
 	}
 }
 
-// An acknowledged prompt can still start the next turn. Replacing its delivery would attribute
-// that old turn to the new task and retire the new task unsent.
 func TestAReplacingPlanTaskStartWaitsForAnOutstandingPrompt(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateReady)
 	held := removedTaskResume()
@@ -291,7 +254,7 @@ func TestAReplacingPlanTaskStartWaitsForAnOutstandingPrompt(t *testing.T) {
 		t.Fatal("the held task has no outstanding prompt")
 	}
 	start := replacingStart()
-	if err := h.m.StartedBy(h.ctx, start.Row, &start); err != nil {
+	if err := h.m.StartedBy(h.ctx, start.Row, &start, nil); err != nil {
 		t.Fatalf("record the replacing start: %v", err)
 	}
 	if p := h.pending(); p.ID != held.ID || len(h.outstanding()) != 1 {
@@ -307,9 +270,8 @@ func TestAReplacingPlanTaskStartWaitsForAnOutstandingPrompt(t *testing.T) {
 	h.wantPrompts(1)
 }
 
-// A delivery that names no phase or no run is no phase worker's start, and none is put to
-// TaskText: an operator's own delivery and a delivery of no phase.
 func TestADeliveryOfNoPhaseOrNoRunIsNeverPutToTaskText(t *testing.T) {
+	t.Parallel()
 	for _, request := range []RequestDeliver{
 		{Claim: testToken, Task: textOneTask, ID: "operator:1", Generation: 7},
 		{Claim: testToken, Task: textOneTask, ID: "outbox:42", Row: 42, Phase: phase.Implementing},
@@ -327,12 +289,8 @@ func TestADeliveryOfNoPhaseOrNoRunIsNeverPutToTaskText(t *testing.T) {
 	}
 }
 
-// The daemon's own delivery of a relaunch's record, which the machine queues once the process of
-// an idle claim is gone and launched again (queueRelaunch), names no phase and no run, so the phase
-// test of currentTaskText leaves it out and it is never put to TaskText: it is sent as its
-// sentence alone. The fault is a relaunch delivery that carried a phase, which a test of its id
-// alone would have had to keep out.
 func TestTheDeliveryOfARelaunchsRecordIsNeverPutToTaskText(t *testing.T) {
+	t.Parallel()
 	answer := &taskTextAnswer{task: textTwoTask}
 	h := taskTextHarness(t, answer)
 	h.reach(StateIdle)
@@ -347,11 +305,8 @@ func TestTheDeliveryOfARelaunchsRecordIsNeverPutToTaskText(t *testing.T) {
 	}
 }
 
-// A held task that carries news of the approved design is rendered from its news (currentNews), so
-// a later text of its task's block reaches the prompt through that news: Deps.TaskText answers the
-// news rewritten, and the render's task and news are written together, under the same id. A
-// render that fails writes nothing, so the stored task keeps the news its text names.
 func TestAHeldTaskWithNewsTakesALaterTextOnlyWithItsRender(t *testing.T) {
+	t.Parallel()
 	const later = `{"task":"the start's own text with a later task text"}`
 	for _, tc := range []struct {
 		name  string

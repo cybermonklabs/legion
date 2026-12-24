@@ -4,11 +4,10 @@
 #
 # Who runs it, and why it is a script: the "Browser-test dispatch dashboard" step of
 # .github/workflows/dispatch-browser.yaml's shard job and the step of that name in its alone
-# job. The two jobs repeat their step lists for the reason .github/ci-notes/dispatch-browser.md
-# gives - a composite action carries neither `timeout-minutes` nor `services:` - but that reason
-# is a composite action's and not a script's: a step that calls a script keeps its own
-# `timeout-minutes`. So this body is written once, the scripts of both steps call it, and a fix
-# here is a fix for both jobs.
+# job. The two jobs repeat their step lists, since a composite action carries neither
+# `timeout-minutes` nor `services:`, but that reason is a composite action's and not a script's: a
+# step that calls a script keeps its own `timeout-minutes`. So this body is written once, the
+# scripts of both steps call it, and a fix here is a fix for both jobs.
 #
 # Two modes, the two halves of one reading:
 #
@@ -33,8 +32,8 @@
 # so /proc/meminfo is the one reading that counts them, and the lowest value over the step is
 # what the reading prints.
 #
-# Beside it, where the CPU goes, which is the bound a run of four workers on four vCPU hits
-# (INFRA-317): one line per process of a named group, with the CPU that process has used, read
+# Beside it, where the CPU goes, which is the bound a run of four workers on four vCPU hits: one
+# line per process of a named group, with the CPU that process has used, read
 # from /proc/<pid>/stat. `pidstat` is not on the runner image and `ps -o pcpu` is a process's
 # average over its whole life, not what it spent since the last tick, so neither answers this;
 # /proc costs one `ps` and one `awk` per tick. A group's total is the sum of its processes'
@@ -52,8 +51,8 @@
 # browser steps upload both files as well, so a reader can take the same numbers again.
 #
 # Run from anywhere: it reads /proc and writes only inside <dir>.
-# CI runs it in the shard and alone jobs of dispatch-browser.yaml, and its tests in ci.yaml's
-# test job.
+# CI runs it in the shard and alone jobs of dispatch-browser.yaml, and its tests as
+# //.github/scripts:dispatch_browser_samples_test, in a test leg of ci.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -88,13 +87,11 @@ case "$mode" in
       #
       # `dispatch` is the Dispatch server, told by the program it runs, `$2`, the first word of
       # its arguments: run-server.sh execs it as the path DISPATCH_E2E_SERVER_BIN names, which in
-      # both browser jobs is the binaries job's build, `.../out/dispatch-e2e-broker/dispatch`, and
-      # as `./dispatch-e2e` where it builds its own. The pattern this replaced, `dispatch-e2e( |$)`
-      # anywhere in the line, does not match that path - the directory's name goes on past `-e2e`
-      # - so CI's server was counted under `everything else` and every reading said
-      # `dispatch 0 (0%)`. The broker's commands sit in the same directory
-      # (`.../dispatch-e2e-broker/cipherd`) and are not the server, which is why the program's own
-      # name is read rather than its directory.
+      # both browser jobs is the server of //packages/envoy:dispatch_e2e_binaries under the
+      # target's runfiles, `.../dispatch_e2e_binaries/dispatch`, and as `./dispatch-e2e` where it
+      # builds its own. The broker's commands sit in the same directory
+      # (`.../dispatch_e2e_binaries/broker`) and are not the server, which is why the program's
+      # own name is read rather than its directory.
       ps -eo pid=,args= | awk '
         function group(args, program) {
           if (args ~ /ms-playwright/)     return "browser"

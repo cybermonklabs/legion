@@ -17,13 +17,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// groupCancelApp is one GitHub App of the fake: its name in the fake's record, the client ID its
-// JWT names, its numeric ID, its installation on the repository, what that installation grants and
-// the public half of the key the App signs with.
 type groupCancelApp struct {
 	name         string
 	clientID     string
@@ -33,7 +29,6 @@ type groupCancelApp struct {
 	key          *rsa.PublicKey
 }
 
-// groupCancelRun is one run of the fake's workflow. An empty Event is merge_group.
 type groupCancelRun struct {
 	ID           int64
 	Event        string
@@ -45,7 +40,6 @@ type groupCancelRun struct {
 
 func (run groupCancelRun) event() string { return cmp.Or(run.Event, "merge_group") }
 
-// shape is the run as GitHub's run listing writes one, limited to the fields a reader of it takes.
 func (run groupCancelRun) shape() map[string]any {
 	created := run.Created.UTC().Format(time.RFC3339)
 	return map[string]any{
@@ -57,19 +51,11 @@ func (run groupCancelRun) shape() map[string]any {
 	}
 }
 
-// groupCancelToken is a token the fake minted: the App it was minted for, on that App's
-// installation, and its permission set ("read" or "write" for the cancel App's two sets, "primary"
-// for a token of the primary App).
 type groupCancelToken struct {
 	app *groupCancelApp
 	set string
 }
 
-// groupCancelRequest is one request the fake was sent: when, by which process, its method, path
-// (less the process's prefix) and query, the App it went as (primary, cancel or none), how
-// (app_jwt or installation_token), the installation (the token's, or the one an App route names,
-// 0 for none), the token's permission set, what it asked for (Kind), the run its path names, the
-// status the fake answered and the X-RateLimit-Remaining it answered with.
 type groupCancelRequest struct {
 	At           time.Time
 	Process      string
@@ -92,25 +78,15 @@ func (r groupCancelRequest) String() string {
 	return line + fmt.Sprintf(" (%s %s %d %s) %d", r.App, r.Auth, r.Installation, r.Set, r.Status)
 }
 
-// branch is the branch a ref read names.
 func (r groupCancelRequest) branch() string {
 	return strings.TrimPrefix(r.Path, groupCancelRepoPath+"/git/ref/heads/")
 }
 
-// groupCancelGitHub is the loopback GitHub both processes ask, as both Apps. It answers each App's
-// installation lookup, grant read and token mints by the key that signed the App's JWT, the run
-// listing with GitHub's filters, its newest-first order and its pages, a run's read, the ref reads
-// of the base branches (every queue branch reads as gone, as a destroyed group's branch is once
-// GitHub has deleted it), a compare (diverged, so no head is merged), the force-cancel (202), the
-// primary App's identity, its installations (none) and its webhook's deliveries (none), and 404
-// to anything else. It answers every request with the rate headers GitHub sends, and records it.
-// It answers the lookup of B's run groupCancelLookupLatency late and every other request at once.
 type groupCancelGitHub struct {
 	t      *testing.T
 	server *httptest.Server
 	apps   []*groupCancelApp
-	// reset is the X-RateLimit-Reset every answer names, an hour past the fake's start.
-	reset int64
+	reset  int64
 
 	mu       sync.Mutex
 	runs     []groupCancelRun
@@ -136,21 +112,24 @@ func startGroupCancelGitHub(t *testing.T, primary, cancel *rsa.PublicKey) *group
 	return g
 }
 
-// add adds runs to the workflow.
 func (g *groupCancelGitHub) add(runs ...groupCancelRun) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.runs = append(g.runs, runs...)
 }
 
-// sent is every request the fake was sent, in order.
+func (g *groupCancelGitHub) workflowRuns() []groupCancelRun {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.runs)
+}
+
 func (g *groupCancelGitHub) sent() []groupCancelRequest {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.Clone(g.requests)
 }
 
-// where is every request keep holds, in order.
 func (g *groupCancelGitHub) where(keep func(groupCancelRequest) bool) []groupCancelRequest {
 	var kept []groupCancelRequest
 	for _, r := range g.sent() {
@@ -199,7 +178,7 @@ func (g *groupCancelGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	header.Set("X-RateLimit-Used", strconv.FormatInt(groupCancelRateLimit-req.Remaining, 10))
 	header.Set("X-RateLimit-Reset", strconv.FormatInt(g.reset, 10))
 	header.Set("X-RateLimit-Resource", "core")
-	if req.Kind == "list" && req.Query.Get("branch") == groupB.branch() {
+	if req.Kind == "list" && req.Query.Get("branch") == groupB.branch() || req.Kind == "run" && req.Run == groupBRun {
 		select {
 		case <-time.After(groupCancelLookupLatency):
 		case <-r.Context().Done():
@@ -217,8 +196,6 @@ func (g *groupCancelGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// groupCancelKind is what a request of method to path asks for, and the installation or run its
-// path names.
 func groupCancelKind(method, path string) (string, int64) {
 	get, post := method == http.MethodGet, method == http.MethodPost
 	switch {
@@ -262,18 +239,15 @@ func groupCancelKind(method, path string) (string, int64) {
 	return "other", 0
 }
 
-// signer is the App whose key signed bearer, an App JWT naming that App's client ID, or nil.
 func (g *groupCancelGitHub) signer(bearer string) *groupCancelApp {
 	for _, app := range g.apps {
-		if issuer, ok := githubapptest.JWTIssuer(bearer, app.key); ok && issuer == app.clientID {
+		if issuer, ok := githubtest.JWTIssuer(bearer, app.key); ok && issuer == app.clientID {
 			return app
 		}
 	}
 	return nil
 }
 
-// answer is the status and the JSON body the fake answers req with, app being the App whose JWT
-// it carried.
 func (g *groupCancelGitHub) answer(req groupCancelRequest, app *groupCancelApp, body []byte) (int, any) {
 	notFound := map[string]any{"message": "Not Found", "documentation_url": "https://docs.github.com/rest"}
 	switch req.Kind {
@@ -341,10 +315,6 @@ func (g *groupCancelGitHub) answer(req groupCancelRequest, app *groupCancelApp, 
 	return http.StatusNotFound, notFound
 }
 
-// mint answers a token mint of app's installation: the cancel App's must ask for exactly the read set
-// (Actions read, Contents read) or the write set (Actions write) of the repository alone, by its
-// name; the primary App's is answered with what it asked for, or its whole grant where it asked for
-// nothing. GitHub adds metadata: read to every token.
 func (g *groupCancelGitHub) mint(req groupCancelRequest, app *groupCancelApp, body []byte) (int, any) {
 	var asked struct {
 		Repositories  []string          `json:"repositories"`
@@ -388,9 +358,6 @@ func (g *groupCancelGitHub) mint(req groupCancelRequest, app *groupCancelApp, bo
 	return http.StatusCreated, answer
 }
 
-// list answers a run listing as GitHub does: the runs of its event, and its status, branch and head
-// where it names them, created in its window, newest first, a page of its page size, and
-// total_count all of them.
 func (g *groupCancelGitHub) list(req groupCancelRequest) (int, any) {
 	q := req.Query
 	since, until, ok := strings.Cut(q.Get("created"), "..")

@@ -70,7 +70,7 @@ Every `read.ok` is true: no read of the sampler's own, which fails against the a
 `tiles.test.ts` and `waiting-items.test.ts` read them.
 The stack is the end-to-end harness's, started as for `legion-issue/` above, at 2026-11-25T22:21Z.
 
-The seed's fake GitHub helper calls Playwright's `test.skip`, so the seed runs inside a Playwright test: one spec file outside the repository whose one test calls `resetDatabase()` (`e2e/seed.ts`) and then `seedDashboard(await mainHolds())`, run with `bunx playwright test --config <its own config>` under the harness's exports, at 2026-11-25T22:24:55Z.
+The seed's fake GitHub helper calls Playwright's `test.skip`, so the seed runs inside a Playwright test: one spec file outside the repository whose one test calls `resetDatabase()` (`e2e/reset.ts`) and then `seedDashboard(await mainHolds())`, run with `bunx playwright test --config <its own config>` under the harness's exports, at 2026-11-25T22:24:55Z.
 The seed made the issue `ACME-1` on the path of a `main` without INFRA-1150 and INFRA-1253.
 
 The reads, at 2026-11-25T22:25:12Z, each with `Dispatch-Trees: 1`, which the web client sends on every read (`api/client.ts`), so each body carries the display trees the page reads:

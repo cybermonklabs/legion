@@ -13,6 +13,7 @@ import (
 )
 
 func TestAReviewerPaneUsesTheIssueWorkspace(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	r := &Runtime{stateDir: stateDir}
 	spec := testSpec()
@@ -34,11 +35,29 @@ func TestAReviewerPaneUsesTheIssueWorkspace(t *testing.T) {
 	}
 }
 
-// A reviewer's pane is given the PATH every pane is given (launchPath): the launcher directory
-// first, then the operator's own `runtime.tmux.pane_env` PATH with the launcher directory removed,
-// so the wrappers the launcher directory holds answer first for every tool and the operator's own
-// directories still reach the pane. Nothing of the reviewer's own rides that PATH.
+func TestAPlansReviewPanesUseTheIssueWorkspace(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	r := &Runtime{stateDir: stateDir}
+	spec := testSpec()
+	spec.Repository = ghrepo.MustParse("acme/widgets")
+	shared, err := WorkspaceDir(stateDir, spec.Repository, spec.Issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(shared, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range []claim.Role{claim.RoleReviewer, "security-reviewer", "critic", claim.RoleTester, claim.RoleImplementer} {
+		spec.Role = role
+		if dir, err := r.workspaceDir(spec); err != nil || dir != shared {
+			t.Errorf("the %s's workspaceDir = %q, %v; want the issue's workspace %s", role, dir, err, shared)
+		}
+	}
+}
+
 func TestAReviewerPanesPathIsPaneEnvsBehindTheLauncherDirectory(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	launcher := workerbin.LauncherDir(stateDir)
 	operator := strings.Join([]string{launcher, "/opt/toolchain/bin", "/usr/bin"}, string(filepath.ListSeparator))
@@ -63,9 +82,6 @@ func TestAReviewerPanesPathIsPaneEnvsBehindTheLauncherDirectory(t *testing.T) {
 	}
 }
 
-// When the process's PATH differs from the pane's own PATH (an environment override or a test rig),
-// the reviewer's launch still puts only the launcher directory in front of the pane's own PATH;
-// none of the process's own PATH directories land in the pane's.
 func TestAReviewerPanesPathTakesNothingOfTheProcessPath(t *testing.T) {
 	stateDir := t.TempDir()
 	launcher := workerbin.LauncherDir(stateDir)

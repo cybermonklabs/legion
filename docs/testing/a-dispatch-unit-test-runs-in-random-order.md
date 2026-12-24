@@ -1,12 +1,12 @@
 # A Dispatch unit test runs in random order
 
 `packages/dispatch/bunfig.toml` sets `[test] randomize = true`.
-Bun reads that file only from the directory it starts in, and `bun run <script>` starts in the package's directory, so the file reaches `bun run test`, `test:web`, `test:web:cold`, `test:harness` and `test:repeat` from any directory, and with them CI's "Test dispatch dashboard" and "Test dispatch harness" steps and the weekly repeated run.
+Bun reads that file only from the directory it starts in, and `bun run <script>` starts in the package's directory, so the file reaches `bun run test`, `test:web`, `test:web:cold` and `test:repeat` from any directory, and with them CI's `//packages/dispatch:bun_test` target and the weekly repeated run.
 It also reaches a `bun test <file>` started in `packages/dispatch`, but not one started from the repository root or from a subdirectory.
 Each `web/src/` and `e2e/` path below is under `packages/dispatch`, and each command runs there.
 
 - To reproduce a failing row, run its file alone with the seed its lane printed in its summary (` --seed=<n>`):
-  `bun run test:web web/src/<file> --seed=<n>`, `bun run test:web:cold web/src/<file> --seed=<n>` for a row of the web-cold lane, or `bun run test:harness e2e/__tests__/<file> --seed=<n>`.
+  `bun run test:web web/src/<file> --seed=<n>`, or `bun run test:web:cold web/src/<file> --seed=<n>` for a row of the web-cold lane.
   Add `--rerun-each=<k>` for a row that first failed on run k, which the report of `bun run test:repeat` names.
   The order of the tests in a file depends only on the seed and on that file, so this repeats the order the row failed in.
   A row that failed from the lane's load, such as one that times a real process, or from another file that ran beside it, can pass alone:
@@ -21,7 +21,7 @@ Each `web/src/` and `e2e/` path below is under `packages/dispatch`, and each com
 - Read the order a run used from its junit file (`--reporter=junit --reporter-outfile=<f>`), not
   from its console: Bun prints no `(pass)` lines where `CLAUDECODE` or `AGENT` is set.
 
-- `bun run test:repeat --lane <web|web-cold|harness> [--reruns <k>] [--seed <n>] [--deadline <s>] --out <dir>` runs one lane with every test run k times (`--rerun-each`), 20 when `--reruns` is left out, and writes a report of every row that failed, with how many of its runs failed, its seed and the command that runs it again, and of every failure that belongs to no row.
+- `bun run test:repeat --lane <web|web-cold> [--reruns <k>] [--seed <n>] [--deadline <s>] --out <dir>` runs one lane with every test run k times (`--rerun-each`), 20 when `--reruns` is left out, and writes a report of every row that failed, with how many of its runs failed, its seed and the command that runs it again, and of every failure that belongs to no row.
   A SIGTERM or a SIGINT stops it: it stops Bun and reports each test file a worker was in, with the run and the row it was in, by the row's place and name.
   One that comes after Bun has ended, while it writes its report, is named in the report beside Bun's results.
   A worker, or Bun's test process, killed from outside, as the out-of-memory killer kills one, is named the same way:
@@ -64,6 +64,13 @@ Each `web/src/` and `e2e/` path below is under `packages/dispatch`, and each com
   a row that times a read's answer (the query client's own rows, a write's 401 path through the sign-in check), a row that ends while a read it never reads is out, whose late answer React reports outside `act`, and a page that never reaches the state its row waits for, which is a finding about the page.
   No workflow runs the lane: it is for a change to a test that reads what a read draws, and for a search of that class.
 
+- On a held clock (`jest.useFakeTimers()`), the work a fake timer's callback starts can run after the clock has moved past the timer's due time.
+  Bun 1.4.4 runs the promise reactions that callback queues inside `jest.advanceTimersByTime`, at the timer's due time, until the file's run first resumes after awaiting a real event-loop task: a real `setTimeout`, `setImmediate`, file read or first `import()` of a module, awaited in the row, in a hook, or in any row before it in the file.
+  From then to the end of the file, it runs them only after the call returns, when the clock reads the end of the advance.
+  So the rows that ran before it in its file, as well as its own awaits, decide which.
+  A row that reads the clock in such work moves it in steps that end on each due time, 1 ms for whole-millisecond timers, and lets that work reach its read before the next step.
+  To check a row both ways, run it once as it is and once with a preload whose `beforeEach` awaits a real 1 ms `setTimeout`.
+
 - A spy or a stub on a DOM method goes on the prototype that owns it, which `Object.hasOwn` tells:
   happy-dom's `Element.prototype`, not `HTMLElement.prototype`, owns `getBoundingClientRect`, `scrollTo` and `scrollIntoView`.
   A restore, Bun's `mockRestore` or an assignment, leaves an own copy on a prototype that only inherited the method, and that copy shadows every later spy on the owner.
@@ -81,7 +88,3 @@ Each `web/src/` and `e2e/` path below is under `packages/dispatch`, and each com
   rows of `reference-titles.test.tsx` and `document-references.test.tsx` that waited 2 s, and rows of `SearchPalette.test.tsx` on a held clock, failed there.
   A test file whose rows mount a lazily loaded part that no row reads, such as the shell's margin, imports that module at its top:
   a load that a row starts can arrive between two of that row's `act` scopes or in a later row, where React reports a suspended resource outside `act` (`web/src/app-sign-out.test.tsx`, `web/src/app.test.tsx`, `web/src/__tests__/responsive-shell.test.tsx` and `web/src/features/agents/AgentsPage.test.tsx` do).
-
-- A harness test drops a database it made with `dropDatabase` from `e2e/psql.ts`, never with
-  `drop database … with (force)`, which refuses a login that is not a superuser, as CI's is not,
-  while an autovacuum worker is attached (the doc of `dropDatabase` says why).

@@ -18,20 +18,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A role moved back to Oh My Pi from Claude Code resumes the session file its claim recorded, which
-// is a Claude Code transcript, and the omp launcher passes it to `omp --resume` as it passes any
-// recorded file. On the pinned binary that launch fails loudly: omp exits non-zero naming the file
-// and saying it left it unmodified, answers no RPC frame, and the transcript's bytes are the same
-// after. A fresh launch from the same command, HOME and profile answers `ready`, so the refusal is
-// the transcript's, not a launch that could not start.
+//nolint:paralleltest // testbin.OMPDir points the process's TMPDIR at its directory (t.Setenv).
 func TestThePinnedOhMyPiRefusesToResumeAClaudeCodeTranscript(t *testing.T) {
 	omp := testbin.OMP(t)
 	dir := testbin.OMPDir(t)
 	home, work := filepath.Join(dir, "home"), filepath.Join(dir, "work")
 	testbin.OMPHome(t, omp, home)
-	// A profile whose one model is an operator's provider that nothing listens on: RPC mode starts
-	// only on a profile with a model, and naming it keeps the test off any credential the machine
-	// carries. get_state makes no model call, so the provider is never dialled.
 	agent := filepath.Join(home, ".omp", "profiles", "legion", "agent")
 	for path, content := range map[string]string{
 		filepath.Join(agent, "models.yml"): "providers:\n  operator:\n    baseUrl: http://127.0.0.1:9\n    auth: apiKey\n    api: anthropic-messages\n" +
@@ -75,11 +67,9 @@ func TestThePinnedOhMyPiRefusesToResumeAClaudeCodeTranscript(t *testing.T) {
 		cmd := exec.CommandContext(testwait.Context(t), shell, "-c", inner)
 		cmd.Dir = work
 		cmd.Env = []string{"HOME=" + home, "OMP_PROFILE=legion", "PATH=/usr/bin:/bin", "AWS_EC2_METADATA_DISABLED=true"}
-		// The pane's own pairs, as tmux hands them to the pane's environment.
 		for i := 1; i < len(pairs); i += 2 {
 			cmd.Env = append(cmd.Env, pairs[i])
 		}
-		// One RPC request, then end of input: a session that started answers it and exits.
 		cmd.Stdin = strings.NewReader(`{"type":"get_state","id":"1"}` + "\n")
 		var out, errOut bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &errOut
@@ -106,15 +96,8 @@ func TestThePinnedOhMyPiRefusesToResumeAClaudeCodeTranscript(t *testing.T) {
 	}
 }
 
-// Every Oh My Pi resume a pane makes runs in the pane's launch directory, the reviewer's and every
-// other role's, while the directory the session was saved in still exists: the runtime's own
-// command (the omp launcher's innerCommand) follows `--resume=<file>` with `--resume-in-cwd`.
-// Measured on the pinned binary: a session whose header records another directory, which stays,
-// resumed by that command from the launch directory answers get_state from the launch directory.
-// The control runs the same command with `--resume-in-cwd` taken out and answers from the saved
-// directory, so a launch that stopped passing the flag fails here. Each run resumes a session file
-// of its own, so no run reads what an earlier one wrote.
 func TestAResumedOhMyPiPaneRunsInItsLaunchDirectory(t *testing.T) {
+	t.Parallel()
 	omp := testbin.OMP(t)
 	dir := t.TempDir()
 	home, recorded, launch := filepath.Join(dir, "home"), filepath.Join(dir, "recorded"), filepath.Join(dir, "launch")
@@ -170,9 +153,6 @@ func TestAResumedOhMyPiPaneRunsInItsLaunchDirectory(t *testing.T) {
 	}
 }
 
-// resumedCwd runs command, a pane's Oh My Pi command, in dir under environ and the values of its
-// pane pairs, as tmux hands them to the pane, and answers the working directory /proc gives its
-// process once it has answered get_state.
 func resumedCwd(t *testing.T, command string, pairs []string, dir string, environ []string) string {
 	t.Helper()
 	cmd := exec.CommandContext(testwait.Context(t), shell, "-c", "exec "+command)

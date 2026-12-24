@@ -23,11 +23,8 @@ import (
 
 const attributeCapturePath = "testdata/attribute-encodings.json"
 
-// Run this command in a git-archive copy of the base commit.
 const attributeCaptureCommand = `cd packages/envoy && PMDOC_CAPTURE_BASE=%s PMDOC_CAPTURE_ENCODINGS="$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/`
 
-// Run this command in a copy of the revision to capture, with the existing fixture. It captures
-// again each row PMDOC_CAPTURE_ROWS names, by its name, of any source, as that revision encodes it.
 const attributeRecaptureCommand = `cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE=%s PMDOC_CAPTURE_ROWS=%s PMDOC_CAPTURE_REASON=%s PMDOC_CAPTURE_ENCODINGS="$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/`
 
 type attributeEncodingCapture struct {
@@ -55,7 +52,6 @@ func quoteAttributeCaptureArg(s string) string {
 }
 
 func attributeRecaptureRows(command, base, reason string) []string {
-	// Match the entire command except the quoted row list, including the base and reason.
 	prefix, suffix, _ := strings.Cut(fmt.Sprintf(attributeRecaptureCommand,
 		quoteAttributeCaptureArg(base), "\x00", quoteAttributeCaptureArg(reason)), "\x00")
 	rows, ok := strings.CutPrefix(command, prefix+"'")
@@ -110,11 +106,12 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 			selected[name] = true
 		}
 	}
-	// Full captures are for comparing revisions by hand, not for committing.
 	full := path != "" && !partial && os.Getenv("PMDOC_CAPTURE_ENCODINGS_FULL") == "1"
-	refs, inputs := attributeWireInputs(t)
+	var inputs map[attributeEncodingRef][]byte
 	var capture attributeEncodingCapture
 	if path != "" && !partial {
+		var refs []attributeEncodingRef
+		refs, inputs = attributeWireInputs(t)
 		capture.Command = fmt.Sprintf(attributeCaptureCommand, base)
 		capture.Base = &base
 		for _, ref := range refs {
@@ -126,6 +123,7 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 			capture.recordRecapture(base, names, reason)
 		} else {
 			readAttributeCaptureJSON(t, attributeCapturePath, &capture)
+			_, inputs = attributeWireInputs(t)
 		}
 		if capture.Base == nil {
 			t.Fatalf("%s is missing its base field", attributeCapturePath)
@@ -151,13 +149,11 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 		}
 	}
 	seenBuilt := make(map[string]bool, len(built))
-	recaptured := make(map[string]bool, len(selected))
 	for i := range capture.Inputs {
 		input := &capture.Inputs[i]
-		if partial && !selected[input.Name] {
+		if partial && (input.Source != "in-memory-ygo" || !selected[input.Name]) {
 			continue
 		}
-		recaptured[input.Name] = true
 		if path == "" && input.CapturedAt != "" {
 			named := slices.ContainsFunc(capture.RecaptureCommands, func(command string) bool {
 				return slices.Contains(attributeRecaptureRows(command, input.CapturedAt, input.Reason), input.Name)
@@ -198,7 +194,7 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 					recordAttributeTree(t, got, mode.name+".", tree)
 				}
 			case "fixtures.json", "browser-attributes.json":
-				doc := crdt.New(crdt.WithClientID(2)) // Browser updates are written by client 1.
+				doc := crdt.New(crdt.WithClientID(2))
 				if err := crdt.ApplyUpdateV1(doc, data, nil); err != nil {
 					t.Fatal(err)
 				}
@@ -241,8 +237,6 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 				return
 			}
 			for _, field := range slices.Sorted(maps.Keys(input.Fields)) {
-				// D4 bounds full JSON for the int64 spans at 2^53 and 2^53+1 and the 1.5 colspan.
-				// Keep comparing their number, token and equality without pinning the source form.
 				if input.Source == "in-memory-ygo" && field == "full_json" &&
 					slices.Contains([]string{"colspan-2^53", "colspan-2^53+1", "colspan-fraction"}, input.Name) {
 					continue
@@ -272,8 +266,8 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 	}
 	if partial {
 		for _, name := range slices.Sorted(maps.Keys(selected)) {
-			if !recaptured[name] {
-				t.Fatalf("no capture row %q", name)
+			if !seenBuilt[name] {
+				t.Fatalf("no in-memory capture row %q", name)
 			}
 		}
 	} else if len(seenBuilt) != len(built) {
@@ -433,11 +427,9 @@ func attributeUpdateWritesNothing(t *testing.T, doc *crdt.Doc, tree *Node) bool 
 func recordAttributeEdits(t *testing.T, fields map[string]string, doc *crdt.Doc, tree *Node) {
 	t.Helper()
 	frag := doc.GetXmlFragment("prosemirror")
-	// Check an unchanged browser document, before any new elements have been written.
 	before := crdt.EncodeStateAsUpdateV1(doc, nil)
 	fields["no_write"] = fmt.Sprint(attributeUpdateWritesNothing(t, doc, tree))
 	if fields["no_write"] == "false" {
-		// Start the edits from the original browser state even if an equal-tree update wrote.
 		doc = crdt.New(crdt.WithClientID(2))
 		if err := crdt.ApplyUpdateV1(doc, before, nil); err != nil {
 			t.Fatal(err)
@@ -449,8 +441,6 @@ func recordAttributeEdits(t *testing.T, fields map[string]string, doc *crdt.Doc,
 	writeAttributeTree(t, doc, &want)
 	fields["after_append_paragraph"] = attributeJSON(t, rawAttributeXML(t, frag))
 
-	// Paragraphs cannot be inserted alongside inline text. Insert before the root block
-	// containing the first marked run, leaving the original run and its block in place.
 	for i, block := range tree.Children {
 		if run := firstAttributeMarkedRun(block); run != nil {
 			copy := *run
@@ -607,7 +597,6 @@ func builtAttributeInputs() []builtAttributeInput {
 
 func readCapturedColspan(t *testing.T, fullJSON string) string {
 	t.Helper()
-	// Read the body cell's number from the tree JSON, without comparing its Go spelling.
 	type spanNode struct {
 		Content    []spanNode `json:"content"`
 		Attributes struct {
@@ -633,8 +622,6 @@ type capturedColspan struct {
 func appendedTableColspans(t *testing.T, doc *crdt.Doc, before crdt.StateVector) []capturedColspan {
 	t.Helper()
 	client := doc.ClientID()
-	// Only the table append is in this update. The decoder matches each cell's
-	// colspan item to the cell's own ID rather than finding a key in an older table.
 	update := crdt.EncodeStateAsUpdateV1(doc, before)
 	tags := tableColspanWireTags(t, update, client, before[client])
 	peer := crdt.New(crdt.WithClientID(3))
@@ -664,8 +651,6 @@ func appendedTableColspans(t *testing.T, doc *crdt.Doc, before crdt.StateVector)
 	return out
 }
 
-// The third update only adds the two-row table. Walk its V1 item headers and contents
-// to read the Any tag from each cell's own colspan item, before ygo decodes that value.
 func tableColspanWireTags(t *testing.T, update []byte, client crdt.ClientID, firstClock uint64) map[string]byte {
 	t.Helper()
 	r := bytes.NewReader(update)
@@ -717,7 +702,7 @@ func tableColspanWireTags(t *testing.T, update []byte, client crdt.ClientID, fir
 		}
 		if info&(left|right) == 0 {
 			if octet() == 1 {
-				str() // Root name instead of a parent item ID.
+				str()
 			} else {
 				parent = id()
 			}
@@ -726,9 +711,9 @@ func tableColspanWireTags(t *testing.T, update []byte, client crdt.ClientID, fir
 			}
 		}
 		switch info & 31 {
-		case 4: // ContentString occupies one clock per UTF-16 code unit.
+		case 4:
 			clock += uint64(len(utf16.Encode([]rune(str()))))
-		case 7: // ContentType: YXmlElement or YXmlText.
+		case 7:
 			switch kind := octet(); kind {
 			case 3:
 				name := str()
@@ -743,7 +728,7 @@ func tableColspanWireTags(t *testing.T, update []byte, client crdt.ClientID, fir
 				t.Fatalf("unexpected table content type %d", kind)
 			}
 			clock++
-		case 8: // ContentAny: a new element attribute is a single value.
+		case 8:
 			if n := uvarint(); n != 1 || key == "" {
 				t.Fatalf("table update contains %d Any values at key %q, want one named value", n, key)
 			}
@@ -755,7 +740,7 @@ func tableColspanWireTags(t *testing.T, update []byte, client crdt.ClientID, fir
 				tags[cell] = tag
 			}
 			switch tag {
-			case 125: // lib0 varInt: the high bit is the continuation bit.
+			case 125:
 				uvarint()
 			case 124:
 				for range 4 {

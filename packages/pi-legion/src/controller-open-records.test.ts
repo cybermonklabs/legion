@@ -1,7 +1,10 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 import { userTextMessage } from "@legion/pi-shared/context-request";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import {
+  EVENT_PAGE,
   FIRST_READ_LOOKBACK_MS,
+  OUTCOME_UNREAD,
   REQUEST_LABEL,
   REREAD_ENTRY,
   REREAD_MARKER,
@@ -18,7 +21,6 @@ const START = Date.parse("2026-12-05T10:00:00.000Z");
 const HOUR = 60 * 60 * 1_000;
 const iso = (ms: number) => new Date(ms).toISOString();
 
-/** An ask on an issue, as `GET /api/v1/issues/{key}/asks` lists it. */
 interface FakeAsk {
   readonly id: string;
   readonly state: "open" | "answered" | "resolved";
@@ -31,7 +33,13 @@ interface FakeAsk {
   readonly resolution?: { readonly kind: string; readonly reason: string; readonly at: string };
 }
 
-/** An issue of the project, with the session that filed it, its asks and its messages. */
+interface FakeEvent {
+  readonly seq: number;
+  readonly type: string;
+  readonly created_at: string;
+  readonly payload: Readonly<Record<string, unknown>>;
+}
+
 interface FakeIssue {
   readonly key: string;
   readonly title: string;
@@ -40,7 +48,17 @@ interface FakeIssue {
   closed_at: string | null;
   readonly created_by: string;
   readonly asks: FakeAsk[];
+  readonly comments: {
+    readonly created_at: string;
+    readonly body: string;
+    readonly suggestion?: { readonly replace_with: string; readonly accepted: boolean | null };
+    readonly reply_to?: string;
+    readonly anchor?: { readonly quote: string };
+    readonly ask_id?: string;
+    readonly artifact_id?: string;
+  }[];
   readonly messages: { readonly created_at: string; readonly body: string }[];
+  readonly events: FakeEvent[];
 }
 
 function issue(key: string, title: string, createdBy: string, labels = [REQUEST_LABEL]): FakeIssue {
@@ -52,16 +70,38 @@ function issue(key: string, title: string, createdBy: string, labels = [REQUEST_
     closed_at: null,
     created_by: createdBy,
     asks: [],
+    comments: [],
     messages: [],
+    events: [],
   };
 }
 
-/** A Dispatch holding one project's issues in memory, answering the routes the re-read reads as
- *  the server does, and recording each read. */
+function event(each: FakeIssue, type: string, at: number, payload: Record<string, unknown>) {
+  each.events.push({ seq: each.events.length + 1, type, created_at: iso(at), payload });
+}
+
+function rowAt(each: FakeIssue, cut: number) {
+  const before = each.events.filter((one) => Date.parse(one.created_at) <= cut);
+  const state = before.findLast(
+    (one) => one.type.startsWith("issue.") && Array.isArray(one.payload.labels)
+  );
+  if (state === undefined) return undefined;
+  return {
+    key: each.key,
+    title: each.title,
+    status: String(state.payload.status ?? "todo"),
+    labels: state.payload.labels as string[],
+    closed_at: (state.payload.closed_at as string | null | undefined) ?? null,
+    created_by: each.created_by,
+    last_seq: before.at(-1)?.seq ?? 0,
+  };
+}
+
 function fakeDispatch(issues: FakeIssue[]) {
   const calls: string[] = [];
   let failWith: Error | undefined;
   let failAsksOf: string | undefined;
+  let failEventsOf: string | undefined;
   let hang = false;
   const client: RecordsClient = {
     async readRoute(path) {
@@ -70,28 +110,72 @@ function fakeDispatch(issues: FakeIssue[]) {
       if (failWith !== undefined) throw failWith;
       const url = new URL(path, "http://dispatch.test");
       if (url.pathname === "/api/v1/issues") {
+        const project = url.searchParams.get("project");
+        const label = url.searchParams.get("label") ?? "";
+        const asOf = url.searchParams.get("as_of");
+        if (asOf !== null) {
+          const rows = issues
+            .filter((each) => each.key.startsWith(`${project}-`))
+            .map((each) => rowAt(each, Date.parse(asOf)))
+            .filter(
+              (row) =>
+                row?.labels.includes(label) &&
+                (url.searchParams.get("open") !== "true" || row.closed_at === null)
+            );
+          return { status: 200, payload: rows };
+        }
         const since = url.searchParams.get("closed_since");
         const rows = issues.filter(
           (each) =>
-            each.key.startsWith(`${url.searchParams.get("project")}-`) &&
-            each.labels.includes(url.searchParams.get("label") ?? "") &&
+            each.key.startsWith(`${project}-`) &&
+            each.labels.includes(label) &&
             (url.searchParams.get("open") === "true"
               ? each.closed_at === null
               : since !== null &&
                 each.closed_at !== null &&
                 Date.parse(each.closed_at) >= Date.parse(since))
         );
-        return { payload: rows.map(({ asks: _a, messages: _m, ...row }) => row) };
+        return {
+          status: 200,
+          payload: rows.map(({ asks: _a, comments: _c, messages: _m, events, ...row }) => ({
+            ...row,
+            last_seq: events.at(-1)?.seq ?? 0,
+          })),
+        };
       }
       const [, key, part] =
-        /^\/api\/v1\/issues\/([^/]+)\/(asks|messages)$/.exec(url.pathname) ?? [];
+        /^\/api\/v1\/issues\/([^/]+)\/(asks|comments|messages|events)$/.exec(url.pathname) ?? [];
       const found = issues.find((each) => each.key === key);
       if (found === undefined) throw new Error(`no route for GET ${path}`);
       if (part === "asks") {
         if (failAsksOf === key) throw new Error("the asks read timed out");
-        return { payload: found.asks };
+        return { status: 200, payload: found.asks };
+      }
+      if (part === "events") {
+        if (failEventsOf === key) throw new Error("the events read timed out");
+        const limit = Number(url.searchParams.get("limit") ?? "200");
+        const after = Number(url.searchParams.get("after") ?? "0");
+        return {
+          status: 200,
+          payload: found.events.filter((one) => one.seq > after).slice(0, limit),
+        };
+      }
+      if (part === "comments") {
+        return {
+          status: 200,
+          payload: found.comments.map((comment, index) => ({
+            id: `c-${index}`,
+            deleted_at: null,
+            reply_to: null,
+            anchor: null,
+            ask_id: null,
+            artifact_id: null,
+            ...comment,
+          })),
+        };
       }
       return {
+        status: 200,
         payload: found.messages.map((message, index) => ({
           message: { id: `m-${index}`, ...message },
           replies: [],
@@ -107,6 +191,9 @@ function fakeDispatch(issues: FakeIssue[]) {
     },
     failAsksOf: (key: string | undefined) => {
       failAsksOf = key;
+    },
+    failEventsOf: (key: string | undefined) => {
+      failEventsOf = key;
     },
     hang: () => {
       hang = true;
@@ -133,7 +220,6 @@ const assistant = (timestamp: number) => ({
   content: [{ type: "text", text: "ok" }],
 });
 
-/** The text of the last message `sent` carries, where it is a re-read. */
 function lastReread(sent: readonly unknown[] | undefined): string {
   const last = sent?.at(-1) as { content?: { text?: string }[] } | undefined;
   const text = last?.content?.[0]?.text ?? "";
@@ -141,11 +227,6 @@ function lastReread(sent: readonly unknown[] | undefined): string {
   return text;
 }
 
-/**
- * One session of the controller on `dispatch`: its branch, which holds `messages` and the entries
- * its requests record, and its memory, empty as a process holds it at its start. `branch` is the
- * transcript a resumed process reads back; a new session starts with none.
- */
 function session(
   dispatch: ReturnType<typeof fakeDispatch>,
   clock: { now: number },
@@ -197,11 +278,11 @@ describe("a read of the open records", () => {
       ],
       closed: [],
     });
-    // Each read names the project and the label, and no session.
     for (const path of dispatch.calls) expect(path).not.toContain("session");
     expect(dispatch.calls.filter((path) => path.startsWith("/api/v1/issues?"))).toEqual([
       `/api/v1/issues?project=ACME&label=${REQUEST_LABEL}&open=true`,
       `/api/v1/issues?project=ACME&label=${REQUEST_LABEL}&closed_since=${encodeURIComponent(iso(START - HOUR))}`,
+      `/api/v1/issues?project=ACME&label=${REQUEST_LABEL}&open=true&as_of=${encodeURIComponent(iso(START - HOUR))}`,
     ]);
   });
 
@@ -301,6 +382,346 @@ describe("a read of the open records", () => {
     expect(text).not.toContain("a-3");
   });
 
+  test("a closed request issue takes the last comment or message before its close as its outcome", async () => {
+    const closedAt = iso(START - 10 * 60 * 1_000);
+    const commented = issue("ACME-1", "Raise ACME-7 to P1", "ses_old");
+    commented.status = "done";
+    commented.closed_at = closedAt;
+    commented.messages.push({ created_at: iso(START - 3 * HOUR), body: "Working on it." });
+    commented.comments.push(
+      { created_at: iso(START - 11 * 60 * 1_000), body: "done: ACME-7 is P1." },
+      { created_at: iso(START - 5 * 60 * 1_000), body: "A comment after the close." }
+    );
+    const messaged = issue("ACME-4", "Drop the old flag", "ses_old");
+    messaged.status = "done";
+    messaged.closed_at = closedAt;
+    messaged.comments.push({ created_at: iso(START - 3 * HOUR), body: "Working on it." });
+    messaged.messages.push({
+      created_at: iso(START - 11 * 60 * 1_000),
+      body: "done: the flag is gone.",
+    });
+    const suggested = issue("ACME-9", "Rename the flag", "ses_old");
+    suggested.status = "done";
+    suggested.closed_at = closedAt;
+    suggested.messages.push({ created_at: iso(START - 3 * HOUR), body: "Working on it." });
+    suggested.comments.push(
+      { created_at: iso(START - 12 * 60 * 1_000), body: "done: the flag is renamed." },
+      {
+        created_at: iso(START - 11 * 60 * 1_000),
+        body: "",
+        suggestion: { replace_with: "--cache-dir", accepted: null },
+      }
+    );
+    const replied = issue("ACME-11", "Retire the old runner", "ses_old");
+    replied.status = "done";
+    replied.closed_at = closedAt;
+    replied.comments.push(
+      { created_at: iso(START - 12 * 60 * 1_000), body: "done: the old runner is retired." },
+      {
+        created_at: iso(START - 11 * 60 * 1_000),
+        body: "done: and its last job moved to the new one.",
+        reply_to: "c-0",
+      }
+    );
+    const placed = issue("ACME-12", "Share the cache", "ses_old");
+    placed.status = "done";
+    placed.closed_at = closedAt;
+    placed.comments.push(
+      { created_at: iso(START - 15 * 60 * 1_000), body: "done: the cache is shared." },
+      {
+        created_at: iso(START - 14 * 60 * 1_000),
+        body: "This line reads oddly.",
+        anchor: { quote: "the cache" },
+      },
+      { created_at: iso(START - 13 * 60 * 1_000), body: "Approved.", ask_id: "ask-12" },
+      { created_at: iso(START - 12 * 60 * 1_000), body: "See the notes.", artifact_id: "doc-12" }
+    );
+    const dispatch = fakeDispatch([commented, messaged, suggested, replied, placed]);
+    const read = await readOpenRecords(dispatch.client, PROJECT, iso(START - HOUR), {
+      now: () => START,
+    });
+    if (read.kind !== "read") throw new Error(`the read failed: ${read.reason}`);
+    const outcomes = Object.fromEntries(
+      read.closed.map((record) => [record.kind === "ask" ? record.id : record.key, record.outcome])
+    );
+    expect(outcomes).toEqual({
+      "ACME-1": "done: ACME-7 is P1.",
+      "ACME-4": "done: the flag is gone.",
+      "ACME-9": "done: the flag is renamed.",
+      "ACME-11": "done: and its last job moved to the new one.",
+      "ACME-12": "done: the cache is shared.",
+    });
+  });
+
+  test("names an existing issue whose label came off since the last read as a closed record, with the comment written before it", async () => {
+    const minutes = (count: number) => START - count * 60 * 1_000;
+    const labels = ["legion", REQUEST_LABEL];
+    const resumed = issue("ACME-5", "Speed up the CI cache", "ses_architect", ["legion"]);
+    event(resumed, "issue.created", START - 30 * HOUR, { labels: ["legion"], status: "todo" });
+    event(resumed, "issue.updated", START - 2 * HOUR, { labels, status: "in_progress" });
+    event(resumed, "comment.created", minutes(50), { body: "A person asks to resume it." });
+    event(resumed, "issue.updated", minutes(40), { labels, status: "todo" });
+    event(resumed, "message.created", minutes(20), {
+      body: "done: its team is back,\nand ACME-5 runs again.",
+    });
+    event(resumed, "issue.updated", minutes(15), { labels: ["legion"], status: "in_progress" });
+    event(resumed, "comment.created", minutes(5), { body: "A later review comment." });
+    const held = issue("ACME-6", "Pause the nightly run", "ses_old");
+    event(held, "issue.updated", START - 3 * HOUR, { labels: [REQUEST_LABEL], status: "todo" });
+    const filed = issue("ACME-7", "Raise ACME-9 to P1", "ses_old");
+    event(filed, "issue.created", START - 3 * HOUR, { labels: [REQUEST_LABEL], status: "todo" });
+    event(filed, "issue.closed", minutes(10), {
+      labels: [REQUEST_LABEL],
+      status: "done",
+      closed_at: iso(minutes(10)),
+    });
+    filed.status = "done";
+    filed.closed_at = iso(minutes(10));
+    const later = issue("ACME-8", "Answer the person on the board", "ses_old", []);
+    event(later, "issue.updated", minutes(30), { labels: [REQUEST_LABEL], status: "todo" });
+    event(later, "issue.updated", minutes(25), { labels: [], status: "todo" });
+    const dispatch = fakeDispatch([resumed, held, filed, later]);
+    const read = await readOpenRecords(dispatch.client, PROJECT, iso(START - HOUR), {
+      now: () => START,
+    });
+    if (read.kind !== "read") throw new Error(`the read failed: ${read.reason}`);
+    expect(read.open.map((record) => record.key)).toEqual(["ACME-6"]);
+    expect(read.closed).toEqual([
+      {
+        kind: "issue",
+        key: "ACME-7",
+        title: "Raise ACME-9 to P1",
+        closedAt: iso(minutes(10)),
+        outcome: undefined,
+      },
+      {
+        kind: "label",
+        key: "ACME-5",
+        title: "Speed up the CI cache",
+        at: iso(minutes(15)),
+        outcome: "done: its team is back, and ACME-5 runs again.",
+      },
+    ]);
+    expect(dispatch.calls).toContain(`/api/v1/issues/ACME-5/events?after=2&limit=${EVENT_PAGE}`);
+    const text = rereadText(PROJECT, read);
+    for (const value of [
+      "dispatch://ACME-5 ",
+      iso(minutes(15)),
+      "done: its team is back, and ACME-5 runs again.",
+    ]) {
+      expect(text).toContain(value);
+    }
+  });
+
+  test("reads an unlabelled issue's events page by page, and names one whose events could not be read", async () => {
+    const long = issue("ACME-5", "Speed up the CI cache", "ses_old", []);
+    event(long, "issue.updated", START - 2 * HOUR, { labels: [REQUEST_LABEL], status: "todo" });
+    for (let index = 0; index < EVENT_PAGE + 10; index += 1) {
+      event(long, "comment.created", START - HOUR + index * 1_000, { body: `note ${index}` });
+    }
+    event(long, "issue.updated", START - 10 * 60 * 1_000, { labels: [], status: "todo" });
+    const broken = issue("ACME-6", "Pause the nightly run", "ses_old", []);
+    event(broken, "issue.updated", START - 2 * HOUR, { labels: [REQUEST_LABEL], status: "todo" });
+    event(broken, "issue.updated", START - 20 * 60 * 1_000, { labels: [], status: "todo" });
+    const dispatch = fakeDispatch([long, broken]);
+    dispatch.failEventsOf("ACME-6");
+    const read = await readOpenRecords(dispatch.client, PROJECT, iso(START - 90 * 60 * 1_000));
+    if (read.kind !== "read") throw new Error(`the read failed: ${read.reason}`);
+    expect(read.closed).toEqual([
+      {
+        kind: "label",
+        key: "ACME-5",
+        title: "Speed up the CI cache",
+        at: iso(START - 10 * 60 * 1_000),
+        outcome: `note ${EVENT_PAGE + 9}`,
+      },
+      {
+        kind: "label",
+        key: "ACME-6",
+        title: "Pause the nightly run",
+        at: undefined,
+        outcome: { failed: "the events read timed out" },
+      },
+    ]);
+    expect(
+      dispatch.calls.filter((path) => path.startsWith("/api/v1/issues/ACME-5/events"))
+    ).toEqual([
+      `/api/v1/issues/ACME-5/events?after=1&limit=${EVENT_PAGE}`,
+      `/api/v1/issues/ACME-5/events?after=${EVENT_PAGE + 1}&limit=${EVENT_PAGE}`,
+    ]);
+    const text = rereadText(PROJECT, read);
+    for (const value of ["dispatch://ACME-6 ", "the events read timed out"]) {
+      expect(text).toContain(value);
+    }
+  });
+
+  test("names each time the label came off an issue that holds it again, with each one's own outcome", async () => {
+    const minutes = (count: number) => START - count * 60 * 1_000;
+    const reused = issue("ACME-5", "Speed up the CI cache", "ses_old");
+    event(reused, "issue.updated", START - 2 * HOUR, { labels: [REQUEST_LABEL], status: "todo" });
+    event(reused, "comment.created", minutes(50), { id: "c-1", body: "first outcome marker" });
+    event(reused, "issue.updated", minutes(45), { labels: [], status: "todo" });
+    event(reused, "comment.created", minutes(40), {
+      id: "c-2",
+      body: "written with the label off",
+    });
+    event(reused, "issue.updated", minutes(35), { labels: [REQUEST_LABEL], status: "todo" });
+    event(reused, "message.created", minutes(30), { id: "m-1", body: "second outcome marker" });
+    event(reused, "issue.updated", minutes(25), { labels: [], status: "todo" });
+    event(reused, "issue.updated", minutes(20), { labels: [REQUEST_LABEL], status: "todo" });
+    const dispatch = fakeDispatch([reused]);
+    const read = await readOpenRecords(dispatch.client, PROJECT, iso(START - HOUR));
+    if (read.kind !== "read") throw new Error(`the read failed: ${read.reason}`);
+    expect(read.open.map((record) => record.key)).toEqual(["ACME-5"]);
+    expect(read.closed).toEqual([
+      {
+        kind: "label",
+        key: "ACME-5",
+        title: "Speed up the CI cache",
+        at: iso(minutes(45)),
+        outcome: "first outcome marker",
+      },
+      {
+        kind: "label",
+        key: "ACME-5",
+        title: "Speed up the CI cache",
+        at: iso(minutes(25)),
+        outcome: "second outcome marker",
+      },
+    ]);
+  });
+
+  test("takes an outcome as it stood when the label came off: an edit before applies, a deleted one is passed over, and an edit after changes nothing", async () => {
+    const minutes = (count: number) => START - count * 60 * 1_000;
+    const edited = issue("ACME-5", "Speed up the CI cache", "ses_old", []);
+    event(edited, "issue.updated", START - 2 * HOUR, { labels: [REQUEST_LABEL], status: "todo" });
+    event(edited, "comment.created", minutes(50), { id: "c-1", body: "kept outcome, first words" });
+    event(edited, "comment.created", minutes(45), { id: "c-2", body: "a comment deleted later" });
+    event(edited, "comment.edited", minutes(40), { id: "c-1", body: "kept outcome, edited words" });
+    event(edited, "comment.deleted", minutes(35), { id: "c-2" });
+    event(edited, "issue.updated", minutes(30), { labels: [], status: "todo" });
+    event(edited, "comment.edited", minutes(20), {
+      id: "c-1",
+      body: "words changed after removal",
+    });
+    const dispatch = fakeDispatch([edited]);
+    const read = await readOpenRecords(dispatch.client, PROJECT, iso(START - HOUR));
+    if (read.kind !== "read") throw new Error(`the read failed: ${read.reason}`);
+    expect(read.closed).toEqual([
+      {
+        kind: "label",
+        key: "ACME-5",
+        title: "Speed up the CI cache",
+        at: iso(minutes(30)),
+        outcome: "kept outcome, edited words",
+      },
+    ]);
+  });
+
+  for (const [name, before] of [
+    [
+      "an outcome posted before the last read, unchanged",
+      [["comment.created", "c-1", "posted before the read"]],
+    ],
+    [
+      "an outcome posted and edited before the last read",
+      [
+        ["comment.created", "c-1", "first words"],
+        ["comment.edited", "c-1", "edited before the read"],
+      ],
+    ],
+    [
+      "an outcome posted before the last read and edited after the removal",
+      [["comment.created", "c-1", "posted before the read"]],
+    ],
+    [
+      "a comment posted before the label went on",
+      [["comment.created", "c-1", "unrelated comment"]],
+    ],
+  ] as const) {
+    test(`a first record whose outcome no read event holds says its outcome was not read: ${name}`, async () => {
+      const minutes = (count: number) => START - count * 60 * 1_000;
+      const record = issue("ACME-5", "Speed up the CI cache", "ses_old", []);
+      const unlabelledFirst = name.startsWith("a comment posted before the label");
+      if (unlabelledFirst)
+        event(record, "issue.updated", START - 4 * HOUR, { labels: [], status: "todo" });
+      else
+        event(record, "issue.updated", START - 4 * HOUR, {
+          labels: [REQUEST_LABEL],
+          status: "todo",
+        });
+      before.forEach(([type, id, body], index) => {
+        event(record, type, START - 3 * HOUR + index * 60_000, { id, body });
+      });
+      if (unlabelledFirst) {
+        event(record, "issue.updated", START - 2 * HOUR, {
+          labels: [REQUEST_LABEL],
+          status: "todo",
+        });
+      }
+      event(record, "issue.updated", minutes(30), { labels: [], status: "todo" });
+      if (name.endsWith("edited after the removal")) {
+        event(record, "comment.edited", minutes(20), { id: "c-1", body: "edited after removal" });
+      }
+      const dispatch = fakeDispatch([record]);
+      const read = await readOpenRecords(dispatch.client, PROJECT, iso(START - HOUR));
+      if (read.kind !== "read") throw new Error(`the read failed: ${read.reason}`);
+      expect(read.closed).toEqual([
+        {
+          kind: "label",
+          key: "ACME-5",
+          title: "Speed up the CI cache",
+          at: iso(minutes(30)),
+          outcome: OUTCOME_UNREAD,
+        },
+      ]);
+      expect(dispatch.calls.filter((path) => path.includes("before="))).toEqual([]);
+      expect(rereadText(PROJECT, read)).toContain("dispatch://ACME-5 ");
+    });
+  }
+
+  test("an issue closed with the label whose events cannot be read says, on its closed record, that a record may be missing", async () => {
+    const closed = issue("ACME-5", "Speed up the CI cache", "ses_old");
+    event(closed, "issue.updated", START - 2 * HOUR, { labels: [REQUEST_LABEL], status: "todo" });
+    closed.status = "done";
+    closed.closed_at = iso(START - 10 * 60 * 1_000);
+    const dispatch = fakeDispatch([closed]);
+    dispatch.failEventsOf("ACME-5");
+    const read = await readOpenRecords(dispatch.client, PROJECT, iso(START - HOUR));
+    if (read.kind !== "read") throw new Error(`the read failed: ${read.reason}`);
+    expect(read.closed).toEqual([
+      {
+        kind: "issue",
+        key: "ACME-5",
+        title: "Speed up the CI cache",
+        closedAt: iso(START - 10 * 60 * 1_000),
+        outcome: undefined,
+        history: { failed: "the events read timed out" },
+      },
+    ]);
+    expect(rereadText(PROJECT, read)).toContain("the events read timed out");
+  });
+
+  test("an issue still labelled whose events cannot be read is an open record that says a closed one may be missing", async () => {
+    const held = issue("ACME-5", "Speed up the CI cache", "ses_old");
+    event(held, "issue.updated", START - 2 * HOUR, { labels: [REQUEST_LABEL], status: "todo" });
+    const dispatch = fakeDispatch([held]);
+    dispatch.failEventsOf("ACME-5");
+    const read = await readOpenRecords(dispatch.client, PROJECT, iso(START - HOUR));
+    if (read.kind !== "read") throw new Error(`the read failed: ${read.reason}`);
+    expect(read.open).toEqual([
+      {
+        key: "ACME-5",
+        title: "Speed up the CI cache",
+        status: "todo",
+        asks: [],
+        history: { failed: "the events read timed out" },
+      },
+    ]);
+    expect(read.closed).toEqual([]);
+    expect(rereadText(PROJECT, read)).toContain("the events read timed out");
+  });
+
   test("names one issue's asks that could not be read on that issue, and reads the rest", async () => {
     const raise = issue("ACME-1", "Raise ACME-7 to P1", "ses_old");
     const pause = issue("ACME-2", "Pause BET until Monday", "ses_old");
@@ -327,24 +748,40 @@ describe("a read of the open records", () => {
     expect(text).toStartWith(REREAD_MARKER);
     expect(text).toContain("could not be read from Dispatch: connect ECONNREFUSED");
     expect(text).not.toContain("None is open");
-    // A failed read names no time, so the same failure again is the same text.
     expect(rereadText(PROJECT, read)).toBe(text);
   });
 
   test("a read that outlasts its deadline is a failed read that names the deadline", async () => {
     const dispatch = fakeDispatch([issue("ACME-1", "Raise ACME-7 to P1", "ses_old")]);
     dispatch.hang();
-    const started = performance.now();
-    const read = await readOpenRecords(dispatch.client, PROJECT, iso(START - HOUR), {
-      deadlineMs: 50,
-    });
-    expect(read).toEqual({ kind: "failed", reason: "Dispatch did not answer within 50 ms" });
-    expect(performance.now() - started).toBeLessThan(2_000);
+    jest.useFakeTimers();
+    try {
+      let finished = false;
+      const read = readOpenRecords(dispatch.client, PROJECT, iso(START - HOUR), {
+        deadlineMs: 50,
+      }).then((result) => {
+        finished = true;
+        return result;
+      });
+      expect(dispatch.calls[0]).toStartWith("/api/v1/issues?");
+      jest.advanceTimersByTime(49);
+      await turn();
+      expect(finished).toBe(false);
+      jest.advanceTimersByTime(1);
+      await turn();
+      expect(finished).toBe(true);
+      expect(await read).toMatchObject({
+        kind: "failed",
+        reason: expect.stringContaining("50 ms"),
+      });
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test("an answer that is no list fails the read", async () => {
     const client: RecordsClient = {
-      readRoute: async () => ({ payload: { issues: [], total: 0 } }),
+      readRoute: async () => ({ status: 200, payload: { issues: [], total: 0 } }),
     };
     const read: RecordsRead = await readOpenRecords(client, PROJECT, iso(START - HOUR));
     expect(read.kind).toBe("failed");
@@ -361,7 +798,6 @@ describe("the re-read in a model request", () => {
     const text = lastReread(sent);
     expect(text).toContain("Your job is the controller part of your system prompt.");
     expect(text).toContain("- dispatch://ACME-1 · todo · Raise ACME-7 to P1");
-    // A process with no read of its own takes closed records from a day back.
     expect(s.since).toEqual([iso(START - FIRST_READ_LOOKBACK_MS)]);
 
     s.branch.push(messageEntry(assistant(2)), messageEntry(user(3)));
@@ -372,7 +808,6 @@ describe("the re-read in a model request", () => {
       assistant(2),
       user(3),
     ]);
-    // Nothing was due and the request holds its re-read, so nothing was read again.
     expect(dispatch.calls).toHaveLength(calls);
   });
 
@@ -383,7 +818,6 @@ describe("the re-read in a model request", () => {
     const clock = { now: START };
     const s = session(dispatch, clock, [messageEntry(user(1))]);
     await s.reread([user(1)]);
-    // The controller closes one record with its outcome; then the host compacts.
     clock.now = START + HOUR;
     pause.status = "done";
     pause.closed_at = iso(START + 30 * 60 * 1_000);
@@ -391,7 +825,6 @@ describe("the re-read in a model request", () => {
     const summary = { role: "compactionSummary", timestamp: 5, summary: "earlier work" };
     s.branch.push(messageEntry(assistant(6)));
     const compacted = [summary, assistant(6)];
-    // Negative control: the compacted request alone holds no open record.
     expect(JSON.stringify(compacted)).not.toContain("ACME-1");
     const sent = await s.reread(compacted);
     const text = lastReread(sent);
@@ -399,12 +832,9 @@ describe("the re-read in a model request", () => {
     expect(text).toContain("- dispatch://ACME-1 · todo · Raise ACME-7 to P1");
     expect(text).toContain("dispatch://ACME-2 · Pause BET until Monday: closed at");
     expect(text).toContain("Outcome: declined: BET runs.");
-    // The second read takes closed records since the first.
     expect(s.since).toEqual([iso(START - FIRST_READ_LOOKBACK_MS), iso(START)]);
   });
 
-  // `fresh_session` gives the controller a new session id, with no transcript. Its first request
-  // finds the records the earlier session filed, since the read names the label, not a session.
   test("a new session of the controller finds the records its earlier session filed", async () => {
     const dispatch = fakeDispatch([issue("ACME-1", "Raise ACME-7 to P1", "ses_old")]);
     const clock = { now: START };
@@ -417,8 +847,6 @@ describe("the re-read in a model request", () => {
     expect(renewed.since).toEqual([iso(START + HOUR - FIRST_READ_LOOKBACK_MS)]);
   });
 
-  // A process that resumes the session holds nothing in memory: it reads again at its first
-  // request, and takes closed records since the last read its transcript records.
   test("a resumed process reads the records again, from the last read its transcript records", async () => {
     const dispatch = fakeDispatch([issue("ACME-1", "Raise ACME-7 to P1", "ses_old")]);
     const clock = { now: START };
@@ -458,7 +886,7 @@ describe("the re-read in a model request", () => {
     expect(s.memory.due).toBe(false);
   });
 
-  test("a side turn, a cut conversion and a request while compacting carry nothing and read nothing", async () => {
+  test("a cut conversion and a request while compacting carry nothing, and so does a side turn after that request", async () => {
     const dispatch = fakeDispatch([issue("ACME-1", "Raise ACME-7 to P1", "ses_old")]);
     const s = session(dispatch, { now: START }, [
       messageEntry(user(1)),
@@ -487,16 +915,161 @@ describe("the re-read in a model request", () => {
   test("a message another handler added for the request alone anchors nothing, and the re-read is rebuilt after it", async () => {
     const dispatch = fakeDispatch([issue("ACME-1", "Raise ACME-7 to P1", "ses_old")]);
     const s = session(dispatch, { now: START }, [messageEntry(user(1))]);
-    const answers = userTextMessage("[Dispatch: what people wrote to this session]");
-    const first = await s.reread([user(1), answers]);
+    const requestOnly = userTextMessage("Context added by another handler");
+    const first = await s.reread([user(1), requestOnly]);
     const text = lastReread(first);
-    expect(first).toEqual([user(1), answers, userTextMessage(text)]);
+    expect(first).toEqual([user(1), requestOnly, userTextMessage(text)]);
     s.branch.push(messageEntry(assistant(2)));
-    expect(await s.reread([user(1), answers, assistant(2)])).toEqual([
+    expect(await s.reread([user(1), requestOnly, assistant(2)])).toEqual([
       user(1),
-      answers,
+      requestOnly,
       userTextMessage(text),
       assistant(2),
     ]);
+  });
+
+  test("a side turn and the handoff carry the re-read sent where it went, and read and record nothing", async () => {
+    const dispatch = fakeDispatch([issue("ACME-1", "Raise ACME-7 to P1", "ses_old")]);
+    const s = session(dispatch, { now: START }, [messageEntry(user(1))]);
+    const prompt = [userTextMessage("Request-only instructions"), user(1)];
+    const main = await s.reread(prompt);
+    const text = lastReread(main);
+    expect(main).toEqual([...prompt, userTextMessage(text)]);
+    s.branch.push(messageEntry(assistant(2)));
+    const conversation = [...prompt, assistant(2)];
+    const expected = [...prompt, userTextMessage(text), assistant(2)];
+    const calls = dispatch.calls.length;
+    const records = s.branch.length;
+    const notice = {
+      role: "developer",
+      attribution: "agent",
+      content: [
+        { type: "text", text: "Ephemeral side-channel turn; reuses current conversation context." },
+      ],
+    };
+    const question = {
+      role: "user",
+      attribution: "agent",
+      content: [{ type: "text", text: "a question" }],
+    };
+    expect(await s.reread([...conversation, notice, question])).toEqual([
+      ...expected,
+      notice,
+      question,
+    ]);
+    const handoff = {
+      role: "user",
+      attribution: "agent",
+      content: [
+        {
+          type: "text",
+          text: "<critical>\nWrite a handoff document for another instance of yourself.\nThe handoff MUST be sufficient for seamless continuation without access to this conversation.\n</critical>",
+        },
+      ],
+    };
+    expect(await s.reread([...conversation, handoff])).toEqual([...expected, handoff]);
+    expect(await s.reread([...conversation, handoff], { compacting: true })).toEqual([
+      ...expected,
+      handoff,
+    ]);
+    expect(dispatch.calls).toHaveLength(calls);
+    expect(s.branch).toHaveLength(records);
+  });
+
+  test("a resumed session replays two re-reads before its due main request without consuming the due read", async () => {
+    const dispatch = fakeDispatch([issue("ACME-1", "Raise ACME-7 to P1", "ses_old")]);
+    const first = `${REREAD_MARKER}: first saved read`;
+    const second = `${REREAD_MARKER}: second saved read`;
+    const s = session(dispatch, { now: START }, [
+      messageEntry(user(1)),
+      custom(REREAD_ENTRY, { after: "user@1", text: first, readAt: iso(START - 2 * HOUR) }),
+      messageEntry(assistant(2)),
+      messageEntry(user(3)),
+      custom(REREAD_ENTRY, { after: "user@3", text: second, readAt: iso(START - HOUR) }),
+      messageEntry(assistant(4)),
+    ]);
+    const conversation = [user(1), assistant(2), user(3), assistant(4)];
+    const expected = [
+      user(1),
+      userTextMessage(first),
+      assistant(2),
+      user(3),
+      userTextMessage(second),
+      assistant(4),
+    ];
+    const notice = {
+      role: "developer",
+      attribution: "agent",
+      content: [
+        { type: "text", text: "Ephemeral side-channel turn; reuses current conversation context." },
+      ],
+    };
+    const question = {
+      role: "user",
+      attribution: "agent",
+      content: [{ type: "text", text: "a question" }],
+    };
+    const handoff = {
+      ...question,
+      content: [
+        {
+          type: "text",
+          text: "<critical>\nWrite a handoff document for another instance of yourself.",
+        },
+      ],
+    };
+    const records = s.branch.length;
+    for (const own of [[notice, question], [handoff]]) {
+      expect(await s.reread([...conversation, ...own])).toEqual([...expected, ...own]);
+      expect(dispatch.calls).toEqual([]);
+      expect(s.branch).toHaveLength(records);
+      expect(s.memory).toEqual({ text: undefined, due: true, readAt: undefined });
+    }
+    const main = await s.reread(conversation);
+    expect(main?.slice(0, expected.length)).toEqual(expected);
+    expect(lastReread(main)).toContain("ACME-1");
+    expect(dispatch.calls.length).toBeGreaterThan(0);
+    expect(s.since).toEqual([iso(START - HOUR)]);
+    expect(s.memory.due).toBe(false);
+    expect(s.branch).toHaveLength(records + 1);
+  });
+
+  test("requests read each re-read the branch records once per process, also after the branch moves, and walk only what the branch gained", async () => {
+    const dispatch = fakeDispatch([issue("ACME-1", "Raise ACME-7 to P1", "ses_old")]);
+    const reads = new Map<string, number>();
+    const counted = (field: string, value: unknown) => ({
+      enumerable: true,
+      get: () => {
+        reads.set(field, (reads.get(field) ?? 0) + 1);
+        return value;
+      },
+    });
+    const saved = Object.defineProperties(
+      { customType: REREAD_ENTRY, id: "r1", parentId: null },
+      {
+        type: counted("type", "custom"),
+        data: counted("data", {
+          after: "user@1",
+          text: `${REREAD_MARKER}: saved read`,
+          readAt: iso(START - HOUR),
+        }),
+      }
+    );
+    const s = session(dispatch, { now: START }, [
+      messageEntry(user(1)),
+      saved,
+      messageEntry(assistant(2)),
+    ]);
+    await s.reread([user(1), assistant(2)]);
+    expect(reads.get("data")).toBe(1);
+
+    reads.clear();
+    s.branch.push(messageEntry(user(3)));
+    await s.reread([user(1), assistant(2), user(3)]);
+    expect(reads).toEqual(new Map());
+
+    s.branch.splice(2, s.branch.length - 2, messageEntry(assistant(4)));
+    await s.reread([user(1), assistant(4)]);
+    expect(reads.get("data")).toBeUndefined();
   });
 });

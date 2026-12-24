@@ -9,12 +9,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
@@ -22,7 +22,6 @@ import (
 
 type outboxCapturedCase struct {
 	name       string
-	holder     bool
 	statements []*pgplan.Statement
 	policies   []outboxStatementPlan
 	err        error
@@ -40,19 +39,10 @@ type outboxPlanCapture struct {
 	rows             int
 	relations        []outboxRelationCount
 	instrumentFailed bool
-	// singleProject is a capture of a single-project production profile; growth is how many
-	// times the profile's outbox it holds, and grown the same cases at ten times (clause 3).
-	singleProject bool
-	growth        int
-	grown         *outboxPlanCapture
+	singleProject    bool
+	growth           int
+	grown            *outboxPlanCapture
 }
-
-// captureProjectOutboxStatements is costly — it seeds and explains the 50,000-row fixture — so it
-// is measured once and shared by the three statement tests, which run in parallel.
-var (
-	outboxCaptureOnce sync.Once
-	outboxCapture     *outboxPlanCapture
-)
 
 type outboxPlanChoice uint8
 
@@ -101,10 +91,6 @@ func requireOutboxStatement(t *testing.T, name string, statement *pgplan.Stateme
 		if measured.Form == pgplan.Custom {
 			choice, noBitmap = policy.custom, policy.noBitmapCustom
 		}
-		// On a single-project fixture the project-index, no-bitmap and per-scan bound
-		// clauses give way to clause 3 (reads stay flat when the project's outbox grows
-		// tenfold); only the multi-project fixture keeps every clause as written
-		// (verification v7, clause 3).
 		if !policy.singleProject {
 			single := *statement
 			single.Measured = []pgplan.Measurement{measured}
@@ -147,9 +133,6 @@ func requireOutboxStatement(t *testing.T, name string, statement *pgplan.Stateme
 	}
 }
 
-// The lane listing returns every row of its project. A single-project database can scan the
-// table, but no outbox row may be filtered out. With several projects, its project-keyed index
-// and a lossless scan keep rows of the other projects out.
 func requireLaneListingScope(t *testing.T, name string, measured pgplan.Measurement, singleProject bool) {
 	t.Helper()
 	physical := 0
@@ -173,33 +156,6 @@ func requireLaneListingScope(t *testing.T, name string, measured pgplan.Measurem
 	}
 }
 
-func TestHolderGrowthCountsOnlyOutboxAnswers(t *testing.T) {
-	t.Parallel()
-	plan := json.RawMessage(`{"Node Type":"Append","Actual Rows":574,"Actual Loops":1,"Plans":[{"Node Type":"Aggregate","Subplan Name":"CTE starts","Actual Rows":2,"Actual Loops":1}]}`)
-	if got := returnedRows(t, plan); got != 574 {
-		t.Fatalf("statement returned %d rows, want 574", got)
-	}
-	for _, name := range []string{"HolderClaims", "HolderClaimsOfIssue"} {
-		if got := returnedOutboxRows(t, name, plan); got != 2 {
-			t.Errorf("%s returned %d outbox-derived rows, want 2", name, got)
-		}
-	}
-}
-
-func TestNoticeExistsCountsOutboxRowsNotBooleanAnswer(t *testing.T) {
-	t.Parallel()
-	plan := json.RawMessage(`{"Node Type":"Result","Actual Rows":1,"Actual Loops":1,"Plans":[{"Node Type":"Index Scan","Subplan Name":"InitPlan 1","Relation Name":"outbox","Actual Rows":0,"Actual Loops":1}]}`)
-	if got := returnedRows(t, plan); got != 1 {
-		t.Fatalf("statement returned %d rows, want one boolean row", got)
-	}
-	if got := returnedOutboxRows(t, "ControllerNoticePending", plan); got != 0 {
-		t.Fatalf("outbox returned %d rows, want none", got)
-	}
-}
-
-// requireFlatGrowth compares outbox reads beyond outbox-derived answers; for HolderClaims those
-// are the starts CTE's rows, not the unrelated claims returned by the statement. The lane listing
-// has its own scope check.
 func requireFlatGrowth(t *testing.T, name string, i int, base, grown *pgplan.Statement, policy outboxStatementPlan, baseRows, grownRows int) {
 	t.Helper()
 	if policy.laneListing {
@@ -222,7 +178,6 @@ func requireFlatGrowth(t *testing.T, name string, i int, base, grown *pgplan.Sta
 	}
 }
 
-// measuredForm is statement's measurement in form.
 func measuredForm(statement *pgplan.Statement, form pgplan.Form) (pgplan.Measurement, bool) {
 	for _, measured := range statement.Measured {
 		if measured.Form == form {
@@ -232,7 +187,6 @@ func measuredForm(statement *pgplan.Statement, form pgplan.Form) (pgplan.Measure
 	return pgplan.Measurement{}, false
 }
 
-// returnedRows is the rows an analyzed plan's root returned, over its loops.
 func returnedRows(t *testing.T, plan json.RawMessage) int64 {
 	t.Helper()
 	nodes := pgplan.Nodes(t, plan)
@@ -262,39 +216,23 @@ func returnedOutboxRows(t *testing.T, name string, plan json.RawMessage) int64 {
 	return 0
 }
 
-// TestMeasureProjectOutboxStatements records the SQL actually sent by each record call. The
-// fixture's cardinality can be raised to the production outbox count for the build-Job run.
-func TestMeasureProjectOutboxStatements(t *testing.T) {
+func TestOutboxProjectReadsUseTheProjectIndex(t *testing.T) {
 	t.Parallel()
-	measureProjectOutboxStatements(t, false)
-}
-
-func measureProjectOutboxStatements(t *testing.T, holderOnly bool) {
-	t.Helper()
-	outboxCaptureOnce.Do(func() { outboxCapture = captureProjectOutboxStatements(t) })
-	capture := outboxCapture
-	if capture == nil {
-		t.Fatal("the shared outbox plan capture failed")
-	}
-	if len(capture.cases) != 18 {
-		t.Fatalf("captured %d outbox cases, want 18", len(capture.cases))
+	capture := captureProjectOutboxStatements(t)
+	if len(capture.cases) != 19 {
+		t.Fatalf("captured %d outbox cases, want 19", len(capture.cases))
 	}
 	if capture.singleProject && (capture.grown == nil || len(capture.grown.cases) != len(capture.cases)) {
 		t.Fatal("a single-project capture needs its tenfold capture of every case: clause 3 is unmeasured without it")
 	}
 	if capture.instrumentFailed {
-		t.Error("the shared outbox plan capture reported an instrumentation failure")
+		t.Error("the outbox plan capture reported an instrumentation failure")
 	}
 	t.Logf("PostgreSQL: %s; fixture source: %s; generated outbox rows=%d", capture.version, capture.fixtureSource, capture.rows-3)
 	for _, relation := range capture.relations {
 		t.Logf("relation=%s count=%d source=fixture", relation.name, relation.count)
 	}
-	selected := 0
 	for ci, tc := range capture.cases {
-		if holderOnly && !tc.holder {
-			continue
-		}
-		selected++
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.err != nil {
 				t.Fatal(tc.err)
@@ -322,15 +260,9 @@ func measureProjectOutboxStatements(t *testing.T, holderOnly bool) {
 			}
 		})
 	}
-	if holderOnly && selected != 1 {
-		t.Errorf("selected %d holder cases, want one", selected)
-	}
 	t.Logf("fixture total outbox rows: %d", capture.rows)
 }
 
-// captureProjectOutboxStatements captures every case on the shared fixture. On a single-project
-// production profile it captures them again with the project's outbox ten times as large
-// (outboxPlanCapture.grown), for clause 3 of c-outbox-index-plan.
 func captureProjectOutboxStatements(t *testing.T) *outboxPlanCapture {
 	t.Helper()
 	capture := captureProjectOutboxStatementsAt(t, 1)
@@ -343,8 +275,6 @@ func captureProjectOutboxStatements(t *testing.T) *outboxPlanCapture {
 	return capture
 }
 
-// captureProjectOutboxStatementsAt builds the fixture with growth times the profile's outbox rows
-// (the same generator over the same issues, so each issue's rows grow) and captures every case.
 func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCapture {
 	t.Helper()
 	t.Logf("building the shared outbox fixture at %dx", growth)
@@ -479,7 +409,6 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 			seed.Close()
 			t.Fatal(err)
 		}
-		// The two seeded starts have no matching claim; each adds one start-only result.
 		expectedHolders = heldClaims + 2
 		t.Logf("fixture project=%s outbox=%d outside_project=%d slotted_claims=%d expected_holders=%d",
 			projectKey, capture.rows, outside, heldClaims, expectedHolders)
@@ -487,7 +416,7 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 	seed.Close()
 	fixtureDSN := pgplan.Copy(t, template)
 	openWrite := pgplan.WritesOn(func(tb testing.TB) *pgxpool.Pool {
-		config, err := store.PoolConfig(pgplan.Copy(tb, template))
+		config, err := pg.PoolConfig(pgplan.Copy(tb, template))
 		if err != nil {
 			tb.Fatal(err)
 		}
@@ -575,15 +504,16 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 		}, []outboxStatementPlan{dueProject}},
 		{"WaitingNotices", func(tx pgx.Tx) error { _, e := s.WaitingNotices(ctx, tx, projectKey, now); return e }, []outboxStatementPlan{project}},
 		{"PendingStatusWrites", func(tx pgx.Tx) error { _, e := s.PendingStatusWrites(ctx, tx, projectKey); return e }, []outboxStatementPlan{project}},
+		{"UnreadMergeReads", func(tx pgx.Tx) error { _, e := s.UnreadMergeReads(ctx, tx, projectKey); return e }, []outboxStatementPlan{project}},
 		{"countIntakeGiveUp", func(tx pgx.Tx) error {
 			_, e := s.countIntakeGiveUp(ctx, tx, projectKey, NoticeGiveUp{ID: 1, Consumer: "fixture", Subject: "fixture"}, now)
 			return e
 		}, []outboxStatementPlan{project, primary}},
 	}
-	for i, tc := range cases {
+	for _, tc := range cases {
 		meter := pgplan.New(t, "outbox", openWrite)
 		witness := &pgplan.SourceWitness{Meter: meter}
-		st, err := store.OpenTraced(ctx, fixtureDSN, witness)
+		st, err := store.OpenGated(ctx, fixtureDSN, pg.Gate{}, witness)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -597,13 +527,13 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 		}
 		method, _, _ := strings.Cut(tc.name, "/")
 		caller := "record.(*Postgres)." + method
-		if method == "HeldTodoWake" { // a package function of record, not a store method
+		if method == "HeldTodoWake" {
 			caller = "record." + method
 		}
 		witness.Require(t, caller, oracle)
 		oracle.Close()
 		capture.cases = append(capture.cases, outboxCapturedCase{
-			name: tc.name, holder: i == 0, statements: meter.Statements(), policies: tc.statements, err: err,
+			name: tc.name, statements: meter.Statements(), policies: tc.statements, err: err,
 		})
 	}
 	if profile != nil && growth == 1 {

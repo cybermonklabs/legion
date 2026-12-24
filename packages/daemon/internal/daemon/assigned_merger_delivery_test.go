@@ -25,8 +25,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -39,11 +41,12 @@ const assignedCutoverLine = "workflow: the cutover owes a stopped merger its mer
 // merging entry, whose pod the idle release took, is woken for each message it is owed while a
 // new spec version waits for approval: while the tree's design gate is closed on the record and
 // in Dispatch, the daemon reads no Dispatch approval and queues no gate seed for the wake, and the
-// issue stays in merging. Assigned means the merger's phases row stands at a positive entry and
-// its released claim serves that entry of the issue's current run. Each case runs the whole
-// daemon over the dequeue rig (newDequeueRig) with its own database. A claim of an earlier run, a
-// claim of an earlier merging entry and a merger owed news whose change set is not recorded stay
-// held until what holds them clears.
+// issue stays in merging. Assigned means the merger's claim runs the open merging run of the
+// issue's task at its current generation, that run names the pull request and stands at a
+// positive entry, and the released claim serves that entry of that generation. Each case runs the
+// whole daemon over the dequeue rig (newDequeueRig) with its own database. A claim of an earlier
+// generation, a claim of an earlier merging entry and a merger owed news whose change set is not
+// recorded stay held until what holds them clears.
 func TestAssignedMergerDeliveryWhileGateClosed(t *testing.T) {
 	t.Parallel()
 	t.Run("queue-removal", func(t *testing.T) {
@@ -58,6 +61,35 @@ func TestAssignedMergerDeliveryWhileGateClosed(t *testing.T) {
 			return r.wakes(t, issue.key) >= 1
 		})
 		r.delivered(t, issue)
+		r.wokenOnce(t, issue)
+		r.unchanged(t, issue, mark)
+	})
+	t.Run("linked-queue-removal", func(t *testing.T) {
+		t.Parallel()
+		r := newAssignedDeliveryRig(t)
+		issue := r.seed(t, "", 1, 1, 1, 1, supervise.SuspendedByReleased, false)
+		const linkedHead = "linked-head"
+		seedLinks(t, r.pool, issue.key, []record.PullRequestLink{{Issue: issue.key, Repo: linkedDeploy, Number: issue.number}},
+			linkedPullRow(issue.key, linkedDeploy, issue.number, "deploy/change", linkedHead))
+		r.gate(t, issue.key, false)
+		r.boot(t)
+		mark := r.gateMark(t, issue.key)
+		enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, issue.key, record.MergeQueueRemoval{
+			Repo: linkedDeploy, Number: issue.number, Head: linkedHead,
+		}, time.Now()))
+		r.await(t, "the assigned merger woken for the linked pull request's removal", func() bool {
+			return r.wakes(t, issue.key) >= 1
+		})
+		r.registerWoken(t, issue)
+		r.listener.holds(issue.topic)
+		r.await(t, "the linked removal's row to finish", func() bool {
+			return outboxRowsOfKind(t, r.pool, issue.key, record.OutboxKindMergeQueueRemoval) == 0
+		})
+		messages := r.listener.accepted(issue.topic)
+		if len(messages) != 1 || !strings.Contains(messages[0].Message, fmt.Sprintf("%s#%d", linkedDeploy, issue.number)) ||
+			!strings.Contains(messages[0].Message, linkedHead) {
+			t.Fatalf("merger received %+v; want one removal for %s#%d at %s", messages, linkedDeploy, issue.number, linkedHead)
+		}
 		r.wokenOnce(t, issue)
 		r.unchanged(t, issue, mark)
 	})
@@ -130,7 +162,7 @@ func TestAssignedMergerDeliveryWhileGateClosed(t *testing.T) {
 		r.await(t, "the same row delivering the removal on its next attempt", func() bool {
 			return outboxRowsOfKind(t, r.pool, issue.key, record.OutboxKindMergeQueueRemoval) == 0
 		})
-		r.told(t, issue)
+		r.told(t, issue, false)
 		r.wokenOnce(t, issue)
 		r.unchanged(t, issue, mark)
 	})
@@ -309,11 +341,12 @@ func (r *assignedDeliveryRig) answeredUnconfirmed(w http.ResponseWriter, req *ht
 	return true
 }
 
-// seed records, before the boot, one issue in merging at run, an open pull request at its head,
-// and its merger: a phases row at entry, READY at the head where ready is set, and a claim
-// suspended by by that serves run serving at entry served, given entry. The issue is a tree root
-// where tree is "", and otherwise a member of tree, its claim bound to that root's lifecycle. The
-// merger's holders took version 1 of the tree's spec (design_news_told).
+// seed records, before the boot, one issue in merging at generation run, an open pull request at
+// its head, and its merger: the open merging run of the issue's task raised to entry, run by the
+// merger's claim and naming the pull request; a phases row READY at the head where ready is set;
+// and a claim suspended by by that serves generation serving at entry served, given entry. The
+// issue is a tree root where tree is "", and otherwise a member of tree, its claim bound to that
+// root's lifecycle. The merger's holders took version 1 of the tree's spec (design_news_told).
 func (r *assignedDeliveryRig) seed(t *testing.T, tree string, run, serving uint64, entry, served int64, by supervise.SuspendSource, ready bool) dequeueIssue {
 	t.Helper()
 	index := len(r.issues) + 1
@@ -331,7 +364,7 @@ func (r *assignedDeliveryRig) seed(t *testing.T, tree string, run, serving uint6
 		seedWorkflowTree(t, r.cfg.PostgresDSN, r.project, recorded, held)
 	} else {
 		putOutboxIssue(t, r.pool, r.records, recorded)
-		st, err := store.Open(context.Background(), r.cfg.PostgresDSN)
+		st, err := testpg.OpenStore(context.Background(), r.cfg.PostgresDSN)
 		if err != nil {
 			t.Fatalf("open the store: %v", err)
 		}
@@ -342,16 +375,29 @@ func (r *assignedDeliveryRig) seed(t *testing.T, tree string, run, serving uint6
 		}
 	}
 	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		row := record.PhaseRow{Issue: key, Role: claim.RoleMerger, Entry: entry, EntryFrom: phase.Reviewing,
-			EntryTask: "Merge the pull request.", EntryRaisedAt: time.Now().UTC()}
+		row := record.PhaseRow{Issue: key, Role: claim.RoleMerger}
 		if ready {
 			row.HandoffCommit, row.Verdict, row.CompletedAt = issue.head, "READY", time.Now().UTC()
 		}
 		if err := r.records.PutPhase(ctx, tx, row); err != nil {
 			return err
 		}
+		if _, err := recordtest.SeedEntry(ctx, tx, r.records, key, claim.RoleMerger,
+			record.RunEntry{Entry: entry, Task: "Merge the pull request.", From: phase.Reviewing}, time.Now().UTC()); err != nil {
+			return err
+		}
 		if err := r.records.PutPullRequest(ctx, tx, openPullRequest(issue)); err != nil {
 			return err
+		}
+		merging, found, err := r.records.RunOfClaim(ctx, tx, key, run, issue.merger)
+		if err != nil {
+			return err
+		}
+		named := record.RunPullRequestOf(merging)
+		if !found || merging.Mark != record.RunOpen || merging.Ref.Kind() != record.PlaceMerge || merging.Role != claim.RoleMerger ||
+			merging.Entry.Entry != entry || named == nil || named.Repo != startedAgainRepo || named.Number != issue.number {
+			return fmt.Errorf("the merger's run is %+v (found %t), want its open merging run at entry %d naming %s#%d",
+				merging, found, entry, startedAgainRepo, issue.number)
 		}
 		return r.records.RaiseTold(ctx, tx, key, record.AudienceHolder, "", raisedTo(map[record.DesignStep]int{record.DesignStepSpec: 1}), time.Now().UTC())
 	}); err != nil {
@@ -427,7 +473,7 @@ func (r *assignedDeliveryRig) delivered(t *testing.T, issue dequeueIssue) {
 	r.await(t, "the removal's row to finish once the woken session holds the merger's role", func() bool {
 		return outboxRowsOfKind(t, r.pool, issue.key, record.OutboxKindMergeQueueRemoval) == 0
 	})
-	r.told(t, issue)
+	r.told(t, issue, false)
 }
 
 // settlementDelivered holds that issue's merger was resumed once and that its process, connected
@@ -525,10 +571,11 @@ func (r *assignedDeliveryRig) unchanged(t *testing.T, issue dequeueIssue, before
 }
 
 // assignedMergerStillHeld runs a merge-queue removal and a CI settlement, each to the released
-// merger of its own issue of one tree, whose claims serve run serving at entry served beside
-// phases rows at entry of issues at run. Each row records the wait that holds it (the closed
-// design gate, or with news the approved design's change set not recorded), and neither merger is
-// woken or told. Once what holds them clears, each merger is woken once and given its message.
+// merger of its own issue of one tree, whose claims serve generation serving at entry served
+// beside merging runs raised to entry of issues at generation run. Each row records the wait that
+// holds it (the closed design gate, or with news the approved design's change set not recorded),
+// and neither merger is woken or told. Once what holds them clears, each merger is woken once and
+// given its message.
 func assignedMergerStillHeld(t *testing.T, run, serving uint64, entry, served int64, news bool) {
 	t.Helper()
 	r := newAssignedDeliveryRig(t)
@@ -538,8 +585,8 @@ func assignedMergerStillHeld(t *testing.T, run, serving uint64, entry, served in
 	r.boot(t)
 	r.removal(t, removal)
 	if run != serving {
-		// The workflow queues no settlement wake for a claim of an earlier run, so the row is the
-		// one a checks wake writes (workflow's wakeRow).
+		// The workflow queues no settlement wake for a claim of an earlier generation, so the row is
+		// the one a checks wake writes (workflow's wakeRow).
 		detail := settled.head[:12] + " passed every check"
 		enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, settled.key, record.SuperviseRequest{Op: "start", Tree: removal.key,
 			Role: claim.RoleMerger, Generation: run, WakeKind: pods.WakeChecks, WakeDetail: detail,

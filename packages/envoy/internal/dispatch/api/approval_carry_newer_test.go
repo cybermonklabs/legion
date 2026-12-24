@@ -18,21 +18,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// newerAskAttribute is an attribute of the ask block that this build's manifest does not
-// declare and the newer build's manifest (useNewerAskManifest) does.
 const newerAskAttribute = "test_newer_attr"
 
-// useNewerAskManifest makes this process read and write by the embedded manifest with one more
-// attribute on the ask block, newerAskAttribute, as a newer build does, until the test ends.
-// The manifest is package-global, so no other build of this test may run pmdoc while it is
-// installed or restored.
 func useNewerAskManifest(t *testing.T) {
 	t.Helper()
 	testcleanup.Add(t, installNewerAskManifest(t))
 }
 
-// installNewerAskManifest installs the newer build's manifest (useNewerAskManifest) and answers
-// the function that restores this build's.
 func installNewerAskManifest(t *testing.T) func() {
 	t.Helper()
 	var manifest map[string]any
@@ -56,8 +48,6 @@ func installNewerAskManifest(t *testing.T) func() {
 	return restore
 }
 
-// newerRendering is markdown as the newer build renders it with newerAskAttribute set to value on
-// the ask block blockID: the bytes that build stores for a version whose block holds the attribute.
 func newerRendering(t *testing.T, markdown, blockID, value string) string {
 	t.Helper()
 	restore := installNewerAskManifest(t)
@@ -84,9 +74,6 @@ func newerRendering(t *testing.T, markdown, blockID, value string) string {
 	return rendered
 }
 
-// newerBuildDocuments is a second Dispatch process on database, with its own document service and
-// routes, as a newer build serving the same database during a release runs. Its document service
-// admits a browser's socket (connectBrowserPeer) as the first process's does.
 func newerBuildDocuments(t *testing.T, database *store.Store, settle time.Duration) (http.Handler, *docs.Service) {
 	t.Helper()
 	service := docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Settle: settle})
@@ -106,19 +93,8 @@ func newerBuildDocuments(t *testing.T, database *store.Store, settle time.Durati
 	return mux, service
 }
 
-// Two builds serve one database during a release, and the version a human approved can hold an
-// element only the newer one knows: here an attribute on the ask block, which the newer
-// build's editor keeps on the block. While two builds serve, his answer is written into the block
-// for the release before's pages (docs' rollWindowAskAttributes), so settlement writes a version
-// of it, whose approval the attribute case would carry; but this build
-// cannot read the approved version, so it cannot decide whether the approval carries. Its
-// settlement writes no version, leaves his approval as it was and logs that a build that reads the
-// element must write the version. The newer build then writes the version, with the attribute its
-// editor keeps on the block, and carries his approval to it: the two differ in the block's
-// server-owned attributes alone.
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault) and pmdoc's schema manifest (useNewerAskManifest, pmdoc.UseManifestForTest).
 func TestAVersionWhoseApprovedVersionHoldsNewerContentIsWrittenByABuildThatReadsIt(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault) and pmdoc's schema
-	// manifest (useNewerAskManifest, pmdoc.UseManifestForTest).
 	logged := captureLog(t)
 	handler, database, _ := settlingCarryDocuments(t, 20*time.Millisecond)
 	registerTwoBuilds(t, database)
@@ -131,7 +107,6 @@ func TestAVersionWhoseApprovedVersionHoldsNewerContentIsWrittenByABuildThatReads
 	approved := latestVersion(t, database, issue.PrimaryArtifactID).Number
 	approveVersion(t, handler, issue.PrimaryArtifactID, "alice", approved)
 
-	// The newer build's rendering of the approved version: its ask block holds the attribute.
 	written, err := database.Pool.Exec(ctx, `
 		update artifact_versions set markdown = $3 where artifact_id = $1 and number = $2
 	`, issue.PrimaryArtifactID, approved, newerRendering(t, versionMarkdown(t, handler, issue.PrimaryArtifactID, approved), "region", "first"))
@@ -140,7 +115,6 @@ func TestAVersionWhoseApprovedVersionHoldsNewerContentIsWrittenByABuildThatReads
 	}
 
 	answerDecisionBlock(t, handler, asks["region"], "alice", []string{"East"}, "", nil)
-	// The settlement's log line, read as it lands; the last reading is the whole log so far.
 	refusal := testwait.UntilPolling(t, 10*time.Millisecond, "a settlement to meet the approved version's attribute", func() (string, bool) {
 		log := logged.String()
 		for line := range strings.Lines(log) {
@@ -162,8 +136,6 @@ func TestAVersionWhoseApprovedVersionHoldsNewerContentIsWrittenByABuildThatReads
 	}
 	requireNoCarry(t, handler, issue.PrimaryArtifactID, 1, "approved")
 
-	// The document still owes its settlement. The newer build's resumption arms a settlement owed
-	// for a minute, so the row is aged past that.
 	owed, err := database.Pool.Exec(ctx, `
 		update doc_settlements_pending set marked_at = now() - interval '2 minutes' where artifact_id = $1
 	`, issue.PrimaryArtifactID)
@@ -171,13 +143,7 @@ func TestAVersionWhoseApprovedVersionHoldsNewerContentIsWrittenByABuildThatReads
 		t.Fatalf("age the owed settlement: %v, %d rows; want the document's one", err, owed.RowsAffected())
 	}
 	useNewerAskManifest(t)
-	// The newer build's room arms the owed settlement as it loads, which the browser below makes it
-	// do, and the browser writes only once its token step has answered, a round trip to the
-	// document's lock after the load: the window is wide enough that the settlement it arms runs
-	// after the browser's write, and so reads the attribute from the room.
 	newer, service := newerBuildDocuments(t, database, 2*time.Second)
-	// The newer build's editor keeps the attribute on the live block, as the approved version
-	// shows it.
 	setLiveBlockAttributes(t, service, issue.PrimaryArtifactID, "region", map[string]any{newerAskAttribute: "first"})
 	leases := storetest.Leases(t, database.Pool)
 	resumption, stop := context.WithCancel(ctx)

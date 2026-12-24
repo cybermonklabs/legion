@@ -1,0 +1,38 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "connection_generation": {
+      "type": "string"
+    },
+    "github_login": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "github_user_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "state": {
+      "enum": [
+        "connected",
+        "reconnect_required",
+        "unlinked"
+      ],
+      "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "state",
+    "github_user_id",
+    "github_login",
+    "connection_generation"
+  ],
+  "type": "object"
+}

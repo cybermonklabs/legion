@@ -7,15 +7,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// 20261117112334 keeps the commit statuses of each pull request's checked head. A pull request
-// written before it was settled by a release that kept no status, so it carries none: the column
-// takes the empty list, which the store reads as a checked head the daemon holds no status for
-// (record.PullRequest.Statuses), and no text names one until the next settlement of that head
-// names its own. What the release before wrote of the settlement - the checked head and its check
-// runs - reads back as it was written.
 func TestAPullRequestRecordedBefore20261117112334HasNoStatuses(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
@@ -48,7 +43,7 @@ func TestAPullRequestRecordedBefore20261117112334HasNoStatuses(t *testing.T) {
 	var pr *record.PullRequest
 	if err := Transact(ctx, store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		pr, err = record.NewStore().PullRequest(ctx, tx, "LEGION-208")
+		pr, err = record.NewStore().PullRequestOnBranch(ctx, tx, "LEGION-208", claim.IssueBranch("LEGION-208"))
 		return err
 	}); err != nil || pr == nil {
 		t.Fatalf("read the pull request after 20261117112334: %+v, %v", pr, err)

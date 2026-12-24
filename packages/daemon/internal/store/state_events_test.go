@@ -11,22 +11,19 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// stateProject is the Dispatch project key the daemon of these tests works for, and stateRun the
-// run id its state rows carry. Its claims are of the project token "legion".
 const (
 	stateProject = "LEGION"
 	stateRun     = "0b9f5c2e-4f1d-4c8a-9d57-2f3a6e8b1c40"
 )
 
-// stateTask is the task a claim of these tests is confirmed with and retires.
 var stateTask = supervise.Delivery{ID: "delivery-1", Task: "test it", QueuedAt: at(1), DeliveredAt: at(2), ConfirmedAt: at(3), Generation: 1}
 
-// stateClaim is the claim of role on issue, in the tree issue roots, in state.
 func stateClaim(t *testing.T, issue string, role claim.Role, state supervise.ClaimState) supervise.Claim {
 	t.Helper()
 	token, err := claim.NewToken("legion", issue, role)
@@ -36,20 +33,14 @@ func stateClaim(t *testing.T, issue string, role claim.Role, state supervise.Cla
 	return supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue, Role: role, Generation: 1, State: state}
 }
 
-// controllerClaim is the project controller's claim in state: on no issue and in no tree.
 func controllerClaim(state supervise.ClaimState) supervise.Claim {
 	return supervise.Claim{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, Generation: 1, State: state}
 }
 
-// stateWakes is each time the store told the state events' wake (PublishState), with the number
-// of state rows another connection could read then: the rows the lane it wakes would find.
 type stateWakes struct {
 	visible []int
 }
 
-// publishStates turns s's state events on for stateProject and stateRun, through the queue the
-// daemon hands it (record.Postgres.EnqueueStateChange), and answers the wakes the store tells from
-// then on.
 func publishStates(t *testing.T, s *Store) *stateWakes {
 	t.Helper()
 	wakes := &stateWakes{}
@@ -64,17 +55,12 @@ func publishStates(t *testing.T, s *Store) *stateWakes {
 	return wakes
 }
 
-// recordIssue writes the issues row of key, of the Dispatch project project, as the workflow
-// records an issue it runs.
 func recordIssue(t *testing.T, s *Store, key, project string) {
 	t.Helper()
-	if _, err := s.pool.Exec(context.Background(), `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-		values ($1, $1, $2, 'recorded', 'implementing', 1, 'in_progress', 'A', 1)`, key, project); err != nil {
-		t.Fatalf("record %s in %s: %v", key, project, err)
-	}
+	putRunIssue(t, s, record.Issue{Key: key, Tree: key, Project: project, Title: "recorded", Phase: phase.Implementing, Generation: 1,
+		Status: "in_progress", Rank: "A", LastDispatchSeq: 1})
 }
 
-// openTree opens the lifecycle of the tree key roots, which an admission binds to.
 func openTree(t *testing.T, s *Store, key string) {
 	t.Helper()
 	if _, err := s.OpenTreeLifecycle(context.Background(), "legion", key, treelifecycle.AuthorityWorkflow); err != nil {
@@ -82,12 +68,6 @@ func openTree(t *testing.T, s *Store, key string) {
 	}
 }
 
-// sentStates is every state row the outbox holds, each decoded as the daemon's executor decodes
-// it (record.DecodeOutboxPayload), so a row this package writes in a shape the executor or the
-// contract refuses fails here rather than in the lane; and the rows go, as a lane that published
-// them deletes them. Each row is held to what every state row of the claim writes carries: the
-// bare project key in its issue column, the project and the run in its payload, and the sequence
-// its transaction's commit gave it.
 func sentStates(t *testing.T, s *Store) []record.StateChange {
 	t.Helper()
 	ctx := context.Background()
@@ -135,8 +115,6 @@ func sentStates(t *testing.T, s *Store) []record.StateChange {
 	return changes
 }
 
-// moved is each field of a state change as one line, `field[/role] old -> new`, as the tests
-// compare and print it.
 func moved(changes []record.StateFieldChange) []string {
 	lines := make([]string, 0, len(changes))
 	for _, change := range changes {
@@ -149,8 +127,6 @@ func moved(changes []record.StateFieldChange) []string {
 	return lines
 }
 
-// claimMoved is the line of role's claim moving from one state to another, each served as the
-// state string, or null for the empty state.
 func claimMoved(role claim.Role, from, to supervise.ClaimState) string {
 	served := func(state supervise.ClaimState) string {
 		if state == "" {
@@ -161,13 +137,8 @@ func claimMoved(role claim.Role, from, to supervise.ClaimState) string {
 	return fmt.Sprintf("claim/%s %s -> %s", role, served(from), served(to))
 }
 
-// phaseUnrecorded is the line of an issue's phase moving from null to unrecorded, where the state
-// route first lists an issue the daemon holds no record of (api.Unrecorded).
 const phaseUnrecorded = `phase null -> "unrecorded"`
 
-// queues runs write and holds what it committed to want: one state change of issue naming the
-// lines of want in order, and one wake told with that row already visible; or, for no want, no
-// state row and no wake.
 func queues(t *testing.T, s *Store, wakes *stateWakes, name string, write func() error, issue string, want ...string) {
 	t.Helper()
 	wakes.visible = nil
@@ -189,17 +160,6 @@ func queues(t *testing.T, s *Store, wakes *stateWakes, name string, write func()
 	}
 }
 
-// A claim's state is one of the fields Dispatch observes of an issue, and the claim write that
-// moves it queues one state_change row in its own transaction, naming the claim with its role,
-// from the state the row it replaced held to the one it writes, null where the store held no row
-// yet. Every write that stores a claim does: PutClaim, PutClaimAndDelivery, RetireDelivery and
-// AdmitClaim. A write of the state the row already holds queues none, and neither does any write
-// of the controller's claim, which the state route shows on no issue. A claim on an issue the
-// daemon holds no record of is shown at phase unrecorded, so the write that first lists such an
-// issue names that phase too, from null, and a later write of it, the phase already served, names
-// the claim alone. A write that rolls back leaves no row and no step of the sequence, and a store
-// the daemon has not turned the events on for queues none. Each row is read back through record's
-// decoder, which holds its payload to record.StateChange.
 func TestAClaimWriteThatChangesItsStateQueuesOneStateEvent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -243,8 +203,6 @@ func TestAClaimWriteThatChangesItsStateQueuesOneStateEvent(t *testing.T) {
 
 	t.Run("a write of the state the row already holds queues none", func(t *testing.T) {
 		s := migratedStore(t)
-		// Both of the claim writes' switches, as a daemon with a workflow turns them on: a write
-		// that moves the role holder and not the state queues the holder's publication alone.
 		s.PublishRoleHolders(nil)
 		wakes := publishStates(t, s)
 		recordIssue(t, s, issue, stateProject)
@@ -281,9 +239,6 @@ func TestAClaimWriteThatChangesItsStateQueuesOneStateEvent(t *testing.T) {
 		} {
 			queues(t, traced, wakes, "the controller's "+step.name, step.write, "")
 		}
-		// It can queue nothing, and PutClaim still writes it in one transaction of its own, as it
-		// writes every claim (TestEveryClaimWriteOpensOneTransaction); a worker's claim on the same
-		// store takes one too, with the row it queues.
 		before := begun.begun.Load()
 		if err := traced.PutClaim(ctx, controllerClaim(supervise.StateSuspended)); err != nil {
 			t.Fatalf("the controller's suspension: %v", err)
@@ -304,8 +259,6 @@ func TestAClaimWriteThatChangesItsStateQueuesOneStateEvent(t *testing.T) {
 		s := migratedStore(t)
 		wakes := publishStates(t, s)
 		const unrecorded, otherProjects, recorded, fixture = "LEGION-302", "LEGION-303", "LEGION-304", "LEGION-305"
-		// An issue recorded under another Dispatch project is no record of this daemon's: its
-		// state route lists the issues of its own project alone.
 		recordIssue(t, s, otherProjects, "OTHER")
 		recordIssue(t, s, recorded, stateProject)
 		for _, key := range []string{unrecorded, otherProjects, recorded} {
@@ -346,8 +299,6 @@ func TestAClaimWriteThatChangesItsStateQueuesOneStateEvent(t *testing.T) {
 			return last
 		}
 		before := counter()
-		// A generation no bigint holds: the delivery's write is refused inside the transaction
-		// that queued the failure's state row, so both roll back.
 		refused := stateTask
 		refused.Generation = 1 << 63
 		queuesNothing := func(name string, write func() error, wantErr func(error) bool) {

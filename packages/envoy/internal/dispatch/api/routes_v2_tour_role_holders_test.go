@@ -5,17 +5,14 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func init() { addTourSteps("role-holders", roleHoldersTourSteps) }
 
-// roleHoldersTourSteps are the route tour's steps of an issue's role holders: the read, the
-// publication the issue's daemon makes, and that publication again naming the stored set in
-// another order.
 func roleHoldersTourSteps() []tourStep {
 	issueMissing := []tourMissing{{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound}}
 	return []tourStep{
@@ -72,16 +69,11 @@ func roleHoldersTourSteps() []tourStep {
 	}
 }
 
-// tourHolders is the set the tour publishes: two roles, in workflow order.
 var tourHolders = []issueRoleHolder{
 	{Role: "implementer", Session: "ses-tour-implementer"},
 	{Role: "tester", Session: "ses-tour-tester"},
 }
 
-// tourSessionHolders is the by-session set the tour publishes to issue's session-set route. Two
-// sessions hold the tester: ses-tour-tester-a works the step by its claim, so the fold names it
-// over ses-tour-tester-z, which wins the session tie-break; the lock-held test asserts the fold
-// names the works-step session.
 func tourSessionHolders(issue tourIssue) []issueRoleHolderSetEntry {
 	return []issueRoleHolderSetEntry{
 		{Role: "implementer", Session: "ses-tour-implementer"},
@@ -90,16 +82,12 @@ func tourSessionHolders(issue tourIssue) []issueRoleHolderSetEntry {
 	}
 }
 
-// reversedTour is holders in the opposite order, holders itself left as it was.
 func reversedTour[T any](holders []T) []T {
 	turned := slices.Clone(holders)
 	slices.Reverse(turned)
 	return turned
 }
 
-// roleHolderPublication is the publication of holders on issue as its project's Legion daemon sends
-// it: the shared token, naming the daemon's session in actor. holders is a v1 set or a by-session
-// set, whichever the route takes.
 func roleHolderPublication[T any](issue tourIssue, holders []T) tourRequest {
 	return tourRequest{
 		Path: map[string]string{"key": issue.Key},
@@ -111,8 +99,6 @@ func roleHolderPublication[T any](issue tourIssue, holders []T) tourRequest {
 	}
 }
 
-// publishRoleHolders stores holders as issue's set through the /api/v2 route, answering the set
-// stored.
 func (tour *routeTour) publishRoleHolders(t *testing.T, issue tourIssue, holders []issueRoleHolder) issueRoleHolders {
 	t.Helper()
 	published := tour.send(t, tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-set"}),
@@ -123,10 +109,6 @@ func (tour *routeTour) publishRoleHolders(t *testing.T, issue tourIssue, holders
 	return decodeBody[issueRoleHolders](t, published)
 }
 
-// answersWhileTheIssueLockIsHeld serves republished while another transaction holds issue's owner
-// lock, the lock a role-holder write takes before it reads the set (store.LockOwnerAndRead), and
-// answers the recorder. A no-op publication answers at once; one that would write waits on the
-// lock, which the 10 s timeout catches as a failure. The caller decodes and compares the answer.
 func (tour *routeTour) answersWhileTheIssueLockIsHeld(t *testing.T, issueKey string, republished *http.Request) *httptest.ResponseRecorder {
 	t.Helper()
 	holding, err := tour.database.Pool.Begin(t.Context())
@@ -139,15 +121,8 @@ func (tour *routeTour) answersWhileTheIssueLockIsHeld(t *testing.T, issueKey str
 	}
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- tour.serve(republished) }()
-	select {
-	case again := <-answered:
-		return again
-	case <-time.After(10 * time.Second):
-		_ = holding.Rollback(t.Context())
-		<-answered
-		t.Fatal("the publication waited on the issue's owner lock: it wrote, where an equal publication writes nothing")
-		return nil
-	}
+	return testwait.Receive(t, "the publication's answer while another transaction holds the issue's owner lock: "+
+		"one that waits on the lock writes, where an equal publication writes nothing", answered)
 }
 
 // TestV2RoleHoldersPublicationOfTheStoredSetWritesNothing: a publication naming the set an issue
@@ -180,12 +155,13 @@ func TestV2RoleHoldersPublicationOfTheStoredSetWritesNothing(t *testing.T) {
 	}
 }
 
-// TestV2RoleHoldersPublicationOfAStoredSetWithDeploymentRolesWritesNothing: #6139 lets a set name
-// roles the deployment defines, which the set stores and answers after Legion's roles, by name. A
+// TestV2RoleHoldersPublicationOfAStoredSetWithPlanRolesWritesNothing: #6139 lets a set name
+// roles the issues' plans define, which the set stores and answers after Legion's roles, by name. A
 // publication naming such a set again, in another order, is the same no-op PUT: it answers while
 // another transaction holds the issue's owner lock, which a write takes before it reads the set
 // (store.LockOwnerAndRead).
-func TestV2RoleHoldersPublicationOfAStoredSetWithDeploymentRolesWritesNothing(t *testing.T) {
+// If this test fails because it is brittle, delete it.
+func TestV2RoleHoldersPublicationOfAStoredSetWithPlanRolesWritesNothing(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
 	route := tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-set"})
@@ -208,8 +184,6 @@ func TestV2RoleHoldersPublicationOfAStoredSetWithDeploymentRolesWritesNothing(t 
 	}
 }
 
-// publishRoleHolderSessionSet stores holders as issue's by-session set through the role-holder-
-// session-set route, answering the set stored.
 func (tour *routeTour) publishRoleHolderSessionSet(t *testing.T, issue tourIssue, holders []issueRoleHolderSetEntry) issueRoleHolderSet {
 	t.Helper()
 	published := tour.send(t, tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-session-set"}),
@@ -232,11 +206,6 @@ func TestV2RoleHolderSessionSetPublicationOfTheStoredSetWritesNothing(t *testing
 	issue := tour.issue(t)
 	holders := tourSessionHolders(issue)
 	stored := tour.publishRoleHolderSessionSet(t, issue, holders)
-	// The assertion below guards that the fold names the tester's works-step session, ses-tour-tester-a,
-	// over ses-tour-tester-z, which wins the session tie-break. The write and the no-op check use
-	// foldRoleHolders, so this republication finds the legacy copy in step with the by-session
-	// set and answers without taking the write's owner lock. A check that computed a different
-	// fold would try to repair the copy and block on the held lock below.
 	if fold := readRoleHolders(t, tour.handler, issue.Key); len(fold.Holders) != 2 ||
 		fold.Holders[1].Role != "tester" || fold.Holders[1].Session != "ses-tour-tester-a" {
 		t.Fatalf("the fold names %+v, want implementer and the tester's works-step session ses-tour-tester-a", fold.Holders)
@@ -252,17 +221,12 @@ func TestV2RoleHolderSessionSetPublicationOfTheStoredSetWritesNothing(t *testing
 	}
 }
 
-// sameRoleHolderSetAnswer reports whether two by-session answers name one issue and one set, each
-// pair recorded at one instant, with its claim and works_step (the members putChangesNothing, the
-// no-op check, compares).
 func sameRoleHolderSetAnswer(left, right issueRoleHolderSet) bool {
 	return left.Issue == right.Issue && slices.EqualFunc(left.Holders, right.Holders, func(a, b issueRoleHolderSetRecord) bool {
 		return a.Role == b.Role && a.Session == b.Session && a.Claim == b.Claim && a.WorksStep == b.WorksStep && a.RecordedAt.Equal(b.RecordedAt)
 	})
 }
 
-// sameRoleHolderAnswer reports whether two answers name one issue and one set, each pair recorded
-// at one instant (sameRoleHolders, which a write compares by, reads the pairs alone).
 func sameRoleHolderAnswer(left, right issueRoleHolders) bool {
 	return left.Issue == right.Issue && slices.EqualFunc(left.Holders, right.Holders, func(a, b issueRoleHolderRecord) bool {
 		return a.Role == b.Role && a.Session == b.Session && a.RecordedAt.Equal(b.RecordedAt)

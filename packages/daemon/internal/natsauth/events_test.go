@@ -5,9 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"net"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -18,10 +16,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 )
 
-// signalled is the option, after natsauth.LogEvents, that sends on each channel once the handler
-// LogEvents installed has run: the test waits on what it saw logged.
 func signalled(asyncErr, disconnected, reconnected, closed chan<- struct{}) nats.Option {
 	return func(o *nats.Options) error {
 		logErr, logDisconnect, logReconnect, logClose := o.AsyncErrorCB, o.DisconnectedErrCB, o.ReconnectedCB, o.ClosedCB
@@ -47,8 +44,6 @@ func signalled(asyncErr, disconnected, reconnected, closed chan<- struct{}) nats
 	}
 }
 
-// notify sends on ch unless it already holds a signal, so a repeated event never blocks nats.go's
-// callback goroutine.
 func notify(ch chan<- struct{}) {
 	select {
 	case ch <- struct{}{}:
@@ -56,10 +51,8 @@ func notify(ch chan<- struct{}) {
 	}
 }
 
-// lockedBuffer is a log destination the connection's callback goroutine writes while the test reads.
 type lockedBuffer = testlog.Buffer
 
-// wait fails t unless ch receives within 10s.
 func wait(t *testing.T, ch <-chan struct{}, what string, out *lockedBuffer) {
 	t.Helper()
 	select {
@@ -69,13 +62,10 @@ func wait(t *testing.T, ch <-chan struct{}, what string, out *lockedBuffer) {
 	}
 }
 
-// A subscription and a publish the server refuses the connection are each logged at error naming
-// the subject, from the server's asynchronous refusal: the connection itself stays up, and
-// otherwise nats.go's default handler would write them to stderr alone.
 func TestAPermissionTheServerRefusesIsLoggedAtError(t *testing.T) {
 	seed, public := testnkeys.User(t)
 	const denied, deniedPublish = "notifications.envoy.exceptions.notifications.role.>", "notifications.role.denied"
-	_, url := testnats.StartNkeyAuthorizedUsers(t, testnats.Image, testnats.NkeyUser{
+	_, url := testnats.StartNkeyAuthorizedUsersInProcess(t, testnats.NkeyUser{
 		Public:      public,
 		Permissions: `{ subscribe: { deny: ["` + denied + `"] }, publish: { deny: ["` + deniedPublish + `"] } }`,
 	})
@@ -114,18 +104,14 @@ func TestAPermissionTheServerRefusesIsLoggedAtError(t *testing.T) {
 	}
 }
 
-// fakeServer starts a NATS server that admits one client, answers its first PING, and then writes
-// the raw protocol lines in then to it; it returns the server's URL.
 func fakeServer(t *testing.T, then string) string {
 	t.Helper()
 	return fakeServerAnswering(t, "PONG\r\n"+then)
 }
 
-// fakeServerAnswering starts a NATS server that admits one client and writes answer, raw protocol
-// lines, in reply to its first PING; it returns the server's URL.
 func fakeServerAnswering(t *testing.T, answer string) string {
 	t.Helper()
-	ln, err := testnats.ListenLoopback()
+	ln, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,9 +139,6 @@ func fakeServerAnswering(t *testing.T, answer string) string {
 	return "nats://" + ln.Addr().String()
 }
 
-// A server's fatal -ERR closes the connection and, in nats.go v1.55.0, passes its cause to the
-// async error handler before the close, so the close is logged once at error with it, and an
-// error that ends the daemon's consumers names it from the connection.
 func TestAFatalServerErrorIsNamedFromTheConnection(t *testing.T) {
 	var out lockedBuffer
 	closed := make(chan struct{}, 1)
@@ -178,14 +161,6 @@ func TestAFatalServerErrorIsNamedFromTheConnection(t *testing.T) {
 	}
 }
 
-// A server's bytes the NATS client cannot parse end the connection with an error the client
-// formats from them - its parser's (`nats: Parse Error [0]: '…'`), processMsgArgs' for a MSG line
-// it cannot read, processErr's for a -ERR it names no refusal for, and the CONNECT handshake's for
-// a line in place of PONG - and a made-up secret in those bytes prints nowhere: not in the `NATS
-// connection lost` line of a connection that reconnects, not in the `NATS connection closed` line
-// of one that does not, and not in Connect's error; each names the failure as a protocol error from
-// the server. The control is the same server sending a valid PING after the handshake: the
-// connection stays up, and no line names a protocol error.
 func TestAServersUnreadableBytesPrintNoneOfThem(t *testing.T) {
 	const secret = "madeUpServerBytesSecret0123456789"
 	requireNoRun := func(t *testing.T, what, text string) {
@@ -198,7 +173,7 @@ func TestAServersUnreadableBytesPrintNoneOfThem(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, bytes string
-		reconnects  bool // a connection that reconnects reports the error as the disconnect's cause
+		reconnects  bool
 	}{
 		{"a protocol operation the parser does not know", "XYZ " + secret + "\r\n", true},
 		{"a MSG line processMsgArgs cannot read", "MSG legion.x " + secret + "\r\n", true},
@@ -274,9 +249,6 @@ func TestAServersUnreadableBytesPrintNoneOfThem(t *testing.T) {
 	})
 }
 
-// A permission refusal stays the connection's LastError while it lives, and is no cause of
-// anything later: WithLastError does not name it on the live connection, and the daemon's own
-// Close afterwards logs no close.
 func TestTheDaemonsOwnCloseAfterARefusalLogsNoClose(t *testing.T) {
 	var out lockedBuffer
 	refused, closed := make(chan struct{}, 1), make(chan struct{}, 1)
@@ -295,7 +267,6 @@ func TestTheDaemonsOwnCloseAfterARefusalLogsNoClose(t *testing.T) {
 		t.Errorf("WithLastError on the live connection = %q, want %q alone", got, stopped)
 	}
 	conn.Close()
-	// A close callback, when there is one, is dispatched at once; a second is ample.
 	select {
 	case <-closed:
 	case <-time.After(time.Second):
@@ -305,20 +276,18 @@ func TestTheDaemonsOwnCloseAfterARefusalLogsNoClose(t *testing.T) {
 	}
 }
 
-// A connection lost with no reconnect to follow is a terminal close, logged once at error with the
-// connection's cause.
 func TestAConnectionLostWithoutReconnectLogsOneClose(t *testing.T) {
-	proxy := dropProxy(t, strings.TrimPrefix(testnats.URL(t), "nats://"))
+	proxy := testnats.NewCutProxy(t, strings.TrimPrefix(testnats.URL(t), "nats://"))
 	var out lockedBuffer
 	closed := make(chan struct{}, 1)
-	conn, err := natsauth.Connect([]string{"nats://" + proxy.addr}, "", t.Name(), nats.Timeout(5*time.Second), nats.NoReconnect(),
+	conn, err := natsauth.Connect([]string{"nats://" + proxy.Addr}, "", t.Name(), nats.Timeout(5*time.Second), nats.NoReconnect(),
 		natsauth.LogEvents(slog.New(slog.NewTextHandler(&out, nil))),
 		signalled(make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{}, 1), closed))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(conn.Close)
-	proxy.drop()
+	proxy.Cut()
 	wait(t, closed, "the close", &out)
 	logged := out.String()
 	if strings.Count(logged, "NATS connection closed") != 1 || !strings.Contains(logged, `level=ERROR msg="NATS connection closed" error=`) {
@@ -326,10 +295,6 @@ func TestAConnectionLostWithoutReconnectLogsOneClose(t *testing.T) {
 	}
 }
 
-// The asynchronous error lines name their error by its class (natsconn.ConnectionClass), as every
-// NATS line does: an error nats.go formatted from what the server sent (its parser's, quoting the
-// bytes), or any other it has no class for, prints none of its text; nats.go's own fixed words print
-// as they are. The control is the slow consumer's error, which prints whole.
 func TestAnAsynchronousErrorPrintsItsClass(t *testing.T) {
 	const marker = "madeUpAsyncErrorMarker0123456789"
 	for _, tc := range []struct {
@@ -360,8 +325,6 @@ func TestAnAsynchronousErrorPrintsItsClass(t *testing.T) {
 	}
 }
 
-// An asynchronous error other than a permission refusal is logged at warn with the subject of the
-// subscription it names: a slow consumer here.
 func TestAnAsynchronousErrorIsLoggedWithItsSubscriptionSubject(t *testing.T) {
 	var out lockedBuffer
 	asyncErr := make(chan struct{}, 1)
@@ -395,21 +358,19 @@ func TestAnAsynchronousErrorIsLoggedWithItsSubscriptionSubject(t *testing.T) {
 	}
 }
 
-// A connection the network drops is logged at warn with its cause, and its reconnect at info naming
-// the server by its position in the servers the connection was configured with, never its URL.
 func TestADisconnectAndItsReconnectAreLogged(t *testing.T) {
 	upstream := strings.TrimPrefix(testnats.URL(t), "nats://")
-	proxy := dropProxy(t, upstream)
+	proxy := testnats.NewCutProxy(t, upstream)
 	var out lockedBuffer
 	disconnected, reconnected := make(chan struct{}, 1), make(chan struct{}, 1)
-	conn, err := natsauth.Connect([]string{"nats://" + proxy.addr}, "", t.Name(), nats.Timeout(5*time.Second),
+	conn, err := natsauth.Connect([]string{"nats://" + proxy.Addr}, "", t.Name(), nats.Timeout(5*time.Second),
 		nats.ReconnectWait(10*time.Millisecond), nats.ReconnectJitter(0, 0),
 		natsauth.LogEvents(slog.New(slog.NewTextHandler(&out, nil))),
 		signalled(make(chan struct{}, 1), disconnected, reconnected, make(chan struct{}, 1)))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	proxy.drop()
+	proxy.Drop()
 	wait(t, disconnected, "the disconnect", &out)
 	wait(t, reconnected, "the reconnect", &out)
 	conn.Close()
@@ -422,57 +383,7 @@ func TestADisconnectAndItsReconnectAreLogged(t *testing.T) {
 			t.Errorf("log = %s\nwant exactly one line containing %s", logged, want)
 		}
 	}
-	if strings.Contains(logged, proxy.addr) {
-		t.Errorf("log = %s\nwant no line naming the server's address %s", logged, proxy.addr)
+	if strings.Contains(logged, proxy.Addr) {
+		t.Errorf("log = %s\nwant no line naming the server's address %s", logged, proxy.Addr)
 	}
-}
-
-// proxy forwards every connection to its address on to upstream until drop closes them.
-type proxy struct {
-	addr  string
-	mu    sync.Mutex
-	conns []net.Conn
-}
-
-// dropProxy is a proxy to upstream, closed with t.
-func dropProxy(t *testing.T, upstream string) *proxy {
-	t.Helper()
-	ln, err := testnats.ListenLoopback()
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := &proxy{addr: ln.Addr().String()}
-	go func() {
-		for {
-			client, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			server, err := net.Dial("tcp", upstream)
-			if err != nil {
-				client.Close()
-				continue
-			}
-			p.mu.Lock()
-			p.conns = append(p.conns, client, server)
-			p.mu.Unlock()
-			go func() { _, _ = io.Copy(server, client); server.Close() }()
-			go func() { _, _ = io.Copy(client, server); client.Close() }()
-		}
-	}()
-	t.Cleanup(func() {
-		ln.Close()
-		p.drop()
-	})
-	return p
-}
-
-// drop closes every connection forwarded so far.
-func (p *proxy) drop() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	for _, c := range p.conns {
-		c.Close()
-	}
-	p.conns = nil
 }
