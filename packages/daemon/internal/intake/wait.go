@@ -9,6 +9,7 @@ import (
 
 type WaitDeclared struct {
 	Run           record.StepRef
+	Issue         string
 	Claim         claim.Token
 	Session       string
 	ID            string
@@ -17,9 +18,15 @@ type WaitDeclared struct {
 	At            time.Time
 	TakenEntry    int64
 	TakenDelivery string
+	EndsOn        []string
 }
 
-func (f WaitDeclared) namedIssue() (string, bool) { return f.Run.Issue(), true }
+func (f WaitDeclared) namedIssue() (string, bool) {
+	if f.Issue != "" {
+		return f.Issue, true
+	}
+	return f.Run.Issue(), true
+}
 
 type WaitNews struct {
 	Issue   string
@@ -33,6 +40,7 @@ func (f WaitNews) namedIssue() (string, bool) { return f.Issue, true }
 type WaitDue struct {
 	Issue string
 	ID    string
+	Claim claim.Token
 }
 
 func (f WaitDue) namedIssue() (string, bool) { return f.Issue, true }

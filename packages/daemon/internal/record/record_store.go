@@ -58,6 +58,14 @@ type Store interface {
 
 	PutIssueEngine(ctx context.Context, tx pgx.Tx, key string, state dispatch.EngineState) (bool, error)
 
+	PutClaimWait(ctx context.Context, tx pgx.Tx, token claim.Token, wait ClaimWait) error
+
+	EndClaimWait(ctx context.Context, tx pgx.Tx, token claim.Token, id, cause, by string, at time.Time) (bool, error)
+
+	ClaimWaitOf(ctx context.Context, tx pgx.Tx, token claim.Token) (HeldWait, bool, error)
+
+	OpenClaimWaits(ctx context.Context, tx pgx.Tx, issue string) ([]HeldWait, error)
+
 	MarkHoldBegan(ctx context.Context, tx pgx.Tx, key string, at time.Time) error
 
 	MarkTreeStalledTold(ctx context.Context, tx pgx.Tx, root string, at time.Time) error

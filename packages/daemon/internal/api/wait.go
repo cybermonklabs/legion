@@ -23,6 +23,8 @@ type WaitRequest struct {
 	Secret     string      `json:"secret"`
 	WaitingOn  string      `json:"waitingOn"`
 	WakeAt     string      `json:"wakeAt"`
+	WaitID     string      `json:"waitId,omitempty"`
+	EndsOn     []string    `json:"endsOn,omitempty"`
 }
 
 type WaitView struct {
@@ -39,6 +41,7 @@ type WaitView struct {
 	DeclaredAt    time.Time   `json:"declaredAt"`
 	TakenEntry    int64       `json:"takenEntry"`
 	TakenDelivery string      `json:"takenDelivery,omitempty"`
+	EndsOn        []string    `json:"endsOn,omitempty"`
 }
 
 func WaitViewOf(run record.Run) *WaitView {
@@ -50,6 +53,15 @@ func WaitViewOf(run record.Run) *WaitView {
 		Task: run.Ref.Task().String(), Kind: run.Ref.Kind(), Position: run.Ref.Position(), Attempt: run.Ref.Starts(), Claim: run.Claim,
 		WaitingOn: wait.WaitingOn, WakeAt: wait.WakeAt.UTC(), DeclaredAt: wait.DeclaredAt.UTC(),
 		TakenEntry: wait.TakenEntry, TakenDelivery: wait.TakenDelivery}
+}
+
+func ClaimWaitViewOf(issue string, held record.HeldWait) *WaitView {
+	wait := held.Wait
+	if wait.EndedAt != nil {
+		return nil
+	}
+	return &WaitView{ID: wait.ID, Issue: issue, Claim: held.Claim, WaitingOn: wait.WaitingOn, WakeAt: wait.WakeAt.UTC(),
+		DeclaredAt: wait.DeclaredAt.UTC(), TakenEntry: wait.TakenEntry, TakenDelivery: wait.TakenDelivery, EndsOn: wait.EndsOn}
 }
 
 type WaitResponse struct {
@@ -83,16 +95,20 @@ func (s *server) wait(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusInternalServerError, "WAIT_READ_FAILED", "could not read the claim's stored run")
 		return
 	}
-	if !found {
-		s.refuseWait(w, r, held.Token, http.StatusConflict, "WAIT_NOT_OPEN_PHASE", "this claim works no stored phase run; nothing was recorded")
-		return
-	}
-	entry, delivery := takenWaitWork(held, run.Role)
-	id := uuid.NewString()
-	result, err := s.apply(r.Context(), "api", "wait-declared:"+id, intake.WaitDeclared{Run: run.Ref,
-		Claim: held.Token, Session: held.Session, ID: id, WaitingOn: strings.TrimSpace(req.WaitingOn),
+	entry, delivery := takenWaitWork(held, held.Role)
+	fact := intake.WaitDeclared{Claim: held.Token, Session: held.Session, WaitingOn: strings.TrimSpace(req.WaitingOn),
 		WakeAt: wakeAt.UTC().Truncate(time.Microsecond), At: s.now().UTC().Truncate(time.Microsecond),
-		TakenEntry: entry, TakenDelivery: delivery})
+		TakenEntry: entry, TakenDelivery: delivery}
+	if found {
+		fact.Run, fact.ID = run.Ref, uuid.NewString()
+		fact.TakenEntry, fact.TakenDelivery = takenWaitWork(held, run.Role)
+	} else {
+		fact.Issue, fact.ID, fact.EndsOn = held.Issue, strings.TrimSpace(req.WaitID), req.EndsOn
+		if fact.ID == "" {
+			fact.ID = uuid.NewString()
+		}
+	}
+	result, err := s.apply(r.Context(), "api", "wait-declared:"+uuid.NewString(), fact)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: a wait request failed", "route", r.URL.Path, "claim", held.Token, "code", "FACT_APPLY_FAILED")
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply the wait")
@@ -102,12 +118,18 @@ func (s *server) wait(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, result.Refusal.Status, result.Refusal.Code, result.Refusal.Message)
 		return
 	}
-	if result.Wait == nil {
+	var view *WaitView
+	switch {
+	case result.Wait != nil:
+		view = WaitViewOf(*result.Wait)
+	case result.ClaimWait != nil:
+		view = ClaimWaitViewOf(held.Issue, *result.ClaimWait)
+	default:
 		s.logFailure("api: a wait request failed", "route", r.URL.Path, "claim", held.Token, "code", "WAIT_NOT_RECORDED")
 		s.writeFailure(w, r, http.StatusInternalServerError, "WAIT_NOT_RECORDED", "the declaration returned no stored wait")
 		return
 	}
-	s.writeAnswer(w, r, AnswerWait, http.StatusOK, WaitResponse{Wait: WaitViewOf(*result.Wait)})
+	s.writeAnswer(w, r, AnswerWait, http.StatusOK, WaitResponse{Wait: view})
 }
 
 type WaitNewsRequest struct {

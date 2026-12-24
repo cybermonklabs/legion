@@ -1632,6 +1632,7 @@ type Result struct {
 	Unspent    bool
 	Defect     *DefectAnswer
 	Wait       *record.Run
+	ClaimWait  *record.HeldWait
 	WaitEnded  bool
 	Started    []claim.Role
 	OutdatedBy int64
@@ -2049,6 +2050,9 @@ func ApplyHandlers(ctx context.Context, tx pgx.Tx, fact Fact, handlers []Handler
 		}
 		if result.Wait == nil {
 			result.Wait = applied.Wait
+		}
+		if result.ClaimWait == nil {
+			result.ClaimWait = applied.ClaimWait
 		}
 		result.WaitEnded = result.WaitEnded || applied.WaitEnded
 		if len(result.Started) == 0 {

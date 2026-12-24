@@ -58,6 +58,9 @@ func (e *Engine) waitDeclared(ctx context.Context, tx pgx.Tx, fact intake.WaitDe
 	if fact.WakeAt.Sub(fact.At) > MaxWaitAhead {
 		return refused("WAIT_TOO_FAR", "wakeAt must be at most 24 hours after the declaration")
 	}
+	if fact.Issue != "" {
+		return e.claimWaitDeclared(ctx, tx, fact, refused)
+	}
 	run, found, err := e.store.Run(ctx, tx, fact.Run)
 	if err != nil {
 		return intake.Result{}, err
@@ -107,8 +110,16 @@ func (e *Engine) waitDeclared(ctx context.Context, tx pgx.Tx, fact intake.WaitDe
 
 func (e *Engine) waitNews(ctx context.Context, tx pgx.Tx, fact intake.WaitNews) (intake.Result, error) {
 	run, found, err := e.store.RunOfClaimWait(ctx, tx, fact.Issue, fact.Claim, fact.ID)
-	if err != nil || !found {
+	if err != nil {
 		return intake.Result{}, err
+	}
+	if !found {
+		held, found, err := e.store.ClaimWaitOf(ctx, tx, fact.Claim)
+		if err != nil || !found || held.Wait.ID != fact.ID || held.Wait.Session != fact.Session {
+			return intake.Result{}, err
+		}
+		ended, err := e.store.EndClaimWait(ctx, tx, fact.Claim, fact.ID, "news reached the session", "news:"+fact.ID, e.now())
+		return intake.Result{WaitEnded: ended}, err
 	}
 	if run.Wait == nil || run.Wait.Session != fact.Session {
 		return intake.Result{}, nil
@@ -118,6 +129,9 @@ func (e *Engine) waitNews(ctx context.Context, tx pgx.Tx, fact intake.WaitNews) 
 }
 
 func (e *Engine) waitDue(ctx context.Context, tx pgx.Tx, fact intake.WaitDue) (intake.Result, error) {
+	if fact.Claim != "" {
+		return e.claimWaitDue(ctx, tx, fact)
+	}
 	run, found, err := e.store.RunOfWait(ctx, tx, fact.Issue, fact.ID)
 	if err != nil || !found || run.Wait == nil || run.Wait.EndedAt != nil {
 		return intake.Result{}, err

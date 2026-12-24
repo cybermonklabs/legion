@@ -990,7 +990,7 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.checkBound(ctx, row, value)
 	case record.WaitDue:
 		_, err := intake.ApplyFact(ctx, r.pool, "outbox", "wait-due:"+value.ID,
-			intake.WaitDue{Issue: row.Issue, ID: value.ID}, r.handlers...)
+			intake.WaitDue{Issue: row.Issue, ID: value.ID, Claim: value.Claim}, r.handlers...)
 		return err
 	case record.RetroBound:
 		return r.retroBound(ctx, row, value)
@@ -2825,8 +2825,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	if err != nil {
 		return err
 	}
-	if payload.Op == "start" && payload.Request != nil {
-		return r.startRequested(ctx, row, issue, payload)
+	if payload.Op == "start" && (payload.Request != nil || issue.A2()) {
+		return r.startA2(ctx, row, issue, payload)
 	}
 	var check *record.ProductionCheck
 	var whyLookEnded string
