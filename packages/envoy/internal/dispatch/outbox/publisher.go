@@ -2303,7 +2303,6 @@ func envelope(event model.Event, slug string, record *recordIssue) (contracts.En
 const deliveryRankCutoverSummary = "delivery rank: one board order across projects"
 
 func payloadSummary(event model.Event, slug string) string {
-	kind := strings.ReplaceAll(event.Type, ".", " ")
 	detail := ""
 	switch {
 	case event.Type == "ask.answered":
@@ -2348,11 +2347,7 @@ func payloadSummary(event model.Event, slug string) string {
 	} else if event.IssueKey != nil {
 		owner = *event.IssueKey
 	}
-	summary := owner + " " + kind
-	if detail != "" {
-		summary += ": " + detail
-	}
-	return text.HeadRunes(strings.Join(strings.Fields(summary), " "), 160)
+	return contracts.DispatchPayloadSummary(owner, event.Type, detail)
 }
 
 // stepSummary is what a step.recorded's summary says of the run: its role and place, or its kind
