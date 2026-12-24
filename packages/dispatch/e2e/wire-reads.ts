@@ -149,7 +149,6 @@ export async function moveClockUntil(
   for (;;) {
     await reads.settle(options.pathnames);
     if (await done()) return (await pageNow(page)) - start;
-    // The page's clock is the deadline's own measure and no drawn state, so one reading is right.
     const moved = (await pageNow(page)) - start;
     if (moved >= options.withinMs) {
       throw new Error(
