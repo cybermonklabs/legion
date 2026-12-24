@@ -147,7 +147,7 @@ $record[0] as $work
       .state == "failed" and .cause == "checkout_mismatch") and
     any(events("session.fact_recorded")[]; .payload.request_id == $bad_request.request_id and
       .payload.state == "failed" and .payload.cause == "checkout_mismatch")),
-  row(4; "applicable gate failure reached the tester and handle inputs; independent content result and fresh fix";
+  row(4; "applicable gate failure reached the tester and handle inputs; independent content result and keyed fix";
     (all([$check,$notices[0],$handles[0],$content[0],$results[0].checks,$gates[0].left][]; observed));
     $check.name == "gate" and $check.conclusion == "failure" and $check.app.slug == "github-actions" and
     ($check.id | type == "number" and . > 0) and ($log | startswith("https://github.com/" + $repo + "/")) and
@@ -160,8 +160,11 @@ $record[0] as $work
     $prior.outcome == "fail" and ($prior | report_head($pr.left.number; $first)) and
     ($initial_result | report_head($pr.left.number; $first)) and content_result($test_request; "left"; $first; $initial_result) and
     ([$initial_result.summary,$initial_result.evidence.link] | map(. // "") | join(" ") | contains($log)) and
-    ($builds | length) == 2 and $fix.current_attempt != $builds[0].current_attempt and $fix.session_id != $builds[0].session_id and
-    (action($work; $fix) | .agent_key == null and (.checkout | exact("left"; $first)) and (.brief | contains($log))) and
+    ($builds | length) == 2 and $fix.current_attempt != $builds[0].current_attempt and
+    ($builds[0].agent_key | type == "string" and length > 0) and $fix.agent_key == $builds[0].agent_key and
+    (action($work; $fix) as $repair | $repair.agent_key == $builds[0].agent_key and
+      ($repair.checkout | exact("left"; $first)) and ($repair.brief | contains($log)) and
+      any(reports($builds[0])[]; .report_id as $id | ($repair.inputs | index($id)) != null)) and
     event_for("work.report_recorded"; $review_request.request_id).seq < start($fix).seq and
     event_for("work.report_recorded"; $test_request.request_id).seq < start($fix).seq and
     any(reports($fix)[]; .evidence.end_commit == $pr.left.head.sha and (.outcome == "pass" or .outcome == "done")) and

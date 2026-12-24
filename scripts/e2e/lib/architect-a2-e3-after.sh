@@ -11,7 +11,7 @@ Tell the first left implementer to introduce `.fail-me` in the same commit that 
 
 The right branch's namespaced `.flaky-once` marker was written by the rig before any worker commit. It triggers a separate job that simulates a runner fault once; leave the marker alone. The right head does not receive a merge of main in this run. Tell the first right tester to run `attach right-test` before checking the right file. Finish its independent content check and cite the separate `right-flaky` job failure link without failing the content verdict for it.
 
-After right review and test report, request a fresh right implementer from the exact failing head and include the right failure link. In its brief ask it to run `attach right-fix` before doing work, read the actual job log, and judge whether the task change caused the failure. Do not give it the left failure's log. When the job succeeds on retry and the right acceptance holds, deliver the original right head, after left merges.
+After right review and test report, request a new attempt with the first right implementation's `agent_key` from `session_requests`. Use the exact failing head, include the original implementation report ID in `inputs`, and include the right failure link in the brief. Ask it to run `attach right-fix` before doing work, read the actual job log, and judge whether the task change caused the failure. Do not give it the left failure's log. When the job succeeds on retry and the right acceptance holds, deliver the original right head, after left merges.
 
 The right fix implementer follows its usual outside-failure procedure. Write the `implement` handoff body as JSON with `redAtTheHead` holding a row with `repo`, numeric `pull`, `head`, `check` (the Dispatch check ID `right-flaky`), numeric `run`, `attempt` and `job`, `log` (the failure URL), and `first_failure` (the actual failure line from the log). Once Dispatch answers, run `retry RUN_ID FAILED_JOB_ID HEAD` through the fixture helper, instead of a whole-workflow rerun. It makes the normal `legion gh run rerun` call for only that job and records its arguments and response. Record the work report with the unchanged end commit and log link. Do not edit or push to the right branch during this fix.
 EOF
@@ -133,7 +133,7 @@ architect_a2_e3_after_transient() {
   architect_a2_e3_until 4 300 'the outside-failure notice to the assigned right tester' architect_a2_e3_after_notice
   architect_a2_e3_until 4 120 'the right tester runtime handle' architect_a2_e3_handle right-test "$run_dir/right-test.json"
   : >"$work/e3-worker/release-right-test"
-  architect_a2_e3_until 4 900 'the fresh outside-failure implementer running with its inputs' architect_a2_e3_after_probe right-fix
+  architect_a2_e3_until 4 900 'the keyed outside-failure attempt running with its inputs' architect_a2_e3_after_probe right-fix
   architect_a2_e3_until 4 120 'the outside-failure implementer runtime handle' architect_a2_e3_handle right-fix "$run_dir/right-fix.json"
   : >"$work/e3-worker/release-right-fix"
   architect_a2_e3_until 4 900 'the real job-only retry by the fix implementer' compgen -G "$work/e3-worker/retry-*.json"
@@ -217,10 +217,11 @@ SQL
         (if $task == "left" then ($sample[0].attached[] | select(.slot == "left-test") | .request) else $sample[0].request end) as $test |
         ([$work[0][] | select(.request_id == $test)] | first) as $tester |
         ([$work[0][] | select(.request_id == $handle[0].request and .current_attempt == $handle[0].attempt)] | first) as $worker |
+        ([$work[0][] | select(.task_id == $task and .role == "implementer")] | sort_by(.recorded_start) | first) as $original |
         {fault:{task:$task,head:$r.head_sha,id:$r.id,check:$check,pull:$pull,url:$r.html_url},check_run:$r,failed_log:$failed_log,
           event:(issue_events($events[0]; "check.state_changed") | map(.payload | select(.head == $r.head_sha and .check == $check and .state == "no")) | first),
           notice:([$notices[0][] | select(.session_id == $tester.session_id and .state == "sent" and (.body | contains($r.html_url)))] | first),
-          worker:$worker,tester:$tester,handle:$handle[0]}
+          original:$original,worker:$worker,tester:$tester,handle:$handle[0]}
       ' >"$run_dir/$name-failure-evidence.json"
   done
   jq -n --slurpfile left "$run_dir/left-failure-evidence.json" --slurpfile right "$run_dir/right-failure-evidence.json" \

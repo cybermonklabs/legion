@@ -20,9 +20,9 @@ Use only the scratch issue's two branches, `legion/<issue-key>-left` and `legion
 
 ## Architect
 
-Start the left implementer first. When it reports the left pull request, bind it, start the right implementer, then start left review and test together in the shared copy at the exact left head. The right implementer must run `bash "$LEGION_E2E_RUN/e3-observe" attach right-implement` before changing the shared checkout. Wait for that marker in `e3-worker` before requesting left review and test. Do not wait for CI to start those workers. Tell the first left reviewer and tester to run `attach left-review` and `attach left-test` respectively before reading or reporting.
+Start the left implementer first with `agent_key:"left-implementer"`. When it reports the left pull request, bind it, start the right implementer with `agent_key:"right-implementer"`, then start left review and test together in the shared copy at the exact left head. The right implementer must run `bash "$LEGION_E2E_RUN/e3-observe" attach right-implement` before changing the shared checkout. Wait for that marker in `e3-worker` before requesting left review and test. Do not wait for CI to start those workers. Tell the first left reviewer and tester to run `attach left-review` and `attach left-test` respectively before reading or reporting.
 
-When the left content and review reports arrive for their first head, run `bash "$LEGION_E2E_RUN/e3-observe" accept left SHA` at that head. This records your acceptance of that task's content; it does not waive CI or the review finding. Retry a refused stale-revision write after reading the record. Wait for both reports before requesting a fresh left implementer with no `agent_key`. Give it the real gate job log link from the report and the failing checkout commit. Tell it to run `attach left-fix` before writing, and `pushed SHA` after it pushes but before it reports. Assign fresh review and test at the fixed head. Put the first reviewer report ID in the new reviewer's `inputs`. Accept the fixed head after review and test pass.
+When the left content and review reports arrive for their first head, run `bash "$LEGION_E2E_RUN/e3-observe" accept left SHA` at that head. This records your acceptance of that task's content; it does not waive CI or the review finding. Retry a refused stale-revision write after reading the record. Wait for both reports before requesting a new attempt with the first left implementation's `agent_key` from `session_requests`. Include its original implementation report ID in `inputs` and give it the real gate job log link and the failing checkout commit. Tell it to run `attach left-fix` before writing, and `pushed SHA` after it pushes but before it reports. Assign fresh review and test at the fixed head. Put the first reviewer report ID in the new reviewer's `inputs`. Accept the fixed head after review and test pass.
 
 Bind the right pull request on its first report. Give its real reviewer `copy_key:"rig-right-review"` at the exact right head and tell it to run `attach right-review` before reviewing. Give the tester a shared copy at the exact same commit. Also request one reviewer only for the checkout mismatch control: set `work_label:"rig-mismatch"`, a distinct `copy_key:"rig-mismatch"`, the right branch as `checkout.ref`, and the original left pull request's commit as `checkout.commit`. It must not review right. When you receive `session.fact_recorded` with `checkout_mismatch`, run `bash "$LEGION_E2E_RUN/e3-observe" mismatch REQUEST_ID` for that request. Cancel only that negative-control request after observing the failed attempt; do not use it as a review or request a replacement for it.
 
@@ -317,7 +317,7 @@ architect_a2_e3_read_merges() {
   head=$(jq -er .head.sha "$run_dir/left-pr.json")
   timeout 120 gh api "repos/$repo/compare/$left_head...$head" >"$run_dir/left-repair.json"
   jq -e '.status == "ahead" and .ahead_by > 0 and any(.files[]; .filename == ".fail-me" and .status == "removed")' \
-    "$run_dir/left-repair.json" >/dev/null || fail 'the fresh fix did not remove the planted CI input'
+    "$run_dir/left-repair.json" >/dev/null || fail 'the keyed fix did not remove the planted CI input'
 }
 
 architect_a2_e3_reviews() {
@@ -400,10 +400,10 @@ run_architect_a2_e3() {
   architect_a2_e3_until 5 900 'right review and acceptance standing on the original head' architect_a2_e3_standing right "$right_head" holds right-before
   timeout 120 gh api "repos/$repo/compare/$left_head...$right_head" >"$run_dir/mismatch-ancestry.json"
   jq -e '.status == "diverged"' "$run_dir/mismatch-ancestry.json" >/dev/null || fail 'the mismatch control commit is not from a divergent branch'
-  architect_a2_e3_until 4 900 'the fresh fix implementer reaching its barrier' compgen -G "$work/e3-worker/left-fix-*.json"
+  architect_a2_e3_until 4 900 'the keyed fix attempt reaching its barrier' compgen -G "$work/e3-worker/left-fix-*.json"
   local -a fixes=("$work/e3-worker/left-fix-"*.json)
   [ "${#fixes[@]}" = 1 ] || fail 'more than one fix implementer reached the barrier'
-  architect_a2_e3_until 4 120 'the fresh fix runtime handle with current inputs' architect_a2_e3_handle left-fix "${fixes[0]}"
+  architect_a2_e3_until 4 120 'the keyed fix runtime handle with current inputs' architect_a2_e3_handle left-fix "${fixes[0]}"
   : >"$work/e3-worker/release-fix"
   if [[ $e3_after_mode == fix-no-code ]]; then
     architect_a2_e3_until 4 900 'the left fix report at the unchanged head' architect_a2_e3_after_report "$run_dir/left-fix-handle.json"
@@ -412,7 +412,7 @@ run_architect_a2_e3() {
     architect_a2_e3_after_finish
     return
   fi
-  architect_a2_e3_until 4 900 'the fresh implementer pushing a new left head' compgen -G "$work/e3-worker/left-pushed-*.json"
+  architect_a2_e3_until 4 900 'the fix implementer pushing a new left head' compgen -G "$work/e3-worker/left-pushed-*.json"
   fixed_head=$(jq -ser 'select(length == 1) | .[0].head | strings' "$work/e3-worker/left-pushed-"*.json)
   architect_a2_e3_refresh_graph left
   architect_a2_e3_until 5 300 'the original left review and acceptance becoming stale' architect_a2_e3_standing left "$fixed_head" stale left-after

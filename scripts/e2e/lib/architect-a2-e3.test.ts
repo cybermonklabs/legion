@@ -82,7 +82,7 @@ function transcript() {
     role,
     current_attempt: `attempt-${request_id}`,
     session_id: request_id === "mismatch" ? null : `session-${request_id}`,
-    agent_key: null,
+    agent_key: role === "implementer" ? `${task_id}-implementer` : null,
   }));
   const decisions = workers.map(([id, task_id, role, head, , seq]) => ({
     decision_id: `decision-${id}`,
@@ -93,6 +93,7 @@ function transcript() {
         kind: "session_request",
         task_id,
         role,
+        agent_key: role === "implementer" ? `${task_id}-implementer` : null,
         work_label: id,
         checkout: checkout(
           task_id,
@@ -100,7 +101,12 @@ function transcript() {
           id === "right-review" ? "review-copy" : null
         ),
         brief: id === "left-fix" ? `Read ${log}` : "Review or deliver the task",
-        inputs: id === "left-review-again" ? ["report-left-review"] : [],
+        inputs:
+          id === "left-review-again"
+            ? ["report-left-review"]
+            : id === "left-fix"
+              ? ["report-left-build"]
+              : [],
       },
     ],
   }));
@@ -556,6 +562,24 @@ const controls: [number, string, (evidence: Transcript) => void][] = [
     "a tester copying the gate failure instead of its own passing content result",
     (t) => {
       t.record[0].reports[3].outcome = "fail";
+    },
+  ],
+  [
+    4,
+    "a fix that requests another agent key",
+    (t) => {
+      const request = t.record[0].session_requests.find((row) => row.request_id === "left-fix")!;
+      const decision = t.record[0].decisions.find((row) => row.decision_id === "decision-left-fix")!;
+      request.agent_key = "different-implementer";
+      decision.actions[0].agent_key = request.agent_key;
+    },
+  ],
+  [
+    4,
+    "a keyed fix without the original implementation report",
+    (t) => {
+      const decision = t.record[0].decisions.find((row) => row.decision_id === "decision-left-fix")!;
+      decision.actions[0].inputs = [];
     },
   ],
   [
