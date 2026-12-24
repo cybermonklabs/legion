@@ -802,13 +802,16 @@ private abbrev PrefixBoundary (n : Nat) :=
   BoundaryFacts n (prefixOwner n) (prefixEvent n) (prefixSenderEvent n)
 
 private theorem bootBoundary (n : Nat) (bound : n < 8) : PrefixBoundary n := by
+  have reserve : prefixEvent 2 = .fleet (.base (.admission (.reserve 3))) := rfl
+  have reply : prefixEvent 3 = .fleet (.base (.admission (.reply 3))) := rfl
+  change BoundaryFacts n (prefixOwner n) (prefixEvent n) (prefixSenderEvent n)
   rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n
-  all_goals first | omega | constructor
+  all_goals first | omega | (try rw [reserve]; try rw [reply]; constructor)
   all_goals simp [prefixOwner, prefixEvent, prefixSenderEvent, lateReverseTapeOwner, lateReverseTapeEvent,
     R9.dutyDepartureEvent, R9.dutyDepartureOwner, RuleRunner.grantLaunchEvent, RuleRunner.grantLaunchOwner,
     entryFor, nativeInputAt, Input.isNativeIntake, timedEvent, RuleRunner.Event.capturedFleet,
-    RuleRunner.EligibilityVerdict.event, DispatchCommand, NativeDuties.Event.timedEvent]
-  all_goals intro i native equal; cases equal; cases native
+    RuleRunner.EligibilityVerdict.event, DispatchCommand]
+  all_goals intro i native equal; cases equal <;> cases native
 
 private theorem askBoundary (n : Nat) (afterBoot : 8 ≤ n) (bound : n < 17) : PrefixBoundary n := by
   obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le afterBoot
