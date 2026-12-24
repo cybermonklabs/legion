@@ -238,7 +238,9 @@ func TestKeepTimeLanesDrainAndSweepEachLane(t *testing.T) {
 			t.Fatalf("connect the sweeping listener through the relay: %v", err)
 		}
 		t.Cleanup(func() { faulty.Close() })
-		relay.pause(fmt.Sprintf(`{"seq":%d,"next_by_subj":"notifications.envoy.kept.`, before.sequence+1), 1, faulty.Conn.Close)
+		// The hook closes the client, not only its connection: the client dials a replacement for a
+		// lost connection at once and its later reads wait for it, so they would get answers.
+		relay.pause(fmt.Sprintf(`{"seq":%d,"next_by_subj":"notifications.envoy.kept.`, before.sequence+1), 1, faulty.Close)
 		cfg := listener.cfg
 		cfg.client = faulty
 		sweep := newKeptRoleSweep()
