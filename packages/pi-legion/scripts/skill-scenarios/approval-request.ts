@@ -1,11 +1,3 @@
-/**
- * The approval request route of the Dispatch replay stand-in (replay-writes.ts `#route`):
- * `POST /api/v1/artifacts/{id}/approval-requests` (`requestApproval`), answered as Dispatch's
- * route answers it from the run's memory (replay-memory.ts), with the ask it opens or renews: the
- * documents it names (issue-entries.ts `approvalDocuments`), its question and the summary that
- * question carries in Dispatch's words (`approvalQuestion`, `approvalAskSummary`), and that
- * question as Go's `%q` prints it in a refusal (replay-values.ts `goQuote`).
- */
 import { randomUUID } from "node:crypto";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import type { MetPaths } from "./approval-paths";
@@ -29,11 +21,6 @@ function approvalQuestion(documents: readonly Json[], summary: string): string {
   return summary === "" ? `Approve ${joined}?` : `Approve ${joined}? ${summary}`;
 }
 
-/** The summary an approval ask's question carries, as Dispatch reads it back
- *  (docs.ApprovalAskSummary): the question past `Approve <documents>?` and a space, for the
- *  documents the ask names or, where it names more than one, for its first alone; "" for a
- *  question that carries none. A question the approval route did not write is a fault of the
- *  stand-in's own, as it is an error of Dispatch's. */
 function approvalAskSummary(ask: Json, documents: readonly Json[]): string {
   const question = text(ask.question) ?? "";
   for (const candidate of documents.length > 1 ? [documents, documents.slice(0, 1)] : [documents]) {
@@ -47,7 +34,6 @@ function approvalAskSummary(ask: Json, documents: readonly Json[]): string {
   );
 }
 
-/** Credential checks, Dispatch's summary length limit, and spec-form checks require the live server. */
 export function requestApproval(memory: RunMemory, id: string, input: Json, met: MetPaths): Answer {
   const summary = typeof input.summary === "string" ? goTrimSpace(input.summary) : "";
   if (typeof input.summary === "string" && summary === "")
@@ -92,22 +78,6 @@ export function requestApproval(memory: RunMemory, id: string, input: Json, met:
       each.approval.state === "approved" &&
       each.approval.version === version
   );
-  // The open request is the run's open approval ask that names any document this one names
-  // (docs.OpenApprovalAskForDocuments), stored on its issue alone, with no artifact_id
-  // (ownerForArtifact). A request renews it to name each document this one names besides its
-  // own, each at its newest version, handed back to the human (renewedApprovalDocuments,
-  // handBackApprovalAsk); one whose documents it names already, at those versions, while it
-  // waits on the human, stands as it is (200).
-  //
-  // Two known differences. Dispatch finds the newest open approval ask naming any of these
-  // documents among every ask of the issue (docs.OpenApprovalAskForDocuments); the stand-in looks
-  // among the asks the run wrote alone, so a request on a document a captured open approval ask
-  // names opens a second ask where Dispatch renews the captured one. And Dispatch's renewal
-  // (api/reviews.go renewApprovalAsk) keeps the open request's summary where this request names
-  // none, keeps each document at the version docs.MoveApprovalAsk moved it to, and rewords the
-  // question only for a new summary or another document; the stand-in names each document at
-  // its newest version and, where that changes the request or it waits on the agent, rewords it
-  // with this request's summary, none where it names none, and hands it back.
   let open: Json | undefined;
   let openDocuments: readonly Json[] = [];
   const ids = documents.map((each) => each.artifact_id);
@@ -127,8 +97,6 @@ export function requestApproval(memory: RunMemory, id: string, input: Json, met:
     met.add("renewal");
     refuseHumanRewrite(memory, open, openDocuments, documents, summary);
   }
-  // The request's storing step: each of its refusals is above (`store`). An answered request
-  // stores each document it names whether or not it changes it, as an answered edit does.
   for (const { doc: each } of named) memory.store(each);
   if (settled) {
     return new Answer(200, {
@@ -192,8 +160,6 @@ export function requestApproval(memory: RunMemory, id: string, input: Json, met:
     }
     memory.countWrite(doc.issueKey);
   }
-  // The answer's approval is the document's as it stood before the request, as the request
-  // leaves it (approvalAfterRequest): awaiting the request, which waits on the human.
   return new Answer(stood ? 200 : 201, {
     approval: memory.answeredApproval(
       { ...before, state: "awaiting", requested_by: actor, ask_id: ask.id, waiting_on: "human" },
@@ -227,7 +193,6 @@ function awaitApproval(
   memory.store(doc);
 }
 
-/** The named documents, with the Verification document's refusals in the route's order. */
 function namedDocuments(
   memory: RunMemory,
   doc: HeldDocument,
@@ -263,9 +228,6 @@ function namedDocuments(
   return named;
 }
 
-/** Refuses a renewal that would rewrite a card while it waits on the human (renewApprovalAsk).
- *  The stand-in reads the ask's turn and its documents' approvals, not Dispatch's reply turn
- *  rule: a new version moves a document to the agent, but a reply changes neither here. */
 function refuseHumanRewrite(
   memory: RunMemory,
   open: Json,

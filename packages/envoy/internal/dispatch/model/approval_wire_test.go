@@ -8,7 +8,6 @@ import (
 	"time"
 )
 
-// wireMembers is the members of v's JSON object, in the order encoding/json writes them.
 func wireMembers(t *testing.T, v any) []string {
 	t.Helper()
 	encoded, err := json.Marshal(v)
@@ -34,22 +33,6 @@ func wireMembers(t *testing.T, v any) []string {
 	return members
 }
 
-// The three shapes every reader of a document's approval reads (G1, G10 and G11 of the approval
-// reader inventory, packages/contracts/src/approval-readers.test.ts) are written as exactly these
-// members, in this order, with these omissions: a review always writes its kind, carries_version,
-// reason, ask and both content-hash members (null where it has none), and never its event sequence;
-// an approval always writes its state, latest version and carries_version, every other member only
-// where it holds one, and never DocumentsUnknown; the artifact.approved and
-// artifact.changes_requested payload, one type for both, always writes its carries_version, reason
-// and ask, and its content-hash members only where it holds them. No list holds
-// carried_from_version, current_sha256 or digest_owed: the change that emits them changes these
-// projections, and the strict contract declarations
-// (packages/contracts/src/dispatch-api-documents.ts) and generated OpenAPI documents with them.
-// A carried review keeps the original review's kind and actor, and names its original approved
-// version in carries_version; other reviews write null, whatever their reason says.
-// A parent architect's approval writes parent_issue_key on the review and its event.
-// packages/contracts/fixtures/approval-readers holds what the routes built on these shapes answer
-// (api's TestTheApprovalReaderFixturesAreThisBuildsAnswers).
 func TestApprovalWireProjections(t *testing.T) {
 	at := time.Date(2026, 12, 7, 2, 3, 4, 500, time.UTC)
 	alice := Actor{Kind: "user", ID: "alice", Proven: true}

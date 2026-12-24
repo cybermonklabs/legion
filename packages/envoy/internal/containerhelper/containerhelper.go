@@ -68,19 +68,12 @@ func RunActing[A Args, R Reply](command string, start Starter[A, R], act Actor[A
 	return run(command, start, act, nil)
 }
 
-// run is Run, acting with act where it is not nil, and calling closed, when it is not nil, once
-// the removal has begun: Start and Act refuse from then on.
 func run[A Args, R Reply](command string, start Starter[A, R], act Actor[A, R], closed func()) int {
-	// A reply written after the test binary died goes to a pipe with no reader. Unignored, that
-	// write kills this process with SIGPIPE before removeAll runs, and with no reaper nothing
-	// removes its containers; ignored, the write fails with EPIPE and removeAll still runs.
 	signal.Ignore(syscall.SIGPIPE)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	h := &Helper[A, R]{ctx: ctx, start: start, act: act, closedHook: closed, running: map[string]*running{}}
 	server := rpc.NewServer()
-	// The service's name is Helper whatever its arguments' types: RegisterName, since Register
-	// would name it after the instantiated type.
 	if err := server.RegisterName("Helper", h); err != nil {
 		fmt.Fprintf(os.Stderr, "%s: register the service: %v\n", command, err)
 		return 1
@@ -101,7 +94,6 @@ func run[A Args, R Reply](command string, start Starter[A, R], act Actor[A, R], 
 	return 0
 }
 
-// stdio is this process's standard input and output as the one connection net/rpc serves.
 type stdio struct{}
 
 func (stdio) Read(p []byte) (int, error)  { return os.Stdin.Read(p) }
@@ -127,9 +119,6 @@ type Helper[A Args, R Reply] struct {
 	starting sync.WaitGroup
 }
 
-// running is what one start ran, its removal, and the file its output goes to (nil for none),
-// which closes once the removal succeeds. mu orders a Stop and removeAll that remove it at once,
-// so it is removed once.
 type running struct {
 	terminate func() error
 	log       *os.File
@@ -213,10 +202,6 @@ func (h *Helper[A, R]) Stop(id string, removed *bool) error {
 	return nil
 }
 
-// removeAll removes everything this process started and still runs, what failed its removal before
-// among it, and forgets each it removed. It first closes the helper and waits for the starts still
-// running, each of which puts its run in running, so a start that ends after this one began leaves
-// nothing that this removal does not remove or name.
 func (h *Helper[A, R]) removeAll() error {
 	h.mu.Lock()
 	h.closed = true
@@ -248,7 +233,6 @@ func (h *Helper[A, R]) removeAll() error {
 	return errors.Join(joined...)
 }
 
-// forget drops id from running, if it still names r.
 func (h *Helper[A, R]) forget(id string, r *running) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -257,8 +241,6 @@ func (h *Helper[A, R]) forget(id string, r *running) {
 	}
 }
 
-// remove removes r's run and then closes its log, if it has one, once: after a removal that
-// succeeded it does nothing, and after one that failed it tries the removal again.
 func (r *running) remove() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()

@@ -27,23 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The runtime's entry sweep reaches a root's own architect: on its own period it applies an
-// intake.EntrySweep, and admission sends the architect of a root standing at admitted the work
-// the entry its phases row names. Nothing else happens here — no Dispatch event, no completion,
-// no boot — which is the fixture the measured defect leaves behind (dispatch://INFRA-2614): a
-// root admitted with its architect's entry raised, holding its slot, and an architect claim that
-// was never created because the start that would have created it reached nobody.
-//
-// The task the sweep sends is derived again from the record as it stands
-// (workflow.ArchitectStartTask) rather than read off the phases row, because a kept decision is
-// claimed by the outbox row that names it: the row's stored text is a different string here, so
-// the two readings tell apart.
-//
-// The sweep then keeps its period, and the row it wrote the first time is the row the root still
-// holds. A start of that architect is queued, so the root is owed nothing (workflow's
-// ArchitectStartPending, OwedEntry), and the runtime applies a sweep only while admission says
-// something is owed (applyEntrySweep, admit's OwesEntryWork). So over many further periods no
-// later sweep is applied at all, and no second start row is written.
 func TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -70,8 +53,6 @@ func TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry(t *testing.T)
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: time.Now().UTC()}); err != nil {
 			return err
 		}
-		// The raise of entry 2 stored a task the derivation wrote, for a generation the root does
-		// not stand at, so the sweep derives it again and the send is told apart from that text.
 		stored := workflow.ArchitectStartTask(workflow.ArchitectStart{
 			Root: record.Issue{Key: root.Key, Tree: root.Key, Phase: phase.Admitted, Generation: 99}})
 		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: root.Key, Role: claim.RoleArchitect, Claim: token,
@@ -82,9 +63,9 @@ func TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry(t *testing.T)
 	if starts := sweptStarts(t, pool, root.Key); len(starts) != 0 {
 		t.Fatalf("the start rows of %s before the sweep = %+v, want none: the row's own premise", root.Key, starts)
 	}
-
+	ticks := make(chan time.Time)
 	w := &workflowRuntime{
-		pool: pool, records: tickRecords(), dispatchProject: sweepProject, bootID: "test-boot", log: log, entrySweep: 10 * time.Millisecond,
+		pool: pool, records: tickRecords(), dispatchProject: sweepProject, bootID: "test-boot", log: log, entrySweepTicks: ticks,
 	}
 	engine := workflow.New(records, workflow.Config{Project: sweepProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps()}, log, w.workflowCore)
@@ -99,22 +80,30 @@ func TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry(t *testing.T)
 		return n
 	}
 
-	// Each sweep runs on a hold mark of its own, as workflowRuntime.run starts the sweep
-	// (pg.Worker(running, pg.ClassSupervise)), so the pool's guard sees it as it does in production
-	// rather than refusing nothing on an unmarked context (INFRA-3169).
 	sweeping, stop := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() { w.tickEntrySweep(pg.Worker(sweeping, pg.ClassSupervise)); close(done) }()
+	period, at := entrySweepPeriod(0), time.Now()
+	tick := func() {
+		t.Helper()
+		at = at.Add(period)
+		taken := make(chan struct{})
+		go func(at time.Time) {
+			ticks <- at
+			close(taken)
+		}(at)
+		testwait.Receive(t, "the entry sweep to take its tick", taken)
+	}
+	tick()
 	testwait.Eventually(t, "the sweep to send the architect its entry's work", func() bool { return len(sweptStarts(t, pool, root.Key)) == 1 })
 	first := sweptStarts(t, pool, root.Key)[0]
-	// With the start queued the gate answers that nothing is owed, which is what holds every
-	// later tick back.
 	if owed, err := w.owesEntryWork(pg.Worker(ctx, pg.ClassSupervise)); err != nil || owed {
 		t.Fatalf("the sweep's gate over %s with its start queued answers owed = %t, %v; want nothing owed: a start already on its way is not owed twice",
 			root.Key, owed, err)
 	}
-	// Twenty more periods of the sweep.
-	time.Sleep(20 * w.entrySweep)
+	for range 20 + 1 {
+		tick()
+	}
 	stop()
 	testwait.Receive(t, "the entry sweep to stop", done)
 	if n := swept(); n != 1 {
@@ -137,8 +126,6 @@ func TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry(t *testing.T)
 	}
 }
 
-// An untaken task remains visible in state but owes no work, so the runtime does not apply a
-// sweep on its account, even when a controller is registered.
 func TestTheArchitectSweepDoesNotRunForAnUntakenTaskAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -164,7 +151,6 @@ func TestTheArchitectSweepDoesNotRunForAnUntakenTaskAlone(t *testing.T) {
 		return n
 	}
 
-	// On a hold mark of its own, as the sweep runs in production (tickEntrySweep's caller).
 	w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now())
 	if n := swept(); n != 0 {
 		t.Fatalf("the sweep applied %d facts for an untaken task, want none", n)
@@ -182,8 +168,6 @@ func TestTheArchitectSweepDoesNotRunForAnUntakenTaskAlone(t *testing.T) {
 	}
 }
 
-// quietStallProject is the Dispatch project key of the quiet project whose one root's architect
-// took nothing (seedQuietArchitectStall).
 const quietStallProject = "ARCHSTALL"
 
 func seedQuietArchitectStall(t *testing.T, pool *store.Pool, queued time.Time) record.Issue {
@@ -213,7 +197,6 @@ func seedQuietArchitectStall(t *testing.T, pool *store.Pool, queued time.Time) r
 			Entry: entry, EntryTask: "Take the tree up.", EntryRaisedAt: queued}); err != nil {
 			return err
 		}
-		// The architect's claim was given that entry and holds its task, unconfirmed.
 		if _, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 			serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry)
 			values ($1, $2, $3, $3, 'architect', 1, 'ses', '/sessions/ses.jsonl', 'idle', 1, 0, 0, 0, 0, $4)`,
@@ -229,8 +212,6 @@ func seedQuietArchitectStall(t *testing.T, pool *store.Pool, queued time.Time) r
 	return root
 }
 
-// State shows an untaken task before and after registration and an entry sweep. Neither the
-// state read nor the sweep queues a controller notice.
 func TestStateShowsAnArchitectStallWithoutAControllerNotice(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

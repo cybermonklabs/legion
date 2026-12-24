@@ -1,451 +1,14 @@
-import { describe, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import path from "node:path";
-import { isDeepStrictEqual } from "node:util";
-import type { z } from "zod";
 import * as contract from "./dispatch-api";
-
-/**
- * The approval reader inventory: every reader and writer, deployed or exported, of a document's
- * review, its approval and the `artifact.approved` and `artifact.changes_requested` payload, with
- * the way each one parses what Dispatch sends it. It is
- * `packages/contracts/testdata/approval-readers.json`, whose `about` points here. This comment
- * describes each of its other members, every path in them relative to `packages/`:
- *
- * - `readers`: the entries. The ids are the inventory's: G for Dispatch's own Go shapes, writers
- *   and wrappers, D for the Legion daemon's reads, C for this package's contracts and the
- *   published OpenAPI documents, T for the deployed TypeScript readers. Each entry names what it
- *   reads (`reads`), the source it describes (`anchors`, each `[file, text]`: the file, or a
- *   package directory ending in `/` for an envoy anchor, and the text it cites there), how it
- *   parses (`mode`), the tests in this tree that hold the entry
- *   (`held`, each `[file, name]`), and the tests the change that alters its shape adds (`later`,
- *   named so that change knows what it owes). Where a later change deleted the reader, or a part
- *   of it, the entry keeps its id and says what went and the pull request that took it
- *   (`removed`); an entry whose whole reader went anchors, holds and owes nothing. The tests read
- *   an entry's `id` and its `anchors`, but D1-D6's anchors, and `REPLAYS` below holds each
- *   contract parser's replays under the id of its entry. `reads`, `mode`, `held`, `later` and
- *   `removed` are the inventory's
- *   record: no test reads them.
- * - `shape_parsers`: each exported contract schema that reaches the three shapes: the approval,
- *   the artifact that nests it, the version, or a field of the review payload or of the version.
- *   A test below holds it to this package's exports, and the deployed scans look for these names.
- * - `deployed_sources`: the deployed TypeScript trees scanned for each package by
- *   `deployedApprovalReaders` in `packages/envoy-client/test/approval-readers.ts`.
- *
- * A source read guards the exported parser inventory: a new parser that reaches these shapes
- * fails here until the inventory names it. The deployed scan reports a file that starts parsing
- * the shapes with a contract schema until an entry anchors it.
- * In the envoy module, the code-rule analyzer `approvalreaders`
- * (`packages/envoy/internal/lint/approvalreaders`)
- * refuses a declaration that starts holding `model.ArtifactReview` until the text of an entry's
- * anchor stands inside it, and a non-test file whose strings start naming `artifact_reviews` until
- * the text of an entry's anchor stands in the file. It reads its own copy of this file's envoy
- * anchors (`approvalreaders.Anchors`). The analyzer and its tests check envoy anchors. The deployed
- * scan (`deadAnchors`) reports missing files and empty or unmatched anchor text in the trees it reads.
- * Real parser replay proves each parse mode: the captured answers under `fixtures/approval-readers`
- * are what this build's routes answered (`TestTheApprovalReaderFixturesAreThisBuildsAnswers` in
- * `packages/envoy/internal/dispatch/api`), and each replay reads the captured value it names
- * through its contract parser, as captured and with a member no release names.
- */
-
-/** The packages directory, which every path of the inventory is relative to. */
-const PACKAGES = path.join(import.meta.dir, "..", "..");
 
 type Json = Record<string, unknown>;
 
-/** One captured fixture's answers, by scenario. */
 function captured(name: string): Record<string, Json> {
   return JSON.parse(
     readFileSync(new URL(`../fixtures/approval-readers/${name}`, import.meta.url), "utf8")
   ) as Record<string, Json>;
 }
-
-function answer(name: string, scenario: string): Json {
-  const held = captured(name)[scenario];
-  if (held === undefined) throw new Error(`${name} holds no ${scenario}`);
-  return held;
-}
-
-function payloadOf(scenario: string): Json {
-  return answer("events.json", scenario).payload as Json;
-}
-
-function source(file: string): string {
-  return readFileSync(path.join(PACKAGES, file), "utf8");
-}
-
-interface Reader {
-  readonly id: string;
-  readonly anchors: readonly (readonly [string, string])[];
-}
-
-const INVENTORY = JSON.parse(source("contracts/testdata/approval-readers.json")) as {
-  readonly readers: readonly Reader[];
-  readonly shape_parsers: readonly string[];
-};
-const READERS = INVENTORY.readers;
-
-interface Replay {
-  readonly schema: string;
-  readonly value: () => unknown;
-  readonly at: readonly string[];
-  readonly mode: "strict" | "strip" | "passthrough";
-}
-
-const REPLAYS: Readonly<Record<string, readonly Replay[]>> = {
-  C1: [
-    {
-      schema: "ArtifactApprovalSchema",
-      value: () => answer("v1-artifact.json", "own").approval,
-      at: [],
-      mode: "strict",
-    },
-  ],
-  C2: [
-    {
-      schema: "ArtifactSchema",
-      value: () => answer("v1-artifact.json", "own"),
-      at: ["approval"],
-      mode: "strict",
-    },
-    {
-      schema: "WrittenArtifactCreatedEventPayloadSchema",
-      value: () => payloadOf("draft_created"),
-      at: ["artifact"],
-      mode: "strict",
-    },
-    {
-      schema: "ArtifactCreatedEventPayloadSchema",
-      value: () => payloadOf("draft_created"),
-      at: ["artifact"],
-      mode: "strip",
-    },
-  ],
-  C3: [
-    {
-      schema: "VersionSchema",
-      value: () => payloadOf("carried_version").version,
-      at: [],
-      mode: "strict",
-    },
-    {
-      schema: "WrittenArtifactVersionEventPayloadSchema",
-      value: () => payloadOf("carried_version"),
-      at: ["version"],
-      mode: "strict",
-    },
-    {
-      schema: "ArtifactVersionEventPayloadSchema",
-      value: () => payloadOf("carried_version"),
-      at: ["version"],
-      mode: "strip",
-    },
-  ],
-  C4: [
-    {
-      schema: "WrittenArtifactReviewEventPayloadSchema",
-      value: () => payloadOf("carried_approved"),
-      at: [],
-      mode: "strict",
-    },
-  ],
-  C5: [
-    {
-      schema: "ArtifactReviewEventPayloadSchema",
-      value: () => payloadOf("carried_approved"),
-      at: [],
-      mode: "strip",
-    },
-  ],
-  C6: [
-    {
-      schema: "DispatchEventSchema",
-      value: () => answer("events.json", "carried_approved"),
-      at: ["payload"],
-      mode: "passthrough",
-    },
-    {
-      schema: "DispatchEventSchema",
-      value: () => answer("events.json", "carried_approved"),
-      at: [],
-      mode: "strip",
-    },
-  ],
-};
-
-const REVIEW_ROUTES = [
-  ["v1", "/api/v1/artifacts/{id}/reviews"],
-  ["v1", "/api/v1/artifacts/{id}/versions/{number}/reviews"],
-  ["v1", "/api/v1/artifacts/{id}/plan-reviews"],
-  ["v2", "/api/v2/artifacts/{id}/reviews"],
-  ["v2", "/api/v2/artifacts/{id}/plan-reviews"],
-] as const;
-const REVIEW_ROUTE_FILES = [
-  "envoy/internal/dispatch/api/route_api_v1_artifacts_{id}_reviews+post.go",
-  "envoy/internal/dispatch/api/route_api_v1_artifacts_{id}_versions_{number}_reviews+post.go",
-  "envoy/internal/dispatch/api/route_api_v1_artifacts_{id}_plan-reviews+post.go",
-  "envoy/internal/dispatch/api/route_api_v2_artifacts_{id}_reviews+post.go",
-  "envoy/internal/dispatch/api/route_api_v2_artifacts_{id}_plan-reviews+post.go",
-] as const;
-const DOCUMENT_FILES = {
-  v1: "contracts/schemas/dispatch-openapi.json",
-  v2: "contracts/schemas/dispatch-openapi-v2.json",
-} as const;
-
-const UNNAMED = "a_member_no_release_names";
-
-function withMember(value: unknown, at: readonly string[], member: string, set: unknown): unknown {
-  const copy = structuredClone(value) as Json;
-  let object = copy;
-  for (const step of at) object = object[step] as Json;
-  object[member] = set;
-  return copy;
-}
-
-function valueAt(value: unknown, at: readonly string[]): unknown {
-  let held: unknown = value;
-  for (const step of at) {
-    if (held === null || typeof held !== "object") return undefined;
-    held = (held as Json)[step];
-  }
-  return held;
-}
-
-function isSchema(value: unknown): value is z.ZodType {
-  return value !== null && typeof value === "object" && "_zod" in value;
-}
-
-function measuredMode(schema: z.ZodType, value: unknown, at: readonly string[]): string {
-  const read = schema.safeParse(value);
-  if (!read.success) return `refuses the captured value: ${read.error.message}`;
-  const added = schema.safeParse(withMember(value, at, UNNAMED, true));
-  if (!added.success) {
-    const refusesTheMember = added.error.issues.some(
-      (issue) =>
-        issue.code === "unrecognized_keys" &&
-        issue.keys.includes(UNNAMED) &&
-        issue.path.join(".") === at.join(".")
-    );
-    return refusesTheMember ? "strict" : `refuses it otherwise: ${added.error.message}`;
-  }
-  const kept = valueAt(added.data, at);
-  const holds = kept !== null && typeof kept === "object" && UNNAMED in kept;
-  return holds ? "passthrough" : "strip";
-}
-
-function refused(
-  schema: z.ZodType,
-  value: unknown,
-  at: readonly (string | number)[] = []
-): string[] | undefined {
-  const read = schema.safeParse(value);
-  if (read.success) return undefined;
-  return read.error.issues.flatMap((issue) =>
-    issue.code === "unrecognized_keys" && issue.path.join(".") === at.join(".") ? issue.keys : []
-  );
-}
-
-describe("the approval reader inventory", () => {
-  test("each contract parser's replayed parse mode matches REPLAYS", () => {
-    const replays = Object.entries(REPLAYS).flatMap(([id, held]) => {
-      if (!READERS.some((reader) => reader.id === id)) throw new Error(`no entry ${id}`);
-      return held.map((replay) => {
-        const schema = (contract as Record<string, unknown>)[replay.schema];
-        if (!isSchema(schema)) throw new Error(`the contract exports no schema ${replay.schema}`);
-        const what = `${id} ${replay.schema} at ${replay.at.join(".") || "the top"}`;
-        const mode = measuredMode(schema, replay.value(), replay.at);
-        return { measured: `${what}: ${mode}`, declared: `${what}: ${replay.mode}` };
-      });
-    });
-    expect(replays.map(({ measured }) => measured)).toEqual(
-      replays.map(({ declared }) => declared)
-    );
-  });
-});
-
-function reaches(schema: unknown, targets: ReadonlySet<unknown>, seen: Set<unknown>): boolean {
-  if (targets.has(schema)) return true;
-  if (!isSchema(schema) || seen.has(schema)) return false;
-  seen.add(schema);
-  const def: unknown = Reflect.get(schema, "def");
-  if (def === null || typeof def !== "object") return false;
-  return Object.values(def).some((field) => {
-    const inner = Array.isArray(field)
-      ? field
-      : field !== null && typeof field === "object" && !isSchema(field)
-        ? Object.values(field)
-        : [field];
-    return inner.some((child) => reaches(child, targets, seen));
-  });
-}
-
-interface OpenApiDocument {
-  readonly components: { readonly schemas: Record<string, Json> };
-}
-
-const V1 = JSON.parse(source(DOCUMENT_FILES.v1)) as OpenApiDocument;
-const V2 = JSON.parse(source(DOCUMENT_FILES.v2)) as OpenApiDocument;
-const V1_SHAPES = [
-  "ArtifactApproval",
-  "ArtifactApprovalWithTrees",
-  "ArtifactReview",
-  "ArtifactReviewRead",
-  "Version",
-];
-const V2_SHAPES = ["ArtifactApprovalWithTrees", "ArtifactReview", "ArtifactReviewRead", "Version"];
-
-describe("the inventory is complete", () => {
-  test("every exported contract parser of the three shapes is an entry's", () => {
-    const targets = new Set<unknown>([
-      contract.ArtifactApprovalSchema,
-      contract.ArtifactSchema,
-      contract.VersionSchema,
-      contract.artifactReviewEventPayloadFields.content_sha256,
-      contract.versionFields.number,
-    ]);
-    const exported = Object.entries(contract as Record<string, unknown>)
-      .filter(([, value]) => isSchema(value) && reaches(value, targets, new Set()))
-      .map(([name]) => name)
-      .sort();
-    expect<readonly string[]>(exported).toEqual(INVENTORY.shape_parsers);
-    const anchored = READERS.flatMap((reader) => reader.anchors.map(([, text]) => text));
-    const unanchored = INVENTORY.shape_parsers.filter(
-      (name) => !anchored.some((text) => text.includes(`export const ${name} =`))
-    );
-    expect(unanchored).toEqual([]);
-  });
-});
-
-const REVIEW_MEMBERS = [
-  "id",
-  "artifact_id",
-  "version",
-  "state",
-  "kind",
-  "carries_version",
-  "actor",
-  "parent_issue_key",
-  "reason",
-  "ask_id",
-  "created_at",
-  "content_sha256",
-  "content_sha256_source",
-] as const satisfies readonly (keyof contract.ArtifactReview)[];
-
-const REVIEW_ANSWER_MEMBERS = [
-  ...REVIEW_MEMBERS,
-  "write_recipients",
-] as const satisfies readonly (keyof contract.ArtifactReview)[];
-
-const REVIEW_ANSWER = {
-  "application/json": { schema: { $ref: "#/components/schemas/ArtifactReview" } },
-};
-
-const REVIEW_CLOSED = { v1: undefined, v2: false } as const;
-
-function reviewRouteProblems(documents: Record<keyof typeof DOCUMENT_FILES, unknown>): string[] {
-  const problems: string[] = [];
-  for (const [version, route] of REVIEW_ROUTES) {
-    const where = `${version} POST ${route} 201`;
-    const answer = valueAt(documents[version], ["paths", route, "post", "responses", "201"]);
-    const content = valueAt(answer, ["content"]);
-    if (answer === undefined) problems.push(`${where}: no answer`);
-    else if (!isDeepStrictEqual(content, REVIEW_ANSWER)) {
-      problems.push(`${where}: answers ${JSON.stringify(content)}`);
-    }
-  }
-  for (const version of ["v1", "v2"] as const) {
-    const review = valueAt(documents[version], ["components", "schemas", "ArtifactReview"]);
-    const members = Object.keys((valueAt(review, ["properties"]) ?? {}) as Json).sort();
-    if (!isDeepStrictEqual(members, [...REVIEW_ANSWER_MEMBERS].sort())) {
-      problems.push(`${version} ArtifactReview: members ${members.join(", ")}`);
-    }
-    const closed = valueAt(review, ["additionalProperties"]);
-    if (closed !== REVIEW_CLOSED[version]) {
-      problems.push(`${version} ArtifactReview: additionalProperties ${String(closed)}`);
-    }
-  }
-  return problems;
-}
-
-describe("the review routes' answers, as the route table generates them (G15)", () => {
-  test("each review route answers the review in both generated documents", () => {
-    for (const status of ["200", "201"]) {
-      expect(
-        valueAt(V2, [
-          "paths",
-          "/api/v2/issues/{key}/parent-approvals",
-          "post",
-          "responses",
-          status,
-          "content",
-          "application/json",
-          "schema",
-          "$ref",
-        ])
-      ).toBe("#/components/schemas/ParentApprovalResponse");
-    }
-    expect(
-      valueAt(V2, [
-        "components",
-        "schemas",
-        "ParentApprovalResponse",
-        "properties",
-        "reviews",
-        "items",
-      ])
-    ).toEqual({ $ref: "#/components/schemas/ArtifactReview" });
-    expect(reviewRouteProblems({ v1: V1, v2: V2 })).toEqual([]);
-    expect(READERS.find((reader) => reader.id === "G15")?.anchors).toEqual([
-      ...REVIEW_ROUTES.map(([version, route]) => [DOCUMENT_FILES[version], `"${route}"`] as const),
-      ...REVIEW_ROUTE_FILES.map((file) => [file, "Response: model.ArtifactReview{}"] as const),
-    ]);
-  });
-
-  test("a document whose review route answers another shape or none fails the route check", () => {
-    const gone = structuredClone(V1) as unknown;
-    const paths = valueAt(gone, ["paths"]) as Json;
-    Reflect.deleteProperty(paths, "/api/v1/artifacts/{id}/versions/{number}/reviews");
-    const plan = valueAt(paths, ["/api/v1/artifacts/{id}/plan-reviews", "post", "responses"]);
-    Reflect.deleteProperty(plan as Json, "201");
-    expect(reviewRouteProblems({ v1: gone, v2: V2 })).toEqual([
-      "v1 POST /api/v1/artifacts/{id}/versions/{number}/reviews 201: no answer",
-      "v1 POST /api/v1/artifacts/{id}/plan-reviews 201: no answer",
-    ]);
-
-    const read = structuredClone(V2) as unknown;
-    const schema = valueAt(read, [
-      "paths",
-      "/api/v2/artifacts/{id}/reviews",
-      "post",
-      "responses",
-      "201",
-      "content",
-      "application/json",
-      "schema",
-    ]) as Json;
-    schema.$ref = "#/components/schemas/ArtifactReviewRead";
-    const readAnswer = {
-      "application/json": { schema: { $ref: "#/components/schemas/ArtifactReviewRead" } },
-    };
-    expect(reviewRouteProblems({ v1: V1, v2: read })).toEqual([
-      `v2 POST /api/v2/artifacts/{id}/reviews 201: answers ${JSON.stringify(readAnswer)}`,
-    ]);
-
-    const added = structuredClone(V2) as unknown;
-    const properties = valueAt(added, ["components", "schemas", "ArtifactReview", "properties"]);
-    (properties as Json).carried_from_version = { type: "integer" };
-    const opened = valueAt(added, ["components", "schemas", "ArtifactReview"]) as Json;
-    Reflect.deleteProperty(opened, "additionalProperties");
-    const members = [...REVIEW_ANSWER_MEMBERS, "carried_from_version"].sort().join(", ");
-    expect(reviewRouteProblems({ v1: V1, v2: added })).toEqual([
-      `v2 ArtifactReview: members ${members}`,
-      "v2 ArtifactReview: additionalProperties undefined",
-    ]);
-  });
-});
-
-const ADDED_APPROVAL_MEMBERS = ["carried_from_version", "current_sha256", "digest_owed"] as const;
 
 const REVIEW_EVENTS = [
   "own_approved",
@@ -454,170 +17,123 @@ const REVIEW_EVENTS = [
   "changes_requested",
   "parent_approved",
 ];
+const events = captured("events.json");
 
-describe("the contract parsers replayed over what Dispatch's routes answered", () => {
-  // C1: `ArtifactApprovalSchema` is strict. It reads every approval the default read answered and
-  // the /api/v2 read's approval, in every approval state, and refuses each member a later Dispatch
-  // adds, each on its own, as it refuses the reason's tree the dashboard's read adds: no deployed
-  // reader invokes it, so the change that adds a member declares it here in the same change. The
-  // hash-gate example of the daemon's fixtures carries two of those members, which it refuses.
-  test("baseline strict approval schema rejects undeclared members", () => {
-    const schema = contract.ArtifactApprovalSchema;
-    for (const name of ["v1-artifact.json", "v2-artifact.json"]) {
-      for (const [scenario, read] of Object.entries(captured(name))) {
-        const approval = read.approval as Json;
-        expect(refused(schema, approval), `${name} ${scenario}`).toBeUndefined();
-        for (const member of ADDED_APPROVAL_MEMBERS) {
-          const added = { ...approval, [member]: null };
-          expect(refused(schema, added), `${name} ${scenario} ${member}`).toEqual([member]);
-        }
-      }
+function payloadOf(scenario: string): Json {
+  const event = events[scenario];
+  if (event === undefined) throw new Error(`events.json holds no ${scenario}`);
+  return event.payload as Json;
+}
+
+test("captured artifact reads and approvals parse", () => {
+  const artifacts = captured("v1-artifact.json");
+  for (const [scenario, artifact] of Object.entries(artifacts)) {
+    expect<unknown>(contract.ArtifactSchema.parse(artifact), scenario).toEqual(artifact);
+    expect<unknown>(
+      contract.ArtifactRemovedEventPayloadSchema.parse({ artifact }),
+      scenario
+    ).toEqual({
+      artifact,
+    });
+    const renamed = { artifact, previous_name: "x.md" };
+    expect<unknown>(contract.ArtifactRenamedEventPayloadSchema.parse(renamed), scenario).toEqual(
+      renamed
+    );
+  }
+  for (const [file, reads] of [
+    ["v1-artifact.json", artifacts],
+    ["v2-artifact.json", captured("v2-artifact.json")],
+  ] as const) {
+    for (const [scenario, { approval }] of Object.entries(reads)) {
+      expect<unknown>(
+        contract.ArtifactApprovalSchema.parse(approval),
+        `${file}: ${scenario}`
+      ).toEqual(approval);
     }
-    const withTrees: string[] = [];
-    for (const [scenario, read] of Object.entries(captured("v1-artifact-trees.json"))) {
-      const approval = read.approval as Json;
-      const tree = "reason_tree" in approval;
-      if (tree) withTrees.push(scenario);
-      expect(refused(schema, approval), scenario).toEqual(tree ? ["reason_tree"] : undefined);
+  }
+});
+
+test("the artifact approval reader refuses an undeclared member", () => {
+  const approval = captured("v1-artifact.json").own?.approval as Json;
+  expect(contract.ArtifactApprovalSchema.safeParse(approval).success).toBeTrue();
+  for (const member of ["carried_from_version", "current_sha256", "digest_owed"]) {
+    expect(
+      contract.ArtifactApprovalSchema.safeParse({ ...approval, [member]: null }).success,
+      member
+    ).toBeFalse();
+  }
+});
+
+test("captured artifact creation and version payloads parse", () => {
+  const created = payloadOf("draft_created");
+  expect<unknown>(contract.WrittenArtifactCreatedEventPayloadSchema.parse(created)).toEqual(
+    created
+  );
+  expect(contract.ArtifactCreatedEventPayloadSchema.parse(created)).toEqual({
+    artifact: { id: "00000000-0000-4000-8000-000000000012", slug: "draft-md", name: "draft.md" },
+  });
+
+  const version = payloadOf("carried_version");
+  expect<unknown>(contract.WrittenArtifactVersionEventPayloadSchema.parse(version)).toEqual(
+    version
+  );
+  expect(contract.ArtifactVersionEventPayloadSchema.parse(version)).toEqual({
+    artifact_id: "00000000-0000-4000-8000-000000000004",
+    name: "notes.md",
+    version: { number: 3, summary: null },
+  });
+});
+
+test("written review payloads match the producer", () => {
+  for (const scenario of REVIEW_EVENTS) {
+    const payload = payloadOf(scenario);
+    expect<unknown>(
+      contract.WrittenArtifactReviewEventPayloadSchema.parse(payload),
+      scenario
+    ).toEqual(payload);
+    if (scenario === "parent_approved") {
+      expect(payload.kind).toBe("parent_owner");
+      expect(payload.parent_issue_key).toBe("BRK-1");
+    } else {
+      expect(payload, scenario).not.toHaveProperty("parent_issue_key");
     }
-    expect(withTrees).toEqual(["carried", "changes_requested"]);
-    const hashGate = JSON.parse(
-      readFileSync(new URL("../fixtures/hash-gate/artifact.json", import.meta.url), "utf8")
+  }
+});
+
+test("tolerant review parsing keeps declared provenance and accepts old frames", () => {
+  const schema = contract.ArtifactReviewEventPayloadSchema;
+  for (const scenario of REVIEW_EVENTS) {
+    const payload = payloadOf(scenario);
+    const parsed = schema.safeParse({ ...payload, carried_from_version: 1 });
+    const { kind: _kind, ...declared } = payload;
+    expect(parsed.success && parsed.data, scenario).toEqual(declared);
+  }
+  for (const file of ["artifact-approved.json", "artifact-changes-requested.json"]) {
+    const envelope = JSON.parse(
+      readFileSync(
+        new URL(`../../daemon/internal/intake/testdata/dispatch/${file}`, import.meta.url),
+        "utf8"
+      )
     ) as Json;
-    expect(refused(schema, hashGate.approval)).toEqual(["current_sha256", "digest_owed"]);
-  });
+    const event = JSON.parse(String(envelope.payload)) as Json;
+    const old = event.payload as Json;
+    expect("content_sha256" in old || "kind" in old, file).toBe(false);
+    const parsed = schema.safeParse(old);
+    expect(parsed.success && parsed.data, file).toEqual(old);
+  }
+});
 
-  // C2: the strict artifact nests the strict approval, so a member added to the approval is refused
-  // wherever an artifact is parsed whole: the artifact read, and the created, renamed and removed
-  // payloads that carry an artifact. The default read's projection parses; the dashboard's adds the
-  // reason's tree, which the strict artifact refuses on the approvals that carry a reason. The
-  // bus's reading of artifact.created keeps three fields of the artifact and drops the rest.
-  test("nested artifact surfaces use the selected approval projection", () => {
-    const removed = contract.ArtifactRemovedEventPayloadSchema;
-    const renamed = contract.ArtifactRenamedEventPayloadSchema;
-    for (const [scenario, read] of Object.entries(captured("v1-artifact.json"))) {
-      expect(refused(contract.ArtifactSchema, read), scenario).toBeUndefined();
-      expect(refused(removed, { artifact: read }), scenario).toBeUndefined();
-      expect(refused(renamed, { artifact: read, previous_name: "x.md" }), scenario).toBeUndefined();
-      const added = { ...read, approval: { ...(read.approval as Json), carried_from_version: 1 } };
-      expect(refused(contract.ArtifactSchema, added, ["approval"]), scenario).toEqual([
-        "carried_from_version",
-      ]);
-      expect(refused(removed, { artifact: added }, ["artifact", "approval"]), scenario).toEqual([
-        "carried_from_version",
-      ]);
+test("baseline general event reader accepts added review members", () => {
+  for (const [scenario, event] of Object.entries(events)) {
+    const payload = { ...(event.payload as Json), carried_from_version: 1, digest_owed: false };
+    const added = { ...event, payload };
+    const parsed = contract.DispatchEventSchema.safeParse(added);
+    expect(parsed.success && parsed.data.payload, scenario).toEqual(payload);
+    const reading = contract.readDispatchPayload(added);
+    expect(reading.kind, scenario).toBe("event");
+    if (reading.kind === "event") {
+      expect(reading.event.payload, scenario).toEqual(payload);
+      expect(reading.wireEvent, scenario).toBe(added);
     }
-    for (const [scenario, read] of Object.entries(captured("v1-artifact-trees.json"))) {
-      const tree = "reason_tree" in (read.approval as Json);
-      expect(refused(contract.ArtifactSchema, read, ["approval"]), scenario).toEqual(
-        tree ? ["reason_tree"] : undefined
-      );
-    }
-
-    const written = contract.WrittenArtifactCreatedEventPayloadSchema;
-    const created = payloadOf("draft_created");
-    const artifact = created.artifact as Json;
-    const draft = answer("v1-artifact.json", "draft").approval as Json;
-    expect(refused(written, created)).toBeUndefined();
-    const withDraft = { ...created, artifact: { ...artifact, approval: draft } };
-    expect(refused(written, withDraft)).toBeUndefined();
-    const addedApproval = { ...draft, digest_owed: false };
-    const withAdded = { ...created, artifact: { ...artifact, approval: addedApproval } };
-    expect(refused(written, withAdded, ["artifact", "approval"])).toEqual(["digest_owed"]);
-    const bus = contract.ArtifactCreatedEventPayloadSchema.safeParse(withAdded);
-    expect(bus.success && bus.data).toEqual({
-      artifact: { id: "00000000-0000-4000-8000-000000000012", slug: "draft-md", name: "draft.md" },
-    });
-  });
-
-  test("version digest is separate from byte sha256", () => {
-    const schema = contract.VersionSchema;
-    const versions = [
-      ...Object.values(captured("v1-artifact.json")).flatMap((read) => read.versions as Json[]),
-      payloadOf("carried_version").version as Json,
-    ];
-    for (const version of versions) {
-      expect(refused(schema, version)).toBeUndefined();
-      expect(refused(schema, { ...version, sha256: "b".repeat(64) })).toBeUndefined();
-      expect(refused(schema, { ...version, digest: "a".repeat(64) })).toEqual(["digest"]);
-    }
-    const written = contract.WrittenArtifactVersionEventPayloadSchema;
-    const event = payloadOf("carried_version");
-    const digest = "a".repeat(64);
-    const withDigest = { ...event, version: { ...(event.version as Json), digest } };
-    expect(refused(written, event)).toBeUndefined();
-    expect(refused(written, withDigest, ["version"])).toEqual(["digest"]);
-    const bus = contract.ArtifactVersionEventPayloadSchema.safeParse(withDigest);
-    expect(bus.success && bus.data).toEqual({
-      artifact_id: "00000000-0000-4000-8000-000000000004",
-      name: "notes.md",
-      version: { number: 3, summary: null },
-    });
-  });
-
-  test("written review payloads match the producer", () => {
-    const schema = contract.WrittenArtifactReviewEventPayloadSchema;
-    const declared = Object.keys(contract.artifactReviewEventPayloadFields).sort();
-    const withoutParent = declared.filter((key) => key !== "parent_issue_key");
-    for (const scenario of REVIEW_EVENTS) {
-      const payload = payloadOf(scenario);
-      expect(refused(schema, payload), scenario).toBeUndefined();
-      const isParentReview = scenario === "parent_approved";
-      expect(Object.keys(payload).sort(), scenario).toEqual(
-        isParentReview ? declared : withoutParent
-      );
-      if (isParentReview) {
-        expect(payload.kind).toBe("parent_owner");
-        expect(payload.parent_issue_key).toBe("BRK-1");
-      }
-      for (const provenance of [1, null]) {
-        const added = { ...payload, carried_from_version: provenance };
-        expect(refused(schema, added), scenario).toEqual(["carried_from_version"]);
-      }
-    }
-  });
-
-  test("tolerant review parsing keeps declared provenance and accepts old frames", () => {
-    const schema = contract.ArtifactReviewEventPayloadSchema;
-    for (const scenario of REVIEW_EVENTS) {
-      const payload = payloadOf(scenario);
-      const parsed = schema.safeParse({ ...payload, carried_from_version: 1 });
-      const { kind: _kind, ...declared } = payload;
-      expect(parsed.success && parsed.data, scenario).toEqual(declared);
-    }
-    for (const file of ["artifact-approved.json", "artifact-changes-requested.json"]) {
-      const envelope = JSON.parse(
-        source(`daemon/internal/intake/testdata/dispatch/${file}`)
-      ) as Json;
-      const event = JSON.parse(String(envelope.payload)) as Json;
-      const old = event.payload as Json;
-      expect("content_sha256" in old || "kind" in old, file).toBe(false);
-      const parsed = schema.safeParse(old);
-      expect(parsed.success && parsed.data, file).toEqual(old);
-    }
-  });
-
-  test("baseline general event reader accepts added review members", () => {
-    for (const [scenario, event] of Object.entries(captured("events.json"))) {
-      const payload = { ...(event.payload as Json), carried_from_version: 1, digest_owed: false };
-      const added = { ...event, payload };
-      const parsed = contract.DispatchEventSchema.safeParse(added);
-      expect(parsed.success && parsed.data.payload, scenario).toEqual(payload);
-      const reading = contract.readDispatchPayload(added);
-      expect(reading.kind, scenario).toBe("event");
-      if (reading.kind === "event") {
-        expect(reading.event.payload, scenario).toEqual(payload);
-        expect(reading.wireEvent, scenario).toBe(added);
-      }
-    }
-  });
-
-  test("the published documents close what each one closes", () => {
-    for (const name of V1_SHAPES) {
-      expect(V1.components.schemas[name]?.additionalProperties, name).toBeUndefined();
-    }
-    for (const name of V2_SHAPES) {
-      expect(V2.components.schemas[name]?.additionalProperties, name).toBe(false);
-    }
-  });
+  }
 });

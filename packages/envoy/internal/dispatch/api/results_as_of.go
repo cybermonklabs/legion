@@ -11,19 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// The results of an issue's checks at a cut (decision 11). The read runs its present statements
-// under the cut, which the store binds to the shadows: the Verification document, the results
-// and the retractions are the rows at the cut. The checks come from the document's newest version
-// at the cut, which the read parses as the present read parses the live text
-// (checkBlocksAtTheCut). Where a result's commit stands, what a check compared its results with
-// and what CI's run said are GitHub reads now. So the read at a cut makes no read of GitHub and
-// reads no pull request head and no branch commit. It also writes none of what the present read
-// writes (pull_request_heads, branch_commits and the event issue.pull_request_attribution_changed).
-// It leaves those fields out (checksAtTheCut).
-
 // refuseResultsCommitAtCut refuses a read of the results at a cut that names a commit (?at=,
 // refuseParameterAtCut): the read compares a result with the commit through GitHub now, and a
-// read at a cut makes no GitHub read. It reports whether it answered.
 func refuseResultsCommitAtCut(w http.ResponseWriter, r *http.Request) bool {
 	return refuseParameterAtCut(w, r, "at",
 		"a read of the results at a past time compares no result with a commit, because where a commit stands is a GitHub read now")
@@ -51,8 +40,6 @@ func (s *server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifac
 	return checks, nil
 }
 
-// checkBlocksOfRendering is checkBlocksOfTree of markdown, a live rendering of document
-// artifactID, parsed as every read of the live text parses it (parseTypedBlocks).
 func checkBlocksOfRendering(artifactID, markdown string, texts map[string]string, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {
 	tree, err := parseTypedBlocks(artifactID, "check", markdown)
 	if err != nil {
@@ -61,8 +48,6 @@ func checkBlocksOfRendering(artifactID, markdown string, texts map[string]string
 	return checkBlocksOfTree(artifactID, tree, texts, trees), nil
 }
 
-// checkBlocksOfTree is checkBlocksIn of tree, the parse of a rendering of document artifactID,
-// with texts the text the block index stores for each block, by id (visitTypedBlocks).
 func checkBlocksOfTree(artifactID string, tree *pmdoc.Node, texts map[string]string, trees *displayTreeReader) []displaymodel.CheckBlock {
 	var checks []displaymodel.CheckBlock
 	var typedTrees []typedBlockTree
@@ -80,18 +65,6 @@ func checkBlocksOfTree(artifactID string, tree *pmdoc.Node, texts map[string]str
 	return checks
 }
 
-// checksAtTheCut completes checks, the checks of a read of the results at the cut ctx carries,
-// each at /checks/<index> of the answer with the results that the read loaded. A read at a cut
-// makes no GitHub read, so the answer leaves out what the present read takes from GitHub (reason
-// H): of each check, what it compared its results with, why it compared them with nothing, and
-// whether a pass of it stands; of a check that CI proves, what CI's run said (ci), and the result
-// that the present read derives from that run, which the read at a cut does not make; and of each
-// result, where its commit stands and the currency that older clients print. Of each result of a
-// check that the present read compares with the program's current deploy (readsTheLiveDeploy), it
-// leaves out not_counted, which the present read writes from that deploy now (markNotCounted).
-// It also leaves out, for reason E, each check's version and digest, which no record gives at
-// the cut (checkBlocksAtTheCut), and whether the words of the check moved after each result,
-// which compares them.
 func checksAtTheCut(ctx context.Context, checks []displaymodel.CheckBlock) {
 	at := elementsOf("/checks")
 	for index := range checks {

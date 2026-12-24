@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// Bound each operation so the opt-in recorder cannot hold a stalled database connection open
-// indefinitely or prevent the shim from processing its stream.
 const evidenceWriteTimeout = 3 * time.Second
 
 func (s *shim) openEvidence() error {
@@ -63,8 +61,6 @@ func (s *shim) closeEvidence() {
 	if s.evidence == nil {
 		return
 	}
-	// This connection is private to one launch. Close its socket without starting another
-	// network timeout after the stdout drain and the child have already ended.
 	s.cancelEvidence()
 	_ = s.evidence.Close(s.evidenceContext)
 }

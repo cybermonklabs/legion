@@ -1,12 +1,3 @@
-// The holder epoch on the role answers: each answer that
-// names a holder carries holder_epoch, the epoch of the claim it names as the role bucket stream's
-// leader holds it, and each answer that names no holder, or a claim that carries no epoch, carries
-// no holder_epoch key at all. The role read's 200 and its 404 for a lapsed holder also carry
-// claimed_at, the moment of the grant that wrote the claim they name, which the holder's renewals
-// and its hand-back mark leave as it was and a grant sets, and leave the key out for a claim whose
-// record holds no grant time. A claim whose epoch is ahead of the clock outlasts its claim's budget
-// and is answered as contention, writing nothing.
-
 package main
 
 import (
@@ -36,9 +27,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// epochAnswerRig is one listener's /v1 routes over the package's shared server, with every store
-// the role routes and the publish route read open as main opens them (withPublishRoute), and the
-// routes' log, shown when the row fails.
 type epochAnswerRig struct {
 	client   *bus.Client
 	registry *store.Registry
@@ -57,7 +45,6 @@ func newEpochAnswerRig(t *testing.T) *epochAnswerRig {
 	return &epochAnswerRig{client: client, registry: registry, sessions: sessions, deps: deps, routes: routes}
 }
 
-// epochRouteLogger is a routes' logger whose lines the test shows when it fails.
 func epochRouteLogger(t *testing.T) *logging.Logger {
 	t.Helper()
 	logs := &cmdtest.LockedBuffer{}
@@ -69,7 +56,6 @@ func epochRouteLogger(t *testing.T) *logging.Logger {
 	return logging.NewWithWriter("test", logs)
 }
 
-// serve sends one request through the rig's routes and answers it.
 func (r *epochAnswerRig) serve(t *testing.T, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	return serveEpochRoute(t, r.routes, method, path, body)
@@ -83,8 +69,6 @@ func serveEpochRoute(t *testing.T, routes http.Handler, method, path, body strin
 	return recorder
 }
 
-// live registers sessionID live in the rig's session registry, as its plugin's registration
-// leaves it.
 func (r *epochAnswerRig) live(t *testing.T, sessionID string) {
 	t.Helper()
 	if err := r.sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
@@ -92,16 +76,11 @@ func (r *epochAnswerRig) live(t *testing.T, sessionID string) {
 	}
 }
 
-// answerHolderEpoch is the holder_epoch key of answer's JSON body (frameHolderEpoch): its value,
-// and whether the body carries the key at all, which an answer that names no holder must not.
 func answerHolderEpoch(t *testing.T, answer *httptest.ResponseRecorder) (uint64, bool) {
 	t.Helper()
 	return frameHolderEpoch(t, "the answer", answer.Body.Bytes())
 }
 
-// requireAnswerHolderEpoch fails the row unless answer carries holder_epoch want, the epoch of the
-// claim the answer names. A want of 0 is a claim that carries no epoch, which no grant of this
-// build writes, so the row would test nothing.
 func requireAnswerHolderEpoch(t *testing.T, what string, answer *httptest.ResponseRecorder, want uint64) {
 	t.Helper()
 	if want == 0 {
@@ -113,7 +92,6 @@ func requireAnswerHolderEpoch(t *testing.T, what string, answer *httptest.Respon
 	}
 }
 
-// requireNoHolderEpoch fails the row unless answer carries no holder_epoch key at all.
 func requireNoHolderEpoch(t *testing.T, what string, answer *httptest.ResponseRecorder) {
 	t.Helper()
 	if got, carried := answerHolderEpoch(t, answer); carried {
@@ -122,8 +100,6 @@ func requireNoHolderEpoch(t *testing.T, what string, answer *httptest.ResponseRe
 	}
 }
 
-// answerClaimedAtKey is the claimed_at key of answer's JSON body as the answer wrote it, and
-// whether the body carries the key at all.
 func answerClaimedAtKey(t *testing.T, answer *httptest.ResponseRecorder) (json.RawMessage, bool) {
 	t.Helper()
 	var fields map[string]json.RawMessage
@@ -134,10 +110,6 @@ func answerClaimedAtKey(t *testing.T, answer *httptest.ResponseRecorder) (json.R
 	return raw, carried
 }
 
-// answerClaimedAt is the claimed_at key of answer's JSON body: its value, the moment in
-// milliseconds since 1970-01-01T00:00:00Z of the grant that wrote the claim the answer names, and
-// whether the body carries the key at all, which an answer that names no holder must not. A value
-// that is no positive integer fails the row: a grant's moment is a clock reading, never 0.
 func answerClaimedAt(t *testing.T, answer *httptest.ResponseRecorder) (int64, bool) {
 	t.Helper()
 	raw, carried := answerClaimedAtKey(t, answer)
@@ -151,9 +123,6 @@ func answerClaimedAt(t *testing.T, answer *httptest.ResponseRecorder) (int64, bo
 	return claimedAt, true
 }
 
-// requireAnswerClaimedAt fails the row unless answer carries claimed_at want, the moment of the
-// grant that wrote the claim the answer names (store.RoleClaim.ClaimedAt). A want of 0 is a claim
-// that carries no moment, which no grant writes, so the row would test nothing.
 func requireAnswerClaimedAt(t *testing.T, what string, answer *httptest.ResponseRecorder, want int64) {
 	t.Helper()
 	if want == 0 {
@@ -165,8 +134,6 @@ func requireAnswerClaimedAt(t *testing.T, what string, answer *httptest.Response
 	}
 }
 
-// requireNoClaimedAt fails the row unless answer carries no claimed_at key at all, whatever value
-// it would hold: the answer names no claim, or a claim whose record holds no grant time.
 func requireNoClaimedAt(t *testing.T, what string, answer *httptest.ResponseRecorder) {
 	t.Helper()
 	if raw, carried := answerClaimedAtKey(t, answer); carried {
@@ -175,8 +142,6 @@ func requireNoClaimedAt(t *testing.T, what string, answer *httptest.ResponseReco
 	}
 }
 
-// epochConflict is the body of a 409 of POST /v1/roles/set or /v1/roles/set-if-holder, as a client
-// decodes it.
 type epochConflict struct {
 	Code          string  `json:"code"`
 	Error         string  `json:"error"`
@@ -194,8 +159,6 @@ func decodeEpochConflict(t *testing.T, answer *httptest.ResponseRecorder) epochC
 	return conflict
 }
 
-// requireMismatchNames fails the row unless answer is the revision mismatch's 409 for role naming
-// standing, its holder, its revision and its epoch.
 func requireMismatchNames(t *testing.T, what string, answer *httptest.ResponseRecorder, role string, standing store.RoleClaim) {
 	t.Helper()
 	conflict := decodeEpochConflict(t, answer)
@@ -207,10 +170,6 @@ func requireMismatchNames(t *testing.T, what string, answer *httptest.ResponseRe
 	requireAnswerHolderEpoch(t, what, answer, standing.HolderEpoch())
 }
 
-// epochClusterRig is one listener's role routes over a three-server cluster
-// (testnats.StartCluster) whose role bucket keeps three copies: the bucket stream's leader is one
-// member, and a direct get is the read a copy one write behind can answer, which a row holds at a
-// record (holdRoleCopyBehind) while it reads the leader through the same registry.
 type epochClusterRig struct {
 	registry *store.Registry
 	deps     *listenerDeps
@@ -244,10 +203,6 @@ func newEpochClusterRig(t *testing.T) *epochClusterRig {
 	return &epochClusterRig{registry: registry, deps: deps, routes: routes}
 }
 
-// grantThenAnother is the role bucket with another listener's grant of role landing once, just
-// after the first update of role whose record names claimant has landed: after the grant the
-// claim route made and before that route's answer. It keeps the record the claimant's update
-// wrote. Every other call is the bucket's own.
 type grantThenAnother struct {
 	natsgo.KeyValue
 	role, claimant string
@@ -263,8 +218,6 @@ func (kv *grantThenAnother) Update(key string, value []byte, last uint64) (uint6
 	return revision, err
 }
 
-// landed keeps value and runs then, once, when value is the first record of role naming claimant
-// that an update through this handle or its jetstream twin (grantThenAnotherJS) has landed.
 func (kv *grantThenAnother) landed(key string, value []byte) {
 	if key != kv.role {
 		return
@@ -277,10 +230,6 @@ func (kv *grantThenAnother) landed(key string, value []byte) {
 	}
 }
 
-// requireRoleReadClaimedAt reads GET /v1/roles/<role> through the rig's routes, after step, and
-// fails the row unless it answers the 200 of a live holder (live) or the 404 holder_lapsed of a
-// lapsed one naming claim's holder at claim's revision, and carries claim's claimed_at. claim is
-// role's claim as the role bucket stream's leader holds it once step has landed.
 func (r *epochAnswerRig) requireRoleReadClaimedAt(t *testing.T, step, role string, live bool, claim store.RoleClaim) {
 	t.Helper()
 	status, reason := http.StatusOK, ""
@@ -304,14 +253,6 @@ func (r *epochAnswerRig) requireRoleReadClaimedAt(t *testing.T, step, role strin
 	requireAnswerClaimedAt(t, "GET /v1/roles/"+role+" after "+step, answer, claim.ClaimedAt)
 }
 
-// renewEpochRole renews sessionID's claims through registry as a registration of instance's
-// process renews them (store.Registry.RenewRoleClaims), over sessionID's interest record as the
-// bucket holds it, and answers role's claim as the role bucket stream's leader then holds it. It
-// fails the row as UNKNOWN unless the renewal wrote standing, the claim before it, at a later
-// revision under the same grant and moment, renewed at a moment past standing's own renewal and
-// other than its claimed_at: a renewal that did not move renewed_at wrote nothing a reader could
-// tell, and one stamped in the grant's own millisecond leaves renewed_at equal to claimed_at, so
-// the row could not tell an answer that wrote one from an answer that wrote the other.
 func renewEpochRole(t *testing.T, registry *store.Registry, sessionID, instance, role string, standing store.RoleClaim) store.RoleClaim {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -333,15 +274,6 @@ func renewEpochRole(t *testing.T, registry *store.Registry, sessionID, instance,
 	return renewed
 }
 
-// requireClaimedAtFollowsTheGrant is rows I-A14 (live) and I-A15: the role read of a claim the
-// holder's grant wrote, then after each of 20 registrations of the holder, after its hand-back
-// mark, after a claim again by the holder's own process and after another session's grant over
-// that, each read once its step has landed. Both holders are registered live where live says,
-// and registered nowhere, gone, where it does not. The grants, the registrations and the mark go
-// through another listener's store on a clock the row moves (store.WithClock over a
-// clocktest.Fake), each step a millisecond past the last, with no sleep, so each registration
-// moves renewed_at past claimed_at and past the registration before it; the rig's routes read
-// each claim as the role bucket stream's leader holds it.
 func requireClaimedAtFollowsTheGrant(t *testing.T, live bool, holder, next, role string) {
 	t.Helper()
 	const registrations = 20
@@ -366,9 +298,6 @@ func requireClaimedAtFollowsTheGrant(t *testing.T, live bool, holder, next, role
 		rig.requireRoleReadClaimedAt(t, fmt.Sprintf("%s's registration %d", holder, registration), role, live, standing)
 	}
 
-	// The holder hands the role back as an unsubscribe of its lane topic that states no process
-	// does (store.Registry.Remove with no authority): that release frees no claim, so it marks
-	// the one it read handed back.
 	stamps.Advance(time.Millisecond)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -398,22 +327,6 @@ func requireClaimedAtFollowsTheGrant(t *testing.T, live bool, holder, next, role
 	rig.requireRoleReadClaimedAt(t, next+"'s grant", role, live, taken)
 }
 
-// I-A, the role answers. Rows I-A1 to I-A8, I-A13, I-A17 and I-A18 name a holder, and each carries
-// holder_epoch, the epoch of the claim it names as the role bucket stream's leader holds it
-// (store.Registry.RoleClaimFromLeader), which I-A3, I-A6 and I-A17 name while the copy a direct
-// get reaches is one write behind and still names the former holder. Rows I-A9 to I-A12 name no
-// holder, or a claim that carries no epoch, and carry no holder_epoch key at all. Rows I-A14 and
-// I-A15 are the role read's 200 and its 404 for a lapsed holder, and each carries claimed_at, the
-// moment in milliseconds of the grant that wrote the claim it names as the leader holds it
-// (store.RoleClaim.ClaimedAt): 20 registrations of the holder and its hand-back mark leave it as it
-// was, though each registration moved renewed_at past it, and a claim again by the holder's own
-// process and another session's grant each set that claim's own. I-A12 carries the claimed_at the
-// previous build's grant stored.
-// I-A9 carries no claimed_at key either, and neither does I-A16, a claim whose record holds no
-// grant time (a bare session id an earlier build stored, which store.DecodeRoleClaim reads with
-// ClaimedAt 0): its 200 names its holder with no holder_epoch key until a renewal of this build
-// binds the claim an epoch, and with no claimed_at key before that renewal or after it, since the
-// renewal keeps claimed_at 0.
 func TestEveryRoleAnswerThatNamesAHolderCarriesItsEpoch(t *testing.T) {
 	t.Parallel()
 
@@ -443,7 +356,6 @@ func TestEveryRoleAnswerThatNamesAHolderCarriesItsEpoch(t *testing.T) {
 		t.Parallel()
 		const holder, role = "ses_epoch_read_gone", "epoch-answer-gone"
 		rig := newEpochAnswerRig(t)
-		// The holder registered nowhere: its session is gone, and its claim stands.
 		want := mustGrantEpochRole(t, rig.registry, holder, holdingProcess, role)
 
 		answer := rig.serve(t, http.MethodGet, "/v1/roles/"+role, "")
@@ -469,8 +381,6 @@ func TestEveryRoleAnswerThatNamesAHolderCarriesItsEpoch(t *testing.T) {
 		restore := holdRoleCopyBehind(t, rig.registry, lostLaneRole)
 		defer restore()
 		claimRole(t, rig.deps, next, lostLaneRole)
-		// Control: a direct get of the claim answers the former holder's record, so a read of
-		// that copy would name the former holder and its epoch.
 		requireCopyBehind(t, rig.registry, former, next)
 		want := epochLeaderClaim(t, rig.registry, lostLaneRole)
 
@@ -504,9 +414,6 @@ func TestEveryRoleAnswerThatNamesAHolderCarriesItsEpoch(t *testing.T) {
 		}
 		requireAnswerHolderEpoch(t, first+"'s claim", granted, epochLeaderClaim(t, rig.registry, role).HolderEpoch())
 
-		// A third claim, another listener's, lands once the second claim's grant has landed and
-		// before the route answers it: an answer read off the bucket after the grant would name
-		// the third claim's epoch.
 		other := openEpochListenerStore(t, rig.client)
 		landing := &grantThenAnother{KeyValue: registryRoleKV(t, rig.registry), role: role, claimant: second}
 		landing.then = func() {
@@ -560,14 +467,11 @@ func TestEveryRoleAnswerThatNamesAHolderCarriesItsEpoch(t *testing.T) {
 		t.Parallel()
 		const former, holder = "ses_epoch_guarded_behind_former", "ses_epoch_guarded_behind"
 		rig := newGrantGuardRig(t)
-		// The former holder registered nowhere, so the holder's soft claim takes the role from it.
 		formerClaim := mustGrantEpochRole(t, rig.deps.registry, former, holdingProcess, lostLaneRole)
 		restore := holdRoleCopyBehind(t, rig.deps.registry, lostLaneRole)
 		defer restore()
 		rig.passEpoch(formerClaim.HolderEpoch())
 		rig.seed(t, holder, lostLaneRole)
-		// Control: a direct get of the claim answers the former holder's record, so a guard that
-		// decided on that copy would name the former holder and its epoch.
 		requireCopyBehind(t, rig.deps.registry, former, holder)
 		ageRoleClaim(t, rig.deps, lostLaneRole, 2*rig.liveWindow())
 		completed := rig.deps.registry.RoleClaimRepair().CompletedAt
@@ -673,8 +577,6 @@ func TestEveryRoleAnswerThatNamesAHolderCarriesItsEpoch(t *testing.T) {
 		}
 		requireAnswerHolderEpoch(t, "the holder-conditional claim's 409", refused, want.HolderEpoch())
 
-		// Another process of the holder's session takes the role with its hard claim: a change of
-		// holder, which raises the epoch.
 		taken := rig.serve(t, http.MethodPost, "/v1/roles/set-if-holder", conditionalClaim(holder, secondProcess))
 
 		if taken.Code != http.StatusOK {
@@ -827,8 +729,6 @@ func TestEveryRoleAnswerThatNamesAHolderCarriesItsEpoch(t *testing.T) {
 		const holder, role = "ses_epoch_no_grant_time", "epoch-answer-no-grant-time"
 		rig := newEpochAnswerRig(t)
 		rig.live(t, holder)
-		// The bare session id an earlier build stored, which store.DecodeRoleClaim reads as a
-		// claim with ClaimedAt 0.
 		if _, err := registryRoleKV(t, rig.registry).Create(role, []byte(holder)); err != nil {
 			t.Fatalf("store %s's claim as the bare session id %s: %v", role, holder, err)
 		}
@@ -852,8 +752,6 @@ func TestEveryRoleAnswerThatNamesAHolderCarriesItsEpoch(t *testing.T) {
 
 		requireNoHolderEpoch(t, "GET /v1/roles/"+role+" after the bare session id's store", readNoGrantTime("the bare session id's store", bare))
 
-		// A registration of the holder's process renews the claim through the store, which
-		// rewrites the record as a structured claim, binds it an epoch and keeps claimed_at 0.
 		if _, err := rig.registry.Upsert(store.Interest{SessionID: holder, MachineID: "test-machine"}, []string{contracts.RoleTopicPrefix + role}); err != nil {
 			t.Fatalf("register %s's interest in %s's lane topic: %v", holder, role, err)
 		}
@@ -861,12 +759,6 @@ func TestEveryRoleAnswerThatNamesAHolderCarriesItsEpoch(t *testing.T) {
 		requireAnswerHolderEpoch(t, "GET /v1/roles/"+role+" after its renewal", readNoGrantTime("its renewal", renewed), renewed.HolderEpoch())
 	})
 
-	// The publish route's 200 names a holder and carries an epoch only where that is the claim the
-	// answered forward went to. A sender publishes to a role while another session holds it, then
-	// claims the role, then repeats the publish under the same dedupe key: an echo, which is
-	// answered from the forward the route stored for the earlier holder (roleSend.deliveredHeld)
-	// and names the sender, the holder now. That forward carries the earlier holder's epoch, which
-	// the answer naming the sender leaves out (roleSend.delivered).
 	t.Run("I-A19 an echo's repeat names its sender as the holder and carries no epoch of the earlier holder's claim", func(t *testing.T) {
 		t.Parallel()
 		const earlier, role, key = "ses_epoch_echo_earlier", "epoch-answer-echo", "epoch-answer-echo-key"
@@ -904,14 +796,6 @@ func TestEveryRoleAnswerThatNamesAHolderCarriesItsEpoch(t *testing.T) {
 	})
 }
 
-// A hard claim over a claim whose epoch is ahead of the registry's clock waits for that clock to
-// read past the standing epoch, and a wait that outlasts the claim's budget (sendRequestBudget)
-// writes nothing: the claim ends with store.ErrRoleEpochAheadOfClock, which errors.Is matches to
-// store.ErrRoleClaimContended, so the route answers it as contention, 503 with Retry-After: 1, in
-// a body naming its own cause and not the contention's, and rolls the claim's role topic back off
-// the claimant's interest record. The standing claim was granted by another listener whose epoch
-// clock reads an hour ahead of this one's, the wall clock this listener's registry raises on
-// (store.WithEpochClock's default).
 func TestAClaimWhoseRaiseOutlastsItsBudgetIsAnswered503AndWritesNothing(t *testing.T) {
 	t.Parallel()
 	const former, claimant, role = "ses_epoch_ahead_holder", "ses_epoch_ahead_claimant", "epoch-answer-ahead"
@@ -938,8 +822,6 @@ func TestAClaimWhoseRaiseOutlastsItsBudgetIsAnswered503AndWritesNothing(t *testi
 		t.Fatalf("a claim over a claim an hour ahead of the clock answered %d, Retry-After %q, %s; want 503 with Retry-After: 1 naming %q, the refusal of an epoch ahead of the clock, and not a bus that did not answer",
 			answer.Code, answer.Header().Get("Retry-After"), answer.Body.String(), store.ErrRoleEpochAheadOfClock)
 	}
-	// No write changed the record under the claim, so the body does not carry
-	// store.ErrRoleClaimContended's text, which says one did.
 	if strings.Contains(refusal.Error, store.ErrRoleClaimContended.Error()) {
 		t.Fatalf("a claim over a claim an hour ahead of the clock answered the error %q; want its own cause without %q",
 			refusal.Error, store.ErrRoleClaimContended)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -20,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// Filter unseen checks before counting matches so a private check cannot change the caller's refusal.
 func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, value string) (resolvedCheck, error) {
 	ancestors, err := refs.IssueAncestors(ctx, q, issueKey)
 	if err != nil {
@@ -29,13 +29,13 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 	scope := append([]string{issueKey}, ancestors...)
 
 	blockID, artifactFilter := value, ""
+	var pin int
 	if ref, ok := text.CanonicalBlockRef(value); ok {
-		// A block of a document carries its document's fields and no Item; a block of a comment
-		// or a message names that item in Item and is no check.
 		if ref.Item != "" || ref.IssueKey == "" || ref.ID == "" || ref.Block == "" {
 			return resolvedCheck{}, unknownCheck(value)
 		}
 		blockID = ref.Block
+		pin = ref.Pin
 		document, held, err := s.verificationDocument(ctx, q, ref.IssueKey, ref.ID)
 		if err != nil {
 			return resolvedCheck{}, err
@@ -46,42 +46,59 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 		artifactFilter = document.ID
 	}
 
+	latest := "0"
+	if pin != 0 {
+		latest = resultLatestStoredSQL
+	}
 	rows, err := q.Query(ctx, `
-		select a.issue_key, a.slug, a.id::text, coalesce(d.changed_version, 0), coalesce(d.text_sha256, ''),
-		       coalesce(approved.version, 0), i.project_key, p.visibility = 'private'
+		select a.issue_key, a.slug, a.id::text, `+resultCheckIndexSQL+`,
+		       coalesce(approved.version, 0), i.project_key, p.visibility = 'private', `+latest+`
 		from artifacts a
 		join issues i on i.key = a.issue_key
 		join projects p on p.key = i.project_key
 		left join lateral (`+approvedCheckCandidateSQL+`) approved on true
-		left join document_blocks d on d.artifact_id = a.id
-		    and d.type = 'check' and d.block_id = $2
+		left join `+resultCheckIndexJoinSQL+`
 		where `+inboxsql.AliasedVerificationRole+`
-		  and a.issue_key = any($1) and (approved.version is not null or d.block_id is not null)
-		  and ($3 = '' or a.id::text = $3)
+		  and a.issue_key = any($1) and (approved.version is not null or d.block_id is not null or $4)
+		  and ($3 = '' or a.id = nullif($3, '')::uuid)
 		order by a.issue_key
-	`, scope, blockID, artifactFilter)
+	`, scope, blockID, artifactFilter, pin != 0)
 	if err != nil {
 		return resolvedCheck{}, fmt.Errorf("resolve check %q of %s: %w", value, issueKey, err)
 	}
-	// matchedCheck is one check the value matches, with its document's slug, which its reference
-	// names, and its issue's project and whether that project is private.
 	type matchedCheck struct {
 		check         resolvedCheck
 		slug, project string
 		private       bool
+		latest        int
 	}
 	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (matchedCheck, error) {
 		match := matchedCheck{check: resolvedCheck{checkBlockRef: checkBlockRef{BlockID: blockID}}}
 		err := row.Scan(&match.check.IssueKey, &match.slug, &match.check.ArtifactID, &match.check.Version, &match.check.SHA256,
-			&match.check.approvalCandidate, &match.project, &match.private)
+			&match.check.approvalCandidate, &match.project, &match.private, &match.latest)
 		return match, err
 	})
 	if err != nil {
 		return resolvedCheck{}, fmt.Errorf("resolve check %q of %s: %w", value, issueKey, err)
 	}
-	found = seenBy(ctx, caller, found, func(match matchedCheck) (string, bool) { return match.project, match.private })
-	if viewer, held := viewerFrom(ctx); held && !viewerSeesEveryRow(viewer) {
-		found = slices.DeleteFunc(found, func(match matchedCheck) bool { return !slices.Contains(viewer.Sees, match.project) })
+	if len(found) > 0 {
+		readCtx, err := freshResultViewer(ctx, q)
+		if err != nil {
+			return resolvedCheck{}, err
+		}
+		found = slices.DeleteFunc(found, func(match matchedCheck) bool {
+			return !seesAnswerProject(readCtx, caller, match.project, match.private)
+		})
+	}
+	if pin != 0 {
+		if len(found) == 0 {
+			return resolvedCheck{}, unknownCheck(value)
+		}
+		match := found[0]
+		check := match.check
+		check.pin = pin
+		check.checkResolution, err = s.resolveCheckPin(ctx, q, check.checkBlockRef, check.indexedCheck, match.latest, pin, value)
+		return check, err
 	}
 	matches := found[:0]
 	for _, match := range found {
@@ -131,6 +148,101 @@ func (s *server) resolveCheck(ctx context.Context, q queryer, issueKey, caller, 
 		}
 	}
 	return check, nil
+}
+
+const resultIndexWait = time.Second
+
+func withResultIndexRetry[T any](ctx context.Context, s *server, waited *bool, read func() (T, error)) (T, error) {
+	result, err := read()
+	refusal, ok := err.(*apiError)
+	if !ok || refusal.code != apicode.BlockIndexOwed || *waited {
+		return result, err
+	}
+	*waited = true
+	if err := s.clock().Sleep(ctx, resultIndexWait); err != nil {
+		var zero T
+		return zero, err
+	}
+	return read()
+}
+
+const (
+	resultCheckIndexSQL     = `coalesce(d.changed_version, 0), coalesce(d.text_sha256, '')`
+	resultCheckIndexJoinSQL = `document_blocks d on d.artifact_id = a.id and d.type = 'check' and d.block_id = $2`
+	resultLatestStoredSQL   = `coalesce((select max(number) from artifact_versions where artifact_id = a.id), 0)`
+)
+
+func unknownResultPin(value string, latest int) error {
+	return errorf(apicode.UnknownCheck,
+		"%s names a missing version or does not name the check's current words. Read the check before retrying: the current document version is v%d",
+		value, latest)
+}
+
+func (s *server) resolveCheckPin(ctx context.Context, q queryer, check checkBlockRef, indexed indexedCheck, latest, pin int, value string) (checkResolution, error) {
+	if latest == 0 {
+		return checkResolution{}, unknownCheck(value)
+	}
+	if pin > latest {
+		return checkResolution{}, unknownResultPin(value, latest)
+	}
+	currentVersion := latest
+	var approved checkResolution
+	if indexed.approvalCandidate != 0 {
+		resolution, held, err := approvedCheckResolution(ctx, q, check, indexed.approvalCandidate)
+		if err != nil {
+			return checkResolution{}, err
+		}
+		if held {
+			approved = resolution
+			currentVersion = approved.approvedDocumentVersion
+			if pin == currentVersion {
+				return approved, nil
+			}
+		}
+	}
+	pinned, held, err := s.owedVersionTexts.BlockText(ctx, q, check.ArtifactID, pin, check.BlockID)
+	if err != nil {
+		return checkResolution{}, err
+	}
+	if !held {
+		return checkResolution{}, unknownResultPin(value, currentVersion)
+	}
+	current := pinned
+	if pin != currentVersion {
+		current, held, err = s.owedVersionTexts.BlockText(ctx, q, check.ArtifactID, currentVersion, check.BlockID)
+		if err != nil {
+			return checkResolution{}, err
+		}
+		if !held || (pinned != current && !equalCheckWords(pinned, current)) {
+			return checkResolution{}, unknownResultPin(value, currentVersion)
+		}
+	}
+	if approved.approvedDocumentVersion != 0 {
+		return approved, nil
+	}
+	opening, _, _ := strings.Cut(current, "\n")
+	kind, attrs, ok := pmdoc.ParseTypedDirectiveOpen(opening)
+	if !ok || kind != "check" {
+		return checkResolution{}, unknownResultPin(value, latest)
+	}
+
+	behind := indexed.Version == 0
+	if !behind && indexed.Version != latest && indexed.Version != pin {
+		stamped, held, err := s.owedVersionTexts.BlockText(ctx, q, check.ArtifactID, indexed.Version, check.BlockID)
+		if err != nil {
+			return checkResolution{}, err
+		}
+		behind = !held || (stamped != current && !equalCheckWords(stamped, current))
+	}
+	if behind {
+		document, _, _ := strings.Cut(value, "#")
+		return checkResolution{}, blockIndexOwed(document, value, latest)
+	}
+	return checkResolution{
+		indexedCheck:          indexed,
+		Attributes:            docs.CheckAttributesOf(&pmdoc.Node{Type: kind, Attrs: pmdoc.Attrs{Block: attrs}}),
+		pinnedDocumentVersion: latest,
+	}, nil
 }
 
 func approvedCheckResolution(ctx context.Context, q queryer, ref checkBlockRef, version int) (checkResolution, bool, error) {
