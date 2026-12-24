@@ -79,8 +79,10 @@ const LATE_HANDLED = sessionUser("sess-restore-late-handled");
 const REPLAY = sessionUser("sess-restore-replay");
 const PROFILE = sessionUser("sess-restore-profile");
 const RESTORED = sessionUser("sess-restore-restored");
-/** A second context of RESTORED's session: a token of no project. */
-const SECOND_TOKEN: TokenAnswer = { ...TOKEN, projects: [] };
+/** A second context of RESTORED's session, of OPS alone: the scope predicate keeps the copies of
+ *  each context, all of OPS here and of PROJECT there, out of the other's merged view. */
+const SECOND_PROJECT = "OPS";
+const SECOND_TOKEN: TokenAnswer = { ...TOKEN, projects: [SECOND_PROJECT] };
 const RESTORED_SECOND: NativeSessionUser = {
   sid: RESTORED.sid,
   ctx: tokenAnswerContextId(SECOND_TOKEN, RESTORED.sid),
@@ -532,7 +534,10 @@ const CLOCK_MARGIN_MS = 5 * 60 * 1000;
       // Mail of another context after the snapshot, so the lost copy sits above the sequences the
       // restored stream reuses, whatever ran before this row.
       for (const label of ["after snapshot 1", "after snapshot 2"]) {
-        await storeCopy(cluster, harness, RESTORED_SECOND, { label });
+        await storeCopy(cluster, harness, RESTORED_SECOND, {
+          label,
+          originProject: SECOND_PROJECT,
+        });
       }
       const p = await storeCopy(cluster, harness, RESTORED, {
         label: "retried",
@@ -591,6 +596,7 @@ const CLOCK_MARGIN_MS = 5 * 60 * 1000;
         publicationId: retried,
         sourceStreamId: RESTORED_SOURCE,
         sourceSeq: 11n,
+        originProject: SECOND_PROJECT,
       });
       await begin(RESTORED_SECOND, host, { token: SECOND_TOKEN });
       await positionPast(RESTORED_SECOND, again.seq);

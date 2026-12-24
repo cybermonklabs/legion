@@ -126,7 +126,7 @@ const HEAD_PAIR = sessionUser("sess-positions-head-pair");
 const OTHER_PAIR = sessionUser("sess-positions-other-pair");
 const OTHER_PAIR_EARLIER = {
   sid: OTHER_PAIR.sid,
-  ctx: contextId(OTHER_PAIR.sid, "session", true, [PROJECT]),
+  ctx: contextId(OTHER_PAIR.sid, TOKEN.scope, true, [PROJECT]),
 };
 const OWN_FIRST = sessionUser("sess-positions-own-first");
 const HEADERLESS = sessionUser("sess-positions-headerless");

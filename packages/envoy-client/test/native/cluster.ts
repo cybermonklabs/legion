@@ -198,7 +198,7 @@ export const NOTIFICATIONS_STREAM = "ENVOY_NOTIFICATIONS";
 
 /** The metadata key a stream's identity is kept under (`consumernames.StreamIdentityMetadataKey`,
  *  which `bus.StreamIDMetadataKey` names); the contracts declare none. */
-const STREAM_ID_METADATA_KEY = "envoy_stream_id";
+export const STREAM_ID_METADATA_KEY = "envoy_stream_id";
 
 /** The send subjects every session user may publish, each a service export of the store account
  *  and a subject ENVOY_NOTIFICATIONS captures: direct mail to an agent and mail to a role. */

@@ -96,7 +96,14 @@ const STREAMS = sessionUser("sess-protocol-streams");
 const INJECTED = sessionUser("sess-protocol-injected");
 const CONTROLS = sessionUser("sess-protocol-controls");
 const REPAIR = sessionUser("sess-protocol-repair");
-const INPUT = sessionUser("sess-protocol-input");
+/** The agent-input row's token names OPS beside PROJECT, so that catch-up's scope predicate lets
+ *  through the planted copy of OPS whose family subject names PROJECT, for the library to refuse
+ *  `project_mismatch`. */
+const INPUT_TOKEN: TokenAnswer = { ...TOKEN, projects: [PROJECT, "OPS"] };
+const INPUT: NativeSessionUser = {
+  sid: "sess-protocol-input",
+  ctx: tokenAnswerContextId(INPUT_TOKEN, "sess-protocol-input"),
+};
 const ROLE_INPUT = sessionUser("sess-protocol-role-input");
 const ENVELOPE = sessionUser("sess-protocol-envelope");
 const ROLE_ENVELOPE = sessionUser("sess-protocol-role-envelope");
@@ -607,6 +614,7 @@ function recording(host: HostStandIn): {
           clock,
           host: recorder.host,
           periods,
+          token: INPUT_TOKEN,
           connect: gate.connect,
         });
         sessions.push(session);

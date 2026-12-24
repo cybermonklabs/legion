@@ -30,6 +30,7 @@ import {
 import { connectionGate } from "../../test/native/connection-gate";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
 import { writeGenerationKey } from "../../test/native/generation-key";
+import { storeRepositoryAuthority } from "../../test/native/github-authority";
 import { type HostStandIn, hostStandIn } from "../../test/native/host-stand-in";
 import { requestLog } from "../../test/native/request-log";
 import {
@@ -111,7 +112,9 @@ const PREDECESSOR = sessionUser("sess-forged-predecessor");
 const SWAP_PREDECESSOR = sessionUser("sess-forged-swap-predecessor");
 const DISPATCH_FORM_PREDECESSOR = sessionUser("sess-forged-dispatch-form-predecessor");
 
-const PULL_REQUEST = githubSubject("acme", "widgets", "pr.42");
+const PULL_REQUEST_OWNER = "acme";
+const PULL_REQUEST_REPO = "widgets";
+const PULL_REQUEST = githubSubject(PULL_REQUEST_OWNER, PULL_REQUEST_REPO, "pr.42");
 const WORKFLOW_RUN = "notifications.ci.acme.widgets.workflow_run";
 const ISSUE_COMMENT = dispatchIssueSubject(PROJECT, "INFRA-12", "comment.created");
 /** The role service's send endpoints, `envoy.roles.v1.send.<kind>.<caller>`. */
@@ -121,13 +124,15 @@ const SESSION_SEND = `envoy.roles.v1.send.session.${PEER.sid}.${PEER.ctx}`;
 type Mode = "live" | "catch-up";
 
 /** One copy of the check's cases: the mailbox it is stored in, its envelope's source and topic,
- *  and the Envoy-Origin-Subject it is stored with. */
+ *  the Envoy-Origin-Subject it is stored with, and the payload that names a GitHub event's
+ *  repository, from which catch-up decides whether a context may get the event. */
 interface Case {
   readonly name: string;
   readonly mailbox: "session" | "role";
   readonly source: Envelope["source"];
   readonly origin: string;
   readonly topic: string;
+  readonly payload?: string;
 }
 
 /** The check's cases for `user`'s context, which holds `role`. A refused case's topic is one the
@@ -148,6 +153,7 @@ function casesFor(user: NativeSessionUser, role: string): readonly Case[] {
       source: "github",
       origin: PULL_REQUEST,
       topic: roleTopic,
+      payload: JSON.stringify({ repo: `${PULL_REQUEST_OWNER}/${PULL_REQUEST_REPO}` }),
     },
     { name: "5 ci", mailbox: "session", source: "github", origin: WORKFLOW_RUN, topic: roleTopic },
     {
@@ -339,6 +345,7 @@ interface InheritedOutcome {
             envelope: envelopeBody(kase.topic, PEER.sid, {
               source: kase.source,
               payload_summary: kase.name,
+              ...(kase.payload === undefined ? {} : { payload: kase.payload }),
             }),
           });
           byDigest.set(copy.digest, kase.name);
@@ -400,6 +407,7 @@ interface InheritedOutcome {
       try {
         if (mode === "catch-up") {
           await storeSessionCopies();
+          await storeRepositoryAuthority(harness, PULL_REQUEST_OWNER, PULL_REQUEST_REPO, [PROJECT]);
           gate.hold("deadletter");
         }
         const session = await startSession({
