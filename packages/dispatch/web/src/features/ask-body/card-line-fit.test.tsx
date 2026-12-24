@@ -24,14 +24,12 @@ function FittedHeader({ id }: { readonly id: string }): ReactNode {
   );
 }
 
-test("font refits yield but a Copy label change refits before another frame", async () => {
+function installFitPage() {
   const resize = installResizeObserver();
   const frames = new Map<number, FrameRequestCallback>();
   let nextFrame = 0;
-  let now = 0;
-  let width = 100;
-  const measured: string[] = [];
-  const nowSpy = spyOn(performance, "now").mockImplementation(() => now);
+  const page = { measured: [] as string[], now: 0, width: 100 };
+  const nowSpy = spyOn(performance, "now").mockImplementation(() => page.now);
   const request = spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
     frames.set(++nextFrame, callback);
     return nextFrame;
@@ -44,14 +42,60 @@ test("font refits yield but a Copy label change refits before another frame", as
   ) {
     const id = this.getAttribute("data-measure");
     if (id !== null) {
-      measured.push(id);
-      now += 20;
+      page.measured.push(id);
+      page.now += 20;
     }
-    return new DOMRect(0, 0, this.hasAttribute("data-strip") ? width : 30, 15);
+    return new DOMRect(0, 0, this.hasAttribute("data-strip") ? page.width : 30, 15);
   });
   const fonts = Object.getOwnPropertyDescriptor(document, "fonts");
   const fontEvents = new EventTarget();
   Object.defineProperty(document, "fonts", { configurable: true, value: fontEvents });
+  return {
+    fontEvents,
+    frames,
+    page,
+    resize,
+    runFrame: () => {
+      const frame = frames.entries().next().value;
+      if (frame === undefined) throw new Error("queued header did not request a frame");
+      frames.delete(frame[0]);
+      act(() => frame[1](page.now));
+    },
+    restore: () => {
+      if (fonts === undefined) Reflect.deleteProperty(document, "fonts");
+      else Object.defineProperty(document, "fonts", fonts);
+      dimensions.mockRestore();
+      request.mockRestore();
+      cancel.mockRestore();
+      nowSpy.mockRestore();
+      resize.restore();
+    },
+  };
+}
+
+test("a resized header refits before the frame that draws its new size", () => {
+  const fit = installFitPage();
+  const view = render(<FittedHeader id="only" />);
+  try {
+    expect(fit.page.measured).toEqual(["only"]);
+    fit.page.measured.length = 0;
+    fit.page.width = 40;
+    const strip = screen.getByTestId("only").querySelector("[data-strip]");
+    if (strip === null) throw new Error("the header draws no strip");
+    fit.resize.resize(strip);
+    expect(fit.page.measured).toEqual(["only"]);
+    expect(screen.getByTestId("only")).toHaveAttribute("data-split", "true");
+    while (fit.frames.size > 0) fit.runFrame();
+    expect(fit.page.measured).toEqual(["only"]);
+  } finally {
+    view.unmount();
+    fit.restore();
+  }
+});
+
+test("font refits stop once the frame's budget is spent, and a Copy label change refits before another frame", async () => {
+  const fit = installFitPage();
+  const { measured } = fit.page;
   const view = render(
     <>
       <FittedHeader id="first" />
@@ -61,27 +105,23 @@ test("font refits yield but a Copy label change refits before another frame", as
   try {
     expect(measured).toEqual(["first", "second"]);
     measured.length = 0;
-    width = 40;
+    fit.page.width = 40;
     act(() => {
-      fontEvents.dispatchEvent(new Event("loadingdone"));
-      fontEvents.dispatchEvent(new Event("loadingdone"));
+      fit.fontEvents.dispatchEvent(new Event("loadingdone"));
+      fit.fontEvents.dispatchEvent(new Event("loadingdone"));
     });
-    expect(measured).toEqual([]);
-    expect(frames.size).toBe(1);
+    expect(measured).toEqual(["first"]);
+    expect(screen.getByTestId("first")).toHaveAttribute("data-split", "true");
+    expect(screen.getByTestId("second")).toHaveAttribute("data-split", "false");
+    expect(fit.frames.size).toBe(1);
 
-    for (const id of ["first", "second"]) {
-      const frame = frames.entries().next().value;
-      if (frame === undefined) throw new Error("queued header did not request a frame");
-      frames.delete(frame[0]);
-      const count = measured.length;
-      act(() => frame[1](now));
-      expect(measured.slice(count)).toEqual([id]);
-      expect(screen.getByTestId(id)).toHaveAttribute("data-split", "true");
-    }
-    expect(frames.size).toBe(0);
+    fit.runFrame();
+    expect(measured).toEqual(["first", "second"]);
+    expect(screen.getByTestId("second")).toHaveAttribute("data-split", "true");
+    while (fit.frames.size > 0) fit.runFrame();
 
     measured.length = 0;
-    width = 100;
+    fit.page.width = 100;
     const first = screen.getByTestId("first");
     const copied = within(first).getByRole("button", { name: "Copy" });
     const changed = Promise.withResolvers<void>();
@@ -98,15 +138,9 @@ test("font refits yield but a Copy label change refits before another frame", as
     expect(first).toHaveAttribute("data-split", "false");
     expect(screen.getByTestId("second")).toHaveAttribute("data-split", "true");
     expect(measured).toEqual(["first"]);
-    expect(frames.size).toBe(0);
+    expect(fit.frames.size).toBe(0);
   } finally {
     view.unmount();
-    if (fonts === undefined) Reflect.deleteProperty(document, "fonts");
-    else Object.defineProperty(document, "fonts", fonts);
-    dimensions.mockRestore();
-    request.mockRestore();
-    cancel.mockRestore();
-    nowSpy.mockRestore();
-    resize.restore();
+    fit.restore();
   }
 });

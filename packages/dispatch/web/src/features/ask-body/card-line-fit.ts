@@ -29,26 +29,29 @@ const WHOLE: Readonly<Record<string, string>> = { flex: "none", width: "max-cont
 const REFIT_BUDGET_MS = 8;
 const pendingRefits = new Set<() => void>();
 let refitFrame: number | undefined;
+let refitBudgetEnd: number | undefined;
 
 function requestRefitFrame(): void {
-  if (refitFrame !== undefined || pendingRefits.size === 0) return;
+  if (refitFrame !== undefined) return;
   refitFrame = window.requestAnimationFrame(() => {
-    const stopAt = performance.now() + REFIT_BUDGET_MS;
+    refitFrame = undefined;
+    refitBudgetEnd = undefined;
+    if (pendingRefits.size === 0) return;
+    refitBudgetEnd = performance.now() + REFIT_BUDGET_MS;
     for (const refit of pendingRefits) {
       pendingRefits.delete(refit);
       refit();
-      if (performance.now() >= stopAt) break;
+      if (performance.now() >= refitBudgetEnd) break;
     }
-    refitFrame = undefined;
     requestRefitFrame();
   });
 }
 
-function discardRefit(refit: () => void): void {
-  pendingRefits.delete(refit);
-  if (pendingRefits.size !== 0 || refitFrame === undefined) return;
-  window.cancelAnimationFrame(refitFrame);
-  refitFrame = undefined;
+function refitInBudget(refit: () => void): void {
+  refitBudgetEnd ??= performance.now() + REFIT_BUDGET_MS;
+  requestRefitFrame();
+  if (pendingRefits.size === 0 && performance.now() < refitBudgetEnd) flushSync(refit);
+  else pendingRefits.add(refit);
 }
 
 function px(length: string): number {
@@ -183,11 +186,7 @@ export function useCardLineFit({
       chosen.current = next;
       setChoice(next);
     };
-    // Font, size and content notifications often arrive together for many cards.
-    const refit = () => {
-      pendingRefits.add(choose);
-      requestRefitFrame();
-    };
+    const refit = () => refitInBudget(choose);
     const sizes = new ResizeObserver(refit);
     let watched: readonly Element[] = [];
     const watchSizes = () => {
@@ -212,8 +211,7 @@ export function useCardLineFit({
           return element?.closest("[data-copy-ref]") != null;
         })
       ) {
-        // Copy feedback belongs to this frame, not the batch of background refits.
-        discardRefit(choose);
+        pendingRefits.delete(choose);
         flushSync(choose);
       } else {
         refit();
@@ -225,7 +223,7 @@ export function useCardLineFit({
     document.fonts.addEventListener("loadingdone", refit);
     choose();
     return () => {
-      discardRefit(choose);
+      pendingRefits.delete(choose);
       sizes.disconnect();
       contents.disconnect();
       touchFloor.removeEventListener("change", refit);
