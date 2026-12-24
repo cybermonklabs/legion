@@ -608,7 +608,7 @@ func TestPutClearingGapThatLosesEveryWriteAnswersTheOwnRecordCarryingTheChange(t
 			t.Parallel()
 			client := givenUpClient(t)
 			now := clocktest.New(time.Date(2026, 11, 6, 9, 30, 0, 0, time.UTC))
-			r := openBindingRegistry(t, client, WithSessionClock(now.Now))
+			r := openBindingRegistry(t, client, WithSessionClock(now.Now), WithSessionTTL(time.Minute))
 			// The cancel is losingUpdateKV's escape from a loop that keeps losing past its bound.
 			ctx, cancel := context.WithCancel(testwait.Context(t))
 			defer cancel()
