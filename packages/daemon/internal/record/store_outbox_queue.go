@@ -77,6 +77,10 @@ func (s *Postgres) Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error 
 }
 
 func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, error) {
+	var createdAt *time.Time
+	if !row.CreatedAt.IsZero() {
+		createdAt = &row.CreatedAt
+	}
 	if !json.Valid(row.Payload) {
 		return 0, fmt.Errorf("enqueue %s for %s: payload is not JSON", row.Kind, row.Issue)
 	}
@@ -84,10 +88,6 @@ func (s *Postgres) EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int
 		if err := supersedeTaskBranchHeads(ctx, tx, row); err != nil {
 			return 0, err
 		}
-	}
-	var createdAt *time.Time
-	if !row.CreatedAt.IsZero() {
-		createdAt = &row.CreatedAt
 	}
 	statement := enqueueOutboxSQL
 	if row.Kind == OutboxKindGatewayClass {

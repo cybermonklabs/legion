@@ -601,6 +601,93 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 	}
 }
 
+func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
+	t.Parallel()
+	decided := map[OutboxKind]string{
+		OutboxKindSupervise:                "op start",
+		OutboxKindNotice:                   "every row",
+		OutboxKindHookPrompt:               "every row",
+		OutboxKindCapPrompt:                "every row",
+		OutboxKindPhaseEnded:               "every row",
+		OutboxKindRoleMessage:              "every row",
+		OutboxKindUpdateAsk:                "every row",
+		OutboxKindMergeQueueRemoval:        "every row",
+		OutboxKindMergeForward:             "every row",
+		OutboxKindAgentMessage:             "every row",
+		OutboxKindCheckWake:                "every row",
+		OutboxKindCheckLook:                "every row",
+		OutboxKindCheckBound:               "every row",
+		OutboxKindControllerNotice:         "",
+		OutboxKindDispatchStatus:           "",
+		OutboxKindDispatchMessage:          "",
+		OutboxKindGateSeed:                 "",
+		OutboxKindPendingBasisSeed:         "",
+		OutboxKindReparentSeed:             "",
+		OutboxKindLingerClose:              "",
+		OutboxKindIssueSuspend:             "",
+		OutboxKindWorkspaceRemove:          "",
+		OutboxKindIssueBranch:              "",
+		OutboxKindTaskBranch:               "",
+		OutboxKindIssueBundle:              "",
+		OutboxKindIssueRelease:             "",
+		OutboxKindGatedStepsPublish:        "",
+		OutboxKindProjectControllerPublish: "",
+		OutboxKindClaimRelease:             "",
+		OutboxKindDesignGatesPublish:       "",
+		OutboxKindMergeQueueRead:           "",
+		OutboxKindTaskPullRequestsClose:    "",
+		OutboxKindTaskCopyRemove:           "",
+		OutboxKindConflictConfirm:          "",
+		OutboxKindPullRequestLinkRead:      "",
+		OutboxKindPullRequestBranchRead:    "",
+		OutboxKindRoleHoldersPublish:       "",
+		OutboxKindStepRecord:               "",
+		OutboxKindPlanRecord:               "",
+		OutboxKindAttestationRecord:        "",
+		OutboxKindDesignChanges:            "",
+		OutboxKindCloseRead:                "",
+		OutboxKindCloseWaitPublish:         "",
+		OutboxKindMergeRead:                "",
+		OutboxKindForwardMergeRead:         "",
+		OutboxKindRetroBound:               "",
+		OutboxKindStateChange:              "",
+		OutboxKindStateAdmission:           "",
+		OutboxKindStateBoot:                "",
+		OutboxKindWorkerEvent:              "",
+		OutboxKindGatewayClass:             "",
+		OutboxKindWaitDue:                  "every row",
+		OutboxKindCoreOutage:               "",
+		OutboxKindCorePoint:                "",
+	}
+	for _, lane := range OutboxLanes() {
+		for _, kind := range LaneKinds(lane) {
+			if _, ok := decided[kind]; !ok {
+				t.Errorf("%s runs on the %s lane and nobody decided whether a project's pause holds it: add it to pauseHolds or to this test as not held", kind, lane)
+			}
+		}
+	}
+	listed := map[OutboxKind]string{}
+	for _, hold := range pauseHolds {
+		if _, twice := listed[hold.kind]; twice {
+			t.Errorf("pauseHolds names %s twice", hold.kind)
+		}
+		listed[hold.kind] = "every row"
+		if hold.op != "" {
+			listed[hold.kind] = "op " + string(hold.op)
+		}
+	}
+	for kind, want := range decided {
+		if got := listed[kind]; got != want {
+			t.Errorf("a project's pause holds %s as %q, want %q", kind, got, want)
+		}
+	}
+	for kind := range listed {
+		if _, ok := decided[kind]; !ok {
+			t.Errorf("pauseHolds names %s, which this test decides nothing of", kind)
+		}
+	}
+}
+
 func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 9, 23, 1, 0, 0, 0, time.UTC)

@@ -315,7 +315,7 @@ func TestPodUpdateAskWaitsWhileItsClaimsLockIsHeldAndIsDeliveredOnce(t *testing.
 	rig.tick()
 	row := rig.awaitAskQueued(claim.RoleImplementer, podUpdateRound)
 	rig.settleAll()
-	row = claimStoredOutboxRow(t, rig.lane, row)
+	row.LeaseToken = leaseOutboxRow(t, rig.lane.pool, row.ID)
 
 	inside, held := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(held) })
@@ -389,7 +389,7 @@ func TestPodUpdateAskDeliveredAsTheDaemonStopsIsStillMarked(t *testing.T) {
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	row := rig.awaitAskQueued(claim.RoleImplementer, podUpdateRound)
 	rig.settleAll()
-	row = claimStoredOutboxRow(t, rig.lane, row)
+	row.LeaseToken = leaseOutboxRow(t, rig.lane.pool, row.ID)
 
 	stopping, stop := context.WithCancel(rig.ctx)
 	defer stop()

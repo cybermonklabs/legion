@@ -554,8 +554,8 @@ type KeptSet struct {
 // LockKept locks the kept rows and readmitted approvals of set, each table in one statement in the
 // stable issue/ref order every taker of them uses. One statement per table is one ascending pass,
 // so two takers of overlapping sets wait for each other rather than each holding a row the other
-// needs. A caller takes it before any catch-up, logical-key or outbox-row lock (UnclaimedKept, and
-// the settlements a notice row's run writes under its lease).
+// needs. A caller takes it before any catch-up, logical-key or outbox-row lock (the settlements a
+// notice row's run writes under its lease).
 func LockKept(ctx context.Context, tx pgx.Tx, set KeptSet) error {
 	decisions, approvals := "owner.tree = any($1)", "issue = any($1)"
 	args := []any{set.Trees}
@@ -592,19 +592,13 @@ func KeptClaimTrees(ctx context.Context, tx pgx.Tx, row int64) ([]string, error)
 	return trees, nil
 }
 
-// UnclaimedKept locks every kept row of tree, and tree's readmitted approval (LockKept), before it
-// reads which of them nothing claims: the composer that reads them claims what it names in the
-// same transaction (ClaimKeptDecisions), so a second composer of the tree waits here until the
-// first commits and then reads the first's claims. The lock is its own statement, so the read
-// after it judges each claim against a snapshot that holds every claimer committed before the lock
-// was granted. Without it the second composer would read a claim the first has not committed as
-// no claim, name the decision too, and two tellings would name it.
 func (s *Postgres) UnclaimedKept(ctx context.Context, tx pgx.Tx, tree string) ([]ParkedDecision, KeptApproval, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return nil, KeptApproval{}, err
+	if _, err := tx.Exec(ctx, `select 1 from parked_decisions kept join issues owner on owner.key = kept.issue
+		where owner.tree = $1 order by kept.issue, kept.ref for update of kept`, tree); err != nil {
+		return nil, KeptApproval{}, fmt.Errorf("lock the decisions owed to %s: %w", tree, err)
 	}
-	if err := LockKept(ctx, tx, KeptSet{Trees: []string{tree}}); err != nil {
-		return nil, KeptApproval{}, err
+	if _, err := tx.Exec(ctx, `select 1 from readmitted_approvals where issue = $1 for update`, tree); err != nil {
+		return nil, KeptApproval{}, fmt.Errorf("lock the approval kept for %s: %w", tree, err)
 	}
 	decisions, err := parkedDecisions(ctx, tx, tree, true)
 	if err != nil {

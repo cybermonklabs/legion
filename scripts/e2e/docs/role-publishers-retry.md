@@ -65,8 +65,6 @@
   `ROLE_PUBLISH_WORK` names build scratch; `ROLE_PUBLISH_EVIDENCE` names logs and verdicts (default `$ROLE_PUBLISH_WORK/evidence`).
   `ROLE_PUBLISH_GO_LOCK` names the shared Go lock.
   Go compilation and test commands take that lock with `GOGC=20`, `GOMAXPROCS=2`, `-p 1`, `-gcflags='all=-N -l -dwarf=false'` and `-ldflags='-w -s'`.
-  `load.log` records a sample every 2 s plus each row's start and end: NATS API/consumer/message counters and response times, process CPU/RSS, and node/cgroup load.
-  Load samples decide no verdict.
   Each driver preserves its command's exit status and requires a verdict for every listed case; a build failure, skip or missing case is not a pass.
 
 ### Broker-429 delay control

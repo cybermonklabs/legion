@@ -22,10 +22,12 @@ Each is the answer as the listener gave it, saved by the capture program
 `TestPublishSendsTheCapturedRequest` (`../../publish_request_test.go`) publishes
 each fixture's topic, message, payload and dedupe key through `notify.HTTPPublisher.Publish` and
 checks that the request it sends holds every key of the saved request, each with the same bytes,
-and no other, for each fixture in `capturedAnswerRules` (`../../publish_answers_test.go`).
-`TestPublishAnswersTheHolderTheListenerForwardedTo` (`../../publish_request_test.go`) replays each
-fixture's response through a stand-in listener to check how `notify.HTTPPublisher.Publish` reads
-every answer.
+and no other. `TestPublishAnswersTheHolderTheListenerForwardedTo`
+(`../../publish_request_test.go`) replays each fixture's response through a stand-in listener to
+check how `notify.HTTPPublisher.Publish` reads every answer.
+`TestTheSizeAnswerFixturesCannotStandInForEachOther` exchanges the two captured size responses
+and requires each rule to reject the other's diagnostic, although both have status 413 and name
+the maximum payload.
 
 The fixture's type, its one writer and its one reader are `../../publishfixture`'s `Fixture`,
 `Write` and `Read`: the capture program writes each fixture with `Write`, and the tests read each
@@ -39,7 +41,7 @@ with `Read`, which refuses a member the type does not hold.
   the fixture's `request.body_gzip` names: `413-body` (a 4.5 MiB payload),
   `413-forward-too-large` (1.5 MiB), and `413-forward-relay-room` (calibrated against the live
   listener's relay room). Every other fixture's request body is inline.
-  The capture writer records each body's `body_sha256` from the bytes it sent.
+  The tests check each body, inline or gzipped, against its `body_sha256`.
 - `capture.sh`: makes the fixtures (below).
 - `../../publishcapture/main.go`: the capture program, outside `testdata/` so that `go build ./...`
   and `go vet ./...` compile it. It builds an owner-step notice, calls `Publish` of the daemon it
@@ -117,8 +119,7 @@ beforehand.
 
 These fixtures were captured in a build Job by `capture.sh` at the commit each fixture's `base`
 names, from listeners built at the commits each fixture's `listener` names, with `CAPTURE_RUN`
-set to the placeholder `job/<capture-job>`, except the four answers of `e4228bc5`, whose `run`
-names the build Job that captured them. Every other name in them is the script's own: the neutral
+set to the placeholder `job/<capture-job>`. Every name in them is the script's own: the neutral
 key `ACME` (`ACME-9001`, `legion-acme-acme-9001-architect`), loopback addresses, and the
 documentation address `192.0.2.1` (RFC 5737) that `421-host`'s request sends as its `Host`.
 
@@ -310,4 +311,5 @@ After an import, run these separately from `packages/daemon`:
 ```sh
 go test -count=1 -v -run '^TestPublishSendsTheCapturedRequest$' ./internal/notify/
 go test -count=1 -v -run '^TestPublishAnswersTheHolderTheListenerForwardedTo$' ./internal/notify/
+go test -count=1 -v -run '^TestTheSizeAnswerFixturesCannotStandInForEachOther$' ./internal/notify/
 ```

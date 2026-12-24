@@ -508,6 +508,36 @@ function standInDaemon(owed: LegionOwed): StandInDaemon {
   };
 }
 
+test("a record of another role phase sends no reminder", async () => {
+  const daemon = standInDaemon(OWES_NOTHING);
+  const { reminder, timers, sent, asked } = rig({ claim: () => tester, owed: daemon.owed });
+
+  expect(await reminder.settle(said("Tested the change."))).toBeUndefined();
+  expect(await reminder.settle(inBackground("Started the suite."))).toBeUndefined();
+  await fireLast(timers);
+  await reminder.armResumeReminder();
+  await fireLast(timers);
+
+  expect(sent).toEqual([]);
+  expect(asked()).toBe(3);
+  expect(daemon.stateReads()).toBe(0);
+});
+
+// If this test fails because it is brittle, delete it.
+test("the role own open phase is reminded", async () => {
+  const daemon = standInDaemon({ owes: true, work: TESTING });
+  const { reminder, timers, sent } = rig({ claim: () => tester, owed: daemon.owed });
+
+  const continuation = await reminder.settle(said("Tested the change."));
+  expect(continuation).toBe(reminderText("Tested the change.", TESTING));
+  expect(continuation).toContain(`Your turn ended with ${TESTING} still owed`);
+  expect(await reminder.settle(said("Still testing."))).toBeUndefined();
+  await fireLast(timers);
+
+  expect(sent).toEqual([reminderText("Still testing.", TESTING)]);
+  expect(daemon.stateReads()).toBe(0);
+});
+
 // If this test fails because it is brittle, delete it.
 test("a read past its bound sends no reminder, and arms the next timer", async () => {
   const handed: AbortSignal[] = [];
@@ -641,24 +671,6 @@ test("a role woken by a role-topic message after its accepted completion is remi
   expect(sent).toEqual([]);
   expect(published).toEqual([]);
   expect(reminder.phaseWake()).toEqual({ nextReminderAt: null });
-});
-
-// An inbound update moves the rhythm's count, not the daemon's answer that the phase is closed.
-test("an update message sent to a role whose phase is closed produces no reminder", async () => {
-  const { reminder, timers, sent } = rig({ owed: async () => OWES_NOTHING });
-
-  // The role finished its phase: its last tool call was the completion, and its turn settled.
-  reminder.apply({ kind: "tool-call" });
-  expect(await reminder.settle(said("Handed off."))).toBeUndefined();
-
-  // The daemon's update message, and the turn it starts.
-  reminder.turnStarted();
-  reminder.apply({ kind: "inbound" });
-  expect(await reminder.settle(said("Nothing of mine to push."))).toBeUndefined();
-  expect(await reminder.settle(said("Still nothing."))).toBeUndefined();
-  for (const timer of [...timers]) await timer.callback();
-
-  expect(sent).toEqual([]);
 });
 
 test("a read that times out sends no reminder and no notice", async () => {
@@ -847,24 +859,6 @@ async function settlePastTheThreshold({ reminder, timers }: Rig): Promise<void> 
   }
 }
 
-// A tester whose issue is in another role's phase owes nothing at its settle or either timer.
-test("a record of another role phase sends no reminder", async () => {
-  const daemon = standInDaemon(OWES_NOTHING);
-  const { reminder, timers, sent, asked } = rig({ claim: () => tester, owed: daemon.owed });
-
-  expect(await reminder.settle(said("Tested the change."))).toBeUndefined();
-  // A turn that ends with its background work running buys a quiet wait, whose timer asks again
-  // and sends nothing; so does the resume timer.
-  expect(await reminder.settle(inBackground("Started the suite."))).toBeUndefined();
-  await fireLast(timers);
-  await reminder.armResumeReminder();
-  await fireLast(timers);
-
-  expect(sent).toEqual([]);
-  expect(asked()).toBe(3);
-  expect(daemon.stateReads()).toBe(0);
-});
-
 test("tells the architect nothing for a role whose claim does not work the current phase", async () => {
   const daemon = standInDaemon(OWES_NOTHING);
   const run = rig({ claim: () => tester, owed: daemon.owed });
@@ -940,21 +934,6 @@ test("a reviewer moved out of its phase by its own request_backward_move is remi
   expect(run.published).toEqual([]);
   expect(run.asked()).toBe(7);
   expect(run.reminder.phaseWake()).toEqual({ nextReminderAt: null });
-  expect(daemon.stateReads()).toBe(0);
-});
-
-// If this test fails because it is brittle, delete it.
-test("the role own open phase is reminded", async () => {
-  const daemon = standInDaemon({ owes: true, work: TESTING });
-  const { reminder, timers, sent } = rig({ claim: () => tester, owed: daemon.owed });
-
-  const continuation = await reminder.settle(said("Tested the change."));
-  expect(continuation).toBe(reminderText("Tested the change.", TESTING));
-  expect(continuation).toContain(`Your turn ended with ${TESTING} still owed`);
-  expect(await reminder.settle(said("Still testing."))).toBeUndefined();
-  await fireLast(timers);
-
-  expect(sent).toEqual([reminderText("Still testing.", TESTING)]);
   expect(daemon.stateReads()).toBe(0);
 });
 
@@ -1060,6 +1039,21 @@ test("a reminder machine made afresh reports nothing while the daemon answers th
     await fireLast(owing.timers);
     expect(owing.sent, label).toEqual([reminderText("", WORK)]);
   }
+});
+
+test("an update message sent to a role whose phase is closed produces no reminder", async () => {
+  const { reminder, timers, sent } = rig({ owed: async () => OWES_NOTHING });
+
+  reminder.apply({ kind: "tool-call" });
+  expect(await reminder.settle(said("Handed off."))).toBeUndefined();
+
+  reminder.turnStarted();
+  reminder.apply({ kind: "inbound" });
+  expect(await reminder.settle(said("Nothing of mine to push."))).toBeUndefined();
+  expect(await reminder.settle(said("Still nothing."))).toBeUndefined();
+  for (const timer of [...timers]) await timer.callback();
+
+  expect(sent).toEqual([]);
 });
 
 test("a notice accepted after its run ended acknowledges nothing of the next run", async () => {

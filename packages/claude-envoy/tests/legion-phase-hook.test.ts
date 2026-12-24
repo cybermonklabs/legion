@@ -1,5 +1,6 @@
 import { afterEach, expect, jest, test } from "bun:test"
-import { readFile, writeFile } from "node:fs/promises"
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { daemonContract } from "@legion/contracts/daemon-contract"
 import {
@@ -15,7 +16,6 @@ import { ACTIVITY_REPORT_BOUND_MS } from "@legion/pi-shared/session-activity"
 import { answersNever } from "@legion/pi-shared/test/daemon-state"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import {
   competingReminderEntry,
@@ -81,8 +81,6 @@ interface Harness {
   readonly close: () => Promise<void>
 }
 
-const harnessDirectory = temporaryDirectories("claude-envoy-phase-hook-")
-
 async function harness(
   options: {
     readonly record?: string
@@ -105,7 +103,7 @@ async function harness(
     readonly claimAfterBoot?: boolean
   } = {},
 ): Promise<Harness> {
-  const directory = harnessDirectory()
+  const directory = await mkdtemp(join(tmpdir(), "claude-envoy-phase-hook-"))
   const file = phaseStallFile(directory, SESSION)
   const stateDirectory = join(directory, "dispatch-state", SESSION)
   if (options.record !== undefined) await writeFile(file, options.record)
@@ -254,6 +252,7 @@ async function harness(
     lines,
     close: async () => {
       endpoint.stop()
+      await rm(directory, { recursive: true, force: true })
     },
   }
 }

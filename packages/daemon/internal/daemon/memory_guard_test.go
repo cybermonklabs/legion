@@ -56,9 +56,7 @@ func roleMessageRows(t *testing.T, pool *store.Pool, issue string) []record.Outb
 	return held
 }
 
-// boundMemoryGuardKills returns an isolated pool and records, a holder bound to their workflow,
-// and the tester's claim token for memoryGuardIssue, which the workflow records in testing.
-func boundMemoryGuardKills(t *testing.T) (*store.Pool, record.Store, *memoryGuardKills, claim.Token) {
+func boundMemoryGuardKills(t *testing.T) (*store.Pool, *memoryGuardKills, claim.Token) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -71,7 +69,7 @@ func boundMemoryGuardKills(t *testing.T) (*store.Pool, record.Store, *memoryGuar
 	if err != nil {
 		t.Fatal(err)
 	}
-	return pool, records, kills, token
+	return pool, kills, token
 }
 
 func appliedMemoryGuardKills(t *testing.T, pool *store.Pool, eventID string) int {
@@ -87,7 +85,7 @@ func appliedMemoryGuardKills(t *testing.T, pool *store.Pool, eventID string) int
 func TestMemoryGuardAKillReportedTwiceIsOneNoteOnTheReportingRolesTopic(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool, records, kills, token := boundMemoryGuardKills(t)
+	pool, kills, token := boundMemoryGuardKills(t)
 	report := memoryGuardKill()
 
 	for range 2 {
@@ -106,8 +104,9 @@ func TestMemoryGuardAKillReportedTwiceIsOneNoteOnTheReportingRolesTopic(t *testi
 	}
 
 	publisher := &outboxPublisher{}
-	runner := &outbox{log: quietLogger(), pool: pool, records: records, notices: publisher, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-	row := claimStoredOutboxRow(t, runner, rows[0])
+	runner := &outbox{log: quietLogger(), pool: pool, records: record.NewStore(), notices: publisher, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	row := rows[0]
+	row.LeaseToken = leaseOutboxRow(t, pool, row.ID)
 	if err := runner.execute(ctx, row); err != nil {
 		t.Fatalf("run the note's row: %v", err)
 	}
@@ -196,7 +195,7 @@ func TestMemoryGuardAnUnboundHolderRefusesEveryControllerKill(t *testing.T) {
 func TestMemoryGuardAKernelKillReachesIntakeWithItsCauseUnderTheSameEventID(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	pool, records, kills, token := boundMemoryGuardKills(t)
+	pool, kills, token := boundMemoryGuardKills(t)
 	report := memoryGuardKill()
 	report.Cause = shimwire.MemoryKillCauseKernel
 
@@ -211,8 +210,9 @@ func TestMemoryGuardAKernelKillReachesIntakeWithItsCauseUnderTheSameEventID(t *t
 		t.Fatalf("the outbox holds %d role messages of %s, want the one note of the one kill", len(rows), memoryGuardIssue)
 	}
 	publisher := &outboxPublisher{}
-	runner := &outbox{log: quietLogger(), pool: pool, records: records, notices: publisher, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-	row := claimStoredOutboxRow(t, runner, rows[0])
+	runner := &outbox{log: quietLogger(), pool: pool, records: record.NewStore(), notices: publisher, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	row := rows[0]
+	row.LeaseToken = leaseOutboxRow(t, pool, row.ID)
 	if err := runner.execute(ctx, row); err != nil {
 		t.Fatalf("run the note's row: %v", err)
 	}

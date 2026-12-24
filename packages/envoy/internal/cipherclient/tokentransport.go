@@ -79,7 +79,7 @@ func (t *tokenTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if err == nil && resp.StatusCode == http.StatusUnauthorized && refusedAsNotActive(resp, t.options.AdditionalInactiveRefusal) {
 		t.client.Drop(token)
 		origin := url.URL{Scheme: presented.URL.Scheme, Host: presented.URL.Host}
-		t.client.logf(r.Context(), "a server answered that the broker's token presented to it is not live; the next request uses the current token and trades only when it must",
+		t.client.logf(r.Context(), "a server answered that the broker's token presented to it is not live; the next request trades again",
 			"url", origin.String(), "code", oauthwire.TokenNotActiveCode)
 		if t.client.file == nil {
 			answered := resp.Request

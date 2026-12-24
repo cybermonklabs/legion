@@ -13,7 +13,8 @@ import {
   test,
 } from "bun:test";
 import { readdirSync } from "node:fs";
-import { cp, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import * as os from "node:os";
 import * as path from "node:path";
 import {
   githubDefaultBranchWorkflowSubject,
@@ -86,10 +87,7 @@ import {
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
-import {
-  versionControlEnvironment,
-  versionControlNames,
-} from "@legion/test-fixtures/version-control-environment";
+import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { logger } from "@oh-my-pi/pi-utils";
@@ -233,6 +231,7 @@ const environmentKeys = [
   "LEGION_STALL_CALL_BOUND_MS",
   "LEGION_STALL_STEP_MS",
   "LEGION_SESSION_ACTIVITY_PERIOD_MS",
+  "HOME",
   "BUN_RUNTIME_TRANSPILER_CACHE_PATH",
   "DISPATCH_URL",
   "DISPATCH_TOKEN",
@@ -250,10 +249,7 @@ const environmentKeys = [
 ] as const;
 
 const entryEnvironmentKeys = ["PATH", "DISPATCH_HOST", "DISPATCH_SESSION_ID"] as const;
-// The jj home's names (`versionControlNames`, HOME among them), which `beforeEach` puts on this
-// process for every row: the code under test starts jj with this process's own environment
-// (`handoff_complete`). They go back with the keys above, and are never deleted with them.
-restoreEnvironment([...environmentKeys, ...entryEnvironmentKeys, ...versionControlNames]);
+restoreEnvironment([...environmentKeys, ...entryEnvironmentKeys]);
 
 const envoyConfigDirectory = temporaryDirectory("legion-envoy-config");
 const envoyConfigFile = path.join(envoyConfigDirectory, "envoy.json");
@@ -285,11 +281,9 @@ beforeAll(async () => {
   setLegionCapabilityHostForTests = legionEntry.setLegionCapabilityHostForTests;
   setLegionCapabilitySendTimeoutForTests = legionEntry.setLegionCapabilitySendTimeoutForTests;
   setLegionStallProcessesForTests = legionEntry.setLegionStallProcessesForTests;
-  // The suite's baseline is "not a Legion pane": every key above starts unset, and `beforeEach`
-  // deletes them again before each test, puts the jj home's version-control names on (HOME, the
-  // one name of the baseline that holds a value, among them) and hands on the Envoy entry's file
-  // as ENVOY_CONFIG_FILE. Run from inside a worker pane — whose LEGION_BOOT_TOKEN_FILE,
-  for (const key of environmentKeys) delete process.env[key];
+  for (const key of environmentKeys) {
+    if (key !== "HOME") delete process.env[key];
+  }
 }, COLD_LOAD_GUARD_MS);
 
 type RegisteredCommand = {
@@ -335,26 +329,15 @@ const LAUNCH_BOOT_TOKEN = fixtureSecret("boot");
 
 const originalFetch = globalThis.fetch;
 
-/** A directory of the row's own, removed after it: the dispatch state `beforeEach` names, and
- * what a row lays out itself (a transcript tree, a jj workspace, a profile, a controller's boot
- * token). The suffix says which it is. */
-const scratchDirectory = temporaryDirectories("legion");
+const temporaryPaths: string[] = [];
 const paneStateDirectory = temporaryDirectories("legion-pane-state");
 const controllerStateDirectory = temporaryDirectories("legion-controller");
 const paneWorkspaceDirectory = temporaryDirectories("legion-pane-workspace");
 
 const jjHomeDirectory = temporaryDirectory("legion-jj-home");
 
-/** The environment every jj of this file runs in: `versionControlEnvironment` over the jj home,
- * written there by the `beforeAll` below. Each jj child this file starts takes it with PATH, and
- * `beforeEach` puts it on this process for the jj the code under test starts. */
-let jjEnvironment: Record<string, string> = {};
-
+let jjTemplate = "";
 const jjWorkspaceRoot = memoryRoot();
-const jjTemplate = temporaryDirectory("legion-omp-extension-template", { root: jjWorkspaceRoot });
-const jjWorkspaceDirectory = temporaryDirectories("legion-omp-extension", {
-  root: jjWorkspaceRoot,
-});
 
 let jjProgram = "";
 
@@ -366,33 +349,33 @@ beforeAll(async () => {
   if (skip) return;
   jjProgram = await jjBinary(jjHomeDirectory);
   await symlink(jjProgram, path.join(jjBinDirectory, "jj"));
-  jjEnvironment = versionControlEnvironment(jjHomeDirectory);
-  await runTool(jjProgram, jjHomeDirectory, { PATH: process.env.PATH ?? "", ...jjEnvironment }, [
-    "git",
-    "init",
-    jjTemplate,
-  ]);
+  jjTemplate = await mkdtemp(path.join(jjWorkspaceRoot, "legion-omp-extension-template-"));
+  await runTool(
+    jjProgram,
+    jjHomeDirectory,
+    { PATH: process.env.PATH ?? "", ...versionControlEnvironment(jjHomeDirectory) },
+    ["git", "init", jjTemplate]
+  );
 }, COLD_LOAD_GUARD_MS);
+beforeEach(() => {
+  if (skip) return;
+  process.env.PATH = `${jjBinDirectory}:${process.env.PATH ?? ""}`;
+});
 
-afterAll(() => {
+afterAll(async () => {
+  if (jjTemplate !== "") await rm(jjTemplate, { force: true, recursive: true });
   resetNatsConnectForTests?.();
 });
 
-beforeEach(() => {
-  // The jj home's version-control names go on this process, since the code under test starts jj
-  // with this process's own environment (`handoff_complete`).
+beforeEach(async () => {
   for (const key of environmentKeys) delete process.env[key];
-  if (!skip) process.env.PATH = `${jjBinDirectory}:${process.env.PATH ?? ""}`;
-  Object.assign(process.env, jjEnvironment);
-  const dispatchState = scratchDirectory("dispatch-state");
+  const dispatchState = await mkdtemp(path.join(os.tmpdir(), "legion-dispatch-state-"));
+  temporaryPaths.push(dispatchState);
   process.env.DISPATCH_STATE_DIR = dispatchState;
   process.env.ENVOY_CONFIG_FILE = envoyConfigFile;
 });
 
-afterEach(() => {
-  // guard never reaches its own `finally`, so the real clock comes back here, before the next
-  // row. The directories the makers above made are gone by now: each maker's own `afterEach`,
-  // registered above this one, runs first and awaits its removal process.
+afterEach(async () => {
   jest.useRealTimers();
   setSystemTime();
   globalThis.fetch = originalFetch;
@@ -408,6 +391,9 @@ afterEach(() => {
   setLegionStallProcessesForTests(undefined);
   delete (globalThis as Record<symbol, unknown>)[LEGACY_LEGION_LOADED_KEY];
   testAgentRoster().splice(0);
+  await Promise.all(
+    temporaryPaths.splice(0).map((directory) => rm(directory, { force: true, recursive: true }))
+  );
 });
 
 type AppendedEntry = {
@@ -643,7 +629,8 @@ async function createSubagentTranscriptPaths(): Promise<{
   readonly parentFile: string;
   readonly childFile: string;
 }> {
-  const baseDirectory = scratchDirectory("subagent");
+  const baseDirectory = await mkdtemp(path.join(os.tmpdir(), "legion-subagent-"));
+  temporaryPaths.push(baseDirectory);
   const parentFile = path.join(baseDirectory, "parent.jsonl");
   await writeFile(parentFile, "");
   const childDirectory = path.join(baseDirectory, "parent");
@@ -653,23 +640,27 @@ async function createSubagentTranscriptPaths(): Promise<{
   return { parentFile, childFile };
 }
 async function createJjWorkspace(): Promise<string> {
-  const directory = jjWorkspaceDirectory();
+  const directory = await mkdtemp(path.join(jjWorkspaceRoot, "legion-omp-extension-"));
+  temporaryPaths.push(directory);
   await cp(jjTemplate, directory, { recursive: true });
   return directory;
 }
 
 async function jjRepoConfig(directory: string, key: string): Promise<string> {
-  const listed = await runTool(
-    jjProgram,
+  const listed = await runTool(jjProgram, directory, undefined, [
+    "config",
+    "list",
+    "--repo",
+    "--include-overridden",
+    "-R",
     directory,
-    { PATH: process.env.PATH ?? "", ...jjEnvironment },
-    ["config", "list", "--repo", "--include-overridden", "-R", directory, key]
-  );
+    key,
+  ]);
   return listed.replace(/^# /, "");
 }
 
 async function setJjRepoConfig(directory: string, key: string, value: string): Promise<void> {
-  await runTool(jjProgram, directory, { PATH: process.env.PATH ?? "", ...jjEnvironment }, [
+  await runTool(jjProgram, directory, undefined, [
     "config",
     "set",
     "--repo",
@@ -1791,15 +1782,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     expect(fixture.tools.find((tool) => tool.name === "legion")).toBeUndefined();
     expect(fixture.title.set).toEqual([]);
   });
-  // If this test fails because it is brittle, delete it.
-  test("registers no legion tool until a session's claim boots", async () => {
-    const fixture = await createPi();
-
-    legionExtension(fixture.pi);
-
-    expect(fixture.tools.find((tool) => tool.name === "legion")).toBeUndefined();
-  });
-
   for (const [kind, role, issue] of [
     ["root-architect", "architect", "REPO-42"],
     ["phase-worker", "implementer", "REPO-43"],
@@ -1823,7 +1805,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     });
   }
   test("recognises a subagent by the session this process already bootstrapped when no transcript is on disk", async () => {
-    const baseDirectory = scratchDirectory("sql-subagent");
+    const baseDirectory = await mkdtemp(path.join(os.tmpdir(), "legion-sql-subagent-"));
+    temporaryPaths.push(baseDirectory);
     const rootFile = path.join(baseDirectory, "sessions", "-repo", "2026_root.jsonl");
     const subagentFile = path.join(
       baseDirectory,
@@ -1912,7 +1895,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     expect(warnings.filter((warning) => warning.includes(lockError.message))).toHaveLength(1);
   });
   test("a subagent the host's roster names is recognised without publishing its transcript", async () => {
-    const baseDirectory = scratchDirectory("roster-subagent");
+    const baseDirectory = await mkdtemp(path.join(os.tmpdir(), "legion-roster-subagent-"));
+    temporaryPaths.push(baseDirectory);
     const childFile = path.join(baseDirectory, "omp-task-scout", "Scout.jsonl");
     testAgentRoster().push(
       {
@@ -2060,6 +2044,14 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     expect(order.indexOf("ensureOnDisk")).toBeLessThan(
       order.indexOf("fetch:/legion/v1/claims/register")
     );
+  });
+  // If this test fails because it is brittle, delete it.
+  test("registers no legion tool at extension factory time", async () => {
+    const fixture = await createPi();
+
+    legionExtension(fixture.pi);
+
+    expect(fixture.tools.find((tool) => tool.name === "legion")).toBeUndefined();
   });
 
   test("an active legion tool cannot act while the worker's registration is pending", async () => {
@@ -2987,6 +2979,19 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       });
     });
 
+    // If this test fails because it is brittle, delete it.
+    test("a turn that ends on a tool call written as text is told the call did not run", async () => {
+      const worker = await bootStalling({});
+      await worker.arrives(assignment);
+
+      const result = await worker.settles(
+        'court\n<invoke name="legion">\n<parameter name="op">handoff_complete</parameter>\n<parameter name="summary">Round 2 done.</parameter>\n</invoke>'
+      );
+
+      expect(result).toEqual(followUp("written as text"));
+      expect(result).toEqual(followUp("handoff_complete"));
+    });
+
     test("the settle after the continuation arms a timer, and firing it steers one reminder that starts a turn", async () => {
       const worker = await bootStalling({});
       await worker.arrives(assignment);
@@ -3052,20 +3057,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         { state: "active", count: 2, reported: false, lastMessage: "Nearly there." },
         { state: "active", count: 3, reported: false, lastMessage: "Nearly there." },
       ]);
-    });
-
-    // If this test fails because it is brittle, delete it.
-    test("a turn that ends on a tool call written as text is told the call did not run", async () => {
-      const worker = await bootStalling({});
-      await worker.arrives(assignment);
-
-      // A completion written as text never ran as a tool call.
-      const result = await worker.settles(
-        'court\n<invoke name="legion">\n<parameter name="op">handoff_complete</parameter>\n<parameter name="summary">Round 2 done.</parameter>\n</invoke>'
-      );
-
-      expect(result).toEqual(followUp("written as text"));
-      expect(result).toEqual(followUp("handoff_complete"));
     });
 
     // If this test fails because it is brittle, delete it.
@@ -4326,7 +4317,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
   });
 
   test("register_gate looks the document up in the Dispatch of the envoy.json the Envoy entry chose", async () => {
-    const profile = scratchDirectory("profile");
+    const profile = await mkdtemp(path.join(os.tmpdir(), "legion-profile-"));
+    temporaryPaths.push(profile);
     const fileToken = fixtureSecret("file");
     const dispatchFile = (serverUrl: string) =>
       JSON.stringify({ dispatch: { enabled: true, serverUrl, token: fileToken } });
@@ -4469,6 +4461,16 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         },
       },
     ]);
+  });
+
+  test("subscribes no claim to an issue's notice topic", async () => {
+    await bootPane({ role: "architect", sessionId: "ses_notice_architect" });
+    await bootPane({ role: "implementer", sessionId: "ses_notice_worker" });
+
+    const subjects = natsConnections.flatMap((connection) => connection.subjects);
+    expect(
+      subjects.filter((subject) => subject.startsWith("notifications.legion.omp.REPO-"))
+    ).toEqual([]);
   });
 
   for (const [status, sentence] of [
@@ -5488,7 +5490,8 @@ async function daemonController(
   channels: string | undefined,
   options: Omit<LaunchedControllerOptions, "sessionId" | "stateFixture"> = {}
 ): Promise<LaunchedController> {
-  const secrets = scratchDirectory("controller-boot");
+  const secrets = await mkdtemp(path.join(os.tmpdir(), "legion-controller-boot-"));
+  temporaryPaths.push(secrets);
   const bootFile = path.join(secrets, "LEGION_BOOT_TOKEN");
   await writeFile(bootFile, `${LAUNCH_BOOT_TOKEN}\n`, { mode: 0o600 });
   process.env.LEGION_BOOT_TOKEN_FILE = bootFile;
@@ -6736,6 +6739,27 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     expect(envoyPluginInterface().startupTurn).toBeUndefined();
   });
 
+  test("a start command whose claim is refused before the send clears the unsent mark", async () => {
+    const controller = await launchedController({
+      sessionId: "ses_controller_pending_refused",
+      register: () => Response.json({ error: "capability revoked" }, { status: 403 }),
+    });
+    const context = controller.context("ses_controller_pending_refused");
+    await controller.handlers.get("session_start")?.({}, context);
+    expect(envoyPluginInterface().startupTurn).toEqual({
+      session: "ses_controller_pending_refused",
+      sentAt: undefined,
+    });
+
+    const { value: notices } = await loggedErrors(() => runStartCommand(controller, context));
+
+    expect(notices).toEqual([
+      claimRefused("POST /legion/v1/claims/register failed with 403: capability revoked"),
+    ]);
+    expect(controller.sentUserMessages).toEqual([]);
+    expect(envoyPluginInterface().startupTurn).toBeUndefined();
+  });
+
   test("a controller the daemon launched registers with its boot token, then reports ready once it holds the role", async () => {
     const markAtReady: EnvoyPluginInterface["startupTurn"][] = [];
     const controller = await launchedController({
@@ -7535,6 +7559,16 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       isError: true,
       content: [{ type: "text", text: "read_record is not available to a controller session" }],
     });
+  });
+
+  test("subscribes to its project's controller topic: it follows it and registers it with the listener", async () => {
+    const topic = "notifications.legion.omp.controller";
+    const controller = await launchedController({ sessionId: "ses_controller_notices" });
+    const context = controller.context("ses_controller_notices");
+    await startOperatorController(controller, context);
+
+    expect(await followedTopics(controller, context)).toContain(topic);
+    expect(registeredTopics(controller.requests, "ses_controller_notices")).toContain(topic);
   });
 
   test("closes its controller-topic subscription once a later controller takes the role: it unregisters the topic, and the later controller keeps its own", async () => {
@@ -9133,16 +9167,6 @@ describe("the stall watch the plugin's entry arms", () => {
     expect(ended).toEqual([]);
   });
 
-  /** A call of this session left open and overdue, so a sweep has a record to write and there
-   * is something to wait on: a bare tick returns before a sweep that writes has written, so it
-   * cannot tell a sweep that wrote nothing from one that has not written yet. */
-  const openCallWaitingToBeSwept = async (pane: ClaimPane): Promise<void> => {
-    const open = { toolName: "eval", toolCallId: "toolu_open", input: { code: CODE } };
-    await hook(pane.handlers, "tool_call")(open, pane.context);
-    await hook(pane.handlers, "tool_execution_start")(open, pane.context);
-    anHourPasses();
-  };
-
   test("the turn's end closes every call it held open, so a later sweep judges none of them", async () => {
     shortLimits();
     const ended: StallCall[] = [];
@@ -9174,6 +9198,13 @@ describe("the stall watch the plugin's entry arms", () => {
       ended: ["toolu_open"],
     });
   });
+
+  const openCallWaitingToBeSwept = async (pane: ClaimPane): Promise<void> => {
+    const open = { toolName: "eval", toolCallId: "toolu_open", input: { code: CODE } };
+    await hook(pane.handlers, "tool_call")(open, pane.context);
+    await hook(pane.handlers, "tool_execution_start")(open, pane.context);
+    anHourPasses();
+  };
 
   test("a turn that merely ended closes the calls it held open, so the next sweep judges none of them", async () => {
     shortLimits();

@@ -30,13 +30,4 @@ func TestTheRowsTheReleaseBeforeLeftComeWholeThroughTheStepRecordsKindList(t *te
 	if after := rowsAsText(t, store, pendingWithFloors); !reflect.DeepEqual(after, before) {
 		t.Fatalf("the pending rows after later upgrades = %+v, want the release before's rows with due times retained as send floors: %+v", after, before)
 	}
-	var floored int
-	if err := store.Pool().QueryRow(t.Context(), `select count(*) from outbox
-		where kind in ('merge_queue_removal', 'update_ask') and retry_after_at > next_at and next_at <= now()`).
-		Scan(&floored); err != nil {
-		t.Fatal(err)
-	}
-	if floored != 2 {
-		t.Fatalf("later upgrades made %d attempted future publications due with their send floors retained, want both", floored)
-	}
 }

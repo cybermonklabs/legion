@@ -500,8 +500,8 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       if (answer.kept === true) {
         if (answer.keptUntil === undefined) {
           report = { settled: false };
+          writeEntry();
         }
-        writeEntry();
         deps.log.debug("legion: the listener kept the architect notice; telling it again later", {
           issue: claim.issue,
           reminders,

@@ -1012,9 +1012,9 @@ full_listener() {
 # Linux puts on a single argument (MAX_ARG_STRLEN, 128 KiB), and the refusal that ends each size is
 # kept in logs/fill.log.
 fill() {
-	local size
+	local size n
 	for size in 262144 16384 1024 64 1; do
-		for _ in $(seq 1 200); do
+		for ((n = 0; n < 200; n++)); do
 			head -c "$size" /dev/zero | tr '\0' x |
 				full_nats pub --jetstream --force-stdin --quiet notifications.team.capturefill >>"$logs/fill.log" 2>&1 || break
 		done

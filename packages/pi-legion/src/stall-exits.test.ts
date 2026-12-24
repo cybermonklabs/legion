@@ -1,5 +1,6 @@
-import { expect, test } from "bun:test";
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { afterEach, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { DEFAULT_STALL_LIMITS, defaultCallBoundMs } from "@legion/pi-shared/stall-limits";
 import {
@@ -13,7 +14,6 @@ import {
   type StallWatchdogLog,
   type StallWatchdogTeller,
 } from "@legion/pi-shared/stall-watchdog";
-import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { LegionSessionKind } from "./classify";
 import { createStallExits, type StallExitsRecord, stallExitsFile } from "./stall-exits";
 import { createStallTeller } from "./stall-teller";
@@ -29,7 +29,18 @@ const WORKER: LegionSessionKind = {
   issue: "INFRA-1274",
 };
 
-const stateDir = temporaryDirectories("legion-stall-exits-");
+const directories: string[] = [];
+
+afterEach(() => {
+  for (const directory of directories.splice(0))
+    rmSync(directory, { recursive: true, force: true });
+});
+
+function stateDir(): string {
+  const directory = mkdtempSync(path.join(tmpdir(), "legion-stall-exits-"));
+  directories.push(directory);
+  return directory;
+}
 
 interface Warnings extends StallWatchdogLog {
   readonly lines: string[];
@@ -321,7 +332,7 @@ test("a run whose evidence and owner's notice were not written does not reach th
     readOwed: async () => {
       throw new Error("the daemon is not asked for the controller's own notice");
     },
-    publisher: async (_beforeSend) => undefined,
+    publisher: async () => undefined,
     reportStopped: async () => {
       throw new Error("the controller's own session reports no stopped ladder");
     },

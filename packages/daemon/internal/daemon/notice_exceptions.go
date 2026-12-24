@@ -175,6 +175,10 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 	return fmt.Errorf("%w: %s holds no role for %s: %w", errNoticeWaits, architect, row.Issue, published)
 }
 
+func (r *outbox) noReaderNoticeEnded(ctx context.Context, row record.OutboxRow, notice record.Notice, recipient store.NoReaderRecipient, outcome string) error {
+	return r.noReaderRecordEnded(ctx, row.Issue, row.ID, notice, recipient, "", outcome)
+}
+
 func noReaderNoticeRow(row int64, notice record.Notice) (int64, bool) {
 	if notice.Kind != record.WorkspaceNoReaderNotice {
 		return 0, false
@@ -283,32 +287,6 @@ func (r *outbox) noReaderRecordEndedTx(ctx context.Context, tx pgx.Tx, issue str
 		pg.OnCommit(ctx, func() {
 			r.noReaderUnrecorded(issue, observed, recipient, outcome)
 		})
-	}
-	return nil
-}
-
-// noReaderNoticeGone preserves an end recorded by another run and leaves a queued row or copy
-// to its current lease. stillOwed reports both a deletion and a lost lease as errNoticeRowGone.
-// Only a record left with neither an outcome nor a queued row needs the deleted-row outcome.
-func (r *outbox) noReaderNoticeGone(ctx context.Context, row record.OutboxRow, notice record.Notice) error {
-	observed, ok := noReaderNoticeRow(row.ID, notice)
-	if !ok {
-		return nil
-	}
-	if err := store.TransactScoped(ctx, r.pool, "end a deleted no-reader notice", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		records, err := store.WorkspaceReleaseRecordsTx(ctx, tx, r.project, row.Issue)
-		if err != nil {
-			return err
-		}
-		for _, observation := range records.Observations {
-			if end := observation.Architect; end.OutboxID == observed && (end.Queued || end.Outcome != "") {
-				return nil
-			}
-		}
-		return r.noReaderRecordEndedTx(ctx, tx, row.Issue, observed, store.NoReaderArchitect, "",
-			"not delivered: its outbox row was deleted before it ran")
-	}); err != nil {
-		return fmt.Errorf("record how the %s's notice row %d of %s's pod that no path can read ended: %w", store.NoReaderArchitect, observed, row.Issue, err)
 	}
 	return nil
 }

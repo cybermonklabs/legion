@@ -549,6 +549,7 @@ export class EnvoyApiError extends Error {
   readonly bodyReadFailed: boolean;
   readonly retryAfterHeader: string | undefined;
   readonly tokenInvalidated: boolean;
+
   constructor(
     readonly details: {
       readonly method: string;

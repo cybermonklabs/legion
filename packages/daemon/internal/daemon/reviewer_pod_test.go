@@ -198,7 +198,7 @@ func TestHeldLandedMessagesWaitForCustomReviewCommitsCapability(t *testing.T) {
 		t.Run(string(role), func(t *testing.T) {
 			t.Parallel()
 			publisher := &holderPublisher{}
-			runner, sup, pool := reviewStepRunner(t, role, publisher)
+			runner, sup, _ := reviewStepRunner(t, role, publisher)
 			sup.deps.RoleCommits = roleCommits(planRolesFixture("LEGION-208", map[claim.Role]planwords.Type{role: planwords.TypeReview}, nil))
 			pods := newReviewRolePods(madePods(belowReviewCommits("old-pod")), time.Now, quietLogger())
 			sup.deps.DeliveryWaits = pods.waits
@@ -212,7 +212,7 @@ func TestHeldLandedMessagesWaitForCustomReviewCommitsCapability(t *testing.T) {
 			}
 			landed := record.MergeForwardMessage{Role: role, Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
 				Base: "main", Phase: phase.Step, PullRequest: 86}
-			row := leasedOutboxRow(t, pool, runner.records, mustOutboxRow(t, live.Issue, landed, time.Now()))
+			row := leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, live.Issue, landed, time.Now()))
 			reviews := reviewsOf(t, sup, live.Issue, role)
 			held := heldMessage{issue: record.Issue{Key: live.Issue, Tree: live.Tree, Repo: "acme/widgets", Phase: phase.Step},
 				token: token, role: role, what: "the held landed message", message: landed.MessageOf(live.Issue, record.PullRequest{Repo: "acme/widgets"}, reviews),

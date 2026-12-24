@@ -8,9 +8,7 @@
 # with permission to create and drop databases; never use the live sessions database.
 # ROLE_PUBLISH_WORK optionally names the build scratch (binaries, NATS stores, configs), and
 # ROLE_PUBLISH_EVIDENCE the directory of logs and verdicts alone (default $work/evidence), so a
-# Job uploads ROLE_PUBLISH_EVIDENCE and not the build scratch. From the cluster's boot to the rig's
-# exit, ROLE_PUBLISH_EVIDENCE/load.log holds a load sample every 2 s and each row's start and end
-# (start_load_sampler, load_mark); it decides no verdict.
+# Job uploads ROLE_PUBLISH_EVIDENCE and not the build scratch.
 #
 #   role-publishers-retry.sh               the whole rig: rows a to e through each publisher's own client
 #                                          (the daemon's outbox, the stall teller, the phase reminder),
@@ -46,7 +44,7 @@ else
 fi
 evidence=${ROLE_PUBLISH_EVIDENCE:-$work/evidence}
 timeout_hook=
-db_host='' control_pid='' listener_pid='' open_listener_pid='' listener_port='' open_port='' load_sampler_pid=''
+db_host='' control_pid='' listener_pid='' open_listener_pid='' listener_port='' open_port=''
 mkdir -p "$work/bin" "$work/home" "$evidence/logs"
 # The listener's bearer and the broker account token are random values of this
 # run alone, each in a 0600 file, so no token is written into the repository and
@@ -79,22 +77,15 @@ require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops its 
 pids=()
 cleanup() {
   local pid
-  # The sampler stops first, so its last sample still reads every service.
-  stop_pid "$load_sampler_pid"
   for pid in "${pids[@]}"; do stop_pid "$pid"; done
   # Scratch and evidence are deliberately retained. Remove only this run's exact
   # ROLE_PUBLISH_WORK path after collecting ROLE_PUBLISH_EVIDENCE.
 }
 trap cleanup EXIT
-# keep_pid NAME PID puts the service NAME, whose pid is PID, among the pids the cleanup stops, and
-# names it to the load sampler (start_load_sampler), which reads $work/load.pids at each sample.
+# keep_pid NAME PID puts the service NAME, whose pid is PID, among the pids the cleanup stops.
 keep_pid() {
   pids+=("$2")
-  printf '%s %s\n' "$1" "$2" >>"$work/load.pids"
 }
-# load_mark KIND TEXT writes one line, its UTC time first, into the sampler's load.log, so a row's
-# start and end read beside the samples taken while it ran.
-load_mark() { printf '%s %s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)" "$1" "$2" >>"$evidence/load.log"; }
 
 go_lock=${ROLE_PUBLISH_GO_LOCK:-$work/go.lock}
 go_low() {
@@ -211,213 +202,7 @@ EOF
     fail "fixturebuckets could not provision $nats_url with the buckets a listener copies; see $evidence/logs/fixturebuckets.log"
 }
 
-# start_load_sampler starts the rig's load sampler, a process of its own the cleanup stops first
-# (load_sampler_pid). Every 2 s it appends to $evidence/load.log one `nats` line per member, one
-# `procs` line and one `node` line (the program's header says what each holds), and it ends itself
-# when the rig's shell is gone or after 4 hours. Nothing reads it for a verdict.
-start_load_sampler() {
-  local i
-  for i in 1 2 3; do printf 'nats%s %s\n' "$i" "${nats_http_ports[$((i - 1))]}"; done >"$work/load.servers"
-  cat >"$work/load_sampler.py" <<'PY'
-# The load sampler of role-publishers-retry.sh, which writes this file each run. Every 2 s it
-# appends to OUT one `nats` line per NATS server: jsz's api.total, api.errors, consumers and
-# messages, and how long /jsz took to answer; one `procs` line: the CPU (seconds so far, and the
-# percent of one CPU since the last sample) and the RSS of each process under the rig's shell,
-# named from NAMES or else by its command, and of the postgres processes this pod sees; and one
-# `node` line: the load average, the machine's CPU busy percent, and this cgroup's CPU use,
-# throttling and memory. A read that fails is written as its line's error. At SIGTERM (the rig's
-# cleanup) it takes one last sample and stops; it stops too when the rig's shell is gone, or
-# after 4 hours.
-import json
-import os
-import signal
-import sys
-import time
-import urllib.request
-from datetime import datetime, timezone
-
-INTERVAL, LIMIT = 2.0, 4 * 3600
-out_path, names_path, rig = sys.argv[1], sys.argv[2], int(sys.argv[3])
-with open(sys.argv[4]) as servers_file:
-    servers = [line.split() for line in servers_file if line.strip()]
-TICK, PAGE, ME, PARENT = os.sysconf("SC_CLK_TCK"), os.sysconf("SC_PAGE_SIZE"), os.getpid(), os.getppid()
-http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-
-
-def utc():
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
-
-
-def one_line(value):
-    return " ".join(str(value).split())
-
-
-def read(path):
-    with open(path) as source:
-        return source.read()
-
-
-def optional(read_value):
-    try:
-        return read_value()
-    except (OSError, ValueError, IndexError, KeyError):
-        return None
-
-
-def nats_line(name, port):
-    began = time.monotonic()
-    try:
-        with http.open(f"http://127.0.0.1:{port}/jsz", timeout=1) as response:
-            jsz = json.load(response)
-    except Exception as error:
-        return f"{name} error={one_line(error)}"
-    api = jsz.get("api") or {}
-    return (f"{name} api_total={api.get('total')} api_errors={api.get('errors')} consumers={jsz.get('consumers')} "
-            f"messages={jsz.get('messages')} jsz_ms={round((time.monotonic() - began) * 1000)}")
-
-
-def processes():
-    table = {}
-    for entry in os.listdir("/proc"):
-        if not entry.isdigit():
-            continue
-        try:
-            stat = read(f"/proc/{entry}/stat")
-        except OSError:
-            continue  # It ended after the listing.
-        head, _, tail = stat.rpartition(")")
-        fields = tail.split()
-        table[int(entry)] = {"comm": head.partition("(")[2], "ppid": int(fields[1]), "start": fields[19],
-                             "ticks": int(fields[11]) + int(fields[12]), "rss": int(fields[21]) * PAGE}
-    return table
-
-
-def names():
-    named = {}
-    for line in optional(lambda: read(names_path).splitlines()) or []:
-        name, _, pid = line.partition(" ")
-        if pid.isdigit():
-            named[int(pid)] = name
-    return named
-
-
-def procs_line(table, last, elapsed):
-    children = {}
-    for pid, proc in table.items():
-        children.setdefault(proc["ppid"], []).append(pid)
-    under, todo = set(), list(children.get(rig, []))
-    while todo:
-        pid = todo.pop()
-        if pid != ME and pid not in under:
-            under.add(pid)
-            todo.extend(children.get(pid, []))
-
-    def usage(pids):
-        ticks = sum(table[pid]["ticks"] for pid in pids)
-        fresh = sum(table[pid]["ticks"] - last.get((pid, table[pid]["start"]), 0) for pid in pids)
-        percent = "-" if elapsed is None else f"{100 * fresh / TICK / elapsed:.0f}"
-        return f"cpu_s={ticks / TICK:.2f} cpu_pct={percent} rss_kib={sum(table[pid]['rss'] for pid in pids) // 1024}"
-
-    named = names()
-    parts = [f"{named.get(pid, table[pid]['comm'])}:{pid} {usage([pid])}"
-             for pid in sorted(under, key=lambda pid: (pid not in named, named.get(pid, ""), pid))]
-    postgres = [pid for pid, proc in table.items() if proc["comm"].startswith("postgres") and pid not in under]
-    if postgres:
-        parts.append(f"postgres(n={len(postgres)}) {usage(postgres)}")
-    return "; ".join(parts) or "none"
-
-
-def stat_file(path):
-    return dict(line.split() for line in read(path).splitlines())
-
-
-def counters():
-    def node_cpu():
-        values = [int(value) for value in read("/proc/stat").splitlines()[0].split()[1:9]]
-        return sum(values), values[3] + values[4]
-
-    v2 = optional(lambda: stat_file("/sys/fs/cgroup/cpu.stat"))
-    if v2 is not None:
-        usage = optional(lambda: int(v2["usage_usec"]) * 1000)
-        throttled = optional(lambda: (int(v2["nr_throttled"]), int(v2["throttled_usec"]) * 1000))
-        memory = optional(lambda: int(read("/sys/fs/cgroup/memory.current")))
-    else:
-        usage = optional(lambda: int(read("/sys/fs/cgroup/cpuacct/cpuacct.usage")))
-        v1 = optional(lambda: stat_file("/sys/fs/cgroup/cpu/cpu.stat"))
-        throttled = None if v1 is None else optional(lambda: (int(v1["nr_throttled"]), int(v1["throttled_time"])))
-        memory = optional(lambda: int(read("/sys/fs/cgroup/memory/memory.usage_in_bytes")))
-    return {"load": optional(lambda: "/".join(read("/proc/loadavg").split()[:3])), "cpu": optional(node_cpu),
-            "usage_ns": usage, "throttled": throttled, "memory": memory}
-
-
-def node_line(now, last, elapsed):
-    parts = [f"load={now['load']}"]
-    if last is not None and elapsed:
-        if now["cpu"] and last["cpu"]:
-            total, idle = now["cpu"][0] - last["cpu"][0], now["cpu"][1] - last["cpu"][1]
-            if total > 0:
-                parts.append(f"node_cpu_busy_pct={100 * (total - idle) / total:.0f}")
-        if now["usage_ns"] is not None and last["usage_ns"] is not None:
-            parts.append(f"cgroup_cpu_cores={(now['usage_ns'] - last['usage_ns']) / 1e9 / elapsed:.2f}")
-        if now["throttled"] and last["throttled"]:
-            parts.append(f"cgroup_throttled={now['throttled'][0] - last['throttled'][0]} "
-                         f"cgroup_throttled_ms={(now['throttled'][1] - last['throttled'][1]) / 1e6:.0f}")
-    if now["memory"] is not None:
-        parts.append(f"cgroup_mem_mib={now['memory'] // 2**20}")
-    return " ".join(parts)
-
-
-def main():
-    # SIGTERM stays blocked and is taken only by the wait between samples, so it never cuts a
-    # sample short: one that comes during a sample is taken by the next wait, at once.
-    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
-    began = time.monotonic()
-    last_procs, last_node, last_at, taken, stopping = {}, None, None, 0, False
-    with open(out_path, "a", buffering=1) as out:
-        def emit(kind, text):
-            out.write(f"{utc()} {kind} {text}\n")
-
-        emit("sampler", f"start pid={ME} every={INTERVAL:g}s limit={LIMIT}s")
-        while True:
-            now = time.monotonic()
-            elapsed = None if last_at is None else now - last_at
-            for name, port in servers:
-                emit("nats", nats_line(name, port))
-            try:
-                table = processes()
-                emit("procs", procs_line(table, last_procs, elapsed))
-                last_procs = {(pid, proc["start"]): proc["ticks"] for pid, proc in table.items()}
-            except Exception as error:
-                emit("procs", f"error={one_line(error)}")
-            try:
-                node = counters()
-                emit("node", node_line(node, last_node, elapsed))
-                last_node = node
-            except Exception as error:
-                emit("node", f"error={one_line(error)}")
-            last_at, taken = now, taken + 1
-            if stopping:
-                reason = "the rig stopped it"
-                break
-            if os.getppid() != PARENT:
-                reason = "the rig's shell is gone"
-                break
-            if taken * INTERVAL >= LIMIT:
-                reason = f"its limit of {LIMIT} s"
-                break
-            if signal.sigtimedwait({signal.SIGTERM}, max(0.0, began + taken * INTERVAL - time.monotonic())) is not None:
-                stopping = True
-        emit("sampler", f"stop after {taken} samples: {reason}")
-
-
-main()
-PY
-  start_process load_sampler python3 "$work/load_sampler.py" "$evidence/load.log" "$work/load.pids" "$$" "$work/load.servers"
-  note "sampling load every 2 s into $evidence/load.log"
-}
-
 boot_nats_cluster
-start_load_sampler
 
 export ROLE_PUBLISH_NATS_URL=$nats_url ROLE_PUBLISH_SERVICE_FILE=$work/service.json ROLE_PUBLISH_BEARER_FILE=$work/bearer
 start_process control "$work/bin/publishers.test" -test.v -test.timeout=40m -test.run '^TestRolePublishersLiveControl$'
@@ -507,7 +292,6 @@ failed=0
 run_driver() {
   local row=$1 publisher=$2 log=$3 status=0 command_status=0 expected count flow
   shift 3
-  load_mark driver "start row=$row publisher=$publisher"
   "$@" 2>&1 | tee "$log"
   command_status=${PIPESTATUS[0]}
   status=$command_status
@@ -526,10 +310,8 @@ run_driver() {
   fi
   if [ "$status" = 0 ]; then
     printf 'PUBLISHERS row=%s publisher=%s PASS exit=0\n' "$row" "$publisher"
-    load_mark driver "end row=$row publisher=$publisher exit=0 verdict=PASS"
   else
     printf 'PUBLISHERS row=%s publisher=%s FAIL exit=%s verdict=%s log=%s\n' "$row" "$publisher" "$command_status" "$status" "$log"
-    load_mark driver "end row=$row publisher=$publisher exit=$command_status verdict=FAIL"
     failed=1
   fi
 }
@@ -555,7 +337,6 @@ rows=(a c d e f b)
 if [ "$auth_only" = true ]; then rows=(f); fi
 for row in "${rows[@]}"; do
   export ROLE_PUBLISH_ROW=$row
-  load_mark row "start row=$row"
   run_driver "$row" daemon "$evidence/daemon-$row.log" daemon_driver
   if [ "$row" = f ]; then
     # The Oh My Pi stall teller and phase reminder, and the Claude channel server's reminder, each
@@ -567,7 +348,6 @@ for row in "${rows[@]}"; do
     run_driver "$row" stall-teller "$evidence/teller-$row.log" bun_driver pi-legion '^the real listener decides each role publisher live row$'
     run_driver "$row" phase-reminder "$evidence/reminder-$row.log" bun_driver pi-shared
   fi
-  load_mark row "end row=$row"
 done
 
 # The live listener keeps the stall teller's and the phase reminder's notice for a role with no
@@ -650,7 +430,6 @@ go_companion internal/record TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting "
 go_companion internal/store TestTheOutboxRetryFloorMigrationPreservesPendingLogicalSends "$evidence/outbox-floor-upgrade.log"
 go_companion internal/notify TestHTTPPublisherTellsTheConfirmedSendAnswersApart "$evidence/notify-answers.log"
 
-load_mark rig "stop"
 curl --max-time 10 -fsS -X POST "$control_url/stop" >/dev/null || failed=1
 control_status=0
 wait "$control_pid" || control_status=$?

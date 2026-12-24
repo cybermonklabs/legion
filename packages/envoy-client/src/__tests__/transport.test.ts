@@ -1825,7 +1825,12 @@ describe("EnvoyClient", () => {
       baseUrl: "http://listener",
       fetch: async () => {
         calls += 1;
-        return unreadableResponse(409);
+        const body = new ReadableStream({
+          pull(controller) {
+            controller.error(new TypeError("body lost"));
+          },
+        });
+        return new Response(body, { status: 409 });
       },
     });
 
@@ -3103,7 +3108,12 @@ describe("EnvoyClient", () => {
       baseUrl: "http://listener",
       fetch: async () => {
         calls += 1;
-        return unreadableResponse(409);
+        const body = new ReadableStream({
+          pull(controller) {
+            controller.error(new TypeError("body lost"));
+          },
+        });
+        return new Response(body, { status: 409 });
       },
     });
 

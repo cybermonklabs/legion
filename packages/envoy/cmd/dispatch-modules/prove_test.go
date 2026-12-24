@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -675,8 +676,15 @@ func (in *proofInventory) rules(t *testing.T) {
 	}
 }
 
-// ruleFiles: for each use-case rule and each contract rule of Rules over a run's tree, the row of
-// its own file, zz_pgx.go or zz_http.go, whose expected set is that rule alone.
+func (in *proofInventory) ruleNames() []string {
+	var names []string
+	for _, run := range in.p.runs {
+		names = append(names, run.Rules...)
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
 func (in *proofInventory) ruleFiles() {
 	for _, run := range in.p.runs {
 		for _, name := range run.Rules {
@@ -832,6 +840,37 @@ func proofRepo(t *testing.T, modules map[string]*moduleSpec, files map[string]st
 	return root
 }
 
+func mustProve(t *testing.T, root string) *proof {
+	t.Helper()
+	repo, err := findRepository(filepath.Join(root, tables.EnvoyTree))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := makeProof(repo, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func recheck(t *testing.T, p *proof, run int) []string {
+	t.Helper()
+	problems, err := p.check(p.runs[run-1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return problems
+}
+
+func mustLoad(t *testing.T, p *proof, run int) []string {
+	t.Helper()
+	problems, err := p.loadCheck(p.runs[run-1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return problems
+}
+
 func startLoads(t *testing.T, p *proof) func() [2][]string {
 	t.Helper()
 	var problems [2][]string
@@ -879,4 +918,447 @@ func requireNamedRow(t *testing.T, p *proof, kind, who, rel string, refusedBy []
 	if !slices.Equal(r.Want[imp], refusedBy) || !slices.Equal(r.Expected(imp), refusedBy) {
 		t.Errorf("the named row %q has the literal %s and expects %s; want %s", name, verdict(r.Want[imp]), verdict(r.Expected(imp)), verdict(refusedBy))
 	}
+}
+
+func editTree(t *testing.T, p *proof, run int, name string, edit func(string) string) (restore func()) {
+	t.Helper()
+	file := filepath.Join(p.runs[run-1].Root, filepath.FromSlash(name))
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte(edit(string(data))), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		if err := os.WriteFile(file, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func editTreeSections(t *testing.T, p *proof, run int, edit func([]rule, []exclusion) ([]rule, []exclusion)) (restore func()) {
+	t.Helper()
+	return editTree(t, p, run, tables.EnvoyTree+"/"+lintFile, func(text string) string {
+		read, err := readSections(lintFile, []byte(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rules, exclusions := edit(read.rules, read.exclusions)
+		data, err := fillSections(lintFile, []byte(text), rules, exclusions)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	})
+}
+
+func proofModules() map[string]*moduleSpec {
+	return map[string]*moduleSpec{
+		"lib":      {nil, []string{claimPath("text"), tables.WireRoot, tables.WireRoot + "/events"}},
+		"platform": {[]string{"dispatch-lib"}, []string{claimPath("outbox")}},
+		"projects": {[]string{"dispatch-lib", "dispatch-platform"}, []string{claimPath("access"), tables.WireRoot + "/projects", tables.WireRoot + "/events/projects.go"}},
+		"asks":     {[]string{"dispatch-lib", "dispatch-platform", "dispatch-projects"}, []string{claimPath("asks"), tables.WireRoot + "/asks", tables.WireRoot + "/events/asks.go"}},
+		"deploys":  {[]string{"dispatch-lib"}, []string{tables.EnvoyTree + "/internal/cistore/reader.go"}},
+		"app":      {[]string{"dispatch-lib", "dispatch-platform", "dispatch-projects", "dispatch-asks", "dispatch-deploys"}, []string{claimPath("app"), tables.EnvoyTree + "/cmd/dispatch"}},
+		"loadtest": {[]string{"dispatch-lib"}, []string{tables.EnvoyTree + "/loadtest"}},
+	}
+}
+
+func proofFiles() map[string]string {
+	return map[string]string{
+		claimPath("text/text.go"):                         "package text\n",
+		claimPath("outbox/outbox.go"):                     "package outbox\n",
+		claimPath("access/access.go"):                     "package access\n",
+		claimPath("asks/asks.go"):                         "package asks\n",
+		claimPath("app/app.go"):                           "package app\n",
+		tables.EnvoyTree + "/cmd/dispatch/main.go":        "package main\n",
+		tables.EnvoyTree + "/loadtest/loadtest.go":        "package loadtest\n",
+		tables.EnvoyTree + "/internal/cistore/reader.go":  "package cistore\n",
+		tables.EnvoyTree + "/internal/cistore/cistore.go": "package cistore\n",
+	}
+}
+
+func TestTheProofRowsCoverEveryPairAndEveryFixedRule(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a fixture note set with one more module, nest and file claim", func(t *testing.T) {
+		t.Parallel()
+		modules, files := proofModules(), proofFiles()
+		modules["zeta"] = &moduleSpec{[]string{"dispatch-lib"}, []string{claimPath("zeta"), claimPath("asks/zetanest"), tables.EnvoyTree + "/internal/cistore/zeta.go"}}
+		files[claimPath("zeta/zeta.go")] = "package zeta\n"
+		files[claimPath("asks/zetanest/nest.go")] = "package zetanest\n"
+		files[tables.EnvoyTree+"/internal/cistore/zeta.go"] = "package cistore\n"
+		p := mustProve(t, proofRepo(t, modules, files))
+		own := func(dir string) string { rel, _ := tables.EnvoyRel(dir); return fixtureMod + "/" + rel }
+		order := func(m string) []string { return []string{orderPrefix + m} }
+
+		var zetaRows [2][]*proofRow
+		expect := func(r *proofRow, imp string, want []string) {
+			t.Helper()
+			if r == nil {
+				t.Fatalf("no row imports %s", imp)
+			}
+			if got := r.Expected(imp); !slices.Equal(got, want) {
+				t.Errorf("the row %q expects %s for %s, want %s", r.Name, verdict(got), imp, verdict(want))
+			}
+			if !slices.Contains(zetaRows[r.Run-1], r) {
+				zetaRows[r.Run-1] = append(zetaRows[r.Run-1], r)
+			}
+		}
+		for _, m := range []string{"lib", "platform", "projects", "asks", "deploys", "app", "loadtest"} {
+			var want []string
+			if m != "lib" {
+				want = order("zeta")
+			}
+			expect(rowNamed(p, "pair zeta to "+m), own(scratchDir(m)), want)
+			expect(rowNamed(p, "pair "+m+" to zeta"), own(scratchDir("zeta")), order(m))
+		}
+		nest := claimPath("asks/zetanest")
+		var nestRow *proofRow
+		for _, r := range p.rows() {
+			if r.Kind == kindNest && slices.Contains(r.Imports, own(nest)) {
+				nestRow = r
+			}
+		}
+		if nestRow == nil {
+			t.Fatalf("no row of the kind %s imports %s", kindNest, own(nest))
+		}
+		from := importerOf(nestRow.File)
+		expect(nestRow, own(nest), order(from))
+		expect(nestRow, own(claimPath("asks")), nil)
+		claimed, sibling := fileClaimRows(t, p, tables.EnvoyTree+"/internal/cistore/zeta.go")
+		expect(claimed, own(scratchDir("app")), order("zeta"))
+		expect(sibling, own(scratchDir("app")), nil)
+
+		lintProblems := func(run int) []string {
+			t.Helper()
+			data, err := os.ReadFile(filepath.Join(p.runs[run-1].Root, tables.EnvoyTree, lintFile))
+			if err != nil {
+				t.Fatal(err)
+			}
+			sections, err := readSections(lintFile, data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var findings []reportFinding
+			for _, r := range zetaRows[run-1] {
+				for _, imp := range r.Imports {
+					for _, rule := range sections.rules {
+						if compiled(t, rule).refuses(r.File, imp) {
+							findings = append(findings, reportFinding{r.File, imp, rule.Name})
+						}
+					}
+				}
+			}
+			return compareReport("", zetaRows[run-1], findings)
+		}
+		for run := 1; run <= 2; run++ {
+			if got := lintProblems(run); len(got) > 0 {
+				t.Errorf("run %d: the tree's rules over zeta's rows give the problems %q; want none", run, got)
+			}
+		}
+		for _, gap := range []struct {
+			name, rule, row string
+			run             int
+			edit            func(*rule)
+		}{
+			{"zeta's order rule without platform's package", orderPrefix + "zeta", "pair zeta to platform", 1, func(r *rule) {
+				r.Deny = slices.DeleteFunc(r.Deny, func(e string) bool { return strings.HasPrefix(e, own(scratchDir("platform"))) })
+			}},
+			{"zeta's order rule without its claimed file", orderPrefix + "zeta", claimed.Name, 2, func(r *rule) {
+				r.Files = slices.DeleteFunc(r.Files, func(e string) bool { return strings.HasSuffix(e, "/internal/cistore/zeta.go") })
+			}},
+			{from + "'s order rule without the nest", orderPrefix + from, nestRow.Name, 1, func(r *rule) {
+				r.Deny = slices.DeleteFunc(r.Deny, func(e string) bool { return strings.HasPrefix(e, own(nest)) })
+			}},
+		} {
+			restore := editTreeSections(t, p, gap.run, func(rules []rule, exclusions []exclusion) ([]rule, []exclusion) {
+				i := slices.IndexFunc(rules, func(r rule) bool { return r.Name == gap.rule })
+				if i < 0 {
+					t.Fatalf("run %d's lint file holds no rule %s", gap.run, gap.rule)
+				}
+				gap.edit(&rules[i])
+				return rules, exclusions
+			})
+			problems := lintProblems(gap.run)
+			restore()
+			if len(problems) != 1 || !strings.Contains(problems[0], `"`+gap.row+`"`) {
+				t.Errorf("with %s, the tree's rules give the problems %q; want the row %q alone", gap.name, problems, gap.row)
+			}
+		}
+	})
+
+	t.Run("a fixture of each shape", func(t *testing.T) {
+		t.Parallel()
+		modules, files := proofModules(), proofFiles()
+		modules["app"].claims = append(modules["app"].claims, tables.EnvoyTree+"/internal/sharedpiece/part.go")
+		modules["deploys"].claims = append(modules["deploys"].claims, tables.EnvoyTree+"/internal/sharedwin/part_windows.go")
+		modules["asks"].claims = append(modules["asks"].claims, tables.EnvoyTree+"/internal/globpiece/*.go")
+		modules["usecases"] = &moduleSpec{[]string{"dispatch-lib", "dispatch-platform", "dispatch-projects", "dispatch-asks", "dispatch-deploys"}, []string{claimPath("usecases")}}
+		for name, text := range map[string]string{
+			tables.EnvoyTree + "/internal/sharedpiece/part.go":       "//go:build feature && !feature\n\npackage sharedpiece\n",
+			tables.EnvoyTree + "/internal/sharedpiece/shared.go":     "package sharedpiece\n",
+			tables.EnvoyTree + "/internal/sharedwin/part_windows.go": "package sharedwin\n",
+			tables.EnvoyTree + "/internal/sharedwin/shared.go":       "package sharedwin\n",
+			tables.EnvoyTree + "/internal/globpiece/a.go":            "package globpiece\n",
+			claimPath("asks/child/only.go"):                          "//go:build ignore\n\npackage child\n",
+			claimPath("usecases/ua/ua.go"):                           "package ua\n",
+			claimPath("usecases/ub/ub.go"):                           "package ub\n",
+			claimPath("outbox/contract/contract.go"):                 "package contract\n",
+			claimPath("access/contract/contract.go"):                 "package contract\n",
+			fixtureBase:                                              "internal/cistore internal/dispatch/asks dispatch-module-order-deploys INFRA-1\n",
+		} {
+			files[name] = text
+		}
+		p := mustProve(t, proofRepo(t, modules, files))
+		own := func(dir string) string { rel, _ := tables.EnvoyRel(dir); return fixtureMod + "/" + rel }
+		treeText := func(run int, name string) string {
+			data, err := os.ReadFile(filepath.Join(p.runs[run-1].Root, filepath.FromSlash(name)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(data)
+		}
+		load := [2][]string{mustLoad(t, p, 1), mustLoad(t, p, 2)}
+
+		t.Run("a glob claim whose every name matches", func(t *testing.T) {
+			claimed, control := fileClaimRows(t, p, tables.EnvoyTree+"/internal/globpiece/zzclaimed.go")
+			if ok, _ := path.Match(tables.EnvoyTree+"/internal/globpiece/*.go", claimed.File); !ok {
+				t.Errorf("the glob claim's planted file is %s, which the glob does not match", claimed.File)
+			}
+			if control.Kind != kindControl || path.Dir(path.Dir(control.File)) != tables.EnvoyTree+"/internal/globpiece" {
+				t.Errorf("the glob claim's other row is %q, a %s in %s; want a control in a directory below the claim's", control.Name, control.Kind, control.File)
+			}
+			imp := claimed.Imports[0]
+			if got, ctrl := claimed.Expected(imp), control.Expected(imp); !slices.Equal(got, []string{orderPrefix + "asks"}) || len(ctrl) > 0 {
+				t.Errorf("the glob claim's import of %s expects %s, and in its control %s; want asks' order rule and a pass", imp, verdict(got), verdict(ctrl))
+			}
+		})
+
+		t.Run("an app-owned file claim beside a shared sibling, with a build line", func(t *testing.T) {
+			file := tables.EnvoyTree + "/internal/sharedpiece/part.go"
+			claimed, sibling := fileClaimRows(t, p, file)
+			target := own(scratchDir("loadtest"))
+			if !slices.Equal(claimed.Imports, []string{target}) {
+				t.Errorf("the app-owned claim's row imports %v, want loadtest's scratch package %s", claimed.Imports, target)
+			}
+			if got, side := claimed.Expected(target), sibling.Expected(target); !slices.Equal(got, []string{orderPrefix + "app"}) || len(side) > 0 || sibling.Kind != kindSibling {
+				t.Errorf("the claimed file expects %s and its %s %s expects %s; want %sapp's refusal and none", verdict(got), sibling.Kind, sibling.File, verdict(side), orderPrefix)
+			}
+			if text := treeText(2, file); strings.Contains(text, "go:build") || !strings.Contains(text, target) {
+				t.Errorf("run 2 writes %s as %q; want it anew with no build line and the planted import", file, text)
+			}
+			if got := holding(load[1], `"`+claimed.Name+`"`); len(got) > 0 {
+				t.Errorf("the load check of run 2 names the row of %s, which prove writes with no build line: %q", file, got)
+			}
+		})
+
+		t.Run("a claim of part_windows.go beside shared.go", func(t *testing.T) {
+			claimed, _ := fileClaimRows(t, p, tables.EnvoyTree+"/internal/sharedwin/part_windows.go")
+			imp := claimed.Imports[0]
+			if claimed.GOOS != "windows" || claimed.GOARCH != "" || !slices.Equal(claimed.Expected(imp), []string{orderPrefix + "deploys"}) {
+				t.Errorf("the row of part_windows.go has the context %q and expects %s; want GOOS=windows and %sdeploys", claimed.context(), verdict(claimed.Expected(imp)), orderPrefix)
+			}
+			if got := holding(load[1], `"`+claimed.Name+`"`); len(got) > 0 {
+				t.Errorf("the load check of run 2, which reads the row under GOOS=windows, names it: %q", got)
+			}
+			problems, err := p.loadContext(p.runs[1], "linux", "", []*proofRow{claimed})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := holding(problems, `"`+claimed.Name+`"`, "the build under GOOS=linux leaves out "+claimed.File); len(got) != 1 || len(problems) != 1 {
+				t.Errorf("the load check of the row under GOOS=linux names %q; want %s named as a file the build leaves out", problems, claimed.File)
+			}
+		})
+
+		t.Run("a target whose every file a build line leaves out", func(t *testing.T) {
+			child := claimPath("asks/child")
+			w, ok := p.runs[0].Writes[child+"/zz_prove.go"]
+			if !ok || w.Package != "child" || len(w.Imports) > 0 {
+				t.Fatalf("run 1 writes %+v at %s/zz_prove.go; want a file of package child with no import", w, child)
+			}
+			var r *proofRow
+			for _, row := range p.runs[0].Rows {
+				if slices.Contains(row.Imports, own(child)) {
+					r = row
+				}
+			}
+			if r == nil {
+				t.Fatalf("no row of run 1 imports %s", child)
+			}
+			if text := treeText(1, child+"/zz_prove.go"); strings.Contains(text, "go:build") || !strings.HasPrefix(text, "package child\n") {
+				t.Errorf("run 1 writes %s/zz_prove.go as %q; want its package clause and no build line", child, text)
+			}
+			if got := holding(load[0], `"`+r.Name+`"`); len(got) > 0 {
+				t.Errorf("with zz_prove.go in %s, the load check of run 1 names the row that imports it: %q", child, got)
+			}
+			file := filepath.Join(p.runs[0].Root, filepath.FromSlash(child+"/zz_prove.go"))
+			data, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(file); err != nil {
+				t.Fatal(err)
+			}
+			problems := mustLoad(t, p, 1)
+			if err := os.WriteFile(file, data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if got := holding(problems, `the row "`+r.Name+`": its import of `+own(child)+" does not load", "build constraints exclude all Go files"); len(got) != 1 {
+				t.Errorf("with no zz_prove.go in %s, the load check of run 1 names %q; want the row %q named by its import", child, problems, r.Name)
+			}
+		})
+
+		t.Run("a file-owned baseline line", func(t *testing.T) {
+			const line = "internal/cistore internal/dispatch/asks dispatch-module-order-deploys INFRA-1"
+			r := rowNamed(p, "the baseline line "+line)
+			if r == nil || r.File != tables.EnvoyTree+"/internal/cistore/reader.go" {
+				t.Fatalf("the baseline row is %+v; want one that plants %s's imports in reader.go", r, line)
+			}
+			asks := own(claimPath("asks"))
+			if len(r.Dropped[asks]) != 1 || len(r.Expected(asks)) > 0 || len(holding(p.problems, line)) > 0 {
+				t.Errorf("the baseline row's import of %s: dropped by %v, expects %s, problems %q; want it dropped by its exclusion, which the tree holds",
+					asks, r.Dropped[asks], verdict(r.Expected(asks)), holding(p.problems, line))
+			}
+			restore := editTreeSections(t, p, 2, func(rules []rule, _ []exclusion) ([]rule, []exclusion) { return rules, nil })
+			problems := recheck(t, p, 2)
+			restore()
+			recheck(t, p, 2)
+			if got := holding(problems, `"the baseline line `+line+`"`, "no exclusion"); len(got) != 1 {
+				t.Errorf("with the tree's exclusions removed, prove's problems are %q; want the baseline row named", problems)
+			}
+		})
+
+		t.Run("events/asks.go, which two rows write", func(t *testing.T) {
+			file := tables.WireRoot + "/events/asks.go"
+			w := p.runs[1].Writes[file]
+			if w == nil {
+				t.Fatalf("run 2 does not write %s", file)
+			}
+			var kinds, union []string
+			for _, r := range w.Rows {
+				kinds = append(kinds, r.Kind)
+				union = append(union, r.Imports...)
+			}
+			slices.Sort(union)
+			if !slices.Contains(kinds, kindEvents) || !slices.Contains(kinds, kindFileClaim) || !slices.Equal(w.Imports, slices.Compact(union)) {
+				t.Fatalf("run 2 writes %s once for the rows of the kinds %v with the imports %v; want the events rows and the file-claim row, with the union %v", file, kinds, w.Imports, union)
+			}
+			for _, tc := range []struct{ imp, row, notRow string }{
+				{"github.com/jackc/pgx/v5", "events/asks.go to github.com/jackc/pgx/v5", "file claim " + file + " of asks"},
+				{own(scratchDir("lib")), "file claim " + file + " of asks", "events/asks.go to github.com/jackc/pgx/v5"},
+			} {
+				restore := editTree(t, p, 2, file, func(text string) string { return strings.Replace(text, fmt.Sprintf("\t_ %q\n", tc.imp), "", 1) })
+				problems := recheck(t, p, 2)
+				restore()
+				recheck(t, p, 2)
+				if len(holding(problems, `"`+tc.row+`"`, "does not import "+tc.imp)) != 1 || len(holding(problems, `"`+tc.notRow+`"`)) > 0 {
+					t.Errorf("with %s's import of %s removed, prove's problems are %q; want the row %q named and not %q", file, tc.imp, problems, tc.row, tc.notRow)
+				}
+			}
+		})
+
+		t.Run("two use cases and two contract packages", func(t *testing.T) {
+			names := func(gaps []string, rule string) bool {
+				return slices.Contains(gaps, "no row's expected set holds a refusal by the rule "+rule+", which Rules names")
+			}
+			whole := p.coverage()
+			for _, pair := range [][2]string{{usecasePrefix + "ua", usecasePrefix + "ub"}, {contractPrefix + "platform", contractPrefix + "projects"}} {
+				if names(whole, pair[0]) || names(whole, pair[1]) {
+					t.Errorf("the whole row set leaves %s or %s with no refused row: %q", pair[0], pair[1], whole)
+				}
+				got := withRows(p, func(r *proofRow) bool {
+					return !slices.ContainsFunc(r.Imports, func(imp string) bool { return slices.Contains(r.Expected(imp), pair[0]) })
+				}).coverage()
+				if !names(got, pair[0]) || names(got, pair[1]) {
+					t.Errorf("with the refusals of %s left out, coverage names %q; want %s and not %s, which still has its row", pair[0], got, pair[0], pair[1])
+				}
+			}
+		})
+	})
+
+	baselineProof := func(t *testing.T, baseline string) *proof {
+		t.Helper()
+		files := proofFiles()
+		files[fixtureBase] = baseline
+		return mustProve(t, proofRepo(t, proofModules(), files))
+	}
+	const gone = "internal/dispatch/asks internal/dispatch/gone dispatch-module-order-asks INFRA-1"
+
+	t.Run("a baseline whose first line names a directory with no package", func(t *testing.T) {
+		t.Parallel()
+		const next = "internal/dispatch/text internal/dispatch/asks dispatch-module-order-lib INFRA-2"
+		p := baselineProof(t, gone+"\n"+next+"\n")
+		var names []string
+		for _, r := range p.rows() {
+			if r.Kind == kindBaseline {
+				names = append(names, r.Name)
+			}
+		}
+		if !slices.Equal(names, []string{"the baseline line " + next}) || p.runs[1].BaselineLine != "" {
+			t.Errorf("the baseline rows are %q, with the scratch line %q; want the row of %s alone", names, p.runs[1].BaselineLine, next)
+		}
+	})
+
+	t.Run("a baseline whose every line names a directory with no package", func(t *testing.T) {
+		t.Parallel()
+		p := baselineProof(t, gone+"\n")
+		run := p.runs[1]
+		var r *proofRow
+		for _, row := range run.Rows {
+			if row.Kind == kindBaseline {
+				r = row
+			}
+		}
+		if run.BaselineLine == "" || r == nil || !strings.Contains(r.Name, run.BaselineLine) {
+			t.Fatalf("the scratch line is %q and the baseline row %+v; want the row of a scratch line", run.BaselineLine, r)
+		}
+		data, err := os.ReadFile(filepath.Join(run.Root, tables.EnvoyTree, filepath.FromSlash(baselineFile)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(strings.Split(string(data), "\n"), run.BaselineLine) {
+			t.Errorf("run 2's baseline is %q; want it to hold the scratch line %s", data, run.BaselineLine)
+		}
+		lint, err := os.ReadFile(filepath.Join(run.Root, tables.EnvoyTree, lintFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sections, err := readSections(lintFile, lint)
+		if err != nil {
+			t.Fatal(err)
+		}
+		importer := strings.Fields(run.BaselineLine)[0]
+		if !slices.ContainsFunc(sections.exclusions, func(e exclusion) bool { return regexp.MustCompile(e.Path).MatchString(importer + "/zz_baseline.go") }) {
+			t.Errorf("run 2's exclusions %v hold none of the scratch line's importer %s", sections.exclusions, importer)
+		}
+		for _, imp := range r.Imports {
+			if len(r.Dropped[imp]) == 0 && len(r.Expected(imp)) == 0 {
+				t.Errorf("the scratch line's row passes %s with no exclusion dropping it", imp)
+			}
+		}
+	})
+}
+
+func fileClaimRows(t *testing.T, p *proof, file string) (*proofRow, *proofRow) {
+	t.Helper()
+	var claimed, other *proofRow
+	for _, r := range p.rows() {
+		if r.Kind == kindFileClaim && r.File == file {
+			claimed = r
+		}
+	}
+	if claimed == nil {
+		t.Fatalf("no row of the kind %s plants %s", kindFileClaim, file)
+	}
+	for _, r := range p.rows() {
+		if (r.Kind == kindSibling || r.Kind == kindControl) && slices.Equal(r.Imports, claimed.Imports) && strings.HasSuffix(r.Name, " of "+file) {
+			other = r
+		}
+	}
+	if other == nil {
+		t.Fatalf("the claimed file %s has no sibling's or control's row", file)
+	}
+	return claimed, other
 }

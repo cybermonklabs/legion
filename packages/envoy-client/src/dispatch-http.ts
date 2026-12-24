@@ -171,12 +171,7 @@ import { errorClass, isCleanUrl, requestForText, urlForText } from "@legion/cont
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import type { ZodType } from "zod";
 import { version as envoyClientVersion } from "../package.json" with { type: "json" };
-import {
-  type ApproveRoute,
-  brokerTokenNotActive,
-  credentialDeadline,
-  type RequestCredential,
-} from "./bearer";
+import { type ApproveRoute, credentialDeadline, type RequestCredential } from "./bearer";
 import { type IssueNeedsAnswer, rowStores, WRITE_ROWS } from "./dispatch-write-rows";
 import { fetchFailed, LoggableError, reachedNothing } from "./errors";
 import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
@@ -964,7 +959,7 @@ function answerEvent(answer: WriteAnswer, canTellDeadToken: boolean): WriteEvent
     return answer.echoed ? "applied" : "foreign-2xx";
   }
   if (status >= 300 && status < 400) return "redirect";
-  if (status === 401 && brokerTokenNotActive(answer)) {
+  if (status === 401 && answer.code === BROKER_TOKEN_NOT_ACTIVE) {
     return canTellDeadToken ? "dead-token" : "unjudged";
   }
   if (
@@ -1019,13 +1014,15 @@ function bodyInterruption(
   };
 }
 
+const BROKER_TOKEN_NOT_ACTIVE = "BROKER_TOKEN_NOT_ACTIVE";
+
 export async function tokenNotLive(response: Response): Promise<boolean> {
   if (response.status !== 401 || !isJson(response)) return false;
   const body: unknown = await response
     .clone()
     .json()
     .catch(() => undefined);
-  return brokerTokenNotActive(body);
+  return asErrorShape(body).code === BROKER_TOKEN_NOT_ACTIVE;
 }
 
 function whyNotAPage(answer: unknown): string | undefined {
