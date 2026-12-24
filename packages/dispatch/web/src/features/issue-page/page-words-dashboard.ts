@@ -132,8 +132,6 @@ const DECISION_CARD_WORDS = freeze({
   state: DECISION_STATE_WORDS,
 } as const);
 
-/** The decision card's words for a Keep or a Change still out or stopped on its way, which it
- *  says only after the reader's act. */
 const DECISION_CARD_ANSWERS = freeze({
   keeping,
   sending_change,

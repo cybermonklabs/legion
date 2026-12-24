@@ -108,9 +108,15 @@ RUN --mount=type=bind,source=ci-tools.yaml,target=/tmp/ci-tools.yaml \
     CI_TOOLS_MANIFEST=/tmp/ci-tools.yaml; \
     source /tmp/ci-tools.sh; \
     gh_version=$(ci_tools_field "$gh_row" version); \
-    ci_tools_fetch "$gh_row" /usr/local/bin/gh; \
-    chmod 0755 /usr/local/bin/gh; \
-    gh --version | grep -F "gh version ${gh_version} "; \
+    install -d /usr/local/libexec; \
+    ci_tools_fetch "$gh_row" /usr/local/libexec/gh-real; \
+    chmod 0755 /usr/local/libexec/gh-real; \
+    gh_banner=$(/usr/local/libexec/gh-real --version); \
+    check_gh_version() { [[ "$gh_banner" == "gh version $1 "* ]]; }; \
+    if check_gh_version 0.0.0; then \
+        echo "GitHub CLI version check accepted the wrong pin" >&2; exit 1; \
+    fi; \
+    check_gh_version "$gh_version" || { printf 'Expected gh version %s, got %s\n' "$gh_version" "$gh_banner" >&2; exit 1; }; \
     fetch "$t/yq" "$yq_url"; \
     echo "${yq_sha256}  $t/yq" | sha256sum --check --strict; \
     install -m 0755 "$t/yq" /usr/local/bin/yq; \
@@ -123,6 +129,11 @@ RUN --mount=type=bind,source=ci-tools.yaml,target=/tmp/ci-tools.yaml \
     rm -rf "$t"
 
 ENV LANG=C.UTF-8
+
+COPY --chmod=0755 ci-tools/gh /usr/local/bin/gh
+RUN --network=none --mount=type=tmpfs,target=/etc/git-cache \
+    --mount=type=bind,source=ci-tools/gh-routing_test.sh,target=/tmp/gh-routing_test.sh \
+    bash /tmp/gh-routing_test.sh
 
 # The image's final check confirms that the tools are on PATH, checks their architecture, and
 # checks the pinned yq, Node and tmux versions and the locale.
@@ -143,7 +154,7 @@ RUN set -eu; \
     scratch=$(mktemp -d); \
     ssh-keygen -q -t ed25519 -N '' -f "$scratch/probe-key"; ssh-keygen -l -f "$scratch/probe-key.pub"; \
     rm -rf "$scratch"; \
-    for program in /usr/bin/file /usr/local/bin/gh /usr/local/bin/yq /usr/local/bin/node /usr/bin/tmux; do \
+    for program in /usr/bin/file /usr/local/libexec/gh-real /usr/local/bin/yq /usr/local/bin/node /usr/bin/tmux; do \
       file -L "$program" | grep -F "$(case "$machine" in x86_64) echo x86-64 ;; aarch64) echo aarch64 ;; esac)" \
         || { echo "$program is not built for $machine" >&2; exit 1; }; \
     done; \

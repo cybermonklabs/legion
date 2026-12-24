@@ -13,18 +13,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A core row at place 0 — a run whose place a plan version left off its task's line (the loader's
-// runOf, load.go) — is written only to its own (task, 0, role) row, never to the role's row of no
-// step. That no-step row stands for every step of the role on a planned task that has no own row
-// (load.go rows, record.StepRowOf), and a re-admission's fold leaves one standing
-// (record/store_generation.go). The loader reads no place-0 row (rowAt), so the own row the fix
-// writes is never read, while the no-step row it would have overwritten is. A report at a step
-// place (place above 0) still writes onto the no-step row, which stands for that step.
 func TestSaveRowsKeepsThePlaceZeroReportOffTheRowOfNoStep(t *testing.T) {
 	t.Parallel()
 	t.Run("a place-0 row leaves the role's row of no step alone", func(t *testing.T) {
 		t.Parallel()
-		r := newRig(t, phase.Merging, nil)
+		r := newRig(t, phase.Merging)
 		r.write(func(ctx context.Context, tx pgx.Tx) error {
 			return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: issueKey, Role: claim.RoleMerger,
 				Claim: "legion-legion-legion-208-merger", HandoffCommit: "nostep-commit", Summary: "earlier",
@@ -46,7 +39,7 @@ func TestSaveRowsKeepsThePlaceZeroReportOffTheRowOfNoStep(t *testing.T) {
 	})
 	t.Run("a step-place row still writes onto the row of no step", func(t *testing.T) {
 		t.Parallel()
-		r := newRig(t, phase.Reviewing, nil)
+		r := newRig(t, phase.Reviewing)
 		r.write(func(ctx context.Context, tx pgx.Tx) error {
 			return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: issueKey, Role: claim.RoleReviewer,
 				Claim: "legion-legion-legion-208-reviewer"})
