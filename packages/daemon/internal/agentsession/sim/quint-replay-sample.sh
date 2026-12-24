@@ -37,6 +37,28 @@ witness exRunCrash lease
 witness resendReconcile lease
 witness toolwrapDie toolwrap
 witness toolwrapGateClosed toolwrap
+# Require the late delivery itself, not just the settlement at the start of the race.
+"$jq" -cen '
+    reduce inputs as $trace (null;
+        $trace.states as $s |
+        ([range(1; $s|length) as $i |
+            select($s[$i]["mbt::actionTaken"] == "settleLostRun") |
+            $s[$i]["mbt::nondetPicks"].c.value as $call |
+            $s[$i]["agentsession::P::leaseEpoch"] as $epoch |
+            range($i + 1; $s|length) as $j |
+            select($s[$j]["mbt::actionTaken"] == "exRun") |
+            $s[$j]["mbt::nondetPicks"].cmd.value as $cmd |
+            select($cmd.call == $call and $cmd.epoch == $epoch and
+                $s[$j-1]["agentsession::P::leaseLive"] and
+                $s[$j-1]["agentsession::P::leaseEpoch"] == $epoch and
+                ($s[$j-1]["agentsession::P::cancelledTurns"]["#set"] | length) == 0) |
+            $j] | min) as $at |
+        if $at != null and (. == null or (.states | length) > $at + 1) then
+            $trace | .states |= .[:($at + 1)]
+        else . end
+    ) | select(. != null)
+' "$scratch/random"/trace_*.itf.json > "$scratch/random/witness_settleLostRun.itf.json" ||
+    { printf 'No fixed replay witness reaches a late Run under the live lease\n' >&2; exit 1; }
 (
     cd "$scratch/random"
     tar --mtime=@0 --owner=0 --group=0 --numeric-owner -cf "$archive" options.txt trace_*.itf.json witness_*.itf.json

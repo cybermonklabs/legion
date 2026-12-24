@@ -236,6 +236,9 @@ type Usage struct {
 	ReasoningReported                               bool
 	CostUSD                                         float64
 	Metered                                         bool
+	// Estimated is true if any count was estimated. Metered can also be true if the provider
+	// supplied counts for part of this usage.
+	Estimated bool
 }
 
 // Step is one model call and what came back from it.

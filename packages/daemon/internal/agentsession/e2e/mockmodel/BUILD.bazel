@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 go_library(
     name = "mockmodel_lib",
@@ -16,4 +16,18 @@ go_binary(
     name = "mockmodel",
     embed = [":mockmodel_lib"],
     visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "mockmodel_test",
+    size = "small",
+    srcs = ["billing_test.go"],
+    deadline = 45,
+    embed = [":mockmodel_lib"],
+    deps = [
+        "//packages/daemon/internal/agentsession/agentdef",
+        "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/modelcall",
+        "//packages/envoy/agentloop",
+    ],
 )

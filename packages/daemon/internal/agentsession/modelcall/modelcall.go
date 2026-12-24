@@ -96,7 +96,7 @@ type Attempt struct {
 // Answered reports whether the attempt brought a usable reply, including a reply whose prose
 // was cut at its output bound.
 func (a Attempt) Answered() bool {
-	return a.Err == nil && (a.Result.Fault == "" || a.Code == event.CodeOutputLimit)
+	return a.Err == nil && a.Code != event.CodeCancelled && (a.Result.Fault == "" || a.Code == event.CodeOutputLimit)
 }
 
 // ServedModel is the model the provider says served the call, else the model asked for.
@@ -127,6 +127,8 @@ type Client struct {
 	// CostLimit is the configured turn spend limit. Spent is its already recorded spend.
 	// A zero limit means the deployment does not use dollar budgets.
 	CostLimit, Spent float64
+	// RequirePrice also rejects unpriced routes for explicit compaction outside a turn.
+	RequirePrice bool
 }
 
 const tracerName = "github.com/sjawhar/legion/daemon/internal/agentsession/modelcall"
@@ -190,7 +192,7 @@ func (c Client) Call(ctx context.Context, routes []Route, inputTokens int, build
 		if skip {
 			a = Attempt{Route: route, Code: event.CodeContextOverflow,
 				Err: fmt.Errorf("%w: about %d input tokens, a window of %d", ErrContextWindow, size, window)}
-		} else if c.CostLimit > 0 && (route.Model.Price.Input <= 0 || route.Model.Price.Output <= 0) {
+		} else if (c.RequirePrice || c.CostLimit > 0) && (route.Model.Price.Input <= 0 || route.Model.Price.Output <= 0) {
 			a = Attempt{Route: route, Code: event.CodeProviderError,
 				Err: errors.New("a model with no input or output price cannot use a turn's dollar budget")}
 		} else {
@@ -200,7 +202,7 @@ func (c Client) Call(ctx context.Context, routes []Route, inputTokens int, build
 			}
 		}
 		out.Attempts = append(out.Attempts, a)
-		c.Spent += a.Result.Step.Usage.CostUSD
+		c.Spent += a.Result.AttemptUsage().CostUSD
 		if record != nil {
 			if err := record(a); err != nil {
 				return out, err
@@ -260,7 +262,7 @@ func (c Client) attempt(ctx context.Context, tracer trace.Tracer, call Caller, r
 	})
 	a := Attempt{Route: route, Result: result, Err: err}
 	a.Code = code(ctx, a)
-	u := result.Step.Usage
+	u := result.AttemptUsage()
 	span.SetAttributes(
 		attribute.String("gen_ai.response.model", a.ServedModel()),
 		attribute.Int("gen_ai.usage.input_tokens", u.Input),
@@ -338,6 +340,12 @@ func failure(a Attempt) string {
 	return fmt.Sprintf("%s: %s", a.Result.Fault, a.Result.Detail)
 }
 
+// Usage converts one attempt's priced counts into the durable event form.
+func Usage(u agentloop.Usage) event.Usage {
+	return event.Usage{Input: u.Input, Output: u.Output, CacheWrite: u.CacheWrite,
+		CacheRead: u.CacheRead, Reasoning: u.Reasoning, CostUSD: u.CostUSD, Metered: u.Metered, Estimated: u.Estimated}
+}
+
 // ReplyEvent records what held the log up to requestSeq: its reply and raw output, or its fault
 // with no reply. An output-limit reply retains prose but never schedules unfinished tool calls.
 func ReplyEvent(turn, step int, requestSeq int64, a Attempt) (event.Event, error) {
@@ -352,12 +360,8 @@ func ReplyEvent(turn, step int, requestSeq int64, a Attempt) (event.Event, error
 		ServedModel: a.ServedModel(),
 		APIVersion:  a.Route.APIVersion,
 		Items:       []event.Item{},
-		Usage: event.Usage{
-			Input: r.Step.Usage.Input, Output: r.Step.Usage.Output, CacheWrite: r.Step.Usage.CacheWrite,
-			CacheRead: r.Step.Usage.CacheRead, Reasoning: r.Step.Usage.Reasoning, CostUSD: r.Step.Usage.CostUSD,
-			Metered: r.Step.Usage.Metered,
-		},
-		Finish: r.Step.Finish,
+		Usage:       Usage(r.AttemptUsage()),
+		Finish:      r.Step.Finish,
 	}
 	var raw []byte
 	if a.Answered() {
