@@ -1928,12 +1928,19 @@ func TestASettledCIRunPublishesTheStateOfItsCheckInLegacyMode(t *testing.T) {
 	}
 	settled := func(t *testing.T, rig *ciSettlementRig) {
 		t.Helper()
-		rig.record(70, eachHeadH1, checkStatesJob, 901, "completed", "success")
+		rig.listener.recordRun(contracts.CIObservation{Owner: ciSettlementOwner, Repo: ciSettlementName, Number: "70", SHA: eachHeadH1,
+			CheckName: contracts.CheckNameKey(checkStatesJob), CheckRunID: 901, URL: fmt.Sprintf("https://github.com/%s/runs/901", ciJobRepository),
+			Status: "completed", Conclusion: "success", ObservedAt: ciRunCompletedAt, CompletedAt: ciRunCompletedAt,
+			AppID: contracts.GithubActionsAppID, SuiteID: "901"})
+		rig.awaitRecordProcessed(t, 70, eachHeadH1)
+		if err := rig.listener.store.RecordSuite(testnats.Context(t), ciSuiteCompleted(ciSettlementOwner, ciSettlementName, 70, eachHeadH1, 901, "success", ciRunCompletedAt)); err != nil {
+			t.Fatalf("fold #70's check suite 901: %v", err)
+		}
 		rig.awaitSettlement(t, 70, 1)
 		rig.awaitSettled(t, 70, eachHeadH1)
 		rig.awaitRecordProcessed(t, 70, eachHeadH1)
-		if marks := dueMarksHeld(t, rig.database, rig.issue); marks != 1 {
-			t.Fatalf("the settlement of #70 left %d marks of %s, want 1", marks, rig.issue)
+		if marks := dueMarksHeld(t, rig.database, rig.issue); marks != 2 {
+			t.Fatalf("the run's write of #70, which left its record held for its suite's completion, and its settlement left %d marks of %s, want 2", marks, rig.issue)
 		}
 	}
 	t.Run("the run concluded", func(t *testing.T) {
