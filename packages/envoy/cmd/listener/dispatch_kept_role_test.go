@@ -75,15 +75,15 @@ func outboxEvent(t *testing.T, database *dispatchstore.Store, broker *events.Bro
 
 func runOutbox(t *testing.T, harness listenerDeliveryHarness, database *dispatchstore.Store, broker *events.Broker) {
 	t.Helper()
-	runOutboxThrough(t, harness, database, broker, harness.client)
+	runOutboxThrough(t, harness, database, broker, harness.client, nil)
 }
 
-func runOutboxThrough(t *testing.T, harness listenerDeliveryHarness, database *dispatchstore.Store, broker *events.Broker, publisher outbox.Publisher) {
+func runOutboxThrough(t *testing.T, harness listenerDeliveryHarness, database *dispatchstore.Store, broker *events.Broker, publisher outbox.Publisher, intents model.RelayFunc) {
 	t.Helper()
-	runOutboxWithRoleWake(t, harness, database, broker, publisher, true)
+	runOutboxWithRoleWake(t, harness, database, broker, publisher, intents, true)
 }
 
-func runOutboxWithRoleWake(t *testing.T, harness listenerDeliveryHarness, database *dispatchstore.Store, broker *events.Broker, publisher outbox.Publisher, watch bool) {
+func runOutboxWithRoleWake(t *testing.T, harness listenerDeliveryHarness, database *dispatchstore.Store, broker *events.Broker, publisher outbox.Publisher, intents model.RelayFunc, watch bool) {
 	t.Helper()
 	holders := roles.NewBuckets(harness.client, roles.Windows{Now: harness.sessionClock.Now})
 	var claims roles.ClaimStore = holders
@@ -95,7 +95,7 @@ func runOutboxWithRoleWake(t *testing.T, harness listenerDeliveryHarness, databa
 	go func() {
 		outbox.New(outbox.Deps{
 			Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener,
-			RoleClaims: claims, Sessions: holders, KeptLanes: harness.client,
+			RoleClaims: claims, Sessions: holders, KeptLanes: harness.client, Intents: intents,
 		}).Run(ctx)
 		close(stopped)
 	}()
@@ -173,7 +173,7 @@ func TestTheControllerWhoClaimsAVacantRoleReceivesItsPendingFeed(t *testing.T) {
 			Text:    text,
 		},
 	})
-	runOutboxWithRoleWake(t, harness, database, broker, harness.client, false)
+	runOutboxWithRoleWake(t, harness, database, broker, harness.client, nil, false)
 	key := fmt.Sprintf("dispatch-%d", event.ID)
 	testwait.Eventually(t, "Dispatch to schedule another try for the vacant role", func() bool {
 		var pending bool
@@ -525,7 +525,7 @@ func TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote(t *testing.T
 	}}
 
 	first := outboxRoleEvent(t, database, broker, key, role)
-	runOutboxThrough(t, harness, database, broker, publisher)
+	runOutboxThrough(t, harness, database, broker, publisher, nil)
 	testwait.Eventually(t, "Dispatch's outbox to publish the first event of an unheld role", func() bool {
 		return publishedEventAt(t, database, first.ID) != nil
 	})

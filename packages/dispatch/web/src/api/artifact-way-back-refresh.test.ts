@@ -371,17 +371,18 @@ test("a document's delete and restore refresh its own Referenced by read with no
     [null, "CORE"],
   ] as const) {
     const panel = referencesQuery(`dispatch://${owner}/artifact/launch-notes`).queryKey;
+    const name = [...panel, "node"];
     const other = referencesQuery(`dispatch://${owner}/artifact/release-notes`).queryKey;
     for (const [type, expected] of [
-      ["artifact.removed", [panel]],
-      ["artifact.restored", [panel, other]],
+      ["artifact.removed", [panel, name]],
+      ["artifact.restored", [panel, name, other]],
     ] as const) {
       const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
       const reached: string[] = [];
-      const owners = [panel, other].map((queryKey) =>
+      const owners = [panel, name, other].map((queryKey) =>
         ownQuery(queryClient, queryKey, () => reached.push(JSON.stringify(queryKey)))
       );
-      for (const queryKey of [panel, other]) {
+      for (const queryKey of [panel, name, other]) {
         await queryClient
           .fetchQuery({
             queryFn: () => Promise.reject(new ApiError(500, { code: "INTERNAL", error: "boom" })),
