@@ -768,7 +768,7 @@ func TestAFailedUploadLeavesItsRoomsHeldUpdatesAsTheyWere(t *testing.T) {
 	}
 }
 
-// A commit that a step refused before its COMMIT (a *store.RolledBackBeforeCommit, as the Legion
+// A commit that a step refused before its COMMIT (a *store.BeforeCommitError, as the Legion
 // fence's step refuses one) is known to have rolled back, which a commit that failed otherwise is
 // not: the room the write was made on, whose cursor the commit advanced through the write's version
 // before it committed (takeRoomCursors), stands where it stood and holds its text, no room fails,
@@ -824,12 +824,12 @@ func TestACommitRefusedBeforeItsCOMMITLeavesItsRoomAsItWas(t *testing.T) {
 				t.Fatalf("read the room's counters: %v", countErr)
 			}
 			if row.fails {
-				if err == nil || errors.As(err, new(*store.RolledBackBeforeCommit)) || counters.RoomFailures != 1 {
+				if err == nil || errors.As(err, new(*store.BeforeCommitError)) || counters.RoomFailures != 1 {
 					t.Fatalf("the commit answered %v and failed %d rooms, want its failure and the room failed", err, counters.RoomFailures)
 				}
 				return
 			}
-			if !errors.As(err, new(*store.RolledBackBeforeCommit)) {
+			if !errors.As(err, new(*store.BeforeCommitError)) {
 				t.Fatalf("the commit answered %v, want the step's refusal", err)
 			}
 			if counters.RoomFailures != 0 {
@@ -886,7 +886,7 @@ func TestABrowserAppendRightAfterARefusedWriteIsStored(t *testing.T) {
 	}, model.Actor{Kind: "session", ID: "agent-session"}, nil); err != nil {
 		t.Fatalf("an agent's edit into the resident room: %v", err)
 	}
-	if err := ledger.Commit(ctx); !errors.As(err, new(*store.RolledBackBeforeCommit)) {
+	if err := ledger.Commit(ctx); !errors.As(err, new(*store.BeforeCommitError)) {
 		t.Fatalf("the agent's commit answered %v, want the step's refusal", err)
 	}
 	if !appended {

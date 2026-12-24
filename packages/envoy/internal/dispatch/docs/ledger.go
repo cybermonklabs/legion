@@ -724,7 +724,7 @@ func txFromContext(ctx context.Context) (pgx.Tx, bool) {
 
 // A step that the transaction takes just before its COMMIT (store.BeforeCommit, the Legion fence's
 // among them) can refuse the transaction. Then no COMMIT was sent, so the outcome is known: Commit
-// returns the *store.RolledBackBeforeCommit that holds the step's error, the live writes are
+// returns the *store.BeforeCommitError that holds the step's error, the live writes are
 // dropped, and nothing reaches a room but one whose load had already taken in the transaction's
 // versions, which is failed and reloads the durable document. When the commit itself returns any
 // other error its outcome is unknown, so the rooms the transaction wrote are failed and reload the
@@ -796,7 +796,7 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 	}
 	l.versions = nil
 	if err != nil {
-		if errors.As(err, new(*store.RolledBackBeforeCommit)) {
+		if errors.As(err, new(*store.BeforeCommitError)) {
 			if l.service.afterRefusedCommit != nil {
 				for _, artifactID := range l.order {
 					l.service.afterRefusedCommit(artifactID)
@@ -850,7 +850,7 @@ func (l *Ledger) takeRoomCursors() roomCursorMarks {
 	taken := make(map[*RoomFlush]bool, len(l.flushes))
 	for _, artifactID := range l.order {
 		write := l.live[artifactID]
-		if flush := l.flushFor(artifactID); flush != nil && flush.cursor == write.point.cursor {
+		if flush := l.flushOf(artifactID, write.point.cursor); flush != nil {
 			taken[flush] = true
 			marks.advance(flush.cursor, flush.appended(write.versions))
 		} else {

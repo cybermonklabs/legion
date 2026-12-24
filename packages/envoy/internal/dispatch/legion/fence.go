@@ -183,7 +183,7 @@ const (
 //     with the gate held and before the step returns: a test's barrier between the step and the
 //     COMMIT.
 //
-// A refusal rolls the transaction back before its COMMIT (store.RolledBackBeforeCommit). "Wrote"
+// A refusal rolls the transaction back before its COMMIT (store.BeforeCommitError). "Wrote"
 // is txid_current_if_assigned() alone, so a transaction that only took a row lock (SELECT ... FOR
 // UPDATE) counts as one that wrote: a read-only snapshot cannot take one. count, which may be nil,
 // is called once for each transaction that wrote and whose step read the fence, with its outcome

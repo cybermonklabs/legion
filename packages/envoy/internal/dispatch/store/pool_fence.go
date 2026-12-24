@@ -32,23 +32,8 @@ func FenceStepOf(ctx context.Context) BeforeCommit {
 // A caller that moved state of its own in memory on the commit's behalf before calling Commit sets
 // it back there, where no writer waiting on one of those locks can read it yet: the document
 // ledger sets back the room cursors it advanced for the commit (docs' roomCursorMarks). Commit then
-// rolls back and returns the refusal as a *RolledBackBeforeCommit, as it does without refused. It
+// rolls back and returns the refusal as a *BeforeCommitError, as it does without refused. It
 // is read from Commit's own context, not from the one the transaction was opened with.
 func WithStepRefused(ctx context.Context, refused func(error)) context.Context {
 	return context.WithValue(ctx, stepRefusedKey{}, refused)
 }
-
-// RolledBackBeforeCommit is what Commit returns when a BeforeCommit step refused the transaction:
-// the transaction was rolled back and no COMMIT was sent, so nothing it wrote committed, and the
-// caller knows that, as it does not for a COMMIT that failed. Err is the step's own error, and
-// Unwrap returns it, so errors.Is and errors.As find the step's error through it (the keyed layer's
-// own refusals, the fence's legion.StaleEpochError).
-type RolledBackBeforeCommit struct {
-	Err error
-}
-
-func (e *RolledBackBeforeCommit) Error() string {
-	return "the transaction was rolled back before its COMMIT: " + e.Err.Error()
-}
-
-func (e *RolledBackBeforeCommit) Unwrap() error { return e.Err }

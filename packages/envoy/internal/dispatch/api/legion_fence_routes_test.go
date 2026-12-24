@@ -235,9 +235,13 @@ func unmountedWrites(routes []apiRoute, mounted map[string]bool) []string {
 }
 
 const (
-	daemonClientWriteRouteCount = 21
+	daemonClientWriteRouteCount = 20
 	daemonClientWriteCallCount  = 26
 )
+
+var daemonClientWritesBeforeTheirRoute = map[string]bool{
+	"POST /api/v2/comments/{}/direct-replies": true,
+}
 
 type daemonClientWrite struct {
 	daemonclient.Call
@@ -259,9 +263,19 @@ func daemonClientWrites(t *testing.T, routes []apiRoute) []daemonClientWrite {
 		mounted[shape] = append(mounted[shape], index)
 	}
 	writes := make([]daemonClientWrite, 0, len(clientCalls))
+	called := map[string]bool{}
 	for _, call := range clientCalls {
-		serving := mounted[call.Method+" "+call.Pattern]
-		if len(serving) != 1 {
+		shape := call.Method + " " + call.Pattern
+		serving := mounted[shape]
+		called[shape] = true
+		switch {
+		case daemonClientWritesBeforeTheirRoute[shape] && len(serving) == 0:
+			continue
+		case daemonClientWritesBeforeTheirRoute[shape]:
+			t.Errorf("%s:%d: the client's %s %s is in daemonClientWritesBeforeTheirRoute, the writes whose route the server does not mount, but the server mounts it now: take it out of that list, so this census holds it to fencewrite's walk",
+				call.File, call.Line, call.Method, call.Pattern)
+			continue
+		case len(serving) != 1:
 			names := make([]string, len(serving))
 			for at, index := range serving {
 				names[at] = routes[index].Method + " " + routes[index].Pattern
@@ -270,6 +284,11 @@ func daemonClientWrites(t *testing.T, routes []apiRoute) []daemonClientWrite {
 			continue
 		}
 		writes = append(writes, daemonClientWrite{Call: call, route: &routes[serving[0]]})
+	}
+	for _, shape := range slices.Sorted(maps.Keys(daemonClientWritesBeforeTheirRoute)) {
+		if !called[shape] {
+			t.Errorf("daemonClientWritesBeforeTheirRoute lists %s, which no write call of the daemon's client names: take it out of that list", shape)
+		}
 	}
 	return writes
 }

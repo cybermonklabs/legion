@@ -131,7 +131,7 @@ func TestTheFenceStepJudgesEachTransactionThatWrote(t *testing.T) {
 			if heldAfterGate != (row.outcome == "passed") {
 				t.Errorf("the gate held shared after the step passed: %v, want %v", heldAfterGate, row.outcome == "passed")
 			}
-			var rolledBack *store.RolledBackBeforeCommit
+			var rolledBack *store.BeforeCommitError
 			var stale *StaleEpochError
 			var isolation *FenceIsolationError
 			switch row.refused {
