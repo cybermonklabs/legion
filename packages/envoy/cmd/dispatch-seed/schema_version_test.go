@@ -9,15 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestTheSeedRecordsTheSchemaVersionOfEachVersion holds the seed's version rows to the record
-// every writer of a document version keeps: each records the schema version that reads its text,
-// pmdoc.DocumentSince of its markdown read back (pmdoc.ParseRendering), and never the manifest's
-// own version. The seed writes its versions by COPY (writeDocument), through no server writer, so
-// no test of those writers holds its rows: a data set whose versions recorded nothing, or another
-// number, is not one the server writes.
-//
-// The test reads the record by SQL, in each version's form row, and makes the table of the
-// versions' forms where the database lacks it, which changes nothing on this release's schema.
 func TestTheSeedRecordsTheSchemaVersionOfEachVersion(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

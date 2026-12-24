@@ -21,7 +21,6 @@ const blockerEvidencePulls = `
 	) pulls
 	order by lower(repo), number, via_link`
 
-// BlockerEvidencePulls returns every attributed or explicitly linked pull request once.
 func (a *Attributor) BlockerEvidencePulls(ctx context.Context, q store.Queryer, issueKey string) ([]PullRequestKey, error) {
 	rows, err := q.Query(ctx, blockerEvidencePulls, issueKey)
 	if err != nil {

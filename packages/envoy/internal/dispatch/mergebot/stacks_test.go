@@ -74,12 +74,6 @@ func TestMergeBotStacksCheckWithoutRepos(t *testing.T) {
 	}
 }
 
-// Until a repository's stack route is proven (Stacks, from DISPATCH_MERGE_BOT_STACKS), land mode
-// leaves every layer of a GitHub stack out with the reason stack_not_proven, its bottom included,
-// and the plain pull request goes as before. Once the repository is proven, land takes the stack's
-// unit as stage does; stage and print take it whatever the setting. A bot that takes a layer in land
-// mode before the repository is proven fails, and so does one that leaves a stack out once it is
-// proven or in stage mode.
 func TestMergeBotStackLeavesEveryLayerOutInLandModeUntilItsRepositoryIsProven(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -104,7 +98,6 @@ func TestMergeBotStackLeavesEveryLayerOutInLandModeUntilItsRepositoryIsProven(t 
 	}
 }
 
-// A failing check is recorded even when the unproven stack would be left out either way.
 func TestMergeBotReadyRecordsChecksForAnUnprovenStack(t *testing.T) {
 	t.Parallel()
 	prs := append(githubStack(1, 3), plainPulls(4, 1)...)
@@ -162,9 +155,6 @@ func TestMergeBotReadyRecordsAStackLayerWhoseStackIsNotRead(t *testing.T) {
 	requireGroup(t, mergebot.Build(in), nil, want)
 }
 
-// The bot builds its land group with the repository's place in Stacks: a land-mode bot whose Stacks
-// names the repository takes the stack's unit, and one whose Stacks does not leaves every layer out
-// as stack_not_proven. A bot that never hands Stacks to the group it builds fails the proven case.
 func TestMergeBotStackSettingReachesTheLandGroup(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -112,8 +112,6 @@ func TestGraphQLWaitersOnOneInstallationDoNotFillItsLanePool(t *testing.T) {
 	gate.awaitQueue(t)
 	second := gate.shortQuery(aCtx)
 
-	// Give the second A reader a chance to enter the slot path. Before the local
-	// guard it takes the other connection and queues on the same Postgres lock.
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
 	observe := time.NewTimer(250 * time.Millisecond)
@@ -362,7 +360,6 @@ func TestGraphQLSlotFailureIsReportedWithoutCountingASend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Count the GraphQL attempt, not the token mint.
 	ctx, attempt := githubreads.Begin(t.Context(), githubreads.CIReconcile)
 	_, _, _, times, err := client.GraphQLTimed(ctx, token, "query { viewer { login } }", nil, GraphQLBulk)
 	if !errors.Is(err, context.DeadlineExceeded) || times.Sent || fake.count("POST /graphql") != 0 {
@@ -411,8 +408,6 @@ func TestAQueuedGraphQLReadRechecksTheAppCooldown(t *testing.T) {
 	testwait.Receive(t, "the first query holding the installation slot", gate.windowArrived)
 	shortDone := gate.shortQuery(gate.ctx)
 	gate.awaitQueue(t)
-	// Another installation met a secondary limit. The wait on this installation's
-	// GraphQL scope must be checked again. Its ordinary REST scope remains free.
 	if _, err := ratelimit.New(gate.pool).Record(gate.ctx, GraphQLScope, time.Minute, githubrate.CauseSecondaryLimit); err != nil {
 		t.Fatal(err)
 	}
@@ -517,7 +512,6 @@ type slotRoundTripper func(*http.Request) (*http.Response, error)
 
 func (f slotRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-// slotHolderPID names the one session our fixture is holding, not another test's backend.
 func (g *graphQLSlotRig) slotHolderPID(t *testing.T) int32 {
 	t.Helper()
 	var count int
@@ -622,7 +616,6 @@ func (g *graphQLSlotRig) shortQuery(ctx context.Context) <-chan error {
 	return done
 }
 
-// awaitQueue distinguishes a request waiting in Postgres from one already sent to GitHub.
 func (g *graphQLSlotRig) awaitQueue(t *testing.T) {
 	t.Helper()
 	if _, queued := g.nextShort(t); !queued {

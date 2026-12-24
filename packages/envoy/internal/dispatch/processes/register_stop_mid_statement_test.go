@@ -17,27 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Register's wait ends with its context's error when the context ends while one of the wait's
-// statements is being written, not only between two tries. pgx's context watcher then sets a
-// deadline on the socket and the write fails with a timeout; cmd/dispatch tells a SIGTERM during
-// the wait from a failure by the context's error, so a write error that wraps no context error
-// turns a stop into a logged failure and exit 1. That happened in #2733's CI run 43596122521
-// (TestRegistersWaitEndsWithItsContext, "write failed: … i/o timeout") on pgx 5.11, which
-// returned a failed write's error as it was; pgx 5.12 reports it as the context's error, and
-// this row holds that for the registry's statements. The row forces the moment: the registry
-// lock statement's write is held until the context has ended and the watcher has set its
-// deadline, and only then goes to the socket. TestRegistersWaitEndsWithItsContext ends the wait
-// between two tries; this row ends it during one.
-//
-// Register opens the registry's pool from its caller's pool's configuration, so the row hands it
-// a pool whose configuration dials through the hold; that pool itself never connects.
 func TestRegistersWaitEndsWithItsContextDuringAStatementsWrite(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	config := database.Pool.Config()
 	config.MinConns, config.MinIdleConns = 0, 0
-	// The hold reads the statement's text on the socket, so the connection is plaintext whatever
-	// the test database's URL asks for: what this row holds is the driver's error, not TLS.
 	config.ConnConfig.TLSConfig, config.ConnConfig.Fallbacks = nil, nil
 	hold := &writeHold{marker: []byte("pg_advisory_xact_lock"), giveUp: testwait.Context(t), writing: make(chan struct{}), deadline: make(chan struct{})}
 	dial := config.ConnConfig.DialFunc
@@ -78,24 +62,17 @@ func TestRegistersWaitEndsWithItsContextDuringAStatementsWrite(t *testing.T) {
 	}
 }
 
-// writeHold holds the first write whose bytes hold marker until a deadline is set on the
-// connection after the hold began, and then lets it go to the socket. The deadline is a fact that
-// must come - pgx's context watcher sets it once the context ends - so the hold waits for it with
-// no span of its own, only until giveUp, the test binary's own give-up (testwait.Context): a
-// watcher that never sets one then fails the row by name rather than hanging it, and a loaded
-// runner that sets it late fails nothing.
 type writeHold struct {
 	marker      []byte
 	giveUp      context.Context
 	once        sync.Once
 	held        atomic.Bool
 	deadlineSet atomic.Bool
-	writing     chan struct{} // closed as the held write begins
-	deadline    chan struct{} // closed by the first non-zero deadline set once the hold began
+	writing     chan struct{}
+	deadline    chan struct{}
 	closeOnce   sync.Once
 }
 
-// heldConn is a connection whose writes pass through hold.
 type heldConn struct {
 	net.Conn
 	hold *writeHold

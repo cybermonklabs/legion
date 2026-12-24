@@ -21,25 +21,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestASessionsIntentsRelaySideBySideAndReachItInOrder: the intents bound for one session relay
-// side by side, up to four at once, and their listener sends still go one after another, in the
-// order of their writes (dispatch://INFRA-7343, spec v8 R5's burst; the owner's order, R2). Six
-// posts to s-side are written before the outbox runs, so one read holds them all, and the
-// stand-in holds the listener's send of the first. While it is held, intents 2, 3 and 4 are
-// claimed for their sends (the claim stamps first_tried_at), intents 5 and 6 are not, and the
-// listener has taken no send but the first. The hold is released inside the listener's call
-// window (dispatchenvoy.CallWindow), past which the relay gives the send up and backs its intent
-// off; a relay that waits for the whole relay before it reaches that window first. Once the hold
-// is released every intent settles sent, and s-side's subject holds the six sends in the order
-// of their writes, each once. A direct message has no owner, so its intent is relayed by the
-// intent pass, on the session's lane (relayIntentLane); a comment's mention is relayed by its
-// event's batch, on the session's chain (sendChains). Both relay the session's intents this way.
 func TestASessionsIntentsRelaySideBySideAndReachItInOrder(t *testing.T) {
 	t.Parallel()
 	const session = "s-side"
 	for _, row := range []struct {
 		name string
-		// post writes the number'th post to s-side through rig's API server and answers its id.
 		post func(t *testing.T, rig *relayRig, number int) string
 	}{
 		{
@@ -105,29 +91,12 @@ func TestASessionsIntentsRelaySideBySideAndReachItInOrder(t *testing.T) {
 	}
 }
 
-// TestASendThatWillBeRetriedStopsTheSendsBehindIt: a send the relay will try again stops the sends
-// of the intents behind it on the same key, even those already relaying beside it: they make no
-// send, count no failure and stay pending, so a later send never reaches the session before an
-// earlier one (dispatch://INFRA-7343, R2). They also leave their attempts as they found them,
-// taking back the session a prepare pinned or the resolution a mention's relay recorded, so the
-// next try of each reaches whom it would have reached had it never started: a role's holder at
-// delivery, not the holder when it stopped (R2, D1). Three posts to s-stop, whose sends the
-// stand-in answers 503 (a transport failure the relay retries), are written before the outbox
-// runs, which rests on a timer clock nothing moves but the test: three comments mentioning s-stop,
-// or three issue messages to r-stop, a role s-stop holds. Each post's intent is a destination of
-// its event on the issue's chain to s-stop, so the batch relays the second and the third beside
-// the first. The first post's send is taken and its intent backed off; the listener takes no send
-// under the second or the third post's key, both intents are pending with no try counted, and
-// neither attempt names a session or a resolve error. Once the stand-in takes sends and the
-// intents are due, s-stop's subject holds the three in order, each once.
 func TestASendThatWillBeRetriedStopsTheSendsBehindIt(t *testing.T) {
 	t.Parallel()
 	const session, role = "s-stop", "r-stop"
 	for _, row := range []struct {
-		name string
-		// post writes the number'th post to s-stop through rig's API server and answers its id.
-		post func(t *testing.T, rig *relayRig, number int) string
-		// recorded is what the attempt of intent records of a resolution, "" where it records none.
+		name     string
+		post     func(t *testing.T, rig *relayRig, number int) string
 		recorded func(t *testing.T, rig *relayRig, intent model.DeliveryIntent) string
 	}{
 		{
@@ -212,26 +181,9 @@ func TestASendThatWillBeRetriedStopsTheSendsBehindIt(t *testing.T) {
 	}
 }
 
-// TestAClaimRenewedWhileARelayWaitsForItsTurnLeavesItTheRelays: the outbox renews the claim of
-// every pending intent older than intentClaimRenewEvery, on its attempt and on the intent alike
-// (renewPendingIntentClaims), and a relay's wait for its turn and its send can together last
-// longer than that. A message to a session the listener has no record of, past the listener's
-// take-over window, is queued by the relay itself once it has taken its claim again
-// (renewMessageIntentClaim, queueForUnknownSession). That write takes the attempt while it
-// carries the intent's own claim, renewed or not, so the relay still queues the message rather
-// than reading its claim lost and settling it failed with nothing queued (dispatch://INFRA-7343,
-// Decision 1). Two issue messages are written before the outbox runs: the first to r-gone, a role
-// s-gone holds, whose send the stand-in holds, and the second to s-gone itself, of which the
-// stand-in's registry has no record. Each is its event's intent on the issue's chain to s-gone,
-// so the batch relays the second beside the first. Once the second has pinned s-gone on its
-// attempt (its prepare) and waits for its turn, both claims are aged past the renewal's age and
-// the outbox's renewal renews them. Released, the first is sent to s-gone, and the second is
-// queued for s-gone by Dispatch, once, under the key of the listener's send.
 func TestAClaimRenewedWhileARelayWaitsForItsTurnLeavesItTheRelays(t *testing.T) {
 	t.Parallel()
 	const session, role = "s-gone", "r-gone"
-	// The stand-in knows no session s-gone - its registry answers 404, no live session - and
-	// names it r-gone's holder, live.
 	listener := newStandInListener(t, nil, map[string]string{role: session})
 	queued := api.NewAgentPublishRecorder()
 	rig := newRelayRig(t, listener, func(input *api.DepsInput) {
@@ -259,8 +211,6 @@ func TestAClaimRenewedWhileARelayWaitsForItsTurnLeavesItTheRelays(t *testing.T) 
 	waitFor(t, "the second message's attempt pinned to s-gone by its prepare while the first send is held", func() bool {
 		return *messageAttempt(t, rig.database, intents[1].PostID, intents[1].Attempt).sessionID == session
 	})
-	// Both claims are aged past the renewal's age, as the claims of relays that waited that long
-	// would be, each attempt's with its intent's, and the outbox's own renewal renews them.
 	if _, err := rig.database.Pool.Exec(t.Context(), `
 		with aged as (
 			update delivery_intents set claimed_at = claimed_at - make_interval(secs => $2)
@@ -310,15 +260,6 @@ func TestAClaimRenewedWhileARelayWaitsForItsTurnLeavesItTheRelays(t *testing.T) 
 	}
 }
 
-// TestAnIntentOneRelayOfTheOutboxRunsIsNotRelayedBesideIt: an event's batch and the intent pass
-// can reach one intent at once - the pass reads an intent past its bound whatever its event's
-// state - and a second relay of it sends it again and can settle its attempt on that second
-// send's answer: a queue publish the stream reports as a duplicate, with no envelope
-// (TestATargetedMessageWhoseSendFindsNoLiveSessionIsQueuedByDispatch in internal/dispatch/api).
-// While one relay of an intent runs, a second through the same outbox's Deps calls no relay,
-// answers the intent unsettled with no retry, as a relay that finds the attempt's claim another
-// sender's does, and stops the turns behind it. Once the first relay returns, the intent can be
-// relayed again.
 func TestAnIntentOneRelayOfTheOutboxRunsIsNotRelayedBesideIt(t *testing.T) {
 	t.Parallel()
 	var relays atomic.Int32
@@ -365,7 +306,6 @@ func TestAnIntentOneRelayOfTheOutboxRunsIsNotRelayedBesideIt(t *testing.T) {
 	}
 }
 
-// A lost publisher hold stops the batch without counting the intent or a publish failure.
 func TestAnIntentFencedByThePublisherHoldStopsItsChainWithoutCounting(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

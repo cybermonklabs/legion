@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A --database-url whose password leaves part of itself past its user part (an "@" in it) is
-// refused by the flag's own name, before the store, whose refusal names the server's DATABASE_URL,
-// and before anything connects; the refusal holds no part of the password. The URL is built from
-// parts, so no source line holds a URL with userinfo.
 func TestRunRefusesASpillingDatabaseURLByTheFlagsName(t *testing.T) {
 	at := "@"
 	var stdout, stderr bytes.Buffer
@@ -31,11 +27,6 @@ func TestRunRefusesASpillingDatabaseURLByTheFlagsName(t *testing.T) {
 	}
 }
 
-// A --database-url the store's pool cannot parse is named by the flag, the one the operator set,
-// and not by DATABASE_URL, which the store names, and with none of pgx's text, which quotes the
-// password: one pgx itself cannot parse (a keyword DSN with spaces around password's "="), and one
-// whose pool_min_conns or pool_max_conns the pool refuses, which pgx alone reads as a runtime
-// parameter.
 func TestRunNamesADatabaseURLPgxCannotParseByTheFlag(t *testing.T) {
 	at := "@"
 	for name, dsn := range map[string]string{
@@ -59,8 +50,6 @@ func TestRunNamesADatabaseURLPgxCannotParseByTheFlag(t *testing.T) {
 	}
 }
 
-// A database URL given as an argument, not as --database-url, is refused as an unexpected argument
-// without being quoted, since it holds the password, and the refusal points to --database-url.
 func TestRunRefusesAnArgumentWithoutQuotingIt(t *testing.T) {
 	at := "@"
 	var stdout, stderr bytes.Buffer
@@ -76,10 +65,6 @@ func TestRunRefusesAnArgumentWithoutQuotingIt(t *testing.T) {
 	}
 }
 
-// A database URL Go's flag package refuses is named by the flag, never quoted: one given -scale as
-// its value (`--scale --database-url=<dsn>`), one behind three dashes, one behind a dash alone,
-// whose flag name is the URL, and one given a boolean flag as its value. Go's own output, which
-// quotes the argument, is discarded.
 func TestRunNamesAFlagItRefusesWithoutItsValue(t *testing.T) {
 	at := "@"
 	dsn := "postgres://dispatch:zqsecret0123" + at + "db.test/dispatch?sslmode=disable"
@@ -107,17 +92,6 @@ func TestRunNamesAFlagItRefusesWithoutItsValue(t *testing.T) {
 	}
 }
 
-// TestRunRefusesAScaleBelowItsFloorBeforeWritingARow holds the command to refusing a --scale
-// below minScale with status 2, on a refusal that names the range it takes, before it writes a
-// row: a scale at which the default profile would seed a single issue, and one just below the
-// floor, each run on a migrated database of its own, which refuseFilledDatabase must still find
-// empty afterwards.
-//
-// Negative control: with run's check refusing only a --scale of 0 or below,
-// `!(*scale > 0) || *scale > 1000`, the run at 0.00003 panics in writeIssueLinks on `index out of
-// range [1] with length 1`, which ends the test binary, after it has committed 10 projects rows and
-// 1 issues row; run alone, the subtest at 0.00009999 fails on `run at --scale 0.00009999 = 0, want
-// 2; stderr ""` and on the database holding 10 projects and 2 issues rows.
 func TestRunRefusesAScaleBelowItsFloorBeforeWritingARow(t *testing.T) {
 	t.Parallel()
 	for _, scale := range []string{"0.00003", "0.00009999"} {

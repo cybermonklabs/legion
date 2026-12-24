@@ -17,68 +17,25 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// stepKeyForm is the key of a plan's step after its role (`acceptance:owner`): a lowercase letter,
-// then lowercase letters, digits and hyphens. The role before it is a step record's role
-// (roleForm), since every run of the step is a record of that role.
 var stepKeyForm = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 
-// StepJoin is what a plan's step word writes between the words of two steps of one task that run
-// together, as the Legion daemon's plan grammar writes it (`tester+reviewer`, plan.JoinMark in
-// packages/daemon/internal/plan): the word names each of those steps, one role at each place.
 const StepJoin = "+"
 
-// JoinedSteps is the steps one step word of a plan names: the word cut at each StepJoin into the
-// words of the steps it joins, each `role` or `role:key`, and the word alone where it joins none.
-// Every reader of a plan's step words reads each word through it, so a joined word reads as its
-// steps.
 func JoinedSteps(word string) []string {
 	return strings.Split(word, StepJoin)
 }
 
 var planSources = []string{PlanSourceDefault, PlanSourceOwner}
 
-// planFact is the one fact of a plan that a later version replaces whole: its source, its
-// document, its version and its tasks.
 var planFact = []string{AttributeSource, AttributeArtifactID, AttributeVersion, AttributeTasks}
 
-// PlansChannel is the Postgres notification channel a write of a plan signals its issue on, with
-// the issue's key as its payload. A plan is an input of the issue's stored Legion facts, since the
-// metrics' fallback timeline orders the issue's phases by it, and the rows its write appends carry
-// no source event (NoEvent), so the Legion facts consumer listens on this channel to compute the
-// issue's row again (legionfacts.WorkflowSignals); the plan's own event, `plan.recorded`, is the
-// route's (api/plans.go). PutPlan sends it as PutStep sends RunsChannel: inside the write's
-// own transaction, so Postgres delivers it at the commit, to every Dispatch process that listens,
-// and never for a write rolled back; and only where the write appended a tuple, so a write that
-// arrives late, twice or out of order, which changes nothing, sends nothing.
 const PlansChannel = "dispatch_workflow_plans"
 
-// PutPlan records one generation's plan inside the caller's transaction and returns it as stored.
-// The Legion daemon writes it under one ID for the run, at the start and at each later version
-// of the owner's plan it takes. The first write links the node to the issue and fixes its maker.
-// The issue, project and generation are set by the first write that names them. An ID already
-// tied to another issue is refused ErrPlanOtherIssue.
-//
-// A higher document version replaces the source, document, version and tasks together (planFact).
-// A default plan has no document and counts as version zero, so an owner's plan replaces it
-// and a default plan cannot replace an owner's plan. A lower version leaves the fact intact.
-// A write of the same version, source and document can fill a recorded task's missing block ID
-// or attesters without changing its other fields (fillPlanTaskMetadata). This lets the daemon
-// record missing metadata without taking a new plan version.
-//
-// Every write names the generation, source and tasks, and an owner's plan also names its
-// document and version. A task's needs and its attesters each name tasks of the plan, and an
-// attester's place counts from 1. Invalid input is refused ErrPlanInput before writing.
-//
-// Only a write that appends a tuple signals PlansChannel. It sends the signal in the caller's
-// transaction so it reaches listeners at commit, not if the write rolls back. It answers the
-// fields it set beside the plan, as PutStep answers a run's, so its caller can append its event
-// for them; a write that set none answers none.
 func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor, at time.Time) (Plan, []string, error) {
 	id, stated, err := write.attributes()
 	if err != nil {
 		return Plan{}, nil, err
 	}
-	// A default plan states no document, so its version reads 0 (PlanWrite.Document).
 	version := write.Document.Version
 	written, set, err := putNode(ctx, tx, nodeWrite{
 		kind: KindPlan, id: id, issue: write.Issue, stated: stated, makes: true, actor: actor, at: at,
@@ -113,7 +70,6 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 				return nil, err
 			}
 			stated[slices.IndexFunc(stated, func(a attribute) bool { return a.name == AttributeTasks })] = tasks
-			// IssuesPlans pairs the tasks and version tuples from the same write.
 			return []string{AttributeVersion, AttributeTasks}, nil
 		},
 	})
@@ -136,8 +92,6 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 	return plan, set, nil
 }
 
-// attributes checks every field the plan write states against its form and answers the write's
-// id in its canonical spelling with the fields it states, in one order.
 func (write PlanWrite) attributes() (string, []attribute, error) {
 	parsed, err := uuid.Parse(write.ID)
 	if err != nil {
@@ -271,7 +225,6 @@ func planTasksAttribute(id string, tasks []PlanTask) (attribute, error) {
 	return attribute{AttributeTasks, json.RawMessage(text), string(text)}, nil
 }
 
-// sameDocument reports whether held records the source and document that stated names.
 func sameDocument(id string, held map[string]json.RawMessage, stated []attribute) (bool, error) {
 	for _, name := range []string{AttributeSource, AttributeArtifactID} {
 		text, err := heldString(held, name)
@@ -285,9 +238,6 @@ func sameDocument(id string, held map[string]json.RawMessage, stated []attribute
 	return true, nil
 }
 
-// fillPlanTaskMetadata fills only missing metadata of tasks already held, matched by slug.
-// An empty attester list records that none are required, unlike a nil list. An incoming
-// list can fill a nil list only if every attester task is already in the stored plan.
 func fillPlanTaskMetadata(held, incoming []PlanTask) bool {
 	byID := make(map[string]*PlanTask, len(held))
 	for i := range held {
@@ -313,7 +263,6 @@ func fillPlanTaskMetadata(held, incoming []PlanTask) bool {
 	return changed
 }
 
-// planAttributes is the node row's attributes as a plan reads them.
 type planAttributes struct {
 	Issue      string     `json:"issue"`
 	Project    string     `json:"project"`
@@ -324,9 +273,6 @@ type planAttributes struct {
 	Tasks      []PlanTask `json:"tasks"`
 }
 
-// planFrom reads one node row's attributes as the plan they hold. An artifact id of "" is a plan
-// that holds no document, the source default's, since a write sets the document and its version
-// together or neither.
 func planFrom(id string, attributes []byte) (Plan, error) {
 	var held planAttributes
 	if err := json.Unmarshal(attributes, &held); err != nil {

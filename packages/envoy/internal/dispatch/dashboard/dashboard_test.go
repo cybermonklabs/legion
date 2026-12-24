@@ -30,15 +30,12 @@ func TestMain(m *testing.M) {
 	os.Exit(storetest.MainEager(m))
 }
 
-// page is an index.html as Vite writes it, naming entry as its module script and a stylesheet
-// after it, with marker making two pages of one entry differ.
 func page(entry, marker string) []byte {
 	return []byte(`<!doctype html><html><head><title>Dispatch ` + marker + `</title>` +
 		`<script type="module" crossorigin src="` + entry + `"></script>` +
 		`<link rel="stylesheet" crossorigin href="/assets/index-styles.css"></head><body><div id="root"></div></body></html>`)
 }
 
-// writeDist writes files, by slash-separated path below the dist, into a new dist directory.
 func writeDist(t *testing.T, files map[string][]byte) string {
 	t.Helper()
 	dist := t.TempDir()
@@ -54,7 +51,6 @@ func writeDist(t *testing.T, files map[string][]byte) string {
 	return dist
 }
 
-// captureLogs sends slog's records to a JSON buffer until the test ends.
 func captureLogs(t *testing.T) *logtest.Buffer {
 	t.Helper()
 	var logs logtest.Buffer
@@ -62,7 +58,6 @@ func captureLogs(t *testing.T) *logtest.Buffer {
 	return &logs
 }
 
-// errorRecords is every ERROR record of logs, each by its path attribute.
 func errorRecords(t *testing.T, logs *logtest.Buffer) []string {
 	t.Helper()
 	var paths []string
@@ -78,7 +73,6 @@ func errorRecords(t *testing.T, logs *logtest.Buffer) []string {
 	return paths
 }
 
-// requireAsset fails the test unless the store answers key, asked alone, with want.
 func requireAsset(t *testing.T, assets *Store, key string, want []byte) {
 	t.Helper()
 	answered, got, err := assets.GetAsset(context.Background(), []string{key})
@@ -87,7 +81,6 @@ func requireAsset(t *testing.T, assets *Store, key string, want []byte) {
 	}
 }
 
-// requireNoAsset fails the test unless the store holds nothing under key.
 func requireNoAsset(t *testing.T, assets *Store, key string) {
 	t.Helper()
 	if answered, got, err := assets.GetAsset(context.Background(), []string{key}); !errors.Is(err, routes.ErrAssetNotFound) {
@@ -104,7 +97,6 @@ func count(t *testing.T, pool *store.Pool, query string, args ...any) int {
 	return n
 }
 
-// ageBuildsPastKeepNewest dates every stored build a day back and stores KeepNewest newer ones.
 func ageBuildsPastKeepNewest(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	if _, err := pool.Exec(ctx, `update dashboard_builds set last_started_at = now() - interval '1 day'`); err != nil {
@@ -117,8 +109,6 @@ func ageBuildsPastKeepNewest(t *testing.T, ctx context.Context, pool *store.Pool
 	}
 }
 
-// A build's every file is stored under the key the router asks for, and read back byte for byte;
-// the build is recorded with the entry its page names.
 func TestPublishStoresEveryFileOfTheBuild(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	files := map[string][]byte{
@@ -143,8 +133,6 @@ func TestPublishStoresEveryFileOfTheBuild(t *testing.T) {
 	if want := (Published{Build: build, Entry: "/assets/index-a1.js", Assets: 4, Written: 4}); published != want || entry != want.Entry {
 		t.Fatalf("Publish = %+v (BuildID entry %q), want %+v", published, entry, want)
 	}
-	// The registry of live server processes records this id for the process serving the dist, and
-	// the builds route joins the two on it.
 	if registered := routes.DashboardBuild(dist); build != registered || registered == "" {
 		t.Errorf("build id %q, want the registry's %q", build, registered)
 	}
@@ -211,19 +199,12 @@ func TestPublishPassesTheOwnerLockProtocol(t *testing.T) {
 	}
 }
 
-// A key no text value can hold — invalid UTF-8, as a request for /assets/%ff.js decodes to, or a
-// NUL byte — is an asset no build published, never a store failure: Postgres refuses such a
-// parameter (SQLSTATE 22021), and the router answers a store failure with a 502 and an ERROR.
 func TestGetAssetOfAKeyNoTextCanHoldIsNotFound(t *testing.T) {
 	assets := NewStore(storetest.Open(t).Pool)
 	requireNoAsset(t, assets, "assets/\xff.js")
 	requireNoAsset(t, assets, "assets/foo\x00.js")
 }
 
-// A browser that takes brotli asks for an asset's brotli sibling first and for the asset itself
-// after it, in one read: the store answers the first key of the list that a build published, in
-// whichever order the list names them, and leaves out a key no text value can hold, which Postgres
-// would refuse for the whole read.
 func TestGetAssetAnswersTheFirstKeyItHolds(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	files := map[string][]byte{
@@ -261,9 +242,6 @@ func TestGetAssetAnswersTheFirstKeyItHolds(t *testing.T) {
 	}
 }
 
-// A process restarted on a build already stored writes no asset: it neither reads nor sends a file
-// (a file changed on disk since is never compared, so nothing is logged) and leaves every asset
-// row as it was, and it renews only the build's last start, on the database's clock.
 func TestPublishOfAStoredBuildWritesNoAsset(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	ctx := context.Background()
@@ -317,8 +295,6 @@ func TestPublishOfAStoredBuildWritesNoAsset(t *testing.T) {
 	requireAsset(t, NewStore(pool), "assets/chunk-b1.js", []byte("export default 1"))
 }
 
-// A file larger than the router serves refuses the whole publish, naming the file, and stores
-// nothing of the build.
 func TestPublishRefusesAFileOverTheLimit(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	dist := writeDist(t, map[string][]byte{
@@ -337,8 +313,6 @@ func TestPublishRefusesAFileOverTheLimit(t *testing.T) {
 	}
 }
 
-// A dist with no index.html is no build (the Go test rigs serve an empty directory): nothing is
-// stored, whatever its assets directory holds.
 func TestPublishWithoutAnIndexPageStoresNothing(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	dist := writeDist(t, map[string][]byte{"assets/orphan.js": []byte("console.log('orphan')")})
@@ -356,9 +330,6 @@ func TestPublishWithoutAnIndexPageStoresNothing(t *testing.T) {
 	}
 }
 
-// Two builds of one source share the files whose bytes did not change, under one path: the second
-// build links the stored file and writes nothing for it. A path stored with other bytes is a
-// content-hash collision: one ERROR names it, and the stored bytes stay.
 func TestPublishSharesAStoredPathAndKeepsItsBytes(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	ctx := context.Background()
@@ -399,12 +370,6 @@ func TestPublishSharesAStoredPathAndKeepsItsBytes(t *testing.T) {
 	}
 }
 
-// A compressed copy the build writes beside an asset (packages/dispatch/web/src/precompressed-assets.ts)
-// is named for the asset, not for its own bytes, and two compressors write different bytes for one
-// input: Node's zlib and Bun's do for every shared chunk of the dashboard. So two builds that share an
-// unchanged asset can hold different copies of it under one path, and that is no content-hash
-// collision: the asset itself is the same. Publishing the second build logs no ERROR for the copy,
-// and the stored copy, which decodes to the same asset, stays.
 func TestPublishOfAnotherCompressorsCopyOfASharedAssetIsNoCollision(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	ctx := context.Background()
@@ -449,16 +414,12 @@ func TestPublishOfAnotherCompressorsCopyOfASharedAssetIsNoCollision(t *testing.T
 		t.Fatal(err)
 	}
 
-	// The row's control: a real collision still names itself.
 	if paths := errorRecords(t, logs); len(paths) != 1 || paths[0] != "assets/clash-0.js" {
 		t.Errorf("ERROR records for %q, want one for assets/clash-0.js and none for the compressed copy assets/yjs-0.js.gz", paths)
 	}
 	requireAsset(t, NewStore(pool), "assets/yjs-0.js.gz", firstCopy)
 }
 
-// The exception for a compressed copy holds only beside an asset stored with this build's bytes: a
-// copy of an asset that is itself a collision decodes to other bytes than the stored copy does, so
-// it is a collision of its own, and both are named.
 func TestPublishNamesTheCompressedCopyOfACollidingAsset(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	ctx := context.Background()
@@ -487,10 +448,6 @@ func TestPublishNamesTheCompressedCopyOfACollidingAsset(t *testing.T) {
 	}
 }
 
-// The exception for a source map holds only beside a chunk stored with this build's bytes, as the
-// compressed copy's does: the map of a chunk that is itself a collision maps other code than the
-// stored map does, so it is a collision of its own, and both are named. This is the control of
-// TestAStoredMapOfAnUnchangedChunkIsKeptWithNoCollision, whose map is kept with no log.
 func TestPublishNamesTheSourceMapOfACollidingChunk(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	ctx := context.Background()
@@ -521,8 +478,6 @@ func TestPublishNamesTheSourceMapOfACollidingChunk(t *testing.T) {
 	requireAsset(t, NewStore(pool), "source-maps/clash-0.js.map", firstMap)
 }
 
-// publishNumbered publishes build n, holding its own chunk and the shared one, and dates its last
-// start age before now on the database's clock.
 func publishNumbered(t *testing.T, pool *store.Pool, n int, age time.Duration, shared []byte) Published {
 	t.Helper()
 	ctx := context.Background()
@@ -544,16 +499,12 @@ func publishNumbered(t *testing.T, pool *store.Pool, n int, age time.Duration, s
 	return published
 }
 
-// The prune keeps every build a live process runs and the KeepNewest started most recently, and
-// deletes every other build with each asset only it held; an asset a deleted build shared with a
-// kept one stays.
 func TestPruneKeepsLiveAndNewestBuildsAndTheirAssets(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	shared := []byte("export const shared = true")
 	const total = KeepNewest + 5
 	builds := make([]Published, total)
 	for n := range total {
-		// Build 0 is the oldest, and build total-1 the newest.
 		builds[n] = publishNumbered(t, pool, n, time.Duration(total-n)*time.Hour, shared)
 	}
 	ctx := t.Context()
@@ -568,7 +519,6 @@ func TestPruneKeepsLiveAndNewestBuildsAndTheirAssets(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Kept: the live build 1 and the newest KeepNewest (5 to 24); dropped: 0, 2, 3 and 4.
 	dropped := map[int]bool{0: true, 2: true, 3: true, 4: true}
 	if pruned.Builds != int64(len(dropped)) || pruned.Assets != int64(2*len(dropped)) {
 		t.Errorf("Prune = %+v, want %d builds and their %d own assets", pruned, len(dropped), 2*len(dropped))
@@ -592,7 +542,6 @@ func TestPruneKeepsLiveAndNewestBuildsAndTheirAssets(t *testing.T) {
 	}
 	requireAsset(t, assets, "assets/shared-0.js", shared)
 
-	// With no live build, the newest KeepNewest alone stay: build 1 goes too.
 	if _, err := pool.Exec(ctx, `delete from server_processes`); err != nil {
 		t.Fatal(err)
 	}
@@ -638,8 +587,6 @@ func TestPruneReadsTheLiveBuildsUnderTheRegistryLock(t *testing.T) {
 		}
 		return waiters == 1
 	})
-	// Commit the admission row in the session that held the registry lock. The build's old
-	// retention timestamp is unchanged, so only the newly visible live process can save it.
 	if _, err := tx.Exec(ctx, `
 		insert into server_processes (instance, dashboard_build, signing_keys, owner_lock_protocol)
 		values (gen_random_uuid(), $1, '{same-key}', $2)`, old.Build, store.OwnerLockProtocol); err != nil {
@@ -657,11 +604,6 @@ func TestPruneReadsTheLiveBuildsUnderTheRegistryLock(t *testing.T) {
 	requireAsset(t, NewStore(pool), "assets/own-0.js", []byte("export default 0"))
 }
 
-// A publish and a prune started at the same moment, in either order, leave every file of the
-// published build readable. Each round's build stores nothing of its own at first: every file it
-// holds is already stored by an old build the prune deletes, so a prune that ran between the
-// publish's check that a file is stored and its link to it would delete what the publish relies
-// on.
 func TestPublishAndPruneTogetherLeaveThePublishedBuildReadable(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	ctx := context.Background()
@@ -688,8 +630,6 @@ func TestPublishAndPruneTogetherLeaveThePublishedBuildReadable(t *testing.T) {
 		if _, err := Publish(ctx, pool, old); err != nil {
 			t.Fatal(err)
 		}
-		// KeepNewest builds newer than the old one and older than the publish: a prune deletes the
-		// old build, and with it every file, unless the published build links them first.
 		ageBuildsPastKeepNewest(t, ctx, pool)
 
 		var wg sync.WaitGroup
@@ -721,12 +661,6 @@ func TestPublishAndPruneTogetherLeaveThePublishedBuildReadable(t *testing.T) {
 	}
 }
 
-// A build's asset can pass 64 KiB on its own, so its publish passes it in a kind of argument a
-// released connection counts (store.CountedArgumentBytesForTest), or the connection that stored
-// it would keep it while idle. The publish runs at a server's boot and through no route, so api's
-// TestNoLargeStoreWritePassesAnArgumentTheReleaseCannotCount cannot drive it (this package
-// imports routes, which imports api): it is held here, on a pool that reads every statement's
-// arguments.
 func TestPublishPassesALargeAssetInAKindTheReleaseCounts(t *testing.T) {
 	reader := storetest.NewLargeArguments()
 	pool := storetest.Traced(t, storetest.Open(t).Pool, reader, nil)
@@ -743,8 +677,6 @@ func TestPublishPassesALargeAssetInAKindTheReleaseCounts(t *testing.T) {
 	reader.RequireCounted(t)
 }
 
-// Every hidden source map in a build's source-maps directory is stored under `source-maps/<name>`
-// beside its chunks and linked to the build, and can be read back byte for byte from Store.
 func TestPublishStoresEverySourceMapOfTheBuild(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	files := map[string][]byte{
@@ -772,8 +704,6 @@ func TestPublishStoresEverySourceMapOfTheBuild(t *testing.T) {
 	}
 }
 
-// Prune deletes a build's source maps once no kept build still links them, and keeps a map shared
-// with a kept build until that build is pruned too.
 func TestPruneDeletesASourceMapWithTheLastBuildThatLinksIt(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	ctx := context.Background()
@@ -803,7 +733,6 @@ func TestPruneDeletesASourceMapWithTheLastBuildThatLinksIt(t *testing.T) {
 	}
 	ageBuildsPastKeepNewest(t, ctx, pool)
 
-	// The second build is live: a process serving it is in the registry the prune reads.
 	if _, err := pool.Exec(ctx, `
 		insert into server_processes (instance, dashboard_build, signing_keys, owner_lock_protocol)
 		values (gen_random_uuid(), $1, '{shared-key}', $2)`, secondBuild.Build, store.OwnerLockProtocol); err != nil {
@@ -819,7 +748,6 @@ func TestPruneDeletesASourceMapWithTheLastBuildThatLinksIt(t *testing.T) {
 		t.Errorf("first build still stored after prune")
 	}
 
-	// With no live build, the second build goes too, and with it the map the two shared.
 	if _, err := pool.Exec(ctx, `delete from server_processes`); err != nil {
 		t.Fatal(err)
 	}
@@ -830,8 +758,6 @@ func TestPruneDeletesASourceMapWithTheLastBuildThatLinksIt(t *testing.T) {
 	requireNoAsset(t, assets, "source-maps/shared-m0.js.map")
 }
 
-// A source map larger than routes.MaxRetainedAssetSize refuses the whole publish, naming the map,
-// and stores nothing of the build.
 func TestPublishRefusesASourceMapOverTheLimit(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	dist := writeDist(t, map[string][]byte{
@@ -850,9 +776,6 @@ func TestPublishRefusesASourceMapOverTheLimit(t *testing.T) {
 	}
 }
 
-// A chunk whose emitted code did not change keeps its content-hashed name from build to build,
-// while its source map can differ (for instance, when a comment changes line numbers). Keeping the
-// stored map logs no collision as long as the chunk itself is stored with this build's bytes.
 func TestAStoredMapOfAnUnchangedChunkIsKeptWithNoCollision(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	ctx := context.Background()

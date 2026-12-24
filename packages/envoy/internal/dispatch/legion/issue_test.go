@@ -38,12 +38,6 @@ func TestAdmissionHoldSurvivesAStateEventWithoutChangingThePublicBlock(t *testin
 	}
 }
 
-// TestAnIssuesRolesAreTheKnownRolesInTheirOrderThenTheRestByName: Roles lists every claim with its
-// state, a `retired` one and a role legionclaim.Roles does not name included, the known roles in
-// that list's order (planner before implementer, which no sort by name gives) and the rest after
-// them by name. A claim written `null`, the intake's word for a claim gone, and a claim whose
-// value is no string are no claim. Working is the roles whose claim is `working`, by name, which
-// is the board card's order.
 func TestAnIssuesRolesAreTheKnownRolesInTheirOrderThenTheRestByName(t *testing.T) {
 	t.Parallel()
 	var empty IssueState
@@ -79,11 +73,6 @@ func TestAnIssuesRolesAreTheKnownRolesInTheirOrderThenTheRestByName(t *testing.T
 	}
 }
 
-// TestAPlaceInTheWaitingLineCountsFromOneAndTheBlockersKeepTheDaemonsOrder: Place is an issue's
-// index in admission.waiting plus one with the line's length, and no place for an issue the line
-// does not name; BlockersOf is the stored entry's issues in the order the daemon stored them,
-// which is not their sorted order here. A nil Admission, a project whose daemon recorded none,
-// places nothing and blocks nothing.
 func TestAPlaceInTheWaitingLineCountsFromOneAndTheBlockersKeepTheDaemonsOrder(t *testing.T) {
 	t.Parallel()
 	admission := &Admission{
@@ -122,14 +111,6 @@ func TestAPlaceInTheWaitingLineCountsFromOneAndTheBlockersKeepTheDaemonsOrder(t 
 	}
 }
 
-// TestReadIssueReadsOneIssueItsProjectsAdmissionAndWhetherItsPhaseWasSeenToStart: ReadIssue answers
-// one issue's newest observations and nothing of another issue, its project's admission block and
-// no other project's, and whether a `phase` row older than the newest holds a value distinct from
-// the newest one's, a `null` counting as a value. Two equal rows in a row, which the intake never
-// writes, are no start: a probe that asked only whether an older row exists would call that one
-// seen, and the phase stands since the first of the two, when Dispatch first saw its value
-// (legion_current.changed_at keeps it through the repeat). An issue whose newest phase is `null`,
-// or that has no row, is not recorded, and an admission block written `null` is none.
 func TestReadIssueReadsOneIssueItsProjectsAdmissionAndWhetherItsPhaseWasSeenToStart(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

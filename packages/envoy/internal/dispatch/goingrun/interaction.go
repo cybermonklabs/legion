@@ -23,7 +23,6 @@ func writeGoingRunInteraction(ctx context.Context, tx pgx.Tx, id, login, project
 	return nil
 }
 
-// A caller holding a run row can write a missing node, but must not lock an existing node.
 func ensureGoingRunInteraction(ctx context.Context, tx pgx.Tx, id string) error {
 	var login, project, conversation string
 	var at time.Time
@@ -42,8 +41,6 @@ func ensureGoingRunInteraction(ctx context.Context, tx pgx.Tx, id string) error 
 	return writeGoingRunInteraction(ctx, tx, id, login, project, conversation, at)
 }
 
-// Sweep removes conversations whose newest run is outside the retention window. Their graph
-// nodes become gone in the same transaction; graph history is not deleted.
 func Sweep(ctx context.Context, pool *store.Pool) error {
 	rows, err := pool.Query(ctx, `
 		select coalesce(conversation_id, id)::text, min(author_login)
@@ -75,8 +72,6 @@ func Sweep(ctx context.Context, pool *store.Pool) error {
 
 const interactionNodeTaken = graphstore.NodeRowLockSQL + ` skip locked`
 
-// Take the person lock, then existing graph nodes, then run rows. Skip the whole conversation
-// rather than wait for a writer that needs one of the locks the sweep already holds.
 func sweepGoingConversation(ctx context.Context, pool *store.Pool, conversation, login string) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {

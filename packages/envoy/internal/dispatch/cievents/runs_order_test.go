@@ -23,23 +23,6 @@ func wantRun(t *testing.T, pool *store.Pool, what string, id int64, conclusion s
 	return got
 }
 
-// A read settles a run only against a state no delivery published after the read began holds (plan
-// D3, D19): a completed delivery equal to the stored state takes the delivery's stream position (not
-// its state), so an older read that differs leaves the run unresolved:
-//
-//	(1) failure at 5, failure again at 12, then a success read of boundary 10: the run is
-//	    unresolved, and the head's reader names it as a gap of reason unresolved, which is where
-//	    need 4's repair starts; that repair's read, of boundary 14, past 12, settles it: the run
-//	    takes the read's state, is no longer unresolved, and the gap is gone;
-//	(2) the same after an unresolved pair: failure at 5, success at 9, failure at 12;
-//	(3) a success read of boundary 10, success delivered at 14, then a failure read of boundary 12
-//	    read later than the first: the later read is newer than the first read, but not than the
-//	    delivery at 14.
-//
-// Mutants: an older read settles the run (an equal delivery takes no position: (1) and (2) settle
-// as success; fails); an Unresolved run from this rule starts no repair (the run left resolved, or
-// its gap left out of Head.Missing; fails); a newer read ordered against the held read alone ((3)
-// stores failure; fails).
 func TestAnOlderReadNeverSettlesARunAgainstAnEqualDeliveryPublishedAfterIt(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -86,17 +69,6 @@ func TestAnOlderReadNeverSettlesARunAgainstAnEqualDeliveryPublishedAfterIt(t *te
 	wantRun(t, pool, "(3)", three.id, "success", true)
 }
 
-// An equal read answer records its read point (its boundary pair and its read time) beside its read
-// facts, where it is newer than the one the record holds, and changes nothing else of the run:
-//
-//	(A) success delivered at 5, an equal read of boundary 10, then a failure delivered at 9 and
-//	    applied after the read (a replay keeps its parked position): the read saw that delivery,
-//	    so it is older than the read, not a second completion;
-//	(B) success delivered at 5, an equal read of boundary 20 read at 20, then a failure read of
-//	    boundary 10 read at 10 and published after it (the backfill's read and the repair's read of
-//	    one run can land in either order): the older read changes nothing.
-//
-// Mutant: an equal read records no read point ((A) unresolved, (B) failure; fails).
 func TestAnEqualReadAnswerRecordsItsReadPoint(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -126,10 +98,6 @@ func TestAnEqualReadAnswerRecordsItsReadPoint(t *testing.T) {
 	}
 }
 
-// The read point is one read's: its boundary with its own read time. A read GitHub answered with no
-// body (503) moves read_at, the newest read's time, and leaves the read point, so a 200 read that
-// differs, read after the read point's and before the 503, is still newer than the read point.
-// Mutant: the read point's time taken from read_at (the 200 read reads as older; fails).
 func TestABodylessReadLeavesTheReadPointsTime(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -149,11 +117,6 @@ func TestABodylessReadLeavesTheReadPointsTime(t *testing.T) {
 	}
 }
 
-// A run stored from a marker keeps the marker's stream position while it is body_omitted: a delivery
-// published before the marker and applied after it (a replay) gives the run its state but not its
-// older position, so a read begun before the marker still leaves the run body_omitted, and one begun
-// after it clears it. Mutant: the marker-only row takes the replay's position (the read of boundary
-// 5 clears body_omitted; fails).
 func TestAMarkerRowKeepsTheMarkersPositionUntilARunIsRead(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -176,9 +139,6 @@ func TestAMarkerRowKeepsTheMarkersPositionUntilARunIsRead(t *testing.T) {
 	}
 }
 
-// A byte that is not UTF-8 in a delivery's string reaches the handler already replaced by U+FFFD,
-// since Go's JSON decoding writes it so, and is stored as that character; clean's cut to a valid
-// prefix applies only to a string that did not come through JSON.
 func TestAByteThatIsNoUTF8IsStoredAsTheReplacementCharacter(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)

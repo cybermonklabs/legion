@@ -19,19 +19,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ParentPullRequestReadEvery is how long the reconcile leaves an open parent's pull request (a row
-// with a read_via) after its last read before it reads it again.
 const ParentPullRequestReadEvery = time.Hour
 
-// ParentPullRequestBatch is the most parent pull requests one pass reads.
 const ParentPullRequestBatch = 50
 
-// ParentPullRequestsCaller is the caller kind of the parent pull requests' reads
-// (githubrate.WithCaller), which Dispatch's github_rate messages list beside every other kind.
 const ParentPullRequestsCaller = "parent_pull_requests"
 
-// ReadParentPullRequestsEvery replaces ParentPullRequestReadEvery for an end-to-end test
-// (DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY); a non-positive value keeps the hour.
 func (r *Reconcile) ReadParentPullRequestsEvery(every time.Duration) *Reconcile {
 	r.parentReadEvery = every
 	return r
@@ -44,15 +37,6 @@ func (r *Reconcile) parentReadPeriod() time.Duration {
 	return ParentPullRequestReadEvery
 }
 
-// ReadParentPullRequests is runOnce's step, exported for the caller census
-// (cmd/dispatch/github_callers_test.go). It moves the parent rows stored under a fork
-// (moveParentPullRequests), then reads each due one (listDueParentPullRequests) through
-// freshPullRequestHead on the pass's clock, at most reconcilePartialConcurrency at once
-// (boundedFanOut), on a context tagged ParentPullRequestsCaller. A rate limit stops the batch and is
-// returned wrapped; any other row's failure stamps the row read at now (MarkPullRequestHeadChecked),
-// so it falls due again a period on, as every parent row does, rather than at every pass ahead of
-// every row read longest ago, and is logged at WARN, noted on the attempt (githubreads.NoteFailuref)
-// and counted. It writes one INFO line where it moved or read anything.
 func (r *Reconcile) ReadParentPullRequests(ctx context.Context, now time.Time) error {
 	ctx = githubrate.WithCaller(ctx, ParentPullRequestsCaller)
 	moved, moveErr := r.moveParentPullRequests(ctx)

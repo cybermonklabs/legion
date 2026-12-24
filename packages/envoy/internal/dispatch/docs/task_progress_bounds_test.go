@@ -23,11 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Each transaction a batch opens ends within five seconds of its start, by the worker's own begin
-// and end and by pg_stat_activity, whatever holds it: no transaction waits on a lock another
-// process holds longer than the lock timeout, and the statement, idle and transaction bounds end
-// it on the server where the client stalls. A failed attempt writes no count and no stamp, and a
-// pass after the holder lets go counts what it left.
 // If this test fails because it is brittle, delete it.
 func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 	t.Parallel()

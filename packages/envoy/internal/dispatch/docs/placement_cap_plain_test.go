@@ -20,17 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A refused insert on a document whose stored history decodes, but whose retry at the anchor the
-// refusal names would carry the live state past the decode cap, names that anchor: the retry is an
-// edit, which rebuilds the history (rebuildUpload), so the cap is no cause to withhold it. The
-// advice reserves no room: with a room of the document open here, the identical batch at that
-// anchor is refused as the edit's rebuild is, and changes nothing. With every room closed it is
-// taken: the stored history is one update of the document the retry left, every client of the
-// history it replaced is retired, every saved version stays, and a cold load of the store reads
-// the inserted text. An unconditional batch is qualified after its apply refused it; a conditional
-// batch that deletes a table row is qualified by its table check, before the write reads the
-// document (prevalidateLiveOperations).
-//
 //nolint:paralleltest // its document holds about a million CRDT items.
 func TestAnInsertRefusedPastTheDecodeCapNamesItsRetryAnchor(t *testing.T) {
 	insertRefusedPastTheDecodeCap(t, false)

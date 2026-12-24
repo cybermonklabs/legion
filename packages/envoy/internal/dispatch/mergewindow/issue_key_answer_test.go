@@ -216,13 +216,6 @@ func TestAKeyOfAnIssueOfAnotherRepositoryAnswersAsAKeyThatNamesNoIssue(t *testin
 	}
 }
 
-// TestAnUnreadClaimOfAnIssueOfAnotherRepositoryIsNoPartOfThatIssuesGate: in claims mode the gate
-// of an issue places the open heads its claims propose (delivery.MergeBotClaimedHeads), and keeps
-// a head whose claim is unread, since that read may yet find the claim. #2 is OTHER-7's by its
-// exact link. #1's body claims OTHER-7, an issue of another repository, and its claim is unread.
-// A claim proposes a head only where its issue resolves to the head's repository, as the claims
-// read takes it, so OTHER-7's gate holds #2 alone. The control moves OTHER-7's project to #1's
-// repository: the claim then proposes #1, so the gate holds both.
 func TestAnUnreadClaimOfAnIssueOfAnotherRepositoryIsNoPartOfThatIssuesGate(t *testing.T) {
 	t.Parallel()
 	r := newKeyAnswerRig(t, true)
@@ -252,11 +245,6 @@ func TestAnUnreadClaimOfAnIssueOfAnotherRepositoryIsNoPartOfThatIssuesGate(t *te
 	}
 }
 
-// TestOnlyAnExactLinkAttributesAPullRequestToAnIssueOfAnotherRepository: OTHER-7 is an issue of
-// another repository. Where it links #1's URL, #1 is ranked by it, in both ways, though its check
-// on this public repository names no public issue, OTHER-7 being of a private project; where #1's
-// branch, title and claim only name it, #1 has no issue; and where they name ACME-1, an issue of
-// #1's own repository, #1 is ranked by ACME-1.
 func TestOnlyAnExactLinkAttributesAPullRequestToAnIssueOfAnotherRepository(t *testing.T) {
 	t.Parallel()
 	for _, mode := range keyAnswerModes {
@@ -293,14 +281,6 @@ func TestOnlyAnExactLinkAttributesAPullRequestToAnIssueOfAnotherRepository(t *te
 	}
 }
 
-// TestAStoredOpenPullRequestTakesTheAnswerAtTheNextPass: an open pull request whose stored answer
-// told the two keys apart is corrected by the paths that already re-read it, with no event of its
-// own. In the attribution, the head row a release before this one stored credited nobody for its
-// branch's OTHER-7 under its older rule (attribution_rule 14); the reconcile offers the row again
-// for that rule (ListStalePullRequestHeads), its read credits ACME-1, and the next pass posts the
-// check a key that names no issue gets. In the claims read, #1's claim of OTHER-7 was taken while
-// OTHER-7's project resolved to #1's repository; once the project's default repository is
-// another, the next pass posts the check a claim of a key that names no issue gets.
 func TestAStoredOpenPullRequestTakesTheAnswerAtTheNextPass(t *testing.T) {
 	t.Parallel()
 	pull := keyAnswerPull{branch: keyAnswerOther + "-widgets", title: "feat: " + keyAnswerOwn + " widgets", claim: keyAnswerOther}
@@ -341,12 +321,6 @@ func TestAStoredOpenPullRequestTakesTheAnswerAtTheNextPass(t *testing.T) {
 	}
 }
 
-// TestOnAPublicRepositoryAPrivateProjectsIssueReadsAsNoPublicIssue: #1's branch names PRIV-7. In
-// one database PRIV-7 is no issue; in the other it is an issue of the private project PRIV, whose
-// default repository is #1's own, so the attribution credits #1 to it. On a public repository the
-// check is the same, byte for byte, in both and says no public Dispatch issue, while the head rows
-// differ. The control runs the same two on a private repository: there the check says which it
-// is, an issue of a private project or no Dispatch issue.
 func TestOnAPublicRepositoryAPrivateProjectsIssueReadsAsNoPublicIssue(t *testing.T) {
 	t.Parallel()
 	const key = "PRIV-7"

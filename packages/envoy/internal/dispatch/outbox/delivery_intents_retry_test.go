@@ -14,24 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// mentionSupersededText is the cause the base settles an attempt with when a later attempt of the
-// same mention delivered the comment in its place (api's mentionSupersededError, written by
-// supersedeCommentDelivery), which the relay writes for an older mention intent a Retry's intent
-// delivered (plan v9, the outcome table).
 const mentionSupersededText = "not sent: a later attempt of this mention superseded it"
 
-// TestARelayGivesUpAnIntentAfterADay: a mention whose sends fail in the transport is tried again on
-// the outbox's back-off for a day, holding its key meanwhile, and is then given up
-// (dispatch://INFRA-7343, R2's Design, "the relay tries one intent at most 24 h"; plan v9, W1 and the
-// outcome table's transport row). The stand-in answers every send to s-day 503, as a listener that
-// is not up does. s-day holds issue T-1, so a person's later message on it goes to s-day's subject
-// as the claimant's copy, on the mention's key. The outbox runs resting on a timer clock nothing
-// moves but the test. The mention's first try fails and is backed off with its error recorded; the
-// later message reaches the issue's topic family and not s-day, behind the mention; the mention's
-// next try, once its back-off runs out, fails and is backed off again. Then the clock moves: the
-// intent's creation is put a day back, which is how the database's clock moved a day ahead reads
-// it. The expiry pass records the intent and its attempt failed with the last error, without
-// another send, and the key is released: the later message reaches s-day.
 func TestARelayGivesUpAnIntentAfterADay(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -96,17 +80,6 @@ func TestARelayGivesUpAnIntentAfterADay(t *testing.T) {
 	})
 }
 
-// TestARetryIsSentAtOnceBesideAPendingAttempt: a person's Retry is sent at once, beside an earlier
-// attempt of the same delivery that is waiting out a back-off (dispatch://INFRA-7343, plan v9, W1,
-// D2's newest rule and W4's intent pass). The stand-in answers s-retry's sends 503, so attempt 1's
-// intent fails its first try and is backed off; the outbox runs resting on a timer clock nothing
-// moves, so only a wake sends anything. The stand-in then takes sends, and the person retries in
-// the same mode: attempt 2's intent, of the same dedupe id, is sent by the intent pass the Retry's
-// insert woke (its dispatch_delivery_intents notice), with no timer moved. For a mention, whose
-// comment's event the outbox has not published or an older build's outbox has published, attempt 1
-// then settles as the base's supersedeCommentDelivery settles it, failed with the superseded text
-// and its claim given back, sending nothing, and its intent is refused. For a message, attempt 1
-// is sent after attempt 2 under the same key and reads duplicate.
 func TestARetryIsSentAtOnceBesideAPendingAttempt(t *testing.T) {
 	t.Parallel()
 	const session = "s-retry"

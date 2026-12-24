@@ -20,18 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A forced close of a document's room used to throw the room's record away, so the next access
-// loaded the document afresh. ygo takes the closed room out of its map before the close returns,
-// so a browser that opens the document in between registers on that record (authorize registers a
-// browser before its room is loaded or joined), the room that browser's connect loads registers on
-// it too, and an edit typed in that room is credited and recorded on it. Throwing the record away
-// lost all three: the person's keystrokes were credited to nobody, and the version that carried
-// them listed no author for them.
-//
-// Each path but Quiesce, which only the browser-test hook calls, that closes a room and settles
-// its record itself has a row. The first two are closeReservedRoom's (a settlement whose room's
-// stored history was replaced, and the catch-up's close of such a room); the last two are
-// evictRoom's (Evict and a failed room's eviction).
 func TestAForcedCloseKeepsTheBrowserThatJoinedWhileItRan(t *testing.T) {
 	t.Parallel()
 	bob := model.Actor{Kind: "user", ID: "bob"}
@@ -164,13 +152,6 @@ func editHandoverRoomAsPeer(service *Service, artifactID string, edit func(*pmdo
 	return nil
 }
 
-// The room that replaces a closed one loads while the close has yet to settle the closed room's
-// record, so its load registers what the document is on this process - the closed issue it read,
-// the ask blocks it holds, the latest edit source of a settlement it owes, and the settlement that
-// load arms - on the record the close used to throw away. A record that started empty treated a
-// closed issue's document as open, credited the next browser edit with every ask block the
-// document already held, and left the settlement to the timer that found its record gone and armed
-// another a settle delay later.
 // If this test fails because it is brittle, delete it.
 func TestAForcedCloseKeepsWhatTheRoomThatReplacedItLoaded(t *testing.T) {
 	t.Parallel()
@@ -264,12 +245,6 @@ func TestAForcedCloseKeepsWhatTheRoomThatReplacedItLoaded(t *testing.T) {
 	})
 }
 
-// A forced close keeps the closed room's record while something holds it, and the latest edit
-// source it records is one such holder. The room that loads next reads the document's
-// pending-settlement row, and that row names the source as the store has it: another process's
-// edit that two browsers could have made names none. The load takes the row's answer in place of
-// the one the record kept from the room that went, or the settlement after it names the earlier
-// editor on its version and events rather than SettlementActor.
 // If this test fails because it is brittle, delete it.
 func TestARoomLoadedOntoAKeptRecordTakesTheStoredEditSource(t *testing.T) {
 	t.Parallel()
@@ -319,11 +294,6 @@ func TestARoomLoadedOntoAKeptRecordTakesTheStoredEditSource(t *testing.T) {
 	}
 }
 
-// rowIsCurrent is how a load tells whether the pending-settlement row it read can stand for the
-// record's latest edit source: not once the record recorded a source after the mark, nor while it
-// held a browser edit whose append has yet to write the row. A settlement or an open write records
-// no source, so it never keeps the record's: the warm-up of a reopened document's settlement is
-// the load that must read the row.
 // If this test fails because it is brittle, delete it.
 func TestALoadTakesTheStoredEditSourceOnlyWhenNothingNewerIsRecorded(t *testing.T) {
 	t.Parallel()
@@ -380,9 +350,6 @@ func TestALoadTakesTheStoredEditSourceOnlyWhenNothingNewerIsRecorded(t *testing.
 	}
 }
 
-// The record a forced close keeps can hold the failures of the room that replaced the closed one
-// by the time the close returns: that room loaded onto it and its settlement ran. The close counts
-// none of them as the closed room's, so a third failure of the replacement still fails it.
 // If this test fails because it is brittle, delete it.
 func TestAForcedCloseKeepsTheFailuresOfTheRoomThatReplacedIt(t *testing.T) {
 	t.Parallel()
@@ -433,10 +400,6 @@ func TestAForcedCloseKeepsTheFailuresOfTheRoomThatReplacedIt(t *testing.T) {
 	}
 }
 
-// An issue's close moves its rooms' generation, as a forced close does, and the record of a room
-// it closes can outlive the close. The failures the closed room's settlements counted end there,
-// so the room of a reopened issue starts its own count, as the room that replaces a force-closed
-// one does.
 // If this test fails because it is brittle, delete it.
 func TestAnIssueCloseEndsItsRoomsSettlementFailures(t *testing.T) {
 	t.Parallel()
@@ -469,17 +432,6 @@ func TestAnIssueCloseEndsItsRoomsSettlementFailures(t *testing.T) {
 	}
 }
 
-// The two shapes of a failed room's update, through the persistence adapter itself.
-//
-// One is handed on while the failure stands: the service drops it, the browser resends it to the
-// room that replaces this one, and the work the record counts for it ends there. Left counted, it
-// is an append no callback can ever finish, and the record - or the one registered in its place,
-// which carries what the room's persistence never took - waits on it for ever: its settlement
-// retries without end, and the record is never released (unusedLocked).
-//
-// The other is handed on after the hand-over, by ygo's stranded persistence once the eviction has
-// cleared the failure. That one is stored, and it must still carry the class and the credit its
-// observer recorded, or the person who typed it is on no version and in no pending row.
 func TestAFailedRoomsUpdatesEndOrMoveWithTheRecordThatReplacesIt(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

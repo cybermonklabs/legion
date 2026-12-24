@@ -1,8 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library")
 
-# The files the Bun tests of //packages/contracts read by relative path, and gen-go.ts --check
-# compares with its renders, named in their data: one dispatch_tool_*_generated.go per tool and
-# dispatch_tools_head_generated.go.
 # keep
 filegroup(
     name = "reads_contracts",

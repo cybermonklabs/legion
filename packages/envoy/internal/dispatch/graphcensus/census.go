@@ -15,28 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// reportedDifferences is how many differences of one direction of one kind the report prints by
-// name. The count beside them is every one there is, so a store that drifted by a million rows
-// prints a million in its count and twenty rows to start from.
 const reportedDifferences = 20
 
-// projection is one kind of the store held against what projects it.
-//
-// rows is a select of (row_label, node_kind, node_address, digest): one row per projection row,
-// naming the node that row says it projects and digesting the fields the row and its node
-// share. nodes is a select of (id, digest): one row per node of the kind, digesting the same
-// fields as the store holds them, of which the census compares those the store holds present
-// (presentNodes). The census holds the two against each other in both directions, so a row with
-// no node and a node with no row are each a difference.
-//
-// The ties of decisions, readings and asks are held triple by triple instead (tuples), so a
-// relation that reaches the wrong node or the wrong far end reads as a row and a tuple, each
-// named, and every other row of that node reads nothing.
-//
-// A kind with no projection table takes the set of actors the projected tables name as its rows
-// (people and agents below), which is the side that exists for it; a role takes the roles the
-// event log ever named as well (addressedRoles), and a session the sessions the event log names
-// as followers and as reached (recordedSessions).
 type projection struct {
 	// name is the kind as the report names it, nodeKind the kind of graph_nodes row it
 	// projects and table the relation its rows come from, for the report.
@@ -110,8 +90,6 @@ type projection struct {
 	mayBeEmpty bool
 }
 
-// KindReport is one kind's census: how many rows and how many present nodes it read, and what
-// the two said about each other.
 type KindReport struct {
 	Kind, NodeKind, Table, Note string
 	// Rows and Nodes are how many of each side the census read. Of a kind held triple by triple
@@ -138,16 +116,10 @@ type KindReport struct {
 	MayBeEmpty bool
 }
 
-// Empty reports whether the kind read no row, no present node and no unmarked row, and so holds
-// nothing to compare. A table whose rows all name no node yet holds rows still: they are the
-// earlier release's, which the census cannot hold to a node until the backfill marks them.
 func (k KindReport) Empty() bool { return k.Rows == 0 && k.Nodes == 0 && k.Unmarked == 0 }
 
-// Difference is one disagreement: why it is one, and the row or node it was found at.
 type Difference struct{ Cause, At string }
 
-// StoreReport is what the store census found. It is a report and not an error: a census that
-// reads a difference has done its job, and the deployment reading it decides.
 type StoreReport struct {
 	Kinds []KindReport
 	// Projects is the project census (ProjectCensus): for each kind whose nodes carry a project
@@ -193,17 +165,11 @@ type StoreReport struct {
 	ReadSeq int64
 }
 
-// StoreOnlyReport is one tuple kind no table projects: how many relations of it the store states
-// now, how many of those reach a far end that does not resolve, and how many the census leaves
-// out, because the far end they reach is in a document that still owes its block index, which
-// holds no row yet for a block its latest version holds, and is not retired, so its index will
-// run (storeOnlyRead).
 type StoreOnlyReport struct {
 	Kind                        string
 	Tuples, Unresolved, LeftOut int64
 }
 
-// Unresolved is how many far ends of the store-only kinds do not resolve, over every such kind.
 func (r *StoreReport) Unresolved() int64 {
 	var unresolved int64
 	for _, kind := range r.StoreOnly {
@@ -212,7 +178,6 @@ func (r *StoreReport) Unresolved() int64 {
 	return unresolved
 }
 
-// ProjectFindings is how many rows and nodes the project census found incomplete over every kind.
 func (r *StoreReport) ProjectFindings() int64 {
 	var found int64
 	for _, kind := range r.Projects {
@@ -221,7 +186,6 @@ func (r *StoreReport) ProjectFindings() int64 {
 	return found
 }
 
-// Rows is how many projection rows the census checked over every kind.
 func (r *StoreReport) Rows() int64 {
 	var rows int64
 	for _, kind := range r.Kinds {
@@ -230,7 +194,6 @@ func (r *StoreReport) Rows() int64 {
 	return rows
 }
 
-// Differences is how many disagreements the census read over every kind and both directions.
 func (r *StoreReport) Differences() int64 {
 	var found int64
 	for _, kind := range r.Kinds {
@@ -239,9 +202,6 @@ func (r *StoreReport) Differences() int64 {
 	return found
 }
 
-// Unpopulated is every kind the census checked no row of, in the order it read them, but a kind
-// that may be empty (KindReport.EmptyAgrees) and is: no row, no present node and no unmarked row;
-// and but a kind a deployment may hold none of (KindReport.MayBeEmpty).
 func (r *StoreReport) Unpopulated() []string {
 	var empty []string
 	for _, kind := range r.Kinds {
@@ -252,24 +212,6 @@ func (r *StoreReport) Unpopulated() []string {
 	return empty
 }
 
-// Refused reports whether the census refuses. It passes only where it checked more than zero
-// rows of every kind it covers and found no difference in either direction (R19), and where every
-// far end of a kind no table projects resolves. A total over the kinds is no such proof: two
-// empty sides of one kind agree, and one kind's rows say nothing about another's, so a census
-// whose comments carried every row would pass while it proved nothing of the blocks, the roles or
-// the sessions. One of the tie kinds is one exception: no row, no node and no
-// unmarked row of it is a store nothing of that kind was written to yet, and is no refusal
-// (projection.emptyAgrees). A table of the earlier release whose rows no backfill has marked yet
-// is not that store: its kind checked no row while rows stand, and it refuses. A kind a
-// deployment may hold none of - a run and its frames, and the visibility and state of a run, a
-// lens, a finding, a risk, a constraint and a lens kind - is the other: it
-// refuses nothing on zero rows alone (projection.mayBeEmpty); a driver over a corpus that holds
-// them still reads the count.
-//
-// A database the store does not exist in yet (Absent) has nothing to census. The sizing is taken
-// on just such a database (R4 reads before the first migration), and the sizing refuses nothing
-// (SizingReport), so there a census with the sizing passes on the sizing alone, and a census
-// asked for without it refuses, since it read nothing.
 func (r *StoreReport) Refused() bool {
 	if r.Absent {
 		return r.Sizing == nil
@@ -307,10 +249,6 @@ func StoreCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 	return storeCensus(ctx, databaseURL, sizing, declined, nil)
 }
 
-// storeCensus is StoreCensus with afterKind, which runs once each kind has been read and before
-// anything after it is, on the census's own context, and whose error ends the census. Only a
-// test passes one: it is how a test commits a write between two of the census's reads and asks
-// whether the reads after it still answer the snapshot the first one took. Nil runs nothing.
 func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined ReturnDeclined, afterKind func(ctx context.Context, kind string) error) (*StoreReport, error) {
 	conn, err := store.Connect(ctx, databaseURL, applicationName)
 	if err != nil {
@@ -322,9 +260,6 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 		return nil, fmt.Errorf("open the census snapshot: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	// No statement of the census is JIT-compiled: each kind is one statement of a few dozen
-	// subplans that runs once, and a Postgres built with JIT spends seconds compiling it as soon
-	// as a table's statistics count its rows.
 	if _, err := tx.Exec(ctx, `set local jit = off`); err != nil {
 		return nil, fmt.Errorf("turn JIT off for the census snapshot: %w", err)
 	}
@@ -332,17 +267,11 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 		return nil, fmt.Errorf("turn statement_timeout off for the census snapshot: %w", err)
 	}
 	report := &StoreReport{}
-	// The store is looked up before any kind is read, so a database this build's migrations have
-	// not reached answers that rather than failing at the first statement that names a table or a
-	// column one of them adds.
 	if report.AbsentBecause, err = storeAbsence(ctx, tx); err != nil {
 		return nil, err
 	}
 	report.Absent = report.AbsentBecause != ""
 	if !report.Absent {
-		// The highest seq is one probe of graph_tuples' primary key from its end, and reading it
-		// in this transaction is what makes it the sequence of the snapshot the kinds are read in
-		// (ReadSeq).
 		if err := tx.QueryRow(ctx, `select coalesce(max(seq), 0) from graph_tuples`).Scan(&report.ReadSeq); err != nil {
 			return nil, fmt.Errorf("read the census's read sequence: %w", err)
 		}
@@ -380,13 +309,6 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 	return report, nil
 }
 
-// storeAbsence says why the database tx reads is no store this build can census, "" where it is
-// one. Every read of a kind is written against the schema this build's migrations leave, so the
-// census reads the store only over a database that records every required migration this binary
-// embeds (store.UnappliedRequiredMigrations): an earlier build may hold a store of
-// its own - graph_nodes and the rest - without the tables and columns a later migration adds, and
-// a census taken there before the rollout migrates it would fail at the first statement that names
-// one. graph_nodes missing is said first, since then no store exists at all.
 func storeAbsence(ctx context.Context, tx pgx.Tx) (string, error) {
 	var missing bool
 	if err := tx.QueryRow(ctx, `select to_regclass('graph_nodes') is null`).Scan(&missing); err != nil {
@@ -409,13 +331,6 @@ func storeAbsence(ctx context.Context, tx pgx.Tx) (string, error) {
 	}
 }
 
-// currentOutOfNodes is two items of a `with recursive` list: name, every relation of the tuple
-// kinds kinds out of a node of a kind of nearKinds that the store states now - the newest tuple of
-// each, kept while it asserts (graphstore.CurrentTupleRead) - as (from_kind, from_id, kind,
-// to_kind, to_id), and name_near, the nodes it reads them out of (relationNodes). It reads each
-// such node's tuples of kinds through one probe of graph_tuples_current on (from_kind, from_id,
-// kind), stating that index's predicate, which every kind of kinds meets, since each is a relation
-// and none is delivered_to.
 func currentOutOfNodes(name string, nearKinds, kinds []string) string {
 	return relationNodes(name, nearKinds) + `,
 	` + name + ` as (
@@ -431,14 +346,6 @@ func currentOutOfNodes(name string, nearKinds, kinds []string) string {
 	)`
 }
 
-// statedOutOfNodes is currentOutOfNodes' two items for a read of what the log ever stated: name is
-// every node of a kind of nearKinds that ever stated a relation of the tuple kinds kinds, asserted
-// now or retracted since, once each, as (from_kind, from_id), and name_near the nodes it reads them
-// out of (relationNodes). It probes each node once on graph_tuples_current's (from_kind, from_id,
-// kind), as currentOutOfNodes does, and keeps the node where any tuple of kinds out of it stands.
-// The probe is a lateral read that ends in `limit 1`, which the planner cannot pull up into the
-// join: as an `exists` it is planned as a semi-join that reads every tuple of kinds, keyed by the
-// kind alone, however few nodes the walk reaches.
 func statedOutOfNodes(name string, nearKinds, kinds []string) string {
 	return relationNodes(name, nearKinds) + `,
 	` + name + ` as (
@@ -453,16 +360,6 @@ func statedOutOfNodes(name string, nearKinds, kinds []string) string {
 	)`
 }
 
-// relationNodes is the item name_near of a `with recursive` list: every node of a kind of
-// nearKinds that states a relation, once each, as (from_kind, from_id), which currentOutOfNodes
-// and statedOutOfNodes read their tuples out of. No index of the store's set
-// (20261109013400_graph_store.up.sql) leads with a tuple's kind, so a read of every tuple of a
-// kind starts from the nodes the kind leaves: the walk takes one probe of graph_tuples_current per
-// node on its leading (from_kind, from_id) for the next from_id past the last one. It reads the
-// nodes off the log rather than off graph_nodes: a writer states these kinds without stating the
-// node they leave (docs' writeFacts states a moved_to out of a heading's address and a removed_by
-// out of an ask's node and writes neither node), so a tuple whose near end has no node is read
-// all the same. The probe states graph_tuples_current's predicate.
 func relationNodes(name string, nearKinds []string) string {
 	relations := `t.to_kind <> '` + graphstore.KindValue + `' and t.kind <> '` + graphstore.TupleDeliveredTo + `'`
 	return name + `_near (from_kind, from_id) as (
@@ -484,38 +381,6 @@ func relationNodes(name string, nearKinds []string) string {
 	)`
 }
 
-// storeOnlyRead counts, in one statement, every relation of the three kinds no table projects
-// that the store states now - the newest tuple of each (near end, far end), kept while it asserts
-// - and those of them whose far end does not resolve: a copied_from (a copy's block to the ask it
-// was copied from, graphstore.TupleCopiedFrom) resolves to an ask node that is not gone; a
-// moved_to (graphstore.TupleMovedTo) to a block that stands, which is one a document_blocks row
-// holds, reached at once or through more moved_to tuples, a cycle reaching none, or to an ask
-// node that is not gone, as a copied_from does, which ends a chain (the heading of a section that
-// cites an answered ask a person removed from its spec); and a removed_by
-// (graphstore.TupleRemovedBy, an ask's node to the person who took its block out) to a person node
-// of the store. A far end is followed through one tuple fewer than graphstore.MovedToHops, since
-// the tuple that names it is the first of the chain a citation of its near end is read through
-// (graphstore.MovedTo), so a far end that resolves here is one every resolver reaches from that
-// near end. A moved_to from a document's address - the pre-mortem conversion's, from the document
-// it retires to the lens it wrote in its place - resolves to that lens where it is not gone, as
-// graphstore.MovedTo reads it, and moves no further.
-//
-// A moved_to whose chain reaches no block that stands but reaches an address in a document that
-// still owes its block index (document_block_versions.version null, as typedNodeOwed reads it) is
-// left out, a class of its own and not an unresolved far end: such a document holds no row yet for
-// a block its latest version holds - one past the deferral bound, or one a build before wrote
-// during the roll - and the block-index reconciliation writes it. A retired document
-// (refs.DocumentRetired) is never left out so: it takes no new version (docs'
-// retiredWriteRefusal), and the block index's owed pass is to leave it as it stands,
-// so the row its marks say it owes is no row an index is to write. A moved_to into it that
-// reaches no block that stands is unresolved, whatever its marks say.
-//
-// The read takes the three kinds' tuples out of every block, ask and document node the log holds
-// (currentOutOfNodes), the near ends their writers state them out of - a copied_from and a
-// moved_to out of a block, a moved_to out of a document's address, a removed_by out of an ask's
-// node - through graph_tuples_current, one probe per node, and a store that holds none of them
-// reads three zero counts. It states that index's to_kind predicate, which leaves out no tuple of
-// any of them, since none of their far ends is a value.
 var storeOnlyRead = `
 	with recursive ` + currentOutOfNodes("stated", []string{refs.BlockNodeKind, graphstore.KindAsk, graphstore.KindArtifact},
 	[]string{graphstore.TupleCopiedFrom, graphstore.TupleMovedTo, graphstore.TupleRemovedBy}) + `,
@@ -569,8 +434,6 @@ var storeOnlyRead = `
 	group by listed.position, listed.kind
 	order by listed.position`
 
-// readStoreOnly reads the kinds no table projects in the census's snapshot (storeOnlyRead), one
-// report for each whether or not the store holds any of it, copied_from first.
 func readStoreOnly(ctx context.Context, tx pgx.Tx) ([]StoreOnlyReport, error) {
 	rows, err := tx.Query(ctx, storeOnlyRead)
 	if err != nil {
@@ -583,12 +446,8 @@ func readStoreOnly(ctx context.Context, tx pgx.Tx) ([]StoreOnlyReport, error) {
 	})
 }
 
-// censusOfKinds reads every kind of projections in order, running afterKind after each.
 func censusOfKinds(ctx context.Context, tx pgx.Tx, afterKind func(ctx context.Context, kind string) error) ([]KindReport, error) {
 	var kinds []KindReport
-	// A kind's names are read before the first kind that binds them and kept for every kind after
-	// it that binds the same ones, as the page kind binds the role kind's. The stored authors are
-	// read before the first kind whose names read them and kept for every kind after it.
 	read := map[string][]string{}
 	var authors *storedWriters
 	for _, held := range projections {
@@ -628,20 +487,11 @@ func censusOfKinds(ctx context.Context, tx pgx.Tx, afterKind func(ctx context.Co
 	return kinds, nil
 }
 
-// censusOfKind reads one kind: how many rows and present nodes there are, and the differences in
-// each direction with the first reportedDifferences of them. args are what the kind's rows bind,
-// none but for a kind that binds its names (projection.names).
-//
-// The four counts are four scalar subqueries of one statement rather than four round trips, so
-// a census costs one read a kind here and not four. Each subquery is the statement it was on its
-// own, so each is planned and streamed exactly as before.
 func censusOfKind(ctx context.Context, tx pgx.Tx, held projection, args []any) (KindReport, error) {
 	kind := KindReport{Kind: held.name, NodeKind: held.nodeKind, Table: held.table, Note: held.note,
 		Triples: held.tuples != "", CountsUnmarked: held.unmarked != "", EmptyAgrees: held.emptyAgrees,
 		MayBeEmpty: held.mayBeEmpty}
 	read := sidesOf(held)
-	// pastBound and unmarked are each a scalar `select count(*)`, so each is read directly rather
-	// than wrapped in a count of its own row; a kind without the class reads zero.
 	pastBound, unmarked := held.pastBound, held.unmarked
 	if pastBound == "" {
 		pastBound = "select 0"
@@ -675,13 +525,8 @@ func censusOfKind(ctx context.Context, tx pgx.Tx, held projection, args []any) (
 	return kind, nil
 }
 
-// kindSides are the reads censusOfKind counts of one kind besides its rows: its node side, and the
-// differences in each direction, each of those two a select of (cause, at).
 type kindSides struct{ nodes, rowsFound, nodesFound string }
 
-// sidesOf is held's reads: of a kind held triple by triple its tuples and the rows and tuples
-// the other side does not hold, and of any other its nodes not gone and the rows and nodes that
-// disagree.
 func sidesOf(held projection) kindSides {
 	if held.tuples != "" {
 		return kindSides{nodes: held.tuples, rowsFound: tripleRowDifferences(held), nodesFound: tupleDifferences(held)}
@@ -689,24 +534,12 @@ func sidesOf(held projection) kindSides {
 	return kindSides{nodes: presentNodes(held), rowsFound: rowDifferences(held), nodesFound: nodeDifferences(held)}
 }
 
-// presentNodes is the kind's node side bound to every state but gone: a node the store holds gone
-// is no node a row may project, and the row side holds it to that separately. Any other state is
-// a node a row projects, so a state a later release adds, such as proposed, settled and
-// overtaken (R8 of this change), reads here as live does. It answers (kind, id, digest, state):
-// the kind's nodes answer (id, digest), each is given the kind here, and its state beside its
-// digest, which nodeDifferences names a node with.
 func presentNodes(held projection) string {
 	return `select present.kind, node.id, node.digest, present.state from (` + held.nodes + `) node (id, digest)
 		join graph_nodes present on present.kind = '` + held.nodeKind + `' and present.id = node.id
 		                        and present.state <> '` + graphstore.StateGone + `'`
 }
 
-// rowDifferences reads the row side against the store: every row that names no node, names one
-// the store does not hold, names one it holds gone, or disagrees with its node's digest, but a row
-// whose deletion is owed by a writer that has not run yet (projection.rowOwed). The gone test is
-// its own cause rather than a missing node, because a row projecting a node the store has ended is
-// a different defect from a row projecting nothing, and it is the one test of a node's state
-// here: a row may project a node at any other state.
 func rowDifferences(held projection) string {
 	return `
 		select case
@@ -728,15 +561,6 @@ func rowDifferences(held projection) string {
 		order by 2, 1`
 }
 
-// nodeDifferences reads the store against the row side: every node of the kind not gone that no
-// row projects, named with the state it is at, so a live one reads as `a live node no row
-// projects`, but a node whose row is owed by a writer that has not run yet (projection.owed). The
-// two sides meet in one sorted pass, never in a join. Postgres plans a join of them from each
-// side's estimated rows. Where the statistics count no row of a side that holds thousands (a table
-// a bulk write has just filled, before autovacuum reads it again), the planner reads one side once
-// for each row of the other. The census of a document of 2,002 blocks took 3.9 s that way in a
-// build Job and 0.08 s in one pass; on CI's runner a test that takes that census stalled for 20
-// minutes.
 func nodeDifferences(held projection) string {
 	return `
 		select case when node.state ~ '^[aeiou]' then 'an ' else 'a ' end || node.state
@@ -758,12 +582,6 @@ func nodeDifferences(held projection) string {
 		order by 2`
 }
 
-// notOwed is the clause a node-side read of held appends to leave out a node whose row is owed
-// (projection.owed), empty for a kind whose every node has its row. It tests the predicate with
-// `is not true`, which the planner keeps as a filter of the one sorted pass: a `not exists` would
-// be planned as an anti join, which the node side holds none of
-// (TestTheCensusNodeSideReadsItsRowsOnceWhateverTheStatistics). The predicate is an exists, so it
-// is never null and the two read the same nodes.
 func notOwed(held projection) string {
 	if held.owed == "" {
 		return ""
@@ -772,10 +590,6 @@ func notOwed(held projection) string {
 		  and (` + held.owed + `) is not true`
 }
 
-// rowNotOwed is the clause a row-side read of held appends to leave out a row whose deletion is
-// owed (projection.rowOwed), empty for a kind every writer of whose rows deletes them with their
-// node. The predicate reads the row's node, joined as node, whose columns are null where the store
-// holds none, so a row it does not hold of is kept.
 func rowNotOwed(held projection) string {
 	if held.rowOwed == "" {
 		return ""
@@ -784,10 +598,6 @@ func rowNotOwed(held projection) string {
 		  and (` + held.rowOwed + `) is not true`
 }
 
-// tripleRowDifferences reads the rows of a kind held triple by triple against the store: every
-// row that names no node, names one the store does not hold or holds gone, or states a triple no
-// tuple of the kind states now, each at the row and the triple it states, but a row whose deletion
-// is owed by a writer that has not run yet (projection.rowOwed).
 func tripleRowDifferences(held projection) string {
 	return `
 		select case
@@ -809,9 +619,6 @@ func tripleRowDifferences(held projection) string {
 		order by 2, 1`
 }
 
-// tupleDifferences reads the store's tuples of a kind held triple by triple against its rows:
-// every tuple no row states the triple of, at from_kind:from_id kind -> to_kind:to_id, but a tuple
-// of a node whose row is owed by a writer that has not run yet (projection.owed).
 func tupleDifferences(held projection) string {
 	return `
 		select 'a tuple no row projects',
@@ -841,17 +648,8 @@ func readDifferences(ctx context.Context, tx pgx.Tx, kind, sql string, args []an
 	return found, rows.Err()
 }
 
-// Write prints the report, one `census: store ` line per fact, every difference under its kind,
-// the store-only kinds, the dangling-citation counter and the collision census, and the sizing
-// after them, ending with the verdict. A kind held triple by triple prints the store's tuple count
-// and its rows' triple count, and the differences as the rows no tuple states and the tuples no row
-// projects; a store-only kind prints the far ends it leaves out as left_out. It prints counts,
-// digests, kinds and the addresses of rows and nodes; no body, no actor and no value of an
-// attribute leaves the database.
 func (r *StoreReport) Write(w io.Writer) { r.write(w, false) }
 
-// WriteVerbose is Write with one line for each citation the dangling-citation counter counted,
-// naming its set, the node that cites and the address it cites, under the counter's line.
 func (r *StoreReport) WriteVerbose(w io.Writer) { r.write(w, true) }
 
 func (r *StoreReport) write(w io.Writer, verbose bool) {
@@ -859,7 +657,6 @@ func (r *StoreReport) write(w io.Writer, verbose bool) {
 		fmt.Fprintf(w, "census: store absent (%s): the database is not migrated to this build, so no kind was read\n", r.AbsentBecause)
 	}
 	for _, kind := range r.Kinds {
-		// A kind held triple by triple counts tuples where every other kind counts nodes.
 		side := "node"
 		if kind.Triples {
 			side = "tuple"
@@ -900,8 +697,6 @@ func (r *StoreReport) write(w io.Writer, verbose bool) {
 		fmt.Fprintf(w, "census: project incomplete %s\n", row)
 	}
 	if !r.Absent {
-		// read_seq is printed whole, without Thousands' separators: it is no count but a position
-		// in graph_tuples, and a reader holds it against graph_tuples.seq as a statement writes it.
 		fmt.Fprintf(w, "census: store rows_checked=%s differences=%s read_seq=%d\n",
 			pgmigrate.Thousands(r.Rows()), pgmigrate.Thousands(r.Differences()), r.ReadSeq)
 	}

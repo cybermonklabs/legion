@@ -36,7 +36,6 @@ func (r Reads) readBEPFailure(ctx context.Context, owner, repo string, run int64
 			}
 			return json.Unmarshal(data, &counts)
 		})
-		// Missing or unusable counts deny a known cause, but do not erase the target labels.
 		if err == nil {
 			file.OOMKills = counts.Kills()
 			file.OOMControl = counts.Control
@@ -45,8 +44,6 @@ func (r Reads) readBEPFailure(ctx context.Context, owner, repo string, run int64
 	}); err != nil {
 		return nil, err
 	}
-	// GitHub's artifact list is run-scoped, not attempt-scoped. Check after the download so
-	// a rerun's replacement ZIP cannot explain the earlier attempt's jobs.
 	latest, err := delivery.FetchWorkflowRun(ctx, r.clock, r.client, owner, repo, run)
 	if err != nil {
 		return nil, err

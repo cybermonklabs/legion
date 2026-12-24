@@ -10,12 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// A task's workspace that a test process told to create staged elements stored
-// (pmdoc.CreateStagedForTest, as DISPATCH_TEST_CREATE_STAGED=1 sets it) is one this build reads
-// and does not create. The room holds it as the string the write gave, the text read renders it,
-// and an upload by this build that changes only another paragraph is taken and leaves it as it
-// was, in the room and in the text.
-//
 //nolint:paralleltest // it makes the process create staged elements while it seeds the document.
 func TestTheRoomKeepsATasksWorkspaceAStagedProcessStored(t *testing.T) {
 	service, artifactID := newTestService(t)

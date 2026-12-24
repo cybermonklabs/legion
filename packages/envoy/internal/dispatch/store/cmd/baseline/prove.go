@@ -41,7 +41,6 @@ func runProve(args []string, stdout, stderr io.Writer, head func() (headSet, err
 	}
 	switch {
 	case flags.NArg() > 0:
-		// The arguments are not printed: a URL given without its flag would be one of them.
 		_, _ = fmt.Fprintf(stderr, "prove: it takes no argument but its flags, and was given %d\n", flags.NArg())
 		return exitNoAnswer
 	case *server == "" || *repo == "":
@@ -103,7 +102,7 @@ type proof struct {
 	head      headSet
 	scratch   string
 	sources   *sourceBuilds
-	toolchain string // empty selects Go's automatic toolchain; the Bazel fixture uses its local SDK
+	toolchain string
 }
 
 func (p *proof) baselines(ctx context.Context) ([]pgmigrate.Migration, error) {
@@ -133,10 +132,6 @@ type sourceBuild struct {
 	applied map[int]string
 }
 
-// sourceBuilds holds the driver of each source commit and the texts its runner applied, built once
-// for every proof that holds it: both halves read the newest baseline's source commit, and a build
-// takes about a minute. Its lock holds a second reader of a commit until the first has built it. A
-// proof given none builds into a set of its own in its scratch directory.
 type sourceBuilds struct {
 	dir   string
 	mu    sync.Mutex
@@ -248,11 +243,6 @@ func (p *proof) migrate(ctx context.Context, database scratchDatabase, label str
 	return nil, nil
 }
 
-// history is the history half of baseline: A1 and A2, empty databases its source commit's runner
-// migrated, against B, an empty database this binary's runner migrated over that commit's files
-// and the baseline with the source driver's explicit texts (store.Store.MigrateSetWithAppliedTexts),
-// compared by compareHistory. Its error is a proof it could not make; its findings, a proof that
-// fails.
 func (p *proof) history(ctx context.Context, baseline pgmigrate.Migration) ([]finding, error) {
 	from := baseline.Baseline.From
 	_, _ = fmt.Fprintf(p.log, "prove: the history of %s, cut from %s\n", baseline.Name, from)

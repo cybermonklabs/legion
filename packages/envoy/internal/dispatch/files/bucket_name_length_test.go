@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// The refusal of a bucket name's length says "it must be 3 to 63 characters long", so the bound is
-// held in characters, each one code point. A name of 40 accented letters is inside it, and is
-// refused for the letters it holds; a name of 2 is outside it, and is refused for its length.
 func TestABucketNameIsMeasuredInCharacters(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

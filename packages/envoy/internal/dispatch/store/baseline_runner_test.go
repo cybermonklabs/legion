@@ -307,11 +307,6 @@ func TestABaselineHoldsMigrateThroughTargets(t *testing.T) {
 	}
 }
 
-// MigrateVersions applies exactly the versions it is given, so on an empty table it starts from a
-// baseline only where the list holds the baseline and every version the baseline records: the
-// files it covers and each older baseline. With such a list it runs the newest such baseline and
-// records exactly the list, the covered files with the baseline's pinned records; with a list that
-// leaves the baselines out it applies each covered file and records no baseline.
 func TestMigrateVersionsRunsABaselineOnlyWhereTheListHoldsAllItRecords(t *testing.T) {
 	t.Parallel()
 	set, pinned := baselineRunnerSet(t)
@@ -344,8 +339,6 @@ func TestMigrateVersionsRunsABaselineOnlyWhereTheListHoldsAllItRecords(t *testin
 			if got := versionsOfRows(rows); !slices.Equal(got, want) {
 				t.Errorf("schema_migrations records %v, want exactly the list %v", got, want)
 			}
-			// The set's file 20 is edited (baselineRunnerSet), so the row a run of the file writes
-			// records its own applied text, and the row a baseline writes the pinned one.
 			i := slices.IndexFunc(rows, func(r versionRow) bool { return r.Version == 20 })
 			if i < 0 {
 				return
@@ -407,13 +400,6 @@ func TestTwoBootsOnAnEmptyTableRunTheBaselineOnce(t *testing.T) {
 	}
 }
 
-// The second of two boots that planned the baseline from one empty table reads the table again
-// under the migration key, once the first boot's baseline has committed, never before it waits for
-// the key. The first boot is held inside its baseline's transaction, its statements and records
-// written and the key held, until the second boot has armed its first pause for the key on its
-// fake clock; only then does the first boot commit, and the test moves the second boot's clock
-// once the first boot has returned. A second boot that read the table before it waited would read
-// it empty and run the baseline again, failing on its first CREATE.
 func TestASecondBootReadsTheTableAgainUnderTheKeyTheFirstHeld(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -492,12 +478,6 @@ func openStoreAt(t *testing.T, url string) *Store {
 	return store
 }
 
-// A baseline's statements and its records commit together or not at all. The first row fails one of
-// the baseline's own statements. The second fails the records once every statement has run: the
-// baseline's last statement makes every insert into schema_migrations raise, so RecordBaseline
-// fails after the checkpoint table and the trigger exist in the transaction. A runner that
-// committed the statements before writing the records would leave both behind, and a version table
-// that records nothing, on which every later boot runs the baseline's first CREATE again and fails.
 func TestAFailedBaselineLeavesNoSchemaAndNoRecords(t *testing.T) {
 	t.Parallel()
 	ordinary := fstest.MapFS{"migrations/0001_f.up.sql": &fstest.MapFile{Data: []byte(baselineRunnerFileSQL(1))}}
@@ -544,8 +524,6 @@ func TestAFailedBaselineLeavesNoSchemaAndNoRecords(t *testing.T) {
 	}
 }
 
-// A historical source's applied texts are explicit inputs, not the current embedded set's policy.
-// A text the retained file refuses, or a version the set lacks, is rejected before preparation.
 func TestABaselineProofKeepsTheSourceRunnersAppliedTexts(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -586,14 +564,6 @@ func TestABaselineProofKeepsTheSourceRunnersAppliedTexts(t *testing.T) {
 	}
 }
 
-// stampedFile creates a table whose column at a baseline computes again: the baseline loads a
-// fixed value and its UPDATE sets now(), as the shipped baseline loads the cut's frozen literal and
-// computes graph_tuples.at again. The column is indexed, so each row the UPDATE sets is a new
-// version, not a HOT one, and leaves a dead item that only an index vacuum frees. The UPDATE sets
-// the first 100 of 20,000 rows, which lie on the first of the table's hundred or so pages, so a
-// plain VACUUM (INDEX_CLEANUP AUTO) finds dead items on fewer than 2% of its pages and skips index
-// vacuuming, as it does for graph_tuples in a grown database. The table has autovacuum off, so no
-// autovacuum frees them before the test counts them.
 const stampedFile = "create table stamped_t (id integer primary key, at timestamptz not null) with (autovacuum_enabled = false);\n" +
 	"create index stamped_t_at on stamped_t (at);\n" +
 	"insert into stamped_t (id, at) select g, '2000-01-01 00:00:00+00' from generate_series(1, 20000) g;\n"
@@ -658,8 +628,6 @@ func TestTheRunnerVacuumsTheTablesItsBaselineRewrote(t *testing.T) {
 
 var deadItems = regexp.MustCompile(`(\d+) dead item identifiers`)
 
-// deadItemsOf runs VACUUM (VERBOSE) of table and answers the dead item identifiers its report of
-// the table's heap names, read from the connection's notices.
 func deadItemsOf(t *testing.T, store *Store, table string) int {
 	t.Helper()
 	ctx := context.Background()

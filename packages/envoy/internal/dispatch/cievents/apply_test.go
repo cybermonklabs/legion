@@ -116,12 +116,6 @@ func readParked(t *testing.T, pool *store.Pool, epoch int64, seq uint64) (parked
 	return row, true
 }
 
-// A message under none of dispatch-ci's filters is refused before its envelope decodes, so it is
-// neither parked nor applied: the CI lane's old subjects, a copy of an event the durable does not
-// read (merge_group, a pull request's queue action), a copy subject with no action token, another
-// GitHub-lane kind, a subject one token short, and a repair subject with a token more. The same
-// message under each filter decodes (the control), under the kind after ci, a status copy's
-// included. Mutant: the subject check removed (each decodes; fails).
 func TestAMessageUnderNoneOfTheDurablesFiltersIsRefused(t *testing.T) {
 	t.Parallel()
 	lane := deliveryRaw(t, contracts.GithubCheckRun, applyEpoch, 1, "delivery-1", `{}`)
@@ -161,9 +155,6 @@ func TestAMessageUnderNoneOfTheDurablesFiltersIsRefused(t *testing.T) {
 	}
 }
 
-// An envelope that does not decode, and a repair payload that is no repair message, are parked as
-// undecodable with the error that refused them, under the subject's kind or the payload's, with the
-// bytes as they came, and the intake acknowledges them (Acknowledge).
 func TestAnUndecodableMessageIsParkedWithItsReasonAndAcknowledged(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
@@ -213,10 +204,6 @@ func checkRunRepair(t *testing.T, runID int64, seq uint64) Raw {
 	return envelopeRaw(t, item, applyEpoch, seq)
 }
 
-// A repair answer the intake parks still counts as a read of the object it names (D6, "Parking";
-// RecordParkedRead): parked no_handler by a build with no check_run handler, and parked poison by a
-// handler that refuses it, each writes its run's read_at, the answer's publish time, with read_status
-// 0. Mutant: the park without RecordParkedRead (read_at stays null; fails).
 func TestAParkedRepairAnswerCountsAsARead(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
@@ -245,10 +232,6 @@ func TestAParkedRepairAnswerCountsAsARead(t *testing.T) {
 	}
 }
 
-// A kind's first handler replays every message parked no_handler before it existed once, in stream
-// order, and deletes each row; a second replay finds none and applies nothing. Mutants: the rows
-// replayed in another order (fails on the order); a replayed row not deleted (fails on the rows
-// left).
 func TestAKindsFirstHandlerReplaysItsParkedMessagesOnceInStreamOrder(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
@@ -292,9 +275,6 @@ func TestAKindsFirstHandlerReplaysItsParkedMessagesOnceInStreamOrder(t *testing.
 	}
 }
 
-// Two handlers on one kind each claim the message under their own effect and apply it once, live and
-// replayed: a delivery seen again applies neither. Mutant: one claim for the message (the second
-// handler never applies; fails).
 func TestTwoHandlersOnOneKindEachApplyOnce(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
@@ -359,10 +339,6 @@ func readFakeRow(t *testing.T, pool *store.Pool, object string) (int64, uint64, 
 	return epoch, uint64(seq), at
 }
 
-// A parked row whose handler needs a hold is published again as a replay message, and that message,
-// applied live at a later sequence, writes the parked message's own pair and publish time: a delivery
-// of the same object at a sequence between the two is newer than it (D6, V9-2). Mutant: the replay
-// message stamped with its own pair (the later delivery reads as older and changes nothing; fails).
 func TestAReplayedDeliveryKeepsItsOriginalSequence(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
@@ -405,10 +381,6 @@ func TestAReplayedDeliveryKeepsItsOriginalSequence(t *testing.T) {
 	}
 }
 
-// A parked row whose handler answers RetryLater waits 2^attempts minutes, at most an hour, before
-// each next try, and the gauge of attempts follows it to 24; at the 25th RetryLater the row is parked
-// poison with that answer's error and leaves the gauge (D6, V9-5; ledger row 22). Mutant: no bound
-// (the row stays no_handler; fails).
 func TestARowRetriedPast24AttemptsIsParkedPoisonWithItsLastError(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
@@ -483,9 +455,6 @@ func TestDuplicateIdentityIsSourceEventIDNotDedupeKey(t *testing.T) {
 	}
 }
 
-// A batch decodes each message once: the Lock of its kind and its Apply are handed the same decoded
-// message, so the payload each sees is one string, not a copy a second decode made. A neighbour that
-// does not decode reaches neither the Lock nor an Apply, and is parked undecodable.
 func TestABatchDecodesEachMessageOnceForItsLockAndItsApply(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool

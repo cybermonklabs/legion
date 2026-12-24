@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The old per-head journal must not suppress F's failure after an accepted replacement G
-// whose response or journal write was lost. Read GitHub's latest run, not just that journal.
 func TestAnUnrecordedReplacementCannotHideStaleSuccess(t *testing.T) {
 	for _, lost := range []string{"response", "journal"} {
 		t.Run(lost, func(t *testing.T) {
@@ -65,8 +63,6 @@ func TestAnUnrecordedReplacementCannotHideStaleSuccess(t *testing.T) {
 	}
 }
 
-// An acknowledged create logs GitHub's run even when its verdict cannot be saved locally.
-// A refused create and an output patch log no new run.
 func TestACreateLogsItsRunBeforeRecordingTheVerdict(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -151,8 +147,6 @@ func TestACreateLogsItsRunBeforeRecordingTheVerdict(t *testing.T) {
 	})
 }
 
-// logJSON points e's log at a buffer of JSON lines and answers the buffer, which the goroutines of
-// a pass may write while the test reads it.
 func logJSON(e *mergewindow.Evaluator) *logtest.Buffer {
 	logged := &logtest.Buffer{}
 	e.Log = slog.New(slog.NewJSONHandler(logged, nil))
@@ -199,8 +193,6 @@ func TestALocallyRefusedReplacementKeepsTheConfirmedRun(t *testing.T) {
 	}
 }
 
-// Terminate only the test database's current merge-window lock session while its callback is
-// held at HTTP. The callback's context stays live; a successor can enter the released gate.
 func TestALostPublicationLeaseCannotOverwriteItsSuccessor(t *testing.T) {
 	for _, schedule := range []struct{ accepted, lost bool }{{true, false}, {false, false}, {false, true}} {
 		t.Run(fmt.Sprintf("accepted before successor %t response lost %t", schedule.accepted, schedule.lost), func(t *testing.T) {
@@ -239,7 +231,6 @@ func TestALostPublicationLeaseCannotOverwriteItsSuccessor(t *testing.T) {
 			if err != nil || !terminated {
 				t.Fatalf("terminate the exact held merge-window session: terminated=%t error=%v", terminated, err)
 			}
-			// Waiting on the lock itself establishes that termination released it, without polling.
 			publicationSQL(t, h, `select pg_advisory_lock(1280266064,hashtext('merge-window')); select pg_advisory_unlock(1280266064,hashtext('merge-window'))`)
 			h.Evaluator = replica(old)
 			h.Evaluator.GitHub = h.GitHubClient()
@@ -252,8 +243,6 @@ func TestALostPublicationLeaseCannotOverwriteItsSuccessor(t *testing.T) {
 			if !ok || conclusion != "success" || title != freeTitle(1) || id != successor.ID {
 				t.Errorf("old pass overwrote successor journal: got %s %q run %d (%t), successor=%+v", conclusion, title, id, ok, successor)
 			}
-			// A request already sent cannot be un-sent. If it lands late, the next unchanged G
-			// pass must repair GitHub, not trust G's completed fingerprint indefinitely.
 			h.Clock.Advance(mergewindow.PassInterval)
 			h.Pass()
 			requireLatestPublication(t, h, x.p, "success", freeTitle(1))

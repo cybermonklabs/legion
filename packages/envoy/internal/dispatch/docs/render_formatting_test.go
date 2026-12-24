@@ -25,10 +25,6 @@ var formattingMarks = []string{"strong", "emphasis", "strike_through"}
 
 var formattingWords = strings.Fields("one two three alpha beta gamma")
 
-// TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly holds that a copy replaying the room's
-// commits (newDocumentCopy) carries exactly the formatting the room committed, under writes of both
-// kinds: the room's own local transactions, which it never cleans up after, and its browsers'
-// updates, which it does.
 func TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly(t *testing.T) {
 	t.Parallel()
 	seeds, steps := []uint64{1, 2, 3, 4}, 160

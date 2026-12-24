@@ -11,26 +11,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 )
 
-// Lookups is a read-only view bound to the authenticated person by the caller.
-// Read resolves references with that person's visibility and returns the canonical
-// issue, project or ask record, or the ask_followers list keyed by canonical ask ID.
-// SessionID is bound by the caller, never taken from the plan's arguments.
 type Lookups struct {
 	Person    Holder
 	SessionID string
 	Read      func(ctx context.Context, kind, reference string) (json.RawMessage, error)
 }
 
-// Call describes a request; Translate never sends it. A nil Body means no body.
 type Call struct {
 	Method string
 	Path   string
 	Body   json.RawMessage
 }
 
-// Translate prepares a field-class call. The runner must substitute the keys of
-// successfully created, approved dependencies before calling Translate; a raw
-// symbolic reference can be shown in a plan but cannot be sent to a route.
 func Translate(ctx context.Context, lookups Lookups, row Row) ([]Call, error) {
 	tool, args, err := fieldArguments(row)
 	if err != nil {
@@ -69,8 +61,6 @@ func Translate(ctx context.Context, lookups Lookups, row Row) ([]Call, error) {
 	return []Call{{Method: change.route.Method, Path: path, Body: body}}, nil
 }
 
-// CheckVisibility confirms that a saved row still names visible records. It
-// neither rebuilds the observation nor rechecks whether the change could run.
 func CheckVisibility(ctx context.Context, lookups Lookups, row Row) error {
 	tool, args, err := fieldArguments(row)
 	if err != nil {
@@ -234,8 +224,6 @@ func issueUpdateBody(args map[string]any, issue *issueSnapshot) map[string]any {
 					links = append(links, externalLink{URL: address.(string)})
 				}
 			}
-			// The route replaces the full link list. Do not overwrite a change
-			// made after the read, or substitute our fence for one supplied.
 			if _, named := body["expected_sequence"]; !named {
 				body["expected_sequence"] = issue.LastSeq
 			}

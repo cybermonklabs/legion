@@ -12,10 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 )
 
-// Define says what each selection means, from the record and the writer's answer, with the links
-// of the record, and the call that defined them. Each definition comes back as the model wrote it,
-// in its order and with its links, white space around nonblank words kept, and an escaped tag of
-// the message read back as the text holds it.
 func TestDefineDefinesEachSelection(t *testing.T) {
 	stand := modeltest.New(t, modeltest.Rule{Contains: defineMarker, Reply: modeltest.Reply{Text: `{"definitions":[` +
 		`{"words":"store","meaning":"The database that keeps the rows.","links":["dispatch://PRJ-1/spec#b-1","dispatch://PRJ-1/comment/c1"]},` +
@@ -54,14 +50,11 @@ func TestDefineDefinesEachSelection(t *testing.T) {
 			t.Errorf("the definition's request does not hold %q", want)
 		}
 	}
-	// ask_parts is no rule of a definition.
 	if strings.Contains(request, `### Rule set "ask_parts"`) {
 		t.Error("a definition's request holds the ask_parts rule set")
 	}
 }
 
-// Define asks for each definition's words first, then its meaning, then its links, on each
-// protocol. A structured reply writes its fields in the order of its schema.
 func TestDefineAsksForTheWordsBeforeTheirMeaning(t *testing.T) {
 	for protocol, newModel := range map[string]func(url, id string) Model{modeltest.Chat: chatModel, modeltest.Anthropic: anthropicModel} {
 		t.Run(protocol, func(t *testing.T) {
@@ -79,9 +72,6 @@ func TestDefineAsksForTheWordsBeforeTheirMeaning(t *testing.T) {
 	}
 }
 
-// A reply with a blank item, words or meaning empty or white space alone, is no definition: Define
-// ends malformed with none of the reply's definitions, after the one request, since asking again
-// would trade the blank for whatever the next reply says.
 func TestDefineRejectsBlankDefinitions(t *testing.T) {
 	for _, test := range []struct {
 		name        string
@@ -147,7 +137,6 @@ func TestDefineRejectsBlankDefinitions(t *testing.T) {
 	}
 }
 
-// Define of no words makes no call, and a reply that defines nothing gave no usable answer.
 func TestDefineOfNothing(t *testing.T) {
 	stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{Text: `{"definitions":[]}`}})
 	if _, err := Define(t.Context(), chatModel(stand.URL, "definer"), []RuleSet{RuleNoslop}, askRecord(), []string{" ", ""}, Answer{}, nil); !errors.Is(err, ErrNoWords) {

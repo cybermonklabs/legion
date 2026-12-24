@@ -16,21 +16,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The attestations of an issue, which the Legion daemon records as each testing or review step
-// attests the work of a task, and the acceptance an issue's assignee records beside the daemon's
-// runs (PutOwnAcceptance), told apart by the actor that made each run (Step.MadeBy).
-
-// alice is the assignee of LEG-1 in these tests, acting through her agent's session.
 var alice = model.Actor{Kind: "user", ID: "alice", Act: &model.ActorAct{Session: "alice-agent"}, Proven: true}
 
-// bob is another person.
 var bob = model.Actor{Kind: "user", ID: "bob", Proven: true}
 
-// commitOf is a commit id of 40 hexadecimal digits that repeats digit.
 func commitOf(digit string) string { return strings.Repeat(digit, 40) }
 
-// testerOfA is the attestation step 1 of task c gives on task a of LEG-1's generation 1: it read
-// a's head aaaa… at cccc… and failed it, the run's entry and attempt 1.
 func testerOfA(step string) AttestationWrite {
 	return AttestationWrite{
 		Issue: "LEG-1", Project: "LEG", Generation: 1, Task: "a", Attester: "c", Place: 1, Step: step,
@@ -63,7 +54,6 @@ func issueAttestations(t *testing.T, pool *store.Pool, issue string) []Attestati
 	return read
 }
 
-// attestationOf is write as the read answers it, written by the daemon at at.
 func attestationOf(write AttestationWrite, at time.Time) Attestation {
 	return Attestation{
 		ID:    AttestationID(write.Issue, write.Generation, write.Task, write.Attester, write.Place, write.TaskBlockID, write.AttesterBlockID, write.PullRequest),
@@ -234,8 +224,6 @@ func requireOnlyRunAppends(t *testing.T, pool *store.Pool, before []loggedTuple)
 	}
 }
 
-// Each field of an attestation is held to its form, and a write outside it is refused naming the
-// field and writes nothing; the same write in its form lands, which is the control.
 func TestAnAttestationWriteRefusesAValueOutsideItsForm(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	for _, tc := range []struct {
@@ -273,10 +261,6 @@ func TestAnAttestationWriteRefusesAValueOutsideItsForm(t *testing.T) {
 	putAttestation(t, pool, testerOfA(uuid.NewString()), minute(0))
 }
 
-// An attestation's heads are commits as every commit Dispatch takes is (commitid.Valid): a task in
-// a SHA-256 repository has heads of 64 lowercase hex digits, so an attestation at two such heads
-// lands and reads back as written. Only the two lengths of a whole commit id are a head: one of 63
-// or 65 digits is refused naming the field, and writes nothing.
 func TestAnAttestationAtTheHeadsOfASHA256RepositoryLands(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	write := testerOfA(uuid.NewString())
@@ -307,8 +291,6 @@ func TestAnAttestationAtTheHeadsOfASHA256RepositoryLands(t *testing.T) {
 	}
 }
 
-// acceptanceOf is the identity of an acceptance run of task default of LEG-1, at place 4, with the
-// pull request acme/widgets#12 it accepts.
 func acceptanceOf(id string) StepWrite {
 	return StepWrite{
 		ID: id, Issue: "LEG-1", Task: new("default"), Place: new(4), Kind: new(StepKindStep),
@@ -324,9 +306,6 @@ func tryPutOwn(pool *store.Pool, write StepWrite, actor model.Actor, at time.Tim
 	})
 }
 
-// A run answers the actor that made it: the daemon for a run it wrote, and the assignee, with the
-// session she acted through, for the acceptance she recorded. A later write by another actor does
-// not change the maker.
 func TestAStepNamesTheActorThatMadeIt(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	daemons, hers := uuid.NewString(), uuid.NewString()
@@ -342,10 +321,6 @@ func TestAStepNamesTheActorThatMadeIt(t *testing.T) {
 	}
 }
 
-// The assignee's acceptance is a run she makes and alone writes: her first write makes it, her
-// later write adds its end commit, and the read lists both with the pull request it names. Another
-// person's write of it, and her write of a run the daemon made (an acceptance among them), of
-// another role or of another kind, are each refused as another writer's record and append nothing.
 func TestAnOwnAcceptanceWritesOnlyARunOfAcceptanceItsWriterMade(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	hers, daemons, implemented := uuid.NewString(), uuid.NewString(), uuid.NewString()
@@ -393,9 +368,6 @@ func TestAnOwnAcceptanceWritesOnlyARunOfAcceptanceItsWriterMade(t *testing.T) {
 	}
 }
 
-// The plan's acceptance step is the daemon's run alone (AcceptanceSteps, the merge bot's read):
-// alice's acceptance at that very place, passed with an end commit, is no run of the step, which
-// answers its planned identity with no result. The daemon's run there, the control, is answered.
 func TestAnAssigneesAcceptanceIsNoRunOfThePlansAcceptanceStep(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	putPlan(t, pool, PlanWrite{ID: uuid.NewString(), Issue: "LEG-1", Generation: new(int64(1)), Source: new(PlanSourceDefault),
@@ -453,19 +425,12 @@ func TestAcceptanceStepsSelectsTheNewerUnprovenDaemonRun(t *testing.T) {
 	}
 }
 
-// acceptedAt is alice's acceptance of acme/widgets#12 at head, passed, under id: the write a client
-// that names the head in the write that makes the run sends (DISP's acceptance clients).
 func acceptedAt(id, head string) StepWrite {
 	w := acceptanceOf(id)
 	w.Result, w.EndedAt, w.EndCommit = new(ResultPassed), new(minute(1)), new(head)
 	return w
 }
 
-// A person's acceptance may take its acceptance id (AcceptanceStepID of the record's issue, pull
-// request and head) instead of a random one: the write makes the run, the same write again, a
-// retry or a second click, is the same record and appends nothing, and alice through another
-// session writes it again with no effect either. The control is the random id, which makes a second
-// record of the same acceptance.
 func TestAPersonsAcceptanceUnderItsAcceptanceIDIsOneRecordAcrossRetries(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	id := AcceptanceStepID("LEG-1", "acme/widgets", 12, commitOf("e"))
@@ -506,11 +471,6 @@ func TestAPersonsAcceptanceUnderItsAcceptanceIDIsOneRecordAcrossRetries(t *testi
 	}
 }
 
-// Any other version 5 id is refused ErrStepInput and makes no node: the acceptance id of another
-// head than the one the write names, the acceptance id of the head named by a write that names no
-// head, so the record's own head is unknown, and the Legion daemon's derived run id, a version 5
-// uuid of public values, so the daemon's later write at it makes the node, which names the daemon
-// as its maker. A version 3 uuid is refused too.
 func TestAPersonsAcceptanceRefusesAVersion5IDThatIsNotItsOwn(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	derived := uuid.NewSHA1(uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-step-record")), []byte("LEG-1/1/default/step/2/1")).String()
@@ -539,11 +499,6 @@ func TestAPersonsAcceptanceRefusesAVersion5IDThatIsNotItsOwn(t *testing.T) {
 	}
 }
 
-// A person's acceptance states only the fields an acceptance has: its identity, its moments, its
-// result, its pull request and its commits. Each other field, every one the daemon's run of an
-// agent has (its session, agent, model, set model, profile, answers, returned_to, fix_check,
-// experiment, type and report), is refused as another writer's field, naming it, and writes
-// nothing; the control, the acceptance without it, lands.
 func TestAPersonsAcceptanceStatesNoFieldOnlyTheDaemonStates(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	for _, tc := range []struct {
@@ -579,8 +534,6 @@ func TestAPersonsAcceptanceStatesNoFieldOnlyTheDaemonStates(t *testing.T) {
 	}
 }
 
-// attestedPlan is a plan of LEG-1 at version: task a, implemented and attested by its own step 2
-// and by c's step 1, and task c, which needs a and whose attestation is none required.
 func attestedPlan(id string, version int) PlanWrite {
 	return PlanWrite{
 		ID: id, Issue: "LEG-1", Generation: new(int64(1)), Source: new(PlanSourceOwner),
@@ -592,8 +545,6 @@ func attestedPlan(id string, version int) PlanWrite {
 	}
 }
 
-// withoutAttesters is write with every task's attesters left out, as a daemon of the release before
-// writes it.
 func withoutAttesters(write PlanWrite) PlanWrite {
 	tasks := make([]PlanTask, len(write.Tasks))
 	for index, task := range write.Tasks {
@@ -604,9 +555,6 @@ func withoutAttesters(write PlanWrite) PlanWrite {
 	return write
 }
 
-// A plan holds each task's attesters as written, [] included, and reads a task written without
-// them as not recorded. A write at the version the plan holds fills attesters a plan holds none of;
-// once filled, another write at that version changes nothing, and a later version replaces them.
 func TestAPlanHoldsEachTasksAttesters(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	id := uuid.NewString()
@@ -641,8 +589,6 @@ func TestAPlanHoldsEachTasksAttesters(t *testing.T) {
 	}
 }
 
-// A task's attesters each name a task of the plan, a place from 1, and each pair once; a write
-// outside that is refused naming the attesters and writes nothing.
 func TestAPlanWriteRefusesAttestersOutsideTheirForm(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	for _, tc := range []struct {

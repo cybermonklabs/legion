@@ -6,38 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// CheckPassStands is the one line that answers the gate's question for a check: whether a pass
-// of it stands at what it compared its results with, against the check's words now, and from
-// which roles. Roles is empty for every answer but model.PassStandsYes. A pass whose check's words
-// moved does not stand, and a retracted result counts for nothing. A pass recorded by a session
-// that held no role of its recording issue (CheckResult.Role "") names no role: NoRole says
-// that such a pass stands, and no role "" is ever in Roles.
-//
-// A `before_merge` check has as subjects the open pull request heads it applies to, or if none
-// is open, the final head of the applicable pull request that merged last. A check that names
-// branches applies to those branches; one that names none applies to branches no check names.
-// A check with `ci_repo` applies only within that repository. A pass stands only when one stands
-// at each subject. Reason is no_pull_request_on_branches when a branch-named check matches no
-// head, or an unnamed check has heads in scope but none apply. A failed read or unknown merge
-// order leaves the answer unknown.
-//
-// At a named commit (`?at=`), a `before_merge` check has no subjects and ignores branch scope.
-// It answers as a subject at that commit does, with Results and
-// Commit as below. Reason is model.PassStandsReasonFail if only a fail stands,
-// model.PassStandsReasonNoResult if nothing stands, and model.PassStandsReasonPassAndFail if both count.
-// Dispatch reads CI at that commit in each repository where it heads an open or merged pull
-// request of the issue. If any of those reads fails, Reason is model.PassStandsReasonReadFailed.
-// Otherwise the first matching head supplies `ci`, and results at that commit decide the verdict.
-// With no matching head (not_derived_at), or no head to read at all (no_head), Dispatch reads no
-// run at the named commit and answers from the results recorded at that commit alone.
-//
-// An `after_merge` or a `default_branch` check is decided by its newest result that counts
-// (R19): Reason is model.PassStandsReasonFail where that result is a fail, model.PassStandsReasonNoResult
-// where no result counts, model.PassStandsReasonPassAndFail where a pass and a fail count at its
-// commit, model.PassStandsReasonNotPlaced where the newest result is one Dispatch could not place, and
-// model.PassStandsReasonReadFailed where the check compares with nothing for a read that did not
-// answer. Results names the results that decide the answer, where the rule that answers names
-// them, and Commit is their commit, absent where Results is empty.
 type CheckPassStands struct {
 	Answer   string                    `json:"answer" enum:"yes,no,unknown"`
 	Roles    []string                  `json:"roles,omitempty"`
@@ -49,20 +17,6 @@ type CheckPassStands struct {
 	Deploy   *CheckDeploy              `json:"deploy,omitempty"`
 }
 
-// CheckResult is one result recorded against a `check` block of an issue's Verification
-// document (check_results). IssueKey is the issue it was recorded on, which may be a descendant
-// of CheckIssueKey, the issue whose Verification document holds the check. CheckVersion and
-// CheckSHA256 are the block's changed_version and text_sha256 when the result was recorded.
-// A block respelled by another renderer can have a new digest and keep its changed version
-// (refs.BlockIndexing.KeepRespelled). CommitStands, CheckWordsMoved and Retracted are
-// absent from the record's own answer. Role is the role that the recording session held on IssueKey when the
-// result was recorded, as the Legion daemon published it (issue_role_session_holders). It is ""
-// for a person or a session with no role. When proven sessions are on, it is also "" if the
-// credential did not prove the session or the daemon did not publish the holder with its own
-// proof. The role a request names is never stored.
-// A result Dispatch derives from a CI check run holds "ci" (the
-// producer, never a role a session held). A row recorded by an earlier release holds the role its
-// request named.
 type CheckResult struct {
 	ID              string                      `json:"id"`
 	IssueKey        string                      `json:"issue_key"`

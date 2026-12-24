@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Each path must settle an expired intent without sending, including one a previous relay tried
-// before losing its outcome. A fresh intent in the same scan or pass is the control that proves
-// this listener and that path can actually send. The batch and the pass run separately so neither
-// can conceal the other's result.
 func TestExpiredIntentSettlesWithoutSendingOnBothOutboxPaths(t *testing.T) {
 	t.Parallel()
 	for _, path := range []string{"event batch", "intent pass"} {
@@ -50,7 +46,6 @@ func TestExpiredIntentSettlesWithoutSendingOnBothOutboxPaths(t *testing.T) {
 					t.Fatalf("age the expired intent: %v", err)
 				}
 				if path == "intent pass" {
-					// A fresh first attempt is eligible for the pass only after its event is published.
 					if _, err := rig.database.Pool.Exec(t.Context(), `
 						update events set published_at = now()
 						where id = any($1::bigint[])
@@ -70,8 +65,6 @@ func TestExpiredIntentSettlesWithoutSendingOnBothOutboxPaths(t *testing.T) {
 					}
 				}
 
-				// This same path and listener must take the fresh send; otherwise zero expired sends
-				// would also be consistent with a test that never observed sends at all.
 				if sends := listener.sendsUnder(fresh.DedupeID); len(sends) != 1 || sends[0].answered != sendStored {
 					t.Fatalf("the fresh control's sends = %v, want one stored send", sends)
 				}
@@ -104,8 +97,6 @@ func TestExpiredIntentSettlesWithoutSendingOnBothOutboxPaths(t *testing.T) {
 	}
 }
 
-// A relay that prepared an intent inside its window must check the clock again after its turn
-// opens. The second row leaves the same turn inside the window and must send, as a live control.
 func TestIntentRechecksExpiryAfterWaitingForItsTurn(t *testing.T) {
 	t.Parallel()
 	for _, crosses := range []bool{false, true} {
@@ -161,8 +152,6 @@ func TestIntentRechecksExpiryAfterWaitingForItsTurn(t *testing.T) {
 	}
 }
 
-// A message whose send landed but whose settlement lost the hold must not be sent again after
-// expiry. A fresh message proves the intent pass and listener are active in the same run.
 func TestExpiredPreviouslyTriedMessageSettlesWithoutAnotherSend(t *testing.T) {
 	t.Parallel()
 	const expiredSession, freshSession = "s-expired-message", "s-fresh-message"

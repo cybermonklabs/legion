@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// SettlementResumeInterval is how often the server arms the settlements documents still owe that no
-// settlement committed.
 const SettlementResumeInterval = time.Minute
 
 const settlementResumeAge = time.Minute
@@ -21,15 +19,6 @@ const settlementResumeBatch = 50
 
 const settlementResumptionLease = "settlement-resumption"
 
-// RunSettlementResumption arms the settlement of the documents owing one past settlementResumeAge,
-// at most settlementResumeBatch of them in a pass, at start and every period until ctx ends.
-// Each pass runs under settlementResumptionLease, so only one process runs it per period.
-// Production uses SettlementResumeInterval; tests can select a cadence without changing the age
-// threshold or the deadlines on lease statements. A document nobody opens can still settle
-// whether or not its issue is closed: its ask blocks reach the open asks, or are saved resolved
-// on a closed issue.
-// It picks untried documents first and then the oldest tried_at, recording each try in
-// doc_settlements_pending.tried_at so the next lease holder reads the same order.
 func (s *Service) RunSettlementResumption(ctx context.Context, leases duty.Leases) {
 	period := s.resumePeriod
 	if period <= 0 {

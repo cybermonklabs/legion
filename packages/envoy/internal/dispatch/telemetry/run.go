@@ -12,14 +12,8 @@ import (
 	"github.com/sjawhar/envoy/clock"
 )
 
-// RetryInterval is the pause between two runs of the migrations that did not apply them all: a
-// ClickHouse that is down or refuses a statement costs Dispatch nothing but its event store, so
-// the boot goes on serving and tries again at this pace rather than hold the boot or ask
-// ClickHouse every few seconds.
 const RetryInterval = 5 * time.Minute
 
-// Config is ClickHouse as Dispatch's server reaches it (DISPATCH_CLICKHOUSE_*): for the schema, and
-// for the reads of the numbers it shows. A Config with no URL is a deployment without ClickHouse.
 type Config struct {
 	// URL is the base URL of ClickHouse's HTTP interface.
 	URL string
@@ -30,18 +24,10 @@ type Config struct {
 	Read Login
 }
 
-// Enabled reports whether the deployment configures ClickHouse.
 func (c Config) Enabled() bool { return c.URL != "" }
 
-// Reads reports whether Dispatch reads the views: the deployment configures ClickHouse and a read
-// login.
 func (c Config) Reads() bool { return c.URL != "" && c.Read.User != "" }
 
-// The log lines of a run: the store at the embedded set's newest version; the boot snapshot of
-// each project's visibility stored; a run whose migrations did not all apply, and one whose
-// migrations applied and whose snapshot did not, each of which says Dispatch serves on.
-// DISPATCH_CLICKHOUSE_URL's description (cmd/dispatch/settings_clickhouse.go) quotes FailedLine
-// word for word, and Dispatch's boot test reads SnapshotLine.
 const (
 	currentLine        = "dispatch: the ClickHouse event store is at its newest migration"
 	SnapshotLine       = "dispatch: the ClickHouse event store holds each project's visibility as of this boot"
@@ -49,15 +35,6 @@ const (
 	SnapshotFailedLine = "dispatch: the ClickHouse event store holds no snapshot of each project's visibility; Dispatch serves on and tries again"
 )
 
-// Visibility is one project's visibility as Dispatch's boot reads it: the project's key, public or
-// private, and EventID, the id of the newest of the project's events that state its visibility
-// (project.created, project.access_changed) the read saw, 0 for none. A project's events of
-// visibility are in commit order, since each write of it takes the project's lock before it takes
-// its event's id, so a change the read did not see carries an id above EventID and outranks the
-// snapshot in events.project_visibility. Repositories are the project's GitHub repositories as
-// Dispatch counts them, its default repository and each repository one of its issues names,
-// `owner/name` in lower case, by which the store keeps a private project's GitHub and CI rows from
-// legion_reader.
 type Visibility struct {
 	Project, Visibility string
 	EventID             uint64
@@ -128,8 +105,6 @@ func (s *Snapshot) Update(ctx context.Context, current []Visibility) (int, error
 	return len(changed), nil
 }
 
-// snapshotRow is one row of events.project_visibility as StoreSnapshot inserts it. Repositories is
-// never null: ClickHouse takes an Array column from JSON's array alone.
 type snapshotRow struct {
 	ProjectKey   string   `json:"project_key"`
 	Visibility   string   `json:"visibility"`
@@ -138,8 +113,6 @@ type snapshotRow struct {
 	Repositories []string `json:"repositories"`
 }
 
-// StoreSnapshot inserts projects into events.project_visibility as snapshot rows (is_snapshot 1),
-// each with its repositories, in one insert; none is no insert.
 func StoreSnapshot(ctx context.Context, client *Client, projects []Visibility) error {
 	if len(projects) == 0 {
 		return nil

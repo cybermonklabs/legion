@@ -28,8 +28,6 @@ func countBlockReadBack() {
 	}
 }
 
-// InjectSchemaInvalidForTest writes the malformed element a crafted client can persist. It is
-// mounted only through Dispatch's test-hook route.
 func (s *Service) InjectSchemaInvalidForTest(ctx context.Context, artifactID string) error {
 	return s.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
 		fragment := doc.GetXmlFragment(fragmentName)
@@ -39,15 +37,8 @@ func (s *Service) InjectSchemaInvalidForTest(ctx context.Context, artifactID str
 	})
 }
 
-// UnknownElementForTest is the type name of the element InjectUnknownElementForTest writes. No
-// build's manifest names it.
 const UnknownElementForTest = "test_newer_block"
 
-// InjectUnknownElementForTest appends to artifactID's live document an element whose type name
-// this build does not know (UnknownElementForTest), holding one paragraph. Two builds serve one
-// database during a release, and a newer build writes such an element where it creates an element
-// this build lacks. The element is well formed, so the document is newer content
-// (ErrDocNewerContent), not a tree outside the schema.
 func (s *Service) InjectUnknownElementForTest(ctx context.Context, artifactID string) error {
 	return s.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
 		fragment := doc.GetXmlFragment(fragmentName)
@@ -63,12 +54,6 @@ func (s *Service) InjectUnknownElementForTest(ctx context.Context, artifactID st
 	})
 }
 
-// InjectEmptiedTaskForTest appends to artifactID's live document, with no editor, a task list
-// whose one item's first paragraph is empty and holds a list after it, a task `B` under it: the
-// item Tab, Backspace over a task's words or a paste leaves in the browser editor, written as a
-// document already stored holds it. Each block it writes carries an id, so a browser that opens
-// the document stamps none and writes nothing. It is mounted only through Dispatch's test-hook
-// route.
 func (s *Service) InjectEmptiedTaskForTest(ctx context.Context, artifactID string) error {
 	item := pmdoc.Attrs{Core: pmdoc.ListItemAttrs{Checked: pmdoc.Some(false), Label: pmdoc.Some("•"), ListType: pmdoc.Some("bullet"), Spread: pmdoc.Some(false)}}
 	tight := pmdoc.Attrs{Core: pmdoc.BulletListAttrs{Spread: pmdoc.Some(false)}}
@@ -117,8 +102,6 @@ var (
 	ErrSeedTaskProgress = errors.New(`the seed's task progress is neither "counted" nor "uncounted"`)
 )
 
-// SeedTaskProgress is what SeedStoredVersionForTest does with the task count of the issue whose
-// primary document the seeded version is of.
 type SeedTaskProgress string
 
 const (
@@ -137,46 +120,6 @@ const clearSeededTaskProgress = `
 	update issues set tasks_done = null, tasks_total = null, tasks_version = null
 	where key = (select issue_key from artifacts where id = $1 and is_primary)`
 
-// SeedStoredVersionForTest appends to artifactID's history one version whose stored markdown is
-// markdown byte for byte, with no event, as the offline seed (cmd/dispatch-seed) writes a
-// document's versions, and does with the issue's task count what progress says, in the same
-// transaction. No parse a write makes rewrites markdown, so a test stores the spelling a fixture
-// holds - a CRLF line end, a form the read-back refuses, a control no writer of this build
-// stores - and every route that reads a version reads it as stored. It is mounted only through
-// Dispatch's test-hook route, and it is fixture provenance: a version it wrote says nothing of
-// what a writer accepts.
-//
-// Under SeedCounted the count is of the tree the version is seeded from, as every writer of a
-// version counts the tree it wrote: the supplied tree, else the rendering of markdown, the tree
-// every read of the version renders (pmdoc.ParseRendering). Markdown with no tree that renders
-// none (pmdoc.ErrSchema) is refused before anything is written, with ErrSeedMarkdownUncounted.
-// Under SeedUncounted the issue's count is cleared (clearSeededTaskProgress) and its stamp is
-// left as it stood, so the version stands uncounted until reconciliation. Other modes return
-// ErrSeedTaskProgress.
-//
-// The version carries no render stamp (RenderStamp), so a read of the document's text renders
-// its tree, and it records the head of the stored history it is written at: a settlement owed
-// for updates stored before it finds no content past it and versions none of them over it. It
-// declares the schema version of the tree markdown parses to (pmdoc.DocumentSince), as every
-// writer's version does, or, where markdown does not parse, this build's own
-// (pmdoc.SchemaVersion). Either declaration admits the version, so the seed is never refused for
-// its content.
-//
-// tree, where it is not empty, is the whole state of a document a browser wrote, as one Yjs V1
-// update (the corpus's yjs_update_v1_b64), and its tree is written into the document's live tree
-// first, through the room, as InjectEmptiedTaskForTest writes its tree. The update is decoded on a
-// document of its own and read there whole and inside the Proof schema before anything is written
-// (seedTree), or refused, ErrSeedTreeRefused. It is written only into a live tree that holds
-// nothing - no block, or the one empty paragraph a document with no content holds
-// (pmdoc.EmptyDocument) - and ErrSeedTreeOverContent refuses any other rather than merging the
-// two; a closed issue's document, whose room stores no write, is ErrIssueClosed. A refusal stores
-// nothing.
-//
-// The owner's lock (lockArtifactOwner) is taken first and held from before the tree is written
-// until the version commits, so the settlement the room's append of the tree leaves owed, which
-// takes that lock, runs after the version and writes none. The document's lock
-// (lockDocumentRoom), which the room's append takes too, comes once the room has stored the tree,
-// and the head is read under it.
 func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, markdown string, tree []byte, progress SeedTaskProgress) (model.Version, error) {
 	if progress != SeedCounted && progress != SeedUncounted {
 		return model.Version{}, fmt.Errorf("%w: %q", ErrSeedTaskProgress, progress)
@@ -305,64 +248,24 @@ func (s *Service) seedLiveTree(ctx context.Context, artifactID string, tree pmdo
 	return s.roomFailure(artifactID)
 }
 
-// AfterSettleLockForTest sets the hook every settlement runs once it holds its document's owner
-// lock - its issue's, for an issue's document - and before it reads the room. Tests in package
-// api hold a settlement there to race an issue's close against it. It is set before the service
-// settles anything, since a settlement reads it unlocked.
 func (s *Service) AfterSettleLockForTest(hook func(room string)) {
 	s.afterSettleLock = hook
 }
 
-// SettlementApplicationName is the application_name a settlement's transaction shows in
-// pg_stat_activity while it runs, where the test hooks are on (Deps.TestHooks); the connection's own
-// name comes back when the transaction ends.
 const SettlementApplicationName = "dispatch-settlement"
 
-// AfterSettleVersionWriteForTest sets the hook a settlement that writes a version runs once it has
-// queued that version, past its last check of the room's generation and before its write phase
-// (afterSettleVersionWrite): a settlement armed while it waits there runs once it has committed.
-// A test holds a settlement there to arm the resumption's behind it (package api's, once the api
-// piece of INFRA-3149 stages that race). It is set before the service settles anything, since a settlement reads it unlocked; an error it returns
-// abandons the settlement.
 func (s *Service) AfterSettleVersionWriteForTest(hook func(room string) error) {
 	s.afterSettleVersionWrite = hook
 }
 
-// BeforeSettleStartForTest sets the hook every settlement runs as it starts, before it compares
-// the room's generation and before it takes any lock (beforeSettleStart). A test holds a
-// settlement there until the room's own append has landed, which that settlement's lock would
-// otherwise hold back (package api's, once the api piece of INFRA-3149 stages that race). It is set before the service settles anything, since a settlement
-// reads it unlocked.
 func (s *Service) BeforeSettleStartForTest(hook func(room string)) {
 	s.beforeSettleStart = hook
 }
 
-// ResumeOwedSettlementsForTest runs one pass of the settlement resumption
-// (resumeOwedSettlements): it arms the settlement of at most settlementResumeBatch documents whose
-// pending-settlement row is at least age old, those no pass has tried first, as
-// RunSettlementResumption's pass does once a minute under its lease. Tests in package api run it
-// with age 0 to settle a document that nothing else settles, whether or not its issue is closed.
 func (s *Service) ResumeOwedSettlementsForTest(ctx context.Context, age time.Duration) error {
 	return s.resumeOwedSettlements(ctx, age)
 }
 
-// IdleForTest waits until the service runs no document work a caller could measure a request
-// beside: no resident room's record counts an update its persistence has not taken or an append
-// that has not landed, no forced eviction is in flight, and no settlement runs or is armed to run
-// before ctx ends. For the first two it waits on the service's own signals: the evictions' group
-// (waitEvictions) and each such room's idle signal (waitForPendingUpdates, waitForDurableAppends),
-// and it looks the rooms over again after each wait, since an eviction or an append can leave work
-// behind it. Nothing signals a settlement's end - settles counts the armed timers too, and a
-// service whose settle delay outlasts its test keeps one armed throughout - so IdleForTest does
-// not wait for a settlement: it answers an error naming the document one runs on
-// (roomState.settling) or is armed for (isSettleTimerArmed, which holds for a fired timer until
-// its settlement has returned), and a caller that waits at a pace of its own asks again, as
-// package api's awaitQuietDatabase does. An armed timer counts only while it is due before ctx's
-// deadline (settlesBeforeForTest): one due past that deadline is no work a test meets. Under a
-// -timeout over an hour, one armed an hour out can be due before that deadline, so a test whose
-// settlement must stay out of the wait arms it a day out (package api's pastTheRun), past every
-// -timeout this repository gives.
-// It answers ctx's error if ctx ends first.
 func (s *Service) IdleForTest(ctx context.Context) error {
 	for {
 		s.waitEvictions(ctx)
@@ -426,10 +329,6 @@ func settlesBeforeForTest(ctx context.Context, left time.Duration) bool {
 	return time.Now().Add(left).Before(deadline)
 }
 
-// AppendRenderOnlySchemaViolationForTest appends to artifactID's stored history a tree the
-// validator reads and the renderer refuses: a callout with no block id, whose directive line has
-// no id to write. A crafted client can write it; the live editor gives every block an id. Tests
-// here and in package api build that history with it, while no room holds the document.
 func AppendRenderOnlySchemaViolationForTest(ctx context.Context, database *store.Store, artifactID string) error {
 	doc := crdt.New()
 	fragment := doc.GetXmlFragment(fragmentName)
@@ -449,13 +348,6 @@ func AppendRenderOnlySchemaViolationForTest(ctx context.Context, database *store
 	return nil
 }
 
-// OutsideSchemaCorruptionForTest is one stored tree outside the Proof schema a document can come
-// to hold. Corrupt appends the tree to artifactID's stored history, written while no room holds the
-// document, as a crafted client or an older server could have left it. Refusal is the schema's
-// refusal of the tree, the part of every read's error that names what is wrong. RenderOnly marks
-// a tree the reader takes and only the renderer refuses, so a read of the tree alone (a block's
-// path) answers it, and an edit, which gives each block of the tree it writes the id it lacks,
-// repairs the one such tree (AppendRenderOnlySchemaViolationForTest).
 type OutsideSchemaCorruptionForTest struct {
 	Name       string
 	Corrupt    func(ctx context.Context, database *store.Store, artifactID string) error
@@ -463,14 +355,6 @@ type OutsideSchemaCorruptionForTest struct {
 	RenderOnly bool
 }
 
-// OutsideSchemaCorruptionsForTest are the stored trees outside the Proof schema a document can
-// come to hold: one the reader refuses, one only the renderer refuses, one whose paragraph text
-// carries an embed, one whose text carries a mark nested past what ygo's text writers take, and the
-// malformed marks pmdoc's own tests refuse - a mark where the schema keeps marks off, and a mark
-// whose value is not an object. A mark no manifest of this build names is not one of them: it is
-// an element this build does not know, which a newer build serving the same database can have
-// written, so it reads as newer content (NewerContentError) and no repair applies to it. Tests
-// here and in package api put a document through every one of them.
 var OutsideSchemaCorruptionsForTest = []OutsideSchemaCorruptionForTest{
 	{Name: "a tree the reader refuses", Corrupt: appendSchemaInvalidUpdate,
 		Refusal: `typed block "callout" content "block+" requires one or more blocks`},
@@ -486,9 +370,6 @@ var OutsideSchemaCorruptionsForTest = []OutsideSchemaCorruptionForTest{
 		Refusal: `mark "strong" attributes: want object, got bool`},
 }
 
-// AppendStoredChangeForTest appends to artifactID's stored history the update change makes to
-// its stored document: the update a crafted document websocket client can send, written below
-// pmdoc.Update's validation while no room holds the document.
 func AppendStoredChangeForTest(ctx context.Context, database *store.Store, artifactID string, change func(*crdt.Transaction, *crdt.YXmlFragment) error) error {
 	versioned := NewPgVersioned(database)
 	loaded, err := versioned.Load(ctx, artifactID)
@@ -510,9 +391,6 @@ func AppendStoredChangeForTest(ctx context.Context, database *store.Store, artif
 	return nil
 }
 
-// StoredTreeForTest is artifactID's document tree as its stored history holds it now: the state a
-// room loads, which every update a settlement wrote into the live document is part of once it
-// commits. Tests in package api read a settlement's repairs of the live tree through it.
 func StoredTreeForTest(ctx context.Context, database *store.Store, artifactID string) (*pmdoc.Node, error) {
 	loaded, err := NewPgVersioned(database).Load(ctx, artifactID)
 	if err != nil {
@@ -594,10 +472,6 @@ func appendTextEmbed(ctx context.Context, database *store.Store, artifactID stri
 	return nil
 }
 
-// AppendNestedLinkForTest persists a link over the first text whose value is the string "x" inside
-// 100 nested arrays, one level more than a mark's attribute may: the update a crafted document
-// websocket client can send, and what a server whose bound did not count the map ygo stores a mark
-// as could write.
 func AppendNestedLinkForTest(ctx context.Context, database *store.Store, artifactID string) error {
 	versioned := NewPgVersioned(database)
 	loaded, err := versioned.Load(ctx, artifactID)
@@ -618,9 +492,6 @@ func AppendNestedLinkForTest(ctx context.Context, database *store.Store, artifac
 	return nil
 }
 
-// DocumentReadWeightForTest is the cache weight of markdown parsed as a document read. The
-// memory-process test uses it to choose enough distinct documents to cross ColdReadBudgetDefault
-// without duplicating the cache's accounting.
 func DocumentReadWeightForTest(markdown string) (int64, error) {
 	tree, err := pmdoc.Parse(markdown)
 	if err != nil {
@@ -637,8 +508,6 @@ func DocumentReadWeightForTest(markdown string) (int64, error) {
 	return read.weight, nil
 }
 
-// ResidentReadBuildsForTest counts the room-generation builds started by resident reads,
-// including builds that reuse a rendering or refuse the tree.
 func (s *Service) ResidentReadBuildsForTest() int64 {
 	return int64(s.renderPaths.residentReadBuilds.Load())
 }
@@ -647,10 +516,6 @@ func (s *Service) BlockPathWalksForTest() int64 {
 	return int64(s.renderPaths.blockPathWalks.Load())
 }
 
-// OnCommitNoteForTest sets the hook every room's commit note runs once the note is complete,
-// still under the document's write lock, with the note's JSON (commitNote.MarshalJSON). While a
-// hook is set every note of every room is also recorded for CommitNotesForTest, a room's list
-// starting at its load. It is set before the room loads; nil clears it.
 func (s *Service) OnCommitNoteForTest(hook func(room string, note []byte)) {
 	if hook == nil {
 		s.commitHooks.afterCommitNote.Store(nil)
@@ -659,10 +524,6 @@ func (s *Service) OnCommitNoteForTest(hook func(room string, note []byte)) {
 	s.commitHooks.afterCommitNote.Store(&hook)
 }
 
-// CommitNotesForTest is the JSON array of the notes recorded for artifactID's resident room
-// since its load, in commit order, read inside one read of the room's document: those its commit
-// note made while OnCommitNoteForTest had a hook. It is [] where none is recorded or no room is
-// resident.
 func (s *Service) CommitNotesForTest(artifactID string) []byte {
 	var notes [][]byte
 	if live, rendering, err := s.residentRendering(context.Background(), artifactID); err == nil && rendering != nil {
@@ -671,8 +532,6 @@ func (s *Service) CommitNotesForTest(artifactID string) []byte {
 	return append(append([]byte{'['}, bytes.Join(notes, []byte{','})...), ']')
 }
 
-// CommitPositionForTest is the commit position of artifactID's resident room (roomRendering.seq),
-// read inside one read of the room's document, or an error where no room is resident.
 func (s *Service) CommitPositionForTest(artifactID string) (uint64, error) {
 	live, rendering, err := s.residentRendering(context.Background(), artifactID)
 	if err != nil {
@@ -687,9 +546,6 @@ func (s *Service) CommitPositionForTest(artifactID string) (uint64, error) {
 	return rendering.position(live), nil
 }
 
-// OnClassQueuedForTest sets the hook queueUpdateClass runs, under the room state's lock, with the
-// class it queues: its room instance's *roomCursor, its commit position, whether it changed the
-// content and whether it was queued stored. nil clears it.
 func (s *Service) OnClassQueuedForTest(hook func(room string, cursor *roomCursor, seq uint64, contentChanged, stored bool)) {
 	if hook == nil {
 		s.commitHooks.afterClassQueued.Store(nil)
@@ -698,8 +554,6 @@ func (s *Service) OnClassQueuedForTest(hook func(room string, cursor *roomCursor
 	s.commitHooks.afterClassQueued.Store(&hook)
 }
 
-// OnForkPointPositionForTest sets the hook forkPoint runs inside the live-document read, after it
-// has read the commit position and before it copies the document. nil clears it.
 func (s *Service) OnForkPointPositionForTest(hook func(room string)) {
 	if hook == nil {
 		s.commitHooks.afterForkPointPosition.Store(nil)
@@ -719,14 +573,10 @@ func (s *Service) OnReadPointDrainForTest(hook func(room string)) {
 	s.commitHooks.beforeReadPointDrain.Store(&hook)
 }
 
-// NoteReusedForTest is the service-wide count of commits whose note took its write's published
-// rendering (renderPathCounts.noteReused).
 func (s *Service) NoteReusedForTest() int64 {
 	return int64(s.renderPaths.noteReused.Load())
 }
 
-// ResidentEntryHoldsTreeForTest reports whether artifactID's resident room's cached read entry
-// keeps a document tree, and whether that entry records holdsAsk.
 func (s *Service) ResidentEntryHoldsTreeForTest(artifactID string) (holdsTree, holdsAsk bool) {
 	_, rendering, err := s.residentRendering(context.Background(), artifactID)
 	if err != nil || rendering == nil {
@@ -741,8 +591,6 @@ func (s *Service) ResidentEntryHoldsTreeForTest(artifactID string) (holdsTree, h
 	return entry.tree != nil, entry.holdsAsk
 }
 
-// RoomLogHoldsBaseForTest runs artifactID's resident room's own drain of its update log under
-// deliver and answers whether that drain handed over a base.
 func (s *Service) RoomLogHoldsBaseForTest(artifactID string) (bool, error) {
 	live, rendering, err := s.residentRendering(context.Background(), artifactID)
 	if err != nil {
@@ -759,13 +607,10 @@ func (s *Service) RoomLogHoldsBaseForTest(artifactID string) (bool, error) {
 	return hasBase, nil
 }
 
-// ResidentReadJoinsForTest counts resident reads that waited for a build of their generation.
 func (s *Service) ResidentReadJoinsForTest() int64 {
 	return int64(s.renderPaths.residentReadJoins.Load())
 }
 
-// OnResidentBuildForTest sets the hook residentRead runs on the build's leader after it has taken
-// its snapshot inside the live-document read and before it installs its entry. nil clears it.
 func (s *Service) OnResidentBuildForTest(hook func(room string)) {
 	if hook == nil {
 		s.commitHooks.beforeResidentBuildPublish.Store(nil)
@@ -799,9 +644,6 @@ func countDocumentRender(markdown string) {
 	}
 }
 
-// RoomCapsForTest is the service's room and connection caps (reserveRoom, reserveConnection).
-// cmd/dispatch's settings test reads it to see DISPATCH_MAX_LIVE_ROOMS and
-// DISPATCH_MAX_DOC_CONNECTIONS reach the service through Deps.
 func (s *Service) RoomCapsForTest() (rooms, connections int) {
 	return s.roomCap, s.connectionCap
 }
