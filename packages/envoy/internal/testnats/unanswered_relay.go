@@ -119,11 +119,7 @@ func (r *UnansweredRelay) Arm(drops int) {
 func (r *UnansweredRelay) ArmOwnInbox(drops int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.pass = 0
-	r.drops = drops
-	r.sends = 0
-	r.to = ""
-	r.inboxes = map[string]struct{}{}
+	r.armLocked(0, drops, "", map[string]struct{}{})
 }
 
 // PassThenDrop lets the next pass sends of the subject through and drops the drops after them,
@@ -132,11 +128,7 @@ func (r *UnansweredRelay) ArmOwnInbox(drops int) {
 func (r *UnansweredRelay) PassThenDrop(pass, drops int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.pass = pass
-	r.drops = drops
-	r.sends = 0
-	r.to = ""
-	r.inboxes = nil
+	r.armLocked(pass, drops, "", nil)
 }
 
 // Misdirect passes the next pass sends of the subject, then sends the next count to target
@@ -144,11 +136,7 @@ func (r *UnansweredRelay) PassThenDrop(pass, drops int) {
 func (r *UnansweredRelay) Misdirect(pass, count int, target string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.pass = pass
-	r.drops = count
-	r.sends = 0
-	r.to = target
-	r.inboxes = nil
+	r.armLocked(pass, count, target, nil)
 }
 
 // Sent is how many sends of its subject the client has made since the relay started, or since the
@@ -160,18 +148,35 @@ func (r *UnansweredRelay) Sent() int {
 	return r.sends
 }
 
+func (r *UnansweredRelay) counts() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.inboxes != nil {
+		return "requests of " + r.subject + " on a reply inbox of their own"
+	}
+	return "sends of " + r.subject
+}
+
 // HoldNext has the relay hold the next send of its subject, relaying every line after it, and
 // write the held send to the server once release is closed, counting the sends from now: a request
 // that is answered, but only once the test has done what it does while the request waits.
 func (r *UnansweredRelay) HoldNext(release <-chan struct{}) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.pass = 0
-	r.drops = 0
-	r.sends = 0
-	r.to = ""
-	r.inboxes = nil
+	r.armLocked(0, 0, "", nil)
 	r.release = release
+}
+
+// armLocked counts the sends of the subject from now, lets the next pass of them through, then
+// drops the drops after them, or, where to is not empty, sends them to that subject instead. A nil
+// inboxes counts every send; an empty one counts only the sends whose reply inbox the client
+// subscribes from now (subscribed).
+func (r *UnansweredRelay) armLocked(pass, drops int, to string, inboxes map[string]struct{}) {
+	r.pass = pass
+	r.drops = drops
+	r.sends = 0
+	r.to = to
+	r.inboxes = inboxes
 }
 
 func (r *UnansweredRelay) subscribed(subject string) {

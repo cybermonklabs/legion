@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -55,9 +56,7 @@ func sessionRegistryThroughRelay(t *testing.T, sessionID string, options ...bus.
 	t.Helper()
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$KV."+bus.SessionBucket+"."+sessionID)
 	options = append([]bus.ConnectOption{bus.StartDeadline(t)}, options...)
-	if end, bounded := testwait.GiveUpAt(t); bounded {
-		options = append(options, bus.WithBucketReadTimeoutUntil(end))
-	}
+	options = append(options, bus.WithBucketReadTimeoutUntil(clock.DeadlineAt(testwait.GiveUpAt(t))))
 	client, err := bus.Connect([]string{relay.URL()}, options...)
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -122,7 +123,7 @@ func AnsweredOnTheWallClock(t testing.TB, options ...bus.ConnectOption) []bus.Co
 	if !bounded {
 		return Answered(t, options...)
 	}
-	return Answered(t, append([]bus.ConnectOption{bus.WithBucketReadTimeoutUntil(end)}, options...)...)
+	return Answered(t, append([]bus.ConnectOption{bus.WithBucketReadTimeoutUntil(clock.DeadlineAt(end, bounded))}, options...)...)
 }
 
 // Answered is internal/bus's answered (clock_options_test.go), which a test outside package bus
@@ -144,7 +145,8 @@ func Answered(t testing.TB, options ...bus.ConnectOption) []bus.ConnectOption {
 	if !bounded {
 		return options
 	}
-	return append([]bus.ConnectOption{bus.WithStartHangGuardUntil(end), bus.WithRequestWaitUntil(end), bus.WithStartDeadline(end)}, options...)
+	giveUp := clock.DeadlineAt(end, bounded)
+	return append([]bus.ConnectOption{bus.WithStartHangGuardUntil(giveUp), bus.WithRequestWaitUntil(giveUp), bus.WithStartDeadline(giveUp)}, options...)
 }
 
 // AnsweredWait is the time left to the test's give-up, read once, here, and 0 under -timeout 0,

@@ -53,15 +53,6 @@ func AwaitSent[A any](t *testing.T, relay *UnansweredRelay, want int, who string
 	})
 }
 
-func (r *UnansweredRelay) counts() string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.inboxes != nil {
-		return "requests of " + r.subject + " on a reply inbox of their own"
-	}
-	return "sends of " + r.subject
-}
-
 func requireUnansweredBeforeTheCut(t *testing.T, what string, answers <-chan LostAnswer) {
 	t.Helper()
 	select {

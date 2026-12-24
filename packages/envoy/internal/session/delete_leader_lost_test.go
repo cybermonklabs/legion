@@ -9,6 +9,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	envoyclock "github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -44,23 +45,17 @@ func relayedDeletes(t *testing.T, subject, sessionID string, entry SessionEntry)
 // requestsUntilGiveUp is the request wait of a bus client (bus.WithRequestWait's doc names each wait
 // it bounds) whose answers a row needs, ending at t's give-up (bus.WithRequestWaitUntil): each wait
 // takes the time left to the give-up as the bus arms it, so a request sent long after the client
-// connected still ends there. Under -timeout 0 it is untilGiveUp's span.
+// connected still ends there. Under -timeout 0 the waits have no end.
 func requestsUntilGiveUp(t testing.TB) bus.ConnectOption {
-	if end, bounded := testwait.GiveUpAt(t); bounded {
-		return bus.WithRequestWaitUntil(end)
-	}
-	return bus.WithRequestWait(untilGiveUp(t))
+	return bus.WithRequestWaitUntil(envoyclock.DeadlineAt(testwait.GiveUpAt(t)))
 }
 
 // bucketReadsUntilGiveUp is the bound a bus client arms itself for each read from a bucket stream's
 // leader whose caller holds no deadline of its own, ending at t's give-up
-// (bus.WithBucketReadTimeoutUntil) in place of bus.RequestTimeout's 10 s. Under -timeout 0 it is
-// untilGiveUp's span.
+// (bus.WithBucketReadTimeoutUntil) in place of bus.RequestTimeout's 10 s. Under -timeout 0 it has
+// no end.
 func bucketReadsUntilGiveUp(t testing.TB) bus.ConnectOption {
-	if end, bounded := testwait.GiveUpAt(t); bounded {
-		return bus.WithBucketReadTimeoutUntil(end)
-	}
-	return bus.WithBucketReadTimeout(untilGiveUp(t))
+	return bus.WithBucketReadTimeoutUntil(envoyclock.DeadlineAt(testwait.GiveUpAt(t)))
 }
 
 // requireDeleted requires the leader of the session bucket's stream to hold a delete marker as
