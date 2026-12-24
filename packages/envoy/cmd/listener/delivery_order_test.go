@@ -942,7 +942,8 @@ func checkOrderScope(t *testing.T, scope orderScope) {
 // each count, gauge and acknowledgement matches the oracle. A failure names the step, the series,
 // the oracle's value and the relay's, and the shortest order of each cause. The tests of two copies
 // under one or two frames and of three copies walk fewer of their orders under the race detector or
-// -short, to keep each case inside its time cap.
+// -short, to keep each case inside its time cap. CI runs them under the race detector, so it walks
+// only those cut scopes; the full scopes run in a plain go test of the package, which takes minutes.
 func TestTheRelayCountsEveryOrderOfOneCopyAsTheOracleDoes(t *testing.T) {
 	t.Parallel()
 	checkOrderScope(t, orderScope{copies: 1, plain: true, firstHandling: true, extras: 3, breaks: 2, features: orderAll,
