@@ -160,6 +160,12 @@ live_rig_proof() {
   local line waited release revision image grants_release grants_revision ldflags live_rig_status=0 live_rig_proof_failed=''
   local -A pins=()
   local -a driver_flags=()
+  local fake_daemon=no work_pattern="${TMPDIR:-/tmp}/legion-e2e-$slug.$$.XXXXXXXX"
+  case $live_rig_dispatch_case in
+    blocker-cutover-launch|blocker-cutover-launch-premature|blocker-cutover-launch-intermediate)
+      fake_daemon=yes
+      work_pattern="${TMPDIR%/}/l.XXXXXXXX" ;;
+  esac
   if [ -n "${e7_test_overlay:-}" ]; then driver_flags=(-test.parallel=2); fi
   proof_label=$1
   live_rig_verdict=PASS
@@ -169,7 +175,7 @@ live_rig_proof() {
     rm -f -- "$evidence/tap.jsonl" "$evidence/tap-wrapper.jsonl"
   fi
   transcript_to "$evidence/transcript.log"
-  work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug.$$.XXXXXXXX")
+  work=$(mktemp -d "$work_pattern")
   export LEGION_E2E_RUN="$work"
   driver=$work/$slug.test
   started=$SECONDS
@@ -180,6 +186,16 @@ live_rig_proof() {
 
   begin prerequisites
   require_test_pg_dsn go git bun awk python3
+  if [ "$fake_daemon" = yes ]; then
+    local limit=103 socket_bytes
+    [[ $OSTYPE != linux* ]] || limit=107
+    socket_bytes=$(printf '%s' "$work/lg4294967295/worker-stream.sock" | wc -c)
+    if ((socket_bytes > limit)); then
+      live_rig_verdict=UNKNOWN
+      printf 'UNKNOWN: use a shorter private TMPDIR for the cutover worker socket: %s\n' "$work"
+      exit 3
+    fi
+  fi
   note "go $(go version | awk '{print $3}'), store LEGION_TEST_PG_DSN (set; not printed)"
   if [ -z "$live_rig_dispatch_case" ]; then
     [ -d "$root/node_modules" ] ||
@@ -194,11 +210,11 @@ live_rig_proof() {
   esac
   if [ -n "$live_rig_dispatch_case" ]; then
     choice=none
-    case $live_rig_dispatch_case in
-      blocker-cutover-launch|blocker-cutover-launch-premature|blocker-cutover-launch-intermediate)
-        note 'Cutover launch proof: real Dispatch and daemon, fake runtime, no panes or model' ;;
-      *) note 'Dispatch-only proof: no daemon, panes or model' ;;
-    esac
+    if [ "$fake_daemon" = yes ]; then
+      note 'Cutover launch proof: real Dispatch and daemon, fake runtime, no panes or model'
+    else
+      note 'Dispatch-only proof: no daemon, panes or model'
+    fi
   else
     if ! choice=$(live_rig_model "$wanted" 2>&1); then
       refuse "$choice"
