@@ -558,6 +558,13 @@ func listStatementAnswer(t *testing.T, s *server, statement string, arguments []
 	if err != nil {
 		t.Fatalf("run the listing statement: %v", err)
 	}
+	viewer, err := s.viewerOf(context.Background(), model.BrowserActor("alice"))
+	if err != nil {
+		t.Fatalf("resolve alice's projects: %v", err)
+	}
+	if err := projectIssueSummaries(withHeldViewer(context.Background(), viewer), s.deps.Store.Pool, issues); err != nil {
+		t.Fatalf("hide what alice may not read in the listing's answer: %v", err)
+	}
 	roster, now := s.routeRosterOrUnknown(context.Background()), s.clock().Now()
 	for index := range issues {
 		roster.judge(&issues[index], now)

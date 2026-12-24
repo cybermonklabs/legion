@@ -2181,7 +2181,14 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 							}, target, changedCursor)
 							return got, -1
 						}
-						return fetchAllV2IssuePages(t, cred.send, target, 250)
+						got, total := fetchAllV2IssuePages(t, cred.send, target, 250)
+						if strings.HasSuffix(row.name, "_count") {
+							past := withQuery(target, fmt.Sprintf("limit=250&offset=%d", (len(got)/250+1)*250))
+							if page := decodeV2IssueListPage(t, cred.send(past)); len(page.Items) != 0 || page.Total == nil || *page.Total != total {
+								t.Fatalf("%s as %s, the first page past the end of %d issues: %d items, total %v", past, cred.name, total, len(page.Items), page.Total)
+							}
+						}
+						return got, total
 					}
 					hold := func(target string, got []v2IssueListTestItem, total int, want []storedIssueMeta) {
 						if (!row.changedAfter && total != len(want)) || len(got) != len(want) {
