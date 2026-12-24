@@ -55,4 +55,5 @@ go_test(
     deadline = 60,
     env = {"LEGION_MASK_FUZZ": "1"},
     gc_goopts = ["-d=libfuzzer"],
+    deps = ["//packages/daemon/internal/testwait"],
 )
