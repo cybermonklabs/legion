@@ -42,7 +42,12 @@ func (s storedReading) setAside(cut map[string]bool) storedReading {
 }
 
 func storedMisread(doc *Node, markdown string) (reading storedReading, refused error, err error) {
-	read, err := readStored(doc, markdown)
+	return storedMisreadIn(doc, markdown, nil)
+}
+
+// storedMisreadIn is storedMisread reading markdown through q's memo (readStoredIn).
+func storedMisreadIn(doc *Node, markdown string, q *searcher) (reading storedReading, refused error, err error) {
+	read, err := readStoredIn(doc, markdown, q)
 	if err != nil {
 		if errors.Is(err, ErrSchema) {
 			return storedReading{}, err, nil
@@ -74,7 +79,7 @@ func RefuseMisreadStored(before *Node, previous string, after *Node, markdown st
 // refuseMisreadStoredIn is RefuseMisreadStored making its searches through q (searcher): a block a
 // stop cut short in q's search of after is not judged (searcher.cut).
 func refuseMisreadStoredIn(before *Node, previous string, after *Node, markdown string, q *searcher) (StoredVerdict, error) {
-	reading, refused, err := storedMisread(after, markdown)
+	reading, refused, err := storedMisreadIn(after, markdown, q)
 	switch {
 	case err != nil:
 		return StoredVerdict{}, err
@@ -115,7 +120,7 @@ func refusedStoredVerdict(before *Node, previous string, after *Node, refused er
 	if before == nil {
 		return StoredVerdict{Refusal: refuseMisread(misread{}, refused, nil)}, nil
 	}
-	_, previousRefused, err := storedMisread(before, previous)
+	_, previousRefused, err := storedMisreadIn(before, previous, q)
 	if err != nil {
 		return StoredVerdict{}, err
 	}
@@ -328,7 +333,7 @@ func storedMisreadsOf(before *Node, previous string, q *searcher) (*storedMisrea
 	if before == nil {
 		return known, nil
 	}
-	reading, refused, err := storedMisread(before, previous)
+	reading, refused, err := storedMisreadIn(before, previous, q)
 	if err != nil {
 		return known, err
 	}
@@ -341,7 +346,7 @@ func storedMisreadsOf(before *Node, previous string, q *searcher) (*storedMisrea
 		if err != nil {
 			return known, err
 		}
-		if reading, refused, err = storedMisread(rest, r.b.String()); err != nil || refused != nil {
+		if reading, refused, err = storedMisreadIn(rest, r.b.String(), q); err != nil || refused != nil {
 			return known, err
 		}
 		before = rest

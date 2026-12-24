@@ -7,8 +7,9 @@ import "errors"
 // in those ids, which a spelling and a search are keyed on, block ids included. So a write's
 // Spellings keeps each parse and each stamp the write makes through it: a repeat with equal
 // arguments, a live document compared with its block ids, answers a copy of the tree the first one
-// made, the same ids in it, and leaves a WriteBudget where the first one left it. A parse searches
-// nothing, so a lookup-only view (LookupOnly) still makes one it lacks, and keeps it.
+// made, or that tree itself where no caller writes in it (parseKind.shared), the same ids in it,
+// and leaves a WriteBudget where the first one left it. A parse searches nothing, so a lookup-only
+// view (LookupOnly) still makes one it lacks, and keeps it.
 
 // parseKind is which parse a writeParse is.
 type parseKind uint8
@@ -57,7 +58,8 @@ func (p *writeParse) sameArguments(o *writeParse) bool {
 
 // parsed is the parse key names, which parse makes on budget, from s's memo: the kept parse with the
 // same arguments, whose tree it answers a copy of and whose budget state it puts back on budget, or
-// the parse made now and kept, whose own tree it answers.
+// the parse made now and kept, whose own tree it answers. A parse whose tree no caller writes in
+// (parseKind.shared) answers the tree it keeps, and keeps the tree it made.
 func (s *Spellings) parsed(key writeParse, budget *WriteBudget, parse func() (*Node, error)) (*writeParse, *Node) {
 	m := s.shared()
 	if budget != nil {
@@ -68,17 +70,31 @@ func (s *Spellings) parsed(key writeParse, budget *WriteBudget, parse func() (*N
 			if budget != nil {
 				budget.setState(kept.after)
 			}
+			if kept.kind.shared() {
+				return kept, kept.doc
+			}
 			return kept, cloneNode(kept.doc)
 		}
 	}
 	doc, err := parse()
 	kept := &key
-	kept.live, kept.doc, kept.err = cloneNode(key.live), cloneNode(doc), err
+	kept.live, kept.doc, kept.err = cloneNode(key.live), doc, err
+	if !kept.kind.shared() {
+		kept.doc = cloneNode(doc)
+	}
 	if budget != nil {
 		kept.after = budget.state()
 	}
 	m.parses = append(m.parses, kept)
 	return kept, doc
+}
+
+// shared reports whether no caller writes in the tree of a parse of kind k, so a write's Spellings
+// answers every call the one tree it keeps: a write's parse of the whole text it uploads
+// (ParseWritten, ParseWrittenAsReplacement), which the documents service reads and copies before
+// it writes in it (docs' asUploaded).
+func (k parseKind) shared() bool {
+	return k == parseWritten || k == parseReplacement
 }
 
 // Parse is Parse of markdown, kept in s.
@@ -133,7 +149,8 @@ func (s *Spellings) ParseFragmentInto(markdown, parent string, budget *WriteBudg
 }
 
 // ParseForWrite is ParseForWrite of markdown over live, kept in s, its read-back's search made
-// through s within form's place (ParseWritten).
+// through s within form's place (ParseWritten). Its tree is the one s keeps, which the caller
+// copies before it writes in it.
 func (s *Spellings) ParseForWrite(form Form, markdown string, live *Node) (*Node, error) {
 	doc, _, err := s.ParseWritten(form, markdown, live)
 	return doc, err
@@ -143,9 +160,11 @@ func (s *Spellings) ParseForWrite(form Form, markdown string, live *Node) (*Node
 // made through s within form's place: a block a stop at that search's work bound or deadline left
 // in its nearest spelling is not judged (searcher.cut). A lookup-only view's *NeedsSpelling is the
 // error, and the parse is kept without a read-back, so the call after Fill reads back the same tree.
+// Its parse of markdown is shared with every other read of the same bytes through s (read), and its
+// tree is the one s keeps, which the caller copies before it writes in it.
 func (s *Spellings) ParseWritten(form Form, markdown string, live *Node) (*Node, WrittenReadBack, error) {
 	kept, doc := s.parsed(writeParse{kind: parseWritten, markdown: markdown, live: live}, nil, func() (*Node, error) {
-		return parseForWrite(markdown, live, NewWriteBudget())
+		return parseForWriteIn(s.shared(), markdown, live)
 	})
 	if kept.err != nil {
 		return nil, WrittenReadBack{}, kept.err
@@ -154,7 +173,7 @@ func (s *Spellings) ParseWritten(form Form, markdown string, live *Node) (*Node,
 }
 
 // ParseWrittenAsReplacement is ParseWrittenAsReplacement of markdown, kept in s with its read-back,
-// as ParseWritten keeps its own.
+// as ParseWritten keeps its own, and its tree the one s keeps, as ParseWritten's.
 func (s *Spellings) ParseWrittenAsReplacement(form Form, markdown string) (*Node, WrittenReadBack, error) {
 	kept, doc := s.parsed(writeParse{kind: parseReplacement, markdown: markdown}, nil, func() (*Node, error) {
 		return parseAsReplacement(markdown)
@@ -184,6 +203,71 @@ func (s *Spellings) writtenReadBack(form Form, kept *writeParse, doc *Node) (*No
 		return nil, WrittenReadBack{}, err
 	}
 	return doc, read, nil
+}
+
+// sharedRead is one read of the bytes of a rendering or of a write's markdown a write's Spellings
+// keeps for every reader of the same bytes in the write (writeMemo.read): the reader, the bytes,
+// the state of the read's WriteBudget before and after it, and what parseMarkdown answered, before
+// any block id is minted, carried or checked in it, with where each top-level block starts, and
+// what the read counted (parseTally).
+type sharedRead struct {
+	reader        markdownReader
+	source        string
+	before, after writeBudgetState
+	doc           *Node
+	starts        []int
+	err           error
+	tally         parseTally
+}
+
+// read is source read whole with reader on budget (readBlockSource), shared through m: the read m
+// keeps of the same bytes by the same reader on a budget in the same state, which so admits and
+// refuses them alike and is left in the same state, put back on budget, with what that read
+// counted counted again into budget's spelling and the process's counters (parseTally.charge); or
+// the read made now and kept. Its tree is the one m keeps, which no reader writes: a reader that
+// mints, carries or stamps block ids in it takes a copy (owned). A nil m keeps nothing.
+func (m *writeMemo) read(reader markdownReader, source string, budget *WriteBudget) (*Node, []int, error) {
+	if m == nil {
+		return readBlockSource(reader, source, budget)
+	}
+	before := budget.state()
+	for _, kept := range m.reads {
+		if kept.reader == reader && kept.before == before && kept.source == source {
+			budget.setState(kept.after)
+			kept.tally.charge(budget.spelling)
+			parseReuses.Add(1)
+			return kept.doc, kept.starts, kept.err
+		}
+	}
+	kept := &sharedRead{reader: reader, source: source, before: before}
+	budget.tally = &kept.tally
+	kept.doc, kept.starts, kept.err = readBlockSource(reader, source, budget)
+	budget.tally = nil
+	kept.after = budget.state()
+	m.reads = append(m.reads, kept)
+	return kept.doc, kept.starts, kept.err
+}
+
+// owned is doc, a tree read answered, as a tree its reader may write in: a copy where m keeps it.
+func (m *writeMemo) owned(doc *Node) *Node {
+	if m == nil {
+		return doc
+	}
+	return cloneNode(doc)
+}
+
+// parseRendering is ParseRendering of markdown, read through m (read).
+func (m *writeMemo) parseRendering(markdown string) (*Node, error) {
+	if m == nil {
+		return ParseRendering(markdown)
+	}
+	doc, _, err := m.read(renderingReader, markdown, readBackBudget())
+	if err != nil {
+		return nil, err
+	}
+	doc = cloneNode(doc)
+	ensureBlockIDs(doc, mintBlockID)
+	return doc, nil
 }
 
 // stampedIDs is one stamp of block ids a write's Spellings keeps: a copy of the tree before it, ids

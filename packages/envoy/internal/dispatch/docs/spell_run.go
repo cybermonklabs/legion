@@ -347,7 +347,7 @@ func (r *spellRun) spellLocked(ctx context.Context, artifactID, path string, for
 	}
 	spelled := runSpelling{artifactID: artifactID, path: path, form: form.In(nil), tree: tree}
 	var err error
-	if spelled.spelling, err = spelled.memo.Spell(form.In(r.place), tree); err != nil {
+	if spelled.spelling, err = spelled.memo.SpellBeside(&r.memo, form.In(r.place), tree); err != nil {
 		return pmdoc.DocumentSpelling{}, 0, err
 	}
 	if heldAsBase(spelled.spelling) {

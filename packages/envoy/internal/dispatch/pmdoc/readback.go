@@ -88,11 +88,13 @@ func readBackWrittenIn(doc *Node, spanCells int, q *searcher) (WrittenReadBack, 
 	if err != nil {
 		return WrittenReadBack{}, err
 	}
-	return readStored(doc, r.b.String())
+	return readStoredIn(doc, r.b.String(), q)
 }
 
-func readStored(doc *Node, markdown string) (WrittenReadBack, error) {
-	back, err := ParseRendering(markdown)
+// readStoredIn is what markdown, the text a write stores as doc, reads back as, read through q's
+// memo, which every read of the same bytes in the write shares (writeMemo.read).
+func readStoredIn(doc *Node, markdown string, q *searcher) (WrittenReadBack, error) {
+	back, err := q.reads().parseRendering(markdown)
 	return WrittenReadBack{Markdown: markdown, Tree: back}, renderedNesting(doc, err)
 }
 
@@ -169,7 +171,7 @@ func documentMisreadIn(doc *Node, q *searcher) (read WrittenReadBack, found misr
 		}
 		return WrittenReadBack{}, misread{}, nil, err
 	}
-	reading, refused, err := storedMisread(doc, r.b.String())
+	reading, refused, err := storedMisreadIn(doc, r.b.String(), q)
 	return reading.read, reading.setAside(q.cut(doc, maxSpanCells)).misread(), refused, err
 }
 

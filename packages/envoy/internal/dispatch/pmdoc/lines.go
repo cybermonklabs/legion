@@ -139,6 +139,9 @@ func (reader markdownReader) readContext(unclosedFrontmatter bool, budget *Write
 	}
 	pc.Set(writeBudgetKey, budget)
 	withSpelling(pc, budget.spelling)
+	if budget.tally != nil {
+		pc.Set(tallyKey, budget.tally)
+	}
 	return pc, budget.elements.countParse(pc, server)
 }
 
@@ -550,13 +553,18 @@ func parseSource(p parser.Parser, source []byte, context parser.Context) (ast.No
 // lineRecordingParagraph recorded left on the document root. It is goldmark's tree as goldmark
 // read it, before any bound is held against it, which a reader that answers no refusal reads
 // instead of the refusal (FindDecisionCard). A spelling that makes the parse counts its bytes
-// (spellingKey).
+// (spellingKey), and so does the parse's record of its counts where it keeps one (tallyKey).
 func readSource(p parser.Parser, source []byte, context parser.Context) ast.Node {
 	spellParseWork.Add(uint64(len(source)))
 	spelling, _ := context.Get(spellingKey).(*spellBudget)
 	spelling.count(len(source))
 	tab := bytes.IndexByte(source, '\t')
 	scanWork.Add(indexByteWork(len(source), tab))
+	tally := tallyOf(context)
+	if tally != nil {
+		tally.parsed += uint64(len(source))
+		tally.scan(indexByteWork(len(source), tab))
+	}
 	context.Set(tabFreeKey, tab < 0)
 	reader := &lastLineColumns{Reader: gmtext.NewReader(source)}
 	root := p.Parse(reader, parser.WithContext(context))
@@ -566,6 +574,9 @@ func readSource(p parser.Parser, source []byte, context parser.Context) ast.Node
 	}
 	if recorded := context.Get(htmlFlowLinesKey); recorded != nil {
 		root.SetAttribute(htmlFlowLinesAttr, recorded)
+	}
+	if tally != nil {
+		root.SetAttribute(tallyAttr, tally)
 	}
 	return root
 }

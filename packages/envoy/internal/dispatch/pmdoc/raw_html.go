@@ -69,11 +69,19 @@ func (p inlineRawHTMLParser) parseWalk(parent ast.Node, walked *walkedLines, pc 
 	}
 }
 
-type walkedLines struct{ text.Reader }
+// walkedLines is a reader whose lines a walk for an inline HTML closer reads, each counted in
+// ParseWork, and in tally, the record of the parse's counts where it keeps one (tallyKey).
+type walkedLines struct {
+	text.Reader
+	tally *parseTally
+}
 
 func (r *walkedLines) PeekLine() ([]byte, text.Segment) {
 	line, segment := r.Reader.PeekLine()
 	parseWork.Add(uint64(len(line)))
+	if r.tally != nil {
+		r.tally.walked += uint64(len(line))
+	}
 	return line, segment
 }
 
@@ -110,7 +118,7 @@ type unclosedRawHTML struct {
 func unclosedRawHTMLOf(pc parser.Context, parent ast.Node) *unclosedRawHTML {
 	record, _ := pc.Get(unclosedRawHTMLKey).(*unclosedRawHTML)
 	if record == nil || record.parent != parent {
-		record = &unclosedRawHTML{parent: parent}
+		record = &unclosedRawHTML{walked: walkedLines{tally: tallyOf(pc)}, parent: parent}
 		for kind := range record.from {
 			record.from[kind] = htmlUnclosedUnwalked
 		}

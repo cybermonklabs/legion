@@ -293,6 +293,16 @@ func parseForWrite(markdown string, live *Node, budget *WriteBudget) (*Node, err
 	return parseForWriteHolding(markdown, live, live, true, "", dropLeadingMark, budget)
 }
 
+// parseForWriteIn is parseForWrite on a budget of its own, its parse of markdown read through m
+// (writeMemo.read), which the write's refusals judge on a copy.
+func parseForWriteIn(m *writeMemo, markdown string, live *Node) (*Node, error) {
+	doc, _, err := m.read(writtenReader, LineFeeds(markdown), NewWriteBudget())
+	if err != nil {
+		return nil, err
+	}
+	return judgedWrite(m.owned(doc), live, live)
+}
+
 func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, within string, leading leadingMark, budget *WriteBudget) (*Node, error) {
 	return parseForWriteReading(writtenReader, markdown, live, held, readFrontmatter, within, leading, budget, nil)
 }
@@ -307,6 +317,12 @@ func parseForWriteReading(reader markdownReader, markdown string, live, held *No
 	if err != nil {
 		return nil, err
 	}
+	return judgedWrite(doc, live, held)
+}
+
+// judgedWrite is doc, a write's parse over live holding held, judged by the write's own refusals,
+// with the block ids live names carried into it and every other block given one.
+func judgedWrite(doc, live, held *Node) (*Node, error) {
 	if err := writtenContentError(doc); err != nil {
 		return nil, err
 	}
@@ -1601,7 +1617,7 @@ func inTableCell(node ast.Node) bool {
 // (codePaddedAsWritten); a span holding no text has none.
 func readCodeRung(span *ast.CodeSpan, source []byte, nodes []*Node) {
 	if len(nodes) == 1 && codePaddedAsWritten(span, source, nodes[0].Text) {
-		nodes[0].source.code = codeSourceRung(nodes[0].Text, codeSpanFence(span, source), inSetextHeading(span, source))
+		nodes[0].source.code = codeSourceRung(nodes[0].Text, codeSpanFence(span, source), inSetextHeading(span, source), tallyIn(span))
 	}
 }
 

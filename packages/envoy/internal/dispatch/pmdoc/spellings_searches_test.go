@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/alonetest"
 )
 
 func farPlace() *testPlace { return &testPlace{deadline: time.Now().Add(time.Hour)} }
@@ -546,4 +548,401 @@ func TestAWritesSearchStopsAtItsPlacesDeadline(t *testing.T) {
 			t.Fatalf("%s: the read-back told its place of no search, want the searches its unseeded titles make", row.name)
 		}
 	}
+}
+
+// settleCount is what a budget counted settling a tree, which a settle that stands for it counts
+// the same (spellBudget.countedAs, spellBudget.leaveSettle).
+type settleCount struct {
+	bound, work, excluded, atStop, under, prefix               uint64
+	stopped, stopsAtDeadline, inexact, firstPassDone, measured bool
+	readings, searches, blocks, seen                           int
+}
+
+func settleCountOf(u *spellBudget) settleCount {
+	return settleCount{
+		bound: u.bound, work: u.work, excluded: u.excluded, atStop: u.atStop, under: u.under, prefix: u.prefix,
+		stopped: u.stopped, stopsAtDeadline: u.stopsAtDeadline, inexact: u.inexact, firstPassDone: u.firstPassDone, measured: u.measured,
+		readings: u.readings, searches: u.searches, blocks: u.blocks, seen: len(u.seen),
+	}
+}
+
+// requireSameCount fails unless got, a spelling of written, is want in its tree, losses, rendering,
+// offsets, fit and read-back, and in its work, bound, stop and hold. The trees are compared with the
+// ids written holds, since a block the spelling takes from its whole reading holds the ids that
+// reading's parse minted, which each parse mints afresh.
+func requireSameCount(t *testing.T, name string, written *Node, got, want DocumentSpelling) {
+	t.Helper()
+	differ := spellingDifferences(got, want)
+	if len(differ) > 0 && differ[0] == "tree" && mintedIDsCleared(got.Tree, written).EqualWithBlockIDs(mintedIDsCleared(want.Tree, written)) {
+		differ = differ[1:]
+	}
+	if len(differ) > 0 {
+		t.Fatalf("%s: the spelling differs in %v", name, differ)
+	}
+	if got.Work != want.Work || got.Bound != want.Bound || got.Stopped != want.Stopped || !reflect.DeepEqual(got.Held, want.Held) {
+		t.Fatalf("%s: Work=%d Bound=%d Stopped=%v Held=%v, want Work=%d Bound=%d Stopped=%v Held=%v",
+			name, got.Work, got.Bound, got.Stopped, got.Held, want.Work, want.Bound, want.Stopped, want.Held)
+	}
+}
+
+// mintedIDsCleared is a copy of tree with each block id that written does not hold cleared.
+func mintedIDsCleared(tree, written *Node) *Node {
+	held := map[string]bool{}
+	Walk(written, func(node *Node) bool {
+		if id := node.ID(); id != "" {
+			held[id] = true
+		}
+		return true
+	})
+	cleared := cloneNode(tree)
+	Walk(cleared, func(node *Node) bool {
+		if id := node.ID(); id != "" && !held[id] {
+			node.Attrs.BlockID = Attr[string]{}
+		}
+		return true
+	})
+	return cleared
+}
+
+// A spelling beside a write's Spellings takes the settle the write's search of the same tree made
+// within the same place, rather than settling the tree again, and spells as a spelling that settles
+// anew: the same tree, losses, rendering, offsets, fit and read-back, and the same work, bound and
+// stop, since its budget takes the whole count of the settle it takes. It settles anew where the
+// search was made within another place, and where the search's rendering passes the spelling's
+// room, which the fit writes into.
+//
+//nolint:paralleltest // it reads the process's reuse counter (SettleReuses), which a test beside it would add to.
+func TestASpellingBesideAWriteTakesTheSettleOfItsSearch(t *testing.T) {
+	took := 0
+	for _, row := range spellingsRows(t) {
+		name := row.group + "/" + row.name
+		place := farPlace()
+		form := Form{}.In(place)
+		var write Spellings
+		if _, err := write.NearestLosses(form, row.tree); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		stopped := write.memo.searched[0].speller.budget.stopped
+		want, err := form.Spell(row.tree)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		room := len(want.Markdown) - 1
+		for _, try := range []struct {
+			name  string
+			form  Form
+			takes bool
+		}{
+			{name: "within the search's place", form: form, takes: !stopped},
+			{name: "within another place", form: Form{}.In(farPlace())},
+			{name: "within a room its rendering passes", form: form.Within(room)},
+		} {
+			want, err := try.form.Spell(row.tree)
+			if err != nil {
+				t.Fatalf("%s %s: %v", name, try.name, err)
+			}
+			var own Spellings
+			reuses := SettleReuses()
+			got, err := own.SpellBeside(&write, try.form, row.tree)
+			if err != nil {
+				t.Fatalf("%s %s: %v", name, try.name, err)
+			}
+			if taken := SettleReuses() - reuses; taken != map[bool]uint64{true: 1}[try.takes] {
+				t.Fatalf("%s %s: the spelling took %d settles of the write's search, want it to take one: %v", name, try.name, taken, try.takes)
+			}
+			requireSameCount(t, name+" "+try.name, row.tree, got, want)
+			if try.takes {
+				took++
+			}
+		}
+	}
+	if took == 0 {
+		t.Fatal("no spelling took the settle of a search: the rows hold no search the work bound did not stop")
+	}
+}
+
+// A spelling beside a write's Spellings leaves there the settle it made, and a search of the same
+// tree within the same place takes it, telling its place of no search, rather than settling the
+// tree again: it answers as a search that settles anew, a render with its offsets and layout, the
+// nearest losses and the bytes as given alike, and the settle it takes counts what that search's
+// own settle counts, so nothing the spelling counted after its settle stands in it. A lookup-only
+// view takes no settle no search took yet, and answers *NeedsSpelling as before the spelling. A
+// spelling beside the same write takes the settle left there as it takes a search's, and spells
+// alike. A spelling whose rendering passes its room leaves none.
+//
+//nolint:paralleltest // it reads the process's reuse counters (LeftSettleReuses, SettleReuses), which a test beside it would add to.
+func TestASearchTakesTheSettleASpellingBesideItsWriteLeft(t *testing.T) {
+	took := 0
+	for _, row := range spellingsRows(t) {
+		name := row.group + "/" + row.name
+		place := farPlace()
+		form := Form{}.In(place)
+		valid := mustValid(t, row.tree)
+		var fresh Spellings
+		wantMarkdown, wantOffsets, wantLayout, err := fresh.Render(form, valid)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		wantCount := settleCountOf(fresh.memo.searched[0].speller.budget)
+		wantLosses, err := fresh.NearestLosses(form, row.tree)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		wantLossy, err := fresh.LossyAsBaseBytes(form, row.tree)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		wantSpelling, err := form.Spell(row.tree)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		leaves := !wantCount.stopped
+
+		var write, own Spellings
+		if _, err := own.SpellBeside(&write, form, row.tree); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		_, err = write.LookupOnly().NearestLosses(form, row.tree)
+		if need, _ := needsSpelling(err); need == nil {
+			t.Fatalf("%s: a lookup-only view answers %v, want *NeedsSpelling", name, err)
+		}
+		searches, left := place.searches, LeftSettleReuses()
+		gotLosses, err := write.NearestLosses(form, row.tree)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if taken := LeftSettleReuses() - left; taken != map[bool]uint64{true: 1}[leaves] || leaves && place.searches != searches {
+			t.Fatalf("%s: the search took %d settles a spelling left, telling its place of %d searches, want it to take one: %v", name, taken, place.searches-searches, leaves)
+		}
+		if leaves {
+			took++
+		}
+		gotMarkdown, gotOffsets, gotLayout, err := write.Render(form, valid)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		gotLossy, err := write.LossyAsBaseBytes(form, row.tree)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if gotMarkdown != wantMarkdown || !reflect.DeepEqual(gotOffsets, wantOffsets) || !reflect.DeepEqual(gotLayout, wantLayout) ||
+			!reflect.DeepEqual(gotLosses, wantLosses) || gotLossy != wantLossy {
+			t.Fatalf("%s: the search answers %q losing %v, as given %q, want %q losing %v, as given %q", name, gotMarkdown, gotLosses, gotLossy, wantMarkdown, wantLosses, wantLossy)
+		}
+		if got := settleCountOf(write.memo.searched[0].speller.budget); got != wantCount {
+			t.Fatalf("%s: the settle the search took counted %+v, want the search's own %+v", name, got, wantCount)
+		}
+		var again Spellings
+		reuses := SettleReuses()
+		spelling, err := again.SpellBeside(&write, form, row.tree)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if taken := SettleReuses() - reuses; taken != map[bool]uint64{true: 1}[leaves] {
+			t.Fatalf("%s: a second spelling took %d settles, want the one left", name, taken)
+		}
+		requireSameCount(t, name+" spelled again", row.tree, spelling, wantSpelling)
+
+		var bounded, roomy Spellings
+		if _, err := roomy.SpellBeside(&bounded, form.Within(len(wantMarkdown)-1), row.tree); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if bounded.memo != nil && len(bounded.memo.searched) > 0 {
+			t.Fatalf("%s: a spelling whose rendering passes its room left %d settles", name, len(bounded.memo.searched))
+		}
+	}
+	if took == 0 {
+		t.Fatal("no search took a settle a spelling left: the rows hold no tree the work bound did not stop")
+	}
+}
+
+// The reads of one write share one parse of the same bytes by the same reader: a spelling beside a
+// write that parsed and read back its upload's markdown takes, for its whole reading, the read-back's
+// parse of the same rendering and, where the rendering is the markdown, the upload's parse, rather
+// than parsing them again, and spells as a spelling that parses them: the same tree, losses,
+// rendering, read-back, work, bound and stop, since each parse it takes counts into its budget what
+// that parse counted.
+//
+//nolint:paralleltest // it reads the process's reuse counter (ParseReuses), which a test beside it would add to.
+func TestAWritesReadsShareOneParseOfTheSameBytes(t *testing.T) {
+	both := 0
+	for _, row := range spellingsRows(t) {
+		name := row.group + "/" + row.name
+		form := Form{}.In(farPlace())
+		stored, err := form.Spell(row.tree)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		var write, own Spellings
+		doc, _, err := write.ParseWritten(form, stored.Markdown, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		want, err := form.Spell(doc)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		reuses := ParseReuses()
+		got, err := own.SpellBeside(&write, form, doc)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		requireSameCount(t, name, doc, got, want)
+		shared := uint64(0)
+		if want.Rendered {
+			shared = 1
+			if LineFeeds(want.Markdown) == LineFeeds(stored.Markdown) {
+				shared, both = 2, both+1
+			}
+		}
+		if taken := ParseReuses() - reuses; taken != shared {
+			t.Fatalf("%s: the spelling took %d parses, want %d", name, taken, shared)
+		}
+	}
+	if both == 0 {
+		t.Fatal("no spelling took the upload's parse: no row's rendering is its markdown")
+	}
+}
+
+// A write's reads share a parse only on a budget in the same state, so a read its own budget
+// refuses is refused: a table whose short row pads a cell past what a budget has left is refused
+// on it, though the same bytes read on a fresh budget were not, in the words a parse of its own
+// refuses them in. A read the write shares counts into its spelling what the parse counted.
+func TestAReadSharedThroughAWriteIsAdmittedByItsOwnBudget(t *testing.T) {
+	t.Parallel()
+	const markdown = "| a | b |\n| - | - |\n| x |\n"
+	m := &writeMemo{}
+	first := &spellBudget{}
+	firstBudget := first.reading(NewWriteBudget())
+	doc, starts, err := m.read(writtenReader, markdown, firstBudget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again := &spellBudget{}
+	budget := again.reading(NewWriteBudget())
+	shared, sharedStarts, err := m.read(writtenReader, markdown, budget)
+	if err != nil || shared != doc || !reflect.DeepEqual(sharedStarts, starts) || budget.state() != firstBudget.state() || again.work != first.work || first.work == 0 {
+		t.Fatalf("the second read answers %v, its starts %v (want %v), its budget %+v (want %+v), counting %d (want %d)",
+			err, sharedStarts, starts, budget.state(), firstBudget.state(), again.work, first.work)
+	}
+	if firstBudget.cells == 0 {
+		t.Fatal("control: the table pads no cell")
+	}
+	full := NewWriteBudget()
+	full.cells = full.limit
+	own := NewWriteBudget()
+	own.cells = own.limit
+	_, _, want := readBlockSource(writtenReader, markdown, own)
+	if _, _, err := m.read(writtenReader, markdown, full); !errors.Is(err, ErrTablePadding) || errText(err) != errText(want) {
+		t.Fatalf("a read on a budget the table's padding passes answers %v, want %v", err, want)
+	}
+	if len(m.reads) != 2 {
+		t.Fatalf("the write kept %d reads, want the fresh budget's and the full one's", len(m.reads))
+	}
+}
+
+// A write's reads keep each parse as parseMarkdown made it: a reader that mints, carries or stamps
+// block ids in its tree writes in a copy, so a later reader of the same bytes takes the parse a
+// parse of its own gives, with no id minted in it. The upload's parse carries and stamps the
+// write's ids, and the read-back's parse of the rendering mints ids of its own; the whole reading
+// that takes either reads each as made.
+func TestAWritesReadsKeepEachParseAsItWasMade(t *testing.T) {
+	t.Parallel()
+	for _, row := range manyCandidateTrees() {
+		EnsureBlockIDs(row.tree)
+		markdown, err := Render(row.tree)
+		if err != nil {
+			t.Fatal(err)
+		}
+		form := Form{}.In(farPlace())
+		var s Spellings
+		doc, _, err := s.ParseWritten(form, markdown, nil)
+		if err != nil {
+			t.Fatalf("%s: %v", row.name, err)
+		}
+		rendering, _, _, err := s.Render(form, mustValid(t, doc))
+		if err != nil {
+			t.Fatalf("%s: %v", row.name, err)
+		}
+		kept := len(s.memo.reads)
+		for _, read := range []struct {
+			name   string
+			reader markdownReader
+			source string
+			budget func() *WriteBudget
+		}{
+			{"the upload's parse", writtenReader, LineFeeds(markdown), NewWriteBudget},
+			{"the read-back's parse", renderingReader, rendering, readBackBudget},
+		} {
+			got, _, err := s.memo.read(read.reader, read.source, read.budget())
+			want, _, wantErr := readBlockSource(read.reader, read.source, read.budget())
+			if errText(err) != errText(wantErr) || !got.EqualWithBlockIDs(want) || len(s.memo.reads) != kept {
+				t.Fatalf("%s: %s taken again answers %v and a tree as made: %v (the write keeps %d reads, %d before), want the parse's own, %v",
+					row.name, read.name, err, got.EqualWithBlockIDs(want), len(s.memo.reads), kept, wantErr)
+			}
+		}
+	}
+}
+
+// processCounters is every work counter of the process.
+func processCounters() [8]uint64 {
+	return [8]uint64{spellRenderWork.Load(), spellParseWork.Load(), spellScanWork.Load(), spellCopyWork.Load(), ParseWork(), RenderWork(), ScanWork(), UpdateWork()}
+}
+
+func countersSince(before [8]uint64) [8]uint64 {
+	after := processCounters()
+	for index := range after {
+		after[index] -= before[index]
+	}
+	return after
+}
+
+// A read a write's Spellings shares counts into the process's counters, each time it is taken, what
+// its parse counted when it was made, and into the spelling it is made for: the rendering of every
+// generated tree and of the crafted paragraph, and markdown whose inline HTML a walk reads to its
+// end, whose tildes a scan reads and whose lines a tab indents, read by both readers of a whole
+// document, each count the same bytes in every counter, in a run of their own, since the counters
+// are the process's.
+//
+//nolint:paralleltest // its run alone reads the process's counters, which a test beside it would add to.
+func TestASharedReadCountsWhatItsParseCounted(t *testing.T) {
+	const child = "PMDOC_SHARED_READ_COUNTS_ALONE"
+	if !alonetest.Child(child) {
+		alonetest.Run(t, child, 1)
+		return
+	}
+	sources := []string{"x <!-- a comment no line closes\nstill open\n", "a ~~b~~ c ~~~d~~~ e\n", "\tcode\n\n- item\n\tmore\n"}
+	for _, row := range spellingsRows(t) {
+		markdown, err := Render(row.tree)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sources = append(sources, markdown)
+	}
+	reads, parsed := 0, uint64(0)
+	for _, source := range sources {
+		for _, reading := range []struct {
+			reader markdownReader
+			budget func() *WriteBudget
+		}{{renderingReader, readBackBudget}, {writtenReader, NewWriteBudget}} {
+			m := &writeMemo{}
+			made, taken := &spellBudget{}, &spellBudget{}
+			before := processCounters()
+			_, _, madeErr := m.read(reading.reader, source, made.reading(reading.budget()))
+			counted := countersSince(before)
+			reuses := ParseReuses()
+			before = processCounters()
+			_, _, takenErr := m.read(reading.reader, source, taken.reading(reading.budget()))
+			again := countersSince(before)
+			if ParseReuses()-reuses != 1 || again != counted || taken.work != made.work || errText(takenErr) != errText(madeErr) {
+				t.Fatalf("%q: the read taken counted %v and %d into its spelling, answering %v, want what its parse counted, %v and %d, answering %v",
+					source, again, taken.work, takenErr, counted, made.work, madeErr)
+			}
+			reads, parsed = reads+1, parsed+made.work
+		}
+	}
+	if parsed == 0 {
+		t.Fatal("no read parsed a byte")
+	}
+	alonetest.Measured(t, "%d shared reads counted what their parses counted", reads)
 }

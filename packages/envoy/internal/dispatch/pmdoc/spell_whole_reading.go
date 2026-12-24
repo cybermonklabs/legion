@@ -17,6 +17,8 @@ type wholeReading struct {
 	nextNonempty      []int
 }
 
+// readWhole reads markdown, the speller's rendering, whole in both parses, each through the
+// write's reads where the spelling shares them (writeMemo.read, spellBudget.write).
 func (s *documentSpeller) readWhole(markdown string) (*wholeReading, error) {
 	if err := s.budget.searching(); err != nil {
 		return nil, err
@@ -45,7 +47,8 @@ func (s *documentSpeller) readWhole(markdown string) (*wholeReading, error) {
 		children = []*Node{{Type: "paragraph"}}
 	}
 	reading.written = &Node{Type: "doc", Children: children}
-	tree, starts, err := readBlockSource(renderingReader, markdown, s.budget.reading(readBackBudget()))
+	reads := s.budget.write
+	tree, starts, err := reads.read(renderingReader, markdown, s.budget.reading(readBackBudget()))
 	s.excludeFirstReadings(reading.tops)
 	switch {
 	case errors.Is(err, ErrSchema):
@@ -53,6 +56,7 @@ func (s *documentSpeller) readWhole(markdown string) (*wholeReading, error) {
 	case err != nil:
 		return nil, err
 	}
+	tree = reads.owned(tree)
 	ensureBlockIDs(tree, mintBlockID)
 	reading.tree, reading.starts = tree, starts
 	lineFed := markdown
@@ -64,7 +68,7 @@ func (s *documentSpeller) readWhole(markdown string) (*wholeReading, error) {
 		spellScanWork.Add(uint64(2 * len(markdown)))
 		spellCopyWork.Add(uint64(len(lineFed)))
 	}
-	read, lineFeeds, err := readBlockSource(writtenReader, lineFed, s.budget.reading(NewWriteBudget()))
+	read, lineFeeds, err := reads.read(writtenReader, lineFed, s.budget.reading(NewWriteBudget()))
 	s.excludeFirstReadings(reading.lineFeedTops)
 	switch {
 	case errors.Is(err, ErrSchema):

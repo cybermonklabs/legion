@@ -9,8 +9,9 @@ package pmdoc
 // It keeps as well each search the write's other renders make (searcher) and each parse or stamp
 // of block ids the write makes (writeParse, stampedIDs), so that a write made again under its
 // owner's lock through a view that makes no search (LookupOnly) searches nothing and mints the same
-// ids. The zero Spellings is empty, and one Spellings is one write's: it is not safe for concurrent
-// use.
+// ids, and each read of a rendering or of the write's markdown it makes, which every reader of the
+// same bytes in the write shares (writeMemo.read). The zero Spellings is empty, and one Spellings is
+// one write's: it is not safe for concurrent use.
 type Spellings struct {
 	memo *writeMemo
 	// lookupOnly answers a search the memo lacks with *NeedsSpelling instead of making it.
@@ -24,6 +25,7 @@ type writeMemo struct {
 	// stopped is how many of searched a stop at the work bound or the deadline cut short.
 	stopped   int
 	parses    []*writeParse
+	reads     []*sharedRead
 	stamps    []stampedIDs
 	readBacks []blockReadBack
 	agreed    []agreedTree
@@ -52,6 +54,23 @@ type spelledTree struct {
 // nothing, and a spelling that fails is not kept. A lookup-only view (LookupOnly) answers a tree
 // holding a candidate that s did not spell with *NeedsSpelling.
 func (s *Spellings) Spell(form Form, tree *Node) (DocumentSpelling, error) {
+	return s.spell(nil, form, tree)
+}
+
+// SpellBeside is Spell sharing its settle and its whole reading with write, the Spellings of the
+// write the spelling is made for, which keeps none of s's spellings: where write keeps the settle
+// of a search of the same tree within the same place that stands for the spelling's own, the
+// spelling takes it (spellBudget.settledBefore), and otherwise it leaves its own settle in write
+// for a search of the same tree still to come, where that settle stands for the search's
+// (spellBudget.leaveSettle); and it reads its rendering whole through write's reads
+// (writeMemo.read). A settle taken so finished earlier in the same place.
+func (s *Spellings) SpellBeside(write *Spellings, form Form, tree *Node) (DocumentSpelling, error) {
+	return s.spell(write.shared(), form, tree)
+}
+
+// spell is Spell sharing with write, the memo of the write's Spellings, where it is not nil
+// (SpellBeside).
+func (s *Spellings) spell(write *writeMemo, form Form, tree *Node) (DocumentSpelling, error) {
 	if spelling, ok := s.Lookup(form, tree); ok {
 		return spelling, nil
 	}
@@ -61,13 +80,27 @@ func (s *Spellings) Spell(form Form, tree *Node) (DocumentSpelling, error) {
 		}
 		return form.Spell(tree)
 	}
-	spelling, err := form.Spell(tree)
+	kept := treeCopy{of: tree}
+	spelling, err := form.spell(tree, write, &kept)
 	if err != nil || !spelling.Rendered {
 		return spelling, err
 	}
 	m := s.shared()
-	m.spelled = append(m.spelled, spelledTree{form: form.In(nil), tree: cloneNode(tree), given: spelling.Tree == tree, spelling: spelling})
+	m.spelled = append(m.spelled, spelledTree{form: form.In(nil), tree: kept.get(), given: spelling.Tree == tree, spelling: spelling})
 	return spelling, nil
+}
+
+// treeCopy is a copy of the tree of, made once for every memo that keeps one, each of which only
+// compares it.
+type treeCopy struct {
+	of, copy *Node
+}
+
+func (c *treeCopy) get() *Node {
+	if c.copy == nil {
+		c.copy = cloneNode(c.of)
+	}
+	return c.copy
 }
 
 // Lookup is the spelling s made already of tree in form, its place aside (Spell), and whether s

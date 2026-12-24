@@ -668,7 +668,7 @@ func codeLadder(textblock *Node, index, prefix int, context blockContext, writte
 	n := &ladderNode{kind: ladderCode, from: index, to: end, written: written, spelled: children[index:end:end], texts: span.texts,
 		returns: span.returns, nearest: nearest, upper: (prefix+1)*breaks + len("\n===")}
 	n.ladder = []rung{rungAsWritten}
-	if n.delimiter = shortDelimiter(text); n.delimiter != "" {
+	if n.delimiter = shortDelimiter(text, nil); n.delimiter != "" {
 		n.ladder = append(n.ladder, rungDelimiter)
 	}
 	if textblock.Type == "heading" && HeadingLevel(textblock) <= 2 && !holdsHardBreak(children) && !holdsTitleLineBreak(children) {
@@ -700,15 +700,15 @@ func codeLadder(textblock *Node, index, prefix int, context blockContext, writte
 // codeSourceRung is the rung codeLadder starts a code span holding text at, read from the fence
 // backticks its markdown opens and closes it with: rungDelimiter behind shortDelimiter's,
 // rungHeadingForm behind the first choice's in a heading written setext, and its first choice
-// otherwise.
-func codeSourceRung(text string, fence int, setext bool) rung {
+// otherwise. tally is the record of the parse's counts, nil for none (tallyKey).
+func codeSourceRung(text string, fence int, setext bool, tally *parseTally) rung {
 	switch {
 	case fence == longestRun(text, '`')+1:
 		if setext {
 			return rungHeadingForm
 		}
 	case fence == 1 || fence == 2:
-		if fence == len(shortDelimiter(text)) {
+		if fence == len(shortDelimiter(text, tally)) {
 			return rungDelimiter
 		}
 	}
@@ -717,8 +717,9 @@ func codeSourceRung(text string, fence int, setext bool) rung {
 
 // shortDelimiter is rungDelimiter's delimiter for a code span holding text, or "" where the first
 // choice's, one backtick more than the longest run, is one or two backticks already, or where text
-// holds a run of one and a run of two.
-func shortDelimiter(text string) string {
+// holds a run of one and a run of two. Where a parse asks, tally is the record of its counts
+// (tallyKey), nil for none.
+func shortDelimiter(text string, tally *parseTally) string {
 	if longestRun(text, '`') < 2 {
 		return ""
 	}
@@ -738,9 +739,11 @@ func shortDelimiter(text string) string {
 		index = end
 	}
 	spellScanWork.Add(uint64(scanned))
+	tally.spellScan(uint64(scanned))
 	for _, size := range []int{1, 2} {
 		if !runs[size] {
 			spellCopyWork.Add(uint64(size))
+			tally.spellCopy(uint64(size))
 			return strings.Repeat("`", size)
 		}
 	}

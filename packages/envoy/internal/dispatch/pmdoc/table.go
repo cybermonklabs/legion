@@ -70,6 +70,8 @@ var (
 	// spellingKey holds the spelling (spellBudget) whose work a parse counts (readSource), where a
 	// spelling makes the parse.
 	spellingKey = parser.NewContextKey()
+	// tallyKey holds the record of what a parse counts (parseTally), where its budget holds one.
+	tallyKey = parser.NewContextKey()
 )
 
 type tablePadding struct {
@@ -87,7 +89,8 @@ func (p tablePadding) cells() int {
 // it pads, so the elements and cells it costs are bounded however many operations carry them.
 // Reading back a rendering spends a budget of its own (readBackBudget), which counts no elements.
 // spelling is the spelling a parse on the budget is made for, which counts the bytes it parses
-// (spellBudget.reading).
+// (spellBudget.reading), and tally the record of what a parse on it counts, which a write's
+// Spellings keeps with a parse it shares (writeMemo.read).
 type WriteBudget struct {
 	cells    int
 	tables   int
@@ -95,6 +98,7 @@ type WriteBudget struct {
 	scope    string
 	elements elementCount
 	spelling *spellBudget
+	tally    *parseTally
 }
 
 func NewWriteBudget() *WriteBudget {
