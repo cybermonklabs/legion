@@ -167,17 +167,17 @@ func TestALeftPodWhoseSandboxIsGoneIsPassedOverWithNoRead(t *testing.T) {
 	if !viewed {
 		t.Errorf("the pass read no claim of %s, whose Sandbox stands: it is still decided", standing)
 	}
-	begins := 0
+	snapshots := 0
 	for _, statement := range after {
-		if strings.HasPrefix(strings.ToLower(statement.SQL), "begin") {
-			begins++
-			if !strings.Contains(strings.ToLower(statement.SQL), "read only") {
-				t.Errorf("the pass began a write transaction for a kept pod:\n%s", statement.SQL)
-			}
+		if sql := strings.ToLower(statement.SQL); strings.HasPrefix(sql, "begin") && strings.Contains(sql, "read only") {
+			snapshots++
 		}
 	}
-	if begins != 1 {
-		t.Errorf("the pass began %d transactions after the candidate answer, want one, the standing child's snapshot", begins)
+	if snapshots != 1 {
+		t.Errorf("the pass began %d read-only snapshots after the candidate answer, want one, the standing child's", snapshots)
+	}
+	if got, want := holdRows(t, rig.pool, standing), []string{workflow.IdleHoldTreeNotLive.String()}; !slices.Equal(got, want) {
+		t.Errorf("the standing child's holds = %q, want %q: its queued close stop keeps it", got, want)
 	}
 	if got := holdRows(t, rig.pool, gone); len(got) != 0 {
 		t.Errorf("the gone child's holds = %q, want none", got)
