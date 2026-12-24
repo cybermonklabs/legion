@@ -182,7 +182,11 @@ func TestRolePublishersLiveControl(t *testing.T) {
 	if err := os.WriteFile(file, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	testwait.Receive(t, "the live publisher shell to stop its control service", c.stop)
+	deadline, limited := t.Deadline()
+	if !limited {
+		t.Fatal("run bash scripts/e2e/role-publishers-retry.sh, whose -test.timeout bounds the wait for its stop")
+	}
+	testwait.Receive(t, "the live publisher shell to stop its control service", c.stop, testwait.Span(time.Until(deadline)))
 }
 
 func (c *rpControl) proxyNATS(listener net.Listener, upstream string) {
