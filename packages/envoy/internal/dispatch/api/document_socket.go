@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -37,6 +38,15 @@ type documentSocketReader struct {
 	actor      model.Actor
 	credential socketProjectCredential
 	admitted   admittedCredential
+	handOff    *roomHandOff
+}
+
+// roomHandOff is seenDocumentSocket's hand-off of the socket, after the admission's own read of
+// the room's project: at is its moment, set before done closes. The socket's project reads count
+// from it (whileCallerResolves).
+type roomHandOff struct {
+	done chan struct{}
+	at   time.Time
 }
 
 func withDocumentSocketCaller(ctx context.Context, caller docs.SocketCaller, actor model.Actor) (context.Context, error) {
@@ -46,8 +56,15 @@ func withDocumentSocketCaller(ctx context.Context, caller docs.SocketCaller, act
 	}
 	credential := socketProjectCredential(argument)
 	return context.WithValue(docs.WithDecidedSocketCaller(ctx, caller, credential.canReadRoom), documentSocketReaderKey{}, documentSocketReader{
-		actor: actor, credential: credential, admitted: admissionOf(pageCaller{caller: actor}),
+		actor: actor, credential: credential, admitted: admissionOf(pageCaller{caller: actor}), handOff: &roomHandOff{done: make(chan struct{})},
 	}), nil
+}
+
+func roomReadsFrom(r *http.Request) *roomHandOff {
+	if reader, decided := r.Context().Value(documentSocketReaderKey{}).(documentSocketReader); decided {
+		return reader.handOff
+	}
+	return nil
 }
 
 func (s *server) documentSocketStillReadsRoom(r *http.Request) error {

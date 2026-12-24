@@ -112,6 +112,8 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 		if s.refusedBySocketCheck(w, r) {
 			return
 		}
+		reader.handOff.at = s.clock().Now()
+		close(reader.handOff.done)
 		socket.ServeHTTP(w, r.WithContext(ctx))
 	}
 }

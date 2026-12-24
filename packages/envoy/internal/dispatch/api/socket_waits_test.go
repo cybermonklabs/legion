@@ -55,10 +55,11 @@ func checkedThrough(t *testing.T, served *server, fake *clocktest.Fake, first ti
 }
 
 // checksReturn waits until the server's count of finished checks (server.heartbeatChecks) has
-// passed checked by sockets, and every project read started by then, whose timer fires before a
-// check at its moment is counted, has answered (server.roomReadsAnswered against
-// server.roomReadsStarted), or until ended, where not nil, says the row's socket has ended. what
-// names the wait.
+// passed checked by sockets and every project read started by then has answered
+// (server.roomReadsAnswered against server.roomReadsStarted), or until ended, where not nil, says
+// the row's socket has ended. A read due by a check's moment has started before that check is
+// counted where no read was in flight then; one due while a read ran starts once that read answers,
+// and the wait does not cover it. what names the wait.
 func checksReturn(t *testing.T, served *server, what string, checked int64, sockets int, ended func() bool) {
 	t.Helper()
 	waitUntil(t, what, func() bool {
