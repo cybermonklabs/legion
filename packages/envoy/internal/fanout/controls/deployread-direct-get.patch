@@ -1,0 +1,53 @@
+Control deployread-direct-get of fanout-v-ops-replay: the deploy read's live mode reads each owner
+key and checkpoint through the bucket's direct get, which any copy of envoy_fanout answers, not by a
+stream message get at the stream's leader. A copy behind a key's last write answers an older
+checkpoint or no owner, and the read would revert a healthy apply.
+It must fail TestTheDeployReadReadsItsKeysAtTheLeader:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestTheDeployReadReadsItsKeysAtTheLeader$' ./internal/fanout/deployread/
+
+--- a/packages/envoy/internal/fanout/deployread/live.go
++++ b/packages/envoy/internal/fanout/deployread/live.go
+@@ -2,12 +2,13 @@
+ 
+ import (
+ 	"context"
++	"errors"
+ 	"fmt"
+ 	"log/slog"
+ 	"slices"
+ 	"time"
+ 
+-	"github.com/nats-io/nats.go"
++	"github.com/nats-io/nats.go/jetstream"
+ 
+ 	"github.com/sjawhar/envoy/clock"
+ 	"github.com/sjawhar/envoy/internal/bus"
+@@ -116,14 +117,24 @@
+ // one whose last message is a delete or a purge marker. A key the leader lists and cannot read is
+ // an error (store.ReadLast).
+ func (s Stack) value(ctx context.Context, key string) ([]byte, error) {
+-	msg, found, err := store.ReadLast(ctx, s.Client, s.Log, nil, stateStream, "$KV."+topology.FanoutStateBucket+"."+key, key)
++	// Control deployread-direct-get: the key is read through the bucket's direct get, which any copy
++	// of envoy_fanout answers, so a copy behind the key's last write answers it.
++	js, err := jetstream.New(s.Client.Connection())
++	if err != nil {
++		return nil, err
++	}
++	bucket, err := js.KeyValue(ctx, topology.FanoutStateBucket)
++	if err != nil {
++		return nil, err
++	}
++	entry, err := bucket.Get(ctx, key)
+ 	switch {
++	case errors.Is(err, jetstream.ErrKeyNotFound):
++		return nil, nil
+ 	case err != nil:
+ 		return nil, err
+-	case !found || nats.Header(msg.Header).Get("KV-Operation") != "":
+-		return nil, nil
+ 	}
+-	return msg.Data, nil
++	return entry.Value(), nil
+ }
+ 
+ // passes are the pass records stored at or after since, oldest first, read from the pass subject's

@@ -2,6 +2,8 @@
 // on one storage connection and one pinned connection as fan-out's storage user, with /healthz,
 // /readyz and /metrics on its HTTP port. It reads its settings from one table
 // (service.Settings) and nothing else of its environment, and drains on SIGINT or SIGTERM.
+// With deploy-read as its first argument, it is the post-deploy read of a running stack
+// (internal/fanout/deployread) instead.
 package main
 
 import (
@@ -19,6 +21,9 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/fanout/deployread"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/service"
 	"github.com/sjawhar/envoy/internal/fanout/store"
@@ -42,11 +47,26 @@ func main() {
 // dials anything; 1 when its HTTP port cannot be opened, its NATS connection cannot be made, the
 // service did not start, its arm stopped on its own, its HTTP server failed, or its drain did not
 // end within the table's drain limit; and 0 after a drain that ended within it. parent's end begins
-// the drain.
+// the drain. With deploy-read as its first argument, it is the post-deploy read (deployread.Run) on
+// the arguments after it, which dials fan-out's storage connection from the same settings table.
 func run(parent context.Context, args, environ []string, stdout, stderr io.Writer) int {
 	logger := slog.New(slog.NewJSONHandler(stderr, nil))
 	// Dependencies that still log through the standard log package write JSON too.
 	slog.SetDefault(logger)
+	if len(args) > 0 && args[0] == "deploy-read" {
+		return deployread.Run(parent, args[1:], stdout, stderr, func(ctx context.Context) (*nats.Conn, uint32, error) {
+			values, err := service.ReadSettings(environ)
+			if err != nil {
+				return nil, 0, err
+			}
+			seed, err := service.ReadSeed(values)
+			if err != nil {
+				return nil, 0, err
+			}
+			conn, err := store.DialStorage(name+" deploy-read", values.NATSURLs, seed, logger)
+			return conn, values.Partitions, err
+		})
+	}
 	var flagOutput bytes.Buffer
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	flags.SetOutput(&flagOutput)

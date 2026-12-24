@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  `internal/fanout/deployread` is fan-out's post-deploy read: one decision, made at the end of the
+  15 minutes after an apply, that reverts it where a partition has no owner, a checkpoint stops
+  while ENVOY_NOTIFICATIONS grows, no pass record is younger than 60 seconds, every project of a
+  pass record reads no visibility or fails its repository read, or one project fails in every pass
+  record of the window, and keeps it otherwise. It reads the running stack at each stream's leader,
+  never by a direct get, or a recorded window from files, and prints its verdict with every reason
+  as one JSON document, exiting 0 for keep, 3 for revert and 1 where a read fails. It runs as
+  `envoy-fanout deploy-read`, which dials fan-out's storage user from the program's settings table.
+  `testdata/windows` holds a recorded window of each case, which `deployread/gen` writes with
+  fan-out's own encoders.
+time: 2026-12-24T10:00:00Z
+custom:
+  Issue: INFRA-8633
