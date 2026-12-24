@@ -15,6 +15,15 @@ case "$1" in
   empty) exit 0 ;;
   timeout) printf '%s\n' '=== RUN   TestTarget' 'fixture fault'; exit 124 ;;
   name_only) printf '%s\n' '=== RUN   TestTarget' '    --- FAIL: TestTarget/fixture fault (0.00s)' 'different failure'; exit 1 ;;
+  # As a Go test binary writes them with -test.v=test2json: ^V frames, ^O and ^N enclose an error,
+  # ^[ escapes a marker byte in the test's own output.
+  framed_noop) printf '\026%s\n' '=== RUN   TestTarget' '--- PASS: TestTarget (0.00s)'; exit 0 ;;
+  framed_unknown) printf '\026%s\n' '=== RUN   TestTargetOther'; printf '\017%s\016\n' '    x_test.go:1: fixture fault'; exit 1 ;;
+  framed_other) printf '\026%s\n' '=== RUN   TestTarget'; printf '\017%s\016\n' '    x_test.go:1: different failure'; exit 1 ;;
+  framed_hit) printf '\026%s\n' '=== RUN   TestTarget'; printf '\017%s\016\n' '    x_test.go:1: fixture fault'; printf '\026%s\n' '--- FAIL: TestTarget (0.00s)'; exit 1 ;;
+  framed_split) printf '\026%s\n' '=== RUN   TestTarget'; printf '\017%s\n' '    x_test.go:1: fixture'; printf '%s\016\n' ' fault'; exit 1 ;;
+  framed_escaped) printf '\026%s\n' '=== RUN   TestTarget'; printf '%s\n' 'fixture fa'$'\033\026''ult'; exit 1 ;;
+  framed_run_text) printf '%s\n' $'\033\026''=== RUN   TestTarget' 'fixture fault'; exit 1 ;;
 esac
 EOF
 chmod +x "$work/fixture"
@@ -37,3 +46,10 @@ check hit 0 'caught the expected failure'
 check empty 1 'UNKNOWN: the run executed no test'
 check timeout 1 'the test failed with another message'
 check name_only 1 'the test failed with another message'
+check framed_noop 1 'the test passed against the mutant'
+check framed_unknown 1 'UNKNOWN: the run executed no test'
+check framed_other 1 'the test failed with another message'
+check framed_hit 0 'caught the expected failure'
+check framed_split 1 'the test failed with another message'
+check framed_escaped 1 'the test failed with another message'
+check framed_run_text 1 'UNKNOWN: the run executed no test'
