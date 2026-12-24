@@ -1236,6 +1236,17 @@ func (r *listenerCIRig) webhook(owner, repo string, number int, sha, name string
 		Status: status, Conclusion: conclusion, ObservedAt: observedAt, CompletedAt: completedAt,
 		AppID: contracts.GithubActionsAppID, SuiteID: strconv.FormatUint(id, 10)})
 	r.workflowRun(owner, repo, number, sha, id, ciWorkflowPath, "pull_request", id, 1, ciAttemptStartedAt)
+	if status == "completed" {
+		if err := r.store.RecordSuite(testnats.Context(r.t), ciSuiteCompleted(owner, repo, number, sha, id, conclusion, observedAt)); err != nil {
+			r.t.Fatalf("fold %s/%s#%d's check suite %d: %v", owner, repo, number, id, err)
+		}
+	}
+}
+
+func ciSuiteCompleted(owner, repo string, number int, sha string, suite uint64, conclusion, observedAt string) contracts.CIObservation {
+	return contracts.CIObservation{Owner: owner, Repo: repo, Number: strconv.Itoa(number), SHA: sha,
+		AppID: contracts.GithubActionsAppID, SuiteID: strconv.FormatUint(suite, 10), Status: "completed", Conclusion: conclusion,
+		ObservedAt: observedAt, SuiteLatestRuns: 1}
 }
 
 func (r *listenerCIRig) actionsRun(owner, repo string, number int, sha, name string, id, suite uint64, status, conclusion, startedAt, completedAt string) {
@@ -2095,7 +2106,15 @@ func newReconcileStandIn(t *testing.T) (*reconcileStandIn, *githubapp.Client) {
 		encode(w, map[string]any{"total_count": len(runs), "check_runs": runs})
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-suites", func(w http.ResponseWriter, r *http.Request) {
-		encode(w, map[string]any{"total_count": 0, "check_suites": []any{}})
+		sha := r.PathValue("sha")
+		g.mu.Lock()
+		runs := g.runs[sha]
+		g.mu.Unlock()
+		suites := []any{}
+		if page := r.URL.Query().Get("page"); page == "" || page == "1" {
+			suites = standInSuites(sha, runs)
+		}
+		encode(w, map[string]any{"total_count": len(suites), "check_suites": suites})
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/actions/runs", func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
@@ -2202,6 +2221,33 @@ func checkRunAnswer(sha, name string, id int64, status, conclusion string) map[s
 	}
 }
 
+func standInSuites(sha string, runs []map[string]any) []any {
+	var order []any
+	byID := map[any]map[string]any{}
+	for _, run := range runs {
+		id := run["check_suite"].(map[string]any)["id"]
+		suite, held := byID[id]
+		if !held {
+			suite = map[string]any{"id": id, "head_sha": sha, "status": "completed", "conclusion": "success",
+				"app": run["app"], "latest_check_runs_count": 0, "updated_at": ciRunCompletedAt}
+			byID[id] = suite
+			order = append(order, id)
+		}
+		suite["latest_check_runs_count"] = suite["latest_check_runs_count"].(int) + 1
+		switch {
+		case run["status"] != "completed":
+			suite["status"], suite["conclusion"] = "in_progress", nil
+		case suite["status"] == "completed" && run["conclusion"] != "success":
+			suite["conclusion"] = run["conclusion"]
+		}
+	}
+	suites := make([]any, 0, len(order))
+	for _, id := range order {
+		suites = append(suites, byID[id])
+	}
+	return suites
+}
+
 func (r *checkStatesRig) reconciler(t *testing.T, client *githubapp.Client, wrap func(cireconcile.Writer) cireconcile.Writer) *cireconcile.Reconciler {
 	t.Helper()
 	js, err := r.listener.conn.JetStream(testnats.MaxWait(t))
@@ -2276,6 +2322,11 @@ func (r *listenerCIRig) unmarked(owner, repo string, number int, sha, name strin
 		Number: head.Number, SHA: sha, SuiteID: suite, Event: "pull_request", Path: ciWorkflowPath, RunID: suite, Attempt: 1,
 		RunStartedAt: ciAttemptStartedAt}}, []string{suite}); err != nil {
 		r.t.Fatalf("write the unmarked record's suite of %s/%s#%d: %v", owner, repo, number, err)
+	}
+	if status == "completed" {
+		if _, err := writer.RecordSuite(testnats.Context(r.t), ciSuiteCompleted(owner, repo, number, sha, id, conclusion, observed)); err != nil {
+			r.t.Fatalf("write the unmarked record's check suite of %s/%s#%d: %v", owner, repo, number, err)
+		}
 	}
 }
 
@@ -3901,6 +3952,11 @@ func (r *ciSettlementRig) oldWebhook(t *testing.T, number int, sha string, id ui
 		SuiteID: suite, Event: "pull_request", Path: ciWorkflowPath, RunID: suite, Attempt: 1, RunStartedAt: ciAttemptStartedAt,
 	}); err != nil {
 		t.Fatalf("fold the old-clock workflow run: %v", err)
+	}
+	if status == "completed" {
+		if err := listener.RecordSuite(testwait.Context(t), ciSuiteCompleted(ciSettlementOwner, ciSettlementName, number, sha, id, conclusion, ciRunCompletedAt)); err != nil {
+			t.Fatalf("fold the old-clock check suite: %v", err)
+		}
 	}
 }
 
