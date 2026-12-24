@@ -17,13 +17,13 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/clock/clocktest"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/driver"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )

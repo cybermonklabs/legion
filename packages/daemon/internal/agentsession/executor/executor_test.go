@@ -57,7 +57,7 @@ func TestOutputFilesLiveInTheOutputDir(t *testing.T) {
 	_ = r.e.Close()
 	out := t.TempDir()
 	r.e = r.openWith(out, 0)
-	r.run("burst", `printf '%065536d' 0; sleep 1; `+waitForGo)
+	r.run("burst", `printf '%065536d' 0; `+waitForGo)
 	path := filepath.Join(out, r.sid.String()+".burst.out")
 	rec := r.record("burst")
 	r.stopRunningToolAtCleanup(rec)
@@ -189,7 +189,7 @@ func TestAnExecutorStopsWhenItsRecordDirIsLost(t *testing.T) {
 		if r.e.Err() != nil {
 			t.Fatalf("ordinary cleanup lost the executor: %v", r.e.Err())
 		}
-		r.run("lost-call", "sleep 30")
+		r.run("lost-call", waitForGo)
 		rec := r.record("lost-call")
 		r.stopRunningToolAtCleanup(rec)
 		if err := os.RemoveAll(r.dir); err != nil {
@@ -329,7 +329,7 @@ func TestRemoveRetiredWaitsForItsTools(t *testing.T) {
 	_ = r.e.Close()
 	out := t.TempDir()
 	r.e = r.openWith(out, 0)
-	r.run("retiring", "sleep 30")
+	r.run("retiring", waitForGo)
 	rec := r.record("retiring")
 	r.stopRunningToolAtCleanup(rec)
 	if err := RemoveRetired(r.dir, out); !errors.Is(err, ErrDirHeld) {

@@ -244,8 +244,6 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	}
 }
 
-// A pause can hold a full wave even when wake pacing is off. Resume may let
-// each start reach its issue's runtime without waiting for a pacing turn.
 func TestAQueuedPauseWaveIsPacedOnlyAtAConfiguredRate(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

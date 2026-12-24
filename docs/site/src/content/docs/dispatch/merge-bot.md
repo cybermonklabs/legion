@@ -126,7 +126,10 @@ each check main's ruleset requires, the whole-CI check (`ci-ok` or `ci`) first, 
 repository adds a check of its own. While stage or land mode is active, the window uses the same
 head-check list and requires strict success, so neutral and skipped runs do not count. Off and
 print modes leave the window's policy unchanged. Both exclude the window's check, by either name,
-`merge-window` or `Legion merge order`, and the bot's `merge-bot` check. For each required check,
+`merge-window` or `Legion merge order`, and the bot's own `merge-bot` check: a run of App 5341240,
+which posts it only right before it merges, and a `merge-bot` that no rule pins to an App, which
+that run satisfies. A `merge-bot` that the rules take from another App is a check the bot does
+not post, and it counts as any other required check. For each required check,
 every App named by the rules (`integration_id` in `/rules/branches/{branch}`) must report a passing
 run. A same-name commit status or a run from any other App does not count. The CI record and the
 window keep the newest run of each name per App, so a newer run from another App cannot hide it.
@@ -301,9 +304,13 @@ policy is independent of the bot's freshness cutoff.
 
 The store admits one in-flight staging per repository. Its inputs are an explicit base and an
 ordered sequence of pull-request numbers and immutable heads. The worker creates one squash
-commit per member in that order and returns each commit, the final commit and its tree. For a
-stacked member it first checks that the upper head contains its recorded lower head, then merges
-using that lower head as the merge base.
+commit per member in that order, each with one parent, the commit before it, and returns each
+commit, the final commit and its tree. Each commit's subject is
+`merge bot staging: <head> (#<number>)`, with the member's whole 40-hex head: the chain has one
+parent per commit, so its subjects are where a reader of it finds which head each commit staged,
+and `merge-group-entries.sh` reads the number at the subject's end. For a stacked member it first
+checks that the upper head contains its recorded lower head, then merges using that lower head as
+the merge base.
 
 The bot writes each numbered push intent before sending it. A contents-write installation token
 is used for the worker's fetch/build, push and later ref deletion; it is not persisted in staging
@@ -481,8 +488,12 @@ its staged head, or absent from the window's read because it merged, keeps the r
 same way. In drain and land mode, a member absent from the window's read is not ready.
 Every other still-current staged head needs an admission and ordinary `Ready`, using the
 snapshot's required checks and approval policy. Linked issue acceptance and `before_merge`
-results are reread using the member's own base. Still-current unreadiness ends the entire
-staging `not_ready` regardless of unit count, without splitting it or assigning failure blame.
+results are reread using the member's own base. If only conflict-worker answers are missing, or
+only another pull request's facts are missing within the window's read bound, the bot keeps
+the same staging and completed run for the next judgment. It starts no replacement and merges
+no member on the pending judgment. The peer-read bound does not apply to conflict-worker answers.
+A known hold, base conflict, or other readiness failure ends the entire staging `not_ready`
+regardless of unit count, without splitting it or assigning failure blame.
 Each member read not ready leaves with a `not_ready` departure naming the staging's run and the
 fact that held it, which is told on its issue; it is no exclusion, so the member rejoins a group
 once it is ready. A member the window holds, or that its tree made a draft again, leaves the same
@@ -617,6 +628,9 @@ each unit not merged yet it:
    evaluation it judges by holds for the whole step. A later member whose head, state or base
    changed before step 1's read of its pull request is stopped there, before any post; one whose
    head moves after that read is stopped by GitHub's refusal of the merge pinned to its tested head.
+   If only conflict-worker answers are missing, or only another pull request's facts are missing
+   within the read bound, the passed staging stays intact for the next judgment. The bot posts
+   no success and starts no merge for that unit while it waits.
 3. Reads the default branch's head. Before the group's first merge it must be the staging's base,
    or a commit that holds the same tree; before each later merge, the commit the group's last
    merge made.
@@ -631,15 +645,30 @@ each unit not merged yet it:
    of the unit's heads, and records the post on the row. No request to the broker stands between
    the post and the merge.
 6. Merges. A plain pull request merges through `PUT /repos/{owner}/{repo}/pulls/{number}/merge`
-   with `merge_method` `squash` and `sha` pinned to the tested head. GitHub squashes onto the
-   branch as it stands at the call, so the bot reads its squash commit's parent: where it is not
-   the commit the bot read, the merge is still the bot's own, and the landing stops there. A
-   GitHub stack's unit merges through one `PUT /repos/{owner}/{repo}/pulls/{top}/merge-async` call
-   on its top layer, squash and pinned the same way, with no `merge_action`; GitHub lands one squash
+   with `merge_method` `squash`, `sha` pinned to the tested head, and `commit_message` of two
+   lines, `Train-Run: <run>` and `Train-Member: #<number> <tested head>`, where the run is the run
+   of the staging's last push, whose result the staging ended on. The title stays the
+   repository's squash setting's. These are the trailers `main-bypass-check.sh` reads (its part
+   14, exactly one of each). Where that push has no run, the request sends no `commit_message`,
+   and the bot logs that at Info before the call. GitHub squashes onto the branch as it stands at
+   the call, so the bot reads its squash commit's parent: where it is not the commit the bot read,
+   the merge is still the bot's own, and the landing stops there. A GitHub stack's unit merges
+   through one `PUT /repos/{owner}/{repo}/pulls/{top}/merge-async` call on its top layer, squash
+   and pinned the same way, with no `merge_action` and no `commit_message`: `merge-async` takes
+   one message for every layer, so it cannot name each layer's member, and the layers' squash
+   commits carry no trailers. The bot logs that at Info before the call. GitHub lands one squash
    commit per layer, in stack order. The bot makes no call for a lower layer, and reads the request
-   at each later step until GitHub answers `merged` or `failed`. A stack's unit in a repository
-   that `DISPATCH_MERGE_BOT_STACKS` does not name stops the landing as `stack_not_proven`, before
-   any post on its heads.
+   at each later step until GitHub answers `merged` or `failed`. When the bot confirms a unit
+   on the expected base, it checks the squash commit messages it already read. If a message
+   does not end with that pull request's trailer pair, it logs `a pull request landed with no
+   Train-Run or Train-Member trailer` at Info. This includes direct squashes sent without
+   trailers, stack layers, and merges GitHub's auto-merge made on the bot's post. A later
+   sweep or rollback confirms such a merge first, then reads its staging for the run. Where
+   that read fails it logs `a settled merge is confirmed with its trailers unjudged, since its
+   staging's run is unknown` once, at Warn with the error, and where the store no longer holds the
+   staging it logs the same line once at Info, judging no layer's trailers. A stack's unit in a
+   repository that `DISPATCH_MERGE_BOT_STACKS` does not name stops the landing as
+   `stack_not_proven`, before any post on its heads.
 
 The merges carry that grant's placeholder, and the check posts carry the grant of
 `GITHUB_DISPATCH_CHECKS`, each through the airlock proxy as App 5341240. After the last unit

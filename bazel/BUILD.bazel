@@ -11,6 +11,11 @@ exports_files(
 )
 
 exports_files(
+    ["size_ratchet.py"],
+    visibility = ["//bazel/casecap:__pkg__"],
+)
+
+exports_files(
     ["control_run.sh"],
     visibility = [
         "//bazel/controltest:__pkg__",

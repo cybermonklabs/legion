@@ -571,11 +571,19 @@ func TestAcquireRefusesALiveLease(t *testing.T) {
 	}
 }
 
+// expireAuditLease expires the row without changing its owner or epoch.
 func expireAuditLease(t *testing.T, l *PG, sid uuid.UUID) {
 	t.Helper()
 	if err := l.pool.Write(testwait.Context(t), func(ctx context.Context, tx pg.Tx) error {
-		_, err := tx.Exec(ctx, pg.Write(`update sessions set lease_expires_at = clock_timestamp() where id = $1`, sid))
-		return err
+		tag, err := tx.Exec(ctx, pg.Write(`update sessions set lease_expires_at = clock_timestamp()
+			where id = $1 and lease_expires_at > clock_timestamp()`, sid))
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return fmt.Errorf("expire the live lease of %s: updated %d rows, want 1", sid, tag.RowsAffected())
+		}
+		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -591,7 +599,8 @@ func acquire(t *testing.T, l *PG, sid uuid.UUID, owner string) int64 {
 }
 
 // waitPastExpiry waits until the database's clock is past sid's lease expiry: the log judges
-// expiry by that clock, not the test's.
+// expiry by that clock, not the test's. A test whose write waits on a held session row needs it,
+// since expireAuditLease's update would wait on the same row.
 func waitPastExpiry(t *testing.T, l *PG, sid uuid.UUID) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -698,7 +707,7 @@ func TestTheFenceAgreesWithTheCoresAccept(t *testing.T) {
 // turn has a cancel applied.
 func TestAPausedWriterPastItsLeaseIsFenced(t *testing.T) {
 	t.Parallel()
-	l := openLog(t, time.Second)
+	l := openLog(t, time.Hour)
 	ctx := testwait.Context(t)
 	sid, liveStart := registeredToolWorkspace(t, l, "x")
 	liveStart.CallID, liveStart.PID, liveStart.PGID = "c2", 1, 1
@@ -710,7 +719,7 @@ func TestAPausedWriterPastItsLeaseIsFenced(t *testing.T) {
 	if _, err := l.Write(ctx, sid, first, mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1})); err != nil {
 		t.Fatal(err)
 	}
-	waitPastExpiry(t, l, sid)
+	expireAuditLease(t, l, sid)
 	reply := mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{Turn: 1, Step: 1, Model: "m"})
 	if _, err := l.Write(ctx, sid, first, reply); !errors.Is(err, ErrFenced) {
 		t.Fatalf("write past expiry: %v, want ErrFenced", err)
