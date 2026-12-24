@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -46,6 +47,42 @@ var ErrSessionPullStalled = errors.New("bus: the session consumer's pull heard n
 
 var ErrSessionPullReconnected = errors.New("bus: the session consumer's pull request was lost with its connection")
 
+// ConsumerBound is how long the caller may still act on a session's consumer: how long a pull
+// (SessionConsumers.Pull) may still take messages, a frame may still be sent
+// (SessionConsumers.Publish), and a hand-back may still nak what it gives back (ReturnMessages,
+// SessionPull.Release). A pull reads it before each pull request it sends, while Next waits, as
+// Next hands out each message, and as each message arrives. It shortens no request: each waits
+// sessionPullExpires at the server.
+//
+// Once the bound is zero or less, the pull sends no request, and Next hands out nothing and
+// returns ErrSessionConsumerBound, a Next that is waiting when the bound runs out included: what the
+// pull holds stays in it for Release. A message that arrives once the bound is zero or less is
+// left unanswered, with no ack, no nak and no progress. Next never returns it and Release never
+// naks it, so the server delivers it again once the consumer's ack wait (SessionConsumerAckWait)
+// has passed, or sooner at a restart of the consumer at its ack floor (RestartAtFloor).
+//
+// A request already waiting at the server goes on waiting until it expires. A caller that wants
+// the server to hand that request nothing more detaches the pull (Detach): the server drops a
+// waiting request whose inbox has no subscriber, at the next message it would deliver to it or
+// the next time it reads its waiting requests, without handing it that message (nats-server
+// v2.15.1 server/consumer.go:4519-4559, nextWaiting, and :5143-5157, processWaiting). That holds
+// on a server with neither leaf nodes nor gateways enabled: with either on, the server goes on
+// handing messages to a request it took less than 2 s before, since a leaf node or a gateway may
+// still carry its interest (defaultGatewayRecentSubExpiration, consumer.go:4522 and :5145-5149). A
+// nil bound bounds nothing.
+type ConsumerBound func() time.Duration
+
+// ErrSessionConsumerBound ends a pull's Next once the pull's bound (ConsumerBound) has run out:
+// Next hands out no message and sends no pull request past it, and what the pull holds stays in
+// it for Release. SessionConsumers.Publish returns it too, and sends nothing, for a frame whose
+// bound has run out by the time the frame could be sent, and so do ReturnMessages and
+// SessionPull.Release for the messages a bound that ran out left unanswered. It promises nothing
+// of a later Next on the same pull, the bound above zero again included: a message that arrived
+// past the bound was left unanswered (receive) without counting against the request in flight, so
+// such a Next can wait for that request to expire, or for the pull to stall, before it pulls
+// again. A caller that pulls again starts a new pull (SessionConsumers.Pull).
+var ErrSessionConsumerBound = errors.New("bus: the act on the session consumer is past its bound")
+
 var errSessionPullLateConfirmation = errors.New("the inbox drain was not confirmed before nats.go's initial flush bound")
 
 type SessionPull struct {
@@ -53,6 +90,7 @@ type SessionPull struct {
 	sub                               *nats.Subscription
 	sessionID, name, next, inbox, ack string
 	request                           []byte
+	bound                             ConsumerBound
 	logger                            *slog.Logger
 	remaining                         int
 	heartbeat                         time.Duration
@@ -171,7 +209,17 @@ func (e SessionPullFlushEnd) String() string {
 	return "unknown"
 }
 
-func (s *SessionConsumers) Pull(ctx context.Context, sessionID, name string) (*SessionPull, error) {
+// has passed, or at a restart (RestartAtFloor). bound, nil for none, is how long the pull may
+// still take messages (ConsumerBound): Pull returns ErrSessionConsumerBound, and starts nothing,
+// once it has run out. A pull started while the connection is down sends nothing and answers the
+// loss at once, unsent, as every request of the session consumers' client does (withLossAtOnce,
+// connForRequest). A pull whose ctx has already ended sends nothing either and answers ctx's
+// error: its caller has given it up, and a request sent then would take messages into a pull
+// nobody reads, each awaiting an ack until a release or a restart gives it back. A relay whose run
+// lost its session during its restart is such a caller (cmd/listener's sessionRelays.restart):
+// connForRequest reads only whether the connection is up, so its pull went on to take every
+// message the consumer held, which its hand-over then gave back as a further delivery of each.
+func (s *SessionConsumers) Pull(ctx context.Context, sessionID, name string, bound ConsumerBound) (*SessionPull, error) {
 	if !consumerNameToken(name) {
 		return nil, fmt.Errorf("%w: consumer %q", ErrNoSessionConsumerName, name)
 	}
@@ -196,9 +244,9 @@ func (s *SessionConsumers) Pull(ctx context.Context, sessionID, name string) (*S
 	s.pendingMu.Unlock()
 	p := &SessionPull{
 		watch: watch, sessionID: sessionID, name: name, next: consumerAPI("MSG.NEXT", name), inbox: conn.NewInbox(),
-		ack: "$JS.ACK." + Stream + "." + name + ".", request: request, logger: s.logger, heartbeat: s.pullHeartbeat,
-		clock: cmp.Or(s.pullClock, clock.Real()), wake: make(chan struct{}, 1), flushEnded: flushEnded, drainBegun: drainBegun, beforeNextPull: beforeNextPull,
-		observer: observer,
+		ack: "$JS.ACK." + Stream + "." + name + ".", request: request, bound: bound, logger: s.logger,
+		heartbeat: s.pullHeartbeat, clock: cmp.Or(s.pullClock, clock.Real()), wake: make(chan struct{}, 1),
+		flushEnded: flushEnded, drainBegun: drainBegun, beforeNextPull: beforeNextPull, observer: observer,
 	}
 	if observer != nil {
 		p.origin, _ = PullOriginOf(ctx)
@@ -219,17 +267,25 @@ func (p *SessionPull) receive(msg *nats.Msg) {
 		p.drop(msg)
 		return
 	}
+	late := status == "" && p.pastBound()
 	p.mu.Lock()
 	p.heard = p.clock.Now()
 	p.heardServer, p.serverHeard = p.heard, true
-	if status != pullStatusHeartbeat {
+	if status != pullStatusHeartbeat && !late {
 		p.queue = append(p.queue, msg)
 	}
 	p.mu.Unlock()
+	if late {
+		return
+	}
 	select {
 	case p.wake <- struct{}{}:
 	default:
 	}
+}
+
+func (p *SessionPull) pastBound() bool {
+	return p.bound != nil && p.bound() <= 0
 }
 
 func (p *SessionPull) drop(msg *nats.Msg) {
@@ -278,6 +334,9 @@ func (p *SessionPull) pull(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if p.pastBound() {
+		return ErrSessionConsumerBound
+	}
 	p.requests++
 	p.mu.Lock()
 	p.heard = p.clock.Now()
@@ -295,6 +354,9 @@ func (p *SessionPull) pull(ctx context.Context) error {
 
 func (p *SessionPull) Next(ctx context.Context) (SessionMessage, error) {
 	for {
+		if p.pastBound() {
+			return SessionMessage{}, ErrSessionConsumerBound
+		}
 		if p.remaining == 0 {
 			if p.beforeNextPull != nil {
 				p.beforeNextPull(p.sessionID)
@@ -309,6 +371,12 @@ func (p *SessionPull) Next(ctx context.Context) (SessionMessage, error) {
 		}
 		switch status, description := pullStatus(msg); {
 		case status == "":
+			if p.pastBound() {
+				p.mu.Lock()
+				p.queue = slices.Insert(p.queue, 0, msg)
+				p.mu.Unlock()
+				return SessionMessage{}, ErrSessionConsumerBound
+			}
 			p.remaining--
 			return sessionMessageOf(msg)
 		case status == pullStatusExpired, status == pullStatusConflict && description == pullLeadershipChange:
@@ -333,10 +401,27 @@ func (p *SessionPull) take(ctx context.Context) (*nats.Msg, error) {
 		}
 		stalled := p.heard.Add(2 * p.heartbeat).Sub(p.clock.Now())
 		p.mu.Unlock()
+		var bounded clock.Timer
+		var boundEnds <-chan time.Time
+		if p.bound != nil {
+			left := p.bound()
+			if left <= 0 {
+				return nil, ErrSessionConsumerBound
+			}
+			bounded = clock.Real().NewTimer(left)
+			boundEnds = bounded.C()
+		}
+		stopBound := func() {
+			if bounded != nil {
+				bounded.Stop()
+			}
+		}
 		if p.watch.lost() {
+			stopBound()
 			return nil, p.lostErr()
 		}
 		if stalled <= 0 {
+			stopBound()
 			return nil, ErrSessionPullStalled
 		}
 		if p.beforeWait != nil {
@@ -348,11 +433,14 @@ func (p *SessionPull) take(ctx context.Context) (*nats.Msg, error) {
 		case <-p.watch.life:
 		case <-p.watch.changed:
 		case <-timer.C():
+		case <-boundEnds:
 		case <-ctx.Done():
 			timer.Stop()
+			stopBound()
 			return nil, ctx.Err()
 		}
 		timer.Stop()
+		stopBound()
 	}
 }
 
@@ -541,7 +629,18 @@ func flushEndOf(caller context.Context, err error) SessionPullFlushEnd {
 	return SessionPullFlushEndedOtherwise
 }
 
-func (p *SessionPull) Release(ctx context.Context) (int, error) {
+// not read, while bound holds (ReturnMessages; nil bounds nothing), and reports how many it
+// returned. It detaches the pull (Detach, under ctx) before it naks any of them, so the server has
+// no interest of this pull's on its connection left to deliver them back into; a subscription an
+// earlier connection left at the server still counts (Detach). The consumer's next pull is
+// delivered those messages at once rather than after SessionConsumerAckWait, in the server's own
+// order; a restart of the consumer at its ack floor (RestartAtFloor) delivers them in stream
+// order.
+// Its error carries every half of what can go wrong: the detach, the naks, as how many of them
+// failed and the first of their errors, and the messages the bound left unanswered
+// (ErrSessionConsumerBound). Every message is tried whatever the others did, until the bound
+// runs out.
+func (p *SessionPull) Release(ctx context.Context, bound ConsumerBound) (int, error) {
 	detachErr := p.Detach(ctx)
 	p.mu.Lock()
 	queue := p.queue
@@ -554,14 +653,24 @@ func (p *SessionPull) Release(ctx context.Context) (int, error) {
 		}
 		held = append(held, sessionAck{msg})
 	}
-	returned, nakErr := ReturnMessages(fmt.Sprintf("the pull of consumer %q", p.name), held)
+	returned, nakErr := ReturnMessages(fmt.Sprintf("the pull of consumer %q", p.name), held, bound)
 	return returned, errors.Join(detachErr, nakErr)
 }
 
-func ReturnMessages(whose string, ackers []SessionAcker) (int, error) {
+// reports how many of them it returned. Every message is tried whatever the others did, each only
+// while bound holds, which it reads just before that message's nak (nil bounds nothing): once the
+// bound has run out it naks none of the rest, leaves them unanswered, and says how many it left
+// (ErrSessionConsumerBound). whose is the phrase the error names the holder of the messages by -- a
+// consumer's pull, a session's relay -- so that the two halves of one hand-over read apart in a
+// log; the error carries the package's own prefix itself, so no caller spells it.
+func ReturnMessages(whose string, ackers []SessionAcker, bound ConsumerBound) (int, error) {
 	returned, failed := 0, 0
-	var firstErr error
-	for _, acker := range ackers {
+	var firstErr, past error
+	for i, acker := range ackers {
+		if bound != nil && bound() <= 0 {
+			past = fmt.Errorf("%w: %s left %d of the %d messages it held unanswered", ErrSessionConsumerBound, whose, len(ackers)-i, len(ackers))
+			break
+		}
 		if err := acker.NakWithDelay(0); err != nil {
 			failed++
 			if firstErr == nil {
@@ -571,8 +680,9 @@ func ReturnMessages(whose string, ackers []SessionAcker) (int, error) {
 		}
 		returned++
 	}
+	var naks error
 	if failed > 0 {
-		return returned, fmt.Errorf("bus: %s could not return %d of the messages it held; the first failed with: %w", whose, failed, firstErr)
+		naks = fmt.Errorf("bus: %s could not return %d of the messages it held; the first failed with: %w", whose, failed, firstErr)
 	}
-	return returned, nil
+	return returned, errors.Join(naks, past)
 }

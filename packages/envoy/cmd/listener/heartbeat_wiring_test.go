@@ -53,7 +53,7 @@ func TestTheListenersInterestReaperReadsTheSessionsLastHeartbeat(t *testing.T) {
 				if rr.Code != http.StatusOK {
 					t.Fatalf("clean stop: %d %s", rr.Code, rr.Body.String())
 				}
-				if got := harness.sessions.LastSeen(id); got != heartbeat.UnixMilli() {
+				if got := harness.sessions.LastSeen(t.Context(), id); got != heartbeat.UnixMilli() {
 					t.Fatalf("LastSeen after clean stop = %d; want %d", got, heartbeat.UnixMilli())
 				}
 			}
@@ -62,12 +62,12 @@ func TestTheListenersInterestReaperReadsTheSessionsLastHeartbeat(t *testing.T) {
 			sessionClock.Set(passTime)
 			if row == "gone entry still held" {
 				entry, err := harness.sessions.Get(id)
-				if err != nil || entry.UpdatedAt != heartbeat.UnixMilli() || harness.sessions.LastSeen(id) != 0 {
-					t.Fatalf("fixture must hold the gone entry but no departed heartbeat: %+v, %v, LastSeen %d", entry, err, harness.sessions.LastSeen(id))
+				if err != nil || entry.UpdatedAt != heartbeat.UnixMilli() || harness.sessions.LastSeen(t.Context(), id) != entry.UpdatedAt {
+					t.Fatalf("fixture must hold the gone entry, which LastSeen answers from: %+v, %v, LastSeen %d", entry, err, harness.sessions.LastSeen(t.Context(), id))
 				}
 			}
 			ctx, cancel := context.WithCancel(testwait.Context(t))
-			done := harness.registry.StartReaper(ctx, func(id string) (bool, error) { return sessionMayBeLive(clocktest.New(start), harness.sessions, id) }, sessionLastHeartbeat(harness.sessions), time.Minute, store.InterestReapGrace)
+			done := harness.registry.StartReaper(ctx, func(id string) (bool, error) { return sessionMayBeLive(clocktest.New(start), harness.sessions, id) }, sessionLastHeartbeat(ctx, harness.sessions), time.Minute, store.InterestReapGrace)
 			t.Cleanup(func() { cancel(); testwait.Receive(t, "the listener's interest reaper to end", done) })
 			timers.AwaitArmedAt(t, "the listener's first interest reaper tick", start.Add(time.Minute))
 			timers.Advance(time.Minute)

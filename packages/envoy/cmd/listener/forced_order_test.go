@@ -316,7 +316,7 @@ func TestForcedOrderARebuildAfterTheDurablesRemovalUnderAHeldWriteDeliversEveryM
 			refused: func(err error) { t.Errorf("the receive loop refused the durable: %v", err) },
 			logger:  listenerRigLogger(t, "forced-order receiver"),
 			timing:  testReceiveTiming(),
-		})
+		}, nil)
 		receiver.Start(nil)
 		t.Cleanup(func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

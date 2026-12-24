@@ -100,7 +100,7 @@ func newCopiesRig(t *testing.T) *copiesRig {
 	t.Cleanup(func() { relays.stop(testwait.Context(t)) })
 	relays.pauseFirst, relays.pauseMax, relays.receiptWait = relayPauseFirst, relayPauseMax, relayReceiptWait
 	relays.clock = newRelayBounds()
-	relays.setOwned(true)
+	relays.setOwned(endlessTerm())
 	return &copiesRig{
 		relayRig:      &relayRig{sessionConsumerRig: consumers, relays: relays, url: url},
 		ctx:           testwait.Context(t),

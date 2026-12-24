@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,10 +16,12 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type stateTestPod struct {
@@ -26,7 +29,7 @@ type stateTestPod struct {
 	lease *lease
 }
 
-func openStateTestPod(t *testing.T, instance string, startedAgo time.Duration) stateTestPod {
+func openStateTestPod(t *testing.T, instance string, startedAgo time.Duration, sessionOptions ...session.SessionRegistryOption) stateTestPod {
 	t.Helper()
 	client := setupPublishTestClient(t)
 	stateKV := leaseBucket(t)
@@ -41,11 +44,17 @@ func openStateTestPod(t *testing.T, instance string, startedAgo time.Duration) s
 	}
 	t.Cleanup(registry.StopWatch)
 	elapsed.Store(0)
-	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1))
+	seen, err := openLastSeen(t.Context(), client.Conn, 1, lastSeenMaxAge)
+	if err != nil {
+		t.Fatalf("open pod %s's last-seen bucket: %v", instance, err)
+	}
+	sessionOptions = append([]session.SessionRegistryOption{session.WithSessionReplicas(1)}, sessionOptions...)
+	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, sessionOptions...)
 	if err != nil {
 		t.Fatalf("open pod %s's session registry: %v", instance, err)
 	}
 	t.Cleanup(sessions.StopWatch)
+	sessions.SetLastSeenBucket(seen)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := sessions.WaitForCacheReady(ctx); err != nil {
@@ -57,6 +66,7 @@ func openStateTestPod(t *testing.T, instance string, startedAgo time.Duration) s
 type lapsedRoleAnswer struct {
 	Reason        roles.State `json:"reason"`
 	Holder        string      `json:"holder"`
+	LastSeen      *int64      `json:"last_seen"`
 	ClaimReleased *bool       `json:"claim_released"`
 }
 
@@ -197,16 +207,18 @@ func (j *heldRoleDeleteJS) Delete(ctx context.Context, key string, opts ...jetst
 
 // A release the role claim reaper's pass decided before its pod's lease stepped down, and sends
 // once the term has ended and the session that holds the role next has claimed it, leaves that
-// session's claim standing. The reaper runs on the lease holder alone (holderLoops, main.go),
-// under the context the receive loop makes for the term's loops from context.Background() and
-// cancels only once it hears the term has ended (durableReceiver.serve), and the pass sends each
-// release on that context (store.Registry.ReapRoleClaims): nothing holds the release to the term
-// or to the lease's validity, so the release reaches the bucket. Here the pass has judged the
-// claim's holder gone and called the delete, which is held before it is sent while the lease
-// steps down, which ends its validity, and the next holder claims the role, the loop's context
-// still live. What refuses the delete is the revision the pass's scan read, which the next
-// holder's claim moved (store.Registry.releaseReadExpiredRoleClaim). The lease is stepped by
-// hand (stepLeaseDown, relay_ownership_test.go).
+// session's claim standing. The reaper runs on the lease holder alone (holderLoops,
+// holder_loops.go), under the context the receive loop makes for the term's loops from
+// context.Background() and cancels once it hears the term has ended, or at a lease's join
+// (durableReceiver.receive), and the pass sends each release on that context
+// (store.Registry.ReapRoleClaims): nothing holds the release to the term or to the lease's loss
+// deadline, as a session consumer's delete is held (sessionRelays.termContext). So the release
+// reaches the bucket. Here the pass has judged the claim's holder gone and called the delete,
+// which is held before it is sent while the lease steps down, its loss deadline passes and the
+// next holder claims the role, the loop's context still live. What refuses the delete is the
+// revision the pass's scan read, which the next holder's claim moved
+// (store.Registry.releaseReadExpiredRoleClaim). The lease is stepped by hand, as the relay's and
+// the consumer reaper's rows step theirs (relay_ownership_test.go).
 func TestARoleClaimReleaseReachedAfterTheLeaseSteppedDownKeepsTheNextHoldersClaim(t *testing.T) {
 	t.Parallel()
 	const (
@@ -273,5 +285,42 @@ func TestARoleClaimReleaseReachedAfterTheLeaseSteppedDownKeepsTheNextHoldersClai
 	}
 	if got.err != nil || got.sweep != (store.RoleClaimSweep{}) {
 		t.Fatalf("the pass answered %+v, %v; want nothing reaped and nothing skipped: its release lost to the next holder's claim, which is the release's answer and not a failure", got.sweep, got.err)
+	}
+}
+
+// A pod started after a role holder's registration expires must report the
+// same last_seen as the pod that received its heartbeat.
+func TestARoleHoldersLastSeenIsTheSameOnAPodStartedAfterItLapsed(t *testing.T) {
+	t.Parallel()
+	const (
+		holder = "ses_lapsing_holder"
+		ttl    = 3 * time.Second
+	)
+	a := openStateTestPod(t, "pod-a", 0, session.WithSessionTTL(ttl))
+	if err := a.deps.sessions.Put(holder, session.SessionEntry{MachineID: "box-a", SelfSubscribed: true}); err != nil {
+		t.Fatalf("register %s through pod a: %v", holder, err)
+	}
+	a.claim(t, "role-a", holder)
+	a.claim(t, "role-b", holder)
+	sessionKV, err := a.deps.client.JS().KeyValue(bus.SessionBucket)
+	if err != nil {
+		t.Fatalf("open the session bucket: %v", err)
+	}
+	testwait.WithinPolling(t, ttl+10*time.Second, 50*time.Millisecond, holder+"'s registration to expire", func() bool {
+		_, err := sessionKV.Get(holder)
+		if errors.Is(err, natsgo.ErrKeyNotFound) {
+			return true
+		}
+		if err != nil {
+			t.Fatalf("read %s while it expires: %v", holder, err)
+		}
+		return false
+	})
+	b := openStateTestPod(t, "pod-b", 0)
+
+	bodyA, onA := a.getLapsedRole(t, "role-a")
+	bodyB, onB := b.getLapsedRole(t, "role-b")
+	if onA.LastSeen == nil || onB.LastSeen == nil || *onA.LastSeen != *onB.LastSeen {
+		t.Fatalf("pod a answers %s, pod b answers %s; want one last_seen on both", bodyA, bodyB)
 	}
 }

@@ -313,7 +313,7 @@ func TestALiveSessionOnAGitHubWildcardIsHandedNoCICopy(t *testing.T) {
 		rig.store(t, contracts.GithubSubject("acme", "widgets", "pr.9")),
 	}
 	ctx := testwait.Context(t)
-	namedPull, err := rig.consumers.Pull(ctx, named, fixedConsumerName(t, named))
+	namedPull, err := rig.consumers.Pull(ctx, named, fixedConsumerName(t, named), nil)
 	if err != nil {
 		t.Fatalf("pull the named session's consumer: %v", err)
 	}
@@ -327,7 +327,7 @@ func TestALiveSessionOnAGitHubWildcardIsHandedNoCICopy(t *testing.T) {
 			t.Fatalf("ack %d: %v", seq, err)
 		}
 	}
-	pull, err := rig.consumers.Pull(ctx, sessionID, fixedConsumerName(t, sessionID))
+	pull, err := rig.consumers.Pull(ctx, sessionID, fixedConsumerName(t, sessionID), nil)
 	if err != nil {
 		t.Fatalf("pull the session's consumer: %v", err)
 	}
@@ -381,7 +381,7 @@ func TestASessionFollowingGitHubAndCIReceivesBothRepresentations(t *testing.T) {
 		}
 	}
 	ctx := testwait.Context(t)
-	pull, err := rig.consumers.Pull(ctx, sessionID, fixedConsumerName(t, sessionID))
+	pull, err := rig.consumers.Pull(ctx, sessionID, fixedConsumerName(t, sessionID), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -434,7 +434,7 @@ func TestAGitHubWildcardSessionReceivesNeitherNamedKind(t *testing.T) {
 		{"ses_stream_named", streamSeqs},
 	} {
 		session := row.session
-		pull, err := rig.consumers.Pull(ctx, session, fixedConsumerName(t, session))
+		pull, err := rig.consumers.Pull(ctx, session, fixedConsumerName(t, session), nil)
 		if err != nil {
 			t.Fatal(err)
 		}

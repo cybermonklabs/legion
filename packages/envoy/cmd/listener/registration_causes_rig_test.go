@@ -191,7 +191,7 @@ func newCauseRig(t *testing.T, url string, owns bool, cfg causeRigConfig) *cause
 		relay.relays.clock = cfg.relayClock
 	}
 	if owns {
-		relay.relays.setOwned(true)
+		relay.relays.setOwned(endlessTerm())
 	}
 	return &causeRig{relayRig: relay, met: met, known: known, hooks: hooks}
 }

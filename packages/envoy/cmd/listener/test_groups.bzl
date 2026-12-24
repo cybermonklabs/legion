@@ -52,7 +52,7 @@ GROUPS = [
         "TestADeleteRestoresTheConsumerWithTheTopicItsCacheHasNotHeardOf",
         "TestADeleteThatRacesARegistrationLeavesTheConsumerWithTheTopicItAnswered",
         "TestADeletedSessionsConsumerIsNotBroughtBackByTheRelaysRetry",
-        "TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce",
+        "TestTwoDistinctDeliveryExceptionsAreBothStoredAndAnOversizedOneLogsOneError",
         "TestADeniedPublishIsRefusedPermanentlyAndNotRecordedAsBusUnavailable",
         "TestADeregistrationAnswersWhileItsConsumerDeleteWaits",
         "TestADeregistrationOnARoleClaimViewThatCannotBeServedCostsOneScanAndNotAReadPerClaim",

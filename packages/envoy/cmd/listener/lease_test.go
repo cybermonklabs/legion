@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"regexp"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -77,15 +80,29 @@ func readLease(t *testing.T, kv bus.KeyValue) (leaseRecord, natsgo.KeyValueEntry
 	return record, entry
 }
 
-func putLease(t *testing.T, kv bus.KeyValue, record string) {
+func putLease(t *testing.T, kv bus.KeyValue, record string) uint64 {
 	t.Helper()
-	putMachineLease(t, kv, leaseTestMachine, record)
+	return putMachineLease(t, kv, leaseTestMachine, record)
 }
 
-func putMachineLease(t *testing.T, kv bus.KeyValue, machineID, record string) {
+func putMachineLease(t *testing.T, kv bus.KeyValue, machineID, record string) uint64 {
 	t.Helper()
-	if _, err := kv.Put(bus.ListenerLeaseKey(machineID), []byte(record)); err != nil {
+	rev, err := kv.Put(bus.ListenerLeaseKey(machineID), []byte(record))
+	if err != nil {
 		t.Fatalf("write the lease record: %v", err)
+	}
+	return rev
+}
+
+func putHandBackMark(t *testing.T, kv bus.KeyValue, machineID string, revision uint64) {
+	t.Helper()
+	durable := bus.ListenerDurable(machineID)
+	value, err := json.Marshal(handBackMark{Instance: "pod-gone", Boot: "0011223344556677", Revision: revision})
+	if err != nil {
+		t.Fatalf("encode the hand-back mark: %v", err)
+	}
+	if _, err := kv.Put(bus.ListenerHandBackPrefix(durable)+strconv.FormatUint(revision, 10), value); err != nil {
+		t.Fatalf("write the hand-back mark: %v", err)
 	}
 }
 
@@ -612,4 +629,224 @@ func TestLeaseReleaseWritesWithAnExpiredContextAfterTheLoopStopped(t *testing.T)
 			t.Fatalf("release %d with an expired context left the record %+v, want it marked released", run+1, record.leaseFields)
 		}
 	}
+}
+
+type stalledRenewKV struct {
+	natsgo.KeyValue
+	armed  atomic.Bool
+	held   chan struct{}
+	letGo  chan struct{}
+	stalls sync.Once
+	lets   sync.Once
+}
+
+func newStalledRenewKV(kv natsgo.KeyValue) *stalledRenewKV {
+	return &stalledRenewKV{KeyValue: kv, held: make(chan struct{}), letGo: make(chan struct{})}
+}
+
+func (k *stalledRenewKV) Update(key string, value []byte, revision uint64) (uint64, error) {
+	if k.armed.CompareAndSwap(true, false) {
+		k.stalls.Do(func() { close(k.held) })
+		<-k.letGo
+	}
+	return k.KeyValue.Update(key, value, revision)
+}
+
+func (k *stalledRenewKV) release() { k.lets.Do(func() { close(k.letGo) }) }
+
+// A Release the lease's loop outlasts records the term's ack-wait debt before it gives up, so the
+// release that lands later writes ack_wait_owed, and that release is vouched for by no mark: a
+// graceful stop whose first release timed out (durableReceiver.handBack) has let go of the
+// deliver subject by the time the second one writes the record. A standby that takes it moments
+// later must hold for an ack wait, which both the debt on the record and the missing mark say.
+func TestLeaseAReleaseThatTimedOutLeavesTheTermOwingTheAckWait(t *testing.T) {
+	t.Parallel()
+	kv := leaseBucket(t)
+	clock := newFakeLeaseClock()
+	stalled := newStalledRenewKV(kv.Legacy())
+	t.Cleanup(stalled.release)
+	a := testLease(bus.NewKeyValue(stalled, kv.WatchHandle(), kv.Streams()), "pod-a", testLeaseTiming(), clock.now)
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	a.Start(ctx, nil)
+	awaitLease(t, "pod-a to hold the lease", 5*time.Second, a.Holding)
+	status := a.Status()
+	a.Settled(status.Term)
+	a.Unsettle(status.Term)
+
+	stalled.armed.Store(true)
+	select {
+	case <-stalled.held:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no renewal was held within 5s")
+	}
+	releaseCtx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	err := a.Release(releaseCtx)
+	cancel()
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("release while the loop is held = %v, want the context's deadline", err)
+	}
+	if marked, err := a.MarkHandBack(context.Background()); marked || err != nil {
+		t.Fatalf("the stop whose release timed out marked the hand-back %v (%v), want none: no record of its own was written", marked, err)
+	}
+	stalled.release()
+	<-a.done
+	if err := a.Release(context.Background()); err != nil {
+		t.Fatalf("release after the loop stopped: %v", err)
+	}
+
+	record, _ := readLease(t, kv)
+	if !record.Released || !record.Unsettled || !record.AckWaitOwed {
+		t.Fatalf("record after a release that timed out = %+v, want released, unsettled and owing an ack wait", record.leaseFields)
+	}
+	b := testLease(kv, "pod-b", testLeaseTiming(), clock.now)
+	b.step()
+	next := b.Status()
+	if !next.Holding || next.How != leaseTakenReleased || !next.Settle || next.HandBack() {
+		t.Fatalf("pod-b status = %+v, want held from a released record, settling, no hand-back candidate: the release carried the term's debt", next)
+	}
+}
+
+// A release an earlier term made vouches for nothing. A pod that gives the lease up writes a
+// released record, takes that record back when no other pod has, and is stopped later with a
+// release its lease loop outlasts: that stop wrote no record of its own, so it marks no
+// hand-back, and the revision the give-up wrote keeps no mark either. A mark there would say a
+// hand-over went through that this stop never made.
+func TestLeaseAStopMarksNoHandBackForTheRevisionAnEarlierGiveUpReleased(t *testing.T) {
+	t.Parallel()
+	kv := leaseBucket(t)
+	clock := newFakeLeaseClock()
+	stalled := newStalledRenewKV(kv.Legacy())
+	t.Cleanup(stalled.release)
+	a := testLease(bus.NewKeyValue(stalled, kv.WatchHandle(), kv.Streams()), "pod-a", testLeaseTiming(), clock.now)
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	a.Start(ctx, nil)
+	awaitLease(t, "pod-a to hold the lease", 5*time.Second, a.Holding)
+
+	first := a.Status().Term
+	a.GiveUp(first)
+	awaitLease(t, "pod-a's give-up to write its released record", 5*time.Second, func() bool {
+		record, _ := readLease(t, kv)
+		return record.Released && !a.Holding()
+	})
+	awaitLease(t, "pod-a to take the lease back", 5*time.Second, func() bool {
+		clock.advance(testLeaseTiming().standbyPoll)
+		return a.Holding()
+	})
+	if again := a.Status().Term; again == first {
+		t.Fatalf("pod-a's term after it took the lease back = %d, want one of its own", again)
+	}
+
+	stalled.armed.Store(true)
+	select {
+	case <-stalled.held:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no renewal was held within 5s")
+	}
+	releaseCtx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	err := a.Release(releaseCtx)
+	cancel()
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("release while the loop is held = %v, want the context's deadline", err)
+	}
+	if marked, err := a.MarkHandBack(context.Background()); marked || err != nil {
+		t.Fatalf("the stop marked the hand-back %v (%v), want none: the term it stopped released no record", marked, err)
+	}
+	stalled.release()
+	<-a.done
+}
+
+// A pod's relays may nak what they held on a session's consumer until another pod
+// may act on that consumer (lease.UntilHandedOver). While the pod holds its term that is the loss
+// deadline. Once the pod released the term itself, by a graceful stop's release or for a receive
+// connection that is down, it is the wait every pod that takes a released record keeps before its
+// relays restart a session's consumer (relayFormerSettle, 1 s, lease.FormerSettleWait), counted
+// from the release, which comes before the take, and shortened for clock rates as the loss
+// deadline is, by (ttl - margin) / ttl: 1 s x 4 s / 5 s = 800 ms. It never runs past the loss
+// deadline the release cut. Once another pod took the record, or the term lapsed, it is gone at
+// once, since a pod takes such a record with no wait at all.
+func TestALeaseHandsOverUntilAnotherPodMayActOnASessionsConsumer(t *testing.T) {
+	t.Parallel()
+	take := func(t *testing.T) (*lease, bus.KeyValue, *fakeLeaseClock, uint64) {
+		t.Helper()
+		kv := leaseBucket(t)
+		clock := newFakeLeaseClock()
+		l := testLease(kv, "pod-a", productionLeaseConfig(), clock.now)
+		l.step()
+		status := l.Status()
+		if !status.Holding {
+			t.Fatalf("pod-a did not take the lease: %+v", status)
+		}
+		return l, kv, clock, status.Term
+	}
+	requireLeft := func(t *testing.T, l *lease, term uint64, what string, want time.Duration) {
+		t.Helper()
+		if got := l.UntilHandedOver(term); got != want {
+			t.Fatalf("%s: UntilHandedOver = %s, want %s", what, got, want)
+		}
+	}
+	t.Run("held", func(t *testing.T) {
+		t.Parallel()
+		l, _, clock, term := take(t)
+		requireLeft(t, l, term, "at the acquisition", 4*time.Second)
+		clock.advance(3 * time.Second)
+		requireLeft(t, l, term, "3 s on", time.Second)
+	})
+	t.Run("released by a graceful stop", func(t *testing.T) {
+		t.Parallel()
+		l, _, clock, term := take(t)
+		clock.advance(time.Second)
+		if err := l.Release(context.Background()); err != nil {
+			t.Fatalf("release: %v", err)
+		}
+		if left := l.UntilLoss(term); left != 0 {
+			t.Fatalf("UntilLoss after the release = %s, want 0: no new act on a session's consumer starts after it", left)
+		}
+		requireLeft(t, l, term, "at the release", 800*time.Millisecond)
+		clock.advance(799 * time.Millisecond)
+		requireLeft(t, l, term, "799 ms after the release", time.Millisecond)
+		clock.advance(time.Millisecond)
+		requireLeft(t, l, term, "800 ms after the release", 0)
+	})
+	t.Run("released 300 ms before its loss deadline", func(t *testing.T) {
+		t.Parallel()
+		l, _, clock, term := take(t)
+		clock.advance(3700 * time.Millisecond)
+		if err := l.Release(context.Background()); err != nil {
+			t.Fatalf("release: %v", err)
+		}
+		requireLeft(t, l, term, "at the release", 300*time.Millisecond)
+	})
+	t.Run("released for a lost receive connection", func(t *testing.T) {
+		t.Parallel()
+		l, kv, clock, term := take(t)
+		var up atomic.Bool
+		setReceiveSignal(l, up.Load)
+		l.step()
+		clock.advance(leaseReceiveLost)
+		l.step()
+		if record, _ := readLease(t, kv); !record.Released {
+			t.Fatalf("record after the receive connection was down for %s = %+v, want released", leaseReceiveLost, record.leaseFields)
+		}
+		requireLeft(t, l, term, "at the release", 800*time.Millisecond)
+	})
+	t.Run("stepped down", func(t *testing.T) {
+		t.Parallel()
+		l, kv, _, term := take(t)
+		if !stepLeaseDown(t, kv, l) {
+			t.Fatal("pod-a still holds the lease after pod-d wrote the record")
+		}
+		requireLeft(t, l, term, "after the step-down", 0)
+	})
+	t.Run("lapsed", func(t *testing.T) {
+		t.Parallel()
+		l, _, clock, term := take(t)
+		clock.advance(5 * time.Second)
+		requireLeft(t, l, term, "past the validity", 0)
+		if err := l.Release(context.Background()); err != nil {
+			t.Fatalf("release: %v", err)
+		}
+		requireLeft(t, l, term, "after the lapsed term's release", 0)
+	})
 }

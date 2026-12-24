@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -27,6 +28,7 @@ type roleForward struct {
 	item        contracts.Envelope
 	sessionID   string
 	holderEpoch uint64
+	attempt     dedupe.Attempt
 	resolvedAt  time.Time
 }
 
@@ -122,13 +124,13 @@ func lateForwardFailure(cfg listenerDeliveryHandlerConfig, forward roleForward, 
 
 func refreshStaleRoleForward(cfg listenerDeliveryHandlerConfig, forward roleForward) (roleForward, bool) {
 	item := forward.item
-	cfg.attemptCache.Clear(bus.MsgIDKey(item), forward.sessionID)
+	clearLedgerAttempt(cfg, item, forward.attempt)
 	cfg.logger.LogEvent(slog.LevelInfo, "listener role forward resolves its role's holder again: its resolution is too old to forward on",
 		slog.String("event_id", item.EventID),
 		slog.String("session_id", forward.sessionID),
 		slog.String("topic", item.Topic),
 		slog.Duration("age", cfg.now().Sub(forward.resolvedAt)))
-	return resolveRoleForward(cfg, item)
+	return resolveRoleForward(cfg, deliveryMessage{mode: coreDelivery}, item)
 }
 
 func (f *roleForwarder) release() {

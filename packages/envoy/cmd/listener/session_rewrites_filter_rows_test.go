@@ -375,7 +375,7 @@ func rewriteRowLateProducer(t *testing.T) {
 	url := testnats.URL(t)
 	writer := newRewriteRig(t, url, false, true)
 	edge := newEdgeRigServingOn(t, []string{"PRIV"}, writer.relayRig)
-	edge.relays.setOwned(false)
+	edge.relays.clearOwned(nil)
 	const kept = "notifications.dispatch.issue.PRIV.PRIV-1.comment.created"
 	s := newCauseSession(t, "rewrite-late", kept, rewriteLeaving)
 	token := edge.personToken(s.id, "PRIV")

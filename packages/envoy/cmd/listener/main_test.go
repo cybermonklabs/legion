@@ -2050,7 +2050,7 @@ func TestARefusedDurableStopsTheListenerAtOnce(t *testing.T) {
 	if strings.Contains(output.String(), "envoy-listener /v1 open") {
 		t.Fatalf("the listener opened /v1 before it refused the durable:\n%s", output.String())
 	}
-	for _, bucket := range []string{bus.InterestBucket, bus.SessionBucket, bus.CIStateBucket, bus.ListenerStateBucket} {
+	for _, bucket := range []string{bus.InterestBucket, bus.SessionBucket, bus.CIStateBucket, bus.ListenerStateBucket, bus.LastSeenBucket} {
 		if _, err := client.JS().KeyValue(bucket); !errors.Is(err, natsgo.ErrBucketNotFound) {
 			t.Fatalf("KV bucket %s after the refused start: %v, want not found: the refusal came after the cache warm-ups", bucket, err)
 		}
@@ -2519,7 +2519,7 @@ func TestListenerDeliveryHandler_RoleForwardPublishErrorEmitsDeliveryFailed(t *t
 	assertDeliveryException(t, probe, item, "delivery_failed")
 
 	if got := forwards.Load(); got != 2 {
-		t.Fatalf("forward attempts = %d, want 2: a failed forward must clear the attempt cache", got)
+		t.Fatalf("forward attempts = %d, want 2: a failed forward must clear its ledger attempt", got)
 	}
 	if logs := harness.logs.String(); !strings.Contains(logs, `"msg":"listener role forward failed"`) {
 		t.Fatalf("a forward publish error must log as a failed forward:\n%s", logs)
@@ -2744,7 +2744,7 @@ func TestListenerDeliveryHandler_FanoutRefusesUnadvertisedDeliveryMode(t *testin
 		incapable = "ses_incapable"
 	)
 	harness.registerConsumerTarget(t, capable, topic, []string{"btw"})
-	harness.registerConsumerTarget(t, incapable, topic, nil)
+	harness.registerFanoutTarget(t, incapable, topic, nil)
 	item := listenerTestEnvelope(topic, "fanout-refuse-unadvertised-mode")
 	item.Payload = `{"event":{"id":0,"issue_key":"CORE-1"},"delivery":{"attempt":1,"mode":"btw"}}`
 	probe, err := harness.client.Conn.SubscribeSync("notifications.envoy.exceptions." + item.Topic)
@@ -2767,10 +2767,11 @@ func TestListenerDeliveryHandler_FanoutRefusesUnadvertisedDeliveryMode(t *testin
 		t.Fatalf("flush delivery exception: %v", err)
 	}
 
-	for _, target := range []string{capable, incapable} {
-		if harness.config.dedupeCache.Seen(bus.MsgIDKey(item), target) || harness.config.attemptCache.Seen(bus.MsgIDKey(item), target) {
-			t.Fatalf("the fan-out recorded %s, which it handed the message to nobody for", target)
-		}
+	if ledgerDelivered(t, harness.config, item.DedupeKey, capable) || ledgerAttempted(t, harness.config, item.DedupeKey, capable) {
+		t.Fatalf("the fan-out recorded %s, which it handed the message to nobody for", capable)
+	}
+	if !ledgerAttempted(t, harness.config, item.DedupeKey, incapable) {
+		t.Fatalf("the fan-out did not keep %s's attempt beside the exception it reported", incapable)
 	}
 	if recipient := exceptionRecipient(t, assertDeliveryException(t, probe, item, "delivery_failed")); recipient != incapable {
 		t.Fatalf("exception recipient = %q, want %q", recipient, incapable)
@@ -2873,7 +2874,7 @@ func TestListenerDeliveryHandler_FanoutAllowsUntaggedPayload(t *testing.T) {
 	}
 	noException(t, probe)
 	for _, target := range []string{firstTarget, nextTarget} {
-		if harness.config.dedupeCache.Seen(bus.MsgIDKey(item), target) || harness.config.attemptCache.Seen(bus.MsgIDKey(item), target) {
+		if ledgerDelivered(t, harness.config, item.DedupeKey, target) || ledgerAttempted(t, harness.config, item.DedupeKey, target) {
 			t.Fatalf("the fan-out recorded %s, which it handed the message to nobody for", target)
 		}
 	}
@@ -2910,7 +2911,7 @@ func TestListenerDeliveryHandler_FanoutRefusesUnreadableOrAmbiguousDeliveryMode(
 			harness.coreHandler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
 
 			for _, target := range []string{firstTarget, nextTarget} {
-				if harness.config.dedupeCache.Seen(bus.MsgIDKey(item), target) {
+				if ledgerDelivered(t, harness.config, item.DedupeKey, target) {
 					t.Fatalf("%s was given a message whose delivery mode cannot be read", target)
 				}
 			}
@@ -3046,10 +3047,6 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 		t.Fatalf("open session registry: %v", err)
 	}
 	waitForSessions(t, sessions)
-	dedupeCache := dedupe.New[bus.MsgKey](10 * time.Minute)
-	attemptCache := dedupe.New[bus.MsgKey](5 * time.Minute)
-	t.Cleanup(dedupeCache.Stop)
-	t.Cleanup(attemptCache.Stop)
 	met := metrics.New()
 	logs := &cmdtest.LockedBuffer{}
 	t.Cleanup(func() {
@@ -3063,8 +3060,7 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 		registry:              registry,
 		sessions:              sessions,
 		machineID:             "test-machine",
-		dedupeCache:           dedupeCache,
-		attemptCache:          attemptCache,
+		ledger:                testDeliveryLedger(t, client.Conn, "test-machine", "boot-test"),
 		logger:                logging.NewWithWriter("test", logs),
 		messagesReceived:      met.NewCounter("test_messages_received", "test"),
 		messagesDelivered:     met.NewCounter("test_messages_delivered", "test"),
@@ -3106,6 +3102,19 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 	}
 }
 
+func testDeliveryLedger(t testing.TB, conn *natsgo.Conn, machineID, boot string) *dedupe.KV {
+	t.Helper()
+	kv, err := openListenerState(t.Context(), conn, 1, listenerStateRequestWait)
+	if err != nil {
+		t.Fatalf("open the listener state bucket: %v", err)
+	}
+	return dedupe.NewKV(func() bus.KeyValue { return kv }, dedupe.KVConfig{
+		Durable:       bus.ListenerDurable(machineID),
+		Boot:          boot,
+		TakeoverAfter: 5*time.Second + ledgerTakeoverMargin,
+	})
+}
+
 func uncancelled(handler durableHandler) natsgo.MsgHandler {
 	return func(msg *natsgo.Msg) { handler(context.Background(), msg) }
 }
@@ -3120,6 +3129,31 @@ func startListenerSubscription(ctx context.Context, client *bus.Client, consumer
 		return nil, err
 	}
 	return subscription, client.Conn.Flush()
+}
+
+func ledgerVerdict(t *testing.T, cfg listenerDeliveryHandlerConfig, dedupeKey, sessionID string) dedupe.Verdict {
+	t.Helper()
+	attempt, err := cfg.ledger.Attempt(dedupeKey, sessionID)
+	if err != nil {
+		t.Fatalf("read (%s, %s) from the delivery ledger: %v", dedupeKey, sessionID, err)
+	}
+	if attempt.Verdict == dedupe.Proceed {
+		if clearErr := cfg.ledger.Clear(attempt); clearErr != nil {
+			t.Fatalf("give the read's own claim up: %v", clearErr)
+		}
+	}
+	return attempt.Verdict
+}
+
+func ledgerAttempted(t *testing.T, cfg listenerDeliveryHandlerConfig, dedupeKey, sessionID string) bool {
+	t.Helper()
+	verdict := ledgerVerdict(t, cfg, dedupeKey, sessionID)
+	return verdict == dedupe.InFlight || verdict == dedupe.Deferred
+}
+
+func ledgerDelivered(t *testing.T, cfg listenerDeliveryHandlerConfig, dedupeKey, sessionID string) bool {
+	t.Helper()
+	return ledgerVerdict(t, cfg, dedupeKey, sessionID) == dedupe.Delivered
 }
 
 func durableTestHandler(t *testing.T, cfg listenerDeliveryHandlerConfig) natsgo.MsgHandler {

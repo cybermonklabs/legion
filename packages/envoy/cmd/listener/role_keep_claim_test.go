@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -128,16 +127,15 @@ func TestADrainThatEndedBetweenItsForwardAndItsConfirmLeavesTheHolderOneStoredCo
 	past := func() time.Time { return time.Now().Add(roleKeepDrainWindow + time.Minute) }
 	next := harness.config
 	next.roleKeepDrains = newRoleKeepGuards()
-	next.dedupeCache = dedupe.New[bus.MsgKey](10 * time.Minute)
-	t.Cleanup(next.dedupeCache.Stop)
-	next.attemptCache = dedupe.New[bus.MsgKey](5 * time.Minute)
-	t.Cleanup(next.attemptCache.Stop)
 	next.forwardRole = record(harness.config, func() {})
 	if err := drainKeptRole(ctx, next, role, past); err != nil {
 		t.Fatalf("the next drain of role %s's kept lane: %v", role, err)
 	}
-	if !slices.Equal(handed, []string{key, key}) {
-		t.Fatalf("the two drains forwarded %v, want the one copy under %s forwarded once by each: the copy is not lost, and at most one more is sent", handed, key)
+	if !slices.Equal(handed, []string{key}) {
+		t.Fatalf("the two drains forwarded %v, want the one copy under %s forwarded by the first drain alone: the ledger settled it delivered, so the next drain passes it over", handed, key)
+	}
+	if head, err := readKeptLaneHead(ctx, harness.client, keptLane{role: role}); err != nil || head.left {
+		t.Fatalf("role %s's kept lane after the next drain: copies left %v (%v), want none: the copy the ledger settled is passed over, not left on the lane", role, head.left, err)
 	}
 
 	first, err := harness.client.NextStoredMessage(ctx, subject, 1)

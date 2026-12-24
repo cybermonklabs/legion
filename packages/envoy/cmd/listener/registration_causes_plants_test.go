@@ -210,9 +210,9 @@ func plantNothingKept(t *testing.T) {
 
 	from := c.wire.syncRig(t, c.a.sessionConsumerRig)
 	next := newCauseRig(t, c.url, false, causeRigConfig{})
-	c.a.relays.setOwned(false)
+	c.a.relays.clearOwned(nil)
 	c.wire.syncRig(t, c.a.sessionConsumerRig)
-	next.relays.setOwned(true)
+	next.relays.setOwned(endlessTerm())
 	c.wire.awaitPull(t, s.consumer, from)
 	c.a = next
 	c.fullThenUnchanged(t, s, "a restart of the listener")

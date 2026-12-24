@@ -386,7 +386,7 @@ func pullSessionNamed(t *testing.T, consumers *SessionConsumers, sessionID, name
 	t.Helper()
 	var pull *SessionPull
 	if err := madeAgainOnceBack(testwait.Context(t), func() (err error) {
-		pull, err = consumers.Pull(testwait.Context(t), sessionID, name)
+		pull, err = consumers.Pull(testwait.Context(t), sessionID, name, nil)
 		return err
 	}); err != nil {
 		t.Fatalf("pull %s: %v", name, err)

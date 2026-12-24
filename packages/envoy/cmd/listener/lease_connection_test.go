@@ -12,6 +12,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -19,7 +20,7 @@ import (
 
 func startOwnLease(t *testing.T, urls []string, instance string, logs *lockedBuffer) *lease {
 	t.Helper()
-	l := openDeliveryLease(t.Context(), urls, 1, leaseTestMachine, instance, logging.NewWithWriter(leaseTestMachine, logs), newNATSStart(listenerCredentialWait))
+	l, _ := openDeliveryLease(t.Context(), urls, 1, leaseTestMachine, instance, logging.NewWithWriter(leaseTestMachine, logs), newNATSStart(listenerCredentialWait))
 	if l == nil {
 		t.Fatalf("the delivery lease did not open:\n%s", logs.String())
 	}
@@ -95,6 +96,39 @@ func TestALeaseWhoseConnectionClosesHoldsTheLeaseAgainAfterItsRedial(t *testing.
 		return l.Holding() && l.bucket().Streams().Conn() != closed &&
 			record.Holder == "pod-closed" && !record.Released && entry.Revision() >= before.Revision()+2
 	})
+}
+
+// The machine's shared delivery ledger is on the lease's bucket (leaseLedger), and the durable lane
+// waits for the ledger's connection before it asks the ledger again after a failed call
+// (ledgerConnected). A lease whose connection closes for good dials it again and opens the bucket
+// on the new one (newLease's reopen), so the ledger and that wait follow the handle the lease holds
+// now (lease.bucket). A ledger kept on the handle of the closed connection would fail every
+// attempt with nats.ErrConnectionClosed, and a wait kept on that connection would read it down for
+// good, so the lane would NAK every message it took for as long as the pod ran. The row closes the
+// lease's connection as nats.go would, waits for the bucket reopened on another, and asks both.
+func TestTheLedgerOfALeaseWhoseConnectionClosesAttemptsOnTheConnectionItDialledAgain(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	var logs lockedBuffer
+	l := startOwnLease(t, []string{uri}, "pod-ledger", &logs)
+	ledger := leaseLedger(l, leaseTestMachine, time.Second)
+	reconnected := ledgerConnected(func() *lease { return l })
+	const sessionID = "ses_ledger_redial"
+	if attempt, err := ledger.Attempt("before-the-close", sessionID); err != nil || attempt.Verdict != dedupe.Proceed {
+		t.Fatalf("the ledger's attempt before the close = %+v (%v), want to proceed", attempt, err)
+	}
+	closed := l.bucket().Conn()
+
+	closed.Close()
+	awaitLeaseLogged(t, "pod-ledger's bucket opened again on a connection it dialled again", 15*time.Second, &logs, func() bool {
+		return l.bucket().Conn() != closed
+	})
+	if !reconnected(t.Context()) {
+		t.Fatalf("the ledger's reconnect wait read no connection within %s once the lease dialled its connection again", ledgerReconnectWait)
+	}
+	if attempt, err := ledger.Attempt("after-the-close", sessionID); err != nil || attempt.Verdict != dedupe.Proceed {
+		t.Fatalf("the ledger's attempt after the lease dialled its connection again = %+v (%v), want to proceed", attempt, err)
+	}
 }
 
 // A listener state bucket deleted while the pods run - an operator's delete, or a stream lost with

@@ -487,15 +487,16 @@ func TestAPodThatLostTheLeaseWhileWaitingOutABindingSettlesAHardTakeoverAfterIt(
 	}
 }
 
-// A term taken from a released record that carries unsettled, and that ends before it ever
-// subscribed - a holder stuck on its durable that gives the lease up, or a stop while it prepares -
-// releases the record still unsettled: its settle hold never ran, so it hands that hold on
-// (durableReceiver.abandon, lease.Release). A lost node's binding had the deliver subject to
-// itself meanwhile, so what the durable pushed it comes back only at its ack wait: the next holder
-// settles beside that binding, for the 7 s cap, and the message the lost binding was pushed
-// reaches its session before a newer one. A release that cleared unsettled would have the next
-// holder wait the binding out as a pre-lease build's, delivering nothing while it stands.
-func TestATermThatNeverSubscribedReleasesTheRecordUnsettled(t *testing.T) {
+// A term taken from a hand-back candidate that ends before it ever subscribed - a holder stuck on
+// its durable that gives the lease up, or a stop while it prepares - releases the record owing an
+// ack wait. No stopping pod ever saw this one receiving, and a lost node's binding had the
+// deliver subject to itself meanwhile, so what the durable pushed comes back only at its ack
+// wait: the next holder's record carries the debt, which makes its term no candidate at all, its
+// hold the 7 s one, and the message the lost binding was pushed reaches its session before a
+// newer one. A release that carried no debt would leave the next holder waiting for a mark that
+// never comes, and its hold would run to the same 7 s - but a term that stopped mid-hold may owe
+// what it held, which only the debt says.
+func TestATermThatNeverSubscribedOwesTheNextHolderAnAckWait(t *testing.T) {
 	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	for _, row := range []struct {
 		name, machineID string
@@ -518,7 +519,7 @@ func TestATermThatNeverSubscribedReleasesTheRecordUnsettled(t *testing.T) {
 			stuck.receiver.Start(nil)
 			waitFor(t, "pod-a to take the hand-back", func() bool {
 				status := stuck.lease.Status()
-				return status.Holding && status.Settle
+				return status.Holding && status.Settle && status.HandBack()
 			})
 			stuck.awaitState(t, receivePreparing, 10*time.Second)
 
@@ -532,22 +533,22 @@ func TestATermThatNeverSubscribedReleasesTheRecordUnsettled(t *testing.T) {
 				cancel()
 			}
 			noneReceived(t, stuckReceived, time.Millisecond, "pod-a, which never subscribed")
-			stuck.awaitRecord(t, "released and unsettled", func(record leaseRecord) bool {
-				return record.Holder == "pod-a" && record.Released && record.Unsettled
+			stuck.awaitRecord(t, "released, unsettled and owing an ack wait", func(record leaseRecord) bool {
+				return record.Holder == "pod-a" && record.Released && record.Unsettled && record.AckWaitOwed
 			})
 
 			handle, received := recordingHandler()
 			next := newReceiverRig(t, granted, row.machineID, "pod-b", handle, testReceiveTiming(), testLeaseTiming())
 			next.lease.Start(context.Background(), nil)
 			waitFor(t, "pod-b to take the released record", next.lease.Holding)
-			if status := next.lease.Status(); !status.Settle {
-				t.Fatalf("pod-b's lease = %+v, want settling: pod-a's term never ended its settle hold", status)
+			if status := next.lease.Status(); !status.Settle || status.HandBack() {
+				t.Fatalf("pod-b's lease = %+v, want settling and no hand-back candidate: pod-a's term never subscribed", status)
 			}
 			publishToTheDeadHolder(t, client, row.machineID, "older")
 			next.receiver.Start(nil)
 			must := next.logRecord(t, settleHoldLine, 10*time.Second)
-			if must["cap"] != (consumerAckWait + settleMargin).String() {
-				t.Fatalf("pod-b's settle hold = %v, want the %s cap", must, consumerAckWait+settleMargin)
+			if must["cap"] != (consumerAckWait+settleMargin).String() || must["hand_back"] != false {
+				t.Fatalf("pod-b's settle hold = %v, want the %s cap of a term owed an ack wait, not a hand-back", must, consumerAckWait+settleMargin)
 			}
 			next.awaitState(t, receiveActive, 10*time.Second)
 			publishDurable(t, client, "newer")

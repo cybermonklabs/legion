@@ -79,9 +79,11 @@ func (c *clockedCase) reap(t *testing.T, s *causeSession) {
 	t.Helper()
 	delivery := c.a.deps.consumers
 	c.a.harness.sessions.ReapSessions(testwait.Context(t), session.SessionReaper{
-		Known:          c.a.known,
-		KnownWrites:    c.a.deps.checkCounters.KnownSessionReapWrites,
-		DeleteConsumer: func(ctx context.Context, sessionID string) { delivery.deleteConsumer(ctx, c.a.deps, sessionID, nil) },
+		Known:       c.a.known,
+		KnownWrites: c.a.deps.checkCounters.KnownSessionReapWrites,
+		DeleteConsumer: func(ctx context.Context, sessionID string) {
+			delivery.deleteConsumer(ctx, c.a.deps, sessionID, nil, nil)
+		},
 	})
 	if _, err := c.a.harness.sessions.Get(s.id); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("the session reaper left the entry of %s: %v", s.id, err)
@@ -203,7 +205,7 @@ func lastSeenRowReaped(t *testing.T) {
 	c.reap(t, s)
 	requireLastSeen(t, c.cold(t), s, last, "after the reap, on a listener opened after it")
 	c.clock.Advance(max(session.LastSeenMemory, c.a.harness.sessions.TTL()) + time.Millisecond)
-	if remembered := c.a.harness.sessions.LastSeen(s.id); remembered != 0 {
+	if remembered := c.a.harness.sessions.LastSeen(t.Context(), s.id); remembered != 0 {
 		t.Fatalf("the first listener still remembers the heartbeat of %s at %d past its memory of it; the row needs the memory lapsed", s.id, remembered)
 	}
 	requireLastSeen(t, c.a, s, last, "after the reap, on the first listener once its memory of the heartbeat lapsed")
@@ -220,7 +222,7 @@ func lastSeenRowCleanStop(t *testing.T) {
 	if !c.a.deps.consumers.deletes.wait(testwait.Context(t)) {
 		t.Fatalf("the consumer delete after the clean stop of %s did not end", s.id)
 	}
-	if remembered := c.a.harness.sessions.LastSeen(s.id); remembered != last.UnixMilli() {
+	if remembered := c.a.harness.sessions.LastSeen(t.Context(), s.id); remembered != last.UnixMilli() {
 		t.Fatalf("after the stop the listener remembers the heartbeat of %s at %d, want its last heartbeat %d", s.id, remembered, last.UnixMilli())
 	}
 	requireLastSeen(t, c.a, s, stopped, "after a clean stop later than the last heartbeat")

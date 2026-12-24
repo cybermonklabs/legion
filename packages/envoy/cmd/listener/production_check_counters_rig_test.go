@@ -329,5 +329,5 @@ func ownTermWeightRig(t *testing.T, r *termWeightRig) {
 	t.Cleanup(func() {
 		testwait.Returns(t, "the counter rig's session relays to stop", func() { relays.stop(testwait.Context(t)) })
 	})
-	relays.setOwned(true)
+	relays.setOwned(endlessTerm())
 }

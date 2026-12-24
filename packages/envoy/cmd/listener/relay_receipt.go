@@ -18,7 +18,6 @@ const (
 	roleReceiptStoredLine    = "listener sent the receipt of a role message its holder's session took"
 	roleReceiptRefusedLine   = "listener refused the receipt of a role message to its sender"
 	roleReceiptNotStoredLine = "listener receipt of a role message not stored"
-	roleReceiptAgainLine     = "listener receipt of a role message not stored; the session is sent the frame again"
 )
 
 func (m *sessionRelays) settleOwedReceipt(parent context.Context, frame *relayFrame) time.Time {
@@ -42,8 +41,14 @@ func (m *sessionRelays) settleOwedReceipt(parent context.Context, frame *relayFr
 			m.answerConsumer(frame, bus.RelayReplyDone, frame.acker.Ack())
 			return time.Time{}
 		case !forwardRefused(err) && frame.delivered < relayReceiptDeliveries:
-			m.logger.Warn(roleReceiptAgainLine, append(attrs, slog.String("error", err.Error()))...)
 			delay := relayNakDelayFor(m.nakDelay, frame.delivered)
+			m.framesMu.Lock()
+			disowned := frame.run.disowned
+			m.framesMu.Unlock()
+			if disowned || m.handOverLeft() <= 0 {
+				m.logger.Warn("listener receipt not stored; left the frame to the next relay", append(attrs, slog.String("error", err.Error()))...)
+				return time.Time{}
+			}
 			m.answerConsumer(frame, bus.RelayReplyNak, frame.acker.NakWithDelay(delay))
 			return m.clk().Now().Add(delay)
 		case !forwardRefused(err):

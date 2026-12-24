@@ -34,6 +34,11 @@ func startKeptRoleSweep(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	return startSweep(ctx, cfg.clk(), interval, phase, func(ctx context.Context) { sweepKeptRoleLanes(ctx, cfg, sweep) })
 }
 
+func keptSweepConfig(cfg listenerDeliveryHandlerConfig, relays *sessionRelays) listenerDeliveryHandlerConfig {
+	cfg.takeoverTerm = relays.termContext
+	return cfg
+}
+
 type keptRoleSweep struct {
 	slots  chan struct{}
 	from   uint64

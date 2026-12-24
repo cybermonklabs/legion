@@ -19,16 +19,18 @@ type receiveTerm struct {
 	bindCtx   context.Context
 	rebinding *bindAcquisition // guarded by the receiver mutex
 
-	queue       chan *nats.Msg
-	handling    context.Context
-	cancel      context.CancelCauseFunc
-	closing     chan struct{}
-	closingOnce sync.Once
-	handled     chan struct{}
-	stopped     chan struct{}
-	logger      *logging.Logger
-	hold        time.Duration
-	leaseTerm   uint64
+	queue          chan *nats.Msg
+	handling       context.Context
+	cancel         context.CancelCauseFunc
+	closing        chan struct{}
+	closingOnce    sync.Once
+	handled        chan struct{}
+	stopped        chan struct{}
+	logger         *logging.Logger
+	hold           time.Duration
+	leaseTerm      uint64
+	markReadFailed bool
+	settleAsked    chan struct{}
 
 	mu            sync.Mutex
 	closed        bool
@@ -138,29 +140,29 @@ func (t *receiveTerm) settled(m *nats.Msg) {
 	t.mu.Unlock()
 }
 
-func (t *receiveTerm) gather(done bool) int {
+func (t *receiveTerm) gather(done bool, also ...uint64) int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if done {
 		t.holding = false
 	}
-	return t.gatherLocked()
+	return t.gatherLocked(also...)
 }
 
-func (t *receiveTerm) gatherLocked() int {
+func (t *receiveTerm) gatherLocked(also ...uint64) int {
 	for {
 		select {
 		case m := <-t.queue:
 			t.held = append(t.held, m)
 		default:
 			sortByStreamSequence(t.held)
-			return distinctMessages(t.held)
+			return distinctMessages(t.held, also...)
 		}
 	}
 }
 
-func distinctMessages(messages []*nats.Msg) int {
-	sequences := make(map[uint64]struct{}, len(messages))
+func distinctMessages(messages []*nats.Msg, also ...uint64) int {
+	sequences := make(map[uint64]struct{}, len(messages)+len(also))
 	unreadable := 0
 	for _, m := range messages {
 		meta, err := m.Metadata()
@@ -169,6 +171,9 @@ func distinctMessages(messages []*nats.Msg) int {
 			continue
 		}
 		sequences[meta.Sequence.Stream] = struct{}{}
+	}
+	for _, seq := range also {
+		sequences[seq] = struct{}{}
 	}
 	return len(sequences) + unreadable
 }
@@ -208,6 +213,7 @@ func (t *receiveTerm) handle(r *durableReceiver) {
 	if t.hold > 0 && !t.settle(r, t.hold) {
 		return
 	}
+	asked := t.settleAsked
 	for {
 		select {
 		case <-t.closing:
@@ -219,14 +225,38 @@ func (t *receiveTerm) handle(r *durableReceiver) {
 			select {
 			case <-t.closing:
 				return
+			case <-asked:
 			case m = <-t.queue:
 			}
+		}
+		select {
+		case <-asked:
+			asked = nil
+			t.holdBack(m)
+			if !t.settle(r, r.timing.settleCap) {
+				return
+			}
+			continue
+		default:
 		}
 		if r.holding() {
 			r.handle(t.handling, m)
 		}
 		t.settled(m)
 	}
+}
+
+func (t *receiveTerm) askSettle() {
+	close(t.settleAsked)
+}
+
+func (t *receiveTerm) holdBack(m *nats.Msg) {
+	if m == nil {
+		return
+	}
+	t.mu.Lock()
+	t.held = slices.Insert(t.held, 0, m)
+	t.mu.Unlock()
 }
 
 func (t *receiveTerm) settle(r *durableReceiver, hold time.Duration) bool {
@@ -247,10 +277,17 @@ func (t *receiveTerm) settle(r *durableReceiver, hold time.Duration) bool {
 	defer limit.Stop()
 	poll := time.NewTicker(r.timing.settlePoll)
 	defer poll.Stop()
-	outcome, pending, failing := "cap", -1, false
+	outcome, pending, failing, marked, copies := "cap", -1, false, false, 0
 read:
 	for {
-		held := t.gather(false)
+		holds := r.copiesHeld()
+		copies = len(holds)
+		inHand := t.gather(false, holds...)
+		marked = marked || t.readHandBackMark(ctx, r)
+		if marked && time.Since(start) >= r.timing.handBackSettleCap {
+			outcome = "handed back"
+			break read
+		}
 		info, err := listenerDurable(ctx, r.client, r.consumer)
 		switch {
 		case err == nil && info != nil:
@@ -259,7 +296,7 @@ read:
 				r.logger.Info("settle hold: durable read recovered", slog.String("consumer", r.consumer))
 			}
 			pending = info.NumAckPending
-			if pending <= held {
+			if pending <= inHand {
 				outcome = "settled"
 				break read
 			}
@@ -280,8 +317,8 @@ read:
 		}
 	}
 	held := t.gather(true)
-	if r.lease != nil {
-		r.lease.Settled(t.leaseTerm)
+	if l := r.lease.Load(); l != nil {
+		l.Settled(t.leaseTerm)
 	}
 	r.logger.Info("settle hold ended; delivering the held messages in stream order",
 		slog.String("consumer", r.consumer),
@@ -289,7 +326,30 @@ read:
 		slog.Int64("held_ms", time.Since(start).Milliseconds()),
 		slog.Int("messages", held),
 		slog.Int("ack_pending", pending),
+		slog.Bool("hand_back_marked", marked),
+		slog.Int("copies_held", copies),
 	)
+	return true
+}
+
+func (t *receiveTerm) readHandBackMark(ctx context.Context, r *durableReceiver) bool {
+	l := r.lease.Load()
+	if l == nil {
+		return false
+	}
+	seen, err := l.HandBackMarked(ctx, t.leaseTerm)
+	if err != nil {
+		if ctx.Err() == nil && !t.markReadFailed {
+			t.markReadFailed = true
+			r.logger.Warn("settle hold: hand-back mark read failed; holding on",
+				slog.String("consumer", r.consumer), slog.String("error", err.Error()))
+		}
+		return false
+	}
+	if !seen {
+		return false
+	}
+	l.SetStaleBinding(t.leaseTerm, false)
 	return true
 }
 

@@ -285,7 +285,7 @@ func TestEachFreshBindWritesOneRecordOfItsJudgmentFromTheCurrentsRead(t *testing
 			logger:   listenerRigLogger(t, "fresh bind receiver"),
 			timing:   testReceiveTiming(),
 			bindings: bindings,
-		})
+		}, nil)
 		receiving := make(chan struct{})
 		receiver.Start(func(context.Context) []<-chan struct{} {
 			close(receiving)

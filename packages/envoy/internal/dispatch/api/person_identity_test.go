@@ -435,7 +435,9 @@ func (provedSessionHoldsTheRole) EntryState(entry session.SessionEntry) session.
 	return session.StateOf(entry, time.Now(), session.LiveWindow, session.GoneHorizon)
 }
 
-func (provedSessionHoldsTheRole) LastSeen(string) int64 { return time.Now().UnixMilli() }
+func (provedSessionHoldsTheRole) LastSeen(context.Context, string) int64 {
+	return time.Now().UnixMilli()
+}
 
 func bearerTokenRequest(t *testing.T, handler http.Handler, method, target, credential string, body any) *httptest.ResponseRecorder {
 	t.Helper()

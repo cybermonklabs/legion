@@ -53,7 +53,7 @@ func leaseStartChild(t *testing.T, wait time.Duration) bool {
 		}
 	}
 	logger := logging.NewWithWriter(leaseTestMachine, os.Stderr)
-	if l := openDeliveryLease(context.Background(), []string{uri}, 1, leaseTestMachine, "pod-child", logger, newNATSStart(wait)); l != nil {
+	if l, _ := openDeliveryLease(context.Background(), []string{uri}, 1, leaseTestMachine, "pod-child", logger, newNATSStart(wait)); l != nil {
 		fmt.Println("lease opened")
 	}
 	return true

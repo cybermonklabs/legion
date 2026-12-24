@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -45,6 +46,8 @@ type listenerRelay struct {
 	refuseUntil time.Time
 	gate        chan struct{}
 	cuts        map[string]chan struct{}
+	blackhole   chan struct{}
+	drops       map[string]string
 	latency     time.Duration
 	counted     map[string]bool
 	requests    []listenerRelayRequest
@@ -68,6 +71,7 @@ type listenerRelayLink struct {
 	nameMu         sync.Mutex
 	name           string
 	connect        []byte
+	pending        []byte
 }
 
 func startListenerRelay(t *testing.T, uri string) *listenerRelay {
@@ -142,9 +146,11 @@ func (r *listenerRelay) relay(client net.Conn) {
 		}
 		if n > 0 && !r.shouldSwallow(link, buffer[:n]) {
 			r.pass(link)
-			r.sent(link, buffer[:n])
-			if _, writeErr := server.Write(buffer[:n]); writeErr != nil {
-				return
+			if out := link.forward(buffer[:n], r.dropFor(link.connection())); len(out) > 0 {
+				r.sent(link, out)
+				if _, writeErr := server.Write(out); writeErr != nil {
+					return
+				}
 			}
 		}
 		if err != nil {
@@ -369,6 +375,96 @@ func (r *listenerRelay) cutConnection(name string) (heal func()) {
 	})
 }
 
+func (r *listenerRelay) dropConnection(name string) (heal func()) {
+	heal = r.cutConnection(name)
+	r.mu.Lock()
+	links := slices.Clone(r.links)
+	r.mu.Unlock()
+	for _, link := range links {
+		if link.connection() != name {
+			continue
+		}
+		_ = link.client.Close()
+		r.mu.Lock()
+		server := link.server
+		r.mu.Unlock()
+		if server != nil {
+			_ = server.Close()
+		}
+	}
+	return heal
+}
+
+func (r *listenerRelay) blackholeNew() (heal func()) {
+	hole := make(chan struct{})
+	r.mu.Lock()
+	r.blackhole = hole
+	r.mu.Unlock()
+	return sync.OnceFunc(func() {
+		r.mu.Lock()
+		if r.blackhole == hole {
+			r.blackhole = nil
+		}
+		r.mu.Unlock()
+		close(hole)
+	})
+}
+
+func (r *listenerRelay) dropRequests(name, prefix string) (stop func()) {
+	r.mu.Lock()
+	if r.drops == nil {
+		r.drops = map[string]string{}
+	}
+	r.drops[name] = prefix
+	r.mu.Unlock()
+	return sync.OnceFunc(func() {
+		r.mu.Lock()
+		if r.drops[name] == prefix {
+			delete(r.drops, name)
+		}
+		r.mu.Unlock()
+	})
+}
+
+func (r *listenerRelay) dropFor(name string) string {
+	if name == "" {
+		return ""
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.drops[name]
+}
+
+func (l *listenerRelayLink) forward(data []byte, drop string) []byte {
+	l.nameMu.Lock()
+	defer l.nameMu.Unlock()
+	l.pending = append(l.pending, data...)
+	var out []byte
+	for {
+		end := bytes.Index(l.pending, []byte("\r\n"))
+		if end < 0 {
+			return out
+		}
+		size := end + 2
+		fields := strings.Fields(string(l.pending[:end]))
+		if len(fields) >= 3 && (strings.EqualFold(fields[0], "PUB") || strings.EqualFold(fields[0], "HPUB")) {
+			total, err := strconv.Atoi(fields[len(fields)-1])
+			if err == nil {
+				size += total + 2
+			}
+			if len(l.pending) < size {
+				return out
+			}
+			if drop != "" && strings.HasPrefix(fields[1], drop) {
+				l.pending = l.pending[size:]
+				continue
+			}
+		}
+		out = append(out, l.pending[:size]...)
+		l.pending = l.pending[size:]
+	}
+}
+
 func (r *listenerRelay) countRequests(keys ...string) (stop func() []listenerRelayRequest) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -387,7 +483,13 @@ func (r *listenerRelay) countRequests(keys ...string) (stop func() []listenerRel
 }
 
 func (r *listenerRelay) pass(link *listenerRelayLink) {
-	for _, gate := range []chan struct{}{r.frozen(), r.cutGate(link.connection())} {
+	var hole chan struct{}
+	if link.connection() == "" {
+		r.mu.Lock()
+		hole = r.blackhole
+		r.mu.Unlock()
+	}
+	for _, gate := range []chan struct{}{hole, r.frozen(), r.cutGate(link.connection())} {
 		if gate == nil {
 			continue
 		}

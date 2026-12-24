@@ -2,14 +2,34 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "dedupe",
-    srcs = ["dedupe.go"],
+    srcs = [
+        "cache.go",
+        "dedupe.go",
+        "joining.go",
+        "kv.go",
+        "memory.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dedupe",
     visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
 )
 
 go_test(
     name = "dedupe_test",
     size = "small",  # keep
-    srcs = ["dedupe_test.go"],
+    srcs = [
+        "cache_test.go",
+        "kv_test.go",
+        "main_test.go",
+        "memory_test.go",
+    ],
     embed = [":dedupe"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/testnats",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
 )

@@ -447,7 +447,7 @@ type senderStandIn struct {
 func (r *hourRig) senderReceives(sessionID string) *senderStandIn {
 	r.t.Helper()
 	relay := newRelayRigUnownedOnAs(r.t, relayRigClient(r.t, r.uri), r.uri, relayPauseFirst, relayPauseMax, nil)
-	relay.relays.setOwned(true)
+	relay.relays.setOwned(endlessTerm())
 	sender := &senderStandIn{sessionID: sessionID, standIn: startSessionStandIn(r.t, r.uri, sessionID, answerDone)}
 	relay.subscribe(r.t, consumerRegistration(sessionID, "epoch-1"))
 	return sender
@@ -1487,7 +1487,7 @@ func TestADeadLetterClaimIsTakenOverForTheReasonItWasMade(t *testing.T) {
 	const refuser = "ses_claim_holder"
 	judged := func(holder string, cursor bus.KeptRoleCursor, at time.Duration) keptCopyVerdict {
 		return judgeKeptRoleCopy(listenerDeliveryHandlerConfig{}, "claimed-role", holder, session.SessionEntry{Capabilities: []string{"btw"}}, stored,
-			keptCopyClaimOf(cursor, stored.Sequence), func() time.Time { return stored.Time.Add(at) }, func(bus.MsgKey, string) bool { return false })
+			keptCopyClaimOf(cursor, stored.Sequence), func() time.Time { return stored.Time.Add(at) })
 	}
 	if verdict := judged("", mode, 3*time.Hour); verdict.step != keptCopyDeadLetter || verdict.drop.reason != deadLetterDeliveryMode ||
 		verdict.drop.mode != "steer" || verdict.report != nil {
@@ -1558,7 +1558,7 @@ func TestAKeptConflictWithoutASenderReportsFailedDelivery(t *testing.T) {
 	}
 	cfg.roleKeptExpiredUnaccounted = counts.NewCounter(hourExpiredUnaccounted, "test")
 	verdict := judgeKeptRoleCopy(cfg, role, "", session.SessionEntry{}, stored,
-		keptCopyClaimOf(cursor, stored.Sequence), func() time.Time { return stored.Time.Add(time.Minute) }, nil)
+		keptCopyClaimOf(cursor, stored.Sequence), func() time.Time { return stored.Time.Add(time.Minute) })
 	if verdict.step != keptCopyEnd || verdict.report == nil {
 		t.Fatal("the copy has no sender: want an end with an operator-visible failure, not a silent drop")
 	}

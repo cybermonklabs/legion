@@ -115,7 +115,7 @@ func TestForcedOrderAPullWaitsForItsConsumersExactPullSubscription(t *testing.T)
 	if err := awaitPullReady(t, ctx, consumers.client.Connection, name, read); err != nil {
 		t.Fatal(err)
 	}
-	p, err := consumers.Pull(ctx, session, name)
+	p, err := consumers.Pull(ctx, session, name, nil)
 	if err != nil {
 		t.Fatalf("pull %s: %v", name, err)
 	}

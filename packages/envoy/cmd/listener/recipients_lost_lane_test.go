@@ -38,7 +38,7 @@ func newLostLaneRig(t *testing.T) *relayRig {
 	holdRigDeliveryBounds(t, consumers)
 	rig := startUnownedRelayRig(t, consumers, url, nil)
 	rig.relays.clock = newRelayBounds()
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	if err := rig.harness.registry.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the registry's caches: %v", err)
 	}

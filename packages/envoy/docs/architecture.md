@@ -101,7 +101,11 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   The operator's `envoy-infra buckets create` provisions it with the `MaxAge` `session.BucketMaxAge`, whose doc comment says how it relates to the gone horizon.
   At start, the listener applies `ENVOY_SESSION_MAX_AGE` to an existing bucket's `MaxAge`; unset, the listener leaves an existing bucket as it is.
   That age bounds how long a record survives, not how long a session is alive: liveness is computed from each record's `UpdatedAt` (see “Session state”), never from the presence of a key
-- JetStream KV bucket `envoy_listener` with a 20m `MaxAge` for what a machine's listeners share: the delivery lease
+- JetStream KV bucket `envoy_listener` with a 20m `MaxAge` for what a machine's listeners share: the delivery lease, its clean-hand-back marks and the delivery ledger
+- JetStream KV bucket `envoy_last_seen` lets shared listeners on any machine read a lapsed session's `last_seen`.
+  Its `MaxAge` is that record's window, the session TTL and its last-seen retention (2h, never less than the TTL) past the last registration, plus the interest reaper's 15m: 4h15m at the default 2h TTL.
+  A longer TTL raises it at each listener's open of the bucket, and no open lowers it.
+  A shared listener retries opening it on its main connection without holding back the lease or, after the first try (at most 6 s), readiness. Edge listeners and shared listeners that have not opened it keep last-seen times in their own processes.
 - JetStream KV bucket `legion_agents`, no TTL and never deleted, for the Legion agent registry: one entry per Legion session the daemon ran, under `session.<id>`, the same entry under `role.<role_token>.<id>`, and, for an agent of an issue, under `issue.<ISSUE>.<id>`; a project controller's entry names no issue and has no issue key (`project.*` is the daemon's own and no listener read reaches it)
 - Each listener serves `envoy_interests` and `envoy_sessions` from an in-memory copy its watcher keeps (`internal/kvwatch`), and the role claims of `envoy_roles` too.
   The role claim watcher also reads its bucket in full on a schedule (`kvwatch.WithScheduledRead`, `roleClaimRepairInterval` in `internal/store/role_claim_repair.go`), so a claim the copy lost is put back and one the bucket no longer holds is taken out within `store.RoleClaimRepairBound`.
@@ -468,8 +472,10 @@ On the publish route it follows the role-lane project check and precedes the rea
 A target whose entry the store holds within the gone horizon is resolved whatever its state, so a
 send to an `unresponsive` session is published to its inbox and waits there for it. The `404` is
 only a target with no entry within the gone horizon and no known-session record; it reports that
-target's `state` as `gone`, and its `last_seen` while the registry still remembers it (two hours
-past the last registration, `session.LastSeenMemory`), so a caller never reads a refusal as the end
+target's `state` as `gone`, and its `last_seen` while the registry can still name it (the session
+TTL and its last-seen retention past the last registration, 4 hours at the defaults: the time its
+`seen.` record in `envoy_last_seen` gives, which that bucket keeps for longer, or this listener's
+own on a listener that has not opened that bucket), so a caller never reads a refusal as the end
 of a session that is merely quiet. A listener whose known-session store does not answer (no store,
 a bucket its grant does not open yet, its first read not complete, or a copy past its stale bound)
 holds no records, so a target with no entry within the gone horizon gets the `404` there, and one
@@ -694,7 +700,8 @@ It counts no receipt: a role forward counts `delivered` once the stream stored i
 | --- | --- |
 | `delivered` | A role forward the stream acknowledged storing for its holder |
 | `skipped` | Nothing to deliver: the session's own consumer holds the message and the relay of that consumer delivers it, a message on a session's agent subject that the session's consumer took (read at the delivery after the listener's hold) or that no consumer of the session holds, the durable's subject matches no session of this machine, or a role message would echo back to the session that holds the role |
-| `dedupe` | A repeat the dedupe cache recognised as already delivered, or the attempt cache as already attempted |
+| `dedupe` | A repeat the delivery ledger every pod of the machine shares recognised as already delivered, or as already attempted by this process |
+| `deferred` | A pair the delivery ledger holds another pod's attempt for, which may still be delivering it: the durable lane retries the message once that attempt can be taken over, and a core lane, which retries nothing, skips it |
 | `kept` | A role message no live holder could take, kept for one hour for the next session to hold the role live, and dropped at the end of that hour if none does |
 | `failed` | The delivery, the role forward, or the delivery-mode guard before either, failed |
 | `handed_off` | A message the listener handed to a stopped Legion agent's daemon instead of a session: a message on the agent subject of a session with no record (`offerAgentDeliveryToLegion`), and a role publish whose role has no live holder (`roleSend.noHolder`) |
@@ -1950,9 +1957,10 @@ that already showed the message drops the copy by its event id. A pass reads at 
 two hundred messages and writes the record again with the sequence it reached. The claim route's
 handover runs passes before it walks the lane, on whichever pod of the machine served the claim and
 within its handover window rather than the request, and the sweep runs passes of every record that
-is not finished every five minutes, on the pod holding the machine's delivery lease alone; two pods'
-passes over one record store each copy once, so a listener that stopped at any step delays a
-message and loses none. After an ordinary record's one-hour window ends, a pass uses filtered stream info and,
+is not finished every five minutes, on the pod holding the machine's delivery lease alone, each
+copy and record write held to its receive term and the lease's loss deadline; two pods' passes over
+one record store each copy once, so a listener that stopped at any step delays a message and loses
+none. After an ordinary record's one-hour window ends, a pass uses filtered stream info and,
 if the previous holder's subject is not empty, the newest stored message's sequence. If no
 messages remain at or after the record's saved sequence, the pass marks it finished without
 reading the claim. Otherwise it checks the claim and reads through that bound, without asking
@@ -2001,7 +2009,8 @@ the claim stands, and the client's next claim judges and writes the record. A `p
 no session consumer can be named for (one holding `.`, `*`, `>`, `/`, `\` or whitespace) is
 answered `400` before anything is written. A handover record's passes are a takeover record's,
 run where those run - the claim route's on the pod that served the claim, the sweep's on the pod
-holding the machine's delivery lease alone - with five differences.
+holding the machine's delivery lease alone, each copy and record write held to its receive term -
+with five differences.
 
 First, while the replaced session is `live` they copy nothing and set the record back as a pass
 that finds the previous holder holding the role does: a session that answers reads its own
@@ -2159,8 +2168,10 @@ same way, with the values the copy keeps as above, and the walk forwards it. A f
 no read can tell (not a JSON object, or a topic or `role` that is not a string and names no role)
 is sent to the session whose subject holds it, as a frame that is no role message is. So the relay
 ends no message: every role message it tells is copied or delivered. A claim read or a copy that
-failed gives the frame back with a delay, neither delivered nor acknowledged. A frame that is no
-role message costs the read of its topic and role and nothing
+failed gives the frame back with a delay, neither delivered nor acknowledged, while the relays'
+term allows an act on the consumer; once the term is over or its loss deadline has passed, the
+frame is left at the consumer, unanswered, for the next relay of the session (`takeOverFrame`).
+A frame that is no role message costs the read of its topic and role and nothing
 else. A forward to a holder from the role lane, the publish route or Dispatch's outbox whose
 resolution is 55 minutes old when its publish starts (`roles.ForwardFenceAge`, the keep window
 less one sweep interval) resolves the holder again first, so a forward the previous holder was

@@ -246,12 +246,15 @@ func (s *SessionConsumers) SetMaxAckPending(n int) { s.maxAckPending = n }
 
 func (s *SessionConsumers) Drain(timeout time.Duration) error { return s.client.Drain(timeout) }
 
-func (s *SessionConsumers) Publish(ctx context.Context, msg *nats.Msg) error {
+func (s *SessionConsumers) Publish(ctx context.Context, msg *nats.Msg, bound ConsumerBound) error {
 	if err := s.client.checkSend(msg); err != nil {
 		return err
 	}
 	if err := s.client.ensureConnWithContext(ctx); err != nil {
 		return err
+	}
+	if bound != nil && bound() <= 0 {
+		return ErrSessionConsumerBound
 	}
 	return s.client.refused(s.client.Connection().PublishMsg(msg), msg)
 }
@@ -326,6 +329,12 @@ func (s *SessionConsumers) readDelivered(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// Flush waits for the connection's server to process the messages sent before it.
+func (s *SessionConsumers) Flush(ctx context.Context) error {
+	_, _, err := Bounded(ctx, nil, func() (struct{}, error) { return struct{}{}, s.client.Connection().FlushWithContext(ctx) })
+	return err
 }
 
 type SessionConsumerStart struct {
