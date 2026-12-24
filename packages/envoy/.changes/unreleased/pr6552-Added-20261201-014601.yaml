@@ -26,8 +26,9 @@ body: |-
   When only the stamp changes, stored counts stay available until a refresh stores the stamp under
   the same definition, without recounting, refilling or waking a worker. Before serving, startup
   refreshes a stale persisted stamp while keeping the stored counts and fill progress. The worker
-  passes on each mark, on each count or claim release another worker's commit announces, and on a
-  read every 5 seconds of one index entry that finds a mark more than a second old, not on a timer.
+  passes on each mark, on each count or claim release another worker's commit announces, on a
+  read every 5 seconds of one index entry that finds a mark more than a second old, and when a
+  cut issue's retry (below) is due, on no other timer.
   `GET /api/v1/issues/{key}` with no `referenced_by_count`, its `referenced_by_count=stored_or_live`
   and `GET /api/v2/issues/{key}?include=referenced_by_count` answer the stored count, or the live
   one where none is stored; `referenced_by_count=stored` answers the stored count, or null with no
@@ -47,10 +48,12 @@ body: |-
   statement timeout the issue read's own count has, not the server role's 30 s default; a count
   that timeout ends is logged with its issue and how long it ran and keeps its marks, the pass,
   round or sweep goes on, and the issue stays in the queue line. Each process's worker and fill
-  keep their own waits: each tries that issue again after the others, one at a time, a minute
-  after the cut at the soonest, the wait doubling with each cut in a row up to an hour, so W of
-  them cost at most W tries an hour once their waits reach an hour; the sweep leaves it as it
-  leaves an issue another worker holds and counts it in the line of its end. Each process logs and records once a minute the age of
+  keep their own waits: each pays one count of at most 170 s the first time it meets such an
+  issue, then tries it again after the others, one at a time, a minute after the cut at the
+  soonest, the wait doubling with each cut in a row up to an hour, so W of them cost at most W
+  tries for each step of the wait and, once their waits reach an hour, at most W an hour; the
+  sweep leaves it as it leaves an issue another worker holds and counts it in the line of its end.
+  Each process logs and records once a minute the age of
   its oldest unacknowledged mark (`envoy_dispatch_backlink_mark_oldest_seconds`). A process opens
   one connection more for the sweep's lease and one for the socket's relay, 138 in all. On
   `envoy-infra:gcp:Dispatch`'s default database tier, 500 connections less PostgreSQL's 3 reserved slots leave 497, which admit

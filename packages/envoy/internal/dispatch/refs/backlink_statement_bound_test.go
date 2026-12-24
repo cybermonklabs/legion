@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -46,6 +47,14 @@ type backlinkCutPool struct {
 	cuts, gateCuts atomic.Int32
 	counting       func(issue string)
 	executing      func(sql string)
+	querying       func(sql string)
+}
+
+func (p *backlinkCutPool) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if p.querying != nil {
+		p.querying(sql)
+	}
+	return p.BacklinkPool.Query(ctx, sql, args...)
 }
 
 func (p *backlinkCutPool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
@@ -125,6 +134,25 @@ func holdBacklinkClaim(t *testing.T, database *store.Store, issue string) (relea
 			t.Fatalf("let %s's claim go: %v", issue, err)
 		}
 	}
+}
+
+func untilBacklinkLoopIdles(t *testing.T, id uint64, loop, what string) {
+	t.Helper()
+	header := fmt.Sprintf("goroutine %d [select", id)
+	frame := "refs." + loop + "("
+	testwait.Eventually(t, what, func() bool {
+		return slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool {
+			if !strings.HasPrefix(trace, header) {
+				return false
+			}
+			for _, line := range strings.Split(trace, "\n")[1:] {
+				if !strings.HasPrefix(line, "\t") && !strings.HasPrefix(line, "runtime.") {
+					return strings.Contains(line, frame)
+				}
+			}
+			return false
+		})
+	})
 }
 
 func newBacklinkCutProcess(t *testing.T, database *store.Store, issues ...string) (*backlinkProcess, *backlinkCutPool) {
@@ -359,7 +387,10 @@ func TestAnIssueTheBoundCutWaitsForEveryOtherOwedIssue(t *testing.T) {
 //     and the pass after reads that mark and counts ACME-4 before ACME-3;
 //   - loop: RunBacklinkMarks's loop on a fake clock cuts both counts and, once their retries are
 //     due, counts both with no other signal, the second in a pass of its own that it starts at
-//     once.
+//     once;
+//   - held: the same loop, with ACME-2's claim held by another connection once both are cut,
+//     passes once when their retries are due, skips ACME-2, counts ACME-3 in that pass and waits
+//     for a release; at one, once the claim is let go, it counts ACME-2.
 func TestAPassRetriesOneDueCutIssueAndReadsTheListAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("pass", func(t *testing.T) {
@@ -421,6 +452,44 @@ func TestAPassRetriesOneDueCutIssueAndReadsTheListAgain(t *testing.T) {
 		fake.AwaitArmedAt(t, "the loop to wait for the retries of ACME-2 and ACME-3", backlinkCutStart.Add(time.Minute))
 		fake.Set(backlinkCutStart.Add(time.Minute))
 		testwait.Until(t, "the loop to count ACME-2 and ACME-3 once their retries are due", func() ([]string, bool) {
+			owing := backlinkIssuesOwing(t, database.Pool, definition)
+			return owing, len(owing) == 0
+		})
+		requireBacklinkCountsAreQ(t, database, definition, backlinkReaders)
+	})
+	t.Run("held", func(t *testing.T) {
+		t.Parallel()
+		database := storetest.Open(t)
+		newBacklinkSeed(t, database)
+		process, pool := newBacklinkCutProcess(t, database, "ACME-2", "ACME-3")
+		definition := process.fill(t, database).Definition
+		markBacklinkIssue(t, database, "ACME-2")
+		markBacklinkIssue(t, database, "ACME-3")
+		pool.cuts.Store(2)
+		var passes atomic.Int32
+		pool.querying = func(sql string) {
+			if strings.Contains(sql, "issue_backlink_issues_owed") {
+				passes.Add(1)
+			}
+		}
+		fake := clocktest.New(backlinkCutStart)
+		loop := startBacklinkLoop(t, func(ctx context.Context) { runBacklinkMarksOn(ctx, fake, process.identity, nil, nil, nil) })
+		fake.AwaitArmedAt(t, "the loop to wait for the retries of ACME-2 and ACME-3", backlinkCutStart.Add(time.Minute))
+		release := holdBacklinkClaim(t, database, "ACME-2")
+		untilBacklinkLoopIdles(t, loop, "runBacklinkMarksOn", "the loop to wait for the retries of ACME-2 and ACME-3")
+		before := passes.Load()
+		fake.Set(backlinkCutStart.Add(time.Minute))
+		testwait.Until(t, "the loop to count ACME-3 while ACME-2's claim is held", func() ([]string, bool) {
+			owing := backlinkIssuesOwing(t, database.Pool, definition)
+			return owing, slices.Equal(owing, []string{"ACME-2"})
+		})
+		untilBacklinkLoopIdles(t, loop, "runBacklinkMarksOn", "the loop, ACME-2's claim held, to wait for a release")
+		if n := passes.Load() - before; n != 1 {
+			t.Errorf("the loop passed %d times from the retries' due time to its wait for a release, want 1", n)
+		}
+		release()
+		process.identity.CountCommitted()
+		testwait.Until(t, "the loop to count ACME-2 once its claim is let go and a release wakes it", func() ([]string, bool) {
 			owing := backlinkIssuesOwing(t, database.Pool, definition)
 			return owing, len(owing) == 0
 		})
@@ -622,11 +691,15 @@ func TestTheLoopsArmACutRetryAtItsDueTimeAndStopItOnReturn(t *testing.T) {
 //     forgets it and ends the fill;
 //   - wake: RunBacklinkFill, with ACME-2's count cut and the claim of the issue the fill ranks last
 //     held, waits for ACME-2's retry; once the claim is let go, a count's commit (CountCommitted)
-//     runs a round that counts that issue, the clock not moved;
+//     runs a round that counts that issue, the clock not moved; with ACME-2's retry left alone,
+//     another count's commit runs no round;
 //   - end: with every issue stored but the fill not ended, since its last round's end found ACME-9,
 //     made after its rank, RunBacklinkFill's round counts nothing and finds ACME-10, made the same
 //     way, so it does not end the fill; it waits for a count's commit (CountCommitted), and at one
-//     counts ACME-10 and ends the fill.
+//     counts ACME-10 and ends the fill;
+//   - held: RunBacklinkFill, with ACME-2's and ACME-3's counts cut and the claim of the one it ranks
+//     first held once both are cut, runs one round when their retries are due, skips that one and
+//     waits for a release; at one, once the claim is let go, it counts both and ends the fill.
 //
 // Each ends with every stored count Q.
 func TestTheFillMovesPastACountTheBoundCuts(t *testing.T) {
@@ -826,8 +899,14 @@ func TestTheFillMovesPastACountTheBoundCuts(t *testing.T) {
 		}
 		release := holdBacklinkClaim(t, database, last)
 		pool.cuts.Store(1)
+		var rounds atomic.Int32
+		pool.executing = func(sql string) {
+			if sql == backlinkFillSortedSQL {
+				rounds.Add(1)
+			}
+		}
 		fake := clocktest.New(backlinkCutStart)
-		startBacklinkLoop(t, func(ctx context.Context) { runBacklinkFillOn(ctx, fake, process.identity, 1) })
+		loop := startBacklinkLoop(t, func(ctx context.Context) { runBacklinkFillOn(ctx, fake, process.identity, 1) })
 		fake.AwaitArmedAt(t, "the fill to wait for ACME-2's retry", backlinkCutStart.Add(time.Minute))
 		release()
 		process.identity.CountCommitted()
@@ -835,6 +914,14 @@ func TestTheFillMovesPastACountTheBoundCuts(t *testing.T) {
 			parts := len(storedBacklinkParts(t, database.Pool, last, definition.ID))
 			return parts, parts > 0
 		})
+		fake.AwaitArmedAt(t, "the fill, ACME-2's retry left alone, to wait for it", backlinkCutStart.Add(time.Minute))
+		untilBacklinkLoopIdles(t, loop, "runBacklinkFillOn", "the fill to wait for ACME-2's retry alone")
+		ranks, arms := rounds.Load(), fake.Arms()
+		process.identity.CountCommitted()
+		untilBacklinkLoopIdles(t, loop, "runBacklinkFillOn", "the fill to wait after a count's commit")
+		if rounds.Load() != ranks || fake.Arms() != arms {
+			t.Errorf("a count's commit while only ACME-2's retry waits ran %d rounds and armed %d timers, want none: the fill waits for the retry alone", rounds.Load()-ranks, fake.Arms()-arms)
+		}
 		fake.Set(backlinkCutStart.Add(time.Minute))
 		testwait.Until(t, "the fill to end once ACME-2's retry is due and its count no longer cut", func() (time.Time, bool) {
 			_, ended := fillTimes(t, database, definition.ID)
@@ -874,9 +961,51 @@ func TestTheFillMovesPastACountTheBoundCuts(t *testing.T) {
 			}
 			return n, n == 1
 		})
-		untilBacklinkLoopWaits(t, loop, "the fill, whose round counted nothing and did not end, to wait")
+		untilBacklinkLoopIdles(t, loop, "runBacklinkFillOn", "the fill, whose round counted nothing and did not end, to wait")
 		process.identity.CountCommitted()
 		testwait.Until(t, "the fill to count ACME-10 and end once a count commits", func() (time.Time, bool) {
+			_, ended := fillTimes(t, database, definition.ID)
+			return ended, !ended.IsZero()
+		})
+		requireBacklinkCountsAreQ(t, database, definition.ID, backlinkReaders)
+	})
+	t.Run("held", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		database := storetest.Open(t)
+		newBacklinkSeed(t, database)
+		process, pool := newBacklinkCutProcess(t, database, "ACME-2", "ACME-3")
+		definition := process.current(t)
+		ranked, err := process.identity.worker(definition).fillRank(ctx)
+		if err != nil {
+			t.Fatalf("rank the issues the fill counts: %v", err)
+		}
+		first := "ACME-2"
+		if slices.IndexFunc(ranked, func(issue backlinkFillIssue) bool { return issue.key == "ACME-3" }) <
+			slices.IndexFunc(ranked, func(issue backlinkFillIssue) bool { return issue.key == "ACME-2" }) {
+			first = "ACME-3"
+		}
+		var rounds atomic.Int32
+		pool.executing = func(sql string) {
+			if sql == backlinkFillSortedSQL {
+				rounds.Add(1)
+			}
+		}
+		pool.cuts.Store(2)
+		fake := clocktest.New(backlinkCutStart)
+		loop := startBacklinkLoop(t, func(ctx context.Context) { runBacklinkFillOn(ctx, fake, process.identity, 1) })
+		fake.AwaitArmedAt(t, "the fill to wait for the retries of ACME-2 and ACME-3", backlinkCutStart.Add(time.Minute))
+		release := holdBacklinkClaim(t, database, first)
+		untilBacklinkLoopIdles(t, loop, "runBacklinkFillOn", "the fill to wait for the retries of ACME-2 and ACME-3")
+		before := rounds.Load()
+		fake.Set(backlinkCutStart.Add(time.Minute))
+		untilBacklinkLoopIdles(t, loop, "runBacklinkFillOn", fmt.Sprintf("the fill, %s's claim held, to wait for a release", first))
+		if n := rounds.Load() - before; n != 1 {
+			t.Errorf("the fill ran %d rounds from the retries' due time to its wait for a release, want 1", n)
+		}
+		release()
+		process.identity.CountCommitted()
+		testwait.Until(t, fmt.Sprintf("the fill to count ACME-2 and ACME-3 and end once %s's claim is let go and a count commits", first), func() (time.Time, bool) {
 			_, ended := fillTimes(t, database, definition.ID)
 			return ended, !ended.IsZero()
 		})
