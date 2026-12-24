@@ -1,4 +1,3 @@
-import { Button } from "@legion/design/ui";
 import {
   createContext,
   type FocusEvent,
@@ -18,7 +17,7 @@ import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { borderDefault, borderTransparent, card } from "../../theme/shell-classes";
 import { AnchoredPanel } from "../AnchoredPanel";
 import { BarAction, type BarActionProps } from "../BarAction";
-import { FUNNEL_GLYPH, INFO_GLYPH, SLIDERS_GLYPH } from "../bar-look";
+import { barButton, FUNNEL_GLYPH, INFO_GLYPH, SLIDERS_GLYPH } from "../bar-look";
 import { Chip } from "../Chip";
 import { ColumnsMenu, type ColumnsMenuProps } from "../ColumnsMenu";
 import { CONTROL, type ControlSize, controlIn, controlSidePadding } from "../control-names";
@@ -489,7 +488,8 @@ export function ControlRow<TData = unknown>({
         {search.placeholder === undefined ? null : (
           <span
             aria-hidden="true"
-            className={`invisible h-0 border-x text-sm whitespace-pre max-xl:text-input-floor ${controlSidePadding[size]} ${search.hint === undefined ? "" : SEARCH_HINT_ROOM} ${borderTransparent}`}
+            // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
+            className={`invisible h-0 border-x text-sm whitespace-pre max-xl:text-base ${controlSidePadding[size]} ${search.hint === undefined ? "" : SEARCH_HINT_ROOM} ${borderTransparent}`}
           >
             {search.placeholder}
           </span>
@@ -504,12 +504,12 @@ export function ControlRow<TData = unknown>({
     const clearShown = clear !== undefined && !narrowBar;
     const fields = trigger.children;
     triggerSlot = (
-      <div className="flex shrink-0 items-stretch gap-1" data-row-slot="">
+      <div className="flex shrink-0 items-stretch" data-row-slot="">
         <PanelTrigger
           {...trigger}
           appearance={{
             kind: "bar",
-            look: { icon: narrowControls ? FUNNEL_GLYPH : undefined },
+            look: { icon: narrowControls ? FUNNEL_GLYPH : undefined, joined: clearShown },
           }}
           label={FILTER_WORD}
           size={size}
@@ -524,18 +524,20 @@ export function ControlRow<TData = unknown>({
           )}
         </PanelTrigger>
         {clearShown ? (
-          <Button
+          // biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's native control; the design Button takes no className and only a string child, so it cannot draw this control unchanged
+          <button
             aria-label="Clear filters"
+            className={barButton(size, tinted ? "tint" : "quiet", true, "rounded-r-lg")}
             onClick={(event) => {
               const from = event.currentTarget;
               handOff.start({ from, index: -1, panelPlace: null }, (into) => from.contains(into));
               clear();
             }}
             title="Clear filters"
-            variant={tinted ? "secondary" : "ghost"}
+            type="button"
           >
-            ×
-          </Button>
+            <span aria-hidden="true">×</span>
+          </button>
         ) : null}
       </div>
     );

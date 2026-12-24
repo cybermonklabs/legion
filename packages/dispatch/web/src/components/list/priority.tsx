@@ -111,7 +111,8 @@ export function PriorityEditor({
         >
           {variant === "header" ? (
             <span
-              className={`inline-flex min-w-0 max-w-full items-center gap-1 text-sm font-semibold [overflow-wrap:anywhere] ${
+              // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
+              className={`inline-flex min-w-0 max-w-full items-center gap-[5px] text-sm leading-5 font-semibold [overflow-wrap:anywhere] ${
                 priority === null ? pageQuietText : pageInkText
               }`}
               {...mark}
@@ -129,7 +130,8 @@ export function PriorityEditor({
           )}
         </MultiSelect>
         <PrioritySource
-          className={`ml-1 min-w-0 [overflow-wrap:anywhere] ${variant === "header" ? "text-sm" : "text-xs"}`}
+          // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
+          className={`ml-1 min-w-0 [overflow-wrap:anywhere] ${variant === "header" ? "text-sm leading-5" : "text-xs"}`}
           from={from}
         />
         {inheritedWords === null ? null : (

@@ -621,8 +621,10 @@ test("with narrowings that differ, the trigger's count is their number and Clear
     expect(trigger.contains(button)).toBe(false);
     expect(button.contains(trigger)).toBe(false);
     expect(button.parentElement).toBe(trigger.parentElement);
-    for (const name of tableFilterActive.split(" ")) expect(trigger).toHaveClass(name);
-    expect(button).toHaveAttribute("data-design-focus", "");
+    for (const name of tableFilterActive.split(" ")) {
+      expect(trigger).toHaveClass(name);
+      expect(button).toHaveClass(name);
+    }
     await user.click(button);
     expect(clear).toHaveBeenCalledTimes(1);
   } finally {

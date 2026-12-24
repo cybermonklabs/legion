@@ -180,7 +180,8 @@ const BoardColumnView = memo(function BoardColumnView({
       )}
       {read.hasMore ? (
         <button
-          className={`mt-3 w-full rounded-md border px-3 py-2 text-sm ${borderDefault} ${listFocusRing}`}
+          // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
+          className={`mt-3 w-full rounded-xl border px-3 py-2 text-sm ${borderDefault} ${listFocusRing}`}
           data-board-next
           disabled={read.loadingMore}
           onClick={() => {

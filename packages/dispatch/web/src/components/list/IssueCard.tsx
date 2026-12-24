@@ -53,7 +53,8 @@ export function IssueCard({
   return (
     <article
       aria-label={`${issue.key} ${issue.title}`}
-      className={`relative cursor-grab rounded-lg border p-3 ${card} ${cardHoverBorder} ${listFocusRing} ${
+      // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
+      className={`relative cursor-grab rounded-xl border p-3 ${card} ${cardHoverBorder} ${listFocusRing} ${
         isDragging ? "opacity-50" : ""
       }`}
       data-board-card={issue.key}

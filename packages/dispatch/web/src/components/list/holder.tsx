@@ -148,7 +148,8 @@ export function ClaimChip({
     <span
       className={
         inDetails
-          ? `block min-w-0 max-w-full py-1 text-sm [overflow-wrap:anywhere] xl:py-0 ${pageInkText}`
+          ? // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
+            `block min-w-0 max-w-full text-sm leading-7 [overflow-wrap:anywhere] xl:leading-5 ${pageInkText}`
           : `${pillClassName(takeable ? "label" : "selected-label", page !== null, true, pill.wrapped)} min-w-0 max-w-full gap-1`
       }
       data-list-part="holder"
