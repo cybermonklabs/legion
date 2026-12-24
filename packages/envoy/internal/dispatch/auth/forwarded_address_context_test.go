@@ -48,7 +48,7 @@ func TestEveryConsumerOfTheClientAddressReadsTheResolvedOne(t *testing.T) {
 	}{
 		{"the access log's address", func(t *testing.T) any {
 			before := len(logtest.JSONLines(t, logged.String()))
-			accesslog.HandlerFunc("/api/v1/whoami", func(http.ResponseWriter, *http.Request) {})(httptest.NewRecorder(), resolved(t, "/api/v1/whoami"))
+			accesslog.HandlerFunc("/api/v1/whoami", func(http.ResponseWriter, *http.Request) {}, nil)(httptest.NewRecorder(), resolved(t, "/api/v1/whoami"))
 			return loggedAddress(t, before, accesslog.Message)
 		}},
 		{"the previous-token line's address", func(t *testing.T) any {
@@ -61,6 +61,9 @@ func TestEveryConsumerOfTheClientAddressReadsTheResolvedOne(t *testing.T) {
 				t.Fatal("the previous shared token was refused")
 			}
 			return loggedAddress(t, before, "dispatch: request authenticated with a previous shared agent token")
+		}},
+		{"the broker token limit's key", func(t *testing.T) any {
+			return auth.ForwardedAddress(resolved(t, "/api/v1/whoami"))
 		}},
 	} {
 		t.Run(consumer.name, func(t *testing.T) {

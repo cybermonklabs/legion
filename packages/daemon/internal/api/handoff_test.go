@@ -848,7 +848,7 @@ func TestHandoffCompleteAnswersALeftCompletionNamingNoRecordAsNoLongerTheRolesPh
 		{
 			name: "the issue held from testing",
 			stand: func(t *testing.T, h *harness, _ liveClaim) phase.Phase {
-				holdFrom(t, h, "LEGION-208", phase.Testing)
+				heldByStop(t, h, "LEGION-208", phase.Testing)
 				return phase.Held
 			},
 			code: "HANDOFF_NOT_CURRENT_PHASE",

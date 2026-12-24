@@ -1168,12 +1168,15 @@ func crowdOneItemsWindows(
 	t *testing.T, database *store.Store, embedder embed.Embedder, kind, owner, project string, rows int, vector []float32,
 ) {
 	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `
+	if err := storetest.WithoutStatementTimeout(context.Background(), database.Pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(context.Background(), `
 		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)
 		select $6, $5 || '#c' || n, 'another window of one item',
 		       md5(n::text), md5(n::text), $1, $2::vector, now(), array['b1'], $3
 		from generate_series(1, $4) n
-	`, embedder.Identity(), embed.Literal(vector), project, rows, owner, searchMeaningArmKinds[kind]); err != nil {
+	`, embedder.Identity(), embed.Literal(vector), project, rows, owner, searchMeaningArmKinds[kind])
+		return err
+	}); err != nil {
 		t.Fatalf("write %d windows of %s %s: %v", rows, kind, owner, err)
 	}
 }

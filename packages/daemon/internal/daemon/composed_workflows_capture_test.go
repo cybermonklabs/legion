@@ -8,14 +8,19 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	publicgithubtest "github.com/sjawhar/envoy/githubtest"
 
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
 const composedPinnedWriter = "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65"
@@ -149,3 +154,87 @@ func composedHTTP(t *testing.T, r *personHandoverRig, name, method, path string,
 	composedCapture(t, name, map[string]any{"method": method, "path": path, "status": status, "body": json.RawMessage(answer)}, r.baseURL, "http://dispatch.example", r.d.base, "http://daemon.example")
 	return answer
 }
+
+func composedDump(t *testing.T, name, dsn string) {
+	t.Helper()
+	composedPostgresTool(t, "pg_dump", dsn, "--format=custom", "--no-owner", "--no-acl", "--no-password",
+		"--file", filepath.Join(composedEvidence(t), name))
+}
+
+func composedPostgresTool(t *testing.T, tool, dsn string, args ...string) {
+	t.Helper()
+	config, err := pgconn.ParseConfig(dsn)
+	if err != nil {
+		t.Fatalf("%s: pgx refuses the test database connection", tool)
+	}
+	if config.Database == "" {
+		t.Fatalf("%s: the test connection names no database", tool)
+	}
+	plain, err := testdb.DatabaseURL(dsn, config.Database)
+	if err != nil {
+		t.Fatalf("%s: normalize the test database connection: %v", tool, err)
+	}
+	resolved, err := exec.Command("python3", "-I", "-c", "import sys; print(sys.executable)").Output()
+	python := strings.TrimSpace(string(resolved))
+	if err != nil || !filepath.IsAbs(python) {
+		t.Fatalf("%s: python3 on PATH named no interpreter by its absolute path (sys.executable %q): %v", tool, resolved, err)
+	}
+	if _, err := os.Stat(python); err != nil {
+		t.Fatalf("%s: the interpreter python3 named: %v", tool, err)
+	}
+	command := exec.CommandContext(t.Context(), python, "-c", composedDumpRunner, tool,
+		filepath.Join(liveCLICheckout(t), "scripts", "e2e", "lib", "loopback-dsn.py"))
+	command.Args = append(command.Args, args...)
+	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}
+	for _, variable := range os.Environ() {
+		if strings.HasPrefix(variable, "PG") {
+			command.Env = append(command.Env, variable)
+		}
+	}
+	command.Env = append(command.Env,
+		"PGHOST="+config.Host, "PGPORT="+strconv.Itoa(int(config.Port)), "PGUSER="+config.User,
+		"PGDATABASE="+config.Database, "PGPASSWORD="+config.Password,
+		"LEGION_E2E_COMPOSED_DUMP_DSN="+plain)
+	command.Dir = t.TempDir()
+	if output, err := command.CombinedOutput(); err != nil {
+		message := string(output)
+		for _, secret := range []string{dsn, plain, config.Password} {
+			if secret != "" {
+				message = strings.ReplaceAll(message, secret, "<redacted>")
+			}
+		}
+		t.Fatalf("run %s on the scratch database: %v: %s", tool, err, message)
+	}
+}
+
+const composedDumpRunner = `
+import ctypes
+import os
+import runpy
+import sys
+
+tool = sys.argv[1]
+guard = runpy.run_path(sys.argv[2])
+try:
+    library = guard["libpq"]()
+except guard["Refusal"]:
+    sys.exit(tool + ": cannot load libpq to read the test connection")
+dsn = os.environ.pop("LEGION_E2E_COMPOSED_DUMP_DSN")
+message = ctypes.c_char_p()
+options = library.PQconninfoParse(os.fsencode(dsn), ctypes.byref(message))
+if not options:
+    sys.exit(tool + ": libpq refuses the normalized test connection")
+try:
+    index = 0
+    while options[index].keyword:
+        option = options[index]
+        if option.val is not None:
+            if not option.envvar:
+                sys.exit(tool + ": no environment variable for libpq option " + option.keyword.decode())
+            value = os.fsdecode(option.val)
+            os.environ[option.envvar.decode()] = value
+        index += 1
+finally:
+    library.PQconninfoFree(options)
+os.execvpe(tool, [tool, *sys.argv[3:]], os.environ)
+`

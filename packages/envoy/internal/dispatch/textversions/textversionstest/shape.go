@@ -29,6 +29,10 @@ func (k ProductionKind) BytesARow() float64 {
 	return float64(k.BodyBytes+k.SearchBytes) / float64(k.Rows)
 }
 
+func (k ProductionKind) RowsAnIssue() float64 {
+	return float64(k.Rows) / float64(Production[0].Items)
+}
+
 var Production = []ProductionKind{
 	{Kind: "issue", Rows: 110_761, Items: 16_958, BodyBytes: 14_009_678, SearchBytes: 2_038_488_807},
 	{Kind: "comment", Rows: 271_557, Items: 269_480, BodyBytes: 280_008_780, SearchBytes: 370_694_271},

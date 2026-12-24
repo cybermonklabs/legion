@@ -47,6 +47,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
@@ -83,6 +84,20 @@ func testDSN(t *testing.T) string {
 }
 
 var testClones sync.Map
+
+func isTestClone(t *testing.T, dsn string) bool {
+	clone, ok := testClones.Load(t)
+	return ok && clone == dsn
+}
+
+func migrateTestStore(t *testing.T, ctx context.Context, dsn string, st *store.Store) {
+	t.Helper()
+	if !isTestClone(t, dsn) {
+		if _, err := st.Migrate(ctx); err != nil {
+			t.Fatalf("migrate the test store: %v", err)
+		}
+	}
+}
 
 func shortTempDir(t *testing.T) string {
 	t.Helper()
@@ -337,9 +352,7 @@ func boots(t *testing.T, cfg config.Config) (int, time.Time) {
 		t.Fatalf("open the store: %v", err)
 	}
 	defer st.Close()
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate the store: %v", err)
-	}
+	migrateTestStore(t, ctx, cfg.PostgresDSN, st)
 	count, firstBootAt, err := st.Boots(ctx, cfg.Project)
 	if err != nil {
 		t.Fatalf("read the boots: %v", err)
@@ -947,23 +960,24 @@ func TestTheStateListsTheHeldLifecycleRowBehindItsIssuesRunningOne(t *testing.T)
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(st.Close)
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateTestStore(t, ctx, cfg.PostgresDSN, st)
 	records := record.NewStore()
-	held := runningRoot(issue, phase.Held)
-	held.Hold = &record.Hold{From: phase.Implementing}
+	root := runningRoot(issue, phase.Implementing)
+	const entry = 1
 	suspend, err := record.NewOutboxRow(issue, record.SuperviseRequest{Op: "suspend", Tree: issue, Role: claim.RolePlanner, Generation: 1}, time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := seedIssueAt(ctx, tx, records, held, phase.Held); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, root, root.Phase); err != nil {
+			return err
+		}
+		if _, err := recordtest.SeedEntry(ctx, tx, records, issue, claim.RoleImplementer, record.RunEntry{Entry: entry, Task: "Implement the change."}, time.Time{}); err != nil {
 			return err
 		}
 		return records.Enqueue(ctx, tx, suspend)
 	}); err != nil {
-		t.Fatalf("record the held issue and its running suspend: %v", err)
+		t.Fatalf("record the issue at implementing and its earlier suspend: %v", err)
 	}
 	var running int64
 	if err := st.Pool().QueryRow(ctx, "select id from outbox where issue = $1", issue).Scan(&running); err != nil {
@@ -975,29 +989,22 @@ func TestTheStateListsTheHeldLifecycleRowBehindItsIssuesRunningOne(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
+	openTree(t, st.Pool(), cfg.Project, issue)
+	holdSlot(t, st.Pool(), issue)
+	worker, err := claim.NewToken(project, issue, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
 	engine := workflow.New(records, workflow.Config{Project: project, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
-	result, err := intake.ApplyFact(ctx, st.Pool(), "api", "retry:"+issue, intake.RetryOrEscalate{Issue: issue, Decision: intake.RetryDecision}, engine)
+	result, err := intake.ApplyFact(ctx, st.Pool(), "api", "retry:"+issue,
+		intake.RestartPhase{Issue: issue, Role: claim.RoleImplementer, Claim: worker}, engine)
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("apply the retry = %+v, %v; want it accepted", result.Refusal, err)
 	}
-	var starts []int64
-	rows, err := st.Pool().Query(ctx, "select id from outbox where issue = $1 and kind = $2 and payload->>'op' = 'start' order by id", issue, string(record.OutboxKindSupervise))
-	if err != nil {
-		t.Fatalf("read the retry's start rows: %v", err)
-	}
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			t.Fatalf("scan a start row: %v", err)
-		}
-		starts = append(starts, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate the retry's start rows: %v", err)
-	}
-	if len(starts) != 1 {
-		t.Fatalf("the retry queued %d start rows, want the one that carries its task", len(starts))
+	starts := entryStartRows(t, st.Pool(), issue)
+	if len(starts) != 1 || starts[0].request.Role != claim.RoleImplementer ||
+		starts[0].request.Entry != entry || !starts[0].request.ResendEntry || starts[0].request.Task == "" {
+		t.Fatalf("the retry's starts = %+v, want one implementer start resending work at entry %d", starts, entry)
 	}
 
 	d := startDaemon(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}))
@@ -1005,12 +1012,12 @@ func TestTheStateListsTheHeldLifecycleRowBehindItsIssuesRunningOne(t *testing.T)
 	if len(got) != len(starts) {
 		t.Fatalf("heldOutboxRows = %+v, want the retry's one start row alone", got)
 	}
-	for i, id := range starts {
+	for i, start := range starts {
 		if got[i].WaitedSeconds < 0 {
 			t.Fatalf("heldOutboxRows[%d] = %+v, want a wait of zero or more seconds", i, got[i])
 		}
 		got[i].WaitedSeconds = 0
-		if want := (api.HeldOutboxRow{ID: id, Kind: "supervise", Issue: issue, WaitsOn: running}); got[i] != want {
+		if want := (api.HeldOutboxRow{ID: start.row.ID, Kind: "supervise", Issue: issue, WaitsOn: running}); got[i] != want {
 			t.Fatalf("heldOutboxRows[%d] = %+v, want %+v", i, got[i], want)
 		}
 	}
@@ -1134,9 +1141,7 @@ func TestTheStateNamesThePacedCatchUpWaitingOnItsOutboxRow(t *testing.T) {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(st.Close)
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateTestStore(t, ctx, cfg.PostgresDSN, st)
 	records := record.NewStore()
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	due := now.Add(30 * time.Second)
@@ -1769,14 +1774,17 @@ func seedLiveTreeOn(t *testing.T, cfg config.Config, repo string) string {
 		t.Fatal(err)
 	}
 	root := cfg.Project + "-1"
-	st, err := testpg.OpenStore(context.Background(), cfg.PostgresDSN)
-	if err != nil {
-		t.Fatalf("open the store: %v", err)
-	}
-	_, err = st.Migrate(context.Background())
-	st.Close()
-	if err != nil {
-		t.Fatalf("migrate the store: %v", err)
+	if !isTestClone(t, cfg.PostgresDSN) {
+		ctx := context.Background()
+		st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
+		if err != nil {
+			t.Fatalf("open the store: %v", err)
+		}
+		_, err = st.Migrate(ctx)
+		st.Close()
+		if err != nil {
+			t.Fatalf("migrate the store: %v", err)
+		}
 	}
 	seedWorkflowTree(t, cfg.PostgresDSN, project, record.Issue{Key: root, Repo: repo, DefaultBranch: "main", GitHubRepo: repo,
 		Project: cfg.Project, Tree: root, Title: "a tree on " + repo, Phase: phase.Implementing, Generation: 1, Status: "in_progress",
