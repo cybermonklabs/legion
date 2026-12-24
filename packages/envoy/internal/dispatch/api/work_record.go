@@ -41,7 +41,7 @@ func (s *server) getWorkRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	issue, err := scanEngineIssue(tx.QueryRow(ctx, `select `+engineIssueColumns+` from issues where key = $1`, key))
+	issue, err := scanEngineIssue(tx.QueryRow(ctx, engineIssueByKey, key))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

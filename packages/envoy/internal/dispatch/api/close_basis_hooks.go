@@ -29,8 +29,9 @@ func wireVerificationCloseBasis(documents docs.API, refresh delivery.CloseBasisR
 func queueVerificationCloseBasisTarget(batch *store.WriteBatch, artifactID string, key *string) {
 	batch.Queue("find the verification document's work record", `select artifacts.issue_key from artifacts
 		where artifacts.id=$1 and `+verificationRolePredicate+`
-		and exists (select from issues i join work_records w on w.issue_key=i.key
-			where i.key=artifacts.issue_key and i.mode='a2')
+		and exists (select from work_records w
+			join issue_engine_state issue_state on issue_state.issue_key=w.issue_key
+			where w.issue_key=artifacts.issue_key and issue_state.mode='a2')
 		and not exists (select from artifact_deletions d where d.artifact_id=artifacts.id and d.deleted_at is not null)`,
 		artifactID).QueryRow(func(row pgx.Row) error {
 		err := row.Scan(key)
@@ -51,9 +52,9 @@ func (s *server) captureCloseBasis(ctx context.Context, tx pgx.Tx, key string, a
 func (s *server) refreshEngineCloseBasis(ctx context.Context, tx pgx.Tx, key string, actor model.Actor) error {
 	var issue engineIssue
 	var revision int64
-	err := tx.QueryRow(ctx, `select `+engineIssueColumns+`, w.record_revision
-		from issues join work_records w on w.issue_key=issues.key
-		where key=$1 and status <> 'done' and mode='a2'`, key).
+	err := tx.QueryRow(ctx, `select `+engineIssueColumns+`, w.record_revision`+issueRowFrom+`
+		join work_records w on w.issue_key=i.key
+		where i.key=$1 and i.status <> 'done' and issue_state.mode='a2'`, key).
 		Scan(&issue.Key, &issue.Project, &issue.Mode, &issue.Custodian, &issue.RunEpoch, &issue.ModeEpoch, &issue.Revision, &revision)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil

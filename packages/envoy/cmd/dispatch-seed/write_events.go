@@ -246,7 +246,7 @@ func (r *seedRun) issuePayloads(ctx context.Context) (map[string]model.IssueEven
 	defer rows.Close()
 	payloads := make(map[string]model.IssueEventPayload, len(r.plan.issues))
 	for rows.Next() {
-		var issue model.Issue
+		issue := model.Issue{RunEpoch: 1, Mode: "a1", ModeEpoch: 1}
 		var createdBy []byte
 		var tooDeep bool
 		if err := rows.Scan(&issue.Key, &issue.Project, &issue.Number, &issue.Title, &issue.Priority,

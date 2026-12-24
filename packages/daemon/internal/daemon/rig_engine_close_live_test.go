@@ -93,7 +93,9 @@ func testEngineCloseBasis(t *testing.T) {
 	}
 	defer db.Close(t.Context())
 	var seq int64
-	if _, err := db.Exec(t.Context(), `update issues set mode='a2', status='in_progress' where key=$1`, issue); err != nil {
+	if _, err := db.Exec(t.Context(), `
+		with moved as (update issues set status='in_progress' where key=$1 returning key)
+		insert into issue_engine_state (issue_key, mode) select key, 'a2' from moved`, issue); err != nil {
 		t.Fatal(err)
 	}
 	request(http.MethodPut, path+"/claim", map[string]any{

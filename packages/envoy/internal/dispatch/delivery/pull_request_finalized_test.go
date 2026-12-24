@@ -28,7 +28,7 @@ func TestFinalizedMergeBindingAndProtectionCanChangeAfterTheReceipt(t *testing.T
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	issue := seedHeadIssue(t, ctx, pool, 623)
-	if _, err := pool.Exec(ctx, `update issues set mode='a2' where key=$1`, issue); err != nil {
+	if _, err := pool.Exec(ctx, `insert into issue_engine_state (issue_key, mode) values ($1, 'a2')`, issue); err != nil {
 		t.Fatal(err)
 	}
 	for _, statement := range []string{
@@ -196,8 +196,10 @@ func testFinalizedWebhook(t *testing.T, base, mode, wantOutcome string, wantProt
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
 	issue := seedHeadIssue(t, ctx, pool, 621)
-	if _, err := pool.Exec(ctx, `update issues set mode = $2 where key = $1`, issue, mode); err != nil {
-		t.Fatal(err)
+	if mode == "a2" {
+		if _, err := pool.Exec(ctx, `insert into issue_engine_state (issue_key, mode) values ($1, 'a2')`, issue); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := pool.Exec(ctx, `insert into work_records(issue_key,record_revision) values ($1, 8)`, issue); err != nil {
 		t.Fatal(err)
@@ -400,7 +402,7 @@ func TestFinalizedReceiptMovesItsOpenObligation(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	a, b := seedHeadIssue(t, ctx, pool, 631), seedHeadIssue(t, ctx, pool, 632)
-	if _, err := pool.Exec(ctx, `update issues set mode='a2' where key in ($1,$2)`, a, b); err != nil {
+	if _, err := pool.Exec(ctx, `insert into issue_engine_state (issue_key, mode) values ($1, 'a2'), ($2, 'a2')`, a, b); err != nil {
 		t.Fatal(err)
 	}
 	broker := events.NewBroker()
@@ -461,7 +463,7 @@ func TestDroppingABindingMovesTheReceiptObligationToItsCarrier(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	owner, carrier := seedHeadIssue(t, ctx, pool, 633), seedHeadIssue(t, ctx, pool, 634)
-	if _, err := pool.Exec(ctx, `update issues set mode='a2' where key in ($1,$2)`, owner, carrier); err != nil {
+	if _, err := pool.Exec(ctx, `insert into issue_engine_state (issue_key, mode) values ($1, 'a2'), ($2, 'a2')`, owner, carrier); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `insert into work_pr_bindings(repo,number,issue_key,task_id,carrier_issue)

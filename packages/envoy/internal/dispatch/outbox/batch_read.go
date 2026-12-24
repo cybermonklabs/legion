@@ -109,7 +109,7 @@ const readBatchSQL = `
 	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 	       ` + threadreach.IssueSessionClaimantSQL + `,
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
-	       r.window_size, ri.key, ri.project_key, e.engine_payload, coalesce(e.engine_project, ''), e.engine_issue_key
+	       r.window_size, ri.key, ri.project_key
 	from ranked r
 	cross join lateral (select * from events where id = r.id limit 1) e
 	left join issues i on i.key = e.issue_key
@@ -162,7 +162,6 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 		var actor, payload, refused []byte
 		var destinations []pgtype.Text
 		var owner, recordKey, recordProject *string
-		var engine json.RawMessage
 		if err := rows.Scan(
 			&item.event.ID,
 			&item.ownerSeq,
@@ -188,9 +187,6 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 			&item.windowSize,
 			&recordKey,
 			&recordProject,
-			&engine,
-			&item.event.EngineProject,
-			&item.event.EngineIssueKey,
 		); err != nil {
 			item.failure = fmt.Errorf("read event: %w", err)
 			item.failureLog = "dispatch outbox: read event"
@@ -199,16 +195,13 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 			stopped = true
 			continue
 		}
-		if len(engine) != 0 {
-			item.event.Engine = engine
-		}
 		if owner != nil {
 			item.owner = *owner
 		}
 		if recordKey != nil && recordProject != nil {
 			item.record = &recordIssue{key: *recordKey, project: *recordProject}
 		}
-		if item.record != nil || item.event.EngineIssueKey != nil {
+		if item.record != nil {
 			item.owner = ownerlessLanePrefix + strconv.FormatInt(item.event.ID, 10)
 		}
 		for _, destination := range destinations {

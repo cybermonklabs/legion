@@ -61,10 +61,10 @@ func TestAnUnlistedChildsReopenMovesItsClosedListedParent(t *testing.T) {
 	rig.requireIssue(t, parent, "in_progress", "")
 	for key, status := range map[string]string{child: "todo", parent: "in_progress"} {
 		var count int
-		err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from events
-			where engine_issue_key=$1 and type='issue.status_changed'
-			and engine_payload->'payload'->>'old_status'='done'
-			and engine_payload->'payload'->>'new_status'=$2`, key, status).Scan(&count)
+		err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from engine_events
+			where issue_key=$1 and owner_event_id is null and type='issue.status_changed'
+			and payload->'payload'->>'old_status'='done'
+			and payload->'payload'->>'new_status'=$2`, key, status).Scan(&count)
 		if err != nil || count != 1 {
 			t.Fatalf("%s: %d reopen facts (want one), error %v", key, count, err)
 		}
@@ -164,7 +164,7 @@ func TestOpenStatusWriteDoesNotTakeTheDeploymentLock(t *testing.T) {
 	parent := rig.fileIn(t, ruleProject, "Rule parent", "in_progress", "")
 	child := rig.fileIn(t, ruleUnlistedProject, "Open child", "todo", parent)
 	ctx := t.Context()
-	if _, err := rig.database.Pool.Exec(ctx, `update issues set mode='a2' where key=$1`, parent); err != nil {
+	if _, err := rig.database.Pool.Exec(ctx, `insert into issue_engine_state (issue_key, mode) values ($1, 'a2')`, parent); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := rig.database.Pool.Exec(ctx, `insert into work_records(issue_key) values($1)`, parent); err != nil {

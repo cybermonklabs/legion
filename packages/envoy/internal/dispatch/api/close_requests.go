@@ -17,7 +17,7 @@ import (
 type refusedCloseContextKey struct{}
 
 func (s *server) saveRefusedEngineCloseBasis(ctx context.Context, tx pgx.Tx, key string, actor model.Actor) error {
-	issue, err := scanEngineIssue(tx.QueryRow(ctx, `select `+engineIssueColumns+` from issues where key=$1`, key))
+	issue, err := scanEngineIssue(tx.QueryRow(ctx, engineIssueByKey, key))
 	if err != nil {
 		return err
 	}
@@ -139,7 +139,7 @@ func (s *server) applyWorkClose(ctx context.Context, tx pgx.Tx, origin engineIss
 		if !child || !visible {
 			return engineAnswerRefused("writer_not_permitted"), nil
 		}
-		target, err = scanEngineIssue(tx.QueryRow(ctx, `select `+engineIssueColumns+` from issues where key=$1`, action.TargetIssue))
+		target, err = scanEngineIssue(tx.QueryRow(ctx, engineIssueByKey, action.TargetIssue))
 		if err != nil {
 			return engineevent.EngineHTTPAnswer{}, err
 		}

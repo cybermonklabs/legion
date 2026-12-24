@@ -61,13 +61,16 @@ func TestEngineEventsFollowCommitOrderNotEventID(t *testing.T) {
 	change := rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+newer.Key, map[string]any{"status": "todo"})
 	requireTaken(t, "commit the higher event ID first", change, http.StatusOK)
 	_, err = tx.Exec(ctx, `
-		insert into events (id, issue_key, seq, type, actor, payload, engine_payload, notify)
+		insert into events (id, issue_key, seq, type, actor, payload, notify)
 		overriding system value
 		values ($1, $2, $3, 'issue.labels_changed', '{"kind":"user","id":"alice"}',
-			'{"legion":true,"labels":["legion"]}',
-			'{"run_epoch":1,"mode":"a1","mode_epoch":1,"payload":{"legion":true}}', false)
+			'{"legion":true,"labels":["legion"]}', false)
 	`, low, older.Key, older.LastSeq+1)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `select record_engine_event($1, $2, null, $3, 'issue.labels_changed',
+		'{"run_epoch":1,"mode":"a1","mode_epoch":1,"payload":{"legion":true}}')`, low, older.Key, older.LastSeq+1); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -77,13 +80,15 @@ func TestEngineEventsFollowCommitOrderNotEventID(t *testing.T) {
 	requireTaken(t, "replay across both commits", response, http.StatusOK)
 	page := decodeBody[struct {
 		Events []struct {
+			EventID  string `json:"event_id"`
 			IssueKey string `json:"issue_key"`
 			EventSeq int64  `json:"event_seq"`
 		} `json:"events"`
 		NextAfter int64 `json:"next_after"`
 	}](t, response)
 	if len(page.Events) != 2 || page.Events[0].IssueKey != newer.Key || page.Events[0].EventSeq != 1 ||
-		page.Events[1].IssueKey != older.Key || page.Events[1].EventSeq != 2 || page.NextAfter != 2 {
+		page.Events[1].IssueKey != older.Key || page.Events[1].EventSeq != 2 ||
+		page.Events[1].EventID != fmt.Sprintf("dispatch-%d", low) || page.NextAfter != 2 {
 		t.Fatalf("commit-ordered replay: %+v; want %s then %s, cursor 2", page, newer.Key, older.Key)
 	}
 }
@@ -95,8 +100,8 @@ func TestEngineLabelsTreatLegionCaseInsensitively(t *testing.T) {
 	requireTaken(t, "add mixed-case label", rig.asPerson(t, http.MethodPatch,
 		"/api/v1/issues/"+issue.Key, map[string]any{"labels": []string{"Legion"}}), http.StatusOK)
 	var legion bool
-	err := rig.database.Pool.QueryRow(t.Context(), `select (engine_payload->'payload'->>'legion')::boolean
-		from events where engine_issue_key=$1 and type='issue.labels_changed'`, issue.Key).Scan(&legion)
+	err := rig.database.Pool.QueryRow(t.Context(), `select (payload->'payload'->>'legion')::boolean
+		from engine_events where issue_key=$1 and owner_event_id is null and type='issue.labels_changed'`, issue.Key).Scan(&legion)
 	if err != nil || !legion {
 		t.Fatalf("engine fact recognized Legion=%t, error %v", legion, err)
 	}
@@ -115,10 +120,9 @@ func TestAnUncommittedEngineFactDoesNotLetReplaySkipIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer holder.Rollback(ctx)
-	const insert = `insert into events (issue_key,seq,type,actor,payload,engine_payload,notify)
-		values ($1,$2,'issue.labels_changed','{"kind":"user","id":"alice"}','{}',
-		'{"run_epoch":1,"mode":"a1","mode_epoch":1,"payload":{"legion":true}}',false)`
-	if _, err := holder.Exec(ctx, insert, first.Key, first.LastSeq+1); err != nil {
+	const insert = `select record_engine_event(null, $1, null, null, 'issue.labels_changed',
+		'{"run_epoch":1,"mode":"a1","mode_epoch":1,"payload":{"legion":true}}')`
+	if _, err := holder.Exec(ctx, insert, first.Key); err != nil {
 		t.Fatal(err)
 	}
 	other, err := pool.Acquire(ctx)
@@ -129,7 +133,7 @@ func TestAnUncommittedEngineFactDoesNotLetReplaySkipIt(t *testing.T) {
 	pid := other.Conn().PgConn().PID()
 	write := make(chan error, 1)
 	go func() {
-		_, err := other.Exec(ctx, insert, second.Key, second.LastSeq+1)
+		_, err := other.Exec(ctx, insert, second.Key)
 		write <- err
 	}()
 	joined := false
@@ -173,6 +177,26 @@ func TestAnUncommittedEngineFactDoesNotLetReplaySkipIt(t *testing.T) {
 	if len(page.Events) != 2 || page.NextAfter != 2 {
 		t.Fatalf("replay did not reach both facts: %s", response.Body)
 	}
+	aborted, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer aborted.Rollback(ctx)
+	if _, err := aborted.Exec(ctx, insert, first.Key); err != nil {
+		t.Fatal(err)
+	}
+	if err := aborted.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, insert, second.Key); err != nil {
+		t.Fatal(err)
+	}
+	response = rig.send(t, "daemon-"+project, http.MethodGet, "/api/v2/engine/events?project="+project+"&after=2", nil)
+	requireTaken(t, "read past the aborted append", response, http.StatusOK)
+	page = decodeBody[engineevent.EngineEventsPage](t, response)
+	if len(page.Events) != 1 || page.NextAfter != 3 {
+		t.Fatalf("the aborted fact escaped or spent a project sequence: %s", response.Body)
+	}
 }
 
 func TestEngineStatusFactNamesTheControllerWithoutTheChildStatusRule(t *testing.T) {
@@ -189,8 +213,8 @@ func TestEngineStatusFactNamesTheControllerWithoutTheChildStatusRule(t *testing.
 	requireTaken(t, "the bound controller moves its issue", rig.send(t, "controller", http.MethodPatch, path(issue.Key), status), http.StatusOK)
 	for key, want := range map[string]string{twin.Key: "person", issue.Key: "controller"} {
 		var got string
-		err := rig.database.Pool.QueryRow(t.Context(), `select engine_payload->'payload'->>'writer_kind'
-			from events where engine_issue_key=$1 and type='issue.status_changed'`, key).Scan(&got)
+		err := rig.database.Pool.QueryRow(t.Context(), `select payload->'payload'->>'writer_kind'
+			from engine_events where issue_key=$1 and owner_event_id is null and type='issue.status_changed'`, key).Scan(&got)
 		if err != nil || got != want {
 			t.Errorf("%s writer_kind = %q, want %q (%v)", key, got, want, err)
 		}
@@ -214,8 +238,8 @@ func TestEngineControllerBindingDoesNotOverrideThePersonOrDaemonWriter(t *testin
 		requireTaken(t, "move the issue with its proven writer",
 			rig.send(t, writer.token, http.MethodPatch, path, map[string]any{"status": "todo"}), http.StatusOK)
 		var got string
-		err := rig.database.Pool.QueryRow(t.Context(), `select engine_payload->'payload'->>'writer_kind'
-			from events where engine_issue_key=$1 and type='issue.status_changed'`, issue.Key).Scan(&got)
+		err := rig.database.Pool.QueryRow(t.Context(), `select payload->'payload'->>'writer_kind'
+			from engine_events where issue_key=$1 and owner_event_id is null and type='issue.status_changed'`, issue.Key).Scan(&got)
 		if err != nil || got != writer.kind {
 			t.Errorf("%s writer_kind = %q, want %q (%v)", issue.Key, got, writer.kind, err)
 		}
@@ -259,6 +283,11 @@ func TestEngineCopiesDoNotChangeTheLegacyIssueCursor(t *testing.T) {
 	page := decodeBody[engineevent.EngineEventsPage](t, replay)
 	if len(page.Events) != 3 || page.NextAfter != 3 {
 		t.Fatalf("engine did not keep the three facts: %s", replay.Body)
+	}
+	var legacyRows int
+	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from events
+		where type in ('issue.status_changed', 'issue.labels_changed')`).Scan(&legacyRows); err != nil || legacyRows != 0 {
+		t.Fatalf("old event readers can see %d engine-only rows, want none (%v)", legacyRows, err)
 	}
 	for i, want := range []string{"issue.status_changed", "issue.labels_changed", "issue.status_changed"} {
 		var got struct {

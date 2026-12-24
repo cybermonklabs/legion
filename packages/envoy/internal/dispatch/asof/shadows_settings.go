@@ -75,13 +75,19 @@ func projectsShadow(cut string) string {
 				select from public.events e
 				where e.project_key = p.key and e.type in ` + projectList + ` and e.created_at > ` + cut + `)
 			then p.proven_sessions else false end) as proven_sessions
-		, coalesce(
-			(select e.payload->>'default_mode' from public.events e
-				where e.project_key = p.key and e.type = 'project.updated' and e.created_at <= ` + cut + `
-					and e.payload ? 'default_mode'
-				order by e.seq desc limit 1),
-			'a1') as default_mode
 	from public.projects p
+	where p.created_at <= ` + cut
+}
+
+func projectEngineStateShadow(cut string) string {
+	return `select p.key as project_key, coalesce(s.default_mode, 'a1') as default_mode
+	from public.projects p
+	cross join lateral (
+		select e.payload->>'default_mode' as default_mode from public.events e
+		where e.project_key = p.key and e.type = 'project.updated' and e.created_at <= ` + cut + `
+			and e.payload ? 'default_mode'
+		order by e.seq desc limit 1
+	) s
 	where p.created_at <= ` + cut
 }
 

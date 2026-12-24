@@ -2014,11 +2014,15 @@ var issueRowLiveColumns = issueRowColumnsBeforeDecisions + refs.DecisionsDocumen
 var issueRowColumnsAfterProgress = `,
 		       ` + issueComponentsColumns + `,
 		       ` + refs.IssueRepoColumns + `, to_char(i.due_date, 'YYYY-MM-DD'),
-		       i.run_epoch, i.mode, i.mode_epoch`
+		       ` + issueEngineRunEpoch + `, ` + issueEngineMode + `, ` + issueEngineModeEpoch
 
-const issueRowFrom = `
-		from issues i
-		`
+const (
+	issueEngineStateJoin = ` left join issue_engine_state issue_state on issue_state.issue_key = i.key `
+	issueEngineRunEpoch  = `coalesce(issue_state.run_epoch, 1)`
+	issueEngineMode      = `coalesce(issue_state.mode, 'a1')`
+	issueEngineModeEpoch = `coalesce(issue_state.mode_epoch, 1)`
+	issueRowFrom         = ` from issues i` + issueEngineStateJoin
+)
 
 var issueRowJoins = `
 		` + issueAdvancesJoin + `

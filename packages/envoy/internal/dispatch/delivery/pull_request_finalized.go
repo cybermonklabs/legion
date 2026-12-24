@@ -441,11 +441,13 @@ func (refresh CloseBasisRefresh) writeFinalization(ctx context.Context, tx pgx.T
 	var mode string
 	var revision, runEpoch, modeEpoch int64
 	var protected, inDeliverySet bool
-	err = tx.QueryRow(ctx, `select i.mode, i.run_epoch, i.mode_epoch, coalesce(r.record_revision,0),
+	err = tx.QueryRow(ctx, `select coalesce(s.mode, 'a1'), coalesce(s.run_epoch, 1), coalesce(s.mode_epoch, 1), coalesce(r.record_revision,0),
 			$4 = 'merged' and exists (select 1 from repository_protected_bases where repo=f.repo and base_ref=$5),
 			`+currentDeliveryMembership+`
 		from (values ($1::text,$2::text,$3::bigint)) f(issue_key,repo,number)
-		join issues i on i.key=f.issue_key left join work_records r on r.issue_key=i.key`,
+		join issues i on i.key=f.issue_key
+		left join issue_engine_state s on s.issue_key=i.key
+		left join work_records r on r.issue_key=i.key`,
 		*issue, repo, number, outcome, base).Scan(&mode, &runEpoch, &modeEpoch, &revision, &protected, &inDeliverySet)
 	if err != nil {
 		return nil, err
@@ -519,8 +521,9 @@ func cancelFinalizedObligation(ctx context.Context, tx pgx.Tx, broker *events.Br
 	var mode string
 	var runEpoch, modeEpoch int64
 	err := tx.QueryRow(ctx, `update work_obligations o set state='cancelled',cancel_reason=$3
-		from issues i where o.obligation_id=$1::text::uuid and o.addressed_issue=$2 and o.state='open'
-			and i.key=o.addressed_issue returning i.mode,i.run_epoch,i.mode_epoch`, id, issue, reason).
+		from issues i left join issue_engine_state s on s.issue_key=i.key
+		where o.obligation_id=$1::text::uuid and o.addressed_issue=$2 and o.state='open'
+			and i.key=o.addressed_issue returning coalesce(s.mode, 'a1'), coalesce(s.run_epoch, 1), coalesce(s.mode_epoch, 1)`, id, issue, reason).
 		Scan(&mode, &runEpoch, &modeEpoch)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Event{}, nil
@@ -546,7 +549,8 @@ func (refresh CloseBasisRefresh) refreshReceipt(ctx context.Context, tx pgx.Tx, 
 		var needed bool
 		err := tx.QueryRow(ctx, `select exists (
 			select from issues i join work_records w on w.issue_key=i.key
-			where i.key=$1 and i.status <> 'done' and i.mode='a2')`, *issue).Scan(&needed)
+			join issue_engine_state s on s.issue_key=i.key
+			where i.key=$1 and i.status <> 'done' and s.mode='a2')`, *issue).Scan(&needed)
 		if err != nil {
 			return nil, err
 		}

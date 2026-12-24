@@ -86,8 +86,8 @@ func TestProtectedMergeDeliversWhetherBindingArrivesBeforeOrAfterIt(t *testing.T
 			}
 			var holds bool
 			var published bool
-			if err := rig.database.Pool.QueryRow(ctx, `select holds, exists (select from events
-			    where issue_key=$1 and type='issue.close_basis' and engine_payload->'payload'->>'holds'='true')
+			if err := rig.database.Pool.QueryRow(ctx, `select holds, exists (select from engine_events
+			    where issue_key=$1 and type='issue.close_basis' and payload->'payload'->>'holds'='true')
 			    from issue_close_basis where issue_key=$1`, key).Scan(&holds, &published); err != nil || !holds || !published {
 				t.Fatalf("committed delivery did not publish a holding basis before close: holds=%t published=%t (%v)", holds, published, err)
 			}
@@ -195,9 +195,12 @@ func TestDeliverySetDoesNotReserveAnotherIssuesPullRequest(t *testing.T) {
 			token.Session, token.Projects = "architect", []string{"OTHER"}
 			rig.broker.Says("other-architect", token)
 			var revB int64
-			if err := rig.database.Pool.QueryRow(ctx, `update issues set mode='a2',
-				claimed_by='{"kind":"session","id":"architect"}', claimed_at=now()
-				where key=$1 returning last_seq`, b).Scan(&revB); err != nil {
+			if err := rig.database.Pool.QueryRow(ctx, `with claimed as (
+				update issues set claimed_by='{"kind":"session","id":"architect"}', claimed_at=now()
+				where key=$1 returning key,last_seq
+			), state as (
+				insert into issue_engine_state (issue_key, mode) select key,'a2' from claimed
+			) select last_seq from claimed`, b).Scan(&revB); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := rig.database.Pool.Exec(ctx, `update projects set default_repo='acme/widgets'
@@ -276,9 +279,12 @@ func TestDeliverySetStillRejectsTwoEffectiveBindings(t *testing.T) {
 	ctx := t.Context()
 	b := createdIssue(t, "create the second issue", createIssueUnder(t, rig.handler, "WORK", "Another task on the same repository", "", nil)).Key
 	var revB int64
-	if err := rig.database.Pool.QueryRow(ctx, `update issues set mode='a2',
-		claimed_by='{"kind":"session","id":"architect"}', claimed_at=now()
-		where key=$1 returning last_seq`, b).Scan(&revB); err != nil {
+	if err := rig.database.Pool.QueryRow(ctx, `with claimed as (
+		update issues set claimed_by='{"kind":"session","id":"architect"}', claimed_at=now()
+		where key=$1 returning key,last_seq
+	), state as (
+		insert into issue_engine_state (issue_key, mode) select key,'a2' from claimed
+	) select last_seq from claimed`, b).Scan(&revB); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := rig.database.Pool.Exec(ctx, `update projects set default_repo='acme/widgets' where key='WORK'`); err != nil {
@@ -309,7 +315,8 @@ func TestOnlyA2TakesAnArchitectSessionRequest(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			rig, caller, key, revision := newWorkLedgerRig(t)
-			if _, err := rig.database.Pool.Exec(t.Context(), `update issues set mode=$2 where key=$1`, key, mode); err != nil {
+			if _, err := rig.database.Pool.Exec(t.Context(), `insert into issue_engine_state (issue_key, mode)
+				values ($1, $2) on conflict (issue_key) do update set mode=excluded.mode`, key, mode); err != nil {
 				t.Fatal(err)
 			}
 			body := workLedgerBody(revision)

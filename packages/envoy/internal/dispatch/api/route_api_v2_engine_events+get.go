@@ -43,8 +43,8 @@ func (s *server) getEngineEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rows, err := pool.Query(r.Context(), `
-		select event_seq, engine_payload from events
-		where engine_project = $1 and event_seq > $2
+		select event_seq, payload from engine_events
+		where project = $1 and event_seq > $2
 		order by event_seq limit $3`, query.Project, query.After, query.Limit)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

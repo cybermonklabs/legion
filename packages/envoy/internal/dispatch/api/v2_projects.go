@@ -71,8 +71,10 @@ type projectV2 struct {
 }
 
 const projectV2Query = `
-		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions, p.created_at, p.default_assignee, p.default_mode
-		from projects p` + projectOpenAsksJoin + `
+		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions, p.created_at, p.default_assignee,
+		       coalesce(state.default_mode, 'a1')
+		from projects p
+		left join project_engine_state state on state.project_key = p.key` + projectOpenAsksJoin + `
 		where $1::text is null or p.key = $1
 		order by p.key
 		limit $2 offset $3`

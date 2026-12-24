@@ -506,7 +506,7 @@ func (s *server) loadCommentCreatedEvent(ctx context.Context, q queryer, comment
 		limit 1
 	`, ownerID, comment.ID).Scan(
 		&event.ID, &event.IssueKey, &event.ArtifactID, &event.Project, &event.Seq, &event.Type,
-		&actor, &event.Notify, &event.CreatedAt, &payload, &event.EngineIssueKey,
+		&actor, &event.Notify, &event.CreatedAt, &payload,
 	); err != nil {
 		return model.Event{}, err
 	}

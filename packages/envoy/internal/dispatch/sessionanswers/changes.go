@@ -144,13 +144,13 @@ type queryRower interface {
 
 const cursorCheckQuery = `
 	with walked as materialized (
-		select e.id, e.created_at, e.engine_issue_key is not null as engine_only
+		select e.id, e.created_at
 		from events e where e.id > $1 and e.id <= $2
 		order by e.id limit $3
 	)
 	select (select e.created_at from events e where e.id = $1),
-	       (select created_at from walked where not engine_only order by id limit 1),
-	       count(*) filter (where not engine_only), count(*)
+	       (select created_at from walked order by id limit 1),
+	       count(*)
 	from walked`
 
 // touchedQuery lists the items an after read touched, by kind and id: 'ask' for an ask's answer
@@ -188,7 +188,7 @@ const cursorCheckQuery = `
 var touchedQuery = `
 	with logged as materialized (
 		select e.type, e.actor, e.payload from events e
-		where e.id > $1 and e.id <= $2 and e.engine_issue_key is null
+		where e.id > $1 and e.id <= $2
 	), own as (
 		select type, payload from logged
 		where actor->>'kind' = 'session' and actor->>'id' = $5
@@ -378,8 +378,8 @@ const (
 
 func checkCursor(ctx context.Context, tx pgx.Tx, after Position, upTo int64, since time.Time) error {
 	var createdAt, next *time.Time
-	var following, walked int64
-	if err := tx.QueryRow(ctx, cursorCheckQuery, after.ID, upTo, maxAfterLogRows+1).Scan(&createdAt, &next, &following, &walked); err != nil {
+	var following int64
+	if err := tx.QueryRow(ctx, cursorCheckQuery, after.ID, upTo, maxAfterLogRows+1).Scan(&createdAt, &next, &following); err != nil {
 		return fmt.Errorf("read the cursor's event: %w", err)
 	}
 	switch {
@@ -387,7 +387,7 @@ func checkCursor(ctx context.Context, tx pgx.Tx, after Position, upTo int64, sin
 		return fmt.Errorf("%w: the log holds no event %d", ErrCursorStale, after.ID)
 	case after.ID > 0 && createdAt.UnixMicro() != after.CreatedAt.UnixMicro():
 		return fmt.Errorf("%w: event %d was created at %s, not %s", ErrCursorStale, after.ID, createdAt.UTC(), after.CreatedAt)
-	case walked > maxAfterLogRows:
+	case following > maxAfterLogRows:
 		return fmt.Errorf("%w: more than %d event rows follow event %d up to the horizon %d",
 			ErrCursorStale, maxAfterLogRows, after.ID, upTo)
 	case next != nil && next.Before(since):

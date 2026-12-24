@@ -111,6 +111,7 @@ func newIssue(key, project string, number int, title string, created time.Time) 
 		Labels: []string{}, BlockedBy: []string{}, Advances: []model.IssueAdvance{},
 		Components:    model.IssueComponents{Mode: "inherit", IDs: []string{}, Unknown: []string{}},
 		ExternalLinks: []model.ExternalLink{}, CreatedBy: &alice, CreatedAt: created, UpdatedAt: created,
+		RunEpoch: 1, Mode: "a1", ModeEpoch: 1,
 	}
 }
 

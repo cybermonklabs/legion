@@ -32,7 +32,11 @@ type engineIssue struct {
 	RunEpoch, ModeEpoch, Revision int64
 }
 
-const engineIssueColumns = `key, project_key, mode, coalesce(case when claimed_by->>'kind' = 'session' then claimed_by->>'id' end, ''), run_epoch, mode_epoch, last_seq`
+const engineIssueColumns = `i.key, i.project_key, ` + issueEngineMode + `,
+	coalesce(case when i.claimed_by->>'kind' = 'session' then i.claimed_by->>'id' end, ''),
+	` + issueEngineRunEpoch + `, ` + issueEngineModeEpoch + `, i.last_seq`
+
+const engineIssueByKey = `select ` + engineIssueColumns + issueRowFrom + `where i.key = $1`
 
 func scanEngineIssue(row pgx.Row) (engineIssue, error) {
 	var issue engineIssue
@@ -174,8 +178,8 @@ func (l engineRequestLedger) read(ctx context.Context, tx pgx.Tx, revision int64
 func unrecordedEngineDecisionByCustodian(ctx context.Context, q store.Queryer, issue, session, requestID string, runEpoch, modeEpoch int64) (bool, error) {
 	var allowed bool
 	err := q.QueryRow(ctx, `select exists (
-		select 1 from issues i where i.key=$1 and i.claimed_by->>'kind'='session' and i.claimed_by->>'id'=$2
-		and i.run_epoch=$4 and i.mode_epoch=$5
+		select 1`+issueRowFrom+`where i.key=$1 and i.claimed_by->>'kind'='session' and i.claimed_by->>'id'=$2
+		and `+issueEngineRunEpoch+`=$4 and `+issueEngineModeEpoch+`=$5
 	) and not exists (select 1 from engine_requests where request_id=$3)`, issue, session, requestID, runEpoch, modeEpoch).Scan(&allowed)
 	return allowed, err
 }
@@ -223,7 +227,7 @@ func (s *server) storeEngineRequest(
 			return answer, false, err
 		}
 	}
-	issue, err := scanEngineIssue(tx.QueryRow(ctx, `select `+engineIssueColumns+` from issues where key = $1`, key))
+	issue, err := scanEngineIssue(tx.QueryRow(ctx, engineIssueByKey, key))
 	if err != nil {
 		return answer, false, err
 	}

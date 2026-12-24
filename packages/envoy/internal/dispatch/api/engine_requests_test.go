@@ -27,9 +27,14 @@ func newWorkLedgerRigOn(t *testing.T, options testServerOptions) (*brokerTokenRi
 		rig.broker.Says(session, token)
 	}
 	var revision int64
-	if err := rig.database.Pool.QueryRow(t.Context(), `update issues set mode = 'a2',
-		claimed_by = '{"kind":"session","id":"architect"}', claimed_at = now()
-		where key = $1 returning last_seq`, key).Scan(&revision); err != nil {
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		with claimed as (
+			update issues set claimed_by = '{"kind":"session","id":"architect"}', claimed_at = now()
+			where key = $1 returning key, last_seq
+		), state as (
+			insert into issue_engine_state (issue_key, mode) select key, 'a2' from claimed
+		)
+		select last_seq from claimed`, key).Scan(&revision); err != nil {
 		t.Fatal(err)
 	}
 	return rig, caller, key, revision

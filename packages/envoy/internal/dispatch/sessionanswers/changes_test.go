@@ -606,58 +606,34 @@ func TestAnAfterReadSkipsEngineOnlyEvents(t *testing.T) {
 	t.Parallel()
 	f := afterReadFixture(t)
 	cursor := f.position(t)
-	now := time.Now()
-	const rawLimit = 1_000
-	engineEvents := func(count int, at time.Time) {
-		f.exec(`
-			insert into events (engine_issue_key, seq, type, actor, payload, notify, engine_payload, created_at)
-			select 'AN-1', 0, 'issue.labels_changed', '{"kind":"user","id":"alice"}', '{}', false,
-			       '{"run_epoch":1,"mode":"a1","mode_epoch":1,"payload":{"legion":true}}', $2
-			from generate_series(1, $1::integer)
-		`, count, at)
+	f.exec(`
+		select record_engine_event(null, 'AN-1', null, null, 'issue.labels_changed',
+			'{"run_epoch":1,"mode":"a1","mode_epoch":1,"payload":{"legion":true}}')
+		from generate_series(1, 1001)
+	`)
+	f.send()
+	change := f.changesSince(t, answersReader, cursor)
+	if len(change.Changed) != 0 || len(change.Removed) != 0 || change.Next != cursor {
+		t.Fatalf("engine-only facts changed the legacy cursor %v: %+v", cursor, change)
 	}
-	engineEvents(1, now.Add(-8*24*time.Hour))
-	f.editComment(f.items.onIssue, "The queue needs two indexes.", now, agentTopic(answersReader))
+	f.editComment(f.items.onIssue, "The queue needs two indexes.", time.Now(), agentTopic(answersReader))
 	f.send()
+	change = f.changesSince(t, answersReader, cursor)
+	f.requireChanged(t, answersReader, change.Changed,
+		model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: f.items.onIssue.ID})
+}
 
-	t.Run("window", func(t *testing.T) {
-		change := f.changesSince(t, answersReader, cursor)
-		f.requireChanged(t, answersReader, change.Changed,
-			model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: f.items.onIssue.ID})
-	})
-
-	recent := f.position(t)
-	engineEvents(maxAfterEvents+1, now)
+func TestAnAfterReadBoundsTheCursorScan(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	cursor := f.position(t)
+	f.exec(`
+		insert into events (seq, type, actor, payload, notify, published_at)
+		select 0, 'test.unnamed', '{"kind":"system","id":"test"}', '{}', false, now()
+		from generate_series(1, 2000)
+	`)
 	f.send()
-	newest := f.newest(t)
-
-	t.Run("limit", func(t *testing.T) {
-		change := f.changesSince(t, answersReader, recent)
-		if len(change.Changed) != 0 || len(change.Removed) != 0 || change.Next.ID != newest {
-			t.Fatalf("after engine-only events, got %+v, want no changed or removed items and next event %d", change, newest)
-		}
-	})
-
-	t.Run("touched walk", func(t *testing.T) {
-		plan := explaintest.AnalyzedPlanUnder(t, t.Context(), f.database.Pool, touchedQuery, nil,
-			cursor.ID, newest, nil, agentTopic(answersReader), answersReader)
-		for _, node := range explaintest.Nodes(t, plan) {
-			if node.SubplanName == "CTE logged" {
-				if node.Loops != 1 || node.Rows != 1 {
-					t.Fatalf("the touched walk produced %v rows in %v scans, want one row in one scan", node.Rows, node.Loops)
-				}
-				read := node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck
-				if node.Relation != "events" || read > float64(maxAfterEvents+3) {
-					t.Errorf("the touched walk visited %.0f rows via %s, want at most %d event rows:\n%s",
-						read, node, maxAfterEvents+3, plan)
-				}
-				return
-			}
-		}
-		t.Fatalf("the plan did not report the logged event scan:\n%s", plan)
-	})
-
-	checkPlan := func(t testing.TB, plan json.RawMessage, bound int) {
+	readRows := func(t testing.TB, plan json.RawMessage) float64 {
 		t.Helper()
 		var read float64
 		for _, node := range explaintest.Nodes(t, plan) {
@@ -665,56 +641,22 @@ func TestAnAfterReadSkipsEngineOnlyEvents(t *testing.T) {
 				read += node.Loops * (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck)
 			}
 		}
-		if read == 0 {
-			t.Fatalf("the cursor plan did not report visiting any event rows:\n%s", plan)
-		}
-		if read > float64(bound) {
-			t.Errorf("the cursor check visited %.0f event rows, want at most %d:\n%s", read, bound, plan)
+		return read
+	}
+	pool, newest := f.database.Pool, f.newest(t)
+	checkPlan := func(t testing.TB, plan json.RawMessage) {
+		t.Helper()
+		if read := readRows(t, plan); read == 0 || read > 1002 {
+			t.Errorf("cursor check visited %.0f event rows, want 1,001 plus at most one cursor lookup:\n%s", read, plan)
 		}
 	}
-
-	t.Run("mixed cursor plan", func(t *testing.T) {
-		plan := explaintest.AnalyzedPlanUnder(t, t.Context(), f.database.Pool, cursorCheckQuery, nil,
-			cursor.ID, newest, rawLimit+1)
-		checkPlan(t, plan, maxAfterEvents+4)
-	})
-
-	engineEvents(rawLimit-(maxAfterEvents+1), now)
-	f.send()
-	atLimit := f.newest(t)
-	engineEvents(1, now)
-	f.send()
-	overLimit := f.newest(t)
-
-	t.Run("raw limit", func(t *testing.T) {
-		ctx := t.Context()
-		since := now.Add(-7 * 24 * time.Hour)
-		change, err := Changes(ctx, f.database.Pool, *model.ServerViewer, answersReader, recent, atLimit, since, false)
-		if err != nil || len(change.Changed) != 0 || len(change.Removed) != 0 || change.Next.ID != atLimit {
-			t.Errorf("at the raw event limit, got %+v, %v, want an empty change and next event %d", change, err, atLimit)
-		}
-		_, err = Changes(ctx, f.database.Pool, *model.ServerViewer, answersReader, recent, overLimit, since, false)
-		if !errors.Is(err, ErrCursorStale) {
-			t.Errorf("one event over the raw event limit, got %v, want ErrCursorStale", err)
-		}
-	})
-
-	engineEvents(rawLimit, now)
-	f.send()
-	engineHorizon := f.newest(t)
-	t.Run("engine-only cursor plan", func(t *testing.T) {
-		pool := f.database.Pool
-		const controlQuery = `
-			select created_at from events
-			where id > $1 and id <= $2 and engine_issue_key is null
-			order by id limit 1`
-		control := explaintest.AnalyzedPlanUnder(t, t.Context(), pool, controlQuery, nil, recent.ID, engineHorizon)
-		explaintest.RequireControlFails(t, "the engine-only range", "filtering before the limit",
-			"bounded access from a scan that discards engine-only rows", control, func(t testing.TB) {
-				checkPlan(t, control, rawLimit+2)
-			})
-		plan := explaintest.AnalyzedPlanUnder(t, t.Context(), pool, cursorCheckQuery, nil,
-			recent.ID, engineHorizon, rawLimit+1)
-		checkPlan(t, plan, rawLimit+2)
-	})
+	const unbounded = `select count(*) from events where id > $1 and id <= $2`
+	control := explaintest.AnalyzedPlanUnder(t, t.Context(), pool, unbounded, nil, cursor.ID, newest)
+	if read := readRows(t, control); read <= 1002 {
+		t.Fatalf("unbounded control visited %.0f event rows, want more than 1,002:\n%s", read, control)
+	}
+	explaintest.RequireControlFails(t, "the legacy event range", "walking the whole log range",
+		"the 1,001-row bounds check", control, func(t testing.TB) { checkPlan(t, control) })
+	checkPlan(t, explaintest.AnalyzedPlanUnder(t, t.Context(), pool, cursorCheckQuery, nil,
+		cursor.ID, newest, maxAfterLogRows+1))
 }

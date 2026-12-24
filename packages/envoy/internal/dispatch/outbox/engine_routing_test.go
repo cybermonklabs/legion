@@ -1,114 +1,110 @@
 package outbox
 
 import (
-	"encoding/json"
 	"errors"
 	"reflect"
-	"slices"
+	"strings"
 	"testing"
-
-	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const engineRoutingSubject = "notifications.dispatch.engine.TT.T-1.issue.labels_changed"
-const engineRoutingPayload = `{"event_id":"dispatch-42","event_seq":7,"type":"issue.labels_changed","issue_key":"T-1","project":"TT","revision":3,"committed_at":"2026-01-01T00:00:00Z","run_epoch":1,"mode":"a1","mode_epoch":1,"payload":{"legion":true}}`
 
-func engineRoutingFact() model.Event {
-	return model.Event{
-		ID: 42, Type: "issue.labels_changed", CreatedAt: fixtureTime,
-		EngineIssueKey: new("T-1"), EngineProject: "TT", Engine: json.RawMessage(engineRoutingPayload),
-		Actor: model.Actor{Kind: "session", ID: "session-a"}, Notify: true,
-		Payload: map[string]any{"labels": []string{"owner-only-label"}},
-	}
-}
-
-func sendEngineRoutingFact(t *testing.T, event model.Event, sender bus.Sender) outcome {
+func writeInternalEngineFact(t *testing.T, database *store.Store, issue string) string {
 	t.Helper()
-	item, err := envelope(event, "", nil)
-	if err != nil {
+	var id string
+	if err := database.Pool.QueryRow(t.Context(), `select record_engine_event(null, $1, null, null, 'issue.labels_changed',
+		'{"run_epoch":1,"mode":"a1","mode_epoch":1,"payload":{"legion":true}}')->>'event_id'`, issue).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
-	batch := &batchEvent{
-		pendingEvent: pendingEvent{event: event, owner: "ownerless-event:42", due: true, routing: routing{route: new("session:session-b")}},
-		item:         item,
-	}
-	selected, err := selectEventDestinations(batch, &lookups{})
-	if err != nil {
+	return id
+}
+
+func enginePublished(t *testing.T, database *store.Store, id string) bool {
+	t.Helper()
+	var published bool
+	if err := database.Pool.QueryRow(t.Context(), `select published_at is not null from engine_events where event_id=$1`, id).Scan(&published); err != nil {
 		t.Fatal(err)
 	}
-	batch.destinationsOf = selected.list
-	chains := planChains([]*batchEvent{batch})
-	deps := Deps{}
-	sendChains(t.Context(), deps, unfenced{}, uuid.Nil, sender, chains, func(string) {})
-	return deps.settleEvent(batch, false)
+	return published
 }
 
-func TestOutboxOwnerlessEngineProjectionMatchesPublishedEnvelope(t *testing.T) {
+func TestEngineOutboxOrdersRetriesByProjectSequence(t *testing.T) {
 	t.Parallel()
-	fact := engineRoutingFact()
-	publisher := &recordingPublisher{}
-	out := sendEngineRoutingFact(t, fact, publisher)
-	want := contracts.Envelope{
-		Topic: engineRoutingSubject, Payload: engineRoutingPayload,
-		EventID: "dispatch-42", Source: "dispatch", SourceEventID: "42", DedupeKey: "dispatch-42",
-		TraceID: "dispatch-42", IssuedAt: fixtureTime.UnixMilli(),
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", nil)
+	first := writeInternalEngineFact(t, database, "T-1")
+	second := writeInternalEngineFact(t, database, "T-1")
+	var oldCandidates int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from events where published_at is null
+		and (payload->>'pending') is distinct from 'true'`).Scan(&oldCandidates); err != nil || oldCandidates != 0 {
+		t.Fatalf("old outbox candidates = %d, want none (%v)", oldCandidates, err)
 	}
-	if items := publisher.all(); len(items) != 1 || !reflect.DeepEqual(items[0], want) || out.state != published {
-		t.Fatalf("planned sends = %+v, outcome = %+v; want only %+v", items, out, want)
+	publisher := &refusingPublisher{fail: engineRoutingSubject, failure: errors.New("temporary failure"), attempts: map[string]int{}}
+	o := holding(t, Deps{Store: database, Publisher: publisher})
+	pass := func() { o.publishEngineFacts(t.Context(), unfenced{}) }
+	pass()
+	tries, _ := publisher.snapshot()
+	if tries[engineRoutingSubject] != 1 || enginePublished(t, database, first) || enginePublished(t, database, second) {
+		t.Fatalf("the first failure let the second fact pass: attempts %v", tries)
 	}
-	item, subjects, err := Envelope(fact, "")
-	if err != nil || !reflect.DeepEqual(item, want) || !slices.Equal(subjects, []string{engineRoutingSubject}) {
-		t.Fatalf("Envelope = %+v on %v, err %v; want only %+v", item, subjects, err, want)
+	if _, err := database.Pool.Exec(t.Context(), `update engine_events set next_attempt_at=now()+interval '1 hour' where event_id=$1`, first); err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestOutboxMissingEngineProjectionIsRefused(t *testing.T) {
-	t.Parallel()
-	fact := engineRoutingFact()
-	fact.Engine = nil
-	publisher := &recordingPublisher{}
-	out := sendEngineRoutingFact(t, fact, publisher)
-	if items := publisher.all(); len(items) != 0 || out.state != published || len(out.refused) != 1 || out.refused[0].subject != engineRoutingSubject {
-		t.Fatalf("planned sends = %+v, outcome = %+v; want no send and one refusal on %s", items, out, engineRoutingSubject)
+	pass()
+	tries, _ = publisher.snapshot()
+	if tries[engineRoutingSubject] != 1 {
+		t.Fatalf("a later fact passed its backed-off predecessor: attempts %v", tries)
 	}
-	item, subjects, err := Envelope(fact, "")
-	if !errors.Is(err, bus.ErrRefused) || len(subjects) != 0 || !reflect.DeepEqual(item, contracts.Envelope{}) {
-		t.Fatalf("Envelope = %+v on %v, err %v; want a refusal without an envelope", item, subjects, err)
+	publisher.allow()
+	if _, err := database.Pool.Exec(t.Context(), `update engine_events set next_attempt_at=now() where event_id=$1`, first); err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestOutboxLegacyEnvelopeDoesNotAdvertiseEngineSubject(t *testing.T) {
-	t.Parallel()
-	fact := engineRoutingFact()
-	fact.IssueKey, fact.Project, fact.EngineIssueKey = fact.EngineIssueKey, "TT", nil
-	item, subjects, err := Envelope(fact, "")
-	want := []string{
-		"notifications.dispatch.issue.T-1.issue.labels_changed",
-		"notifications.dispatch.issue.TT.T-1.issue.labels_changed",
+	pass()
+	pass()
+	pass()
+	if len(publisher.items) != 2 || publisher.items[0].EventID != first || publisher.items[1].EventID != second {
+		t.Fatalf("engine settlements published %+v, want %s then %s exactly once", publisher.items, first, second)
 	}
-	if err != nil || !slices.Equal(subjects, want) || item.Topic != want[0] || item.SourceSession != "session-a" {
-		t.Fatalf("Envelope = %+v on %v, err %v; want legacy envelope for %v", item, subjects, err, want)
+	for _, got := range publisher.items {
+		want := contracts.Envelope{
+			Topic: engineRoutingSubject, Payload: got.Payload, IssuedAt: got.IssuedAt,
+			EventID: got.EventID, Source: "dispatch", SourceEventID: strings.TrimPrefix(got.EventID, "dispatch-"),
+			DedupeKey: got.EventID, TraceID: got.EventID,
+		}
+		if !reflect.DeepEqual(got, want) || !enginePublished(t, database, got.EventID) {
+			t.Fatalf("published engine envelope %+v, want %+v with a durable settlement", got, want)
+		}
 	}
 }
 
 func TestOutboxRefusedEngineProjectionDoesNotSendStandIn(t *testing.T) {
 	t.Parallel()
-	const legacy = "notifications.dispatch.issue.T-1.issue.labels_changed"
-	const project = "notifications.dispatch.issue.TT.T-1.issue.labels_changed"
-	fact := engineRoutingFact()
-	fact.IssueKey, fact.Project, fact.EngineIssueKey = fact.EngineIssueKey, "TT", nil
-	fact.Notify = false
-	publisher := &refusingPublisher{refuse: engineRoutingSubject, fail: legacy, failure: bus.ErrTooLarge, attempts: map[string]int{}}
-	out := sendEngineRoutingFact(t, fact, publisher)
-	attempts, accepted := publisher.snapshot()
-	if attempts[engineRoutingSubject] != 1 || attempts[legacy] != 2 || attempts[project] != 1 || len(attempts) != 3 {
-		t.Fatalf("publish attempts = %v; want one engine, two legacy issue, and one project issue attempt", attempts)
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", nil)
+	id := writeInternalEngineFact(t, database, "T-1")
+	publisher := &refusingPublisher{fail: engineRoutingSubject, failure: bus.ErrTooLarge, attempts: map[string]int{}}
+	o := holding(t, Deps{Store: database, Publisher: publisher})
+	o.publishEngineFacts(t.Context(), unfenced{})
+	o.publishEngineFacts(t.Context(), unfenced{})
+	attempts, topics := publisher.snapshot()
+	if len(topics) != 0 || attempts[engineRoutingSubject] != 1 || !enginePublished(t, database, id) {
+		t.Fatalf("terminal refusal sent a stand-in or retried: topics %v, attempts %v", topics, attempts)
 	}
-	if out.state != published || len(out.refused) != 2 || !slices.Equal(accepted, []string{project}) {
-		t.Fatalf("accepted = %v, outcome = %+v; want project issue send and two terminal refusals", accepted, out)
+}
+
+func TestOutboxLegacyEnvelopeDoesNotAdvertiseEngineSubject(t *testing.T) {
+	t.Parallel()
+	fact := model.Event{ID: 42, Type: "issue.labels_changed", CreatedAt: fixtureTime,
+		IssueKey: new("T-1"), Project: "TT", Payload: map[string]any{"labels": []string{"owner-only-label"}}}
+	item, subjects, err := Envelope(fact, "")
+	if err != nil || len(subjects) != 2 || subjects[0] != "notifications.dispatch.issue.T-1.issue.labels_changed" ||
+		subjects[1] != "notifications.dispatch.issue.TT.T-1.issue.labels_changed" || !strings.Contains(item.Payload, "owner-only-label") {
+		t.Fatalf("legacy envelope %+v, subjects %v, error %v", item, subjects, err)
 	}
 }

@@ -9,9 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func queueIssueEngineEvent(ledger *docs.Ledger, issue string, actor model.Actor, kind string, engine any) error {
-	return queueExec(ledger, `insert into events (engine_issue_key, seq, type, actor, payload, notify, engine_payload)
-		values ($1, 0, $2, $3, '{}'::jsonb, false, $4)`, issue, kind, actor, engine)
+func queueIssueEngineEvent(ledger *docs.Ledger, issue, kind string, engine any) error {
+	return queueExec(ledger, `select record_engine_event(null, $1, null, null, $2, $3)`, issue, kind, engine)
 }
 
 func queueIssueEngineEvents(ledger *docs.Ledger, writer issueWriter, controller bool, before, after model.Issue, changed []string, writeID string, closeFact *issueCloseCoreFact) error {
@@ -47,7 +46,7 @@ func queueIssueEngineEvents(ledger *docs.Ledger, writer issueWriter, controller 
 		} else if writeID != "" {
 			event.Payload.RequestID = &writeID
 		}
-		if err := queueIssueEngineEvent(ledger, after.Key, writer.actor, engineevent.EngineEventIssueStatusChanged, event); err != nil {
+		if err := queueIssueEngineEvent(ledger, after.Key, engineevent.EngineEventIssueStatusChanged, event); err != nil {
 			return err
 		}
 	}
@@ -55,14 +54,14 @@ func queueIssueEngineEvents(ledger *docs.Ledger, writer issueWriter, controller 
 		var event engineevent.IssueLabelsChangedEngine
 		event.RunEpoch, event.Mode, event.ModeEpoch = after.RunEpoch, after.Mode, after.ModeEpoch
 		event.Payload.Legion = slices.ContainsFunc(after.Labels, func(label string) bool { return strings.EqualFold(label, "legion") })
-		if err := queueIssueEngineEvent(ledger, after.Key, writer.actor, engineevent.EngineEventIssueLabelsChanged, event); err != nil {
+		if err := queueIssueEngineEvent(ledger, after.Key, engineevent.EngineEventIssueLabelsChanged, event); err != nil {
 			return err
 		}
 	}
 	if !stringPointersEqual(before.Parent, after.Parent) {
 		var event engineevent.IssueParentChangedEngine
 		event.RunEpoch, event.Mode, event.ModeEpoch = after.RunEpoch, after.Mode, after.ModeEpoch
-		if err := queueIssueEngineEvent(ledger, after.Key, writer.actor, engineevent.EngineEventIssueParentChanged, event); err != nil {
+		if err := queueIssueEngineEvent(ledger, after.Key, engineevent.EngineEventIssueParentChanged, event); err != nil {
 			return err
 		}
 	}

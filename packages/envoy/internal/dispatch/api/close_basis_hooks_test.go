@@ -28,8 +28,9 @@ func TestConfirmedMergeRefreshesCloseBasisWithoutRegisteredAPI(t *testing.T) {
 	commit := strings.Repeat("b", 40)
 	for _, statement := range []string{
 		`insert into projects (key, name, default_assignee) values ('FINAL', 'Finalization', 'alice')`,
-		`insert into issues (key, project_key, number, title, status, created_by, rank, mode)
-		 values ('FINAL-1', 'FINAL', 1, 'Finalize a delivery', 'todo', '{"kind":"user","id":"alice"}', 'U', 'a2')`,
+		`insert into issues (key, project_key, number, title, status, created_by, rank)
+		 values ('FINAL-1', 'FINAL', 1, 'Finalize a delivery', 'todo', '{"kind":"user","id":"alice"}', 'U')`,
+		`insert into issue_engine_state (issue_key, mode) values ('FINAL-1', 'a2')`,
 		`insert into work_records (issue_key, record_revision) values ('FINAL-1', 8)`,
 	} {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
@@ -79,8 +80,9 @@ func TestVerificationDocumentRefreshesCloseBasisWithoutRegisteredAPI(t *testing.
 	const project, key = "VERIFY", "VERIFY-1"
 	for _, statement := range []string{
 		`insert into projects (key, name, default_assignee) values ('VERIFY', 'Verification', 'alice')`,
-		`insert into issues (key, project_key, number, title, status, created_by, rank, mode)
-		 values ('VERIFY-1', 'VERIFY', 1, 'Verify a delivery', 'todo', '{"kind":"user","id":"alice"}', 'U', 'a2')`,
+		`insert into issues (key, project_key, number, title, status, created_by, rank)
+		 values ('VERIFY-1', 'VERIFY', 1, 'Verify a delivery', 'todo', '{"kind":"user","id":"alice"}', 'U')`,
+		`insert into issue_engine_state (issue_key, mode) values ('VERIFY-1', 'a2')`,
 		`insert into work_records (issue_key, record_revision) values ('VERIFY-1', 8)`,
 	} {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
@@ -128,10 +130,11 @@ func TestVerificationDocumentRefreshesCloseBasisWithoutRegisteredAPI(t *testing.
 	}
 	var eventID int64
 	if err := database.Pool.QueryRow(ctx, `select e.id from issue_close_basis b join events e on e.issue_key=b.issue_key
+		join engine_events p on p.owner_event_id=e.id
 		where b.issue_key=$1 and b.work_record_revision=8 and not b.holds and b.verification_version is null
 		and b.unmet @> '[{"condition":"check","ref":"dispatch://VERIFY-1/artifact/verification-md#b-files"}]'::jsonb
 		and e.id>$2 and e.type='issue.close_basis' and e.payload->'payload'->'unmet'=b.unmet
-		and (e.engine_payload->'payload'->>'basis_revision')::bigint=b.basis_revision`, key, created.ID).Scan(&eventID); err != nil {
+		and (p.payload->'payload'->>'basis_revision')::bigint=b.basis_revision`, key, created.ID).Scan(&eventID); err != nil {
 		t.Fatalf("the verification write did not store a basis and event for its unmet check: %v", err)
 	}
 	select {
@@ -273,8 +276,8 @@ func requireLiveVerificationBasis(t *testing.T, rig *brokerTokenRig, stream <-ch
 			}
 			var gotVersion *int64
 			var gotHolds bool
-			if err := rig.database.Pool.QueryRow(t.Context(), `select (engine_payload->'payload'->>'verification_version')::bigint,
-				(engine_payload->'payload'->>'holds')::boolean from events where id=$1`, event.ID).Scan(&gotVersion, &gotHolds); err != nil {
+			if err := rig.database.Pool.QueryRow(t.Context(), `select (payload->'payload'->>'verification_version')::bigint,
+				(payload->'payload'->>'holds')::boolean from engine_events where owner_event_id=$1`, event.ID).Scan(&gotVersion, &gotHolds); err != nil {
 				t.Fatalf("live event %d was not committed: %v", event.ID, err)
 			}
 			if gotHolds != holds || !equalVerificationVersion(gotVersion, version) {

@@ -31,7 +31,9 @@ func testEngineWorkRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close(t.Context())
-	if _, err := db.Exec(t.Context(), `update issues set mode='a2', status='in_progress' where key=$1`, key); err != nil {
+	if _, err := db.Exec(t.Context(), `
+		with moved as (update issues set status='in_progress' where key=$1 returning key)
+		insert into issue_engine_state (issue_key, mode) select key, 'a2' from moved`, key); err != nil {
 		t.Fatal(err)
 	}
 	path := "/api/v2/issues/" + key
@@ -137,8 +139,8 @@ func testEngineWorkRecord(t *testing.T) {
 		}
 	}
 	var answers int
-	if err := db.QueryRow(t.Context(), `select count(*) from events where issue_key=$1 and type='request.answered'
-		and engine_payload->'payload'->>'request_id'=$2`, key, decisionID).Scan(&answers); err != nil || answers != 1 {
+	if err := db.QueryRow(t.Context(), `select count(*) from engine_events where issue_key=$1 and type='request.answered'
+		and owner_event_id is not null and payload->'payload'->>'request_id'=$2`, key, decisionID).Scan(&answers); err != nil || answers != 1 {
 		t.Fatalf("decision produced %d durable answers (%v); want one", answers, err)
 	}
 }

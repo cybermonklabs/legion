@@ -56,8 +56,13 @@ func TestProtectedBasesRequiresPersonAndConfiguredRepository(t *testing.T) {
 		}
 	}
 	const issue = "PBAS-1"
-	if _, err := database.Pool.Exec(ctx, `insert into issues(key,project_key,number,title,created_by,rank,mode)
-		values ($1,'PBAS',1,'Finalize without a GitHub App','{"kind":"user","id":"alice"}','U','a2')`, issue); err != nil {
+	if _, err := database.Pool.Exec(ctx, `
+		with created as (
+			insert into issues (key, project_key, number, title, created_by, rank)
+			values ($1,'PBAS',1,'Finalize without a GitHub App','{"kind":"user","id":"alice"}','U')
+			returning key
+		)
+		insert into issue_engine_state (issue_key, mode) select key, 'a2' from created`, issue); err != nil {
 		t.Fatal(err)
 	}
 	if err := delivery.UpsertPullRequestHead(ctx, database.Pool, deps.Events, delivery.PullRequestHead{

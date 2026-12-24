@@ -89,7 +89,8 @@ func TestWorkEventIdentityDoesNotSpendEngineSequenceOnArchitectOnly(t *testing.T
 		var ordinary, daemon json.RawMessage
 		var engineSeq *int64
 		if err := database.Pool.QueryRow(t.Context(), `
-			select payload, engine_payload, event_seq from events where id = $1
+			select e.payload, p.payload, p.event_seq
+			from events e left join engine_events p on p.owner_event_id = e.id where e.id = $1
 		`, row.ID).Scan(&ordinary, &daemon, &engineSeq); err != nil {
 			t.Fatal(err)
 		}

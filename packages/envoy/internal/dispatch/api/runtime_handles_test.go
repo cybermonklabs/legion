@@ -53,7 +53,7 @@ func TestRuntimeHandleReadsCurrentReportsAndKeepsCheckout(t *testing.T) {
 			t.Fatalf("token %s extracted another runtime's handle: %s", name, got.Body)
 		}
 	}
-	if _, err := rig.database.Pool.Exec(t.Context(), `update issues set run_epoch = 2 where key = $1`, key); err != nil {
+	if _, err := rig.database.Pool.Exec(t.Context(), `update issue_engine_state set run_epoch = 2 where issue_key = $1`, key); err != nil {
 		t.Fatal(err)
 	}
 	got = rig.serve(caller.presenting(t, http.MethodGet, path, "WORK", nil))

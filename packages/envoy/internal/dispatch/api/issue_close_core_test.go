@@ -47,6 +47,30 @@ func TestEngineCloseWritesOrdinaryCloseEffects(t *testing.T) {
 			parentBefore := readIssueDetail(t, rig.handler, parent)
 			body := workLedgerBody(int64(parentBefore.LastSeq))
 			reason := "The parent will do this work instead."
+			if _, err := rig.database.Pool.Exec(ctx, `
+				create table engine_event_write_trace (event_id text primary key, writer xid8 not null);
+				create function trace_engine_event_write() returns trigger language plpgsql as $$
+				begin
+					insert into engine_event_write_trace values (new.event_id, pg_current_xact_id());
+					return new;
+				end $$;
+				create trigger trace_engine_event_write after insert on engine_events for each row
+				execute function trace_engine_event_write();
+				create function require_engine_fact_before_release() returns trigger language plpgsql as $$
+				begin
+					if not exists (select 1 from engine_events
+						where issue_key=new.issue_key and owner_event_id is null and type='issue.status_changed'
+						and payload->'payload'->>'reason'='cancelled_by_parent') then
+						raise exception 'the close released its worker before storing the engine fact';
+					end if;
+					return new;
+				end $$;
+				create trigger require_engine_fact_before_release before insert on events for each row
+				when (new.type='issue.released' and new.payload->>'reason'='closed')
+				execute function require_engine_fact_before_release()
+			`); err != nil {
+				t.Fatal(err)
+			}
 			actions := []engineevent.EngineCloseAction{{ActionID: uuid.NewString(), Kind: "close", Result: "cancelled", TargetIssue: child, Reason: &reason}}
 			if refuseSecondAction {
 				actions = append(actions, engineevent.EngineCloseAction{ActionID: uuid.NewString(), Kind: "close", Result: "cancelled", TargetIssue: parent, Reason: &reason})
@@ -76,6 +100,12 @@ func TestEngineCloseWritesOrdinaryCloseEffects(t *testing.T) {
 				if err := rig.database.Pool.QueryRow(ctx, `select array_agg(type order by seq) from events where issue_key=$1 and seq>$2`, parent, parentBefore.LastSeq).Scan(&kinds); err != nil || len(kinds) != 1 || kinds[0] != "request.answered" {
 					t.Fatalf("parent events after refusal = %v, %v; want only the durable answer", kinds, err)
 				}
+				var childFacts int
+				if err := rig.database.Pool.QueryRow(ctx, `select count(*) from engine_events
+					where issue_key=$1 and type='issue.status_changed' and payload->'payload'->>'request_id'=$2`,
+					child, body["request_id"]).Scan(&childFacts); err != nil || childFacts != 0 {
+					t.Fatalf("rolled-back close left %d child engine facts, want none (%v)", childFacts, err)
+				}
 				return
 			}
 			if answer.Answer != "committed" {
@@ -91,26 +121,32 @@ func TestEngineCloseWritesOrdinaryCloseEffects(t *testing.T) {
 					ID: "architect", Kind: "session", Owner: new("alice"), Project: new("WORK"), Proven: true,
 				})
 			}
-			var released, notice, fact, receipt int64
+			var released, notice, fact, receipt, receiptSequence int64
 			var closedRevision, engineRevision int
+			var sameWrite bool
 			var updatedAt, eventAt time.Time
 			if err := rig.database.Pool.QueryRow(ctx, `select
 				coalesce((select id from events where issue_key=$1 and type='issue.released' and payload->>'reason'='closed' and actor->>'id'='architect'),0),
 				coalesce((select id from events where issue_key=$2 and type='child.status' and payload->>'child_key'=$1 and payload->>'to'='done'),0),
-				coalesce(sideband.id,0), coalesce((sideband.engine_payload->>'revision')::integer,0),
-				coalesce((select id from events where issue_key=$2 and type='request.answered' and payload->'payload'->>'request_id'=$3),0),
+				coalesce(sideband.event_seq,0), coalesce((sideband.payload->>'revision')::integer,0),
+				coalesce(r.id,0), coalesce(proof.event_seq,0),
+				coalesce(fact_write.writer=receipt_write.writer,false),
 				i.updated_at, e.created_at, e.seq
 				from issues i join events e on e.issue_key=i.key and e.type='issue.closed'
-				left join events sideband on sideband.engine_issue_key=i.key and sideband.type='issue.status_changed'
-					and sideband.engine_payload->'payload'->>'reason'='cancelled_by_parent'
-					and sideband.engine_payload->'payload'->>'writer_kind'='architect'
-					and sideband.engine_payload->'payload'->>'request_id'=$3
+				left join engine_events sideband on sideband.issue_key=i.key and sideband.owner_event_id is null
+					and sideband.type='issue.status_changed' and sideband.payload->'payload'->>'reason'='cancelled_by_parent'
+					and sideband.payload->'payload'->>'writer_kind'='architect' and sideband.payload->'payload'->>'request_id'=$3
+				left join events r on r.issue_key=$2 and r.type='request.answered' and r.payload->'payload'->>'request_id'=$3
+				left join engine_events proof on proof.owner_event_id=r.id and proof.project=sideband.project
+				left join engine_event_write_trace fact_write on fact_write.event_id=sideband.event_id
+				left join engine_event_write_trace receipt_write on receipt_write.event_id=proof.event_id
 				where i.key=$1`,
-				child, parent, body["request_id"]).Scan(&released, &notice, &fact, &engineRevision, &receipt, &updatedAt, &eventAt, &closedRevision); err != nil {
+				child, parent, body["request_id"]).Scan(&released, &notice, &fact, &engineRevision, &receipt, &receiptSequence, &sameWrite, &updatedAt, &eventAt, &closedRevision); err != nil {
 				t.Fatal(err)
 			}
-			if fact == 0 || released <= fact || notice <= released || receipt <= notice {
-				t.Errorf("close fact=%d release=%d parent notice=%d durable answer=%d; want all four in that order", fact, released, notice, receipt)
+			if released == 0 || notice <= released || receipt <= notice || fact == 0 || receiptSequence <= fact || !sameWrite {
+				t.Errorf("release=%d parent notice=%d receipt=%d engine fact seq=%d receipt seq=%d same transaction=%t; want both streams ordered and committed together",
+					released, notice, receipt, fact, receiptSequence, sameWrite)
 			}
 			if engineRevision != closedRevision {
 				t.Errorf("engine close revision = %d, want the ordinary close revision %d", engineRevision, closedRevision)

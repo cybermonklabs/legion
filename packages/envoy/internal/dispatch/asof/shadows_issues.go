@@ -85,12 +85,22 @@ func issuesShadow(cut string) string {
 		s.payload->>'repo' as repo,
 		null::timestamptz as last_event_at,
 		null::bigint as last_event_at_seq,
-		(s.payload->>'due_date')::date as due_date,
-		coalesce((s.payload->>'run_epoch')::bigint, 1) as run_epoch,
-		coalesce(s.payload->>'mode', 'a1') as mode,
-		coalesce((s.payload->>'mode_epoch')::bigint, 1) as mode_epoch
+		(s.payload->>'due_date')::date as due_date
 	from public.issues i
 	cross join lateral (` + issueStateAt("i", cut) + `) s`
+}
+
+func issueEngineStateShadow(cut string) string {
+	return `select state.issue_key, state.run_epoch, state.mode, state.mode_epoch
+	from (
+		select i.key as issue_key,
+			coalesce((s.payload->>'run_epoch')::bigint, 1) as run_epoch,
+			coalesce(s.payload->>'mode', 'a1') as mode,
+			coalesce((s.payload->>'mode_epoch')::bigint, 1) as mode_epoch
+		from public.issues i
+		cross join lateral (` + issueStateAt("i", cut) + `) s
+	) state
+	where state.run_epoch <> 1 or state.mode <> 'a1' or state.mode_epoch <> 1`
 }
 
 func deliveryRankIssueRevisionsShadow(cut string) string {

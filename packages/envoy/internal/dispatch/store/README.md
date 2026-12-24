@@ -248,6 +248,17 @@ The wait for a concurrent build or its leftover drop instead uses `pgmigrate.Ind
 With the step off, a series of waits and retries can still outlast the app's startup probe in [`infra/gcp/dispatch_kube.go`](../../../infra/gcp/dispatch_kube.go), so the kubelet can restart the pod before migration finishes; with the step on, the migrate Job's deadline bounds them instead.
 The Deployment's progress deadline reports a failed rollout but does not itself cancel a build or drop.
 
+Issue workflow state and project workflow defaults live in `issue_engine_state` and `project_engine_state`.
+If an issue has no state row, its mode is `a1` and both epochs are `1`.
+If a project has no state row, its default for new issues is `a1`.
+Issue creation writes the new issue's explicit state in the same transaction.
+An older build can still use `issues` and `projects` without these tables.
+
+`engine_events` holds the daemon's event projection and per-project replay sequence.
+The projection of a legacy event is written in the same transaction as that event.
+Engine-only facts do not enter the legacy event log.
+An older build can continue to read and publish from `events` without handling engine-only facts.
+
 Runs of the command bar are [interaction nodes](../../../../../docs/site/src/content/docs/dispatch/server/answering-a-question.md) with `going_requests` and `going_events` projections.
 The [backfill guide](../../../../../docs/site/src/content/docs/dispatch/server/backfills.md) describes their recovery across releases; each expanding migration describes its own schema and rollback in its header.
 

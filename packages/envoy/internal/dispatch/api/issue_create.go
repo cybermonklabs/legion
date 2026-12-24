@@ -430,13 +430,10 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 				s.writeHandlerError(w, r, conflict)
 				return
 			}
-			basisParents = make(map[string]string)
-			basisOwners = make([]store.Owner, 0, len(chain))
-			for _, row := range chain {
-				if rule.holds(row.project) {
-					basisParents[row.key] = row.project
-					basisOwners = append(basisOwners, store.IssueOwner(row.key))
-				}
+			basisParents, basisOwners, err = readCreateBasisParents(r.Context(), tx, chain, rule)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
 			}
 		}
 	}
@@ -447,10 +444,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if err := store.LockOwnerAndRead(r.Context(), tx, store.ProjectOwner(input.Project), `
 		select next_number, gen_random_uuid()::text from projects where key = $1
 	`, []any{input.Project}, &number, &artifactID); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if err := store.LockOwners(r.Context(), tx, basisOwners...); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -606,6 +599,10 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if err := store.LockOwners(r.Context(), tx, basisOwners...); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 
 	issueRank, err := boardrank.NewIssueRank(r.Context(), tx, input.Project, boardParent)
 	if err != nil {
@@ -628,9 +625,15 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, issueNodes)
 		b.Queue("", `
-			insert into issues (key, project_key, number, title, parent_key, created_by, labels, priority, rank, assignee, repo, due_date, mode)
-			select $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, default_mode
-			from projects where key = $2
+			with created as (
+				insert into issues (key, project_key, number, title, parent_key, created_by, labels, priority, rank, assignee, repo, due_date)
+				values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+				returning key, project_key
+			)
+			insert into issue_engine_state (issue_key, mode)
+			select created.key, settings.default_mode
+			from created join project_engine_state settings using (project_key)
+			where settings.default_mode = 'a2'
 		`, key, input.Project, number, input.Title, parentRef, actorJSON, labels, priority, issueRank, assignee, repo, dueDate)
 		return nil
 	}); err != nil {
@@ -800,6 +803,37 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	suggestions.NearCopyCheck = outcome.NearCopyCheck
 	projectWrittenIssue(r.Context(), s.deps.Store.Pool, &issue)
 	WriteJSON(w, http.StatusCreated, withSuggestions(issue, advice, suggestions))
+}
+
+func readCreateBasisParents(ctx context.Context, tx pgx.Tx, chain []issueWriteRow, rule ParentStatusRule) (map[string]string, []store.Owner, error) {
+	var keys []string
+	for _, row := range chain {
+		if rule.holds(row.project) && row.status != "done" {
+			keys = append(keys, row.key)
+		}
+	}
+	if len(keys) == 0 {
+		return nil, nil, nil
+	}
+	rows, err := tx.Query(ctx, `select i.key, i.project_key from issues i
+		join issue_engine_state eng on eng.issue_key = i.key and eng.mode = 'a2'
+		where i.key = any($1)`, keys)
+	if err != nil {
+		return nil, nil, err
+	}
+	var parents map[string]string
+	var owners []store.Owner
+	var key, project string
+	_, err = pgx.ForEachRow(rows, []any{&key, &project}, func() error {
+		if parents == nil {
+			parents = make(map[string]string, len(keys))
+			owners = make([]store.Owner, 0, len(keys))
+		}
+		parents[key] = project
+		owners = append(owners, store.IssueOwner(key))
+		return nil
+	})
+	return parents, owners, err
 }
 
 // readCreateParent reads, under a create's locks, the parent that the create names: the project

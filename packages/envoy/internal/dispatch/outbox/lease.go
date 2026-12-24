@@ -23,7 +23,8 @@ const (
 	publisherHold = "dispatch-outbox"
 	// eventsChannel is the channel migration 0107's trigger notifies once per statement that
 	// inserts events, whichever process committed it.
-	eventsChannel = "dispatch_events"
+	eventsChannel       = "dispatch_events"
+	engineEventsChannel = "dispatch_engine_events"
 	// intentsChannel is the channel delivery_intents' insert trigger notifies once per statement
 	// that inserts delivery intents, waking the holder for intents committed with no new event
 	// (a Retry, an adoption).
@@ -319,7 +320,7 @@ func (o *Outbox) listen(ctx context.Context) {
 	listener := &pglisten.Listener{
 		Owner:    "dispatch",
 		Dial:     o.deps.Listen,
-		Channels: []string{eventsChannel, intentsChannel, duty.HoldReleasedChannel},
+		Channels: []string{eventsChannel, engineEventsChannel, intentsChannel, duty.HoldReleasedChannel},
 		OnConnected: func() {
 			o.signal()
 			o.signalIntents()
@@ -330,7 +331,7 @@ func (o *Outbox) listen(ctx context.Context) {
 		},
 		OnNotify: func(channel, payload string) {
 			switch {
-			case channel == eventsChannel:
+			case channel == eventsChannel || channel == engineEventsChannel:
 				o.signal()
 			case channel == intentsChannel:
 				o.signalIntents()
@@ -652,6 +653,15 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 				case end.natsLost:
 					return natsLost
 				}
+				engine := o.publishEngineFacts(ctx, hold)
+				switch {
+				case ctx.Err() != nil:
+					return stopping
+				case engine.fenced:
+					return holdLost
+				case engine.natsLost:
+					return natsLost
+				}
 				fullPass, failedPass, passLostNATS := o.publishFallbackCopies(ctx, hold)
 				if ctx.Err() != nil {
 					return stopping
@@ -666,8 +676,8 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 				if silent {
 					return natsLost
 				}
-				failedPass = failedPass || failedExpiries
-				due, expiriesDue = fullPass || fullExpiries, false
+				failedPass = failedPass || failedExpiries || engine.failed
+				due, expiriesDue = fullPass || fullExpiries || engine.more, false
 				if retryTimer != nil {
 					retryTimer.Stop()
 					retryTimer, retryDue = nil, nil
@@ -964,12 +974,10 @@ func (o *Outbox) nextRetry(ctx context.Context, failed bool) (time.Duration, boo
 	}
 	var micros *int64
 	query := nextRetrySQL
-	var args []any
 	if len(o.deps.HoldPublishTypes) != 0 {
 		query = nextHeldRetrySQL
-		args = []any{o.deps.HoldPublishTypes}
 	}
-	if err := o.deps.Store.Pool.QueryRow(ctx, query, args...).Scan(&micros); err != nil {
+	if err := o.deps.Store.Pool.QueryRow(ctx, query, o.deps.HoldPublishTypes).Scan(&micros); err != nil {
 		if ctx.Err() == nil {
 			slog.Error("dispatch outbox: read the next retry", "instance", o.instance, "error", err)
 		}
@@ -989,7 +997,9 @@ const nextRetrySQL = `
 		   and (payload ->> 'pending') is distinct from 'true'
 		   /* test publication hold */),
 		(select min(next_attempt_at) from comment_fallback_copies
-		 where settled_at is null and next_attempt_at is not null)
+		 where settled_at is null and next_attempt_at is not null),
+		(select min(next_attempt_at) from (` + engineHeadsSQL + `) head
+		 where type <> all(coalesce($1::text[], '{}')))
 	) - now()) * 1000000)::bigint
 `
 

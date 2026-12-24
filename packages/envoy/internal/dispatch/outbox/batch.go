@@ -69,7 +69,6 @@ type destination struct {
 	id            string
 	role          string
 	dedupeKey     string
-	engine        bool
 	mentionKeys   map[string]string
 	settledKeys   map[string]string
 	mentionStates mentionHolds
@@ -673,11 +672,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		if send.standIn != nil {
 			routed = *send.standIn
 		}
-		if err := send.dest.routeEnvelope(&routed, &send.event.event); err != nil {
-			send.answer = failedAnswer(err)
-			inflight = append(inflight, c)
-			return
-		}
+		send.dest.routeEnvelope(&routed)
 		// D4: for a copy of an event whose comment has delivery intents, evaluate the comment's
 		// mention attempts right now, after any mention intent ahead of it on this chain settled.
 		// The decision is made once and kept (chainSend.intentDecided), so the stand-in of a copy
@@ -782,10 +777,6 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			}
 			deps.countPublishFailure("refused")
 			slog.Error("dispatch outbox: destination refused", "event_id", send.event.event.ID, "topic", send.dest.subject, "error", err)
-			if !send.dest.allowsStandIn() {
-				send.state = refused
-				break
-			}
 			// An event whose payload NATS will not take still has readers waiting on it, so the
 			// same event goes out once more with that payload left out (standInEnvelope): the
 			// reader learns which event it is and reads the item itself. A stand-in refused in

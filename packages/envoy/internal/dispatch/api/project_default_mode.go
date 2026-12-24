@@ -30,7 +30,13 @@ func (s *server) writeProjectDefaultMode(ctx context.Context, tx pgx.Tx, actor m
 		}
 	}
 
-	changed, err := tx.Exec(ctx, `update projects set default_mode = $2 where key = $1 and default_mode <> $2`, key, mode)
+	changed, err := tx.Exec(ctx, `
+		insert into project_engine_state (project_key, default_mode)
+		select p.key, $2 from projects p
+		left join project_engine_state state on state.project_key = p.key
+		where p.key = $1 and coalesce(state.default_mode, 'a1') <> $2
+		on conflict (project_key) do update set default_mode = excluded.default_mode
+	`, key, mode)
 	if err != nil || changed.RowsAffected() == 0 {
 		return nil, err
 	}

@@ -31,7 +31,8 @@ func newWorkReportRig(t *testing.T) workReportRig {
 	}
 	defer tx.Rollback(ctx)
 	for _, stmt := range []string{
-		`update issues set mode = 'a2', status = 'in_progress' where key = $1`,
+		`update issues set status = 'in_progress' where key = $1`,
+		`insert into issue_engine_state (issue_key, mode) values ($1, 'a2')`,
 		`insert into work_records (issue_key, record_revision) values ($1, 1)`,
 		`insert into work_tasks (issue_key, task_id, state) values ($1, 'implementation', 'open')`,
 	} {
@@ -228,7 +229,7 @@ func TestA2CurrentAttemptMayReportWithItsOriginalModeEpoch(t *testing.T) {
 	requireWorkEngineStatus(t, r.postFact(t, daemon, r.fact("running", reportWorkerSession)), http.StatusOK)
 	body := r.report()
 	if _, err := r.database.Pool.Exec(t.Context(), `
-		with moved as (update issues set mode_epoch = 2 where key = $1)
+		with moved as (update issue_engine_state set mode_epoch = 2 where issue_key = $1)
 		update work_session_requests set mode_epoch = 2 where issue_key = $1
 	`, r.issueKey); err != nil {
 		t.Fatal(err)

@@ -29,7 +29,8 @@ func TestVerifiedCloseRefusesAnEmptyDeliverySet(t *testing.T) {
 func testEmptyCloseRefusal(t *testing.T, mode string) {
 	t.Helper()
 	rig, caller, key, revision := newWorkLedgerRig(t)
-	if _, err := rig.database.Pool.Exec(t.Context(), `update issues set mode=$2 where key=$1`, key, mode); err != nil {
+	if _, err := rig.database.Pool.Exec(t.Context(), `insert into issue_engine_state (issue_key, mode)
+		values ($1, $2) on conflict (issue_key) do update set mode=excluded.mode`, key, mode); err != nil {
 		t.Fatal(err)
 	}
 	body := workLedgerBody(revision)
@@ -45,9 +46,10 @@ func testEmptyCloseRefusal(t *testing.T, mode string) {
 	}
 	var architectNull, engineNull bool
 	if err := rig.database.Pool.QueryRow(t.Context(), `
-		select (payload->'payload'->'verification_version') = 'null'::jsonb,
-		       (engine_payload->'payload'->'verification_version') = 'null'::jsonb
-		from events where issue_key=$1 and type='issue.close_basis'`, key).Scan(&architectNull, &engineNull); err != nil || !architectNull || !engineNull {
+		select (e.payload->'payload'->'verification_version') = 'null'::jsonb,
+		       (p.payload->'payload'->'verification_version') = 'null'::jsonb
+		from events e join engine_events p on p.owner_event_id=e.id
+		where e.issue_key=$1 and e.type='issue.close_basis'`, key).Scan(&architectNull, &engineNull); err != nil || !architectNull || !engineNull {
 		t.Fatalf("unapproved close basis must publish null verification_version to both readers: %t, %t, %v", architectNull, engineNull, err)
 	}
 }
@@ -248,7 +250,7 @@ func TestManagingParentNeedsAReasonToCancelInsteadOfVerifyingChild(t *testing.T)
 	}
 	var status, disposition, recordedReason string
 	if err := rig.database.Pool.QueryRow(t.Context(), `select status,
-		(select engine_payload->'payload'->>'reason' from events where engine_issue_key=$1 and type='issue.status_changed' order by event_seq desc limit 1),
+		(select payload->'payload'->>'reason' from engine_events where issue_key=$1 and owner_event_id is null and type='issue.status_changed' order by event_seq desc limit 1),
 		(select payload->'actions'->0->>'reason' from work_decisions where issue_key=$2)
 		from issues where key=$1`, child, parent).Scan(&status, &disposition, &recordedReason); err != nil ||
 		status != "done" || disposition != "cancelled_by_parent" || recordedReason != reason {

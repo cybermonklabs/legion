@@ -340,7 +340,7 @@ func TestEngineProjectionUsesTheStoredIdentityWithoutOwnerPayload(t *testing.T) 
 	stop := run(t, database, publisher, broker)
 	defer stop()
 	waitFor(t, "engine and owner projections published", func() bool {
-		return publishedAt(t, database, row.ID) != nil
+		return publishedAt(t, database, row.ID) != nil && enginePublished(t, database, fmt.Sprintf("dispatch-%d", row.ID))
 	})
 	var foundEngine, foundOwner int
 	for _, item := range publisher.all() {
@@ -369,25 +369,42 @@ func TestEngineProjectionUsesTheStoredIdentityWithoutOwnerPayload(t *testing.T) 
 	}
 }
 
+func TestEngineProjectionPublishesAfterAnOldOutboxSettlesItsOwner(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	seedIssue(t, database, "T-1", nil)
+	projection := engineevent.IssueLabelsChangedEngine{RunEpoch: 1, Mode: "a1", ModeEpoch: 1}
+	projection.Payload.Legion = true
+	row := appendEvent(t, database, broker, model.Event{
+		IssueKey: new("T-1"), Type: "issue.labels_changed", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: map[string]any{"labels": []string{"legion"}}, Engine: projection,
+	})
+	if _, err := database.Pool.Exec(t.Context(), `update events set published_at=now() where id=$1`, row.ID); err != nil {
+		t.Fatal(err)
+	}
+	id := fmt.Sprintf("dispatch-%d", row.ID)
+	publisher := &recordingPublisher{}
+	stop := run(t, database, publisher, broker)
+	defer stop()
+	waitFor(t, "the engine projection to publish despite its settled owner", func() bool {
+		return enginePublished(t, database, id)
+	})
+	if items := publisher.all(); len(items) != 1 || items[0].EventID != id || items[0].Topic != engineRoutingSubject {
+		t.Fatalf("published %+v; want only %s on %s", items, id, engineRoutingSubject)
+	}
+}
+
 func TestEngineOnlyIssueFactNeverPublishesOnOrdinaryTopics(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", new("role:architect"))
-	var id int64
-	err := database.Pool.QueryRow(t.Context(), `
-		insert into events (engine_issue_key, seq, type, actor, payload, notify, engine_payload)
-		values ('T-1', 0, 'issue.labels_changed', '{"kind":"user","id":"alice"}', '{}', false,
-		        '{"run_epoch":1,"mode":"a1","mode_epoch":1,"payload":{"legion":true}}')
-		returning id
-	`).Scan(&id)
-	if err != nil {
-		t.Fatal(err)
-	}
+	id := writeInternalEngineFact(t, database, "T-1")
 	publisher := &recordingPublisher{}
 	stop := run(t, database, publisher, broker)
 	defer stop()
-	waitFor(t, "the engine-only fact to publish", func() bool { return publishedAt(t, database, id) != nil })
+	waitFor(t, "the engine-only fact to publish", func() bool { return enginePublished(t, database, id) })
 	items := publisher.all()
 	want := "notifications.dispatch.engine.TT.T-1.issue.labels_changed"
 	if len(items) != 1 || items[0].Topic != want {
@@ -397,7 +414,7 @@ func TestEngineOnlyIssueFactNeverPublishesOnOrdinaryTopics(t *testing.T) {
 	if err := json.Unmarshal([]byte(items[0].Payload), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.EventID != fmt.Sprintf("dispatch-%d", id) || got.EventSeq != 1 || got.IssueKey != "T-1" || !got.Payload.Legion {
+	if got.EventID != id || got.EventSeq != 1 || got.IssueKey != "T-1" || !got.Payload.Legion {
 		t.Fatalf("engine live projection = %+v", got)
 	}
 }

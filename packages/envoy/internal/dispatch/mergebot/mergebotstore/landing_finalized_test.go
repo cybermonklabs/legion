@@ -19,8 +19,13 @@ func TestAJournalledMergeStaysMergedWhenGitHubLaterClosesThePullRequest(t *testi
 	if _, err := pool.Exec(ctx, `insert into projects(key,name,default_assignee,default_repo) values ('PFNL','Finalization','alice',$1)`, staging.Repo); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `insert into issues(key,project_key,number,title,created_by,rank,mode)
-		values ($1,'PFNL',1,'Finalization','{"kind":"system","id":"test"}','U','a2')`, issue); err != nil {
+	if _, err := pool.Exec(ctx, `
+		with created as (
+			insert into issues (key, project_key, number, title, created_by, rank)
+			values ($1,'PFNL',1,'Finalization','{"kind":"system","id":"test"}','U')
+			returning key
+		)
+		insert into issue_engine_state (issue_key, mode) select key, 'a2' from created`, issue); err != nil {
 		t.Fatal(err)
 	}
 	broker := events.NewBroker()
