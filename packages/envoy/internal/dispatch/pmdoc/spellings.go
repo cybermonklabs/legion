@@ -78,7 +78,7 @@ func (s *Spellings) Lookup(form Form, tree *Node) (DocumentSpelling, bool) {
 	}
 	form = form.In(nil)
 	for _, spelled := range s.memo.spelled {
-		if spelled.form == form && spelledAs(spelled.tree, tree) {
+		if spelled.form == form && spellsAlike(spelled.tree, tree) {
 			spelling := spelled.spelling
 			if spelled.given {
 				spelling.Tree = tree
@@ -137,8 +137,8 @@ func (s *Spellings) Fill(need *NeedsSpelling, form Form) error {
 	return err
 }
 
-// spelledAs reports whether Spell writes b as it writes a: the same document, block ids included
+// spellsAlike reports whether Spell writes b as it writes a: the same document, block ids included
 // (EqualWithBlockIDs), with each node seeded at the same rungs.
-func spelledAs(a, b *Node) bool {
+func spellsAlike(a, b *Node) bool {
 	return equalNode(a, b, func(x, y *Node) bool { return x.source == y.source && attrsEqual(x.Attrs, y.Attrs) })
 }

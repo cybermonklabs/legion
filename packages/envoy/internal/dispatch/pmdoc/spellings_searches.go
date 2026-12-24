@@ -36,7 +36,7 @@ type searchedRender struct {
 }
 
 // settled is the search of a render of doc, its tables' spans adding at most spanCells cells: the
-// one q's memo keeps of an equal tree (spelledAs), or *NeedsSpelling from a lookup-only view, or
+// one q's memo keeps of an equal tree (spellsAlike), or *NeedsSpelling from a lookup-only view, or
 // the search made within q's place and kept.
 func (q *searcher) settled(doc *Node, spanCells int) (*searchedRender, error) {
 	m := q.s.shared()
@@ -60,7 +60,7 @@ func (q *searcher) settled(doc *Node, spanCells int) (*searchedRender, error) {
 
 func (m *writeMemo) searchedOf(doc *Node, spanCells int) *searchedRender {
 	for _, searched := range m.searched {
-		if searched.spanCells == spanCells && spelledAs(searched.tree, doc) {
+		if searched.spanCells == spanCells && spellsAlike(searched.tree, doc) {
 			return searched
 		}
 	}
@@ -172,12 +172,12 @@ type blockReadBack struct {
 }
 
 // ReadBackBlock is ReadBackBlock of block, its search made through s within form's place and its
-// answer kept, so a repeat of an equal block (spelledAs) answers a copy of the same read-back, ids
+// answer kept, so a repeat of an equal block (spellsAlike) answers a copy of the same read-back, ids
 // and all. A lookup-only view's *NeedsSpelling is both verdicts, as a refusal is, and is not kept.
 func (s *Spellings) ReadBackBlock(form Form, block *Node) BlockReadBack {
 	m := s.shared()
 	for _, kept := range m.readBacks {
-		if spelledAs(kept.block, block) {
+		if spellsAlike(kept.block, block) {
 			read := kept.read
 			read.Block = cloneNode(read.Block)
 			return read

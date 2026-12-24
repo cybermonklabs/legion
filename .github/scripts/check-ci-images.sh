@@ -88,14 +88,14 @@
 #      a step's `docker://` image with no login, and a step's own command pulls every other
 #      image, so every other reference may name the package either way,
 #   5. a reference in CI's reach that is not pinned by digest (`@sha256:` and 64 hex characters):
-#      a tag is a name the registry can move, so only a digest names the bytes a job ran. Outside
+#      a tag is a name the registry can move, so only a digest names the bytes a job ran.
 #   7. a FROM of a Dockerfile in CI's reach whose row copies library/golang at a version other
 #      than ARG GO_VERSION of packages/daemon/docker/worker.Dockerfile. Rule 3 asks for one row at
 #      that version and admits a row beside it, so without this rule a FROM could name the
 #      other row: that stage would build with the other Go, and the worker's toolchain stage
 #      downloads the ARG's. A bump's second commit moves the ARG and every FROM together, so it
 #      passes, and it keeps the row the ARG left, so a FROM left behind on that row still fails
-#      here. A reference outside a Dockerfile builds no stage, so this rule passes it on any
+#      here.
 #      .github/scripts/check-bun-version.sh holds a Bun FROM to .bun-version this way.
 #   8. a `built` row naming a Dockerfile that .github/scripts/ci_images.py's BUILT_IMAGES does
 #      not register. .github/workflows/ci-image-build.yaml builds those files and no other, so
@@ -194,13 +194,6 @@
 #      tree's recipe like any other. The base is the commit LEGION_BASE_SHA names, which
 #      //.github/scripts:check_ci_images_package reads through @ci_images_base and names in
 #      CI_IMAGES_BASE_STATE; a run with none admits no row at a base digest.
-#  13. a `tar` stage of packages/daemon/docker/worker.Dockerfile whose FROM names any image but
-#      the digest of the row built from .github/tar-build/tar-build.Dockerfile. Production's
-#      worker image copies its /usr/bin/tar from that stage, and that row alone is built and
-#      attested on main alone; rule 6 accepts a FROM on any row's digest, so without this rule a
-#      change that added a row could point the stage at it. While that row exists, a worker
-#      Dockerfile with no stage named `tar` is refused too, so renaming the stage does not take
-#      the copy past this rule.
 #
 # CI'S REACH is every tracked .github/workflows/*.yaml, every tracked .github/actions/*/action.yml,
 # and each other file a CI job runs that names an image. The first two kinds come from those two
@@ -453,9 +446,13 @@ BASE_STATE = "CI_IMAGES_BASE_STATE"
 MODULE = Path("MODULE.bazel")
 IMAGE_TAGS_FILE = Path("bazel/images/tags.bzl")
 LOADERS = "//bazel/images"
+DISPATCH_SCRIPT_TEST = Path("packages/envoy/infra/aws/dispatch_scripts_live_test.go")
 # Rule 12: the loaders whose test holds the loaded tag to a string constant of its source, each
 # with that file and constant. A loader IMAGE_TAGS does not tag holds nothing.
 LOADED_CONSTANTS = {
+    "ci_dispatch_aws_cli": (DISPATCH_SCRIPT_TEST, "AWSCLIImage"),
+    "ci_dispatch_pgvector": (DISPATCH_SCRIPT_TEST, "PgvectorImage"),
+    "ci_dispatch_postgres_client": (DISPATCH_SCRIPT_TEST, "PostgresClientImage"),
     "ci_pgvector_textsearch": (Path("packages/envoy/internal/testpg/testpg.go"), "Image"),
     "ci_nats_2_10": (Path("packages/envoy-client/test/nats-server.ts"), "NATS_IMAGE_DIGEST"),
     "ci_ubuntu_24_04": (Path("packages/pi-legion/scripts/skill-scenarios/rig.sh"), "judge_image"),
@@ -501,6 +498,7 @@ REACH = (
     # The merge window worker's image, which //packages/envoy:merge_window_image builds in a
     # test-x86_64 leg of ci.yaml and release-envoy-listener.yaml releases.
     "packages/envoy/docker/merge-window.Dockerfile",
+    str(DISPATCH_SCRIPT_TEST),
     "packages/envoy/infra/host/heldportwrapper/Dockerfile",
     # The front-door Tailscale image, which .github/workflows/frontdoor-tailscale-image.yaml builds.
     "packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile",
@@ -536,6 +534,12 @@ IMAGE_FROM = {
         "(packages/envoy/internal/testnats/nats.go, packages/envoy/internal/testpg/testpg.go, "
         "packages/envoy/internal/tests3/seaweedfs.go), "
         "or comes from the `images:` input, which this check reads in the calling step."
+    ),
+    (".github/workflows/ci-tools-image.yaml", "CHECKOUT_TEST_IMAGE"): (
+        "the job's tag for the image its build step builds from "
+        ".github/ci-tools/ci-tools.Dockerfile and loads into the runner's Docker (load: true), so "
+        "docker run pulls nothing; that Dockerfile is in the reach above, and this check reads its "
+        "FROM"
     ),
     ("packages/pi-legion/scripts/skill-scenarios/rig.sh", "nats_image"): (
         "scripts/e2e/lib/nats-image.sh sets it to testnats.HubImage, the Go string constant "

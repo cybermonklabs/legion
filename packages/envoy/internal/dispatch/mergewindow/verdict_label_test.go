@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -129,6 +129,40 @@ func requireJournalledLabelWrite(t *testing.T, r *verdictRig, number int, action
 	if got != action || gotOutcome != outcome || head == "" {
 		t.Fatalf("#%d's last label write is %s (%s) at %q; want %s, %s, at its head", number, got, gotOutcome, head, action, outcome)
 	}
+}
+
+func TestMergeWindowPeerReadKeepsHeldLabel(t *testing.T) {
+	t.Parallel()
+	r, labels := gatedRig(t)
+	r.issue("ACME-1", "ACME", 1, "A")
+	r.issue("ACME-2", "ACME", 2, "M")
+	r.open(1, "ACME-1", true, "s.txt")
+	r.open(2, "ACME-2", true, "s.txt")
+	r.pass(true)
+	r.requireHeld(t, "confirmed hold", 2, 1)
+	requireWrites(t, "confirmed hold", labels, "add "+mergewindowtest.Repo+" #2")
+
+	r.h.GitHub.Edit(1, func(p *mergewindowtest.Pull) { p.Mergeable = mergewindow.MergeableUnknown })
+	r.pass(true)
+	if v, ok := r.verdict(t, 2); !ok || v.Kind != mergewindow.NotJudged {
+		t.Fatalf("pending peer verdict = %+v (judged %t); want no current judgement", v, ok)
+	}
+	if got := labels.taken(); len(got) != 0 {
+		t.Errorf("the live judgement changed the label during the peer read: %v", got)
+	}
+	labelOf(r, 2, mergewindow.HeldLabel)
+	judged := r.judgements()
+	r.pass(true)
+	if r.judgements() != judged {
+		t.Fatal("the second pass did not use the recorded decision")
+	}
+	if got := labels.taken(); len(got) != 0 {
+		t.Errorf("the recorded judgement changed the label during the peer read: %v", got)
+	}
+	r.h.Clock.Advance(mergewindow.GitHubReadBound + time.Second)
+	r.h.Exec(`update merge_window_repositories set read_at = $1`, r.h.Clock.Now())
+	r.pass(false)
+	requireWrites(t, "past the peer read bound", labels, "remove "+mergewindowtest.Repo+" #2")
 }
 
 // TestMergeWindowVerdictForEveryPullRequestSetsTheHeldLabel: in a repository of the CI gate, after

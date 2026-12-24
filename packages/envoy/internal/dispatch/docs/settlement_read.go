@@ -59,8 +59,8 @@ func (st *settlement) try(parent context.Context) settleOutcome {
 	ledger := &Ledger{service: s, ownTx: true}
 	defer ledger.Discard()
 	st.cursor = s.cursorOf(st.doc)
-	ctx := withRoomCursor(poolguard.WithTransactionTracking(withLedger(parent, ledger)), st.cursor)
-	tx, err := s.store.Pool.Begin(ctx)
+	ctx := withWholeVersionBound(withRoomCursor(poolguard.WithTransactionTracking(withLedger(parent, ledger)), st.cursor))
+	tx, err := s.store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: wholeVersionBeginQuery})
 	if err != nil {
 		return st.stoppedShort(fmt.Errorf("begin document transaction: %w", err))
 	}
@@ -255,7 +255,7 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 	if s.afterSettleTreeRead != nil {
 		s.afterSettleTreeRead(room, st.read)
 	}
-	credit, err := settlementCredit(ctx, tx, state, room, st.first)
+	credit, err := s.settlementCredit(ctx, tx, state, room, st.first)
 	if err != nil {
 		return settleDone, st.stoppedShort(err)
 	}

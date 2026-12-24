@@ -415,7 +415,7 @@ func TestSpelledMarksDoesNotAliasABareEmailsMarks(t *testing.T) {
 	const address = "ada@example.com"
 	node := &Node{Type: "text", Text: address, Marks: []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(emailHref(address))}}}, {Type: "strong"}}}
 	want := slices.Clone(node.Marks)
-	spelled := spelledMarks(node, false, true, runSpelling{bareEmails: true})
+	spelled := spelledMarks(node, false, spelledAs{wwwBare: true, bareEmails: true})
 	if len(spelled) != 1 || spelled[0].Type != "strong" {
 		t.Fatalf("spelledMarks = %v, want the bare email's link left out", spelled)
 	}

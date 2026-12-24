@@ -1127,7 +1127,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		return Stored{}, wrapUnlessTooLarge(err, "replace live document")
 	}
 	if roomRead != nil {
-		authors, err := pendingRoomAuthors(ctx, tx, artifactID, joinedLiveWrite(ctx, artifactID))
+		authors, err := s.pendingRoomAuthors(ctx, tx, artifactID, joinedLiveWrite(ctx, artifactID))
 		if err == nil {
 			err = holdRoomRemovals(ctx, tx, artifactID, roomRead, authors)
 		}
@@ -2551,7 +2551,8 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
-	capture, err := s.capturePendingAuthors(ctx, tx, room, nil, actor, through)
+	bound := s.readCreditBound(ctx, room, through, point)
+	capture, err := s.capturePendingAuthors(ctx, tx, room, nil, actor, bound)
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
@@ -2659,7 +2660,8 @@ func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, room, path string
 	if err := ledgerFrom(ctx).flushThrough(ctx, tx, room, write.point); err != nil {
 		return renderedTree{}, authorCapture{}, fmt.Errorf("store the room's updates ahead of a version: %w", err)
 	}
-	capture, err := s.capturePendingAuthors(ctx, tx, room, write, actor, write.forkSeq)
+	bound := s.readCreditBound(ctx, room, write.forkSeq, write.point)
+	capture, err := s.capturePendingAuthors(ctx, tx, room, write, actor, bound)
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
@@ -2909,8 +2911,15 @@ func versionInsert(artifactID, markdown string, authors []model.Actor, number in
 	if err != nil {
 		return model.Version{}, nil, fmt.Errorf("write document version %d of %s: %w", number, artifactID, err)
 	}
-	return version, execStep("write document version", statement, args...), nil
+	return version, func(b *store.WriteBatch) error {
+		restore := b.QueueStatementTimeout(versionInsertStatementTimeout)
+		b.Queue("write document version", statement, args...)
+		restore()
+		return nil
+	}, nil
 }
+
+const versionInsertStatementTimeout = 150 * time.Second
 
 func versionSlot(ctx context.Context, tx pgx.Tx, artifactID string) (int, time.Time, error) {
 	if ledger := queueFor(ctx, tx); ledger != nil {

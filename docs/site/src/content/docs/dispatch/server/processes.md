@@ -225,7 +225,7 @@ What the two processes share, and what each keeps to itself:
   The [search items fill](/legion/dispatch/server/search/) (lease `search-items-fill`, `api.RunSearchItemsFill`) is leased the same way and for the same reason: it is one pass that writes the row of every searchable item stored before migration `20261201082432`'s triggers, and the record of `search_items_fill` says when it is done.
 
 - Held duties use a renewable hold, not a lease for each pass or delivery.
-  Loops without a lease do work local to their process, run steps that are safe to repeat, or use another way to claim or serialize shared work, such as the search items worker's transaction lock.
+  Loops without a lease do work local to their process, run steps that are safe to repeat, or use another way to claim or serialize shared work, such as the search items worker's transaction lock, and the file text extractor's claim of its rows of `file_text` for a minute (`api.RunFileTextExtractor`, [Backfills](/legion/dispatch/server/backfills/#backfilling-the-file-text-of-uploaded-files)).
   [Background loops](/legion/dispatch/server/background-loops/) locates the loop classes and their code owners.
   Every caller of the [lease pool](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) reserves a connection by name at boot, including callers that renew holds.
   `store.LeaseCallers.Complete` refuses startup unless the number of reservations matches the pool size.
@@ -256,7 +256,7 @@ What the two processes share, and what each keeps to itself:
 
 - The delivery live hub, the event-stream relay and the events outbox run in every process, each on a `LISTEN` connection of its own (`api/delivery_live_hub.go`, `api/event_stream_relay.go`, `outbox/lease.go`), and the [document rooms' room sync](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/docs/room_sync.go) shares the process's listener hub with the [woken loops](/legion/dispatch/server/background-loops/).
   Each process serves its own browser sockets - each page's `GET /ws/live` socket, every SSE stream, every live document - so each needs the notifications and the recomputed views for them, and sharing them would need a cache across the processes.
-  The [Postgres listener connection limit](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) bounds the connections one process can hold at once outside the shared pool in production (`store.listenerConnections`):
+  The [Postgres listener connection limit](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) bounds the connections one process can hold at once outside the shared pool in production (`store.ListenerConnections`):
   those three, the shared listener hub and the room sync's NOTIFY sender, the hub's and the relay's held only while something subscribes to them.
 
 - A Delivery page configuration warning is logged once across the processes.
@@ -511,7 +511,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The attestation read keeps each source's pull request but can show a failure or a reviewer's read from another source whose attempt, then entry, is equal to or greater than the record's.
   Only a correction of that run withdraws its failure from other sources; a pass on a newer run does not.
   Once a writer uses the named route, do not roll Dispatch back to a build without it: that build cannot read named evidence or keep the runs that revoke earlier passes.
-  An existing route may take such a member when the caller requests no other change and a server that ignores the member changes nothing.
+
+- An existing route may take such a member when the caller requests no other change and a server that ignores the member changes nothing.
   The caller must require an explicit acknowledgement of that member before reporting success, even when the requested change is a no-op.
   The blocker commands (`dispatch issue blocker add` and `dispatch issue blocker remove`) use this exception: their issue PATCH sends `needs_add` or `needs_remove` without other issue changes, and they require `needs_change` in the answer.
   An older exception rests on the recorded deploy order rather than on an acknowledgement: the `needs` of each task of a plan write (`api/plans.go`, `planTaskInput`), whose loss changes only what the steps read shows, never what Legion runs.
@@ -639,10 +640,10 @@ So for each surface the two builds share, this is what build N+1 may change whil
     The roll from 21 to 22 makes no page read-only: a process of 22 registers 22/18, since it creates no element that 21 does not, and a process of 21 registers 21/18.
 
   - The raise to 24 for linked images, its rollback and its roll.
-    [Migration `20261224031500`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261224031500_graph_supertags_linked_images.up.sql) follows `20261224021908`, which reads the change request's block types and attributes from 23, stages their creation at 24 and moves the creation of `pull_request` from 23 to 24.
+    [Migration `20261224081814`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261224081814_graph_supertags_linked_images.up.sql) follows `20261224021908`, which reads the change request's block types and attributes from 23, stages their creation at 24 and moves the creation of `pull_request` from 23 to 24.
     It moves every block type from 23 to 24, the version that reads and creates the image's `link` and `linkTitle`, and, as an unrelated raise, moves the creation of every element still staged at 24 to 25: `pull_request`, `attests`, `workspace`, the issue-tree form of `needs`, and the change request's block types and attributes.
     A rollback is the image alone: the nodes, their tuples and the migration records stay.
-    The way back of the store is the migration's down file, which leaves the schema a reader reads as `20261224021908` left it, appending tuples and deleting no node or tuple, run with a delete of version `20261224031500` from `schema_migrations` in one transaction.
+    The way back of the store is the migration's down file, which leaves the schema a reader reads as `20261224021908` left it, appending tuples and deleting no node or tuple, run with a delete of version `20261224081814` from `schema_migrations` in one transaction.
     A build of 19 to 23 keeps all five elements creatable, but reads and edits a linked image as a plain image and drops `link` and `linkTitle` on its next write.
     A build of 18 treats a linked image the same way, refuses again a write that first introduces `plan_role`, `ci_repo`, `branches` or `issue`, and writes a size as the release before does.
     This build serves only once production serves `legion-envoy-v40.3.0` or a later release, so a rollback to a build of 18 reaches one that reads the plain counts this build writes.
@@ -823,6 +824,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The Job uses `pulumi.com/skipAwait=true`, so the apply does not wait for file processing to finish.
 
 The two-build test checks this rule (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild ./cmd/dispatch`, in CI `//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test`).
+See [Testing Dispatch across builds](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/compatibility-testing.md) for commands to compare builds and collect restore evidence.
 `packages/envoy/scripts/build-dispatch-build.sh` builds the previous release from its commit, and the test runs it beside this tree on one Postgres, cloned at this tree's schema, and one NATS whose notification stream the test provisions.
 It drives each build's `dispatch` command against the other build's server, reads and edits each build's stored documents and opens their document socket on the other build, passes messages both ways while it checks that the stream and consumer settings stay as they are, and races a write of each build on one issue, the previous build's committing first.
 The [document-node tests](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/twobuild_nodes_test.go) describe the removal/create orders each build pairing can run and the node statements each order must leave.
@@ -900,9 +902,10 @@ So each protection binds from the release after the one that introduces it, and 
 The release that introduced generations changed no stream setting from the release before it: the stream's subjects in that earlier release already carried a team's own topic `notifications.team.>` and its exception lane `notifications.envoy.exceptions.notifications.team.>` (both since `legion-envoy-v30.8.0`) and the listener's own lanes `notifications.envoy.kept.>` and `notifications.envoy.resume.>`, at the same `MaxAge`, `Duplicates` and `Discard`, so the two builds of that roll compiled one set of settings between them.
 What that release added is the stamp: generations 1 to 4 came with it, and generation 4 is the pinned row of the settings it shipped, generation 3's subjects with the team topic and its exception lane added.
 Generation 5 adds the listener's takeover lane `notifications.envoy.takeover.>` to generation 4's subjects at the same `MaxAge` and `Duplicates` (`streamGenerations` in `internal/bus/stream_config_test.go`).
-Generation 6 keeps generation 5's subjects, `MaxAge` and `Duplicates`, and adds the opt-in switch to interest retention with its retention durable `keep-to-max-age-g6`, whose GitHub kinds its pinned row lists (`retentionFilters` in `internal/bus/retention_durable.go`).
-Generation 7 keeps generation 6's subjects, `MaxAge` and `Duplicates`, and adds cipher's Event Streams, the GitHub kind `stream` (`GithubEventStreamsKind` in `internal/contracts/normalize.go`), to the GitHub kinds its retention durable `keep-to-max-age-g7` keeps.
-Generation 8, the generation of this build (`streamConfigGeneration` in `internal/bus/stream.go`), adds each program's GitHub API use `notifications.envoy.github_rate.>` to generation 7's subjects at the same `MaxAge` and `Duplicates`; ClickHouse's durable reads it, no listener consumer's filter takes it (`readerOwnStreamLanes`), and the retention durable `keep-to-max-age-g8` keeps it, so a start retires `keep-to-max-age-g7`.
+Generation 6 keeps generation 5's subjects, `MaxAge` and `Duplicates`, and adds the opt-in switch to interest retention with `keep-to-max-age-g6`.
+Generation 7 adds cipher's Event Streams, the GitHub kind `stream`, to the GitHub kinds its retention durable keeps.
+Generation 8 adds each program's GitHub API use `notifications.envoy.github_rate.>`; ClickHouse reads it, and the retention durable keeps it.
+Generation 9's retention durable covers every notification subject, including the GitHub continuous integration references and receipts that sessions read on their usual consumer.
 An owning build leaves a stream stamped with a higher generation than its own as it is (`keepStream`).
 A build before the stamp keeps a deployed subject that overlaps none of its own (`reconcileSubjects`), so it leaves those subjects in place whatever the stamp says.
 The document elements of version 3 are already out: the three typed blocks `requirement`, `plan_task` and `check` ship from `legion-envoy-v29.1.0`, the first release carrying the commit that added them.

@@ -115,16 +115,9 @@ func LockOwners(ctx context.Context, q OwnerLocker, owners ...Owner) error {
 	return err
 }
 
-// lockOwnersAt takes the advisory locks of owners at level in one statement, and tells ctx's
-// observer of the take (WithOwnerLockObserver) before the statement and once it has returned.
-// When read is not nil, it runs as the next statement in the same batch, under the locks but
-// without another round trip.
 func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, owners []Owner, read *guardedRead) ([]Owner, error) {
 	keys := lockKeys(owners)
 	var (
-		rows     pgx.Rows
-		results  pgx.BatchResults
-		err      error
 		observer OwnerLockObserver
 		take     int
 	)
@@ -133,32 +126,56 @@ func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, own
 			take = observer.OwnerLockTaking()
 		}
 	}
-	if read == nil {
-		rows, err = q.Query(ctx, level.statement, OwnerLockNamespace, keys)
-	} else {
-		batch := &pgx.Batch{}
-		batch.Queue(level.statement, OwnerLockNamespace, keys)
+	if level.skips {
+		rows, err := q.Query(ctx, level.statement, OwnerLockNamespace, keys)
+		var held []Owner
+		if err == nil {
+			held, err = level.scan(rows, owners, keys)
+		}
+		if observer != nil {
+			observer.OwnerLockTaken(take, err == nil && len(held) > 0)
+		}
+		if err != nil {
+			return nil, level.failed(owners, err)
+		}
+		return held, nil
+	}
+	batch := &pgx.Batch{}
+	QueueLockWait(batch, "", level.statement, OwnerLockNamespace, keys)
+	if read != nil {
 		batch.Queue(read.sql, read.args...)
-		results = q.SendBatch(ctx, batch)
-		rows, err = results.Query()
 	}
-	var held []Owner
-	if err == nil {
-		held, err = level.scan(rows, owners, keys)
-	}
+	results := q.SendBatch(ctx, batch)
+	held, err := level.waitFor(results, owners, keys)
 	if observer != nil {
 		observer.OwnerLockTaken(take, err == nil && len(held) > 0)
 	}
 	if err != nil {
-		if read != nil {
-			results.Close()
-		}
+		_ = results.Close()
 		return nil, level.failed(owners, err)
 	}
 	if read != nil {
-		err = read.scan(results)
+		return held, read.scan(results)
 	}
-	return held, err
+	return held, results.Close()
+}
+
+func (level *ownerLockLevel) waitFor(results pgx.BatchResults, owners []Owner, keys []string) ([]Owner, error) {
+	if err := readBeforeBound(results); err != nil {
+		return nil, err
+	}
+	rows, err := results.Query()
+	if err != nil {
+		return nil, err
+	}
+	held, err := level.scan(rows, owners, keys)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := results.Exec(); err != nil {
+		return nil, err
+	}
+	return held, nil
 }
 
 // OwnerLockObserver hears of each take of an owner lock made on a context that carries it
@@ -253,7 +270,7 @@ func (read *guardedRead) scan(results pgx.BatchResults) error {
 }
 
 func QueueLockOwner(b *WriteBatch, owner Owner) {
-	b.Queue(fmt.Sprintf("lock %s %s", owner.Kind, owner.Key), ownerLock, OwnerLockNamespace, owner.LockKey())
+	b.QueueLockWait(fmt.Sprintf("lock %s %s", owner.Kind, owner.Key), ownerLock, OwnerLockNamespace, owner.LockKey())
 }
 
 func lockKeys(owners []Owner) []string {

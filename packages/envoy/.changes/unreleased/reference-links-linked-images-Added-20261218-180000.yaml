@@ -19,7 +19,7 @@ body: |-
   Every element staged for version 24 is creatable from version 25 instead: `plan_task`'s
   `pull_request`, `attests` and `workspace`, a `needs` into the issue tree, and the `component`
   and `conclusion` blocks and the change request's attributes that version 23 reads.
-  Migration `20261224031500_graph_supertags_linked_images` raises the ten block type versions
+  Migration `20261224081814_graph_supertags_linked_images` raises the ten block type versions
   from 23 to 24 and moves the creation of each of those elements from 24 to 25; its down file
   puts both back.
 time: 2026-12-18T18:00:00Z

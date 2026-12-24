@@ -27,8 +27,6 @@ const (
 	IdleHoldDelivery
 	IdleHoldBackgroundWork
 	IdleHoldUnreported
-	// comes to it: its timer asks the owed route and sends nothing on that answer. A reported
-	// wake should not hold such a pod until the issue leaves the phase.
 	IdleHoldReminder
 	IdleHoldNotIdle
 	IdleHoldNoPod
@@ -215,7 +213,7 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, image ru
 	open := IdleOpenSteps(view)
 	for _, c := range view.Claims {
 		if !c.Live() || c.WaitStanding || !idlePhaseOpen(view, open, c) || !record.PhaseOwed(c.ServingGeneration, view.Generation,
-			c.ServingEntry, c.RowEntry, c.RowCompleted, c.MergeForwardHeld, c.MergedInMerging) {
+			c.ServingEntry, c.RowEntry, c.RowCompleted, c.MergedInMerging) {
 			continue
 		}
 		if due := c.ActivityNextReminderAt; !due.IsZero() && !due.After(now) {

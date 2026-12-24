@@ -1409,18 +1409,9 @@ func childrenAsWritten(node *Node, lineBreaks, alike bool) ([]*Node, bool) {
 	textblock := lineBreaks && (node.Type == "paragraph" || node.Type == "heading")
 	childLineBreaks := lineBreaks && !textblock && node.Type != "code_block"
 	children := node.Children
-	// out is nil while the children written so far are node's own; run is the texts of the merge
-	// of runs at out's end, joined once the merge ends (join), so a merge copies its text once.
 	var out []*Node
-	var run []string
-	join := func() {
-		if len(run) == 0 {
-			return
-		}
-		last := out[len(out)-1]
-		last.Text = strings.Join(run, "")
-		run = run[:0]
-	}
+	var run strings.Builder
+	merged := false
 	for index, child := range children {
 		clean := writtenTree(child, childLineBreaks, alike)
 		var previous *Node
@@ -1431,8 +1422,8 @@ func childrenAsWritten(node *Node, lineBreaks, alike bool) ([]*Node, bool) {
 		}
 		mergeable := previous != nil && previous.Type == "text" && clean.Type == "text" &&
 			(marksEqual(previous.Marks, clean.Marks) || alike && sameWrittenMarks(previous.Marks, clean.Marks))
-		if mergeable && len(run) > 0 {
-			run = append(run, clean.Text)
+		if mergeable && merged {
+			run.WriteString(clean.Text)
 			continue
 		}
 		if out == nil && (mergeable || clean != child) {
@@ -1441,15 +1432,23 @@ func childrenAsWritten(node *Node, lineBreaks, alike bool) ([]*Node, bool) {
 		}
 		if mergeable {
 			out[len(out)-1] = &Node{Type: "text", Attrs: previous.Attrs, Marks: previous.Marks, Children: previous.Children, source: previous.source}
-			run = append(run, previous.Text, clean.Text)
+			run.WriteString(previous.Text)
+			run.WriteString(clean.Text)
+			merged = true
 			continue
 		}
-		join()
+		if merged {
+			out[len(out)-1].Text = run.String()
+			run.Reset()
+			merged = false
+		}
 		if out != nil {
 			out = append(out, clean)
 		}
 	}
-	join()
+	if merged {
+		out[len(out)-1].Text = run.String()
+	}
 	kept := out == nil
 	if kept {
 		out = children

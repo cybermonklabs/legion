@@ -247,9 +247,9 @@ func TestThePlanTaskSizeCreatableMoveInstallsFromTheStore(t *testing.T) {
 }
 
 const (
-	linkedImagesTypeMigration = 20261224031500
+	linkedImagesTypeMigration = 20261224081814
 	releaseBeforeLinkedImages = 20261224021908
-	linkedImagesMigrationFile = "20261224031500_graph_supertags_linked_images"
+	linkedImagesMigrationFile = "20261224081814_graph_supertags_linked_images"
 )
 
 func TestTheLinkedImagesTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {

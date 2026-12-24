@@ -27,23 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// WriteSeed writes the seed into a migrated Dispatch database, in one transaction, as the rows a
-// Dispatch that lived through the seed's history would hold: every time the seed fixes (an issue's
-// creation and close, a claim, an ask, its answer, a comment, a message) is the row's own, which
-// no route can set. The writes follow cmd/dispatch-seed's: each document, ask, comment and message
-// is indexed with the server's own indexers in the same transaction, each ask has its opening
-// event, and each owner's event counter and each project's next issue number are settled, so a
-// server started on the database reads every item at once and rewrites none of them. Each
-// document also holds its live state, the first update the create routes seed a document with
-// (docs.Service.SeedText), which is what a read of the document's text reads.
-//
-// The ids of the seed's asks, comments and messages are uuids made from the seed's own (ItemID).
-// The sessions are no rows of Dispatch: Envoy holds them, so a caller hands Seed.Sessions to the
-// Envoy its server reads.
-//
-// It answers false and writes nothing when the database already holds the seed's projects, which
-// is a database this function seeded before, since its one transaction writes all of the seed or
-// none of it. A database holding any other project is refused.
 func WriteSeed(ctx context.Context, database *store.Store, seed *Seed) (bool, error) {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -93,9 +76,6 @@ func WriteSeed(ctx context.Context, database *store.Store, seed *Seed) (bool, er
 	return true, nil
 }
 
-// ItemID is the uuid Dispatch stores the seed's item of kind ("ask", "comment", "message" or
-// "artifact") and seed id under: the first sixteen bytes of a sha256 of the two, stamped as a
-// version 4 uuid, so a reader of the seeded store finds an item a task names by its seed id alone.
 func ItemID(kind, id string) string {
 	sum := sha256.Sum256([]byte("going-eval/" + kind + "/" + id))
 	sum[6] = sum[6]&0x0f | 0x40
@@ -108,10 +88,6 @@ func artifactID(owner, slug string) string {
 	return ItemID("artifact", owner+"/"+slug)
 }
 
-// RefuseOtherProjects refuses a database that holds any project the seed does not, before anything
-// is written to it, the migration included: a --database-url that names another database by
-// mistake is refused as it was found, as cmd/dispatch-seed refuses one. A database with no projects
-// table yet holds no project, and one holding the seed's projects alone passes.
 func RefuseOtherProjects(ctx context.Context, database *store.Store, seed *Seed) error {
 	var present bool
 	if err := database.Pool.QueryRow(ctx, `select to_regclass('projects') is not null`).Scan(&present); err != nil {
@@ -510,7 +486,7 @@ func (w *seedWriter) writeEvalAsks(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("index the parts of ask %s: %w", ask.ID, err)
 		}
-		parts, err := refs.PlanAskParts(partIndex, refs.NewReader(ctx, w.tx, stored.Author, "ask", id, text.Origins{}), stored, at)
+		parts, err := refs.PlanAskParts(partIndex, refs.NewReader(ctx, w.tx, stored.Author, "ask", id, text.Origins{}), stored, refs.AskIndexedText(stored, false), at)
 		if err != nil {
 			return fmt.Errorf("index the parts of ask %s: %w", ask.ID, err)
 		}
