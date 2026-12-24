@@ -625,6 +625,11 @@ func graphReads(ctx context.Context, database *store.Store, linked, listed strin
 				{GraphEdge: model.GraphEdge{Kind: "mentions", Node: model.GraphNode{Kind: "artifact", ID: document}}},
 			})
 		})
+		record("SetPageMentionExcerpts", "SetPageMentionExcerpts of the document citing "+listed, func() error {
+			return SetPageMentionExcerpts(ctx, recorder, who, ReferencedByQuery{Issue: listed, Viewer: viewer}, []Edge{
+				{GraphEdge: model.GraphEdge{Kind: "mentions", Node: model.GraphNode{Kind: "artifact", ID: document}}},
+			})
+		})
 	})
 	family("ReplyBlocks", func(recorder *recordingQueryer, record recordCall) {
 		for _, kind := range []ItemKind{ItemComment, ItemAsk, ItemMessage} {
