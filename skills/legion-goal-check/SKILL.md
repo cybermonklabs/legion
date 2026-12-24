@@ -87,7 +87,7 @@ The council studies the plan Legion runs, not a draft.
    If no plan document exists, use `dispatch artifact` to create `plan.md` with the same summary flag.
    If the token is stale, reread the plan before saving.
    Compare the exact saved version with the running plan, including tasks and plan-defined roles.
-   After the council's last reply, and before `register_plan`, read the spec's `Approval:` line, then `read_record` on the root and on each issue under it, and the plan version each record names: a version approved while the council ran changes what you register.
+   After the council's last reply, and before `register_plan`, read the spec's `Approval:` line and `read_record` on each issue under the root, and the plan version each record names: a version approved while the council ran changes what you register.
    If they still support the change and the saved version contains only the intended changes, give it to Legion.
    Pass `issue`, `artifactId` and the saved `version` to `register_plan`.
    Confirm the result with `read_record`.
