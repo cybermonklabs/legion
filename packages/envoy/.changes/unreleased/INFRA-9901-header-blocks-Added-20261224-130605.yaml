@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `listenerwire` gains the header-block checks of the mark work: `CheckMoveBackSender` judges a
+  move-back request's header as nats.go decodes it against its raw length, and
+  `ParseStoredHeaderBlock`, `CheckStoredHeaderBlock`, `CheckOwnerEndKey` and `CheckOperatorEndKey`
+  judge a stored message's raw header block, refusing any byte past its first empty line and the
+  four headers of a direct get's answer. `bus.Client.StoredHeaderBlock` reads that raw block from a
+  stream's leader (`bus.ErrNoMessage` for a sequence the stream holds no message at), and
+  `testnats.PublishHeaderBlock` publishes a message with a raw header block. Nothing calls them yet.
+time: 2026-12-24T13:06:05Z
+custom:
+  Issue: INFRA-9901

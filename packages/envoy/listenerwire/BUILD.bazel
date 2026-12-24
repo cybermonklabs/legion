@@ -18,6 +18,7 @@ go_library(
         "role_claim.go",
         "role_claim_generated.go",
         "role_lane_exception.go",
+        "stored_header_block.go",
     ],
     importpath = "github.com/sjawhar/envoy/listenerwire",
     visibility = ["//visibility:public"],
@@ -39,11 +40,13 @@ go_test(
         "health_test.go",
         "legion_handoff_test.go",
         "moveback_sender_test.go",
+        "moveback_sender_vectors_test.go",
         "notice_bodies_test.go",
         "outage_test.go",
         "recovery_live_test.go",
         "role_claim_test.go",
         "role_read_wire_test.go",
+        "stored_header_block_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "//packages/contracts:files_fixtures_role_notices_any",  # keep
