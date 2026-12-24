@@ -11,6 +11,22 @@ import (
 
 var markReaderHeaders = []string{"Nats-Msg-Id"}
 
+func TestParseStoredHeaderBlockVectors(t *testing.T) {
+	t.Parallel()
+	rows := readHeaderBlockVectors(t, "StoredBlock").Rows
+	requireBothAnswers(t, "StoredBlock", rows)
+	for _, row := range rows {
+		lines, err := listenerwire.ParseStoredHeaderBlock([]byte(row.Block))
+		if (err != nil) != row.Refused {
+			t.Errorf("%s: ParseStoredHeaderBlock(%q) = %q, %v; want refused %t", row.Name, row.Block, lines, err, row.Refused)
+			continue
+		}
+		if !row.Refused && !slices.Equal(lines, row.Lines) {
+			t.Errorf("%s: ParseStoredHeaderBlock(%q) reads %q, want %q", row.Name, row.Block, lines, row.Lines)
+		}
+	}
+}
+
 func TestCheckStoredHeaderBlockVectors(t *testing.T) {
 	t.Parallel()
 	rows := readHeaderBlockVectors(t, "MarkSource").Rows
@@ -58,7 +74,7 @@ func writtenCanonically(lines []listenerwire.HeaderLine) []byte {
 }
 
 func FuzzStoredHeaderBlock(f *testing.F) {
-	for _, name := range []string{"MarkSource", "OwnerEndKey", "OperatorEndKey", "MoveBackSender"} {
+	for _, name := range []string{"StoredBlock", "MarkSource", "OwnerEndKey", "OperatorEndKey", "MoveBackSender"} {
 		vectors := readHeaderBlockVectors(f, name)
 		for _, rows := range [][]headerBlockRow{vectors.Rows, vectors.Sender} {
 			for _, row := range rows {
