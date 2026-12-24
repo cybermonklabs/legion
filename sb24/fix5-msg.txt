@@ -1,0 +1,26 @@
+fix(daemon): recheck a probe's cache at its read's end, and join and ask on every walk that holds a round
+
+The reviewer and the tester found three faults at 2e8c04a1 and items (a) to (h).
+The architect ruled them into one push (dispatch://INFRA-8862/comment/a293b471-63eb-4663-9449-f16d18252ba9)
+and corrected remedy 1 (dispatch://INFRA-8862/comment/cae0d20e-3956-4d4b-ade4-e89f76aa6e38).
+
+- A probe whose read ends without keeping the pod checks the cache once more:
+  ready, it drops the read and asks for a walk; still held, it ends as a cache wait
+  and the next periodic walk probes again, so a clear inside the read no longer
+  waits for a walk the stale result never asked for.
+- A walk that holds an open round (unread or pending drift, two pods, or any
+  decided answer of completePodUpdate) posts the joins and then the asks from the
+  claims and pause clock it read (askOpenRound), so a role that starts in the
+  round's pod is joined by that walk and asked by the next pass, not 120 s later.
+- The probe's read runs as a pool worker of its own, so the watch's repository
+  read is no nested acquire of the read's connection.
+- keepPodForRound returns its error: a keep is logged kept only once recorded,
+  else unrecorded with the round open. Every probe exit logs its operation, a
+  context end as error. The decision line and the operation share one reading of
+  the plan's clock. While the cache holds, the probe reads the pause clock again
+  until it has told the controller once past the bound.
+- endPodUpdates posts over machinesGroup, a landed read asks through askForWalk,
+  the bare bool results are named rewalk, and the join and end-fence tests move
+  beside the ask-settle test. ARCHITECTURE.md, the disk-dies page, the kind page
+  and the changelog follow the code; the kind page's cache-gate forwarder lines
+  are back.
