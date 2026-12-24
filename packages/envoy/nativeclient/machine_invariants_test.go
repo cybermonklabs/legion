@@ -87,6 +87,7 @@ type contextSnapshot struct {
 	known      bool
 	registered bool
 	stream     string
+	mailboxSeq uint64
 	pair       native.ContextRetirementPair
 	request    string
 	withheld   uint64
@@ -125,7 +126,7 @@ func (v *invariants) snapshot() map[string]contextSnapshot {
 		}
 		_, known := nativeclient.ActivationPoint(v.m, id)
 		request, count, _ := nativeclient.PendingWithheld(v.m, id)
-		s[id] = contextSnapshot{known: known, registered: view.Registered, stream: view.MailboxStreamID,
+		s[id] = contextSnapshot{known: known, registered: view.Registered, stream: view.MailboxStreamID, mailboxSeq: view.MailboxSeq,
 			pair: native.ContextRetirementPair{Seq: view.RegistrationSeq, Stream: view.RegistrationStream}, request: request, withheld: count}
 	}
 	return s
@@ -417,8 +418,10 @@ func (v *invariants) after(before map[string]contextSnapshot, told map[string]ui
 			v.floors[id] = found.MailboxSeq
 			v.exempt[id] = v.started[id] && found.MailboxStreamID == b.stream &&
 				(!b.registered || found.RegistrationSeq == b.pair.Seq && found.RegistrationStream == b.pair.Stream)
-		case view.MailboxStreamID != b.stream || pair != b.pair:
-			v.floors[id], v.exempt[id] = view.MailboxSeq, false
+		case view.MailboxStreamID != b.stream:
+			v.floors[id], v.exempt[id] = 0, false
+		case pair != b.pair:
+			v.floors[id], v.exempt[id] = b.mailboxSeq, false
 		default:
 			reset = false
 		}
@@ -473,6 +476,10 @@ func (v *invariants) live() {
 			v.fail("invariant: %s holds a refused copy whose dead letter can go, with no dead letter timer armed", lane)
 		case l.Receipt && !l.Ended && v.subscribed[l.Context] && !timer(nativeclient.TimerReceipt) && !timer(nativeclient.TimerLease):
 			v.fail("invariant: %s owes a role receipt with no receipt or lease timer armed", lane)
+		case l.Refused && l.Mailbox != "" && !l.Receipt && !l.Ended:
+			v.fail("invariant: %s holds a refused copy whose refusal receipt is neither pending nor queued", lane)
+		case l.ReadHold && !timer(nativeclient.TimerRoleRead):
+			v.fail("invariant: %s holds its role read for its retry with no role read timer armed", lane)
 		}
 	}
 	for cid, writes := range v.held {

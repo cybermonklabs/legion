@@ -809,6 +809,192 @@ func TestAPositionFoundBeforeTheConnectTailKeepsTheRestoreBound(t *testing.T) {
 	}
 }
 
+// O starts activated at mailbox_seq and read_seq 11 under streamB, the identity a restore made, and
+// its connect tail check names restored_through 10 for streamB, as catch-up does on every tail of a
+// restored identity. O's heartbeat tail check then meets a lost head; the host applies O's report,
+// and Q, the registration that acknowledges the head, commits under streamB at a new pair.
+// Admitting Q takes that pair: read_seq 0, mailbox_seq 11 kept, and the merged view read again
+// from 0. Fan-out stores Q's marker after Q, so above restored_through, and a context's activation
+// point is its registration marker in force when that marker is stored above restored_through. So
+// the old rebuild_complete marker at 12, which the live republish missed, activates nothing, the
+// sibling's copy at 13 reaches the host, and Q's marker at 14 is the activation point. Catches: a
+// rebuild_complete marker above restored_through that activates a context whose registration
+// marker in force is stored above it, so the sibling's copy after it is dropped as not in the view.
+func TestAnOldRebuildCompleteBelowAFreshRegistrationsMarkerActivatesNothing(t *testing.T) {
+	t.Parallel()
+	const (
+		kept    = 11
+		rebuild = 12
+		sibling = 13
+		marker  = 14
+		qSeq    = 9
+	)
+	through := uint64(10)
+	r := newRig(t, func(cc *nativeclient.ContextConfig) {
+		activatedAt(kept)(cc)
+		cc.Position.MailboxStreamID = streamB
+	})
+
+	read := oneAt[nativeclient.SendCatchup](t, "the connect read", r.tailRestored(r.subscribe(), streamB, kept, &through)).Request
+	if read.MailboxSeq == nil || *read.MailboxSeq != kept || read.ReadSeq != nil {
+		t.Fatalf("precondition: the connect read is %+v; want O's own mailbox from mailbox_seq %d", read, kept)
+	}
+	effects := r.step(nativeclient.CatchupAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupCatchupAnswer{
+		RequestID: read.RequestID,
+		Result:    &listenerwire.CatchupFramesResult{MailboxStreamID: streamB, TailSeq: kept, TailAt: r.now, LastFrameSeq: kept},
+	}})
+	if v := r.view(); v.Reading || !v.Activated || v.Held != streamB || len(all[nativeclient.WritePosition](effects)) != 0 {
+		t.Fatalf("precondition: view %+v after the connect read found nothing above %d; want O activated and idle under %s with no write: %s", v, kept, streamB, show(effects))
+	}
+
+	tail := oneAt[nativeclient.SendTail](t, "O's heartbeat tail check", r.fire(nativeclient.TimerHeartbeat, r.now.Add(nativeclient.DefaultHeartbeat))).Request.RequestID
+	head := bindingOf(t, r.ctx, native.ContextChallengeUnknown, lostState, r.now)
+	report := oneAt[nativeclient.ReportGap](t, "O's report of the lost head", r.challengeTail(r.ctx, tail, head))
+	if g := report.Gap; g.Kind != nativeclient.GapContextUnknown || g.RecordKey != recordKeyOf(t, head) {
+		t.Fatalf("precondition: O's report is %+v; want context_unknown keyed by the lost head's challenge", g)
+	}
+	reg := oneAt[nativeclient.SendRegistration](t, "Q, the registration that acknowledges the lost head", r.host(report.Ticket, nativeclient.HostApplied)).Request
+
+	effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx,
+		RequestID: reg.RequestID,
+		Result:    &listenerwire.CatchupRegisterResult{Commit: commitOf(reg, qSeq, kept, r.now), MailboxStreamID: streamB, AccountedSeq: kept, AccountedAt: r.now},
+	})
+	w := oneAt[nativeclient.WritePosition](t, "Q's registered write", effects)
+	if p := w.Position; p.Outcome != native.OutcomeRegistered || p.RegistrationSeq != qSeq || p.RegistrationStream != registrationStream || p.ReadSeq != 0 || p.MailboxSeq != kept || p.MailboxStreamID != streamB {
+		t.Fatalf("precondition: Q's admission wrote %+v; want registered at pair %d with read_seq 0 and mailbox_seq %d kept under %s", p, qSeq, kept, streamB)
+	}
+	if point, known := nativeclient.ActivationPoint(r.m, r.ctx); known {
+		t.Fatalf("precondition: O knows its activation point %d after Q's pair change, before the reread passed any marker", point)
+	}
+	reread := oneAt[nativeclient.SendCatchup](t, "the reread after Q's pair change", r.written(w.Write)).Request
+	if reread.ReadSeq == nil || *reread.ReadSeq != 0 || reread.MailboxStreamID != streamB {
+		t.Fatalf("precondition: the read after Q's pair change is %+v; want the merged view from read_seq 0 under %s", reread, streamB)
+	}
+
+	effects = r.live(serviceFrame(t, rebuildMarkerHeader(streamB), r.mailbox, rebuild, streamB, reread.RequestID, 0, nil))
+	if n := len(all[nativeclient.Deliver](effects)) + len(all[nativeclient.ReportGap](effects)); n != 0 {
+		t.Fatalf("precondition: the rebuild_complete marker at %d made a host call: %s", rebuild, show(effects))
+	}
+	if v := r.view(); v.ReadSeq != rebuild || v.MailboxSeq != rebuild {
+		t.Fatalf("precondition: view %+v after the marker at %d; want it passed at read_seq and mailbox_seq %d", v, rebuild, rebuild)
+	}
+	r.written(oneAt[nativeclient.WritePosition](t, "the write of the marker at 12", effects).Write)
+	at12, known12 := nativeclient.ActivationPoint(r.m, r.ctx)
+
+	effects = r.live(serviceFrame(t, copyHeader(t, r.siblingMailbox, streamB, sibling), r.siblingMailbox, sibling, streamB, reread.RequestID, rebuild, envelopeBody(t, sibling)))
+	delivered := all[nativeclient.Deliver](effects)
+	if slices.Contains(counts(effects), nativeclient.CountNotInView) || len(delivered) != 1 || delivered[0].Copy.MailboxSubject != r.siblingMailbox || delivered[0].Copy.MailboxSeq != sibling {
+		t.Errorf("sibling copy lost: O's record under %s held restored_through %d from its connect tail after O activated; Q, admitted after O's lost head was reported, took pair %d with mailbox_seq %d kept, and in the reread from 0 the old rebuild_complete marker at %d left the activation point at %d (known %t), so the sibling's copy at %d did not reach the host (counts %q). The point is the registration marker in force when it is stored above restored_through, and Q's marker is stored after Q, above the boundary, so no rebuild_complete activates this reread; effects: %s",
+			streamB, through, qSeq, kept, rebuild, at12, known12, sibling, counts(effects), show(effects))
+	} else {
+		r.written(oneAt[nativeclient.WritePosition](t, "the write of the sibling's copy at 13", r.host(delivered[0].Ticket, nativeclient.HostApplied)).Write)
+	}
+
+	r.live(serviceFrame(t, registrationMarkerHeader(streamB, qSeq), r.mailbox, marker, streamB, reread.RequestID, sibling, nil))
+	if point, known := nativeclient.ActivationPoint(r.m, r.ctx); !known || point != marker {
+		t.Errorf("activation %d, %t after Q's registration marker at %d; want %d: Q's marker is stored above restored_through %d, so it is the activation point, and the old rebuild_complete marker at %d activates nothing",
+			point, known, marker, marker, through, rebuild)
+	}
+}
+
+// A context with no record learns restored_through 10 for streamB from its connect tail check, and
+// its registration then commits under streamB with the stream's tail at 12: fan-out stores the
+// registration's marker after that, above restored_through, so that marker is the activation
+// point. In the merged view read from 0, the rebuild_complete marker at 3, which the restore kept,
+// activates nothing and says nothing of where the registration's marker is; the sibling's copies at
+// 11 and 13 reach the host on both sides of the rebuild_complete marker at 12, which activates
+// nothing, and the registration's marker at 14 activates the context. Catches: a kept marker other
+// than the registration's own taken as proof that the restore kept the registration's marker, so
+// the rebuild_complete marker at 12 activates and the sibling's copy at 13 is dropped as not in
+// the view.
+func TestAKeptRebuildCompleteLeavesAFreshRegistrationsMarkerTheActivationPoint(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, nil)
+	effects := r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})
+	tail := oneAt[nativeclient.SendTail](t, "the connect tail check", effects).Request.RequestID
+	reg := oneAt[nativeclient.SendRegistration](t, "the registration", effects).Request
+	through := uint64(10)
+	none[nativeclient.SendCatchup](t, r.tailRestored(tail, streamB, 12, &through))
+	effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, RequestID: reg.RequestID,
+		Result: &listenerwire.CatchupRegisterResult{Commit: commitOf(reg, registrationSeq, 12, r.now), MailboxStreamID: streamB}})
+	read := oneAt[nativeclient.SendCatchup](t, "the read after the registration's write", r.written(oneAt[nativeclient.WritePosition](t, "the registration's write", effects).Write)).Request.RequestID
+	r.restoredMarker(read, rebuildMarkerHeader(streamB), 3, 0, false)
+	r.restoredSibling(read, 11, 3)
+	r.restoredMarker(read, rebuildMarkerHeader(streamB), 12, 11, false)
+	r.restoredSibling(read, 13, 12)
+	r.restoredMarker(read, registrationMarkerHeader(streamB, registrationSeq), 14, 13, true)
+	if point, known := nativeclient.ActivationPoint(r.m, r.ctx); !known || point != 14 {
+		t.Fatalf("activation %d, %t; want the registration's marker at 14, stored above restored_through 10", point, known)
+	}
+}
+
+// A context that starts activated with no record registers; the registration answers under
+// streamA, and the first write of the registered position goes. The connect tail check then names
+// streamB with restored_through 10: a restore replaced the identity the position holds, so the
+// machine owes the stream_replaced path to streamB. The first write conflicts: the stored record is
+// under streamB at (0, 0) of the same pair, and the machine takes it in place of that replacement.
+// That record is of another identity than the position held, so it goes through the identity tail
+// check and the restore rules, not through the start's activation at 0: markers at or below
+// restored_through cannot activate, and the activation point is the registration marker in force
+// above restored_through, or else the first rebuild_complete marker above it. So the read after
+// the identity tail check is the merged view from read_seq 0 under streamB, the kept registration
+// marker at 5 activates nothing, the sibling's copy at 11 reaches the host and the rebuild_complete
+// marker at 12 is the activation point. Catches: a found record of another identity that takes the
+// start's activation at 0, so the context reads its own mailbox alone from mailbox_seq 0 and the
+// sibling's copy never reaches the host.
+func TestAStartActivatedContextWhoseFirstWriteFindsTheReplacingIdentityKeepsItsRestoreBound(t *testing.T) {
+	t.Parallel()
+	through := uint64(10)
+	cursor := func(p *uint64) string {
+		if p == nil {
+			return "none"
+		}
+		return fmt.Sprint(*p)
+	}
+	r := newRig(t, func(cc *nativeclient.ContextConfig) { cc.Activated = true })
+
+	effects := r.step(nativeclient.Subscribed{Now: r.now, Context: r.ctx})
+	tails, regs := all[nativeclient.SendTail](effects), all[nativeclient.SendRegistration](effects)
+	if len(tails) != 1 || len(regs) != 1 {
+		t.Fatalf("precondition: a context that starts activated with no record subscribed; want one tail check and one registration among: %s", show(effects))
+	}
+	reg := regs[0].Request
+	effects = r.step(nativeclient.RegistrationAnswer{Now: r.now, Context: r.ctx, RequestID: reg.RequestID,
+		Result: &listenerwire.CatchupRegisterResult{Commit: commitOf(reg, registrationSeq, 12, r.now), MailboxStreamID: streamA}})
+	firsts := all[nativeclient.WritePosition](effects)
+	if len(firsts) != 1 || firsts[0].Position.MailboxStreamID != streamA || firsts[0].Position.RegistrationSeq != registrationSeq || firsts[0].Position.RegistrationStream != registrationStream {
+		t.Fatalf("precondition: the registration answered under %s with pair (%d, %s); want one first write of that pair under %s among: %s", streamA, registrationSeq, registrationStream, streamA, show(effects))
+	}
+
+	effects = r.tailRestored(tails[0].Request.RequestID, streamB, 12, &through)
+	if v := r.view(); len(all[nativeclient.ReportGap](effects)) != 0 || len(all[nativeclient.SendCatchup](effects)) != 0 || v.MailboxStreamID != streamA || v.Held != streamB {
+		t.Fatalf("precondition: the connect tail check named %s with restored_through %d while the first write under %s is in flight; want no host call and no read yet, the position still under %s and %s held; view %+v, effects: %s", streamB, through, streamA, streamA, streamB, v, show(effects))
+	}
+
+	effects = r.step(nativeclient.PositionFound{Now: r.now, Context: r.ctx, Write: firsts[0].Write, Position: r.foundRecord()})
+	checks := all[nativeclient.SendTail](effects)
+	if v := r.view(); len(checks) != 1 || len(all[nativeclient.ReportGap](effects)) != 0 || len(all[nativeclient.SendCatchup](effects)) != 0 || v.MailboxStreamID != streamB || v.MailboxSeq != 0 || v.ReadSeq != 0 || v.RegistrationSeq != registrationSeq {
+		t.Fatalf("precondition: the first write found the record under %s at (0, 0) of pair %d; want it taken as the confirmed position, one identity tail check, no stream_replaced gap and no read yet; view %+v, effects: %s", streamB, registrationSeq, v, show(effects))
+	}
+
+	effects = r.tailRestored(checks[0].Request.RequestID, streamB, 12, &through)
+	reads := all[nativeclient.SendCatchup](effects)
+	if v := r.view(); len(reads) != 1 || v.Held != streamB || v.MailboxStreamID != streamB {
+		t.Fatalf("precondition: the identity tail check named %s, the found record's identity, with restored_through %d; want it held, the position under it and one read; view %+v, effects: %s", streamB, through, v, show(effects))
+	}
+	if point, known := nativeclient.ActivationPoint(r.m, r.ctx); known || r.view().Activated {
+		t.Errorf("restore boundary lost: the connect tail check named %s with restored_through %d in place of the registration's %s, and the first write then found the record under %s; after the identity tail check the activation point %d is known (%t) and the view is activated %t. The record is of another identity than the position held, so the start's activation at 0 does not hold for it: markers at or below restored_through cannot activate, and the activation is the marker in force above it, or else the first rebuild_complete above it",
+			streamB, through, streamA, streamB, point, known, r.view().Activated)
+	}
+	req := reads[0].Request
+	if req.MailboxSeq != nil || req.ReadSeq == nil || *req.ReadSeq != 0 || req.MailboxStreamID != streamB {
+		t.Errorf("the read after the identity tail check is mailbox_seq %s, read_seq %s under %q; want the merged view from read_seq 0 under %s, since the context is short of its activation point, and a read of its own mailbox alone never brings the sibling's copy that the restored view owes it",
+			cursor(req.MailboxSeq), cursor(req.ReadSeq), req.MailboxStreamID, streamB)
+	}
+
+	r.readThroughTheRestore(req.RequestID, registrationSeq)
+}
+
 // O's heartbeat tail check meets a missing head, the host answers known, and O reports
 // context_unknown. While that report is with the host, the scope moves from O to N, and N's
 // registration comes into force. The host then applies O's report. From there catch-up answers as
@@ -1122,6 +1308,99 @@ func TestARegistrationResultWaitingBehindAHandleDrawsNoSecondRegistration(t *tes
 	none[nativeclient.SendRegistration](t, effects)
 	if w := oneAt[nativeclient.WritePosition](t, "the write of the admitted registration", effects); w.Position.Outcome != native.OutcomeRegistered || w.Position.RegistrationSeq != 9 {
 		t.Fatalf("write %+v, want the registration at 9 admitted once the Handle returned", w.Position)
+	}
+}
+
+// O's heartbeat tail check meets a missing head, the host is asked whether O is new, and while the
+// question is with the host the scope moves from O to N. The host answers new, O's retirement is
+// refused unknown, the recheck meets the same challenge, and O's registration that acknowledges it
+// comes into force: O writes it and sends its retirement again. That retirement is refused unknown
+// too while the registration's write is still in flight, and the recheck meets a missing head
+// again. The question over it goes at once, the host answers new, and O sends the registration
+// that acknowledges the new challenge. Its result comes while the first write is still in flight,
+// so it waits to be admitted until that write is durable. On registered the library acts as for a
+// registered context, and the registration is one change whose every retry carries its change id;
+// the retirement then goes again. So O sends no other registration: once the write is durable, the
+// result is admitted and written, the retirement goes again under its change, and O closes.
+// Catches: a leaving context's recovery that sends the acknowledged registration again whenever
+// none is in flight, so a result that waits behind a position write draws a second registration of
+// O under a new change id, still in flight when O retires and closes.
+func TestALeavingContextsRegistrationResultWaitingBehindAWriteDrawsNoSecondRegistration(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, activatedAt(3))
+	o, n := r.ctx, r.sibling
+	r.settle()
+
+	r.now = r.now.Add(nativeclient.DefaultHeartbeat)
+	tail := oneAt[nativeclient.SendTail](t, "O's heartbeat tail check", r.fire(nativeclient.TimerHeartbeat, r.now)).Request.RequestID
+	b := bindingOf(t, o, native.ContextChallengeUnknown, emptyState, r.now)
+	ask := oneAt[nativeclient.AskContextIsNew](t, "the question over O's missing head", r.challengeTail(o, tail, b))
+
+	r.step(nativeclient.ChangeScope{Now: r.now, From: o, To: nativeclient.ContextConfig{ID: n, Scope: "scope-n", Projects: []string{"INFRA"}, Topics: []string{originTopic}}})
+	if _, held := r.m.View(n); !held {
+		t.Fatalf("precondition: the scope change from O to N was not taken")
+	}
+	effects := r.step(nativeclient.Subscribed{Now: r.now, Context: n})
+	regN := oneAt[nativeclient.SendRegistration](t, "N's registration", effects)
+	r.step(nativeclient.TailAnswer{Now: r.now, Context: n, Answer: listenerwire.CatchupTailAnswer{
+		RequestID: oneAt[nativeclient.SendTail](t, "N's connect tail check", effects).Request.RequestID,
+		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: 3, TailAt: r.now, Registration: tailRegistration(streamA, r.now)},
+	}})
+	if effects = r.registered(n, regN, 8); len(all[nativeclient.SendRetirement](effects)) != 0 {
+		t.Fatalf("precondition: O retired while its question was with the host: %s", show(effects))
+	}
+
+	effects = r.step(nativeclient.ContextIsNewAnswer{Now: r.now, Context: o, Ticket: ask.Ticket, New: true})
+	retire := oneAt[nativeclient.SendRetirement](t, "O's retirement", effects)
+	if retire.Context != o || len(all[nativeclient.SendRegistration](effects)) != 0 {
+		t.Fatalf("precondition: want O's retirement and no registration once the host answered new: %s", show(effects))
+	}
+	recheck := oneAt[nativeclient.SendTail](t, "the tail check of O's refused retirement", r.retirementAnswer(retire, refusalOf(listenerwire.CatchupRefusalUnknown))).Request.RequestID
+	same := b
+	same.At = r.now.UTC()
+	first := oneAt[nativeclient.SendRegistration](t, "O's registration acknowledging the challenge", r.challengeTail(o, recheck, same))
+	if first.Context != o || first.Request.Acknowledges == nil {
+		t.Fatalf("precondition: registration %+v, want O's acknowledging the missing head", first)
+	}
+	effects = r.registered(o, first, 9)
+	w1 := oneAt[nativeclient.WritePosition](t, "O's registration's write", effects)
+	again := oneAt[nativeclient.SendRetirement](t, "O's retirement once its registration is in force", effects)
+	if w1.Context != o || w1.Position.Outcome != native.OutcomeRegistered || again.Context != o {
+		t.Fatalf("precondition: want O's registration write and O's retirement again: %s", show(effects))
+	}
+
+	effects = r.retirementAnswer(again, refusalOf(listenerwire.CatchupRefusalUnknown))
+	if len(all[nativeclient.SendRegistration](effects)) != 0 {
+		t.Fatalf("precondition: O registered before the recheck of its retirement refused again answered: %s", show(effects))
+	}
+	recheck = oneAt[nativeclient.SendTail](t, "the tail check of O's retirement refused again", effects).Request.RequestID
+	b2 := bindingOf(t, o, native.ContextChallengeUnknown, emptyState, r.now)
+	ask = oneAt[nativeclient.AskContextIsNew](t, "the question over O's missing head while its registration's write is in flight", r.challengeTail(o, recheck, b2))
+	effects = r.step(nativeclient.ContextIsNewAnswer{Now: r.now, Context: o, Ticket: ask.Ticket, New: true})
+	second := oneAt[nativeclient.SendRegistration](t, "O's registration acknowledging the second challenge", effects)
+	if second.Context != o || second.Request.Acknowledges == nil || second.Request.Change == first.Request.Change {
+		t.Fatalf("precondition: registration %+v, want O's acknowledging the second challenge under a new change id", second)
+	}
+
+	effects = r.registered(o, second, 10)
+	if regs := all[nativeclient.SendRegistration](effects); len(regs) != 0 {
+		t.Fatalf("O's registration acknowledging the challenge (change %s) was answered registered while O's earlier registration write %d was in flight, and O sent %d more registrations %+v; want none: on registered the library acts as for a registered context, every retry of a registration carries its change id, and after it the retirement goes again, so the result waits for the write and is then admitted; effects: %s",
+			second.Request.Change, w1.Write, len(regs), regs, show(effects))
+	}
+
+	effects = r.written(w1.Write)
+	if regs := all[nativeclient.SendRegistration](effects); len(regs) != 0 {
+		t.Fatalf("O's earlier registration write is durable, and O sent registrations %+v; want none, its waiting result admitted; effects: %s", regs, show(effects))
+	}
+	ws, rets := all[nativeclient.WritePosition](effects), all[nativeclient.SendRetirement](effects)
+	if len(ws) != 1 || ws[0].Context != o || ws[0].Position.Outcome != native.OutcomeRegistered || ws[0].Position.RegistrationSeq != 10 || len(rets) != 1 || rets[0].Context != o || rets[0].Request.Change != retire.Request.Change {
+		t.Fatalf("O's earlier registration write is durable; want the waiting result admitted, written as registered at 10, and O's retirement again under change %s; effects: %s", retire.Request.Change, show(effects))
+	}
+	if closes := all[nativeclient.Close](r.retirementAnswer(rets[0], nil)); len(closes) != 0 {
+		t.Fatalf("O closed %+v while its registration's write was in flight", closes)
+	}
+	if closes := all[nativeclient.Close](r.step(nativeclient.PositionWritten{Now: r.now, Context: o, Write: ws[0].Write})); len(closes) != 1 || closes[0].Context != o {
+		t.Fatalf("closed %+v, want O's connection once its retirement's result is in and its registration's write is durable", closes)
 	}
 }
 

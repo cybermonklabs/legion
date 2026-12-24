@@ -133,6 +133,30 @@ func ActivationPoint(m *Machine, cid string) (uint64, bool) {
 	return c.act.point, c.act.known
 }
 
+// SetActivationPoint makes context cid's activation point known at point, in memory alone: it
+// stands for a machine that activates where no rule lets a marker.
+func SetActivationPoint(m *Machine, cid string, point uint64) {
+	m.contexts[cid].setActivation(activation{known: true, point: point})
+}
+
+// LoseMailboxSeq sets context cid's mailbox_seq, and the activation floor taken from it, to 0 in
+// memory alone: it stands for a machine that loses the mailbox_seq its last position write kept.
+func LoseMailboxSeq(m *Machine, cid string) {
+	c := m.contexts[cid]
+	c.pos.MailboxSeq = 0
+	c.setActivation(activation{})
+}
+
+// DropRoleReceipts drops each receipt context cid's role mailboxes owe, pending or queued, in
+// memory alone: it stands for a machine that loses a receipt it owes.
+func DropRoleReceipts(m *Machine, cid string) {
+	for _, r := range m.contexts[cid].roles {
+		for _, mb := range r.mailboxes {
+			mb.receipt, mb.queue = nil, nil
+		}
+	}
+}
+
 // HostLane is one lane of host calls a machine holds: a context's own (Mailbox "") or one of its
 // role mailboxes, a released one included.
 type HostLane struct {
@@ -151,9 +175,11 @@ type HostLane struct {
 	Question, Overlap uint64
 	// Receipt says the mailbox owes a role receipt: one sent, waiting for its retry or of unknown
 	// result, or one queued behind it or for its turn. Ended says the role's pair ended, so the
-	// mailbox takes nothing.
-	Receipt bool
-	Ended   bool
+	// mailbox takes nothing. ReadHold says the mailbox's ordered read waits for its timer before it
+	// asks again.
+	Receipt  bool
+	Ended    bool
+	ReadHold bool
 }
 
 // HostLanes is every lane of host calls m holds, by context in order.
@@ -179,7 +205,7 @@ func HostLanes(m *Machine) []HostLane {
 			mailboxes = append(mailboxes, r.mailboxes...)
 		}
 		for _, mb := range mailboxes {
-			lane := HostLane{Context: id, Mailbox: mb.subject, Waiting: mb.hostWaiting, Receipt: mb.receipt != nil || len(mb.queue) > 0, Ended: mb.role.ended}
+			lane := HostLane{Context: id, Mailbox: mb.subject, Waiting: mb.hostWaiting, Receipt: mb.receipt != nil || len(mb.queue) > 0, Ended: mb.role.ended, ReadHold: mb.readHold}
 			if it := mb.item; it != nil {
 				lane.Refused = it.refused()
 				if !lane.Refused {

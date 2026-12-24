@@ -417,6 +417,7 @@ func (m *Machine) admit(c *contextState, now time.Time, r *listenerwire.CatchupR
 		c.pos.MailboxStreamID = r.MailboxStreamID
 	}
 	if commit := r.Commit; commit.RegistrationSeq != c.pos.RegistrationSeq || commit.RegistrationStream != c.pos.RegistrationStream {
+		c.markerAbove = r.MailboxStreamID
 		m.takePair(c, native.ContextRetirementPair{Seq: commit.RegistrationSeq, Stream: commit.RegistrationStream}, r.MailboxStreamID, r.AccountedSeq, r.AccountedAt)
 	}
 	if c.subscribed && c.tail == nil && (c.held == "" || r.MailboxStreamID != c.pos.MailboxStreamID) {
@@ -571,7 +572,7 @@ func (m *Machine) recover(c *contextState, now time.Time) {
 		return
 	}
 	if ch.acked {
-		if c.leaving() && !c.recheckOwed && !m.isArmed(c, TimerRegistration) {
+		if c.leaving() && !c.recheckOwed && !m.isArmed(c, TimerRegistration) && !c.registrationAnswered() {
 			m.register(c, now)
 		}
 		return

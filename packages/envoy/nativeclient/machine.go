@@ -246,6 +246,7 @@ type contextState struct {
 	replaceQueued   bool
 	restoredThrough *uint64
 	act             activation
+	markerAbove     string
 
 	tail *tailRequest
 	// serviceAt is the latest catch-up service time an answer named.

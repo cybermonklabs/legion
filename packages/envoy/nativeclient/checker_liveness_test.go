@@ -209,10 +209,13 @@ func TestTheFakeHostTakesNoReportUnderAChallengeTheMachineRefused(t *testing.T) 
 }
 
 // The liveness rule finds each lane that cannot move: an item held with the host whose call never
-// went, an item the host answered wait for with no retry armed, an end owing its Close with
-// nothing outstanding, and a change the end left in progress; each case holds no failure before
-// the tampering that breaks it. Catches: a checker that asserts no liveness, which let stalls
-// past every rig case.
+// went, an item the host answered wait for with no retry armed, a role read held for its retry with
+// no role read timer armed, a refused role copy whose refusal receipt is neither pending nor
+// queued, an end owing its Close with nothing outstanding, and a change the end left in progress;
+// each case holds no failure before the tampering that breaks it. Catches: a checker that asserts
+// no liveness, which let stalls past every rig case, and one that sees no role read hold or no
+// refused role copy, so a failed role read never asked again or a refused copy whose receipt was
+// never queued passes.
 func TestTheInvariantCheckerFindsALaneThatCannotMove(t *testing.T) {
 	t.Parallel()
 	t.Run("a held call that never went", func(t *testing.T) {
@@ -237,6 +240,32 @@ func TestTheInvariantCheckerFindsALaneThatCannotMove(t *testing.T) {
 		delete(r.inv.armed, nativeclient.Timer{Kind: nativeclient.TimerHost, Context: r.ctx})
 		r.inv.live()
 		wantFailure(t, failures(), "with no retry armed")
+	})
+	t.Run("a role read held with no retry", func(t *testing.T) {
+		t.Parallel()
+		r := newRoleRig(t, 10)
+		failures := recordFailures(r.rig)
+		r.holdReads = true
+		read := one[nativeclient.SendRoleCatchup](t, r.connect())
+		r.armedAt(r.step(nativeclient.RequestFailed{Now: r.now, Context: r.ctx, Verb: listenerwire.CatchupVerbCatchup, RequestID: read.Request.Request}), nativeclient.TimerRoleRead)
+		wantNoFailure(t, failures())
+		delete(r.inv.armed, nativeclient.Timer{Kind: nativeclient.TimerRoleRead, Context: r.ctx, Mailbox: r.subject})
+		r.inv.live()
+		wantFailure(t, failures(), "holds its role read for its retry with no role read timer armed")
+	})
+	t.Run("a refused role copy with no receipt", func(t *testing.T) {
+		t.Parallel()
+		r := newRoleRig(t, 10)
+		failures := recordFailures(r.rig)
+		r.connect()
+		r.run(r.live(r.roleFamilyFrame(11, 10)))
+		if v := r.roleView(); v.Pending != 11 {
+			t.Fatalf("precondition: role view %+v, want the refusal receipt of 11 pending", v)
+		}
+		wantNoFailure(t, failures())
+		nativeclient.DropRoleReceipts(r.m, r.ctx)
+		r.inv.live()
+		wantFailure(t, failures(), "holds a refused copy whose refusal receipt is neither pending nor queued")
 	})
 	t.Run("an end owing its close", func(t *testing.T) {
 		t.Parallel()
@@ -369,48 +398,120 @@ func TestTheInvariantCheckerFindsAFailedWriteWithNoRetry(t *testing.T) {
 }
 
 // The activation rule takes its floor, its exemption and its restore boundary from the position
-// and the tail answers, not from the machine's activation: a step that changes the position's pair
-// while the point stays known sets the floor at the mailbox_seq the change kept, so a known point at
-// or below it breaks the rule, and the start's own activation at 0 is exempt no more; and a
-// restored_through a tail names for the context's own stream after it activated holds from that
-// pair change on, though the activation it found stands until then. Catches: a checker that reads
-// the floor from the machine it checks, exempts point 0 of a context that started activated after
-// a pair change, or drops a boundary that comes after the activation, so a pair change that keeps
-// the old activation passes.
+// before a step and the tail answers, not from the machine's position after the step: each case
+// drives a real pair change that a machine fault breaks inside that step. A pair change that
+// writes the kept mailbox_seq 20 and then zeroes it in memory lets the reread's rebuild_complete at
+// 12 activate, at or below the floor 20 the change kept; a pair change that keeps the start's
+// activation at 0 is exempt no more, at or below the floor 3; and one that keeps an activation at 2
+// breaks the restored_through 5 a tail named for the context's own stream after it activated.
+// Catches: a checker that takes the floor from the machine's position after the step or from the
+// machine's own floor, exempts point 0 of a context that started activated after a pair change, or
+// drops a boundary that comes after the activation.
 func TestTheInvariantCheckerDerivesTheActivationFloorFromThePosition(t *testing.T) {
 	t.Parallel()
-	for _, start := range []string{"restored", "activated", "restored after activation"} {
-		t.Run(start, func(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want string
+		run  func(t *testing.T) (*rig, func())
+	}{{
+		name: "a pair change that loses the kept mailbox_seq",
+		want: "activated at 12, at or below the floor 20",
+		run: func(t *testing.T) (*rig, func()) {
+			r := newRig(t, func(cc *nativeclient.ContextConfig) {
+				withPosition(20, 20)(cc)
+				cc.Position.MailboxStreamID = streamB
+			})
+			through := uint64(10)
+			read := one[nativeclient.SendCatchup](t, r.tailRestored(r.subscribe(), streamB, 21, &through)).Request
+			answer := r.pairCheck(read.RequestID, streamB, 21, 20)
+			answer.RestoredThrough = &through
+			return r, func() {
+				w := one[nativeclient.WritePosition](t, r.stepBroken(answer, func() { nativeclient.LoseMailboxSeq(r.m, r.ctx) }))
+				reread := one[nativeclient.SendCatchup](t, r.written(w.Write)).Request.RequestID
+				r.live(serviceFrame(t, rebuildMarkerHeader(streamB), r.mailbox, 12, streamB, reread, 0, nil))
+			}
+		},
+	}, {
+		name: "a pair change that keeps the start's activation",
+		want: "activated at 0, at or below the floor 3",
+		run: func(t *testing.T) (*rig, func()) {
+			r := newRig(t, activatedAt(3))
+			read := r.connect(3).Request
+			answer := r.pairCheck(read.RequestID, streamA, 4, cursorOf(read))
+			return r, func() { r.stepBroken(answer, func() { nativeclient.SetActivationPoint(r.m, r.ctx, 0) }) }
+		},
+	}, {
+		name: "a pair change that keeps an activation a later restore bounds",
+		want: "activated at 2, at or below restored_through 5",
+		run: func(t *testing.T) (*rig, func()) {
+			through := uint64(1)
+			r, id := restoredRig(t, &through)
+			r.restoredMarker(id, registrationMarkerHeader(streamB, registrationSeq), 1, 0, false)
+			r.restoredMarker(id, rebuildMarkerHeader(streamB), 2, 1, true)
+			r.step(nativeclient.Disconnected{Now: r.now, Context: r.ctx})
+			later := uint64(5)
+			read := one[nativeclient.SendCatchup](t, r.tailRestored(r.subscribe(), streamB, 9, &later)).Request
+			answer := r.pairCheck(read.RequestID, streamB, 3, cursorOf(read))
+			return r, func() { r.stepBroken(answer, func() { nativeclient.SetActivationPoint(r.m, r.ctx, 2) }) }
+		},
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			var r *rig
-			var failures func() []string
-			want := "activated at 0, at or below the floor 3"
-			if start == "activated" {
-				r = newRig(t, activatedAt(3))
-				failures = recordFailures(r)
-				r.settle()
-			} else {
-				through := uint64(1)
-				var id string
-				r, id = restoredRig(t, &through)
-				failures = recordFailures(r)
-				r.restoredMarker(id, registrationMarkerHeader(streamB, registrationSeq), 1, 0, false)
-				r.restoredMarker(id, rebuildMarkerHeader(streamB), 2, 1, true)
-				want = "activated at 2, at or below the floor 2"
-			}
-			if start == "restored after activation" {
-				r.step(nativeclient.Disconnected{Now: r.now, Context: r.ctx})
-				later := uint64(5)
-				r.tailRestored(r.subscribe(), streamB, 9, &later)
-				want = "activated at 2, at or below restored_through 5"
-			}
-			wantNoFailure(t, failures())
-			before := r.inv.snapshot()
-			b := before[r.ctx]
-			b.pair.Seq++
-			before[r.ctx] = b
-			r.inv.after(before, nil)
-			wantFailure(t, failures(), want)
+			r, broken := tc.run(t)
+			failures := recordFailures(r)
+			broken()
+			wantFailure(t, failures(), tc.want)
 		})
 	}
+}
+
+// A first write's found record gives the activation rule its floor and its exemption from the
+// record: each case breaks the step that takes the record with a machine fault that activates. A
+// record of the context's identity and pair at mailbox_seq 20 floors the point at 20, so an
+// activation at 12 breaks it; and a record of another identity, or of another pair than the
+// registered position, ends the exemption of a context that started activated, so its activation
+// at 0 breaks the floor 20. Catches: a checker whose found-record floor is 0, or that exempts every
+// start, so a found record that keeps the start's activation passes.
+func TestTheInvariantCheckerTakesTheFloorAndTheExemptionOfAFoundRecordFromIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		activated bool
+		stream    string
+		pair      uint64
+		point     uint64
+		want      string
+	}{
+		{"the context's identity and pair", false, streamB, registrationSeq, 12, "activated at 12, at or below the floor 20"},
+		{"another identity", true, streamA, registrationSeq, 0, "activated at 0, at or below the floor 20"},
+		{"another pair", true, streamB, 6, 0, "activated at 0, at or below the floor 20"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, _, w := startedWithNoRecord(t, tc.activated)
+			failures := recordFailures(r)
+			found := *positionAt(r.ctx, 20, 20)
+			found.MailboxStreamID, found.RegistrationSeq = tc.stream, tc.pair
+			r.stepBroken(nativeclient.PositionFound{Now: r.now, Context: r.ctx, Write: w.Write, Position: found}, func() { nativeclient.SetActivationPoint(r.m, r.ctx, tc.point) })
+			wantFailure(t, failures(), tc.want)
+		})
+	}
+}
+
+func (r *rig) stepBroken(in nativeclient.Input, fault func()) []nativeclient.Effect {
+	r.t.Helper()
+	before := r.inv.snapshot()
+	effects := r.m.Step(in)
+	fault()
+	r.inv.observe(in, effects, before)
+	return effects
+}
+
+func (r *rig) pairCheck(id, stream string, seq, last uint64) nativeclient.TailAnswer {
+	r.t.Helper()
+	tail := one[nativeclient.SendTail](r.t, r.live(serviceFrame(r.t, registrationMarkerHeader(stream, 6), r.mailbox, seq, stream, id, last, nil))).Request.RequestID
+	return nativeclient.TailAnswer{Now: r.now, Context: r.ctx, Answer: listenerwire.CatchupTailAnswer{
+		RequestID: tail,
+		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: stream, TailSeq: seq, TailAt: r.now, Registration: tailRegistrationOf(native.ContextRetirementPair{Seq: 6, Stream: registrationStream}, stream, r.now)},
+	}}
 }

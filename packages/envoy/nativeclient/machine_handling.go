@@ -348,20 +348,23 @@ func (c *contextState) activatesAt(f *native.Frame) bool {
 	if f.Item.Type != native.ItemTypeMarker || f.Sequence <= c.act.floor {
 		return false
 	}
+	inForce := false
+	if src := f.Item.MarkerSource; f.Item.Marker == native.MarkerRegistration && src != nil && src.Seq == c.pos.RegistrationSeq {
+		stream, err := native.RegistrationStream(src.StreamID)
+		inForce = err == nil && stream == c.pos.RegistrationStream
+	}
 	if c.act.through != nil {
 		if f.Sequence <= *c.act.through {
+			if inForce {
+				c.markerAbove = ""
+			}
 			return false
 		}
 		if f.Item.Marker == native.MarkerRebuildComplete {
-			return true
+			return c.markerAbove != c.act.stream
 		}
 	}
-	src := f.Item.MarkerSource
-	if f.Item.Marker != native.MarkerRegistration || src == nil || src.Seq != c.pos.RegistrationSeq {
-		return false
-	}
-	stream, err := native.RegistrationStream(src.StreamID)
-	return err == nil && stream == c.pos.RegistrationStream
+	return inForce
 }
 
 // hostAnswer takes the host's answer for the item with it, the context's or a role mailbox's.
