@@ -85,11 +85,8 @@ func readWorkRecord(ctx context.Context, tx pgx.Tx, issue engineIssue) (engineev
 	if issue.Custodian != "" {
 		record.Custodian = &issue.Custodian
 	}
-	var adjuncts bool
-	if err := tx.QueryRow(ctx, `select coalesce((select record_revision from work_records where issue_key = $1), 0),
-		to_regclass('public.work_reports') is not null and to_regclass('public.work_obligations') is not null
-		and to_regclass('public.issue_session_facts') is not null and to_regclass('public.work_pr_finalized') is not null`, key).
-		Scan(&record.RecordRevision, &adjuncts); err != nil {
+	if err := tx.QueryRow(ctx, `select coalesce((select record_revision from work_records where issue_key = $1), 0)`, key).
+		Scan(&record.RecordRevision); err != nil {
 		return record, err
 	}
 	if err := tx.QueryRow(ctx, `select coalesce(jsonb_agg(payload order by record_revision), '[]'::jsonb)
@@ -105,10 +102,8 @@ func readWorkRecord(ctx context.Context, tx pgx.Tx, issue engineIssue) (engineev
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return record, err
 	}
-	if adjuncts {
-		if err := readWorkRecordFacts(ctx, tx, &record); err != nil {
-			return record, err
-		}
+	if err := readWorkRecordFacts(ctx, tx, &record); err != nil {
+		return record, err
 	}
 	if err := readWorkTasks(ctx, tx, &record); err != nil {
 		return record, err

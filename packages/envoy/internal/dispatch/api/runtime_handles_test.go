@@ -61,3 +61,49 @@ func TestRuntimeHandleReadsCurrentReportsAndKeepsCheckout(t *testing.T) {
 		t.Fatalf("stale runtime handle: status=%d body=%s", got.Code, got.Body)
 	}
 }
+
+func TestRuntimeHandleReadFailsWithoutWorkReportsTable(t *testing.T) {
+	t.Parallel()
+	rig, caller, key, _ := newWorkLedgerRig(t)
+	handle := uuid.NewString()
+	seedExec(t, rig.database, "open runtime handle", `insert into work_session_requests
+		(request_id, issue_key, task_id, role, runtime_handle)
+		values ($1::text::uuid, $2, 'implement', 'implementer', $3)`, uuid.NewString(), key, handle)
+	token := liveNamedToken(caller.jkt)
+	token.Session, token.Scope, token.Projects = "legion-runtime:WORK", "legion-runtime", []string{"WORK"}
+	rig.broker.Says("WORK", token)
+	path := "/api/v2/runtime-handles/" + handle
+
+	empty := rig.serve(caller.presenting(t, http.MethodGet, path, "WORK", nil))
+	requireTaken(t, "open handle without reports", empty, http.StatusOK)
+	if got := decodeBody[engineevent.EngineRuntimeHandle](t, empty); got.State != "open" || got.Inputs == nil || len(got.Inputs) != 0 {
+		t.Fatalf("open handle without reports: %s", empty.Body)
+	}
+
+	seedExec(t, rig.database, "make reports unavailable", `alter table work_reports rename to unavailable_work_reports`)
+	missing := rig.serve(caller.presenting(t, http.MethodGet, "/api/v2/runtime-handles/"+uuid.NewString(), "WORK", nil))
+	requireTaken(t, "unknown runtime handle", missing, http.StatusNotFound)
+	unavailable := rig.serve(caller.presenting(t, http.MethodGet, path, "WORK", nil))
+	requireTaken(t, "open handle with a missing reports table", unavailable, http.StatusInternalServerError)
+}
+
+func TestWorkRecordReadFailsWithoutRequiredTables(t *testing.T) {
+	t.Parallel()
+	rig, caller, key, _ := newWorkLedgerRig(t)
+	path := "/api/v2/issues/" + key + "/work-record"
+
+	empty := rig.serve(caller.presenting(t, http.MethodGet, path, "architect", nil))
+	requireTaken(t, "issue without recorded work", empty, http.StatusOK)
+	if got := decodeBody[engineevent.EngineWorkRecord](t, empty); got.RecordRevision != 0 || got.DeliverySet != nil || got.Reports == nil || len(got.Reports) != 0 {
+		t.Fatalf("issue without recorded work: %s", empty.Body)
+	}
+
+	for _, table := range []string{"work_reports", "work_obligations", "issue_session_facts", "work_pr_finalized"} {
+		t.Run(table, func(t *testing.T) {
+			seedExec(t, rig.database, "make "+table+" unavailable", `alter table `+table+` rename to unavailable_work_record_table`)
+			unavailable := rig.serve(caller.presenting(t, http.MethodGet, path, "architect", nil))
+			seedExec(t, rig.database, "restore "+table, `alter table unavailable_work_record_table rename to `+table)
+			requireTaken(t, "work record with a missing "+table+" table", unavailable, http.StatusInternalServerError)
+		})
+	}
+}

@@ -82,19 +82,10 @@ func readRuntimeHandle(ctx context.Context, tx pgx.Tx, project, handle string) (
 	if result.State != "open" {
 		return result, nil
 	}
-	var reportsReady bool
-	if err := tx.QueryRow(ctx, `select to_regclass('public.work_reports') is not null`).Scan(&reportsReady); err != nil {
-		return result, err
-	}
-	if reportsReady {
-		err = tx.QueryRow(ctx, `select coalesce(jsonb_agg(jsonb_build_object(
-			'report_id', report_id, 'evidence_link', payload->'evidence'->'link')
-			order by payload->>'recorded_at', report_id), '[]'::jsonb)
-			from work_reports where issue_key = $1 and state = 'credited'
-			and (task_id = $2 or report_id::text = any($3))`, result.IssueKey, result.TaskID, requested).Scan(&result.Inputs)
-		if err != nil {
-			return result, err
-		}
-	}
-	return result, nil
+	err = tx.QueryRow(ctx, `select coalesce(jsonb_agg(jsonb_build_object(
+		'report_id', report_id, 'evidence_link', payload->'evidence'->'link')
+		order by payload->>'recorded_at', report_id), '[]'::jsonb)
+		from work_reports where issue_key = $1 and state = 'credited'
+		and (task_id = $2 or report_id::text = any($3))`, result.IssueKey, result.TaskID, requested).Scan(&result.Inputs)
+	return result, err
 }
