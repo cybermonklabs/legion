@@ -54,7 +54,7 @@ func watchCauseWire(t *testing.T, url string, subjects ...string) *causeWire {
 			t.Fatalf("subscribe the wire reading to %s: %v", subject, err)
 		}
 	}
-	if err := w.conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := w.conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the wire reading's subscriptions: %v", err)
 	}
 	return w
@@ -69,7 +69,7 @@ func (w *causeWire) sync(t *testing.T, producers ...causeWireConn) int {
 	if err := w.conn.PublishMsg(&natsgo.Msg{Subject: w.mark, Data: []byte(causeWireOwnMark)}); err != nil {
 		t.Fatalf("publish the wire mark: %v", err)
 	}
-	if err := w.conn.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := w.conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the wire mark: %v", err)
 	}
 	pending := make([]string, 1, 1+len(w.follows)+len(producers))

@@ -199,7 +199,7 @@ func TestAGapWriteDoesNotLaunderARepublishedRecordForTheEdge(t *testing.T) {
 			// Bound the owning client's requests and leader reads by the test's shared give-up so a slow
 			// server answer is not cut short by the bus's defaults: under -timeout 0 the test's context
 			// has no deadline, and a leader read then ends at the bus's own 10 s.
-			options := []bus.ConnectOption{bus.WithReplicas(1), bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t))}
+			options := []bus.ConnectOption{bus.WithReplicas(1), requestsUntilGiveUp(t), bucketReadsUntilGiveUp(t)}
 			if edgeReads {
 				options = append(options, bus.WithStreamMessageReads())
 			}
@@ -806,7 +806,7 @@ func TestPutWithinCarriesNoMarkFromARecordDecodeEntryRefuses(t *testing.T) {
 	// short by the defaults (under -timeout 0 the test's context has no deadline, and a leader read
 	// then ends at the bus's own 10 s), and disable expiry so a slow run cannot expire the seeded
 	// records.
-	client := setupNATS(t, bus.WithRequestWait(untilGiveUp(t)), bus.WithBucketReadTimeout(untilGiveUp(t)))
+	client := setupNATS(t, requestsUntilGiveUp(t), bucketReadsUntilGiveUp(t))
 	r := openBindingRegistry(t, client, WithSessionTTL(0), WithSessionRequestWait(untilGiveUp(t)))
 	ctx := testwait.Context(t)
 	carried := func(sessionID, names string) string {
