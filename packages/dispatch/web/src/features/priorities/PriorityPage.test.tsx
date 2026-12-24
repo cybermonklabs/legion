@@ -430,9 +430,7 @@ test("a press on a task's box before the editor arrives ticks that task once it 
   expect(handle.getMarkdown()).toMatch(/\[ \] Ship it\n[^\n]*\[x\] Check it/);
   const first = within(editor).getAllByRole("checkbox")[0];
   if (first === undefined) throw new Error("no first task box in the editor");
-  expect(drawn(first), "the stand-in draws an open task's box as the editor does").toBe(
-    standIn[0]
-  );
+  expect(drawn(first), "the stand-in draws an open task's box as the editor does").toBe(standIn[0]);
 });
 
 test("a press made before the editor arrives is not replayed on a text someone else changed meanwhile", async () => {

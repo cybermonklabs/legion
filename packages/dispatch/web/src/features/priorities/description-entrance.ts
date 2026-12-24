@@ -26,6 +26,7 @@ import { type DescriptionEntrance, descriptionPaint } from "./PriorityDescriptio
 
 const NO_OFFERS: readonly OfferedReference[] = [];
 const TASK_BOX = "input[data-task-checkbox]";
+const LIVE_EDITOR = '[contenteditable="true"]';
 const MOVED_PX = 4;
 const SURROGATE_PAIR = /^[\ud800-\udbff][\udc00-\udfff]$/;
 
@@ -211,8 +212,9 @@ export function useDescriptionEntrance(): DescriptionEntrance {
     const kept =
       field !== null &&
       (field.contains(active) || (inside.current && (active === null || active === document.body)));
-    if (field !== null && stepsOn.current === shown.current) replay(handle, field, steps.current);
+    const taken = steps.current;
     steps.current = [];
+    if (field !== null && stepsOn.current === shown.current) replay(handle, field, taken);
     if (kept) handle.view.focus();
     setReady(true);
   }, []);
@@ -221,7 +223,8 @@ export function useDescriptionEntrance(): DescriptionEntrance {
     const taken = steps.current;
     if (taken.length === 0) stepsOn.current = shown.current;
     const last = taken.at(-1);
-    const aims = (one: Step | undefined) => one !== undefined && ("caret" in one || "anchor" in one);
+    const aims = (one: Step | undefined) =>
+      one !== undefined && ("caret" in one || "anchor" in one);
     if (aims(step) && aims(last)) taken[taken.length - 1] = step;
     else if ("text" in step && last !== undefined && "text" in last) {
       taken[taken.length - 1] = { text: last.text + step.text };
@@ -256,6 +259,7 @@ export function useDescriptionEntrance(): DescriptionEntrance {
         pointer.current = undefined;
         const { clientX, clientY, currentTarget, nativeEvent, target } = event;
         if (nativeEvent.button !== 0 || !(target instanceof Element)) return;
+        if (target.closest(LIVE_EDITOR) !== null) return;
         const task = target.closest<HTMLInputElement>(TASK_BOX);
         if (task !== null) event.preventDefault();
         if (!writes) return;
@@ -304,7 +308,7 @@ export function useDescriptionEntrance(): DescriptionEntrance {
         }
       },
       onPaste: (event: ReactClipboardEvent<HTMLDivElement>) => {
-        if (!writes) return;
+        if (!writes || event.target !== event.currentTarget) return;
         event.preventDefault();
         takeSelection(event.currentTarget);
         take({ paste: event.clipboardData.getData("text/plain") });
