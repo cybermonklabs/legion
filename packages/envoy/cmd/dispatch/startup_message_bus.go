@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
@@ -30,8 +31,11 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	if boot.NATSDisabled {
 		slog.Info("dispatch: NATS publisher disabled")
 	} else {
-		var err error
-		options := dispatchPublisherOptions(boot, env)
+		options, err := dispatchPublisherOptions(boot, env)
+		if err != nil {
+			slog.Error("dispatch: connect NATS", "error", err)
+			state.exitBoot()
+		}
 		if boot.StreamKeepPeriod > 0 {
 			options = append(options, bus.WithKeepInterval(boot.StreamKeepPeriod))
 		}
@@ -65,7 +69,12 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 			slog.Info("dispatch: agent conversation relay off: it needs NATS")
 		}
 	} else {
-		streamConn, err := bus.Dial("dispatch-agent-stream", envoyConfig.Envoy.NatsURLs, env.lookup, dispatchRelayOptions(boot)...)
+		options, err := dispatchRelayOptions(boot)
+		if err != nil {
+			slog.Error("dispatch: connect the agent conversation relay", "error", err)
+			state.exitBoot()
+		}
+		streamConn, err := bus.Dial("dispatch-agent-stream", envoyConfig.Envoy.NatsURLs, env.lookup, options...)
 		if err != nil {
 			slog.Error("dispatch: connect the agent conversation relay", "error", err)
 			state.exitBoot()
@@ -103,12 +112,28 @@ func serverClient(extra ...bus.ConnectOption) []bus.ConnectOption {
 	return extra
 }
 
-func dispatchPublisherOptions(boot bootConfig, env settingValues) []bus.ConnectOption {
-	return serverClient(bus.WithEnvironment(env.lookup), bus.WithCredential(boot.NATSCredential), bus.WithName("dispatch"))
+func dispatchPublisherOptions(boot bootConfig, env settingValues) ([]bus.ConnectOption, error) {
+	credential, err := busCredential(boot.NATSCredential)
+	if err != nil {
+		return nil, err
+	}
+	return serverClient(bus.WithEnvironment(env.lookup), credential, bus.WithName("dispatch")), nil
 }
 
-func dispatchRelayOptions(boot bootConfig) []bus.DialOption {
-	return append(serverBus(), bus.WithCredential(boot.NATSCredential))
+func dispatchRelayOptions(boot bootConfig) ([]bus.DialOption, error) {
+	credential, err := busCredential(boot.NATSCredential)
+	if err != nil {
+		return nil, err
+	}
+	return append(serverBus(), credential), nil
+}
+
+func busCredential(c natscred.Credential) (bus.DialOption, error) {
+	option, keeper, err := c.Option()
+	if err != nil {
+		return nil, err
+	}
+	return bus.WithCredential(option, keeper), nil
 }
 
 func busGitHubRate(client *bus.Client) githubRateStore {

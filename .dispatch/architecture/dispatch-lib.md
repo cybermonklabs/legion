@@ -18,4 +18,5 @@ paths:
   - packages/envoy/dispatchwire/blocks
   - packages/envoy/dispatchwire/doctree
   - packages/envoy/dispatchwire/events
+  - packages/envoy/dispatchbody/lineending
 ---

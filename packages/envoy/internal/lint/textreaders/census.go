@@ -36,6 +36,9 @@ func (e Entry) admitting(reads int) Entry {
 // gone, fails no check: the analyzer's flag stale reports it (the package comment says how to run
 // it), so whoever converts a read takes its entry out, or whoever merges main next does.
 var TextReaders = map[string]map[string]Entry{
+	"cmd/dispatch-write-counts-test/main.go": {
+		`msg="dispatch: listening"`: mainAddedInWriteCounts,
+	},
 	"cmd/dispatch/boot_repairs_multiprocess_test.go": {
 		`msg="dispatch: parent status repair finished"`: mainAddedInMigrateStep,
 	},
@@ -252,6 +255,8 @@ var TextReaders = map[string]map[string]Entry{
 var (
 	mainAddedInEventFedCI = Entry{ChangesWithTheFormat, "main added it after a159b46f: git grep of the text at a159b46f prints nothing in the file, " +
 		"and git log -S of it over a159b46f..e4fb3175 names 278819222e, stage the switch to event-fed CI results (#12616), which git merge-base --is-ancestor finds on origin/main", 1}
+	mainAddedInWriteCounts = Entry{ChangesWithTheFormat, "main added it after e4fb3175: the file is not in e4fb3175's tree, " +
+		"and git log -S of the text names 2c7b60f572, count committed writes to embeddings by class and hour (#9972), which git merge-base --is-ancestor finds on origin/main", 1}
 	mainAddedInMigrateStep = Entry{ChangesWithTheFormat, "main added it after a159b46f: git grep of the text at a159b46f prints nothing in the file, " +
 		"and git log -S of it over a159b46f..5b70d2ad1add names de27144a9d, the migrate step before rollout, which git merge-base --is-ancestor finds on origin/main", 1}
 	serverLatencyFixture = Entry{OwnLogger, "a parser's text fixtures: the test writes the request lines it feeds readLatencyLog and the serverLatency command (line, writeLatencyRequestLine) " +

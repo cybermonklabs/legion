@@ -141,6 +141,21 @@ bun_test(
 )
 
 bun_test(
+    name = "release_smoke_test",
+    size = "medium",
+    srcs = ["e2e/release-smoke.test.ts"],
+    bun_args = ["e2e/release-smoke.test.ts"],
+    data = [
+        "e2e/acceptance/release-smoke.sh",
+        "e2e/acceptance/with-harness.sh",
+        "//.github/scripts:reads_dispatch_harness",
+        "//packages/envoy/scripts:reads_dispatch",
+        "//packages/test-fixtures:srcs",
+    ],
+    script = "test:harness",
+)
+
+bun_test(
     name = "heavy_bodies_digests_test",
     size = "small",
     srcs = ["e2e/heavy-bodies-digests.test.ts"],

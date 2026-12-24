@@ -32,8 +32,12 @@ type PrivateProjectsSync struct {
 // variables itself; environment gives the rest of what a connection reads, such as its remote
 // reach. It does not wait for the server. Pass os.LookupEnv to use the process environment.
 func ConnectPrivateProjects(name string, urls []string, environment func(string) (string, bool), credential natscred.Credential) (*PrivateProjects, error) {
+	option, keeper, err := credential.Option()
+	if err != nil {
+		return nil, err
+	}
 	writer, err := bus.ConnectPrivateProjects(urls, bus.WithName(name), bus.WithEnvironment(environment),
-		bus.WithCredential(credential), bus.WithConnectInBackground(), bus.WithSilentCutDetection())
+		bus.WithCredential(option, keeper), bus.WithConnectInBackground(), bus.WithSilentCutDetection())
 	if err != nil {
 		return nil, err
 	}

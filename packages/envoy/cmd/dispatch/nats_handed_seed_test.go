@@ -38,7 +38,11 @@ func TestDispatchConnectsAsTheSeedItReadThroughItsTable(t *testing.T) {
 		urls := []string{natsURL}
 
 		pubLog := &cmdtest.LockedBuffer{}
-		publisher, err := bus.Connect(urls, append(dispatchPublisherOptions(boot, env), bus.WithLogger(slog.New(slog.NewJSONHandler(pubLog, nil))))...)
+		pubOpts, err := dispatchPublisherOptions(boot, env)
+		if err != nil {
+			t.Fatalf("publisher options: %v", err)
+		}
+		publisher, err := bus.Connect(urls, append(pubOpts, bus.WithLogger(slog.New(slog.NewJSONHandler(pubLog, nil))))...)
 		if err != nil {
 			t.Fatalf("connect publisher: %v", err)
 		}
@@ -52,8 +56,11 @@ func TestDispatchConnectsAsTheSeedItReadThroughItsTable(t *testing.T) {
 		})
 
 		relayLog := &cmdtest.LockedBuffer{}
-		relayOpts := append(dispatchRelayOptions(boot), bus.WithLogger(slog.New(slog.NewJSONHandler(relayLog, nil))))
-		relay, err := bus.Dial("dispatch-agent-stream", urls, env.lookup, relayOpts...)
+		relayOpts, err := dispatchRelayOptions(boot)
+		if err != nil {
+			t.Fatalf("relay options: %v", err)
+		}
+		relay, err := bus.Dial("dispatch-agent-stream", urls, env.lookup, append(relayOpts, bus.WithLogger(slog.New(slog.NewJSONHandler(relayLog, nil))))...)
 		if err != nil {
 			t.Fatalf("dial agent relay: %v", err)
 		}
@@ -66,8 +73,11 @@ func TestDispatchConnectsAsTheSeedItReadThroughItsTable(t *testing.T) {
 		}
 
 		intakeLog := &cmdtest.LockedBuffer{}
-		intakeOpts := append(dispatchIntakeOptions(boot, env, "dispatch-test-intake"), bus.WithLogger(slog.New(slog.NewJSONHandler(intakeLog, nil))))
-		intake, err := bus.Connect(urls, intakeOpts...)
+		intakeOpts, err := dispatchIntakeOptions(boot, env, "dispatch-test-intake")
+		if err != nil {
+			t.Fatalf("intake options: %v", err)
+		}
+		intake, err := bus.Connect(urls, append(intakeOpts, bus.WithLogger(slog.New(slog.NewJSONHandler(intakeLog, nil))))...)
 		if err != nil {
 			t.Fatalf("connect intake: %v", err)
 		}
@@ -99,7 +109,11 @@ func TestDispatchConnectsAsTheSeedItReadThroughItsTable(t *testing.T) {
 			t.Fatalf("resolveBootConfig: %v", err)
 		}
 		logged := &cmdtest.LockedBuffer{}
-		publisher, err := bus.Connect([]string{natsURL}, append(dispatchPublisherOptions(boot, env), bus.WithLogger(slog.New(slog.NewJSONHandler(logged, nil))))...)
+		pubOpts, err := dispatchPublisherOptions(boot, env)
+		if err != nil {
+			t.Fatalf("publisher options: %v", err)
+		}
+		publisher, err := bus.Connect([]string{natsURL}, append(pubOpts, bus.WithLogger(slog.New(slog.NewJSONHandler(logged, nil))))...)
 		if err != nil {
 			t.Fatalf("connect publisher in background: %v", err)
 		}

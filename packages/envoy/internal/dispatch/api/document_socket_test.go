@@ -305,35 +305,53 @@ func TestADocumentSocketsAccessLogNamesItsTokenCaller(t *testing.T) {
 	}
 }
 
-// refuseLimitedToken mounted on every request as on GET /ws/live, refuses the read-only personal
-func TestADocumentSocketNeverReadsABearerThatIsNotDPoP(t *testing.T) {
+// A nonblank bearer decides the upgrade without reading a cookie beside it. A personal
+// token is looked up once and keeps its own write or read-only authority. The socket rejects
+// the shared bearer and service-account token without asking the service account's verifier.
+func TestADocumentSocketResolvesOnlyItsSupportedBearer(t *testing.T) {
 	t.Parallel()
 	rig := newDocumentSocketTokenRig(t, time.Hour, nil, verifyingServiceAccounts, withBrokerTokenServer)
 	rig.createSpec(t)
 	writer := mintPersonalToken(t, rig.tokens.handler, brokerTestPerson, "a writer", []string{model.ScopePerson}).Token
-	reader := readOnlyPersonalTokens(t, rig.tokens)[0].token
+	reader := mintPersonalToken(t, rig.tokens.handler, brokerTestPerson, "read-only socket", []string{model.ScopeRead, model.ScopePerson}).Token
 	serviceAccount := rig.serviceTokens.mint(t, serviceTokenAudience)
-	person := model.Actor{Kind: "user", ID: documentSocketPerson, Proven: true}
-
-	for index, bearer := range []struct{ name, authorization string }{
-		{"the shared bearer", "Bearer agent-token"},
-		{"a personal token that writes", "Bearer " + writer},
-		{"a read-only personal token", "Bearer " + reader},
-		{"a service-account token on a server that verifies them", "Bearer " + serviceAccount},
-	} {
-		t.Run(bearer.name, func(t *testing.T) {
-			peer := rig.openDocument(t, rig.artifactID, true, http.Header{"Authorization": {bearer.authorization}})
-			if scope := tokenMessageScope(t, peer); scope != "read-write" {
-				t.Fatalf("the cookie's socket is answered %q, want read-write", scope)
+	door := openedDoor(t, rig.server, rig.artifactID, rig.cookie)
+	header := func(token string) http.Header {
+		return http.Header{"Cookie": {rig.cookie.Name + "=" + rig.cookie.Value}, "Authorization": {"Bearer " + token}}
+	}
+	lookups := rig.logins.looked.Load()
+	for _, token := range []string{"agent-token", serviceAccount} {
+		answer := door.knock(t, header(token))
+		if answer.opened || answer.status != http.StatusUnauthorized || refusalCode([]byte(answer.body)) != "DOC_SOCKET_CREDENTIAL_REFUSED" {
+			t.Fatalf("unsupported bearer with a cookie answered %d %s, want 401 DOC_SOCKET_CREDENTIAL_REFUSED", answer.status, answer.body)
+		}
+	}
+	for _, row := range []struct{ token, scope string }{{writer, "read-write"}, {reader, "readonly"}} {
+		start := rig.statements.count()
+		peer := rig.openDocument(t, rig.artifactID, true, header(row.token))
+		if scope := tokenMessageScope(t, peer); scope != row.scope {
+			t.Fatalf("the personal bearer's socket was granted %q, want %q", scope, row.scope)
+		}
+		var reads int
+		for _, statement := range rig.statements.since(start) {
+			if agentTokenLookup.MatchString(statement.sql) {
+				reads++
 			}
-			requireEditStored(t, rig.database, peer, rig.artifactID, fmt.Sprintf("Typed by the cookie's person beside bearer %d.", index))
-			for _, author := range pendingAuthorsOf(t, rig.database, rig.artifactID) {
-				if !reflect.DeepEqual(author, person) {
-					t.Fatalf("an edit is recorded as %+v, want the cookie's person %+v", author, person)
-				}
+		}
+		if reads != 1 {
+			t.Errorf("resolving the %s personal bearer read its token row %d times, want once", row.scope, reads)
+		}
+		if row.scope == "read-write" {
+			requireEditStored(t, rig.database, peer, rig.artifactID, "Typed by the personal bearer.")
+			authors := pendingAuthorsOf(t, rig.database, rig.artifactID)
+			if len(authors) != 1 || authors[0].ID != brokerTestPerson || authors[0].Act == nil {
+				t.Fatalf("the edit records %+v, want the personal bearer and its recorded act", authors)
 			}
-			peer.closeAndWait(t)
-		})
+		}
+		peer.closeAndWait(t)
+	}
+	if got := rig.logins.looked.Load() - lookups; got != 0 {
+		t.Errorf("the document sockets read the cookie %d times, want none", got)
 	}
 	if verified := rig.serviceVerifies.calls.Load(); verified != 0 {
 		t.Errorf("the document sockets asked the service-account verifier %d times, want none", verified)

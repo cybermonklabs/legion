@@ -149,7 +149,7 @@ func (h *handler) stage(w http.ResponseWriter, request *http.Request) {
 			respond(w, stagingRefusal{Code: staleStackCode, Number: stale.Number})
 			return
 		}
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, err.Error(), gitWorkErrorStatus(err))
 		return
 	}
 	respond(w, answer)
@@ -263,10 +263,17 @@ func (h *handler) deleteStagingRefs(w http.ResponseWriter, request *http.Request
 		err = repo.deleteStagingRefs(request.Context(), req)
 	}
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, err.Error(), gitWorkErrorStatus(err))
 		return
 	}
 	respond(w, struct{}{})
+}
+
+func gitWorkErrorStatus(err error) int {
+	if errors.Is(err, errGitDiskPressure) {
+		return http.StatusServiceUnavailable
+	}
+	return http.StatusInternalServerError
 }
 
 func (r *repository) deleteStagingRefs(ctx context.Context, req DeleteRefsRequest) error {

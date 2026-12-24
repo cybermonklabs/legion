@@ -12,14 +12,15 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 )
 
-// A credential handed through WithCredential keeps every rule the bus applies to the environment,
-// since one rule serves both: a service variable beside a seed or beside the other service
-// variable is refused naming both (using the seed's variable name), an invalid or non-user seed is
-// refused naming its variable alone with no file path, the service token file's path is read as it
-// is set, as the environment's is, so an empty one is set but empty and one of white space alone a
-// file that could not be read, a handed empty credential beside env NATS_NKEY_SEED_FILE reads none
-// of the four credential variables and connects with no credential, and a handed user seed
-// connects as that nkey user through Connect, ConnectOwningStream and Dial.
+// A credential the caller read once and hands through WithCredential keeps the rule the
+// environment's credential takes, since natscred's Option is that one rule: a service variable
+// beside a seed or beside the other service variable is refused naming both (using the seed's
+// variable name), an invalid or non-user seed is refused naming its variable alone with no file
+// path, the service token file's path is read as it is set, as the environment's is, so an empty
+// one is set but empty and one of white space alone a file that could not be read, a handed empty
+// credential beside env NATS_NKEY_SEED_FILE reads none of the four credential variables and
+// connects with no credential, and a handed user seed connects as that nkey user through Connect,
+// ConnectOwningStream and Dial.
 func TestAHandedCredentialKeepsTheBusRules(t *testing.T) {
 	t.Parallel()
 	userSeed, userPublic := testnats.User(t)
@@ -44,6 +45,15 @@ func TestAHandedCredentialKeepsTheBusRules(t *testing.T) {
 			}
 			return "", false
 		}
+	}
+
+	handed := func(t *testing.T, c natscred.Credential) bus.DialOption {
+		t.Helper()
+		option, keeper, err := c.Option()
+		if err != nil {
+			t.Fatalf("read the handed credential: %v", err)
+		}
+		return bus.WithCredential(option, keeper)
 	}
 
 	refusalRows := []struct {
@@ -167,7 +177,6 @@ func TestAHandedCredentialKeepsTheBusRules(t *testing.T) {
 	for _, row := range refusalRows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			env := panicOnCredentialEnv(t)
 			checkErr := func(caller string, err error) {
 				t.Helper()
 				if err == nil {
@@ -184,24 +193,8 @@ func TestAHandedCredentialKeepsTheBusRules(t *testing.T) {
 					}
 				}
 			}
-			if client, err := bus.Connect([]string{"nats://127.0.0.1:1"}, bus.WithEnvironment(env), bus.WithCredential(row.cred)); err == nil {
-				client.Close()
-				t.Fatal("Connect succeeded with an unusable handed credential")
-			} else {
-				checkErr("Connect", err)
-			}
-			if client, err := bus.ConnectOwningStream([]string{"nats://127.0.0.1:1"}, bus.WithEnvironment(env), bus.WithCredential(row.cred)); err == nil {
-				client.Close()
-				t.Fatal("ConnectOwningStream succeeded with an unusable handed credential")
-			} else {
-				checkErr("ConnectOwningStream", err)
-			}
-			if nc, err := bus.Dial("handed-cred-refusal", []string{"nats://127.0.0.1:1"}, env, bus.WithCredential(row.cred)); err == nil {
-				nc.Close()
-				t.Fatal("Dial succeeded with an unusable handed credential")
-			} else {
-				checkErr("Dial", err)
-			}
+			_, _, err := row.cred.Option()
+			checkErr("Option", err)
 		})
 	}
 
@@ -210,14 +203,14 @@ func TestAHandedCredentialKeepsTheBusRules(t *testing.T) {
 		_, openURL := testnats.Start(t)
 		env := panicOnCredentialEnv(t)
 
-		client, err := bus.ConnectOwningStream([]string{openURL}, bus.Answered(t, bus.WithEnvironment(env), bus.WithCredential(natscred.Credential{}))...)
+		client, err := bus.ConnectOwningStream([]string{openURL}, bus.Answered(t, bus.WithEnvironment(env), handed(t, natscred.Credential{}))...)
 		if err != nil {
 			t.Fatalf("ConnectOwningStream with handed empty credential: %v", err)
 		}
 		t.Cleanup(client.Close)
 		publishOnce(t, client, "handed-empty-owning")
 
-		nc, err := bus.Dial("handed-empty-dial", []string{openURL}, env, bus.WithCredential(natscred.Credential{}))
+		nc, err := bus.Dial("handed-empty-dial", []string{openURL}, env, handed(t, natscred.Credential{}))
 		if err != nil {
 			t.Fatalf("Dial with handed empty credential: %v", err)
 		}
@@ -237,21 +230,21 @@ func TestAHandedCredentialKeepsTheBusRules(t *testing.T) {
 			SeedSet:      true,
 		}
 
-		owning, err := bus.ConnectOwningStream([]string{authURL}, bus.Answered(t, bus.WithEnvironment(env), bus.WithCredential(cred))...)
+		owning, err := bus.ConnectOwningStream([]string{authURL}, bus.Answered(t, bus.WithEnvironment(env), handed(t, cred))...)
 		if err != nil {
 			t.Fatalf("ConnectOwningStream with handed user seed: %v", err)
 		}
 		t.Cleanup(owning.Close)
 		publishOnce(t, owning, "handed-seed-owning")
 
-		reader, err := bus.Connect([]string{authURL}, bus.Answered(t, bus.WithEnvironment(env), bus.WithCredential(cred))...)
+		reader, err := bus.Connect([]string{authURL}, bus.Answered(t, bus.WithEnvironment(env), handed(t, cred))...)
 		if err != nil {
 			t.Fatalf("Connect with handed user seed: %v", err)
 		}
 		t.Cleanup(reader.Close)
 		publishOnce(t, reader, "handed-seed-connect")
 
-		dialled, err := bus.Dial("handed-seed-dial", []string{authURL}, env, bus.WithCredential(cred))
+		dialled, err := bus.Dial("handed-seed-dial", []string{authURL}, env, handed(t, cred))
 		if err != nil {
 			t.Fatalf("Dial with handed user seed: %v", err)
 		}

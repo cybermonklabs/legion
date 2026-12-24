@@ -84,6 +84,14 @@ const ROLE_HOLDER_FIXTURE: Entry = {
 };
 
 export const TEXT_READERS: Record<string, Record<string, Entry>> = {
+  "packages/daemon/internal/daemon/composed_workflows_obsolete_holds_way_back_live_test.go": {
+    "route=/api/v1/whoami": {
+      class: CLASSES.changesWithTheFormat,
+      evidence:
+        "main added it after e4fb31751faf: the file is not in e4fb31751faf's tree, and git log -S of the text names 71281fa095, the workflow core keeping no obsolete hold (#11699), which git merge-base --is-ancestor finds on origin/main",
+      reads: 1,
+    },
+  },
   "packages/daemon/internal/daemon/outbox_scratch_dispatch_test.go": {
     'msg="dispatch: listening" addr=127.0.0.1:%d': OUTBOX_SCRATCH_DISPATCH,
     'msg="dispatch: request"': OUTBOX_SCRATCH_DISPATCH,

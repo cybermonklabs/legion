@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/natscred"
 )
 
 // ConnectOption configures a client: Connect and ConnectOwningStream take every one. Dial takes
@@ -63,7 +62,6 @@ type connectOpts struct {
 	reconnectErrClock           func() time.Time
 	windowClock                 clock.Clock
 	environment                 func(string) (string, bool)
-	credential                  *natscred.Credential
 	streamSubjectsRefresh       time.Duration
 	reconnectWaitTick           func()
 	lifeEndGate                 func()
@@ -103,6 +101,7 @@ type connectOpts struct {
 	startCheck                  func(*Client) error
 	closedHook                  func()
 	closeSettleBound            time.Duration
+	credential                  nats.Option
 	clock                       clock.Clock
 	dialClock                   clock.Clock
 	reconnectWait               time.Duration
@@ -131,13 +130,6 @@ func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 		return credential
 	}
 	return allOf(settings...)
-}
-
-func (o connectOpts) resolveCredential(environment func(string) (string, bool)) (nats.Option, error) {
-	if o.credential != nil {
-		return presented(o.credential.Option())
-	}
-	return presented(natscred.FromEnvironment(environment))
 }
 
 func parseConnectOptions[O ConnectOption](options []O) connectOpts {
@@ -292,13 +284,6 @@ func WithKeptBuckets(buckets ...string) ConnectOption {
 // parameter, and not this option.
 func WithEnvironment(lookup func(string) (string, bool)) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.environment = lookup })
-}
-
-// WithCredential hands the bus the NATS credential the caller already read from its settings,
-// so Connect, ConnectOwningStream and Dial read none of NATS_NKEY_SEED_FILE, NATS_NKEY_SEED,
-// NATS_SERVICE_TOKEN_FILE or NATS_SERVICE_GOOGLE_AUDIENCE from the environment.
-func WithCredential(c natscred.Credential) DialOption {
-	return func(o *connectOpts) { o.credential = &c }
 }
 
 // WithName names the client, in place of "envoy": the name, with this binary's build after it or
@@ -786,19 +771,21 @@ type Client struct {
 }
 
 // Dial opens a tuned core NATS connection using envoy's standard options (5s connect timeout,
-// infinite reconnect every second, retry-loop for the initial 10 attempts), as the NATS user of
-// the credential WithCredential hands it, else of the one environment names
-// (connectOpts.resolveCredential), through the SOCKS5 proxy environment names (socks5Proxy). A caller
+// infinite reconnect every second, retry-loop for the initial 10 attempts), as the NATS user
+// environment names (credential), or as WithCredential's credential, through the SOCKS5 proxy
+// environment names (socks5Proxy). A caller
 // that needs core pub/sub on a connection of its own uses it: nats.go re-subscribes core
 // subscriptions on reconnect by itself, so it needs none of Client's recovery, and it touches no
 // stream. It refuses a NATS server that is not this machine's on the same terms as Connect,
 // reading ENVOY_ALLOW_REMOTE_NATS from environment too, which answers as os.LookupEnv does
 // (WithEnvironment), and a server URL nats.go would read other than as written (checkedNATSURLs).
 //
-// It takes the DialOptions: WithCredential, WithConnectInBackground, which returns the connection before it has
-// connected (a core subscription made on it before then is sent once it connects),
-// WithSilentCutDetection, WithPromptReconnect, WithWriteDeadline, WithInboxPrefix, WithLogger,
-// WithReconnectErrClock, and, for a test, WithClock, WithDialClock, WithReconnectWait and WithRedialWait.
+// It takes the DialOptions: WithCredential, which presents a credential the caller holds in place
+// of the one environment names and reads no credential variable, WithConnectInBackground, which
+// returns the connection before it has connected (a core subscription made on it before then is
+// sent once it connects), WithSilentCutDetection, WithPromptReconnect, WithWriteDeadline,
+// WithInboxPrefix, WithLogger, WithReconnectErrClock, and, for a test, WithClock, WithDialClock,
+// WithReconnectWait and WithRedialWait.
 //
 // For JetStream-backed publishing or a durable consumer, use Connect; to reconcile the stream
 // this codebase owns, ConnectOwningStream.
@@ -814,7 +801,7 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 			return nil, err
 		}
 	}
-	cred, err := opts.resolveCredential(environment)
+	credential, err := opts.connectCredential(environment)
 	if err != nil {
 		return nil, err
 	}
@@ -822,7 +809,7 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 	if err != nil {
 		return nil, err
 	}
-	settings := opts.connectionSettings(cred)
+	settings := opts.connectionSettings(credential)
 	lines := newCallbackLines(opts.logger, name)
 	dial := func(first nats.Option) (*nats.Conn, error) {
 		return connectWithContext(context.Background(), lines, name, dialled, allOf(settings, first), dialer, opts.dialClock, connectCallbacks{}, opts.reconnectErrClock)
@@ -888,7 +875,7 @@ func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client,
 	if err := refuseRemoteNATS(configured, opts.environment); err != nil {
 		return nil, err
 	}
-	cred, err := opts.resolveCredential(opts.environment)
+	credential, err := opts.connectCredential(opts.environment)
 	if err != nil {
 		return nil, err
 	}
@@ -896,7 +883,7 @@ func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client,
 	if err != nil {
 		return nil, err
 	}
-	settings := opts.connectionSettings(cred)
+	settings := opts.connectionSettings(credential)
 	if opts.background {
 		client, _, err := startClient(urls, ownsStream, opts, settings, dialer, connectTries, connectRetryWait)
 		return client, err
