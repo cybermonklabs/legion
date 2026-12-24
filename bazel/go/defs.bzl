@@ -315,7 +315,7 @@ def _with_package_test_files(data):
 
 _PANIC_ON_EXIT0 = ["-test.paniconexit0"]
 
-def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = None, tools = [], cacheable = False, services = [], images = [], shared_inner = False, shards = None, race_memory_limit_kb = None, package_test_files = True, **kwargs):
+def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = None, tools = [], cacheable = False, services = [], images = [], shared_inner = False, shards = None, shard_check_tags = [], race_memory_limit_kb = None, package_test_files = True, **kwargs):
     """A Go test. Set package_test_files = False when data lists its runtime fixtures.
 
     A deadline, a check, a tag, tools, images or shards gives it one public shell test and one
@@ -335,7 +335,8 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
     Each shard is a test target of its own with every attribute of the test, so CI places each in a
     leg as it places any test, where Bazel's shard_count would run every shard of one target in one
     leg. A test added, renamed or removed lands in a shard with no edit here. `<name>_shards_test`
-    holds the binary to the deal: each test it lists in exactly one shard (shard-partition-check.sh)."""
+    holds the binary to the deal: each test it lists in exactly one shard (shard-partition-check.sh).
+    shard_check_tags applies to that check alone, not to the test shards."""
     all_files()
     vet_twin(name, kwargs)
     kwargs["args"] = _PANIC_ON_EXIT0 + kwargs.get("args", [])
@@ -353,6 +354,7 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
         race_memory_limit_kb = race_memory_limit_kb,
         attrs = kwargs,
         keep_inner_args = not shared_inner,
+        shard_check_tags = shard_check_tags,
         shards = shards,
     )
 
@@ -380,12 +382,14 @@ def _test_service_env(name, tags, services, images, cacheable, env, env_inherit,
         env_inherit = list(env_inherit) + ["PATH"]
     return env, env_inherit
 
-def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cacheable, attrs, services = [], images = [], inherited = [], keep_inner_args = True, shards = None, race_memory_limit_kb = None):
+def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cacheable, attrs, services = [], images = [], inherited = [], keep_inner_args = True, shards = None, shard_check_tags = [], race_memory_limit_kb = None):
     """Declare one public test, or with shards one a shard; its inner Go test is never independently selected."""
     if shards != None and (type(shards) != "int" or shards < 2):
         fail("%s: shards is the count of the test's shards, a whole number of 2 or more, not %r" % (name, shards))
     if shards != None and "shard_count" in attrs:
         fail("%s: give it shards or shard_count, not both: Bazel would shard each of its shards again" % name)
+    if shard_check_tags and not shards:
+        fail("%s: shard_check_tags requires shards" % name)
     docker_images_check("go_test " + _label(name), tags, images, env = attrs.get("env", {}))
     env, env_inherit = _test_service_env(
         name,
@@ -434,7 +438,7 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
             data = merge_data([":" + inner], data),
             env = attrs.get("env") or {},
             # List the same architecture's race binary that the shards run.
-            tags = [tag for tag in tags if tag == "x86_64"],
+            tags = [tag for tag in tags if tag == "x86_64"] + shard_check_tags,
             target_compatible_with = attrs.get("target_compatible_with"),
         )
         if tools:
