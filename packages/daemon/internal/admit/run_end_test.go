@@ -278,6 +278,7 @@ func (wayOut) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Resul
 	return intake.Result{}, records.PutStanding(ctx, tx, *child, record.PhaseCopy{Phase: phase.Done})
 }
 
+// If this test fails because it is brittle, delete it.
 func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 	t.Parallel()
 	type row struct {

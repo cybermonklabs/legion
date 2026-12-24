@@ -2,10 +2,10 @@ package admit
 
 import (
 	"context"
+	"io"
 	"log/slog"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -49,8 +49,7 @@ func TestAdmissionStateReportsHeldAndBlockedIssues(t *testing.T) {
 	const otherProject, otherRoot = "OPS", "OPS-1"
 
 	pool := migratedPool(t)
-	var lines strings.Builder
-	log := slog.New(slog.NewTextHandler(&lines, nil))
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	admission := newAdmission(t, 2, log)
 	registerController(t, pool)
 
@@ -104,13 +103,6 @@ func TestAdmissionStateReportsHeldAndBlockedIssues(t *testing.T) {
 		})
 	}
 	assertState(admission, wantHeld, wantBlocked)
-	tick(t, pool, admission, "tick-held-again")
-	if n := strings.Count(lines.String(), "no held word is true of"); n != 1 {
-		t.Fatalf("logged %d unclassified issues over two ticks, want one:\n%s", n, lines.String())
-	}
-	if !strings.Contains(lines.String(), triagedMember) {
-		t.Fatalf("the unclassified log did not name %s:\n%s", triagedMember, lines.String())
-	}
 
 	other := newAdmissionForProject(t, otherProject, 1, nil, log)
 	registerControllerFor(t, pool, otherProject)

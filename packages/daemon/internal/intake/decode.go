@@ -230,6 +230,7 @@ const legionWakeSubject = "notifications.legion.wake"
 func controllerReportSubject(project string) string {
 	return "notifications.legion." + project + ".reports"
 }
+
 func decodeListenerWake(eventID, project, payload string) (Fact, error) {
 	var report struct {
 		Kind    string          `json:"kind"`

@@ -185,6 +185,7 @@ func RootArchitectDeathReceipt(row record.OutboxRow, notice record.Notice) strin
 func RootArchitectDeathRun(root record.Issue) string {
 	return fmt.Sprintf("%s:%s:%d", root.Project, root.Key, root.TreeRun())
 }
+
 func (e *Engine) chargedCheck(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.ClaimFailed, running, named bool) (*record.ProductionCheck, error) {
 	check, err := e.checkNamedOrNewest(ctx, tx, issue.Key, fact.OpenedAt)
 	if err != nil || check == nil || !check.Open() || fact.Role != check.Role {

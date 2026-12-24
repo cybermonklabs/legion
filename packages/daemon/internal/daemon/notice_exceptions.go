@@ -251,6 +251,7 @@ func (r *outbox) rootArchitectDeathDisposition(ctx context.Context, row record.O
 		return false, nil
 	}
 }
+
 func (r *outbox) noReaderNoticeEnded(ctx context.Context, row record.OutboxRow, notice record.Notice, recipient store.NoReaderRecipient, outcome string) error {
 	return r.noReaderRecordEnded(ctx, row.Issue, row.ID, notice, recipient, "", outcome)
 }

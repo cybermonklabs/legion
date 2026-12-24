@@ -1280,7 +1280,7 @@ that the work is done.
 Where the record shows no merge, Legion first looks for one: in the issue's links, in its checks'
 results in Dispatch, and on GitHub.
 Where it finds none, it starts nothing and tells the controller (`merge-unread`).
-The first controller tick of each later UTC day repeats the notice while the request still waits.
+The first reconciliation pass of each later UTC day repeats the notice while the request still waits.
 A person then ends the wait in one of two ways.
 They link the merged pull request to the issue (`dispatch issue-update --external-links`).
 A link counts only in the issue's own repository, or in the one Dispatch resolves it to.

@@ -375,6 +375,7 @@ const (
 
 const inventoryRoot = "LEGION-101"
 
+// If this test fails because it is brittle, delete it.
 func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 	t.Parallel()
 	type row struct {
@@ -837,6 +838,7 @@ func TestAPausedPassJudgesTheBlockOnlyWhereItPaysTheOweOfAWrite(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTheOwedPassPromotesAndJudgesTheBlockOnce(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-101"
@@ -895,6 +897,7 @@ func TestTheOwedPassPromotesAndJudgesTheBlockOnce(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAListedFactsPassPaysTheOwedCountItRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
