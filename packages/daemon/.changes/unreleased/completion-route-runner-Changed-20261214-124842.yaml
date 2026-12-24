@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+    The completion route applies a phase worker's completion through the workflow core's runner
+    (`internal/corerun/workflowcore`), inside the fact's own transaction and beside the other
+    handlers, so the core decides what the completion advances, and the route answers the core's
+    refusal, its repeat and the next worker the completion started.
+time: 2026-12-14T12:48:42Z
+custom:
+    Issue: INFRA-3570

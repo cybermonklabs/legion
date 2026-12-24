@@ -7,8 +7,9 @@
 # written.
 #
 # IT READS THE TREE ALONE AND MAKES NO NETWORK READ, so it is a Bazel test,
-# //.github/scripts:check_ci_tools, beside `.github/scripts/check-ci-images.sh tree`, whose data is
-# the whole tree, so a test leg of ci.yaml runs it on every change.
+# //.github/scripts:check_ci_tools, beside `.github/scripts/check-ci-images.sh tree`. Its data is
+# every file under .github/ and the pins outside it that a row answers to
+# (families/tree_checks.bzl), so a test leg of ci.yaml runs it on every change to one of them.
 # It has no mode that reads the package.
 # .github/scripts/mirror-ci-tools.sh already reads the package on every run of the ci-images job of
 # .github/workflows/image-publish.yaml, and it is the only judge of a copy's state.
@@ -45,10 +46,11 @@
 #      that is found depends on the side the member is written on. A stale `primary_member`
 #      breaks the install that reads the primary, which for the rows that name one is
 #      .github/actions/install-uv in each test-x86_64 leg of ci.yaml whose tests read
-#      LEGION_TEST_UV for uv and .github/actions/install-jj in every test leg of ci.yaml for the two
-#      jj rows, on every pull request; a stale member on the second side is read only where that
-#      source is, which is the `tool-fallback` job (.github/workflows/tool-fallback.yaml), a job of
-#      about five minutes
+#      LEGION_TEST_UV for uv, .github/actions/install-jj in every test leg of ci.yaml for the two
+#      jj rows, on every pull request, and bazel/ci_tools.bzl's ci_tools_archive for the two
+#      watchman rows, in every test that runs the watchman tool; a stale member on the second side
+#      is read only where that source is, which is the `tool-fallback` job
+#      (.github/workflows/tool-fallback.yaml), a job of about five minutes
 #      (129885098900 ran 14:15:38Z to 14:20:22Z, 284 s) that runs on a schedule. This gate says it
 #      at once, in a second.
 #      A version-shaped token is a dotted run of digits — 1.2, 0.13.5, 2026.8.12 — so a member
@@ -74,6 +76,18 @@
 #      file's `ARG UV_SHA256`, the same pair the jj row answers to, and for the same reason:
 #      the image's own toolchain stage builds uv from those two ARGs, so the row and the image
 #      install one tool and check one archive.
+#      The `gh` row's `version` is the part of that file's `ARG GH_TOOL` after the `@` and its
+#      `primary_digest` is that file's `ARG GH_SHA256`, for the same reason: the image's tools
+#      stage installs gh from those two ARGs, and bazel/ci_tools.bzl holds the same tarball to
+#      this row's `primary_digest` before it takes `primary_member` out of it. Those ARGs are read
+#      only where a gh row exists, and then a Dockerfile that gives either of them no value is
+#      refused too.
+#      The `watchman` row answers to that file the same way: its `version` is the part of
+#      `packages/daemon/docker/worker.Dockerfile#ARG WATCHMAN_TOOL` after the `@`, and its `primary_digest` is that file's
+#      `ARG WATCHMAN_SHA256`, the digest of the release zip the image's tools stage takes the
+#      binary out of, and bazel/ci_tools.bzl holds the same zip to this row's `primary_digest`
+#      before it takes `primary_member` out. Both ARGs are read only where a watchman row exists,
+#      and a watchman row beside a Dockerfile that gives either of them no value is refused.
 #      The `pulumi-docker` row's `version` is `packages/envoy/infra/internal/pulumitest/pulumitest.go#const DockerPluginVersion`, the constant the live programs
 #      pin the plugin at.
 #      The `helm` row's `version` is the version of the last
@@ -96,20 +110,14 @@
 #      stage installs the two release binaries those ARGs name, as .github/actions/setup-bazel
 #      installs these rows on a runner, so the row and the image install one tool and check one
 #      binary.
-#      The crane, changie, gotestsum, elan, pulumi-cli, temurin-jre, bazel-diff, bazel-remote,
-#      nats-server (each version's rows), natscli, prometheus-nats-exporter, shfmt, shellcheck,
-#      actionlint, squawk, jq and docker-compose-2.12.2 rows are their own pins. The lean rows
-#      answer to packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain, which
-#      bazel/ci_tools.bzl's ci_tools_archive, their one reader, holds them to when it fetches them,
-#      not this gate.
+#      The lean rows answer to packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain,
+#      which bazel/ci_tools.bzl's ci_tools_archive, their one reader, holds them to when it
+#      fetches them, not this gate.
 #      The Quint rows pin the evaluator and Apalache releases that Quint looks for.
-#      The pyyaml row is its own pin too.
-#      A row whose name ends in `-aarch64` is the arm64 build of the row named without that
-#      suffix, and carries that row's `version`, so it answers to that row's pin: the jobs on
-#      ubuntu-24.04-arm install the one and the jobs on ubuntu-24.04 the other, and they are one
-#      release of one tool. Such a row with no row of its base name is refused too, since it then
-#      answers to no pin at all. The bun rows are left to the .bun-version clause above, which
-#      holds all three of them, aarch64 one included, to one pin.
+#      Every other base row is its own pin. The `-aarch64`, `-darwin-amd64`, and
+#      `-darwin-arm64` rows carry their base row's version. A platform variant with no
+#      base row is refused because it answers to no pin. Bun names its variants as its
+#      release assets do, and the .bun-version clause above holds them to one pin.
 #      Each refusal names both values and both files, and the uv, pulumi-docker and helm ones
 #      name which of the two to move.
 #
@@ -318,7 +326,7 @@ SECOND_FIELDS = {
 # A field whose value may be empty: `primary` on a row whose bytes a third party fetches,
 # `mirror_member` on a row that pushes an archive whole, `second_member` on a row whose second
 # source serves the pinned bytes themselves, and the three `primary_*` fields on a row whose
-# primary serves exactly what the row pins, which is every row but uv and jj.
+# primary serves exactly what the row pins, which is every row but uv, jj and watchman.
 MAY_BE_EMPTY = {
     "primary",
     "mirror_member",
@@ -345,8 +353,8 @@ MEMBER_FIELDS = ("primary_member", "mirror_member", "npm_member", "second_member
 # A version as this gate reads one inside a member: a dotted run of digits, 1.2, 0.13.5 or
 # 2026.8.12. What that shape can and cannot see is stated with rule 1 in the header.
 VERSION_TOKEN = re.compile(r"\d+(?:\.\d+)+")
-# The suffix of a row that is the arm64 build of the row named without it (rule 2).
-ARM64_SUFFIX = "-aarch64"
+# Each platform variant carries the version of the row named without its suffix (rule 2).
+PLATFORM_SUFFIXES = ("-aarch64", "-darwin-amd64", "-darwin-arm64")
 
 
 def one_of(words: tuple[str, ...]) -> str:
@@ -430,8 +438,12 @@ class Found(NamedTuple):
 
 ARG_JJ_TOOL = re.compile(r"^ARG\s+JJ_TOOL=(\S+)\s*$")
 ARG_JJ_SHA256 = re.compile(r"^ARG\s+JJ_SHA256=(\S+)\s*$")
+ARG_WATCHMAN_TOOL = re.compile(r"^ARG\s+WATCHMAN_TOOL=(\S+)\s*$")
+ARG_WATCHMAN_SHA256 = re.compile(r"^ARG\s+WATCHMAN_SHA256=(\S+)\s*$")
 ARG_UV_VERSION = re.compile(r"^ARG\s+UV_VERSION=(\S+)\s*$")
 ARG_UV_SHA256 = re.compile(r"^ARG\s+UV_SHA256=(\S+)\s*$")
+ARG_GH_TOOL = re.compile(r"^ARG\s+GH_TOOL=(\S+)\s*$")
+ARG_GH_SHA256 = re.compile(r"^ARG\s+GH_SHA256=(\S+)\s*$")
 ARG_BAZELISK_VERSION = re.compile(r"^ARG\s+BAZELISK_VERSION=(\S+)\s*$")
 ARG_BAZELISK_SHA256 = re.compile(r"^ARG\s+BAZELISK_SHA256=(\S+)\s*$")
 ARG_BAZEL_VERSION = re.compile(r"^ARG\s+BAZEL_VERSION=(\S+)\s*$")
@@ -882,8 +894,8 @@ if pulumitest_text is not None:
             f"and the pulumi-docker row of {CI_TOOLS} carries what it pins"
         )
 
-# The rows by name, which the -aarch64 clause below reads the base row of. A name two rows share
-# is refused by rule 1, and the first of them is the one kept here.
+# The rows by name, for the platform variant check below. Rule 1 refuses duplicate
+# names; only the first row of each name is kept here.
 rows_by_name: dict[str, dict] = {}
 for row in readable:
     rows_by_name.setdefault(str(row["name"]).strip(), row)
@@ -947,6 +959,32 @@ if "bazel" in rows_by_name or BAZEL_PIN.exists():
     else:
         bazel_pin = bazel_text.strip()
 
+# The gh ARGs are read only where a gh row exists: a tree that holds no gh row holds no version
+# they decide, so nothing here depends on them.
+gh_tool = gh_sha256 = ""
+if "gh" in rows_by_name and worker_text is not None:
+    gh_tool = last_arg(ARG_GH_TOOL, worker_text)
+    gh_sha256 = last_arg(ARG_GH_SHA256, worker_text)
+    for declared, name in ((gh_tool, "ARG GH_TOOL"), (gh_sha256, "ARG GH_SHA256")):
+        if not declared:
+            problems.append(
+                f"{WORKER_DOCKERFILE}:1: this file declares no {name}=<value>, and the gh row of "
+                f"{CI_TOOLS} carries what it pins"
+            )
+
+# The watchman ARGs are read only where a watchman row exists, as render-nats.sh is read only
+# where a helm row does: a tree that holds no watchman row holds nothing those ARGs decide.
+watchman_tool = watchman_sha256 = ""
+if "watchman" in rows_by_name and worker_text is not None:
+    watchman_tool = last_arg(ARG_WATCHMAN_TOOL, worker_text)
+    watchman_sha256 = last_arg(ARG_WATCHMAN_SHA256, worker_text)
+    for declared, name in ((watchman_tool, "ARG WATCHMAN_TOOL"), (watchman_sha256, "ARG WATCHMAN_SHA256")):
+        if not declared:
+            problems.append(
+                f"{WORKER_DOCKERFILE}:1: this file declares no {name}=<value>, and the watchman row "
+                f"of {CI_TOOLS} carries what it pins"
+            )
+
 for row in readable:
     name = str(row["name"]).strip()
     version = str(row["version"]).strip()
@@ -982,6 +1020,27 @@ for row in readable:
                 f"binary is taken out of, so one of the two admits bytes the other refuses: move "
                 f"this row's primary_digest to the ARG's value, or the ARG to the row's."
             )
+    if name == "watchman" and watchman_tool:
+        wanted = watchman_tool.rpartition("@")[2]
+        if version != wanted:
+            problems.append(
+                f"{CI_TOOLS}:{key_line(row, 'version')}: the watchman row's version is {version} "
+                f"and {WORKER_DOCKERFILE} pins ARG WATCHMAN_TOOL={watchman_tool}, whose version is "
+                f"{wanted}. Tests run this row's watchman and the worker image installs the ARG's, "
+                f"and they are one tool: move this row and the watchman-aarch64 row to the ARG's "
+                f"version, or the ARG to the row's."
+            )
+    if name == "watchman" and watchman_sha256:
+        primary_digest = str(row.get("primary_digest") or "").strip()
+        if primary_digest != watchman_sha256:
+            problems.append(
+                f"{CI_TOOLS}:{key_line(row, 'primary_digest')}: the watchman row's primary_digest "
+                f"is {one_line(primary_digest) or 'empty'} and {WORKER_DOCKERFILE} pins "
+                f"ARG WATCHMAN_SHA256={watchman_sha256}. Both are the digest of the release zip the "
+                f"watchman binary is taken out of, so one of the two admits bytes the other "
+                f"refuses: move this row's primary_digest to the ARG's value, or the ARG to the "
+                f"row's."
+            )
     if name == "uv" and uv_version and version != uv_version:
         problems.append(
             f"{CI_TOOLS}:{key_line(row, 'version')}: the uv row's version is {version} and "
@@ -999,6 +1058,26 @@ for row in readable:
                 f"ARG UV_SHA256={uv_sha256}. Both are the digest of the tarball that release "
                 f"serves, so one of the two admits bytes the other refuses: move this row's "
                 f"primary_digest to the ARG's value, or the ARG to the row's."
+            )
+    if name == "gh" and gh_tool:
+        wanted = gh_tool.rpartition("@")[2]
+        if version != wanted:
+            problems.append(
+                f"{CI_TOOLS}:{key_line(row, 'version')}: the gh row's version is {version} and "
+                f"{WORKER_DOCKERFILE} pins ARG GH_TOOL={gh_tool}, whose version is {wanted}. "
+                f"The worker image installs the ARG's gh and the tests that run gh as a declared "
+                f"tool install this row's, and they are one tool: move this row to the ARG's "
+                f"version, or the ARG to the row's."
+            )
+    if name == "gh" and gh_sha256:
+        primary_digest = str(row.get("primary_digest") or "").strip()
+        if primary_digest != gh_sha256:
+            problems.append(
+                f"{CI_TOOLS}:{key_line(row, 'primary_digest')}: the gh row's primary_digest is "
+                f"{one_line(primary_digest) or 'empty'} and {WORKER_DOCKERFILE} pins "
+                f"ARG GH_SHA256={gh_sha256}. Both are the digest of the release tarball the gh "
+                f"binary is taken out of, so one of the two admits bytes the other refuses: move "
+                f"this row's primary_digest to the ARG's value, or the ARG to the row's."
             )
     if name == "pulumi-docker" and docker_plugin_version and version != docker_plugin_version:
         problems.append(
@@ -1044,22 +1123,21 @@ for row in readable:
                 f"release binary, so one of the two admits bytes the other refuses: move this "
                 f"row's digest to the ARG's value, or the ARG to the row's."
             )
-    if name.endswith(ARM64_SUFFIX) and not name.startswith("bun-"):
-        base_name = name[: -len(ARM64_SUFFIX)]
+    platform_suffix = next((suffix for suffix in PLATFORM_SUFFIXES if name.endswith(suffix)), "")
+    if platform_suffix and not name.startswith("bun-"):
+        base_name = name[: -len(platform_suffix)]
         base = rows_by_name.get(base_name)
         if base is None:
             problems.append(
-                f"{CI_TOOLS}:{key_line(row, 'name')}: the {name} row is the arm64 build of a "
-                f"{base_name} row this file does not hold. An -aarch64 row carries the version of "
-                f"the row of its base name, which is what holds it to a pin, so this one answers to "
-                f"none: add the {base_name} row beside it, or name this row after the tool it is."
+                f"{CI_TOOLS}:{key_line(row, 'name')}: the {name} row is a platform variant of the "
+                f"{base_name} row, which this file does not hold. Add the base row or correct "
+                f"the variant's name."
             )
         elif version != str(base["version"]).strip():
             problems.append(
                 f"{CI_TOOLS}:{key_line(row, 'version')}: the {name} row's version is {version} and "
-                f"the {base_name} row's is {str(base['version']).strip()}. The jobs on "
-                f"ubuntu-24.04-arm install this row and the jobs on ubuntu-24.04 that one, and "
-                f"they are one release of one tool: move the two rows together."
+                f"the {base_name} row's is {str(base['version']).strip()}. They are builds of "
+                f"the same release: move the two rows together."
             )
 
 # ---------------------------------------------------------------- rule 3: the addresses

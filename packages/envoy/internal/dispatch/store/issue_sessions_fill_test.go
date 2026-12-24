@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -59,7 +60,8 @@ func RequireSameIssueSessionsForTest(t *testing.T, what string, got, want map[Is
 
 // FakeClockForTest gives s a clocktest.Fake as the clock of the store's own timers (Store.clk,
 // s.locking.Clock), the fill's retry pause among them, and returns it: it moves only where the
-// test moves it. s must have migrated already, since the runner's pauses would run on it too.
+// test moves it. Where s has not migrated yet, the runner's pauses for the migration key run on the
+// fake too, as TestASecondBootReadsTheTableAgainUnderTheKeyTheFirstHeld means them to.
 func FakeClockForTest(s *Store) *clocktest.Fake {
 	fake := clocktest.New(time.Unix(0, 0).UTC())
 	s.locking.Clock = fake
@@ -421,7 +423,7 @@ func TestAFinishedFillTakesNoLockOnIssueSessions(t *testing.T) {
 			wg.Wait()
 		})
 
-		reading := testwait.Until(t, "FillIssueSessions beside the held lock of issue_sessions to return, to arm its retry pause (a batch's nowait lock failed with 55P03), or to wait on the helper's backend", func() (heldFill, bool) {
+		reading := testwait.Until(t, "FillIssueSessions beside the held lock of issue_sessions to return, to arm its retry pause (a batch's nowait lock failed with "+pgerrcode.LockNotAvailable+"), or to wait on the helper's backend", func() (heldFill, bool) {
 			var r heldFill
 			select {
 			case r.result = <-done:
@@ -448,7 +450,7 @@ func TestAFinishedFillTakesNoLockOnIssueSessions(t *testing.T) {
 	reading, _, _ := fillBesideHeldLock(t, ended)
 	switch {
 	case reading.paused:
-		t.Fatalf("FillIssueSessions after the fill ended armed its retry pause beside a held lock of issue_sessions: a batch tried a table lock (nowait, 55P03) where the fill should lock nothing; reading %+v", reading)
+		t.Fatalf("FillIssueSessions after the fill ended armed its retry pause beside a held lock of issue_sessions: a batch tried a table lock (nowait, "+pgerrcode.LockNotAvailable+") where the fill should lock nothing; reading %+v", reading)
 	case len(reading.waiting) > 0:
 		t.Fatalf("backends %v of the store wait on the helper that holds issue_sessions: FillIssueSessions after the fill ended waits for a table lock where it should lock nothing; reading %+v", reading.waiting, reading)
 	case !reading.returned || reading.result.err != nil || reading.result.rows != 0:
@@ -560,7 +562,7 @@ func TestTheFillAndAConcurrentEventUpdateKeepTheUpdatedFirstTime(t *testing.T) {
 		// behind updater's ROW EXCLUSIVE, got 55P03 and armed its retry pause.
 		var fillErr error
 		finished := false
-		testwait.Until(t, "FillIssueSessions to arm its retry pause behind updater's ROW EXCLUSIVE (a batch's nowait failed with 55P03), or to return", func() (string, bool) {
+		testwait.Until(t, "FillIssueSessions to arm its retry pause behind updater's ROW EXCLUSIVE (a batch's nowait failed with "+pgerrcode.LockNotAvailable+"), or to return", func() (string, bool) {
 			select {
 			case fillErr = <-fillDone:
 				finished = true
@@ -796,12 +798,12 @@ func TestTheTriggersWaitForAFillBatch(t *testing.T) {
 		t.Helper()
 		probe, err := db.Pool.Begin(ctx)
 		if err != nil {
-			t.Fatalf("begin 55P03 probe (%s): %v", why, err)
+			t.Fatalf("begin %s probe (%s): %v", pgerrcode.LockNotAvailable, why, err)
 		}
 		defer probe.Rollback(context.Background())
 		_, err = probe.Exec(ctx, `lock table issue_sessions in exclusive mode nowait`)
-		if !isLockNotAvailable(err) {
-			t.Fatalf("lock table issue_sessions exclusive nowait (%s) = %v, want SQLSTATE 55P03", why, err)
+		if !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+			t.Fatalf("lock table issue_sessions exclusive nowait (%s) = %v, want SQLSTATE %s", why, err, pgerrcode.LockNotAvailable)
 		}
 	}
 

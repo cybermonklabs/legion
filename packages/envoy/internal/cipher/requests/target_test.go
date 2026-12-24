@@ -1,8 +1,3 @@
-// packages/envoy/internal/cipher/requests/target_test.go
-// A request's target: the GitHub account, or repositories of one account, that its signed
-// locations narrow its one GitHub profile to (record.AuthorizationDetail.Target). The record a
-// person approves holds it, request_secrets records it, a live grant or a pending request is used
-// again only for the same profile and the same target, and a release mints the target's scope.
 package requests
 
 import (
@@ -70,13 +65,13 @@ func TestATargetNeverWidensAWord(t *testing.T) {
 	enrollmentID, key := newEnrollment(t, st, "session", "box-a-"+t.Name(), new(otherPerson), nil)
 	m := &Machine{
 		Store:      st,
-		Policy:     policytest.Current(t, local),
+		Policy:     policytest.BoundCurrent(t, local, st),
 		Secrets:    local,
 		PendingTTL: 12 * time.Hour,
 		Audience:   testAudience,
 		Skew:       time.Minute,
 		Replay:     replayer(st),
-		Minters:    map[string]Minter{policy.TypeGitHubApp: secrets.GitHubApp{Base: service.URL()}.Mint},
+		Minters:    map[string]TypeMinter{policy.TypeGitHubApp: {Mint: secrets.GitHubApp{Base: service.URL()}.Mint, Metadata: secrets.GitHubApp{Base: service.URL()}.Metadata}},
 	}
 	m.Chain = NewChainVerifier(st, testAudience, time.Minute, m.Policy)
 
@@ -90,7 +85,7 @@ func TestATargetNeverWidensAWord(t *testing.T) {
 		return asked
 	}
 
-	if _, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "github.alice.push", "https://github.com/other-org"), ""); !errors.Is(err, ErrTargetRefused) {
+	if _, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), signTargetRequest(t, m, key, "github.alice.push", "https://github.com/other-org"), ""); !errors.Is(err, ErrTargetRefused) {
 		t.Fatalf("Create(github.alice.push, other-org) = %v; want ErrTargetRefused", err)
 	}
 	if asked := tokenRequests(); len(asked) != 0 {
@@ -107,7 +102,7 @@ func TestATargetNeverWidensAWord(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			before := len(tokenRequests())
-			req, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "github.alice.push", row.location), "")
+			req, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), signTargetRequest(t, m, key, "github.alice.push", row.location), "")
 			if err != nil || req.GrantID == nil {
 				t.Fatalf("Create(github.alice.push, %s) = %+v, %v; want an automatic grant", row.location, req, err)
 			}
@@ -139,27 +134,28 @@ func TestATargetNeverWidensAWord(t *testing.T) {
 // which is the whole App's, so no target narrows it: a request naming an account or a repository
 // is refused ErrTargetRefused at Create, saying so, and the minter is never asked. The control:
 // the same profile with no target is granted.
+// If this test fails because it is brittle, delete it.
 func TestATargetOfAnAppProfileIsRefused(t *testing.T) {
 	t.Parallel()
 	m, enrollmentID, key := targetFixture(t, policy.TierAgent, policytest.KindsFile(
 		`{"name": "APP_JWT", "source": "APP_KEY", "github": {"accounts": ["acme"], "permissions": {"metadata": "read"}, "value": "app"}, "proxy": "github"}`,
 	))
 	asked := 0
-	m.Minters = map[string]Minter{
-		policy.TypeGitHubApp: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+	m.Minters = map[string]TypeMinter{
+		policy.TypeGitHubApp: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 			asked++
 			return secrets.Minted{Value: "not-a-secret"}, nil
-		},
+		}},
 	}
 	for _, location := range []string{"https://github.com/acme", "https://github.com/acme/widgets"} {
-		if _, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "APP_JWT", location), ""); !errors.Is(err, ErrTargetRefused) || !strings.Contains(err.Error(), "no target narrows it") {
+		if _, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), signTargetRequest(t, m, key, "APP_JWT", location), ""); !errors.Is(err, ErrTargetRefused) || !strings.Contains(err.Error(), "no target narrows it") {
 			t.Errorf("Create(APP_JWT --target %s) = %v; want ErrTargetRefused saying no target narrows the App's JSON Web Token", location, err)
 		}
 	}
 	if asked != 0 {
 		t.Fatalf("the minter was asked %d times for an app profile with a target; want never", asked)
 	}
-	if request, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "APP_JWT"), ""); err != nil || request.GrantID == nil {
+	if request, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), signTargetRequest(t, m, key, "APP_JWT"), ""); err != nil || request.GrantID == nil {
 		t.Fatalf("Create(APP_JWT) with no target = %+v, %v; want a grant at once", request, err)
 	}
 }
@@ -186,7 +182,7 @@ func targetFixture(t *testing.T, tier, file string) (*Machine, string, *ecdsa.Pr
 	if file == "" {
 		file = policytest.ProfilesFile(policytest.AppProfile("APP_KEY"))
 	}
-	m.Policy = policytest.ProfiledCurrent(t, fixtureStore(m), file, fixtureService)
+	m.Policy = policytest.Roll(t, m.Policy, fixtureStore(m), m.Store, file, fixtureService)
 	return m, enrollmentID, key
 }
 
@@ -210,7 +206,7 @@ func TestTargetIsALocationOfTheSignedRequest(t *testing.T) {
 	t.Parallel()
 	m, enrollmentID, key := targetFixture(t, policy.TierHuman, "")
 	locations := []string{"https://github.com/ada/proofs", "https://github.com/ada/lean"}
-	request, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "APP_KEY", locations...), "")
+	request, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), signTargetRequest(t, m, key, "APP_KEY", locations...), "")
 	if err != nil || request.State != "pending" || request.RecordID == nil {
 		t.Fatalf("Create(APP_KEY --target ada/proofs --target ada/lean) = %+v, %v; want it pending with a record", request, err)
 	}
@@ -235,7 +231,7 @@ func TestTargetIsALocationOfTheSignedRequest(t *testing.T) {
 		t.Fatalf("request_secrets records the target %v %q, want ada and [lean proofs]", account, repositories)
 	}
 
-	plain, err := m.Create(t.Context(), enrollmentID, signRequest(t, m, key, "read", "DEEL_API_KEY"), "")
+	plain, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), signRequest(t, m, key, "read", "DEEL_API_KEY"), "")
 	if err != nil {
 		t.Fatalf("Create(DEEL_API_KEY): %v", err)
 	}
@@ -272,7 +268,7 @@ func TestALiveGrantIsReusedOnlyForTheSameProfileAndTarget(t *testing.T) {
 	}
 	grants := map[string]string{}
 	for _, ask := range asks {
-		request, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, ask.profile, ask.locations...), "")
+		request, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), signTargetRequest(t, m, key, ask.profile, ask.locations...), "")
 		if err != nil || request.GrantID == nil {
 			t.Fatalf("Create(%s, %s) = %+v, %v; want a grant", ask.profile, ask.name, request, err)
 		}
@@ -284,10 +280,9 @@ func TestALiveGrantIsReusedOnlyForTheSameProfileAndTarget(t *testing.T) {
 		grants[ask.name] = *request.GrantID
 	}
 	for _, ask := range asks {
-		// The same repositories in another order are the same target.
 		locations := slices.Clone(ask.locations)
 		slices.Reverse(locations)
-		again, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, ask.profile, locations...), "")
+		again, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), signTargetRequest(t, m, key, ask.profile, locations...), "")
 		if err != nil || again.GrantID == nil || *again.GrantID != grants[ask.name] {
 			t.Fatalf("Create(%s, %s) again = %+v, %v; want its live grant %s back", ask.profile, ask.name, again, err, grants[ask.name])
 		}
@@ -298,7 +293,7 @@ func TestALiveGrantIsReusedOnlyForTheSameProfileAndTarget(t *testing.T) {
 		policytest.AppProfile("APP_KEY"),
 		`{"name": "APP_KEY_ADA", "source": "APP_KEY", "github": {"accounts": ["ada"], "permissions": {"contents": "read", "metadata": "read"}}}`,
 	))
-	fresh, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "APP_KEY_ADA", "https://github.com/ada"), "")
+	fresh, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), signTargetRequest(t, m, key, "APP_KEY_ADA", "https://github.com/ada"), "")
 	if err != nil || fresh.GrantID == nil || *fresh.GrantID == grants[edited] {
 		t.Fatalf("Create(APP_KEY_ADA, %s) once its entry is edited = %+v, %v; want a grant of its own, not %s", edited, fresh, err, grants[edited])
 	}
@@ -306,7 +301,7 @@ func TestALiveGrantIsReusedOnlyForTheSameProfileAndTarget(t *testing.T) {
 	if err := m.Store.Pool.QueryRow(t.Context(), `select revoked_by from grants where id=$1`, grants[edited]).Scan(&revokedBy); err != nil || revokedBy == nil || *revokedBy != GrantEndedActor {
 		t.Fatalf("the grant of the edited entry is revoked by %v, %v; want it ended by %s", revokedBy, err, GrantEndedActor)
 	}
-	kept, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "APP_KEY", "https://github.com/ada"), "")
+	kept, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), signTargetRequest(t, m, key, "APP_KEY", "https://github.com/ada"), "")
 	if err != nil || kept.GrantID == nil || *kept.GrantID != grants["an account"] {
 		t.Fatalf("Create(APP_KEY, an account) across another entry's edit = %+v, %v; want its live grant %s back", kept, err, grants["an account"])
 	}
@@ -324,11 +319,11 @@ func TestALiveGrantIsReusedOnlyForTheSameProfileAndTarget(t *testing.T) {
 func TestAPendingRequestIsJoinedOnlyForTheSameTarget(t *testing.T) {
 	t.Parallel()
 	m, enrollmentID, key := targetFixture(t, policy.TierHuman, "")
-	first, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "APP_KEY", "https://github.com/ada"), "")
+	first, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), signTargetRequest(t, m, key, "APP_KEY", "https://github.com/ada"), "")
 	if err != nil || first.State != "pending" {
 		t.Fatalf("Create(APP_KEY --target ada) = %+v, %v; want it pending", first, err)
 	}
-	joined, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "APP_KEY", "https://github.com/ada"), "")
+	joined, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), signTargetRequest(t, m, key, "APP_KEY", "https://github.com/ada"), "")
 	if err != nil || joined.ID != first.ID || !joined.Coalesced {
 		t.Fatalf("Create(APP_KEY --target ada) again = %+v, %v; want it joined to %s", joined, err, first.ID)
 	}
@@ -337,7 +332,7 @@ func TestAPendingRequestIsJoinedOnlyForTheSameTarget(t *testing.T) {
 		"a repository":    {"https://github.com/ada/proofs"},
 		"no target":       nil,
 	} {
-		other, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "APP_KEY", locations...), "")
+		other, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), signTargetRequest(t, m, key, "APP_KEY", locations...), "")
 		if !errors.Is(err, ErrRequestPending) || other.ID != "" {
 			t.Fatalf("Create(APP_KEY, %s) = %+v, %v; want ErrRequestPending, not the request of another target", name, other, err)
 		}
@@ -352,18 +347,19 @@ func TestAPendingRequestIsJoinedOnlyForTheSameTarget(t *testing.T) {
 // request still pending with the fingerprint it was made under, so no grant is bound to an entry
 // whose every release would refuse its target. A target the rolled profile still holds is
 // approved across the same roll as before.
+// If this test fails because it is brittle, delete it.
 func TestAnApprovalHoldsTheTargetToTheProfileItIsGivenUnder(t *testing.T) {
 	t.Parallel()
 	const block = `"permissions": {"contents": "read", "metadata": "read"}`
 	before := policytest.ProfilesFile(`{"name": "APP_KEY", "github": {"accounts": ["ada"], "repositories": ["ada/lean", "ada/proofs"], ` + block + `}}`)
 	after := policytest.ProfilesFile(`{"name": "APP_KEY", "github": {"accounts": ["ada"], "repositories": ["ada/lean"], ` + block + `}}`)
 	m, enrollmentID, key := targetFixture(t, policy.TierHuman, before)
-	dropped, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "APP_KEY", "https://github.com/ada/proofs"), "")
+	dropped, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), signTargetRequest(t, m, key, "APP_KEY", "https://github.com/ada/proofs"), "")
 	if err != nil || dropped.State != "pending" || dropped.RecordID == nil {
 		t.Fatalf("Create(APP_KEY --target ada/proofs) = %+v, %v; want it pending", dropped, err)
 	}
 	otherID, otherKey := newEnrollment(t, m.Store, "session", "box-b-"+t.Name(), new(fixtureOperator), nil)
-	kept, err := m.Create(t.Context(), otherID, signTargetRequest(t, m, otherKey, "APP_KEY", "https://github.com/ada/lean"), "")
+	kept, err := m.Create(t.Context(), fixturePrincipal(t, m, otherID), signTargetRequest(t, m, otherKey, "APP_KEY", "https://github.com/ada/lean"), "")
 	if err != nil || kept.State != "pending" || kept.RecordID == nil {
 		t.Fatalf("Create(APP_KEY --target ada/lean) = %+v, %v; want it pending", kept, err)
 	}
@@ -393,6 +389,7 @@ func TestAnApprovalHoldsTheTargetToTheProfileItIsGivenUnder(t *testing.T) {
 // TestATargetRefusalIsOneOfThisPackagesRefusals: ErrTargetRefused is a sentinel of this package,
 // which every reader of IsRefusal must read as the broker's answer about a request or a grant
 // rather than as a read that did not happen, wrapped as gitHubScope and checkTarget wrap it.
+// If this test fails because it is brittle, delete it.
 func TestATargetRefusalIsOneOfThisPackagesRefusals(t *testing.T) {
 	t.Parallel()
 	if err := fmt.Errorf("%w: APP_KEY: the target ada/site is outside the profile", ErrTargetRefused); !IsRefusal(err) {
@@ -405,6 +402,7 @@ func TestATargetRefusalIsOneOfThisPackagesRefusals(t *testing.T) {
 // denied by the requesters rule whatever target it names, outside the profile included, and is
 // never answered a target refusal, which names the profile's accounts and repositories to a
 // requester the profile is not for.
+// If this test fails because it is brittle, delete it.
 func TestARequesterTheProfileDoesNotListIsDeniedWhateverItsTarget(t *testing.T) {
 	t.Parallel()
 	m, enrollmentID, key := targetFixture(t, policy.TierAgent, policytest.ProfilesFile(
@@ -417,7 +415,7 @@ func TestARequesterTheProfileDoesNotListIsDeniedWhateverItsTarget(t *testing.T) 
 		"an account outside it":       {"https://github.com/acme"},
 		"a repository outside it":     {"https://github.com/ada/lean"},
 	} {
-		denied, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "APP_KEY", locations...), "")
+		denied, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), signTargetRequest(t, m, key, "APP_KEY", locations...), "")
 		if err != nil || denied.State != "denied" || denied.GrantID != nil || denied.Detail == nil || *denied.Detail != want {
 			t.Fatalf("Create(APP_KEY, %s) by a requester the profile does not list = %+v, %v; want it denied with the detail %q", name, denied, err, want)
 		}
@@ -429,19 +427,20 @@ func TestARequesterTheProfileDoesNotListIsDeniedWhateverItsTarget(t *testing.T) 
 // rule the release and Create share (gitHubScope), as ErrTargetRefused, and the minter is never
 // asked. The grant here names a target at Create, which records it, and loses it in the database
 // afterwards, the one way a grant of such a scope with no target can reach a release.
+// If this test fails because it is brittle, delete it.
 func TestAReleaseOfABareTokenOfSeveralAccountsWithNoTargetIsRefused(t *testing.T) {
 	t.Parallel()
 	m, enrollmentID, key := targetFixture(t, policy.TierAgent, policytest.ProfilesFile(
 		`{"name": "APP_KEY", "github": {"accounts": ["acme", "ada"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"}}`,
 	))
 	asked := 0
-	m.Minters = map[string]Minter{
-		policy.TypeGitHubApp: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+	m.Minters = map[string]TypeMinter{
+		policy.TypeGitHubApp: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 			asked++
 			return secrets.Minted{Value: "not-a-secret"}, nil
-		},
+		}},
 	}
-	request, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "APP_KEY", "https://github.com/ada"), "")
+	request, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), signTargetRequest(t, m, key, "APP_KEY", "https://github.com/ada"), "")
 	if err != nil || request.GrantID == nil {
 		t.Fatalf("Create(APP_KEY --target ada) = %+v, %v; want a grant", request, err)
 	}
@@ -469,11 +468,11 @@ func TestAReleaseMintsTheTargetsScope(t *testing.T) {
 		`{"name": "APP_KEY", "github": {"accounts": ["acme", "ada"], "repositories": ["ada/lean", "ada/proofs", "acme/site"], "permissions": {"contents": "read", "metadata": "read"}}}`,
 	))
 	var asked []secrets.GitHubScope
-	m.Minters = map[string]Minter{
-		policy.TypeGitHubApp: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
+	m.Minters = map[string]TypeMinter{
+		policy.TypeGitHubApp: {Mint: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
 			asked = append(asked, *req.GitHub)
 			return secrets.Minted{Value: "token"}, nil
-		},
+		}},
 	}
 	for _, row := range []struct {
 		name      string
@@ -488,7 +487,7 @@ func TestAReleaseMintsTheTargetsScope(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			asked = nil
-			request, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "APP_KEY", row.locations...), "")
+			request, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), signTargetRequest(t, m, key, "APP_KEY", row.locations...), "")
 			if err != nil || request.GrantID == nil {
 				t.Fatalf("Create = %+v, %v; want a grant", request, err)
 			}

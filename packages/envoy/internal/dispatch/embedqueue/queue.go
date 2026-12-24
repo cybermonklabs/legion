@@ -25,6 +25,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -224,13 +226,16 @@ func (d Deps) signalEnqueued() {
 	}
 }
 
-// Run drains pending embeddings at startup and then whenever something may have left a row
-// pending - deps.Wake, a row Cover wrote, or the due time of a row already pending (a failed row's
-// retry, another process's claim lapsing) - and beside that loop runs the coverage pass (Cover)
-// once at startup, so content no trigger saw is embedded with no person-run step (runCoverage
-// says when it runs the identity steps again). With nothing pending and nothing changing, the
-// scan loop holds no timer and makes no statement. The pass runs on its own goroutine: one over a
-// large database takes a while, and the scan loop keeps draining what the pass has already added
+// Run drains pending embeddings at startup, when a write enqueues work, and when a pending row's
+// retry or unrenewed claim (claimWindow) falls due. The server listens on WakeChannel:
+// embeddings_enqueue and embeddings_enqueue_window (both defined by migration 20261109120000)
+// notify only for a new row or a changed text hash. The coverage pass (Cover) wakes the queue
+// in-process when it writes pending rows. Scans start at least retryInterval apart. After a scan,
+// scanPass schedules the earliest pending row, no sooner than retryInterval from then. A
+// throttled batch waits retryInterval plus batchBackoff. An idle scan arms no timer and sends
+// no statement.
+// Cover also runs at startup, so content no trigger saw is embedded. The pass runs separately:
+// it can take a while on a large database, and the scan keeps draining what it has already added
 // meanwhile. Each loop gets a connection mark of its own (poolguard.ForConcurrentRead): the pool
 // refuses a caller a second connection while its mark says it holds one, so loops sharing one
 // mark would refuse each other whenever the other had a cursor open. It returns once ctx is
@@ -240,9 +245,9 @@ func (d Deps) signalEnqueued() {
 // built at boot, never starts either loop, and the next boot with an embedder covers everything
 // left behind.
 //
-// The scan loop takes no lease: scanPending's claim (for update skip locked, then next_attempt_at
-// pushed out by claimWindow) already keeps two processes' scans off each other's rows. Its one
-// timer and its gaps run on the queue's clock (Deps.Clock).
+// Only the active embedder identity can claim or embed (embedderActive). The scan takes no pass
+// lease: scanPending claims rows with FOR UPDATE SKIP LOCKED and sets next_attempt_at to keep
+// concurrent scans off them. Its timer and gaps run on Deps.Clock.
 func Run(ctx context.Context, deps Deps) {
 	if deps.Embedder == nil {
 		return
@@ -711,7 +716,22 @@ func settledNothingToEmbed(identity string) string {
 // same text: a write landing after head picked the row waits for this statement, and its own
 // trigger makes the row pending again with the new text.
 func scanPending(ctx context.Context, deps Deps) (pending []pendingRow, settled int, err error) {
-	rows, err := deps.Store.Pool.Query(ctx, `
+	scan := func(rows pgx.Rows) error {
+		for rows.Next() {
+			var row pendingRow
+			var wasSettled bool
+			if err := rows.Scan(&wasSettled, &row.kind, &row.id, &row.text, &row.contentHash, &row.attempts, &row.confirmedFailures); err != nil {
+				return err
+			}
+			if wasSettled {
+				settled++
+				continue
+			}
+			pending = append(pending, row)
+		}
+		return rows.Err()
+	}
+	if err := boundOnPool(ctx, deps, scanStatementTimeout, scan, `
 		with head as (
 			select kind, id, `+nothingToEmbed("text_snapshot")+` as nothing from embeddings
 			where embedded_hash is distinct from content_hash
@@ -734,27 +754,22 @@ func scanPending(ctx context.Context, deps Deps) (pending []pendingRow, settled 
 		select false, kind, id, text_snapshot, content_hash, attempt_count, confirmed_failures from claimed
 		union all
 		select true, kind, id, '', '', 0, 0 from settled
-	`, deps.Embedder.Limits().MaxBatchTexts, claimWindow, deps.Embedder.Identity())
-	if err != nil {
-		return nil, 0, fmt.Errorf("scan pending embeddings: %w", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var row pendingRow
-		var wasSettled bool
-		if err := rows.Scan(&wasSettled, &row.kind, &row.id, &row.text, &row.contentHash, &row.attempts, &row.confirmedFailures); err != nil {
-			return nil, 0, fmt.Errorf("scan pending embeddings: %w", err)
-		}
-		if wasSettled {
-			settled++
-			continue
-		}
-		pending = append(pending, row)
-	}
-	if err := rows.Err(); err != nil {
+	`, deps.Embedder.Limits().MaxBatchTexts, claimWindow, deps.Embedder.Identity()); err != nil {
 		return nil, 0, fmt.Errorf("scan pending embeddings: %w", err)
 	}
 	return pending, settled, nil
+}
+
+const (
+	scanStatementTimeout   = 140 * time.Second
+	commitStatementTimeout = 110 * time.Second
+)
+
+func boundOnPool(ctx context.Context, deps Deps, bound time.Duration, read func(pgx.Rows) error, sql string, args ...any) error {
+	batch := &pgx.Batch{}
+	batch.Queue(store.StatementTimeoutConfig(bound))
+	batch.Queue(sql, args...).Query(read)
+	return deps.Store.Pool.SendBatch(ctx, batch).Close()
 }
 
 // commitChunkRows is the most rows one commit statement writes. Each committed row of a
@@ -816,30 +831,28 @@ func commitEmbeddings(ctx context.Context, deps Deps, rows []pendingRow, vectors
 	return succeeded, permanent, nil
 }
 
-// commitEmbeddingChunk writes one chunk of commitEmbeddings' rows in one implicit transaction and
-// answers how many the database recorded.
+// commitEmbeddingChunk writes one chunk of commitEmbeddings' rows in one implicit transaction, under
+// commitStatementTimeout (boundOnPool), and answers how many the database recorded.
 func commitEmbeddingChunk(ctx context.Context, deps Deps, kinds, ids, hashes, literals []string) (int, error) {
-	queryRows, err := deps.Store.Pool.Query(ctx, `
+	recorded := 0
+	read := func(rows pgx.Rows) error {
+		for rows.Next() {
+			var discard string
+			if err := rows.Scan(&discard); err != nil {
+				return err
+			}
+			recorded++
+		}
+		return rows.Err()
+	}
+	if err := boundOnPool(ctx, deps, commitStatementTimeout, read, `
 		update embeddings e
 		set embedding = v.embedding::vector, embedded_hash = e.content_hash, model = $5,
 		    embedded_at = now(), attempt_count = 0, confirmed_failures = 0, next_attempt_at = now()
 		from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as v(kind, id, content_hash, embedding)
 		where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
 		returning e.kind
-	`, kinds, ids, hashes, literals, deps.Embedder.Identity())
-	if err != nil {
-		return 0, fmt.Errorf("commit embeddings: %w", err)
-	}
-	defer queryRows.Close()
-	recorded := 0
-	for queryRows.Next() {
-		var discard string
-		if err := queryRows.Scan(&discard); err != nil {
-			return 0, fmt.Errorf("commit embeddings: %w", err)
-		}
-		recorded++
-	}
-	if err := queryRows.Err(); err != nil {
+	`, kinds, ids, hashes, literals, deps.Embedder.Identity()); err != nil {
 		return 0, fmt.Errorf("commit embeddings: %w", err)
 	}
 	return recorded, nil

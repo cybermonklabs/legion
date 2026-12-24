@@ -1,0 +1,40 @@
+package store
+
+import (
+	"context"
+	"strings"
+	"testing"
+)
+
+const answerQuestionsThreadReplyVersion = 20261202073003
+
+func TestMigrationAnswerQuestionsThreadReply(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := emptyStore(t)
+	migrateThrough(t, store, answerQuestionsThreadReplyVersion-1)
+	if _, err := store.Pool().Exec(ctx, `insert into answer_questions (id, project, identity, session, token, issue, role, kind,
+			may_ask_nothing, handoff, state, received_at, last_seen_at, updated_at)
+		values ('q-early', 'legion', 'dispatch:c-early', 'ses_tester', $1, 'LEGION-209', 'tester', 'thread_reply', true, '{}', 'received', $2, $2, $2)`,
+		string(testerToken), at(0)); err == nil || !strings.Contains(err.Error(), "answer_questions_kind_check") {
+		t.Fatalf("a thread reply recorded before the migration: %v; want the kind check to refuse it", err)
+	}
+
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate through the thread reply's kind: %v", err)
+	}
+
+	for i, kind := range []string{"message", "mention", "ask_reply", "envoy", "thread_reply"} {
+		q := testerQuestion("q-"+kind, "dispatch:c-"+kind, "ses_tester", at(i+1))
+		q.Kind = kind
+		got, inserted, err := store.ReceiveQuestion(ctx, q)
+		if err != nil || !inserted || got.Kind != kind {
+			t.Errorf("a question of the kind %s = %+v, %t, %v; want it recorded", kind, got, inserted, err)
+		}
+	}
+	other := testerQuestion("q-issue", "dispatch:c-issue", "ses_tester", at(9))
+	other.Kind = "issue"
+	if _, _, err := store.ReceiveQuestion(ctx, other); err == nil || !strings.Contains(err.Error(), "answer_questions_kind_check") {
+		t.Errorf("a question of the kind issue: %v; want the kind check to refuse a kind the loop does not write", err)
+	}
+}

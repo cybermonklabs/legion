@@ -10,15 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// attachAskStates sets Ask, in place, on every ask hit of a search page: the ask's state, its
-// answer and its resolution, read off its node (asks.NodeAnswerColumn, asks.NodeAnswer.ApplyTo), as
-// every read of an answer reads them (R3), and Author, the ask's asker, from its row. A resolved
-// ask's answer is the last one its ask.answered events recorded (loadAskAnswersByAsk), since a
-// resolved ask holds no answer in the shape every ask read gives it, and one that document
-// settlement retracted while it was answered keeps its answer nowhere else; those events are read
-// only when the page holds a resolved ask. One query reads every ask hit's row and node, and a page
-// with no ask hit reads nothing. An ask removed after the search ran has no row left and keeps Ask
-// and Author nil.
 func (s *server) attachAskStates(ctx context.Context, q queryer, results []displaymodel.SearchResult, reader *displayTreeReader) error {
 	indexByID := map[string]int{}
 	var askIDs []string
@@ -56,7 +47,7 @@ func (s *server) attachAskStates(ctx context.Context, q queryer, results []displ
 		result.Ask = &displaymodel.SearchAsk{
 			State:      ask.State,
 			Answer:     newAskAnswerWithTree(ask.Answer, reader),
-			Resolution: ask.Resolution,
+			Resolution: newAskResolutionWithTree(ask.Resolution, reader),
 		}
 		result.Author = &ask.Author
 	}
@@ -78,11 +69,6 @@ func (s *server) attachAskStates(ctx context.Context, q queryer, results []displ
 	return nil
 }
 
-// attachItemAuthors sets Author, in place, on every comment hit and message hit of a search page:
-// who wrote the item, read from its row, so a reader of the hit alone can say who said it. One
-// query reads every such hit's row, and a page with neither kind reads nothing. An item removed
-// after the search ran has no row left and keeps Author nil. An ask hit's author is read with its
-// state (attachAskStates).
 func attachItemAuthors(ctx context.Context, q queryer, results []displaymodel.SearchResult) error {
 	indexByItem := map[[2]string]int{}
 	var commentIDs, messageIDs []string
@@ -101,7 +87,8 @@ func attachItemAuthors(ctx context.Context, q queryer, results []displaymodel.Se
 		return nil
 	}
 	rows, err := q.Query(ctx, `
-		select 'comment', id::text, author from comments where id = any($1::uuid[])
+		select 'comment', id::text, author
+		from comments where id = any($1::uuid[])
 		union all
 		select 'message', id::text, author from messages where id = any($2::uuid[])
 	`, commentIDs, messageIDs)
@@ -115,7 +102,8 @@ func attachItemAuthors(ctx context.Context, q queryer, results []displaymodel.Se
 		if err := rows.Scan(&kind, &id, &author); err != nil {
 			return fmt.Errorf("scan search hit author: %w", err)
 		}
-		results[indexByItem[[2]string{kind, id}]].Author = &author
+		result := &results[indexByItem[[2]string{kind, id}]]
+		result.Author = &author
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("load search hit authors: %w", err)

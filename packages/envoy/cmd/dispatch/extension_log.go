@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// logExtensionVersions reports the server's default version and the version in this database.
-// The read has a deadline because a diagnostic must not hold up boot indefinitely.
 func logExtensionVersions(ctx context.Context, pool *store.Pool, logger *slog.Logger, name string) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()

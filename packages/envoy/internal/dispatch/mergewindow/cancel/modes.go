@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -14,25 +15,42 @@ import (
 	"github.com/sjawhar/envoy/mergegroupcancel"
 )
 
-// namedRun reads the run a replacement dispatch's title names ("CI replacement: run <id>, ..."),
-// so a named run absent from the listings, such as one that has completed, is read by its ID and
-// handed to the decision beside it. Whether the dispatch is a replacement at all is the
-// decision's to judge.
 var namedRun = regexp.MustCompile(`^CI replacement: run ([0-9]+),`)
 
-// started works a checks_requested event: it finds the group's own merge_group run, the asking
-// run, by the group's branch (the event's head_ref less refs/heads/) and head, reading again
-// askingEvery after the start of each read that did not list it, through askingBound; with no
-// asking run by then the event is CI's. With it, the unfinished merge-group runs and the
-// unfinished replacement dispatches on queue branches, every status and every page, and each run a
-// replacement names that those leave out, go to mergegroupcancel.DecideStarted, which cancels no
-// run created at or after the asking run's whole second.
+const (
+	runsFromStore   = "store"
+	runsFromListing = "listing"
+)
+
 func (p *pass) started(ctx context.Context) result {
 	branch := strings.TrimPrefix(p.ev.HeadRef, "refs/heads/")
 	start := p.clock.Now()
 	bound := p.ev.ReceivedAt.Add(askingBound)
-	if start.After(bound) {
+	if start.After(bound.Add(passGap)) {
 		return result{disposition: dispositionDecide, outcome: OutcomeHandedOff, why: "the asking run's three-minute bound passed before this pass could read; CI's own act cancels the older groups"}
+	}
+	stored, err := readStoredRuns(ctx, p.w.DB, askingRows, p.ev.Repo, p.ev.Workflow, branch, p.ev.HeadSHA)
+	if err != nil {
+		return p.storeFailed(err, result{})
+	}
+	if len(stored) > 0 {
+		if err := p.readToken(ctx); err != nil {
+			return p.failed(err, result{})
+		}
+		read, err := p.readStored(ctx, storedIDs(stored))
+		if err != nil {
+			return p.failed(err, result{})
+		}
+		if asking, found := askingRun(read, branch, p.ev.HeadSHA); found {
+			return p.startedFromStore(ctx, branch, asking)
+		}
+	}
+	listAt := p.ev.ReceivedAt.Add(askingListAfter)
+	firstListing := !start.Before(listAt) && p.ev.NextDueAt.Before(listAt.Add(askingEvery))
+	next := start.Add(askingEvery)
+	last := next.After(bound)
+	if !firstListing && !last {
+		return result{disposition: dispositionWait, next: next, why: "the asking run is not recorded yet"}
 	}
 	if err := p.readToken(ctx); err != nil {
 		return p.failed(err, result{})
@@ -42,16 +60,15 @@ func (p *pass) started(ctx context.Context) result {
 		return p.failed(err, result{})
 	}
 	asking, found := askingRun(runs, branch, p.ev.HeadSHA)
-	if !found {
-		next := start.Add(askingEvery)
-		if next.After(bound) {
-			p.log.Warn("dispatch: merge group cancel: no merge_group run of the group's branch and head was listed by the three-minute bound; the event is handed to CI's own act",
-				"branch", branch, "bound", bound)
-			return result{disposition: dispositionDecide, outcome: OutcomeHandedOff, why: "the asking run was not listed by the three-minute bound; CI's own act cancels the older groups"}
-		}
-		return result{disposition: dispositionWait, next: next, why: "the asking run is not listed yet"}
+	if !found && !last {
+		return result{disposition: dispositionWait, next: next, why: "the asking run is neither recorded nor listed yet"}
 	}
-	r := result{asking: &runSeen{ID: asking.ID, CreatedAt: asking.CreatedAt}}
+	if !found {
+		p.log.Warn("dispatch: merge group cancel: no merge_group run of the group's branch and head was listed by the three-minute bound; the event is handed to CI's own act",
+			"branch", branch, "bound", bound)
+		return result{disposition: dispositionDecide, outcome: OutcomeHandedOff, why: "the asking run was not listed by the three-minute bound; CI's own act cancels the older groups"}
+	}
+	r := result{asking: &runSeen{ID: asking.ID, CreatedAt: asking.CreatedAt}, runsFrom: runsFromListing}
 	listed, err := p.activeRuns(ctx)
 	if err != nil {
 		return p.failed(err, r)
@@ -65,8 +82,50 @@ func (p *pass) started(ctx context.Context) result {
 	return p.act(ctx, mergegroupcancel.DecideStarted(mergegroupcancel.Asking{ID: asking.ID, HeadBranch: branch}, listed), r)
 }
 
-// askingRun is the merge_group run of branch at head, the earliest created where GitHub lists more
-// than one, and false where it lists none.
+func (p *pass) startedFromStore(ctx context.Context, branch string, asking mergegroupcancel.Run) result {
+	r := result{asking: &runSeen{ID: asking.ID, CreatedAt: asking.CreatedAt}, runsFrom: runsFromStore}
+	listed := []mergegroupcancel.Run{asking}
+	if segment, ok := groupSegment(branch); ok {
+		stored, err := readStoredRuns(ctx, p.w.DB, groupRows, p.ev.Repo, p.ev.Workflow, segment)
+		if err != nil {
+			return p.storeFailed(err, r)
+		}
+		read, err := p.readStored(ctx, slices.DeleteFunc(storedIDs(stored), func(id int64) bool { return id == asking.ID }))
+		if err != nil {
+			return p.failed(err, r)
+		}
+		listed = append(listed, read...)
+	}
+	listed, err := p.resolveNamed(ctx, listed)
+	if err != nil {
+		return p.failed(err, r)
+	}
+	return p.act(ctx, mergegroupcancel.DecideStarted(mergegroupcancel.Asking{ID: asking.ID, HeadBranch: branch}, listed), r)
+}
+
+func (p *pass) readStored(ctx context.Context, ids []int64) ([]mergegroupcancel.Run, error) {
+	var runs []mergegroupcancel.Run
+	for _, id := range ids {
+		item, found, err := p.readRun(ctx, "stored_run_read", id)
+		if err != nil {
+			return nil, fmt.Errorf("read recorded run %d: %w", id, err)
+		}
+		if found && p.ofWorkflow(item, "record") {
+			runs = append(runs, item.run())
+		}
+	}
+	return runs, nil
+}
+
+func (p *pass) ofWorkflow(item runItem, namedBy string) bool {
+	if path.Base(item.Path) == p.ev.Workflow {
+		return true
+	}
+	p.log.Warn("dispatch: merge group cancel: a run read by its ID is a run of another workflow; it is left out of the decision",
+		"run_id", item.ID, "path", item.Path, "named_by", namedBy)
+	return false
+}
+
 func askingRun(runs []mergegroupcancel.Run, branch, head string) (mergegroupcancel.Run, bool) {
 	var asking mergegroupcancel.Run
 	found := false
@@ -81,8 +140,6 @@ func askingRun(runs []mergegroupcancel.Run, branch, head string) (mergegroupcanc
 	return asking, found
 }
 
-// activeRuns is every unfinished merge_group run of the workflow and every unfinished
-// workflow_dispatch run on a queue branch: a listing per event and status, each run once.
 func (p *pass) activeRuns(ctx context.Context) ([]mergegroupcancel.Run, error) {
 	var runs []mergegroupcancel.Run
 	seen := map[int64]bool{}
@@ -104,8 +161,6 @@ func (p *pass) activeRuns(ctx context.Context) ([]mergegroupcancel.Run, error) {
 	return runs, nil
 }
 
-// resolveNamed is runs with each run a replacement dispatch's title names that runs leave out,
-// read by its ID (a run GitHub knows no longer is left out).
 func (p *pass) resolveNamed(ctx context.Context, runs []mergegroupcancel.Run) ([]mergegroupcancel.Run, error) {
 	have := make(map[int64]bool, len(runs))
 	for _, run := range runs {
@@ -124,26 +179,17 @@ func (p *pass) resolveNamed(ctx context.Context, runs []mergegroupcancel.Run) ([
 			continue
 		}
 		have[id] = true
-		resolved, found, err := p.readRun(ctx, id)
+		resolved, found, err := p.readRun(ctx, "run_read", id)
 		if err != nil {
 			return nil, fmt.Errorf("read the run replacement %d names: %w", run.ID, err)
 		}
-		if found {
-			runs = append(runs, resolved)
+		if found && p.ofWorkflow(resolved, "replacement") {
+			runs = append(runs, resolved.run())
 		}
 	}
 	return runs, nil
 }
 
-// removed works a destroyed event. Reason merged keeps every run with no request. Every other
-// reason, absent and unknown ones too, reads the removed branch: while it still names the
-// destroyed head it reads again refEvery after the start of each read, and keeps the runs once
-// refBound has passed; the first read whose branch no longer names that head, with the base read
-// right after it, is the first snapshot, and the second, the branch and its base, is taken
-// snapshotGap after it. Both are persisted. The runs of the destroyed head on the branch, both
-// events and every page, with each run a replacement names that they leave out, each unfinished
-// head compared once with the base, and both snapshots go to mergegroupcancel.DecideRemoval, which
-// cancels nothing where a snapshot read no base.
 func (p *pass) removed(ctx context.Context) result {
 	if p.ev.Reason == "merged" {
 		return result{disposition: dispositionDecide, outcome: OutcomeKept, why: "the destroyed group merged, so its runs tested the tree that landed and no run is read or cancelled"}
@@ -194,20 +240,15 @@ func (p *pass) removed(ctx context.Context) result {
 		}
 		r.second = &read
 	}
-	var runs []mergegroupcancel.Run
-	for _, event := range []string{"merge_group", "workflow_dispatch"} {
-		listed, err := p.listRuns(ctx, "run_list", runQuery{event: event, branch: branch, headSHA: p.ev.HeadSHA})
-		if err != nil {
-			return p.failed(err, r)
-		}
-		for _, run := range listed {
-			if !slices.ContainsFunc(runs, func(have mergegroupcancel.Run) bool { return have.ID == run.ID }) {
-				runs = append(runs, run)
-			}
-		}
-	}
-	runs, err := p.resolveNamed(ctx, runs)
+	stored, err := readStoredRuns(ctx, p.w.DB, headRows, p.ev.Repo, p.ev.Workflow, branch, p.ev.HeadSHA)
 	if err != nil {
+		return p.storeFailed(err, r)
+	}
+	runs, err := p.removedRuns(ctx, branch, stored, &r)
+	if err != nil {
+		return p.failed(err, r)
+	}
+	if runs, err = p.resolveNamed(ctx, runs); err != nil {
 		return p.failed(err, r)
 	}
 	reads := [2]mergegroupcancel.Read{
@@ -236,8 +277,27 @@ func (p *pass) removed(ctx context.Context) result {
 	return p.act(ctx, decision, r)
 }
 
-// unfinishedHeads is each distinct head of a run on branch that has not completed, in the order
-// runs lists them: the heads a compare with the base is asked of, once each.
+func (p *pass) removedRuns(ctx context.Context, branch string, stored []storedRun, r *result) ([]mergegroupcancel.Run, error) {
+	if len(stored) > 0 {
+		r.runsFrom = runsFromStore
+		return p.readStored(ctx, unfinished(stored))
+	}
+	r.runsFrom = runsFromListing
+	var runs []mergegroupcancel.Run
+	for _, event := range []string{"merge_group", "workflow_dispatch"} {
+		listed, err := p.listRuns(ctx, "run_list", runQuery{event: event, branch: branch, headSHA: p.ev.HeadSHA})
+		if err != nil {
+			return nil, err
+		}
+		for _, run := range listed {
+			if !slices.ContainsFunc(runs, func(have mergegroupcancel.Run) bool { return have.ID == run.ID }) {
+				runs = append(runs, run)
+			}
+		}
+	}
+	return runs, nil
+}
+
 func unfinishedHeads(runs []mergegroupcancel.Run, branch string) []string {
 	var heads []string
 	for _, run := range runs {
@@ -248,18 +308,6 @@ func unfinishedHeads(runs []mergegroupcancel.Run, branch string) []string {
 	return heads
 }
 
-// act carries out decision: it writes a decision line for each judged run, and force-cancels each
-// run the decision gives, in its order, that has no accepted force-cancel recorded (Call.Accepted).
-// A run whose earlier force-cancel's result is unknown is read first, and asked again only while it
-// is unfinished (reconcile). Each POST is recorded attempting before it is sent, a compare-and-set
-// on the run's row as the pass read it (RecordAttempt), and its answer after (RecordAnswer); a row
-// another pass changed since is judged again as it stands, a row attempting under another pass
-// leaves the event to look again, and a 202 and a 409 are done. Any other answer fails the event,
-// which a repeated delivery opens again (RecordEvent). A POST the pass's lost claim or its
-// process's stop cut before GitHub answered is recorded unknown, and the pass ends there
-// (failed). An answer that cannot be recorded leaves the row attempting, and the pass leaves its
-// claim to lapse (lapse). It does the same, with no POST sent, where the record of an attempt
-// failed other than by ErrNotOwner: that record may have committed, leaving the row attempting.
 func (p *pass) act(ctx context.Context, decision mergegroupcancel.Decision, r result) result {
 	p.logDecision(decision)
 	if len(decision.Cancels) == 0 {
@@ -316,10 +364,6 @@ runs:
 				return r
 			}
 			if err != nil {
-				// The statement may have committed with only its answer lost. RecordAttempt refuses
-				// such a row to every pass, and MarkUnknown marks it only once another token holds
-				// the event, so the pass lapses even while its process stops: a release would let
-				// the next claim take the event with no takeover to mark the row.
 				p.log.Error("dispatch: merge group cancel: record the attempt of a force-cancel; its row may stand attempting until a pass taking the event over marks it unknown",
 					"run_id", id, "error", err)
 				return p.lapse(r, fmt.Sprintf("the record of the attempt to force-cancel run %d failed and may have committed", id))
@@ -350,8 +394,6 @@ runs:
 		}
 		status, err := p.forceCancel(ctx, id)
 		if errors.Is(err, errStopped) || errors.Is(err, errShutdown) {
-			// No answer was read: the row is unknown, so the pass that works the event next
-			// reads the run before it asks again.
 			if !p.recordAnswer(ctx, id, 0) {
 				return p.lapse(r, fmt.Sprintf("the force-cancel of run %d got no answer, and its row could not be recorded unknown", id))
 			}
@@ -377,12 +419,6 @@ runs:
 	return r
 }
 
-// reconcile reports whether the pass asks GitHub to force-cancel run id, given call, the run's
-// row as the pass last read it (the zero Call for none): never where GitHub accepted a
-// force-cancel of it already (Call.Accepted), and, where an earlier force-cancel's result is
-// unknown, only once the run's read by its ID finds it unfinished. A run it does not ask for is
-// added to r's answers. A row attempting is asked for, so its record, which RecordAttempt refuses,
-// leaves the event to look again in the decision's order.
 func (p *pass) reconcile(ctx context.Context, id int64, call Call, r *result) (bool, error) {
 	switch {
 	case call.Accepted():
@@ -391,7 +427,7 @@ func (p *pass) reconcile(ctx context.Context, id int64, call Call, r *result) (b
 		r.answers = append(r.answers, fmt.Sprintf("%d=%d recorded", id, call.Status))
 		return false, nil
 	case call.State == CallUnknown:
-		run, found, err := p.readRun(ctx, id)
+		run, found, err := p.readRun(ctx, "run_read", id)
 		if err != nil {
 			return false, err
 		}
@@ -407,8 +443,6 @@ func (p *pass) reconcile(ctx context.Context, id int64, call Call, r *result) (b
 	return true, nil
 }
 
-// forceCancel is the force-cancel of run id with the write token, sent while the pass holds its
-// claim, and GitHub's status, 0 where it gave none.
 func (p *pass) forceCancel(ctx context.Context, id int64) (int, error) {
 	attemptCtx, cancel, err := p.request(ctx, "force_cancel")
 	if err != nil {
@@ -424,11 +458,6 @@ func (p *pass) forceCancel(ctx context.Context, id int64) (int, error) {
 	return status, err
 }
 
-// recordAnswer records the answer to the pass's force-cancel of run id: status, or unknown for 0.
-// It is written past the end of the pass's context, bounded by recordTimeout, so an answer GitHub
-// gave is kept by a pass its shutdown or its lost claim ends. It answers false where the record
-// failed, which leaves the row attempting under the pass's owner token: the pass must then leave
-// its claim to lapse (lapse) rather than release or decide the event and forget that token.
 func (p *pass) recordAnswer(ctx context.Context, id int64, status int) bool {
 	recording, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
 	defer cancel()
@@ -444,8 +473,6 @@ func (p *pass) recordAnswer(ctx context.Context, id int64, status int) bool {
 	return true
 }
 
-// readToken and writeToken take the read token and the write token of the event's repository,
-// minting one where the client caches none, and write its scope line (logScope).
 func (p *pass) readToken(ctx context.Context) error {
 	return p.takeToken(ctx, "actions: read, contents: read", p.w.GitHub.ReadToken)
 }
@@ -471,10 +498,6 @@ func (p *pass) takeToken(ctx context.Context, permissions string, take func(cont
 	return nil
 }
 
-// failed is r once a read or a request failed with err: a pass whose process is stopping releases
-// the event (shutdown), whatever err is; a pass that lost its claim stops; a rate limit delays the
-// event until it ends, unless it ends past the event's deadline; anything else, the event's
-// deadline among them, hands the event to CI's own act, never deciding on what was read so far.
 func (p *pass) failed(err error, r result) result {
 	limited, isLimit := githubapp.AsRateLimit(err)
 	switch {
@@ -498,9 +521,6 @@ func (p *pass) failed(err error, r result) result {
 	return r
 }
 
-// storeFailed is r once a store statement failed: the event is looked at again storeRetry on,
-// still held for this worker, or at once by another process where this one is stopping
-// (shutdown).
 func (p *pass) storeFailed(err error, r result) result {
 	if p.stopping() {
 		return p.shutdown(err, r)
@@ -510,24 +530,17 @@ func (p *pass) storeFailed(err error, r result) result {
 	return r
 }
 
-// shutdown is r once err ended the pass while its process is stopping: nothing read so far decides
-// the event. finish persists the snapshots r holds and releases the event (dispositionRelease),
-// due at once, and Release's notification wakes another process to resume it.
 func (p *pass) shutdown(err error, r result) result {
 	p.log.Info("dispatch: merge group cancel: the process is stopping; the event is released, due at once, for another process to resume", "error", err)
 	r.disposition, r.next, r.why = dispositionRelease, p.clock.Now(), "the process is stopping; another process resumes the event"
 	return r
 }
 
-// lapse is r once the pass cannot settle a force-cancel row left attempting, for the reason why
-// (dispositionLapse): the pass makes no further request, and finish leaves its claim to lapse.
 func (p *pass) lapse(r result, why string) result {
 	r.disposition, r.why = dispositionLapse, why
 	return r
 }
 
-// logDecision writes one decision line for each run the decision judged: the cancels in their act
-// order, then the runs kept.
 func (p *pass) logDecision(decision mergegroupcancel.Decision) {
 	for _, judged := range []struct {
 		verdict  string

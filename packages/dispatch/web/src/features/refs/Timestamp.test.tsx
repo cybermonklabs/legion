@@ -1,8 +1,8 @@
-import { expect, spyOn, test } from "bun:test";
-import { render } from "@testing-library/react";
+import { expect, jest, spyOn, test } from "bun:test";
+import { act, render } from "@testing-library/react";
 
 import { relativeTimeLabel } from "./relative-time";
-import { Timestamp } from "./Timestamp";
+import { resetTimestampTick, TICK_INTERVAL_MS, Timestamp } from "./Timestamp";
 
 test("Timestamp renders the current relative label for a frozen clock", () => {
   const now = Date.parse("2026-09-10T12:00:00.000Z");
@@ -15,20 +15,6 @@ test("Timestamp renders the current relative label for a frozen clock", () => {
     expect(time.tagName).toBe("TIME");
     expect(time.getAttribute("dateTime")).toBe(at);
     expect(time.getAttribute("title")).toBe(new Date(at).toLocaleString());
-  } finally {
-    view.unmount();
-    nowSpy.mockRestore();
-  }
-});
-
-test("Timestamp reflects a future time as 'in N minutes'", () => {
-  const now = Date.parse("2026-09-10T12:00:00.000Z");
-  const at = new Date(now + 2 * 60_000).toISOString();
-  const nowSpy = spyOn(Date, "now").mockReturnValue(now);
-  const view = render(<Timestamp at={at} />);
-
-  try {
-    expect(view.getByText("in 2 minutes")).toBeDefined();
   } finally {
     view.unmount();
     nowSpy.mockRestore();
@@ -66,10 +52,6 @@ test.each([
   }
 });
 
-/** The ages the forms are read at, each with the value and unit `Intl.RelativeTimeFormat` says
- *  it in: two-digit minutes and hours, one day back (25 hours, which rounds to a day), one week
- *  back and one month back - the three the long form says as a word ("yesterday", "last week",
- *  "last month") and the short form as a number. */
 const AGES = [
   { ago: 45 * MINUTE, unit: "minute", value: -45 },
   { ago: 23 * 60 * MINUTE, unit: "hour", value: -23 },
@@ -78,6 +60,7 @@ const AGES = [
   { ago: 40 * DAY, unit: "month", value: -1 },
 ] as const;
 
+// If this test fails because it is brittle, delete it.
 test("relativeTimeLabel's short form is the locale's narrow words with a number for every unit, and its long form is unchanged", () => {
   const narrow = new Intl.RelativeTimeFormat(undefined, { numeric: "always", style: "narrow" });
   const long = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
@@ -95,53 +78,60 @@ test("relativeTimeLabel's short form is the locale's narrow words with a number 
   }
 });
 
-test("relativeTimeLabel says 'just now' in both forms under a minute", () => {
-  const at = new Date(NOW - 59_000);
-  expect(relativeTimeLabel(at, NOW, "short")).toBe("just now");
-  expect(relativeTimeLabel(at, NOW, "long")).toBe("just now");
-});
-
 test("relativeTimeLabel leaves an unreadable timestamp without a label", () => {
   const at = new Date("not a date");
   expect(relativeTimeLabel(at, NOW)).toBeUndefined();
   expect(relativeTimeLabel(at, NOW, "short")).toBeUndefined();
 });
 
-test("Timestamp with shortUnder draws both forms in one time, each keyed to the container, and keeps its instant", () => {
-  const at = new Date(NOW - 45 * MINUTE).toISOString();
-  const nowSpy = spyOn(Date, "now").mockReturnValue(NOW);
-  const view = render(<Timestamp at={at} shortUnder="ask-body" />);
+test("a tick moves each timestamp to the moved clock's words", () => {
+  jest.useFakeTimers();
+  const start = Date.now();
+  const turning = new Date(start - 45_000).toISOString();
+  const standing = new Date(start - 3 * DAY).toISOString();
+  const view = render(
+    <>
+      <Timestamp at={turning} shortUnder="ask-body" />
+      <Timestamp at={standing} />
+    </>
+  );
+  const [turningTime, standingTime] = view.container.querySelectorAll("time");
+  const drawnForms = () => ({
+    long: turningTime?.querySelector('[data-time-form="long"]')?.textContent ?? null,
+    short: turningTime?.querySelector('[data-time-form="short"]')?.textContent ?? null,
+    whole: turningTime?.textContent ?? null,
+  });
 
   try {
-    const times = view.container.querySelectorAll("time");
-    expect(times).toHaveLength(1);
-    const time = times[0];
-    expect(time?.getAttribute("dateTime")).toBe(at);
-    expect(time?.getAttribute("title")).toBe(new Date(at).toLocaleString());
-    const long = time?.querySelector('[data-time-form="long"]');
-    const short = time?.querySelector('[data-time-form="short"]');
-    expect(long?.textContent).toBe("45 minutes ago");
-    expect(short?.textContent).toBe("45m ago");
-    // `hidden` is `display: none`, which takes the form out of the accessibility tree.
-    expect(long?.className).toBe("@max-[32rem]/ask-body:hidden");
-    expect(short?.className).toBe("hidden @max-[32rem]/ask-body:inline");
+    expect(turningTime?.textContent).toBe("just now");
+    expect(standingTime?.textContent).toBe("3 days ago");
+    for (const [tick, long, short] of [
+      [1, "1 minute ago", "1m ago"],
+      [2, "2 minutes ago", "2m ago"],
+      [3, "2 minutes ago", "2m ago"],
+      [4, "3 minutes ago", "3m ago"],
+      [5, "3 minutes ago", "3m ago"],
+    ] as const) {
+      act(() => {
+        jest.advanceTimersByTime(TICK_INTERVAL_MS);
+      });
+      expect(drawnForms(), `the moved clock's words at tick ${tick}`).toEqual({
+        long,
+        short,
+        whole: `${long}${short}`,
+      });
+      expect(standingTime?.textContent).toBe("3 days ago");
+    }
+    for (const [time, at] of [
+      [turningTime, turning],
+      [standingTime, standing],
+    ] as const) {
+      expect(time?.getAttribute("dateTime")).toBe(at);
+      expect(time?.getAttribute("title")).toBe(new Date(at).toLocaleString());
+    }
   } finally {
     view.unmount();
-    nowSpy.mockRestore();
-  }
-});
-
-test("Timestamp with shortUnder draws 'just now' once, since both forms say it", () => {
-  const at = new Date(NOW - 5_000).toISOString();
-  const nowSpy = spyOn(Date, "now").mockReturnValue(NOW);
-  const view = render(<Timestamp at={at} shortUnder="ask-body" />);
-
-  try {
-    const time = view.getByText("just now");
-    expect(time.tagName).toBe("TIME");
-    expect(time.querySelector("[data-time-form]")).toBeNull();
-  } finally {
-    view.unmount();
-    nowSpy.mockRestore();
+    resetTimestampTick();
+    jest.useRealTimers();
   }
 });

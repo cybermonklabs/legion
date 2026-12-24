@@ -10,24 +10,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// The addressing each launch is told names the architect that owns the claim, as the store records
-// the architect claims of its tree at that launch (specs.ownerOf over the workflow's
-// owningArchitect). A child's planner launched while the child's own architect holds its role is
-// told that architect, and so is a worker on an issue under the child that has no architect of its
-// own; launched again once the child's architect has failed, the planner is told the architect
-// above it, the root's. An architect on a child owns that child itself, so it is told the architect
-// above it, in those words, by the same walk from its parent. Every claim on the tree's root, its
-// architect's own included, is told the root's architect, as before. Every other part of the
-// sentence is the one a claim was always told.
 func TestTheAddressingNamesTheIssuesOwnArchitect(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -81,7 +72,6 @@ func TestTheAddressingNamesTheIssuesOwnArchitect(t *testing.T) {
 	architect(root, supervise.StateWorking)
 	architect(child, supervise.StateWorking)
 	architect(grandchild, supervise.StateWorking)
-	// The whole sentence a child's planner is told, so nothing but the architect it names moved.
 	want := "Legion addressing: your role topic is `" + notify.RoleTopicPrefix + string(mustClaimToken(t, child, claim.RolePlanner)) + "`" + owns(child) +
 		"the project's controller is `" + notify.RoleTopicPrefix + string(claim.ControllerToken("legion")) + "`; " +
 		"a sibling role on your issue is your topic with the trailing `-<role>` replaced."
@@ -94,11 +84,9 @@ func TestTheAddressingNamesTheIssuesOwnArchitect(t *testing.T) {
 	told(root, claim.RolePlanner, owns(root))
 	told(root, claim.RoleArchitect, owns(root))
 
-	// The grandchild's architect has failed: a worker on the grandchild is the child's architect's.
 	architect(grandchild, supervise.StateFailed)
 	told(grandchild, claim.RoleTester, owns(child))
 
-	// The child's architect has failed: its planner's next launch is told the architect above it.
 	architect(child, supervise.StateFailed)
 	told(child, claim.RolePlanner, owns(root))
 	told(grandchild, claim.RoleTester, owns(root))

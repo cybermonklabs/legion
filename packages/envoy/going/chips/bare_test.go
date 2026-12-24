@@ -6,13 +6,6 @@ import (
 	"time"
 )
 
-// TestABareKeyAReadReturnedIsLinked: LinkBareKeys
-// writes each key that stands bare in an answer's text, and that a read of the run returned, as
-// the link to its issue, whatever punctuation follows it; a key no read returned stays text. A
-// key in a link's words or its href, in an autolink, a picture, a code span or a fenced block, in
-// a reference or an address, and a longer key stay as written. Each answer also holds a key that
-// is linked, so no case passes with no rewrite, and LinkBareKeys of what it wrote is what it
-// wrote.
 func TestABareKeyAReadReturnedIsLinked(t *testing.T) {
 	returned := map[string]bool{"DEMO-3": true, "DEMO-21": true}
 	for _, c := range []struct{ name, answer, want string }{
@@ -46,9 +39,34 @@ func TestABareKeyAReadReturnedIsLinked(t *testing.T) {
 			"`DEMO-3` and ``a `DEMO-3` b`` and\n```\nDEMO-3 was read\n```\n~~~\nDEMO-3\n~~~\nstay beside [DEMO-21](dispatch://DEMO-21).",
 		},
 		{
-			"a key in an indented block, a quoted fence and a fence in a list item",
-			"Before DEMO-21:\n\n    DEMO-3 in an indented block\n\n> ~~~\n> DEMO-3 in a quoted fence\n> ~~~\n\n- item\n\n  ```\n  DEMO-3 in a list item's fence\n  ```\n",
-			"Before [DEMO-21](dispatch://DEMO-21):\n\n    DEMO-3 in an indented block\n\n> ~~~\n> DEMO-3 in a quoted fence\n> ~~~\n\n- item\n\n  ```\n  DEMO-3 in a list item's fence\n  ```\n",
+			"a key in an indented block, a quoted fence and a fence in a nested list item",
+			"Before DEMO-21:\n\n    DEMO-3 in an indented block\n\n> ~~~\n> DEMO-3 in a quoted fence\n> ~~~\n\n1. item\n\n   - sub\n     ```\n     DEMO-3 in a nested list item's fence\n     ```\n",
+			"Before [DEMO-21](dispatch://DEMO-21):\n\n    DEMO-3 in an indented block\n\n> ~~~\n> DEMO-3 in a quoted fence\n> ~~~\n\n1. item\n\n   - sub\n     ```\n     DEMO-3 in a nested list item's fence\n     ```\n",
+		},
+		{
+			"a code span in a paragraph after a nested list item's fence",
+			"1. item\n\n   - sub\n     ```\n     x\n     ```\n\n     then `DEMO-3` here beside DEMO-21\n",
+			"1. item\n\n   - sub\n     ```\n     x\n     ```\n\n     then `DEMO-3` here beside [DEMO-21](dispatch://DEMO-21)\n",
+		},
+		{
+			"a backtick in a link's address before a later code span",
+			"See [x](/issues/a`b) then `DEMO-3` beside DEMO-21.",
+			"See [x](/issues/a`b) then `DEMO-3` beside [DEMO-21](dispatch://DEMO-21).",
+		},
+		{
+			"a backtick in a nested link's address before a later code span",
+			"See [o [i](/issues/a`b) t](/y) then `DEMO-3` beside DEMO-21.",
+			"See [o [i](/issues/a`b) t](/y) then `DEMO-3` beside [DEMO-21](dispatch://DEMO-21).",
+		},
+		{
+			"a backtick in an autolink before a link and a code span",
+			"See <https://x.example/a`b> and [DEMO-3](dispatch://DEMO-3), then `c` beside DEMO-21.",
+			"See <https://x.example/a`b> and [DEMO-3](dispatch://DEMO-3), then `c` beside [DEMO-21](dispatch://DEMO-21).",
+		},
+		{
+			"a backtick that a paragraph break leaves unclosed",
+			"Run `make\n\nDEMO-3 then `x`.",
+			"Run `make\n\n[DEMO-3](dispatch://DEMO-3) then `x`.",
 		},
 		{
 			"a key in a reference, an address, a name or a longer key",
@@ -71,8 +89,7 @@ func TestABareKeyAReadReturnedIsLinked(t *testing.T) {
 	}
 }
 
-// An answer of many '[' that nothing closes is read in time linear in its length: 200,000 of
-// them take well under a second, where a scan to the end from each would take minutes.
+// If this test fails because it is brittle, delete it.
 func TestAnAnswerOfManyUnclosedBracketsIsReadFast(t *testing.T) {
 	answer := strings.Repeat("[", 200_000) + " DEMO-21"
 	start := time.Now()
@@ -85,9 +102,6 @@ func TestAnAnswerOfManyUnclosedBracketsIsReadFast(t *testing.T) {
 	}
 }
 
-// TestAResultHoldsAKeyAsAWholeToken: the server links a bare key only where a tool result of the
-// run holds it, as a whole token, as LinkBareKeys reads one: a key in a JSON string or a list
-// does, one inside a longer key, a reference or an address does not.
 func TestAResultHoldsAKeyAsAWholeToken(t *testing.T) {
 	for text, holds := range map[string]bool{
 		`{"key": "DEMO-3", "title": "Export"}`:   true,

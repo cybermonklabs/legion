@@ -9,10 +9,6 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-// The waits of WithPromptReconnect, pass by pass of an outage's redials: the first within the
-// 50 ms jitter, at once; then each drawn across the whole of [b/2, b), where b starts at 250 ms and
-// doubles each pass up to the 2 s cap, which every later pass keeps, however many there are. Each
-// row reads the wait at the lowest and the highest draw, and the width the draw was asked for.
 func TestPromptRedialWaitsDoubleFromAQuarterSecondToTheCap(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -39,9 +35,6 @@ func TestPromptRedialWaitsDoubleFromAQuarterSecondToTheCap(t *testing.T) {
 	}
 }
 
-// WithPromptReconnect hands nats.go its waits (CustomReconnectDelayCB, which takes precedence over
-// ReconnectWait and its jitter), and a connection without it keeps the second every other
-// connection waits.
 func TestPromptReconnectSetsTheConnectionsRedialWaits(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -99,9 +92,6 @@ func TestPromptReconnectSetsTheConnectionsRedialWaits(t *testing.T) {
 	}
 }
 
-// appliedRedialSettings is a connection's options with settings applied over the bus's own, and
-// fails the test unless they hold a redial callback exactly when prompt is set, and otherwise
-// keep the second every other connection waits.
 func appliedRedialSettings(t *testing.T, settings connectOpts, prompt bool) nats.Options {
 	t.Helper()
 	const name = "prompt-redial-test"
@@ -120,8 +110,6 @@ func appliedRedialSettings(t *testing.T, settings connectOpts, prompt bool) nats
 	return opts
 }
 
-// requireDrawnRedialWait fails the test unless wait lies inside the range promptRedialWait draws
-// pass's wait from.
 func requireDrawnRedialWait(t *testing.T, pass int, wait time.Duration) {
 	t.Helper()
 	low := promptRedialWait(pass, func(int64) int64 { return 0 })

@@ -15,39 +15,19 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// agreeingStore is a database whose store and projections agree on every kind the census reads
-// rows of: one document of two blocks, the inner one inside the outer one, one block reference
-// out of the inner block, one comment that the document owns and is anchored to, written by a
-// person, one comment on the issue written by a session, and the issue routed to a role. outer and
-// inner are the two blocks' node addresses, comment the person's comment's id, and mention the
-// block reference's row as the census names it.
 type agreeingStore struct {
 	document              preStoreDocument
 	outer, inner, comment string
 	mention               string
 }
 
-// agreeingSession and agreeingRole are the session that wrote the agreeing store's second
-// comment and the role its issue is routed to: they give the census's session, role and page
-// kinds rows of their own, so the store the census agrees with is one it passes.
 const (
 	agreeingSession = "census-agreeing-session"
 	agreeingRole    = "census-agreeing-role"
 )
 
-// censusWriter is who this file's own fixture writes are made by.
 var censusWriter = backfillActor
 
-// seedAgreeingStore writes the rows as a build before the store existed wrote them, runs the
-// backfill over them, and states each block's parent as the block index states it, which is the
-// one fact the backfill leaves to the index (Backfill). This package cannot import the block
-// index (docs imports it), so the parent is stated here with the tuples the block index plans
-// (refs' planBlockParents) and the column it projects them into (queueBlockParents): the outer
-// block's part_of to the document, the inner block's to the outer block, and the inner row's
-// parent_block_id beside it.
-//
-// It then takes the census and fails unless it reads zero differences over rows of every kind
-// it seeded, so a test that breaks one fact afterwards starts from a census that agreed.
 func seedAgreeingStore(t *testing.T, database *store.Store) agreeingStore {
 	t.Helper()
 	ctx := context.Background()
@@ -113,10 +93,6 @@ func seedAgreeingStore(t *testing.T, database *store.Store) agreeingStore {
 	return seeded
 }
 
-// storeCensusOf takes the store census over database as `envoy-dispatch census --store` takes
-// it, on a connection of its own, with no test of the returns the restore declines: this package
-// cannot read docs' (docs.ReturnDeclined), and a fixture that owes a return takes its census with
-// a test of its own.
 func storeCensusOf(t *testing.T, database *store.Store) *StoreReport {
 	t.Helper()
 	report, err := StoreCensus(context.Background(), database.Pool.Config().ConnString(), false, nil)
@@ -126,16 +102,9 @@ func storeCensusOf(t *testing.T, database *store.Store) *StoreReport {
 	return report
 }
 
-// seededKinds are the kinds seedAgreeingStore writes rows of, which are every earlier kind the
-// census reads, each of which must count rows and live nodes: a kind
-// that read zero of either compared nothing, and its zero differences would prove nothing. The
-// tie kinds of decisions, readings and asks (KindReport.EmptyAgrees) are none of them: the fixture
-// writes no decision and no ask, and those kinds read empty on both sides, which is no refusal.
 var seededKinds = []string{"comment", "block", "block_ref", graphstore.KindPerson, graphstore.KindSession,
 	graphstore.KindRole, graphstore.KindPage}
 
-// requireTheCensusAgrees fails the test unless the census read no difference in either direction
-// over any kind, read rows and live nodes of every kind the fixture seeded, and passes.
 func requireTheCensusAgrees(t *testing.T, what string, report *StoreReport) {
 	t.Helper()
 	for _, kind := range report.Kinds {
@@ -156,7 +125,6 @@ func requireTheCensusAgrees(t *testing.T, what string, report *StoreReport) {
 	}
 }
 
-// censusKind is the report's line for one kind.
 func censusKind(t *testing.T, report *StoreReport, name string) KindReport {
 	t.Helper()
 	for _, kind := range report.Kinds {
@@ -168,16 +136,6 @@ func censusKind(t *testing.T, report *StoreReport, name string) KindReport {
 	return KindReport{}
 }
 
-// The census passes only where it checked more than zero rows of every kind it covers and found
-// zero differences (R19): a total over the kinds is no such proof, because two empty sides of one
-// kind agree. The census of the agreeing store, which checked rows of every earlier kind,
-// passes. The same report with any one of those kinds' rows and nodes taken
-// out, which still reads zero differences and still holds rows of every other kind, must refuse
-// and name that kind in its verdict. A tie kind of decisions, readings and asks is a kind a
-// deployment holds none of until somebody writes one, and the agreeing store holds none: no row
-// and no node of it is no refusal, and the report says so on that kind's own line. So is a kind a
-// deployment may hold none of (the runs, the frames and the visibility and state of the
-// reasoning kinds), which must pass and say on its own line that it checked no row.
 func TestTheStoreCensusRefusesAKindThatCheckedNoRow(t *testing.T) {
 	database := storetest.Open(t)
 	seedAgreeingStore(t, database)
@@ -224,18 +182,6 @@ func TestTheStoreCensusRefusesAKindThatCheckedNoRow(t *testing.T) {
 	}
 }
 
-// The census reads one snapshot: every kind it reports is read in the one repeatable-read
-// transaction it opens, so a write another connection commits while it runs reaches none of
-// its reads after the first.
-//
-// The write is placed between two of its reads rather than raced against them. The census's
-// own hook (storeCensus's afterKind) runs once the comment kind has been read, which is after
-// the census's first statement, the one its snapshot is taken at, and there the test commits, on
-// a connection of its own, a live block node no document_blocks row projects. The block kind is
-// read next, and a read under a fresh snapshot would count that node as a live node no row
-// projects. The census reads zero differences, because its block read answers the snapshot its
-// first statement took; a census taken afterwards reads the node, which is what says the write
-// committed and the census would have counted it.
 func TestTheStoreCensusReadsOneSnapshot(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -276,8 +222,6 @@ func TestTheStoreCensusReadsOneSnapshot(t *testing.T) {
 	}
 	requireTheCensusAgrees(t, "the census with a write committed between its reads", report)
 
-	// The positive control: the same census taken afterwards reads the node the write committed,
-	// so the zero above is the snapshot's and not a census blind to such a node.
 	after := censusKind(t, storeCensusOf(t, database), "block")
 	wantAt := "block " + ghost
 	if after.NodeDifferences != 1 || len(after.ReportedNodes) != 1 || after.ReportedNodes[0].At != wantAt ||
@@ -288,16 +232,6 @@ func TestTheStoreCensusReadsOneSnapshot(t *testing.T) {
 	t.Logf("the census taken after the write reads it: kind block, %s: %s", after.ReportedNodes[0].At, after.ReportedNodes[0].Cause)
 }
 
-// The census records the read sequence its snapshot saw (R29 of the parent change's
-// specification): ReadSeq is the highest graph_tuples.seq the census's own snapshot holds, and
-// not the highest one when the census ends.
-//
-// The write is placed as TestTheStoreCensusReadsOneSnapshot places it: once the census has read
-// its first kind, which is after the statement its snapshot is taken at, the test commits on a
-// connection of its own a block node with its part_of tuple to the document, which appends to
-// graph_tuples. The census must record the highest seq the log held before that write, which is
-// below the seq the write appended, read after it. A census that read the sequence on any
-// snapshot but its own, after its kinds or after its transaction, would record the write's.
 func TestTheStoreCensusRecordsTheReadSequenceOfItsSnapshot(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
@@ -358,7 +292,6 @@ func TestTheStoreCensusRecordsTheReadSequenceOfItsSnapshot(t *testing.T) {
 	t.Logf("the census records read sequence %d and prints %q", report.ReadSeq, strings.TrimSuffix(summary, "\n"))
 }
 
-// highestTuple is the last sequence the tuple log holds, read on the pool outside any census.
 func highestTuple(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	var highest int64

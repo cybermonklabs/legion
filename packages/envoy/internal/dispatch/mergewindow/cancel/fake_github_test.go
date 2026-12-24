@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"crypto/rsa"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -40,7 +41,10 @@ const (
 // fakeRun is one run of the fake's workflow. An empty Event is merge_group. ReadStatus, where set,
 // is the status the run's read by ID answers while the listings still name Status, as GitHub's
 // listing can lag a run that has just been cancelled. ListedFrom, where set, is the fake moment
-// before which no listing names the run.
+// before which no listing names the run, and before which no workflow_run delivery of it has
+// reached Dispatch (rig.deliverWebhooks). WebhooksLost is a run none of whose workflow_run
+// deliveries reached Dispatch. Path, where set, is the workflow file GitHub's answers name for the
+// run in place of testdata's, ci.yaml's.
 type fakeRun struct {
 	ID                  int64
 	Event               string
@@ -50,6 +54,8 @@ type fakeRun struct {
 	DisplayTitle, Actor string
 	ReadStatus          string
 	ListedFrom          time.Time
+	WebhooksLost        bool
+	Path                string
 }
 
 func (run *fakeRun) event() string {
@@ -99,6 +105,8 @@ type fakeGitHub struct {
 	mu sync.Mutex
 	// runs are the workflow's runs.
 	runs []*fakeRun
+	// webhooksLost is every workflow_run delivery of every run failing to reach Dispatch.
+	webhooksLost bool
 	// grant is the installation's grant.
 	grant map[string]string
 	// refs answers a branch's ref read at a fake moment: its commit, "" for a branch that is gone
@@ -265,7 +273,11 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case answer > 0:
 		f.setStatus(req, answer)
 		w.WriteHeader(answer)
-		fmt.Fprintf(w, `{"message":"fault %d"}`, answer)
+		// net/http refuses a body after a 304 (http.ErrBodyNotAllowed) and sends the 304 with its
+		// headers alone, as GitHub does; any other failed write fails the test.
+		if _, err := fmt.Fprintf(w, `{"message":"fault %d"}`, answer); err != nil && (answer != http.StatusNotModified || !errors.Is(err, http.ErrBodyNotAllowed)) {
+			f.t.Errorf("write fault %d's answer to %s: %v", answer, req, err)
+		}
 		return
 	case req.Kind == "installation" || req.Kind == "grant":
 		f.mu.Lock()
@@ -497,6 +509,9 @@ func (f *fakeGitHub) shape(template map[string]any, run *fakeRun, status string)
 		"url":      "https://api.github.com/repos/acme/widgets/actions/runs/" + strconv.FormatInt(run.ID, 10),
 		"html_url": "https://github.com/acme/widgets/actions/runs/" + strconv.FormatInt(run.ID, 10),
 	})
+	if run.Path != "" {
+		shaped["path"] = run.Path
+	}
 	shaped["actor"].(map[string]any)["login"] = actor
 	shaped["head_commit"].(map[string]any)["id"] = run.HeadSHA
 	return shaped
@@ -536,7 +551,9 @@ func (f *fakeGitHub) readRef(w http.ResponseWriter, req *request) {
 		status, _ := strconv.Atoi(sha[1:])
 		f.setStatus(req, status)
 		w.WriteHeader(status)
-		fmt.Fprint(w, `{"message":"Server Error"}`)
+		if _, err := fmt.Fprint(w, `{"message":"Server Error"}`); err != nil {
+			f.t.Errorf("write the %d answer to %s: %v", status, req, err)
+		}
 	case sha == "":
 		f.setStatus(req, http.StatusNotFound)
 		w.WriteHeader(http.StatusNotFound)

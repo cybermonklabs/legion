@@ -7,9 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
-// repository_renames settles into the one equivalence every consumer takes, in file order: each
-// pair is one repository in both directions and in any case, and a repository no pair names is
-// itself alone.
 func TestRepositoryRenamesSettleTheEquivalence(t *testing.T) {
 	cfg, err := Load(writeConfigFile(t, minimalFile+"repository_renames:\n"+
 		"  - from: sjawhar/legion\n    to: cybermonklabs/legion\n"), noEnv)
@@ -41,8 +38,6 @@ func TestRepositoryRenamesSettleTheEquivalence(t *testing.T) {
 	}
 }
 
-// A file that names no rename, names the key with no value, or gives it an empty list settles the
-// zero value, which answers exactly as a name comparison without case does.
 func TestRepositoryRenamesAreTheZeroValueWithoutTheKey(t *testing.T) {
 	for _, body := range []string{"", "repository_renames:\n", "repository_renames: []\n"} {
 		cfg, err := Load(writeConfigFile(t, minimalFile+body), noEnv)
@@ -58,11 +53,6 @@ func TestRepositoryRenamesAreTheZeroValueWithoutTheKey(t *testing.T) {
 	}
 }
 
-// Every refusal of repository_renames names the key, the entry and the value: a value that is no
-// list, an entry that is no mapping, a field neither from nor to, a missing or empty side, a side
-// Parse refuses, and each structural rule of the equivalence itself. A repository or an owner that
-// holds a token's run in any case, as a real name can (`Python3Utilities`), is named by its place,
-// `repository_renames[<n>].from` or `.to`.
 func TestRepositoryRenamesRefusals(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
 		{"not a list", "repository_renames: sjawhar/legion\n",

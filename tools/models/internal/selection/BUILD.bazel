@@ -17,6 +17,7 @@ go_library(
 
 go_test(
     name = "selection_test",
+    size = "small",  # keep
     srcs = [
         "depths_test.go",
         "legs_test.go",
@@ -25,8 +26,9 @@ go_test(
         "stages_test.go",
         "workspace_test.go",
     ],
-    deadline = 900,  # keep
+    deadline = 30,  # keep
     embed = [":selection"],
+    tools = ["go"],  # keep
     deps = [
         "//tools/models/internal/checker",
         "//tools/models/internal/manifest",

@@ -10,19 +10,18 @@ import (
 	"time"
 
 	"github.com/google/go-github/v93/github"
+	"github.com/sjawhar/envoy/commitid"
 )
 
-// IssueComment is a comment on a GitHub issue or pull request.
 type IssueComment struct {
 	ID        int64     `json:"id"`
 	Body      string    `json:"body"`
 	CreatedAt time.Time `json:"created_at"`
 	HTMLURL   string    `json:"html_url"`
 	UserLogin string    `json:"-"`
-	AppID     int64     `json:"-"` // Zero when GitHub does not name an App.
+	AppID     int64     `json:"-"`
 }
 
-// UnmarshalJSON reads the author from GitHub's nested user and App objects.
 func (c *IssueComment) UnmarshalJSON(data []byte) error {
 	type fields IssueComment
 	var wire struct {
@@ -42,8 +41,6 @@ func (c *IssueComment) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// CreateIssueComment posts a comment on the pull request before Dispatch closes it.
-// The caller supplies the repository's close token.
 func (c *Client) CreateIssueComment(ctx context.Context, token, owner, repo string, number int, body string) (IssueComment, error) {
 	if c == nil {
 		return IssueComment{}, ErrNoAppKey
@@ -62,8 +59,6 @@ func (c *Client) CreateIssueComment(ctx context.Context, token, owner, repo stri
 	return comment, nil
 }
 
-// ListIssueCommentsSince reads every page of comments GitHub lists since the given time.
-// The caller supplies an ordinary installation read token.
 func (c *Client) ListIssueCommentsSince(ctx context.Context, token, owner, repo string, number int, since time.Time) ([]IssueComment, error) {
 	if c == nil {
 		return nil, ErrNoAppKey
@@ -96,7 +91,6 @@ func issueCommentsPath(owner, repo string, number int) string {
 	return RepoPath(owner, repo) + "/issues/" + strconv.Itoa(number) + "/comments"
 }
 
-// ClosePullRequest sets the pull request's state to closed using the repository's close token.
 func (c *Client) ClosePullRequest(ctx context.Context, token, owner, repo string, number int) error {
 	if c == nil {
 		return ErrNoAppKey
@@ -106,6 +100,75 @@ func (c *Client) ClosePullRequest(ctx context.Context, token, owner, repo string
 			State string `json:"state"`
 		}{"closed"})
 	return err
+}
+
+func (c *Client) SquashMergePullRequest(ctx context.Context, token, owner, repo string, number int, sha, message string) (string, error) {
+	if c == nil {
+		return "", ErrNoAppKey
+	}
+	body, err := c.writeRepositoryJSON(ctx, token, http.MethodPut, RepoPath(owner, repo)+"/pulls/"+strconv.Itoa(number)+"/merge", http.StatusOK,
+		struct {
+			MergeMethod   string `json:"merge_method"`
+			SHA           string `json:"sha"`
+			CommitMessage string `json:"commit_message,omitempty"`
+		}{"squash", sha, message})
+	if err != nil {
+		return "", err
+	}
+	var answer struct {
+		SHA    string `json:"sha"`
+		Merged bool   `json:"merged"`
+	}
+	if err := json.Unmarshal(body, &answer); err != nil || !answer.Merged || !commitid.Valid(answer.SHA) {
+		return "", fmt.Errorf("merge of %s/%s#%d: GitHub answered 200 with no merge commit (%v)", owner, repo, number, err)
+	}
+	return answer.SHA, nil
+}
+
+type MergeRequest struct {
+	Status, Message, SHA string
+}
+
+func (c *Client) MergePullRequestAsync(ctx context.Context, token, owner, repo string, number int, sha string) (string, error) {
+	if c == nil {
+		return "", ErrNoAppKey
+	}
+	body, err := c.writeRepositoryJSON(ctx, token, http.MethodPut, RepoPath(owner, repo)+"/pulls/"+strconv.Itoa(number)+"/merge-async", http.StatusAccepted,
+		struct {
+			MergeMethod string `json:"merge_method"`
+			SHA         string `json:"sha"`
+		}{"squash", sha})
+	if err != nil {
+		return "", err
+	}
+	var answer struct {
+		UUID string `json:"uuid"`
+	}
+	if err := json.Unmarshal(body, &answer); err != nil || answer.UUID == "" {
+		return "", fmt.Errorf("asynchronous merge of %s/%s#%d: GitHub answered 202 with no request id (%v)", owner, repo, number, err)
+	}
+	return answer.UUID, nil
+}
+
+func (c *Client) MergeRequestStatus(ctx context.Context, token, owner, repo string, number int, id string) (MergeRequest, error) {
+	if c == nil {
+		return MergeRequest{}, ErrNoAppKey
+	}
+	body, _, err := c.readRepositoryJSON(ctx, token, RepoPath(owner, repo)+"/pulls/"+strconv.Itoa(number)+"/merge-async/"+url.PathEscape(id), owner+"/"+repo)
+	if err != nil {
+		return MergeRequest{}, err
+	}
+	var answer struct {
+		Status  string `json:"status"`
+		Details struct {
+			Message string `json:"message"`
+			SHA     string `json:"sha"`
+		} `json:"details"`
+	}
+	if err := json.Unmarshal(body, &answer); err != nil || answer.Status == "" {
+		return MergeRequest{}, fmt.Errorf("asynchronous merge %s of %s/%s#%d: GitHub answered no status (%v)", id, owner, repo, number, err)
+	}
+	return MergeRequest{Status: answer.Status, Message: answer.Details.Message, SHA: answer.Details.SHA}, nil
 }
 
 func (c *Client) writeRepositoryJSON(ctx context.Context, token, method, path string, want int, payload any) ([]byte, error) {

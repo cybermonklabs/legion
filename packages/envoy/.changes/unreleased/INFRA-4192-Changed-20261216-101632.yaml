@@ -1,0 +1,23 @@
+kind: Changed
+body: |-
+  The merge-group cancel reads the runs its decision judges by their IDs, as the `workflow_run`
+  webhooks Dispatch already receives name them, in place of GitHub's run listings. The delivery
+  intake records each `workflow_run` envelope of a workflow `DISPATCH_MERGE_GROUP_CANCELS` names on a
+  `gh-readonly-queue/` branch in `merge_group_cancel_runs` (migration 20261216092429), and the
+  worker finds the asking run, the unfinished runs of the asking group's pull request and a
+  destroyed head's runs there, then reads each from GitHub and decides on GitHub's answers alone: a
+  recorded state chooses which runs are read and never what is cancelled, and a recorded run or a
+  run a replacement's title names that GitHub's read names as another workflow file's is left out.
+  A `checks_requested` event lists the asking run from GitHub only where no delivery of it was
+  recorded: at its first look 30 seconds or more after its receipt, however late that look's pass
+  starts, and again at its last look, three minutes after the receipt (made too by a pass that
+  starts up to a second late). It lists the runs as before only once a listing finds the asking
+  run. A `destroyed` event lists them only where no run of its head and branch is recorded. Over
+  the shared case table one `checks_requested` event makes at most 8 attempts, 5 of them on the
+  installation's core budget, in place of 16 and 13. The outcome line names `runs_read_from`
+  (`store` or `listing`), a read of a recorded run is a request line of `call` `stored_run_read`,
+  and recorded runs are purged 72 hours after their last delivery. The App whose webhooks the
+  listener receives needs the `workflow_run` event.
+time: 2026-12-16T10:16:32Z
+custom:
+    Issue: INFRA-4192

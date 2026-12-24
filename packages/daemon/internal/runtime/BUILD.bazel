@@ -6,6 +6,7 @@ go_library(
         "backend.go",
         "conn.go",
         "drift.go",
+        "gateway_class.go",
         "leakcheck.go",
         "locator.go",
         "outcome.go",
@@ -28,12 +29,14 @@ go_library(
         "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/shimwire",
+        "//packages/envoy/cipheraddr",
         "//packages/envoy/pgdsn",
     ],
 )
 
 go_test(
     name = "runtime_test",
+    size = "small",
     srcs = [
         "backend_test.go",
         "drift_test.go",
@@ -52,7 +55,6 @@ go_test(
         "systemprompt_test.go",
         "variant_test.go",
     ],
-    deadline = 900,  # keep
     embed = [":runtime"],
     tags = ["x86_64"],
     deps = [

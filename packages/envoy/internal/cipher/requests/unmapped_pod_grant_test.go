@@ -32,11 +32,11 @@ func TestAnUnmappedPersonsPodNamesNoOperatorOnItsGrant(t *testing.T) {
 		t.Fatalf("exchange.NewSet: %v", err)
 	}
 	m.Exchange = set
-	m.PodOperators = map[string]string{dave.account: dave.person}
+	m.Persons.PodOperators = map[string]string{dave.account: dave.person}
 	pod, key := dave.enroll(t, m.Store, "pod-dave-unmapped")
-	delete(m.PodOperators, dave.account)
+	delete(m.Persons.PodOperators, dave.account)
 
-	req, err := m.Create(t.Context(), pod, signRequest(t, m, key, "after the setting dropped the account", "PRIV_HUMAN"), "")
+	req, err := m.Create(t.Context(), fixturePrincipal(t, m, pod), signRequest(t, m, key, "after the setting dropped the account", "PRIV_HUMAN"), "")
 	if err != nil || req.State != "pending" || req.RecordID == nil {
 		t.Fatalf("Create(PRIV_HUMAN) from the unmapped pod = %+v, %v; want it pending carol's approval", req, err)
 	}
@@ -72,10 +72,7 @@ func TestAnUnmappedPersonsPodNamesNoOperatorOnItsGrant(t *testing.T) {
 		t.Fatalf("grant %s revoked = %v, %v after dave's refused revoke; want it still live", grantID, revoked, err)
 	}
 
-	// The control: once BROKER_POD_OPERATORS maps the account to dave again, the pod acts for
-	// dave, so the grant names him as its operator and he keeps the exemption, though PRIV does
-	// not list him: he lists the grant and ends it.
-	m.PodOperators[dave.account] = dave.person
+	m.Persons.PodOperators[dave.account] = dave.person
 	if !listed(dave.person) {
 		t.Errorf("dave, whose pod the setting maps to him again, does not list grant %s", grantID)
 	}
@@ -99,11 +96,11 @@ func TestAnUnmappedPersonsPodsFormerPersonNeitherListsNorRevokesAnothersGrant(t 
 		t.Fatalf("exchange.NewSet: %v", err)
 	}
 	m.Exchange = set
-	m.PodOperators = map[string]string{dave.account: dave.person}
+	m.Persons.PodOperators = map[string]string{dave.account: dave.person}
 	pod, key := dave.enroll(t, m.Store, "pod-dave-visible")
-	delete(m.PodOperators, dave.account)
+	delete(m.Persons.PodOperators, dave.account)
 
-	req, err := m.Create(t.Context(), pod, signRequest(t, m, key, "deploy the billing service", "DEEL_API_KEY"), "")
+	req, err := m.Create(t.Context(), fixturePrincipal(t, m, pod), signRequest(t, m, key, "deploy the billing service", "DEEL_API_KEY"), "")
 	if err != nil || req.State != "pending" || req.RecordID == nil {
 		t.Fatalf("Create(DEEL_API_KEY) from the unmapped pod = %+v, %v; want it pending its owner's approval", req, err)
 	}
@@ -164,10 +161,10 @@ func TestAPodsAutomaticGrantIsListedOnlyToItsCurrentPerson(t *testing.T) {
 					t.Fatal(err)
 				}
 				m.Exchange = set
-				m.PodOperators = map[string]string{p.account: p.person}
+				m.Persons.PodOperators = map[string]string{p.account: p.person}
 				pod, key = p.enroll(t, m.Store, "pod-dave-"+c.secret)
 				if !c.mapped {
-					delete(m.PodOperators, p.account)
+					delete(m.Persons.PodOperators, p.account)
 				}
 			} else {
 				set, err := kubernetesPolicy([]kubernetes.AccountEntry{{Account: fixtureSubject, Project: c.project, Person: insider}})

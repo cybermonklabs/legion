@@ -18,6 +18,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
@@ -39,10 +40,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// The repository every test below reconciles. The row is what a project's default repository or
-// an issue's own holds, lower-cased as both are stored; gitHubOwner and gitHubName are what GitHub
-// itself answers with, in its own casing, and every record and every settlement is keyed by those
-// rather than the row's.
 const (
 	rowOwner         = "acme"
 	rowName          = "widgets"
@@ -55,106 +52,52 @@ const (
 	pullNumber = "7"
 	headSHA    = "abcdef1234567890abcdef1234567890abcdef12"
 
-	// App IDs as GitHub's JSON carries them.
 	fixtureVerdictApp = verdictApp
 	otherApp          = 98765
 
 	webhookSecret = "cireconcile-secret"
 )
 
-// checksSubject is where the listener publishes the head's settlement: the owner and name GitHub
-// gave, which is why a pass keyed from the lower-cased row would settle somewhere else.
 const checksSubject = "notifications.github." + gitHubOwner + "." + gitHubName + ".pr." + pullNumber + ".checks"
 
-// checkRunsPath and checkSuitesPath are the paths of the head's two listings, which a pass reads
-// page by page and a test counts the reads of.
 const (
 	checkRunsPath   = "/repos/" + gitHubRepository + "/commits/" + headSHA + "/check-runs"
 	checkSuitesPath = "/repos/" + gitHubRepository + "/commits/" + headSHA + "/check-suites"
 )
 
-// verdictAppID is the fixture's configured verdict App ID as a decimal string.
 var verdictAppID = strconv.Itoa(fixtureVerdictApp)
 
-// harnessStart is the moment the listener's clock of every harness starts at (ciClock): the
-// test's own, never the wall's.
 var harnessStart = time.Date(2026, time.November, 5, 3, 0, 0, 0, time.UTC)
 
-// listenerDebounce and listenerTick are the settings cmd/listener runs the summary loop with
-// (ENVOY_CI_DEBOUNCE's default and ciSummaryTick, cmd/listener/main.go), which this harness runs
-// it with too: the loop's grid and its debounce read the CI store's clock (ciClock), which only a
-// test moves (driveLoop), so a wait for the loop costs no wall time and no test shortens them.
 const (
 	listenerDebounce = 5 * time.Second
 	listenerTick     = time.Second
 )
 
-// harness is one test's whole stack: the GitHub stand-in, a Postgres of this test's own with no
-// delivery_settings row, the package's shared NATS under a JetStream account of this test's own
-// (testnats.URL) carrying the listener's real CI store and its real summary loop, both on a clock
-// the test moves (ciClock), the listener's real webhook handler over them, and the reconcile pass.
 type harness struct {
-	t          *testing.T
-	ctx        context.Context
-	github     *fakeGitHub
-	pool       *store.Pool
-	bus        *bus.Client
-	listener   *cistore.Store
-	webhook    http.HandlerFunc
-	logs       *syncBuffer
-	reconciler *Reconciler
-	// verdict is the App ID passed to both the reconciler and the listener.
-	verdict string
-	// issues counts the issues issueInRepository has recorded, so each one it records has a key
-	// and a number of its own without its caller passing them.
-	issues int
-	// verify says startListener opens the listener's store with ENVOY_CI_VERIFY on
-	// (cistore.WithVerify), so its summary loop publishes only after a verify pass answers.
-	verify bool
-	// mergeWindowApp is the App whose merge-window run the listener may first mark.
-	// startListener gives it only to the listener's store (cistore.WithMergeWindowApp).
-	// Writers preserve the same run's stored mark and never first mark one.
-	// Empty, as newHarness leaves it, names no App. A test sets it before startListener.
+	t              *testing.T
+	ctx            context.Context
+	github         *fakeGitHub
+	pool           *store.Pool
+	bus            *bus.Client
+	listener       *cistore.Store
+	webhook        http.HandlerFunc
+	logs           *syncBuffer
+	reconciler     *Reconciler
+	verdict        string
+	issues         int
+	verify         bool
 	mergeWindowApp string
-	// loopLogs is what the listener's summary loop logged.
-	loopLogs *syncBuffer
-	// defaults counts the projects seedProjectDefault has made, so each one it makes has a key of
-	// its own.
-	defaults int
-	// bound is the fake clock this harness's passes put their own bound on where the test ends
-	// that bound rather than the wall clock (boundByTheTest), and nil until a test asks for it.
-	bound *clocktest.Fake
-	// ciClock is the time the listener's CI store runs its summary loop on (cistore.WithClock):
-	// the loop's grid, its debounce, and the backoff of a claim that lost a compare-and-swap; and
-	// the moments the store stamps on what the listener's webhook writes, its mark among them. The
-	// reconciler's CI writer stamps its records on it too (openWriter), and each Reconciler of the
-	// harness reads its time from it until a test gives one a clock of its own (clockAt,
-	// successorAt), so a record falls due a debounce after a moment on this clock, and a pass
-	// judges a mark's age on it. It moves only while a test waits for what the loop writes or
-	// publishes (driveLoop), so two events a test sends with no such wait between them fall in one
-	// debounce.
-	// IO timeout contexts use the test's wall-clock give-up instead, so driveLoop cannot advance
-	// a pending KV call's deadline along with the loop. Bus-owned request limits remain separate.
-	ciClock *clocktest.Fake
-	summary *summaryWitness
-	// ci is the CI bucket the listener makes, opened once as startListener makes it: the test's
-	// own reads and writes of it (record, recordAt, subjectRecords, whileWrittenAgain) go through
-	// this one handle, where opening the bucket again for each would cost one or two JetStream
-	// requests more than the read or write itself.
-	ci bus.KeyValue
-	// giveUp is the shared wait's context (testwait.Context), made once for the harness: the
-	// listener's opens (startListener), the witness's listings (subjectRecords) and the read of a
-	// settlement run within it, and the moves of one try of drivenUntil end where it ends.
-	giveUp context.Context
-	// natsGiveUp is the context the harness's flushes and the end of its writers' watch take
-	// (testnats.Context), driveLoop's, the absence witness's (queuedSettlementError) and
-	// openWriter's, made once for the harness: nats.go refuses a flush whose context names no
-	// deadline, as giveUp's does not under -timeout 0.
-	natsGiveUp context.Context
+	loopLogs       *syncBuffer
+	defaults       int
+	bound          *clocktest.Fake
+	ciClock        *clocktest.Fake
+	summary        *summaryWitness
+	ci             bus.KeyValue
+	giveUp         context.Context
+	natsGiveUp     context.Context
 }
 
-// newHarness is the whole stack with the listener already running, which every test wants but
-// the one about a pass that runs before the listener has made the CI bucket.
 func newHarness(t *testing.T, verdict string) *harness {
 	t.Helper()
 	h := newHarnessBeforeTheListener(t, verdict)
@@ -162,17 +105,11 @@ func newHarness(t *testing.T, verdict string) *harness {
 	return h
 }
 
-// newVerifyHarness is newHarness with the listener's ENVOY_CI_VERIFY on. GitHub answers a
-// repository's installation and identity under any casing of its name, and a verify request names
-// the repository as GitHub spells it, where a pass reads it under its lower-cased row;
-// the stand-in answers only the names it was given, so it is given GitHub's spelling too.
 func newVerifyHarness(t *testing.T, verdict string) *harness {
 	t.Helper()
 	return newVerifyHarnessOn(t, verdict, testnats.URL(t))
 }
 
-// newVerifyHarnessOn is newVerifyHarness on the NATS server at uri: a test that stops and starts
-// its server passes one of its own (testnats.Start). Any options are its client's (newHarnessOn).
 func newVerifyHarnessOn(t *testing.T, verdict, uri string, options ...bus.ConnectOption) *harness {
 	t.Helper()
 	h := newHarnessOn(t, verdict, uri, options...)
@@ -182,33 +119,22 @@ func newVerifyHarnessOn(t *testing.T, verdict, uri string, options ...bus.Connec
 	return h
 }
 
-// verifyPass runs one pass of the verify loop (Reconciler.Verify).
 func (h *harness) verifyPass() {
 	h.t.Helper()
 	h.reconciler.Verify(h.ctx)
 }
 
-// clockAt sets the clock the Reconciler's waits are timed by (Reconciler.now), which reads ciClock
-// until a test calls this, to start, and answers what moves it on. The passes and the verify loop
-// read it on the test's own goroutine.
 func (h *harness) clockAt(start time.Time) (advance func(time.Duration)) {
 	now := start
 	h.reconciler.now = func() time.Time { return now }
 	return func(by time.Duration) { now = now.Add(by) }
 }
 
-// newHarnessBeforeTheListener is the stack with no CI bucket: NATS is up, so a pass runs, but
-// nothing has made envoy_ci_state yet, which is where a Dispatch process booted ahead of the
-// listener stands. startListener then makes the bucket, as `envoy-infra buckets` does in a
-// deployment.
 func newHarnessBeforeTheListener(t *testing.T, verdict string) *harness {
 	t.Helper()
 	return newHarnessOn(t, verdict, testnats.URL(t))
 }
 
-// newHarnessOn is newHarnessBeforeTheListener on the NATS server at uri. The options are the only
-// ones the harness's client connects with, so a test that restarts its server can shorten
-// nats.go's wait between reconnect attempts (bus.WithReconnectWait).
 func newHarnessOn(t *testing.T, verdict, uri string, options ...bus.ConnectOption) *harness {
 	t.Helper()
 	ctx := t.Context()
@@ -240,19 +166,13 @@ func newHarnessOn(t *testing.T, verdict, uri string, options ...bus.ConnectOptio
 			Limits:       limits,
 			VerdictAppID: verdict,
 			Logger:       slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
-			// A test waits for no pace.
-			Pace: 0,
-			// The listener's time, which stamps every mark the pass judges.
-			now: ciClock.Now,
+			Pace:         0,
+			now:          ciClock.Now,
 		},
 		giveUp:     testwait.Context(t),
 		natsGiveUp: testnats.Context(t),
 	}
-	// The writer is bound by the first pass that finds NATS connected and the bucket made, as the
-	// running pass binds it, rather than here.
 	h.reconciler.Open = h.openWriter(h.ciClock.Now)
-	// Print a failed test's Reconciler log before the resource cleanups registered above.
-	// Cleanups registered by the caller after this function returns still run first.
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the Reconciler logged:\n%s", logs.String())
@@ -261,20 +181,6 @@ func newHarnessOn(t *testing.T, verdict, uri string, options ...bus.ConnectOptio
 	return h
 }
 
-// openWriter is the Open a Reconciler of this harness binds through: cistore's own writer, which
-// creates no bucket and so fails until the listener has made one. Every writer it binds shares one
-// watch of the verify requests, as every writer of a Dispatch process does (cistore.VerifyWatch),
-// and the test's end ends that watch, within natsGiveUp, before it closes the client the test
-// connected first.
-//
-// The writer's clock: the moments it stamps and the retry budget it reads come from now (usually
-// h.ciClock.Now, the listener's, so its records stand on the clock the summary loop judges them
-// by, or h.reconciler.now where a test advances the reconciler's clock past ciClock), while its
-// pause after a lost compare-and-swap runs on the real clock, a few milliseconds of the pass that
-// makes it: on ciClock it would end only when driveLoop moved it, and a pass a test runs with
-// nothing driving the loop would wait for ever on a race it lost.
-// IO timeout contexts use the test's wall-clock give-up without changing that stamp clock or
-// the backoffs. The caller's context and the bus's own limits still apply.
 func (h *harness) openWriter(now func() time.Time, watchOptions ...kvwatch.Option) func() (Writer, error) {
 	requests := cistore.NewVerifyWatch(logging.New("writer"), watchOptions...)
 	h.t.Cleanup(func() { requests.End(h.natsGiveUp) })
@@ -288,8 +194,6 @@ func (h *harness) openWriter(now func() time.Time, watchOptions ...kvwatch.Optio
 	}
 }
 
-// boundByTheTest gives the pass a fake clock. The test ends its deadline at a held read or write,
-// and checkedPassClock checks that production requested the configured PassTimeout.
 func (h *harness) boundByTheTest() {
 	h.bound = clocktest.New(harnessStart)
 	h.reconciler.passClock = checkedPassClock{Clock: h.bound, h: h}
@@ -307,17 +211,11 @@ func (c checkedPassClock) WithTimeout(ctx context.Context, timeout time.Duration
 	return c.Clock.WithTimeout(ctx, timeout)
 }
 
-// boundEndsAtTheStall is boundByTheTest with the bound ended at the moment GitHub begins holding
-// an answer back (stall): what a GitHub slower than the pass has left comes to, with no wait for
-// PassTimeout to pass.
 func (h *harness) boundEndsAtTheStall() {
 	h.boundByTheTest()
 	h.github.atStall(h.endBound)
 }
 
-// endBound ends the bound of the pass running now: it moves the fake clock to the one deadline
-// pending on it, which that pass armed as it began (boundByTheTest). It fails the test where no
-// deadline is pending, which is a pass that put no bound on itself, and where more than one is.
 func (h *harness) endBound() {
 	armed, moved := h.bound.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
 		if len(armed) != 1 {
@@ -330,17 +228,13 @@ func (h *harness) endBound() {
 	}
 }
 
-// startListener opens the listener's own store on a fixture's connection (bustest.Fixture), which
-// makes the bucket and watches it, and its real summary loop, both on ciClock at cmd/listener's
-// debounce and tick, and mounts the listener's real webhook handler over them: the pass's job is
-// to make this listener settle, and a record alone does not prove that.
 func (h *harness) startListener(options ...cistore.Option) {
 	h.t.Helper()
 	h.summary = &summaryWitness{records: map[string]scheduledRecord{}, ended: make(chan struct{})}
 	options = append([]cistore.Option{cistore.WithReplicas(1), cistore.WithTTL(time.Hour),
-		cistore.WithClock(clocktest.TimeoutsAtGiveUp(h.t, h.ciClock)), cistore.WithVerify(h.verify), cistore.WithSummaryObserver(h.summary), cistore.WithMergeWindowApp(h.mergeWindowApp)}, options...)
+		cistore.WithClock(clocktest.TimeoutsAtGiveUp(h.t, h.ciClock)), cistore.WithVerify(h.verify),
+		cistore.WithSummaryObserver(h.summary), cistore.WithMergeWindowApp(h.mergeWindowApp), cistore.WithVerdictApp(h.verdict)}, options...)
 	listener := listenertest.OpenCIStore(h.t, bustest.Fixture(h.bus.Conn), options...)
-	// The bucket the listener has just made, which the test's own reads and writes go through (ci).
 	ci, err := bus.OpenKeyValue(h.giveUp, h.bus.Conn, h.bus.JS(), bus.CIStateBucket)
 	if err != nil {
 		h.t.Fatalf("open the CI bucket: %v", err)
@@ -355,35 +249,9 @@ func (h *harness) startListener(options ...cistore.Option) {
 	cistore.StartSummaryLoop(loop, listener, h.bus, listenerDebounce, listenerTick,
 		metrics.New().NewGauge("held", ""), logging.NewWithWriter("loop", h.loopLogs))
 	h.listener = listener
-	h.webhook = webhook.GitHubHandler(webhookSecret, "@legion", h.verdict, h.bus, listener, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	h.webhook = webhook.GitHubHandler(webhookSecret, "@legion", h.verdict, h.bus, listener, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 }
 
-// driveLoop moves the CI store's clock to the earliest moment armed on it when that moment is no
-// later than until, and reports whether it moved. When it moved, it returns only once the summary
-// loop's pass that the move set going, or set going again, has ended (summaryWitness.passEnd) and
-// the bus has delivered what that pass published (a flush on the connection the loop publishes and
-// the test subscribes on): so the read after a move reads what that pass left, a settlement it
-// published already waits on its subscription, and a wait reads again at once (drivenUntil)
-// rather than at the shared wait's pace.
-//
-// Each moment it can move to ends a pass. What is armed on that clock while a test drives the
-// loop is the loop's own: its next pass, armed only between two passes, at the grid instant after
-// a change of a record the store's watch delivered or at the one a record falls due by
-// (cistore.StartSummaryLoop arms it before its pass reports its end); and the backoff of a claim
-// or a mark that lost a compare-and-swap (cistore.Store.casState), armed only inside a running
-// pass, which the move lets go on to its end. The channel is taken before the move, so the end
-// that closes it is that pass's: the next one's, or the running one's. IO timeout contexts arm
-// nothing on this fake (clocktest.TimeoutsAtGiveUp); a pending KV call cannot be ended by driving
-// the loop. A webhook's compare-and-swap backoff still uses this clock, but no test drives the
-// loop while its webhook is in flight (serve). And a pass a move
-// set going loses no compare-and-swap, which would leave it in a backoff only a later move ends:
-// nothing else writes a record while a test drives the loop, since each pass, verify pass and
-// webhook a test runs has returned before the test waits again, and whileWrittenAgain writes only
-// while reads that drive nothing run. A pass that did lose one would hold this wait to the shared
-// wait's give-up, which names it.
-//
-// The reading and the move are one SetWhen, so no moment the loop arms between them is passed over
-// unread.
 func (h *harness) driveLoop(until time.Time) bool {
 	h.t.Helper()
 	ended := h.summary.passEnd()
@@ -403,22 +271,10 @@ func (h *harness) driveLoop(until time.Time) bool {
 	return true
 }
 
-// loopStep is the furthest one move of driveLoop takes the loop: a debounce and a tick, which
-// holds the loop's next pass and a record's falling due, and never a far later moment the loop
-// arms for (a stale claim, a verify request's timeout, a handover's grace, a record held for ten
-// minutes) that the settling a test waits for does not reach.
 func (h *harness) loopStep() time.Time {
 	return h.ciClock.Now().Add(listenerDebounce + listenerTick)
 }
 
-// drivenUntil waits through the shared wait until read holds, and returns what it read then, for
-// a fact the summary loop brings about: each read that does not hold moves the loop's clock on to
-// the next moment the loop arms within a debounce and a tick (driveLoop), and a read after a move
-// that moved it is made at once, since driveLoop has waited for the pass that move set going. Only
-// a read whose move found nothing armed in that span waits the shared wait's pace, for what the
-// loop has not armed yet: a change the bucket's watch has still to deliver. The moves of one try
-// stop where the shared wait gives up (giveUp), so a loop that arms for ever and never brings the
-// fact fails the wait there.
 func drivenUntil[T any](h *harness, what string, read func() (T, bool)) T {
 	h.t.Helper()
 	return testwait.Until(h.t, what, func() (drivenRead[T], bool) {
@@ -435,18 +291,12 @@ func drivenUntil[T any](h *harness, what string, read func() (T, bool)) T {
 	}).Read
 }
 
-// drivenRead is one try of drivenUntil as its failure prints it: the try's last read, whether the
-// move after it moved the summary loop's clock, and what was armed on that clock then.
 type drivenRead[T any] struct {
 	Read  T
 	Moved bool
 	Armed []time.Time
 }
 
-// replica is a second Reconciler standing for the other Dispatch process of a deployment: a
-// GitHub client of its own over the one stand-in, and a log of its own, over the database, the
-// NATS and the shared rate limits this harness's own Reconciler uses, reading its time from
-// ciClock as the harness's own does.
 func (h *harness) replica() *Reconciler {
 	h.t.Helper()
 	limits := ratelimit.New(h.pool)
@@ -462,13 +312,8 @@ func (h *harness) replica() *Reconciler {
 	}
 }
 
-// longAgo is the event time a seeded head row carries: older than UnreadGrace, so a pass takes the
-// head up at once.
 var longAgo = time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 
-// databaseTime is the test database's now() less ago, read in SQL: a moment on the clock the pass
-// judges a head's grace by (headsQueryOrder), so a test that seeds a head on one side of that grace
-// sets no moment of its own clock against the database's.
 func (h *harness) databaseTime(ago time.Duration) time.Time {
 	h.t.Helper()
 	var at time.Time
@@ -478,11 +323,6 @@ func (h *harness) databaseTime(ago time.Duration) time.Time {
 	return at
 }
 
-// seedHead stores one pull request's head row as a `pull_request` event's write stores it
-// (delivery.UpsertPullRequestHead), in state, with its event at eventAt: the row a pass takes up
-// once its head is unread for CI. The repository is GitHub's own spelling, which is what the
-// intake stores and every CI record is keyed by. The write's read time is the database's now()
-// (databaseTime), so no moment of the row comes from the test's own clock.
 func (h *harness) seedHead(repository string, number int64, sha, state string, eventAt time.Time) {
 	h.t.Helper()
 	read := h.databaseTime(0)
@@ -495,8 +335,6 @@ func (h *harness) seedHead(repository string, number int64, sha, state string, e
 	}
 }
 
-// ciReadSHA is the head commit a pass last took up for one row (pull_request_heads.ci_read_sha),
-// and "" where no pass has.
 func (h *harness) ciReadSHA(repository string, number int64) string {
 	h.t.Helper()
 	var sha *string
@@ -509,13 +347,10 @@ func (h *harness) ciReadSHA(repository string, number int64) string {
 	return *sha
 }
 
-// listHead makes the App installed on the harness's repository and stores one open pull request
-// at one head, its event long ago, so a pass takes it up.
 func (h *harness) listHead() {
 	h.listHeads(fakePull{number: 7, sha: headSHA})
 }
 
-// listHeads is listHead for each of these open pull requests of the harness's repository.
 func (h *harness) listHeads(pulls ...fakePull) {
 	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
 	for _, pull := range pulls {
@@ -523,12 +358,10 @@ func (h *harness) listHeads(pulls ...fakePull) {
 	}
 }
 
-// head is open pull request number of the harness's repository, at a head commit of its own.
 func head(number int64) fakePull {
 	return fakePull{number: number, sha: fmt.Sprintf("%040x", number)}
 }
 
-// heads is the open pull requests 1..count.
 func heads(count int64) []fakePull {
 	made := make([]fakePull, 0, count)
 	for number := int64(1); number <= count; number++ {
@@ -537,14 +370,6 @@ func heads(count int64) []fakePull {
 	return made
 }
 
-// atHead is item, a check object, as GitHub lists it for sha of repository.
-func atHead(repository, sha string, item object) object {
-	item["head_sha"] = sha
-	item["html_url"] = fmt.Sprintf("https://github.com/%s/runs/%v", repository, item["id"])
-	return item
-}
-
-// runsOf and suitesOf are the paths the stand-in lists one head's check runs and check suites at.
 func runsOf(pull fakePull) string {
 	return "/repos/" + gitHubRepository + "/commits/" + pull.sha + "/check-runs"
 }
@@ -553,9 +378,6 @@ func suitesOf(pull fakePull) string {
 	return "/repos/" + gitHubRepository + "/commits/" + pull.sha + "/check-suites"
 }
 
-// firstRunReads is the numbers of pulls in the order the stand-in was first asked for each one's
-// check runs (runsOf), in the requests from index from on, where from is count() read before a
-// pass: the order that pass read them in. A pull whose check runs were not asked for is left out.
 func (h *harness) firstRunReads(from int, pulls ...fakePull) []int64 {
 	h.t.Helper()
 	unread := make(map[string]int64, len(pulls))
@@ -573,13 +395,11 @@ func (h *harness) firstRunReads(from int, pulls ...fakePull) []int64 {
 	return order
 }
 
-// pass runs one reconcile pass.
 func (h *harness) pass() {
 	h.t.Helper()
 	h.reconciler.Pass(h.ctx)
 }
 
-// subscribe listens for the head's settlements before anything can publish one.
 func (h *harness) subscribe() *nats.Subscription {
 	h.t.Helper()
 	sub, err := h.bus.Conn.SubscribeSync(checksSubject)
@@ -590,10 +410,6 @@ func (h *harness) subscribe() *nats.Subscription {
 	return sub
 }
 
-// settlement is the next settlement published for the head, which must arrive. It waits on sub,
-// taking a settlement once one waits there, and each try that finds none moves the summary loop's
-// clock on to the next moment the loop arms within a debounce and a tick (drivenUntil), so the
-// loop runs the passes that publish one.
 func (h *harness) settlement(sub *nats.Subscription, why string) cistore.Summary {
 	h.t.Helper()
 	var message *nats.Msg
@@ -623,29 +439,16 @@ func (h *harness) settlement(sub *nats.Subscription, why string) cistore.Summary
 	return summary
 }
 
-// noSettlement waits for completed summary decisions for this harness's default pull request.
 func (h *harness) noSettlement(sub *nats.Subscription, why string) {
 	h.t.Helper()
 	h.noSettlementAt(sub, why, gitHubOwner, gitHubName, pullNumber)
 }
 
-// settledRecord is the head's record once the summary loop has finished with it. Publishing a
-// settlement is itself two writes of the record -- the claim, and the mark that says it was
-// emitted -- so a revision read the moment a settlement arrives still moves afterwards, and a
-// test comparing revisions across a pass has to start from one that has stopped.
 func (h *harness) settledRecord() (cistore.State, uint64) {
 	h.t.Helper()
 	return h.settledRecordAt(gitHubRepository, 7, headSHA)
 }
 
-// settledRecordAt is settledRecord for one head of any repository, keyed as recordAt keys it: the
-// record once it is settled and unclaimed, and a pass of the summary loop that has completed filed
-// it idle at the revision the bucket holds (summaryWitness, decidedOn). Idle is the loop's decision
-// on a settled record, which it looks at again only when a write names the record, so from that
-// pass on the loop writes the record no more, and its revision is one a test compares across a
-// pass. Each read that does not find that moves the summary loop's clock on as settlement does
-// (drivenUntil), so the loop's pass that marks the settlement emitted, a mark held in a
-// compare-and-swap backoff, and the pass that files the marked record run.
 func (h *harness) settledRecordAt(repository string, number int64, sha string) (cistore.State, uint64) {
 	h.t.Helper()
 	owner, name, _ := strings.Cut(repository, "/")
@@ -665,17 +468,12 @@ func (h *harness) settledRecordAt(repository string, number int64, sha string) (
 	return read.State, read.Revision
 }
 
-// settledRead is one read of a head's record, its revision and the summary loop's last decision
-// on it, as settledRecordAt's wait reports them: a record the bucket does not hold reads as the
-// zero State at revision zero, and a key the loop has not filed as no decision.
 type settledRead struct {
 	State    cistore.State
 	Revision uint64
 	Decision string
 }
 
-// record is the head's record as the bucket holds it, with its revision, and ok false when the
-// bucket holds none.
 func (h *harness) record() (state cistore.State, revision uint64, ok bool) {
 	h.t.Helper()
 	entry, err := h.ci.Get(cistore.Key(gitHubOwner, gitHubName, pullNumber, headSHA))
@@ -688,25 +486,17 @@ func (h *harness) record() (state cistore.State, revision uint64, ok bool) {
 	return state, entry.Revision(), true
 }
 
-// recordOf is the record of any head of the harness's repository, and nil when the bucket holds
-// none: record answers for the one head most tests reconcile, and a test of the cursor reads
-// heads the pass reached at other pages.
 func (h *harness) recordOf(pull fakePull, number int64) *cistore.State {
 	h.t.Helper()
 	return h.stateAt(gitHubRepository, number, pull.sha)
 }
 
-// stateAt is the record of one head of any repository, keyed as the pass keys it: the owner and
-// name GitHub itself gives the repository, the pull request number and the head commit. It is
-// nil when the bucket holds no such record.
 func (h *harness) stateAt(repository string, number int64, sha string) *cistore.State {
 	h.t.Helper()
 	state, _ := h.recordAt(repository, number, sha)
 	return state
 }
 
-// recordAt is stateAt with the record's revision beside it, which is what a test comparing a
-// record across a pass reads.
 func (h *harness) recordAt(repository string, number int64, sha string) (*cistore.State, uint64) {
 	h.t.Helper()
 	owner, name, ok := strings.Cut(repository, "/")
@@ -727,9 +517,6 @@ func (h *harness) recordAt(repository string, number int64, sha string) (*cistor
 	return &state, entry.Revision()
 }
 
-// putRecordAt writes st as the record of pull at the key owner and repo spell (cistore.Key), as a
-// pass writes a head's record under its row's lower-cased spelling before a read taught it the
-// name GitHub gives the repository, the record a key in that spelling holds.
 func (h *harness) putRecordAt(owner, repo string, pull fakePull, st cistore.State) {
 	h.t.Helper()
 	st.Owner, st.Repo, st.Number, st.SHA = owner, repo, strconv.FormatInt(pull.number, 10), pull.sha
@@ -743,9 +530,6 @@ func (h *harness) putRecordAt(owner, repo string, pull fakePull, st cistore.Stat
 	}
 }
 
-// completedRecord is a record that holds one run, ci-ok, completed with success, as GitHub lists
-// the harness repository's run 1 (checkRun), with no webhook mark, its last event now on the
-// harness's clock.
 func (h *harness) completedRecord() cistore.State {
 	return cistore.State{
 		Checks: map[string]cistore.Check{
@@ -756,14 +540,8 @@ func (h *harness) completedRecord() cistore.State {
 	}
 }
 
-// runningRunID is the check run a stale record holds in progress (runningRecord, staleHead): a
-// test lists it completed on its head for the read to bring into the record. cistore's run id has
-// a type of its own, which an untyped constant converts to and a variable does not.
 const runningRunID = 3000
 
-// runningRecord is a record that holds one run, ci-ok of runningRunID, in progress, with no webhook
-// mark: the record a read wrote while GitHub ran the run, which carries nothing on by itself, its
-// last event now on the harness's clock.
 func (h *harness) runningRecord() cistore.State {
 	return cistore.State{
 		Checks: map[string]cistore.Check{
@@ -774,10 +552,6 @@ func (h *harness) runningRecord() cistore.State {
 	}
 }
 
-// approvalRecord is a record that holds no run and one suite: GitHub Actions' suite 900 of a fork's
-// head, completed with the conclusion action_required and no pull request listed, a workflow run
-// waiting for a person to approve it, which holds its head (cistore's suiteHolds); its last event
-// now on the harness's clock.
 func (h *harness) approvalRecord() cistore.State {
 	return cistore.State{
 		Checks: map[string]cistore.Check{},
@@ -788,16 +562,11 @@ func (h *harness) approvalRecord() cistore.State {
 	}
 }
 
-// marked is st with the mark a listener's webhook write leaves on a record, made now on the
-// harness's clock (cistore's State.Webhook and State.WebhookAt): a marked record that holds a check
-// run, or a suite that holds its head, carries its head on by itself.
 func (h *harness) marked(st cistore.State) cistore.State {
 	st.Webhook, st.WebhookAt = true, h.ciClock.Now().UnixMilli()
 	return st
 }
 
-// The lines of a process's start read (readStart), of its read of the CI rollups at that first
-// pass, and of a repair (noteRepair), as an operator reads them.
 const (
 	startMissingLine = "ci reconcile start: no record for head"
 	startSummaryLine = "ci reconcile start: records read"
@@ -805,9 +574,6 @@ const (
 	repairedLine     = "ci reconcile repaired a head's CI record"
 )
 
-// startSummary is the one summary line of h's start read. Where there is not exactly one it fails
-// the test and answers nil, which wantStartCounts reads as nothing to check, so a test goes on to
-// list every other assertion that fails.
 func startSummary(t *testing.T, h *harness) map[string]any {
 	t.Helper()
 	lines := h.lines(startSummaryLine)
@@ -818,9 +584,6 @@ func startSummary(t *testing.T, h *harness) map[string]any {
 	return lines[0]
 }
 
-// wantStartCounts fails the test unless summary counts inspected heads, missing records and
-// uncarried records as given and says whether the read was complete as given. A nil summary, one
-// startSummary did not find, it leaves alone.
 func wantStartCounts(t *testing.T, summary map[string]any, inspected, missing, uncarried int, complete bool) {
 	t.Helper()
 	if summary == nil {
@@ -833,8 +596,6 @@ func wantStartCounts(t *testing.T, summary map[string]any, inspected, missing, u
 	}
 }
 
-// wantStartMissing fails the test unless the start read named exactly the heads of these numbers
-// missing, in any order.
 func wantStartMissing(t *testing.T, h *harness, numbers ...int64) {
 	t.Helper()
 	lines := h.lines(startMissingLine)
@@ -852,17 +613,10 @@ func wantStartMissing(t *testing.T, h *harness, numbers ...int64) {
 	}
 }
 
-// rollupCounts is what the rollups line (startRollupsLine) counts: the heads the first pass asked
-// GitHub for the CI rollup of, the queries it sent for them, and of those heads the ones whose
-// rollup concluded, the ones whose rollup is pending, the ones whose rollup is null, which have no
-// CI at all, and the ones it read no rollup of.
 type rollupCounts struct {
 	heads, queries, concluded, pending, none, unread int
 }
 
-// startRollups is the one rollups line of h's first pass. Where there is not exactly one it fails
-// the test and answers nil, which wantRollups reads as nothing to check, so a test goes on to list
-// every other assertion that fails.
 func startRollups(t *testing.T, h *harness) map[string]any {
 	t.Helper()
 	lines := h.lines(startRollupsLine)
@@ -873,8 +627,6 @@ func startRollups(t *testing.T, h *harness) map[string]any {
 	return lines[0]
 }
 
-// wantRollups fails the test unless line counts as want. A nil line, one startRollups did not find,
-// it leaves alone.
 func wantRollups(t *testing.T, line map[string]any, want rollupCounts) {
 	t.Helper()
 	if line == nil {
@@ -893,8 +645,6 @@ func wantRollups(t *testing.T, line map[string]any, want rollupCounts) {
 	}
 }
 
-// post sends the listener's real webhook handler one GitHub event, as GitHub sends it, and fails
-// the test unless the handler answers 200.
 func (h *harness) post(event, body, delivery string) {
 	h.t.Helper()
 	if code, answer := h.serve(event, body, delivery); code != http.StatusOK {
@@ -902,11 +652,6 @@ func (h *harness) post(event, body, delivery string) {
 	}
 }
 
-// serve sends the listener's real webhook handler one GitHub event, as GitHub sends it, waits
-// through the shared wait for its answer, and answers the status and body the handler answered.
-// The listener records on ciClock, which only a test moves, so a record that waits there (the
-// backoff after a lost compare-and-swap) fails naming the delivery, where a handler run on the
-// test's own goroutine would hang the test binary.
 func (h *harness) serve(event, body, delivery string) (int, string) {
 	h.t.Helper()
 	request := httptest.NewRequest(http.MethodPost, "/webhook/github", strings.NewReader(body))
@@ -922,7 +667,6 @@ func (h *harness) serve(event, body, delivery string) (int, string) {
 	return recorder.Code, recorder.Body.String()
 }
 
-// lines is the fields of every line the pass logged under msg, oldest first.
 func (h *harness) lines(msg string) []map[string]any {
 	h.t.Helper()
 	var found []map[string]any
@@ -941,7 +685,6 @@ func (h *harness) lines(msg string) []map[string]any {
 	return found
 }
 
-// passLine is the fields of the last "ci reconcile pass" line the pass logged.
 func (h *harness) passLine() map[string]any {
 	h.t.Helper()
 	lines := h.lines("ci reconcile pass")
@@ -951,12 +694,10 @@ func (h *harness) passLine() map[string]any {
 	return lines[len(lines)-1]
 }
 
-// logged reports whether any line the pass logged carries text.
 func (h *harness) logged(text string) bool {
 	return strings.Contains(h.logs.String(), text)
 }
 
-// number is one field of the pass line, which JSON decodes as a float.
 func number(t *testing.T, line map[string]any, field string) int {
 	t.Helper()
 	value, ok := line[field].(float64)
@@ -966,34 +707,4 @@ func number(t *testing.T, line map[string]any, field string) int {
 	return int(value)
 }
 
-// syncBuffer is a log buffer two goroutines may write, since a pass and the test read and write
-// it from their own.
 type syncBuffer = logtest.Buffer
-
-// checkRun is one check run object as GitHub's listing answers it, and as its webhook carries it.
-func checkRun(id int64, name, status, conclusion string, appID int, observedAt string) object {
-	return object{
-		"id":           id,
-		"name":         name,
-		"status":       status,
-		"conclusion":   conclusion,
-		"head_sha":     headSHA,
-		"completed_at": observedAt,
-		"started_at":   observedAt,
-		"html_url":     fmt.Sprintf("https://github.com/%s/runs/%d", gitHubRepository, id),
-		"app":          object{"id": appID},
-		"check_suite":  object{"id": 900, "head_branch": "feature/x"},
-	}
-}
-
-// checkSuite is one check suite object as GitHub's listing answers it.
-func checkSuite(id int64, status, conclusion string, appID int, observedAt string) object {
-	return object{
-		"id":         id,
-		"status":     status,
-		"conclusion": conclusion,
-		"head_sha":   headSHA,
-		"app":        object{"id": appID},
-		"updated_at": observedAt,
-	}
-}
