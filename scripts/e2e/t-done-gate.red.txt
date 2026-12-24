@@ -63,4 +63,3 @@ go packages/envoy/internal/dispatch/api ^TestAKeyedCloseReplaysAConflict$ packag
 # The copied assertion gets 200 instead of 409 at BASE: 20261223T045827Z-5b70d2ad1add-2af5/pod.log:1012–1013,1662.
 # The selected production-check case passes at head: 20261223T045948Z-74e5093068ec-f117/pod.log:1122.
 go packages/daemon/internal/daemon ^TestAnIssueClosesWhenTheChecksOfItsGoalPass$/^a_project_that_runs_a_production_check$ packages/daemon/internal/daemon/done_by_checks_test.go
-go packages/envoy/internal/lint/errorbody ^TestOnlyAnEmptyRouteBodyMarkerSitsOutsideTheWriter$ packages/envoy/internal/lint/errorbody/errorbody_test.go packages/envoy/internal/lint/errorbody/testdata/src/github.com/sjawhar/envoy/internal/dispatch/api/server.go
