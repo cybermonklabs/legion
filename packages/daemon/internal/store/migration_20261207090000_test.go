@@ -27,9 +27,10 @@ func TestTheMigrationOfTheRequestAsker(t *testing.T) {
 	migrateWithoutRequestAsker := func(t *testing.T, store *Store) {
 		t.Helper()
 		for _, migration := range all {
-			if migration.Version == requestAskerVersion || migration.Version == treeFenceVersion ||
+			if migration.Version > workerEventsFenceVersion ||
+				migration.Version == requestAskerVersion || migration.Version == treeFenceVersion ||
 				migration.Version == sharedReturnReportsFenceVersion || migration.Version == blockerMergeReadsVersion ||
-				migration.Version == workerEventsFenceVersion || migration.Version == staleRefreshHoldsVersion {
+				migration.Version == workerEventsFenceVersion {
 				continue
 			}
 			if _, err := store.apply(t.Context(), migration); err != nil {
@@ -102,11 +103,8 @@ func TestTheMigrationOfTheRequestAsker(t *testing.T) {
 
 	t.Run("its way back", func(t *testing.T) {
 		store := emptyStore(t)
-		if _, err := store.Migrate(t.Context()); err != nil {
-			t.Fatalf("migrate: %v", err)
-		}
-		execAll(t, store, wayBackOf(t, staleRefreshHoldsVersion, "the release that tells the owner of a held stale-plugin refresh"),
-			wayBackOf(t, workerEventsFenceVersion, workerEventsFenceRelease),
+		migrateThrough(t, store, workerEventsFenceVersion)
+		execAll(t, store, wayBackOf(t, workerEventsFenceVersion, workerEventsFenceRelease),
 			wayBackOf(t, blockerMergeReadsVersion, "the release that ends code waits after all planned merges"),
 			wayBackOf(t, sharedReturnReportsFenceVersion, "the write fence on shared_return_reports"),
 			wayBackOf(t, treeFenceVersion, "the tree write fence"))

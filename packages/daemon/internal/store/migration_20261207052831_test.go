@@ -23,7 +23,7 @@ const legacyReviewerRunsVersion = 20261210084214
 const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's decision its run"
 
 var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion, noRoundCountVersion, ownerPlanSelectionVersion,
-	AttestationBlockIdentityVersion, treeFenceVersion, sharedReturnReportsFenceVersion, blockerMergeReadsVersion, workerEventsFenceVersion, staleRefreshHoldsVersion}
+	AttestationBlockIdentityVersion, treeFenceVersion, sharedReturnReportsFenceVersion, blockerMergeReadsVersion, workerEventsFenceVersion}
 
 func notOnMain(migration migrations.Migration) bool {
 	return slices.Contains(notOnMainVersions, migration.Version)
@@ -331,12 +331,14 @@ func TestTheStepRunMigrationNamesEachRunsTaskOwnPullRequest(t *testing.T) {
 			migrateThrough(t, store, stepRunsVersion-1)
 			return len(all) - from
 		}},
-		{"main's database, every migration main ran recorded", func(t *testing.T, store *Store) int {
-			mains := slices.DeleteFunc(slices.Clone(all), notOnMain)
+		{"a historical main database", func(t *testing.T, store *Store) int {
+			mains := slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool {
+				return migration.Version > workerEventsFenceVersion || notOnMain(migration)
+			})
 			if _, err := store.migrate(ctx, mains); err != nil {
-				t.Fatalf("migrate as main did, every migration but %v: %v", notOnMainVersions, err)
+				t.Fatalf("migrate the historical main snapshot without %v: %v", notOnMainVersions, err)
 			}
-			return len(notOnMainVersions)
+			return len(all) - len(mains)
 		}},
 	} {
 		t.Run(order.name, func(t *testing.T) {

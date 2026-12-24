@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -29,20 +30,39 @@ const (
 
 func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 	t.Helper()
+	ctx := context.Background()
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	applyMigrations(t, st, slices.DeleteFunc(all, func(migration migrations.Migration) bool {
+	widened := false
+	for _, migration := range all {
+		if migration.Version > workerEventsFenceMigration {
+			continue
+		}
 		switch migration.Version {
 		case pullRequestRekeyMigration, nextChangeFollowsRepoMigration, dropOutboxKindsMigration, stepRunsMigration,
 			legacyReviewerRunsMigration, generationBoundsMigration, signOffTimeMigration, noRoundCountMigration,
 			ownerPlanSelectionMigration, attestationBlockIdentityStamp, treeFenceMigration, sharedReturnReportsFenceMigration,
-			blockerMergeReadsMigration, workerEventsFenceMigration, flowRunsMigration, staleRefreshHoldsMigration:
-			return true
+			blockerMergeReadsMigration, workerEventsFenceMigration:
+			continue
 		}
-		return false
-	}))
+		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, migration.SQL); err != nil {
+				return err
+			}
+			if migration.Version > math.MaxInt32 && !widened {
+				if _, err := tx.Exec(ctx, "alter table schema_version alter column version type bigint"); err != nil {
+					return err
+				}
+				widened = true
+			}
+			_, err := tx.Exec(ctx, "insert into schema_version (version) values ($1::bigint)", migration.Version)
+			return err
+		}); err != nil {
+			t.Fatalf("apply %s: %v", migration.Name, err)
+		}
+	}
 }
 
 func (r *stepRecordsRig) linkInDispatch(number int, more map[string]any) createdIssue {
