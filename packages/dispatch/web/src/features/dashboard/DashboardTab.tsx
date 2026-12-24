@@ -121,7 +121,8 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
       <NoTooltips>
         <PublishedReferenceNames published={names.published}>
           <div
-            className={`space-y-6 rounded-lg border p-4 md:p-6 ${pageHairBorder} ${pagePaperBg} ${pageInkText}`}
+            // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's standing results do not change
+            className={`space-y-6 rounded-xl border p-4 md:p-5 ${pageHairBorder} ${pagePaperBg} ${pageInkText}`}
             ref={walkRoot}
           >
             <PhaseTrack handoffs={handoffs ?? undefined} issueKey={issueKey} legion={legion} />

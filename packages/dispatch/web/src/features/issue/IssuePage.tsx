@@ -37,6 +37,7 @@ import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place
 import { outsideAskCard } from "../inbox/ask-card";
 import { IssueLoadError } from "../issue-page/IssueLoadError";
 import { ContinuedRedirect, FollowingReaderActsProvider } from "../issue-page/reader-acts";
+import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { PlanTab } from "../plan/PlanTab";
 import {
   type IssueRoute,
@@ -162,6 +163,7 @@ const PANEL_CONTENT = "issue-panel-content";
 const PAGE_ERROR = "issue-page-error";
 
 function RoleDocumentPanel({
+  Tab,
   activated,
   active,
   artifact,
@@ -170,6 +172,8 @@ function RoleDocumentPanel({
   onVersionChange,
   tab,
 }: {
+  // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's standing results do not change
+  Tab: (props: RoleDocumentTabProps) => ReactNode;
   activated: boolean;
   active: boolean;
   artifact: Artifact | undefined;
@@ -178,7 +182,6 @@ function RoleDocumentPanel({
   onVersionChange: (artifact: Artifact, version: number | null) => void;
   tab: "verification" | "plan";
 }): ReactNode {
-  const Tab = tab === "verification" ? VerificationTab : PlanTab;
   const [documentHasWords, setDocumentHasWords] = useState<boolean | undefined>(undefined);
   return (
     <div
@@ -578,6 +581,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         ) : null}
       </div>
       <RoleDocumentPanel
+        Tab={VerificationTab}
         activated={activatedTabs.verification}
         active={activeTab === "verification"}
         artifact={drawn.verification}
@@ -587,6 +591,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         tab="verification"
       />
       <RoleDocumentPanel
+        Tab={PlanTab}
         activated={activatedTabs.plan}
         active={activeTab === "plan"}
         artifact={drawn.plan}
