@@ -167,16 +167,19 @@ interface GapItemRun {
       await Promise.all(sessions.splice(0).map((session) => session.close()));
     });
 
-    /** `user`'s session on a driven clock with a host of its own, dialing the harness's server
-     *  alone so a fence through it follows every frame the session was sent before, once its
-     *  context passed its activation point; with the catch-up reads it sent by then. */
-    async function activated(user: NativeSessionUser): Promise<{
+    /** A session `activated` started, with the catch-up reads it sent by its activation. */
+    interface ActivatedRun {
       readonly host: HostStandIn;
       readonly session: NativeSession;
       readonly controls: AgentStreamControl[];
       readonly clock: DrivenClock;
       readonly reads: number;
-    }> {
+    }
+
+    /** `user`'s session on a driven clock with a host of its own, dialing the harness's server
+     *  alone so a fence through it follows every frame the session was sent before, once its
+     *  context passed its activation point; with the catch-up reads it sent by then. */
+    async function activated(user: NativeSessionUser): Promise<ActivatedRun> {
       const clock = drivenClock(START_MS);
       const host = hostStandIn({ directory: hostDirectory(), now: () => clock.now() });
       const controls: AgentStreamControl[] = [];
@@ -192,6 +195,31 @@ interface GapItemRun {
       sessions.push(session);
       await positionWhen(harness, user, "the context activated", (p) => p.read_seq > 0);
       return { host, session, controls, clock, reads: service.requestsOf("catchup", user).length };
+    }
+
+    /** `activated(user)`, once every catch-up read it sent is answered and the last answer's
+     *  accounted watermark is durable, so no write of the activation lands after a later
+     *  snapshot of the position. */
+    async function accountedActivation(user: NativeSessionUser): Promise<ActivatedRun> {
+      const run = await activated(user);
+      await requestsAnswered(run.clock, periods);
+      const accounted = await until("the activation read's answer", () => {
+        for (const request of [...service.requestsOf("catchup", user)].reverse()) {
+          if (request.answer === undefined) continue;
+          const answer = decodeCatchup("CatchupCatchupAnswer", request.answer);
+          if ("result" in answer) return answer.result;
+        }
+        return undefined;
+      });
+      await positionWhen(
+        harness,
+        user,
+        "the activation read's accounted watermark durable",
+        (position) =>
+          position.accounted_seq === accounted.tail_seq &&
+          position.accounted_at === accounted.tail_at
+      );
+      return run;
     }
 
     /** The headers fan-out writes on a term marker of `user`'s mailbox under `identity`
@@ -278,7 +306,7 @@ interface GapItemRun {
     });
 
     test("(2) a term marker under another mailbox_stream_id than the context holds is dropped as a copy of another identity is, and moves no position", async () => {
-      const run = await activated(OTHER);
+      const run = await accountedActivation(OTHER);
       const first = await storeCopy(cluster, harness, OTHER, { label: "before the term" });
       const before = await positionWhen(
         harness,
@@ -308,24 +336,7 @@ interface GapItemRun {
     });
 
     test("(3) a live copy whose Envoy-Mailbox-Predecessor does not parse is dropped and counted before any catch-up read, reaches no host and moves no position; a copy with no such header is then taken", async () => {
-      const run = await activated(UNPARSED);
-      await requestsAnswered(run.clock, periods);
-      const accounted = await until("the activation read's answer", () => {
-        for (const request of [...service.requestsOf("catchup", UNPARSED)].reverse()) {
-          if (request.answer === undefined) continue;
-          const answer = decodeCatchup("CatchupCatchupAnswer", request.answer);
-          if ("result" in answer) return answer.result;
-        }
-        return undefined;
-      });
-      await positionWhen(
-        harness,
-        UNPARSED,
-        "the activation read's accounted watermark durable",
-        (position) =>
-          position.accounted_seq === accounted.tail_seq &&
-          position.accounted_at === accounted.tail_at
-      );
+      const run = await accountedActivation(UNPARSED);
       const first = await storeCopy(cluster, harness, UNPARSED, { label: "first" });
       const before = await positionWhen(
         harness,
