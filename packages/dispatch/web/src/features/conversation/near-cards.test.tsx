@@ -123,6 +123,37 @@ test("a deferred turn keeps its slot but mounts its body only on approach", asyn
   }
 });
 
+test("deferred interactive bodies wait for the viewport, not the reference prefetch margin", async () => {
+  const control = installIntersectionObserver();
+  const Base = globalThis.IntersectionObserver;
+  const subscriptions = new Map<Element, string>();
+  globalThis.IntersectionObserver = class extends Base {
+    constructor(
+      callback: IntersectionObserverCallback,
+      private readonly options?: IntersectionObserverInit
+    ) {
+      super(callback, options);
+    }
+    override observe(element: Element) {
+      super.observe(element);
+      subscriptions.set(element, this.options?.rootMargin ?? "0px");
+    }
+  };
+  const view = render(<List ids={DRAWN} deferBodies />);
+  try {
+    await act(async () => {});
+    const id = `card-${FIRST_CARDS}`;
+    const deferred = card(id);
+    expect(subscriptions.get(deferred)).toBe("0px");
+    expect(screen.queryByTestId(id)).not.toBeInTheDocument();
+    act(() => control.show(deferred));
+    expect(await screen.findByTestId(id)).toBeInTheDocument();
+  } finally {
+    view.unmount();
+    control.restore();
+  }
+});
+
 test("a jump does not mount every newly near deferred body in one frame", async () => {
   const control = installIntersectionObserver();
   const frames = new Map<number, FrameRequestCallback>();
@@ -167,9 +198,11 @@ test("upgrading a found turn keeps that turn at its previous viewport offset", a
   const control = installIntersectionObserver();
   const id = `card-${FIRST_CARDS}`;
   let scrollTop = 0;
-  const scroll = spyOn(window, "scrollBy").mockImplementation((_x, y) => {
-    if (typeof y === "number") scrollTop += y;
-  });
+  const scroll = spyOn(window, "scrollBy").mockImplementation(
+    (x?: number | ScrollToOptions, y?: number) => {
+      scrollTop += typeof x === "object" ? (x.top ?? 0) : (y ?? 0);
+    }
+  );
   const bounds = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {

@@ -46,6 +46,7 @@ function nearCardsStore(): NearCardsStore {
     watch: (list, idAttribute, root) => {
       if (!watches) return () => {};
       let screen: IntersectionObserver | undefined;
+      let viewport: IntersectionObserver | undefined;
       const pending = new Map<Element, string>();
       let frame: number | undefined;
       let foundTurn: string | undefined;
@@ -85,7 +86,7 @@ function nearCardsStore(): NearCardsStore {
             if (anchor !== undefined) {
               const selected = turn(anchor.id);
               if (selected !== null && pending.delete(selected)) {
-                screen?.unobserve(selected);
+                viewport?.unobserve(selected);
                 comeNear(anchor.id);
                 remaining -= 1;
               }
@@ -93,7 +94,7 @@ function nearCardsStore(): NearCardsStore {
             for (const [element, id] of pending) {
               pending.delete(element);
               if (element.parentElement !== list || near.has(id)) continue;
-              screen?.unobserve(element);
+              viewport?.unobserve(element);
               comeNear(id);
               remaining -= 1;
               if (remaining === 0) break;
@@ -111,36 +112,43 @@ function nearCardsStore(): NearCardsStore {
           schedule();
         });
       };
-      let rootMargin: string | undefined;
       const observe = (card: Node) => {
         if (!(card instanceof Element)) return;
         const id = card.getAttribute(idAttribute);
-        if (id !== null && !near.has(id)) screen?.observe(card);
+        if (id === null || near.has(id)) return;
+        if (card.hasAttribute("data-turn-deferred")) {
+          viewport ??= new IntersectionObserver(
+            (entries, observer) => {
+              if (observer !== viewport) return;
+              for (const { isIntersecting, target } of entries) {
+                const targetId = target.getAttribute(idAttribute);
+                if (isIntersecting && targetId !== null) pending.set(target, targetId);
+                else pending.delete(target);
+              }
+              schedule();
+            },
+            { root }
+          );
+          viewport.observe(card);
+        } else {
+          screen?.observe(card);
+        }
       };
+      let rootMargin: string | undefined;
       const watchSize = () => {
         const margin = root === null ? NEAR_MARGIN : `${2 * root.clientHeight}px 0px`;
         if (margin === rootMargin) return;
         rootMargin = margin;
         screen?.disconnect();
-        clearPending();
         const observer = new IntersectionObserver(
           (entries) => {
             if (observer !== screen) return;
             for (const entry of entries) {
-              if (!entry.isIntersecting) {
-                pending.delete(entry.target);
-                continue;
-              }
+              if (!entry.isIntersecting) continue;
+              observer.unobserve(entry.target);
               const id = entry.target.getAttribute(idAttribute);
-              if (id === null) continue;
-              if (entry.target.hasAttribute("data-turn-deferred")) {
-                pending.set(entry.target, id);
-              } else {
-                observer.unobserve(entry.target);
-                comeNear(id);
-              }
+              if (id !== null) comeNear(id);
             }
-            schedule();
           },
           root === null ? { rootMargin } : { root, rootMargin }
         );
@@ -162,6 +170,7 @@ function nearCardsStore(): NearCardsStore {
             if (card instanceof Element) {
               pending.delete(card);
               screen?.unobserve(card);
+              viewport?.unobserve(card);
             }
           });
         }
@@ -172,6 +181,8 @@ function nearCardsStore(): NearCardsStore {
         drawn.disconnect();
         resize?.disconnect();
         screen?.disconnect();
+        viewport?.disconnect();
+        viewport = undefined;
         screen = undefined;
       };
     },
