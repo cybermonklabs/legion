@@ -10,9 +10,8 @@ When the answer is that the claim owes nothing, the timer sends no reminder and 
 When the read fails or gets no answer within 3 seconds (`OWED_READ_BOUND_MS`), the timer sends no reminder and arms the next one at the reminder's interval, whose time the session reports, so the claim is asked again; while the daemon cannot answer, that reported reminder holds the pod of a claim that owes its phase.
 The agent of a retro after a close is reminded too, since the answer says it owes that retro, but its reminder holds no pod: its issue is done, so it owes no phase, and it is released once its turn ends and woken by a message to its role.
 An architect's timer asks the daemon for the task it records for the architect, an open acceptance's owner step, and its reminder holds no pod either, since an architect owes no phase.
-A worker that owes its phase and goes quiet is also sent its task again by the daemon's silence sweep.
-The sweep calls such a worker silent once its last step is older than `worker_silence_minutes` (30 minutes by default); for an issue the daemon records as waiting on another issue (its admission slot given back for the wait), it uses `WaitSilenceBound`, 24 hours, in place of that bound (`internal/workflow/effects.go`), and it writes no start row for that worker while the record stands, only one `worker-silent` notice to the issue's architect past the 24 hours.
-The normal bound applies again at the first pass after the issue takes a slot, so a worker quiet past `worker_silence_minutes` then gets its task at once.
+The daemon sends no task on its own to a worker that goes quiet: the reminder above, which asks for the claim's current task (`POST /legion/v1/claims/task`), is what gives such a worker the task the daemon's record holds, the task delivery the claim holds or else the phase's resume task.
+`worker_silence_minutes` (30 minutes by default) bounds only what the daemon names and measures: the controller tick's list of silent workers, the stalled-tree measure, and the backstop of a released architect at an acceptance (below); none of them sends a worker a task.
 A phase worker whose phase is open is reminded five minutes after a turn that did not complete it (`reminderMs`, `packages/pi-shared/src/stall-limits.ts`), a turn that ended with background work of its own still running included; that work's result wakes the session sooner.
 A worker whose declared wait stands (`declare_wait`) is not reminded until the wait ends, so of the workers in an open phase only one that declared what it waits on is released.
 Each live claim of the pod must also have reported to the daemon, after its last turn, that it runs no background work.
@@ -245,26 +244,30 @@ The wakes are these:
 
 - the backstop, `runtime.kubernetes.idle_release.backstop_minutes` after the release (60 minutes by default), for each phase worker of the pod whose phase is open.
   It stands in for a wait that raises no event of its own, such as polling a deploy run or a Kubernetes Job whose status is not published to Envoy.
-  An architect gets no backstop, since every wake of an architect is a daemon task or notice, a message, or a CI settlement of an issue it owns in `accepting`.
+  An architect gets no backstop, since every wake of an architect is a daemon task or notice, a message, or a CI settlement of an issue it owns in `accepting`, with one exception: the issue's own architect, while the issue stands in `accepting` and the release left its claim released (`armOwnerBackstop`, `internal/daemon/wake.go`), since no plugin runs in a released pod to ask the daemon for the step it owes.
+  Its fire tells it the acceptance and wakes it only where it is silent past `worker_silence_minutes` since the latest of its last step, the start of the acceptance's run and the end of the run's last `owner-step`, and otherwise arms the backstop again for the end of that bound (`ownerBackstopFired`, `internal/workflow/owner_acceptance.go`).
   Nor does a phase worker that owes its phase nothing: its completion of the phase's entry is recorded while the issue stays in the phase, a merge forward holds it, its merged pull request finished merging, it is behind that entry or still serves an earlier run, by the rule of the daemon's answer of what a claim owes (`record.PhaseOwed`, read by `armBackstops`, `internal/daemon/wake.go`).
   Such a worker is OSSV-732's reviewer, whose approval stood while GitHub held the merge for a code-owner review; a backstop would wake it every `backstop_minutes` to do nothing.
   Any work such a worker gets later comes as a task or a message of the daemon's, which wakes the pod once it is sent: admission's owed-entry repair sends the entry's task to a worker behind its entry that holds no task of the issue's run and phase that no turn has confirmed.
   The exception is a task of news alone (`NewsOnly`), the second kind below.
-  Two kinds of worker that owe their phase nothing still get the backstop (`getsBackstop`).
-  The first is one that holds a task of the issue's run and phase that no turn has confirmed, of that entry, of an earlier one or of no entry, while it is behind its entry or still serves an earlier run of the issue, unless its completion is recorded, a merge forward holds its role or its merged pull request is finishing its merge (`holdsUndeliveredEntryTask`, `internal/daemon/wake.go`).
-  A send can fail before any turn and then waits for the claim to come back.
-  A relaunch of a failed or retired worker usually keeps the task of an earlier entry that it still holds, and does not deliver the new entry (`keepsStartTask`, `internal/daemon/outbox.go`).
-  An untaken delivery of another plan task of the run gives way to a higher entry's start.
-  `StartedBy` stores it under the claim lock (`Delivery.SupersededByPlanTask`) before a fast ready.
-  Given work, an in-flight send, an outstanding prompt and another run's task keep their delivery.
-  A task of no entry is a resume task (`Engine.ResumeTask`) or a task of news alone (`NewsOnly`), which names the issue's run and phase too but is no task of the phase, so the first kind does not count it (`Delivery.StillWorked`) and the second does.
-  The daemon sends the resume task with no entry to a ready worker that holds its issue's phase with no work pending (`HoldsWork`, `internal/supervise/relaunch.go`; `readyWorkerTask`, `internal/workflow/catch_up.go`), to a silent phase worker (`repairSilence`, `internal/workflow/silence.go`) and to a suspended owner that the boot resumes (`startSuspendedOwner`, `internal/workflow/resume.go`).
-  Each of these three functions sends the resume task only to a claim level with the entry its phases row names.
-  A claim behind that entry gets that entry's task instead (`sendOwedEntry`, `internal/workflow/effects_resumes.go`).
-  Admission's owed-entry repair passes over every claim that holds an undelivered task of the issue's run and phase that it still works, of whatever entry (`Delivery.StillWorked`), so the backstop is then the one wake that brings the pod back for that delivery.
-  The second is one that holds a task of news alone of the issue's run and phase that no turn has confirmed, whatever it owes and whatever entry it serves; a confirmed news task, or one of another run or another phase, gets none (`holdsUndeliveredNewsTask`).
-  The daemon sends such news to a worker level with its row's entry whatever it completed, such as a reviewer whose approval stands (`NewsClaimTakes`, `internal/record/news_holders.go`).
-  Once a send of it fails before any turn, no news reconcile, repair or silence sweep sends it again, so for such a worker the backstop is the one wake that delivers it.
+  Two kinds of worker that owe their phase nothing still get the backstop (`getsBackstop`):
+
+  - The first is one that holds a task of the issue's run and phase that no turn has confirmed, of that entry, of an earlier one or of no entry, while it is behind its entry or still serves an earlier run of the issue, unless its completion is recorded, a merge forward holds its role or its merged pull request is finishing its merge (`holdsUndeliveredEntryTask`, `internal/daemon/wake.go`).
+    A send can fail before any turn and then waits for the claim to come back.
+    A relaunch of a failed or retired worker usually keeps the task of an earlier entry that it still holds, and does not deliver the new entry (`keepsStartTask`, `internal/daemon/outbox.go`).
+    An untaken delivery of another plan task of the run gives way to a higher entry's start.
+    `StartedBy` stores it under the claim lock (`Delivery.SupersededByPlanTask`) before a fast ready.
+    Given work, an in-flight send, an outstanding prompt and another run's task keep their delivery.
+    A task of no entry is a resume task (`Engine.ResumeTask`) or a task of news alone (`NewsOnly`), which names the issue's run and phase too but is no task of the phase, so the first kind does not count it (`Delivery.StillWorked`) and the second does.
+    The daemon sends the resume task with no entry to a ready worker that holds its issue's phase with no work pending (`HoldsWork`, `internal/supervise/relaunch.go`; `readyWorkerTask`, `internal/workflow/catch_up.go`) and to a suspended owner that the boot resumes (`startSuspendedOwner`, `internal/workflow/resume.go`).
+    Each of these two functions sends the resume task only to a claim level with the entry its phases row names.
+    A claim behind that entry gets that entry's task instead (`sendOwedEntry`, `internal/workflow/effects_resumes.go`).
+    Admission's owed-entry repair passes over every claim that holds an undelivered task of the issue's run and phase that it still works, of whatever entry (`Delivery.StillWorked`), so the backstop is then the one wake that brings the pod back for that delivery.
+
+  - The second is one that holds a task of news alone of the issue's run and phase that no turn has confirmed, whatever it owes and whatever entry it serves; a confirmed news task, or one of another run or another phase, gets none (`holdsUndeliveredNewsTask`).
+    The daemon sends such news to a worker level with its row's entry whatever it completed, such as a reviewer whose approval stands (`NewsClaimTakes`, `internal/record/news_holders.go`).
+    Once a send of it fails before any turn, no news reconcile or repair sends it again, and no plugin runs in a released pod to ask for it, so for such a worker the backstop is the one wake that delivers it.
+
   A worker also gets no backstop when a wake of it came while the release ran, since that wake already brings the worker back in the new pod.
 
 The run and the entry a worker serves are the ones the daemon's answer of what a claim owes reads (`Claim.ServingAt`, `internal/supervise/machine.go`), and the release, a pause's stop, a paused cancel of a release, a workspace check's paused decline of a release and the reminder hold read them the same way.

@@ -532,11 +532,12 @@ server named or not, a listener at a plain http address of another machine turns
 whole, its tools included, since the token would cross the network unencrypted (a conflict with a
 NATS server is named first); this machine's own
 listener may be plain http, and a session not set to `listener` (a pod inside its cluster, say)
-keeps a plain http listener. The frames are JSON: the
-session sends `sub` of its own relay subject, `unsub`, and `pub` of a relay receipt on a frame's
-reply, which is all the socket takes; the listener sends `msg`, whose `headers` map each name, case
-kept, to the list of its values in order (`RelaySocketHeaders.get` and `values`), and `err`. A
-frame past 2 MiB, larger than any the listener sends, is dropped unread. A
+keeps a plain HTTP listener. The frames are JSON. The session sends `sub` for its own relay
+subject and `unsub`. An ordinary `pub` replies only to a frame the socket forwarded. For a direct
+Send with a first-handling subject, the session can claim it on that subject even after the
+socket reconnects. The claim does not acknowledge the frame. The listener sends `msg`, whose
+`headers` keep each name's case and the order of its values (`RelaySocketHeaders.get` and
+`values`), and `err`. The socket drops frames larger than 2 MiB.
 `sub` the listener refuses (`subject_not_granted`, or `subscription_limit` past the one
 subscription a socket holds) ends that subscription with an error naming its subject and code, as
 a nats.js subscription a server refused does, and is logged once; a frame it cannot
@@ -1906,10 +1907,14 @@ such step is `dispatch artifact`'s: for text given inline, read from `--content-
 stdin, it makes the call's own stored-text check
 (`storedTextCheck`), and refuses with the call's refusal and exit code a text the call refuses: one
 Dispatch would store under another spelling (`POST /api/v1/markdown/round-trip`, asked for every
-text but the empty string), or one the call refuses for the text alone. A text whose typed
-blocks' attributes differ from Dispatch's only in their order is no such text: the call uploads it
-in Dispatch's order (`storedUpload`, `dispatch-commands/stored-spelling.ts`), so the dry run passes
-it. The check is the one place that decides what blank text (what Go's `strings.TrimSpace` empties, `goBlankPattern`) is
+text but the empty string), or one the call refuses for the text alone.
+If Dispatch would store a different attribute value, both the upload and the dry run refuse the text.
+The dry run does not refuse a typed block for different attribute order or escaping if the attribute values stay the same.
+For example, `run="true && true"` and `run="true &amp;&amp; true"` give `run` the same value.
+For text the upload accepts, if no block's attribute order differs, the upload sends the text as written.
+If any block's attribute order differs, the upload sends the whole text as Dispatch stores it and names each block it reordered
+(`storedUpload`, `dispatch-commands/stored-spelling.ts`).
+The check is the one place that decides what blank text (what Go's `strings.TrimSpace` empties, `goBlankPattern`) is
 asked: a refusal alone, never its spelling, and a check of it that gets no answer leaves the upload
 to make its own refusal. Text past the 1 MiB of UTF-8 one document holds is refused with
 `CAP_EXCEEDED` and exit 1 without asking Dispatch anything (`documentTooLarge`): the call refuses
@@ -2344,7 +2349,7 @@ one call that is no session's, run under `agent-secrets result-grant`, which giv
 placeholder of its run and no Dispatch credential; a session reads those results, and the results
 Dispatch's own read of a CI-results run writes, with `dispatch results --project`, and an issue's
 checks with `dispatch results --issue`: [`docs/ci-results.md`](docs/ci-results.md) says how each
-works (including its 9 s reserve at the end of the 60 s call bound and its retry on
+works (including its 14 s reserve at the end of the 60 s call bound and its retry on
 `503 PROOF_STORE_UNAVAILABLE`).
 A session's `dispatch result` prints the id of the result it recorded as `Result <id>`, the form
 `dispatch results` prints, which `dispatch result --retract` takes.

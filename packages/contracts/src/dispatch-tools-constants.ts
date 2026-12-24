@@ -71,12 +71,19 @@ export function artifactKindConflictRule(held: string, upload: string): string {
   return `Choose another name. The name holds a ${artifactKindWord(held)} and this upload is a ${artifactKindWord(upload)}.`;
 }
 
+export const ARTIFACT_ATTRIBUTE_SPELLING_RULE =
+  "Different attribute order or escaping in a typed block is allowed only if the attribute values stay the same. " +
+  'For example, run="true && true" and run="true &amp;&amp; true" have the same value. ' +
+  "If Dispatch would reorder any attributes, an accepted upload sends the full text as Dispatch would store it. " +
+  "It names each block whose attribute order changed. Otherwise it sends the text as written.";
+
 export const ARTIFACT_STORED_TEXT_RULE =
-  "The CLI checks stored Markdown for inline content. It accepts a missing final newline and reorders typed block attributes, naming the affected blocks. " +
-  "Use --content or --content-file for this check. A Markdown --path upload skips it. " +
-  "If other text would change, the CLI refuses the upload and points to the first difference. " +
-  "Send the stored text only if it prints in full. For a preview, correct the original and resend the full text. " +
-  `To preserve the original bytes under a non-Markdown name, upload with ${PATH_KEEPS_BYTES}.`;
+  "The command checks how Dispatch stores inline Markdown, including --content-file. Markdown from --path skips the spelling check. " +
+  "Use line feeds, not carriage returns. Dispatch adds a missing final line feed. " +
+  `${ARTIFACT_ATTRIBUTE_SPELLING_RULE} ` +
+  "The command refuses other spelling changes and shows the first difference. " +
+  "Resend the displayed text only if it is complete. If it is cut, correct the original and resend the full text. " +
+  `To preserve the original bytes, upload with ${PATH_KEEPS_BYTES}.`;
 
 const EXTENSION = /^[\p{L}\p{M}\p{N}_+-]{1,32}$/u;
 

@@ -340,7 +340,7 @@ func TestTheCutFallsAfterTheWriterTextsAndBeforeTheReaderWords(t *testing.T) {
 func TestAnInputWithNothingAfterTheCutIsOneMessage(t *testing.T) {
 	stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{Text: asJSON(t, map[string]any{"body": "MARK-TEXT, again."})}})
 	record := markerRecord()
-	if _, err := Rewrite(t.Context(), anthropicModel(stand.URL, "rewriter"), []RuleSet{RuleNoslop}, record, Answer{}, nil); err != nil {
+	if _, err := Rewrite(t.Context(), anthropicModel(stand.URL, "rewriter"), []RuleSet{RuleNoslop}, record, Answer{}, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	p, err := prepare(PurposeRewrite, []RuleSet{RuleNoslop}, record, extra{})

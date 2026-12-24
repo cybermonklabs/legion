@@ -91,19 +91,9 @@ type UserData struct {
 }
 
 func (m *UserData) Mint(ctx context.Context, req MintRequest) (Minted, error) {
-	parsed, err := ParseValue(typeUserData, req.Value)
+	secret, err := m.userData(req)
 	if err != nil {
 		return Minted{}, err
-	}
-	secret := parsed.UserData
-	if _, err := boundAccount(m.Accounts, req, secret.ServiceAccount); err != nil {
-		return Minted{}, err
-	}
-	if req.Person == "" {
-		return Minted{}, fmt.Errorf("%w: secret %s: the session acts for no person, and a user data token is a person's own", ErrMintRefused, req.named())
-	}
-	if !validUserDataPerson(req.Person, secret.Domain) {
-		return Minted{}, fmt.Errorf("%w: secret %s: the session's person is no lowercase address of %s that a prefix can name", ErrMintRefused, req.named(), secret.Domain)
 	}
 	source, err := ownSource(ctx, m.Source, &m.own)
 	if err != nil {
@@ -117,6 +107,30 @@ func (m *UserData) Mint(ctx context.Context, req MintRequest) (Minted, error) {
 	return m.exchange(ctx, mint, whole, userDataBoundary(secret.Bucket, req.Person))
 }
 
+func (m *UserData) Metadata(_ context.Context, req MintRequest) (Metadata, error) {
+	if _, err := m.userData(req); err != nil {
+		return Metadata{}, err
+	}
+	return Metadata{}, nil
+}
+
+func (m *UserData) userData(req MintRequest) (UserDataValue, error) {
+	parsed, err := ParseValue(typeUserData, req.Value)
+	if err != nil {
+		return UserDataValue{}, err
+	}
+	secret := parsed.UserData
+	if _, err := boundAccount(m.Accounts, req, secret.ServiceAccount); err != nil {
+		return UserDataValue{}, err
+	}
+	if req.Person == "" {
+		return UserDataValue{}, fmt.Errorf("%w: secret %s: the session acts for no person, and a user data token is a person's own", ErrMintRefused, req.named())
+	}
+	if !validUserDataPerson(req.Person, secret.Domain) {
+		return UserDataValue{}, fmt.Errorf("%w: secret %s: the session's person is no lowercase address of %s that a prefix can name", ErrMintRefused, req.named(), secret.Domain)
+	}
+	return secret, nil
+}
 func (m *UserData) exchange(ctx context.Context, mint *mintRetry, whole Minted, boundary string) (Minted, error) {
 	const what = "exchange Google token for a user data token"
 	form := url.Values{
