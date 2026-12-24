@@ -6179,6 +6179,18 @@
       "package": "github.com/sjawhar/envoy/internal/topology",
       "function": "Check",
       "call": "github.com/sjawhar/envoy/internal/topology.readConfig",
+      "store": "ENVOY_CI_REVISIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [],
+      "mode": "not-reached"
+    },
+    {
+      "package": "github.com/sjawhar/envoy/internal/topology",
+      "function": "Check",
+      "call": "github.com/sjawhar/envoy/internal/topology.readConfig",
       "store": "ENVOY_MEASURE",
       "ordinal": 0,
       "verbs": [
