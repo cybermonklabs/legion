@@ -548,11 +548,13 @@ func TestALogicalEndLeavesEveryRowOfItsNoticeToItsOwnFinish(t *testing.T) {
 
 // A logical end makes due, at its moment, exactly the unleased rows of its notice that it stops
 // (OutboxSendState.EndStops): a row that sent nothing, a row whose answer is not stored, handled or
-// recorded, and a row whose unknown answer is past the stream's duplicate window. A row whose kept
-// first publish has an unknown answer sent within the window keeps its next evaluation, the backoff
-// its retries set, so its one send after the end waits for that backoff.
+// recorded, and a row whose unknown answer is past the stream's duplicate window, also an end one
+// nanosecond past it, which the database stores only to the microsecond. A row whose kept first
+// publish has an unknown answer sent within the window keeps its next evaluation: the end does not
+// move it before its ordinary retry time.
 //
-// The control: an end that makes every unleased row due fails each row within the window.
+// The control: an end that makes every unleased row due fails each row within the window, and a
+// window start truncated to the microsecond fails the row one nanosecond past it.
 func TestALogicalEndMakesDueOnlyTheRowsItStops(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -564,16 +566,18 @@ func TestALogicalEndMakesDueOnlyTheRowsItStops(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		first map[string]any
+		after time.Duration
 		stops bool
 	}{
-		{"no first publish", nil, true},
-		{"sending", map[string]any{"answer": answerSending, "sent_at": sentAt(created)}, false},
-		{"maybe_stored at the end of its window", map[string]any{"answer": answerMaybeStored, "sent_at": sentAt(ended.Add(-RecoveryWindow))}, false},
-		{"maybe_stored past its window", map[string]any{"answer": answerMaybeStored, "sent_at": sentAt(ended.Add(-RecoveryWindow - time.Microsecond))}, true},
-		{"no answer, kept by an earlier build", map[string]any{}, false},
-		{"not_stored", map[string]any{"answer": answerNotStored, "sent_at": sentAt(created)}, true},
-		{"handled", map[string]any{"answer": answerHandled, "sent_at": sentAt(created)}, true},
-		{"notice_recorded", map[string]any{"answer": answerSending, "sent_at": sentAt(created), "notice_recorded": true}, true},
+		{"no first publish", nil, 0, true},
+		{"sending", map[string]any{"answer": answerSending, "sent_at": sentAt(created)}, 0, false},
+		{"maybe_stored at the end of its window", map[string]any{"answer": answerMaybeStored, "sent_at": sentAt(ended.Add(-RecoveryWindow))}, 0, false},
+		{"maybe_stored past its window", map[string]any{"answer": answerMaybeStored, "sent_at": sentAt(ended.Add(-RecoveryWindow - time.Microsecond))}, 0, true},
+		{"maybe_stored one nanosecond past its window", map[string]any{"answer": answerMaybeStored, "sent_at": sentAt(ended.Add(-RecoveryWindow))}, time.Nanosecond, true},
+		{"no answer, kept by an earlier build", map[string]any{}, 0, false},
+		{"not_stored", map[string]any{"answer": answerNotStored, "sent_at": sentAt(created)}, 0, true},
+		{"handled", map[string]any{"answer": answerHandled, "sent_at": sentAt(created)}, 0, true},
+		{"notice_recorded", map[string]any{"answer": answerSending, "sent_at": sentAt(created), "notice_recorded": true}, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var id int64
@@ -593,7 +597,8 @@ func TestALogicalEndMakesDueOnlyTheRowsItStops(t *testing.T) {
 				_, err = tx.Exec(ctx, `update outbox set first_publish = $2::jsonb where id = $1`, id, string(encoded))
 				must(t, err)
 			})
-			inTx(t, st, func(tx pgx.Tx) { must(t, EndNoticeSend(ctx, tx, id, ended)) })
+			at := ended.Add(tc.after)
+			inTx(t, st, func(tx pgx.Tx) { must(t, EndNoticeSend(ctx, tx, id, at)) })
 			var due time.Time
 			var state OutboxSendState
 			inTx(t, st, func(tx pgx.Tx) {
@@ -602,7 +607,7 @@ func TestALogicalEndMakesDueOnlyTheRowsItStops(t *testing.T) {
 				state, err = records.OutboxSendState(ctx, tx, id, "")
 				must(t, err)
 			})
-			if stops := state.EndStops(ended) != nil; stops != tc.stops {
+			if stops := state.EndStops(at) != nil; stops != tc.stops {
 				t.Fatalf("the end stops the row: %t, want %t", stops, tc.stops)
 			}
 			want := backoff
@@ -610,7 +615,7 @@ func TestALogicalEndMakesDueOnlyTheRowsItStops(t *testing.T) {
 				want = ended
 			}
 			if !due.Equal(want) {
-				t.Fatalf("the row is due at %s after the end at %s, want %s: the end makes due exactly the rows it stops", due, ended, want)
+				t.Fatalf("the row is due at %s after the end at %s, want %s: the end makes due exactly the rows it stops", due, at, want)
 			}
 		})
 	}

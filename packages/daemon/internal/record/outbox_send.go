@@ -208,9 +208,13 @@ func endLogicalNotice(ctx context.Context, tx pgx.Tx, id int64, now time.Time) e
 		on conflict do nothing`, NoticeEndedSource, OutboxKey(id)); err != nil {
 		return err
 	}
+	cutoff := now.Add(-RecoveryWindow)
+	if whole := cutoff.Truncate(time.Microsecond); whole.Before(cutoff) {
+		cutoff = whole.Add(time.Microsecond)
+	}
 	_, err := tx.Exec(ctx, `update outbox set next_at=least(next_at,$2) where kind='notice'
 		and `+noticeLogicalID+`=$1 and lease_token=''
-		and not (`+firstPublishAnswerClass+`=$3 and `+firstPublishSentAt+`>=$4)`, id, now, int(AnswerUnknown), now.Add(-RecoveryWindow))
+		and not (`+firstPublishAnswerClass+`=$3 and `+firstPublishSentAt+`>=$4)`, id, now, int(AnswerUnknown), cutoff)
 	return err
 }
 
@@ -349,9 +353,9 @@ func lockNoticeRows(ctx context.Context, tx pgx.Tx, ids []int64) error {
 // it does: it writes the marker and changes no row's answer, so a row that sent before it keeps
 // what it knew of the answer (OutboxSendState.EndStops). It makes due at now each unleased row of
 // the notice that the end stops, and leaves every other one, a kept first publish whose answer is
-// unknown within RecoveryWindow, to its own next evaluation, so its one send after the end still
-// waits out the backoff its retries set. Callers that transfer kept claims take their
-// fact/decision locks before this logical-key lock.
+// unknown within RecoveryWindow, at its own next evaluation: the end does not move it before its
+// ordinary retry time. Callers that transfer kept claims take their fact/decision locks before
+// this logical-key lock.
 func EndNoticeSend(ctx context.Context, tx pgx.Tx, id int64, now time.Time) error {
 	if err := LockNoticeSend(ctx, tx, id); err != nil {
 		return err

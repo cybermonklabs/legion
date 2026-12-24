@@ -9,7 +9,7 @@ body: |-
   Delayed responses or exceptions cannot revive an ended key.
   Ordinary successful-send reholds remain allowed.
   After a restart, a role notice the listener took is recorded once also when its notice ended meanwhile.
-  A copy of an ended notice whose answer is unknown sends its kept bytes again no earlier than its ordinary retry time, as the floor already required.
+  A notice's logical end no longer moves a copy whose answer is unknown before its ordinary retry time.
   A design-gate reminder that its root's leaving admission drops records the role notice its run owes, as every other end of a row does.
 
   An architect notice's run commits each settlement on its row's behalf only while a transaction holds the row under that run's lease.
