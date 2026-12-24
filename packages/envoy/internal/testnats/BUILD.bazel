@@ -166,12 +166,18 @@ filegroup(
 go_test(
     name = "testnats_test",
     size = "small",
-    srcs = ["duplicate_window_test.go"],
+    srcs = [
+        "duplicate_window_test.go",
+        "forced_order_readiness_test.go",
+    ],
     data = [],  # keep
+    embed = [":testnats"],
     race = "on",  # keep
+    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
-        ":testnats",
+        "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_server_v2//server",
     ],
 )

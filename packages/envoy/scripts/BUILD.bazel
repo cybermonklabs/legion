@@ -224,6 +224,7 @@ _FORCED_ORDER_LINKED = [
     "./cmd/listener",
     "./cmd/dispatch",
     "./internal/dispatch/legion",
+    "./internal/testnats",
 ]
 
 _FORCED_ORDER_LINKED_SOURCES = [
@@ -388,6 +389,7 @@ go_srcs(
         "//packages/envoy/consumernames:consumernames_test",
         "//packages/envoy/internal/bus:bus_test",
         "//packages/envoy/internal/dispatch/legion:legion_test",
+        "//packages/envoy/internal/testnats:testnats_test",
     ],
 )
 
