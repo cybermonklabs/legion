@@ -1455,7 +1455,7 @@ private def retryFleet (f : TimedFleet.State) (id : Nat) : TimedFleet.State :=
     starts := put f.starts id (some ⟨root, .architect, f.now + f.startLimit⟩) }
 
 private def retryState (s : RuleRunner.State) (id : Nat) : RuleRunner.State :=
-  { s with fleet := retryFleet s.fleet id
+  { s with fleet := retryFleet s.fleet id,
     native := s.native.captureFleet s.fleet (.start root id) (retryFleet s.fleet id) }
 
 private theorem canRetry (s : RuleRunner.State) (id : Nat) (row : Issue) {limits : Limits}
@@ -1476,7 +1476,8 @@ private theorem canRetry (s : RuleRunner.State) (id : Nat) (row : Issue) {limits
   have step : TimedFleet.Step s.fleet .daemon (.start root id) (retryFleet s.fleet id) :=
     .start _ _ _ _ (.engine _ _ _ _ (.retryArchitect _ root id row s.fleet.now known key active held fresh noWait due)
       trivial ⟨openRelease, admitted⟩) due vacant noTicket noResult
-  refine .fleet s (.native step) (by intro i h; rw [mode] at h; cases h) gap trivial (Or.inl rfl) ?_ ?_
+  refine RuleRunner.Step.fleet (rules := Original) s (.native step) (by intro i h; rw [mode] at h; cases h)
+    gap trivial (Or.inl rfl) ?_ ?_
   · rw [RuleRunner.Rules.permitsNativeFleet, configured]
     exact ⟨by simp [RuleRunner.Rules.allowsNormal, quiet], trivial,
       RuleRunner.Rules.permitsEpochZero Original _ _ rfl, Or.inl native, noClaim⟩
@@ -1504,50 +1505,19 @@ private theorem canRetry (s : RuleRunner.State) (id : Nat) (row : Issue) {limits
 
 private def expiryState (s : RuleRunner.State) (id : Nat) (ticket : StartClock) : RuleRunner.State :=
   let fleet := NativeTiming.expireQueue s.fleet id ticket
-  { s with fleet
+  { s with fleet,
     native := {s.native with duties := s.native.duties.captureFailedWorker s.fleet fleet .queueExpiry id} }
 
 private theorem canExpire (s : RuleRunner.State) (id : Nat) (ticket : StartClock) {limits : Limits}
-    (configured : s.native.limits = some limits) (quiet : s.native.pendingInput = none)
+    (_configured : s.native.limits = some limits) (quiet : s.native.pendingInput = none)
     (opened : (fleet s).startsOpen) (pending : s.fleet.pending id ticket)
     (unsent : s.fleet.sent id = none)
     (outside : s.native.releasePending id = none ∧ ¬ s.native.releaseDebt.issued id)
     (current : s.fleet.current ticket.key) (due : ticket.dueAt ≤ s.fleet.now) :
     RuleRunner.Step Original s .daemon (.queueExpired id) (expiryState s id ticket) :=
-  .expireQueue s id ticket (by simp [RuleRunner.Rules.allowsNormal, configured, quiet])
+  .expireQueue s id ticket (by simp [RuleRunner.Rules.allowsNormal, quiet])
     opened pending unsent outside current due
 
-private theorem initialRetry (merge : OpaqueMerge.State) :
-    RuleRunner.Step Original (clearedAnswered merge) .daemon (.fleet (.start root 4))
-      (retryState (clearedAnswered merge) 4) := by
-  let s := clearedAnswered merge
-  have vacant : ¬ LiveOrReplacing (world s) root := by
-    rintro ⟨id, attempt, found, _, _, running | pending⟩
-    have after : (world (tailSample merge 0)).daemon.attempts id = some attempt := found
-    have phase := congrArg Attempt.phase (onlyEndedAttempt merge 0 id after).2
-    first | cases phase.symm.trans running | cases phase.symm.trans pending
-  exact canRetry s 4 finalRow (show s.native.limits = some {} from rfl)
-    rfl rfl rfl rfl rfl (Or.inl rfl) (List.mem_cons_self ..)
-    ⟨heldSlot, List.mem_cons_self .., rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩ ⟨0, rfl⟩ (Nat.zero_le _)
-    vacant (by rintro ⟨_, _, bad, _⟩; cases bad) rfl (by intro _ _ _ bad; cases bad)
-    rfl rfl ⟨finalRow, rfl, rfl, rfl, rfl, rfl⟩ rfl
-    ⟨by intro h; cases h, rfl, rfl, rfl, rfl⟩
-
-private theorem initialQueueExpiry (merge : OpaqueMerge.State) :
-    let start := retryState (clearedAnswered merge) 4
-    let ticket : StartClock := ⟨root, .architect, (clearedAnswered merge).fleet.now + (clearedAnswered merge).fleet.startLimit⟩
-    let due := clockSample start (clearedAnswered merge).fleet.startLimit
-    RuleRunner.Step Original due .daemon (.queueExpired 4) (expiryState due 4 ticket) := by
-  dsimp only
-  apply canExpire _ _ _ (limits := {})
-  · rfl
-  · rfl
-  · exact ⟨0, rfl⟩
-  · exact ⟨rfl, rfl, rfl⟩
-  · rfl
-  · exact ⟨rfl, by intro bad; cases bad⟩
-  · exact ⟨finalRow, rfl, rfl, Or.inl rfl⟩
-  · exact Nat.le_refl _
 
 private def retryTicket (s : RuleRunner.State) : StartClock :=
   ⟨root, .architect, s.fleet.now + s.fleet.startLimit⟩
@@ -1630,6 +1600,29 @@ private abbrev retrySetup (s : RuleRunner.State) (merge : OpaqueMerge.State) : P
   (fleet s).grantReplies = (fleet seed).grantReplies ∧
   s.native.drain.control = seed.native.drain.control
 
+private theorem retryRetainsReleaseDebt (s : RuleRunner.State) (id : Nat) {limits : Limits}
+    (configured : s.native.limits = some limits)
+    (empty : ∀ ep key, ¬ s.native.releaseDebt.architect ep key) :
+    (retryState s id).native.releaseDebt = s.native.releaseDebt := by
+  change (match s.native.limits with
+    | none => s.native.releaseDebt
+    | some _ => {s.native.releaseDebt with issued := fun j => s.native.releaseDebt.issued j ∨
+        j = id ∧ ∃ ep, s.fleet.fleet.release = .ready ep ∧ s.native.releaseDebt.architect ep root}) = _
+  rw [configured]
+  have same : (fun j => s.native.releaseDebt.issued j ∨
+      j = id ∧ ∃ ep, s.fleet.fleet.release = .ready ep ∧ s.native.releaseDebt.architect ep root) =
+      s.native.releaseDebt.issued := by
+    funext j
+    apply propext
+    constructor
+    · rintro (prior | ⟨_, ep, _, owed⟩)
+      · exact prior
+      · exact (empty ep root owed).elim
+    · exact Or.inl
+  rw [same]
+  cases s.native.releaseDebt
+  rfl
+
 private theorem retryCycleSetup (merge : OpaqueMerge.State) (n : Nat) :
     retrySetup (retryCycle merge n) merge := by
   induction n with
@@ -1637,7 +1630,7 @@ private theorem retryCycleSetup (merge : OpaqueMerge.State) (n : Nat) :
   | succ n prior =>
     obtain ⟨limits, input, gap, mode, release, openGate, start, backoff, sends, pending, debt,
       slots, held, grant, control⟩ := prior
-    refine ⟨limits, input, gap, mode, ?_, openGate, start, backoff, sends, ?_, debt, slots, held, grant, ?_⟩
+    refine ⟨limits, input, gap, mode, ?_, openGate, start, backoff, sends, ?_, ?_, slots, held, grant, ?_⟩
     · change (retryState (retryDueState (retryCycle merge n)) (n+4)).native.pendingRelease = none
       change ((retryCycle merge n).native.pendingRelease.bind _ : Option _) = none
       rw [release]
@@ -1645,6 +1638,13 @@ private theorem retryCycleSetup (merge : OpaqueMerge.State) (n : Nat) :
     · change (if (retryCycle merge n).native.limits.isSome then _ else _) = _
       rw [limits]
       simpa using pending
+    · change (retryState (retryDueState (retryCycle merge n)) (n+4)).native.releaseDebt = _
+      rw [retryRetainsReleaseDebt _ _ limits (by
+        intro ep key
+        change ¬ (retryCycle merge n).native.releaseDebt.architect ep key
+        rw [debt]
+        exact id)]
+      exact debt
     · change (if (retryCycle merge n).native.limits.isSome then _ else _).control = _
       rw [limits]
       exact control
@@ -1882,9 +1882,6 @@ private def retryTail (merge : OpaqueMerge.State) : Runner Original where
 private def noWaitTapeState (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
   if n ≤ 31 then tapeState merge n else clearedAnswered merge
 
-private def noWaitTapeLabel (n : Nat) : RuleRunner.Event :=
-  if n = 31 then .sender (.offer grantRef) else tapeEvent n
-
 private def noWaitTapeOwner (n : Nat) : Part :=
   if n = 31 then .dispatch else tapeOwner (if 32 ≤ n then n+1 else n)
 
@@ -1928,6 +1925,58 @@ private def noWaitPrefix (merge : OpaqueMerge.State) : Prefix Original 34 where
 
 private def noWaitRun (merge : OpaqueMerge.State) : Runner Original :=
   (noWaitPrefix merge).join (retryTail merge) rfl rfl rfl
+
+private theorem retrySamplePendingId (merge : OpaqueMerge.State) (n id : Nat) (ticket : StartClock)
+    (pending : (retrySample merge n).fleet.pending id ticket) : id = n/4+4 := by
+  have endedCannotPend
+      (found : (world (retryCycle merge (n/4))).daemon.attempts id = some ⟨ticket.key, ticket.role, .pending⟩) :
+      False := by
+    cases congrArg Attempt.phase (retryCycleOnlyEnded merge (n/4) id _ found)
+  have pendingIsFresh
+      (found : put (world (retryCycle merge (n/4))).daemon.attempts (n/4+4)
+        (some ⟨root, .architect, .pending⟩) id = some ⟨ticket.key, ticket.role, .pending⟩) :
+      id = n/4+4 := by
+    by_cases exactId : id = n/4+4
+    · exact exactId
+    · exact (endedCannotPend (by simpa [put, exactId] using found)).elim
+  have found := pending.2.2
+  have stages : n%4 = 0 ∨ n%4 = 1 ∨ n%4 = 2 ∨ n%4 = 3 := by omega
+  rcases stages with stage | stage | stage | stage <;> simp only [retrySample, stage] at found
+  · exact (endedCannotPend found).elim
+  · exact (endedCannotPend found).elim
+  · exact pendingIsFresh found
+  · exact pendingIsFresh found
+
+private theorem retrySampleStatic (merge : OpaqueMerge.State) (n : Nat) :
+    (world (retrySample merge n)).dispatch = (world (clearedAnswered merge)).dispatch ∧
+    (world (retrySample merge n)).daemon.personWaits = (world (clearedAnswered merge)).daemon.personWaits ∧
+    retrySetup (retrySample merge n) merge := by
+  have stages : n%4 = 0 ∨ n%4 = 1 ∨ n%4 = 2 ∨ n%4 = 3 := by omega
+  have dispatch := retryCycleKeepsDispatch merge (n/4)
+  have waits := retryCycleKeepsWaits merge (n/4)
+  have setup := retryCycleSetup merge (n/4)
+  have pending : retrySetup (retryState (retryDueState (retryCycle merge (n/4))) (n/4+4)) merge := by
+    obtain ⟨limits, input, gap, mode, release, gate, start, cap, sent, tracked, debt, slots, held, replies, control⟩ := setup
+    refine ⟨limits, input, gap, mode, ?_, gate, start, cap, sent, ?_, ?_, slots, held, replies, ?_⟩
+    · change ((retryCycle merge (n/4)).native.pendingRelease.bind _) = none
+      rw [release]
+      rfl
+    · change (retryState _ _).native.releasePending = _
+      simpa [retryState, RuleRunner.NativeState.captureFleet, limits] using tracked
+    · rw [retryRetainsReleaseDebt _ _ limits (by
+        intro ep key
+        change ¬ (retryCycle merge (n/4)).native.releaseDebt.architect ep key
+        rw [debt]
+        exact id)]
+      exact debt
+    · change (if (retryCycle merge (n/4)).native.limits.isSome then _ else _).control = _
+      rw [limits]
+      exact control
+  rcases stages with stage | stage | stage | stage <;> simp only [retrySample, stage]
+  · exact ⟨dispatch, waits, setup⟩
+  · exact ⟨dispatch, waits, setup⟩
+  · exact ⟨dispatch, waits, pending⟩
+  · exact ⟨dispatch, waits, pending⟩
 
 end
 
