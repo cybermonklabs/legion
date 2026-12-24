@@ -277,14 +277,17 @@ type helper struct {
 }
 
 type reader struct {
-	s       *state
-	binary  bool
-	bin     *binary
-	sigs    []bubbleSig
-	mu      sync.Mutex
-	bodies  map[*funcNode]*bodyRead
-	bubbles map[*callSite]*bubbleRead
-	helpers map[*funcNode]helper
+	s      *state
+	binary bool
+	bin    *binary
+	sigs   []bubbleSig
+	// seedReads are the seed's reads of the bodies it reaches, which a test's reader takes where
+	// they stand in its state.
+	seedReads map[*funcNode]seedRead
+	mu        sync.Mutex
+	bodies    map[*funcNode]*bodyRead
+	bubbles   map[*callSite]*bubbleRead
+	helpers   map[*funcNode]helper
 }
 
 // cached reads key in cache under r.mu, else makes the value outside the lock and keeps the first
@@ -312,6 +315,9 @@ func newReader(s *state) *reader {
 
 func (r *reader) body(fn *funcNode) *bodyRead {
 	return cached(r, r.bodies, fn, func() *bodyRead {
+		if sr, ok := r.seedReads[fn]; ok && sr.stands(r.s) {
+			return sr.read
+		}
 		read := &bodyRead{}
 		t := r.s.p.template(fn)
 		for _, it := range t.items {
