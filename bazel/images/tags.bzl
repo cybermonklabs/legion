@@ -23,6 +23,7 @@ IMAGE_TAGS = {
     "//bazel/images:ci_playwright_v1_64_1_noble": "ghcr.io/cybermonklabs/legion/ci:playwright-v1.64.1-noble-2f05f8a7",
     "//bazel/images:ci_redpanda_connect": "ghcr.io/cybermonklabs/legion/ci:connect-4.123.0-ab320197",
     "//bazel/images:ci_ubuntu_24_04": "ghcr.io/cybermonklabs/legion/ci:ubuntu-534baea6",
+    "//bazel/images:ci_ubuntu_26_04": "docker.io/library/ubuntu:stock-tar-26.04-d66b366d",
 }
 
 BUILT_IMAGE_LOADERS = [

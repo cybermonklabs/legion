@@ -247,6 +247,16 @@ filegroup(
 )
 
 # keep
+cc_binary(
+    name = "openat2_enosys",
+    testonly = True,
+    srcs = ["docker/tar/openat2-enosys.c"],
+    linkopts = ["-static"],
+    target_compatible_with = ["@platforms//cpu:x86_64"],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
+)
+
+# keep
 exports_files(
     ["go.mod"],
     visibility = [

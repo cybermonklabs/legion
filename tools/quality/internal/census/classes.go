@@ -45,7 +45,7 @@ var table = []Class{
 	{Name: "gritql", Reason: "A Biome GritQL plugin. The sleep-rule test runs it over TypeScript test files and checks that Biome reports the planted waits."},
 	{Name: "toml", Reason: "Bun and tool settings. The report pins no TOML linter."},
 	{Name: "dockerfile", Reason: "The report pins no Dockerfile linter."},
-	{Name: "c", Reason: "Two helpers that their callers compile. The Dispatch end-to-end suite compiles one, and the worker image's tar stage and scripts/e2e/tar-pin.sh compile packages/daemon/docker/tar/openat2-enosys.c."},
+	{Name: "c", Reason: "The Dispatch end-to-end suite and the worker image build compile their own C helpers."},
 	{Name: "patch", Reason: "`bun patch` writes it from the patched package. The worker image's tar stage checks the header of each one under packages/daemon/docker/tar/patches/, then applies it over Ubuntu's series."},
 	{Name: "media", Reason: "A binary asset."},
 	{Name: "text", Reason: "Plain text that tests or people read. No linter applies."},
