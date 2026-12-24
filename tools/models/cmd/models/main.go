@@ -15,7 +15,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
-	"github.com/sjawhar/legion/tools/models/internal/modeltools"
 	"github.com/sjawhar/legion/tools/models/internal/runner"
 	"github.com/sjawhar/legion/tools/models/internal/selection"
 )
@@ -104,7 +103,7 @@ func newRoot(dir string, stdout, stderr io.Writer) *cobra.Command {
 	root.SetErr(stderr)
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
 	root.CompletionOptions.DisableDefaultCmd = true
-	var asJSON, java bool
+	var asJSON bool
 	command := func(name, description string, run func(*cobra.Command, string) error) *cobra.Command {
 		return &cobra.Command{Use: name, Short: description, Args: usageArgs(cobra.NoArgs), RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := cmd.Context().Err(); err != nil {
@@ -168,14 +167,10 @@ func newRoot(dir string, stdout, stderr io.Writer) *cobra.Command {
 		encoder.SetIndent("", "  ")
 		return encoder.Encode(paths)
 	})
-	tools := command("tools", "Install the pinned Quint tools", func(cmd *cobra.Command, repo string) error {
-		return modeltools.Install(cmd.Context(), repo, java, stdout, stderr)
-	})
-	tools.Flags().BoolVar(&java, "java", false, "also install the pinned Java runtime and Apalache")
 	cpus := &cobra.Command{Use: "cpus", Short: "Print the CPUs this process may use, run's fuzz workers and GOMAXPROCS", Args: usageArgs(cobra.NoArgs), RunE: func(*cobra.Command, []string) error {
 		_, err := fmt.Fprintln(stdout, runner.CPUs)
 		return err
 	}}
-	root.AddCommand(validate, list, reads, tools, cpus, newRun(dir, stdout, stderr), newSelect(dir, stdout, stderr), newJob(dir, stdout), newBuildGo(dir, stdout, stderr))
+	root.AddCommand(validate, list, reads, cpus, newRun(dir, stdout, stderr), newSelect(dir, stdout, stderr), newBuildGo(dir, stdout, stderr))
 	return root
 }

@@ -390,7 +390,6 @@ func pnTestingPaths(t *testing.T) []pnTestingPath {
 		}
 	}
 	theChildDone := func(t *testing.T, pool *pgxpool.Pool, admission *Admission) { pnChildDone(t, pool, admission) }
-	silent := fixedNow.Add(-2 * time.Hour)
 	const root, member, memberChild = "LEGION-208", "LEGION-209", "LEGION-210"
 	return []pnTestingPath{
 		{name: "the transition after the implementer's completion", key: spParent, child: spChild,
@@ -442,16 +441,6 @@ func pnTestingPaths(t *testing.T) []pnTestingPath {
 			},
 			move: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 				pwApplied(t, pool, admission, "supervisor", "ready", intake.ClaimReady{Issue: spParent, Role: claim.RoleTester, Launch: 1})
-			}},
-		{name: "the silence repair of the tester", key: spParent, child: spChild, resume: true,
-			seed: func(t *testing.T, pool *pgxpool.Pool) *Admission {
-				slotted(t, pool, phase.Testing)
-				steppedAt(t, pool, testerOnItsEntry(t, pool, supervise.StateReady, ""), silent)
-				return pwAdmission(t, 2)
-			},
-			move: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-				pwApplied(t, pool, admission, "supervise", "silent", intake.WorkerSilent{Issue: spParent, Role: claim.RoleTester, Generation: 1,
-					LastStep: silent, Bound: silenceBound})
 			}},
 		{name: "the boot's resume of the tester the daemon suspended", key: spParent, child: spChild, resume: true,
 			seed: func(t *testing.T, pool *pgxpool.Pool) *Admission {
@@ -513,15 +502,6 @@ func pnAsksTheBaseMergeRun(t *testing.T, path pnTestingPath, kind pnParentKind) 
 	pnBaseMergeTimes(t, "the tester's task after "+path.name, work, want)
 }
 
-// A parent waiting on its open Dispatch children holds no admission slot and wakes no worker, keeps
-// its issue's run, and comes back with nobody acting where R12 takes it: a held planning or
-// implementing to that start, a held testing, reviewing or accepting to testing, every held start
-// to itself where its pull request merged during the wait, with no forward merge asked and the
-// children that merged named (dispatch://INFRA-3320 R11, R12, R13, and its check
-// dispatch://INFRA-3320/artifact/verification-md#b-k13, of which this package proves the wait, the
-// returns, the tester's rule for every round of a parent, the blocked_by order, the grandparent,
-// the hand-over, the held list and the stalled measure). Every case runs through the workflow
-// engine and the admission pass as the daemon runs them.
 func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 	t.Parallel()
 	t.Run("the wait holds no slot and wakes no worker, keeps the run through a restart, and ends with nobody acting", func(t *testing.T) {
@@ -761,13 +741,6 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		}
 	})
 
-	// The children the return names: a parent waits on three children, and a fourth is filed and
-	// released under it during the wait, which the next pass adds to the wait's children. The first
-	// reaches done with its pull request merged, the second moves to icebox, the third moves to the
-	// backlog by its owning architect's status write (its record leaving the workflow), and the
-	// fourth reaches done with its pull request merged. The testing task the return starts names the
-	// first and the fourth, each with its pull request, and neither of the others, and it carries the
-	// Handoff line of the implementer's last handoff, which roles/tester.md tells the tester to read.
 	t.Run("the return names the children that merged during the wait and no other", func(t *testing.T) {
 		t.Parallel()
 		const (
@@ -836,8 +809,8 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 	t.Run("every testing task of a parent asks for the base-merge run", func(t *testing.T) {
 		t.Parallel()
 		paths, kinds, rows := pnTestingPaths(t), pnParentKinds(), 0
-		if len(paths) != 12 {
-			t.Fatalf("the paths that write a testing task = %d, want the 12 there are", len(paths))
+		if len(paths) != 11 {
+			t.Fatalf("the paths that write a testing task = %d, want 11", len(paths))
 		}
 		for _, path := range paths {
 			for i, kind := range kinds {
@@ -851,8 +824,8 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 				})
 			}
 		}
-		if rows != 32 {
-			t.Fatalf("the rows of the inventory = %d, want 32", rows)
+		if rows != 29 {
+			t.Fatalf("the rows of the inventory = %d, want 29", rows)
 		}
 	})
 

@@ -1,11 +1,3 @@
-// The rig of the whole-daemon tests of an owner's plan, and of its live driver
-// (owner_steps_live_test.go): the walk's rig of the step records (stepRecordsRig) over issues that
-// stand at admitted with no design gate and no pull request, so nothing of an issue starts before
-// its owner, the architect of its tree, has given its plan (givePlan) and registered its spec
-// (openGate). Each fact of GitHub reaches the booted daemon through its own reads and its own
-// intake, never through a write to its store: the pull request is listed by GitHub's API from the
-// implementer's completion on (the daemon's read of the branch applies the opened), a review is a
-// person's on the stream, and the merge is GitHub's envelope on the stream.
 package daemon
 
 import (

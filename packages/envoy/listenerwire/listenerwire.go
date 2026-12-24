@@ -1,18 +1,19 @@
 // Package listenerwire holds the bodies of the Envoy listener's HTTP API that its Go clients send
 // and read: the requests of POST /v1/interests/subscribe, POST /v1/messages/send, POST
-// /v1/messages/publish, POST /v1/interests/unsubscribe, the PUT routes of /v1/legion/agents and PUT
-// /v1/legion/projects/<legion_project>, the answers of those and of GET /v1/sessions, GET
+// /v1/messages/publish, POST /v1/interests/unsubscribe, POST /v1/roles/set, the PUT routes of
+// /v1/legion/agents and PUT /v1/legion/projects/<legion_project>, the answers of those but POST
+// /v1/roles/set, whose answer no Go client reads, and of GET /v1/sessions, GET
 // /v1/registry/<session_id>, GET /v1/interests/, GET /v1/roles/<role>, the GET routes of
 // /v1/legion/agents and DELETE /v1/sessions/<session_id>, GET /healthz's answer, the hand-off the
 // listener publishes for a stopped Legion agent's daemon (LegionHandoff) and the subject it
 // publishes it on (LegionHandoffSubject), and the envelope and the states they carry. The
-// listener (cmd/listener) writes and reads these types, and so does each of its Go clients: the
-// broker's wake (internal/cipher/wake), Dispatch's client (internal/dispatch/envoy), the load-test
-// harness's listener client (loadtest/listenerclient), the refill rig
-// (internal/testnats/cmd/refillrig), and the Legion daemon's publisher, controller probe and agent
-// registry writer, which are another module and so need this package public. LegionHandoff is not
-// an HTTP body: the listener publishes it on the bus for a prospective daemon hand-off reader;
-// no daemon opens that reader yet.
+// listener (cmd/listener) writes and reads these types, and so does
+// each of its Go clients: the broker's wake (internal/cipher/wake), Dispatch's client
+// (internal/dispatch/envoy), the load-test harness's listener client (loadtest/listenerclient), the
+// refill rig (internal/testnats/cmd/refillrig), the delivery probe (cmd/envoy-probe/probe), and the
+// Legion daemon's publisher, controller probe and agent registry writer, which are another module
+// and so need this package public. LegionHandoff is not an HTTP body: the listener publishes it on
+// the bus for a prospective daemon hand-off reader; no daemon opens that reader yet.
 //
 // It imports the standard library and httpoutage, which imports nothing else (deps_test.go), so a
 // client links nothing of the server by reading its bodies, and clients_test.go holds each of those
@@ -25,9 +26,12 @@
 // an empty one: the listener only decodes a request, so each client sends the fields it sets. A
 // field whose absence the listener reads differently is a pointer, written whenever the client
 // sets it (MessageBody.Payload and Handoff, PublishRequest.Keep and DispatchPost,
-// SubscribeDelivery.Resume, SubscribeResume.Seq and LegionProjectRequest.Answering), or carries no
-// omitempty, so an empty value arrives as the empty value it is (SubscribeRequest.Topics and
-// Capabilities). An answer's fields carry the tags the listener has always written them with.
+// SubscribeDelivery.Resume, SubscribeResume.Seq, RoleSetRequest.IfClaimRevision and
+// LegionProjectRequest.Answering), raw JSON that is nil when the client sets nothing
+// (RoleSetRequest.IfHolderSessionID, where an explicit null differs from an absent field), or
+// carries no omitempty, so an empty value arrives as the empty value it is
+// (SubscribeRequest.Topics and Capabilities). An answer's fields carry the tags the listener has
+// always written them with.
 // LegionAgentEntry is both: the daemon's registry writes send it and the registry's reads answer
 // it, so its fields the daemon leaves out are omitempty, and the listener writes each of them on
 // every answer it gives (recorded_at).
@@ -232,10 +236,17 @@ type MessageBody struct {
 // SendRequest is the body of POST /v1/messages/send: a message for one session.
 type SendRequest struct {
 	MessageBody
-	TargetSession string `json:"target_session,omitempty"`
-	ConnectedOnly bool   `json:"connected_only,omitempty"`
-	Role          string `json:"role,omitempty"`
-	KeepFor       string `json:"keep_for,omitempty"`
+	TargetSession string      `json:"target_session,omitempty"`
+	ConnectedOnly bool        `json:"connected_only,omitempty"`
+	DirectSend    *DirectSend `json:"direct_send,omitempty"`
+	Role          string      `json:"role,omitempty"`
+	KeepFor       string      `json:"keep_for,omitempty"`
+}
+
+// DirectSend names the exact Dispatch attempt, independently of its mode's deduplication key.
+type DirectSend struct {
+	MessageID string `json:"message_id"`
+	Attempt   int    `json:"attempt"`
 }
 
 // PublishRequest is the body of POST /v1/messages/publish. With no live role holder and no
@@ -431,6 +442,31 @@ type StoppedSessionInfo struct {
 	Topics       []string `json:"topics"`
 }
 
+// LiveMoveRegistrationView asks for registration evidence only Dispatch may read.
+const LiveMoveRegistrationView = "live-move-registration"
+
+// LiveMoveRegistration is evidence read from a confirmed live registration.
+// A keyless credential can record its principal but holds no proof evidence.
+type LiveMoveRegistration struct {
+	SessionID             string `json:"session_id"`
+	KeyThumbprint         string `json:"key_thumbprint,omitempty"`
+	ProofHash             string `json:"proof_hash,omitempty"`
+	RegistrationPrincipal string `json:"registration_principal,omitempty"`
+}
+
+// StoppedMoveOwnerView asks for the stopped session's authenticated owner for its first move.
+const StoppedMoveOwnerView = "stopped-move-owner"
+
+// StoppedMoveOwner is visible only to Dispatch. Exactly one of Person, NonPerson
+// (a service registration), and Unsupported (any other authenticated principal type)
+// is set. The flags do not reveal the principal's identity.
+type StoppedMoveOwner struct {
+	SessionID   string `json:"session_id"`
+	Person      string `json:"person,omitempty"`
+	NonPerson   bool   `json:"non_person,omitempty"`
+	Unsupported bool   `json:"unsupported,omitempty"`
+}
+
 // SessionRegistration is what GET /v1/registry/<session_id>?view=registration answers: what the
 // session bucket holds for that id, with nothing joined to it. It is a type of its own rather
 // than a SessionInfo because this view reads neither the session's interest record nor the role
@@ -506,21 +542,22 @@ type InterestRow struct {
 // listener builds the session's entry fresh from it, so a field a registration leaves out is
 // written empty, clearing what a previous registration stored.
 type SubscribeRequest struct {
-	SessionID        string             `json:"session_id,omitempty"`
-	Dir              string             `json:"dir,omitempty"`
-	Topics           []string           `json:"topics"`
-	Port             int                `json:"port,omitempty"`
-	Title            string             `json:"title,omitempty"`
-	Capabilities     []string           `json:"capabilities"`
-	SelfSubscribed   bool               `json:"self_subscribed,omitempty"`
-	Host             string             `json:"host,omitempty"`
-	MachineLabel     string             `json:"machine_label,omitempty"`
-	TmuxPlace        *TmuxPlace         `json:"tmux_place,omitempty"`
-	Plugin           string             `json:"plugin,omitempty"`
-	PluginVersion    string             `json:"plugin_version,omitempty"`
-	ClientInstanceID string             `json:"client_instance_id,omitempty"`
-	Delivery         *SubscribeDelivery `json:"delivery,omitempty"`
-	HolderEpochs     map[string]uint64  `json:"holder_epochs,omitempty"`
+	SessionID         string             `json:"session_id,omitempty"`
+	Dir               string             `json:"dir,omitempty"`
+	RegistrationProof string             `json:"registration_proof,omitempty"`
+	Topics            []string           `json:"topics"`
+	Port              int                `json:"port,omitempty"`
+	Title             string             `json:"title,omitempty"`
+	Capabilities      []string           `json:"capabilities"`
+	SelfSubscribed    bool               `json:"self_subscribed,omitempty"`
+	Host              string             `json:"host,omitempty"`
+	MachineLabel      string             `json:"machine_label,omitempty"`
+	TmuxPlace         *TmuxPlace         `json:"tmux_place,omitempty"`
+	Plugin            string             `json:"plugin,omitempty"`
+	PluginVersion     string             `json:"plugin_version,omitempty"`
+	ClientInstanceID  string             `json:"client_instance_id,omitempty"`
+	Delivery          *SubscribeDelivery `json:"delivery,omitempty"`
+	HolderEpochs      map[string]uint64  `json:"holder_epochs,omitempty"`
 }
 
 // SubscribeDelivery is a registration's delivery object. Consumer asks the listener for the
@@ -551,10 +588,13 @@ type SubscribeResume struct {
 // too (UncapturedTopicWarning), as is a GitHub topic the listener has a note on.
 type SubscribeResponse struct {
 	Interest
-	Warnings       []string            `json:"warnings,omitempty"`
-	Delivery       *DeliveryAnswer     `json:"delivery,omitempty"`
-	RoleRefusals   []RoleEffectRefusal `json:"role_refusals,omitempty"`
-	SubagentDirect bool                `json:"subagent_direct,omitempty"`
+	Warnings                  []string            `json:"warnings,omitempty"`
+	Delivery                  *DeliveryAnswer     `json:"delivery,omitempty"`
+	RoleRefusals              []RoleEffectRefusal `json:"role_refusals,omitempty"`
+	SubagentDirect            bool                `json:"subagent_direct,omitempty"`
+	RegistrationProof         string              `json:"registration_proof,omitempty"`
+	RegistrationProofRevision *uint64             `json:"registration_proof_revision,string,omitempty"`
+	RegistrationProofBucket   string              `json:"registration_proof_bucket,omitempty"`
 }
 
 // RoleEffectRefusal is one role an effect of a holder's request was refused on, in the
@@ -614,6 +654,21 @@ type UnsubscribeRequest struct {
 type UnsubscribeResponse struct {
 	Removed      []string            `json:"removed"`
 	RoleRefusals []RoleEffectRefusal `json:"role_refusals,omitempty"`
+}
+
+// RoleSetRequest is the body of POST /v1/roles/set and of its conditional route, POST
+// /v1/roles/set-if-holder: a session's claim of a role. The listener trims SessionID, Role,
+// PreviousSessionID and ClientInstanceID before it reads them, and refuses a claim that names no
+// session or no role (400). Its 200 answers the claimant's interest record with the claim's
+// warnings, which no Go client reads.
+type RoleSetRequest struct {
+	SessionID         string          `json:"session_id,omitempty"`
+	Role              string          `json:"role,omitempty"`
+	Soft              bool            `json:"soft,omitempty"`
+	PreviousSessionID string          `json:"previous_session_id,omitempty"`
+	IfClaimRevision   *uint64         `json:"if_claim_revision,omitempty"`
+	IfHolderSessionID json.RawMessage `json:"if_holder_session_id,omitempty"`
+	ClientInstanceID  string          `json:"client_instance_id,omitempty"`
 }
 
 // RoleHolder is GET /v1/roles/<role>'s answer for a role whose holder is live: the role, its

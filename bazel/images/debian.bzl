@@ -46,34 +46,29 @@ debian_image_debs = repository_rule(
     },
 )
 
+_TAR = "@tar.bzl//tar/toolchain:type"
+
 def _merged_usr_layer_impl(ctx):
-    tar = ctx.toolchains["@tar.bzl//tar/toolchain:type"]
+    tar = ctx.toolchains[_TAR]
     layer = ctx.actions.declare_file(ctx.label.name + ".tar")
     ctx.actions.run_shell(
-        command = r"""
-set -euo pipefail
-rewrite=()
-for dir in bin sbin lib lib32 lib64 libx32; do
-    rewrite+=(
-        -s "|^\(\./\)\{0,1\}$dir/|\1usr/$dir/|S"
-        -s "|^\(\./\)\{0,1\}$dir$|\1usr/$dir|S"
-    )
-done
-"$1" -cf "$3" "${rewrite[@]}" "@$2"
-""",
-        arguments = [tar.tarinfo.binary.path, ctx.file.packages.path, layer.path],
-        inputs = [ctx.file.packages],
+        command = 'bash "$@"',
+        arguments = [ctx.file._script.path, tar.tarinfo.binary.path, ctx.file.packages.path, layer.path],
+        inputs = [ctx.file._script, ctx.file.packages],
         tools = tar.default.files,
         outputs = [layer],
-        env = tar.tarinfo.default_env,
+        env = tar.tarinfo.default_env | {"PATH": "/usr/bin:/bin"},
         mnemonic = "DebianMergedUsrLayer",
     )
     return [DefaultInfo(files = depset([layer]))]
 
 _merged_usr_layer = rule(
     implementation = _merged_usr_layer_impl,
-    attrs = {"packages": attr.label(allow_single_file = [".tar"], mandatory = True)},
-    toolchains = ["@tar.bzl//tar/toolchain:type"],
+    attrs = {
+        "packages": attr.label(allow_single_file = [".tar"], mandatory = True),
+        "_script": attr.label(default = "//bazel/images:merged-usr-layer.sh", allow_single_file = True),
+    },
+    toolchains = [_TAR],
 )
 
 def debian_layers(name, base, repos):
@@ -88,10 +83,15 @@ def debian_layers(name, base, repos):
         deps = [":" + name + "_data"],
         create_parents = False,
     )
-
     _merged_usr_layer(
-        name = name + "_packages",
+        name = name + "_packages_mapped",
         packages = ":" + name + "_packages_unmapped",
+    )
+    # The move into usr/ can repeat a path, which Docker refuses in a layer; pkg_tar keeps the first entry of each.
+    pkg_tar(
+        name = name + "_packages",
+        deps = [":" + name + "_packages_mapped"],
+        create_parents = False,
     )
     cacerts(
         name = name + "_cacerts",

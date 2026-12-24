@@ -54,6 +54,14 @@ TOOLS = {
         },
         data = ["//:bun_install_inputs"],
     ),
+    "bun_checkout_lazy": struct(
+        path = ["@tar//:tar"],
+        files = {
+            "LEGION_LAZY_BUN_CHECKOUT_INSTALL": "@bun_checkout//:install",
+            "LEGION_LAZY_BUN_CHECKOUT_TOOL": "//bazel/tools:bun-checkout.sh",
+        },
+        data = ["//:bun_install_inputs"],
+    ),
     "cc": struct(
         files = {
             "CC": "//bazel/tools:zig-cc.sh",
@@ -97,7 +105,11 @@ TOOLS = {
     "helm": struct(path = ["//bazel/tools:helm"]),
     "jj": struct(path = ["//bazel/tools:jj"]),
     "jq": struct(path = ["//bazel/tools:jq"]),
-    "lean": struct(path = ["//bazel/tools:lean", "//bazel/tools:lake"], data = ["//bazel/tools:lean_toolchain"]),
+    "lean": struct(
+        path = ["//bazel/tools:lean", "//bazel/tools:lake"],
+        files = {"MODELS_LAKE": "//bazel/tools:lake"},
+        data = ["//bazel/tools:lean_toolchain"],
+    ),
     "nats_servers": struct(files = {
         "TESTNATS_SERVER_2_10_29": "//bazel/tools:nats_server_2_10_29",
         "TESTNATS_SERVER_2_15_4": "//bazel/tools:nats_server_2_15_4",
@@ -150,6 +162,7 @@ TOOLS = {
     "quint": struct(
         path = ["//bazel/tools:quint"],
         files = {
+            "QUINT": "//bazel/tools:quint",
             "QUINT_EVALUATOR_ROW": "//bazel/tools:quint_evaluator_row",
             "QUINT_ROW": "//bazel/tools:quint_row",
         },

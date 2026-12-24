@@ -217,8 +217,6 @@ func (s *testSupervisor) ReadClaim(ctx context.Context, token claim.Token) (supe
 	return s.store.ReadClaim(ctx, token)
 }
 
-// Step is the narrow read behind every operator answer about one claim, the store's own
-// (store.Store.ClaimStep), unless a test has had the store refuse it (refuseStep).
 func (s *testSupervisor) Step(ctx context.Context, token claim.Token) (supervise.StepRecord, error) {
 	s.mu.Lock()
 	refused := s.stepErr
@@ -335,7 +333,7 @@ func newHarnessDeps(t *testing.T, relaunchable bool) *harness {
 	server := NewServer("127.0.0.1", 8437, Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: sup, BootTokens: tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: st,
-		Log:  slog.New(slog.NewTextHandler(serverLog, nil)),
+		Log:  slog.New(slog.NewTextHandler(serverLog, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Pool: st.Pool(), Record: record.NewStore(), Releaser: rt, Trees: st, ReleaseRecords: st, ClaimActivity: st,
 		PluginRelaunchable: relaunchable,
 		ClaimReady:         func(c supervise.Claim) { *readied = append(*readied, c) },

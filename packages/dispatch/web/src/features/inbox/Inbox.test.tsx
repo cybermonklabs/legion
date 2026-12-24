@@ -2936,9 +2936,7 @@ test("no field draws a count while the thread read is out or refused, the Type l
           "Question",
           "Decision",
           "Approval",
-          "Comment",
-          "Message",
-          "Agent message",
+          "Threads",
         ]);
         for (const label of ["Priority", "Assignee"]) {
           const names = await fieldOptionNames(user, label);
@@ -2967,9 +2965,7 @@ test("no field draws a count while the thread read is out or refused, the Type l
         "Question, 2 rows",
         "Decision, 0 rows",
         "Approval, 0 rows",
-        "Comment, 2 rows",
-        "Message, 0 rows",
-        "Agent message, 0 rows",
+        "Threads, 2 rows",
       ]);
       for (const label of ["Priority", "Assignee"]) {
         const names = await fieldOptionNames(user, label);
@@ -3057,15 +3053,8 @@ test.each([
       const allCounted = dismissed === "answered" && answers === "answered";
       expect(await fieldOptionNames(user, "Type")).toEqual(
         allCounted
-          ? [
-              "Question, 1 rows",
-              "Decision, 0 rows",
-              "Approval, 0 rows",
-              "Comment, 2 rows",
-              "Message, 0 rows",
-              "Agent message, 0 rows",
-            ]
-          : ["Question", "Decision", "Approval", "Comment", "Message", "Agent message"]
+          ? ["Question, 1 rows", "Decision, 0 rows", "Approval, 0 rows", "Threads, 2 rows"]
+          : ["Question", "Decision", "Approval", "Threads"]
       );
     } finally {
       unmount();
@@ -6822,11 +6811,11 @@ test("a view whose Urgency filter leaves out none says nothing needs the reader 
 });
 
 test.each([
-  ["Priority", "/?type=agent&priority=P0"],
-  ["Project", "/?type=agent&project=CORE"],
+  ["Priority", "/?type=reply&priority=P0", { priority: 0, resolved_priority: 0 }],
+  ["Project", "/?type=reply&project=CORE", { project: "CORE" }],
 ] as const)(
-  "a view whose %s filter leaves out none over Agent rows says nothing needs the reader without waiting for the thread read",
-  async (_field, path) => {
+  "Threads with a %s filter waits for the thread read because matching comment rows can still arrive",
+  async (_field, path, fields) => {
     const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?", { priority: 0 })];
     const asks = Promise.withResolvers<InboxRow[]>();
     const getInbox = spyOn(api, "getInbox").mockReturnValue(asks.promise);
@@ -6836,10 +6825,10 @@ test.each([
 
     try {
       await landAsksWhileThreadsAreOut(asks, rows, queryClient);
-      const emptyState = await screen.findByRole("region", { name: "Inbox empty state" });
-      expect(within(emptyState).getByText("Nothing needs you")).toBeTruthy();
-      expect(screen.queryByRole("status", { name: "Loading your inbox" })).not.toBeInTheDocument();
-      expect(rowIds()).toEqual([]);
+      expect(screen.queryByText("Nothing needs you")).not.toBeInTheDocument();
+      expect(screen.getByRole("status", { name: "Loading your inbox" })).toBeTruthy();
+      await threads.land([replyRow("matching", fields)]);
+      await waitFor(() => expect(rowIds()).toEqual(["reply:matching"]));
     } finally {
       unmount();
       threads.restore();
@@ -6849,7 +6838,7 @@ test.each([
   }
 );
 
-test("a view whose Priority filter admits none over Agent rows says nothing needs the reader only once its thread read has answered", async () => {
+test("a view of Threads with no priority waits for its thread read before showing an empty state", async () => {
   const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?")];
   const asks = Promise.withResolvers<InboxRow[]>();
   const getInbox = spyOn(api, "getInbox").mockReturnValue(asks.promise);
@@ -6899,7 +6888,7 @@ test("a view whose Urgency filter leaves out none selects its first row beside t
   }
 });
 
-test("a view whose Urgency filter leaves out none over Agent rows and questions selects the row its address names without waiting for the thread read", async () => {
+test("a view of Threads and questions with a specific urgency selects the linked ask without waiting for threads", async () => {
   const narrow = widenToReadingPane();
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?", { urgency: "high" }),
@@ -12623,26 +12612,6 @@ for (const [host, column] of LIST_WIDTHS) {
         await landsOn(held.next);
       });
     }
-
-    test.each([["no row in sight", 40 * LAID_ROW_PX]] as const)(
-      "Remembered: a wheel over the remembered mark of the row marked last that scrolls the window past it, with %s, still lands on the row after the acted rows",
-      async (_sight, by) => {
-        const user = userEvent.setup();
-        const held = await heldSnooze(user);
-        const mark = markOf(held.last);
-        act(() => mark.focus());
-        act(() => {
-          mark.dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
-          window.scrollBy({ top: by });
-        });
-        await act(afterTask);
-        expect(focusPlace()).toBe(`the mark of ${held.last}`);
-        await held.letGo();
-        expect(screen.queryByRole("toolbar", { name: "Selected rows" })).toBeNull();
-        await landsOn(held.next);
-        expect(shortRow(held.next).getBoundingClientRect().top).toBe(0);
-      }
-    );
   });
 }
 

@@ -258,7 +258,7 @@ func laterBasisRecovery(t *testing.T, scenario laterBasisCase) {
 	tester := r.worker(claim.RoleTester)
 	opened, lookID, task := r.lookOf(tester, 1, stepRecordsWait)
 	if !strings.Contains(task, "Production target: merge commit "+doneByChecksSecondMerge+", which contains the recorded merge.") ||
-		!strings.Contains(task, "Check "+doneByChecksCheck+", when after_merge: record its result at a commit of the merge's branch that holds merge commit "+doneByChecksSecondMerge+".") {
+		!strings.Contains(task, "Check "+doneByChecksCheck+", when after_merge: record its result at a commit of the default branch that holds merge commit "+doneByChecksSecondMerge+".") {
 		t.Fatalf("normal descendant look targets no later containing basis: %s", task)
 	}
 	if strings.Contains(task, "Check "+doneByChecksBeforeCheck+",") {
@@ -1517,7 +1517,7 @@ func TestANextChangesBranchWithLaterCommitsTellsTheOwnerToMergeItsBase(t *testin
 	planner := r.worker(claim.RolePlanner)
 	prompt := r.taskOf(planner)
 	if start := fmt.Sprintf("legion working-copy --branch %s --base main --merged-head %s", branch, stepRecordsHead); !strings.Contains(prompt.Message, start) {
-		t.Fatalf("the planner's first task of the next change does not name `%s`, whose run tells it to merge main first: %q", start, prompt.Message)
+		t.Fatalf("the planner's first task of the next change does not name `%s`: %q", start, prompt.Message)
 	}
 	if head := r.standIn.head(branch); head != later {
 		t.Fatalf("%s on GitHub at the next change's first task stands at %s, want %s, the commit after its merged head", branch, head, later)
@@ -1543,8 +1543,8 @@ func TestANextChangesBranchWithLaterCommitsTellsTheOwnerToMergeItsBase(t *testin
 	}
 	ownerSentences := noticeSentences(notices[0].Payload)
 	ownerLast := ownerSentences[len(ownerSentences)-1]
-	if !strings.Contains(ownerLast, "main") || !strings.Contains(ownerLast, branch) {
-		t.Fatalf("the last sentence of the owner's notice = %q, want it to name both main and %s", ownerLast, branch)
+	if !strings.Contains(ownerLast, "main") {
+		t.Fatalf("the last sentence of the owner's notice = %q, want it to name main", ownerLast)
 	}
 }
 

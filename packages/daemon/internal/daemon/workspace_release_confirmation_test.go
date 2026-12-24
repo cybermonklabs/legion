@@ -88,8 +88,6 @@ func wantUnused(t *testing.T, st *store.Store, issue string, id int64) {
 	}
 }
 
-// The idle release of a pod no path can read keeps the pod until a person confirms; the next pass
-// releases it, its teardown takes the pod, and the confirmation reads used by the idle release.
 func TestNoReaderConfirmationAllowsIdleRelease(t *testing.T) {
 	t.Parallel()
 	rig, out := idleReleaseOverRead(t, readsNoReader)
@@ -112,15 +110,6 @@ func TestNoReaderConfirmationAllowsIdleRelease(t *testing.T) {
 
 const idleRigConfirmedTeardown = "outbox: released the idle pod of an issue that no path could read, on a person's confirmation that its workspace could go; its roles resume in the same sessions at the next wake"
 
-// The line of an idle release's teardown names the read its check made (teardownRead). Where a
-// person's confirmation let the release of P go on over a check that found no path of P that can
-// read it, the line says that the read failed and why, and that the confirmation let the release
-// through (workspaceReadConfirmed); no line of the release says that the read found no work.
-//
-// control:_a_clean_read: the line says that the read found no work, and names no confirmation.
-//
-// Where the teardown names the read of a confirmed release as a clean one, its line says that the
-// read found no work in a workspace that no path could read.
 func TestAConfirmedReleaseLogsItsFailedReadAndNeverThatItFoundNoWork(t *testing.T) {
 	t.Parallel()
 	for _, confirmed := range []bool{true, false} {
@@ -174,20 +163,6 @@ func TestAConfirmedReleaseLogsItsFailedReadAndNeverThatItFoundNoWork(t *testing.
 	}
 }
 
-// A release's check that finds no reader of P, of which a person's confirmation holds, while the
-// machine of a claim of the issue is in a decision at the check's reading of the claims' views,
-// decides nothing (checkDecidingWait): the decision here is the pause's stop of the tester, whose
-// transaction has not answered, so neither the machine's view nor the store shows the stop yet.
-// The check's row waits (wait.ErrWaiting), logged as such with why: the decline of P is not
-// written again, no hold is recorded, the confirmation stays unused and the release's mark stands,
-// and nothing commits the release or takes P. Once the decision ends with the stop owed, naming P,
-// the row's next attempt reads that stop, and P stays with the confirmation still unused.
-//
-// control:_no_machine_in_a_decision: the check lets the release go on by the confirmation, which
-// reads used by the idle release, and the teardown takes P once.
-//
-// Where the check declines P while a machine decides, the decline is written again and the
-// release ends, with a confirmation that held left unused.
 func TestANoReaderCheckWaitsWhileAMachineOfItsIssueDecides(t *testing.T) {
 	t.Parallel()
 	for _, deciding := range []bool{true, false} {
@@ -265,9 +240,6 @@ func TestANoReaderCheckWaitsWhileAMachineOfItsIssueDecides(t *testing.T) {
 	}
 }
 
-// A pause stop that covers a release's pod before its check prevents that check from using a
-// confirmation. The mark chose an all-head read from an unused hold alone; the stop arrives
-// before the check, which finds no reader and keeps the pod with the confirmation unused.
 func TestNoReaderConfirmationOfAnAlreadyPauseStoppedReleaseStaysUnused(t *testing.T) {
 	t.Parallel()
 	for _, stop := range []string{"recorded", "owed"} {
@@ -319,16 +291,6 @@ func TestNoReaderConfirmationOfAnAlreadyPauseStoppedReleaseStaysUnused(t *testin
 	}
 }
 
-// Once an unread decline covers a pause-stopped pod, confirmation cannot end that decline's
-// hold in either release pass. Repeated passes keep the pod without asking its disk again.
-//
-// owed: the stop the tester's machine owes covers P from the first release on, whose check is
-// the launcher's read of every head, and the store, which reads no owed stop, records the
-// confirmation that follows.
-//
-// recorded: the confirmation comes first, after a first release that no stop covered, and the
-// stop's row lands after it, as the row of a stop its machine owed lands once a later decision
-// repairs the write. A repeat after that row keeps the original record and warns.
 func TestNoReaderConfirmationDoesNotRetryAPauseStoppedRelease(t *testing.T) {
 	t.Parallel()
 	for _, pass := range []string{"idle", "unowned"} {
@@ -398,12 +360,6 @@ func TestNoReaderConfirmationDoesNotRetryAPauseStoppedRelease(t *testing.T) {
 	}
 }
 
-// A left-pod close is outside the pause-stop clean-all-head rule. The stop must not make its
-// no-reader decline ignore a valid confirmation: the close still stops the planner and takes
-// the pod once. The parked child has left the workflow (backlog), so its confirmation has no
-// warning even though a recorded stop covers the pod. The control request names no workflow
-// rule, reads the child as in it and records consent with the pause-stop warning; the request
-// with the real workflow rule returns that same record without the warning.
 func TestNoReaderConfirmationStillClosesAPauseStoppedLeftPod(t *testing.T) {
 	t.Parallel()
 	rig, out := leftPodCloseOverRead(t, readsNoReader)
@@ -435,10 +391,6 @@ func TestNoReaderConfirmationStillClosesAPauseStoppedLeftPod(t *testing.T) {
 	wantUsed(t, rig.st, rig.issue.Key, confirmed.ID, store.PodReleaseLeftPodClose)
 }
 
-// An unused hold with no pause stop makes an unowned release read every head. Its unread check
-// genuinely uses the confirmation, but that is not a clean all-head proof: a stop that lands
-// before teardown must still keep the pod. The teardown waits until after the check so its next
-// run reloads the persisted confirmation marker rather than using an in-memory payload.
 func TestAPauseStopAfterAConfirmedAllHeadsCheckCancelsTheRelease(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -555,8 +507,6 @@ func TestAPauseStopAfterAConfirmedAllHeadsCheckCancelsTheRelease(t *testing.T) {
 	}
 }
 
-// The close of a left pod no path can read keeps the pod until a person confirms; the next passes
-// stop its planner and suspend its Sandbox, and the confirmation reads used by the close.
 func TestNoReaderConfirmationAllowsLeftPodClose(t *testing.T) {
 	t.Parallel()
 	rig, out := leftPodCloseOverRead(t, readsNoReader)
@@ -575,10 +525,6 @@ func TestNoReaderConfirmationAllowsLeftPodClose(t *testing.T) {
 	wantUsed(t, rig.st, rig.issue.Key, confirmed.ID, store.PodReleaseLeftPodClose)
 }
 
-// The controller's round over a drift that does not break the pod keeps a pod no path can read
-// until a person confirms; the next round the controller asks for replaces it, the confirmation
-// reads used by the update round, and the architect's workspace-taken notice says the replacement
-// went on by that person's confirmation, naming the person and the reference, not a clean read.
 func TestNoReaderConfirmationAllowsNonbreakingReplacement(t *testing.T) {
 	t.Parallel()
 	rig, out := controllersRoundOverRead(t, readsNoReader)
@@ -602,10 +548,6 @@ func TestNoReaderConfirmationAllowsNonbreakingReplacement(t *testing.T) {
 	}
 }
 
-// A confirmation is consent to the pod as the person saw it, so what comes after it ends its
-// authority, and the next pass keeps the pod: a turn of a role of the issue, a start of a role's
-// process, another pod in the old pod's place, and a later read that finds work. In each the
-// confirmation stays on record unused.
 func TestPodReleaseConfirmationCannotAuthorizeLaterWorkOrAnotherPod(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -669,19 +611,6 @@ func TestPodReleaseConfirmationCannotAuthorizeLaterWorkOrAnotherPod(t *testing.T
 	}
 }
 
-// A confirmation moves none of a project pause's fences:
-//
-//   - a_pause_holds_a_confirmed_release: while the project is paused, no idle release is marked,
-//     so the confirmed pod stays and the confirmation is unused; once the pause ends, the next pass
-//     releases the pod by it;
-//   - an_unused_disk_needs_an_all_heads_read: the last word over an unused post-pause disk
-//     (unusedDiskRefusal) takes a confirmation only over the read of every head that found no
-//     reader, never over a read of the ordinary scope, and never in place of a confirmation;
-//   - a_confirmed_all_heads_round_replaces_the_held_pod: the round over a held pod only its own
-//     waiting launch keeps reads every head and finds no reader, keeps the pod and tells both
-//     recipients, and the sweep opens no other round over it while that keep stands
-//     (podHolds.keptForWaitingLaunch); a person's confirmation ends the keep, and the next round
-//     replaces the pod by it, under the round's last word.
 func TestNoReaderConfirmationPreservesPauseAndAllHeadsFences(t *testing.T) {
 	t.Parallel()
 	t.Run("a_pause_holds_a_confirmed_release", func(t *testing.T) {
@@ -778,18 +707,6 @@ func wantPodSwapSpared(t *testing.T, rig *idleRig, baseline int) {
 	}
 }
 
-// Whatever let an act through — a clean read, made through the fallback reader of the pod and
-// naming it, or a person's confirmation over a read that found no reader — the act takes the pod
-// it read or nothing. Each row replaces the pod after the check and before the act's last word:
-//
-//   - the idle release, whose teardown is bound to the pod the release was marked over
-//     (record.IssueRelease.PodUID), cancels and takes nothing;
-//   - the close of a left pod, whose suspension is bound to the pod the check read
-//     (record.IssueSuspend.PodUID), takes nothing;
-//   - the round over a drift that does not break the pod: a replacement by issue asks the runtime
-//     for the round's pod alone (runtime.IssuePodReplacer), and a replacement through a process
-//     the process's own pod, so the runtime replaces nothing of the pod in its place, and the last
-//     word that would use the confirmation is never asked.
 func TestAWorkspaceReleaseProofCannotDeleteAPodThatArrivedAfterTheCheck(t *testing.T) {
 	t.Parallel()
 	t.Run("idle_release_after_a_clean_fallback_read", func(t *testing.T) {
@@ -874,21 +791,6 @@ func TestAWorkspaceReleaseProofCannotDeleteAPodThatArrivedAfterTheCheck(t *testi
 	})
 }
 
-// A round over live roles asks each role, and the ask starts a turn of the role's session before
-// the round's read, so a confirmation a person gave before that round is no consent to it: the
-// round keeps the pod again and tells nobody again. The pod ends by its idle release instead, once
-// a person confirms after the last turn: the controller confirms once the pod is idle, as “A pod
-// no reader can read” in docs/kubernetes/a-pod-no-reader-can-read.md says.
-//
-//   - a_round_over_live_roles_keeps_the_pod: the controller's round keeps a pod no path can read; a
-//     person confirms; the implementer's turn stands for the next round's ask reaching its session;
-//     that round keeps the pod, replaces nothing, leaves the confirmation unused, and writes no
-//     second record of the read, so no second pair of notices;
-//   - the_idle_release_takes_the_pod_by_a_fresh_confirmation: the decline that round's keep writes
-//     (recordPodKept's noReaderDecline, act update_round) stands on the idle release's pod; a
-//     confirmation given before the implementer's last turn keeps the pod at the release's check,
-//     with no second record; a confirmation given after it, the pod idle, lets the next pass release
-//     the pod, and that confirmation alone reads used, by the idle release.
 func TestALiveRoundKeepsAStaleConfirmationAndTheIdleReleaseTakesAFreshOne(t *testing.T) {
 	t.Parallel()
 	t.Run("a_round_over_live_roles_keeps_the_pod", func(t *testing.T) {
