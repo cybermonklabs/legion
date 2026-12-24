@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -89,6 +90,7 @@ var checkKinds = map[string]checkClass{
 	"ci_loss_recovery.ci_loss_recovery_phase_check":                words("the phases the CI loss cursor writes", func() []string { return []string{"waiting", "ready", "finished", "unknown"} }, false),
 	"ci_reconcile_passes.ci_reconcile_passes_outcome_check":        words("the outcomes the CI reconcile wrote while it ran", func() []string { return []string{"complete", "deadline", "rate_limit", "cancelled"} }, true),
 	"comment_deliveries.comment_deliveries_state_check":            words("model.DeliveryStates", goWords(&model.DeliveryStates), false),
+	"component_depends.component_depends_kind_check":               words("notes.Build and notes.Runtime (notes.Parse)", func() []string { return []string{string(notes.Build), string(notes.Runtime)} }, true),
 	"delivery_changes.delivery_changes_kind_check":                 changeWords("delivery.ChangeKinds", &delivery.ChangeKinds),
 	"delivery_changes_pending.delivery_changes_pending_kind_check": changeWords("delivery.PendingChangeKinds", &delivery.PendingChangeKinds),
 	"delivery_intents.delivery_intents_post_kind_check":            words("model.IntentPostKinds", goWords(&model.IntentPostKinds), false),
@@ -381,6 +383,9 @@ var checkKinds = map[string]checkClass{
 	"project_access.project_access_principal_check":                                   canonicalText,
 	"project_controllers.project_controllers_publication_revision_check":              numericInvariant,
 	"project_controllers.project_controllers_session_check":                           canonicalText,
+	"project_privacy_acks.project_privacy_acks_held_check":                            onlySQL("the acknowledgement handler checks the two hold values inline; no standalone Go validator governs the stored column"),
+	"project_privacy_preparations.project_privacy_preparations_revision_check":        numericInvariant,
+	"project_privacy_preparations.project_privacy_preparations_state_check":           onlySQL("stored preparation states include cancelled and committed; the API exposes a different set of states"),
 	"projects.projects_default_assignee_check":                                        canonicalText,
 	"projects.projects_default_repo_check":                                            canonicalText,
 	"projects.projects_owner_check":                                                   canonicalText,

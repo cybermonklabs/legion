@@ -11,10 +11,11 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
+	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -47,6 +48,7 @@ type listenerDeliveryHandlerConfig struct {
 	client                     *bus.Client
 	probeRequest               coreRequest
 	edge                       *edgeGrant
+	repositoryRenames          ghrename.Renames
 	forwardRole                roleForwardStart
 	roleForwards               *roleForwarder
 	registry                   *store.Registry
@@ -383,8 +385,6 @@ type roleLaneClaims struct {
 	clock  clock.Timeouts
 }
 
-// RoleClaim reads role's claim within ctx and listenerClaimReadTimeout (roleHolderReadTimeout in
-// every deployed build), whichever ends first.
 func (c roleLaneClaims) RoleClaim(ctx context.Context, role string) (store.RoleClaim, error) {
 	readCtx, cancel := clock.WithShownTimeout(c.clock, ctx, listenerClaimReadTimeout)
 	defer cancel()
