@@ -59,7 +59,7 @@ func (startup *startupState) buildAppContext() bool {
 		releaseEnv := startup.releaseEnv
 		releaseEnv.Database = database
 		releaseEnv.ParentStatusDeps = appCtx.APIDeps()
-		err := releasePasses[parentStatusReleasePass].run(ctx, releaseEnv)
+		var err error
 		if ctx.Err() != nil {
 			slog.Info("dispatch: stopped during the parent status repair")
 			return false
