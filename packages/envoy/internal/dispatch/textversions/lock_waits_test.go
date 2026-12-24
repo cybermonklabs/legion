@@ -1,19 +1,32 @@
 package textversions
 
 import (
+	"context"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 //nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
-func TestTheRestoreCursorLockWaitsPastTheRolesDefault(t *testing.T) {
+func TestTheKeywordFillLocksWaitPastTheRolesDefault(t *testing.T) {
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(t.Context(), createCursorQuery, nil, RulesVersion); err != nil {
 		t.Fatalf("create the fill cursor: %v", err)
 	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "the restore cursor", Hold: lockCursorRow, Wait: lockCursorRow},
+		{
+			Name: "the ask opening's rewrite",
+			Hold: func(ctx context.Context, tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, lockFillTableQuery)
+				return err
+			},
+			Wait: func(ctx context.Context, tx pgx.Tx) error {
+				return RewriteAskOpenedVersion(ctx, tx, "no-such-ask")
+			},
+		},
 	})
 }
 

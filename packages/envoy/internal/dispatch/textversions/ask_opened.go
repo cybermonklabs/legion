@@ -5,6 +5,8 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // lockFillTableQuery takes the fill's cursor table in exclusive mode. Every batch of the fill and of
@@ -26,12 +28,13 @@ const rewriteAskOpenedVersionQuery = `
 // payload as tx has just changed it. It takes the fill's cursor table first (lockFillTableQuery),
 // whether or not the fill has made its cursor row: a batch that read the event before the change
 // has then committed its version, which the rewrite finds, and a batch that has not read it waits
-// for tx and reads the changed payload. tx must be read committed, as the fill's batches are: under
-// repeatable read the rewrite would read the snapshot taken before the lock, without the version a
-// batch committed while tx waited. It writes no cursor row, so the fill's holder and rules are the
-// fill's alone.
+// for tx and reads the changed payload. The lock goes through store.ExecLockWait, so a wait behind
+// a fill batch outlasts the role's default statement_timeout. tx must be read committed, as the
+// fill's batches are: under repeatable read the rewrite would read the snapshot taken before the
+// lock, without the version a batch committed while tx waited. It writes no cursor row, so the
+// fill's holder and rules are the fill's alone.
 func RewriteAskOpenedVersion(ctx context.Context, tx pgx.Tx, askID string) error {
-	if _, err := tx.Exec(ctx, lockFillTableQuery); err != nil {
+	if err := store.ExecLockWait(ctx, tx, lockFillTableQuery); err != nil {
 		return fmt.Errorf("lock the keyword fill's cursor: %w", err)
 	}
 	if _, err := tx.Exec(ctx, rewriteAskOpenedVersionQuery, askID); err != nil {
