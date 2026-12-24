@@ -818,7 +818,6 @@ for a person, and `claude-envoy:dispatch-writing-specs` covers specs and plans.
 `claude-envoy:spec-statement-review` is read only by a reviewer of a change request of The Spec,
 before its approval request: what no program decides in the proposed statements, checks and terms,
 and the line form of its answer.
-`claude-envoy:sdd` carries the single-session Legion workflow instructions and the script that builds its worker briefs.
 The reviewer's pair, `claude-envoy:thermonuclear-code-quality` and
 `claude-envoy:thermonuclear-deep-review`, ships here so both harnesses use the same rubrics.
 `skills/` holds one relative symlink per skill into the repository-root `skills/`, which

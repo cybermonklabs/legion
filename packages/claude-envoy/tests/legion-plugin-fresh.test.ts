@@ -41,7 +41,7 @@ test("generated plugins expose the canonical task agents", async () => {
 test("each generated role plugin carries its row but does not duplicate skills installed in the base plugin", async () => {
   expect((await readdir(join(scratch, "roles"))).sort()).toEqual([...ROLE_SKILL_ROWS].sort())
   const baseSkills = new Set(await readdir(resolve(import.meta.dir, "..", "skills")))
-  expect(baseSkills.has("sdd")).toBe(true)
+  expect(baseSkills.has("sdd")).toBe(false)
   for (const row of ROLE_SKILL_ROWS) {
     const sources = (await readdir(join(scratch, "roles", row))).sort()
     expect(sources, row).toEqual([...SKILL_SOURCES].sort())

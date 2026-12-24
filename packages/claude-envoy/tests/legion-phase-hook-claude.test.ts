@@ -830,7 +830,7 @@ test.skipIf(skipped)(
           .map((name) => `${source}:${name}`),
       )
       expect(seen.row, role).toEqual(expected.sort())
-      expect(seen.others, role).toContain("claude-envoy:sdd")
+      expect(seen.others, role).not.toContain("claude-envoy:sdd")
       expect(seen.initTools, role).not.toContain("AskUserQuestion")
       expect(seen.requestTools, role).not.toContain("AskUserQuestion")
     }

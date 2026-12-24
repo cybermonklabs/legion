@@ -116,7 +116,7 @@ async function pane(
       ? [call("read", { path: `skill://ce-dogfood/${DOGFOOD_REFERENCE}:raw` })]
       : [
           call("read", { path: "skill://sdd" }),
-          call("read", { path: "skill://sdd/assets/task-block.md" }),
+          call("read", { path: "skill://legion-fast-feedback/SKILL.md:raw" }),
         ];
   const settle: Reply = [{ type: "text", text: "Done for now." }];
   return runLegionPane(
@@ -168,11 +168,11 @@ test.skipIf(guard.skip)(
       ["person", personPane],
       ["architect", architectPane],
     ] as const) {
-      const [skill, template] = run.toolResults();
-      expect(skill?.is_error, who).toBe(false);
-      expect(skill?.text, who).toContain("# Subagent-driven development");
-      expect(template?.is_error, who).toBe(false);
-      expect(template?.text, who).toContain("## You lead this task");
+      const [missing, feedback] = run.toolResults();
+      expect(missing?.is_error, who).toBe(true);
+      expect(missing?.text, who).toContain("Unknown skill: sdd");
+      expect(feedback?.is_error, who).toBe(false);
+      expect(feedback?.text, who).toContain("# Fast feedback");
     }
 
     for (const [role, run] of [

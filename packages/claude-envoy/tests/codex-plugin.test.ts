@@ -131,9 +131,10 @@ describe("the built Codex plugin", () => {
     expect(readFileSync(join(out, "dist", "envoy-channel.js"), "utf8")).toBe(
       "// a stand-in bundle\n",
     )
-    expect(readdirSync(join(out, "skills")).sort()).toEqual(
-      readdirSync(join(packageRoot, "skills")).sort(),
-    )
+    const skills = readdirSync(join(out, "skills")).sort()
+    expect(skills).toEqual(readdirSync(join(packageRoot, "skills")).sort())
+    expect(skills).toContain("envoy")
+    expect(skills).not.toContain("sdd")
     const hooks = JSON.parse(readFileSync(join(out, "hooks", "hooks.json"), "utf8"))
     expect(Object.keys(hooks.hooks).sort()).toEqual([
       "PostToolUse",
