@@ -100,6 +100,8 @@ The refusals are a character that does not print in the DSN (`str.isprintable()`
 The `--dbname` mode refuses one more: any keyword whose value holds such a character, since it writes every value back.
 Each refusal names what libpq read — the host, the hostaddr or the service, or else the keyword alone — and prints no other part of the DSN, because the user name and the password are in it.
 It prints a value only where every character of the value prints, so a refusal is one line and writes no escape sequence to the terminal.
+It prints none of these values, and `(not printed)` in their place, where libpq and Go's `net/url` end the user name and password at different `@`s: libpq ends them at the first `@` before the first `/`, and `net/url` at the last `@` before the first `/`, `?` or `#`.
+There, text libpq reads after its `@` as the host can be part of the password to `net/url`, so a refusal that printed it would print part of the password.
 Each value is decoded with `errors="surrogateescape"`, which round-trips every byte, so host mode takes the DSNs libpq takes, whatever bytes a password holds: it writes no value back.
 Where `ctypes.util.find_library("pq")` finds no libpq, every DSN is refused and the refusal names libpq.
 There is no second, weaker check to fall back on.

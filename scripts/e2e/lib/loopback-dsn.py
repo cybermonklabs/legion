@@ -75,8 +75,12 @@ evil.example. libpq also decodes a percent sign in a parameter key, so `%68ost=`
 
 A refusal prints the host, the hostaddr or the service name it read, and prints that value only
 when every character of it prints, so a refusal is one line and writes no escape sequence to the
-terminal. A refusal about another keyword names that keyword and prints no value of it. It
-prints no other part of the DSN, because the user name and the password are in it.
+terminal. It prints none of them, and `(not printed)` in its place, where libpq and Go's net/url
+end the user name and password at different `@`s: libpq ends them at the first `@` before the
+first `/`, net/url at the last `@` before the first `/`, `?` or `#`, so text libpq reads after its
+`@` as the host can be part of the password to net/url. A refusal about another keyword names
+that keyword and prints no value of it. It prints no other part of the DSN, because the user name
+and the password are in it.
 
 This helper needs libpq itself. Where ctypes.util.find_library("pq") finds none, every DSN is
 refused and the refusal names libpq: there is no second, weaker check to fall back on.
@@ -99,6 +103,13 @@ LOOPBACK = ("127.0.0.1", "localhost", "::1")
 URL_PREFIXES = ("postgresql://", "postgres://")
 
 USERINFO = frozenset(string.ascii_letters + string.digits + "-._:~!$&'()*+,;=%")
+
+NOT_PRINTED = "(not printed)"
+
+WHY_NOT_PRINTED = (
+    "; this refusal prints no value libpq read, since libpq and Go's net/url end the user name"
+    " and password at different `@`s, and net/url can read that value as part of the password"
+)
 
 
 class Refusal(Exception):
@@ -202,6 +213,23 @@ def connection_string(read):
     return " ".join(f"{keyword}={quoted(read[keyword])}" for keyword in sorted(read))
 
 
+def user_info_ends_agree(dsn):
+    """Return whether libpq and Go's net/url end the user name and password of dsn at the same
+    `@`, or both read none.
+
+    libpq ends them at the first `@` before the first `/`. net/url ends the URL at the first `#`,
+    starts the query at the first `?`, ends the authority at the first `/`, and ends the user name
+    and password at the authority's last `@`. Where the two differ, text libpq reads after its `@`
+    can be part of the password to net/url. A keyword/value string holds no user name or password
+    for net/url.
+    """
+    if not dsn.startswith(URL_PREFIXES):
+        return True
+    rest = dsn.partition("://")[2]
+    authority = rest.partition("#")[0].partition("?")[0].partition("/")[0]
+    return rest.partition("/")[0].find("@") == authority.rfind("@")
+
+
 def host_and_keywords(dsn, what):
     """Return the one loopback host libpq reads from dsn and every keyword it reads, or raise
     the Refusal dsn earns."""
@@ -213,7 +241,8 @@ def host_and_keywords(dsn, what):
         )
     read = parsed(libpq(), dsn.encode("utf-8", "surrogateescape"))
 
-
+    agree = user_info_ends_agree(dsn)
+    why = "" if agree else WHY_NOT_PRINTED
     for keyword in ("host", "hostaddr", "service"):
         code = unprintable_character(read.get(keyword, ""))
         if code is not None:
@@ -223,28 +252,30 @@ def host_and_keywords(dsn, what):
             )
     if read.get("service", "") != "":
         raise Refusal(
-            f"must carry no service parameter: libpq reads service={read['service']} from"
-            " ~/.pg_service.conf, and that entry can set hostaddr, which sends the connection to"
-            " another address"
+            "must carry no service parameter: libpq reads"
+            f" service={read['service'] if agree else NOT_PRINTED} from ~/.pg_service.conf, and"
+            f" that entry can set hostaddr, which sends the connection to another address{why}"
         )
     if read.get("hostaddr", "") != "":
         raise Refusal(
-            f"must carry no hostaddr parameter: libpq reads hostaddr={read['hostaddr']} and"
-            " connects to that address, whatever the host name is"
+            "must carry no hostaddr parameter: libpq reads"
+            f" hostaddr={read['hostaddr'] if agree else NOT_PRINTED} and connects to that address,"
+            f" whatever the host name is{why}"
         )
     host = read.get("host", "")
     if host == "":
         raise Refusal(f"names no host: libpq would read PGHOST or its own default, and {what}")
     hosts = host.split(",")
     if len(hosts) > 1:
-        named = ", ".join(hosts)
+        named = ", ".join(hosts) if agree else NOT_PRINTED
         raise Refusal(
             f"must name one host: libpq reads {len(hosts)} ({named}), and it connects to the next"
-            " one when the first does not answer"
+            f" one when the first does not answer{why}"
         )
     if host not in LOOPBACK:
         raise Refusal(
-            f"must name 127.0.0.1, localhost or ::1: libpq reads the host {host}, and {what}"
+            "must name 127.0.0.1, localhost or ::1: libpq reads the host"
+            f" {host if agree else NOT_PRINTED}, and {what}{why}"
         )
     return host, read
 
@@ -254,7 +285,7 @@ def rewritten(dsn, what, database):
     Refusal it earns. libpq reads the string back: the check is libpq's answer, not the rebuild.
     """
     host, read = host_and_keywords(dsn, what)
-
+    agree = user_info_ends_agree(dsn)
 
     for keyword in sorted(read):
         code = unprintable_character(read[keyword])
@@ -270,8 +301,9 @@ def rewritten(dsn, what, database):
     lost = sorted(keyword for keyword in want if got.get(keyword) != want[keyword])
     if lost:
         raise Refusal(
-            f"cannot be rewritten to name the database {shown(database)} on the host {host}:"
-            f" the rewritten connection string loses what the DSN sets for {', '.join(lost)}"
+            f"cannot be rewritten to name the database {shown(database)} on the host"
+            f" {host if agree else NOT_PRINTED}: the rewritten connection string loses what the DSN"
+            f" sets for {', '.join(lost)}{'' if agree else WHY_NOT_PRINTED}"
         )
     return string
 
@@ -308,11 +340,7 @@ def net_url_host_and_port(hostport):
 
 def url_host(dsn, what):
     """Return the one loopback host libpq reads from dsn where Go's net/url reads the same
-    authority from the DSN's own text, or raise the Refusal dsn earns.
-
-    libpq ends the user information at the first `@` before the first `/`. net/url ends the
-    authority at the first `/` or `?`, and the user information at the authority's last `@`.
-    """
+    authority from the DSN's own text, or raise the Refusal dsn earns."""
     host, read = host_and_keywords(dsn, what)
     if not dsn.startswith(URL_PREFIXES):
         raise Refusal(
@@ -326,10 +354,9 @@ def url_host(dsn, what):
             " first `#`, where libpq reads on; write a `#` of a user name, a password or a"
             " parameter as %23"
         )
-    before_path = dsn.partition("://")[2].partition("/")[0]
-    authority = before_path.partition("?")[0]
+    authority = dsn.partition("://")[2].partition("/")[0].partition("?")[0]
     at = authority.rfind("@")
-    if at != before_path.find("@"):
+    if not user_info_ends_agree(dsn):
         raise Refusal(
             "must end its user information at the same `@` for libpq and for Go's net/url, which"
             " the run hands the DSN to: libpq ends it at the first `@` before the first `/`, and"
