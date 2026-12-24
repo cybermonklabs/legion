@@ -496,6 +496,7 @@ func (c *attestationKinds) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r)
 }
 
+//nolint:paralleltest // githubrest.SetTransport changes the process's GitHub transport.
 func TestAttestationReadsGitHubUnderItsOwnKind(t *testing.T) {
 	calls := &attestationKinds{}
 	githubrest.SetTransport(calls)
@@ -591,6 +592,7 @@ func TestAttestationReadNamesTheRunsEntryWhileTheClaimServesTheEntryBefore(t *te
 }
 
 func TestAttestationCompletionSharesReworkAtTheJoinedHead(t *testing.T) {
+	t.Parallel()
 	for _, role := range []claim.Role{claim.RoleTester, claim.RoleReviewer} {
 		t.Run(string(role), func(t *testing.T) {
 			h, facts, attester, req := attestationHandoffFixture(t, role, nil)
@@ -636,6 +638,7 @@ func TestAttestationCompletionSharesReworkAtTheJoinedHead(t *testing.T) {
 }
 
 func TestAttestationCompletionRechecksTheSharedRead(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name         string
 		holdA, stale bool

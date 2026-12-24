@@ -257,15 +257,15 @@ func TestTheIntakeExportsItsLagAndOldestPendingAge(t *testing.T) {
 	r.publishDelivery(ciTestKind, "delivery-blocked", `{}`)
 	testwait.Until(t, "the first batch to block in its commit", func() (int64, bool) { return commits.Load(), commits.Load() == 1 })
 	var last uint64
-	for i := range 50 {
+	for i := range ciFetchMax + 50 {
 		last = r.publishDelivery(ciTestKind, fmt.Sprintf("delivery-pending-%d", i), `{}`)
 	}
-	testwait.Span(t, 2*time.Second, "the first message to grow 2 s old while the 50 wait")
+	testwait.Span(t, 2*time.Second, "the queued messages to grow 2 s old")
 	close(gates[0])
 	testwait.Until(t, "the second batch to block in its commit", func() (int64, bool) { return commits.Load(), commits.Load() == 2 })
 	lag, age := r.metricValue("envoy_dispatch_ci_intake_lag_messages"), r.metricValue("envoy_dispatch_ci_intake_oldest_pending_seconds")
 	if seconds, _ := strconv.Atoi(age); lag != "50" || seconds < 2 {
-		t.Errorf("the check after the first batch set lag %q and oldest pending age %q, want 50 and 2 s or more", lag, age)
+		t.Errorf("the check before the second commit set lag %q and oldest pending age %q; want 50 not yet delivered and age at least 2 s", lag, age)
 	}
 	close(gates[1])
 	r.awaitApplied(last)

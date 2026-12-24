@@ -25,6 +25,7 @@ go_library(
 go_test(
     name = "shimwire_test",
     srcs = [
+        "adopt_test.go",
         "agentpreload_test.go",
         "chunks_test.go",
         "frames_test.go",

@@ -35,6 +35,7 @@ const (
 // A task's prompt intent and confirming card take name the same delivery and send,
 // with one send per Envoy session and publication key. MarshalJSON writes each kind's fields.
 type Event struct {
+	ID         string `json:"-"`
 	Kind       string `json:"kind"`
 	Issue      string `json:"issue"`
 	Role       string `json:"role"`

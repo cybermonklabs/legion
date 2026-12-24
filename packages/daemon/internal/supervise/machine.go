@@ -481,6 +481,7 @@ type Deps struct {
 	Limits                  Limits
 	Timeouts                Timeouts
 	WorkerEvent             func(context.Context, workerevent.Event) error
+	WorkerEventsWith        func(context.Context, []workerevent.Event, func(context.Context) error) error
 	WorkerPrompt            func(context.Context, workerevent.Event, Delivery, string) error
 	WorkerRelease           string
 	ControllerSessionMaxAge time.Duration
@@ -670,6 +671,7 @@ type Machine struct {
 	reviewRefused         string
 	committing            rolePhase
 	refusedEarlierRelease uint64
+	owedEvents            []owedEvent
 	completedTask         string
 	workAdvance           WorkAdvance
 	carryPending          bool
@@ -820,7 +822,7 @@ func (m *Machine) build(c Claim) {
 }
 
 func (m *Machine) Handle(ctx context.Context, ev Event) error {
-	return m.handle(ctx, ev, nil, nil, nil)
+	return m.handle(ctx, ev, nil, nil, nil, nil)
 }
 
 // this report failed the claim, which only a refused turn's report does, refused with a status that
@@ -843,7 +845,7 @@ func (m *Machine) HandleTurnOutcome(ctx context.Context, r RequestTurnOutcome) (
 		}
 		answer = TurnOutcomeAnswer{RefusedRun: c.RefusedRun(), Failed: m.turnOutcomeFailed}
 		m.turnOutcomeFailed = false
-	}, nil, nil)
+	}, nil, nil, nil)
 	if m.turnOutcomeDecided != nil {
 		m.turnOutcomeDecided()
 	}
@@ -852,14 +854,14 @@ func (m *Machine) HandleTurnOutcome(ctx context.Context, r RequestTurnOutcome) (
 
 func (m *Machine) HandleStart(ctx context.Context, ev Event) (launched <-chan struct{}, done <-chan error) {
 	written, answer := make(chan struct{}), make(chan error, 1)
-	go func() { answer <- m.handle(ctx, ev, nil, written, nil) }()
+	go func() { answer <- m.handle(ctx, ev, nil, written, nil, nil) }()
 	return written, answer
 }
 
 func (m *Machine) HandleAnswering(ctx context.Context, ev Event) (answered <-chan error, written func(), done <-chan error) {
 	a := &answering{answer: make(chan error, 1), written: make(chan struct{})}
 	answer := make(chan error, 1)
-	go func() { answer <- m.handle(ctx, ev, nil, nil, a) }()
+	go func() { answer <- m.handle(ctx, ev, nil, nil, a, nil) }()
 	return a.answer, sync.OnceFunc(func() { close(a.written) }), answer
 }
 
@@ -900,7 +902,7 @@ func askedByHolder(ev Event) bool {
 	return false
 }
 
-func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched chan struct{}, answered *answering) (err error) {
+func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched chan struct{}, answered *answering, result *owedEvent) (err error) {
 	if m.evicted.Load() {
 		return ErrEvicted
 	}
@@ -971,6 +973,12 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	if token := claimOf(ev); token != m.claim.Token {
 		return fmt.Errorf("supervise: %T for claim %s reached the machine of %s", ev, token, m.claim.Token)
 	}
+	defer func() {
+		if result != nil {
+			m.oweWorkerEvent(*result)
+		}
+		m.writeOwedWorkerEventsAlone(ctx)
+	}()
 	if m.rereadOwed != "" {
 		return m.awaitRead(ctx, ev)
 	}
@@ -1028,6 +1036,10 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		}
 		m.reparkWake(ctx, dropped)
 		return refusal
+	}
+	if result != nil {
+		m.oweWorkerEvent(*result)
+		result = nil
 	}
 	from, held := m.claim.State, m.held != nil
 	err = r.act(m, ctx, ev)
@@ -1546,6 +1558,7 @@ func (m *Machine) Evict() bool {
 		return false
 	}
 	m.evicted.Store(true)
+	m.dropOwedWorkerEvents(errEvictedWithOwedEvents)
 	return true
 }
 
@@ -3446,7 +3459,7 @@ func (m *Machine) writeCarried(ctx context.Context) error {
 }
 
 func (m *Machine) putDelivery(ctx context.Context, d Delivery) error {
-	return m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.PutDelivery(ctx, m.claim.Token, d) })
+	return m.writeClaim(ctx, m.withOwedEvents(func(ctx context.Context) error { return m.deps.Store.PutDelivery(ctx, m.claim.Token, d) }))
 }
 
 func (m *Machine) markDeliveryRan(ctx context.Context) error {
@@ -3454,7 +3467,7 @@ func (m *Machine) markDeliveryRan(ctx context.Context) error {
 		return nil
 	}
 	token, id := m.claim.Token, m.claim.Pending.ID
-	err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.MarkDeliveryRan(ctx, token, id) })
+	err := m.writeClaim(ctx, m.withOwedEvents(func(ctx context.Context) error { return m.deps.Store.MarkDeliveryRan(ctx, token, id) }))
 	if err == nil || errors.Is(err, ErrNoSuchDelivery) || errors.Is(err, ErrOtherDelivery) {
 		return nil
 	}
@@ -3462,7 +3475,7 @@ func (m *Machine) markDeliveryRan(ctx context.Context) error {
 }
 
 func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) error {
-	if err := m.writeClaim(ctx, func(ctx context.Context) error { return m.deps.Store.PutClaimAndDelivery(ctx, c, d) }); err != nil {
+	if err := m.writeClaim(ctx, m.withOwedEvents(func(ctx context.Context) error { return m.deps.Store.PutClaimAndDelivery(ctx, c, d) })); err != nil {
 		return err
 	}
 	m.confirmWork(c.WorkAdvance)

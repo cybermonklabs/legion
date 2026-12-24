@@ -517,6 +517,31 @@ func TestAnUnknownTaskPublishWarnsOnlyOnceWhileItRetries(t *testing.T) {
 	}
 }
 
+func TestAWorkerLaneStoreFaultOnAnUnknownTaskRetryWarns(t *testing.T) {
+	h := newHarness(t)
+	h.reach(StateReady)
+	h.tasks.loseNextStoredAnswer(notify.ErrUnreadAnswer)
+	h.must(askedDelivery)
+	first := h.tasks.all()
+	if len(first) != 1 || first[0].EventID == "" || first[0].Answer.EventID != "" {
+		t.Fatalf("want one stored task with its answer lost; got %+v", first)
+	}
+	h.m.deps.WorkerEvent = func(_ context.Context, event workerevent.Event) error {
+		if event.Kind == workerevent.Prompt {
+			return fmt.Errorf("worker lane store unavailable")
+		}
+		return nil
+	}
+	h.advance(testRPC)
+	if tried := h.tasks.all(); len(tried) != 1 {
+		t.Fatalf("retry crossed the worker lane store failure and published: %+v", tried)
+	}
+	want := []slog.Level{slog.LevelWarn}
+	if got := h.records.levels("supervise: the worker lane did not record the task; the task was not published"); !slices.Equal(got, want) {
+		t.Fatalf("worker lane store fault log levels = %v; want %v", got, want)
+	}
+}
+
 func TestARecoveryOfAnUntakenEnvoyTaskKeepsItsDeliveryID(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateReady)

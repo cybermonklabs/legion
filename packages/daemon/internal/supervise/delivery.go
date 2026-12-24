@@ -1120,10 +1120,11 @@ func (m *Machine) startSend(ctx context.Context) error {
 			}
 		}
 		var stored notify.Stored
+		var result *owedEvent
 		if err == nil {
 			stored, err = publishTask(working, m.deps.Tasks, session, key, payload)
 			if records && errors.Is(err, context.DeadlineExceeded) {
-				m.recordTaskPublishTimeout(working, intent)
+				result = m.recordTaskPublishTimeout(working, intent)
 			}
 		}
 		var ev Event
@@ -1133,7 +1134,7 @@ func (m *Machine) startSend(ctx context.Context) error {
 			ev = TaskPublished{Claim: token, Generation: generation, DeliveryID: payload.DeliveryID, Stored: stored, Key: key,
 				Hash: hash, News: news, send: send}
 		}
-		if handleErr := m.Handle(working, ev); handleErr != nil {
+		if handleErr := m.handle(working, ev, nil, nil, nil, result); handleErr != nil {
 			m.log.Log(working, DecisionErrorLevel(handleErr), "supervise: send outcome", "delivery", payload.DeliveryID, "error", handleErr)
 		}
 		m.finishGoroutine()

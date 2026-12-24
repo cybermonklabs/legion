@@ -396,6 +396,7 @@ var rebuildFields = map[string]string{
 	"reviewRefused":         built,
 	"committing":            "kept: the answer of the launch of the generation it names and of the phase entry it was read for, which the row records the process of where it names that generation; at another generation or entry it is read again (roleCommits)",
 	"refusedEarlierRelease": built,
+	"owedEvents":            "kept: worker events the store did not take, which the row does not hold; the next decision writes them again",
 	"completedTask":         built + ": a rebuild has no proven end of the turn that took the task",
 	"workAdvance":           built + ": reread reapplies any later invalidation after rebuilding",
 	"carryPending":          built,

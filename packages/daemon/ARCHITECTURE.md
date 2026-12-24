@@ -221,6 +221,12 @@ The daemon is one pipeline, and each stage has one home:
   Worker launches, task send intents, card takes, releases, ends, accepted role notices and send-backs go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane.
   A task records its intent before Envoy publication.
   The worker lane counts delivery only when the session takes the matching card, not when the listener stores it.
+  When a publish times out and the store does not record that result, the claim's machine keeps it across rebuilds, but not across daemon restarts.
+  A retry can write the result with the delivery update that records the timeout, or after that update is stored.
+  The worker lane's five-minute tick also retries owed results, including for idle claims.
+  After one day, the machine logs the owed result as dropped instead of writing it.
+  Each attempt uses the same result ID. The outbox records it in `worker_event_ids` in the same transaction as the event, and a repeat queues no second event.
+  The tick deletes IDs after a week, longer than a machine keeps owed results.
 
 - Before an update round suspends a pod, each member's claim durably records the replacement, its old incarnation and the pod's UID, because shutdown can report a turn's end before the runtime sees the pod displaced, and that end must not retire the task the resumed session still needs.
   The claim's state machine restores the record when it is built, before a timer or event can settle the task, even after a refused write; claim writes within the daemon's process keep it, and letting the held process go clears it.

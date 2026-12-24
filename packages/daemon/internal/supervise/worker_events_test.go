@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -337,6 +340,232 @@ func TestPromptReasonNamesWhyEachTaskIsSent(t *testing.T) {
 				t.Fatalf("promptReason = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+type storedResult struct {
+	send     string
+	facts    []string
+	attempts int
+	joined   []int
+	ids      []string
+}
+
+func storedTimeoutResults(t *testing.T, failures int, failure error, joins bool) (storedResult, *harness) {
+	t.Helper()
+	h := readyHarness(t)
+	var mu sync.Mutex
+	var stored []workerevent.Event
+	var got storedResult
+	h.m.deps.WorkerEvent = func(_ context.Context, event workerevent.Event) error {
+		mu.Lock()
+		defer mu.Unlock()
+		switch event.Kind {
+		case workerevent.Prompt:
+			got.send = event.Send
+		case workerevent.PromptResult:
+			got.attempts++
+			got.ids = append(got.ids, event.ID)
+			if got.attempts <= failures {
+				return failure
+			}
+		}
+		stored = append(stored, event)
+		return nil
+	}
+	if joins {
+		h.m.deps.WorkerEventsWith = func(ctx context.Context, events []workerevent.Event, write func(context.Context) error) error {
+			if err := write(ctx); err != nil {
+				return err
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			n := h.store.load(h.token).Pending.SendFailures
+			for _, event := range events {
+				got.ids = append(got.ids, event.ID)
+				stored = append(stored, event)
+				got.joined = append(got.joined, n)
+			}
+			return nil
+		}
+	}
+	h.tasks.loseNextStoredAnswer(context.DeadlineExceeded)
+	publishedTask(h, "row-1")
+	h.must(StreamAnswered{Claim: h.token, Model: "test/model", Generation: h.generation()})
+	mu.Lock()
+	defer mu.Unlock()
+	got.facts = factsOf(stored, got.send)
+	return got, h
+}
+
+func TestAPublishTimeoutResultTheStoreDidNotTakeIsStoredOnceItRecovers(t *testing.T) {
+	outage := &pgconn.PgError{Code: "57P01", Message: "terminating connection due to administrator command"}
+	for _, tc := range []struct {
+		name     string
+		failures int
+		joins    bool
+		attempts int
+		joined   []int
+	}{
+		{name: "a result the store took is not written again", attempts: 1},
+		{name: "one failed write is written again after the publish's outcome", failures: 1, attempts: 2},
+		{name: "two failed writes are written again after the next decision", failures: 2, attempts: 3},
+		{name: "one failed write is written with the failed publish's delivery write", failures: 1, joins: true, attempts: 1, joined: []int{1}},
+		{name: "a result the store took is not carried by a delivery write", joins: true, attempts: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _ := storedTimeoutResults(t, tc.failures, outage, tc.joins)
+			want := []string{"prompt:implementer start", "prompt_result:timeout"}
+			if got.send == "" || !slices.Equal(got.facts, want) {
+				t.Fatalf("stored facts of send %q = %v, want %v for the timed-out send", got.send, got.facts, want)
+			}
+			if got.attempts != tc.attempts || !slices.Equal(got.joined, tc.joined) {
+				t.Fatalf("result writes alone = %d, joined with publish failure counts %v; want %d and %v", got.attempts, got.joined, tc.attempts, tc.joined)
+			}
+			id := workerevent.PromptResult + ":" + got.send
+			if want := slices.Repeat([]string{id}, tc.attempts+len(tc.joined)); !slices.Equal(got.ids, want) {
+				t.Fatalf("the result's writes carried ids %v, want %v", got.ids, want)
+			}
+		})
+	}
+}
+
+func TestAPublishTimeoutResultTheStoreRefusedIsDroppedNamingItsSend(t *testing.T) {
+	got, h := storedTimeoutResults(t, 2, &pgconn.PgError{Code: "23514", Message: "the outbox row breaks a check"}, true)
+	if want := []string{"prompt:implementer start"}; !slices.Equal(got.facts, want) || got.attempts != 1 || len(got.joined) != 0 {
+		t.Fatalf("stored facts of the send = %v after %d result writes and joined %v, want %v after one write", got.facts, got.attempts, got.joined, want)
+	}
+	lines := h.records.of(droppedWorkerEventLine)
+	if len(lines) != 1 {
+		t.Fatalf("the dropped result is logged %d times, want once; log:\n%s", len(lines), h.logs.String())
+	}
+	if send, _ := lines[0].attr("send"); send.String() != got.send || lines[0].level != slog.LevelError {
+		t.Fatalf("the drop is logged at %s naming send %s, want at %s naming %s", lines[0].level, send, slog.LevelError, got.send)
+	}
+}
+
+func TestAnOwedPublishTimeoutResultIsStoredOnlyAfterItsOwnOutcome(t *testing.T) {
+	outage := &pgconn.PgError{Code: "57P01", Message: "terminating connection due to administrator command"}
+	for _, joins := range []bool{false, true} {
+		t.Run(fmt.Sprintf("joined writes %t", joins), func(t *testing.T) {
+			h := readyHarness(t)
+			var attempts int
+			var failures []int
+			record := func(_ context.Context, event workerevent.Event) error {
+				if event.Kind != workerevent.PromptResult {
+					return nil
+				}
+				attempts++
+				if attempts == 1 {
+					h.store.fail("PutDelivery", outage)
+					return outage
+				}
+				failures = append(failures, h.store.load(h.token).Pending.SendFailures)
+				return nil
+			}
+			h.m.deps.WorkerEvent = record
+			if joins {
+				h.m.deps.WorkerEventsWith = func(ctx context.Context, events []workerevent.Event, write func(context.Context) error) error {
+					if err := write(ctx); err != nil {
+						return err
+					}
+					for _, event := range events {
+						if err := record(ctx, event); err != nil {
+							return err
+						}
+					}
+					return nil
+				}
+			}
+			h.tasks.loseNextStoredAnswer(context.DeadlineExceeded)
+			publishedTask(h, "row-1")
+			h.m.WriteOwedWorkerEvents(h.ctx)
+			if p := h.store.load(h.token).Pending; p.SendFailures != 0 || attempts != 1 {
+				t.Fatalf("stored delivery has %d publish failures and the result was tried %d times; want no stored failure and no result retry while the outcome write is owed", p.SendFailures, attempts)
+			}
+			h.store.fail("PutDelivery", nil)
+			h.must(StreamAnswered{Claim: h.token, Model: "test/model", Generation: h.generation()})
+			h.m.WriteOwedWorkerEvents(h.ctx)
+			if !slices.Equal(failures, []int{1}) {
+				t.Fatalf("publish failures stored at each result retry = %v, want one retry with the outcome in the row", failures)
+			}
+		})
+	}
+}
+
+func TestAnOwedPublishTimeoutResultDoesNotJoinAnEarlierClaimRepair(t *testing.T) {
+	h := readyHarness(t)
+	outage := &pgconn.PgError{Code: "57P01", Message: "terminating connection due to administrator command"}
+	var earlierErr error
+	var attempts int
+	var joined []int
+	h.m.deps.WorkerEvent = func(_ context.Context, event workerevent.Event) error {
+		if event.Kind != workerevent.PromptResult {
+			return nil
+		}
+		attempts++
+		if attempts > 1 {
+			return nil
+		}
+		h.store.fail("PutClaim", outage)
+		earlierErr = h.m.Handle(h.ctx, StreamTurnStart{Claim: h.token})
+		h.store.fail("PutClaim", nil)
+		return outage
+	}
+	h.m.deps.WorkerEventsWith = func(ctx context.Context, events []workerevent.Event, write func(context.Context) error) error {
+		if err := write(ctx); err != nil {
+			return err
+		}
+		for range events {
+			joined = append(joined, h.store.load(h.token).Pending.SendFailures)
+		}
+		return nil
+	}
+	h.tasks.loseNextStoredAnswer(context.DeadlineExceeded)
+	publishedTask(h, "row-1")
+	if earlierErr == nil || len(h.records.of(repairedWriteLine)) != 1 {
+		t.Fatalf("the earlier decision returned %v; want a failed claim write followed by its repair; log:\n%s", earlierErr, h.logs.String())
+	}
+	if attempts != 1 || !slices.Equal(joined, []int{1}) {
+		t.Fatalf("result writes alone = %d, joined with publish failure counts %v; want one initial write and one retry with the outcome, not with the earlier repair", attempts, joined)
+	}
+}
+
+func TestAnOwedPublishTimeoutResultSurvivesAClaimRebuild(t *testing.T) {
+	h := readyHarness(t)
+	var attempts []string
+	h.m.deps.WorkerEvent = func(_ context.Context, event workerevent.Event) error {
+		if event.Kind != workerevent.PromptResult {
+			return nil
+		}
+		attempts = append(attempts, event.ID)
+		if len(attempts) == 1 {
+			h.store.fail("PutDelivery", &pgconn.PgError{Code: "23514", Message: "refuse the delivery row"})
+			return &pgconn.PgError{Code: "57P01", Message: "terminating connection due to administrator command"}
+		}
+		return nil
+	}
+	h.m.deps.WorkerEventsWith = func(ctx context.Context, events []workerevent.Event, write func(context.Context) error) error {
+		if err := write(ctx); err != nil {
+			return err
+		}
+		for _, event := range events {
+			if err := h.m.deps.WorkerEvent(ctx, event); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	h.tasks.loseNextStoredAnswer(context.DeadlineExceeded)
+	publishedTask(h, "row-1")
+	if len(h.records.of(RereadLine)) != 1 || len(attempts) != 1 || attempts[0] == "" {
+		t.Fatalf("result attempts %v; want one failed write with an id and one rebuild; log:\n%s", attempts, h.logs.String())
+	}
+	h.store.fail("PutDelivery", nil)
+	h.m.WriteOwedWorkerEvents(h.ctx)
+	h.m.WriteOwedWorkerEvents(h.ctx)
+	if !slices.Equal(attempts, []string{attempts[0], attempts[0]}) {
+		t.Fatalf("result attempts after the rebuild = %v, want one retry under the original id", attempts)
 	}
 }
 
