@@ -393,12 +393,17 @@ func (w *seedWriter) writeDocumentVersion(ctx context.Context, id, markdown stri
 	for index, offset := range offsets {
 		blocks[index] = model.ArtifactBlock{ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To}
 	}
+	starts, err := versions.TaskRunStarts(1, rendered, nil)
+	if err != nil {
+		return fmt.Errorf("read its task run starts: %w", err)
+	}
 	insert, args, err := versions.Insert(versions.InsertParams{
 		Columns:       "artifact_id, number, authors, named, created_at",
 		Values:        "$1, 1, '[]', false, $2",
 		Args:          []any{id, at},
 		Markdown:      rendered,
 		SchemaVersion: pmdoc.DocumentSince(tree),
+		TaskRunStarts: starts,
 	})
 	if err != nil {
 		return fmt.Errorf("its version: %w", err)

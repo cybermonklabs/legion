@@ -1,0 +1,227 @@
+package versions
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+)
+
+const PlanTaskBlockType = "plan_task"
+
+func taskIDs(markdown string) ([]string, error) {
+	if !strings.Contains(markdown, PlanTaskBlockType) {
+		return nil, nil
+	}
+	blocks, err := pmdoc.VersionSource(markdown)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, block := range blocks {
+		if block.Type == PlanTaskBlockType && block.SavedID != "" {
+			ids = append(ids, block.SavedID)
+		}
+	}
+	return ids, nil
+}
+
+func continueTaskRuns(number int, ids []string, previous map[string]int) map[string]int {
+	starts := make(map[string]int, len(ids))
+	for _, id := range ids {
+		start := previous[id]
+		if start == 0 {
+			start = number
+		}
+		starts[id] = start
+	}
+	return starts
+}
+
+func TaskRunStarts(number int, markdown string, previous map[string]int) (map[string]int, error) {
+	ids, err := taskIDs(markdown)
+	if err != nil {
+		return nil, err
+	}
+	return continueTaskRuns(number, ids, previous), nil
+}
+
+func ReadTaskRunStarts(ctx context.Context, q Querier, artifactID string, number int) (starts map[string]int, legacy bool, err error) {
+	var document bool
+	err = q.QueryRow(ctx, `
+		select f.task_run_starts, v.markdown is not null or f.text_form is not null
+		from artifact_versions v left join public.artifact_version_forms f on f.version_id = v.id
+		where v.artifact_id = $1 and v.number = $2`, artifactID, number).Scan(&starts, &document)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, nil
+	}
+	return starts, document && starts == nil, err
+}
+
+func TaskRunStartsForWrite(ctx context.Context, q Querier, artifactID string, number int, markdown string, pending map[string]int) (map[string]int, error) {
+	ids, err := taskIDs(markdown)
+	if err != nil {
+		return nil, err
+	}
+	if pending != nil || number == 1 || len(ids) == 0 {
+		return continueTaskRuns(number, ids, pending), nil
+	}
+	prior, legacy, err := ReadTaskRunStarts(ctx, q, artifactID, number-1)
+	if err != nil {
+		return nil, err
+	}
+	starts := continueTaskRuns(number, ids, prior)
+	if legacy {
+		if err := extendTaskRuns(ctx, q, artifactID, number, starts); err != nil {
+			return nil, err
+		}
+	}
+	return starts, nil
+}
+
+func extendTaskRuns(ctx context.Context, q Querier, artifactID string, selected int, starts map[string]int) error {
+	for highest, page := selected-1, 8; highest >= 1; highest, page = highest-page, page*2 {
+		lowest := max(highest-page+1, 1)
+		reached, err := extendTaskRunsPage(ctx, q, artifactID, lowest, highest, starts)
+		if err != nil || reached != lowest {
+			return err
+		}
+	}
+	return nil
+}
+
+func extendTaskRunsPage(ctx context.Context, q Querier, artifactID string, lowest, highest int, starts map[string]int) (int, error) {
+	rows, err := q.Query(ctx, `
+		select v.number, f.task_run_starts, coalesce(f.schema_version, 0),
+		       case when f.task_run_starts is null then `+TextOf("v")+` end
+		from artifact_versions v left join public.artifact_version_forms f on f.version_id = v.id
+		where v.artifact_id = $1 and v.number between $2 and $3
+		order by v.number desc
+	`, artifactID, lowest, highest)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	reached := highest + 1
+	for rows.Next() {
+		var number, schemaVersion int
+		var text *string
+		var stored map[string]int
+		if err := rows.Scan(&number, &stored, &schemaVersion, &text); err != nil {
+			return 0, err
+		}
+		if number != reached-1 {
+			return reached, nil
+		}
+		if stored != nil {
+			for id, start := range starts {
+				if start == number+1 && stored[id] != 0 {
+					starts[id] = stored[id]
+				}
+			}
+			return reached, nil
+		}
+		if text == nil {
+			return reached, nil
+		}
+		if err := (Stored{Number: number, Text: *text, SchemaVersion: schemaVersion}).Admit(); err != nil {
+			return 0, fmt.Errorf("admit version %d: %w", number, err)
+		}
+		ids, err := taskIDs(*text)
+		if err != nil {
+			return 0, fmt.Errorf("parse version %d: %w", number, err)
+		}
+		extended := false
+		for _, id := range ids {
+			if starts[id] == number+1 {
+				starts[id] = number
+				extended = true
+			}
+		}
+		if !extended {
+			return reached, nil
+		}
+		reached = number
+	}
+	return reached, rows.Err()
+}
+
+type TaskRunStartsCursor struct {
+	ArtifactID string
+	Number     int
+}
+
+func FillTaskRunStartsBatch(ctx context.Context, tx pgx.Tx, after TaskRunStartsCursor, artifactID string) (TaskRunStartsCursor, int64, error) {
+	const batchSize = 128
+	if after.ArtifactID == "" {
+		after.ArtifactID = artifactID
+		if after.ArtifactID == "" {
+			after.ArtifactID = "00000000-0000-0000-0000-000000000000"
+		}
+	}
+	statement := `
+		select v.artifact_id::text, v.number, v.id::text, coalesce(f.schema_version, 0), ` + TextOf("v") + `,
+		       (select pf.task_run_starts from artifact_versions p
+		          join public.artifact_version_forms pf on pf.version_id = p.id
+		         where p.artifact_id = v.artifact_id and p.number = v.number - 1)
+		from artifact_versions v left join public.artifact_version_forms f on f.version_id = v.id
+		where (v.artifact_id, v.number) > ($1::uuid, $2)
+		  and f.task_run_starts is null
+		  and (v.markdown is not null or f.text_form is not null)`
+	args := []any{after.ArtifactID, after.Number, batchSize}
+	if artifactID != "" {
+		statement += ` and v.artifact_id = $4`
+		args = append(args, artifactID)
+	}
+	statement += ` order by v.artifact_id, v.number limit $3 for key share of v`
+	rows, err := tx.Query(ctx, statement, args...)
+	if err != nil {
+		return TaskRunStartsCursor{}, 0, err
+	}
+	defer rows.Close()
+	var versionIDs []string
+	var values []json.RawMessage
+	var last TaskRunStartsCursor
+	var lastStarts map[string]int
+	for rows.Next() {
+		var next TaskRunStartsCursor
+		var id, markdown string
+		var schemaVersion int
+		var previous map[string]int
+		if err := rows.Scan(&next.ArtifactID, &next.Number, &id, &schemaVersion, &markdown, &previous); err != nil {
+			return TaskRunStartsCursor{}, 0, err
+		}
+		if next.ArtifactID == last.ArtifactID && next.Number == last.Number+1 {
+			previous = lastStarts
+		}
+		version := Stored{Number: next.Number, Text: markdown, SchemaVersion: schemaVersion}
+		if err := version.Admit(); err != nil {
+			return TaskRunStartsCursor{}, 0, fmt.Errorf("admit version %d of %s: %w", next.Number, next.ArtifactID, err)
+		}
+		starts, err := TaskRunStarts(next.Number, markdown, previous)
+		if err != nil {
+			return TaskRunStartsCursor{}, 0, fmt.Errorf("parse version %d of %s: %w", next.Number, next.ArtifactID, err)
+		}
+		encoded, err := json.Marshal(starts)
+		if err != nil {
+			return TaskRunStartsCursor{}, 0, err
+		}
+		versionIDs = append(versionIDs, id)
+		values = append(values, encoded)
+		last, lastStarts = next, starts
+	}
+	if err := rows.Err(); err != nil || last.ArtifactID == "" {
+		return TaskRunStartsCursor{}, 0, err
+	}
+	tag, err := tx.Exec(ctx, `
+		insert into public.artifact_version_forms (version_id, task_run_starts)
+		select id, starts from unnest($1::uuid[], $2::jsonb[]) as v(id, starts)
+		on conflict (version_id) do update set task_run_starts = excluded.task_run_starts
+		where artifact_version_forms.task_run_starts is null`, versionIDs, values)
+	return last, tag.RowsAffected(), err
+}

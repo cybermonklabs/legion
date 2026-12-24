@@ -496,6 +496,32 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 	})
 }
 
+func TestAStepOffServerBackfillsTaskRunStartsBeforeServing(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	seedReleaseFill(t, db, 1)
+	const doc = "00000000-0000-0000-0000-000000000001"
+	const task = ":::plan_task{#review steps=\"tester\"}\nReview the draft.\n:::\n"
+	const changed = ":::plan_task{#review steps=\"tester\"}\nReview the revised draft.\n:::\n"
+	migrateSQL(t, db, `update artifact_versions set markdown = $2 where artifact_id = $1 and number = 1`, doc, task)
+	migrateSQL(t, db, `
+		insert into artifact_versions (artifact_id, number, markdown)
+		values ($1, 2, $2), ($1, 3, 'No tasks.'), ($1, 4, $2), ($1, 6, $2)`, doc, changed)
+
+	env := stepEnvironment(t, db)
+	delete(env, "DISPATCH_MIGRATE_STEP")
+	p := stepProcess(t, db, env)
+	waitReadyz(t, p)
+	got := migrateRead[string](t, db, `
+		select jsonb_object_agg(v.number, to_jsonb(f)->'task_run_starts')::text
+		from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
+		where v.artifact_id = $1`, doc)
+	const want = `{"1": {"review": 1}, "2": {"review": 1}, "3": {}, "4": {"review": 4}, "6": {"review": 6}}`
+	if got != want {
+		t.Errorf("step-off Dispatch served with stored task run starts %s, want %s", got, want)
+	}
+}
+
 func TestTheDecisionsPassRecordsItsEndWhenNothingIsOwed(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
@@ -551,8 +577,10 @@ func TestADecisionsRecordOfAnotherBuildReleasesNoWait(t *testing.T) {
 	}
 	releaseResult(t, env, 0, aID, "migrate")
 	requireDecisionsReceipts(t, db, aID)
-	if err := readiness.RecordPassReceipt(testwait.Context(t), db.Pool, readiness.PassVersionCountsFill, bID); err != nil {
-		t.Fatal(err)
+	for _, pass := range []string{readiness.PassVersionCountsFill, readiness.PassTaskRunStartsFill} {
+		if err := readiness.RecordPassReceipt(testwait.Context(t), db.Pool, pass, bID); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	unlock := holdServingRegistry(t, db)
