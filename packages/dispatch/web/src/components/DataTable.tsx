@@ -592,7 +592,7 @@ export function DataTable<Row>({
           </table>
         )}
         box={{
-          className: `min-w-0 overflow-auto rounded-xl border ${borderDefault}`,
+          className: `min-w-0 scroll-pt-table-head overflow-auto rounded-lg border ${borderDefault}`,
           "data-control": CONTROL.dataTable,
           "data-testid": scrollTestId,
           element: "div",
@@ -601,7 +601,6 @@ export function DataTable<Row>({
             overflowAnchor: "none",
             height: fitRows ? undefined : layout.boxHeight,
             maxHeight: fitRows ? layout.boxHeight : undefined,
-            scrollPaddingTop: 64,
           },
           // Firefox makes a box that scrolls and holds controls a Tab stop of its own, which
           // Chromium and WebKit do not: -1 takes that stop away, while the header's controls and

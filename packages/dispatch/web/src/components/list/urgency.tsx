@@ -23,7 +23,7 @@ export function UrgencyBadge({ urgency }: { urgency: AskUrgency | null }): React
   const tone = URGENCY_BADGES[urgency];
   return (
     <span
-      className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap ${tone.bg} ${tone.text}`}
+      className={`inline-flex h-5 shrink-0 items-center rounded-full px-2 text-xs font-medium whitespace-nowrap ${tone.bg} ${tone.text}`}
       data-inbox-urgency={urgency}
       data-list-part="urgency"
       data-list-form="badge"

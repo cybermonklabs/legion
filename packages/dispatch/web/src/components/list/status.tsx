@@ -74,7 +74,7 @@ export function StatusPill({ children }: { children: ReactNode }): ReactNode {
   const page = usePageWords();
   return (
     <Pill
-      className="gap-1.5 font-semibold tracking-wide uppercase"
+      className="gap-1 font-semibold"
       data-list-part="status"
       data-list-form="pill"
       tone="status"
@@ -99,7 +99,7 @@ export function StatusOutline({
   return (
     // biome-ignore lint/a11y/noLabelWithoutControl: the caller supplies the status select as this label's child.
     <label
-      className={`inline-flex min-h-6 shrink-0 items-stretch gap-1 rounded-full px-2 text-xs leading-[18px] font-semibold shadow-[inset_0_0_0_1px_currentColor] ${statusTone(status)}`}
+      className={`inline-flex min-h-6 shrink-0 items-stretch gap-1 rounded-full px-2 text-xs font-semibold shadow-[inset_0_0_0_1px_currentColor] ${statusTone(status)}`}
       data-list-part="status"
       data-list-form="outline"
     >
@@ -120,7 +120,7 @@ export function StatusSelectPill({
 }): ReactNode {
   return (
     <span
-      className={`flex min-h-11 shrink-0 items-center rounded-full border text-sm font-semibold uppercase tracking-wide md:min-h-8 has-focus-visible:ring-2 ${hasFocusVisibleRing} ${borderDefault} ${statusPill.bg} ${statusPill.text}`}
+      className={`flex min-h-11 shrink-0 items-center rounded-full border text-sm font-semibold md:min-h-8 has-focus-visible:ring-2 ${hasFocusVisibleRing} ${borderDefault} ${statusPill.bg} ${statusPill.text}`}
       data-list-part="status"
       data-list-form="select-pill"
     >
@@ -146,7 +146,7 @@ export function StatusDetails({
 }): ReactNode {
   return (
     <span
-      className={`inline-flex items-center gap-1 rounded-full border border-current px-2 text-xs leading-[18px] font-semibold ${statusTone(status)}`}
+      className={`inline-flex items-center gap-1 rounded-full border border-current px-2 text-xs font-semibold ${statusTone(status)}`}
       data-list-part="status"
       data-list-form="details"
       {...words.pageChrome}
@@ -196,7 +196,7 @@ export function StatusRail({
 export function StatusBadge({ status }: { status: string }): ReactNode {
   return (
     <span
-      className={`rounded-full px-2 py-0.5 font-medium ${badgeLow.bg} ${badgeLow.text}`}
+      className={`inline-flex h-5 items-center rounded-full px-2 font-medium ${badgeLow.bg} ${badgeLow.text}`}
       data-list-part="status"
       data-list-form="badge"
     >

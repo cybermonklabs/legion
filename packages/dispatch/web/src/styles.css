@@ -24,6 +24,7 @@
 
 @theme {
   --container-ask-block-line: 36rem;
+  --spacing-table-head: 64px;
 }
 
 @property --foot-clearance {

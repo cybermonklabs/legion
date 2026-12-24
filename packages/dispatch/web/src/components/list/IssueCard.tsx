@@ -53,7 +53,7 @@ export function IssueCard({
   return (
     <article
       aria-label={`${issue.key} ${issue.title}`}
-      className={`relative cursor-grab rounded-xl border p-3 ${card} ${cardHoverBorder} ${listFocusRing} ${
+      className={`relative cursor-grab rounded-lg border p-3 ${card} ${cardHoverBorder} ${listFocusRing} ${
         isDragging ? "opacity-50" : ""
       }`}
       data-board-card={issue.key}
