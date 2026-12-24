@@ -242,6 +242,50 @@ func TestAHeldBootServesItsGitHubQuotaReadsItsRatesAndPublishesThem(t *testing.T
 	}
 }
 
+func TestABootHeldOnARateLimitedKeyProofServesTheRefusal(t *testing.T) {
+	t.Cleanup(func() { githubrest.SetTransport(nil) })
+	github := rateStandInFor(t, quotaFixtureInstallations())
+	began := time.Now()
+	github.spendLists(began.Add(time.Hour))
+	cfg, o, _ := quotaWorkflowFixture(t, github, gitHubQuotaListenAddrVariable+"=127.0.0.1:0")
+	var logs testlog.Buffer
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, cfg, slog.New(slog.NewJSONHandler(&logs, nil)), bootEnviron(cfg, o)) }()
+	defer func() {
+		cancel()
+		if err := testwait.Receive(t, "the daemon's run to return", done); err != nil {
+			t.Errorf("run: %v", err)
+		}
+	}()
+	testwait.Eventually(t, "the boot to wait out the key proof's rate limit", func() bool {
+		return len(loggedLines(t, logs.String(), rateLimitWaitLine)) > 0
+	})
+	addresses := loggedMessages(t, logs.String(), "github quota metrics listening")
+	if len(addresses) != 1 {
+		t.Fatalf("quota listener startup messages while the key proof waits = %v; want one with the bound address", addresses)
+	}
+	address, _ := addresses[0]["address"].(string)
+	probe := daemon{t: t, base: "http://" + address, client: pollClient}
+	status, body := probe.request(http.MethodGet, "/metrics", nil, false)
+	if status != http.StatusOK {
+		t.Fatalf("GET /metrics while the key proof waits = %d: %s", status, body)
+	}
+	var refused []string
+	for line := range strings.Lines(string(body)) {
+		if strings.HasPrefix(line, "github_api_rate_limit_last_refusal_timestamp_seconds{") && strings.Contains(line, `resource="core"`) && strings.Contains(line, `class="primary"`) {
+			refused = append(refused, line)
+		}
+	}
+	if len(refused) != 1 {
+		t.Fatalf("primary core refusal series while the key proof waits = %v, want the key proof's one:\n%s", refused, body)
+	}
+	_, value, _ := strings.Cut(strings.TrimSpace(refused[0]), "} ")
+	if at, err := strconv.ParseFloat(value, 64); err != nil || at < float64(began.Unix()) || at > float64(time.Now().Unix()) {
+		t.Errorf("the refusal's time = %q (%v), want a timestamp from this boot", value, err)
+	}
+}
+
 func TestGitHubQuotaMetricsDoesNotListenUnlessConfigured(t *testing.T) {
 	github := rateStandInFor(t, quotaFixtureInstallations())
 	cfg, o, _ := quotaWorkflowFixture(t, github)

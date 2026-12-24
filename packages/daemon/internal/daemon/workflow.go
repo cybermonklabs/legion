@@ -225,6 +225,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		owned, counter = countingTokens(cfg.GitHubApps, githubAPI, recordRateReleases(st.Pool(), log), log)
 		if quota != nil {
 			quota.observe(counter)
+			quota.serve(log)
 		}
 		receipts = githubrate.NewReceiptStream(githubrate.NativeIdentity("daemon", cfg.Revision), log, time.Now)
 		counter.SetReceiptStream(receipts)

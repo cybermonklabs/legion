@@ -150,10 +150,7 @@ func (w *workflowRuntime) startRateEvents(ctx context.Context, stopBy func() tim
 	}
 }
 
-func (w *workflowRuntime) observeGitHub(ctx context.Context, quota *gitHubQuotaListener) {
-	if quota != nil {
-		quota.serve(w.log)
-	}
+func (w *workflowRuntime) observeGitHub(ctx context.Context) {
 	if w.rates == nil && w.receipts == nil {
 		return
 	}

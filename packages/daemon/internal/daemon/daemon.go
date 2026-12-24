@@ -294,7 +294,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	}
 	if workflow != nil {
 		hold.nameBoot(ctx, workflow.bootRecord)
-		workflow.observeGitHub(pg.Worker(ctx, pg.ClassSupervise), quota)
+		workflow.observeGitHub(pg.Worker(ctx, pg.ClassSupervise))
 		var cancelAfterMint context.CancelFunc
 		boot, cancelAfterMint = bootBudget(ctx)
 		defer cancelAfterMint()

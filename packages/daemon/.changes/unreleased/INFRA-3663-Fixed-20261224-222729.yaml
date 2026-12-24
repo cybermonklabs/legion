@@ -1,11 +1,12 @@
 kind: Fixed
 body: >-
   A daemon whose boot does not finish now still reports its GitHub use. The GitHub quota metrics
-  endpoint (`LEGION_GITHUB_QUOTA_METRICS_LISTEN_ADDR`), the `github_rate_reading` lines and the
-  native cost receipts' checkpoints start once the boot holds its GitHub Apps, and the
-  `github_rate` messages start once its NATS connection is made. Before, all of them started only
-  when the daemon began to serve its API, so a boot held for hours in a catch-up made GitHub calls
-  that no reading, gauge or message showed.
+  endpoint (`LEGION_GITHUB_QUOTA_METRICS_LISTEN_ADDR`) serves as soon as the daemon builds its
+  GitHub counting transport, so it shows a rate-limit refusal of the App logins or key proof while
+  the boot waits it out. The `github_rate_reading` lines and the native cost receipts' checkpoints
+  start once the boot holds its GitHub Apps, and the `github_rate` messages start once its NATS
+  connection is made. Before, all of them started only when the daemon began to serve its API, so
+  a boot held for hours made GitHub calls that no reading, gauge or message showed.
 time: 2026-12-24T22:27:29Z
 custom:
     Issue: INFRA-3663
