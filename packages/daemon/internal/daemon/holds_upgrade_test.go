@@ -63,7 +63,10 @@ func heldEntryRecovery(t *testing.T, existingDebt, existingStart bool) {
 		}
 		row.Attempts, row.LastError = 2, "retry later"
 		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-			return record.NewStore().EnqueueStart(ctx, tx, row)
+			_, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
+				values ('supervise', $1, $2::jsonb, $3, $4, $5, now(), '', null)`,
+				row.Issue, string(row.Payload), row.Attempts, row.NextAt, row.LastError)
+			return err
 		}); err != nil {
 			t.Fatalf("queue the predecessor's matching start: %v", err)
 		}
