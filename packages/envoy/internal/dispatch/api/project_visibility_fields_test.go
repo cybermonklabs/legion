@@ -10,10 +10,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -45,6 +47,7 @@ func TestProjectVisibilityFields(t *testing.T) {
 		{"every_answer_path_keeps_its_rules_alone", everyAnswerPathKeepsItsRulesAlone},
 		{"a_raised_write_answer_reads_its_project_again", aRaisedWriteAnswerReadsItsProjectAgain},
 		{"a_held_read_answers_the_sight_after_its_wait", aHeldReadAnswersTheSightAfterItsWait},
+		{"a_held_write_answers_the_authority_after_its_wait", aHeldWriteAnswersTheAuthorityAfterItsWait},
 	} {
 		t.Run(subtest.name, func(t *testing.T) {
 			t.Parallel()
@@ -385,31 +388,41 @@ func aRaisedWriteAnswerReadsItsProjectAgain(t *testing.T) {
 
 func aHeldReadAnswersTheSightAfterItsWait(t *testing.T) {
 	const narrowed = "narrowed@example.com"
-	f := newPathFixture(t, "AA")
+	f := newPathFixture(t, "AA", "AB")
 	seedMember(t, f.database, f.deps, narrowed, "full", "")
 	f.listWithNoAnswer(t, "PRIV", accessFull)
 	f.listWithNoAnswer(t, "PRIV", narrowed)
+	f.listWithNoAnswer(t, "AB", accessAdmin)
 	hold := lockstep.HoldOwner(t, f.database, &lockstep.Hold{Name: "AA's owner lock"}, store.ProjectOwner("AA"))
-	b := f.startServerB(t, true)
-	const target = "/api/v2/projects/PRIV/access"
-	removedRead := startResultRequest(b, newDispatchRequest(t, http.MethodGet, target, nil, accessFull))
-	narrowedRead := startResultRequest(b, newDispatchRequest(t, http.MethodGet, target, nil, narrowed))
-	if early, ok, _ := storetest.AwaitOwnerLockWaiter(t, f.database, "step 1: B's start raise", removedRead); ok {
-		t.Fatalf("step 1: B's GET %s as %s answered (%d %.400s) before B's start raise waited on AA's owner lock", target, accessFull, early.Code, early.Body.String())
+	held := &heldCallerReads{}
+	b := f.startTracedServerB(t, true, held)
+	reads := []struct {
+		login, target, change string
+		refused               bool
+		answer                <-chan *httptest.ResponseRecorder
+	}{
+		{accessFull, "/api/v2/projects/PRIV/access", "taken off PRIV's list", true, nil},
+		{narrowed, "/api/v2/projects/PRIV/access", "narrowed to restricted", false, nil},
+		{accessAdmin, "/api/v2/projects/PRIV/access", "an administrator PRIV does not list, narrowed to restricted", true, nil},
+		{accessAdmin, "/api/v2/projects/AB/access", "an administrator AB lists, narrowed to restricted", false, nil},
 	}
-	testwait.Span(t, time.Second, "B authenticates both reads and holds them on its start raise inside its own process, "+
-		"whose wait the test reads no state of; the span lets each read take its caller's sight before the test changes it")
-	for _, read := range []<-chan *httptest.ResponseRecorder{removedRead, narrowedRead} {
-		select {
-		case early := <-read:
-			t.Fatalf("step 1: a GET %s answered (%d %.400s) while B's start raise waits on AA's owner lock", target, early.Code, early.Body.String())
-		default:
-		}
+	for i, read := range reads {
+		reads[i].answer = startResultRequest(b, heldCaller(newDispatchRequest(t, http.MethodGet, read.target, nil, read.login)))
 	}
+	if early, ok, _ := storetest.AwaitOwnerLockWaiter(t, f.database, "step 1: B's start raise", reads[0].answer); ok {
+		t.Fatalf("step 1: B's GET %s as %s answered (%d %.400s) before B's start raise waited on AA's owner lock",
+			reads[0].target, reads[0].login, early.Code, early.Body.String())
+	}
+	answers := make([]<-chan *httptest.ResponseRecorder, len(reads))
+	for i, read := range reads {
+		answers[i] = read.answer
+	}
+	held.await(t, "step 1: the four reads' callers resolved at authentication", answers)
 
 	for _, change := range []struct{ what, statement, login string }{
 		{"take " + accessFull + " off PRIV's list", `delete from project_access where project_key = 'PRIV' and principal_kind = 'person' and principal = $1`, accessFull},
 		{"narrow " + narrowed + " to a restricted member", `update people set member_kind = 'restricted' where email = $1`, narrowed},
+		{"narrow the administrator " + accessAdmin + " to a restricted member", `update people set member_kind = 'restricted' where email = $1`, accessAdmin},
 	} {
 		if tag, err := f.database.Pool.Exec(context.Background(), change.statement, change.login); err != nil || tag.RowsAffected() != 1 {
 			t.Fatalf("step 2: %s: %d rows (%v), want one", change.what, tag.RowsAffected(), err)
@@ -417,16 +430,142 @@ func aHeldReadAnswersTheSightAfterItsWait(t *testing.T) {
 	}
 	hold.Release()
 
-	wantAccess(t, "step 3: B's GET "+target+" as "+accessFull+", taken off PRIV's list while the read waited", awaitResponse(t, removedRead),
-		http.StatusNotFound, apicode.ProjectNotFound)
-	response := awaitResponse(t, narrowedRead)
-	if _, ok := visibilityAnswerOf(t, "step 3: B's GET "+target+" as "+narrowed, response); ok {
-		record := decodeBody[model.ProjectAccess](t, response)
-		if !slices.Equal(record.People, []string{narrowed}) || len(record.Groups) != 0 {
-			t.Errorf("step 3: B's GET %s as %s, narrowed to restricted while the read waited, answered people %v and groups %v; want the limited record, people [%s] and no group",
-				target, narrowed, record.People, record.Groups, narrowed)
+	for _, read := range reads {
+		what := "step 3: B's GET " + read.target + " as " + read.login + ", " + read.change + " while the read waited"
+		response := awaitResponse(t, read.answer)
+		if read.refused {
+			wantAccess(t, what, response, http.StatusNotFound, apicode.ProjectNotFound)
+			continue
+		}
+		if _, ok := visibilityAnswerOf(t, what, response); ok {
+			record := decodeBody[model.ProjectAccess](t, response)
+			if !slices.Equal(record.People, []string{read.login}) || len(record.Groups) != 0 {
+				t.Errorf("%s: answered people %v and groups %v; want the limited record, people [%s] and no group",
+					what, record.People, record.Groups, read.login)
+			}
 		}
 	}
+}
+
+func aHeldWriteAnswersTheAuthorityAfterItsWait(t *testing.T) {
+	const added = "added@example.com"
+	ctx := context.Background()
+	f := newPathFixture(t, "AA", "AB", "AC", "AD")
+	accessWrite(t, f.database, "give AB to "+accessFull, func(tx pgx.Tx) error {
+		_, _, err := access.SetOwner(ctx, tx, f.deps.Events, "AB", accessFull, model.Actor{Kind: "user", ID: accessOwner})
+		return err
+	})
+	f.listWithNoAnswer(t, "AC", accessAdmin)
+	minted := f.send(t, http.MethodPost, "/api/v2/me/agent-tokens",
+		map[string]any{"name": "the owner's token for AA", "projects": []string{"AA"}, "scopes": []string{model.ScopePerson, model.ScopeApprove}}, accessOwner)
+	wantAccess(t, "step 1: the owner mints a token that lists AA alone", minted, http.StatusCreated, apicode.Code{})
+	token := decodeBody[struct {
+		Token string `json:"token"`
+	}](t, minted).Token
+	tokenWrite := httptest.NewRequest(http.MethodPut, "/api/v2/projects/AD/access/persons/"+added, nil)
+	tokenWrite.Header.Set("Authorization", "Bearer "+token)
+	before := f.accessRowsAndChanges(t, "AB", "AC", "AD")
+
+	hold := lockstep.HoldOwner(t, f.database, &lockstep.Hold{Name: "AA's owner lock"}, store.ProjectOwner("AA"))
+	held := &heldCallerReads{}
+	b := f.startTracedServerB(t, true, held)
+	writes := []struct {
+		what            string
+		status          int
+		code            apicode.Code
+		answer          <-chan *httptest.ResponseRecorder
+		change, changed string
+	}{
+		{"AB's owner adds " + added + " to AB", http.StatusForbidden, apicode.ProjectOwnerRequired,
+			startResultRequest(b, heldCaller(newDispatchRequest(t, http.MethodPut, "/api/v2/projects/AB/access/persons/"+added, nil, accessFull))),
+			`update people set member_kind = 'restricted' where email = $1`, accessFull},
+		{"the administrator adds " + added + " to AC, which lists them", http.StatusForbidden, apicode.ProjectOwnerRequired,
+			startResultRequest(b, heldCaller(newDispatchRequest(t, http.MethodPut, "/api/v2/projects/AC/access/persons/"+added, nil, accessAdmin))),
+			`update people set member_kind = 'restricted' where email = $1`, accessAdmin},
+		{"the owner's token that lists AA alone adds " + added + " to the public AD", http.StatusNotFound, apicode.ProjectNotFound,
+			startResultRequest(b, heldCaller(tokenWrite)),
+			`update projects set visibility = 'private' where key = $1`, "AD"},
+	}
+	if early, ok, _ := storetest.AwaitOwnerLockWaiter(t, f.database, "step 2: B's start raise", writes[0].answer); ok {
+		t.Fatalf("step 2: %s answered (%d %.400s) before B's start raise waited on AA's owner lock", writes[0].what, early.Code, early.Body.String())
+	}
+	answers := make([]<-chan *httptest.ResponseRecorder, len(writes))
+	for i, write := range writes {
+		answers[i] = write.answer
+	}
+	held.await(t, "step 2: the three writes' callers resolved at authentication", answers)
+
+	for _, write := range writes {
+		if tag, err := f.database.Pool.Exec(ctx, write.change, write.changed); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("step 3: %s for %s: %d rows (%v), want one", write.change, write.what, tag.RowsAffected(), err)
+		}
+	}
+	hold.Release()
+
+	for _, write := range writes {
+		wantAccess(t, "step 4: "+write.what+", after "+write.change+" ("+write.changed+") while the write waited",
+			awaitResponse(t, write.answer), write.status, write.code)
+	}
+	if after := f.accessRowsAndChanges(t, "AB", "AC", "AD"); after != before {
+		t.Errorf("step 4: AB, AC and AD's lists and access changes are %s, want %s as before the writes: each refused write changes nothing", after, before)
+	}
+}
+
+func (f visibilityFieldsFixture) accessRowsAndChanges(t *testing.T, keys ...string) string {
+	t.Helper()
+	var rows, changes string
+	if err := f.database.Pool.QueryRow(context.Background(), `
+		select
+			coalesce((select string_agg(project_key || ':' || principal_kind || ':' || principal, ',' order by project_key, principal_kind, principal)
+				from project_access where project_key = any($1)), ''),
+			coalesce((select string_agg(id::text, ',' order by id) from events
+				where type = 'project.access_changed' and project_key = any($1)), '')
+	`, keys).Scan(&rows, &changes); err != nil {
+		t.Fatalf("read the lists and access changes of %v: %v", keys, err)
+	}
+	return "lists [" + rows + "], changes [" + changes + "]"
+}
+
+type heldCallerKey struct{}
+
+type heldCallerReadKey struct{}
+
+type heldCallerReads struct {
+	ended atomic.Int64
+}
+
+func (h *heldCallerReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if ctx.Value(heldCallerKey{}) != nil && isViewerResolve(data.SQL) {
+		return context.WithValue(ctx, heldCallerReadKey{}, true)
+	}
+	return ctx
+}
+
+func (h *heldCallerReads) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if read, _ := ctx.Value(heldCallerReadKey{}).(bool); read && data.Err == nil {
+		h.ended.Add(1)
+	}
+}
+
+func (h *heldCallerReads) await(t *testing.T, what string, answers []<-chan *httptest.ResponseRecorder) {
+	t.Helper()
+	early := testwait.Until(t, what, func() (*httptest.ResponseRecorder, bool) {
+		for _, answer := range answers {
+			select {
+			case response := <-answer:
+				return response, true
+			default:
+			}
+		}
+		return nil, h.ended.Load() >= int64(len(answers))
+	})
+	if early != nil {
+		t.Fatalf("%s: a held request answered (%d %.400s) while B's start raise waits on AA's owner lock", what, early.Code, early.Body.String())
+	}
+}
+
+func heldCaller(request *http.Request) *http.Request {
+	return request.WithContext(context.WithValue(request.Context(), heldCallerKey{}, true))
 }
 
 func (f visibilityFieldsFixture) writeBehindAStateWrite(t *testing.T, step, key string, write *http.Request, change string) []visibilityFieldsAnswer {
@@ -491,9 +630,15 @@ func visibilityFieldsOptions(t *testing.T, issuer *serviceTokenIssuer, registry 
 
 func (f visibilityFieldsFixture) startServerB(t *testing.T, floorUnwaited bool) http.Handler {
 	t.Helper()
+	return f.startTracedServerB(t, floorUnwaited, nil)
+}
+
+func (f visibilityFieldsFixture) startTracedServerB(t *testing.T, floorUnwaited bool, tracer pgx.QueryTracer) http.Handler {
+	t.Helper()
 	options := visibilityFieldsOptions(t, f.issuer, metrics.New())
 	options.store = f.database
 	options.floorUnwaited = floorUnwaited
+	options.tracer = tracer
 	handler, _, _, _ := newRegisteredTestServer(t, options)
 	return handler
 }

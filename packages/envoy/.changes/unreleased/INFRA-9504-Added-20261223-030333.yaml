@@ -12,9 +12,11 @@ body: |-
   process answers a revision below the highest it answered for the project, also after a restore
   of the database, apart from the stored first answer that a keyed write's repeat returns. A
   closing project still answers `visibility: public`. GET `/projects/{key}/access` reads whom
-  the caller sees in its own statement, so a caller taken off a private project's list, or made
-  a restricted member, while the read waits for the start raise is answered as they are at the
-  read. `/metrics` adds `envoy_dispatch_projects_closing` and
+  the caller sees, and whether an administrator reaches the whole record, in its own statement,
+  and each access write decides its caller's sight, kind and authority under the project's lock;
+  so a caller taken off a private project's list, made a restricted member, or whose token no
+  longer reaches the project while the request waits for the start raise is answered or refused
+  as they are once it runs. `/metrics` adds `envoy_dispatch_projects_closing` and
   `envoy_dispatch_projects_closing_oldest_seconds`, which each process reads from the database
   every 15 seconds; a scrape runs no SQL.
 time: 2026-12-23T03:03:33Z

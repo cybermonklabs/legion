@@ -35,23 +35,18 @@ func (s *server) getProjectAccess(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	read := func(ctx context.Context) (projectAccessRead, error) {
-		record, err := access.ReadProject(ctx, pool, key)
-		return projectAccessRead{record: record}, err
+	credential, err := access.CredentialArgument(caller)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
-	if !s.adminReaches(r, viewer, key) {
-		credential, err := access.CredentialArgument(caller)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		read = func(ctx context.Context) (projectAccessRead, error) {
-			record, restricted, err := access.ReadProjectForCredential(ctx, pool, key, credential)
-			return projectAccessRead{record: record, restricted: restricted}, err
-		}
-	}
+	admin := s.adminCredentialReaches(r, viewer.Person, key)
 	answer, err := access.ReadAtServedRevision(r.Context(), s.revisions, pool, key,
-		func(answer projectAccessRead) int64 { return answer.record.VisibilityRevision }, read)
+		func(answer projectAccessRead) int64 { return answer.record.VisibilityRevision },
+		func(ctx context.Context) (projectAccessRead, error) {
+			record, restricted, err := access.ReadProjectForCredential(ctx, pool, key, credential, admin)
+			return projectAccessRead{record: record, restricted: restricted}, err
+		})
 	if err != nil {
 		s.writeAccessError(w, r, err)
 		return
@@ -176,11 +171,20 @@ func (s *server) projectAccessWriter(w http.ResponseWriter, r *http.Request) (mo
 		s.writeHandlerError(w, r, err)
 		return model.Actor{}, false
 	}
+	viewer, err := s.callerViewer(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Actor{}, false
+	}
 	owner, err := access.ReadOwner(r.Context(), pool, r.PathValue("key"))
-	return by, s.mayChangeAccess(w, r, by, owner, err)
+	return by, s.mayChangeAccess(w, r, by, owner, err, callerSight{sees: true, restricted: viewer.Restricted})
 }
 
-func (s *server) mayChangeAccess(w http.ResponseWriter, r *http.Request, by model.Actor, owner *string, err error) bool {
+type callerSight struct {
+	sees, restricted bool
+}
+
+func (s *server) mayChangeAccess(w http.ResponseWriter, r *http.Request, by model.Actor, owner *string, err error, sight callerSight) bool {
 	if err != nil {
 		s.writeAccessError(w, r, err)
 		return false
@@ -190,7 +194,12 @@ func (s *server) mayChangeAccess(w http.ResponseWriter, r *http.Request, by mode
 		s.writeHandlerError(w, r, err)
 		return false
 	}
-	if viewer.Restricted || !s.adminReaches(r, viewer, r.PathValue("key")) && (owner == nil || *owner != by.ID) {
+	admin := !sight.restricted && s.adminCredentialReaches(r, viewer.Person, r.PathValue("key"))
+	if !sight.sees && !admin {
+		writeError(w, r, apicode.ProjectNotFound, "project not found")
+		return false
+	}
+	if sight.restricted || !admin && (owner == nil || *owner != by.ID) {
 		writeError(w, r, apicode.ProjectOwnerRequired,
 			"only the project's owner or an administrator of this Dispatch changes who may see it")
 		return false
@@ -205,6 +214,11 @@ func (s *server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by m
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	credential, err := s.requestCredentialArgument(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -212,7 +226,11 @@ func (s *server) writeProjectAccess(w http.ResponseWriter, r *http.Request, by m
 	}
 	defer tx.Rollback(ctx)
 	owner, err := access.LockForAccessWrite(ctx, tx, key, "", removed)
-	if !s.mayChangeAccess(w, r, by, owner, err) {
+	var sight callerSight
+	if err == nil {
+		sight.sees, sight.restricted, err = access.CallerSight(ctx, tx, key, credential)
+	}
+	if !s.mayChangeAccess(w, r, by, owner, err, sight) {
 		return
 	}
 	answer, appended, err := write(ctx, tx, key)
@@ -256,7 +274,11 @@ func (s *server) writeAccessError(w http.ResponseWriter, r *http.Request, err er
 }
 
 func (s *server) adminReaches(r *http.Request, viewer model.Viewer, key string) bool {
-	if viewer.Restricted || viewer.Person == "" || !slices.Contains(s.deps.Admins, viewer.Person) {
+	return !viewer.Restricted && s.adminCredentialReaches(r, viewer.Person, key)
+}
+
+func (s *server) adminCredentialReaches(r *http.Request, person, key string) bool {
+	if person == "" || !slices.Contains(s.deps.Admins, person) {
 		return false
 	}
 	caller, ownSignIn, err := s.optionalActor(r)

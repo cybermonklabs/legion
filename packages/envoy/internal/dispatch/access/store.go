@@ -194,29 +194,45 @@ func lockProject(ctx context.Context, tx pgx.Tx, key string) error {
 // write answers with it inside the write, after the owner's check under the project's lock, so a
 // writer who gave the project away is still told what they wrote.
 func ReadProject(ctx context.Context, q store.Queryer, key string) (model.ProjectAccess, error) {
-	access, _, err := readProject(ctx, q, key, "", key)
+	access, _, err := readProject(ctx, q, key, `'{"open": true}'::jsonb`, "", key)
 	return access, err
 }
 
 // ReadProjectForCredential is ReadProject for the credential CredentialArgument binds, whose sight
 // the statement resolves in its own snapshot (ResolveArgumentSQL), and answers whether that sight is
-// a restricted member's. A wait before the read, such as on the start raise, then answers what the
-// credential sees at the read: a person taken off the project's list during it is refused, and one
-// narrowed to restricted is answered as restricted.
-func ReadProjectForCredential(ctx context.Context, q store.Queryer, key string, credential []byte) (model.ProjectAccess, bool, error) {
-	return readProject(ctx, q, key, ResolveArgumentSQL("$2"), key, credential)
+// a restricted member's. admin is whether the caller is an administrator whose credential reaches the
+// project (api's adminReaches without its member-kind test): such a caller reads the project whatever
+// its sight, unless the statement finds them a restricted member. A wait before the read, such as on
+// the start raise, then answers what the credential sees at the read: a person taken off the
+// project's list during it is refused, and one narrowed to restricted, an administrator too, is
+// answered as restricted.
+func ReadProjectForCredential(ctx context.Context, q store.Queryer, key string, credential []byte, admin bool) (model.ProjectAccess, bool, error) {
+	reach := `(` + ProjectClause("p.key", "viewer.arg") + ` or $3::boolean and ` + ViewerFlag("viewer.arg", "open") + `)`
+	return readProject(ctx, q, key, ResolveArgumentSQL("$2"), reach, key, credential, admin)
 }
 
-// readProject reads the access of project key as the visibility argument viewer computes sees it,
-// with whether that argument is a restricted member's, or ErrProjectNotFound, and
-// ErrProjectVisibilityStateMissing where the project has no state row. An empty viewer reads the
-// project whoever may see it.
-func readProject(ctx context.Context, q store.Queryer, key, viewer string, args ...any) (model.ProjectAccess, bool, error) {
+// CallerSight answers whether the credential CredentialArgument binds sees project key and whether
+// it is a restricted member's, resolved in q's snapshot (ResolveArgumentSQL). An access write reads
+// it under the project's lock, after its wait for the start raise, so a change of the caller's kind,
+// of their list or of the project's visibility during that wait decides the write.
+func CallerSight(ctx context.Context, q store.Queryer, key string, credential []byte) (sees, restricted bool, err error) {
+	if err := q.QueryRow(ctx, `
+		select `+ProjectClause("$1::text", "viewer.arg")+`, not `+ViewerFlag("viewer.arg", "open")+`
+		from (select `+ResolveArgumentSQL("$2")+` as arg) viewer
+	`, key, credential).Scan(&sees, &restricted); err != nil {
+		return false, false, fmt.Errorf("resolve the caller's sight of project %s: %w", key, err)
+	}
+	return sees, restricted, nil
+}
+
+// readProject reads the access of project key where reach passes, with the visibility argument
+// viewer computes as viewer.arg, and whether that argument is a restricted member's; or
+// ErrProjectNotFound, and ErrProjectVisibilityStateMissing where the project has no state row. An
+// empty reach reads the project whoever may see it.
+func readProject(ctx context.Context, q store.Queryer, key, viewer, reach string, args ...any) (model.ProjectAccess, bool, error) {
 	where := `p.key = $1`
-	if viewer == "" {
-		viewer = `'{"open": true}'::jsonb`
-	} else {
-		where += ` and ` + ProjectClause("p.key", "viewer.arg")
+	if reach != "" {
+		where += ` and ` + reach
 	}
 	var access model.ProjectAccess
 	var state visibilityStateColumns
