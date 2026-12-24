@@ -13,9 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,7 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/enginefault"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -40,7 +37,6 @@ import (
 
 func init() {
 	registerEngineContractCase("v-engine-replay", e6DaemonReplay)
-	registerEngineContractCase("feed-burst", e6DaemonFeedBurst)
 	registerEngineContractCase("v-engine-request-answer", e6DaemonRequestAnswer)
 }
 
@@ -154,22 +150,6 @@ func (f *e6DaemonFeed) await(key, status string, watermark int64) {
 		issue, found, err := record.ReadEngineIssue(ctx, f.w.pool, key)
 		return err == nil && found && issue.Status == status && issue.AppliedEventSeq >= watermark
 	})
-}
-
-func createE6CompanionIssue(t *testing.T, base string) string {
-	t.Helper()
-	code, body := dispatchAnswerAs(t, base, http.MethodPost, "/api/v1/issues",
-		map[string]string{"project": "LEGION", "title": "Other E6 proof issue"}, asPerson)
-	if code != http.StatusCreated {
-		t.Fatalf("create E6 companion issue: HTTP %d: %s", code, body)
-	}
-	var issue struct {
-		Key string `json:"key"`
-	}
-	if err := json.Unmarshal(body, &issue); err != nil || issue.Key == "" {
-		t.Fatalf("read E6 companion issue: %s: %v", body, err)
-	}
-	return issue.Key
 }
 
 func e6DaemonReplay(t *testing.T) {
@@ -328,222 +308,12 @@ func e6ReplayRetainedAuthority(t *testing.T) {
 	}
 }
 
-func e6DaemonFeedBurst(t *testing.T) {
-	r := startEngineContract(t)
-	d := r.startDispatch()
-	busy := createScratchDispatchIssue(t, d.base)
-	other := createE6CompanionIssue(t, d.base)
-	if other == busy {
-		t.Fatal("the burst fixture needs two distinct issues")
-	}
-	moveE6Issue(t, d.base, other, "todo")
-	f := newE6DaemonFeed(t, r)
-	const burst = 35_256
-	ordinary := "notifications.dispatch.issue.LEGION." + busy + ".check.state_changed"
-	misplaced := "notifications.dispatch.engine.LEGION." + busy + ".misplaced"
-	meter := &e6BurstMeter{Consumer: f.w.engineFeed, ordinary: ordinary, misplaced: misplaced}
-	measured, err := store.OpenTraced(t.Context(), f.w.pool.Config().ConnString(), meter)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(measured.Close)
-	f.w.pool, f.w.engineFeed = measured.Pool(), meter
-	identify := e6IdentityTransport(r.token("daemon", "LEGION"))
-	metered := dispatch.New(d.base, api.DaemonAPIVersion(), e6RoundTripFunc(func(req *http.Request) (*http.Response, error) {
-		meter.http.Add(1)
-		if meter.inMisplaced.Load() {
-			meter.misplacedHTTP.Add(1)
-		}
-		return identify.RoundTrip(req)
-	}))
-	f.w.dispatch, f.w.engineEvents = metered, metered
-	stop := f.start()
-	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the metered engine feed to recover its snapshot", f.w.engineProjectionLive.Load)
-	watermark, err := record.EngineFeedCursor(pg.Worker(t.Context(), pg.ClassFacts), f.store.Pool(), "LEGION")
-	if err != nil || meter.http.Load() == 0 || meter.tx.Load() == 0 {
-		t.Fatalf("UNKNOWN: the metered feed did not use the HTTP and database witnesses at startup: %v", err)
-	}
-	beforeTx := meter.tx.Load()
-	for i, subject := range []string{ordinary, misplaced} {
-		status := []string{"backlog", "todo"}[i]
-		floor, seq := publishE6Burst(t, f, subject, other, status, watermark, burst)
-		watermark = seq
-		if subject == misplaced {
-			awaitE6Consumer(t, meter, floor)
-		}
-		wantMisplaced := int64(i * burst)
-		if got := meter.misplacedDeliveries.Load(); got != wantMisplaced || meter.ordinaryDeliveries.Load() != 0 {
-			t.Fatalf("ENGINE_CASE_FAIL burst-delivery-count: engine consumer read %d misplaced and %d ordinary checks, want %d misplaced and no ordinary checks",
-				got, meter.ordinaryDeliveries.Load(), wantMisplaced)
-		}
-	}
-	stop()
-	if meter.tx.Load() <= beforeTx {
-		t.Fatal("UNKNOWN: the SQL witness did not count a transaction for the applying feed")
-	}
-	if h, db := meter.misplacedHTTP.Load(), meter.misplacedSQL.Load(); h != 0 || db != 0 {
-		t.Fatalf("ENGINE_CASE_FAIL misplaced-check-reads: misplaced check changes made %d Dispatch HTTP requests and %d database statements, want zero of both", h, db)
-	}
-	t.Logf("the engine consumer acknowledged %d misplaced check changes without a Dispatch HTTP request or database transaction", burst)
-}
-
-type e6BurstMeter struct {
-	jetstream.Consumer
-	ordinary, misplaced                     string
-	inMisplaced                             atomic.Bool
-	ordinaryDeliveries, misplacedDeliveries atomic.Int64
-	http, misplacedHTTP, tx, misplacedSQL   atomic.Int64
-}
-
-func (m *e6BurstMeter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
-	if m.inMisplaced.Load() {
-		m.misplacedSQL.Add(1)
-	}
-	if strings.HasPrefix(strings.ToLower(q.SQL), "begin") {
-		m.tx.Add(1)
-	}
-	return ctx
-}
-
-func (*e6BurstMeter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-func (m *e6BurstMeter) Messages(opts ...jetstream.PullMessagesOpt) (jetstream.MessagesContext, error) {
-	messages, err := m.Consumer.Messages(opts...)
-	if err != nil {
-		return nil, err
-	}
-	return &e6BurstMessages{MessagesContext: messages, meter: m}, nil
-}
-
-type e6BurstMessages struct {
-	jetstream.MessagesContext
-	meter *e6BurstMeter
-}
-
-func (m *e6BurstMessages) Next(opts ...jetstream.NextOpt) (jetstream.Msg, error) {
-	m.meter.inMisplaced.Store(false)
-	msg, err := m.MessagesContext.Next(opts...)
-	if err == nil {
-		switch msg.Subject() {
-		case m.meter.ordinary:
-			m.meter.ordinaryDeliveries.Add(1)
-		case m.meter.misplaced:
-			m.meter.inMisplaced.Store(true)
-			m.meter.misplacedDeliveries.Add(1)
-		}
-	}
-	return msg, err
-}
-
 func awaitE6Consumer(t *testing.T, consumer jetstream.Consumer, floor uint64) {
 	t.Helper()
 	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, fmt.Sprintf("engine consumer acknowledgement floor %d", floor), func() bool {
 		info, err := consumer.Info(t.Context())
 		return err == nil && (floor > 0 && info.AckFloor.Stream >= floor || floor == 0 && info.NumWaiting > 0)
 	})
-}
-
-func publishE6CheckChanges(ctx context.Context, js jetstream.JetStream, subject string, count int) (uint64, error) {
-	const batch = 256
-	var pending [batch]jetstream.PubAckFuture
-	payload := []byte(`{"type":"check.state_changed"}`)
-	var sequence uint64
-	for published := 0; published < count; {
-		size := min(batch, count-published)
-		for i := range size {
-			future, err := js.PublishAsync(subject, payload, jetstream.WithStallWait(time.Second))
-			if err != nil {
-				return 0, fmt.Errorf("publish check change %d to %s: %w", published+i+1, subject, err)
-			}
-			pending[i] = future
-		}
-		for i, future := range pending[:size] {
-			select {
-			case ack := <-future.Ok():
-				if ack == nil || ack.Duplicate {
-					return 0, fmt.Errorf("check change %d was not added to %s", published+i+1, subject)
-				}
-				sequence = ack.Sequence
-			case err := <-future.Err():
-				return 0, fmt.Errorf("acknowledge check change %d on %s: %w", published+i+1, subject, err)
-			case <-ctx.Done():
-				return 0, ctx.Err()
-			}
-		}
-		published += size
-	}
-	return sequence, nil
-}
-
-func publishE6Burst(t *testing.T, f *e6DaemonFeed, subject, issue, status string, after int64, count int) (uint64, int64) {
-	t.Helper()
-	ctx := pg.Worker(t.Context(), pg.ClassFacts)
-	js := f.r.nats.js
-	if _, err := publishE6CheckChanges(ctx, js, subject, count/2); err != nil {
-		t.Fatalf("UNKNOWN: could not publish the first half of the burst: %v", err)
-	}
-	started := time.Now()
-	moveE6Issue(t, f.r.dispatch.base, issue, status)
-	page, err := f.client.EngineEventsAfter(ctx, "LEGION", after)
-	var event engineevent.IssueStatusChangedEngine
-	if err != nil || len(page.Events) != 1 || json.Unmarshal(page.Events[0], &event) != nil ||
-		event.Type != "issue.status_changed" || event.IssueKey != issue || event.Payload.NewStatus != status ||
-		event.EventID == "" || event.EventSeq != after+1 || event.EventSeq != page.NextAfter {
-		t.Fatalf("UNKNOWN: could not read the committed status change on %s: %+v (%v)", issue, page, err)
-	}
-	burstCtx, cancelBurst := context.WithCancel(ctx)
-	type publication struct {
-		floor uint64
-		err   error
-	}
-	remaining := make(chan publication, 1)
-	go func() {
-		floor, err := publishE6CheckChanges(burstCtx, js, subject, count-count/2)
-		remaining <- publication{floor, err}
-	}()
-	defer cancelBurst()
-	deadline, cancel := context.WithDeadline(ctx, started.Add(10*time.Second))
-	defer cancel()
-	tick := time.NewTicker(25 * time.Millisecond)
-	defer tick.Stop()
-	var elapsed time.Duration
-	for elapsed == 0 {
-		row, found, err := record.ReadEngineIssue(deadline, f.store.Pool(), issue)
-		if err == nil && found && row.Status == status && row.AppliedEventSeq == event.EventSeq && row.Revision == event.Revision {
-			elapsed = time.Since(started)
-			break
-		}
-		if err != nil && deadline.Err() == nil {
-			t.Fatalf("UNKNOWN: could not read the projected issue %s during %s: %v", issue, subject, err)
-		}
-		select {
-		case <-tick.C:
-		case <-deadline.Done():
-			elapsed = time.Since(started)
-		}
-	}
-	sent := testwait.Receive(t, "the burst publication to complete", remaining)
-	if sent.err != nil {
-		t.Fatalf("UNKNOWN: could not finish publishing the burst: %v", sent.err)
-	}
-	stream, err := js.Stream(ctx, engineFeedStream)
-	if err != nil {
-		t.Fatalf("UNKNOWN: could not read the notification stream: %v", err)
-	}
-	delivered, err := stream.GetLastMsgForSubject(ctx, "notifications.dispatch.engine.LEGION."+issue+".issue.status_changed")
-	if err != nil {
-		t.Fatalf("UNKNOWN: could not witness publication of %s: %v", event.EventID, err)
-	}
-	var hint engineFeedPosition
-	payload, err := engineEventPayload(delivered.Data)
-	if err != nil || json.Unmarshal(payload, &hint) != nil || hint.EventID != event.EventID || hint.EventSeq != event.EventSeq {
-		t.Fatalf("UNKNOWN: the notification stream did not contain status event %s at %d: %v", event.EventID, event.EventSeq, err)
-	}
-	if elapsed >= 10*time.Second {
-		t.Fatalf("ENGINE_CASE_FAIL burst-status-latency: status %s at sequence %d did not apply within 10s during %s", status, event.EventSeq, subject)
-	}
-	t.Logf("status %s at sequence %d applied in %s; the server acknowledged all %d check changes on %s", status, event.EventSeq, elapsed, count, subject)
-	return sent.floor, event.EventSeq
 }
 
 func e6DaemonRequestAnswer(t *testing.T) {

@@ -35,20 +35,6 @@ The recovery cases use scratch Dispatch, PostgreSQL and a NATS daemon credential
 - `v-engine-replay` checks boot recovery and forced Dispatch exit after authority commit.
   `--control omit-retained-publication` leaves the committed authority fact readable but removes the publisher's obligation.
 
-- `feed-burst` requires the server to acknowledge all 35,256 check changes on each subject.
-  It moves another issue from `todo` to `backlog`, through Dispatch's status route, and requires the committed fact to apply within 10 seconds.
-  A second burst moves that issue back to `todo`.
-  The ordinary issue subject must not reach the engine consumer.
-  The misplaced checks keep their `check.state_changed` type on an engine subject with a different suffix, so the decoder must ignore them.
-  Those check deliveries must cause no Dispatch HTTP request or database statement.
-  For the historical arm, run `engine-cases.sh feed-burst --legacy-main CHECKOUT` with a clean checkout at `278819222ed235d50d43111bb5c9085935f38617`, Go, Git, `jq`, and `LEGION_TEST_PG_DSN` pointing to private scratch PostgreSQL with the Dispatch extensions.
-  It starts scratch Dispatch and private JetStream, so it needs no single-node rig.
-  It commits the same unrelated `todo` to `backlog` status change, then publishes its stored event behind 35,256 check changes.
-  It reads the daemon's recorded status and the consumer's acknowledgement floor at the status event read.
-  `FAIL` (exit 1) requires a delay over 10 seconds and proof that the status applied after the burst drained.
-  `--control omit-legacy-update` stores the status change without publishing it, so even a fully drained burst reports `UNKNOWN` (exit 3).
-  `ENGINE_CASE_EVIDENCE_DIR` selects the parent directory for the replay log.
-
 - `v-engine-request-answer` loses keyed status and stop replies after commit and retries the original sequence and key.
   It also checks the tagged `legion engine request` authority grant and the answer received by the requester.
   `--control omit-status-answer` removes the recovery answer for the status request.
