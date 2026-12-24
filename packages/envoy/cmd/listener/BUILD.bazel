@@ -1166,6 +1166,7 @@ dispatch_build_test(
     ],
     deadline = 60,
     inner = ":listener_release_one_inner",
+    services = [],
     test = "TestEachDirectPostFramePassesTheGuardsEdgeListener",
 )
 
