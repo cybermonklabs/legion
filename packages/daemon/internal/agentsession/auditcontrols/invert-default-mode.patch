@@ -1,7 +1,7 @@
 diff --git a/packages/daemon/cmd/legion-harness/harness_driver.go b/packages/daemon/cmd/legion-harness/harness_driver.go
 --- a/packages/daemon/cmd/legion-harness/harness_driver.go
 +++ b/packages/daemon/cmd/legion-harness/harness_driver.go
-@@ -12,6 +12,7 @@
+@@ -12,6 +12,7 @@ import (
  	"net/http"
  	"net/url"
  	"os"
@@ -9,7 +9,7 @@ diff --git a/packages/daemon/cmd/legion-harness/harness_driver.go b/packages/dae
  	"os/user"
  	"path/filepath"
  	"regexp"
-@@ -526,7 +527,24 @@
+@@ -485,7 +486,24 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
  		return err
  	}
  	err = runBeside(ctx, d.Run, func(ctx context.Context) error {

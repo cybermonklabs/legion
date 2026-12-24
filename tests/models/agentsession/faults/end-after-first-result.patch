@@ -1,6 +1,6 @@
 --- a/tests/models/agentsession/agentsession.qnt
 +++ b/tests/models/agentsession/agentsession.qnt
-@@ -375,9 +375,8 @@
+@@ -393,9 +393,8 @@ module agentsession {
    action exCollect(c: str): bool = {
      val t = oRunning
      val ends = t > 0 and oTurnOf(c) == t and
