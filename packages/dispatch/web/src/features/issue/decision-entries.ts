@@ -2,9 +2,6 @@ import type { Decision, DecisionEntry, IssueAskRow, IssueDecisions } from "../..
 import { buildDispatchReference } from "../refs/routes";
 
 /**
- * The Decisions read as a server of either release answers it: this build's carries `entries`,
- * and a server of the release before answers no such member (`withEntries`).
- *
  * kept for one release: compat-objects
  */
 export type DecisionsRead = Omit<IssueDecisions, "entries"> & {
@@ -29,15 +26,6 @@ export function personDecisionAsk(
 }
 
 /**
- * `read` with its `entries`, as every view reads it. This build's server answers them, and the
- * read is handed back as it came. A server of the release before answers no `entries`, and a page
- * of this build can reach one while a deploy rolls: its `open_questions` and `decisions` are then
- * read as the entries they are, so no view says an issue has no decisions while that server
- * answered some. An open question is an open ask's entry; a decision is an entry of the decision
- * it is, an agent's or, where its section cited an ask, a person's, answered (`sectionEntry`).
- * `issueKey` is the issue the read is of, which an open question's address is built under where
- * its row names no issue.
- *
  * kept for one release: compat-objects
  */
 export function withEntries(read: DecisionsRead, issueKey: string): IssueDecisions {
@@ -52,10 +40,6 @@ export function withEntries(read: DecisionsRead, issueKey: string): IssueDecisio
 }
 
 /**
- * An open question of a read of the release before, as its ask's entry: the ask's own node and
- * address, its wording, and open. It names no document, since no view reads one of a question,
- * and no sum, since no Keep is of an ask.
- *
  * kept for one release: compat-objects
  */
 function openQuestionEntry(ask: IssueAskRow, issueKey: string): DecisionEntry {
@@ -96,17 +80,6 @@ function openQuestionEntry(ask: IssueAskRow, issueKey: string): DecisionEntry {
 }
 
 /**
- * A decision of a read of the release before - one section of the issue's decisions document -
- * as its entry. Its address (`ref`) is its heading block's in that document, which names the
- * document and the block a Keep is written against (`decision-review.ts`'s `decisionDocumentId`
- * and `decisionBlockId`), so it names no `document` of its own: the read gives no id for it. A
- * section that cites an ask is a person's decision, which an entry names answered; the asks a
- * section cites are the questions it settles (`from_ask`), and its doubt is a `high`
- * uncertainty. The tree and the Decisions filter draw a person's section at the first ask it
- * cites (`personDecisionAsk`), with its links as that ask's ties, and draw no node of its own;
- * the Decisions tab draws its words under its address. No entry of that read names a decider or
- * a reading.
- *
  * kept for one release: compat-objects
  */
 function sectionEntry(decision: Decision): DecisionEntry {
